@@ -91,9 +91,13 @@ COLUMNS
     M2  'MARKER'  'INTEND'
 ```
 
-:::note[Capturing integrality does not change the LP]
-It fills the model's type vector and nothing else — the column's **bounds are unchanged**, so the
-relaxation the simplex solves is byte-identical to the same file without the markers.
+:::note[A marker integer with no bound record is binary]
+An integer column inside a marker block that no `BOUNDS` record touches has the domain `[0, 1]`.
+This is the convention MIPLIB publishes its instances under, and the one SCIP and HiGHS read. Any
+bound record for the column switches it to the ordinary `[0, +∞)` default before the record
+applies: `LO 3` gives `[3, +∞)`, and `PL` keeps an integer unbounded above. Every other bound is
+unchanged by integrality. The writer emits `PL` for an integer column that is unbounded above, so
+a model written and read back keeps its domains.
 
 It is also what [CLI auto-detection](/cli/#auto-detection) routes on, and because detection
 reads the *parsed* columns, an `INTORG` string sitting in a comment cannot fool it.

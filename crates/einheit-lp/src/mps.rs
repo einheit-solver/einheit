@@ -24,9 +24,15 @@
 //!
 //! **Integrality is captured**: a column inside a `MARKER INTORG/INTEND`
 //! block, or one given a `BV`/`UI`/`LI` bound, is recorded in [`Lp::col_type`] as
-//! [`Integer`](VarType::Integer) (or [`Binary`](VarType::Binary) for `BV`). This only fills the
-//! type vector — the column's **bounds are unchanged**, so the LP relaxation the simplex solves is
-//! byte-identical; the branch-and-bound layer is the sole consumer of `col_type` (REQ-MODEL-02 (Continuous, integer, and binary variables, each with lower/upper bounds (including infinities and fixed values).)).
+//! [`Integer`](VarType::Integer) (or [`Binary`](VarType::Binary) for `BV`); the branch-and-bound
+//! layer is the sole consumer of `col_type` (REQ-MODEL-02 (Continuous, integer, and binary variables, each with lower/upper bounds (including infinities and fixed values).)).
+//!
+//! **A marker integer with no `BOUNDS` record is binary, `[0, 1]`.** That is the MPS convention
+//! the MIPLIB instances are published under, and the one SCIP and HiGHS read: MIPLIB 2017 lists
+//! `neos-2626858-aoos` as infeasible, and it is infeasible only when its 17 unbounded marker
+//! integers are binary. Any bound record for such a column switches it to the ordinary `[0, +∞)`
+//! default before the record applies, so `LO 3` gives `[3, +∞)` and `PL` gives `[0, +∞)`. Every
+//! other bound is unchanged by integrality.
 //!
 //! Implemented by `math-engineer` (milestone 1). See
 //! `File formats — How Einheit reads a problem off disk into the in-memory problem model — the front door of the pipeline, and a prerequisite for benchmarking against standard instances.` and `Models — What problems Einheit accepts and in what form. Scoped tight for v1 — breadth is a later bet.`.
@@ -117,11 +123,12 @@ struct ColData {
     lower: Option<f64>,
     /// Upper bound; `None` until the `BOUNDS` section overrides the default.
     upper: Option<f64>,
-    /// True once a `BOUNDS` record has touched this column (decides the default lower bound).
+    /// True once a `BOUNDS` record has touched this column. A marker integer that no record
+    /// touches is binary (see [`col_bounds`]).
     bounded: bool,
     /// Declared integrality: [`Continuous`](VarType::Continuous) unless an `INTORG`/`INTEND`
     /// block or a `BV`/`UI`/`LI` bound marks it. `BV` is [`Binary`](VarType::Binary); the rest are
-    /// [`Integer`](VarType::Integer). Only affects the model's type vector — bounds are unchanged.
+    /// [`Integer`](VarType::Integer).
     var_type: VarType,
 }
 
@@ -752,8 +759,12 @@ fn row_bounds(row: &RowData) -> (f64, f64) {
 /// Resolve a column's `[lower, upper]` from its (possibly partial) `BOUNDS` data.
 ///
 /// Default is `[0, +∞)`. If `BOUNDS` set an upper but no lower, the lower stays `0` (unless the
-/// negative-`UP` rule already pushed it to `−∞`). An untouched column is `[0, +∞)`.
+/// negative-`UP` rule already pushed it to `−∞`). An untouched column is `[0, +∞)`, except a
+/// marker integer, which is binary: `[0, 1]` (the MPS convention; see the module docs).
 fn col_bounds(col: &ColData) -> (f64, f64) {
+    if !col.bounded && matches!(col.var_type, VarType::Integer) {
+        return (0.0, 1.0);
+    }
     let lower = col.lower.unwrap_or(0.0);
     let upper = col.upper.unwrap_or(f64::INFINITY);
     (lower, upper)
@@ -1002,8 +1013,9 @@ ENDATA
 
     // --- integrality -----------------------------------------------------------------------
 
-    /// A small MIP: `A` is integer (INTORG/INTEND block), `B` is binary (`BV`), `C` is a general
-    /// integer with an explicit upper bound (`UI`), `Y` is a plain continuous column.
+    /// A small MIP: `A` is integer (INTORG/INTEND block, no bound record, so binary), `B` is
+    /// binary (`BV`), `C` is a general integer with an explicit upper bound (`UI`), `Y` is a plain
+    /// continuous column.
     const MIP: &str = "\
 NAME          MIP
 ROWS
@@ -1030,6 +1042,55 @@ ENDATA
         // Column order is first-seen: A, B, C, Y.
         assert_eq!(lp.col_type[0], VarType::Integer); // A: inside INTORG/INTEND
         assert!(lp.is_integer(0));
+    }
+
+    /// Marker integers under every bound record a reader can meet: none, each one-sided record,
+    /// `MI`, `PL`, and a fractional `UP`. The unbounded one is binary; any record gives the
+    /// `[0, +∞)` default and then applies. A continuous column with no record stays `[0, +∞)`.
+    const MARKER_DEFAULTS: &str = "\
+NAME          INTDEF
+ROWS
+ N  OBJ
+ L  CAP
+COLUMNS
+    M1        'MARKER'                 'INTORG'
+    A         OBJ           -1.0   CAP            1.0
+    B         OBJ           -1.0   CAP            1.0
+    C         OBJ           -1.0   CAP            1.0
+    D         OBJ           -1.0   CAP            1.0
+    E         OBJ           -1.0   CAP            1.0
+    F         OBJ           -1.0   CAP            1.0
+    M2        'MARKER'                 'INTEND'
+    Y         OBJ           -1.0   CAP            1.0
+RHS
+    RHS       CAP          100.0
+BOUNDS
+ LO BND       B              3.0
+ UP BND       C              5.0
+ MI BND       D
+ UP BND       E              0.5
+ PL BND       F
+ENDATA
+";
+
+    #[test]
+    fn a_marker_integer_with_no_bound_record_is_binary() {
+        let lp = parse_mps(MARKER_DEFAULTS).expect("parse");
+        assert_eq!((lp.col_lower[0], lp.col_upper[0]), (0.0, 1.0)); // A: no record
+        assert_eq!(lp.col_type[0], VarType::Integer);
+        assert_eq!((lp.col_lower[6], lp.col_upper[6]), (0.0, f64::INFINITY)); // Y: continuous
+    }
+
+    #[test]
+    fn a_bound_record_gives_a_marker_integer_the_ordinary_default() {
+        let lp = parse_mps(MARKER_DEFAULTS).expect("parse");
+        let inf = f64::INFINITY;
+        assert_eq!((lp.col_lower[1], lp.col_upper[1]), (3.0, inf)); // B: LO 3
+        assert_eq!((lp.col_lower[2], lp.col_upper[2]), (0.0, 5.0)); // C: UP 5
+        assert_eq!((lp.col_lower[3], lp.col_upper[3]), (-inf, inf)); // D: MI
+        assert_eq!((lp.col_lower[4], lp.col_upper[4]), (0.0, 0.5)); // E: UP 0.5
+        assert_eq!((lp.col_lower[5], lp.col_upper[5]), (0.0, inf)); // F: PL
+        assert!((1..6).all(|j| lp.col_type[j] == VarType::Integer));
     }
 
     #[test]
@@ -1064,12 +1125,13 @@ ENDATA
         assert_eq!(lp.num_integer_vars(), 0);
     }
 
-    /// The core correctness property (REQ-MODEL-02 (Continuous, integer, and binary variables, each with lower/upper bounds (including infinities and fixed values).)): marking integrality must NOT move any bound —
-    /// the LP relaxation the simplex solves is byte-identical to the marker-stripped continuous
-    /// model. We compare `MIP` against the same file with the INTORG/INTEND markers removed and the
-    /// `BV` replaced by the equivalent explicit `[0,1]` box (so the continuous model matches).
+    /// The core correctness property (REQ-MODEL-02 (Continuous, integer, and binary variables, each with lower/upper bounds (including infinities and fixed values).)): integrality moves no bound except the
+    /// marker default — the LP relaxation is byte-identical to the continuous model with every
+    /// integer domain written out. We compare `MIP` against the same file with the INTORG/INTEND
+    /// markers removed, `A`'s implied `[0,1]` box written as `UP 1`, and the `BV` replaced by the
+    /// equivalent explicit `[0,1]` box.
     #[test]
-    fn integrality_leaves_the_relaxation_identical() {
+    fn integrality_moves_no_bound_but_the_marker_default() {
         let mip = parse_mps(MIP).expect("parse mip");
         let stripped = "\
 NAME          LP
@@ -1084,6 +1146,7 @@ COLUMNS
 RHS
     RHS       CAP           10.0
 BOUNDS
+ UP BND       A              1.0
  UP BND       B              1.0
  UP BND       C              7.0
 ENDATA
@@ -1385,6 +1448,9 @@ pub fn write_mps(lp: &Lp) -> String {
             }
             if hi.is_finite() {
                 let _ = writeln!(out, " UP BND  {cn}  {hi:.17e}");
+            } else if lp.is_integer(j) {
+                // A marker integer with no bound record reads back binary; `PL` keeps `+∞`.
+                let _ = writeln!(out, " PL BND  {cn}");
             }
         }
     }
@@ -1413,5 +1479,22 @@ mod write_tests {
         assert_eq!(again.val, lp.val);
         assert_eq!(again.col_names, lp.col_names);
         assert_eq!(again.row_names, lp.row_names);
+    }
+
+    /// Every integer domain survives a write and a re-read, including an integer on `[0, +∞)`,
+    /// which the reader would take for binary if the writer left it without a bound record.
+    #[test]
+    fn write_then_parse_keeps_every_integer_domain() {
+        let text = "NAME          T\nROWS\n N  COST\n L  R1\nCOLUMNS\n    M1  'MARKER'  'INTORG'\n    A  COST  1.0  R1  1.0\n    B  COST  1.0  R1  1.0\n    C  COST  1.0  R1  1.0\n    D  COST  1.0  R1  1.0\n    M2  'MARKER'  'INTEND'\nRHS\n    RHS  R1  10.0\nBOUNDS\n PL BND  B\n LO BND  C  2.0\n UP BND  D  6.0\nENDATA\n";
+        let lp = parse_mps(text).expect("parse");
+        let inf = f64::INFINITY;
+        let domains = [(0.0, 1.0), (0.0, inf), (2.0, inf), (0.0, 6.0)];
+        for (j, &d) in domains.iter().enumerate() {
+            assert_eq!((lp.col_lower[j], lp.col_upper[j]), d, "parsed column {j}");
+        }
+        let again = parse_mps(&write_mps(&lp)).expect("re-parse");
+        assert_eq!(again.col_lower, lp.col_lower);
+        assert_eq!(again.col_upper, lp.col_upper);
+        assert_eq!(again.col_type, lp.col_type);
     }
 }
