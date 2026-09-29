@@ -153,9 +153,15 @@ fn solution_json(flattened: &Flattened, status: MipStatus, objective: f64, x: &[
         .iter()
         .map(|(instance, form)| format!("{}: {}", json_string(instance), json_string(form)))
         .collect();
+    // A model flattened at a declared relaxation bounds the structure: its optimum is a bound.
+    let status = if flattened.relaxed.is_empty() || status != MipStatus::Optimal {
+        status.as_str()
+    } else {
+        "bound"
+    };
     format!(
         "{{\"status\": {}, \"objective\": {}, \"picks\": {{{}}}, \"x\": {{{}}}}}",
-        json_string(status.as_str()),
+        json_string(status),
         number(objective),
         picks.join(", "),
         values.join(", ")

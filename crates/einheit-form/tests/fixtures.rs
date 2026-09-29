@@ -396,6 +396,30 @@ fn a_selection_must_name_what_exists() {
 }
 
 #[test]
+fn a_selected_relaxation_is_reported_as_a_bound() {
+    // Unasked, the reader never flattens the declared relaxation; asked for it, the optimum it
+    // reports is a bound on the structure, and the status says so.
+    let dir = dir_named("relaxation");
+    let run = |select: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_einheit-form"))
+            .arg("solve")
+            .arg(dir.join("model.efm"))
+            .arg(dir.join("data.efd"))
+            .args(select)
+            .output()
+            .expect("runs");
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).expect("utf-8")
+    };
+    let unasked = run(&[]);
+    assert!(unasked.contains("\"status\": \"optimal\""), "{unasked}");
+    assert!(unasked.contains("\"h\": \"doubled\""), "{unasked}");
+    let relaxed = run(&["--select", "h=loose"]);
+    assert!(relaxed.contains("\"status\": \"bound\""), "{relaxed}");
+    assert!(relaxed.contains("\"objective\": 10.0"), "{relaxed}");
+}
+
+#[test]
 fn the_command_line_takes_a_selection_and_reports_its_picks() {
     let dir = dir_named("distance-split");
     let output = Command::new(env!("CARGO_BIN_EXE_einheit-form"))

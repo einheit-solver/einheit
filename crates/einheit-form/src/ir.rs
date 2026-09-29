@@ -24,7 +24,7 @@ use crate::cbor::{self, Value};
 pub const SELF_DESCRIBE: u64 = 55799;
 
 /// The format version this reader understands.
-pub const FORMAT_VERSION: i64 = 5;
+pub const FORMAT_VERSION: i64 = 6;
 
 /// The closed set of node kinds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -190,7 +190,7 @@ impl Kind {
                 &["sense"],
                 false,
             ),
-            Kind::Formulation => spec(1, None, &["name"], &["default"], false),
+            Kind::Formulation => spec(1, None, &["name"], &["default", "relaxes"], false),
             Kind::AlgorithmRef => spec(0, None, &["id", "role"], &[], false),
         }
     }

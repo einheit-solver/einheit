@@ -15,10 +15,13 @@
 //!   what makes the two flatteners agree to the last bit rather than to a tolerance.
 //!
 //! With structures, a **selection** first picks one formulation per attached instance — the
-//! caller's pick where given, else the formulation marked `default`, else the first — and only
-//! what the picks leave is flattened: every plain statement, each instance's ports, and the picked
-//! formulation's statements, recursively. An unpicked formulation contributes no column, no row,
-//! and no data demand.
+//! caller's pick where given; else the first eligible formulation whose `when=` predicates hold;
+//! else the `default` if eligible; else the first eligible one. A formulation is eligible when
+//! every optional input it reads is present and it needs no lazy cuts, and a declared relaxation
+//! (`relaxes`) never is: it bounds the structure, so it is flattened only when asked for, and
+//! [`Flattened::relaxed`] says so. Only what the picks leave is flattened: every plain statement,
+//! each instance's ports, and the picked formulation's statements, recursively. An unpicked
+//! formulation contributes no column, no row, and no data demand.
 //!
 //! An environment is the stack of enclosing binder values, innermost **last**; de Bruijn index `k`
 //! reads entry `len − 1 − k`. Each entry carries the set it ranges over, which is what resolves a
@@ -171,6 +174,9 @@ pub struct Flattened {
     pub flat: FlatModel,
     /// `(instance, formulation)` for every attached instance — what the flattening chose.
     pub picks: Vec<(String, String)>,
+    /// The instances flattened at a declared relaxation: the model bounds the structure there
+    /// rather than encoding it, so its optimum is a bound.
+    pub relaxed: Vec<String>,
 }
 
 /// Flatten `model` against `data`, every attached instance at its default formulation.
@@ -236,6 +242,7 @@ pub fn flatten_with(
     Ok(Flattened {
         flat,
         picks: resolved.picks,
+        relaxed: resolved.relaxed,
     })
 }
 
@@ -246,6 +253,7 @@ struct Resolved {
     ports: Vec<u32>,
     predicates: Vec<u32>,
     picks: Vec<(String, String)>,
+    relaxed: Vec<String>,
 }
 
 /// A formulation's children by role: statements, applicability predicates, lazy separators.
@@ -330,6 +338,7 @@ fn resolve(
             }
             let instance = node.text("name").unwrap_or("").to_owned();
             let mut forms: Vec<(&str, u32)> = Vec::new();
+            let mut relaxations: Vec<&str> = Vec::new();
             let mut default = None;
             for &child in model.attach_parts(id) {
                 let part = model.node(child);
@@ -337,7 +346,9 @@ fn resolve(
                     Kind::Formulation => {
                         let name = part.text("name").unwrap_or("");
                         forms.push((name, child));
-                        if matches!(part.attr("default"), Some(Attr::Bool(true))) {
+                        if matches!(part.attr("relaxes"), Some(Attr::Bool(true))) {
+                            relaxations.push(name);
+                        } else if matches!(part.attr("default"), Some(Attr::Bool(true))) {
                             default = Some(name);
                         }
                     }
@@ -349,8 +360,15 @@ fn resolve(
                 }
             }
             let default = default
-                .or_else(|| forms.first().map(|(n, _)| *n))
-                .ok_or_else(|| FlattenError::Model(format!("{instance} has no formulation")))?;
+                .or_else(|| {
+                    forms
+                        .iter()
+                        .map(|(n, _)| *n)
+                        .find(|n| !relaxations.contains(n))
+                })
+                .ok_or_else(|| {
+                    FlattenError::Model(format!("{instance} has no exact formulation"))
+                })?;
             let split: Vec<(&str, u32, Parts)> = forms
                 .iter()
                 .map(|&(n, f)| (n, f, parts(model, f)))
@@ -391,9 +409,15 @@ fn resolve(
                         missing
                     })
                     .collect();
+                // A relaxation only bounds the structure: picked when asked for, never else.
+                let usable: Vec<bool> = split
+                    .iter()
+                    .zip(&lacks)
+                    .map(|((n, _, _), l)| l.is_empty() && !relaxations.contains(n))
+                    .collect();
                 let mut preferred = None;
                 for (k, (name, _, piece)) in split.iter().enumerate() {
-                    if *name == default || piece.predicates.is_empty() || !lacks[k].is_empty() {
+                    if *name == default || piece.predicates.is_empty() || !usable[k] {
                         continue;
                     }
                     let mut all = true;
@@ -411,11 +435,11 @@ fn resolve(
                 let default_eligible = split
                     .iter()
                     .position(|(n, _, _)| *n == default)
-                    .is_some_and(|k| lacks[k].is_empty());
+                    .is_some_and(|k| usable[k]);
                 let available = split
                     .iter()
                     .enumerate()
-                    .find(|(k, _)| lacks[*k].is_empty())
+                    .find(|(k, _)| usable[*k])
                     .map(|(_, (n, _, _))| *n);
                 match (preferred, default_eligible, available) {
                     (Some(name), _, _) => name,
@@ -425,6 +449,7 @@ fn resolve(
                         let needs: Vec<String> = split
                             .iter()
                             .zip(&lacks)
+                            .filter(|((n, _, _), _)| !relaxations.contains(n))
                             .map(|((n, _, _), l)| format!("{n} needs {}", l.join(", ")))
                             .collect();
                         return Err(FlattenError::Selection(format!(
@@ -434,6 +459,9 @@ fn resolve(
                     }
                 }
             };
+            if relaxations.contains(&picked) {
+                self.out.relaxed.push(instance.clone());
+            }
             self.out.picks.push((instance, picked.to_owned()));
             let chosen = split
                 .iter()
@@ -458,6 +486,7 @@ fn resolve(
             ports: Vec::new(),
             predicates: Vec::new(),
             picks: Vec::new(),
+            relaxed: Vec::new(),
         },
     };
     for &root in model.roots() {
