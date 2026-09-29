@@ -256,7 +256,18 @@ struct Resolved {
     relaxed: Vec<String>,
 }
 
-/// A formulation's children by role: statements, applicability predicates, lazy separators.
+/// What a formulation's algorithm reference asks of its consumer, as a report says it.
+fn algorithm_need(model: &Model, reference: u32) -> String {
+    let node = model.node(reference);
+    let id = node.text("id").unwrap_or("");
+    match node.text("role") {
+        Some("pricing") => format!("the pricing of {id}"),
+        _ => format!("the lazy cuts of {id}"),
+    }
+}
+
+/// A formulation's children by role: statements, applicability predicates, and the algorithms
+/// it needs run (lazy separators, pricers) — every `AlgorithmRef` among them.
 struct Parts {
     statements: Vec<u32>,
     predicates: Vec<u32>,
@@ -307,12 +318,16 @@ fn parts(model: &Model, formulation: u32) -> Parts {
 /// Resolve every attached instance to one formulation, by the frontend's static policy:
 ///
 /// 1. the selection's pick, where given, whatever its predicates say — refused only when it
-///    needs lazy cuts, since this reader runs no cut loop;
-/// 2. else the first formulation, in declaration order, that has predicates, all of which
-///    hold, and that needs no lazy cuts — one without predicates is only ever picked by name;
-/// 3. else the default, which has no predicates and no lazy cuts.
+///    needs lazy cuts or generates its columns, since this reader runs no cut or column loop;
+/// 2. else the first eligible formulation, in declaration order, whose predicates all hold —
+///    one without predicates is only ever picked by name;
+/// 3. else the default, if eligible;
+/// 4. else the first eligible formulation;
+/// 5. else the instance is refused, with what each exact formulation lacks.
 ///
-/// `holds` evaluates a predicate on the bound data.
+/// Eligible: every optional input it reads is present (`present`), it needs no algorithm this
+/// reader would have to run, and it is not a declared relaxation. `holds` evaluates a predicate
+/// on the bound data.
 fn resolve(
     model: &Model,
     select: &Selection,
@@ -383,15 +398,16 @@ fn resolve(
                         "instance {instance} has no formulation {wanted}"
                     )));
                 };
-                if !piece.lazies.is_empty() {
+                if let Some(&first) = piece.lazies.first() {
                     return Err(FlattenError::Selection(format!(
-                        "{instance}.{name} needs lazy cuts, which this reader cannot run"
+                        "{instance}.{name} needs {}, which this reader cannot run",
+                        algorithm_need(model, first)
                     )));
                 }
                 *name
             } else {
-                // Eligible: every optional input it reads is present, and it needs no lazy cuts
-                // (this reader runs no cut loop).
+                // Eligible: every optional input it reads is present, and it needs no algorithm
+                // (this reader runs no cut or column loop).
                 let lacks: Vec<Vec<String>> = split
                     .iter()
                     .map(|(_, _, piece)| {
@@ -400,12 +416,7 @@ fn resolve(
                             .filter(|&leaf| !(self.present)(leaf))
                             .map(|leaf| model.node(leaf).text("name").unwrap_or("").to_owned())
                             .collect();
-                        missing.extend(piece.lazies.iter().map(|&r| {
-                            format!(
-                                "the lazy cuts of {}",
-                                model.node(r).text("id").unwrap_or("")
-                            )
-                        }));
+                        missing.extend(piece.lazies.iter().map(|&r| algorithm_need(model, r)));
                         missing
                     })
                     .collect();

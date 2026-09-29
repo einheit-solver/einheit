@@ -381,6 +381,25 @@ fn a_cost_port_pushed_the_wrong_way_is_refused_by_element() {
 }
 
 #[test]
+fn a_formulation_that_generates_its_columns_is_refused_by_name() {
+    // NetworkFlow's path formulation owns its paths and prices them in; this reader runs no
+    // column loop, so asked for it by name it refuses, and saying why.
+    let (model, data) = load(&dir_named("flow-given"));
+    let paths = Selection::from([("net".to_owned(), "path_based".to_owned())]);
+    let Err(FlattenError::Selection(message)) = flatten_with(&model, &data, &paths) else {
+        panic!("the path formulation needs a column loop")
+    };
+    assert!(
+        message.contains("the pricing of einheit.flow_paths"),
+        "{message}"
+    );
+    assert!(
+        flatten(&model, &data).is_ok(),
+        "unasked, the arc formulation is flattened"
+    );
+}
+
+#[test]
 fn a_selection_must_name_what_exists() {
     let (model, data) = load(&dir_named("curve"));
     let wrong = Selection::from([("curve".to_owned(), "lp".to_owned())]);
