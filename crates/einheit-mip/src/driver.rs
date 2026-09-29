@@ -496,6 +496,12 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
         Some(Halt::Proven) => (MipStatus::Infeasible, f64::INFINITY),
         Some(Halt::Time) => (MipStatus::TimeLimit, open_key.min(shared.incumbent_key())),
         Some(Halt::Nodes) => (MipStatus::NodeLimit, open_key.min(shared.incumbent_key())),
+        // A racer stops on the gap it reads from the other racers' published bounds, which can
+        // lag: by the time the outcomes are merged every open bound may already meet the
+        // incumbent. That is a finished proof, not a gap-limited one.
+        Some(Halt::Gap) if has_incumbent && open_key >= shared.incumbent_key() => {
+            (MipStatus::Optimal, f64::NAN)
+        }
         Some(Halt::Gap) => (MipStatus::GapLimit, open_key.min(shared.incumbent_key())),
         Some(Halt::Stopped) => (MipStatus::Stopped, open_key.min(shared.incumbent_key())),
         Some(Halt::Memory) => (MipStatus::MemLimit, open_key.min(shared.incumbent_key())),
@@ -1792,6 +1798,39 @@ mod tests {
         assert_eq!(got.unresolved_nodes, 1);
         assert_eq!(got.objective, 1.0);
         assert_eq!(got.dual_bound, 2.0);
+    }
+
+    /// A gap stop that finds, at the merge, every open bound at or above the incumbent reports
+    /// `optimal`: the proof is complete. With a bound below the incumbent it stays `gaplimit`.
+    #[test]
+    fn a_gap_stop_whose_bound_meets_the_incumbent_is_optimal() {
+        let mut b = LpBuilder::new();
+        let x = b.add_var("x", 1.0, 0.0, 1.0);
+        b.add_constraint("r", &[(x, 1.0)], f64::NEG_INFINITY, 1.0);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary];
+        let opts = MipOptions {
+            racers: 1,
+            ..MipOptions::default()
+        };
+        for (open, want) in [
+            (f64::INFINITY, MipStatus::Optimal),
+            (0.0, MipStatus::Optimal),
+            (-0.5, MipStatus::GapLimit),
+        ] {
+            let shared = Shared::new(&lp, &opts, 1.0, 1, MemoryWatch::none());
+            let mut quiet = Silent;
+            let mut racer = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut quiet);
+            let inc = Incumbent {
+                x: vec![0.0],
+                objective: 0.0,
+            };
+            assert!(shared.offer(inc, true));
+            // The racer holds one node open at bound `open` when the gap stop ends it.
+            racer.in_flight = open;
+            let o = merge(&shared, vec![racer.end_race(Stop::Gap)]);
+            assert_eq!(o.status, want, "open bound {open}");
+        }
     }
 
     /// A 40-item, 4-constraint 0/1 multi-knapsack with pseudo-random weights: enough tree that a
