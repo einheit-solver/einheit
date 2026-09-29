@@ -1,14 +1,17 @@
 //! The `einheit-form` command line — flatten or solve an einheit_form model file and its data.
 //!
 //! ```text
-//! einheit-form flatten <model.efm> <data.efd> [--select inst=form]… [--mps <out.mps>]
-//! einheit-form solve   <model.efm> <data.efd> [--select inst=form]… [--time-limit <seconds>]
+//! einheit-form flatten    <model.efm> <data.efd> [--select inst=form]… [--mps <out.mps>]
+//! einheit-form solve      <model.efm> <data.efd> [--select inst=form]… [--time-limit <seconds>]
+//! einheit-form solve-flat <flat.efl> [--time-limit <seconds>]
 //! ```
 //!
 //! `--select` picks the formulation an attached instance is flattened with; an instance it does
 //! not name takes its default. `flatten` prints the flat model's size and optionally writes it as
 //! MPS. `solve` runs branch and bound on it and prints one JSON object: the status, the objective,
-//! the formulation picked for every instance, and every column's value by name.
+//! the formulation picked for every instance, and every column's value by name. `solve-flat`
+//! solves a flat model the frontend already bound (a flat file) and prints the status, the
+//! objective and the column values in column order — how the frontend solves through einheit.
 
 use std::process::ExitCode;
 
@@ -16,8 +19,9 @@ use einheit_form::{Data, FlatModel, Flattened, Model, Selection, flatten_with};
 use einheit_mip::{MipOptions, MipStatus, solve_mip};
 
 const USAGE: &str = "usage:
-  einheit-form flatten <model.efm> <data.efd> [--select inst=form]... [--mps <out.mps>]
-  einheit-form solve   <model.efm> <data.efd> [--select inst=form]... [--time-limit <seconds>]";
+  einheit-form flatten    <model.efm> <data.efd> [--select inst=form]... [--mps <out.mps>]
+  einheit-form solve      <model.efm> <data.efd> [--select inst=form]... [--time-limit <seconds>]
+  einheit-form solve-flat <flat.efl> [--time-limit <seconds>]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -71,6 +75,11 @@ fn options(rest: &[String]) -> Result<Options, String> {
 }
 
 fn run(args: &[String]) -> Result<(), String> {
+    if let [command, flat_path, rest @ ..] = args
+        && command == "solve-flat"
+    {
+        return solve_flat(flat_path, rest);
+    }
     let [command, model_path, data_path, rest @ ..] = args else {
         return Err(USAGE.to_owned());
     };
@@ -109,6 +118,38 @@ fn run(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         _ => Err(USAGE.to_owned()),
+    }
+}
+
+/// Solve a flat file and print `{"status", "objective", "x": [...]}`, `x` in column order.
+fn solve_flat(path: &str, rest: &[String]) -> Result<(), String> {
+    let opts = options(rest)?;
+    if opts.mps.is_some() || !opts.select.is_empty() {
+        return Err("solve-flat takes only --time-limit".to_owned());
+    }
+    let flat = FlatModel::decode(&read(path)?).map_err(|e| format!("{path}: {e}"))?;
+    let lp = flat.to_lp(&stem(path)).map_err(|e| e.to_string())?;
+    let mip = MipOptions {
+        time_limit: opts.time_limit,
+        ..MipOptions::default()
+    };
+    let solution = solve_mip(&lp, &mip);
+    let x: Vec<String> = solution.x.iter().map(|&v| number(v)).collect();
+    println!(
+        "{{\"status\": {}, \"objective\": {}, \"x\": [{}]}}",
+        json_string(solution.status.as_str()),
+        number(solution.objective),
+        x.join(", ")
+    );
+    Ok(())
+}
+
+/// A JSON number, or `null` for one that is not finite.
+fn number(v: f64) -> String {
+    if v.is_finite() {
+        format!("{v:?}")
+    } else {
+        "null".to_owned()
     }
 }
 

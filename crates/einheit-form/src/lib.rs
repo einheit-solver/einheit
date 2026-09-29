@@ -25,6 +25,7 @@
 
 pub mod cbor;
 pub mod data;
+pub mod flat_file;
 pub mod flatten;
 pub mod ir;
 

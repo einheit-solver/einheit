@@ -400,6 +400,62 @@ fn a_formulation_that_generates_its_columns_is_refused_by_name() {
 }
 
 #[test]
+fn every_flat_file_decodes_to_the_frontends_flat_model() {
+    // The flat file is how the frontend hands einheit each model it builds; decoded, it must be
+    // exactly the flat model the frontend recorded.
+    for dir in fixture_dirs() {
+        let decoded = FlatModel::decode(&read(&dir, "flat.efl")).expect("a flat file");
+        assert_eq!(decoded, expected(&dir).flat, "{}", dir.display());
+    }
+}
+
+#[test]
+fn the_command_line_solves_a_flat_file() {
+    let dir = dir_named("knapsack");
+    let output = Command::new(env!("CARGO_BIN_EXE_einheit-form"))
+        .arg("solve-flat")
+        .arg(dir.join("flat.efl"))
+        .output()
+        .expect("runs");
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).expect("utf-8");
+    assert!(stdout.contains("\"status\": \"optimal\""), "{stdout}");
+    let optimum = expected(&dir).optimum;
+    assert!(
+        stdout.contains(&format!("\"objective\": {optimum:?}")),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn a_file_that_is_not_a_flat_file_is_refused() {
+    let dir = dir_named("knapsack");
+    assert!(FlatModel::decode(&read(&dir, "model.efm")).is_err());
+    assert!(FlatModel::decode(&read(&dir, "expected.cbor")).is_err());
+}
+
+#[test]
+fn a_flat_file_with_a_key_it_does_not_define_is_refused() {
+    // A flat file holds exactly the flat model: a body carrying more under the flat file's own tag
+    // is some other record, and decoding it as a model would drop what it says.
+    let Value::Tag(tag, mut body) =
+        cbor::decode(&read(&dir_named("knapsack"), "flat.efl")).expect("canonical")
+    else {
+        panic!("a flat file is tagged");
+    };
+    let Value::Array(items) = body.as_mut() else {
+        panic!("[tag, version, body]");
+    };
+    let Some(Value::Map(entries)) = items.last_mut() else {
+        panic!("the body is a map");
+    };
+    entries.push((Value::Text("optimum".to_owned()), Value::Float(1.0)));
+    let mut bytes = Vec::new();
+    cbor::encode(&Value::Tag(tag, body), &mut bytes);
+    assert!(FlatModel::decode(&bytes).is_err());
+}
+
+#[test]
 fn a_selection_must_name_what_exists() {
     let (model, data) = load(&dir_named("curve"));
     let wrong = Selection::from([("curve".to_owned(), "lp".to_owned())]);
