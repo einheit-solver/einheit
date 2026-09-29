@@ -16,6 +16,8 @@
 //! stats.dive_solves=0 # --stats: LP solves spent by the rounding dive (; 0 = off/idle)
 //! stats.dual_bound=-8.0     # --stats: proven global bound (model sense)
 //! stats.node_retries=0      # --stats: node LPs re-solved cold after a numerical failure
+//! stats.sb_probes=0         # --stats: child LPs strong branching solved (0 unless reliability)
+//! stats.sb_iters=0          # --stats: their simplex iterations (also in stats.lp_iters)
 //! stats.racers=1            # --stats: racers that ran
 //! stats.donations=0         # --stats: open nodes one racer handed to another
 //! stats.lp_refactorizes=9   # --stats: from-scratch factorizations across root and node LPs
@@ -37,7 +39,7 @@
 //!
 //! Usage: `einheit-mip <instance.mps|instance.lp> [--time-limit SECS] [--node-limit N]
 //! [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--root-cuts] [--node-handle on|off]
-//! [--brancher most-fractional|pseudocost]
+//! [--brancher most-fractional|pseudocost|reliability]
 //! [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] [--presolve on|off|default]
 //! [--output silent|familiar|fancy]`.
 //!
@@ -59,12 +61,14 @@
 //!   incumbent exists — the no-incumbent breaker (an early verified incumbent turns pruning on).
 //!   Default off (lever-promotion protocol); a pump incumbent is verified on the original model
 //!   like any other. `--stats` reports `stats.heur_incumbents` / `stats.fp_pumps`.
-//! - `--brancher most-fractional|pseudocost`: the branching rule. Default
+//! - `--brancher most-fractional|pseudocost|reliability`: the branching rule. Default
 //!   `pseudocost` (the carry since the ship-gate flip — a SCOPED 2%-gap-standing win,
 //!   B/A wall SGM 0.8462 on the curated Sprint-10; NOT demonstrated at proven optimum):
 //!   learns per-column per-side LP-bound degradations from every solved child and ranks
-//!   candidates by the product rule (average-pseudocost init, no strong-branching warmup —
-//!   reliability branching is). `most-fractional` is the stateless baseline arm.
+//!   candidates by the product rule (average-pseudocost init, no strong-branching warmup).
+//!   `reliability` (default off) strong-branches the candidates whose pseudocosts are
+//!   unreliable (Achterberg, Koch & Martin 2005); `stats.sb_probes` counts the child LPs it
+//!   solved. `most-fractional` is the stateless baseline arm.
 //! - `--dive`: enable the inline rounding-dive primal heuristic (default OFF — the carry
 //!   is most-fractional B&B alone until the lever wins its gate). `stats.dive_solves` reports the
 //!   LP solves it spent — the non-vacuity observable.
@@ -106,8 +110,8 @@
 //! `einheit` binary, which solves the continuous relaxation only.
 
 use crate::{
-    Familiar, Fancy, MipOptions, MostFractional, Pseudocost, Reporter, solve_mip_reported,
-    solve_mip_with,
+    Familiar, Fancy, MipOptions, MostFractional, Pseudocost, Reliability, Reporter,
+    solve_mip_reported, solve_mip_with,
 };
 use std::process::ExitCode;
 
@@ -166,7 +170,7 @@ fn mps_format_from_args(args: &[String]) -> Result<mps::MpsFormat, String> {
 pub const USAGE: &str = "usage: einheit-mip <instance.mps|instance.lp> [--mps-format free|fixed|auto] \
 [--time-limit SECS] [--node-limit N] [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] \
 [--root-cuts] [--node-handle on|off] \
-[--brancher most-fractional|pseudocost] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] \
+[--brancher most-fractional|pseudocost|reliability] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] \
 [--presolve on|off|default] [--output silent|familiar|fancy]";
 
 /// The flags that consume the NEXT argument as their value. Kept beside the parser that consumes
@@ -184,6 +188,14 @@ pub const VALUE_FLAGS: &[&str] = &[
     "--output",
     "--presolve",
 ];
+
+/// The `--brancher` rule: which [`crate::Brancher`] the solve is monomorphized with.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rule {
+    MostFractional,
+    Pseudocost,
+    Reliability,
+}
 
 /// The `--output` mode: which [`Reporter`] the solve is monomorphized with.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -211,7 +223,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
     let mut opts = MipOptions::default();
     let mut stats = false;
     let mut solution = false;
-    let mut pseudocost = true;
+    let mut rule = Rule::Pseudocost;
     let mut output = Output::Silent;
 
     let mut it = args.iter();
@@ -292,13 +304,14 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
             "--brancher" => {
                 let v = it
                     .next()
-                    .ok_or("--brancher needs a value (most-fractional|pseudocost)")?;
-                pseudocost = match v.as_str() {
-                    "most-fractional" => false,
-                    "pseudocost" => true,
+                    .ok_or("--brancher needs a value (most-fractional|pseudocost|reliability)")?;
+                rule = match v.as_str() {
+                    "most-fractional" => Rule::MostFractional,
+                    "pseudocost" => Rule::Pseudocost,
+                    "reliability" => Rule::Reliability,
                     _ => {
                         return Err(format!(
-                            "bad --brancher {v:?} (expected most-fractional|pseudocost)"
+                            "bad --brancher {v:?} (expected most-fractional|pseudocost|reliability)"
                         ));
                     }
                 };
@@ -385,10 +398,10 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
             }
         }
     }
-    let sol = if pseudocost {
-        dispatch(&lp, &opts, Pseudocost::default(), output, path)
-    } else {
-        dispatch(&lp, &opts, MostFractional, output, path)
+    let sol = match rule {
+        Rule::Pseudocost => dispatch(&lp, &opts, Pseudocost::default(), output, path),
+        Rule::MostFractional => dispatch(&lp, &opts, MostFractional, output, path),
+        Rule::Reliability => dispatch(&lp, &opts, Reliability::default(), output, path),
     };
 
     // The pinned contract, always: status + objective (the best VERIFIED incumbent, model sense).
@@ -412,6 +425,8 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
         println!("stats.heur_incumbents={}", sol.heur_incumbents);
         println!("stats.fp_pumps={}", sol.fp_pumps);
         println!("stats.node_retries={}", sol.node_retries);
+        println!("stats.sb_probes={}", sol.sb_probes);
+        println!("stats.sb_iters={}", sol.sb_iters);
         println!("stats.racers={}", sol.racers);
         println!("stats.donations={}", sol.donations);
         println!("stats.lp_refactorizes={}", sol.lp_refactorizes);

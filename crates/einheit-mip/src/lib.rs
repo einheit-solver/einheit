@@ -39,7 +39,9 @@ mod pump;
 pub mod reporter;
 pub mod tree;
 
-pub use brancher::{BranchDir, Brancher, MostFractional, Pseudocost};
+pub use brancher::{
+    BranchDir, Brancher, Branching, MostFractional, NodeView, Pseudocost, Reliability,
+};
 pub use cores::physical_cores;
 pub use driver::{solve_mip, solve_mip_reported, solve_mip_with, solve_node, solve_node_on};
 pub use plugin::{BrancherFactory, PrimalHeuristic};
@@ -284,6 +286,11 @@ pub struct MipSolution {
     /// Node LPs re-solved cold because their warm start failed numerically (a singular basis, or
     /// a point the final audit rejected) — [`driver::solve_node`]. Zero on a healthy solve.
     pub node_retries: u64,
+    /// Child LPs the brancher solved to decide branchings — strong branching under
+    /// [`Reliability`]; `0` for a rule that reads only the node's LP point.
+    pub sb_probes: u64,
+    /// Simplex iterations of those child LPs, also counted in [`lp_iters`](Self::lp_iters).
+    pub sb_iters: u64,
     /// Solve wall time, seconds.
     pub wall_secs: f64,
     /// The controller that stopped the search when [`status`](Self::status) is

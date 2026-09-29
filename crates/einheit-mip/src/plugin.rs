@@ -13,7 +13,9 @@ use std::sync::Arc;
 use einheit_lp::Lp;
 use einheit_plugin::{Plugin, Registrar, Registry, RegistryError};
 
-use crate::brancher::{BranchDir, Brancher, MostFractional, Pseudocost};
+use crate::brancher::{
+    BranchDir, Brancher, Branching, MostFractional, NodeView, Pseudocost, Reliability,
+};
 
 /// Builds a fresh [`Brancher`] for one solve.
 pub trait BrancherFactory: Send + Sync {
@@ -40,6 +42,10 @@ impl Brancher for Box<dyn Brancher + Send> {
 
     fn fork(&self) -> Option<Box<dyn Brancher + Send>> {
         (**self).fork()
+    }
+
+    fn branch(&mut self, node: &mut NodeView<'_>) -> Branching {
+        (**self).branch(node)
     }
 }
 
@@ -73,8 +79,8 @@ pub fn heuristic(
     registry.extension::<dyn PrimalHeuristic>(name)
 }
 
-/// einheit-mip's own branching rules, as the plugin `einheit-mip`: `most-fractional` and
-/// `pseudocost`.
+/// einheit-mip's own branching rules, as the plugin `einheit-mip`: `most-fractional`,
+/// `pseudocost` and `reliability`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct MipPlugin;
 
@@ -101,6 +107,10 @@ impl Plugin for MipPlugin {
         r.extension::<dyn BrancherFactory>(
             "pseudocost",
             Arc::new(|_: &Lp| Box::new(Pseudocost::default()) as Box<dyn Brancher + Send>),
+        );
+        r.extension::<dyn BrancherFactory>(
+            "reliability",
+            Arc::new(|_: &Lp| Box::new(Reliability::default()) as Box<dyn Brancher + Send>),
         );
     }
 }

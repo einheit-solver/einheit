@@ -11,7 +11,7 @@
 //! `key(v) = v` for a `Minimize` model, `key(v) = -v` for `Maximize` — one comparator, no
 //! sense-branching on the hot path. Reported values are mapped back to the model's sense.
 
-use crate::brancher::{BranchDir, Brancher, MostFractional};
+use crate::brancher::{BranchDir, Brancher, Branching, MostFractional, NodeView};
 use crate::cuts::{self, RootCutParams};
 use crate::dive;
 use crate::fabric::{Donated, Halt, Shared};
@@ -239,6 +239,10 @@ struct RacerStats {
     fp_pumps: u64,
     /// Node LPs re-solved cold after their warm start failed numerically ([`solve_node`]).
     node_retries: u64,
+    /// Child LPs the brancher solved to decide branchings (strong branching), and their simplex
+    /// iterations — the latter also counted in `lp_iters`.
+    sb_probes: u64,
+    sb_iters: u64,
 }
 
 impl RacerStats {
@@ -363,6 +367,8 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
         o.stats.heur_incumbents += h.stats.heur_incumbents;
         o.stats.fp_pumps += h.stats.fp_pumps;
         o.stats.node_retries += h.stats.node_retries;
+        o.stats.sb_probes += h.stats.sb_probes;
+        o.stats.sb_iters += h.stats.sb_iters;
         o.frontier += h.frontier;
         o.open_key = o.open_key.min(h.open_key);
     }
@@ -433,6 +439,8 @@ fn finish(mut shared: Shared<'_>, o: Outcome) -> MipSolution {
         fp_pumps: o.stats.fp_pumps,
         dive_solves: o.stats.dive_solves,
         node_retries: o.stats.node_retries,
+        sb_probes: o.stats.sb_probes,
+        sb_iters: o.stats.sb_iters,
         wall_secs: shared.elapsed(),
         stopped_by: None,
         level2_imports,
@@ -482,6 +490,9 @@ struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
     /// The persistent warm-start handle the node LPs are solved on ([`MipOptions::node_handle`]);
     /// `None` solves every node through the stateless entry.
     handle: Option<LpReopt>,
+    /// The handle a brancher solves its child LPs on ([`NodeView::handle`]); empty, and free,
+    /// until a brancher uses it.
+    sb_handle: LpReopt,
 
     tree: Tree,
     /// The picked-up node's warm start, unpacked into one buffer the racer reuses.
@@ -556,6 +567,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             lp_opts,
             node_opts,
             handle,
+            sb_handle: LpReopt::new(),
             dir: shared.dir(),
             rule: PruneRule::for_model(lp),
             tree: Tree::new(),
@@ -659,7 +671,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                     root
                 };
                 self.shared.set_root_basis(&root.var_status);
-                match self.process_solved(None, 0, &root) {
+                match self.process_solved(None, 0, &[], &root) {
                     Some(stop) => stop,
                     None => {
                         if R::ACTIVE {
@@ -970,7 +982,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                         f64::from(nstep.frac_dist),
                         (self.key(sol.objective) - nbound).max(0.0),
                     );
-                    if let Some(stop) = self.process_solved(Some(id), depth, &sol) {
+                    if let Some(stop) = self.process_solved(Some(id), depth, &trail, &sol) {
                         return stop;
                     }
                     // Periodic dive retry (opt-in): only while NO incumbent exists — the
@@ -1055,27 +1067,62 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         });
     }
 
-    /// Dispatch one OPTIMAL node LP: prune on bound, else incumbent-or-branch.
-    /// `Some(stop)` bubbles a budget stop discovered here; `None` = keep looping.
-    fn process_solved(&mut self, id: Option<NodeId>, depth: u32, sol: &Solution) -> Option<Stop> {
+    /// Dispatch one OPTIMAL node LP, solved under the bound changes `trail`: prune on bound,
+    /// else incumbent-or-branch. `Some(stop)` bubbles a budget stop discovered here; `None` =
+    /// keep looping.
+    fn process_solved(
+        &mut self,
+        id: Option<NodeId>,
+        depth: u32,
+        trail: &[(usize, f64, f64)],
+        sol: &Solution,
+    ) -> Option<Stop> {
         let bound_key = self.key(sol.objective);
         if bound_key >= self.cutoff_key {
             return None; // the node's own (tighter) bound is hopeless — prune, don't branch
         }
 
-        let Some((col, val)) = self.brancher.select(self.lp, &sol.x, self.opts.int_tol) else {
-            // Integral point. Verify against the ORIGINAL model before it may cut anything.
-            match incumbent::verify(self.lp, &sol.x, self.opts.int_tol, self.opts.feas_tol) {
-                Some(inc) => self.offer_incumbent(inc),
-                None => {
-                    self.stats.failed_verifications += 1;
-                    eprintln!(
-                        "einheit-mip: node LP claimed an integral point that FAILED \
-                         original-model verification (correctness alarm)"
-                    );
+        let branching = {
+            self.node_opts.time_limit = self.remaining().map(|r| r.max(0.0));
+            let solved = self.nodes.max(1) as f64;
+            let mut node = NodeView {
+                lp: self.relax(),
+                bounds: trail,
+                sol,
+                dir: self.dir,
+                cutoff_key: self.cutoff_key,
+                int_tol: self.opts.int_tol,
+                opts: &self.node_opts,
+                mean_lp_iters: (self.stats.lp_iters - self.stats.sb_iters) as f64 / solved,
+                handle: &mut self.sb_handle,
+                probes: 0,
+                probe_iters: 0,
+            };
+            let branching = self.brancher.branch(&mut node);
+            self.stats.sb_probes += node.probes;
+            self.stats.sb_iters += node.probe_iters;
+            self.stats.lp_iters += node.probe_iters;
+            branching
+        };
+        let (col, val, keep) = match branching {
+            Branching::On { col, val } => (col, val, None),
+            Branching::OneSide { col, val, keep } => (col, val, Some(keep)),
+            // Both children of a column are empty: nothing better than the incumbent lies here.
+            Branching::Prune => return None,
+            Branching::Integral => {
+                // Verify against the ORIGINAL model before it may cut anything.
+                match incumbent::verify(self.lp, &sol.x, self.opts.int_tol, self.opts.feas_tol) {
+                    Some(inc) => self.offer_incumbent(inc),
+                    None => {
+                        self.stats.failed_verifications += 1;
+                        eprintln!(
+                            "einheit-mip: node LP claimed an integral point that FAILED \
+                             original-model verification (correctness alarm)"
+                        );
+                    }
                 }
+                return None;
             }
-            return None;
         };
 
         // Branch col at val: children take the floor/ceil halves of its effective node domain.
@@ -1090,9 +1137,10 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         debug_assert!(ce > fl, "brancher returned a non-fractional value");
         let col32 = u32::try_from(col).expect("column index outgrew u32");
 
-        // An empty half is simply not created (its integer domain is empty — nothing to lose).
-        let down_ok = fl >= eff_lo;
-        let up_ok = ce <= eff_hi;
+        // An empty half is simply not created: its integer domain is empty, or the brancher proved
+        // it holds nothing better than the incumbent.
+        let down_ok = fl >= eff_lo && keep != Some(BranchDir::Up);
+        let up_ok = ce <= eff_hi && keep != Some(BranchDir::Down);
         // Plunge toward the rounding side of the fractional value (warm-start locality).
         let down_first = val - fl < 0.5;
 

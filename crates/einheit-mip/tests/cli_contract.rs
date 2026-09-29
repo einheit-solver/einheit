@@ -99,13 +99,21 @@ fn raw(args: &[&str]) -> (bool, String) {
 ///    itself and report a beautiful 1.00×.
 #[test]
 fn brancher_flag_survives_intact() {
-    // (1) both documented values accepted, both correct.
+    // (1) every documented value accepted, each correct; only reliability solves child LPs to
+    // decide (its root is fractional, so it strong-branches there).
     let mf = run(&["--brancher", "most-fractional", "--stats"]);
     let pc = run(&["--brancher", "pseudocost", "--stats"]);
-    for (name, kv) in [("most-fractional", &mf), ("pseudocost", &pc)] {
+    let rel = run(&["--brancher", "reliability", "--stats"]);
+    for (name, kv) in [
+        ("most-fractional", &mf),
+        ("pseudocost", &pc),
+        ("reliability", &rel),
+    ] {
         assert_eq!(kv["status"], "optimal", "{name} did not prove optimality");
         let obj: f64 = kv["objective"].parse().unwrap();
         assert!((obj - (-3.0)).abs() < 1e-9, "{name}: objective = {obj}");
+        let probes: u64 = kv["stats.sb_probes"].parse().unwrap();
+        assert_eq!(probes > 0, name == "reliability", "{name}: {probes} probes");
     }
 
     // (2) the flag is genuinely parsed — a bad value is a loud failure, not a swallowed argument.
