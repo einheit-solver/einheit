@@ -265,6 +265,11 @@ struct RacerStats {
     /// Candidates the node LP called integral that FAILED original-model re-verification —
     /// zero on a healthy solve; a nonzero count is a correctness alarm, reported not swallowed.
     failed_verifications: u64,
+    /// Nodes whose point failed verification with every integer column fixed, again after a cold
+    /// re-solve, and the least bound key among them: their subtrees were not searched, so the
+    /// search can prove nothing while one is outstanding.
+    unresolved_nodes: u64,
+    unresolved_key: Option<f64>,
     /// Incumbents installed by a primal heuristic — the lever's non-vacuity observable.
     heur_incumbents: u64,
     /// Feasibility-pump LP re-solves.
@@ -396,6 +401,11 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
         o.stats.lp_refactorizes += h.stats.lp_refactorizes;
         o.stats.dive_solves += h.stats.dive_solves;
         o.stats.failed_verifications += h.stats.failed_verifications;
+        o.stats.unresolved_nodes += h.stats.unresolved_nodes;
+        o.stats.unresolved_key = match (o.stats.unresolved_key, h.stats.unresolved_key) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         o.stats.heur_incumbents += h.stats.heur_incumbents;
         o.stats.fp_pumps += h.stats.fp_pumps;
         o.stats.node_retries += h.stats.node_retries;
@@ -426,8 +436,20 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
 }
 
 /// Assemble the result from a search's outcome and its shared state.
-fn finish(mut shared: Shared<'_>, o: Outcome) -> MipSolution {
+fn finish(mut shared: Shared<'_>, mut o: Outcome) -> MipSolution {
     let pump = shared.pump.take();
+    // An unresolved node's subtree was never searched: no proof holds while one is outstanding,
+    // and its bound belongs in the dual bound.
+    if let Some(key) = o.stats.unresolved_key {
+        match o.status {
+            MipStatus::Optimal | MipStatus::Infeasible => {
+                o.status = MipStatus::Unknown;
+                o.dual_key = key.min(shared.incumbent_key());
+            }
+            _ if o.dual_key.is_nan() => {}
+            _ => o.dual_key = o.dual_key.min(key),
+        }
+    }
     if o.stats.failed_verifications > 0 {
         eprintln!(
             "einheit-mip: {} incumbent candidate(s) failed re-verification",
@@ -471,6 +493,7 @@ fn finish(mut shared: Shared<'_>, o: Outcome) -> MipSolution {
         fp_pumps: o.stats.fp_pumps,
         dive_solves: o.stats.dive_solves,
         node_retries: o.stats.node_retries,
+        unresolved_nodes: o.stats.unresolved_nodes,
         sb_probes: o.stats.sb_probes,
         sb_iters: o.stats.sb_iters,
         wall_secs: shared.elapsed(),
@@ -1156,12 +1179,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                         match unverified_split(self.lp, trail, &sol.x) {
                             Some((col, val)) => (col, val, None),
                             None => {
-                                eprintln!(
-                                    "einheit-mip: node LP claimed an integral point that FAILED \
-                                     original-model verification with every integer column fixed \
-                                     (correctness alarm) — stopping without a claim"
-                                );
-                                return Some(Stop::Unknown);
+                                self.resolve_fixed(trail, sol);
+                                return None;
                             }
                         }
                     }
@@ -1230,6 +1249,49 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             (false, false) => {}
         }
         None
+    }
+
+    /// A node whose LP point fails the original-model check with every integer column fixed in
+    /// its box (`trail`): nothing is left to split, so the LP answer itself is inaccurate. The node
+    /// is re-solved cold — a fresh factorization with its bounds applied, the numerical-retry path
+    /// — and that point verified; with every integer column fixed it is the subtree's optimum, so
+    /// a verified point closes the node soundly, as an infeasible cold LP or a bound past the
+    /// cutoff does. A point that still fails leaves the node **unresolved**: counted, its bound
+    /// kept, and the search no longer able to claim a proof ([`finish`]).
+    fn resolve_fixed(&mut self, trail: &[(usize, f64, f64)], sol: &Solution) {
+        let mut node = self.relax().clone();
+        for &(col, lo, hi) in trail {
+            node.col_lower[col] = lo;
+            node.col_upper[col] = hi;
+        }
+        let mut opts = self.lp_opts.clone();
+        opts.time_limit = self.remaining().map(|r| r.max(0.0));
+        let cold = solve(&node, &opts);
+        self.stats.add_lp(&cold);
+        self.stats.node_retries += 1;
+        let key = match cold.status {
+            Status::Infeasible => return,
+            Status::Optimal => {
+                if let Some(inc) =
+                    incumbent::verify(self.lp, &cold.x, self.opts.int_tol, self.opts.feas_tol)
+                {
+                    self.offer_incumbent(inc);
+                    return;
+                }
+                self.key(cold.objective)
+            }
+            _ => self.key(sol.objective),
+        };
+        if key >= self.cutoff_key {
+            return;
+        }
+        self.stats.unresolved_nodes += 1;
+        self.stats.unresolved_key = Some(self.stats.unresolved_key.map_or(key, |k| k.min(key)));
+        eprintln!(
+            "einheit-mip: a node's LP point FAILED original-model verification with every integer \
+             column fixed, again after a cold re-solve (correctness alarm) — the node is \
+             unresolved and the search will not claim a proof"
+        );
     }
 
     /// Offer a VERIFIED candidate to the shared incumbent; if it wins, tighten this racer's
@@ -1491,7 +1553,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_verification_with_every_integer_column_fixed_stops_without_a_claim() {
+    fn a_fixed_node_whose_point_fails_verification_is_re_solved_cold() {
         let (lp, sol) = linked_with_an_unverifiable_point();
         let opts = MipOptions {
             racers: 1,
@@ -1500,10 +1562,48 @@ mod tests {
         let shared = Shared::new(&lp, &opts, 1.0, 1, MemoryWatch::none());
         let mut quiet = Silent;
         let mut racer = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut quiet);
-        // y fixed at 0 in the node's box: nothing is left to split.
-        let got = racer.process_solved(None, 0, &[(1, 0.0, 0.0)], &sol);
-        assert!(matches!(got, Some(Stop::Unknown)));
+        // y fixed at 0 in the node's box: nothing is left to split. The cold re-solve finds
+        // x = 0, which verifies and is the subtree's optimum.
+        assert!(
+            racer
+                .process_solved(None, 0, &[(1, 0.0, 0.0)], &sol)
+                .is_none()
+        );
         assert_eq!(racer.stats.failed_verifications, 1);
+        assert_eq!(racer.stats.node_retries, 1);
+        assert_eq!(racer.stats.unresolved_nodes, 0);
+        assert_eq!(shared.incumbent_objective(), Some(0.0));
+        assert_eq!(
+            usize::from(racer.plunge.is_some()) + racer.tree.open_len(),
+            0
+        );
+    }
+
+    #[test]
+    fn a_node_the_check_never_accepts_keeps_the_search_from_claiming_optimal() {
+        // Maximize x + y over x, y ∈ {0, 1} with 0.1x + 0.2y ≤ 0.3. In f64 the activity at
+        // (1, 1) is 0.30000000000000004: the LP accepts it within its tolerance, and the check,
+        // made exact here (`feas_tol = 0`), never does — not at the node, not after the cold
+        // re-solve. That node stays unresolved: the search finds 1 and may not call it optimal,
+        // and its bound, 2, stays in the dual bound.
+        let mut b = LpBuilder::new();
+        b.sense(Sense::Maximize);
+        let x = b.add_var("x", 1.0, 0.0, 1.0);
+        let y = b.add_var("y", 1.0, 0.0, 1.0);
+        b.add_constraint("r", &[(x, 0.1), (y, 0.2)], f64::NEG_INFINITY, 0.3);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 2];
+        // An exact check: the premise needs it (the default tolerance accepts the point).
+        let opts = MipOptions {
+            racers: 1,
+            feas_tol: 0.0,
+            ..MipOptions::default()
+        };
+        let got = crate::solve_mip_with(&lp, &opts, MostFractional);
+        assert_eq!(got.status, MipStatus::Unknown);
+        assert_eq!(got.unresolved_nodes, 1);
+        assert_eq!(got.objective, 1.0);
+        assert_eq!(got.dual_bound, 2.0);
     }
 
     /// A 40-item, 4-constraint 0/1 multi-knapsack with pseudo-random weights: enough tree that a

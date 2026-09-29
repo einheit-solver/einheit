@@ -16,6 +16,7 @@
 //! stats.dive_solves=0 # --stats: LP solves spent by the rounding dive (; 0 = off/idle)
 //! stats.dual_bound=-8.0     # --stats: proven global bound (model sense)
 //! stats.node_retries=0      # --stats: node LPs re-solved cold after a numerical failure
+//! stats.unresolved_nodes=0  # --stats: nodes left unverifiable after a cold re-solve (no proof)
 //! stats.sb_probes=0         # --stats: child LPs strong branching solved (0 unless reliability)
 //! stats.sb_iters=0          # --stats: their simplex iterations (also in stats.lp_iters)
 //! stats.pseudocost_table=racer # --stats: racer (one table per racer) or fleet (one shared)
@@ -449,6 +450,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
         println!("stats.heur_incumbents={}", sol.heur_incumbents);
         println!("stats.fp_pumps={}", sol.fp_pumps);
         println!("stats.node_retries={}", sol.node_retries);
+        println!("stats.unresolved_nodes={}", sol.unresolved_nodes);
         println!("stats.sb_probes={}", sol.sb_probes);
         println!("stats.sb_iters={}", sol.sb_iters);
         println!(

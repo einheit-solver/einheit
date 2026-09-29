@@ -287,6 +287,11 @@ pub struct MipSolution {
     /// Node LPs re-solved cold because their warm start failed numerically (a singular basis, or
     /// a point the final audit rejected) — [`driver::solve_node`]. Zero on a healthy solve.
     pub node_retries: u64,
+    /// Nodes left unresolved: their LP point failed the original-model check with every integer
+    /// column fixed, again after a cold re-solve. Zero on a healthy solve; while one is
+    /// outstanding the status is never [`MipStatus::Optimal`] or [`MipStatus::Infeasible`] (their
+    /// subtrees were not searched), and their bound is in [`dual_bound`](Self::dual_bound).
+    pub unresolved_nodes: u64,
     /// Child LPs the brancher solved to decide branchings — strong branching under
     /// [`Reliability`]; `0` for a rule that reads only the node's LP point.
     pub sb_probes: u64,
