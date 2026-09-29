@@ -32,6 +32,16 @@ impl Default for ManagerParams {
 /// hash order — Branch-and-bound search — how Einheit walks the branch-and-bound tree on the racing fabric.'s determinism contract).
 #[must_use]
 pub fn select(candidates: Vec<Cut>, x_star: &[f64], params: &ManagerParams) -> Vec<Cut> {
+    select_indices(&candidates, x_star, params)
+        .into_iter()
+        .map(|i| candidates[i].clone())
+        .collect()
+}
+
+/// [`select`], returning the accepted candidates' indices in acceptance order — for a caller
+/// that tracks where each candidate came from.
+#[must_use]
+pub fn select_indices(candidates: &[Cut], x_star: &[f64], params: &ManagerParams) -> Vec<usize> {
     let mut ranked: Vec<(f64, usize)> = candidates
         .iter()
         .enumerate()
@@ -43,7 +53,7 @@ pub fn select(candidates: Vec<Cut>, x_star: &[f64], params: &ManagerParams) -> V
     // Highest efficacy first; equal efficacies keep input order (stable + reversed key).
     ranked.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
 
-    let mut accepted: Vec<Cut> = Vec::new();
+    let mut accepted: Vec<usize> = Vec::new();
     for (_, i) in ranked {
         if accepted.len() >= params.max_per_round {
             break;
@@ -51,9 +61,9 @@ pub fn select(candidates: Vec<Cut>, x_star: &[f64], params: &ManagerParams) -> V
         let cand = &candidates[i];
         let parallel = accepted
             .iter()
-            .any(|a| cosine(a, cand).abs() > params.max_parallelism);
+            .any(|&a| cosine(&candidates[a], cand).abs() > params.max_parallelism);
         if !parallel {
-            accepted.push(cand.clone());
+            accepted.push(i);
         }
     }
     accepted

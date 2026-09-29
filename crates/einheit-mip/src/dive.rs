@@ -111,6 +111,9 @@ fn variable_locks(lp: &Lp) -> (Vec<u32>, Vec<u32>) {
 
 /// Run one bounded rounding dive from a solved fractional point.
 ///
+/// * `relax` — the relaxation the dive's LPs solve (the original model, or the original model
+///   plus the frozen root cut pool); `basis` is a statement over it.
+/// * `lp` — the original model: locks, integrality, and the verification of the end point.
 /// * `base_trail` — the node's root→node bound deltas (empty at the root); the dive's fixings are
 ///   appended after it so the replayed LP is exactly the node's subproblem plus the fixings.
 /// * `basis` / `start_x` — the entry point's optimal basis and primal point (warm-start locality:
@@ -119,6 +122,7 @@ fn variable_locks(lp: &Lp) -> (Vec<u32>, Vec<u32>) {
 ///   it, and an expired budget ends the dive (never a panic — clamped at 0 like the node loop).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn rounding_dive(
+    relax: &Lp,
     lp: &Lp,
     lp_opts: &Options,
     base_trail: &[(usize, f64, f64)],
@@ -193,7 +197,7 @@ pub(crate) fn rounding_dive(
             let sol = {
                 let mut o = lp_opts.clone();
                 o.time_limit = left;
-                reoptimize(lp, &warm, &o)
+                reoptimize(relax, &warm, &o)
             };
             out.lp_solves += 1;
             out.lp_iters += sol.iters;

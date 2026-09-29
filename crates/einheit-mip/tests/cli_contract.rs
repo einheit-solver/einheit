@@ -334,6 +334,32 @@ fn racers_flag_takes_a_count_or_auto() {
     }
 }
 
+/// `--root-cuts` reaches the solver: on the tiny instance the c-MIR cut `x + y ≤ 1` (divisor 4 on
+/// the complemented capacity row) closes the root to the optimum, and `--stats` reports the loop.
+/// Without the flag the loop does not run and the two root bounds agree.
+#[test]
+fn root_cuts_flag_runs_the_loop_and_reports_it() {
+    let on = run(&["--root-cuts", "--racers", "1", "--stats"]);
+    assert_eq!(on["status"], "optimal");
+    let obj: f64 = on["objective"].parse().unwrap();
+    assert!((obj - (-3.0)).abs() < 1e-9, "objective = {obj}");
+    let lp_bound: f64 = on["stats.root_lp_bound"].parse().unwrap();
+    let cut_bound: f64 = on["stats.root_cut_bound"].parse().unwrap();
+    assert!((lp_bound - (-4.5)).abs() < 1e-9, "root LP bound {lp_bound}");
+    assert!(
+        (cut_bound - (-3.0)).abs() < 1e-9,
+        "root cut bound {cut_bound}"
+    );
+    assert!(on["stats.root_cuts"].parse::<u64>().unwrap() >= 1);
+    assert!(on["stats.root_cut_rounds"].parse::<u32>().unwrap() >= 1);
+    assert_eq!(on["stats.nodes"], "1", "the closed root needs no branching");
+
+    let off = run(&["--racers", "1", "--stats"]);
+    assert_eq!(off["stats.root_cut_rounds"], "0");
+    assert_eq!(off["stats.root_cuts"], "0");
+    assert_eq!(off["stats.root_lp_bound"], off["stats.root_cut_bound"]);
+}
+
 /// `--memory-limit` reaches the search, and a search at its limit stops with the `memlimit` token
 /// and its stats rather than failing an allocation.
 #[test]

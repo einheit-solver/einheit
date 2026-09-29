@@ -14,8 +14,9 @@
 //!   seams (ADR 0002 (Pluggable strategies), static dispatch), carry defaults only.
 //! * **Never-over-prune** ([`prune`]): the one invariant. We may fail to prune (extra work) but
 //!   never cut the subtree holding the true optimum beyond the documented tolerance band.
-//! * No cuts in the tree, no conflict analysis — each is a later, measurement-pulled
-//!   ingredient (2026-07-10-einheit-mip-build-plan (einheit-mip build plan)).
+//! * Cuts only at the root, and only behind [`MipOptions::root_cuts`] (default off): no
+//!   in-tree separation, no conflict analysis — each is a later, measurement-pulled ingredient
+//!   (2026-07-10-einheit-mip-build-plan (einheit-mip build plan)).
 
 /// The `einheit-mip` command line. A development entry point: this crate is `publish = false`
 /// while the MILP engine is early, and it owns its own binary rather than living in the `einheit`
@@ -146,6 +147,13 @@ pub struct MipOptions {
     /// pruning can start before the tree happens to bottom out integral on its own. Candidates go
     /// through the same original-model verification as any leaf.
     pub dive: bool,
+    /// Run the **root separation loop** ([`cuts::root`]) after the root LP is optimal and before
+    /// branching: separate globally valid cuts at the root point, append the selected ones, and
+    /// re-solve warm, until a round adds nothing, the bound stops moving, or the round cap binds.
+    /// The tree then solves the original model plus the frozen pool's rows (ADR 0056 (the node LP view is (original model + global cut pool by reference))),
+    /// while incumbents are still verified against the original model alone. Default **off**
+    /// (lever-promotion protocol: default-off until the ship-gate says otherwise).
+    pub root_cuts: bool,
     /// Node-LP options. `driver` is forced to [`Driver::Dual`] and `presolve` to
     /// [`PresolveMode::Off`] by the driver (the v1 contract; see the crate docs). Its `callbacks`
     /// are cleared for node LPs: the search reports through [`callbacks`](Self::callbacks).
@@ -181,6 +189,7 @@ impl Default for MipOptions {
             int_tol: 1e-6,
             feas_tol: 1e-6,
             dive: false,
+            root_cuts: false,
             lp: Options {
                 driver: Driver::Dual,
                 presolve: PresolveMode::Off,
@@ -206,6 +215,7 @@ impl std::fmt::Debug for MipOptions {
             .field("int_tol", &self.int_tol)
             .field("feas_tol", &self.feas_tol)
             .field("dive", &self.dive)
+            .field("root_cuts", &self.root_cuts)
             .field("lp", &self.lp)
             .field("callbacks", &self.callbacks)
             .field("heuristics", &heuristics)
@@ -271,6 +281,20 @@ pub struct MipSolution {
     pub racers: usize,
     /// Open nodes one racer handed to another.
     pub donations: u64,
+    /// The root LP's objective before any cut (model sense); `NaN` when the root LP did not
+    /// conclude optimal.
+    pub root_lp_bound: f64,
+    /// The root LP's objective on the relaxation the tree solved — after the root cut loop when
+    /// [`MipOptions::root_cuts`] is on, else equal to [`root_lp_bound`](Self::root_lp_bound).
+    pub root_cut_bound: f64,
+    /// Rounds of the root cut loop whose cuts were kept; `0` when it is off.
+    pub root_cut_rounds: u32,
+    /// Cuts in the frozen pool the tree solved against (rows appended to the original model).
+    pub root_cuts: u64,
+    /// Of [`root_cuts`](Self::root_cuts), how many are GMI cuts (the rest are c-MIR).
+    pub root_cuts_gmi: u64,
+    /// Wall seconds the root cut loop took.
+    pub root_cut_secs: f64,
     /// The memory limit the search ran under, in bytes: the smaller of its address-space and
     /// resident budgets ([`MipOptions::memory_limit`]). `None` when no limit was known.
     pub memory_limit: Option<u64>,

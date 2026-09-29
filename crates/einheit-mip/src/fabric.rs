@@ -124,6 +124,11 @@ pub(crate) struct Shared<'a> {
     /// holds none. Node LPs differ from the root only in column bounds, so it stays dual feasible
     /// at every node.
     root_basis: OnceLock<Box<[BasisStatus]>>,
+    /// The relaxation every node solves when the root cut loop kept cuts: the original model
+    /// with the frozen pool's rows appended, published once by the lead before any node is
+    /// donated and read by shared reference (ADR 0056 (the node LP view is (original model + global cut pool by reference))). Unset, nodes solve the original
+    /// model.
+    relaxation: OnceLock<Lp>,
     memory: MemoryWatch,
     /// Set once a reading reaches [`crate::memory::SOFT`] of the limit; never cleared. While set,
     /// newly stored children carry no basis.
@@ -163,9 +168,22 @@ impl<'a> Shared<'a> {
             donations: AtomicU64::new(0),
             halt: AtomicU8::new(0),
             root_basis: OnceLock::new(),
+            relaxation: OnceLock::new(),
             memory,
             memory_tight: AtomicBool::new(false),
         }
+    }
+
+    /// Publish the relaxation the nodes solve (the first call wins; the lead makes it once,
+    /// before the root basis over it is published).
+    pub(crate) fn set_relaxation(&self, lp: Lp) {
+        let _ = self.relaxation.set(lp);
+    }
+
+    /// The relaxation the nodes solve, when the root cut loop published one.
+    #[inline]
+    pub(crate) fn relaxation(&self) -> Option<&Lp> {
+        self.relaxation.get()
     }
 
     /// Publish the root LP's optimal basis (the first call wins; the lead makes it once).

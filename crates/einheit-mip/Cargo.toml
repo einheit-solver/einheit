@@ -44,6 +44,9 @@ einheit-plugin.workspace = true
 # Root-only, never on the per-node hot path; the same oracle backs tests/cut_validity.rs.
 num-rational = "0.4"
 num-traits = "0.2"
+# The integer half of the exact arithmetic: a GMI cut's per-nonzero sums are dyadic (every f64 is
+# m·2^e), so they accumulate as shifted integers with no gcd per operation (`cuts::mir::Dyadic`).
+num-bigint = "0.4"
 
 [lints]
 workspace = true

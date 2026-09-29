@@ -18,13 +18,20 @@
 //! stats.node_retries=0      # --stats: node LPs re-solved cold after a numerical failure
 //! stats.racers=1            # --stats: racers that ran
 //! stats.donations=0         # --stats: open nodes one racer handed to another
+//! stats.root_lp_bound=-9.5  # --stats: root LP objective before any cut (NaN: root not optimal)
+//! stats.root_cut_bound=-8.5 # --stats: root LP objective on the relaxation the tree solved
+//! stats.root_cut_rounds=2   # --stats: root cut-loop rounds whose cuts were kept (0 = off)
+//! stats.root_cuts=3         # --stats: cuts in the frozen pool (rows added to the model)
+//! stats.root_cuts_gmi=1     # --stats: of those, GMI cuts (the rest are c-MIR)
+//! stats.root_cut_secs=0.001 # --stats: wall seconds of the root cut loop
 //! stats.memory_limit_mib=7168 # --stats: the memory limit the search ran under (0 = none known)
 //! fp.obj_bits=13871086852301127680   # --stats: objective f64 bits, DECIMAL (LP-binary convention)
 //! sol.x1=1                  # --solution: one line per variable, NAME-keyed, ORIGINAL-model space
 //! ```
 //!
 //! Usage: `einheit-mip <instance.mps|instance.lp> [--time-limit SECS] [--node-limit N]
-//! [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--brancher most-fractional|pseudocost]
+//! [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--root-cuts]
+//! [--brancher most-fractional|pseudocost]
 //! [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] [--presolve on|off|default]
 //! [--output silent|familiar|fancy]`.
 //!
@@ -55,6 +62,12 @@
 //! - `--dive`: enable the inline rounding-dive primal heuristic (default OFF — the carry
 //!   is most-fractional B&B alone until the lever wins its gate). `stats.dive_solves` reports the
 //!   LP solves it spent — the non-vacuity observable.
+//! - `--root-cuts`: run the root separation loop before branching — single-row c-MIR cuts
+//!   (Marchand & Wolsey 2001) from the original rows and Gomory mixed-integer cuts (Gomory 1960)
+//!   from the optimal tableau, re-solved warm round by round — and solve the tree on the original
+//!   model plus the cuts it kept. Default off (lever-promotion
+//!   protocol). Every cut is derived in exact arithmetic and valid for every integer-feasible
+//!   point; incumbents are still verified on the original model. `stats.root_cut_*` report it.
 //! - `--dse-reopt-per-row-below M`: route the DSE recompute of node **re-solves** to the
 //!   per-row carry kernel when the model has fewer than `M` rows (the batched pass's fixed setup
 //!   never amortizes on tiny warm solves). Default OFF — the shipped batched default stands
@@ -141,6 +154,7 @@ fn mps_format_from_args(args: &[String]) -> Result<mps::MpsFormat, String> {
 /// binary, `--time-limit` and `--mip-gap`. Change it and the harness's probe changes with it.
 pub const USAGE: &str = "usage: einheit-mip <instance.mps|instance.lp> [--mps-format free|fixed|auto] \
 [--time-limit SECS] [--node-limit N] [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] \
+[--root-cuts] \
 [--brancher most-fractional|pseudocost] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] \
 [--presolve on|off|default] [--output silent|familiar|fancy]";
 
@@ -240,6 +254,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
             }
             "--heur-fp" => opts.heur_fp = true,
             "--dive" => opts.dive = true,
+            "--root-cuts" => opts.root_cuts = true,
             // narrow-reopt DSE routing: node re-solves below M rows take the per-row DSE
             // recompute kernel (default off — the shipped batched default stands everywhere).
             "--dse-reopt-per-row-below" => {
@@ -379,6 +394,12 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
         println!("stats.node_retries={}", sol.node_retries);
         println!("stats.racers={}", sol.racers);
         println!("stats.donations={}", sol.donations);
+        println!("stats.root_lp_bound={}", sol.root_lp_bound);
+        println!("stats.root_cut_bound={}", sol.root_cut_bound);
+        println!("stats.root_cut_rounds={}", sol.root_cut_rounds);
+        println!("stats.root_cuts={}", sol.root_cuts);
+        println!("stats.root_cuts_gmi={}", sol.root_cuts_gmi);
+        println!("stats.root_cut_secs={}", sol.root_cut_secs);
         println!(
             "stats.memory_limit_mib={}",
             sol.memory_limit.map_or(0, |b| b >> 20)

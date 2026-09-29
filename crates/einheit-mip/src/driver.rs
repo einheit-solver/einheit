@@ -12,6 +12,7 @@
 //! sense-branching on the hot path. Reported values are mapped back to the model's sense.
 
 use crate::brancher::{BranchDir, Brancher, MostFractional};
+use crate::cuts::{self, RootCutParams};
 use crate::dive;
 use crate::fabric::{Donated, Halt, Shared};
 use crate::fp;
@@ -28,6 +29,7 @@ use einheit_lp::{
     solve,
 };
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// Solve `lp` as a MIP with most-fractional branching — the stateless baseline (and the
 /// lever-gate oracle arm). The shipped CLI default is pseudocost since the flip.
@@ -209,6 +211,38 @@ impl RacerStats {
     }
 }
 
+/// What the root did: its LP bound before and after the cut loop, and the loop's work. Written
+/// once by the lead at the root — never on a per-node path.
+#[derive(Debug, Clone, Copy)]
+struct RootStats {
+    /// The root LP objective before any cut (model sense); `NaN` until the root concludes.
+    lp_bound: f64,
+    /// The root LP objective on the relaxation the tree solves (model sense).
+    cut_bound: f64,
+    cut_rounds: u32,
+    /// Cuts in the frozen pool, and how many of them are GMI cuts.
+    cuts: u64,
+    cuts_gmi: u64,
+    cut_secs: f64,
+}
+
+impl Default for RootStats {
+    fn default() -> Self {
+        RootStats {
+            lp_bound: f64::NAN,
+            cut_bound: f64::NAN,
+            cut_rounds: 0,
+            cuts: 0,
+            cuts_gmi: 0,
+            cut_secs: 0.0,
+        }
+    }
+}
+
+/// The share of the time limit the root cut loop may spend. Provisional — not fitted; the loop
+/// must leave the tree most of the budget.
+const ROOT_CUT_TIME_SHARE: f64 = 0.2;
+
 /// How a search ended, before the result is assembled from it and the shared state.
 struct Outcome {
     status: MipStatus,
@@ -216,6 +250,8 @@ struct Outcome {
     /// the bound).
     dual_key: f64,
     stats: RacerStats,
+    /// The root's bounds and cut-loop work (the lead's; a helper's is the default).
+    root: RootStats,
     /// Open nodes left, for the final snapshot.
     frontier: usize,
     /// The point to report instead of the incumbent: the model with no integer columns reports its
@@ -328,6 +364,12 @@ fn finish(mut shared: Shared<'_>, o: Outcome) -> MipSolution {
         level2_rejects,
         racers: shared.racers(),
         donations: shared.donations(),
+        root_lp_bound: o.root.lp_bound,
+        root_cut_bound: o.root.cut_bound,
+        root_cut_rounds: o.root.cut_rounds,
+        root_cuts: o.root.cuts,
+        root_cuts_gmi: o.root.cuts_gmi,
+        root_cut_secs: o.root.cut_secs,
         memory_limit: shared.memory_limit(),
     }
     .reported(pump, o.frontier);
@@ -375,6 +417,7 @@ struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
     /// The node count at which this racer next reads the process's memory.
     next_memory_check: u64,
     stats: RacerStats,
+    root: RootStats,
     /// When the last periodic snapshot went to the pump, seconds into the solve.
     last_snapshot: f64,
 }
@@ -429,8 +472,18 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             nodes: 0,
             next_memory_check: 0,
             stats: RacerStats::default(),
+            root: RootStats::default(),
             last_snapshot: 0.0,
         }
+    }
+
+    /// The relaxation a node solves: the original model plus the frozen root cut pool once the
+    /// lead has published it, else the original model. One atomic load; the reference outlives
+    /// the borrow of `self`, so a caller can hold it across mutations of the racer.
+    #[inline]
+    fn relax(&self) -> &'s Lp {
+        let shared: &'s Shared<'a> = self.shared;
+        shared.relaxation().unwrap_or(self.lp)
     }
 
     fn key(&self, v: f64) -> f64 {
@@ -457,6 +510,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             status,
             dual_key,
             stats: self.stats,
+            root: self.root,
             frontier: self.tree.open_len(),
             lp_point: None,
             stopped_by: None,
@@ -499,6 +553,13 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                     self.lp.num_cols() + self.lp.num_rows(),
                     "root solve returned no complete basis statement — cannot warm-start children"
                 );
+                self.root.lp_bound = root.objective;
+                self.root.cut_bound = root.objective;
+                let root = if self.opts.root_cuts {
+                    self.root_cut_loop(root)
+                } else {
+                    root
+                };
                 self.shared.set_root_basis(&root.var_status);
                 match self.process_solved(None, 0, &root) {
                     Some(stop) => stop,
@@ -532,6 +593,40 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             Status::IterationLimit => Stop::from_inconclusive(self.remaining()),
         };
         self.end_race(stop)
+    }
+
+    /// The root separation loop ([`cuts::root_cut_loop`]) from the optimal root solution `root`,
+    /// under at most [`ROOT_CUT_TIME_SHARE`] of the time limit. When it keeps cuts, the
+    /// relaxation (original model + the frozen pool's rows) is published for every racer and its
+    /// optimal root solution is returned in `root`'s place; otherwise `root` comes back as is.
+    fn root_cut_loop(&mut self, root: Solution) -> Solution {
+        let deadline = self.opts.time_limit.map(|t| {
+            let left = self.remaining().unwrap_or(t).max(0.0);
+            Instant::now() + Duration::from_secs_f64(left.min(t * ROOT_CUT_TIME_SHARE))
+        });
+        let run = cuts::root_cut_loop(
+            self.lp,
+            &root,
+            &self.lp_opts,
+            &RootCutParams::default(),
+            deadline,
+        );
+        self.stats.lp_iters += run.lp_iters;
+        self.stats.lp_dse_recomputes += run.lp_dse_recomputes;
+        self.stats.lp_dse_batched_recomputes += run.lp_dse_batched_recomputes;
+        self.root.cut_rounds = run.rounds;
+        self.root.cuts = run.pool.len() as u64;
+        self.root.cuts_gmi = run.pool_gmi;
+        self.root.cut_bound = run.bound_after;
+        self.root.cut_secs = run.secs;
+        match run.relaxation {
+            Some((relax, sol)) => {
+                debug_assert_eq!(sol.var_status.len(), relax.num_cols() + relax.num_rows());
+                self.shared.set_relaxation(relax);
+                sol
+            }
+            None => root,
+        }
     }
 
     /// Record why this racer stopped (the first reason any racer reaches ends them all) and hand
@@ -721,7 +816,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 // panics). A 0 s budget makes the node LP exit immediately as IterationLimit,
                 // which `Stop::from_inconclusive` reads as the timeout it is.
                 o.time_limit = self.remaining().map(|r| r.max(0.0));
-                let (sol, retried) = solve_node(self.lp, &warm, &o);
+                let (sol, retried) = solve_node(self.relax(), &warm, &o);
                 self.stats.node_retries += u64::from(retried);
                 sol
             };
@@ -981,6 +1076,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     /// Run one bounded rounding dive from a solved fractional point and account its work.
     fn try_dive(&mut self, base_trail: &[(usize, f64, f64)], basis: &[BasisStatus], x: &[f64]) {
         let out = dive::rounding_dive(
+            self.relax(),
             self.lp,
             &self.lp_opts,
             base_trail,
