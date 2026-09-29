@@ -12,8 +12,8 @@ use std::process::Command;
 
 use einheit_form::cbor::{self, Value};
 use einheit_form::{
-    ArtifactError, Data, Elem, Entry, FlatModel, FlattenError, Model, Selection, flatten,
-    flatten_with,
+    ArtifactError, Data, Elem, Entry, FlatModel, FlattenError, Model, Selection, ToLpError,
+    flatten, flatten_enforcing, flatten_with,
 };
 use einheit_lp::{Sense, VarType};
 use einheit_mip::{MipOptions, MipStatus, solve_mip};
@@ -71,6 +71,49 @@ struct Expected {
     optimum: f64,
     select: Selection,
     picks: Vec<(String, String)>,
+    /// What the consumer the frontend flattened for enforces natively.
+    enforces: Vec<String>,
+}
+
+impl Expected {
+    fn enforces(&self) -> Vec<&str> {
+        self.enforces.iter().map(String::as_str).collect()
+    }
+}
+
+fn row(r: &Value) -> einheit_form::Row {
+    let [name, coeffs, lo, hi] = r.as_array().expect("a row") else {
+        panic!("four fields")
+    };
+    einheit_form::Row {
+        name: text(name),
+        coeffs: pairs(coeffs),
+        lo: float(lo),
+        hi: float(hi),
+    }
+}
+
+/// Bitwise row equality: name, terms, and both sides.
+fn assert_same_row(got: &einheit_form::Row, want: &einheit_form::Row, fixture: &str) {
+    assert_eq!(got.name, want.name, "{fixture}");
+    assert_eq!(
+        got.coeffs.len(),
+        want.coeffs.len(),
+        "{fixture}: {}",
+        got.name
+    );
+    for (&(gc, gv), &(wc, wv)) in got.coeffs.iter().zip(&want.coeffs) {
+        assert!(
+            gc == wc && same_bits(gv, wv),
+            "{fixture}: {} coefficient",
+            got.name
+        );
+    }
+    assert!(
+        same_bits(got.lo, want.lo) && same_bits(got.hi, want.hi),
+        "{fixture}: {}",
+        got.name
+    );
 }
 
 /// The frontend's flat model, optimum, selection and picks from `expected.cbor`.
@@ -109,15 +152,26 @@ fn expected(dir: &Path) -> Expected {
         .and_then(Value::as_array)
         .expect("rows")
         .iter()
-        .map(|r| {
-            let [name, coeffs, lo, hi] = r.as_array().expect("a row") else {
-                panic!("four fields")
+        .map(row)
+        .collect();
+    let indicators = flat
+        .get("indicators")
+        .and_then(Value::as_array)
+        .expect("indicators")
+        .iter()
+        .map(|i| {
+            let [name, column, active, coeffs, lo, hi] = i.as_array().expect("an indicator") else {
+                panic!("six fields")
             };
-            einheit_form::Row {
-                name: text(name),
-                coeffs: pairs(coeffs),
-                lo: float(lo),
-                hi: float(hi),
+            einheit_form::Indicator {
+                column: index(column),
+                active: *active == Value::Bool(true),
+                row: row(&Value::Array(vec![
+                    name.clone(),
+                    coeffs.clone(),
+                    lo.clone(),
+                    hi.clone(),
+                ])),
             }
         })
         .collect();
@@ -131,7 +185,15 @@ fn expected(dir: &Path) -> Expected {
         },
         objective: pairs(flat.get("objective").expect("objective")),
         offset: float(flat.get("offset").expect("offset")),
+        indicators,
     };
+    let enforces = flat
+        .get("enforces")
+        .and_then(Value::as_array)
+        .expect("enforces")
+        .iter()
+        .map(text)
+        .collect();
     let select = flat
         .get("select")
         .and_then(Value::as_map)
@@ -156,6 +218,7 @@ fn expected(dir: &Path) -> Expected {
         optimum: float(flat.get("optimum").expect("optimum")),
         select,
         picks,
+        enforces,
     }
 }
 
@@ -181,7 +244,8 @@ fn every_fixture_flattens_exactly_as_the_frontend_did() {
     for dir in fixture_dirs() {
         let (model, data) = load(&dir);
         let expect = expected(&dir);
-        let flattened = flatten_with(&model, &data, &expect.select).expect("flattens");
+        let flattened =
+            flatten_enforcing(&model, &data, &expect.select, &expect.enforces()).expect("flattens");
         let (flat, want) = (flattened.flat, expect.flat);
         let name = dir.display();
         assert_eq!(flattened.picks, expect.picks, "{name}: the picks");
@@ -199,21 +263,23 @@ fn every_fixture_flattens_exactly_as_the_frontend_did() {
                 "{name}"
             );
         }
+        let fixture = name.to_string();
         assert_eq!(flat.rows.len(), want.rows.len(), "{name}: row count");
         for (got, want) in flat.rows.iter().zip(&want.rows) {
-            assert_eq!(got.name, want.name, "{name}");
-            assert_eq!(got.coeffs.len(), want.coeffs.len(), "{name}: {}", got.name);
-            for (&(gc, gv), &(wc, wv)) in got.coeffs.iter().zip(&want.coeffs) {
-                assert!(
-                    gc == wc && same_bits(gv, wv),
-                    "{name}: {} coefficient",
-                    got.name
-                );
-            }
-            assert!(
-                same_bits(got.lo, want.lo) && same_bits(got.hi, want.hi),
+            assert_same_row(got, want, &fixture);
+        }
+        assert_eq!(
+            flat.indicators.len(),
+            want.indicators.len(),
+            "{name}: indicator count"
+        );
+        for (got, want) in flat.indicators.iter().zip(&want.indicators) {
+            assert_eq!(
+                (got.column, got.active),
+                (want.column, want.active),
                 "{name}"
             );
+            assert_same_row(&got.row, &want.row, &fixture);
         }
         assert_eq!(flat.sense, want.sense, "{name}");
         assert_eq!(flat.objective.len(), want.objective.len(), "{name}");
@@ -229,10 +295,20 @@ fn every_fixture_solves_to_its_independent_optimum() {
     for dir in fixture_dirs() {
         let (model, data) = load(&dir);
         let expect = expected(&dir);
-        let flat = flatten_with(&model, &data, &expect.select)
+        let flat = flatten_enforcing(&model, &data, &expect.select, &expect.enforces())
             .expect("flattens")
             .flat;
         let optimum = expect.optimum;
+        if !flat.indicators.is_empty() {
+            // einheit-mip does not enforce indicators: the model must be refused, not solved
+            // without them. The frontend's exact solver checked this optimum.
+            assert!(
+                matches!(flat.to_lp("fixture"), Err(ToLpError::Indicators(_))),
+                "{}",
+                dir.display()
+            );
+            continue;
+        }
         let lp = flat.to_lp("fixture").expect("builds");
         let solution = solve_mip(&lp, &MipOptions::default());
         let name = dir.display();
@@ -425,6 +501,48 @@ fn the_command_line_solves_a_flat_file() {
         stdout.contains(&format!("\"objective\": {optimum:?}")),
         "{stdout}"
     );
+}
+
+#[test]
+fn a_consumer_that_enforces_no_indicator_refuses_the_native_formulation() {
+    // The implications' rows have no bound: big-M is not eligible, and the native formulation
+    // is only for a consumer that enforces indicators.
+    let (model, data) = load(&dir_named("implication-native"));
+    let Err(FlattenError::Selection(message)) = flatten_with(&model, &data, &Selection::new())
+    else {
+        panic!("a consumer enforcing nothing has no formulation of imp")
+    };
+    assert!(
+        message.contains("native needs indicator constraints"),
+        "{message}"
+    );
+    let native = Selection::from([("imp".to_owned(), "native".to_owned())]);
+    let Err(FlattenError::Selection(message)) = flatten_with(&model, &data, &native) else {
+        panic!("picking the native formulation by name is refused too")
+    };
+    assert!(message.contains("cannot enforce"), "{message}");
+    let flat = flatten_enforcing(&model, &data, &Selection::new(), &["indicator"])
+        .expect("a consumer enforcing indicators realizes both")
+        .flat;
+    assert_eq!(
+        flat.indicators
+            .iter()
+            .map(|i| (flat.columns[i.column as usize].name.as_str(), i.active))
+            .collect::<Vec<_>>(),
+        [("b", true), ("c", true)]
+    );
+}
+
+#[test]
+fn the_command_line_refuses_a_flat_file_with_indicators() {
+    let output = Command::new(env!("CARGO_BIN_EXE_einheit-form"))
+        .arg("solve-flat")
+        .arg(dir_named("implication-native").join("flat.efl"))
+        .output()
+        .expect("runs");
+    assert!(!output.status.success(), "{output:?}");
+    let stderr = String::from_utf8(output.stderr).expect("utf-8");
+    assert!(stderr.contains("indicator constraints"), "{stderr}");
 }
 
 #[test]

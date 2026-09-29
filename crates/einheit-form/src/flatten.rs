@@ -8,6 +8,9 @@
 //! - **rows**: the constraint roots in order, a family's rows in its domain's member order, each
 //!   `lo ≤ Σ coef·x ≤ hi` with coefficients sorted by column, exact zeros dropped, `-0.0` written
 //!   `0.0`. A row whose terms all cancel is kept;
+//! - **indicators**: a constraint whose body is an `Indicator` is `x[col] = active ⇒ row`, named
+//!   and ordered as rows are. Its condition is a binary column (`active` true) or one minus one
+//!   (`active` false); the constant 1 makes it an ordinary row, the constant 0 drops it;
 //! - **member order**: a leaf keeps its data order, a product nests its factors left to right, a
 //!   union keeps first occurrences, a filter and an intersection keep the order they restrict;
 //! - **arithmetic**: a coefficient is accumulated in walk order, a division `a / b` is computed as
@@ -17,7 +20,8 @@
 //! With structures, a **selection** first picks one formulation per attached instance — the
 //! caller's pick where given; else the first eligible formulation whose `when=` predicates hold;
 //! else the `default` if eligible; else the first eligible one. A formulation is eligible when
-//! every optional input it reads is present and it needs no lazy cuts, and a declared relaxation
+//! every optional input it reads is present, it needs no lazy cuts, and the consumer enforces the
+//! indicators it states ([`flatten_enforcing`]), and a declared relaxation
 //! (`relaxes`) never is: it bounds the structure, so it is flattened only when asked for, and
 //! [`Flattened::relaxed`] says so. Only what the picks leave is flattened: every plain statement,
 //! each instance's ports, and the picked formulation's statements, recursively. An unpicked
@@ -108,6 +112,41 @@ pub struct Row {
     pub hi: f64,
 }
 
+/// `x[column] = active ⇒ row`: a row that holds only where a binary column takes its active
+/// value. A solver enforces it natively; without a bound it has no linear form.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Indicator {
+    /// The binary column that switches the row.
+    pub column: u32,
+    /// `true`: the row holds where the column is 1; `false`: where it is 0.
+    pub active: bool,
+    /// The row it switches.
+    pub row: Row,
+}
+
+/// Why a flat model does not become an einheit [`Lp`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum ToLpError {
+    /// The builder refused the model (a crossed variable box, say).
+    Build(BuildError),
+    /// The model states indicators, which an [`Lp`] cannot hold and einheit-mip does not enforce.
+    Indicators(usize),
+}
+
+impl fmt::Display for ToLpError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ToLpError::Build(e) => write!(f, "{e}"),
+            ToLpError::Indicators(n) => write!(
+                f,
+                "the model states {n} indicator constraints, which einheit-mip does not enforce"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for ToLpError {}
+
 /// A bound, fully expanded model.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FlatModel {
@@ -121,14 +160,20 @@ pub struct FlatModel {
     pub objective: Vec<(u32, f64)>,
     /// The objective's constant term.
     pub offset: f64,
+    /// The indicators, in statement order.
+    pub indicators: Vec<Indicator>,
 }
 
 impl FlatModel {
     /// The flat model as an einheit [`Lp`], integrality included.
     ///
     /// # Errors
-    /// [`BuildError`] when a declared variable box is crossed (`lb > ub`).
-    pub fn to_lp(&self, name: &str) -> Result<Lp, BuildError> {
+    /// [`ToLpError::Build`] when a declared variable box is crossed (`lb > ub`), and
+    /// [`ToLpError::Indicators`] when the model states an indicator, which an [`Lp`] cannot hold.
+    pub fn to_lp(&self, name: &str) -> Result<Lp, ToLpError> {
+        if !self.indicators.is_empty() {
+            return Err(ToLpError::Indicators(self.indicators.len()));
+        }
         let mut builder = LpBuilder::new().named(name);
         builder.sense(self.sense).objective_offset(self.offset);
         let mut objective = vec![0.0; self.columns.len()];
@@ -147,7 +192,7 @@ impl FlatModel {
             coeffs.extend(row.coeffs.iter().map(|&(col, v)| (refs[col as usize], v)));
             builder.add_constraint(row.name.clone(), &coeffs, row.lo, row.hi);
         }
-        let mut lp = builder.build()?;
+        let mut lp = builder.build().map_err(ToLpError::Build)?;
         lp.col_type = self.columns.iter().map(|c| c.vtype).collect();
         Ok(lp)
     }
@@ -188,7 +233,8 @@ pub fn flatten(model: &Model, data: &Data) -> Result<FlatModel, FlattenError> {
     flatten_with(model, data, &Selection::new()).map(|f| f.flat)
 }
 
-/// Flatten `model` against `data` with the formulations `select` picks.
+/// Flatten `model` against `data` with the formulations `select` picks, for a consumer that
+/// enforces no indicator.
 ///
 /// # Errors
 /// As [`flatten`], and [`FlattenError::Selection`] when `select` names an instance or a
@@ -197,6 +243,21 @@ pub fn flatten_with(
     model: &Model,
     data: &Data,
     select: &Selection,
+) -> Result<Flattened, FlattenError> {
+    flatten_enforcing(model, data, select, &[])
+}
+
+/// Flatten `model` against `data` with the formulations `select` picks, for a consumer that
+/// enforces the constraint kinds `enforces` names natively (`"indicator"`): a formulation stating
+/// one it does not is never picked.
+///
+/// # Errors
+/// As [`flatten_with`].
+pub fn flatten_enforcing(
+    model: &Model,
+    data: &Data,
+    select: &Selection,
+    enforces: &[&str],
 ) -> Result<Flattened, FlattenError> {
     if data.model != model.fingerprint() {
         return Err(FlattenError::ForeignData {
@@ -218,6 +279,7 @@ pub fn flatten_with(
         select,
         &mut |p| ev.truth(p, &mut Vec::new()),
         &present,
+        enforces.contains(&"indicator"),
     )?;
     let mut roots = resolved.statements.clone();
     roots.extend(&resolved.ports);
@@ -225,7 +287,7 @@ pub fn flatten_with(
     let order = model.reachable(&roots);
     ev.check(data, &order)?;
     let columns = ev.build_columns(&order)?;
-    let (rows, sense, objective) = ev.emit(&resolved.statements)?;
+    let (rows, indicators, sense, objective) = ev.emit(&resolved.statements, &columns)?;
     let (coeffs, offset) = match objective {
         Some(Scalar::Lin(form)) => (sorted_terms(&form.terms), form.constant),
         Some(Scalar::Num(v)) => (Vec::new(), v),
@@ -237,6 +299,7 @@ pub fn flatten_with(
         sense,
         objective: coeffs,
         offset: offset + 0.0,
+        indicators,
     };
     ev.check_cost_ports(&resolved.ports, &flat)?;
     Ok(Flattened {
@@ -272,6 +335,18 @@ struct Parts {
     statements: Vec<u32>,
     predicates: Vec<u32>,
     lazies: Vec<u32>,
+    /// Whether a statement is an indicator, which only a consumer enforcing them runs.
+    indicators: bool,
+}
+
+/// Whether `statement` (a constraint or a family) has an indicator as its body.
+fn states_indicator(model: &Model, statement: u32) -> bool {
+    let body = match model.node(statement).kind {
+        Kind::Constraint => model.children(statement).first(),
+        Kind::ConstraintFam => model.children(statement).get(1),
+        _ => None,
+    };
+    body.is_some_and(|&b| model.node(b).kind == Kind::Indicator)
 }
 
 /// The optional `ParamDecl`s `statements` read — not through a nested `StructAttach`, whose own
@@ -301,11 +376,13 @@ fn parts(model: &Model, formulation: u32) -> Parts {
         statements: Vec::new(),
         predicates: Vec::new(),
         lazies: Vec::new(),
+        indicators: false,
     };
     for &child in model.children(formulation) {
         match model.node(child).kind {
             Kind::Constraint | Kind::ConstraintFam | Kind::StructAttach => {
                 split.statements.push(child);
+                split.indicators |= states_indicator(model, child);
             }
             Kind::Rel => split.predicates.push(child),
             Kind::AlgorithmRef => split.lazies.push(child),
@@ -326,19 +403,21 @@ fn parts(model: &Model, formulation: u32) -> Parts {
 /// 5. else the instance is refused, with what each exact formulation lacks.
 ///
 /// Eligible: every optional input it reads is present (`present`), it needs no algorithm this
-/// reader would have to run, and it is not a declared relaxation. `holds` evaluates a predicate
-/// on the bound data.
+/// reader would have to run, the consumer enforces the indicators it states (`native`), and it is
+/// not a declared relaxation. `holds` evaluates a predicate on the bound data.
 fn resolve(
     model: &Model,
     select: &Selection,
     holds: &mut dyn FnMut(u32) -> Result<bool, FlattenError>,
     present: &dyn Fn(u32) -> bool,
+    native: bool,
 ) -> Result<Resolved, FlattenError> {
     struct Walk<'a, 'h> {
         model: &'a Model,
         select: &'a Selection,
         holds: &'h mut dyn FnMut(u32) -> Result<bool, FlattenError>,
         present: &'a dyn Fn(u32) -> bool,
+        native: bool,
         used: HashSet<String>,
         out: Resolved,
     }
@@ -404,6 +483,12 @@ fn resolve(
                         algorithm_need(model, first)
                     )));
                 }
+                if piece.indicators && !self.native {
+                    return Err(FlattenError::Selection(format!(
+                        "{instance}.{name} states indicator constraints, which this consumer \
+                         cannot enforce"
+                    )));
+                }
                 *name
             } else {
                 // Eligible: every optional input it reads is present, and it needs no algorithm
@@ -417,6 +502,9 @@ fn resolve(
                             .map(|leaf| model.node(leaf).text("name").unwrap_or("").to_owned())
                             .collect();
                         missing.extend(piece.lazies.iter().map(|&r| algorithm_need(model, r)));
+                        if piece.indicators && !self.native {
+                            missing.push("indicator constraints".to_owned());
+                        }
                         missing
                     })
                     .collect();
@@ -491,6 +579,7 @@ fn resolve(
         select,
         holds,
         present,
+        native,
         used: HashSet::new(),
         out: Resolved {
             statements: Vec::new(),
@@ -877,8 +966,14 @@ impl<'m> Evaluator<'m> {
         Ok(())
     }
 
-    fn emit(&mut self, roots: &[u32]) -> Result<(Vec<Row>, Sense, Option<Scalar>), FlattenError> {
+    #[allow(clippy::type_complexity)]
+    fn emit(
+        &mut self,
+        roots: &[u32],
+        columns: &[Column],
+    ) -> Result<(Vec<Row>, Vec<Indicator>, Sense, Option<Scalar>), FlattenError> {
         let mut rows = Vec::new();
+        let mut indicators = Vec::new();
         let mut sense = Sense::Minimize;
         let mut objective = None;
         let mut position = 0usize;
@@ -898,14 +993,25 @@ impl<'m> Evaluator<'m> {
                 .map_or_else(|| format!("c{position}"), str::to_owned);
             position += 1;
             match node.kind {
-                Kind::Constraint => rows.push(self.row(children[0], &mut env, base)?),
+                Kind::Constraint => {
+                    let body = children[0];
+                    self.statement(body, &mut env, base, columns, &mut rows, &mut indicators)?;
+                }
                 Kind::ConstraintFam => {
                     let domain = self.set_(children[0], &mut env)?;
                     for elem in &domain.items {
                         env.push((elem.clone(), children[0]));
-                        let row = self.row(children[1], &mut env, format!("{base}[{elem}]"));
+                        let name = format!("{base}[{elem}]");
+                        let done = self.statement(
+                            children[1],
+                            &mut env,
+                            name,
+                            columns,
+                            &mut rows,
+                            &mut indicators,
+                        );
                         env.pop();
-                        rows.push(row?);
+                        done?;
                     }
                 }
                 other => {
@@ -916,7 +1022,38 @@ impl<'m> Evaluator<'m> {
                 }
             }
         }
-        Ok((rows, sense, objective))
+        Ok((rows, indicators, sense, objective))
+    }
+
+    /// One constraint body at one element: a row, or an indicator.
+    fn statement(
+        &mut self,
+        body: u32,
+        env: &mut Env,
+        name: String,
+        columns: &[Column],
+        rows: &mut Vec<Row>,
+        indicators: &mut Vec<Indicator>,
+    ) -> Result<(), FlattenError> {
+        if self.model.node(body).kind != Kind::Indicator {
+            rows.push(self.row(body, env, name)?);
+            return Ok(());
+        }
+        let &[condition, relation] = self.model.children(body) else {
+            return Err(FlattenError::Model("an indicator has two children".into()));
+        };
+        let condition = self.scalar(condition, env)?;
+        let row = self.row(relation, env, name)?;
+        match switch(&condition, columns, &row.name)? {
+            Switch::Always => rows.push(row),
+            Switch::Never => {}
+            Switch::On { column, active } => indicators.push(Indicator {
+                column,
+                active,
+                row,
+            }),
+        }
+        Ok(())
     }
 
     fn row(&mut self, rel: u32, env: &mut Env, name: String) -> Result<Row, FlattenError> {
@@ -1305,6 +1442,49 @@ impl<'m> Evaluator<'m> {
             _ => return Err(FlattenError::Model(format!("unknown relation {op}"))),
         })
     }
+}
+
+/// An indicator's condition, read.
+enum Switch {
+    /// The constant 1: the row always holds.
+    Always,
+    /// The constant 0: the row never has to.
+    Never,
+    /// A binary column, and the value that switches the row on.
+    On { column: u32, active: bool },
+}
+
+/// An indicator's condition as a [`Switch`]: a binary column `z` (active at 1), `1 - z` (active at
+/// 0), or a constant 0 or 1. Anything else is not a binary condition.
+fn switch(condition: &Scalar, columns: &[Column], name: &str) -> Result<Switch, FlattenError> {
+    let (constant, terms) = match condition {
+        Scalar::Num(v) => (*v, Vec::new()),
+        Scalar::Lin(form) => (form.constant, sorted_terms(&form.terms)),
+    };
+    match terms.as_slice() {
+        [] if constant == 1.0 => return Ok(Switch::Always),
+        [] if constant == 0.0 => return Ok(Switch::Never),
+        &[(column, coef)] => {
+            let c = &columns[column as usize];
+            let binary = c.vtype != VarType::Continuous && c.lb >= 0.0 && c.ub <= 1.0;
+            if binary && constant == 0.0 && coef == 1.0 {
+                return Ok(Switch::On {
+                    column,
+                    active: true,
+                });
+            }
+            if binary && constant == 1.0 && coef == -1.0 {
+                return Ok(Switch::On {
+                    column,
+                    active: false,
+                });
+            }
+        }
+        _ => {}
+    }
+    Err(FlattenError::Model(format!(
+        "the condition of indicator {name} is not binary: it must be a binary variable z or 1 - z"
+    )))
 }
 
 fn sorted_terms(terms: &HashMap<u32, f64>) -> Vec<(u32, f64)> {

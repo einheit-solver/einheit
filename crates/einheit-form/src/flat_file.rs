@@ -6,21 +6,22 @@
 //! CBOR under the self-describe tag:
 //!
 //! ```text
-//! ["einheit_form/flat", 1, {"columns": [[name, var, lb, ub, vtype], …],
+//! ["einheit_form/flat", 2, {"columns": [[name, var, lb, ub, vtype], …],
 //!                          "rows": [[name, [[col, coef], …], lo, hi], …],
-//!                          "sense": "min" | "max", "objective": [[col, coef], …], "offset": f}]
+//!                          "sense": "min" | "max", "objective": [[col, coef], …], "offset": f,
+//!                          "indicators": [[name, column, active, [[col, coef], …], lo, hi], …]}]
 //! ```
 
 use einheit_lp::{Sense, VarType};
 
 use crate::cbor::{self, Value};
-use crate::flatten::{Column, FlatModel, Row};
+use crate::flatten::{Column, FlatModel, Indicator, Row};
 use crate::ir::{ArtifactError, SELF_DESCRIBE};
 
 /// The flat file's format tag.
 pub const FLAT_TAG: &str = "einheit_form/flat";
 /// The flat file version this reader understands.
-pub const FLAT_VERSION: i64 = 1;
+pub const FLAT_VERSION: i64 = 2;
 
 fn bad<T>(message: impl Into<String>) -> Result<T, ArtifactError> {
     Err(ArtifactError(message.into()))
@@ -84,10 +85,18 @@ impl FlatModel {
             .iter()
             .map(|(k, _)| k.as_text())
             .collect();
-        let expected = ["columns", "rows", "sense", "objective", "offset"];
+        let expected = [
+            "columns",
+            "rows",
+            "sense",
+            "objective",
+            "offset",
+            "indicators",
+        ];
         if keys.len() != expected.len() || !expected.iter().all(|k| keys.contains(&Some(k))) {
             return bad(
-                "a flat file's body holds exactly columns, rows, sense, objective and offset",
+                "a flat file's body holds exactly columns, rows, sense, objective, offset and \
+                 indicators",
             );
         }
         let field = |key: &str| {
@@ -131,9 +140,37 @@ impl FlatModel {
         };
         let objective = terms(field("objective")?, "the objective")?;
         let offset = number(field("offset")?, "the offset")?;
+        let mut indicators = Vec::new();
+        for indicator in field("indicators")?.as_array().unwrap_or_default() {
+            let Some([name, column, active, coeffs, lo, hi]) = indicator.as_array() else {
+                return bad("an indicator is [name, column, active, terms, lo, hi]");
+            };
+            let Value::Int(column) = column else {
+                return bad("an indicator's column is an index");
+            };
+            let Value::Bool(active) = active else {
+                return bad("an indicator's active value is true or false");
+            };
+            indicators.push(Indicator {
+                column: u32::try_from(*column)
+                    .map_err(|_| ArtifactError(format!("an indicator's column: {column}")))?,
+                active: *active,
+                row: Row {
+                    name: text(name, "an indicator's name")?,
+                    coeffs: terms(coeffs, "an indicator")?,
+                    lo: number(lo, "an indicator's lower side")?,
+                    hi: number(hi, "an indicator's upper side")?,
+                },
+            });
+        }
         let width = columns.len();
         let in_range = |terms: &[(u32, f64)]| terms.iter().all(|&(c, _)| (c as usize) < width);
-        if !rows.iter().all(|r| in_range(&r.coeffs)) || !in_range(&objective) {
+        if !rows.iter().all(|r| in_range(&r.coeffs))
+            || !in_range(&objective)
+            || !indicators
+                .iter()
+                .all(|i| (i.column as usize) < width && in_range(&i.row.coeffs))
+        {
             return bad("a term names a column the flat file does not hold");
         }
         Ok(FlatModel {
@@ -142,6 +179,7 @@ impl FlatModel {
             sense,
             objective,
             offset,
+            indicators,
         })
     }
 }

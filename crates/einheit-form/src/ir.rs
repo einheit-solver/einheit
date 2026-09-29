@@ -24,7 +24,7 @@ use crate::cbor::{self, Value};
 pub const SELF_DESCRIBE: u64 = 55799;
 
 /// The format version this reader understands.
-pub const FORMAT_VERSION: i64 = 8;
+pub const FORMAT_VERSION: i64 = 9;
 
 /// The closed set of node kinds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -48,6 +48,7 @@ pub enum Kind {
     Arith,
     Rel,
     Sum,
+    Indicator,
     ConstraintFam,
     Constraint,
     Objective,
@@ -91,7 +92,7 @@ const fn spec(
 
 impl Kind {
     /// Every kind, in the order the specification lists them.
-    pub const ALL: [Kind; 26] = [
+    pub const ALL: [Kind; 27] = [
         Kind::SetDecl,
         Kind::ParamDecl,
         Kind::VarDecl,
@@ -110,6 +111,7 @@ impl Kind {
         Kind::Arith,
         Kind::Rel,
         Kind::Sum,
+        Kind::Indicator,
         Kind::ConstraintFam,
         Kind::Constraint,
         Kind::Objective,
@@ -142,6 +144,7 @@ impl Kind {
             Kind::Arith => "Arith",
             Kind::Rel => "Rel",
             Kind::Sum => "Sum",
+            Kind::Indicator => "Indicator",
             Kind::ConstraintFam => "ConstraintFam",
             Kind::Constraint => "Constraint",
             Kind::Objective => "Objective",
@@ -178,6 +181,8 @@ impl Kind {
             Kind::Const => spec(0, Some(0), &["value"], &[], false),
             Kind::Arith => spec(1, None, &["op"], &[], false),
             Kind::Rel => spec(2, Some(2), &["op"], &[], false),
+            // (condition, relation): the relation holds wherever the binary condition is 1.
+            Kind::Indicator => spec(2, Some(2), &[], &[], false),
             Kind::ConstraintFam => spec(2, Some(2), &[], &["name"], true),
             Kind::Constraint => spec(1, Some(1), &[], &["name"], false),
             Kind::Objective => spec(1, Some(1), &["sense"], &[], false),
