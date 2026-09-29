@@ -168,3 +168,52 @@ fn probed_children_that_hold_nothing_are_never_created() {
     );
     assert_eq!((rel.nodes, pc.nodes), (1, 3));
 }
+
+#[test]
+fn a_binding_budget_keeps_the_optimum_and_skips_candidates() {
+    // A quotient small enough to bind on the multi-knapsack's tree: strong branching below the
+    // root runs out, and the unreliable candidates it skips keep their pseudocost scores.
+    const TIGHT: f64 = 0.05;
+    for lp in [knapsack(), deeper(), multi_knapsack()] {
+        let carry = solve_mip_with(&lp, &opts(1), Pseudocost::default());
+        for racers in [1, 4] {
+            let rel = solve_mip_with(
+                &lp,
+                &opts(racers),
+                Reliability::default().with_budget(TIGHT),
+            );
+            assert_eq!(rel.status, MipStatus::Optimal, "{racers} racers");
+            assert!(
+                (rel.objective - carry.objective).abs() < 1e-9,
+                "{racers} racers: the budget changed the answer: {} vs {}",
+                rel.objective,
+                carry.objective
+            );
+        }
+    }
+    let lp = multi_knapsack();
+    let free = solve_mip_with(&lp, &opts(1), Reliability::default());
+    let tight = solve_mip_with(&lp, &opts(1), Reliability::default().with_budget(TIGHT));
+    assert_eq!(free.sb_budget_skips, 0, "no budget, nothing skipped");
+    assert!(tight.sb_budget_skips > 0, "the budget never bound");
+    assert!(
+        tight.sb_iters < free.sb_iters,
+        "a binding budget spent no less on strong branching: {} vs {}",
+        tight.sb_iters,
+        free.sb_iters
+    );
+}
+
+#[test]
+fn a_budget_that_never_binds_walks_the_unbudgeted_tree() {
+    // One racer: a quotient no search can spend decides every node as no budget does.
+    let lp = multi_knapsack();
+    let free = solve_mip_with(&lp, &opts(1), Reliability::default());
+    let loose = solve_mip_with(&lp, &opts(1), Reliability::default().with_budget(1e12));
+    assert_eq!(loose.sb_budget_skips, 0);
+    assert_eq!(free.objective.to_bits(), loose.objective.to_bits());
+    assert_eq!(
+        (free.nodes, free.lp_iters, free.sb_probes),
+        (loose.nodes, loose.lp_iters, loose.sb_probes)
+    );
+}

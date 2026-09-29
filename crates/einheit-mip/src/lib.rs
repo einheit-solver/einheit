@@ -297,6 +297,9 @@ pub struct MipSolution {
     pub sb_probes: u64,
     /// Simplex iterations of those child LPs, also counted in [`lp_iters`](Self::lp_iters).
     pub sb_iters: u64,
+    /// Unreliable candidates that [`Reliability`]'s strong-branching budget left unevaluated;
+    /// `0` without a budget.
+    pub sb_budget_skips: u64,
     /// Solve wall time, seconds.
     pub wall_secs: f64,
     /// The controller that stopped the search when [`status`](Self::status) is

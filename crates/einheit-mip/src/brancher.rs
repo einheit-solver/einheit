@@ -59,6 +59,13 @@ pub trait Brancher {
             None => Branching::Integral,
         }
     }
+
+    /// Unreliable candidates this rule left unevaluated because its strong-branching budget was
+    /// spent, across the search. Read once when the racer finishes. The default is `0`, for a rule
+    /// without a budget.
+    fn budget_skips(&self) -> u64 {
+        0
+    }
 }
 
 /// A fractional node as the brancher sees it when it must choose.
@@ -82,6 +89,10 @@ pub struct NodeView<'a> {
     pub opts: &'a Options,
     /// Mean simplex iterations per LP the racer has solved so far (root and nodes).
     pub mean_lp_iters: f64,
+    /// Simplex iterations of every LP this racer solved outside strong branching, the root's
+    /// included; a helper racer, which never solves the root, counts the lead's. A
+    /// strong-branching budget scales with it.
+    pub lp_iters: u64,
     /// A persistent warm-start handle for the child LPs a brancher solves: the racer's own, used
     /// for nothing else, and new for each search, so it only ever holds this search's relaxation.
     pub handle: &'a mut LpReopt,
@@ -140,6 +151,10 @@ impl<B: Brancher> Brancher for &mut B {
 
     fn branch(&mut self, node: &mut NodeView<'_>) -> Branching {
         (**self).branch(node)
+    }
+
+    fn budget_skips(&self) -> u64 {
+        (**self).budget_skips()
     }
 }
 
@@ -500,6 +515,13 @@ impl<T: PseudocostTable> Brancher for Pseudocost<T> {
 ///
 /// On a [`FleetTable`] (`Reliability::fleet`) the observation counts that decide reliability are
 /// the fleet's, so a column one racer strong-branches is reliable for every racer.
+///
+/// A strong-branching budget ([`with_budget`](Self::with_budget), default none) bounds the child
+/// LPs' simplex iterations below the root by a quotient of the racer's other LP iterations, the
+/// root's included ([`NodeView::lp_iters`]). Once the budget is spent, a node evaluates no further
+/// candidate, and the unreliable ones keep their pseudocost scores until the racer's own LP work
+/// earns more. The root's strong branching is outside the budget: it initializes the pseudocosts
+/// every later node reads. Each racer holds its own budget, as a one-racer search would.
 pub struct Reliability<T: PseudocostTable = RacerTable> {
     pc: Pseudocost<T>,
     /// The node's bound changes plus one child's, reused across probes.
@@ -508,6 +530,15 @@ pub struct Reliability<T: PseudocostTable = RacerTable> {
     cands: Vec<Cand>,
     /// Child LPs solved, across the search.
     probes: u64,
+    /// Strong-branching simplex iterations allowed per iteration of the racer's other LPs;
+    /// `None` bounds nothing.
+    budget: Option<f64>,
+    /// Whether the node being decided is the root, whose probes the budget does not count.
+    at_root: bool,
+    /// Simplex iterations of the child LPs solved below the root: what the budget has spent.
+    spent: u64,
+    /// Unreliable candidates the budget left unevaluated, across the search.
+    skips: u64,
 }
 
 impl Default for Reliability {
@@ -565,7 +596,33 @@ impl<T: PseudocostTable> Reliability<T> {
             changes: Vec::new(),
             cands: Vec::new(),
             probes: 0,
+            budget: None,
+            at_root: false,
+            spent: 0,
+            skips: 0,
         }
+    }
+
+    /// This rule with a strong-branching budget: below the root, the child LPs may take at most
+    /// `quotient` simplex iterations per iteration of the racer's other LPs.
+    ///
+    /// # Panics
+    ///
+    /// If `quotient` is negative or not finite.
+    #[must_use]
+    pub fn with_budget(mut self, quotient: f64) -> Self {
+        assert!(
+            quotient.is_finite() && quotient >= 0.0,
+            "a strong-branching budget quotient is finite and non-negative, not {quotient}"
+        );
+        self.budget = Some(quotient);
+        self
+    }
+
+    /// The strong-branching budget quotient; `None` without a budget.
+    #[must_use]
+    pub fn budget(&self) -> Option<f64> {
+        self.budget
     }
 
     /// The pseudocosts learned so far.
@@ -602,6 +659,9 @@ impl<T: PseudocostTable> Reliability<T> {
         };
         let child = node.handle.reoptimize(node.lp, &warm, opts);
         self.probes += 1;
+        if !self.at_root {
+            self.spent += child.iters;
+        }
         node.probes += 1;
         node.probe_iters += child.iters;
         let node_key = node.dir * node.sol.objective;
@@ -638,9 +698,15 @@ impl<T: PseudocostTable> Brancher for Reliability<T> {
     /// Another racer's rule, on this rule's table forked: a copy of a [`RacerTable`], the same
     /// [`FleetTable`].
     fn fork(&self) -> Option<Box<dyn Brancher + Send>> {
-        Some(Box::new(Reliability::on(Pseudocost {
+        let mut fork = Reliability::on(Pseudocost {
             table: self.pc.table.fork(),
-        })))
+        });
+        fork.budget = self.budget;
+        Some(Box::new(fork))
+    }
+
+    fn budget_skips(&self) -> u64 {
+        self.skips
     }
 
     fn branch(&mut self, node: &mut NodeView<'_>) -> Branching {
@@ -681,14 +747,27 @@ impl<T: PseudocostTable> Brancher for Reliability<T> {
             max_iters: ((2.0 * node.mean_lp_iters).ceil() as u64).max(1),
             ..node.opts.clone()
         };
+        // The budget below the root; the root's own probes are outside it.
+        self.at_root = node.bounds.is_empty();
+        let limit = match self.budget {
+            Some(q) if !self.at_root => Some(q * node.lp_iters as f64),
+            _ => None,
+        };
         // The best candidate whose score is final: at first the best reliable one, which the sort
         // puts first among them. LOOKAHEAD consecutive evaluations that do not beat it end the
         // evaluation.
         let mut best = self.cands.iter().position(|c| c.settled);
         let mut tries = 0;
+        let mut spent_out = false;
         for i in 0..self.cands.len() {
             if self.cands[i].settled {
                 continue;
+            }
+            if limit.is_some_and(|l| self.spent as f64 >= l) {
+                // The budget is spent: the rest keep their pseudocost scores.
+                self.skips += self.cands[i..].iter().filter(|c| !c.settled).count() as u64;
+                spent_out = true;
+                break;
             }
             let Cand { col, val, .. } = self.cands[i];
             let (lo, hi) = node.col_bounds(col);
@@ -744,6 +823,17 @@ impl<T: PseudocostTable> Brancher for Reliability<T> {
                     break;
                 }
             }
+        }
+        if spent_out {
+            // The best score over every candidate: strong branching's where it ran, the
+            // pseudocost prediction elsewhere. With no probe at this node, pseudocost branching.
+            let mut top = 0;
+            for (i, c) in self.cands.iter().enumerate() {
+                if c.score > self.cands[top].score {
+                    top = i;
+                }
+            }
+            best = Some(top);
         }
         // Without a final score (every probe timed out), the pseudocost ranking decides.
         let chosen = self.cands[best.unwrap_or(0)];
@@ -878,25 +968,91 @@ mod tests {
     /// Branch the root of `lp` with `rule` and a cutoff of `cutoff_key`; returns the decision and
     /// the child LPs solved.
     fn branch_root(rule: &mut dyn Brancher, lp: &Lp, cutoff_key: f64) -> (Branching, u64) {
+        branch_at(rule, lp, cutoff_key, &[], 0)
+    }
+
+    /// Branch a node of `lp` under the bound changes `bounds` (empty: the root), for a racer whose
+    /// other LPs took `lp_iters` simplex iterations.
+    fn branch_at(
+        rule: &mut dyn Brancher,
+        lp: &Lp,
+        cutoff_key: f64,
+        bounds: &[(usize, f64, f64)],
+        lp_iters: u64,
+    ) -> (Branching, u64) {
         let opts = lp_opts();
         let sol = einheit_lp::solve(lp, &opts);
         assert_eq!(sol.status, Status::Optimal);
         let mut handle = LpReopt::new();
         let mut node = NodeView {
             lp,
-            bounds: &[],
+            bounds,
             sol: &sol,
             dir: 1.0,
             cutoff_key,
             int_tol: 1e-6,
             opts: &opts,
             mean_lp_iters: 50.0,
+            lp_iters,
             handle: &mut handle,
             probes: 0,
             probe_iters: 0,
         };
         let b = rule.branch(&mut node);
         (b, node.probes)
+    }
+
+    #[test]
+    fn the_budget_bounds_strong_branching_below_the_root_only() {
+        // The model of the test below: pseudocost picks column 0, strong branching column 3.
+        let lp = parts(&[(2.0, 0.5, 0.01), (10.0, 0.3, 10.0)]);
+        // A bound change that changes nothing (column 1 is continuous in [0, ∞)) marks a node
+        // below the root without moving its LP.
+        let below: &[(usize, f64, f64)] = &[(1, 0.0, f64::INFINITY)];
+
+        // A zero budget leaves the root alone: its probes initialize the pseudocosts.
+        let mut rel = Reliability::default().with_budget(0.0);
+        let (b, probes) = branch_root(&mut rel, &lp, f64::INFINITY);
+        assert!(matches!(b, Branching::On { col: 3, .. }), "{b:?}");
+        assert_eq!((probes, rel.budget_skips()), (4, 0));
+
+        // Below the root it allows nothing: no child LP, both candidates skipped, and the
+        // pseudocost ranking decides.
+        let mut rel = Reliability::default().with_budget(0.0);
+        let (b, probes) = branch_at(&mut rel, &lp, f64::INFINITY, below, 1_000);
+        assert!(matches!(b, Branching::On { col: 0, .. }), "{b:?}");
+        assert_eq!((probes, rel.budget_skips()), (0, 2));
+
+        // A budget the node cannot spend decides as no budget does.
+        let mut rel = Reliability::default().with_budget(1e9);
+        let (b, probes) = branch_at(&mut rel, &lp, f64::INFINITY, below, 1_000);
+        assert!(matches!(b, Branching::On { col: 3, .. }), "{b:?}");
+        assert_eq!((probes, rel.budget_skips()), (4, 0));
+        let mut free = Reliability::default();
+        assert_eq!(
+            branch_at(&mut free, &lp, f64::INFINITY, below, 1_000),
+            (b, probes)
+        );
+
+        // One iteration of budget buys the first probe pair and not the second.
+        let mut rel = Reliability::default().with_budget(1.0);
+        let (_, probes) = branch_at(&mut rel, &lp, f64::INFINITY, below, 1);
+        assert_eq!((probes, rel.budget_skips()), (2, 1));
+    }
+
+    #[test]
+    fn a_forked_rule_keeps_the_budget_and_starts_unspent() {
+        let lp = parts(&[(2.0, 0.5, 0.01), (10.0, 0.3, 10.0)]);
+        let below: &[(usize, f64, f64)] = &[(1, 0.0, f64::INFINITY)];
+        let mut rel = Reliability::default().with_budget(1.0);
+        let _ = branch_at(&mut rel, &lp, f64::INFINITY, below, 1);
+        assert_eq!(rel.budget_skips(), 1);
+        let mut fork = rel.fork().expect("reliability forks");
+        assert_eq!(fork.budget_skips(), 0);
+        // The fork's budget is the quotient's, not what the parent has spent: the same node buys
+        // it the same first pair.
+        let (_, probes) = branch_at(&mut *fork, &lp, f64::INFINITY, below, 1);
+        assert_eq!((probes, fork.budget_skips()), (2, 1));
     }
 
     #[test]

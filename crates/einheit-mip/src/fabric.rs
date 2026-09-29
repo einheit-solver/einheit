@@ -124,6 +124,10 @@ pub(crate) struct Shared<'a> {
     /// holds none. Node LPs differ from the root only in column bounds, so it stays dual feasible
     /// at every node.
     root_basis: OnceLock<Box<[BasisStatus]>>,
+    /// Simplex iterations the lead spent on the root's LPs (the root LP and its cut rounds),
+    /// published with the root basis. A helper counts them as its own for a strong-branching
+    /// budget, which scales with the LP work a racer has behind it.
+    root_lp_iters: OnceLock<u64>,
     /// The relaxation every node solves when the root cut loop kept cuts: the original model
     /// with the frozen pool's rows appended, published once by the lead before any node is
     /// donated and read by shared reference (ADR 0056 (the node LP view is (original model + global cut pool by reference))). Unset, nodes solve the original
@@ -168,6 +172,7 @@ impl<'a> Shared<'a> {
             donations: AtomicU64::new(0),
             halt: AtomicU8::new(0),
             root_basis: OnceLock::new(),
+            root_lp_iters: OnceLock::new(),
             relaxation: OnceLock::new(),
             memory,
             memory_tight: AtomicBool::new(false),
@@ -186,14 +191,21 @@ impl<'a> Shared<'a> {
         self.relaxation.get()
     }
 
-    /// Publish the root LP's optimal basis (the first call wins; the lead makes it once).
-    pub(crate) fn set_root_basis(&self, basis: &[BasisStatus]) {
+    /// Publish the root LP's optimal basis and the simplex iterations its LPs took (the first
+    /// call wins; the lead makes it once).
+    pub(crate) fn publish_root(&self, basis: &[BasisStatus], lp_iters: u64) {
         let _ = self.root_basis.set(basis.into());
+        let _ = self.root_lp_iters.set(lp_iters);
     }
 
     /// The root LP's optimal basis, once the lead has published it.
     pub(crate) fn root_basis(&self) -> Option<&[BasisStatus]> {
         self.root_basis.get().map(|b| &**b)
+    }
+
+    /// The simplex iterations of the root's LPs; `0` until the lead has published the root.
+    pub(crate) fn root_lp_iters(&self) -> u64 {
+        self.root_lp_iters.get().copied().unwrap_or(0)
     }
 
     /// Whether the racers solve their node LPs on a persistent handle.

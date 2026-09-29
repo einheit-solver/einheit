@@ -47,6 +47,10 @@ impl Brancher for Box<dyn Brancher + Send> {
     fn branch(&mut self, node: &mut NodeView<'_>) -> Branching {
         (**self).branch(node)
     }
+
+    fn budget_skips(&self) -> u64 {
+        (**self).budget_skips()
+    }
 }
 
 /// Proposes integer-feasible points. The search runs every heuristic in

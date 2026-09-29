@@ -280,6 +280,9 @@ struct RacerStats {
     /// iterations — the latter also counted in `lp_iters`.
     sb_probes: u64,
     sb_iters: u64,
+    /// Candidates the brancher's strong-branching budget left unevaluated, read from the brancher
+    /// once, when the racer finishes.
+    sb_budget_skips: u64,
 }
 
 impl RacerStats {
@@ -411,6 +414,7 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
         o.stats.node_retries += h.stats.node_retries;
         o.stats.sb_probes += h.stats.sb_probes;
         o.stats.sb_iters += h.stats.sb_iters;
+        o.stats.sb_budget_skips += h.stats.sb_budget_skips;
         o.frontier += h.frontier;
         o.open_key = o.open_key.min(h.open_key);
     }
@@ -496,6 +500,7 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> MipSolution {
         unresolved_nodes: o.stats.unresolved_nodes,
         sb_probes: o.stats.sb_probes,
         sb_iters: o.stats.sb_iters,
+        sb_budget_skips: o.stats.sb_budget_skips,
         wall_secs: shared.elapsed(),
         stopped_by: None,
         level2_imports,
@@ -671,7 +676,10 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         Outcome {
             status,
             dual_key,
-            stats: self.stats,
+            stats: RacerStats {
+                sb_budget_skips: self.brancher.budget_skips(),
+                ..self.stats
+            },
             root: self.root,
             frontier: self.tree.open_len(),
             lp_point: None,
@@ -725,7 +733,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 } else {
                     root
                 };
-                self.shared.set_root_basis(&root.var_status);
+                self.shared
+                    .publish_root(&root.var_status, self.stats.lp_iters - self.stats.sb_iters);
                 match self.process_solved(None, 0, &[], &root) {
                     Some(stop) => stop,
                     None => {
@@ -1140,6 +1149,14 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         let branching = {
             self.node_opts.time_limit = self.remaining().map(|r| r.max(0.0));
             let solved = self.nodes.max(1) as f64;
+            // The racer's LP work outside strong branching; a helper never solved the root, so it
+            // counts the lead's.
+            let lp_iters = self.stats.lp_iters - self.stats.sb_iters
+                + if self.lead() {
+                    0
+                } else {
+                    self.shared.root_lp_iters()
+                };
             let mut node = NodeView {
                 lp: self.relax(),
                 bounds: trail,
@@ -1149,6 +1166,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 int_tol: self.opts.int_tol,
                 opts: &self.node_opts,
                 mean_lp_iters: (self.stats.lp_iters - self.stats.sb_iters) as f64 / solved,
+                lp_iters,
                 handle: &mut self.sb_handle,
                 probes: 0,
                 probe_iters: 0,
