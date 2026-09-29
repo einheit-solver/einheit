@@ -115,6 +115,10 @@ fn run(lp: &Lp, racers: usize, node_handle: bool, root_cuts: bool) -> MipSolutio
             racers,
             node_handle,
             root_cuts,
+            // Far above any model here (the largest proves in under 1,000 nodes): a handle that
+            // loses a node's bounds makes the search run away, and this turns that into a failed
+            // status instead of a hung test.
+            node_limit: Some(50_000),
             ..MipOptions::default()
         },
         Pseudocost::default(),
