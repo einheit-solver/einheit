@@ -10,7 +10,8 @@
 //!   column whose box holds no integer proves the model infeasible. A derived bound is widened
 //!   first by what its arithmetic and the row's feasibility tolerance allow, so a big-M row's
 //!   round-off cannot cut a feasible integer point.
-//! * **Substitution (§4.5).** An integer column is never the pivot of an equality substitution.
+//! * **Substitution (§4.5).** An integer column is the pivot of an equality substitution only when
+//!   every other member is integer and every ratio to its coefficient is integral.
 //! * **Slack absorption.** An integer zero-cost singleton column is never absorbed into its row.
 //! * **Implied-free singletons.** An integer column is never substituted out of an inequality.
 //! * **Duplicate columns (§6.3).** Integer twins are never merged.
@@ -171,14 +172,15 @@ fn an_integer_column_with_no_integer_in_its_box_is_infeasible() {
 }
 
 #[test]
-fn an_integer_column_is_never_a_substitution_pivot() {
-    // 2x + y − w = 3 with x ∈ [−10, 100] integer and y, w ∈ [0, 11]. The row implies
-    // x ∈ [−4, 7], inside x's box, and integral, so rounding keeps x implied free: x is the
-    // one implied-free pivot. Substituting it out replaces an integer column by (3 − y + w)/2,
-    // which a point of the reduced model need not make integral (y = 2, w = 0 gives x = 0.5).
-    // No other column is implied free, so with x kept the MIP mode substitutes nothing. x
-    // carries a small cost so it is not a zero-cost slack, and the LP arm runs without the
-    // dominated-column rule, so the substitution is the only rule that can remove x there.
+fn an_integer_pivot_over_a_continuous_member_is_refused() {
+    // x + y − w = 3 with x ∈ [−10, 100] integer and y, w ∈ [0, 11] continuous. The row implies
+    // x ∈ [−8, 14], inside x's box, and integral, so rounding keeps x implied free: x is the
+    // one implied-free pivot, and its coefficient is the row's least with integral ratios.
+    // Substituting it out replaces an integer column by 3 − y + w, which a point of the reduced
+    // model need not make integral (y = 0.5, w = 0 gives x = 2.5). No other column is implied
+    // free, so with x kept the MIP mode substitutes nothing. x carries a small cost so it is not
+    // a zero-cost slack, and the LP arm runs without the dominated-column rule, so the
+    // substitution is the only rule that can remove x there.
     let lp = build(
         Sense::Maximize,
         &[0.01, 1.0, -0.5],
@@ -187,7 +189,7 @@ fn an_integer_column_is_never_a_substitution_pivot() {
             (0.0, 11.0, VarType::Continuous),
             (0.0, 11.0, VarType::Continuous),
         ],
-        &[(vec![2.0, 1.0, -1.0], 3.0, 3.0)],
+        &[(vec![1.0, 1.0, -1.0], 3.0, 3.0)],
     );
     let res = mip().presolve(&lp);
     assert_eq!(res.reductions.substituted_columns(), 0);
@@ -204,6 +206,138 @@ fn an_integer_column_is_never_a_substitution_pivot() {
         "the LP presolve substitutes x out"
     );
     assert!(!(0..res.model.num_cols()).any(|j| res.model.is_integer(j)));
+}
+
+#[test]
+fn an_integer_pivot_with_integral_ratios_is_substituted() {
+    // max 2x + 3y + z s.t. x + y = 1 and x + z ≤ 1.5, x, y binary, z ∈ [0, 1]. x = 1 − y is an
+    // integral combination of an integer, so the MIP mode substitutes it out: the optimum
+    // y = 1, x = 0, z = 1 postsolves integral.
+    let lp = build(
+        Sense::Maximize,
+        &[2.0, 3.0, 1.0],
+        &[
+            (0.0, 1.0, VarType::Integer),
+            (0.0, 1.0, VarType::Integer),
+            (0.0, 1.0, VarType::Continuous),
+        ],
+        &[
+            (vec![1.0, 1.0, 0.0], 1.0, 1.0),
+            (vec![1.0, 0.0, 1.0], -INF, 1.5),
+        ],
+    );
+    let res = mip().presolve(&lp);
+    assert_eq!(res.reductions.substituted_columns(), 1);
+    let x = solve_through(&lp, &res);
+    assert_eq!(x, vec![0.0, 1.0, 1.0]);
+}
+
+#[test]
+fn an_integer_pivot_with_a_fractional_ratio_is_refused() {
+    // 2x + 3y = 6 over integers: neither 3/2 nor 2/3 is integral, so neither column may replace
+    // the other (x = 3 − 1.5y takes fractional values at odd y). The LP presolve substitutes one.
+    let lp = build(
+        Sense::Maximize,
+        &[1.0, 1.0],
+        &[(0.0, 10.0, VarType::Integer), (0.0, 10.0, VarType::Integer)],
+        &[(vec![2.0, 3.0], 6.0, 6.0)],
+    );
+    assert_eq!(mip().presolve(&lp).reductions.substituted_columns(), 0);
+    assert_eq!(
+        DefaultPresolve::shipped()
+            .presolve(&lp)
+            .reductions
+            .substituted_columns(),
+        1,
+        "the LP presolve substitutes a pivot"
+    );
+}
+
+#[test]
+fn an_integer_pivot_with_a_fractional_right_hand_side_is_refused() {
+    // x + y = 0.5 over free integers: the ratio is integral, but x = 0.5 − y is fractional at
+    // every integer y, so the row has no integer point, and substituting it away would leave a
+    // reduced model whose integer points map to none of the original's. The columns are free, so
+    // no bound propagation fires, and a free integer singleton is never substituted: the
+    // doubleton substitution is the only rule that can remove either column.
+    let lp = build(
+        Sense::Minimize,
+        &[1.0, 1.0],
+        &[(-INF, INF, VarType::Integer), (-INF, INF, VarType::Integer)],
+        &[(vec![1.0, 1.0], 0.5, 0.5)],
+    );
+    assert_eq!(mip().presolve(&lp).reductions.substituted_columns(), 0);
+}
+
+#[test]
+fn an_integer_pivot_beyond_the_ratios_resolution_is_refused() {
+    // x + y = 1e10 + 0.5 over free integers: the right-hand side is stored exactly, and its
+    // fractional part is 0.5, but a tolerance relative to 1e10 would call it integral. The row has
+    // no integer point, so substituting x = 1e10 + 0.5 − y would leave x half-integral.
+    let lp = build(
+        Sense::Minimize,
+        &[1.0, 1.0],
+        &[(-INF, INF, VarType::Integer), (-INF, INF, VarType::Integer)],
+        &[(vec![1.0, 1.0], 1e10 + 0.5, 1e10 + 0.5)],
+    );
+    assert_eq!(mip().presolve(&lp).reductions.substituted_columns(), 0);
+}
+
+#[test]
+fn an_integer_pivot_over_a_right_hand_side_folding_has_blurred_is_refused() {
+    // x + y + 1e16·w = 1e16 + 3.5 with w fixed at 1: the right-hand side is stored as 1e16 + 4
+    // (the spacing of f64 there is 2), so folding w out leaves x + y = 4, integral to the last
+    // bit, while the model as written says 3.5. The folded side's error bound is about 3, which
+    // cannot tell 4 from 3.5, so the integer pivot is refused.
+    let lp = build(
+        Sense::Minimize,
+        &[1.0, 1.0, 0.0],
+        &[
+            (-INF, INF, VarType::Integer),
+            (-INF, INF, VarType::Integer),
+            (1.0, 1.0, VarType::Continuous),
+        ],
+        &[(vec![1.0, 1.0, 1e16], 1e16 + 3.5, 1e16 + 3.5)],
+    );
+    assert_eq!(mip().presolve(&lp).reductions.substituted_columns(), 0);
+}
+
+#[test]
+fn only_a_pivot_of_the_least_magnitude_is_substituted() {
+    // max x + y + z s.t. x − 2y = 0 and x + z ≤ 5, x ∈ [0, 10] and y ∈ [0, 5] integer, z ∈ [0, 10].
+    // x = 2y keeps x integral; y = x/2 does not (x = 1). y is the least-fill pivot (it sits in no
+    // other row), so the LP presolve substitutes y; the MIP mode must substitute x instead.
+    let lp = build(
+        Sense::Maximize,
+        &[1.0, 1.0, 1.0],
+        &[
+            (0.0, 10.0, VarType::Integer),
+            (0.0, 5.0, VarType::Integer),
+            (0.0, 10.0, VarType::Continuous),
+        ],
+        &[
+            (vec![1.0, -2.0, 0.0], 0.0, 0.0),
+            (vec![1.0, 0.0, 1.0], -INF, 5.0),
+        ],
+    );
+    let kept = |res: &PresolveResult| res.model.col_names.clone();
+    let res = mip().presolve(&lp);
+    assert_eq!(res.reductions.substituted_columns(), 1);
+    assert!(
+        kept(&res).contains(&"x1".to_string()) && !kept(&res).contains(&"x0".to_string()),
+        "the MIP mode keeps y and substitutes x = 2y: {:?}",
+        kept(&res)
+    );
+    let x = solve_through(&lp, &res);
+    assert_eq!(x[0], 2.0 * x[1], "x = 2y postsolves integral: {x:?}");
+    let res = DefaultPresolve::shipped()
+        .dominated_cols(false)
+        .presolve(&lp);
+    assert!(
+        !kept(&res).contains(&"x1".to_string()),
+        "the LP presolve substitutes y out: {:?}",
+        kept(&res)
+    );
 }
 
 #[test]

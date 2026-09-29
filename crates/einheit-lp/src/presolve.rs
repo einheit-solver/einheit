@@ -725,10 +725,13 @@ pub struct DefaultPresolve {
     /// - every bound of an integer column is rounded inward to the nearest integer within
     ///   `int_tol` — the input's bounds, and every bound a reduction derives — and an integer
     ///   column whose box then holds no integer proves the model infeasible;
-    /// - an integer column is never a substitution pivot, never an absorbed slack, never half of a
-    ///   duplicate-column pair and never an implied-free singleton: each of those replaces the
-    ///   column by an interval or by a combination of other columns that an integral point of the
-    ///   reduced model need not map back to integrally;
+    /// - an integer column is a substitution pivot only when every other member of the row is
+    ///   integer and every coefficient and the right-hand side are integral multiples of its own,
+    ///   so that it is an integral combination of integers;
+    /// - an integer column is never an absorbed slack, never half of a duplicate-column pair and
+    ///   never an implied-free singleton: each of those replaces the column by an interval or by a
+    ///   combination of other columns that an integral point of the reduced model need not map
+    ///   back to integrally;
     /// - the dual pin and the dominated-column rule are off: both argue from LP duality, which a
     ///   model with integer columns does not have.
     ///
@@ -3559,7 +3562,7 @@ fn reduce_one_substitution(
         // substitution adds the fewest net nonzeros (and clears the cap).
         #[cfg(feature = "presolve-profile")]
         let _t2 = std::time::Instant::now();
-        let chosen = choose_substitution_pivot(w, i, entries, stability_floor, fill);
+        let chosen = choose_substitution_pivot(w, i, entries, errs, stability_floor, fill);
         #[cfg(feature = "presolve-profile")]
         pprof::add("e2-choose", _t2.elapsed());
         let Some((elim_j, elim_a, net_fill)) = chosen else {
@@ -3806,8 +3809,65 @@ fn fold_dep_into_row(w: &mut Working, row_i: usize, dep_j: usize, delta: f64, e_
     }
 }
 
+/// The one pivot magnitude at which an integer column of equality row `i` can be substituted out
+/// without losing integrality, or `None` if no integer pivot can be. `errs` holds the running
+/// error bound of each entry's coefficient ([`Working::row_err`]).
+///
+/// Substituting pivot `p` writes it as `rhs/a_p − Σ_k (b_k/a_p)·x_k`, an integral combination of
+/// integers when every member is integer and every `b_k/a_p` and `rhs/a_p` is an integer
+/// (Achterberg, Bixby, Gu, Rothberg & Weninger 2020, §4.5). A ratio `b_k/a_p` with
+/// `|b_k| < |a_p|` lies strictly between −1 and 1, so only a pivot of the row's least magnitude
+/// can qualify, and every such pivot qualifies or fails together: the test runs once per row.
+/// Each ratio is judged with the error bound its operands carry ([`is_integral`]), so a
+/// right-hand side that folding has left unable to tell `k` from `k + ½` is refused.
+fn integral_pivot_magnitude(
+    w: &Working,
+    i: usize,
+    entries: &[(usize, f64)],
+    errs: &[f64],
+) -> Option<f64> {
+    let (least, e_least) =
+        entries
+            .iter()
+            .zip(errs)
+            .fold((f64::INFINITY, 0.0), |(m, e), (&(_, b), &e_b)| {
+                if b.abs() < m { (b.abs(), e_b) } else { (m, e) }
+            });
+    // A quotient's error bound: the numerator's, plus the divisor's scaled by the quotient, over
+    // the divisor.
+    let ratio_err = |r: f64, e_num: f64| (e_num + r.abs() * e_least) / least;
+    let all_integral = entries.iter().zip(errs).all(|(&(k, b), &e_b)| {
+        let r = b / least;
+        w.is_int(k) && is_integral(r, ratio_err(r, e_b))
+    });
+    let r = w.row_lower[i] / least;
+    (all_integral && is_integral(r, ratio_err(r, w.rhs_err[i]))).then_some(least)
+}
+
+/// Whether `r`, a ratio of model numbers whose running error bound is `err`, is known to be an
+/// integer: it lies within the division's own rounding plus `err` of one, and `err` is below
+/// [`INTEGRAL_ERR_MAX`], so the true ratio is integral to well within any integrality tolerance.
+/// An operand whose error can hide a fractional part is refused, not rounded.
+///
+/// The error cap also bounds the magnitude. Every running bound carries at least its operands'
+/// conversion error, `2⁻⁵³·|r|`, so a ratio beyond about `9e6` is refused, far below `2⁵²`, where
+/// an `f64` stops resolving a fractional part at all.
+fn is_integral(r: f64, err: f64) -> bool {
+    err <= INTEGRAL_ERR_MAX
+        && (r - r.round()).abs() <= INTEGRAL_RATIO_ULPS * f64::EPSILON * r.abs().max(1.0) + err
+}
+
+/// The division's rounding [`is_integral`] allows, in units of `f64::EPSILON · max(1, |r|)`: a
+/// correctly rounded quotient of two exact operands is within half a unit of the true one, and the
+/// margin covers operands that are themselves a few roundings from their data.
+const INTEGRAL_RATIO_ULPS: f64 = 8.0;
+
+/// The largest error bound [`is_integral`] accepts, three orders below the default integrality
+/// tolerance: an integral combination built from such ratios stays integral to well within it.
+const INTEGRAL_ERR_MAX: f64 = 1e-9;
+
 /// Choose the pivot column to eliminate through equality row `i` (live entries
-/// `entries`, RHS folded by the caller). Returns `(elim_j, elim_a, net_fill)` for
+/// `entries` with their coefficients' error bounds `errs`, RHS folded by the caller). Returns `(elim_j, elim_a, net_fill)` for
 /// the stability-admissible candidate with the **least** net fill that also clears
 /// [`SUBSTITUTION_FILL_CAP`], or `None` if no candidate qualifies.
 ///
@@ -3819,10 +3879,12 @@ fn fold_dep_into_row(w: &mut Working, row_i: usize, dep_j: usize, delta: f64, e_
 /// pivot is admissible (see [`reduce_one_substitution`] for why): its explicit box
 /// must be redundant given the deps, so dropping it loses no constraint. A
 /// doubleton pivot is always admissible (its box folds into the lone dep's bound).
+/// An integer pivot is admissible only at [`integral_pivot_magnitude`].
 fn choose_substitution_pivot(
     w: &Working,
     i: usize,
     entries: &[(usize, f64)],
+    errs: &[f64],
     stability_floor: f64,
     fill: FillRules,
 ) -> Option<(usize, f64, isize)> {
@@ -3835,6 +3897,8 @@ fn choose_substitution_pivot(
     // carry re-summed the other members per candidate — O(row²) per equality row, 74M terms and
     // 99% of eil33-2's presolve (measured at this sizing). A doubleton never asks; its two terms cost nothing.
     let row_act = RowActivity::of_model(w, entries);
+    // Filled at the row's first integer candidate, so a row with none (every row of an LP) pays nothing.
+    let mut int_pivot: Option<Option<f64>> = None;
     // sizing: accumulated in locals and folded once at return, so the scan below is unchanged.
     #[cfg(feature = "presolve-profile")]
     let (mut n_cands, mut n_scanned, mut n_rows, mut n_nnz) = (0u64, 0u64, 0u64, 0u64);
@@ -3852,10 +3916,17 @@ fn choose_substitution_pivot(
             }
             continue;
         }
-        // An integer pivot would be replaced by a combination of the other columns that an
-        // integral point of the reduced model need not make integral.
+        // An integer pivot is replaced by `rhs/a − Σ (b_k/a)·x_k`, which an integral point of the
+        // reduced model makes integral only when every other member is integer and every
+        // coefficient, the right-hand side included, is an integral multiple of the pivot's.
         if w.is_int(cand_j) {
-            continue;
+            let least =
+                *int_pivot.get_or_insert_with(|| integral_pivot_magnitude(w, i, entries, errs));
+            if !least
+                .is_some_and(|m| cand_a.abs() <= m * (1.0 + INTEGRAL_RATIO_ULPS * f64::EPSILON))
+            {
+                continue;
+            }
         }
         // Aggregator pivots must be free / implied-free to avoid dropping a
         // coupling bound constraint. Doubleton pivots are always admissible.
