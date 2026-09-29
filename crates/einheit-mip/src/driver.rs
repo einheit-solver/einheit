@@ -199,6 +199,38 @@ fn solve_cold(lp: &Lp, warm: &WarmStart, opts: &Options, sol: &Solution) -> Solu
     cold
 }
 
+/// A split for a node whose LP point is integral within the tolerance but fails the
+/// original-model check: the unfixed integer column farthest from an integer (the first on a
+/// tie), and a value `val` half a unit off its rounded value `r`, clamped into the column's box,
+/// so the ordinary floor/ceil split cuts the box into `[lo, r]` and `[r + 1, hi]` (or
+/// `[lo, r − 1]` and `[r, r]` when `r` is the upper bound). Both halves are non-empty and
+/// smaller, so repeated failures below the node fix a column each time and terminate. `None`
+/// when every integer column is fixed in the node's box (`trail` over `lp`'s bounds): there is
+/// nothing left to split.
+fn unverified_split(lp: &Lp, trail: &[(usize, f64, f64)], x: &[f64]) -> Option<(usize, f64)> {
+    // (column, distance from an integer, its rounded value clamped into the box, the box's top)
+    let mut best: Option<(usize, f64, f64, f64)> = None;
+    for (j, &v) in x.iter().enumerate() {
+        if !lp.is_integer(j) {
+            continue;
+        }
+        let (lo, hi) = trail
+            .iter()
+            .rev()
+            .find(|t| t.0 == j)
+            .map_or((lp.col_lower[j], lp.col_upper[j]), |t| (t.1, t.2));
+        let (lo, hi) = (lo.ceil(), hi.floor());
+        if lo >= hi {
+            continue;
+        }
+        let off = (v - v.round()).abs();
+        if best.is_none_or(|b| off > b.1) {
+            best = Some((j, off, v.round().clamp(lo, hi), hi));
+        }
+    }
+    best.map(|(j, _, r, hi)| (j, if r < hi { r + 0.5 } else { r - 0.5 }))
+}
+
 /// Why the main loop stopped.
 enum Stop {
     /// Frontier exhausted — the proof is closed.
@@ -1112,16 +1144,28 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             Branching::Integral => {
                 // Verify against the ORIGINAL model before it may cut anything.
                 match incumbent::verify(self.lp, &sol.x, self.opts.int_tol, self.opts.feas_tol) {
-                    Some(inc) => self.offer_incumbent(inc),
+                    Some(inc) => {
+                        self.offer_incumbent(inc);
+                        return None;
+                    }
                     None => {
                         self.stats.failed_verifications += 1;
-                        eprintln!(
-                            "einheit-mip: node LP claimed an integral point that FAILED \
-                             original-model verification (correctness alarm)"
-                        );
+                        // The point is integral only within the tolerance: its integer columns,
+                        // snapped, violate the model. Its subtree still holds every integer point
+                        // below the node, so the node is split, never closed.
+                        match unverified_split(self.lp, trail, &sol.x) {
+                            Some((col, val)) => (col, val, None),
+                            None => {
+                                eprintln!(
+                                    "einheit-mip: node LP claimed an integral point that FAILED \
+                                     original-model verification with every integer column fixed \
+                                     (correctness alarm) — stopping without a claim"
+                                );
+                                return Some(Stop::Unknown);
+                            }
+                        }
                     }
                 }
-                return None;
             }
         };
 
@@ -1409,6 +1453,58 @@ impl Stop {
 mod tests {
     use super::*;
     use einheit_lp::{LpBuilder, VarType};
+
+    /// Minimize `−x` over a flow `x ∈ [0, 10]` and its indicator `y` binary, `x − 35y ≤ 0` — and
+    /// the node LP point the seam is driven with: `x = 1.02e-6`, `y = 2.9e-8`. The row holds as
+    /// the LP left it, `y` is integral within `int_tol`, and with `y` snapped to 0 the row fails by
+    /// `1.02e-6`, past the check's `1e-6`: an integral-looking point the incumbent check rejects.
+    fn linked_with_an_unverifiable_point() -> (Lp, Solution) {
+        let mut b = LpBuilder::new();
+        let x = b.add_var("x", -1.0, 0.0, 10.0);
+        let y = b.add_var("y", 0.0, 0.0, 1.0);
+        b.add_constraint("link", &[(x, 1.0), (y, -35.0)], f64::NEG_INFINITY, 0.0);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Continuous, VarType::Binary];
+        // A real solve for a complete basis statement; its point is replaced.
+        let mut sol = solve(&lp, &MipOptions::default().lp);
+        sol.x = vec![1.02e-6, 2.9e-8];
+        sol.objective = -1.02e-6;
+        assert!(incumbent::verify(&lp, &sol.x, 1e-6, 1e-6).is_none());
+        (lp, sol)
+    }
+
+    #[test]
+    fn a_node_whose_integral_looking_point_fails_verification_is_split_not_closed() {
+        let (lp, sol) = linked_with_an_unverifiable_point();
+        let opts = MipOptions {
+            racers: 1,
+            ..MipOptions::default()
+        };
+        let shared = Shared::new(&lp, &opts, 1.0, 1, MemoryWatch::none());
+        let mut quiet = Silent;
+        let mut racer = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut quiet);
+        assert!(racer.process_solved(None, 0, &[], &sol).is_none());
+        assert_eq!(racer.stats.failed_verifications, 1);
+        // Both halves of y's domain are stored: y = 0 (where the point is) and y = 1.
+        let stored = usize::from(racer.plunge.is_some()) + racer.tree.open_len();
+        assert_eq!(stored, 2, "the node was closed with its subtree");
+    }
+
+    #[test]
+    fn a_failed_verification_with_every_integer_column_fixed_stops_without_a_claim() {
+        let (lp, sol) = linked_with_an_unverifiable_point();
+        let opts = MipOptions {
+            racers: 1,
+            ..MipOptions::default()
+        };
+        let shared = Shared::new(&lp, &opts, 1.0, 1, MemoryWatch::none());
+        let mut quiet = Silent;
+        let mut racer = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut quiet);
+        // y fixed at 0 in the node's box: nothing is left to split.
+        let got = racer.process_solved(None, 0, &[(1, 0.0, 0.0)], &sol);
+        assert!(matches!(got, Some(Stop::Unknown)));
+        assert_eq!(racer.stats.failed_verifications, 1);
+    }
 
     /// A 40-item, 4-constraint 0/1 multi-knapsack with pseudo-random weights: enough tree that a
     /// 300-node search stops with closed and open nodes both.
