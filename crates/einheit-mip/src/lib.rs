@@ -41,7 +41,7 @@ pub mod tree;
 
 pub use brancher::{BranchDir, Brancher, MostFractional, Pseudocost};
 pub use cores::physical_cores;
-pub use driver::{solve_mip, solve_mip_reported, solve_mip_with, solve_node};
+pub use driver::{solve_mip, solve_mip_reported, solve_mip_with, solve_node, solve_node_on};
 pub use plugin::{BrancherFactory, PrimalHeuristic};
 pub use prune::PruneRule;
 pub use reporter::{Familiar, Fancy, Reporter, ReporterObserver, SearchEvent, Silent};
@@ -154,6 +154,15 @@ pub struct MipOptions {
     /// while incumbents are still verified against the original model alone. Default **off**
     /// (lever-promotion protocol: default-off until the ship-gate says otherwise).
     pub root_cuts: bool,
+    /// Solve each racer's node LPs on one persistent warm-start handle
+    /// ([`LpReopt`](einheit_lp::LpReopt), ADR 0079 (the persistent warm-start handle moves its parts
+    /// through the solver, and keys the fast path on the basis statement)): a child the racer
+    /// plunges into from the parent it just solved re-solves on the handle's own column store,
+    /// factorization and edge weights, and every other node restores its basis on the handle's
+    /// column store. Off, every node LP is the stateless [`reoptimize`](einheit_lp::reoptimize) —
+    /// a rebuilt column store and a cold factorization. Default **off** until the MILP gate
+    /// decides (lever-promotion protocol).
+    pub node_handle: bool,
     /// Node-LP options. `driver` is forced to [`Driver::Dual`] and `presolve` to
     /// [`PresolveMode::Off`] by the driver (the v1 contract; see the crate docs). Its `callbacks`
     /// are cleared for node LPs: the search reports through [`callbacks`](Self::callbacks).
@@ -190,6 +199,7 @@ impl Default for MipOptions {
             feas_tol: 1e-6,
             dive: false,
             root_cuts: false,
+            node_handle: false,
             lp: Options {
                 driver: Driver::Dual,
                 presolve: PresolveMode::Off,
@@ -216,6 +226,7 @@ impl std::fmt::Debug for MipOptions {
             .field("feas_tol", &self.feas_tol)
             .field("dive", &self.dive)
             .field("root_cuts", &self.root_cuts)
+            .field("node_handle", &self.node_handle)
             .field("lp", &self.lp)
             .field("callbacks", &self.callbacks)
             .field("heuristics", &heuristics)
@@ -255,6 +266,12 @@ pub struct MipSolution {
     /// (`Options::dse_reopt_per_row_below`): with the bar armed and the model below it, every
     /// re-solve recompute takes the per-row carry kernel, pinning this to the root solve's share.
     pub lp_dse_batched_recomputes: u64,
+    /// From-scratch factorizations across the root and node LPs. With
+    /// [`MipOptions::node_handle`] a plunged child re-solves on its parent's factorization, so
+    /// this falls below the node count — the handle's observable.
+    pub lp_refactorizes: u64,
+    /// Whether the node LPs ran on the persistent handle ([`MipOptions::node_handle`]).
+    pub node_handle: bool,
     /// Incumbents installed by a primal **heuristic** (the feasibility pump today) rather than a
     /// node LP — the non-vacuity observable for; `0` on a heuristics-off run.
     pub heur_incumbents: u64,

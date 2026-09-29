@@ -23,10 +23,11 @@ use crate::pump::EventPump;
 use crate::reporter::{Reporter, SearchEvent, Silent};
 use crate::tree::{Basis, BranchStep, NodeId, PackedBasis, Tree};
 use crate::{MipOptions, MipSolution, MipStatus};
+use einheit_lp::simplex::ReoptDualForm;
 use einheit_lp::solution::BasisStatus;
 use einheit_lp::{
-    Driver, Lp, Options, PresolveMode, Sense, Solution, Status, StopReason, WarmStart, reoptimize,
-    solve,
+    Driver, Lp, LpReopt, Options, PresolveMode, Sense, Solution, Status, StopReason, WarmStart,
+    reoptimize, solve,
 };
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -143,14 +144,48 @@ fn race<Br: Brancher, R: Reporter>(
 #[must_use]
 pub fn solve_node(lp: &Lp, warm: &WarmStart, opts: &Options) -> (Solution, bool) {
     let sol = reoptimize(lp, warm, opts);
-    let numerical = sol.status == Status::IterationLimit
+    if !failed_numerically(&sol) {
+        return (sol, false);
+    }
+    (solve_cold(lp, warm, opts, &sol), true)
+}
+
+/// [`solve_node`] on a persistent warm-start handle ([`LpReopt`], one per racer): the same node
+/// LP, the same numerical fallback, but a node whose warm start is the basis the handle already
+/// holds — a child the racer plunges into from the parent it just solved — re-solves on the
+/// handle's own column store, factorization and edge weights, with no rebuild and no cold
+/// refactorize; any other basis (a heap pick, a donated node) restores on the handle's column
+/// store. The handle is cleared after a numerical failure, so the next node starts fresh rather
+/// than from the factorization that failed. `lp` must be the model every call on this handle
+/// uses.
+#[must_use]
+pub fn solve_node_on(
+    handle: &mut LpReopt,
+    lp: &Lp,
+    warm: &WarmStart,
+    opts: &Options,
+) -> (Solution, bool) {
+    let sol = handle.reoptimize(lp, warm, opts);
+    if !failed_numerically(&sol) {
+        return (sol, false);
+    }
+    handle.clear();
+    (solve_cold(lp, warm, opts, &sol), true)
+}
+
+/// Whether a warm start ended on a numerical failure rather than a budget: an unrepairable
+/// singular basis, or a concluded point the final audit rejected.
+fn failed_numerically(sol: &Solution) -> bool {
+    sol.status == Status::IterationLimit
         && matches!(
             sol.stop_reason,
             StopReason::SingularBasis | StopReason::InfeasiblePoint
-        );
-    if !numerical {
-        return (sol, false);
-    }
+        )
+}
+
+/// The node solved cold — the model with the node's bounds applied — after the warm start `sol`
+/// failed numerically; `sol`'s work is added to the cold solve's.
+fn solve_cold(lp: &Lp, warm: &WarmStart, opts: &Options, sol: &Solution) -> Solution {
     let mut node = lp.clone();
     for &(col, lo, hi) in warm.bound_changes {
         node.col_lower[col] = lo;
@@ -160,7 +195,8 @@ pub fn solve_node(lp: &Lp, warm: &WarmStart, opts: &Options) -> (Solution, bool)
     cold.iters += sol.iters;
     cold.dse_recomputes += sol.dse_recomputes;
     cold.dse_batched_recomputes += sol.dse_batched_recomputes;
-    (cold, true)
+    cold.refactorizes += sol.refactorizes;
+    cold
 }
 
 /// Why the main loop stopped.
@@ -189,6 +225,8 @@ struct RacerStats {
     /// the [`MipSolution::lp_dse_recomputes`] / [`MipSolution::lp_dse_batched_recomputes`] pair.
     lp_dse_recomputes: u64,
     lp_dse_batched_recomputes: u64,
+    /// From-scratch factorizations across the root and node LPs — what the node handle saves.
+    lp_refactorizes: u64,
     /// LP reoptimizations spent by the rounding dive — the lever's public non-vacuity
     /// observable. Kept OUT of `nodes` (the tree-size diagnostic): a dive is a probe, not search.
     dive_solves: u64,
@@ -208,6 +246,7 @@ impl RacerStats {
         self.lp_iters += sol.iters;
         self.lp_dse_recomputes += sol.dse_recomputes;
         self.lp_dse_batched_recomputes += sol.dse_batched_recomputes;
+        self.lp_refactorizes += sol.refactorizes;
     }
 }
 
@@ -318,6 +357,7 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
         o.stats.lp_iters += h.stats.lp_iters;
         o.stats.lp_dse_recomputes += h.stats.lp_dse_recomputes;
         o.stats.lp_dse_batched_recomputes += h.stats.lp_dse_batched_recomputes;
+        o.stats.lp_refactorizes += h.stats.lp_refactorizes;
         o.stats.dive_solves += h.stats.dive_solves;
         o.stats.failed_verifications += h.stats.failed_verifications;
         o.stats.heur_incumbents += h.stats.heur_incumbents;
@@ -387,6 +427,8 @@ fn finish(mut shared: Shared<'_>, o: Outcome) -> MipSolution {
         lp_iters: o.stats.lp_iters,
         lp_dse_recomputes: o.stats.lp_dse_recomputes,
         lp_dse_batched_recomputes: o.stats.lp_dse_batched_recomputes,
+        lp_refactorizes: o.stats.lp_refactorizes,
+        node_handle: shared.node_handle(),
         heur_incumbents: o.stats.heur_incumbents,
         fp_pumps: o.stats.fp_pumps,
         dive_solves: o.stats.dive_solves,
@@ -433,6 +475,13 @@ struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
     /// `+1.0` for Minimize, `-1.0` for Maximize — `key(v) = dir * v`.
     dir: f64,
     rule: PruneRule,
+
+    /// The node LPs' options: [`Racer::lp_opts`] with the time limit rewritten per node, kept so a
+    /// node does not clone the options.
+    node_opts: Options,
+    /// The persistent warm-start handle the node LPs are solved on ([`MipOptions::node_handle`]);
+    /// `None` solves every node through the stateless entry.
+    handle: Option<LpReopt>,
 
     tree: Tree,
     /// The picked-up node's warm start, unpacked into one buffer the racer reuses.
@@ -489,6 +538,14 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             callbacks: einheit_lp::Callbacks::new(),
             ..opts.lp.clone()
         };
+        // On the handle, node LPs stay on the model as given: the route onto the LP dual (ADR
+        // 0105 (a warm child on a tall model is raced onto the dual form)) was fitted on dives,
+        // and the handle's first measurement isolates its persistent parts.
+        let node_opts = Options {
+            reopt_dual_form: ReoptDualForm::Off,
+            ..lp_opts.clone()
+        };
+        let handle = opts.node_handle.then(LpReopt::new);
         Racer {
             lp,
             opts,
@@ -497,6 +554,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             rep,
             brancher,
             lp_opts,
+            node_opts,
+            handle,
             dir: shared.dir(),
             rule: PruneRule::for_model(lp),
             tree: Tree::new(),
@@ -847,17 +906,20 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             }
             drop(basis);
             let sol = {
+                let relax = self.relax();
                 let warm = WarmStart {
                     basis: &self.warm,
                     bound_changes: &trail,
                 };
-                let mut o = self.lp_opts.clone();
                 // Clamp at 0: `remaining()` can go (slightly) negative between the loop's budget
                 // check and here, and einheit-lp converts the limit to a `Duration` (negative
                 // panics). A 0 s budget makes the node LP exit immediately as IterationLimit,
                 // which `Stop::from_inconclusive` reads as the timeout it is.
-                o.time_limit = self.remaining().map(|r| r.max(0.0));
-                let (sol, retried) = solve_node(self.relax(), &warm, &o);
+                self.node_opts.time_limit = self.remaining().map(|r| r.max(0.0));
+                let (sol, retried) = match &mut self.handle {
+                    Some(handle) => solve_node_on(handle, relax, &warm, &self.node_opts),
+                    None => solve_node(relax, &warm, &self.node_opts),
+                };
                 self.stats.node_retries += u64::from(retried);
                 sol
             };

@@ -196,6 +196,11 @@ impl<'a> Shared<'a> {
         self.root_basis.get().map(|b| &**b)
     }
 
+    /// Whether the racers solve their node LPs on a persistent handle.
+    pub(crate) fn node_handle(&self) -> bool {
+        self.opts.node_handle
+    }
+
     /// `+1.0` for Minimize, `-1.0` for Maximize.
     pub(crate) fn dir(&self) -> f64 {
         self.dir

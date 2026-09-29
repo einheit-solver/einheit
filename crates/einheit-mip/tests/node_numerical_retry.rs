@@ -20,8 +20,10 @@ use std::path::PathBuf;
 
 use einheit_lp::mps::parse_mps;
 use einheit_lp::solution::BasisStatus;
-use einheit_lp::{Driver, Options, PresolveMode, Status, StopReason, WarmStart, reoptimize};
-use einheit_mip::solve_node;
+use einheit_lp::{
+    Driver, LpReopt, Options, PresolveMode, Status, StopReason, WarmStart, reoptimize,
+};
+use einheit_mip::{solve_node, solve_node_on};
 
 /// The node's bound changes, root first: `(column, lower, upper)`.
 const TRAIL: &[(usize, f64, f64)] = &[
@@ -153,6 +155,17 @@ fn the_noswot_node_concludes_warm_and_is_not_retried() {
         "the warm solve is returned, not a cold one"
     );
     assert!((sol.objective - NODE_OPTIMUM).abs() < 1e-7);
+
+    // The same node on a persistent handle (the node loop's `node_handle`): concluded warm,
+    // not retried.
+    let mut handle = LpReopt::new();
+    let (on, retried) = solve_node_on(&mut handle, &lp, &warm, &opts);
+    assert!(
+        !retried,
+        "a concluded warm start on the handle is never re-solved cold"
+    );
+    assert_eq!(on.status, Status::Optimal);
+    assert!((on.objective - NODE_OPTIMUM).abs() < 1e-7);
 }
 
 #[test]
@@ -188,5 +201,19 @@ fn a_budget_stop_is_not_retried() {
     );
     assert_eq!(sol.status, Status::IterationLimit);
     assert_eq!(sol.stop_reason, StopReason::IterationCap);
+    assert!(!retried);
+    // The same on a persistent handle.
+    let mut handle = LpReopt::new();
+    let (on, retried) = solve_node_on(
+        &mut handle,
+        &lp,
+        &WarmStart {
+            basis: &root.var_status,
+            bound_changes: &[(0, 0.0, 1.0)],
+        },
+        &opts,
+    );
+    assert_eq!(on.status, Status::IterationLimit);
+    assert_eq!(on.stop_reason, StopReason::IterationCap);
     assert!(!retried);
 }

@@ -18,6 +18,8 @@
 //! stats.node_retries=0      # --stats: node LPs re-solved cold after a numerical failure
 //! stats.racers=1            # --stats: racers that ran
 //! stats.donations=0         # --stats: open nodes one racer handed to another
+//! stats.lp_refactorizes=9   # --stats: from-scratch factorizations across root and node LPs
+//! stats.node_handle=off     # --stats: whether node LPs ran on the persistent handle
 //! stats.root_lp_bound=-9.5  # --stats: root LP objective before any cut (NaN: root not optimal)
 //! stats.root_cut_bound=-8.5 # --stats: root LP objective on the relaxation the tree solved
 //! stats.root_cut_rounds=2   # --stats: root cut-loop rounds whose cuts were kept (0 = off)
@@ -34,7 +36,7 @@
 //! ```
 //!
 //! Usage: `einheit-mip <instance.mps|instance.lp> [--time-limit SECS] [--node-limit N]
-//! [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--root-cuts]
+//! [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--root-cuts] [--node-handle on|off]
 //! [--brancher most-fractional|pseudocost]
 //! [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] [--presolve on|off|default]
 //! [--output silent|familiar|fancy]`.
@@ -72,6 +74,11 @@
 //!   model plus the cuts it kept. Default off (lever-promotion
 //!   protocol). Every cut is derived in exact arithmetic and valid for every integer-feasible
 //!   point; incumbents are still verified on the original model. `stats.root_cut_*` report it.
+//! - `--node-handle on|off`: solve each racer's node LPs on one persistent warm-start handle
+//!   (ADR 0079 (the persistent warm-start handle moves its parts through the solver, and keys the
+//!   fast path on the basis statement)) — a plunged child re-solves on its parent's
+//!   factorization instead of a rebuilt, cold-factorized one. Default `off` until the MILP gate
+//!   decides; `stats.lp_refactorizes` shows what it saves.
 //! - `--dse-reopt-per-row-below M`: route the DSE recompute of node **re-solves** to the
 //!   per-row carry kernel when the model has fewer than `M` rows (the batched pass's fixed setup
 //!   never amortizes on tiny warm solves). Default OFF — the shipped batched default stands
@@ -158,7 +165,7 @@ fn mps_format_from_args(args: &[String]) -> Result<mps::MpsFormat, String> {
 /// binary, `--time-limit` and `--mip-gap`. Change it and the harness's probe changes with it.
 pub const USAGE: &str = "usage: einheit-mip <instance.mps|instance.lp> [--mps-format free|fixed|auto] \
 [--time-limit SECS] [--node-limit N] [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] \
-[--root-cuts] \
+[--root-cuts] [--node-handle on|off] \
 [--brancher most-fractional|pseudocost] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] \
 [--presolve on|off|default] [--output silent|familiar|fancy]";
 
@@ -173,6 +180,7 @@ pub const VALUE_FLAGS: &[&str] = &[
     "--mip-gap",
     "--brancher",
     "--dse-reopt-per-row-below",
+    "--node-handle",
     "--output",
     "--presolve",
 ];
@@ -259,6 +267,14 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
             "--heur-fp" => opts.heur_fp = true,
             "--dive" => opts.dive = true,
             "--root-cuts" => opts.root_cuts = true,
+            "--node-handle" => {
+                let v = it.next().ok_or("--node-handle needs a value (on|off)")?;
+                opts.node_handle = match v.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err(format!("bad --node-handle {v:?} (expected on|off)")),
+                };
+            }
             // narrow-reopt DSE routing: node re-solves below M rows take the per-row DSE
             // recompute kernel (default off — the shipped batched default stands everywhere).
             "--dse-reopt-per-row-below" => {
@@ -398,6 +414,11 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
         println!("stats.node_retries={}", sol.node_retries);
         println!("stats.racers={}", sol.racers);
         println!("stats.donations={}", sol.donations);
+        println!("stats.lp_refactorizes={}", sol.lp_refactorizes);
+        println!(
+            "stats.node_handle={}",
+            if sol.node_handle { "on" } else { "off" }
+        );
         println!("stats.root_lp_bound={}", sol.root_lp_bound);
         println!("stats.root_cut_bound={}", sol.root_cut_bound);
         println!("stats.root_cut_rounds={}", sol.root_cut_rounds);
