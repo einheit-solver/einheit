@@ -40,7 +40,8 @@ pub mod reporter;
 pub mod tree;
 
 pub use brancher::{
-    BranchDir, Brancher, Branching, MostFractional, NodeView, Pseudocost, Reliability,
+    BranchDir, Brancher, Branching, FleetTable, MostFractional, NodeView, Pseudocost,
+    PseudocostTable, RacerTable, Reliability,
 };
 pub use cores::physical_cores;
 pub use driver::{solve_mip, solve_mip_reported, solve_mip_with, solve_node, solve_node_on};

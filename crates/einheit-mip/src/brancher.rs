@@ -8,6 +8,13 @@
 //! revisited", Operations Research Letters 33 (2005) 42–54). A rule that needs only the node's LP
 //! point implements [`Brancher::select`]; one that solves child LPs to decide implements
 //! [`Brancher::branch`], which sees the whole node ([`NodeView`]).
+//!
+//! The two learning rules keep their statistics in a [`PseudocostTable`]: a [`RacerTable`], one
+//! per racer and copied when a racer's rule is forked, or a [`FleetTable`], one for the whole
+//! search, shared by every racer's rule, so that what one racer learns every racer uses.
+
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use einheit_lp::{EdgeWeightMode, Lp, LpReopt, Options, Solution, Status, StopReason, WarmStart};
 
@@ -171,28 +178,109 @@ impl Brancher for MostFractional {
 /// is the product rule `max(ψ⁻·f⁻, ε) · max(ψ⁺·f⁺, ε)` and the best score wins (deterministic
 /// tie-break: lowest column index). Before any observation exists the score degrades to
 /// `f⁻ · f⁺` — most-fractional-like, the right cold-start.
-#[derive(Debug, Default, Clone)]
-pub struct Pseudocost {
-    down_sum: Vec<f64>,
-    down_n: Vec<u32>,
-    up_sum: Vec<f64>,
-    up_n: Vec<u32>,
-    /// Global per-unit sums/counts — the average-pseudocost init for unobserved columns.
-    glob: [(f64, u64); 2],
-    observations: u64,
+#[derive(Debug, Clone)]
+pub struct Pseudocost<T: PseudocostTable = RacerTable> {
+    table: T,
 }
 
 /// Score floor: keeps the product rule positive when one side has (or predicts) zero
 /// degradation, so a one-sided column still ranks by its other side.
 const PC_EPS: f64 = 1e-6;
 
-impl Pseudocost {
-    /// Total observations absorbed — the lever's non-vacuity observable.
+impl Default for Pseudocost {
+    /// Pseudocost branching on a [`RacerTable`]: each racer learns alone.
+    fn default() -> Self {
+        Pseudocost {
+            table: RacerTable::default(),
+        }
+    }
+}
+
+impl Pseudocost<FleetTable> {
+    /// Pseudocost branching on a [`FleetTable`]: every racer of the search reads and writes one
+    /// table.
+    #[must_use]
+    pub fn fleet() -> Self {
+        Pseudocost {
+            table: FleetTable::default(),
+        }
+    }
+}
+
+impl<T: PseudocostTable> Pseudocost<T> {
+    /// Total observations absorbed — the lever's non-vacuity observable. On a [`FleetTable`],
+    /// every racer's.
     #[must_use]
     pub fn observations(&self) -> u64 {
-        self.observations
+        self.table.observations()
     }
 
+    fn ensure(&mut self, n: usize) {
+        self.table.ensure(n);
+    }
+
+    /// The per-unit pseudocost of one side: the column's own mean, else the global mean, else
+    /// 1.0 (cold start — score reduces to fractionality).
+    fn psi(&self, sum: f64, n: u32, side: usize) -> f64 {
+        let (glob_sum, glob_n) = self.table.glob(side);
+        if n > 0 {
+            sum / f64::from(n)
+        } else if glob_n > 0 {
+            glob_sum / glob_n as f64
+        } else {
+            1.0
+        }
+    }
+
+    /// The predicted bound gains of branching column `j` down and up at fractional part `f_dn`.
+    fn gains(&self, j: usize, f_dn: f64) -> (f64, f64) {
+        let (down_sum, down_n) = self.table.col(j, 0);
+        let (up_sum, up_n) = self.table.col(j, 1);
+        (
+            self.psi(down_sum, down_n, 0) * f_dn,
+            self.psi(up_sum, up_n, 1) * (1.0 - f_dn),
+        )
+    }
+
+    /// Observations on column `j`'s less-observed side.
+    fn reliability(&self, j: usize) -> u32 {
+        self.table.col(j, 0).1.min(self.table.col(j, 1).1)
+    }
+}
+
+/// Where a pseudocost rule keeps, per column and side (`0` down, `1` up), the sum and count of
+/// the per-unit bound gains observed, and the same over all columns.
+pub trait PseudocostTable: Send + 'static {
+    /// Make room for columns `0..n`.
+    fn ensure(&mut self, n: usize);
+    /// Column `j`'s sum and count on `side`.
+    fn col(&self, j: usize, side: usize) -> (f64, u32);
+    /// The sum and count over every column on `side`.
+    fn glob(&self, side: usize) -> (f64, u64);
+    /// Add one per-unit observation `unit` to column `j`'s `side`. A [`RacerTable`] grows to
+    /// hold `j`; a [`FleetTable`] drops an observation of a column it was not sized for, since
+    /// growing would split it from the racers sharing it.
+    fn add(&mut self, j: usize, side: usize, unit: f64);
+    /// Observations absorbed.
+    fn observations(&self) -> u64;
+    /// The table another racer's rule starts from.
+    #[must_use]
+    fn fork(&self) -> Self;
+}
+
+/// A table of one racer's own observations. A forked rule gets a copy, and the two then learn
+/// apart.
+#[derive(Debug, Clone, Default)]
+pub struct RacerTable {
+    down_sum: Vec<f64>,
+    down_n: Vec<u32>,
+    up_sum: Vec<f64>,
+    up_n: Vec<u32>,
+    glob: [(f64, u64); 2],
+    observations: u64,
+}
+
+impl PseudocostTable for RacerTable {
     fn ensure(&mut self, n: usize) {
         if self.down_sum.len() < n {
             self.down_sum.resize(n, 0.0);
@@ -202,29 +290,147 @@ impl Pseudocost {
         }
     }
 
-    /// The per-unit pseudocost of one side: the column's own mean, else the global mean, else
-    /// 1.0 (cold start — score reduces to fractionality).
-    fn psi(&self, sum: f64, n: u32, side: usize) -> f64 {
-        if n > 0 {
-            sum / f64::from(n)
-        } else if self.glob[side].1 > 0 {
-            self.glob[side].0 / self.glob[side].1 as f64
+    #[inline]
+    fn col(&self, j: usize, side: usize) -> (f64, u32) {
+        if side == 0 {
+            (self.down_sum[j], self.down_n[j])
         } else {
-            1.0
+            (self.up_sum[j], self.up_n[j])
         }
     }
 
-    /// The predicted bound gains of branching column `j` down and up at fractional part `f_dn`.
-    fn gains(&self, j: usize, f_dn: f64) -> (f64, f64) {
+    #[inline]
+    fn glob(&self, side: usize) -> (f64, u64) {
+        self.glob[side]
+    }
+
+    fn add(&mut self, j: usize, side: usize, unit: f64) {
+        self.ensure(j + 1);
+        if side == 0 {
+            self.down_sum[j] += unit;
+            self.down_n[j] += 1;
+        } else {
+            self.up_sum[j] += unit;
+            self.up_n[j] += 1;
+        }
+        self.glob[side].0 += unit;
+        self.glob[side].1 += 1;
+        self.observations += 1;
+    }
+
+    fn observations(&self) -> u64 {
+        self.observations
+    }
+
+    fn fork(&self) -> Self {
+        self.clone()
+    }
+}
+
+/// One table for the whole search. Forking a rule on it shares the table, so every racer's
+/// observation, a strong-branching probe's included, is every racer's.
+///
+/// Lock-free: a count is an atomic add, and a sum adds by compare-and-swap on the `f64`'s bits.
+/// Reads are relaxed, so a reader can see a sum a moment before its count; the mean it forms is
+/// then off by one observation, never non-finite. The column count is fixed when the first rule
+/// sizes the table, which in a search is the lead racer branching at the root, before any other
+/// racer runs. A table asked for more columns than it holds is replaced by a fresh one, which
+/// happens only when a rule is reused on a larger model after its search.
+#[derive(Debug, Clone, Default)]
+pub struct FleetTable(Arc<Fleet>);
+
+/// The shared state behind a [`FleetTable`].
+#[derive(Debug, Default)]
+struct Fleet {
+    cols: OnceLock<Box<[FleetCol]>>,
+    glob: [FleetSum; 2],
+    observations: AtomicU64,
+}
+
+/// One column's sums (as `f64` bits) and counts, down and up.
+#[derive(Debug, Default)]
+struct FleetCol {
+    sum: [AtomicU64; 2],
+    n: [AtomicU32; 2],
+}
+
+/// A sum (as `f64` bits) and its count.
+#[derive(Debug, Default)]
+struct FleetSum {
+    sum: AtomicU64,
+    n: AtomicU64,
+}
+
+/// `*a += x` on an `f64` stored as bits.
+fn add_f64(a: &AtomicU64, x: f64) {
+    let mut cur = a.load(Ordering::Relaxed);
+    loop {
+        let next = (f64::from_bits(cur) + x).to_bits();
+        match a.compare_exchange_weak(cur, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return,
+            Err(seen) => cur = seen,
+        }
+    }
+}
+
+impl FleetTable {
+    #[inline]
+    fn cols(&self) -> &[FleetCol] {
+        self.0.cols.get().map_or(&[], |c| &**c)
+    }
+}
+
+impl PseudocostTable for FleetTable {
+    fn ensure(&mut self, n: usize) {
+        let cols = self
+            .0
+            .cols
+            .get_or_init(|| (0..n).map(|_| FleetCol::default()).collect());
+        if cols.len() < n {
+            *self = FleetTable::default();
+            let _ = self
+                .0
+                .cols
+                .set((0..n).map(|_| FleetCol::default()).collect());
+        }
+    }
+
+    #[inline]
+    fn col(&self, j: usize, side: usize) -> (f64, u32) {
+        let c = &self.cols()[j];
         (
-            self.psi(self.down_sum[j], self.down_n[j], 0) * f_dn,
-            self.psi(self.up_sum[j], self.up_n[j], 1) * (1.0 - f_dn),
+            f64::from_bits(c.sum[side].load(Ordering::Relaxed)),
+            c.n[side].load(Ordering::Relaxed),
         )
     }
 
-    /// Observations on column `j`'s less-observed side.
-    fn reliability(&self, j: usize) -> u32 {
-        self.down_n[j].min(self.up_n[j])
+    #[inline]
+    fn glob(&self, side: usize) -> (f64, u64) {
+        let g = &self.0.glob[side];
+        (
+            f64::from_bits(g.sum.load(Ordering::Relaxed)),
+            g.n.load(Ordering::Relaxed),
+        )
+    }
+
+    fn add(&mut self, j: usize, side: usize, unit: f64) {
+        let Some(c) = self.cols().get(j) else {
+            return;
+        };
+        add_f64(&c.sum[side], unit);
+        c.n[side].fetch_add(1, Ordering::Relaxed);
+        let g = &self.0.glob[side];
+        add_f64(&g.sum, unit);
+        g.n.fetch_add(1, Ordering::Relaxed);
+        self.0.observations.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn observations(&self) -> u64 {
+        self.0.observations.load(Ordering::Relaxed)
+    }
+
+    fn fork(&self) -> Self {
+        FleetTable(Arc::clone(&self.0))
     }
 }
 
@@ -233,7 +439,7 @@ fn score(down: f64, up: f64) -> f64 {
     down.max(PC_EPS) * up.max(PC_EPS)
 }
 
-impl Brancher for Pseudocost {
+impl<T: PseudocostTable> Brancher for Pseudocost<T> {
     fn select(&mut self, lp: &Lp, x: &[f64], int_tol: f64) -> Option<(usize, f64)> {
         self.ensure(lp.num_cols());
         let mut best: Option<(usize, f64)> = None;
@@ -257,27 +463,17 @@ impl Brancher for Pseudocost {
     }
 
     fn observe(&mut self, col: usize, dir: BranchDir, frac_dist: f64, degradation: f64) {
-        self.ensure(col + 1);
         // Per-unit credit; a degenerate (zero) degradation is a legitimate lesson, not noise.
         let unit = degradation / frac_dist.max(1e-9);
-        let side = usize::from(dir == BranchDir::Up);
-        match dir {
-            BranchDir::Down => {
-                self.down_sum[col] += unit;
-                self.down_n[col] += 1;
-            }
-            BranchDir::Up => {
-                self.up_sum[col] += unit;
-                self.up_n[col] += 1;
-            }
-        }
-        self.glob[side].0 += unit;
-        self.glob[side].1 += 1;
-        self.observations += 1;
+        self.table.add(col, usize::from(dir == BranchDir::Up), unit);
     }
 
+    /// Another racer's rule, on this rule's table forked: a copy of a [`RacerTable`], the same
+    /// [`FleetTable`].
     fn fork(&self) -> Option<Box<dyn Brancher + Send>> {
-        Some(Box::new(self.clone()))
+        Some(Box::new(Pseudocost {
+            table: self.table.fork(),
+        }))
     }
 }
 
@@ -301,15 +497,33 @@ impl Brancher for Pseudocost {
 /// The child LPs are solved on the racer's strong-branching handle ([`NodeView::handle`]), each
 /// restored from the node's basis and priced on Dual Devex, so a restore needs no exact edge-weight
 /// sweep. Without a node in hand ([`Brancher::select`]) the rule is pseudocost branching.
-#[derive(Default)]
-pub struct Reliability {
-    pc: Pseudocost,
+///
+/// On a [`FleetTable`] (`Reliability::fleet`) the observation counts that decide reliability are
+/// the fleet's, so a column one racer strong-branches is reliable for every racer.
+pub struct Reliability<T: PseudocostTable = RacerTable> {
+    pc: Pseudocost<T>,
     /// The node's bound changes plus one child's, reused across probes.
     changes: Vec<(usize, f64, f64)>,
     /// The candidates of the current node, reused across nodes.
     cands: Vec<Cand>,
     /// Child LPs solved, across the search.
     probes: u64,
+}
+
+impl Default for Reliability {
+    /// Reliability branching on a [`RacerTable`]: each racer learns, and strong-branches, alone.
+    fn default() -> Self {
+        Reliability::on(Pseudocost::default())
+    }
+}
+
+impl Reliability<FleetTable> {
+    /// Reliability branching on a [`FleetTable`]: every racer of the search reads and writes one
+    /// table.
+    #[must_use]
+    pub fn fleet() -> Self {
+        Reliability::on(Pseudocost::fleet())
+    }
 }
 
 /// Observations on each side before a column's pseudocosts count as reliable: `η_rel` of the
@@ -344,10 +558,19 @@ enum Probe {
     Timeout,
 }
 
-impl Reliability {
+impl<T: PseudocostTable> Reliability<T> {
+    fn on(pc: Pseudocost<T>) -> Self {
+        Reliability {
+            pc,
+            changes: Vec::new(),
+            cands: Vec::new(),
+            probes: 0,
+        }
+    }
+
     /// The pseudocosts learned so far.
     #[must_use]
-    pub fn pseudocost(&self) -> &Pseudocost {
+    pub fn pseudocost(&self) -> &Pseudocost<T> {
         &self.pc
     }
 
@@ -403,7 +626,7 @@ impl Reliability {
     }
 }
 
-impl Brancher for Reliability {
+impl<T: PseudocostTable> Brancher for Reliability<T> {
     fn select(&mut self, lp: &Lp, x: &[f64], int_tol: f64) -> Option<(usize, f64)> {
         self.pc.select(lp, x, int_tol)
     }
@@ -412,12 +635,12 @@ impl Brancher for Reliability {
         self.pc.observe(col, dir, frac_dist, degradation);
     }
 
-    /// Another racer's brancher starts from these pseudocosts.
+    /// Another racer's rule, on this rule's table forked: a copy of a [`RacerTable`], the same
+    /// [`FleetTable`].
     fn fork(&self) -> Option<Box<dyn Brancher + Send>> {
-        Some(Box::new(Reliability {
-            pc: self.pc.clone(),
-            ..Reliability::default()
-        }))
+        Some(Box::new(Reliability::on(Pseudocost {
+            table: self.pc.table.fork(),
+        })))
     }
 
     fn branch(&mut self, node: &mut NodeView<'_>) -> Branching {
@@ -758,5 +981,87 @@ mod tests {
         let (b, probes) = branch_root(&mut Reliability::default(), &lp, f64::INFINITY);
         assert!(matches!(b, Branching::On { col: 0, .. }), "{b:?}");
         assert_eq!(probes, 2 * (1 + u64::from(LOOKAHEAD)));
+    }
+
+    #[test]
+    fn a_fleet_table_is_one_table_for_every_fork() {
+        // A fork's observation reaches the rule it was forked from on a fleet table, and only
+        // there: a racer table's fork learns apart.
+        let mut fleet = Pseudocost::fleet();
+        fleet.ensure(4);
+        let mut fork = fleet.fork().expect("forkable");
+        fork.observe(1, BranchDir::Down, 0.5, 2.0);
+        assert_eq!(fleet.observations(), 1);
+        assert_eq!(fleet.gains(1, 0.5).0, 2.0, "4 per unit down, at ½");
+
+        let mut racer = Pseudocost::default();
+        racer.ensure(4);
+        let mut fork = racer.fork().expect("forkable");
+        fork.observe(1, BranchDir::Down, 0.5, 2.0);
+        assert_eq!(racer.observations(), 0);
+        assert_eq!(racer.gains(1, 0.5).0, 0.5, "cold: 1 per unit at ½");
+    }
+
+    #[test]
+    fn one_writer_fills_both_tables_bit_for_bit() {
+        let mut racer = Pseudocost::default();
+        let mut fleet = Pseudocost::fleet();
+        racer.ensure(3);
+        fleet.ensure(3);
+        for (k, (col, up, frac, gain)) in [
+            (0, false, 0.3, 1.7),
+            (2, true, 0.9, 0.1),
+            (0, true, 0.7, 3.3),
+            (1, false, 0.5, 0.0),
+            (0, false, 0.25, 0.9),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let dir = if up { BranchDir::Up } else { BranchDir::Down };
+            racer.observe(col, dir, frac, gain);
+            fleet.observe(col, dir, frac, gain);
+            for j in 0..3 {
+                let (a, b) = (racer.gains(j, 0.4), fleet.gains(j, 0.4));
+                assert_eq!(
+                    (a.0.to_bits(), a.1.to_bits()),
+                    (b.0.to_bits(), b.1.to_bits()),
+                    "column {j} after observation {k}"
+                );
+                assert_eq!(racer.reliability(j), fleet.reliability(j));
+            }
+        }
+        assert_eq!(racer.observations(), fleet.observations());
+    }
+
+    #[test]
+    fn a_column_one_racer_made_reliable_is_not_strong_branched_by_another() {
+        // Another racer's rule observes columns 0 and 3 ETA_REL times a side. On a fleet table
+        // this racer then finds both reliable and probes nothing; on racer tables it still
+        // strong-branches both.
+        let lp = parts(&[(2.0, 0.5, 0.01), (10.0, 0.3, 10.0)]);
+        let n = lp.num_cols();
+        let teach = |fork: &mut Box<dyn Brancher + Send>| {
+            for col in [0, 3] {
+                for _ in 0..ETA_REL {
+                    fork.observe(col, BranchDir::Down, 0.5, 1.0);
+                    fork.observe(col, BranchDir::Up, 0.5, 1.0);
+                }
+            }
+        };
+        let mut fleet = Reliability::fleet();
+        fleet.pc.ensure(n);
+        teach(&mut fleet.fork().expect("forkable"));
+        let (_, probes) = branch_root(&mut fleet, &lp, f64::INFINITY);
+        assert_eq!(
+            probes, 0,
+            "the fleet's observations made both columns reliable"
+        );
+
+        let mut racer = Reliability::default();
+        racer.pc.ensure(n);
+        teach(&mut racer.fork().expect("forkable"));
+        let (_, probes) = branch_root(&mut racer, &lp, f64::INFINITY);
+        assert_eq!(probes, 4, "a racer table learns only from its own racer");
     }
 }

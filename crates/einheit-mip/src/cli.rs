@@ -18,6 +18,7 @@
 //! stats.node_retries=0      # --stats: node LPs re-solved cold after a numerical failure
 //! stats.sb_probes=0         # --stats: child LPs strong branching solved (0 unless reliability)
 //! stats.sb_iters=0          # --stats: their simplex iterations (also in stats.lp_iters)
+//! stats.pseudocost_table=racer # --stats: racer (one table per racer) or fleet (one shared)
 //! stats.racers=1            # --stats: racers that ran
 //! stats.donations=0         # --stats: open nodes one racer handed to another
 //! stats.lp_refactorizes=9   # --stats: from-scratch factorizations across root and node LPs
@@ -39,7 +40,7 @@
 //!
 //! Usage: `einheit-mip <instance.mps|instance.lp> [--time-limit SECS] [--node-limit N]
 //! [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--root-cuts] [--node-handle on|off]
-//! [--brancher most-fractional|pseudocost|reliability]
+//! [--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet]
 //! [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] [--presolve on|off|default]
 //! [--output silent|familiar|fancy]`.
 //!
@@ -69,6 +70,11 @@
 //!   `reliability` (default off) strong-branches the candidates whose pseudocosts are
 //!   unreliable (Achterberg, Koch & Martin 2005); `stats.sb_probes` counts the child LPs it
 //!   solved. `most-fractional` is the stateless baseline arm.
+//! - `--pseudocost-table racer|fleet`: where the pseudocost and reliability rules keep their
+//!   statistics. `racer` (the default) gives each racer its own table. `fleet` gives the search
+//!   one table that every racer reads and writes, so one racer's observations and strong
+//!   branching are every racer's (`stats.pseudocost_table` reports it). With one racer the two
+//!   walk the same tree.
 //! - `--dive`: enable the inline rounding-dive primal heuristic (default OFF — the carry
 //!   is most-fractional B&B alone until the lever wins its gate). `stats.dive_solves` reports the
 //!   LP solves it spent — the non-vacuity observable.
@@ -170,7 +176,7 @@ fn mps_format_from_args(args: &[String]) -> Result<mps::MpsFormat, String> {
 pub const USAGE: &str = "usage: einheit-mip <instance.mps|instance.lp> [--mps-format free|fixed|auto] \
 [--time-limit SECS] [--node-limit N] [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] \
 [--root-cuts] [--node-handle on|off] \
-[--brancher most-fractional|pseudocost|reliability] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] \
+[--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] \
 [--presolve on|off|default] [--output silent|familiar|fancy]";
 
 /// The flags that consume the NEXT argument as their value. Kept beside the parser that consumes
@@ -183,6 +189,7 @@ pub const VALUE_FLAGS: &[&str] = &[
     "--racers",
     "--mip-gap",
     "--brancher",
+    "--pseudocost-table",
     "--dse-reopt-per-row-below",
     "--node-handle",
     "--output",
@@ -224,6 +231,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
     let mut stats = false;
     let mut solution = false;
     let mut rule = Rule::Pseudocost;
+    let mut fleet = false;
     let mut output = Output::Silent;
 
     let mut it = args.iter();
@@ -316,6 +324,20 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
                     }
                 };
             }
+            "--pseudocost-table" => {
+                let v = it
+                    .next()
+                    .ok_or("--pseudocost-table needs a value (racer|fleet)")?;
+                fleet = match v.as_str() {
+                    "racer" => false,
+                    "fleet" => true,
+                    _ => {
+                        return Err(format!(
+                            "bad --pseudocost-table {v:?} (expected racer|fleet)"
+                        ));
+                    }
+                };
+            }
             "--output" => {
                 let v = it
                     .next()
@@ -398,10 +420,12 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
             }
         }
     }
-    let sol = match rule {
-        Rule::Pseudocost => dispatch(&lp, &opts, Pseudocost::default(), output, path),
-        Rule::MostFractional => dispatch(&lp, &opts, MostFractional, output, path),
-        Rule::Reliability => dispatch(&lp, &opts, Reliability::default(), output, path),
+    let sol = match (rule, fleet) {
+        (Rule::Pseudocost, false) => dispatch(&lp, &opts, Pseudocost::default(), output, path),
+        (Rule::Pseudocost, true) => dispatch(&lp, &opts, Pseudocost::fleet(), output, path),
+        (Rule::MostFractional, _) => dispatch(&lp, &opts, MostFractional, output, path),
+        (Rule::Reliability, false) => dispatch(&lp, &opts, Reliability::default(), output, path),
+        (Rule::Reliability, true) => dispatch(&lp, &opts, Reliability::fleet(), output, path),
     };
 
     // The pinned contract, always: status + objective (the best VERIFIED incumbent, model sense).
@@ -427,6 +451,10 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
         println!("stats.node_retries={}", sol.node_retries);
         println!("stats.sb_probes={}", sol.sb_probes);
         println!("stats.sb_iters={}", sol.sb_iters);
+        println!(
+            "stats.pseudocost_table={}",
+            if fleet { "fleet" } else { "racer" }
+        );
         println!("stats.racers={}", sol.racers);
         println!("stats.donations={}", sol.donations);
         println!("stats.lp_refactorizes={}", sol.lp_refactorizes);
