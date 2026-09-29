@@ -7,22 +7,47 @@
 //! model's structure is in the check.
 //!
 //! ```text
-//! cargo run --release -p einheit-mip --example root_cut_validity -- <instance.mps> <point.sol>
+//! cargo run --release -p einheit-mip --example root_cut_validity -- <instance.mps> <point.sol> \
+//!     [--reference] [--pool-nnz-share S]
 //! ```
 //!
-//! Prints one `key=value` line per fact; `violated=0` is the verdict.
+//! `--reference` derives GMI cuts in rational arithmetic instead of the loop's dyadic arithmetic;
+//! the two must give the same pool, bit for bit, which `pool.fingerprint` shows (a hash over every
+//! pooled cut's columns, coefficient bits and right-hand side bits). `--pool-nnz-share` sets the
+//! pool's nonzero budget (`inf` lifts it). The loop runs without a deadline, so the pool depends on
+//! the model alone. Prints one `key=value` line per fact; `violated=0` is the verdict.
 
-use einheit_lp::{Driver, Options, PresolveMode, Status, mps, solve};
-use einheit_mip::cuts::{RootCutParams, root_cut_loop};
+use einheit_lp::{Driver, Options, PresolveMode, Status, fnv1a_f64s, mps, solve};
+use einheit_mip::cuts::{Derivation, RootCutParams, root_cut_loop};
 use std::collections::HashMap;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
-    if args.len() != 3 {
-        eprintln!("usage: root_cut_validity <instance.mps> <point.sol>");
+    let mut params = RootCutParams::default();
+    let mut positional = Vec::new();
+    let mut it = args.iter().skip(1);
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--reference" => params.derivation = Derivation::Rational,
+            "--pool-nnz-share" => {
+                let Some(v) = it.next().and_then(|v| v.parse::<f64>().ok()) else {
+                    eprintln!("--pool-nnz-share needs a number");
+                    return ExitCode::FAILURE;
+                };
+                params.pool_nnz_share = v;
+            }
+            _ => positional.push(a.clone()),
+        }
+    }
+    if positional.len() != 2 {
+        eprintln!(
+            "usage: root_cut_validity <instance.mps> <point.sol> [--reference] \
+             [--pool-nnz-share S]"
+        );
         return ExitCode::FAILURE;
     }
+    let args = [String::new(), positional[0].clone(), positional[1].clone()];
     let text = std::fs::read_to_string(&args[1]).expect("read the instance");
     let lp = mps::parse_mps(&text).expect("parse the instance");
     let mut value: HashMap<&str, f64> = HashMap::new();
@@ -65,12 +90,25 @@ fn main() -> ExitCode {
         println!("root.status={:?}", root.status);
         return ExitCode::SUCCESS;
     }
-    let run = root_cut_loop(&lp, &root, &opts, &RootCutParams::default(), None);
+    let run = root_cut_loop(&lp, &root, &opts, &params, None, 0.0);
+    println!("model.nnz={}", lp.nnz());
     println!("root.lp_bound={}", run.bound_before);
     println!("root.cut_bound={}", run.bound_after);
     println!("pool.cuts={}", run.pool.len());
     println!("pool.gmi={}", run.pool_gmi);
     println!("loop.rounds={}", run.rounds);
+    println!("loop.secs={}", run.secs);
+    println!("loop.stop={}", run.stop.as_str());
+    let nnz: usize = run.pool.cuts().iter().map(|c| c.cols.len()).sum();
+    println!("pool.nnz={nnz}");
+    let mut words: Vec<f64> = Vec::with_capacity(2 * nnz + 2 * run.pool.len());
+    for cut in run.pool.cuts() {
+        words.push(cut.cols.len() as f64);
+        words.extend(cut.cols.iter().map(|&j| j as f64));
+        words.extend(&cut.coefs);
+        words.push(cut.rhs);
+    }
+    println!("pool.fingerprint={:016x}", fnv1a_f64s(&words));
     // A cut counts as violated beyond the point's own feasibility noise, scaled by the cut.
     let mut violated = 0usize;
     let mut worst = f64::NEG_INFINITY;

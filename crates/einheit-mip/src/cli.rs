@@ -23,7 +23,11 @@
 //! stats.root_cut_rounds=2   # --stats: root cut-loop rounds whose cuts were kept (0 = off)
 //! stats.root_cuts=3         # --stats: cuts in the frozen pool (rows added to the model)
 //! stats.root_cuts_gmi=1     # --stats: of those, GMI cuts (the rest are c-MIR)
+//! stats.root_cut_nnz=2      # --stats: nonzeros of those cuts
 //! stats.root_cut_secs=0.001 # --stats: wall seconds of the root cut loop
+//! stats.root_cut_stop=tailoff # --stats: why the loop ended (nocut|tailoff|rounds|time|poolfull|
+//!                           #          resolve), off when it did not run
+//! stats.root_lp_secs=0.0002 # --stats: wall seconds of the root LP (the loop's effort unit)
 //! stats.memory_limit_mib=7168 # --stats: the memory limit the search ran under (0 = none known)
 //! fp.obj_bits=13871086852301127680   # --stats: objective f64 bits, DECIMAL (LP-binary convention)
 //! sol.x1=1                  # --solution: one line per variable, NAME-keyed, ORIGINAL-model space
@@ -399,7 +403,10 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
         println!("stats.root_cut_rounds={}", sol.root_cut_rounds);
         println!("stats.root_cuts={}", sol.root_cuts);
         println!("stats.root_cuts_gmi={}", sol.root_cuts_gmi);
+        println!("stats.root_cut_nnz={}", sol.root_cut_nnz);
         println!("stats.root_cut_secs={}", sol.root_cut_secs);
+        println!("stats.root_cut_stop={}", sol.root_cut_stop);
+        println!("stats.root_lp_secs={}", sol.root_lp_secs);
         println!(
             "stats.memory_limit_mib={}",
             sol.memory_limit.map_or(0, |b| b >> 20)

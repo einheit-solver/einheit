@@ -12,17 +12,19 @@
 //! (lever-promotion protocol). The loop's relaxation is the original model with the pool's rows
 //! appended, built once and shared read-only by every racer ([`with_cuts`]).
 
+mod dyadic;
 pub mod gmi;
 pub mod manager;
 pub mod mir;
 pub mod pool;
 pub mod root;
 
+pub use gmi::Derivation;
 pub use gmi::separate_gmi;
 pub use manager::{ManagerParams, select, select_indices};
 pub use mir::{BaseRow, Cut, MirParams, screen_cmir};
 pub use pool::CutPool;
-pub use root::{RootCutParams, RootCutRun, root_cut_loop};
+pub use root::{LoopStop, POOL_NNZ_SHARE, RootCutParams, RootCutRun, root_cut_loop};
 
 use einheit_lp::Lp;
 

@@ -293,8 +293,15 @@ pub struct MipSolution {
     pub root_cuts: u64,
     /// Of [`root_cuts`](Self::root_cuts), how many are GMI cuts (the rest are c-MIR).
     pub root_cuts_gmi: u64,
+    /// Nonzeros of the pool's cuts — what every node LP carries beyond the model's.
+    pub root_cut_nnz: u64,
     /// Wall seconds the root cut loop took.
     pub root_cut_secs: f64,
+    /// Wall seconds of the root LP's cold solve — the unit of the cut loop's effort budget.
+    pub root_lp_secs: f64,
+    /// Why the root cut loop ended (`nocut`, `tailoff`, `rounds`, `time`, `poolfull`,
+    /// `resolve`), or `off` when it did not run.
+    pub root_cut_stop: &'static str,
     /// The memory limit the search ran under, in bytes: the smaller of its address-space and
     /// resident budgets ([`MipOptions::memory_limit`]). `None` when no limit was known.
     pub memory_limit: Option<u64>,

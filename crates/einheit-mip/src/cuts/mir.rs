@@ -54,10 +54,10 @@
 //! ([`BaseRow::mir_cut_scaled`]).
 
 use super::RowView;
+use super::dyadic::Dyadic;
 use einheit_lp::Lp;
-use num_bigint::BigInt;
 use num_rational::BigRational;
-use num_traits::{One, Signed, ToPrimitive, Zero};
+use num_traits::{Signed, ToPrimitive, Zero};
 use std::collections::BTreeMap;
 
 /// Generation-side rejection thresholds (scoping §3). All carry-defaulted; tunable when the
@@ -130,88 +130,6 @@ impl Cut {
 /// Exact dyadic rational of a finite f64.
 fn rat(f: f64) -> BigRational {
     BigRational::from_float(f).expect("finite f64 model datum")
-}
-
-/// A finite `f64` as the exact pair `(m, e)` with value `m·2^e`.
-fn parts(f: f64) -> (i64, i64) {
-    let bits = f.to_bits();
-    let sign = if bits >> 63 == 0 { 1 } else { -1 };
-    let exp = ((bits >> 52) & 0x7ff) as i64;
-    let frac = (bits & 0x000f_ffff_ffff_ffff) as i64;
-    if exp == 0 {
-        (sign * frac, -1074) // subnormal (or zero)
-    } else {
-        (sign * (frac | 1 << 52), exp - 1075)
-    }
-}
-
-/// An exact dyadic rational `m·2^e`. Every `f64` is one, and so is every sum and product of
-/// them, so a sum of `f64` products accumulates exactly as shifted integers — no gcd per
-/// operation, which is what makes a rational sum over thousands of nonzeros slow. Converted to a
-/// [`BigRational`] once per coefficient.
-#[derive(Debug, Clone)]
-struct Dyadic {
-    m: BigInt,
-    e: i64,
-}
-
-impl Dyadic {
-    fn zero() -> Self {
-        Dyadic {
-            m: BigInt::zero(),
-            e: 0,
-        }
-    }
-
-    /// `self += m·2^e`.
-    fn add_raw(&mut self, m: BigInt, e: i64) {
-        if m.is_zero() {
-            return;
-        }
-        if self.m.is_zero() {
-            (self.m, self.e) = (m, e);
-        } else if e >= self.e {
-            self.m += m << ((e - self.e) as usize);
-        } else {
-            let acc = std::mem::take(&mut self.m) << ((self.e - e) as usize);
-            (self.m, self.e) = (acc + m, e);
-        }
-    }
-
-    /// `self += a·b` for finite `a`, `b`, exactly (a 53-bit by 53-bit product fits an `i128`).
-    fn add_product(&mut self, a: f64, b: f64) {
-        let ((ma, ea), (mb, eb)) = (parts(a), parts(b));
-        self.add_raw(BigInt::from(i128::from(ma) * i128::from(mb)), ea + eb);
-    }
-
-    /// `self += c·f` for a dyadic `c` and a finite `f`, exactly.
-    fn add_scaled(&mut self, c: &Dyadic, f: f64) {
-        let (mf, ef) = parts(f);
-        if mf != 0 {
-            self.add_raw(&c.m * mf, c.e + ef);
-        }
-    }
-
-    /// `r` as a dyadic, when its (reduced) denominator is a power of two.
-    fn from_rational(r: &BigRational) -> Option<Self> {
-        let (m, d) = r.clone().into_raw();
-        let k = d.trailing_zeros()?;
-        if d.bits() != k + 1 {
-            return None;
-        }
-        Some(Dyadic {
-            m,
-            e: -i64::try_from(k).ok()?,
-        })
-    }
-
-    fn to_rational(&self) -> BigRational {
-        if self.e >= 0 {
-            BigRational::from_integer(self.m.clone() << (self.e as usize))
-        } else {
-            BigRational::new(self.m.clone(), BigInt::one() << ((-self.e) as usize))
-        }
-    }
 }
 
 /// How one original variable was complemented into the nonnegative row space.
@@ -768,7 +686,7 @@ fn substitute_logicals(
         let scaled = Dyadic::from_rational(&(c * one_minus_f0))?;
         if *col < n {
             let slot = acc.entry(*col).or_insert_with(Dyadic::zero);
-            slot.add_raw(scaled.m, scaled.e);
+            slot.add(&scaled);
         } else {
             let (cols, vals) = rows.row(col - n);
             for (&j, &a) in cols.iter().zip(vals) {
@@ -789,40 +707,6 @@ fn substitute_logicals(
 mod tests {
     use super::*;
     use einheit_lp::{LpBuilder, VarType};
-
-    /// `Dyadic` sums of `f64` products agree exactly with `BigRational` arithmetic — signs,
-    /// zeros, subnormals, and exponents far apart — and round-trip through `from_rational`.
-    #[test]
-    fn dyadic_sums_are_exact() {
-        let vals = [
-            1.0,
-            -3.5,
-            0.1,
-            1e-300,
-            -2.5e-310,
-            7.0e15,
-            -1.0 / 3.0,
-            0.0,
-            123_456.789,
-            f64::MIN_POSITIVE,
-        ];
-        let mut d = Dyadic::zero();
-        let mut r = BigRational::zero();
-        for (k, &a) in vals.iter().enumerate() {
-            for &b in &vals[k..] {
-                d.add_product(a, b);
-                r += rat(a) * rat(b);
-                assert_eq!(d.to_rational(), r, "after {a} × {b}");
-            }
-        }
-        let back = Dyadic::from_rational(&r).expect("a sum of f64 products is dyadic");
-        assert_eq!(back.to_rational(), r);
-        let third = BigRational::new(BigInt::from(1), BigInt::from(3));
-        assert!(Dyadic::from_rational(&third).is_none());
-        let mut s = Dyadic::zero();
-        s.add_scaled(&back, -0.75);
-        assert_eq!(s.to_rational(), &r * rat(-0.75));
-    }
 
     /// A small LP whose first `n_int` columns are integer, boxed as given (the builder is
     /// continuous-only, — tests stamp `col_type` after `build`, like the driver fixtures).

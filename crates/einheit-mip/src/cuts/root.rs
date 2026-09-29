@@ -21,20 +21,35 @@
 //! is valid for every integer-feasible point by construction (the exact derivation in [`mir`]),
 //! and incumbents are still verified against the original model alone.
 //!
-//! **At the freeze**, cuts whose logical is basic in the final root basis are dropped: removing a
-//! row whose logical is basic keeps the remaining basis primal and dual feasible, so the root
-//! bound is unchanged while every node LP is smaller. A dropped cut can become binding deeper in
-//! the tree; without in-tree separation it is not re-added (provisional policy).
+//! **Budgets.** The caller's `deadline` bounds the loop's wall time (the driver derives it from
+//! the root LP's own solve time, see the driver's effort budget). Within a round, GMI derivation
+//! stops early enough to leave the round's re-solve its expected time — the previous re-solve's,
+//! or the root LP's for the first — and a round is not started when the previous round's
+//! separation alone would overrun what is left. The pool's nonzeros are capped at
+//! [`POOL_NNZ_SHARE`] of the model's: a candidate that would exceed what is left of that budget
+//! is passed over for a smaller one, and the loop stops once the budget is spent. Every node LP
+//! carries the pool, and the per-node warm start rebuilds and refactorizes it, so the pool's
+//! size is a per-node cost.
+//!
+//! **Slack cuts retire every round.** After each round's re-solve, cuts whose logical is basic —
+//! slack at the root point — leave the relaxation for an inactive list: removing a row whose
+//! logical is basic keeps the remaining basis primal and dual feasible, so the bound does not
+//! move. The pool budget counts only the active cuts, and each round offers the inactive cuts
+//! that the new point violates to the manager beside the fresh ones. The last round's retirement
+//! is the freeze: the pool is the cuts binding at the final root. A retired cut can become
+//! binding deeper in the tree; without in-tree separation it is not re-added (provisional
+//! policy).
 //!
 //! [`mir`]: super::mir
 
+use super::gmi::Derivation;
 use super::{
     Cut, CutPool, ManagerParams, MirParams, RowView, select_indices, separate_cmir, separate_gmi,
     with_cuts,
 };
 use einheit_lp::solution::BasisStatus;
 use einheit_lp::{Lp, Options, Sense, Solution, Status, WarmStart, reoptimize};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Round cap. Provisional — not fitted (fitting belongs on the forge); bounds the loop when every
 /// round keeps finding violated cuts that move the bound a little.
@@ -43,6 +58,43 @@ const MAX_ROUNDS: u32 = 10;
 /// Tail-off: stop once a round raises the root bound by less than this, relative to
 /// `max(1, |bound|)`. Provisional — not fitted; the scoping's value.
 const TAILOFF: f64 = 1e-4;
+
+/// The pool may carry at most this many nonzeros per nonzero of the model. Provisional — not
+/// fitted; a round number chosen on the node LP's cost, not on a benchmark: at 1.0 the cuts may
+/// at most double the matrix every node rebuilds and factorizes.
+pub const POOL_NNZ_SHARE: f64 = 1.0;
+
+/// Why the loop ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoopStop {
+    /// A round accepted no cut.
+    NoCut,
+    /// A round raised the bound by less than the tail-off.
+    Tailoff,
+    /// The round cap bound.
+    Rounds,
+    /// The deadline passed, or the next round would not fit before it.
+    Time,
+    /// The pool's nonzero budget is spent.
+    PoolFull,
+    /// A round's re-solve did not end optimal; the round was dropped.
+    Resolve,
+}
+
+impl LoopStop {
+    /// The lowercase token `--stats` prints.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LoopStop::NoCut => "nocut",
+            LoopStop::Tailoff => "tailoff",
+            LoopStop::Rounds => "rounds",
+            LoopStop::Time => "time",
+            LoopStop::PoolFull => "poolfull",
+            LoopStop::Resolve => "resolve",
+        }
+    }
+}
 
 /// Parameters of the root loop. The defaults are provisional values, not fitted ones.
 #[derive(Debug, Clone, Copy)]
@@ -59,6 +111,11 @@ pub struct RootCutParams {
     pub cmir: bool,
     /// Separate GMI cuts from the optimal tableau.
     pub gmi: bool,
+    /// The arithmetic GMI cuts are derived in; both give the same cuts.
+    pub derivation: Derivation,
+    /// The pool's nonzero budget as a share of the model's nonzeros ([`POOL_NNZ_SHARE`]);
+    /// `f64::INFINITY` lifts it.
+    pub pool_nnz_share: f64,
 }
 
 impl Default for RootCutParams {
@@ -70,6 +127,8 @@ impl Default for RootCutParams {
             manager: ManagerParams::default(),
             cmir: true,
             gmi: true,
+            derivation: Derivation::Dyadic,
+            pool_nnz_share: POOL_NNZ_SHARE,
         }
     }
 }
@@ -99,6 +158,8 @@ pub struct RootCutRun {
     pub bound_after: f64,
     /// Wall seconds spent in the loop.
     pub secs: f64,
+    /// Why the loop ended.
+    pub stop: LoopStop,
 }
 
 impl RootCutRun {
@@ -109,6 +170,73 @@ impl RootCutRun {
     }
 }
 
+/// Retire the cuts whose logical is basic at `sol` — slack at the root point — from the
+/// relaxation into `inactive`, and re-solve the smaller relaxation from `sol`'s basis without
+/// them. Removing a row whose logical is basic keeps the remaining basis primal and dual feasible,
+/// so the objective does not move and the re-solve takes no pivots. Returns the relaxation and its
+/// optimal solution; when no cut is slack, or the re-solve does not end optimal, the inputs come
+/// back unchanged. The re-solve runs outside the loop's deadline: it is one factorization, and
+/// the freeze relies on it.
+#[allow(clippy::too_many_arguments)]
+fn retire_slack_cuts(
+    lp: &Lp,
+    relax: Lp,
+    sol: Solution,
+    cuts: &mut Vec<Cut>,
+    is_gmi: &mut Vec<bool>,
+    inactive: &mut Vec<(Cut, bool)>,
+    lp_opts: &Options,
+    warm: &mut Vec<BasisStatus>,
+    run: &mut RootCutRun,
+) -> (Lp, Solution) {
+    let (n, m) = (lp.num_cols(), lp.num_rows());
+    let binding: Vec<bool> = (0..cuts.len())
+        .map(|r| sol.var_status[n + m + r] != BasisStatus::Basic)
+        .collect();
+    if binding.iter().all(|&b| b) {
+        return (relax, sol);
+    }
+    let kept: Vec<Cut> = cuts
+        .iter()
+        .zip(&binding)
+        .filter(|(_, b)| **b)
+        .map(|(c, _)| c.clone())
+        .collect();
+    warm.clear();
+    warm.extend_from_slice(&sol.var_status[..n + m]);
+    warm.extend(
+        sol.var_status[n + m..]
+            .iter()
+            .zip(&binding)
+            .filter(|(_, b)| **b)
+            .map(|(s, _)| *s),
+    );
+    let smaller = with_cuts(lp, &kept);
+    let resolved = reoptimize(
+        &smaller,
+        &WarmStart {
+            basis: warm,
+            bound_changes: &[],
+        },
+        lp_opts,
+    );
+    run.add_lp(&resolved);
+    if resolved.status != Status::Optimal {
+        return (relax, sol); // keep the unreduced relaxation rather than fail
+    }
+    let mut kept_gmi = Vec::with_capacity(kept.len());
+    for ((cut, gmi), b) in cuts.drain(..).zip(is_gmi.drain(..)).zip(&binding) {
+        if *b {
+            kept_gmi.push(gmi);
+        } else {
+            inactive.push((cut, gmi));
+        }
+    }
+    *cuts = kept;
+    *is_gmi = kept_gmi;
+    (smaller, resolved)
+}
+
 /// Seconds left before `deadline`; `None` = no deadline, `Some(0.0)` = expired.
 fn left(deadline: Option<Instant>) -> Option<f64> {
     deadline.map(|d| d.saturating_duration_since(Instant::now()).as_secs_f64())
@@ -116,7 +244,9 @@ fn left(deadline: Option<Instant>) -> Option<f64> {
 
 /// Run the root separation loop on `lp` from its optimal root solution `root` (`var_status`
 /// `n + m` long). `lp_opts` are the node-LP options (dual driver, presolve off); `deadline`
-/// bounds the loop's wall time. See the module docs for the loop and its stopping rules.
+/// bounds the loop's wall time; `root_lp_secs` is the root LP's solve time, the first round's
+/// estimate of a re-solve (0 when unknown). See the module docs for the loop and its stopping
+/// rules.
 #[must_use]
 pub fn root_cut_loop(
     lp: &Lp,
@@ -124,6 +254,7 @@ pub fn root_cut_loop(
     lp_opts: &Options,
     params: &RootCutParams,
     deadline: Option<Instant>,
+    root_lp_secs: f64,
 ) -> RootCutRun {
     let started = Instant::now();
     let (n, m) = (lp.num_cols(), lp.num_rows());
@@ -145,6 +276,7 @@ pub fn root_cut_loop(
         bound_before: root.objective,
         bound_after: root.objective,
         secs: 0.0,
+        stop: LoopStop::Rounds,
     };
     let mut rows = RowView::new(lp);
     let mut cuts: Vec<Cut> = Vec::new();
@@ -154,14 +286,37 @@ pub fn root_cut_loop(
     // The current relaxation's rows, for GMI's aggregation (the original rows until a round
     // keeps cuts).
     let mut cur_rows: Option<RowView> = None;
+    // Cuts retired from the relaxation as slack, with their family; each round offers the
+    // violated ones to the manager again.
+    let mut inactive: Vec<(Cut, bool)> = Vec::new();
     let mut key = dir * root.objective;
     let mut warm: Vec<BasisStatus> = Vec::with_capacity(n + m);
+    // The pool's nonzero budget, and what the kept cuts use of it.
+    let nnz_budget = params.pool_nnz_share * lp.nnz() as f64;
+    let mut pool_nnz = 0usize;
+    // The time the next re-solve is expected to take, and the last round's separation time.
+    let mut reserve = Duration::from_secs_f64(root_lp_secs.max(0.0));
+    let mut last_separation = Duration::ZERO;
 
     for _ in 0..params.max_rounds {
-        let budget = left(deadline);
-        if budget == Some(0.0) {
+        if left(deadline) == Some(0.0) {
+            run.stop = LoopStop::Time;
             break;
         }
+        if deadline.is_some_and(|d| Instant::now() + last_separation + reserve > d) {
+            run.stop = LoopStop::Time;
+            break;
+        }
+        if pool_nnz as f64 >= nnz_budget {
+            run.stop = LoopStop::PoolFull;
+            break;
+        }
+        let separation_start = Instant::now();
+        let separation_deadline = deadline.map(|d| {
+            d.checked_sub(reserve)
+                .unwrap_or(separation_start)
+                .max(separation_start)
+        });
         let (model, x, basis) = match &cur {
             Some((r, s)) => (r, &s.x, &s.var_status),
             None => (lp, &root.x, &root.var_status),
@@ -181,11 +336,32 @@ pub fn root_cut_loop(
                 &params.mir,
                 params.manager.min_efficacy,
                 params.manager.max_per_round,
-                deadline,
+                separation_deadline,
+                params.derivation,
             ));
         }
-        let accepted = select_indices(&candidates, x, &params.manager);
+        let n_fresh = candidates.len();
+        candidates.extend(inactive.iter().map(|(c, _)| c.clone()));
+        // Efficacy order, then the nonzero budget: a cut that would overrun it is passed over
+        // for a smaller one.
+        let mut accepted = select_indices(&candidates, x, &params.manager);
+        let selected = !accepted.is_empty();
+        let mut round_nnz = 0usize;
+        accepted.retain(|&i| {
+            let nnz = candidates[i].cols.len();
+            let fits = (pool_nnz + round_nnz + nnz) as f64 <= nnz_budget;
+            if fits {
+                round_nnz += nnz;
+            }
+            fits
+        });
+        last_separation = separation_start.elapsed();
         if accepted.is_empty() {
+            run.stop = if selected {
+                LoopStop::PoolFull
+            } else {
+                LoopStop::NoCut
+            };
             break;
         }
         warm.clear();
@@ -193,13 +369,20 @@ pub fn root_cut_loop(
         warm.extend(std::iter::repeat_n(BasisStatus::Basic, accepted.len()));
         let kept = cuts.len();
         let added = accepted.len();
+        let mut revived: Vec<usize> = Vec::new();
         for &i in &accepted {
             cuts.push(candidates[i].clone());
-            is_gmi.push(i >= n_cmir);
+            if i < n_fresh {
+                is_gmi.push(i >= n_cmir);
+            } else {
+                is_gmi.push(inactive[i - n_fresh].1);
+                revived.push(i - n_fresh);
+            }
         }
         let relax = with_cuts(lp, &cuts);
         let mut o = lp_opts.clone();
-        o.time_limit = budget.or(lp_opts.time_limit);
+        o.time_limit = left(deadline).or(lp_opts.time_limit);
+        let resolve_start = Instant::now();
         let sol = reoptimize(
             &relax,
             &WarmStart {
@@ -208,76 +391,46 @@ pub fn root_cut_loop(
             },
             &o,
         );
+        reserve = resolve_start.elapsed();
         run.add_lp(&sol);
         if sol.status != Status::Optimal {
             cuts.truncate(kept); // the round is dropped whole
             is_gmi.truncate(kept);
+            run.stop = LoopStop::Resolve;
             break;
+        }
+        revived.sort_unstable();
+        for k in revived.into_iter().rev() {
+            inactive.swap_remove(k);
         }
         run.rounds += 1;
         run.separated += added as u64;
         let new_key = dir * sol.objective;
         let gain = (new_key - key) / key.abs().max(1.0);
         key = new_key;
+        let (relax, sol) = retire_slack_cuts(
+            lp,
+            relax,
+            sol,
+            &mut cuts,
+            &mut is_gmi,
+            &mut inactive,
+            lp_opts,
+            &mut warm,
+            &mut run,
+        );
+        pool_nnz = cuts.iter().map(|c| c.cols.len()).sum();
         cur_rows = Some(RowView::new(&relax));
         cur = Some((relax, sol));
         if gain < params.tailoff {
+            run.stop = LoopStop::Tailoff;
             break;
         }
     }
 
-    // The freeze: keep only the cuts whose logical is nonbasic (binding) at the final root.
-    if let Some((relax, sol)) = cur.take() {
-        let binding: Vec<bool> = (0..cuts.len())
-            .map(|r| sol.var_status[n + m + r] != BasisStatus::Basic)
-            .collect();
-        if binding.iter().all(|&b| b) {
-            cur = Some((relax, sol));
-        } else if binding.iter().any(|&b| b) {
-            let kept: Vec<Cut> = cuts
-                .iter()
-                .zip(&binding)
-                .filter(|(_, b)| **b)
-                .map(|(c, _)| c.clone())
-                .collect();
-            warm.clear();
-            warm.extend_from_slice(&sol.var_status[..n + m]);
-            warm.extend(
-                sol.var_status[n + m..]
-                    .iter()
-                    .zip(&binding)
-                    .filter(|(_, b)| **b)
-                    .map(|(s, _)| *s),
-            );
-            let smaller = with_cuts(lp, &kept);
-            let mut o = lp_opts.clone();
-            o.time_limit = left(deadline).or(lp_opts.time_limit);
-            let resolved = reoptimize(
-                &smaller,
-                &WarmStart {
-                    basis: &warm,
-                    bound_changes: &[],
-                },
-                &o,
-            );
-            run.add_lp(&resolved);
-            if resolved.status == Status::Optimal {
-                cuts = kept;
-                is_gmi = is_gmi
-                    .iter()
-                    .zip(&binding)
-                    .filter(|(_, b)| **b)
-                    .map(|(g, _)| *g)
-                    .collect();
-                cur = Some((smaller, resolved));
-            } else {
-                cur = Some((relax, sol)); // keep the unreduced relaxation rather than fail
-            }
-        } else {
-            // No cut binds at the final root: the original model's optimum is optimal here too.
-            cuts.clear();
-            is_gmi.clear();
-        }
+    // The freeze: the last round already retired its slack cuts; the pool is what stays active.
+    if cuts.is_empty() {
+        cur = None; // no cut binds at the final root: the original model's optimum is optimal
     }
 
     if let Some((_, sol)) = &cur {

@@ -10,12 +10,20 @@
 //!    is at least the root LP bound; on a knapsack whose LP point violates a c-MIR cut, it is
 //!    strictly better.
 //! 4. **The round cap binds.** The loop never runs more rounds than its cap.
+//! 5. **The budgets bind.** The pool never carries more nonzeros than its budget, and a loop whose
+//!    deadline has passed adds nothing.
+//! 6. **The dyadic GMI derivation is the rational one.** For arbitrary row combinations — any
+//!    multipliers give a valid identity — both derivations return the same cut, bit for bit, and
+//!    the loop's pool is the same under either.
 //!
 //! Each arm asserts its own non-vacuity (cuts really were produced, bounds really did move), so a
 //! separator that silently rejects everything cannot pass by testing nothing.
 
 use einheit_lp::{Driver, Lp, LpBuilder, Options, PresolveMode, Sense, Status, VarType, solve};
-use einheit_mip::cuts::{RootCutParams, root_cut_loop};
+use einheit_mip::cuts::gmi::{gmi_cut, integral_rows};
+use einheit_mip::cuts::{
+    BaseRow, Derivation, LoopStop, MirParams, RootCutParams, RowView, root_cut_loop,
+};
 use einheit_mip::{MipOptions, MipStatus, Pseudocost, solve_mip, solve_mip_with};
 use num_rational::BigRational;
 use num_traits::Zero;
@@ -63,6 +71,15 @@ fn feasible_exactly(lp: &Lp, x: &[f64]) -> bool {
         (!lp.row_lower[i].is_finite() || *a >= rat(lp.row_lower[i]))
             && (!lp.row_upper[i].is_finite() || *a <= rat(lp.row_upper[i]))
     })
+}
+
+/// The loop's defaults with the pool's nonzero budget lifted — for the arms that test something
+/// other than that budget and need every cut the loop finds.
+fn unbudgeted() -> RootCutParams {
+    RootCutParams {
+        pool_nnz_share: f64::INFINITY,
+        ..RootCutParams::default()
+    }
 }
 
 fn lp_opts() -> Options {
@@ -183,6 +200,8 @@ fn no_pooled_cut_removes_a_feasible_integer_point() {
         let params = RootCutParams {
             cmir,
             gmi,
+            // Validity is the arm under test: let the loop keep every cut it finds.
+            pool_nnz_share: f64::INFINITY,
             ..RootCutParams::default()
         };
         let mut rng = Lcg(0x999_2026);
@@ -194,7 +213,7 @@ fn no_pooled_cut_removes_a_feasible_integer_point() {
             if root.status != Status::Optimal {
                 continue;
             }
-            let run = root_cut_loop(&lp, &root, &lp_opts(), &params, None);
+            let run = root_cut_loop(&lp, &root, &lp_opts(), &params, None, 0.0);
             assert!(run.pool.is_frozen());
             if run.pool.is_empty() {
                 continue;
@@ -254,7 +273,7 @@ fn the_root_bound_never_loosens() {
         if root.status != Status::Optimal {
             continue;
         }
-        let run = root_cut_loop(&lp, &root, &lp_opts(), &RootCutParams::default(), None);
+        let run = root_cut_loop(&lp, &root, &lp_opts(), &unbudgeted(), None, 0.0);
         let slack = 1e-9 * run.bound_before.abs().max(1.0);
         assert!(
             run.bound_after <= run.bound_before + slack,
@@ -326,9 +345,9 @@ fn cmir_closes_the_even_knapsack_at_the_root() {
     let root = solve(&lp, &lp_opts());
     let cmir_only = RootCutParams {
         gmi: false,
-        ..RootCutParams::default()
+        ..unbudgeted()
     };
-    let run = root_cut_loop(&lp, &root, &lp_opts(), &cmir_only, None);
+    let run = root_cut_loop(&lp, &root, &lp_opts(), &cmir_only, None, 0.0);
     assert!(
         (run.bound_after - 1.0).abs() < 1e-9,
         "c-MIR alone left the root at {}",
@@ -353,9 +372,9 @@ fn gmi_alone_tightens_a_general_integer_root() {
     assert_eq!(root.status, Status::Optimal);
     let gmi_only = RootCutParams {
         cmir: false,
-        ..RootCutParams::default()
+        ..unbudgeted()
     };
-    let run = root_cut_loop(&lp, &root, &lp_opts(), &gmi_only, None);
+    let run = root_cut_loop(&lp, &root, &lp_opts(), &gmi_only, None, 0.0);
     assert!(run.pool_gmi >= 1, "no GMI cut kept");
     assert!(
         run.bound_after < run.bound_before - 1e-6,
@@ -488,9 +507,9 @@ fn the_round_cap_binds() {
             let params = RootCutParams {
                 max_rounds: cap,
                 tailoff: 0.0, // never stop on the bound, so only the cap (or an empty round) ends it
-                ..RootCutParams::default()
+                ..unbudgeted()
             };
-            let run = root_cut_loop(&lp, &root, &lp_opts(), &params, None);
+            let run = root_cut_loop(&lp, &root, &lp_opts(), &params, None, 0.0);
             assert!(
                 run.rounds <= cap,
                 "case {case}: {} rounds at cap {cap}",
@@ -502,4 +521,206 @@ fn the_round_cap_binds() {
         }
     }
     assert!(at_cap >= 20, "the cap of one bound on only {at_cap} models");
+}
+
+/// Arm 5a: the pool never carries more nonzeros than `pool_nnz_share` × the model's — and the
+/// budget is not vacuous: on the same models without it, some pools are larger, and some loops
+/// stop because the budget is spent. The arm sets a half share itself: the small random models
+/// rarely fill the default's whole model's worth, and it is the mechanism under test here.
+#[test]
+fn the_pool_nonzero_budget_binds() {
+    let mut rng = Lcg(0x0b0d9e7);
+    let (mut over_without, mut stopped_full) = (0u32, 0u32);
+    let half = RootCutParams {
+        pool_nnz_share: 0.5,
+        ..RootCutParams::default()
+    };
+    for case in 0..200 {
+        let lp = random_mip(&mut rng, 3 + (case % 3), case % 2);
+        let root = solve(&lp, &lp_opts());
+        if root.status != Status::Optimal {
+            continue;
+        }
+        let budget = half.pool_nnz_share * lp.nnz() as f64;
+        let run = root_cut_loop(&lp, &root, &lp_opts(), &half, None, 0.0);
+        let nnz: usize = run.pool.cuts().iter().map(|c| c.cols.len()).sum();
+        assert!(
+            nnz as f64 <= budget,
+            "case {case}: pool {nnz} nonzeros over the budget {budget}"
+        );
+        if run.stop == LoopStop::PoolFull {
+            stopped_full += 1;
+        }
+        let free = root_cut_loop(&lp, &root, &lp_opts(), &unbudgeted(), None, 0.0);
+        let free_nnz: usize = free.pool.cuts().iter().map(|c| c.cols.len()).sum();
+        if free_nnz as f64 > budget {
+            over_without += 1;
+        }
+    }
+    assert!(
+        over_without >= 10,
+        "the budget would bind on only {over_without} models"
+    );
+    assert!(
+        stopped_full >= 10,
+        "the budget ended only {stopped_full} loops"
+    );
+}
+
+/// Arm 5b: a loop whose deadline has already passed adds nothing and says why.
+#[test]
+fn a_spent_deadline_adds_nothing() {
+    let lp = even_knapsack();
+    let root = solve(&lp, &lp_opts());
+    let run = root_cut_loop(
+        &lp,
+        &root,
+        &lp_opts(),
+        &RootCutParams::default(),
+        Some(std::time::Instant::now()),
+        0.0,
+    );
+    assert_eq!(run.stop, LoopStop::Time);
+    assert_eq!(run.rounds, 0);
+    assert!(run.pool.is_empty() && run.relaxation.is_none());
+    // The same loop with time closes the knapsack: the deadline, not the model, stopped it.
+    let free = root_cut_loop(&lp, &root, &lp_opts(), &RootCutParams::default(), None, 0.0);
+    assert!(free.rounds >= 1);
+}
+
+/// Arm 6a: for arbitrary multipliers over random models and points, the dyadic GMI derivation
+/// returns exactly what the rational one returns — the same cut bit for bit, or no cut from both.
+#[test]
+fn the_dyadic_gmi_derivation_is_the_rational_one() {
+    let mut rng = Lcg(0xd1ad1c);
+    let params = MirParams::default();
+    let (mut cuts, mut agreed_none) = (0u32, 0u32);
+    for case in 0..600 {
+        let lp = random_mip(&mut rng, 2 + (case % 4), case % 3 % 2);
+        let (n, m) = (lp.num_cols(), lp.num_rows());
+        if m == 0 {
+            continue;
+        }
+        let rows = RowView::new(&lp);
+        let row_integral = integral_rows(&lp, &rows);
+        // A point inside the box, fractional in most coordinates, and its row activities.
+        let x: Vec<f64> = (0..n)
+            .map(|j| {
+                let (lo, hi) = (lp.col_lower[j], lp.col_upper[j]);
+                (lo + (hi - lo) * rng.int(0, 16) as f64 / 16.0 + 0.03).min(hi)
+            })
+            .collect();
+        let s_star: Vec<f64> = (0..m)
+            .map(|i| {
+                let (cols, vals) = rows.row(i);
+                cols.iter().zip(vals).map(|(&j, &a)| a * x[j]).sum()
+            })
+            .collect();
+        // Multipliers with awkward f64 values: thirds, tenths, tiny and large magnitudes.
+        let mut lambda: Vec<(usize, f64)> = Vec::new();
+        for i in 0..m {
+            if rng.int(0, 3) == 0 {
+                continue;
+            }
+            let v = match rng.int(0, 4) {
+                0 => rng.int(-9, 9) as f64 / 3.0,
+                1 => rng.int(-99, 99) as f64 / 10.0,
+                2 => rng.int(1, 9) as f64 * 1e-13,
+                3 => rng.int(-5, 5) as f64 * 1e5 + 0.1,
+                _ => 1.0 / (1.0 + rng.int(1, 7) as f64),
+            };
+            lambda.push((i, v));
+        }
+        let dyadic = gmi_cut(
+            &lp,
+            &rows,
+            &lambda,
+            &x,
+            &s_star,
+            &row_integral,
+            1e-9,
+            &params,
+        );
+        let rational =
+            BaseRow::from_combination(&lp, &rows, &lambda, &x, &s_star, &row_integral, 1e-9)
+                .and_then(|b| b.mir_cut_with_rows(&lp, Some(&rows), &params, 1.0));
+        assert_eq!(dyadic, rational, "case {case}: λ {lambda:?}");
+        if dyadic.is_some() {
+            cuts += 1;
+        } else {
+            agreed_none += 1;
+        }
+    }
+    assert!(cuts >= 100, "only {cuts} combinations produced a cut");
+    assert!(
+        agreed_none >= 20,
+        "only {agreed_none} combinations produced none"
+    );
+}
+
+/// Arm 6b: the loop's pool is the same, cut for cut and bit for bit, under either derivation.
+#[test]
+fn the_loop_pool_is_the_same_under_either_derivation() {
+    let mut rng = Lcg(0x5eed_2639);
+    let mut pooled = 0usize;
+    for case in 0..150 {
+        let lp = random_mip(&mut rng, 3 + (case % 3), case % 2);
+        let root = solve(&lp, &lp_opts());
+        if root.status != Status::Optimal {
+            continue;
+        }
+        let run = |derivation| {
+            let params = RootCutParams {
+                derivation,
+                ..unbudgeted()
+            };
+            root_cut_loop(&lp, &root, &lp_opts(), &params, None, 0.0)
+        };
+        let (d, r) = (run(Derivation::Dyadic), run(Derivation::Rational));
+        assert_eq!(d.pool.cuts(), r.pool.cuts(), "case {case}");
+        assert_eq!(
+            d.bound_after.to_bits(),
+            r.bound_after.to_bits(),
+            "case {case}"
+        );
+        pooled += d.pool.len();
+    }
+    assert!(pooled >= 50, "only {pooled} cuts pooled");
+}
+
+/// Arm 5c: slack cuts retire every round, so the pool is exactly the cuts binding at the final
+/// root — every pooled cut's logical is nonbasic in the final basis — and the retirement is not
+/// vacuous: without it (the loop's cuts before any retirement are `separated`), some loops keep
+/// fewer cuts than they accepted.
+#[test]
+fn the_pool_holds_only_cuts_binding_at_the_final_root() {
+    let mut rng = Lcg(0x5_1ac4);
+    let (mut retired, mut checked) = (0u64, 0u32);
+    for case in 0..200 {
+        let lp = random_mip(&mut rng, 3 + (case % 3), case % 2);
+        let root = solve(&lp, &lp_opts());
+        if root.status != Status::Optimal {
+            continue;
+        }
+        let run = root_cut_loop(&lp, &root, &lp_opts(), &unbudgeted(), None, 0.0);
+        let Some((relax, sol)) = &run.relaxation else {
+            continue;
+        };
+        let (n, m) = (lp.num_cols(), lp.num_rows());
+        assert_eq!(relax.num_rows(), m + run.pool.len());
+        for r in 0..run.pool.len() {
+            assert_ne!(
+                sol.var_status[n + m + r],
+                einheit_lp::solution::BasisStatus::Basic,
+                "case {case}: pooled cut {r} is slack at the final root"
+            );
+        }
+        retired += run.separated - run.pool.len() as u64;
+        checked += 1;
+    }
+    assert!(checked >= 30, "only {checked} loops kept cuts");
+    assert!(
+        retired >= 20,
+        "only {retired} cuts retired over the battery"
+    );
 }

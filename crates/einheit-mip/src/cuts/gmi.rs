@@ -8,21 +8,33 @@
 //! logical back through its row gives the cut in the structural columns.
 //!
 //! `λ` comes from an `f64` factorization of the basis and is inexact. That costs strength, never
-//! validity: [`BaseRow::from_combination`] sums the structural coefficients `Σ_i λ_i·A_ij`
-//! **exactly** for the `λ` actually computed, so the base row is an exact identity whatever `λ`
-//! is, and the cut is derived from it exactly and rounded outward like every other MIR cut.
+//! validity: the structural coefficients `Σ_i λ_i·A_ij` are summed **exactly** for the `λ`
+//! actually computed, so the base row is an exact identity whatever `λ` is, and the cut is
+//! derived from it exactly and rounded outward like every other MIR cut.
+//!
+//! **The arithmetic is dyadic.** At divisor 1 every quantity in the derivation is a dyadic
+//! rational `m·2^e` once the cut is multiplied by `1 − f0` (the base row, `f0`, the bounds, and
+//! every MIR coefficient `c_j·(1 − f0)`), and multiplying an inequality by a positive number
+//! leaves it the same inequality. [`gmi_cut`] derives that scaled cut on shifted integers
+//! (`Dyadic`) and divides by `1 − f0` only in the correctly rounded conversion of each
+//! coefficient to `f64`, so it returns the cut the rational derivation
+//! ([`BaseRow::from_combination`] + [`BaseRow::mir_cut_with_rows`]) returns, bit for bit, without
+//! a gcd anywhere. The rational derivation stays as its reference ([`Derivation::Rational`]).
 //!
 //! Each round tries the most fractional basic integer columns, screens every tableau row in
 //! `f64` first, and derives exactly only the best-screened rows — the exact aggregation is the
 //! expensive part.
 
 use super::RowView;
+use super::dyadic::Dyadic;
 use super::mir::{
     BaseRow, Complement, Cut, MirParams, ScreenTerm, choose_complement, screen_efficacy,
 };
 use einheit_lp::basis::BasisColumns;
 use einheit_lp::solution::BasisStatus;
 use einheit_lp::{Basis, Lp, SparseLu};
+use std::cmp::Ordering;
+use std::collections::BTreeMap;
 use std::time::Instant;
 
 /// Tableau rows tried per round, most fractional basic integer column first. Provisional — not
@@ -44,6 +56,17 @@ const TINY: f64 = 1e-9;
 /// A source row whose exact aggregation would touch more than this many nonzeros is skipped.
 /// Provisional; bounds the root's exact-arithmetic work on large models.
 const MAX_AGGREGATION_NNZ: usize = 200_000;
+
+/// Which exact arithmetic derives a GMI cut. Both return the same cut, bit for bit; the rational
+/// one is the reference the dyadic one is checked against.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Derivation {
+    /// Shifted integers throughout ([`gmi_cut`]) — the loop's arithmetic.
+    #[default]
+    Dyadic,
+    /// `BigRational` throughout ([`BaseRow::from_combination`] + [`BaseRow::mir_cut_with_rows`]).
+    Rational,
+}
 
 /// The basis matrix of `lp` for the basic variables `basic` (structurals `< n`, logicals `n + i`
 /// with column `−e_i`), in position order — the view the factorization is built from.
@@ -72,7 +95,7 @@ impl BasisColumns for Columns<'_> {
 
 /// Whether every row's logical `s_i = A_i·x` is integral at integer points: every column in the
 /// row integer and every coefficient integral.
-fn integral_rows(lp: &Lp, rows: &RowView) -> Vec<bool> {
+pub fn integral_rows(lp: &Lp, rows: &RowView) -> Vec<bool> {
     (0..rows.len())
         .map(|i| {
             let (cols, vals) = rows.row(i);
@@ -201,6 +224,7 @@ pub fn separate_gmi(
     min_efficacy: f64,
     max_cuts: usize,
     deadline: Option<Instant>,
+    derivation: Derivation,
 ) -> Vec<Cut> {
     let (n, m) = (lp.num_cols(), lp.num_rows());
     if m == 0 || var_status.len() != n + m {
@@ -296,16 +320,296 @@ pub fn separate_gmi(
         if out.len() >= max_cuts || deadline.is_some_and(|d| Instant::now() >= d) {
             break;
         }
-        let Some(base) =
-            BaseRow::from_combination(lp, rows, &lambda, x_star, &s_star, &row_integral, TINY)
-        else {
-            continue;
+        let cut = match derivation {
+            Derivation::Dyadic => gmi_cut(
+                lp,
+                rows,
+                &lambda,
+                x_star,
+                &s_star,
+                &row_integral,
+                TINY,
+                params,
+            ),
+            Derivation::Rational => {
+                BaseRow::from_combination(lp, rows, &lambda, x_star, &s_star, &row_integral, TINY)
+                    .and_then(|base| base.mir_cut_with_rows(lp, Some(rows), params, 1.0))
+            }
         };
-        if let Some(cut) = base.mir_cut_with_rows(lp, Some(rows), params, 1.0) {
+        if let Some(cut) = cut {
             out.push(cut);
         }
     }
     out
+}
+
+/// One term of a dyadic GMI base row: the variable (a column `j < n`, or row `i`'s logical as
+/// `n + i`), its coefficient in complemented space, how it was complemented, and whether its
+/// integrality may be exploited.
+struct DyadicTerm {
+    col: usize,
+    coef: Dyadic,
+    complement: Complement,
+    integral: bool,
+}
+
+/// The GMI cut of the row combination `Σ_i λ_i·(A_i·x − s_i) = 0` at divisor 1, derived exactly on
+/// dyadic integers and rounded outward — the same steps, the same rejection rules and the same
+/// `f64` result as [`BaseRow::from_combination`] followed by [`BaseRow::mir_cut_with_rows`] (see
+/// the module docs), with the cut carried multiplied by `1 − f0` until each coefficient's final
+/// correctly rounded division. `None` exactly when the rational derivation yields no cut.
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn gmi_cut(
+    lp: &Lp,
+    rows: &RowView,
+    lambda: &[(usize, f64)],
+    x_star: &[f64],
+    s_star: &[f64],
+    row_integral: &[bool],
+    tiny: f64,
+    params: &MirParams,
+) -> Option<Cut> {
+    let n = lp.num_cols();
+
+    // 1. The base row, exactly: the structural coefficients Σ_i λ_i·A_ij, the logicals' −λ_i.
+    let mut alpha: BTreeMap<usize, Dyadic> = BTreeMap::new();
+    for &(i, l) in lambda {
+        if l == 0.0 {
+            continue;
+        }
+        let (cols, vals) = rows.row(i);
+        for (&j, &a) in cols.iter().zip(vals) {
+            alpha
+                .entry(j)
+                .or_insert_with(Dyadic::zero)
+                .add_product(l, a);
+        }
+    }
+    // (col, coef, coef as f64, lo, hi, value, integral)
+    let mut raw: Vec<(usize, Dyadic, f64, f64, f64, f64, bool)> =
+        Vec::with_capacity(alpha.len() + lambda.len());
+    for (j, a) in alpha {
+        if !a.is_zero() {
+            let a_f64 = a.to_f64();
+            let (lo, hi) = (lp.col_lower[j], lp.col_upper[j]);
+            raw.push((j, a, a_f64, lo, hi, x_star[j], lp.is_integer(j)));
+        }
+    }
+    for &(i, l) in lambda {
+        if l != 0.0 {
+            let (lo, hi) = (lp.row_lower[i], lp.row_upper[i]);
+            raw.push((
+                n + i,
+                Dyadic::from_f64(-l),
+                -l,
+                lo,
+                hi,
+                s_star[i],
+                row_integral[i],
+            ));
+        }
+    }
+    let max_abs = raw.iter().map(|t| t.2.abs()).fold(0.0f64, f64::max);
+
+    // 2. Complement each term at its nearer bound; fixed terms and tiny terms move to the
+    //    right-hand side through their bounds.
+    let mut terms: Vec<DyadicTerm> = Vec::with_capacity(raw.len());
+    let mut b = Dyadic::zero();
+    for (col, a, a_f64, lo, hi, value, is_int) in raw {
+        if lo == hi {
+            b.sub(&a.mul_f64(lo));
+            continue;
+        }
+        if a_f64.abs() <= tiny * max_abs {
+            if a.is_positive() && lo.is_finite() {
+                b.sub(&a.mul_f64(lo));
+                continue;
+            }
+            if a.is_negative() && hi.is_finite() {
+                b.sub(&a.mul_f64(hi));
+                continue;
+            }
+        }
+        let complement = choose_complement(lo, hi, value)?;
+        let (coef, bound) = match complement {
+            Complement::AtLower(l) => {
+                b.sub(&a.mul_f64(l));
+                (a, l)
+            }
+            Complement::AtUpper(u) => {
+                b.sub(&a.mul_f64(u));
+                (a.neg(), u)
+            }
+        };
+        terms.push(DyadicTerm {
+            col,
+            coef,
+            complement,
+            integral: is_int && bound.fract() == 0.0,
+        });
+    }
+
+    // 3. The MIR function, every coefficient multiplied by D = 1 − f0.
+    let floor_b = b.floor();
+    let f0 = b.minus(&floor_b);
+    if f0.compare(&Dyadic::from_f64(params.f0_tau)) == Ordering::Less
+        || f0.compare(&Dyadic::from_f64(1.0 - params.f0_tau)) == Ordering::Greater
+    {
+        return None;
+    }
+    let d = Dyadic::from_f64(1.0).minus(&f0);
+    let mut scaled: Vec<(usize, Dyadic, Complement)> = Vec::with_capacity(terms.len());
+    for t in terms {
+        let c = if t.integral {
+            let fl = t.coef.floor();
+            let f_j = t.coef.minus(&fl);
+            let mut c = fl.mul(&d);
+            if f_j.compare(&f0) == Ordering::Greater {
+                c.add(&f_j.minus(&f0));
+            }
+            c
+        } else if t.coef.is_negative() {
+            t.coef
+        } else {
+            Dyadic::zero() // positive continuous part relaxed away
+        };
+        if !c.is_zero() {
+            scaled.push((t.col, c, t.complement));
+        }
+    }
+    if scaled.is_empty() {
+        return None;
+    }
+
+    // 4. Un-complement and substitute each logical through its row, still scaled by D.
+    let mut rhs_d = floor_b.mul(&d);
+    let mut acc: BTreeMap<usize, Dyadic> = BTreeMap::new();
+    for (col, c, complement) in scaled {
+        let signed = match complement {
+            Complement::AtLower(l) => {
+                rhs_d.add(&c.mul_f64(l));
+                c
+            }
+            Complement::AtUpper(u) => {
+                rhs_d.sub(&c.mul_f64(u));
+                c.neg()
+            }
+        };
+        if col < n {
+            acc.entry(col).or_insert_with(Dyadic::zero).add(&signed);
+        } else {
+            let (cols, vals) = rows.row(col - n);
+            for (&j, &a) in cols.iter().zip(vals) {
+                acc.entry(j)
+                    .or_insert_with(Dyadic::zero)
+                    .add_scaled(&signed, a);
+            }
+        }
+    }
+
+    // 5. Coefficients below min_coef (|c| < min_coef ⇔ |c·D| < min_coef·D) relax through their
+    //    bound; one whose needed bound is infinite refuses the cut.
+    let min_coef_d = d.mul_f64(params.min_coef);
+    let mut exact: Vec<(usize, Dyadic)> = Vec::with_capacity(acc.len());
+    for (col, c) in acc {
+        if c.is_zero() {
+            continue;
+        }
+        if c.abs().compare(&min_coef_d) == Ordering::Less {
+            let (lo, hi) = (lp.col_lower[col], lp.col_upper[col]);
+            let bound = if c.is_positive() { lo } else { hi };
+            if !bound.is_finite() {
+                return None;
+            }
+            rhs_d.sub(&c.mul_f64(bound));
+            continue;
+        }
+        exact.push((col, c));
+    }
+    if exact.is_empty() {
+        return None;
+    }
+
+    // 6. Outward rounding: each coefficient c = c_d / D to the nearest f64 — directed where the
+    //    box is open on the unsafe side — and the right-hand side absorbing the exact error.
+    let mut cols = Vec::with_capacity(exact.len());
+    let mut coefs = Vec::with_capacity(exact.len());
+    let mut margin_d = Dyadic::zero(); // D · max over the box of Σ (c_f64 − c)·x_j
+    for (col, c_d) in &exact {
+        let (lo, hi) = (lp.col_lower[*col], lp.col_upper[*col]);
+        let mut c_f64 = c_d.div_to_f64(&d);
+        if !c_f64.is_finite() {
+            return None;
+        }
+        let scaled_f64 = |v: f64| Dyadic::from_f64(v).mul(&d);
+        if !hi.is_finite() {
+            let mut steps = 0;
+            while scaled_f64(c_f64).compare(c_d) == Ordering::Greater {
+                c_f64 = c_f64.next_down();
+                steps += 1;
+                if steps > 4 {
+                    return None;
+                }
+            }
+        } else if !lo.is_finite() {
+            let mut steps = 0;
+            while scaled_f64(c_f64).compare(c_d) == Ordering::Less {
+                c_f64 = c_f64.next_up();
+                steps += 1;
+                if steps > 4 {
+                    return None;
+                }
+            }
+        }
+        let err_d = scaled_f64(c_f64).minus(c_d);
+        if err_d.is_positive() {
+            if !hi.is_finite() {
+                return None;
+            }
+            margin_d.add(&err_d.mul_f64(hi));
+        } else if err_d.is_negative() {
+            if !lo.is_finite() {
+                return None;
+            }
+            margin_d.add(&err_d.mul_f64(lo));
+        }
+        if c_f64 != 0.0 {
+            cols.push(*col);
+            coefs.push(c_f64);
+        } else if !c_d.is_zero() {
+            return None; // a nonzero exact coefficient rounded to zero: refuse, don't drop
+        }
+    }
+    rhs_d.add(&margin_d);
+    let mut rhs = rhs_d.div_to_f64(&d);
+    if !rhs.is_finite() {
+        return None;
+    }
+    let mut steps = 0;
+    while Dyadic::from_f64(rhs).mul(&d).compare(&rhs_d) == Ordering::Less {
+        rhs = rhs.next_up();
+        steps += 1;
+        if steps > 8 {
+            return None;
+        }
+    }
+
+    // 7. Rejection rules — refuse, never repair.
+    let mut max_a = 0.0f64;
+    let mut min_a = f64::INFINITY;
+    for &c in &coefs {
+        let a = c.abs();
+        if a < params.min_coef {
+            return None;
+        }
+        max_a = max_a.max(a);
+        min_a = min_a.min(a);
+    }
+    if max_a == 0.0 || max_a / min_a > params.max_dynamism || rhs.abs() > params.max_rhs {
+        return None;
+    }
+    Some(Cut { cols, coefs, rhs })
 }
 
 #[cfg(test)]

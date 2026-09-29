@@ -223,7 +223,13 @@ struct RootStats {
     /// Cuts in the frozen pool, and how many of them are GMI cuts.
     cuts: u64,
     cuts_gmi: u64,
+    /// Nonzeros of the frozen pool's cuts.
+    cut_nnz: u64,
     cut_secs: f64,
+    /// The root LP's cold solve time, seconds.
+    lp_secs: f64,
+    /// Why the cut loop ended; `None` when it did not run.
+    cut_stop: Option<cuts::LoopStop>,
 }
 
 impl Default for RootStats {
@@ -234,7 +240,10 @@ impl Default for RootStats {
             cut_rounds: 0,
             cuts: 0,
             cuts_gmi: 0,
+            cut_nnz: 0,
             cut_secs: 0.0,
+            lp_secs: 0.0,
+            cut_stop: None,
         }
     }
 }
@@ -242,6 +251,30 @@ impl Default for RootStats {
 /// The share of the time limit the root cut loop may spend. Provisional — not fitted; the loop
 /// must leave the tree most of the budget.
 const ROOT_CUT_TIME_SHARE: f64 = 0.2;
+
+/// The root cut loop's effort budget in root-LP solve times. Provisional — not fitted; the round
+/// number is one root solve's worth per round the loop may run (its round cap is 10), so the
+/// loop's cost stays in proportion to the one LP the instance is known to cost.
+const ROOT_CUT_EFFORT_LPS: f64 = 10.0;
+
+/// The root cut loop's effort floor, seconds. Provisional — not fitted; a model whose root LP
+/// takes microseconds still gets the milliseconds one round of separation costs on a small
+/// model, and the loop never costs more than a tenth of a second there.
+const ROOT_CUT_EFFORT_FLOOR_SECS: f64 = 0.1;
+
+/// The root cut loop's wall budget: [`ROOT_CUT_EFFORT_LPS`] root-LP solve times, at least
+/// [`ROOT_CUT_EFFORT_FLOOR_SECS`], and never more than [`ROOT_CUT_TIME_SHARE`] of the time
+/// limit or what is left of it.
+fn root_cut_budget(root_lp_secs: f64, time_limit: Option<f64>, remaining: Option<f64>) -> f64 {
+    let mut budget = (ROOT_CUT_EFFORT_LPS * root_lp_secs).max(ROOT_CUT_EFFORT_FLOOR_SECS);
+    if let Some(t) = time_limit {
+        budget = budget.min(t * ROOT_CUT_TIME_SHARE);
+    }
+    if let Some(r) = remaining {
+        budget = budget.min(r.max(0.0));
+    }
+    budget
+}
 
 /// How a search ended, before the result is assembled from it and the shared state.
 struct Outcome {
@@ -369,7 +402,10 @@ fn finish(mut shared: Shared<'_>, o: Outcome) -> MipSolution {
         root_cut_rounds: o.root.cut_rounds,
         root_cuts: o.root.cuts,
         root_cuts_gmi: o.root.cuts_gmi,
+        root_cut_nnz: o.root.cut_nnz,
         root_cut_secs: o.root.cut_secs,
+        root_lp_secs: o.root.lp_secs,
+        root_cut_stop: o.root.cut_stop.map_or("off", cuts::LoopStop::as_str),
         memory_limit: shared.memory_limit(),
     }
     .reported(pump, o.frontier);
@@ -542,7 +578,10 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         // Until it concludes, the root is the node in flight and its bound is unknown: a stop now
         // proves nothing.
         self.in_flight = f64::NEG_INFINITY;
+        let root_started = Instant::now();
         let root = self.solve_lp();
+        let root_lp_secs = root_started.elapsed().as_secs_f64();
+        self.root.lp_secs = root_lp_secs;
         self.count_node();
         self.stats.add_lp(&root);
         let stop = match root.status {
@@ -556,7 +595,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 self.root.lp_bound = root.objective;
                 self.root.cut_bound = root.objective;
                 let root = if self.opts.root_cuts {
-                    self.root_cut_loop(root)
+                    self.root_cut_loop(root, root_lp_secs)
                 } else {
                     root
                 };
@@ -596,27 +635,29 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     }
 
     /// The root separation loop ([`cuts::root_cut_loop`]) from the optimal root solution `root`,
-    /// under at most [`ROOT_CUT_TIME_SHARE`] of the time limit. When it keeps cuts, the
-    /// relaxation (original model + the frozen pool's rows) is published for every racer and its
-    /// optimal root solution is returned in `root`'s place; otherwise `root` comes back as is.
-    fn root_cut_loop(&mut self, root: Solution) -> Solution {
-        let deadline = self.opts.time_limit.map(|t| {
-            let left = self.remaining().unwrap_or(t).max(0.0);
-            Instant::now() + Duration::from_secs_f64(left.min(t * ROOT_CUT_TIME_SHARE))
-        });
+    /// within [`root_cut_budget`] of the root LP's solve time `root_lp_secs`. When it keeps cuts,
+    /// the relaxation (original model + the frozen pool's rows) is published for every racer and
+    /// its optimal root solution is returned in `root`'s place; otherwise `root` comes back as
+    /// is.
+    fn root_cut_loop(&mut self, root: Solution, root_lp_secs: f64) -> Solution {
+        let budget = root_cut_budget(root_lp_secs, self.opts.time_limit, self.remaining());
+        let deadline = Some(Instant::now() + Duration::from_secs_f64(budget));
         let run = cuts::root_cut_loop(
             self.lp,
             &root,
             &self.lp_opts,
             &RootCutParams::default(),
             deadline,
+            root_lp_secs,
         );
+        self.root.cut_stop = Some(run.stop);
         self.stats.lp_iters += run.lp_iters;
         self.stats.lp_dse_recomputes += run.lp_dse_recomputes;
         self.stats.lp_dse_batched_recomputes += run.lp_dse_batched_recomputes;
         self.root.cut_rounds = run.rounds;
         self.root.cuts = run.pool.len() as u64;
         self.root.cuts_gmi = run.pool_gmi;
+        self.root.cut_nnz = run.pool.cuts().iter().map(|c| c.cols.len() as u64).sum();
         self.root.cut_bound = run.bound_after;
         self.root.cut_secs = run.secs;
         match run.relaxation {
@@ -1283,6 +1324,18 @@ mod tests {
         let mut lp = b.build().unwrap();
         lp.col_type = vec![VarType::Binary; n];
         lp
+    }
+
+    /// The cut loop's budget: ten root-LP times, a tenth of a second at least, never more than a
+    /// fifth of the time limit nor what is left of it.
+    #[test]
+    fn the_root_cut_budget_follows_the_root_lp() {
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-12;
+        assert!(close(root_cut_budget(0.5, None, None), 5.0));
+        assert!(close(root_cut_budget(1e-6, None, None), 0.1)); // the floor
+        assert!(close(root_cut_budget(0.5, Some(10.0), Some(9.0)), 2.0)); // a fifth of the limit
+        assert!(close(root_cut_budget(0.5, Some(100.0), Some(1.5)), 1.5)); // what is left
+        assert!(close(root_cut_budget(0.5, Some(100.0), Some(-1.0)), 0.0));
     }
 
     #[test]
