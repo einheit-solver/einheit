@@ -8,6 +8,9 @@
 //!   racer reads to refresh its cutoff; the verified point sits behind a lock that only an
 //!   improvement takes. A candidate is verified on the original model *before* it is offered, and
 //!   the key only ever decreases, so a racer pruning against a stale key prunes less, never more.
+//!   When the search runs on a presolved model, a candidate is verified on that model, postsolved
+//!   ([`Shared::to_original`]) and verified again on the original: the incumbent is always an
+//!   original-space point.
 //! * **The node count**, which the node limit reads.
 //! * **The level-2 endpoint.** A process is one participant on level 2: an improvement installed
 //!   here is published there, and level 2's best point is verified and installed here. The racers
@@ -91,9 +94,18 @@ struct Pool {
 /// How long an idle racer sleeps before it re-checks the time limit and the controllers.
 const IDLE_POLL: Duration = Duration::from_millis(5);
 
+/// Maps a point of the presolved model to the original model: the reduction log's postsolve.
+pub(crate) type Postsolve<'a> = &'a (dyn Fn(&[f64]) -> Vec<f64> + Sync);
+
 /// The level-1 state of one search.
 pub(crate) struct Shared<'a> {
-    lp: &'a Lp,
+    /// The model incumbents are verified on and reported in: the input model.
+    orig: &'a Lp,
+    /// The postsolve from the model the racers search to [`Self::orig`], when that model is a
+    /// presolved one; `None` when the racers search the original.
+    post: Option<Postsolve<'a>>,
+    /// Candidates that passed on the searched model and failed on the original once postsolved.
+    postsolve_rejects: AtomicU64,
     opts: &'a MipOptions,
     /// `+1.0` for Minimize, `-1.0` for Maximize — `key(v) = dir * v`.
     dir: f64,
@@ -140,15 +152,20 @@ pub(crate) struct Shared<'a> {
 }
 
 impl<'a> Shared<'a> {
+    /// The shared state of a search of `orig`, whose racers search the model `post` maps back to
+    /// `orig` (or `orig` itself when `post` is `None`).
     pub(crate) fn new(
-        lp: &'a Lp,
+        orig: &'a Lp,
+        post: Option<Postsolve<'a>>,
         opts: &'a MipOptions,
         dir: f64,
         racers: usize,
         memory: MemoryWatch,
     ) -> Self {
         Shared {
-            lp,
+            orig,
+            post,
+            postsolve_rejects: AtomicU64::new(0),
             opts,
             dir,
             start: Instant::now(),
@@ -258,8 +275,38 @@ impl<'a> Shared<'a> {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Install a VERIFIED point if it beats the incumbent; `true` when it did. `publish` sends it
-    /// to level 2 (a point taken from level 2 is not sent back).
+    /// Carry `inc`, verified on the model the racers search, to the original model: postsolved
+    /// and verified again there when the racers search a presolved model, as it is otherwise.
+    /// `None` when the postsolved point fails, which is counted
+    /// ([`MipSolution::postsolve_rejects`](crate::MipSolution::postsolve_rejects)) and reported:
+    /// the candidate is dropped and never reaches the incumbent.
+    pub(crate) fn to_original(&self, inc: Incumbent) -> Option<Incumbent> {
+        let Some(post) = self.post else {
+            return Some(inc);
+        };
+        let x = post(&inc.x);
+        let verified = incumbent::verify(self.orig, &x, self.opts.int_tol, self.opts.feas_tol);
+        if verified.is_none() {
+            self.postsolve_rejects.fetch_add(1, Ordering::Relaxed);
+            eprintln!(
+                "einheit-mip: a candidate verified on the presolved model FAILED verification on                  the original model once postsolved (correctness alarm); it was rejected"
+            );
+        }
+        verified
+    }
+
+    /// Whether the racers search a presolved model.
+    pub(crate) fn presolved(&self) -> bool {
+        self.post.is_some()
+    }
+
+    /// Candidates [`Self::to_original`] rejected.
+    pub(crate) fn postsolve_rejects(&self) -> u64 {
+        self.postsolve_rejects.load(Ordering::Relaxed)
+    }
+
+    /// Install a VERIFIED original-space point if it beats the incumbent; `true` when it did.
+    /// `publish` sends it to level 2 (a point taken from level 2 is not sent back).
     pub(crate) fn offer(&self, inc: Incumbent, publish: bool) -> bool {
         let key = self.dir * inc.objective;
         let mut slot = self.lock_incumbent();
@@ -286,12 +333,12 @@ impl<'a> Shared<'a> {
         let Some(shared) = l2.best() else {
             return false;
         };
-        if shared.x.len() != self.lp.num_cols()
+        if shared.x.len() != self.orig.num_cols()
             || self.dir * shared.objective >= self.incumbent_key()
         {
             return false;
         }
-        match incumbent::verify(self.lp, &shared.x, self.opts.int_tol, self.opts.feas_tol) {
+        match incumbent::verify(self.orig, &shared.x, self.opts.int_tol, self.opts.feas_tol) {
             Some(inc) => {
                 let installed = self.offer(inc, false);
                 if installed {

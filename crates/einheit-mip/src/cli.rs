@@ -37,6 +37,10 @@
 //!                           #          resolve), off when it did not run
 //! stats.root_lp_secs=0.0002 # --stats: wall seconds of the root LP (the loop's effort unit)
 //! stats.memory_limit_mib=7168 # --stats: the memory limit the search ran under (0 = none known)
+//! stats.presolve=on         # --stats: whether the search ran on the presolved model
+//! stats.presolve_rows=233>210 # --stats: rows before>after presolve (only with --presolve on)
+//! stats.presolve_cols=2013>1980 # --stats: columns before>after presolve (only with --presolve on)
+//! stats.postsolve_rejects=0 # --stats: candidates the original model rejected once postsolved
 //! fp.obj_bits=13871086852301127680   # --stats: objective f64 bits, DECIMAL (LP-binary convention)
 //! sol.x1=1                  # --solution: one line per variable, NAME-keyed, ORIGINAL-model space
 //! ```
@@ -113,10 +117,12 @@
 //!   mode — prints nothing and costs nothing (the reporter seam is monomorphized out). `familiar`
 //!   is a HiGHS-flavored progress table; `fancy` is a live ANSI HUD (nps as the frame rate) for
 //!   understanding, not production.
-//! - `--presolve on|off|default`: accepted for forward-compatibility and **ignored** — v1 runs the
-//!   whole search on the original model (the LP presolve is not MIP-sound; a MIP-safe presolve
-//!   with postsolve is a later, measurement-pulled ingredient). The gate verifies against the
-//!   original model regardless.
+//! - `--presolve on|off|default`: `on` runs the whole search on the model einheit-lp's presolve
+//!   reduces in its MIP mode, which keeps the integer solutions ([`MipOptions::presolve`]). Every
+//!   incumbent is postsolved and verified on the original model, and `sol.*` stays in original
+//!   space. `off` and `default` search the original model: the default stays off until the MILP
+//!   gate decides. `stats.presolve_rows` / `stats.presolve_cols` report the reduction and
+//!   `stats.postsolve_rejects` the candidates the original model rejected.
 //!
 //! The input format is chosen by extension, exactly like `einheit lp`: `.lp` is read as CPLEX LP
 //! format, anything else (incl. `.mps`) as MPS — both honor integrality markers. Those same
@@ -384,15 +390,15 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
                     return Err(format!("bad --mps-format {v:?} (expected free|fixed|auto)"));
                 }
             }
-            // Forward-compat no-op (see the module docs): the gate may forward a presolve toggle;
-            // v1 has no MIP presolve, so every mode solves the original model.
             "--presolve" => {
                 let v = it
                     .next()
                     .ok_or("--presolve needs a value (on|off|default)")?;
-                if !matches!(v.as_str(), "on" | "off" | "default") {
-                    return Err(format!("bad --presolve {v:?} (expected on|off|default)"));
-                }
+                opts.presolve = match v.as_str() {
+                    "on" => true,
+                    "off" | "default" => false,
+                    _ => return Err(format!("bad --presolve {v:?} (expected on|off|default)")),
+                };
             }
             other if other.starts_with('-') => return Err(format!("unknown flag {other:?}")),
             other => {
@@ -508,6 +514,15 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
             "stats.memory_limit_mib={}",
             sol.memory_limit.map_or(0, |b| b >> 20)
         );
+        println!(
+            "stats.presolve={}",
+            if sol.presolved.is_some() { "on" } else { "off" }
+        );
+        if let Some(((r0, c0), (r1, c1))) = sol.presolved {
+            println!("stats.presolve_rows={r0}>{r1}");
+            println!("stats.presolve_cols={c0}>{c1}");
+        }
+        println!("stats.postsolve_rejects={}", sol.postsolve_rejects);
         // Objective pinned to the BIT, printed DECIMAL — the one base-10 form shared with the LP
         // binary (`fp.obj_bits`); the gate decodes base-10 first and only refines when it agrees.
         println!("fp.obj_bits={}", sol.objective.to_bits());

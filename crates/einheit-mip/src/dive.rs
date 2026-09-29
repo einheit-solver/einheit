@@ -111,9 +111,10 @@ fn variable_locks(lp: &Lp) -> (Vec<u32>, Vec<u32>) {
 
 /// Run one bounded rounding dive from a solved fractional point.
 ///
-/// * `relax` — the relaxation the dive's LPs solve (the original model, or the original model
+/// * `relax` — the relaxation the dive's LPs solve (the searched model, or the searched model
 ///   plus the frozen root cut pool); `basis` is a statement over it.
-/// * `lp` — the original model: locks, integrality, and the verification of the end point.
+/// * `lp` — the searched model (the original, or the presolved one, whose verified end point the
+///   driver carries to the original): locks, integrality, and the verification of the end point.
 /// * `base_trail` — the node's root→node bound deltas (empty at the root); the dive's fixings are
 ///   appended after it so the replayed LP is exactly the node's subproblem plus the fixings.
 /// * `basis` / `start_x` — the entry point's optimal basis and primal point (warm-start locality:

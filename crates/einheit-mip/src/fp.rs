@@ -18,8 +18,9 @@
 //!   don't pull, which costs pump strength, never correctness). It is **blended with the true
 //!   objective** (the objective FP, `ALPHA_0`/`ALPHA_DECAY`) so the first feasible point
 //!   found is a *good* one — an incumbent far above the optimum barely prunes.
-//! * Every candidate goes through [`incumbent::verify`] — the original-model gate; a heuristic
-//!   can propose, never install. A `None` from verify here is a failed *candidate*, not a
+//! * Every candidate goes through [`incumbent::verify`] on the model the search runs on, and the
+//!   driver carries it to the original model (postsolved and verified again when that model is
+//!   presolved); a heuristic can propose, never install. A `None` from verify here is a failed *candidate*, not a
 //!   correctness alarm (unlike a node LP that CLAIMED integrality).
 //! * **Deterministic**: cycle-breaking flips use a fixed-seed xorshift, no wall-clock anywhere
 //!   (the reproducibility bar — same binary, same instance, same pump trajectory).

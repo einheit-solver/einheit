@@ -7,9 +7,10 @@
 //! (the LP↔B&B contract, The LP<->B&B reoptimization contract — what einheit-lp exposes so the bnb-search core can warm-start each node off its parent's basis. /).
 //!
 //! v1 boundaries, deliberate (2026-07-10-bnb-core-build (Branch-and-bound search (successor of a retired planning page; see this manifest's dead-reference list).)):
-//! * **Presolve OFF, everything on the original model** — einheit-lp's presolve is not MIP-sound
-//!   (its column substitution eliminates variables B&B must branch on), so `x` is original-space
-//!   throughout and incumbents verify directly against the un-reduced instance.
+//! * **Presolve off by default.** With [`MipOptions::presolve`] the whole search runs on the
+//!   model einheit-lp's presolve reduces in its MIP mode, which keeps the integer solutions
+//!   (Achterberg, Bixby, Gu, Rothberg & Weninger 2020). Every incumbent is postsolved and
+//!   verified on the original model before it counts, and `x` is reported in original space.
 //! * **Most-fractional branching**, best-bound + local plunge node selection — both pluggable
 //!   seams (ADR 0002 (Pluggable strategies), static dispatch), carry defaults only.
 //! * **Never-over-prune** ([`prune`]): the one invariant. We may fail to prune (extra work) but
@@ -180,6 +181,15 @@ pub struct MipOptions {
     /// machines): its incumbents are published there, and a better one found there is verified
     /// and installed. `None` (the default) is a search on its own.
     pub level2: Option<std::sync::Arc<dyn level2::Level2>>,
+    /// Run the search on the presolved model: einheit-lp's presolve in its MIP mode
+    /// ([`DefaultPresolve::mip_mode`](einheit_lp::presolve::DefaultPresolve::mip_mode)), which
+    /// keeps every integer solution. The root LP, cuts, heuristics, branching and every node LP
+    /// work on the reduced model. A candidate incumbent is postsolved through the reduction log
+    /// and verified on the original model; one that fails is rejected and counted
+    /// ([`MipSolution::postsolve_rejects`]), never installed, and a node whose point it was is
+    /// left unresolved, so no proof is claimed past it. Default **off** until the MILP gate
+    /// decides.
+    pub presolve: bool,
     /// Racers in the search, each on its own thread: they share the incumbent, and a racer that
     /// runs out of nodes is fed nodes the others donate. The default is [`physical_cores`], one
     /// racer per physical core the process may run on; `1` is one racer on the calling thread.
@@ -211,6 +221,7 @@ impl Default for MipOptions {
             callbacks: einheit_lp::Callbacks::new(),
             heuristics: Vec::new(),
             level2: None,
+            presolve: false,
             racers: cores::physical_cores(),
         }
     }
@@ -234,13 +245,14 @@ impl std::fmt::Debug for MipOptions {
             .field("callbacks", &self.callbacks)
             .field("heuristics", &heuristics)
             .field("level2", &self.level2.is_some())
+            .field("presolve", &self.presolve)
             .field("racers", &self.racers)
             .finish()
     }
 }
 
 /// The result of a MIP solve. `objective`, `x`, `dual_bound` are in the model's **original sense
-/// and original space** (v1 never leaves it — presolve is off).
+/// and original space**, with or without [`MipOptions::presolve`].
 #[derive(Debug, Clone)]
 pub struct MipSolution {
     /// How the solve ended.
@@ -338,4 +350,11 @@ pub struct MipSolution {
     /// The memory limit the search ran under, in bytes: the smaller of its address-space and
     /// resident budgets ([`MipOptions::memory_limit`]). `None` when no limit was known.
     pub memory_limit: Option<u64>,
+    /// Rows and columns before and after presolve, `((rows, cols), (rows, cols))`, when
+    /// [`MipOptions::presolve`] ran; `None` otherwise.
+    pub presolved: Option<((usize, usize), (usize, usize))>,
+    /// Candidate incumbents that verified on the presolved model but whose postsolved point
+    /// failed verification on the original model. Each was rejected, never installed. Zero on a
+    /// healthy presolve, and always zero without one.
+    pub postsolve_rejects: u64,
 }

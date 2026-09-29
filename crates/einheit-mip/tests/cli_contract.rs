@@ -368,6 +368,30 @@ fn root_cuts_flag_runs_the_loop_and_reports_it() {
     assert_eq!(off["stats.root_lp_bound"], off["stats.root_cut_bound"]);
 }
 
+/// `--presolve on` runs the search on the presolved model and reports it; `off` and `default`
+/// search the original; anything else is refused. The optimum and the name-keyed point do not
+/// change.
+#[test]
+fn presolve_flag_reaches_the_search_and_reports_it() {
+    let on = run(&["--presolve", "on", "--racers", "1", "--stats", "--solution"]);
+    assert_eq!(on["status"], "optimal");
+    let obj: f64 = on["objective"].parse().unwrap();
+    assert!((obj - (-3.0)).abs() < 1e-9, "objective = {obj}");
+    assert_eq!(on["stats.presolve"], "on");
+    assert!(on["stats.presolve_rows"].starts_with("1>"));
+    assert!(on["stats.presolve_cols"].starts_with("2>"));
+    assert_eq!(on["stats.postsolve_rejects"], "0");
+    assert_eq!(on["sol.X"], "1");
+    for arg in ["off", "default"] {
+        let off = run(&["--presolve", arg, "--racers", "1", "--stats"]);
+        assert_eq!(off["stats.presolve"], "off", "--presolve {arg}");
+        assert!(!off.contains_key("stats.presolve_rows"));
+        assert_eq!(off["objective"], on["objective"]);
+    }
+    let (ok, out) = raw(&["--presolve", "sometimes"]);
+    assert!(!ok, "--presolve sometimes must be refused: {out}");
+}
+
 /// `--memory-limit` reaches the search, and a search at its limit stops with the `memlimit` token
 /// and its stats rather than failing an allocation.
 #[test]
