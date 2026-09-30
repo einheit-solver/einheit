@@ -36,6 +36,7 @@ pub mod level2;
 mod memory;
 pub mod parity;
 pub mod plugin;
+pub mod propagate;
 pub mod prune;
 mod pump;
 pub mod reporter;
@@ -168,6 +169,13 @@ pub struct MipOptions {
     /// a rebuilt column store and a cold factorization. Default **off** until the MILP gate
     /// decides (lever-promotion protocol).
     pub node_handle: bool,
+    /// **Domain propagation** ([`propagate`]): before the root LP, tighten the model's bounds by
+    /// activity-based propagation over all rows; before each node's LP, propagate from the rows
+    /// of the node's own branching column over the node's box. A node whose box a row proves
+    /// empty is pruned without an LP solve; the tightenings are the node's own bound changes, so
+    /// its LP and its children see them. Default **off** until the MILP gate decides
+    /// (lever-promotion protocol).
+    pub propagation: bool,
     /// Node-LP options. `driver` is forced to [`Driver::Dual`] and `presolve` to
     /// [`PresolveMode::Off`] by the driver (the v1 contract; see the crate docs). Its `callbacks`
     /// are cleared for node LPs: the search reports through [`callbacks`](Self::callbacks).
@@ -220,6 +228,7 @@ impl Default for MipOptions {
             dive: false,
             root_cuts: false,
             node_handle: false,
+            propagation: false,
             lp: Options {
                 driver: Driver::Dual,
                 presolve: PresolveMode::Off,
@@ -249,6 +258,7 @@ impl std::fmt::Debug for MipOptions {
             .field("dive", &self.dive)
             .field("root_cuts", &self.root_cuts)
             .field("node_handle", &self.node_handle)
+            .field("propagation", &self.propagation)
             .field("lp", &self.lp)
             .field("callbacks", &self.callbacks)
             .field("heuristics", &heuristics)
@@ -277,7 +287,8 @@ pub struct MipSolution {
     /// Relative remaining gap `|objective - dual_bound| / max(1, |objective|)`; `0.0` when
     /// optimal, ≤ [`MipOptions::mip_gap`] on a gap-limit stop, `inf` when no incumbent bounds it.
     pub gap: f64,
-    /// Branch-and-bound nodes solved (root + every reoptimize) — the MIP analogue of iterations;
+    /// Branch-and-bound nodes processed (the root, every node LP, and every node propagation
+    /// pruned without one) — the MIP analogue of iterations;
     /// a diagnostic, never the verdict (The MILP benchmarking methodology (the MILP counterpart of the LP benchmarking-methodology page; this specific page was never written) — covers never-over-prune correctness and racing to a proven optimum as the verdict.).
     pub nodes: u64,
     /// Total simplex iterations across all node LPs.
@@ -296,6 +307,14 @@ pub struct MipSolution {
     pub lp_refactorizes: u64,
     /// Whether the node LPs ran on the persistent handle ([`MipOptions::node_handle`]).
     pub node_handle: bool,
+    /// Whether domain propagation ran ([`MipOptions::propagation`]).
+    pub propagation: bool,
+    /// Bounds the root propagation tightened before the root LP; `0` when it is off.
+    pub prop_root_tightenings: u64,
+    /// Bounds node propagation tightened, summed over nodes; `0` when it is off.
+    pub prop_tightenings: u64,
+    /// Nodes pruned by propagation without an LP solve (counted in [`nodes`](Self::nodes)).
+    pub prop_prunes: u64,
     /// Incumbents installed by a primal **heuristic** (the feasibility pump today) rather than a
     /// node LP — the non-vacuity observable for; `0` on a heuristics-off run.
     pub heur_incumbents: u64,

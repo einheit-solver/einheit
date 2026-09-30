@@ -19,6 +19,7 @@ use crate::fp;
 use crate::incumbent::{self, Incumbent};
 use crate::memory::{MemoryWatch, Pressure};
 use crate::parity::{self, ParityOutcome, ParityReport};
+use crate::propagate::{Infeasible, Propagator, RowView, Tolerances};
 use crate::prune::PruneRule;
 use crate::pump::EventPump;
 use crate::reporter::{Reporter, SearchEvent, Silent};
@@ -362,6 +363,10 @@ struct RacerStats {
     fp_pumps: u64,
     /// Node LPs re-solved cold after their warm start failed numerically ([`solve_node`]).
     node_retries: u64,
+    /// Columns node propagation tightened, summed over nodes.
+    prop_tightenings: u64,
+    /// Nodes propagation pruned without an LP solve.
+    prop_prunes: u64,
     /// Child LPs the brancher solved to decide branchings (strong branching), and their simplex
     /// iterations — the latter also counted in `lp_iters`.
     sb_probes: u64,
@@ -399,6 +404,8 @@ struct RootStats {
     lp_secs: f64,
     /// Why the cut loop ended; `None` when it did not run.
     cut_stop: Option<cuts::LoopStop>,
+    /// Columns root propagation tightened before the root LP.
+    prop_tightenings: u64,
 }
 
 impl Default for RootStats {
@@ -413,8 +420,29 @@ impl Default for RootStats {
             cut_secs: 0.0,
             lp_secs: 0.0,
             cut_stop: None,
+            prop_tightenings: 0,
         }
     }
+}
+
+/// Node propagation's work cap, in passes over the relaxation's nonzeros. Provisional — not
+/// fitted: one pass bounds a node's propagation by what one read of the matrix costs, the order
+/// of the node LP's own fixed cost, however far a chain of rows runs.
+const NODE_PROP_PASSES: f64 = 1.0;
+
+/// Root propagation's work cap, in passes over the model's nonzeros. Provisional — not fitted:
+/// the root propagates once, from every row, so it may run ten node caps.
+const ROOT_PROP_PASSES: f64 = 10.0;
+
+/// The least work any propagation may do, in row-nonzero visits. Provisional — not fitted: the
+/// caps exist to bound a long chain of rows on a large model, and on a small one a few passes cost
+/// nothing, so a cap never stops propagation below this.
+const PROP_WORK_FLOOR: u64 = 1_000;
+
+/// A work cap of `passes` over `nnz` nonzeros, in row-nonzero visits, at least
+/// [`PROP_WORK_FLOOR`].
+fn prop_work(passes: f64, nnz: usize) -> u64 {
+    ((passes * nnz as f64).ceil() as u64).max(PROP_WORK_FLOOR)
 }
 
 /// The share of the time limit the root cut loop may spend. Provisional — not fitted; the loop
@@ -474,6 +502,9 @@ struct Outcome {
     /// Live arena nodes that no open node (or the plunge target) descends to (test builds only).
     #[cfg(test)]
     unreachable_live: usize,
+    /// Children stored below a chain of their parent's propagated tightenings (test builds only).
+    #[cfg(test)]
+    chained_children: u64,
 }
 
 impl Outcome {
@@ -493,6 +524,8 @@ impl Outcome {
             bases_held: (0, 0),
             #[cfg(test)]
             unreachable_live: 0,
+            #[cfg(test)]
+            chained_children: 0,
         }
     }
 }
@@ -519,6 +552,8 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
         o.stats.heur_incumbents += h.stats.heur_incumbents;
         o.stats.fp_pumps += h.stats.fp_pumps;
         o.stats.node_retries += h.stats.node_retries;
+        o.stats.prop_tightenings += h.stats.prop_tightenings;
+        o.stats.prop_prunes += h.stats.prop_prunes;
         o.stats.sb_probes += h.stats.sb_probes;
         o.stats.sb_iters += h.stats.sb_iters;
         o.stats.sb_budget_skips += h.stats.sb_budget_skips;
@@ -606,6 +641,10 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> MipSolution {
         lp_dse_batched_recomputes: o.stats.lp_dse_batched_recomputes,
         lp_refactorizes: o.stats.lp_refactorizes,
         node_handle: shared.node_handle(),
+        propagation: shared.propagation(),
+        prop_root_tightenings: o.root.prop_tightenings,
+        prop_tightenings: o.stats.prop_tightenings,
+        prop_prunes: o.stats.prop_prunes,
         heur_incumbents: o.stats.heur_incumbents,
         fp_pumps: o.stats.fp_pumps,
         dive_solves: o.stats.dive_solves,
@@ -666,6 +705,12 @@ struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
     /// The persistent warm-start handle the node LPs are solved on ([`MipOptions::node_handle`]);
     /// `None` solves every node through the stateless entry.
     handle: Option<LpReopt>,
+    /// Node propagation's state ([`MipOptions::propagation`]), made at this racer's first node
+    /// over the relaxation the nodes solve; `None` until then and whenever propagation is off.
+    prop: Option<Propagator<'s>>,
+    /// The picked-up node's bound changes — its trail, then its own propagated tightenings — in
+    /// one buffer the racer reuses.
+    trail: Vec<(usize, f64, f64)>,
     /// The handle a brancher solves its child LPs on ([`NodeView::handle`]); empty, and free,
     /// until a brancher uses it.
     sb_handle: LpReopt,
@@ -692,6 +737,9 @@ struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
     root: RootStats,
     /// When the last periodic snapshot went to the pump, seconds into the solve.
     last_snapshot: f64,
+    /// Children stored below a tightening chain (test builds only).
+    #[cfg(test)]
+    chained_children: u64,
 }
 
 /// Nodes between two checks of the clock for a periodic snapshot to the callbacks.
@@ -746,6 +794,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             lp_opts,
             node_opts,
             handle,
+            prop: None,
+            trail: Vec::new(),
             sb_handle: LpReopt::new(),
             dir: shared.dir(),
             rule: PruneRule::for_model(lp),
@@ -760,6 +810,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             stats: RacerStats::default(),
             root: RootStats::default(),
             last_snapshot: 0.0,
+            #[cfg(test)]
+            chained_children: 0,
         }
     }
 
@@ -809,6 +861,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             bases_held: self.tree.bases_held(),
             #[cfg(test)]
             unreachable_live: self.tree.unreachable_live(self.plunge),
+            #[cfg(test)]
+            chained_children: self.chained_children,
         }
     }
 
@@ -831,8 +885,20 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         // Until it concludes, the root is the node in flight and its bound is unknown: a stop now
         // proves nothing.
         self.in_flight = f64::NEG_INFINITY;
+        // Root propagation tightens the model's own bounds before the root LP: the root LP, the
+        // cut loop and the tree all solve the tightened model, which holds every
+        // integer-feasible point of the original.
+        let tightened = if self.opts.propagation {
+            match self.propagate_root() {
+                Ok(t) => t,
+                Err(Infeasible) => return self.outcome(MipStatus::Infeasible, f64::INFINITY),
+            }
+        } else {
+            None
+        };
+        let root_model: &Lp = tightened.as_ref().unwrap_or(self.lp);
         let root_started = Instant::now();
-        let root = self.solve_lp();
+        let root = self.solve_lp(root_model);
         let root_lp_secs = root_started.elapsed().as_secs_f64();
         self.root.lp_secs = root_lp_secs;
         self.count_node();
@@ -847,14 +913,18 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 );
                 self.root.lp_bound = root.objective;
                 self.root.cut_bound = root.objective;
-                let root = if self.opts.root_cuts {
-                    self.root_cut_loop(root, root_lp_secs)
+                let (root, cut_relax) = if self.opts.root_cuts {
+                    self.root_cut_loop(root_model, root, root_lp_secs)
                 } else {
-                    root
+                    (root, None)
                 };
+                if let Some(relax) = cut_relax.or(tightened) {
+                    debug_assert_eq!(root.var_status.len(), relax.num_cols() + relax.num_rows());
+                    self.shared.set_relaxation(relax);
+                }
                 self.shared
                     .publish_root(&root.var_status, self.stats.lp_iters - self.stats.sb_iters);
-                match self.process_solved(None, 0, &[], &root) {
+                match self.process_solved(None, 0, &[], &root, &[]) {
                     Some(stop) => stop,
                     None => {
                         if R::ACTIVE {
@@ -888,16 +958,54 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         self.end_race(stop)
     }
 
-    /// The root separation loop ([`cuts::root_cut_loop`]) from the optimal root solution `root`,
-    /// within [`root_cut_budget`] of the root LP's solve time `root_lp_secs`. When it keeps cuts,
-    /// the relaxation (original model + the frozen pool's rows) is published for every racer and
-    /// its optimal root solution is returned in `root`'s place; otherwise `root` comes back as
-    /// is.
-    fn root_cut_loop(&mut self, root: Solution, root_lp_secs: f64) -> Solution {
+    /// Root propagation ([`MipOptions::propagation`]): the model's bounds tightened from every
+    /// row, within [`ROOT_PROP_PASSES`]. `Ok(Some(model))` is the model with the tightened bounds
+    /// — what the root LP, the cut loop and the tree then solve; `Ok(None)` when nothing
+    /// tightened.
+    fn propagate_root(&mut self) -> Result<Option<Lp>, Infeasible> {
+        let rows = RowView::new(self.lp);
+        let mut prop = Propagator::new(self.lp, &rows);
+        prop.load(&[]);
+        prop.seed_all_rows();
+        let work = prop_work(ROOT_PROP_PASSES, rows.nnz());
+        prop.propagate(self.lp, self.tolerances(), work)?;
+        prop.own_tightenings(&mut self.trail);
+        self.root.prop_tightenings = self.trail.len() as u64;
+        if self.trail.is_empty() {
+            return Ok(None);
+        }
+        let mut model = self.lp.clone();
+        for &(j, lo, hi) in &self.trail {
+            model.col_lower[j] = lo;
+            model.col_upper[j] = hi;
+        }
+        self.trail.clear();
+        Ok(Some(model))
+    }
+
+    /// The tolerances propagation reads: the ones incumbents are verified with.
+    fn tolerances(&self) -> Tolerances {
+        Tolerances {
+            feas: self.opts.feas_tol,
+            int: self.opts.int_tol,
+        }
+    }
+
+    /// The root separation loop ([`cuts::root_cut_loop`]) on `model` (the model the root LP
+    /// solved) from its optimal root solution `root`, within [`root_cut_budget`] of the root LP's
+    /// solve time `root_lp_secs`. When it keeps cuts it returns the relaxation (`model` + the
+    /// frozen pool's rows) for the caller to publish, with its optimal root solution in `root`'s
+    /// place; otherwise `root` comes back as is.
+    fn root_cut_loop(
+        &mut self,
+        model: &Lp,
+        root: Solution,
+        root_lp_secs: f64,
+    ) -> (Solution, Option<Lp>) {
         let budget = root_cut_budget(root_lp_secs, self.opts.time_limit, self.remaining());
         let deadline = Some(Instant::now() + Duration::from_secs_f64(budget));
         let run = cuts::root_cut_loop(
-            self.lp,
+            model,
             &root,
             &self.lp_opts,
             &RootCutParams::default(),
@@ -917,10 +1025,9 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         match run.relaxation {
             Some((relax, sol)) => {
                 debug_assert_eq!(sol.var_status.len(), relax.num_cols() + relax.num_rows());
-                self.shared.set_relaxation(relax);
-                sol
+                (sol, Some(relax))
             }
-            None => root,
+            None => (root, None),
         }
     }
 
@@ -1088,7 +1195,17 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             }
             self.in_flight = self.tree.node(id).bound_key;
 
-            let trail = self.tree.trail(id);
+            let mut trail = std::mem::take(&mut self.trail);
+            self.tree.trail_into(id, &mut trail);
+            let own_from = trail.len();
+            if self.opts.propagation && self.propagate_node(id, &mut trail).is_err() {
+                // A row proves the node's box empty: pruned without an LP solve.
+                self.stats.prop_prunes += 1;
+                self.count_node();
+                self.tree.close(id);
+                self.trail = trail;
+                continue;
+            }
             match &basis {
                 Some(b) => b.unpack_into(&mut self.warm),
                 None => {
@@ -1165,7 +1282,9 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                         f64::from(nstep.frac_dist),
                         (self.key(sol.objective) - nbound).max(0.0),
                     );
-                    if let Some(stop) = self.process_solved(Some(id), depth, &trail, &sol) {
+                    if let Some(stop) =
+                        self.process_solved(Some(id), depth, &trail, &sol, &trail[own_from..])
+                    {
                         return stop;
                     }
                     // Periodic dive retry (opt-in): only while NO incumbent exists — the
@@ -1193,7 +1312,34 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             }
             // Solved (its children, if any, are stored) or infeasible: the racer is done with it.
             self.tree.close(id);
+            self.trail = trail;
         }
+    }
+
+    /// Propagate node `id`'s box — the relaxation's bounds with `trail` applied — from the rows
+    /// of the node's own branching column, within [`NODE_PROP_PASSES`], and append the node's own
+    /// tightenings to `trail`. Its ancestors' tightenings are already in the trail (each node's
+    /// are recorded above its children), so the node's own bound change is all that is new.
+    fn propagate_node(
+        &mut self,
+        id: NodeId,
+        trail: &mut Vec<(usize, f64, f64)>,
+    ) -> Result<(), Infeasible> {
+        let relax = self.relax();
+        let shared: &'s Shared<'a> = self.shared;
+        let rows = shared.row_view(relax);
+        let tol = self.tolerances();
+        let col = self.tree.node(id).col as usize;
+        let prop = self
+            .prop
+            .get_or_insert_with(|| Propagator::new(relax, rows));
+        prop.load(trail);
+        prop.seed_column(col);
+        prop.propagate(relax, tol, prop_work(NODE_PROP_PASSES, rows.nnz()))?;
+        let before = trail.len();
+        prop.own_tightenings(trail);
+        self.stats.prop_tightenings += (trail.len() - before) as u64;
+        Ok(())
     }
 
     /// Read the process's memory, and schedule the next reading. `true` at the limit. The reading
@@ -1202,8 +1348,10 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     fn memory_full(&mut self) -> bool {
         let every = self.shared.memory_every();
         self.next_memory_check = self.nodes + every;
-        // At most two children per solved node until the next reading.
-        let stores = usize::try_from(2 * every).unwrap_or(usize::MAX);
+        // At most two children per solved node until the next reading, plus the chain recording
+        // a node's own propagated tightenings (the mean so far stands in for the next nodes').
+        let per_node = 2 + self.stats.prop_tightenings.div_ceil(self.nodes.max(1));
+        let stores = usize::try_from(per_node * every).unwrap_or(usize::MAX);
         self.shared.check_memory(self.tree.growth_bytes(stores)) == Pressure::Full
     }
 
@@ -1250,15 +1398,17 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         });
     }
 
-    /// Dispatch one OPTIMAL node LP, solved under the bound changes `trail`: prune on bound,
-    /// else incumbent-or-branch. `Some(stop)` bubbles a budget stop discovered here; `None` =
-    /// keep looping.
+    /// Dispatch one OPTIMAL node LP, solved under the bound changes `trail` (the node's own
+    /// propagated tightenings, `own`, at its end): prune on bound, else incumbent-or-branch;
+    /// `own` is recorded above the node's children when it branches. `Some(stop)` bubbles a
+    /// budget stop discovered here; `None` = keep looping.
     fn process_solved(
         &mut self,
         id: Option<NodeId>,
         depth: u32,
         trail: &[(usize, f64, f64)],
         sol: &Solution,
+        own: &[(usize, f64, f64)],
     ) -> Option<Stop> {
         let bound_key = self.key(sol.objective);
         if bound_key >= self.cutoff_key {
@@ -1318,7 +1468,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                         // The point is integral only within the tolerance: its integer columns,
                         // snapped, violate the model. Its subtree still holds every integer point
                         // below the node, so the node is split, never closed.
-                        match unverified_split(self.lp, trail, &sol.x) {
+                        match unverified_split(self.relax(), trail, &sol.x) {
                             Some((col, val)) => (col, val, None),
                             None => {
                                 self.resolve_fixed(trail, sol);
@@ -1330,13 +1480,21 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             }
         };
 
+        // The node's own propagated tightenings hold in its whole subtree: a chain of closed nodes
+        // under it records them, and the children hang below the chain.
+        let chain = match id {
+            Some(id) if !own.is_empty() => Some(self.tree.store_chain(id, own, bound_key, depth)),
+            _ => None,
+        };
+        let parent = chain.or(id);
         // Branch col at val: children take the floor/ceil halves of its effective node domain.
-        let (eff_lo, eff_hi) = match id {
-            Some(id) => {
+        let relax = self.relax();
+        let (eff_lo, eff_hi) = match parent {
+            Some(p) => {
                 self.tree
-                    .effective_bounds(id, col, self.lp.col_lower[col], self.lp.col_upper[col])
+                    .effective_bounds(p, col, relax.col_lower[col], relax.col_upper[col])
             }
-            None => (self.lp.col_lower[col], self.lp.col_upper[col]),
+            None => (relax.col_lower[col], relax.col_upper[col]),
         };
         let (fl, ce) = (val.floor(), val.ceil());
         debug_assert!(ce > fl, "brancher returned a non-fractional value");
@@ -1371,11 +1529,11 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             if plunged {
                 let nid = self
                     .tree
-                    .store(id, col32, lo, hi, step, bound_key, depth + 1, basis);
+                    .store(parent, col32, lo, hi, step, bound_key, depth + 1, basis);
                 self.plunge = Some(nid);
             } else {
                 self.tree
-                    .push(id, col32, lo, hi, step, bound_key, depth + 1, basis);
+                    .push(parent, col32, lo, hi, step, bound_key, depth + 1, basis);
             }
         };
         match (down_ok, up_ok) {
@@ -1389,6 +1547,13 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             (false, true) => mk(ce, eff_hi, up_step, true),
             // Both halves empty: no integer value exists in the domain — integer-infeasible node.
             (false, false) => {}
+        }
+        if let Some(last) = chain {
+            #[cfg(test)]
+            {
+                self.chained_children += u64::from(down_ok) + u64::from(up_ok);
+            }
+            self.tree.close_chain(last, own.len());
         }
         None
     }
@@ -1611,7 +1776,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         let (lp_status, objective, point) = if self.lp.num_cols() == 0 {
             (Status::Optimal, self.lp.obj_offset, Vec::new())
         } else {
-            let sol = self.solve_lp();
+            let sol = self.solve_lp(self.lp);
             self.stats.add_lp(&sol);
             (sol.status, sol.objective, sol.x)
         };
@@ -1641,13 +1806,13 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         }
     }
 
-    /// A cold LP solve (root / pure-LP path) under the remaining global budget.
-    fn solve_lp(&self) -> Solution {
+    /// A cold LP solve of `model` (root / pure-LP path) under the remaining global budget.
+    fn solve_lp(&self, model: &Lp) -> Solution {
         let mut o = self.lp_opts.clone();
         // Clamp at 0 — see the node loop: a negative budget must reach einheit-lp as "no time",
         // never as a negative `Duration`.
         o.time_limit = self.remaining().map(|r| r.max(0.0)).or(o.time_limit);
-        solve(self.lp, &o)
+        solve(model, &o)
     }
 }
 
@@ -1781,7 +1946,7 @@ mod tests {
         let shared = Shared::new(&lp, None, &opts, 1.0, 1, MemoryWatch::none());
         let mut quiet = Silent;
         let mut racer = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut quiet);
-        assert!(racer.process_solved(None, 0, &[], &sol).is_none());
+        assert!(racer.process_solved(None, 0, &[], &sol, &[]).is_none());
         assert_eq!(racer.stats.failed_verifications, 1);
         // Both halves of y's domain are stored: y = 0 (where the point is) and y = 1.
         let stored = usize::from(racer.plunge.is_some()) + racer.tree.open_len();
@@ -1802,7 +1967,7 @@ mod tests {
         // x = 0, which verifies and is the subtree's optimum.
         assert!(
             racer
-                .process_solved(None, 0, &[(1, 0.0, 0.0)], &sol)
+                .process_solved(None, 0, &[(1, 0.0, 0.0)], &sol, &[])
                 .is_none()
         );
         assert_eq!(racer.stats.failed_verifications, 1);
@@ -1940,6 +2105,28 @@ mod tests {
             "{distinct} distinct bases for {held} holders"
         );
         // A closed node no open node descends from was freed.
+        assert_eq!(out.unreachable_live, 0, "closed nodes left in the arena");
+    }
+
+    #[test]
+    fn a_nodes_propagated_tightenings_are_recorded_above_its_children() {
+        let lp = multi_knapsack();
+        // One racer and a node limit: the search stops mid-tree, deterministically.
+        let opts = MipOptions {
+            racers: 1,
+            node_limit: Some(300),
+            propagation: true,
+            ..MipOptions::default()
+        };
+        let shared = Shared::new(&lp, None, &opts, -1.0, 1, MemoryWatch::none());
+        let mut quiet = Silent;
+        let out = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut quiet).run();
+        assert!(out.stats.prop_tightenings > 0, "no node tightened anything");
+        assert!(
+            out.chained_children > 0,
+            "no child was stored below its parent's tightenings"
+        );
+        // The chains are freed with the subtrees they serve.
         assert_eq!(out.unreachable_live, 0, "closed nodes left in the arena");
     }
 

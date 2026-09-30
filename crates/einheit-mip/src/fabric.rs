@@ -37,6 +37,7 @@ use crate::MipOptions;
 use crate::incumbent::{self, Incumbent};
 use crate::level2::SharedIncumbent;
 use crate::memory::{MemoryWatch, Pressure};
+use crate::propagate::RowView;
 use crate::pump::EventPump;
 use crate::tree::{Basis, BranchStep};
 
@@ -140,11 +141,15 @@ pub(crate) struct Shared<'a> {
     /// published with the root basis. A helper counts them as its own for a strong-branching
     /// budget, which scales with the LP work a racer has behind it.
     root_lp_iters: OnceLock<u64>,
-    /// The relaxation every node solves when the root cut loop kept cuts: the original model
-    /// with the frozen pool's rows appended, published once by the lead before any node is
-    /// donated and read by shared reference (ADR 0056 (the node LP view is (original model + global cut pool by reference))). Unset, nodes solve the original
-    /// model.
+    /// The relaxation every node solves when the root changed the model: the original model
+    /// with the bounds root propagation tightened and the frozen cut pool's rows appended,
+    /// published once by the lead before any node is donated and read by shared reference (ADR
+    /// 0056 (the node LP view is (original model + global cut pool by reference))). Unset, nodes
+    /// solve the original model.
     relaxation: OnceLock<Lp>,
+    /// The rows of the relaxation the nodes solve, transposed for propagation: built once, by
+    /// the first racer that propagates a node, after the relaxation is final.
+    row_view: OnceLock<RowView>,
     memory: MemoryWatch,
     /// Set once a reading reaches [`crate::memory::SOFT`] of the limit; never cleared. While set,
     /// newly stored children carry no basis.
@@ -206,6 +211,7 @@ impl<'a> Shared<'a> {
             root_basis: OnceLock::new(),
             root_lp_iters: OnceLock::new(),
             relaxation: OnceLock::new(),
+            row_view: OnceLock::new(),
             memory,
             memory_tight: AtomicBool::new(false),
         }
@@ -217,7 +223,7 @@ impl<'a> Shared<'a> {
         let _ = self.relaxation.set(lp);
     }
 
-    /// The relaxation the nodes solve, when the root cut loop published one.
+    /// The relaxation the nodes solve, when the root published one.
     #[inline]
     pub(crate) fn relaxation(&self) -> Option<&Lp> {
         self.relaxation.get()
@@ -243,6 +249,17 @@ impl<'a> Shared<'a> {
     /// Whether the racers solve their node LPs on a persistent handle.
     pub(crate) fn node_handle(&self) -> bool {
         self.opts.node_handle
+    }
+
+    /// The rows of `relax` — the relaxation the nodes solve, final once the root is done — for
+    /// node propagation; the first caller builds them.
+    pub(crate) fn row_view(&self, relax: &Lp) -> &RowView {
+        self.row_view.get_or_init(|| RowView::new(relax))
+    }
+
+    /// Whether the racers propagate each node's box before its LP.
+    pub(crate) fn propagation(&self) -> bool {
+        self.opts.propagation
     }
 
     /// `+1.0` for Minimize, `-1.0` for Maximize.

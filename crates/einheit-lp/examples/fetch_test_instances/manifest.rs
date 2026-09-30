@@ -197,6 +197,18 @@ pub(crate) const INSTANCES: &[InstanceSpec] = &[
         transform: Transform::Gunzip,
         used_by: "einheit-mip node_numerical_retry.rs (a_warm_node_that_fails_numerically_is_solved_cold)",
     },
+    // gr4x6, a fixed-charge transportation MIP: node propagation once widened a flow's bound past
+    // the value its rows force, the LP sat on the artificial vertex with the flow's indicator
+    // integral within tolerance, and the incumbent check rejected the leaf. The einheit-mip
+    // propagation test solves it with propagation on and checks the optimum.
+    InstanceSpec {
+        name: "gr4x6",
+        dest: "node-lp-work/gr4x6.mps",
+        url: "https://miplib.zib.de/WebData/instances/gr4x6.mps.gz",
+        sha256: "ecb539938284a6453b8b94f47dfdd88d635e47cfd2977365f7246bb62ed562c7",
+        transform: Transform::Gunzip,
+        used_by: "einheit-mip propagation.rs (gr4x6_proves_its_optimum_with_propagation)",
+    },
     // The compound route's two `soft` acceptance cells. The route was measured on a re-serialised
     // root capture of each (the same relaxation written back out by the generator that produced
     // it); the raw MIPLIB file is the same model — identical rows, columns, nonzeros and bounds,

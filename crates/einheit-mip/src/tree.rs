@@ -296,6 +296,50 @@ impl Tree {
         id
     }
 
+    /// Record bound changes that hold below `parent` — its own propagated tightenings — as a
+    /// chain of closed nodes under it, one absolute `(col, lo, hi)` delta each, and return the
+    /// chain's last node: the parent to store `parent`'s children under, so their
+    /// [`trail`](Self::trail) and [`effective_bounds`](Self::effective_bounds) read the
+    /// tightenings. The chain nodes carry `parent`'s bound and depth and are never enqueued.
+    /// Call [`close_chain`](Self::close_chain) once the children are stored: from then on the
+    /// chain lives exactly as long as a descendant does. `deltas` must not be empty.
+    pub fn store_chain(
+        &mut self,
+        parent: NodeId,
+        deltas: &[(usize, f64, f64)],
+        bound_key: f64,
+        depth: u32,
+    ) -> NodeId {
+        debug_assert!(!deltas.is_empty(), "an empty chain");
+        let mut last = parent;
+        for &(c, lo, hi) in deltas {
+            let col = u32::try_from(c).expect("column index outgrew u32");
+            last = self.store(
+                Some(last),
+                col,
+                lo,
+                hi,
+                BranchStep::default(),
+                bound_key,
+                depth,
+                None,
+            );
+        }
+        last
+    }
+
+    /// Drop the chain's own references, `len` nodes up from `last` (as returned by
+    /// [`store_chain`](Self::store_chain)): each chain node then lives while a node below it
+    /// does, and a chain no child was stored under is freed here.
+    pub fn close_chain(&mut self, last: NodeId, len: usize) {
+        let mut cur = last;
+        for _ in 0..len {
+            let parent = self.arena[cur as usize].parent;
+            self.close(cur);
+            cur = parent;
+        }
+    }
+
     /// Pop the most promising open node (smallest bound, then oldest). `None` = frontier empty.
     pub fn pop_best(&mut self) -> Option<NodeId> {
         self.open.pop().map(|e| e.id)
@@ -317,6 +361,13 @@ impl Tree {
     #[must_use]
     pub fn trail(&self, id: NodeId) -> Vec<(usize, f64, f64)> {
         let mut out = Vec::with_capacity(self.arena[id as usize].depth as usize);
+        self.trail_into(id, &mut out);
+        out
+    }
+
+    /// [`trail`](Self::trail) into `out` (cleared first), reusing its capacity.
+    pub fn trail_into(&self, id: NodeId, out: &mut Vec<(usize, f64, f64)>) {
+        out.clear();
         let mut cur = id;
         loop {
             let n = &self.arena[cur as usize];
@@ -327,7 +378,6 @@ impl Tree {
             cur = n.parent;
         }
         out.reverse(); // ancestor walk collects leaf→root; reoptimize needs root→leaf
-        out
     }
 
     /// The effective bounds of `col` at node `id` (the deepest delta on that column along the
@@ -663,5 +713,44 @@ mod tests {
             (-9.0, 9.0),
             "untouched col falls back to model bounds"
         );
+    }
+
+    #[test]
+    fn a_chain_of_tightenings_reaches_the_children_and_lives_as_long_as_they_do() {
+        let mut t = Tree::new();
+        let s = BranchStep::default();
+        let a = t.store(None, 0, 0.0, 1.0, s, 1.0, 1, leaf_basis());
+        // a's propagation tightened col 3 to [2, 5] and col 4 to [0, 0].
+        let deltas = [(3, 2.0, 5.0), (4, 0.0, 0.0)];
+        let last = t.store_chain(a, &deltas, 1.0, 1);
+        let down = t.push(Some(last), 3, 2.0, 3.0, s, 2.0, 2, leaf_basis());
+        let up = t.store(Some(last), 3, 4.0, 5.0, s, 2.0, 2, leaf_basis());
+        t.close_chain(last, deltas.len());
+        t.close(a);
+        assert_eq!(
+            t.trail(up),
+            vec![(0, 0.0, 1.0), (3, 2.0, 5.0), (4, 0.0, 0.0), (3, 4.0, 5.0)]
+        );
+        assert_eq!(t.effective_bounds(up, 4, 0.0, 1.0), (0.0, 0.0));
+        assert_eq!(t.effective_bounds(last, 3, 0.0, 9.0), (2.0, 5.0));
+        assert_eq!(t.open_len(), 1, "chain nodes are never enqueued");
+        assert_eq!(
+            t.live_nodes(),
+            5,
+            "a, the two chain nodes, and both children"
+        );
+        t.close(up);
+        assert_eq!(t.live_nodes(), 4);
+        assert_eq!(t.pop_best(), Some(down));
+        t.close(down);
+        assert_eq!(t.live_nodes(), 0, "the last child frees the chain and a");
+
+        // A chain no child was stored under is freed by closing it.
+        let b = t.store(None, 0, 0.0, 1.0, s, 1.0, 1, leaf_basis());
+        let last = t.store_chain(b, &deltas, 1.0, 1);
+        t.close_chain(last, deltas.len());
+        assert_eq!(t.live_nodes(), 1, "only b, still in flight");
+        t.close(b);
+        assert_eq!(t.live_nodes(), 0);
     }
 }

@@ -26,6 +26,10 @@
 //! stats.donations=0         # --stats: open nodes one racer handed to another
 //! stats.lp_refactorizes=9   # --stats: from-scratch factorizations across root and node LPs
 //! stats.node_handle=off     # --stats: whether node LPs ran on the persistent handle
+//! stats.propagation=off     # --stats: whether domain propagation ran
+//! stats.prop_root_tightenings=0 # --stats: bounds root propagation tightened
+//! stats.prop_tightenings=0  # --stats: bounds node propagation tightened, over all nodes
+//! stats.prop_prunes=0       # --stats: nodes propagation pruned without an LP solve
 //! stats.root_lp_bound=-9.5  # --stats: root LP objective before any cut (NaN: root not optimal)
 //! stats.root_cut_bound=-8.5 # --stats: root LP objective on the relaxation the tree solved
 //! stats.root_cut_rounds=2   # --stats: root cut-loop rounds whose cuts were kept (0 = off)
@@ -47,7 +51,7 @@
 //!
 //! Usage: `einheit-mip <instance.mps|instance.lp> [--time-limit SECS] [--node-limit N]
 //! [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--root-cuts] [--node-handle on|off]
-//! [--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet]
+//! [--propagation on|off] [--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet]
 //! [--sb-budget QUOT] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] [--presolve on|off|default] [--parity on|off]
 //! [--output silent|familiar|fancy]`.
 //!
@@ -101,6 +105,10 @@
 //!   fast path on the basis statement)) — a plunged child re-solves on its parent's
 //!   factorization instead of a rebuilt, cold-factorized one. Default `off` until the MILP gate
 //!   decides; `stats.lp_refactorizes` shows what it saves.
+//! - `--propagation on|off`: domain propagation — tighten the model's bounds from its rows before
+//!   the root LP, and each node's box from the rows of its branching column before the node's LP;
+//!   a node whose box a row proves empty is pruned without an LP solve. Default `off` until the
+//!   MILP gate decides; `stats.prop_*` report it.
 //! - `--dse-reopt-per-row-below M`: route the DSE recompute of node **re-solves** to the
 //!   per-row carry kernel when the model has fewer than `M` rows (the batched pass's fixed setup
 //!   never amortizes on tiny warm solves). Default OFF — the shipped batched default stands
@@ -195,7 +203,7 @@ fn mps_format_from_args(args: &[String]) -> Result<mps::MpsFormat, String> {
 /// binary, `--time-limit` and `--mip-gap`. Change it and the harness's probe changes with it.
 pub const USAGE: &str = "usage: einheit-mip <instance.mps|instance.lp> [--mps-format free|fixed|auto] \
 [--time-limit SECS] [--node-limit N] [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] \
-[--root-cuts] [--node-handle on|off] \
+[--root-cuts] [--node-handle on|off] [--propagation on|off] \
 [--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet] [--sb-budget QUOT] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] \
 [--presolve on|off|default] [--parity on|off] [--output silent|familiar|fancy]";
 
@@ -213,6 +221,7 @@ pub const VALUE_FLAGS: &[&str] = &[
     "--sb-budget",
     "--dse-reopt-per-row-below",
     "--node-handle",
+    "--propagation",
     "--output",
     "--presolve",
     "--parity",
@@ -316,6 +325,14 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
                     "on" => true,
                     "off" => false,
                     _ => return Err(format!("bad --node-handle {v:?} (expected on|off)")),
+                };
+            }
+            "--propagation" => {
+                let v = it.next().ok_or("--propagation needs a value (on|off)")?;
+                opts.propagation = match v.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err(format!("bad --propagation {v:?} (expected on|off)")),
                 };
             }
             // narrow-reopt DSE routing: node re-solves below M rows take the per-row DSE
@@ -516,6 +533,13 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
             "stats.node_handle={}",
             if sol.node_handle { "on" } else { "off" }
         );
+        println!(
+            "stats.propagation={}",
+            if sol.propagation { "on" } else { "off" }
+        );
+        println!("stats.prop_root_tightenings={}", sol.prop_root_tightenings);
+        println!("stats.prop_tightenings={}", sol.prop_tightenings);
+        println!("stats.prop_prunes={}", sol.prop_prunes);
         println!("stats.root_lp_bound={}", sol.root_lp_bound);
         println!("stats.root_cut_bound={}", sol.root_cut_bound);
         println!("stats.root_cut_rounds={}", sol.root_cut_rounds);

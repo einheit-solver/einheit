@@ -1,0 +1,881 @@
+//! **Domain propagation** — activity-based bound tightening on the linear rows of a node's box
+//! (Savelsbergh 1994, *Preprocessing and probing techniques for mixed integer programming
+//! problems*; Achterberg 2007, *Constraint Integer Programming*, ch. 7).
+//!
+//! For a row `L ≤ Σ aⱼxⱼ ≤ U` over the box `lⱼ ≤ xⱼ ≤ uⱼ`, the row's minimum activity is
+//! `Σ_{a>0} a·l + Σ_{a<0} a·u` and its maximum the mirror image. Every point of the box that
+//! satisfies the row keeps each member inside what the rest of the row leaves it:
+//! `aⱼxⱼ ≤ U − (min activity of the others)` and `aⱼxⱼ ≥ L − (max activity of the others)`. A
+//! member whose box exceeds that range is tightened — an integer member rounded inward — and a
+//! row whose minimum activity already exceeds `U` (or maximum falls short of `L`) proves the box
+//! holds no feasible point. A tightened member changes the activities of its other rows, so they
+//! are propagated in turn, until nothing tightens or the work cap is spent.
+//!
+//! **Never remove a feasible point.** Every derived bound carries what the arithmetic can have got
+//! wrong, and propagation may tighten less than exact arithmetic would, never more:
+//! * activities are summed with Neumaier compensation, infinite contributions counted and never
+//!   summed, and a member's residual is read as `(sum − own) + c` — the read that does not cancel
+//!   when one term dominates the row;
+//! * an **integer** bound is widened before it is rounded inward: by the feasibility tolerance on
+//!   the row's side (the one the incumbent check uses), by a relative rounding allowance on
+//!   everything summed, and by the integrality tolerance — the widening can only loosen an
+//!   integral bound;
+//! * a **continuous** bound is applied as derived, unwidened: a widened continuous bound is a
+//!   vertex the model does not have, and the LP sits on it (a flow bounded by `10⁻⁶` where the
+//!   model forces 0 lets its fixed-charge indicator sit at `10⁻⁷`, integral within tolerance and
+//!   rejected by the incumbent check). A continuous bound whose rounding allowance exceeds the
+//!   feasibility tolerance is not applied at all, so what it can cut off is within that tolerance;
+//! * a bound that would land beyond `±`[`BIG`] is not applied: it cannot help and is exactly where
+//!   a residual through a tiny coefficient loses its digits.
+//!
+//! Infeasibility is decided with the full allowance on both kinds of column, so a box is declared
+//! empty only when the proof survives it.
+//!
+//! **The shape.** Propagation is split so more constraint kinds can join without touching the
+//! search loop:
+//! * [`NodeBox`] is the node-local bound store and the one sink every tightening goes through
+//!   ([`NodeBox::tighten`]), whatever derives it — a linear row, reduced costs, an indicator. It
+//!   holds the node's box over every column of the relaxation the nodes solve, keeps the node's
+//!   own tightenings (which the search records above the node's children, so the node's LP and
+//!   its subtree see them), and logs every changed column for the kinds to react to.
+//! * [`Propagate`] is one constraint kind: it reads the changed columns and writes back through
+//!   the box. [`LinearRows`] is the first — the model's rows.
+//! * [`propagate_row`] and [`activity`] are the linear-row routines, usable on a row that is not
+//!   in the LP (a conditional row).
+//! * [`Propagator`] is the search's set of kinds over one box, run until none moves it.
+//!
+//! The box is a copy of the model's bounds plus an undo list, so moving to the next node costs
+//! what changed, not the model's width, and a node allocates nothing.
+
+use einheit_lp::Lp;
+use einheit_lp::compensated::Compensated;
+
+/// Bounds beyond this magnitude are never derived: a residual large enough to produce one came
+/// through a tiny coefficient and holds no reliable digits, and such a bound cannot tighten an
+/// LP usefully anyway.
+pub const BIG: f64 = 1e9;
+
+/// Relative rounding allowance on everything a residual sums: a bound derived from terms of total
+/// magnitude `M` may be off by `ROUNDING_REL · M`. A compensated sum is accurate to a few units in
+/// the last place of `M` (`~1e-16 · M`); this allows four orders of magnitude more. It widens an
+/// integer bound before rounding, and a continuous bound whose allowance exceeds the feasibility
+/// tolerance is not applied — so a looser allowance would silently discard the tightenings of
+/// every row whose terms run to thousands.
+pub const ROUNDING_REL: f64 = 1e-12;
+
+/// A continuous bound moves only when it tightens by at least this share of the column's domain
+/// (or of its magnitude, where the domain is unbounded). Integer bounds move by whole units and
+/// need no such step. Provisional, a round number: without it a chain of rows can tighten one
+/// continuous bound by vanishing amounts for as long as the work cap allows.
+pub const CONTINUOUS_STEP: f64 = 0.05;
+
+/// The box proves infeasible: some row cannot be satisfied by any point in it (or an integer
+/// column's box holds no integer).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Infeasible;
+
+/// The model's rows in compressed-row form, built once per model: `row(i)` lists row `i`'s
+/// columns and coefficients. The model stores columns; propagation walks rows.
+#[derive(Debug)]
+pub struct RowView {
+    start: Vec<usize>,
+    col: Vec<u32>,
+    val: Vec<f64>,
+}
+
+impl RowView {
+    /// Transpose `lp`'s column-major matrix (zero coefficients dropped).
+    #[must_use]
+    pub fn new(lp: &Lp) -> Self {
+        let m = lp.num_rows();
+        let mut start = vec![0usize; m + 1];
+        for (&i, &a) in lp.row_idx.iter().zip(&lp.val) {
+            if a != 0.0 {
+                start[i + 1] += 1;
+            }
+        }
+        for i in 0..m {
+            start[i + 1] += start[i];
+        }
+        let nnz = start[m];
+        let mut col = vec![0u32; nnz];
+        let mut val = vec![0.0f64; nnz];
+        let mut fill = start.clone();
+        for j in 0..lp.num_cols() {
+            let jj = u32::try_from(j).expect("column index outgrew u32");
+            for k in lp.col_ptr[j]..lp.col_ptr[j + 1] {
+                let a = lp.val[k];
+                if a != 0.0 {
+                    let i = lp.row_idx[k];
+                    col[fill[i]] = jj;
+                    val[fill[i]] = a;
+                    fill[i] += 1;
+                }
+            }
+        }
+        RowView { start, col, val }
+    }
+
+    /// Row `i`'s columns and coefficients.
+    #[inline]
+    #[must_use]
+    pub fn row(&self, i: usize) -> (&[u32], &[f64]) {
+        let (s, e) = (self.start[i], self.start[i + 1]);
+        (&self.col[s..e], &self.val[s..e])
+    }
+
+    /// Nonzeros held.
+    #[must_use]
+    pub fn nnz(&self) -> usize {
+        self.col.len()
+    }
+}
+
+/// Tolerances propagation reads: the same two the search verifies incumbents with.
+#[derive(Debug, Clone, Copy)]
+pub struct Tolerances {
+    /// A row may be violated by this much (absolute, scaled by `max(1, |rhs|)`) and still count
+    /// as satisfied.
+    pub feas: f64,
+    /// A value within this distance of an integer counts as that integer.
+    pub int: f64,
+}
+
+/// The node-local bound store: the node's box over every column of the model it was built from,
+/// the undo list that resets it, the node's own tightenings, and the log of changed columns the
+/// constraint kinds react to. Every tightening, from any source, goes through
+/// [`tighten`](Self::tighten) (or, for a derived bound with an error allowance,
+/// [`propagate_row`]'s rules).
+#[derive(Debug)]
+pub struct NodeBox {
+    base_lo: Vec<f64>,
+    base_hi: Vec<f64>,
+    lo: Vec<f64>,
+    hi: Vec<f64>,
+    is_int: Vec<bool>,
+    /// Columns whose box differs from the model's since the last [`load`](Self::load).
+    moved: Vec<u32>,
+    moved_mark: Vec<bool>,
+    /// Columns tightened since the last load, from any source.
+    own: Vec<u32>,
+    own_mark: Vec<bool>,
+    /// Columns changed (or touched) since the last load, in order; kinds read it from their own
+    /// position.
+    changed: Vec<u32>,
+    /// Loads so far: a kind whose position was taken under another load starts over.
+    generation: u64,
+    /// Bound changes applied, over the box's life.
+    pub tightenings: u64,
+}
+
+impl NodeBox {
+    /// A box over `lp`'s columns, at the model's bounds.
+    #[must_use]
+    pub fn new(lp: &Lp) -> Self {
+        let n = lp.num_cols();
+        NodeBox {
+            base_lo: lp.col_lower.clone(),
+            base_hi: lp.col_upper.clone(),
+            lo: lp.col_lower.clone(),
+            hi: lp.col_upper.clone(),
+            is_int: (0..n).map(|j| lp.is_integer(j)).collect(),
+            moved: Vec::new(),
+            moved_mark: vec![false; n],
+            own: Vec::new(),
+            own_mark: vec![false; n],
+            changed: Vec::new(),
+            generation: 0,
+            tightenings: 0,
+        }
+    }
+
+    /// The current box's lower bounds, one per column.
+    #[must_use]
+    pub fn lower(&self) -> &[f64] {
+        &self.lo
+    }
+
+    /// The current box's upper bounds, one per column.
+    #[must_use]
+    pub fn upper(&self) -> &[f64] {
+        &self.hi
+    }
+
+    /// Whether column `j` is integer.
+    #[must_use]
+    pub fn is_integer(&self, j: usize) -> bool {
+        self.is_int[j]
+    }
+
+    /// Set the box to the model's bounds with `trail` applied — absolute `(col, lo, hi)` bound
+    /// changes, in order, later wins — and forget the previous node's own tightenings and change
+    /// log. Costs what the previous box changed plus the trail.
+    pub fn load(&mut self, trail: &[(usize, f64, f64)]) {
+        for &j in &self.moved {
+            let j = j as usize;
+            self.lo[j] = self.base_lo[j];
+            self.hi[j] = self.base_hi[j];
+            self.moved_mark[j] = false;
+        }
+        self.moved.clear();
+        for &j in &self.own {
+            self.own_mark[j as usize] = false;
+        }
+        self.own.clear();
+        self.changed.clear();
+        self.generation += 1;
+        for &(j, l, h) in trail {
+            self.lo[j] = l;
+            self.hi[j] = h;
+            self.mark_moved(j);
+        }
+    }
+
+    /// Log column `j` as changed without moving its box — the node's own branching change, which
+    /// the trail already applied, so the kinds propagate from it.
+    pub fn touch(&mut self, j: usize) {
+        self.changed
+            .push(u32::try_from(j).expect("column index outgrew u32"));
+    }
+
+    /// The columns changed since the last load, in order (a column may appear more than once).
+    #[must_use]
+    pub fn changed(&self) -> &[u32] {
+        &self.changed
+    }
+
+    /// Intersect column `j`'s box with `[lo, hi]`, taking the bounds as exact. Integer columns
+    /// are rounded inward (within the integrality tolerance); a continuous bound moves only by at
+    /// least [`CONTINUOUS_STEP`] of its domain, and a bound beyond `±`[`BIG`] is ignored. A move
+    /// is kept as the node's own and logged as changed. `Ok(true)` when the box moved.
+    ///
+    /// # Errors
+    /// [`Infeasible`] when the intersection is empty beyond the feasibility tolerance.
+    pub fn tighten(
+        &mut self,
+        j: usize,
+        lo: f64,
+        hi: f64,
+        tol: Tolerances,
+    ) -> Result<bool, Infeasible> {
+        let exact = Uncertainty {
+            slack: 0.0,
+            rounding: 0.0,
+        };
+        let up = self.tighten_upper(j, hi, exact, tol)?;
+        let down = self.tighten_lower(j, lo, exact, tol)?;
+        if up || down {
+            self.record(j);
+        }
+        Ok(up || down)
+    }
+
+    /// Append the node's own tightenings — every column moved since the last
+    /// [`load`](Self::load), with its final box — as absolute `(col, lo, hi)` bound changes.
+    pub fn own_tightenings(&self, out: &mut Vec<(usize, f64, f64)>) {
+        out.extend(self.own.iter().map(|&j| {
+            let j = j as usize;
+            (j, self.lo[j], self.hi[j])
+        }));
+    }
+
+    /// Whether the box has tightenings of its own since the last load.
+    #[must_use]
+    pub fn has_own(&self) -> bool {
+        !self.own.is_empty()
+    }
+
+    /// Lower column `j`'s upper bound to `hi`, a bound the true one lies below `hi + u.slack`.
+    /// An integer bound is rounded down from `hi + u.slack` (the widening can only loosen it). A
+    /// continuous bound takes `hi` itself — a widened continuous bound is a vertex the model does
+    /// not have, and the LP would sit on it — and is not taken at all when its rounding error
+    /// exceeds the feasibility tolerance. Infeasibility is decided on `hi + u.slack`.
+    fn tighten_upper(
+        &mut self,
+        j: usize,
+        hi: f64,
+        u: Uncertainty,
+        tol: Tolerances,
+    ) -> Result<bool, Infeasible> {
+        if hi.is_nan() || hi >= self.hi[j] || hi.abs() > BIG {
+            return Ok(false);
+        }
+        let new = if self.is_int[j] {
+            (hi + u.slack + tol.int).floor()
+        } else if u.rounding > tol.feas * hi.abs().max(1.0) {
+            return Ok(false);
+        } else {
+            hi
+        };
+        if !self.improves_upper(j, new) {
+            return Ok(false);
+        }
+        let lo = self.lo[j];
+        if new < lo {
+            if self.is_int[j] || hi + u.slack < lo - tol.feas * lo.abs().max(1.0) {
+                return Err(Infeasible);
+            }
+            self.hi[j] = lo;
+        } else {
+            self.hi[j] = new;
+        }
+        Ok(true)
+    }
+
+    /// The mirror of [`tighten_upper`](Self::tighten_upper): raise column `j`'s lower bound to
+    /// `lo`, a bound the true one lies above `lo − u.slack`.
+    fn tighten_lower(
+        &mut self,
+        j: usize,
+        lo: f64,
+        u: Uncertainty,
+        tol: Tolerances,
+    ) -> Result<bool, Infeasible> {
+        if lo.is_nan() || lo <= self.lo[j] || lo.abs() > BIG {
+            return Ok(false);
+        }
+        let new = if self.is_int[j] {
+            (lo - u.slack - tol.int).ceil()
+        } else if u.rounding > tol.feas * lo.abs().max(1.0) {
+            return Ok(false);
+        } else {
+            lo
+        };
+        if !self.improves_lower(j, new) {
+            return Ok(false);
+        }
+        let hi = self.hi[j];
+        if new > hi {
+            if self.is_int[j] || lo - u.slack > hi + tol.feas * hi.abs().max(1.0) {
+                return Err(Infeasible);
+            }
+            self.lo[j] = hi;
+        } else {
+            self.lo[j] = new;
+        }
+        Ok(true)
+    }
+
+    /// Column `j`'s box moved: count it, keep it as the node's own, and log it as changed.
+    fn record(&mut self, j: usize) {
+        self.tightenings += 1;
+        self.mark_moved(j);
+        if !self.own_mark[j] {
+            self.own_mark[j] = true;
+            self.own
+                .push(u32::try_from(j).expect("column index outgrew u32"));
+        }
+        self.touch(j);
+    }
+
+    fn improves_upper(&self, j: usize, new: f64) -> bool {
+        let h = self.hi[j];
+        if self.is_int[j] {
+            return new < h;
+        }
+        if !h.is_finite() {
+            return true;
+        }
+        let l = self.lo[j];
+        let scale = if l.is_finite() { h - l } else { h.abs() };
+        new < h - CONTINUOUS_STEP * scale.max(1.0)
+    }
+
+    fn improves_lower(&self, j: usize, new: f64) -> bool {
+        let l = self.lo[j];
+        if self.is_int[j] {
+            return new > l;
+        }
+        if !l.is_finite() {
+            return true;
+        }
+        let h = self.hi[j];
+        let scale = if h.is_finite() { h - l } else { l.abs() };
+        new > l + CONTINUOUS_STEP * scale.max(1.0)
+    }
+
+    fn mark_moved(&mut self, j: usize) {
+        if !self.moved_mark[j] {
+            self.moved_mark[j] = true;
+            self.moved
+                .push(u32::try_from(j).expect("column index outgrew u32"));
+        }
+    }
+}
+
+/// One constraint kind: reads the columns the box logged as changed and tightens the box
+/// through it. Implementations are static-dispatched fields of [`Propagator`].
+pub trait Propagate {
+    /// Propagate what changed since this kind last ran, spending at most `*work` row nonzeros
+    /// (or the kind's own unit) and deducting what it spent.
+    ///
+    /// # Errors
+    /// [`Infeasible`] when the kind proves the box holds no feasible point.
+    fn propagate(
+        &mut self,
+        lp: &Lp,
+        nb: &mut NodeBox,
+        tol: Tolerances,
+        work: &mut u64,
+    ) -> Result<(), Infeasible>;
+}
+
+/// The model's linear rows as a constraint kind: a changed column queues its rows, and each
+/// queued row is propagated by [`propagate_row`].
+#[derive(Debug)]
+pub struct LinearRows<'r> {
+    rows: &'r RowView,
+    /// Rows waiting to be propagated, first in first out from `head`.
+    queue: Vec<u32>,
+    head: usize,
+    queued: Vec<bool>,
+    /// How far into the box's change log this kind has read, and under which load.
+    seen: usize,
+    generation: u64,
+    /// Row visits, over the kind's life.
+    pub row_visits: u64,
+}
+
+impl<'r> LinearRows<'r> {
+    /// The rows of `lp`, transposed in `rows`.
+    #[must_use]
+    pub fn new(lp: &Lp, rows: &'r RowView) -> Self {
+        let m = lp.num_rows();
+        LinearRows {
+            rows,
+            queue: Vec::with_capacity(m),
+            head: 0,
+            queued: vec![false; m],
+            seen: 0,
+            generation: u64::MAX,
+            row_visits: 0,
+        }
+    }
+
+    /// Queue every row (the root, where nothing has changed yet and everything may tighten).
+    pub fn seed_all(&mut self) {
+        for i in 0..self.queued.len() {
+            self.enqueue(i);
+        }
+    }
+
+    /// Queue the rows of every column the box logged since this kind last read it.
+    fn take_changes(&mut self, lp: &Lp, nb: &NodeBox) {
+        if self.generation != nb.generation {
+            self.generation = nb.generation;
+            self.seen = 0;
+        }
+        while self.seen < nb.changed.len() {
+            let j = nb.changed[self.seen] as usize;
+            self.seen += 1;
+            for k in lp.col_ptr[j]..lp.col_ptr[j + 1] {
+                self.enqueue(lp.row_idx[k]);
+            }
+        }
+    }
+
+    fn enqueue(&mut self, i: usize) {
+        if !self.queued[i] {
+            self.queued[i] = true;
+            self.queue
+                .push(u32::try_from(i).expect("row index outgrew u32"));
+        }
+    }
+
+    fn clear_queue(&mut self) {
+        for &i in &self.queue[self.head..] {
+            self.queued[i as usize] = false;
+        }
+        self.queue.clear();
+        self.head = 0;
+    }
+}
+
+impl Propagate for LinearRows<'_> {
+    fn propagate(
+        &mut self,
+        lp: &Lp,
+        nb: &mut NodeBox,
+        tol: Tolerances,
+        work: &mut u64,
+    ) -> Result<(), Infeasible> {
+        self.take_changes(lp, nb);
+        while self.head < self.queue.len() {
+            if *work == 0 {
+                break;
+            }
+            let i = self.queue[self.head] as usize;
+            self.head += 1;
+            self.queued[i] = false;
+            let (cols, vals) = self.rows.row(i);
+            *work = work.saturating_sub(cols.len() as u64);
+            self.row_visits += 1;
+            if let Err(e) = propagate_row(nb, cols, vals, lp.row_lower[i], lp.row_upper[i], tol) {
+                self.clear_queue();
+                return Err(e);
+            }
+            self.take_changes(lp, nb);
+        }
+        self.clear_queue();
+        Ok(())
+    }
+}
+
+/// A row's activity range over a box: the finite parts of its minimum and maximum activity
+/// (Neumaier-compensated), how many unbounded contributions each side has, and the summed
+/// magnitude of each side's finite terms (what its rounding scales with).
+#[derive(Debug, Clone, Copy)]
+pub struct Activity {
+    min: Compensated,
+    max: Compensated,
+    /// Unbounded contributions to the minimum and the maximum.
+    pub inf_min: u32,
+    pub inf_max: u32,
+    /// Summed magnitude of the finite terms of the minimum and the maximum.
+    pub mag_min: f64,
+    pub mag_max: f64,
+}
+
+impl Activity {
+    /// The minimum activity: `−∞` with an unbounded contribution.
+    #[must_use]
+    pub fn min(&self) -> f64 {
+        if self.inf_min > 0 {
+            f64::NEG_INFINITY
+        } else {
+            self.min.value()
+        }
+    }
+
+    /// The maximum activity: `+∞` with an unbounded contribution.
+    #[must_use]
+    pub fn max(&self) -> f64 {
+        if self.inf_max > 0 {
+            f64::INFINITY
+        } else {
+            self.max.value()
+        }
+    }
+}
+
+/// The activity range of the row `Σ vals·x[cols]` over the box `nb`.
+#[must_use]
+pub fn activity(nb: &NodeBox, cols: &[u32], vals: &[f64]) -> Activity {
+    let mut act = Activity {
+        min: Compensated::default(),
+        max: Compensated::default(),
+        inf_min: 0,
+        inf_max: 0,
+        mag_min: 0.0,
+        mag_max: 0.0,
+    };
+    for (&j, &a) in cols.iter().zip(vals) {
+        let (l, h) = (nb.lo[j as usize], nb.hi[j as usize]);
+        let (bmin, bmax) = if a > 0.0 { (l, h) } else { (h, l) };
+        if bmin.is_finite() {
+            let t = a * bmin;
+            act.min.add(t);
+            act.mag_min += t.abs();
+        } else {
+            act.inf_min += 1;
+        }
+        if bmax.is_finite() {
+            let t = a * bmax;
+            act.max.add(t);
+            act.mag_max += t.abs();
+        } else {
+            act.inf_max += 1;
+        }
+    }
+    act
+}
+
+/// Propagate one linear row `row_lo ≤ Σ vals·x[cols] ≤ row_hi` over the box `nb`, whether or not
+/// the row is in the LP: every member tightened by what the rest of the row leaves it, the moves
+/// kept in `nb` as the node's own and logged as changed.
+///
+/// # Errors
+/// [`Infeasible`] when the row cannot hold anywhere in the box.
+pub fn propagate_row(
+    nb: &mut NodeBox,
+    cols: &[u32],
+    vals: &[f64],
+    row_lo: f64,
+    row_hi: f64,
+    tol: Tolerances,
+) -> Result<(), Infeasible> {
+    let (has_lo, has_hi) = (row_lo.is_finite(), row_hi.is_finite());
+    let act = activity(nb, cols, vals);
+    let (min, max, inf_min, inf_max) = (act.min, act.max, act.inf_min, act.inf_max);
+    let (mag_min, mag_max) = (act.mag_min, act.mag_max);
+    // The allowance on one side of the row: the feasibility tolerance on its right-hand side
+    // plus the rounding allowance on everything summed.
+    let slack_hi = tol.feas * row_hi.abs().max(1.0) + ROUNDING_REL * (mag_min + row_hi.abs());
+    let slack_lo = tol.feas * row_lo.abs().max(1.0) + ROUNDING_REL * (mag_max + row_lo.abs());
+    if has_hi && inf_min == 0 && min.value() > row_hi + slack_hi {
+        return Err(Infeasible);
+    }
+    if has_lo && inf_max == 0 && max.value() < row_lo - slack_lo {
+        return Err(Infeasible);
+    }
+    // Nothing to derive: no finite side with at most one unbounded contribution.
+    let from_hi = has_hi && inf_min <= 1;
+    let from_lo = has_lo && inf_max <= 1;
+    if !from_hi && !from_lo {
+        return Ok(());
+    }
+    for (&j, &a) in cols.iter().zip(vals) {
+        let j = j as usize;
+        let (l, h) = (nb.lo[j], nb.hi[j]);
+        let (bmin, bmax) = if a > 0.0 { (l, h) } else { (h, l) };
+        let mut moved = false;
+        // aⱼxⱼ ≤ U − (min activity of the others).
+        if from_hi && let Some(rest) = residual(min, inf_min, a, bmin) {
+            let (q, u) = derived(row_hi, rest, a, slack_hi, mag_min);
+            moved |= if a > 0.0 {
+                nb.tighten_upper(j, q, u, tol)?
+            } else {
+                nb.tighten_lower(j, q, u, tol)?
+            };
+        }
+        // aⱼxⱼ ≥ L − (max activity of the others).
+        if from_lo && let Some(rest) = residual(max, inf_max, a, bmax) {
+            let (q, u) = derived(row_lo, rest, a, slack_lo, mag_max);
+            moved |= if a > 0.0 {
+                nb.tighten_lower(j, q, u, tol)?
+            } else {
+                nb.tighten_upper(j, q, u, tol)?
+            };
+        }
+        if moved {
+            nb.record(j);
+        }
+    }
+    Ok(())
+}
+
+/// The search's constraint kinds over one [`NodeBox`] — today the model's linear rows — run until
+/// none moves the box or the work is spent.
+#[derive(Debug)]
+pub struct Propagator<'r> {
+    /// The node's box, and the sink every kind writes through.
+    pub nb: NodeBox,
+    /// The model's linear rows.
+    pub linear: LinearRows<'r>,
+}
+
+impl<'r> Propagator<'r> {
+    /// A box over `lp` at the model's bounds, with its rows (`rows`, transposed from `lp`).
+    #[must_use]
+    pub fn new(lp: &Lp, rows: &'r RowView) -> Self {
+        Propagator {
+            nb: NodeBox::new(lp),
+            linear: LinearRows::new(lp, rows),
+        }
+    }
+
+    /// [`NodeBox::load`].
+    pub fn load(&mut self, trail: &[(usize, f64, f64)]) {
+        self.nb.load(trail);
+    }
+
+    /// Propagate from column `j`'s rows ([`NodeBox::touch`]).
+    pub fn seed_column(&mut self, j: usize) {
+        self.nb.touch(j);
+    }
+
+    /// Propagate from every row ([`LinearRows::seed_all`]).
+    pub fn seed_all_rows(&mut self) {
+        self.linear.seed_all();
+    }
+
+    /// Run every kind until none moves the box or `work` row nonzeros are spent; the box stays
+    /// valid at the cap, just not at a fixed point.
+    ///
+    /// # Errors
+    /// [`Infeasible`] when a kind proves the box holds no feasible point.
+    pub fn propagate(&mut self, lp: &Lp, tol: Tolerances, work: u64) -> Result<(), Infeasible> {
+        let mut left = work;
+        self.linear.propagate(lp, &mut self.nb, tol, &mut left)
+    }
+
+    /// [`NodeBox::lower`].
+    #[must_use]
+    pub fn lower(&self) -> &[f64] {
+        self.nb.lower()
+    }
+
+    /// [`NodeBox::upper`].
+    #[must_use]
+    pub fn upper(&self) -> &[f64] {
+        self.nb.upper()
+    }
+
+    /// [`NodeBox::own_tightenings`].
+    pub fn own_tightenings(&self, out: &mut Vec<(usize, f64, f64)>) {
+        self.nb.own_tightenings(out);
+    }
+
+    /// [`NodeBox::has_own`].
+    #[must_use]
+    pub fn has_own(&self) -> bool {
+        self.nb.has_own()
+    }
+}
+
+/// How far a derived bound can be from the true one: `slack` bounds the whole distance (the
+/// row side's feasibility tolerance plus rounding), `rounding` its floating-point part alone.
+#[derive(Debug, Clone, Copy)]
+struct Uncertainty {
+    slack: f64,
+    rounding: f64,
+}
+
+/// The bound `(side − rest) / a` a row side leaves a member with coefficient `a`, and its
+/// uncertainty: `side_slack` (the side's feasibility tolerance and the rounding of the activity,
+/// `mag` its summed magnitude) scaled by `1/|a|`, plus the division's own rounding.
+#[inline]
+fn derived(side: f64, rest: f64, a: f64, side_slack: f64, mag: f64) -> (f64, Uncertainty) {
+    let q = (side - rest) / a;
+    let rounding = ROUNDING_REL * ((mag + side.abs()) / a.abs() + q.abs());
+    let slack = side_slack / a.abs() + ROUNDING_REL * q.abs();
+    (q, Uncertainty { slack, rounding })
+}
+
+/// The activity of a row's other members on one side: the row's activity `act` (its finite part,
+/// with `inf` unbounded contributions) without member contribution `a·b`. `None` when the others
+/// include an unbounded contribution.
+#[inline]
+fn residual(act: Compensated, inf: u32, a: f64, b: f64) -> Option<f64> {
+    if b.is_finite() {
+        (inf == 0).then(|| act.value_without(a * b))
+    } else {
+        (inf == 1).then(|| act.value())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Infeasible, Propagator, RowView, Tolerances};
+    use einheit_lp::{Lp, LpBuilder, VarType};
+
+    const TOL: Tolerances = Tolerances {
+        feas: 1e-6,
+        int: 1e-6,
+    };
+
+    /// A row: its `(column, coefficient)` entries and its two sides.
+    type Row<'a> = (&'a [(usize, f64)], f64, f64);
+
+    fn binaries(n: usize, rows: &[Row<'_>]) -> Lp {
+        let mut b = LpBuilder::new();
+        let v: Vec<_> = (0..n)
+            .map(|j| b.add_var(format!("x{j}"), 0.0, 0.0, 1.0))
+            .collect();
+        for (i, (row, lo, hi)) in rows.iter().enumerate() {
+            let r: Vec<_> = row.iter().map(|&(j, a)| (v[j], a)).collect();
+            b.add_constraint(format!("r{i}"), &r, *lo, *hi);
+        }
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; n];
+        lp
+    }
+
+    #[test]
+    fn a_fixing_propagates_through_a_packing_row() {
+        // x0 + x1 + x2 ≤ 1: fixing x0 = 1 fixes x1 = x2 = 0.
+        let lp = binaries(
+            3,
+            &[(&[(0, 1.0), (1, 1.0), (2, 1.0)], f64::NEG_INFINITY, 1.0)],
+        );
+        let rows = RowView::new(&lp);
+        let mut p = Propagator::new(&lp, &rows);
+        p.load(&[(0, 1.0, 1.0)]);
+        p.seed_column(0);
+        p.propagate(&lp, TOL, u64::MAX).unwrap();
+        assert_eq!(p.upper(), &[1.0, 0.0, 0.0]);
+        let mut own = Vec::new();
+        p.own_tightenings(&mut own);
+        assert_eq!(own, vec![(1, 0.0, 0.0), (2, 0.0, 0.0)]);
+    }
+
+    #[test]
+    fn an_integer_bound_is_rounded_inward() {
+        // 2y ≤ 3 over y ∈ [0, 10] integer: y ≤ 1.
+        let mut b = LpBuilder::new();
+        let y = b.add_var("y", 0.0, 0.0, 10.0);
+        b.add_constraint("r", &[(y, 2.0)], f64::NEG_INFINITY, 3.0);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Integer];
+        let rows = RowView::new(&lp);
+        let mut p = Propagator::new(&lp, &rows);
+        p.load(&[]);
+        p.seed_all_rows();
+        p.propagate(&lp, TOL, u64::MAX).unwrap();
+        assert_eq!(p.upper(), &[1.0]);
+    }
+
+    #[test]
+    fn a_continuous_bound_is_applied_as_derived() {
+        // x + v ≤ 2000 with v ≥ 2000: x ≤ 0 exactly. Widened by the row's tolerance (2e-3 here)
+        // the bound would be a vertex the model lacks, and the LP would sit on it.
+        let mut b = LpBuilder::new();
+        let x = b.add_var("x", -1.0, 0.0, 10.0);
+        let v = b.add_var("v", 0.0, 2000.0, 5000.0);
+        b.add_constraint("r", &[(x, 1.0), (v, 1.0)], f64::NEG_INFINITY, 2000.0);
+        let lp = b.build().unwrap();
+        let rows = RowView::new(&lp);
+        let mut p = Propagator::new(&lp, &rows);
+        p.load(&[]);
+        p.seed_all_rows();
+        p.propagate(&lp, TOL, u64::MAX).unwrap();
+        assert_eq!(p.upper()[0], 0.0);
+        assert_eq!(p.upper()[1], 2000.0);
+    }
+
+    #[test]
+    fn a_point_the_incumbent_check_accepts_is_never_cut_off() {
+        // 0.001·y ≤ 0.000999 over y ∈ [0, 5] integer: y = 1 violates the row by 1e-6, which the
+        // incumbent check accepts (its tolerance is 1e-6 · max(1, |activity|)). Exactly, the
+        // bound is y ≤ 0.999; widened by the row's tolerance before rounding, y ≤ 1 keeps it.
+        let mut b = LpBuilder::new();
+        let y = b.add_var("y", 1.0, 0.0, 5.0);
+        b.add_constraint("r", &[(y, 0.001)], f64::NEG_INFINITY, 0.000_999);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Integer];
+        let rows = RowView::new(&lp);
+        let mut p = Propagator::new(&lp, &rows);
+        p.load(&[]);
+        p.seed_all_rows();
+        p.propagate(&lp, TOL, u64::MAX).unwrap();
+        assert_eq!(p.upper(), &[1.0]);
+    }
+
+    #[test]
+    fn a_covering_row_the_box_cannot_meet_is_infeasible() {
+        // x0 + x1 ≥ 2 with x0 fixed to 0.
+        let lp = binaries(2, &[(&[(0, 1.0), (1, 1.0)], 2.0, f64::INFINITY)]);
+        let rows = RowView::new(&lp);
+        let mut p = Propagator::new(&lp, &rows);
+        p.load(&[(0, 0.0, 0.0)]);
+        p.seed_column(0);
+        assert_eq!(p.propagate(&lp, TOL, u64::MAX), Err(Infeasible));
+    }
+
+    #[test]
+    fn load_restores_the_model_box() {
+        let lp = binaries(
+            3,
+            &[(&[(0, 1.0), (1, 1.0), (2, 1.0)], f64::NEG_INFINITY, 1.0)],
+        );
+        let rows = RowView::new(&lp);
+        let mut p = Propagator::new(&lp, &rows);
+        p.load(&[(0, 1.0, 1.0)]);
+        p.seed_column(0);
+        p.propagate(&lp, TOL, u64::MAX).unwrap();
+        p.load(&[(2, 0.0, 0.0)]);
+        assert_eq!(p.lower(), &[0.0, 0.0, 0.0]);
+        assert_eq!(p.upper(), &[1.0, 1.0, 0.0]);
+        assert!(!p.has_own());
+    }
+}
