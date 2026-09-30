@@ -19,8 +19,9 @@
 //!   with no holes in their image, into an integer column; an integer and a continuous column
 //!   whose continuous range covers the integer's gaps, into a continuous column. Postsolve splits
 //!   the merged value integrally.
-//! * **The LP-duality rules (§7.5).** The dual pin and the dominated-column rule are off on a
-//!   model with integer columns.
+//! * **The LP-duality rules (§7.5).** The dual pin and the dominated-column rule derive the
+//!   row-dual box from the continuous columns' dual constraints only. The box then bounds the duals
+//!   of the LP left when the integers are fixed at an optimum, and both rules keep an optimum.
 //! * **Pure LPs.** A model with no integer column presolves byte-identically with the mode on.
 
 use einheit_lp::model::{Lp, Sense, VarType};
@@ -325,7 +326,8 @@ fn only_a_pivot_of_the_least_magnitude_is_substituted() {
         ],
     );
     let kept = |res: &PresolveResult| res.model.col_names.clone();
-    let res = mip().presolve(&lp);
+    // Without the dual pin, which would make x + z ≤ 5 an equation and substitute z out as well.
+    let res = mip().dual_pin(false).presolve(&lp);
     assert_eq!(res.reductions.substituted_columns(), 1);
     assert!(
         kept(&res).contains(&"x1".to_string()) && !kept(&res).contains(&"x0".to_string()),
@@ -423,9 +425,14 @@ fn an_integer_slack_is_never_absorbed() {
     assert!((x[2] - 0.3).abs() < 1e-9, "s postsolves to 0.3: {x:?}");
 }
 
-/// The duplicate-column rule without its row-count floor, so a two-row fixture reaches it.
+/// The duplicate-column rule without its row-count floor, so a two-row fixture reaches it, and
+/// without the dual rules, which would otherwise fix or pin the merged column away before its split
+/// could be read.
 fn floorless() -> DefaultPresolve {
-    DefaultPresolve::shipped().dup_cols_min_rows(Some(0))
+    DefaultPresolve::shipped()
+        .dup_cols_min_rows(Some(0))
+        .dual_pin(false)
+        .dominated_cols(false)
 }
 
 /// The reduced model's column named `name`.
@@ -561,11 +568,13 @@ fn an_integer_and_a_short_continuous_twin_are_refused() {
 }
 
 #[test]
-fn the_dominated_column_rule_is_off_on_an_integer_model() {
+fn the_dominated_column_rule_reads_no_integer_dual_constraint() {
     // min 2x + 3z s.t. x + z ≥ 1.5, x ≥ 0 integer, z ≥ 0. Over x's dual constraint y ≤ 2, z's
     // reduced cost 3 − y is at least 1, so the LP rule fixes z = 0, and then x ≥ 1.5 rounds to
     // x ≥ 2: cost 4. The integer optimum is x = 1, z = 0.5, cost 3.5 — x's dual constraint does
-    // not bound the dual of a model in which x must be integral.
+    // not bound the dual of a model in which x must be integral. The MIP mode reads z's dual
+    // constraint only. It bounds y ≤ 3, so x's reduced cost 2 − y can reach −1 and x is not
+    // fixed; z's own constraint is not read for z, so nothing bounds y for z and z is not fixed.
     let lp = build(
         Sense::Minimize,
         &[2.0, 3.0],
@@ -586,10 +595,46 @@ fn the_dominated_column_rule_is_off_on_an_integer_model() {
 }
 
 #[test]
-fn the_dual_pin_is_off_on_an_integer_model() {
+fn an_integer_column_dominated_over_the_continuous_dual_box_is_fixed() {
+    // min 3x + 2z s.t. x + z ≥ 1.5, x ∈ [0, 10] integer, z ≥ 0. z's dual constraint bounds the
+    // row's dual by y ≤ 2, so x's reduced cost 3 − y is at least 1 and x is fixed at 0. The
+    // integer optimum is x = 0, z = 1.5, cost 3.
+    let lp = build(
+        Sense::Minimize,
+        &[3.0, 2.0],
+        &[
+            (0.0, 10.0, VarType::Integer),
+            (0.0, INF, VarType::Continuous),
+        ],
+        &[(vec![1.0, 1.0], 1.5, INF)],
+    );
+    let res = mip().presolve(&lp);
+    assert!(res.dominated_columns > 0, "x is fixed as dominated");
+    assert_eq!(solve_through(&lp, &res), vec![0.0, 1.5]);
+}
+
+#[test]
+fn an_integer_column_every_row_lets_fall_is_fixed_at_its_lower_bound() {
+    // min x − y s.t. x + y ≤ 4, x, y ∈ [0, 3] integer. Lowering x only relaxes the row and lowers
+    // the cost, so x is fixed at 0 with no dual constraint read at all (the row's dual is ≤ 0 by
+    // its type): the combinatorial dual fixing of §4.4. The integer optimum is x = 0, y = 3.
+    let lp = build(
+        Sense::Minimize,
+        &[1.0, -1.0],
+        &[(0.0, 3.0, VarType::Integer), (0.0, 3.0, VarType::Integer)],
+        &[(vec![1.0, 1.0], -INF, 4.0)],
+    );
+    let res = mip().presolve(&lp);
+    assert!(res.dominated_columns > 0, "x is fixed as dominated");
+    assert_eq!(solve_through(&lp, &res), vec![0.0, 3.0]);
+}
+
+#[test]
+fn the_dual_pin_reads_no_integer_dual_constraint() {
     // min 2x − v s.t. x − v ≥ 0.5, x, v ≥ 0 integer. v's dual constraint pins the row's dual at
     // y ≥ 1, so the LP rule makes the row the equation x − v = 0.5, which no integers satisfy.
-    // The integer optimum is x = 1, v = 0 with the row slack.
+    // The integer optimum is x = 1, v = 0 with the row slack. With no continuous column the MIP
+    // mode's dual box is the row type's alone, and nothing is pinned.
     let lp = build(
         Sense::Minimize,
         &[2.0, -1.0],
@@ -598,9 +643,31 @@ fn the_dual_pin_is_off_on_an_integer_model() {
     );
     let res = mip().presolve(&lp);
     assert_eq!(res.pinned_rows, 0);
+    // A wrong pin proves the model infeasible, and the presolve then withdraws every pin and
+    // reduces again: the fallback flag is what shows a pin was attempted.
+    assert!(!res.pin_fallback, "no pin was attempted and withdrawn");
     assert_ne!(res.status, PresolveStatus::Infeasible);
     let res = DefaultPresolve::shipped().presolve(&lp);
     assert!(res.pinned_rows > 0, "the LP presolve pins the row");
+}
+
+#[test]
+fn a_row_a_continuous_column_proves_tight_is_pinned() {
+    // min 2x − v s.t. x − v ≥ 0.5, x ∈ [0, 10] integer, v ≥ 0 continuous. v's dual constraint
+    // bounds the row's dual by y ≥ 1, so every optimum has the row tight and it becomes the
+    // equation x − v = 0.5. The integer optimum x = 1, v = 0.5 (cost 1.5) survives.
+    let lp = build(
+        Sense::Minimize,
+        &[2.0, -1.0],
+        &[
+            (0.0, 10.0, VarType::Integer),
+            (0.0, INF, VarType::Continuous),
+        ],
+        &[(vec![1.0, -1.0], 0.5, INF)],
+    );
+    let res = mip().presolve(&lp);
+    assert!(res.pinned_rows > 0, "the row is pinned");
+    assert_eq!(solve_through(&lp, &res), vec![1.0, 0.5]);
 }
 
 /// Everything a presolve returns, rendered so that two runs compare bit for bit (`{:?}` on an

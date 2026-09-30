@@ -760,8 +760,11 @@ pub struct DefaultPresolve {
     /// - an integer column is never an absorbed slack and never an implied-free singleton: each
     ///   replaces the column by an interval that an integral point of the reduced model need not
     ///   map back to integrally;
-    /// - the dual pin and the dominated-column rule are off: both argue from LP duality, which a
-    ///   model with integer columns does not have.
+    /// - the dual pin and the dominated-column rule derive the row-dual box from the continuous
+    ///   columns' dual constraints only. Fixing the integer columns at an optimal point leaves an
+    ///   LP over the continuous ones, and its duals satisfy every bound so derived, so a row the
+    ///   box proves tight is tight at every optimum and a column the box proves dominated can be
+    ///   fixed at the bound it favours without losing an optimum.
     ///
     /// A bound a reduction DERIVES for an integer column is widened before it is rounded, by the
     /// row side's feasibility allowance (`feas_tol · max(1, |side|)`) and a relative rounding
@@ -1264,7 +1267,8 @@ impl DefaultPresolve {
         // The MIP mode, resolved once against the input: which columns are integer. Empty when the
         // mode is off OR the model has no integer column, and an empty list is exactly the LP
         // presolve — so a pure LP reduces byte-identically either way. With integer columns
-        // present the two rules that argue from LP duality are off (see `Self::integer_tol`).
+        // present the two rules that argue from LP duality read a row-dual box derived from the
+        // continuous columns only (see `Self::integer_tol`).
         let int_cols: Vec<bool> = match self.integer_tol {
             Some(_) if (0..lp.num_cols()).any(|j| lp.is_integer(j)) => {
                 (0..lp.num_cols()).map(|j| lp.is_integer(j)).collect()
@@ -1272,9 +1276,8 @@ impl DefaultPresolve {
             _ => Vec::new(),
         };
         let (int_tol, int_feas_tol) = self.integer_tol.unwrap_or((0.0, 0.0));
-        let int_mode = !int_cols.is_empty();
-        let dual_pin = self.dual_pin && !int_mode;
-        let dominated_cols = self.dominated_cols && !int_mode;
+        let dual_pin = self.dual_pin;
+        let dominated_cols = self.dominated_cols;
         // Ungated (the common path, incl. the whole shipped carry): the configured reduction, no
         // second run. The gate only engages when a threshold is set AND the aggregator is on.
         let Some(threshold) = self.aggregator_row_gate.filter(|_| self.aggregator) else {
@@ -4529,6 +4532,12 @@ fn derive_row_dual_box(w: &Working, s: &mut DualPinScratch, obj_sign: f64) {
         let Some(entries) = w.cols[j].as_ref() else {
             continue;
         };
+        // The MIP mode: an integer column's dual constraint does not bound the duals of the LP left
+        // when the integers are fixed at an optimum, so only continuous columns give dual rows
+        // (Achterberg, Bixby, Gu, Rothberg & Weninger 2020, §7.5). Always false outside the mode.
+        if w.is_int(j) {
+            continue;
+        }
         // The dual row `Σ_i a_ij·y_i ∈ [dr_lo, dr_hi]`, from the column's own box.
         // `obj_sign` normalizes a MAXIMIZATION model to the minimization form the dual signs
         // below assume (`max c'x` ≡ `min (−c)'x`). Every other presolve rule is sense-agnostic —
