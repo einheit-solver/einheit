@@ -444,6 +444,9 @@ pub struct PresolveResult {
     /// Rows the MIP mode rewrote by subtracting an equation whose support they contain
     /// (`cancel_contained_equations`, private); `0` outside the MIP mode.
     pub cancelled_rows: u32,
+    /// Inequality rows the MIP mode made equations because a continuous column's locks put an
+    /// optimum on them (`pin_by_locks`, private); `0` outside the MIP mode.
+    pub lock_pinned_rows: u32,
 }
 
 impl PresolveResult {
@@ -479,6 +482,7 @@ impl PresolveResult {
             dominated_twins: self.dominated_twins,
             equation_singletons: self.equation_singletons,
             cancelled_rows: self.cancelled_rows,
+            lock_pinned_rows: self.lock_pinned_rows,
         }
     }
 }
@@ -538,6 +542,9 @@ pub struct PresolveStats {
     /// Rows the MIP mode rewrote by subtracting an equation whose support they contain
     /// (`cancel_contained_equations`, private); `0` outside the MIP mode.
     pub cancelled_rows: u32,
+    /// Inequality rows the MIP mode made equations because a continuous column's locks put an
+    /// optimum on them (`pin_by_locks`, private); `0` outside the MIP mode.
+    pub lock_pinned_rows: u32,
 }
 
 /// What a presolve pass concluded about the model.
@@ -579,6 +586,7 @@ impl Presolver for IdentityPresolve {
             dominated_twins: 0,
             equation_singletons: 0,
             cancelled_rows: 0,
+            lock_pinned_rows: 0,
         }
     }
 }
@@ -1120,7 +1128,9 @@ impl DefaultPresolve {
     }
 
     /// **the dual pin** (builder). See [`Self::dual_pin`] and
-    /// `convert_dual_pin` (private). `false` (default) is the byte-identical carry.
+    /// `convert_dual_pin` (private). `false` (default) is the byte-identical carry. In the MIP mode
+    /// the same switch runs the lock pin (`pin_by_locks`, private): both make a row an equation
+    /// from an argument about optimal points.
     #[must_use]
     pub fn dual_pin(mut self, on: bool) -> Self {
         self.dual_pin = on;
@@ -2409,6 +2419,7 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
     let mut dominated_twins = 0u32;
     let mut equation_singletons = 0u32;
     let mut cancelled_rows = 0u32;
+    let mut lock_pinned_rows = 0u32;
     // live until a pass fixes nothing AND substitutes nothing — see (i) below.
     let mut dominated_live = dominated_cols;
     let obj_sign = match lp.sense {
@@ -2772,6 +2783,16 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
 
         #[cfg(feature = "presolve-profile")]
         xstar_probe::check(&w, &format!("p{passes} d2-absorb"));
+        // The lock pin (the MIP mode only, with the dual pin): a row that is a continuous column's
+        // only lock in a direction its cost does not oppose is tight at some optimum, so it becomes
+        // an equation.
+        if PIN && !w.int_col.is_empty() {
+            let n_pin = pin_by_locks(&mut w, obj_sign);
+            if n_pin > 0 {
+                lock_pinned_rows += u32::try_from(n_pin).unwrap_or(u32::MAX);
+                changed = true;
+            }
+        }
         // Simple probing (the MIP mode only): an equation one integer member splits in half puts
         // every other member on a bound, so each is substituted onto that member.
         let mut probed_this_pass = false;
@@ -3048,6 +3069,7 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         dominated_twins,
         equation_singletons,
         cancelled_rows,
+        lock_pinned_rows,
     }
 }
 
@@ -4075,6 +4097,122 @@ fn probing_pivot(w: &Working, i: usize) -> Option<(usize, f64)> {
 /// pivot's term against half the range, the right-hand side against the midpoint) must hold, where
 /// that is tighter than the row's feasibility allowance.
 const PROBING_REL_TOL: f64 = 1e-9;
+
+/// **The lock pin** — the MIP mode's dual aggregation. Take a continuous column `y` whose cost, in
+/// minimization form, does not rise as `y` rises (`c_y ≤ 0`), and exactly one live row `r` that can
+/// become violated as `y` rises: `a > 0` against a finite upper side, or `a < 0` against a finite
+/// lower side. From any optimal point, raise `y` until `r` is tight. Every other row only loosens,
+/// and the cost does not rise. `y` stays in its box as long as its upper bound is no tighter than
+/// the bound `r` itself implies on `y` with the rest of `r` at its extreme; an infinite bound is the
+/// plain case (Achterberg, Bixby, Gu, Rothberg & Weninger 2020, §6.4: an implied bound may be
+/// replaced by an infinite one). So some optimal point has `r` at that side, and `r` becomes an
+/// equation there. The mirror case lowers `y` against its one down-lock when `c_y ≥ 0`. The
+/// substitution rules then take the equation.
+///
+/// The argument moves one continuous column, so it is valid for the integer points and needs no LP
+/// duality: it keeps an optimum where the dual pin, which needs a dual kept strictly away from zero,
+/// finds nothing to prove. An integer `y` would have to move by an integral amount, so it is not
+/// used. Each column's locks are read from the model as it stands, so a row pinned for one column
+/// counts as a lock in both directions for every later one. `y`'s own bound may fall short of `r`'s
+/// implied bound by the row's feasibility allowance over `|a|`, which leaves the pinned equation
+/// violated by no more than the solver accepts. Runs in the MIP mode only, and only with the dual
+/// pin on, the switch both pins share. Returns how many rows it pinned.
+fn pin_by_locks(w: &mut Working, obj_sign: f64) -> usize {
+    let mut pinned = 0usize;
+    for y in 0..w.cols.len() {
+        if w.is_int(y) {
+            continue;
+        }
+        let Some(col) = w.cols[y].as_ref() else {
+            continue;
+        };
+        let c = obj_sign * w.col_obj[y];
+        // The rows that can become violated as y rises, and as it falls: the last one of each,
+        // with a count that saturates.
+        let (mut up, mut up_n, mut down, mut down_n) =
+            ((0usize, 0.0f64), 0u8, (0usize, 0.0f64), 0u8);
+        for &(r, a) in col {
+            if !w.row_alive[r] || a == 0.0 {
+                continue;
+            }
+            let (blocks_up, blocks_down) = if a > 0.0 {
+                (w.row_upper[r].is_finite(), w.row_lower[r].is_finite())
+            } else {
+                (w.row_lower[r].is_finite(), w.row_upper[r].is_finite())
+            };
+            if blocks_up {
+                up = (r, a);
+                up_n = up_n.saturating_add(1);
+            }
+            if blocks_down {
+                down = (r, a);
+                down_n = down_n.saturating_add(1);
+            }
+        }
+        // Raise y against its one up-lock, or lower it against its one down-lock.
+        let target = if c <= 0.0 && up_n == 1 {
+            Some((up, true))
+        } else if c >= 0.0 && down_n == 1 {
+            Some((down, false))
+        } else {
+            None
+        };
+        let Some(((r, a), rising)) = target else {
+            continue;
+        };
+        if (w.row_upper[r] - w.row_lower[r]).abs() <= EQ_TOL {
+            continue; // already an equation
+        }
+        // The side y pushes r against: the upper side when a·Δy is positive.
+        let upper_side = (a > 0.0) == rising;
+        let side = if upper_side {
+            w.row_upper[r]
+        } else {
+            w.row_lower[r]
+        };
+        // y's own bound in the moving direction must not stop it before r is tight: it must reach
+        // the bound r implies on y with the rest of r at the extreme that leaves y the most room.
+        let bound = if rising {
+            w.col_upper[y]
+        } else {
+            w.col_lower[y]
+        };
+        if bound.is_finite() {
+            let mut rest = 0.0f64;
+            for &(k, b) in &w.row_entries[r] {
+                if k == y || w.cols[k].is_none() {
+                    continue;
+                }
+                let (t_lo, t_hi) = term_range(b, w.col_lower[k], w.col_upper[k]);
+                // Against the upper side the rest leaves the most room at its least; against the
+                // lower side, at its greatest.
+                rest += if upper_side { t_lo } else { t_hi };
+            }
+            if !rest.is_finite() {
+                continue; // r implies no bound on y
+            }
+            let implied = (side - rest) / a;
+            let slack = w.int_feas_tol * side.abs().max(1.0) / a.abs();
+            let short = if rising {
+                implied - bound
+            } else {
+                bound - implied
+            };
+            if short > slack {
+                continue;
+            }
+        }
+        if upper_side {
+            w.row_lower[r] = w.row_upper[r];
+        } else {
+            w.row_upper[r] = w.row_lower[r];
+        }
+        w.dirty_row(r);
+        w.bump_row_type_gen();
+        pinned += 1;
+    }
+    pinned
+}
 
 /// **Column singletons out of their equation** — the MIP mode's slack substitution (Achterberg,
 /// Bixby, Gu, Rothberg & Weninger 2020, §4.5). A column `x_s` whose one live entry is in the
@@ -6662,6 +6800,7 @@ fn infeasible(orig_num_cols: usize) -> PresolveResult {
         dominated_twins: 0,
         equation_singletons: 0,
         cancelled_rows: 0,
+        lock_pinned_rows: 0,
     }
 }
 

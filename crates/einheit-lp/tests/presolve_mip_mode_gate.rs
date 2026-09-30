@@ -1026,6 +1026,88 @@ fn a_row_missing_part_of_the_support_is_not_rewritten() {
     assert_eq!(mip().presolve(&lp).cancelled_rows, 0);
 }
 
+/// A setup pattern: produce `x ≥ 100` under `x ≤ 480·y`, with `y ≤ u` and `u` an integer in
+/// `[0, 2]`. `y` has type `y_type`, bounds `[0, y_hi]` and cost `c_y`; `u` costs `c_u` and `x`
+/// costs 1. Propagation rounds `u` up to 1 but leaves it live, so `y ≤ u` stays a row, and `u`'s
+/// integrality keeps the dual pin from reading its dual constraint.
+fn setup(c_u: f64, c_y: f64, y_hi: f64, y_type: VarType) -> Lp {
+    build(
+        Sense::Minimize,
+        &[c_u, c_y, 1.0],
+        &[
+            (0.0, 2.0, VarType::Integer),
+            (0.0, y_hi, y_type),
+            (0.0, INF, VarType::Continuous),
+        ],
+        &[
+            (vec![-1.0, 1.0, 0.0], -INF, 0.0),
+            (vec![0.0, -480.0, 1.0], -INF, 0.0),
+            (vec![0.0, 0.0, 1.0], 100.0, INF),
+        ],
+    )
+}
+
+#[test]
+fn a_zero_cost_column_pins_its_one_blocking_row() {
+    // y costs nothing, and only y ≤ u blocks it from rising: raising y to u keeps x ≤ 480·y
+    // feasible, so some optimum has y = u, and the row becomes an equation. Propagation caps y at
+    // 2, the bound y ≤ u itself implies, which does not stop the move. The optimum, u = 1 with
+    // x = 100, survives.
+    let lp = setup(5.0, 0.0, INF, VarType::Continuous);
+    let res = mip().presolve(&lp);
+    assert_eq!(res.lock_pinned_rows, 1);
+    let x = solve_through(&lp, &res);
+    assert!((objective(&lp, &x) - 105.0).abs() < 1e-9, "{x:?}");
+    assert_eq!(DefaultPresolve::shipped().presolve(&lp).lock_pinned_rows, 0);
+}
+
+#[test]
+fn a_column_whose_cost_opposes_the_move_pins_nothing() {
+    // min −u + y + x with y ≤ 10·u, x ≤ y, x ≥ 1, u an integer in [0, 2], x integer and y ≥ 2:
+    // the optimum is u = 2, y = 2, x = 1 at 1, with y ≤ 10·u slack. y costs 1, so raising it is
+    // not free; pinning y = 10·u would report 10 (u = 1, y = 10). Lowering y stops at its own
+    // bound 2 before x ≤ y is tight, so that row is not pinned either. y's bound, not implied by
+    // any row, also keeps the dual pin off x ≤ y.
+    let lp = build(
+        Sense::Minimize,
+        &[-1.0, 1.0, 1.0],
+        &[
+            (0.0, 2.0, VarType::Integer),
+            (2.0, INF, VarType::Continuous),
+            (0.0, INF, VarType::Integer),
+        ],
+        &[
+            (vec![-10.0, 1.0, 0.0], -INF, 0.0),
+            (vec![0.0, -1.0, 1.0], -INF, 0.0),
+            (vec![0.0, 0.0, 1.0], 1.0, INF),
+        ],
+    );
+    let res = mip().presolve(&lp);
+    assert_eq!(res.lock_pinned_rows, 0);
+    let x = solve_through(&lp, &res);
+    assert!((objective(&lp, &x) - 1.0).abs() < 1e-9, "{x:?}");
+}
+
+#[test]
+fn a_column_bounded_short_of_its_row_pins_nothing() {
+    // With y ≤ 0.5 and u rewarded (cost −10), the optimum takes u = 2 with y anywhere in
+    // [100/480, 0.5], at 80. y reaches its bound before y ≤ u is tight (the row allows y up to 2),
+    // so the row is not pinned; pinning it would need u = y ≤ 0.5 against u ≥ 1, an infeasible
+    // model.
+    let lp = setup(-10.0, 0.0, 0.5, VarType::Continuous);
+    let res = mip().presolve(&lp);
+    assert_eq!(res.lock_pinned_rows, 0);
+    let x = solve_through(&lp, &res);
+    assert!((objective(&lp, &x) - 80.0).abs() < 1e-9, "{x:?}");
+}
+
+#[test]
+fn an_integer_column_pins_nothing() {
+    // An integer y can only move by whole units, which need not make its blocking row tight.
+    let lp = setup(5.0, 0.0, INF, VarType::Integer);
+    assert_eq!(mip().presolve(&lp).lock_pinned_rows, 0);
+}
+
 /// Everything a presolve returns, rendered so that two runs compare bit for bit (`{:?}` on an
 /// `f64` prints the shortest string that round-trips).
 fn render(res: &PresolveResult) -> String {
