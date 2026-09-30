@@ -30,6 +30,11 @@
 //! stats.prop_root_tightenings=0 # --stats: bounds root propagation tightened
 //! stats.prop_tightenings=0  # --stats: bounds node propagation tightened, over all nodes
 //! stats.prop_prunes=0       # --stats: nodes propagation pruned without an LP solve
+//! stats.reduced_cost_fixing=off # --stats: whether reduced-cost fixing ran
+//! stats.rcf_root_tightenings=0 # --stats: columns the root LP's reduced costs bound globally
+//! stats.rcf_tightenings=0   # --stats: bounds node LPs' reduced costs tightened, over all nodes
+//! stats.rcf_prunes=0        # --stats: nodes reduced-cost fixing closed
+//! stats.rcf_refusals=0      # --stats: LP solutions whose duals could not bound their box
 //! stats.root_lp_bound=-9.5  # --stats: root LP objective before any cut (NaN: root not optimal)
 //! stats.root_cut_bound=-8.5 # --stats: root LP objective on the relaxation the tree solved
 //! stats.root_cut_rounds=2   # --stats: root cut-loop rounds whose cuts were kept (0 = off)
@@ -109,6 +114,10 @@
 //!   the root LP, and each node's box from the rows of its branching column before the node's LP;
 //!   a node whose box a row proves empty is pruned without an LP solve. Default `off` until the
 //!   MILP gate decides; `stats.prop_*` report it.
+//! - `--reduced-cost-fixing on|off`: once an incumbent exists, bound columns by LP reduced costs
+//!   — globally from the root LP's, re-derived at every better incumbent, and for each node's
+//!   subtree from its own LP's. Default `off` until the MILP gate decides; `stats.rcf_*` report
+//!   it.
 //! - `--dse-reopt-per-row-below M`: route the DSE recompute of node **re-solves** to the
 //!   per-row carry kernel when the model has fewer than `M` rows (the batched pass's fixed setup
 //!   never amortizes on tiny warm solves). Default OFF — the shipped batched default stands
@@ -209,7 +218,7 @@ fn mps_format_from_args(args: &[String]) -> Result<mps::MpsFormat, String> {
 /// binary, `--time-limit` and `--mip-gap`. Change it and the harness's probe changes with it.
 pub const USAGE: &str = "usage: einheit-mip <instance.mps|instance.lp> [--mps-format free|fixed|auto] \
 [--time-limit SECS] [--node-limit N] [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] \
-[--root-cuts] [--node-handle on|off] [--propagation on|off] \
+[--root-cuts] [--node-handle on|off] [--propagation on|off] [--reduced-cost-fixing on|off] \
 [--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet] [--sb-budget QUOT] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] \
 [--presolve on|off|default] [--parity on|off] [--probing on|off] [--output silent|familiar|fancy]";
 
@@ -228,6 +237,7 @@ pub const VALUE_FLAGS: &[&str] = &[
     "--dse-reopt-per-row-below",
     "--node-handle",
     "--propagation",
+    "--reduced-cost-fixing",
     "--output",
     "--presolve",
     "--parity",
@@ -340,6 +350,16 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
                     "on" => true,
                     "off" => false,
                     _ => return Err(format!("bad --propagation {v:?} (expected on|off)")),
+                };
+            }
+            "--reduced-cost-fixing" => {
+                let v = it
+                    .next()
+                    .ok_or("--reduced-cost-fixing needs a value (on|off)")?;
+                opts.reduced_cost_fixing = match v.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err(format!("bad --reduced-cost-fixing {v:?} (expected on|off)")),
                 };
             }
             // narrow-reopt DSE routing: node re-solves below M rows take the per-row DSE
@@ -555,6 +575,14 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
         println!("stats.prop_root_tightenings={}", sol.prop_root_tightenings);
         println!("stats.prop_tightenings={}", sol.prop_tightenings);
         println!("stats.prop_prunes={}", sol.prop_prunes);
+        println!(
+            "stats.reduced_cost_fixing={}",
+            if sol.reduced_cost_fixing { "on" } else { "off" }
+        );
+        println!("stats.rcf_root_tightenings={}", sol.rcf_root_tightenings);
+        println!("stats.rcf_tightenings={}", sol.rcf_tightenings);
+        println!("stats.rcf_prunes={}", sol.rcf_prunes);
+        println!("stats.rcf_refusals={}", sol.rcf_refusals);
         println!("stats.root_lp_bound={}", sol.root_lp_bound);
         println!("stats.root_cut_bound={}", sol.root_cut_bound);
         println!("stats.root_cut_rounds={}", sol.root_cut_rounds);

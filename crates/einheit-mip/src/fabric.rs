@@ -40,6 +40,7 @@ use crate::level2::SharedIncumbent;
 use crate::memory::{MemoryWatch, Pressure};
 use crate::propagate::RowView;
 use crate::pump::EventPump;
+use crate::redcost::Certificate;
 use crate::tree::{Basis, BranchStep};
 
 /// Why the search halted — the first reason any racer reached.
@@ -158,6 +159,10 @@ pub(crate) struct Shared<'a> {
     /// The rows of the relaxation the nodes solve, transposed for propagation: built once, by
     /// the first racer that propagates a node, after the relaxation is final.
     row_view: OnceLock<RowView>,
+    /// The root LP's reduced-cost certificate over the root box ([`MipOptions::reduced_cost_fixing`]),
+    /// published once by the lead: every racer re-derives the global bounds it implies whenever
+    /// the incumbent improves.
+    root_certificate: OnceLock<Certificate>,
     memory: MemoryWatch,
     /// Set once a reading reaches [`crate::memory::SOFT`] of the limit; never cleared. While set,
     /// newly stored children carry no basis.
@@ -222,6 +227,7 @@ impl<'a> Shared<'a> {
             root_lp_iters: OnceLock::new(),
             relaxation: OnceLock::new(),
             row_view: OnceLock::new(),
+            root_certificate: OnceLock::new(),
             memory,
             memory_tight: AtomicBool::new(false),
         }
@@ -288,6 +294,22 @@ impl<'a> Shared<'a> {
     /// Whether the racers propagate each node's box before its LP.
     pub(crate) fn propagation(&self) -> bool {
         self.opts.propagation
+    }
+
+    /// Whether the racers fix columns by reduced cost.
+    pub(crate) fn reduced_cost_fixing(&self) -> bool {
+        self.opts.reduced_cost_fixing
+    }
+
+    /// Publish the root LP's reduced-cost certificate (the first call wins; the lead makes it
+    /// once, over the relaxation the nodes solve).
+    pub(crate) fn set_root_certificate(&self, cert: Certificate) {
+        let _ = self.root_certificate.set(cert);
+    }
+
+    /// The root LP's reduced-cost certificate, once the lead has published one.
+    pub(crate) fn root_certificate(&self) -> Option<&Certificate> {
+        self.root_certificate.get()
     }
 
     /// `+1.0` for Minimize, `-1.0` for Maximize.

@@ -41,6 +41,7 @@ pub mod probing;
 pub mod propagate;
 pub mod prune;
 mod pump;
+pub mod redcost;
 pub mod reporter;
 pub mod tree;
 
@@ -182,6 +183,13 @@ pub struct MipOptions {
     /// its LP and its children see them. Default **off** until the MILP gate decides
     /// (lever-promotion protocol).
     pub propagation: bool,
+    /// **Reduced-cost fixing** ([`redcost`]): once an incumbent exists, the root LP's reduced
+    /// costs bound every column for the whole search, re-derived each time the incumbent
+    /// improves, and each node LP's reduced costs bound the columns of the node's subtree. The
+    /// bounds are the node's own bound changes, so its children see them, and with
+    /// [`propagation`](Self::propagation) on the rows propagate from them. Default **off** until
+    /// the MILP gate decides (lever-promotion protocol).
+    pub reduced_cost_fixing: bool,
     /// Node-LP options. `driver` is forced to [`Driver::Dual`] and `presolve` to
     /// [`PresolveMode::Off`] by the driver (the v1 contract; see the crate docs). Its `callbacks`
     /// are cleared for node LPs: the search reports through [`callbacks`](Self::callbacks).
@@ -242,6 +250,7 @@ impl Default for MipOptions {
             root_cuts: false,
             node_handle: false,
             propagation: false,
+            reduced_cost_fixing: false,
             lp: Options {
                 driver: Driver::Dual,
                 presolve: PresolveMode::Off,
@@ -273,6 +282,7 @@ impl std::fmt::Debug for MipOptions {
             .field("root_cuts", &self.root_cuts)
             .field("node_handle", &self.node_handle)
             .field("propagation", &self.propagation)
+            .field("reduced_cost_fixing", &self.reduced_cost_fixing)
             .field("lp", &self.lp)
             .field("callbacks", &self.callbacks)
             .field("heuristics", &heuristics)
@@ -330,6 +340,19 @@ pub struct MipSolution {
     pub prop_tightenings: u64,
     /// Nodes pruned by propagation without an LP solve (counted in [`nodes`](Self::nodes)).
     pub prop_prunes: u64,
+    /// Whether reduced-cost fixing ran ([`MipOptions::reduced_cost_fixing`]).
+    pub reduced_cost_fixing: bool,
+    /// Columns the root LP's reduced costs bound for the whole search, at the best incumbent a
+    /// racer derived them from; `0` when it is off.
+    pub rcf_root_tightenings: u64,
+    /// Bounds node LPs' reduced costs tightened for their subtrees, summed over nodes.
+    pub rcf_tightenings: u64,
+    /// Nodes whose box reduced-cost fixing (and the propagation it started) proved holds nothing
+    /// better than the incumbent: closed without children.
+    pub rcf_prunes: u64,
+    /// Node LPs whose duals could not bound the node's box (a dual on a side the box leaves
+    /// unbounded), so no reduced-cost fixing ran there.
+    pub rcf_refusals: u64,
     /// Integral node points split on an indicator's column because they broke its row
     /// ([`solve_model`]): the non-vacuity observable of indicator branching. Always zero on a
     /// model without indicators.

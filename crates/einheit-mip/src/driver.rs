@@ -21,9 +21,10 @@ use crate::indicator::{self, MipModel, Sides};
 use crate::memory::{MemoryWatch, Pressure};
 use crate::parity::{self, ParityOutcome, ParityReport};
 use crate::probing::{self, ProbeReport};
-use crate::propagate::{Infeasible, Propagator, RowView, Tolerances};
+use crate::propagate::{Infeasible, NodeBox, Propagator, RowView, Tolerances};
 use crate::prune::PruneRule;
 use crate::pump::EventPump;
+use crate::redcost::Certificate;
 use crate::reporter::{Reporter, SearchEvent, Silent};
 use crate::tree::{Basis, BranchStep, NodeId, PackedBasis, Tree};
 use crate::{MipOptions, MipSolution, MipStatus};
@@ -510,6 +511,17 @@ struct RacerStats {
     prop_tightenings: u64,
     /// Nodes propagation pruned without an LP solve.
     prop_prunes: u64,
+    /// Entries of the chains recording nodes' own tightenings above their children — what a
+    /// solved node adds to the tree beyond its children.
+    chain_entries: u64,
+    /// Columns the root certificate bounds for the whole search, at this racer's last derivation.
+    rcf_root_tightenings: u64,
+    /// Bounds node LPs' reduced costs tightened.
+    rcf_tightenings: u64,
+    /// Nodes reduced-cost fixing closed: their box holds nothing better than the incumbent.
+    rcf_prunes: u64,
+    /// LP solutions whose duals could not bound their box.
+    rcf_refusals: u64,
     /// Integral points split on an indicator's column ([`Branching::Indicator`]).
     indicator_branches: u64,
     /// Child LPs the brancher solved to decide branchings (strong branching), and their simplex
@@ -699,6 +711,14 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
         o.stats.node_retries += h.stats.node_retries;
         o.stats.prop_tightenings += h.stats.prop_tightenings;
         o.stats.prop_prunes += h.stats.prop_prunes;
+        o.stats.chain_entries += h.stats.chain_entries;
+        o.stats.rcf_root_tightenings = o
+            .stats
+            .rcf_root_tightenings
+            .max(h.stats.rcf_root_tightenings);
+        o.stats.rcf_tightenings += h.stats.rcf_tightenings;
+        o.stats.rcf_prunes += h.stats.rcf_prunes;
+        o.stats.rcf_refusals += h.stats.rcf_refusals;
         o.stats.indicator_branches += h.stats.indicator_branches;
         o.stats.sb_probes += h.stats.sb_probes;
         o.stats.sb_iters += h.stats.sb_iters;
@@ -791,6 +811,11 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> MipSolution {
         prop_root_tightenings: o.root.prop_tightenings,
         prop_tightenings: o.stats.prop_tightenings,
         prop_prunes: o.stats.prop_prunes,
+        reduced_cost_fixing: shared.reduced_cost_fixing(),
+        rcf_root_tightenings: o.stats.rcf_root_tightenings,
+        rcf_tightenings: o.stats.rcf_tightenings,
+        rcf_prunes: o.stats.rcf_prunes,
+        rcf_refusals: o.stats.rcf_refusals,
         indicator_branches: o.stats.indicator_branches,
         heur_incumbents: o.stats.heur_incumbents,
         fp_pumps: o.stats.fp_pumps,
@@ -854,9 +879,19 @@ struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
     /// The persistent warm-start handle the node LPs are solved on ([`MipOptions::node_handle`]);
     /// `None` solves every node through the stateless entry.
     handle: Option<LpReopt>,
-    /// Node propagation's state ([`MipOptions::propagation`]), made at this racer's first node
-    /// over the relaxation the nodes solve; `None` until then and whenever propagation is off.
+    /// The node's box and its constraint kinds ([`MipOptions::propagation`]), made at this
+    /// racer's first node over the relaxation the nodes solve; `None` until then, and whenever
+    /// neither propagation nor reduced-cost fixing is on.
     prop: Option<Propagator<'s>>,
+    /// The node LP's reduced-cost certificate ([`MipOptions::reduced_cost_fixing`]), one buffer
+    /// the racer reuses.
+    cert: Certificate,
+    /// The global bounds the root certificate implies at cutoff `root_fix_key`, as absolute
+    /// `(col, lo, hi)` bound changes every node applies to its box.
+    root_fixes: Vec<(usize, f64, f64)>,
+    root_fix_key: f64,
+    /// The root box the global bounds are derived in; made at the first derivation.
+    root_box: Option<NodeBox>,
     /// The picked-up node's bound changes — its trail, then its own propagated tightenings — in
     /// one buffer the racer reuses.
     trail: Vec<(usize, f64, f64)>,
@@ -944,6 +979,10 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             node_opts,
             handle,
             prop: None,
+            cert: Certificate::new(),
+            root_fixes: Vec::new(),
+            root_fix_key: f64::INFINITY,
+            root_box: None,
             trail: Vec::new(),
             sb_handle: LpReopt::new(),
             dir: shared.dir(),
@@ -1073,6 +1112,9 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 }
                 self.shared
                     .publish_root(&root.var_status, self.stats.lp_iters - self.stats.sb_iters);
+                if self.opts.reduced_cost_fixing {
+                    self.certify_root(&root);
+                }
                 match self.process_solved(None, 0, &[], &root, &[]) {
                     Some(stop) => stop,
                     None => {
@@ -1367,9 +1409,11 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             let mut trail = std::mem::take(&mut self.trail);
             self.tree.trail_into(id, &mut trail);
             let own_from = trail.len();
-            if self.propagates() && self.propagate_node(id, &mut trail).is_err() {
-                // A row proves the node's box empty: pruned without an LP solve.
-                self.stats.prop_prunes += 1;
+            if (self.propagates() || self.opts.reduced_cost_fixing)
+                && self.prepare_node(id, &mut trail).is_err()
+            {
+                // The node's box holds nothing better than the incumbent: pruned without an LP
+                // solve.
                 self.count_node();
                 self.tree.close(id);
                 self.trail = trail;
@@ -1454,6 +1498,15 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                             (self.key(sol.objective) - nbound).max(0.0),
                         );
                     }
+                    if self.opts.reduced_cost_fixing
+                        && self.fix_node(&mut trail, own_from, &sol).is_err()
+                    {
+                        // Nothing in the node's box beats the incumbent: closed, no children.
+                        self.stats.rcf_prunes += 1;
+                        self.tree.close(id);
+                        self.trail = trail;
+                        continue;
+                    }
                     if let Some(stop) =
                         self.process_solved(Some(id), depth, &trail, &sol, &trail[own_from..])
                     {
@@ -1488,11 +1541,16 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         }
     }
 
-    /// Propagate node `id`'s box — the relaxation's bounds with `trail` applied — from the rows
-    /// of the node's own branching column, within [`NODE_PROP_PASSES`], and append the node's own
-    /// tightenings to `trail`. Its ancestors' tightenings are already in the trail (each node's
-    /// are recorded above its children), so the node's own bound change is all that is new.
-    fn propagate_node(
+    /// Load node `id`'s box — the relaxation's bounds with `trail` applied — and tighten it
+    /// before its LP: by the global bounds of the root certificate
+    /// ([`MipOptions::reduced_cost_fixing`]), then by propagation from the rows of the node's own
+    /// branching column within [`NODE_PROP_PASSES`] ([`MipOptions::propagation`]). The node's own
+    /// tightenings are appended to `trail`; its ancestors' are already in it (each node's are
+    /// recorded above its children).
+    ///
+    /// # Errors
+    /// [`Infeasible`] when the box holds nothing better than the incumbent.
+    fn prepare_node(
         &mut self,
         id: NodeId,
         trail: &mut Vec<(usize, f64, f64)>,
@@ -1501,18 +1559,132 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         let shared: &'s Shared<'a> = self.shared;
         let rows = shared.row_view(relax);
         let tol = self.tolerances();
-        let col = self.tree.node(id).col as usize;
+        if self.opts.reduced_cost_fixing {
+            self.refresh_root_fixes();
+        }
+        let propagates = self.propagates();
         if self.prop.is_none() {
             self.prop = Some(self.propagator(relax, rows));
         }
         let prop = self.prop.as_mut().expect("the propagator was just made");
         prop.load(trail);
-        prop.seed_column(col);
-        prop.propagate(relax, tol, prop_work(NODE_PROP_PASSES, rows.nnz()))?;
-        let before = trail.len();
+        for &(j, lo, hi) in &self.root_fixes {
+            if prop.nb.tighten(j, lo, hi, tol).is_err() {
+                self.stats.rcf_prunes += 1;
+                return Err(Infeasible);
+            }
+        }
+        if propagates {
+            let before = prop.nb.tightenings;
+            prop.seed_column(self.tree.node(id).col as usize);
+            if prop
+                .propagate(relax, tol, prop_work(NODE_PROP_PASSES, rows.nnz()))
+                .is_err()
+            {
+                self.stats.prop_prunes += 1;
+                return Err(Infeasible);
+            }
+            self.stats.prop_tightenings += prop.nb.tightenings - before;
+        }
         prop.own_tightenings(trail);
-        self.stats.prop_tightenings += (trail.len() - before) as u64;
         Ok(())
+    }
+
+    /// Reduced-cost fixing at a solved node ([`MipOptions::reduced_cost_fixing`]): once an
+    /// incumbent exists, the node LP's duals are certified over the node's box — the box its LP
+    /// solved, loaded by [`prepare_node`](Self::prepare_node) — and the columns they bound are
+    /// tightened in it, then propagated from. The node's own tightenings in `trail` are rewritten
+    /// from `own_from`, so the brancher and the chain above the children see them. The LP point
+    /// stays in the box: a column is only bounded away from the side it sits at.
+    ///
+    /// # Errors
+    /// [`Infeasible`] when the box holds nothing better than the incumbent.
+    fn fix_node(
+        &mut self,
+        trail: &mut Vec<(usize, f64, f64)>,
+        own_from: usize,
+        sol: &Solution,
+    ) -> Result<(), Infeasible> {
+        if !self.cutoff_key.is_finite() || self.key(sol.objective) >= self.cutoff_key {
+            return Ok(());
+        }
+        let relax = self.relax();
+        let tol = self.tolerances();
+        let opt_tol = self.lp_opts.optimality_tol;
+        let Some(prop) = self.prop.as_mut() else {
+            return Ok(());
+        };
+        if !self.cert.certify(
+            relax,
+            self.dir,
+            &sol.row_duals,
+            &sol.x,
+            prop.nb.lower(),
+            prop.nb.upper(),
+            opt_tol,
+        ) {
+            self.stats.rcf_refusals += 1;
+            return Ok(());
+        }
+        let moved = self.cert.fix(&mut prop.nb, self.cutoff_key, tol)?;
+        if moved == 0 {
+            return Ok(());
+        }
+        self.stats.rcf_tightenings += moved;
+        if self.opts.propagation {
+            let before = prop.nb.tightenings;
+            let rows = self.shared.row_view(relax);
+            prop.propagate(relax, tol, prop_work(NODE_PROP_PASSES, rows.nnz()))?;
+            self.stats.prop_tightenings += prop.nb.tightenings - before;
+        }
+        trail.truncate(own_from);
+        prop.own_tightenings(trail);
+        Ok(())
+    }
+
+    /// Certify the root LP's duals over the root box and publish the certificate: every racer
+    /// derives the global bounds it implies from it ([`refresh_root_fixes`](Self::refresh_root_fixes)).
+    fn certify_root(&mut self, root: &Solution) {
+        let relax = self.relax();
+        let mut cert = Certificate::new();
+        if cert.certify(
+            relax,
+            self.dir,
+            &root.row_duals,
+            &root.x,
+            &relax.col_lower,
+            &relax.col_upper,
+            self.lp_opts.optimality_tol,
+        ) {
+            self.shared.set_root_certificate(cert);
+        } else {
+            self.stats.rcf_refusals += 1;
+        }
+    }
+
+    /// Re-derive the global bounds the root certificate implies, when the cutoff improved since
+    /// this racer last derived them. The derivation runs once per incumbent improvement, not per
+    /// node.
+    fn refresh_root_fixes(&mut self) {
+        if self.cutoff_key >= self.root_fix_key {
+            return;
+        }
+        let shared: &'s Shared<'a> = self.shared;
+        let Some(cert) = shared.root_certificate() else {
+            return;
+        };
+        self.root_fix_key = self.cutoff_key;
+        let relax = self.relax();
+        let tol = self.tolerances();
+        let nb = self.root_box.get_or_insert_with(|| NodeBox::new(relax));
+        nb.load(&[]);
+        self.root_fixes.clear();
+        // An empty root box means nothing anywhere beats the incumbent; every node's own bound
+        // shows that, so no global bound is kept.
+        if cert.fix(nb, self.cutoff_key, tol).is_ok() {
+            nb.own_tightenings(&mut self.root_fixes);
+        }
+        self.stats.rcf_root_tightenings = self.root_fixes.len() as u64;
     }
 
     /// Read the process's memory, and schedule the next reading. `true` at the limit. The reading
@@ -1522,8 +1694,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         let every = self.shared.memory_every();
         self.next_memory_check = self.nodes + every;
         // At most two children per solved node until the next reading, plus the chain recording
-        // a node's own propagated tightenings (the mean so far stands in for the next nodes').
-        let per_node = 2 + self.stats.prop_tightenings.div_ceil(self.nodes.max(1));
+        // a node's own tightenings (the mean so far stands in for the next nodes').
+        let per_node = 2 + self.stats.chain_entries.div_ceil(self.nodes.max(1));
         let stores = usize::try_from(per_node * every).unwrap_or(usize::MAX);
         self.shared.check_memory(self.tree.growth_bytes(stores)) == Pressure::Full
     }
@@ -1683,7 +1855,10 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         // The node's own propagated tightenings hold in its whole subtree: a chain of closed nodes
         // under it records them, and the children hang below the chain.
         let chain = match id {
-            Some(id) if !own.is_empty() => Some(self.tree.store_chain(id, own, bound_key, depth)),
+            Some(id) if !own.is_empty() => {
+                self.stats.chain_entries += own.len() as u64;
+                Some(self.tree.store_chain(id, own, bound_key, depth))
+            }
             _ => None,
         };
         let parent = chain.or(id);
@@ -2335,6 +2510,62 @@ mod tests {
         );
         // The chains are freed with the subtrees they serve.
         assert_eq!(out.unreachable_live, 0, "closed nodes left in the arena");
+    }
+
+    /// A node's reduced-cost bounds join its bound changes: `min 3x + 2y + z` over
+    /// `x + y + z ≥ 1`, binaries, has the LP optimum `z = 1` with reduced costs `(2, 1, 0)`. With
+    /// the incumbent `y = 1` at 2 the cutoff is 1 (integral objective), so neither `x` nor `y` can
+    /// leave 0 in anything better, and both bounds must reach the node's trail — the changes its
+    /// children inherit.
+    #[test]
+    fn a_nodes_reduced_cost_bounds_join_its_bound_changes() {
+        let mut b = LpBuilder::new();
+        let v: Vec<_> = [3.0, 2.0, 1.0]
+            .iter()
+            .enumerate()
+            .map(|(k, &c)| b.add_var(format!("v{k}"), c, 0.0, 1.0))
+            .collect();
+        b.add_constraint(
+            "cover",
+            &[(v[0], 1.0), (v[1], 1.0), (v[2], 1.0)],
+            1.0,
+            f64::INFINITY,
+        );
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 3];
+        let opts = MipOptions {
+            racers: 1,
+            reduced_cost_fixing: true,
+            ..MipOptions::default()
+        };
+        let shared = Shared::new(&lp, None, &opts, 1.0, 1, MemoryWatch::none());
+        let mut quiet = Silent;
+        let mut racer = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut quiet);
+        assert!(shared.offer(
+            Incumbent {
+                x: vec![0.0, 1.0, 0.0],
+                objective: 2.0,
+            },
+            true,
+        ));
+        assert!(racer.sync_cutoff());
+        let sol = solve(&lp, &opts.lp);
+        assert_eq!(sol.status, Status::Optimal);
+        let rows = shared.row_view(&lp);
+        let mut prop = Propagator::new(&lp, rows);
+        prop.load(&[]);
+        racer.prop = Some(prop);
+        let mut trail = Vec::new();
+        assert!(racer.fix_node(&mut trail, 0, &sol).is_ok());
+        assert!(
+            trail.contains(&(0, 0.0, 0.0)),
+            "x's bound is not in {trail:?}"
+        );
+        assert!(
+            trail.contains(&(1, 0.0, 0.0)),
+            "y's bound is not in {trail:?}"
+        );
+        assert_eq!(racer.stats.rcf_tightenings, 2);
     }
 
     const GIB: u64 = 1 << 30;

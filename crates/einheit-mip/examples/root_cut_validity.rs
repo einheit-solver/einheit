@@ -8,17 +8,31 @@
 //!
 //! ```text
 //! cargo run --release -p einheit-mip --example root_cut_validity -- <instance.mps> <point.sol> \
-//!     [--reference] [--pool-nnz-share S]
+//!     [--reference] [--pool-nnz-share S] [--max-rounds N] [--incumbent Z|point] [--rcf-passes K]
 //! ```
 //!
 //! `--reference` derives GMI cuts in rational arithmetic instead of the loop's dyadic arithmetic;
 //! the two must give the same pool, bit for bit, which `pool.fingerprint` shows (a hash over every
 //! pooled cut's columns, coefficient bits and right-hand side bits). `--pool-nnz-share` sets the
-//! pool's nonzero budget (`inf` lifts it). The loop runs without a deadline, so the pool depends on
-//! the model alone. Prints one `key=value` line per fact; `violated=0` is the verdict.
+//! pool's nonzero budget (`inf` lifts it), and `--max-rounds` the round cap. The loop runs without
+//! a deadline, so the pool depends on the model alone. Prints one `key=value` line per fact;
+//! `violated=0` is the verdict.
+//!
+//! `--incumbent Z` (or `--incumbent point`, the point's own objective) reads what an incumbent of
+//! objective `Z` does to the root before and between loops: `--rcf-passes K` passes (default 3),
+//! each fixing by reduced cost against `Z` from the last relaxation's duals (the root LP's, then
+//! the loop's), propagating those bounds through the rows, re-solving the tightened model and
+//! running the loop on it. A pass prints its fixings, its bounds and how many of the point's
+//! columns fall outside the box: none may when the point is better than `Z`, and then every cut
+//! must hold at it too.
 
-use einheit_lp::{Driver, Options, PresolveMode, Status, fnv1a_f64s, mps, solve};
+use einheit_lp::{
+    Driver, Lp, Options, PresolveMode, Sense, Solution, Status, fnv1a_f64s, mps, solve,
+};
+use einheit_mip::PruneRule;
 use einheit_mip::cuts::{Derivation, RootCutParams, root_cut_loop};
+use einheit_mip::propagate::{Propagator, RowView, Tolerances};
+use einheit_mip::redcost::Certificate;
 use std::collections::HashMap;
 use std::process::ExitCode;
 
@@ -26,10 +40,27 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     let mut params = RootCutParams::default();
     let mut positional = Vec::new();
+    let mut incumbent: Option<String> = None;
+    let mut rcf_passes = 3u32;
     let mut it = args.iter().skip(1);
     while let Some(a) = it.next() {
         match a.as_str() {
             "--reference" => params.derivation = Derivation::Rational,
+            "--max-rounds" => {
+                let Some(v) = it.next().and_then(|v| v.parse::<u32>().ok()) else {
+                    eprintln!("--max-rounds needs a count");
+                    return ExitCode::FAILURE;
+                };
+                params.max_rounds = v;
+            }
+            "--incumbent" => incumbent = it.next().cloned(),
+            "--rcf-passes" => {
+                let Some(v) = it.next().and_then(|v| v.parse::<u32>().ok()) else {
+                    eprintln!("--rcf-passes needs a count");
+                    return ExitCode::FAILURE;
+                };
+                rcf_passes = v;
+            }
             "--pool-nnz-share" => {
                 let Some(v) = it.next().and_then(|v| v.parse::<f64>().ok()) else {
                     eprintln!("--pool-nnz-share needs a number");
@@ -43,7 +74,7 @@ fn main() -> ExitCode {
     if positional.len() != 2 {
         eprintln!(
             "usage: root_cut_validity <instance.mps> <point.sol> [--reference] \
-             [--pool-nnz-share S]"
+             [--pool-nnz-share S] [--max-rounds N] [--incumbent Z|point] [--rcf-passes K]"
         );
         return ExitCode::FAILURE;
     }
@@ -90,6 +121,18 @@ fn main() -> ExitCode {
         println!("root.status={:?}", root.status);
         return ExitCode::SUCCESS;
     }
+    if let Some(z) = incumbent {
+        let z = if z == "point" {
+            objective
+        } else if let Ok(z) = z.parse::<f64>() {
+            z
+        } else {
+            eprintln!("--incumbent needs an objective value or `point`");
+            return ExitCode::FAILURE;
+        };
+        incumbent_read(&lp, &x, &root, &opts, &params, z, rcf_passes);
+        return ExitCode::SUCCESS;
+    }
     let run = root_cut_loop(&lp, &root, &opts, &params, None, 0.0);
     println!("model.nnz={}", lp.nnz());
     println!("root.lp_bound={}", run.bound_before);
@@ -129,4 +172,97 @@ fn main() -> ExitCode {
     println!("pool.worst_relative_violation={worst:e}");
     println!("violated={violated}");
     ExitCode::SUCCESS
+}
+
+/// The `--incumbent` read: `passes` rounds of reduced-cost fixing against `z`, propagation, a
+/// re-solve of the tightened model and the loop on it (see the module docs).
+fn incumbent_read(
+    lp: &Lp,
+    x: &[f64],
+    root: &Solution,
+    opts: &Options,
+    params: &RootCutParams,
+    z: f64,
+    passes: u32,
+) {
+    let dir = match lp.sense {
+        Sense::Minimize => 1.0,
+        Sense::Maximize => -1.0,
+    };
+    let cutoff = PruneRule::for_model(lp).cutoff(dir * z);
+    let tol = Tolerances {
+        feas: 1e-6,
+        int: 1e-6,
+    };
+    let rows = RowView::new(lp);
+    let mut prop = Propagator::new(lp, &rows);
+    let mut cert = Certificate::new();
+    let n = lp.num_cols();
+    println!("incumbent={z}");
+    println!("root.lp_bound={}", root.objective);
+    let mut model = lp.clone();
+    // The relaxation whose duals the next pass certifies: the root LP's, then each loop's.
+    let mut relax: (Lp, Solution) = (lp.clone(), root.clone());
+    for pass in 0..passes {
+        let (rlp, rsol) = &relax;
+        if !cert.certify(
+            rlp,
+            dir,
+            &rsol.row_duals,
+            &rsol.x,
+            prop.lower(),
+            prop.upper(),
+            opts.optimality_tol,
+        ) {
+            println!("pass{pass}.certify=refused");
+            return;
+        }
+        let before = prop.nb.tightenings;
+        let Ok(columns) = cert.fix(&mut prop.nb, cutoff, tol) else {
+            println!("pass{pass}.pruned=true");
+            return;
+        };
+        let by_rcf = prop.nb.tightenings - before;
+        let propagated = prop.propagate(lp, tol, u64::MAX);
+        println!("pass{pass}.rcf_columns={columns}");
+        println!("pass{pass}.rcf_bound_changes={by_rcf}");
+        if propagated.is_err() {
+            println!("pass{pass}.pruned=true");
+            return;
+        }
+        let (lo, hi) = (prop.lower(), prop.upper());
+        let prop_changes = prop.nb.tightenings - before - by_rcf;
+        let fixed = (0..n).filter(|&j| lo[j] == hi[j]).count();
+        let fixed_int = (0..n)
+            .filter(|&j| lo[j] == hi[j] && lp.is_integer(j))
+            .count();
+        let outside = (0..n)
+            .filter(|&j| x[j] < lo[j] - 1e-6 || x[j] > hi[j] + 1e-6)
+            .count();
+        println!("pass{pass}.prop_bound_changes={prop_changes}");
+        println!("pass{pass}.fixed_columns={fixed}");
+        println!("pass{pass}.fixed_integer_columns={fixed_int}");
+        println!("pass{pass}.point_outside_box={outside}");
+        model.col_lower.copy_from_slice(lo);
+        model.col_upper.copy_from_slice(hi);
+        let sol = solve(&model, opts);
+        if sol.status != Status::Optimal {
+            println!("pass{pass}.lp_status={:?}", sol.status);
+            return;
+        }
+        println!("pass{pass}.lp_bound={}", sol.objective);
+        let run = root_cut_loop(&model, &sol, opts, params, None, 0.0);
+        let violated = run
+            .pool
+            .cuts()
+            .iter()
+            .filter(|c| c.violation(x) > 1e-6 * c.rhs.abs().max(1.0))
+            .count();
+        println!("pass{pass}.cut_bound={}", run.bound_after);
+        println!("pass{pass}.pool_cuts={}", run.pool.len());
+        println!("pass{pass}.rounds={}", run.rounds);
+        println!("pass{pass}.stop={}", run.stop.as_str());
+        println!("pass{pass}.violated_at_point={violated}");
+        relax = run.relaxation.unwrap_or_else(|| (model.clone(), sol));
+    }
 }
