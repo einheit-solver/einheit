@@ -26,6 +26,9 @@
 //!   in half, with its right-hand side at the midpoint, puts every other member on a bound; each is
 //!   substituted onto that member. Off the half, off the midpoint, or with a continuous member as
 //!   the split, nothing is probed.
+//! * **Dominated integer twins (§6.4).** Of two identical integer columns, the costlier one is
+//!   fixed at its lower bound when a row forbids both moving up (or the cheaper one has no upper
+//!   bound). Equal costs, no such row, or a continuous pair: nothing is fixed.
 //! * **Pure LPs.** A model with no integer column presolves byte-identically with the mode on.
 
 use einheit_lp::model::{Lp, Sense, VarType};
@@ -768,6 +771,102 @@ fn a_continuous_split_is_not_probed() {
     // y2 are not affine in x.
     let res = mip().presolve(&probing_row(3.0, 0.0, VarType::Continuous));
     assert_eq!(res.probed_columns, 0);
+}
+
+/// Two identical columns `x0`, `x1` of type `twin`, in both rows of a two-row set partition, with
+/// costs `c0`, `c1`; `x2` and `x3` complete the rows. `sides` is `(lo, hi)` for both rows, and
+/// `sign` multiplies every coefficient.
+fn twin_partition(c0: f64, c1: f64, twin: VarType, sides: (f64, f64), sign: f64) -> Lp {
+    build(
+        Sense::Minimize,
+        &[c0, c1, 4.0, 4.0],
+        &[
+            (0.0, 1.0, twin),
+            (0.0, 1.0, twin),
+            (0.0, 1.0, VarType::Integer),
+            (0.0, 1.0, VarType::Integer),
+        ],
+        &[
+            (vec![sign, sign, sign, 0.0], sides.0, sides.1),
+            (vec![sign, sign, 0.0, sign], sides.0, sides.1),
+        ],
+    )
+}
+
+#[test]
+fn a_costlier_integer_twin_is_fixed_at_its_lower_bound() {
+    // x0 and x1 cover the same rows of x0 + x1 + x2 = 1, x0 + x1 + x3 = 1, and x1 costs more:
+    // moving x1's unit onto x0 is always cheaper, and the partition forbids both at 1, so x1 = 0.
+    // The same model written as −x0 − x1 − x2 = −1 exercises the rows' lower side.
+    for sign in [1.0, -1.0] {
+        let lp = twin_partition(2.0, 3.0, VarType::Integer, (sign, sign), sign);
+        let res = mip().presolve(&lp);
+        assert_eq!(res.dominated_twins, 1, "sign {sign}");
+        assert_eq!(solve_through(&lp, &res), vec![1.0, 0.0, 0.0, 0.0]);
+        assert_eq!(DefaultPresolve::shipped().presolve(&lp).dominated_twins, 0);
+    }
+}
+
+#[test]
+fn of_two_equal_cost_twins_one_is_fixed() {
+    // x0 and x1 cost the same, so moving one's unit onto the other keeps the cost: some optimum
+    // has either at 0. One is fixed and the other kept. Each fixing the other would leave
+    // x2 = x3 = 1, cost 8 against 3.
+    let lp = twin_partition(3.0, 3.0, VarType::Integer, (1.0, 1.0), 1.0);
+    let res = mip().presolve(&lp);
+    assert_eq!(res.dominated_twins, 1);
+    let x = solve_through(&lp, &res);
+    assert_eq!((x[0] + x[1], x[2], x[3]), (1.0, 0.0, 0.0), "{x:?}");
+}
+
+#[test]
+fn a_twin_no_row_confines_is_not_fixed() {
+    // The rows allow x0 = x1 = 1 (their upper side is 3), and x0 has a finite upper bound, so
+    // "x1 at its lower bound or x0 at its upper" forces neither.
+    let res = mip().presolve(&twin_partition(2.0, 3.0, VarType::Integer, (1.0, 3.0), 1.0));
+    assert_eq!(res.dominated_twins, 0);
+}
+
+#[test]
+fn a_conflict_inside_the_rows_round_off_fixes_nothing() {
+    // x0 + x1 + y1 − s − y2 ≤ 2 − 2.5e-6 with y1 ≥ 1e11, s ≤ 3e-6 and y2 ≤ 1e11: the rest's least
+    // activity is −3e-6, so x0 = x1 = 1 fits with 0.5e-6 to spare. Summed in floating point, the
+    // −3e-6 is lost beside 1e11 and the rest reads 0, which would call x0 = x1 = 1 a conflict and
+    // fix the costlier x1 at 0, losing the optimum −3 for −2. The sums' error bound, about 1e-4
+    // here, keeps the test from firing. The dual rules are off, so the twin rule alone decides; a
+    // redundant second row keeps y1, s and y2 from being absorbed as zero-cost singletons first.
+    let lp = build(
+        Sense::Minimize,
+        &[-2.0, -1.0, 0.0, 0.0, 0.0],
+        &[
+            (0.0, 1.0, VarType::Integer),
+            (0.0, 1.0, VarType::Integer),
+            (1e11, 2e11, VarType::Continuous),
+            (0.0, 3e-6, VarType::Continuous),
+            (0.0, 1e11, VarType::Continuous),
+        ],
+        &[
+            (vec![1.0, 1.0, 1.0, -1.0, -1.0], -INF, 2.0 - 2.5e-6),
+            (vec![0.0, 0.0, 1.0, 1.0, 1.0], -INF, 1e12),
+        ],
+    );
+    let presolve = mip().dual_pin(false).dominated_cols(false);
+    let res = presolve.presolve(&lp);
+    assert_eq!(res.dominated_twins, 0);
+    let x = solve_through(&lp, &res);
+    assert_eq!((x[0], x[1]), (1.0, 1.0), "{x:?}");
+}
+
+#[test]
+fn a_continuous_twin_is_not_fixed_as_dominated() {
+    let res = mip().presolve(&twin_partition(
+        2.0,
+        3.0,
+        VarType::Continuous,
+        (1.0, 1.0),
+        1.0,
+    ));
+    assert_eq!(res.dominated_twins, 0);
 }
 
 /// Everything a presolve returns, rendered so that two runs compare bit for bit (`{:?}` on an

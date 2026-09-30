@@ -435,6 +435,9 @@ pub struct PresolveResult {
     /// Columns the MIP mode's simple probing substituted onto a binary member of an equation
     /// (`simple_probing`, private); `0` outside the MIP mode.
     pub probed_columns: u32,
+    /// Integer columns the MIP mode fixed as dominated by an identical twin costing no more
+    /// (`fix_dominated_twins`, private); `0` outside the MIP mode.
+    pub dominated_twins: u32,
 }
 
 impl PresolveResult {
@@ -467,6 +470,7 @@ impl PresolveResult {
             dominated_columns: self.dominated_columns,
             free_singletons: self.free_singletons,
             probed_columns: self.probed_columns,
+            dominated_twins: self.dominated_twins,
         }
     }
 }
@@ -517,6 +521,9 @@ pub struct PresolveStats {
     /// Columns the MIP mode's simple probing substituted onto a binary member of an equation
     /// (`simple_probing`, private); `0` outside the MIP mode.
     pub probed_columns: u32,
+    /// Integer columns the MIP mode fixed as dominated by an identical twin costing no more
+    /// (`fix_dominated_twins`, private); `0` outside the MIP mode.
+    pub dominated_twins: u32,
 }
 
 /// What a presolve pass concluded about the model.
@@ -555,6 +562,7 @@ impl Presolver for IdentityPresolve {
             dominated_columns: 0,
             free_singletons: 0,
             probed_columns: 0,
+            dominated_twins: 0,
         }
     }
 }
@@ -2382,6 +2390,7 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
     let mut dominated_columns = 0u32;
     let mut free_singletons = 0u32;
     let mut probed_columns = 0u32;
+    let mut dominated_twins = 0u32;
     // live until a pass fixes nothing AND substitutes nothing — see (i) below.
     let mut dominated_live = dominated_cols;
     let obj_sign = match lp.sense {
@@ -2868,9 +2877,20 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         }
         #[cfg(feature = "presolve-profile")]
         pprof::add("g2-dupcols", _t.elapsed());
-
         #[cfg(feature = "presolve-profile")]
         xstar_probe::check(&w, &format!("p{passes} g2-dupcols"));
+        // (g3) Dominated integer twins (the MIP mode only): of identical integer columns, each but
+        // the cheapest is fixed at its lower bound where a row forbids it and the cheapest both
+        // moving up.
+        if !w.int_col.is_empty() {
+            let fixed = fix_dominated_twins(&mut w, obj_sign, &mut steps);
+            if fixed > 0 {
+                dominated_twins += u32::try_from(fixed).unwrap_or(u32::MAX);
+                changed = true;
+            }
+        }
+        #[cfg(feature = "presolve-profile")]
+        xstar_probe::check(&w, &format!("p{passes} g3-twins"));
 
         // (i) dominated columns — fixed at the bound their reduced cost's sign favours over the
         // implied row-dual box. Last in the pass on purpose: the substitutions above transfer a
@@ -2986,6 +3006,7 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         dominated_columns,
         free_singletons,
         probed_columns,
+        dominated_twins,
     }
 }
 
@@ -5372,6 +5393,184 @@ fn integral_point(lo: f64, hi: f64) -> f64 {
 /// the solved value: the default integrality tolerance.
 const MERGE_SPLIT_INT_TOL: f64 = 1e-6;
 
+/// **Dominated integer twins** — the MIP mode's exact-duplicate case of dominated columns
+/// (Achterberg, Bixby, Gu, Rothberg & Weninger 2020, §6.4). Two integer columns `j` and `k` with
+/// the same coefficient in every row, where `j` costs no more (in minimization form): moving one
+/// unit from `k` to `j` leaves every row unchanged and does not raise the cost, so repeating the
+/// move from an optimal point reaches an optimal point with `x_k = ℓ_k` or `x_j = u_j`. The column
+/// `k` is fixed at `ℓ_k` when that disjunction forces it:
+///
+/// * `u_j` is infinite, so `x_j = u_j` cannot hold; or
+/// * some row makes `x_j = u_j` and `x_k ≥ ℓ_k + 1` incompatible: with coefficient `a > 0` and a
+///   finite upper side `r`, the rest of the row's minimum activity plus `a·u_j + a·(ℓ_k + 1)`
+///   exceeds `r` by more than [`TWIN_CONFLICT_TOL`]` · max(1, |r|)` and the sums' error bound
+///   (the side's running bound, the coefficients' over their boxes, the summation's rounding);
+///   with `a < 0` and a finite lower side, the mirror. A set-partitioning row holding both
+///   binaries is the common case: `x_j = 1` forces `x_k = 0` there.
+///
+/// In each group of identical columns, `j` is the cheapest member (the first among equal costs),
+/// and every other member is compared with `j` alone. Moving units from each of them onto `j` in
+/// turn keeps the disjunction for all of them at once, and it stops two members of equal cost
+/// from each fixing the other.
+///
+/// Integer bounds are integral here (the MIP mode rounds them), so the fixed value is integral and
+/// the one-unit move is a move between integer points. Only identical columns are compared, found
+/// by an exact hash of their live rows and coefficients. Runs in the MIP mode only. Returns how
+/// many columns it fixed.
+fn fix_dominated_twins(w: &mut Working, obj_sign: f64, steps: &mut Vec<Reduction>) -> usize {
+    use std::collections::HashMap;
+    let n = w.cols.len();
+    // Group the live integer columns by their exact live support and coefficients.
+    let mut groups: HashMap<Vec<(usize, u64)>, Vec<usize>> = HashMap::new();
+    for j in 0..n {
+        if !w.is_int(j) {
+            continue;
+        }
+        let Some(entries) = w.cols[j].as_ref() else {
+            continue;
+        };
+        let mut key: Vec<(usize, u64)> = entries
+            .iter()
+            .filter(|&&(r, a)| w.row_alive[r] && a != 0.0)
+            .map(|&(r, a)| (r, a.to_bits()))
+            .collect();
+        if key.is_empty() {
+            continue; // empty columns are the empty-column rule's business
+        }
+        key.sort_unstable();
+        groups.entry(key).or_default().push(j);
+    }
+    // Each row's activity range over the current bounds, with the count of infinite terms, and an
+    // error bound on the sums: the side's running bound, each coefficient's over its box, and the
+    // summation's rounding. A conflict must clear it, so round-off never reads as one.
+    let m = w.row_lower.len();
+    let (mut lo_sum, mut hi_sum) = (vec![0.0f64; m], vec![0.0f64; m]);
+    let (mut lo_inf, mut hi_inf) = (vec![0u32; m], vec![0u32; m]);
+    let mut sum_err = vec![0.0f64; m];
+    for r in 0..m {
+        if !w.row_alive[r] {
+            continue;
+        }
+        let (mut mag, mut terms) = (0.0f64, 0usize);
+        for (&(j, a), &e) in w.row_entries[r].iter().zip(&w.row_err[r]) {
+            if w.cols[j].is_none() || a == 0.0 {
+                continue;
+            }
+            let (lo, hi) = (w.col_lower[j], w.col_upper[j]);
+            let (t_lo, t_hi) = term_range(a, lo, hi);
+            if t_lo.is_finite() {
+                lo_sum[r] += t_lo;
+            } else {
+                lo_inf[r] += 1;
+            }
+            if t_hi.is_finite() {
+                hi_sum[r] += t_hi;
+            } else {
+                hi_inf[r] += 1;
+            }
+            let finite = |v: f64| if v.is_finite() { v.abs() } else { 0.0 };
+            mag += finite(t_lo).max(finite(t_hi));
+            sum_err[r] += e * finite(lo).max(finite(hi));
+            terms += 1;
+        }
+        sum_err[r] += w.rhs_err[r] + (terms as f64) * UNIT_ROUNDOFF * mag;
+    }
+    let mut fixed = 0usize;
+    for (key, members) in groups {
+        if members.len() < 2 {
+            continue;
+        }
+        // The cheapest member in minimization form, the first among equal costs.
+        let cost = |c: usize| obj_sign * w.col_obj[c];
+        let j = *members
+            .iter()
+            .min_by(|&&x, &&y| cost(x).total_cmp(&cost(y)))
+            .expect("a group has members");
+        for &k in &members {
+            if k == j {
+                continue;
+            }
+            let (u_j, l_k) = (w.col_upper[j], w.col_lower[k]);
+            if !l_k.is_finite() {
+                continue;
+            }
+            let forced = !u_j.is_finite()
+                || key.iter().any(|&(r, bits)| {
+                    let a = f64::from_bits(bits);
+                    // The rest of the row, without j and k, at its least (a > 0 against the upper
+                    // side) or greatest (a < 0 against the lower side) activity.
+                    let rest = |sum: &[f64], inf: &[u32], pick_lo: bool| -> Option<f64> {
+                        let own = |c: usize| {
+                            let (t_lo, t_hi) = term_range(a, w.col_lower[c], w.col_upper[c]);
+                            if pick_lo { t_lo } else { t_hi }
+                        };
+                        let (oj, ok) = (own(j), own(k));
+                        let inf_own = u32::from(!oj.is_finite()) + u32::from(!ok.is_finite());
+                        (inf[r] == inf_own).then(|| {
+                            sum[r]
+                                - if oj.is_finite() { oj } else { 0.0 }
+                                - if ok.is_finite() { ok } else { 0.0 }
+                        })
+                    };
+                    let tol = |side: f64| TWIN_CONFLICT_TOL * side.abs().max(1.0) + sum_err[r];
+                    let push = a * u_j + a * (l_k + 1.0);
+                    if a > 0.0 && w.row_upper[r].is_finite() {
+                        rest(&lo_sum, &lo_inf, true)
+                            .is_some_and(|min| min + push > w.row_upper[r] + tol(w.row_upper[r]))
+                    } else if a < 0.0 && w.row_lower[r].is_finite() {
+                        rest(&hi_sum, &hi_inf, false)
+                            .is_some_and(|max| max + push < w.row_lower[r] - tol(w.row_lower[r]))
+                    } else {
+                        false
+                    }
+                });
+            if !forced {
+                continue;
+            }
+            // Take k's terms out of the activity sums: its rows' sides shift by a·ℓ_k as it is
+            // fixed, so the sums must describe the rows without it.
+            for &(r, a) in w.cols[k].as_ref().expect("a live member") {
+                if !w.row_alive[r] || a == 0.0 {
+                    continue;
+                }
+                let (t_lo, t_hi) = term_range(a, l_k, w.col_upper[k]);
+                if t_lo.is_finite() {
+                    lo_sum[r] -= t_lo;
+                } else {
+                    lo_inf[r] -= 1;
+                }
+                if t_hi.is_finite() {
+                    hi_sum[r] -= t_hi;
+                } else {
+                    hi_inf[r] -= 1;
+                }
+            }
+            w.obj_offset += w.col_obj[k] * l_k;
+            remove_fixed_column(w, k, l_k);
+            steps.push(Reduction::Fixed {
+                orig_col: k,
+                value: l_k,
+            });
+            fixed += 1;
+        }
+    }
+    fixed
+}
+
+/// A term `a·x`'s least and greatest value over `x ∈ [lo, hi]`.
+fn term_range(a: f64, lo: f64, hi: f64) -> (f64, f64) {
+    if a > 0.0 {
+        (a * lo, a * hi)
+    } else {
+        (a * hi, a * lo)
+    }
+}
+
+/// How far past a row's side, relative to `max(1, |side|)`, the twin conflict test must reach
+/// beyond the activity sums' own error bound: the feasibility tolerance's order, so a row that
+/// `x_j = u_j`, `x_k = ℓ_k + 1` would violate only by round-off is not called a conflict.
+const TWIN_CONFLICT_TOL: f64 = 1e-6;
+
 /// **Duplicate-column merge** — HiGHS rule 13's *column* half (see [`DefaultPresolve::dup_cols`]).
 /// Two live columns with identical live-row support, proportional coefficients (`a_k = λ·a_j`)
 /// AND objective coefficients proportional by the same `λ` constrain the model only through
@@ -6141,6 +6340,7 @@ fn infeasible(orig_num_cols: usize) -> PresolveResult {
         dominated_columns: 0,
         free_singletons: 0,
         probed_columns: 0,
+        dominated_twins: 0,
     }
 }
 
