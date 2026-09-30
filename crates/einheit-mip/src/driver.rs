@@ -19,6 +19,7 @@ use crate::fp;
 use crate::incumbent::{self, Incumbent};
 use crate::memory::{MemoryWatch, Pressure};
 use crate::parity::{self, ParityOutcome, ParityReport};
+use crate::probing::{self, ProbeReport};
 use crate::propagate::{Infeasible, Propagator, RowView, Tolerances};
 use crate::prune::PruneRule;
 use crate::pump::EventPump;
@@ -162,6 +163,34 @@ fn race_on<Br: Brancher, R: Reporter>(
     memory: MemoryWatch,
     start: Instant,
 ) -> MipSolution {
+    // Probing before the racers start: they all search the model with its bounds, and incumbents
+    // are still verified on `orig`.
+    let mut probe = ProbeReport::OFF;
+    let probed;
+    let lp = if opts.probing {
+        let tol = Tolerances {
+            feas: opts.feas_tol,
+            int: opts.int_tol,
+        };
+        match probing::probe(lp, tol, &mut probe) {
+            Err(Infeasible) => {
+                let shared = Shared::new_at(orig, post, opts, 1.0, 1, memory, start);
+                let mut sol = finish(
+                    shared,
+                    Outcome::at_root(MipStatus::Infeasible, f64::INFINITY),
+                );
+                sol.probing = probe;
+                return sol;
+            }
+            Ok(Some(model)) => {
+                probed = model;
+                &probed
+            }
+            Ok(None) => lp,
+        }
+    } else {
+        lp
+    };
     let dir = match lp.sense {
         Sense::Minimize => 1.0,
         Sense::Maximize => -1.0,
@@ -215,7 +244,9 @@ fn race_on<Br: Brancher, R: Reporter>(
         })
     };
     let outcome = merge(&shared, outcomes);
-    finish(shared, outcome)
+    let mut sol = finish(shared, outcome);
+    sol.probing = probe;
+    sol
 }
 
 /// Solve one node LP: a dual warm start from `warm`, and, when that start fails numerically
@@ -672,6 +703,7 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> MipSolution {
         presolved: None,
         postsolve_rejects: shared.postsolve_rejects(),
         parity: ParityReport::OFF,
+        probing: ProbeReport::OFF,
     }
     .reported(pump, o.frontier);
     if o.status == MipStatus::Stopped && o.stopped_by.is_some() {

@@ -36,6 +36,7 @@ pub mod level2;
 mod memory;
 pub mod parity;
 pub mod plugin;
+pub mod probing;
 pub mod propagate;
 pub mod prune;
 mod pump;
@@ -205,6 +206,12 @@ pub struct MipOptions {
     /// with no LP solved; anything else leaves the search unchanged. Default **on**; `false`
     /// skips it. [`MipSolution::parity`] reports what it found.
     pub parity: bool,
+    /// Before the search, probe the binaries ([`probing`]): fix each to 0 and to 1 in turn,
+    /// propagate the rows from each, fix a binary whose one side is impossible, and keep the union
+    /// of the two sides' bounds on every other column. The search starts from the tightened
+    /// bounds; incumbents are still verified on the model as given. Default **off** until the
+    /// MILP gate decides. [`MipSolution::probing`] reports what it found.
+    pub probing: bool,
     /// Racers in the search, each on its own thread: they share the incumbent, and a racer that
     /// runs out of nodes is fed nodes the others donate. The default is [`physical_cores`], one
     /// racer per physical core the process may run on; `1` is one racer on the calling thread.
@@ -239,6 +246,7 @@ impl Default for MipOptions {
             level2: None,
             presolve: false,
             parity: true,
+            probing: false,
             racers: cores::physical_cores(),
         }
     }
@@ -265,6 +273,7 @@ impl std::fmt::Debug for MipOptions {
             .field("level2", &self.level2.is_some())
             .field("presolve", &self.presolve)
             .field("parity", &self.parity)
+            .field("probing", &self.probing)
             .field("racers", &self.racers)
             .finish()
     }
@@ -388,4 +397,7 @@ pub struct MipSolution {
     /// What the parity check ([`MipOptions::parity`]) found, and the size of the system it built;
     /// [`parity::ParityReport::OFF`] when it did not run.
     pub parity: parity::ParityReport,
+    /// What probing ([`MipOptions::probing`]) did; [`probing::ProbeReport::OFF`] when it did not
+    /// run.
+    pub probing: probing::ProbeReport,
 }
