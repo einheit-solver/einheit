@@ -441,6 +441,9 @@ pub struct PresolveResult {
     /// Column singletons the MIP mode substituted out of their equation
     /// (`substitute_equation_singletons`, private); `0` outside the MIP mode.
     pub equation_singletons: u32,
+    /// Rows the MIP mode rewrote by subtracting an equation whose support they contain
+    /// (`cancel_contained_equations`, private); `0` outside the MIP mode.
+    pub cancelled_rows: u32,
 }
 
 impl PresolveResult {
@@ -475,6 +478,7 @@ impl PresolveResult {
             probed_columns: self.probed_columns,
             dominated_twins: self.dominated_twins,
             equation_singletons: self.equation_singletons,
+            cancelled_rows: self.cancelled_rows,
         }
     }
 }
@@ -531,6 +535,9 @@ pub struct PresolveStats {
     /// Column singletons the MIP mode substituted out of their equation
     /// (`substitute_equation_singletons`, private); `0` outside the MIP mode.
     pub equation_singletons: u32,
+    /// Rows the MIP mode rewrote by subtracting an equation whose support they contain
+    /// (`cancel_contained_equations`, private); `0` outside the MIP mode.
+    pub cancelled_rows: u32,
 }
 
 /// What a presolve pass concluded about the model.
@@ -571,6 +578,7 @@ impl Presolver for IdentityPresolve {
             probed_columns: 0,
             dominated_twins: 0,
             equation_singletons: 0,
+            cancelled_rows: 0,
         }
     }
 }
@@ -2400,6 +2408,7 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
     let mut probed_columns = 0u32;
     let mut dominated_twins = 0u32;
     let mut equation_singletons = 0u32;
+    let mut cancelled_rows = 0u32;
     // live until a pass fixes nothing AND substitutes nothing — see (i) below.
     let mut dominated_live = dominated_cols;
     let obj_sign = match lp.sense {
@@ -2883,6 +2892,17 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
 
         #[cfg(feature = "presolve-profile")]
         xstar_probe::check(&w, &format!("p{passes} g-parallel"));
+        // (g1) Non-zero cancellation (the MIP mode only): a row containing an equation's support
+        // at a common multiple loses that support.
+        if !w.int_col.is_empty() {
+            let n_cancel = cancel_contained_equations(&mut w);
+            if n_cancel > 0 {
+                cancelled_rows += u32::try_from(n_cancel).unwrap_or(u32::MAX);
+                changed = true;
+            }
+        }
+        #[cfg(feature = "presolve-profile")]
+        xstar_probe::check(&w, &format!("p{passes} g1-cancel"));
         // (g2) Duplicate-column merge — HiGHS rule 13's column half. Runs while live; a dry
         //      pass deactivates it (twins are structural — see `dup_cols_live` above).
         #[cfg(feature = "presolve-profile")]
@@ -3027,6 +3047,7 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         probed_columns,
         dominated_twins,
         equation_singletons,
+        cancelled_rows,
     }
 }
 
@@ -5355,6 +5376,157 @@ fn drop_dominated_constraints<const LAYER: bool>(
     any
 }
 
+/// **Non-zero cancellation, the containment case** (Achterberg, Bixby, Gu, Rothberg & Weninger
+/// 2020, §5.3; Chang & McCormick). Take an equation `q: Σ_{j∈Q} a_j·x_j = b` and another row `r`
+/// whose support contains `Q`, with `r`'s coefficients on `Q` equal to `s·a_j` for one scalar `s`.
+/// Replacing `r` by `r − s·q` gives an equivalent model in which `r` has lost every entry of `Q`
+/// and moved its sides by `s·b`; the feasible set, and so every solution, is unchanged, and no
+/// postsolve step is needed. On two set-partitioning rows `Σ_A x = 1` and `Σ_B x = 1` with
+/// `A ⊂ B`, the rewritten row is `Σ_{B∖A} x = 0`, which propagation then fixes at zero.
+///
+/// A row with the same support as `q` is the parallel-row rule's and is left alone. Candidates for
+/// `r` are the rows holding `q`'s column with the fewest live rows, and an entry cancels when its
+/// remainder is within the error bound of the folded coefficient, as in every fold. The pass
+/// stops once it has scanned [`CANCEL_SCAN_PER_NNZ`] entries per live nonzero, so a dense model
+/// cannot make it quadratic. Runs in the MIP mode only, so a pure LP's reductions are unchanged.
+/// Returns how many rows it rewrote.
+fn cancel_contained_equations(w: &mut Working) -> usize {
+    let m = w.row_lower.len();
+    let n = w.cols.len();
+    let live_nnz: usize = (0..m)
+        .filter(|&i| w.row_alive[i])
+        .map(|i| w.row_nnz[i])
+        .sum();
+    let mut budget = CANCEL_SCAN_PER_NNZ.saturating_mul(live_nnz);
+    // q's coefficients and their error bounds by column, and whether a column is in q.
+    let mut coef_q = vec![0.0f64; n];
+    let mut err_q = vec![0.0f64; n];
+    let mut in_q = vec![false; n];
+    let mut entries_q: Vec<(usize, f64, f64)> = Vec::new();
+    let mut candidates: Vec<usize> = Vec::new();
+    let mut rewritten = 0usize;
+    for q in 0..m {
+        if !w.row_alive[q] || w.row_nnz[q] < 2 {
+            continue;
+        }
+        let b = w.row_lower[q];
+        if !b.is_finite() || (w.row_upper[q] - b).abs() > EQ_TOL {
+            continue;
+        }
+        entries_q.clear();
+        entries_q.extend(
+            w.row_entries[q]
+                .iter()
+                .zip(&w.row_err[q])
+                .filter(|&(&(j, _), _)| w.cols[j].is_some())
+                .map(|(&(j, a), &e)| (j, a, e)),
+        );
+        if entries_q.len() < 2 {
+            continue;
+        }
+        let live_rows = |j: usize| {
+            w.cols[j]
+                .as_ref()
+                .map_or(0, |c| c.iter().filter(|&&(r, _)| w.row_alive[r]).count())
+        };
+        let &(pivot, a_pivot, e_pivot) = entries_q
+            .iter()
+            .min_by_key(|&&(j, _, _)| live_rows(j))
+            .expect("q has entries");
+        candidates.clear();
+        candidates.extend(
+            w.cols[pivot]
+                .as_ref()
+                .expect("a live column")
+                .iter()
+                .filter(|&&(r, _)| r != q && w.row_alive[r])
+                .map(|&(r, _)| r),
+        );
+        for &(j, a, e) in &entries_q {
+            coef_q[j] = a;
+            err_q[j] = e;
+            in_q[j] = true;
+        }
+        for &r in &candidates {
+            if budget == 0 {
+                break;
+            }
+            budget = budget.saturating_sub(w.row_entries[r].len());
+            if w.row_nnz[r] <= entries_q.len() {
+                continue; // no strict containment
+            }
+            // r's coefficient on the pivot fixes the scalar; every other entry of q must match it.
+            let Some((a_r_pivot, e_r_pivot)) = w.row_entries[r]
+                .iter()
+                .zip(&w.row_err[r])
+                .find(|&(&(j, _), _)| j == pivot)
+                .map(|(&(_, a), &e)| (a, e))
+            else {
+                continue;
+            };
+            let scale = a_r_pivot / a_pivot;
+            // The quotient's error bound: the numerator's, plus the divisor's scaled by it.
+            let e_scale = (e_r_pivot + scale.abs() * e_pivot) / a_pivot.abs();
+            let mut matched = 0usize;
+            let mut cancels = true;
+            for (&(j, a_r), &e_r) in w.row_entries[r].iter().zip(&w.row_err[r]) {
+                if w.cols[j].is_none() || !in_q[j] {
+                    continue;
+                }
+                let rest = a_r - scale * coef_q[j];
+                let e_rest = e_r
+                    + scale.abs() * err_q[j]
+                    + e_scale * coef_q[j].abs()
+                    + UNIT_ROUNDOFF * (a_r.abs() + rest.abs());
+                if rest.abs() >= FILL_TOL && rest.abs() > ERR_ZERO_FACTOR * e_rest {
+                    cancels = false;
+                    break;
+                }
+                matched += 1;
+            }
+            if !cancels || matched != entries_q.len() {
+                continue;
+            }
+            for &(j, a, e) in &entries_q {
+                let delta = -scale * a;
+                let e_delta = scale.abs() * e + e_scale * a.abs() + UNIT_ROUNDOFF * delta.abs();
+                fold_dep_into_row(w, r, j, delta, e_delta);
+            }
+            let shift = scale * b;
+            let side = |v: f64| if v.is_finite() { v.abs() } else { 0.0 };
+            if w.row_lower[r].is_finite() {
+                w.row_lower[r] -= shift;
+            }
+            if w.row_upper[r].is_finite() {
+                w.row_upper[r] -= shift;
+            }
+            w.rhs_err[r] += scale.abs() * w.rhs_err[q]
+                + e_scale * b.abs()
+                + UNIT_ROUNDOFF * (shift.abs() + side(w.row_lower[r]).max(side(w.row_upper[r])));
+            w.dirty_row(r);
+            w.bump_row_type_gen();
+            rewritten += 1;
+        }
+        for &(j, _, _) in &entries_q {
+            coef_q[j] = 0.0;
+            err_q[j] = 0.0;
+            in_q[j] = false;
+        }
+        if budget == 0 {
+            break;
+        }
+    }
+    if rewritten > 0 {
+        w.refresh_singletons();
+    }
+    rewritten
+}
+
+/// How many row entries [`cancel_contained_equations`] may scan per live nonzero in one pass: a
+/// safety bound against a dense model making the pairwise search quadratic, set well above what
+/// a sparse model's search needs, so it binds only where the search would otherwise blow up.
+const CANCEL_SCAN_PER_NNZ: usize = 16;
+
 /// Tolerance for dependent-equation comparisons — coefficient proportionality and
 /// RHS consistency. Slightly looser than `FIX_TOL` to tolerate minor round-off in
 /// the original data.
@@ -6489,6 +6661,7 @@ fn infeasible(orig_num_cols: usize) -> PresolveResult {
         probed_columns: 0,
         dominated_twins: 0,
         equation_singletons: 0,
+        cancelled_rows: 0,
     }
 }
 

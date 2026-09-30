@@ -1649,6 +1649,7 @@ pub(crate) fn run(
             probed_columns: _,
             dominated_twins: _,
             equation_singletons: _,
+            cancelled_rows: _,
         }) = presolve_stats
         {
             println!("stats.presolve.rows_before={rows_before}");

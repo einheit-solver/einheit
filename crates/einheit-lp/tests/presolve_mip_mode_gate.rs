@@ -949,6 +949,83 @@ fn a_singleton_beside_a_continuous_member_is_not_substituted() {
     assert_eq!(mip().presolve(&lp).equation_singletons, 0);
 }
 
+/// min 3x0 + 4x1 + 5x2 − 10x3 − 10x4 + x5 + x6 over binaries, s.t. `A: x0 + x1 + x2` in
+/// `a_sides`, `B: b·(x0, x1, x2) + x3 + x4 = b_rhs`, and `x3 + x5 ≤ 1`, `x4 + x6 ≤ 1`, which keep
+/// x3 and x4 from being singletons of B.
+fn containment(a_sides: (f64, f64), b: [f64; 3], b_rhs: f64) -> Lp {
+    build(
+        Sense::Minimize,
+        &[3.0, 4.0, 5.0, -10.0, -10.0, 1.0, 1.0],
+        &[(0.0, 1.0, VarType::Integer); 7],
+        &[
+            (
+                vec![1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0],
+                a_sides.0,
+                a_sides.1,
+            ),
+            (vec![b[0], b[1], b[2], 1.0, 1.0, 0.0, 0.0], b_rhs, b_rhs),
+            (vec![0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0], -INF, 1.0),
+            (vec![0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0], -INF, 1.0),
+        ],
+    )
+}
+
+/// The objective of `x` under `lp`.
+fn objective(lp: &Lp, x: &[f64]) -> f64 {
+    lp.obj.iter().zip(x).map(|(c, v)| c * v).sum::<f64>() + lp.obj_offset
+}
+
+#[test]
+fn a_row_containing_an_equation_loses_its_support() {
+    // B − A is x3 + x4 = 0, so x3 = x4 = 0 however cheap they are, and the optimum is x0 = 1 at 3.
+    // Without the shift of B's side by A's, the rewritten row would read x3 + x4 = 1.
+    let lp = containment((1.0, 1.0), [1.0, 1.0, 1.0], 1.0);
+    let res = mip().presolve(&lp);
+    assert_eq!(res.cancelled_rows, 1);
+    let x = solve_through(&lp, &res);
+    assert_eq!(objective(&lp, &x), 3.0, "{x:?}");
+    assert_eq!(DefaultPresolve::shipped().presolve(&lp).cancelled_rows, 0);
+}
+
+#[test]
+fn an_inequality_is_never_subtracted() {
+    // With A the range −1 ≤ x0 + x1 + x2 ≤ 1, x0 = x1 = x2 = 0 leaves B to x3 + x4 = 1, and the
+    // optimum is −10. Subtracting A at its finite lower side as if it were an equation would
+    // rewrite B to x3 + x4 = 2 and report −20.
+    let lp = containment((-1.0, 1.0), [1.0, 1.0, 1.0], 1.0);
+    let res = mip().presolve(&lp);
+    assert_eq!(res.cancelled_rows, 0);
+    let x = solve_through(&lp, &res);
+    assert!((objective(&lp, &x) + 10.0).abs() < 1e-9, "{x:?}");
+}
+
+#[test]
+fn a_row_off_the_equations_multiple_is_not_rewritten() {
+    // 2x0 + 2x1 + x2 + x3 + x4 = 2 holds A's support at (2, 2, 1), no one multiple of (1, 1, 1):
+    // subtracting A at any scale would leave an entry, so B is not rewritten.
+    let lp = containment((1.0, 1.0), [2.0, 2.0, 1.0], 2.0);
+    assert_eq!(mip().presolve(&lp).cancelled_rows, 0);
+}
+
+#[test]
+fn a_row_missing_part_of_the_support_is_not_rewritten() {
+    // B holds x0 and x1 of A's support but not x2, which sits in its own second row, so A's
+    // rarest column is x0 and B is a candidate. Subtracting A would add x2 to B.
+    let lp = build(
+        Sense::Minimize,
+        &[3.0, 4.0, 5.0, -10.0, -10.0, 1.0, 1.0],
+        &[(0.0, 1.0, VarType::Integer); 7],
+        &[
+            (vec![1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0], 1.0, 1.0),
+            (vec![1.0, 1.0, 0.0, 1.0, 1.0, 0.0, 0.0], 1.0, 1.0),
+            (vec![0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0], -INF, 1.0),
+            (vec![0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0], -INF, 1.0),
+            (vec![0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0], -INF, 1.0),
+        ],
+    );
+    assert_eq!(mip().presolve(&lp).cancelled_rows, 0);
+}
+
 /// Everything a presolve returns, rendered so that two runs compare bit for bit (`{:?}` on an
 /// `f64` prints the shortest string that round-trips).
 fn render(res: &PresolveResult) -> String {
