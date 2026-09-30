@@ -1818,7 +1818,7 @@ mod tests {
             (0.0, MipStatus::Optimal),
             (-0.5, MipStatus::GapLimit),
         ] {
-            let shared = Shared::new(&lp, &opts, 1.0, 1, MemoryWatch::none());
+            let shared = Shared::new(&lp, None, &opts, 1.0, 1, MemoryWatch::none());
             let mut quiet = Silent;
             let mut racer = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut quiet);
             let inc = Incumbent {
