@@ -48,7 +48,7 @@
 //! Usage: `einheit-mip <instance.mps|instance.lp> [--time-limit SECS] [--node-limit N]
 //! [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--root-cuts] [--node-handle on|off]
 //! [--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet]
-//! [--sb-budget QUOT] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] [--presolve on|off|default]
+//! [--sb-budget QUOT] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] [--presolve on|off|default] [--parity on|off]
 //! [--output silent|familiar|fancy]`.
 //!
 //! - `--time-limit SECS` / `--node-limit N`: the benchmark guard rails; exceeding one exits with
@@ -123,6 +123,12 @@
 //!   space. `off` and `default` search the original model: the default stays off until the MILP
 //!   gate decides. `stats.presolve_rows` / `stats.presolve_cols` report the reduction and
 //!   `stats.postsolve_rejects` the candidates the original model rejected.
+//! - `--parity on|off`: before the search, prove the model infeasible when its equations
+//!   contradict each other modulo 2 ([`crate::parity`]): an equation whose columns, coefficients
+//!   and side are all integer implies a congruence over GF(2), and Gaussian elimination on those
+//!   finds `0 ≡ 1` or proves nothing. Default `on`; `off` skips it. `stats.parity`
+//!   reports `off`, `none`, `consistent`, `budget` or `infeasible`, and `stats.parity_rows`,
+//!   `stats.parity_cols` and `stats.parity_rank` the system it built.
 //!
 //! The input format is chosen by extension, exactly like `einheit lp`: `.lp` is read as CPLEX LP
 //! format, anything else (incl. `.mps`) as MPS — both honor integrality markers. Those same
@@ -191,7 +197,7 @@ pub const USAGE: &str = "usage: einheit-mip <instance.mps|instance.lp> [--mps-fo
 [--time-limit SECS] [--node-limit N] [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] \
 [--root-cuts] [--node-handle on|off] \
 [--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet] [--sb-budget QUOT] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] \
-[--presolve on|off|default] [--output silent|familiar|fancy]";
+[--presolve on|off|default] [--parity on|off] [--output silent|familiar|fancy]";
 
 /// The flags that consume the NEXT argument as their value. Kept beside the parser that consumes
 /// them, so a new option cannot be added in one place and forgotten in the other.
@@ -209,6 +215,7 @@ pub const VALUE_FLAGS: &[&str] = &[
     "--node-handle",
     "--output",
     "--presolve",
+    "--parity",
 ];
 
 /// The `--brancher` rule: which [`crate::Brancher`] the solve is monomorphized with.
@@ -390,6 +397,14 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
                     return Err(format!("bad --mps-format {v:?} (expected free|fixed|auto)"));
                 }
             }
+            "--parity" => {
+                let v = it.next().ok_or("--parity needs a value (on|off)")?;
+                opts.parity = match v.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err(format!("bad --parity {v:?} (expected on|off)")),
+                };
+            }
             "--presolve" => {
                 let v = it
                     .next()
@@ -523,6 +538,10 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
             println!("stats.presolve_cols={c0}>{c1}");
         }
         println!("stats.postsolve_rejects={}", sol.postsolve_rejects);
+        println!("stats.parity={}", sol.parity.outcome.as_str());
+        println!("stats.parity_rows={}", sol.parity.rows);
+        println!("stats.parity_cols={}", sol.parity.cols);
+        println!("stats.parity_rank={}", sol.parity.rank);
         // Objective pinned to the BIT, printed DECIMAL — the one base-10 form shared with the LP
         // binary (`fp.obj_bits`); the gate decodes base-10 first and only refines when it agrees.
         println!("fp.obj_bits={}", sol.objective.to_bits());

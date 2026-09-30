@@ -159,9 +159,14 @@ fn probed_children_that_hold_nothing_are_never_created() {
     assert_eq!((rel.nodes, pc.nodes), (2, 3));
 
     // Both children infeasible: the root is pruned, and infeasibility is proven at one node.
+    // `2x = 1` is also a parity contradiction; the parity check is off so the search proves it.
     let lp = both_children_infeasible();
-    let rel = solve_mip_with(&lp, &opts(1), Reliability::default());
-    let pc = solve_mip_with(&lp, &opts(1), Pseudocost::default());
+    let search = MipOptions {
+        parity: false,
+        ..opts(1)
+    };
+    let rel = solve_mip_with(&lp, &search, Reliability::default());
+    let pc = solve_mip_with(&lp, &search, Pseudocost::default());
     assert_eq!(
         (rel.status, pc.status),
         (MipStatus::Infeasible, MipStatus::Infeasible)

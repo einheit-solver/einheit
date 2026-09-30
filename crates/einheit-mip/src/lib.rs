@@ -34,6 +34,7 @@ pub mod fp;
 pub mod incumbent;
 pub mod level2;
 mod memory;
+pub mod parity;
 pub mod plugin;
 pub mod prune;
 mod pump;
@@ -190,6 +191,12 @@ pub struct MipOptions {
     /// left unresolved, so no proof is claimed past it. Default **off** until the MILP gate
     /// decides.
     pub presolve: bool,
+    /// Before the search, prove the model infeasible from its equations modulo 2 when they
+    /// contradict each other ([`parity`]): Gaussian elimination over GF(2) on the congruences of
+    /// the equations whose columns and data are all integer. A proof ends the solve `infeasible`
+    /// with no LP solved; anything else leaves the search unchanged. Default **on**; `false`
+    /// skips it. [`MipSolution::parity`] reports what it found.
+    pub parity: bool,
     /// Racers in the search, each on its own thread: they share the incumbent, and a racer that
     /// runs out of nodes is fed nodes the others donate. The default is [`physical_cores`], one
     /// racer per physical core the process may run on; `1` is one racer on the calling thread.
@@ -222,6 +229,7 @@ impl Default for MipOptions {
             heuristics: Vec::new(),
             level2: None,
             presolve: false,
+            parity: true,
             racers: cores::physical_cores(),
         }
     }
@@ -246,6 +254,7 @@ impl std::fmt::Debug for MipOptions {
             .field("heuristics", &heuristics)
             .field("level2", &self.level2.is_some())
             .field("presolve", &self.presolve)
+            .field("parity", &self.parity)
             .field("racers", &self.racers)
             .finish()
     }
@@ -357,4 +366,7 @@ pub struct MipSolution {
     /// failed verification on the original model. Each was rejected, never installed. Zero on a
     /// healthy presolve, and always zero without one.
     pub postsolve_rejects: u64,
+    /// What the parity check ([`MipOptions::parity`]) found, and the size of the system it built;
+    /// [`parity::ParityReport::OFF`] when it did not run.
+    pub parity: parity::ParityReport,
 }

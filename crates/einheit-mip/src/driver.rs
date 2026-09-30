@@ -18,6 +18,7 @@ use crate::fabric::{Donated, Halt, Postsolve, Shared};
 use crate::fp;
 use crate::incumbent::{self, Incumbent};
 use crate::memory::{MemoryWatch, Pressure};
+use crate::parity::{self, ParityOutcome, ParityReport};
 use crate::prune::PruneRule;
 use crate::pump::EventPump;
 use crate::reporter::{Reporter, SearchEvent, Silent};
@@ -77,6 +78,35 @@ pub fn solve_mip_reported<Br: Brancher, R: Reporter>(
 /// in its MIP mode, and every incumbent is carried back to `lp` through the reduction log
 /// ([`Shared::to_original`]).
 fn race<Br: Brancher, R: Reporter>(
+    lp: &Lp,
+    opts: &MipOptions,
+    brancher: Br,
+    rep: &mut R,
+    memory: MemoryWatch,
+    start: Instant,
+) -> MipSolution {
+    let parity = if opts.parity {
+        parity::check(lp, opts.feas_tol)
+    } else {
+        ParityReport::OFF
+    };
+    let mut sol = if parity.outcome == ParityOutcome::Infeasible {
+        // The equations contradict each other modulo 2: no integer point exists.
+        let shared = Shared::new_at(lp, None, opts, 1.0, 1, memory, start);
+        finish(
+            shared,
+            Outcome::at_root(MipStatus::Infeasible, f64::INFINITY),
+        )
+    } else {
+        race_model(lp, opts, brancher, rep, memory, start)
+    };
+    sol.parity = parity;
+    sol
+}
+
+/// [`race`] past the parity check: the search of `lp`, on the presolved model when
+/// [`MipOptions::presolve`] asks for it.
+fn race_model<Br: Brancher, R: Reporter>(
     lp: &Lp,
     opts: &MipOptions,
     brancher: Br,
@@ -602,6 +632,7 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> MipSolution {
         memory_limit: shared.memory_limit(),
         presolved: None,
         postsolve_rejects: shared.postsolve_rejects(),
+        parity: ParityReport::OFF,
     }
     .reported(pump, o.frontier);
     if o.status == MipStatus::Stopped && o.stopped_by.is_some() {
