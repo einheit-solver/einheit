@@ -1645,6 +1645,8 @@ pub(crate) fn run(
             per_side_pivots,
             dominated_columns,
             free_singletons,
+            // The MIP mode's own rules; an LP solve never runs that mode, so they are always 0.
+            probed_columns: _,
         }) = presolve_stats
         {
             println!("stats.presolve.rows_before={rows_before}");

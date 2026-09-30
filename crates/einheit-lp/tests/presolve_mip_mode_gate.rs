@@ -22,6 +22,10 @@
 //! * **The LP-duality rules (§7.5).** The dual pin and the dominated-column rule derive the
 //!   row-dual box from the continuous columns' dual constraints only. The box then bounds the duals
 //!   of the LP left when the integers are fixed at an optimum, and both rules keep an optimum.
+//! * **Simple probing (§7.2).** An equation that one integer member with a unit box splits exactly
+//!   in half, with its right-hand side at the midpoint, puts every other member on a bound; each is
+//!   substituted onto that member. Off the half, off the midpoint, or with a continuous member as
+//!   the split, nothing is probed.
 //! * **Pure LPs.** A model with no integer column presolves byte-identically with the mode on.
 
 use einheit_lp::model::{Lp, Sense, VarType};
@@ -668,6 +672,102 @@ fn a_row_a_continuous_column_proves_tight_is_pinned() {
     let res = mip().presolve(&lp);
     assert!(res.pinned_rows > 0, "the row is pinned");
     assert_eq!(solve_through(&lp, &res), vec![1.0, 0.5]);
+}
+
+/// `a·x − y1 − y2 = rhs` with `x` of type `x_type` in [0, 1], `y1` integer in [0, 2] and `y2`
+/// continuous in [0, 1], every column with a cost so that none is a zero-cost slack.
+fn probing_row(a: f64, rhs: f64, x_type: VarType) -> Lp {
+    build(
+        Sense::Maximize,
+        &[-0.5, 1.0, -1.0],
+        &[
+            (0.0, 1.0, x_type),
+            (0.0, 2.0, VarType::Integer),
+            (0.0, 1.0, VarType::Continuous),
+        ],
+        &[(vec![a, -1.0, -1.0], rhs, rhs)],
+    )
+}
+
+#[test]
+fn an_equation_a_binary_splits_in_half_is_probed() {
+    // 3x − y1 − y2 = 0: the activity range is [−3, 3], x's term spans 3 of its 6 and the
+    // right-hand side is the midpoint. x = 0 forces y1 = y2 = 0 and x = 1 forces y1 = 2, y2 = 1,
+    // so y1 = 2x and y2 = x: both are substituted onto x, and y1 stays integral.
+    let lp = probing_row(3.0, 0.0, VarType::Integer);
+    let res = mip().presolve(&lp);
+    assert_eq!(res.probed_columns, 2);
+    let x = solve_through(&lp, &res);
+    assert_eq!(x[1], 2.0 * x[0], "y1 = 2x: {x:?}");
+    assert_eq!(x[2], x[0], "y2 = x: {x:?}");
+    // The LP presolve does not probe: without integrality, x = 1/2 lets y1 and y2 move apart.
+    assert_eq!(DefaultPresolve::shipped().presolve(&lp).probed_columns, 0);
+}
+
+#[test]
+fn an_equation_its_pivot_does_not_split_in_half_is_not_probed() {
+    // 2x − y1 − y2 = −0.5: the right-hand side is the midpoint of the range [−3, 2], but x's term
+    // spans 2 of its 5, not half. x = 0 leaves y1 + y2 = 0.5, with neither on a bound.
+    let res = mip().presolve(&probing_row(2.0, -0.5, VarType::Integer));
+    assert_eq!(res.probed_columns, 0);
+}
+
+#[test]
+fn an_equation_off_its_midpoint_is_not_probed() {
+    // 3x − y1 − y2 = 1e-7: x splits the range [−3, 3] in half, and the right-hand side is 1e-7 off
+    // its midpoint. That is inside the feasibility tolerance, so propagation leaves x unfixed, and
+    // outside the probing tolerance, so nothing is probed. Further off, propagation would fix x.
+    let res = mip().presolve(&probing_row(3.0, 1e-7, VarType::Integer));
+    assert_eq!(res.probed_columns, 0);
+}
+
+#[test]
+fn a_split_off_by_more_than_the_rows_allowance_is_not_probed() {
+    // 1e9·x − y1 − y2 = −0.25 with y1 ≤ 5e8, y2 ≤ 5e8 + 0.5: the right-hand side is the midpoint
+    // of the range [−(1e9 + 0.5), 1e9], but x's term spans 0.5 less than half of it. So x fixes
+    // nothing exactly: x = 0 leaves y1 + y2 = 0.25 and x = 1 leaves y1 + y2 = 1e9 + 0.25, each a
+    // band of width 0.25, and the optimum (y2 − y1 at its greatest) sits inside the x = 1 band,
+    // at y1 = 5e8 − 0.25. Putting y1 and y2 on their bounds would violate the row by 0.25, far past
+    // its feasibility allowance, though 0.5 is within 1e-9 of the activity magnitude.
+    let lp = build(
+        Sense::Maximize,
+        &[0.0, -1.0, 1.0],
+        &[
+            (0.0, 1.0, VarType::Integer),
+            (0.0, 5e8, VarType::Continuous),
+            (0.0, 5e8 + 0.5, VarType::Continuous),
+        ],
+        &[(vec![1e9, -1.0, -1.0], -0.25, -0.25)],
+    );
+    assert_eq!(mip().presolve(&lp).probed_columns, 0);
+}
+
+#[test]
+fn a_split_a_right_hand_side_folding_has_blurred_is_not_probed() {
+    // 3x − y1 − y2 + 1e16·w = 1e16 + 0.5 with w fixed at 1. The side's 0.5 is below 1e16's
+    // resolution, so once w's term is folded the row reads 3x − y1 − y2 = 0, the midpoint of its
+    // range [−3, 3]. But the fold leaves the side an error bound of several units, far past the
+    // row's allowance, so whether x splits the row exactly is not known.
+    let lp = build(
+        Sense::Maximize,
+        &[-0.5, 1.0, -1.0, 0.0],
+        &[
+            (0.0, 1.0, VarType::Integer),
+            (0.0, 2.0, VarType::Integer),
+            (0.0, 1.0, VarType::Continuous),
+            (1.0, 1.0, VarType::Continuous),
+        ],
+        &[(vec![3.0, -1.0, -1.0, 1e16], 1e16 + 0.5, 1e16 + 0.5)],
+    );
+    assert_eq!(mip().presolve(&lp).probed_columns, 0);
+}
+
+#[test]
+fn a_continuous_split_is_not_probed() {
+    // The same equation with x continuous: x = 1/2 with y1 = 1.5, y2 = 0 satisfies it, so y1 and
+    // y2 are not affine in x.
+    let res = mip().presolve(&probing_row(3.0, 0.0, VarType::Continuous));
+    assert_eq!(res.probed_columns, 0);
 }
 
 /// Everything a presolve returns, rendered so that two runs compare bit for bit (`{:?}` on an

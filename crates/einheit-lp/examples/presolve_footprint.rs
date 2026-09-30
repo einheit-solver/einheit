@@ -56,7 +56,7 @@ fn main() {
     println!(
         "instance={path} mode={mode} status=reduced secs={secs:.4} rows={}>{} cols={}>{} \
          nnz={}>{} ints={}>{} fixed={} subst={} merged={} absorbed={} dominated={} pinned={} \
-         passes={}",
+         probed={} passes={}",
         s.rows_before,
         s.rows_after,
         s.cols_before,
@@ -71,6 +71,7 @@ fn main() {
         s.absorbed_columns,
         s.dominated_columns,
         s.pinned_rows,
+        s.probed_columns,
         s.passes,
     );
 }

@@ -432,6 +432,9 @@ pub struct PresolveResult {
     /// Columns the implied-free singleton rule substituted out of an inequality row
     /// (`substitute_free_singletons`, private): that lever's non-vacuity observable.
     pub free_singletons: u32,
+    /// Columns the MIP mode's simple probing substituted onto a binary member of an equation
+    /// (`simple_probing`, private); `0` outside the MIP mode.
+    pub probed_columns: u32,
 }
 
 impl PresolveResult {
@@ -463,6 +466,7 @@ impl PresolveResult {
             per_side_pivots: self.per_side_pivots,
             dominated_columns: self.dominated_columns,
             free_singletons: self.free_singletons,
+            probed_columns: self.probed_columns,
         }
     }
 }
@@ -510,6 +514,9 @@ pub struct PresolveStats {
     /// Columns the implied-free singleton rule substituted out of an inequality row
     /// (`substitute_free_singletons`, private): that lever's non-vacuity observable.
     pub free_singletons: u32,
+    /// Columns the MIP mode's simple probing substituted onto a binary member of an equation
+    /// (`simple_probing`, private); `0` outside the MIP mode.
+    pub probed_columns: u32,
 }
 
 /// What a presolve pass concluded about the model.
@@ -547,6 +554,7 @@ impl Presolver for IdentityPresolve {
             per_side_pivots: 0,
             dominated_columns: 0,
             free_singletons: 0,
+            probed_columns: 0,
         }
     }
 }
@@ -2373,6 +2381,7 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
     let mut pinned_rows = 0u32;
     let mut dominated_columns = 0u32;
     let mut free_singletons = 0u32;
+    let mut probed_columns = 0u32;
     // live until a pass fixes nothing AND substitutes nothing — see (i) below.
     let mut dominated_live = dominated_cols;
     let obj_sign = match lp.sense {
@@ -2736,6 +2745,17 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
 
         #[cfg(feature = "presolve-profile")]
         xstar_probe::check(&w, &format!("p{passes} d2-absorb"));
+        // Simple probing (the MIP mode only): an equation one integer member splits in half puts
+        // every other member on a bound, so each is substituted onto that member.
+        let mut probed_this_pass = false;
+        if !w.int_col.is_empty() {
+            let n_probed = simple_probing(&mut w, &mut steps);
+            if n_probed > 0 {
+                probed_columns += u32::try_from(n_probed).unwrap_or(u32::MAX);
+                probed_this_pass = true;
+                changed = true;
+            }
+        }
         // the dominated-column rule (i) reads whether this pass substituted anything: a
         // substitution's cost transfer is what creates new domination, so a pass with neither a
         // fix nor a substitution is the rule's fixpoint and retires it for the rest of the run.
@@ -2790,7 +2810,8 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         }
         #[cfg(feature = "presolve-profile")]
         pprof::add("e-substitute", _t.elapsed());
-        let substituted_this_pass = steps.len() > steps_before_e;
+        // A probing substitution transfers cost onto its pivot as the others do.
+        let substituted_this_pass = steps.len() > steps_before_e || probed_this_pass;
 
         #[cfg(feature = "presolve-profile")]
         xstar_probe::check(&w, &format!("p{passes} e-subst"));
@@ -2964,6 +2985,7 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         per_side_pivots: w.per_side_pivots.get(),
         dominated_columns,
         free_singletons,
+        probed_columns,
     }
 }
 
@@ -3896,6 +3918,174 @@ const INTEGRAL_RATIO_ULPS: f64 = 8.0;
 /// The largest error bound [`is_integral`] accepts, three orders below the default integrality
 /// tolerance: an integral combination built from such ratios stays integral to well within it.
 const INTEGRAL_ERR_MAX: f64 = 1e-9;
+
+/// **Simple probing on equations** — the MIP mode's cheap member of the probing family
+/// (Achterberg, Bixby, Gu, Rothberg & Weninger 2020, §7.2; the "simple probing" of the PaPILO
+/// presolve library). Take an equation `Σ a_k·x_k = b` whose members all have finite bounds, and an
+/// integer member `x_j` with `u_j − ℓ_j = 1` whose term spans exactly half of the row's activity
+/// range, with `b` at the range's midpoint. Then `x_j = ℓ_j` puts every other member at the bound
+/// that gives the rest of the row its maximum activity (or minimum, by the sign of `a_j`), and
+/// `x_j = u_j` at the opposite one. Each other member is therefore affine in `x_j` over the
+/// integer points, `x_k = v_k(ℓ_j) + (v_k(u_j) − v_k(ℓ_j))·(x_j − ℓ_j)`, and is substituted out;
+/// the row, now satisfied identically, is dropped. An integer member keeps integral values, since
+/// its bounds are integral and `x_j` is an integer.
+///
+/// The substitution also tightens the LP relaxation (a fractional `x_j` no longer lets the other
+/// members move independently), so it is valid for the integer points and not LP-equivalent: it
+/// runs in the MIP mode only, and on a model without integer columns it never fires. Every row
+/// holding a substituted member loses that entry and gains at most one entry for `x_j`, so the
+/// rule never adds nonzeros. Returns how many columns it substituted.
+fn simple_probing(w: &mut Working, steps: &mut Vec<Reduction>) -> usize {
+    let mut substituted = 0usize;
+    for i in 0..w.row_lower.len() {
+        if !w.row_alive[i] || w.row_nnz[i] < 2 {
+            continue;
+        }
+        if (w.row_upper[i] - w.row_lower[i]).abs() > EQ_TOL {
+            continue;
+        }
+        let Some((j, a_j)) = probing_pivot(w, i) else {
+            continue;
+        };
+        substituted += probe_row(w, i, j, a_j, steps);
+    }
+    if substituted > 0 {
+        w.refresh_singletons();
+    }
+    substituted
+}
+
+/// The integer member of equation `i` whose term spans half of the row's activity range, with the
+/// right-hand side at the range's midpoint (see [`simple_probing`]), and its coefficient; `None`
+/// when no member qualifies or some member has an infinite bound.
+///
+/// Both equalities are judged with their data's error bounds added, against a tolerance no wider
+/// than the row's feasibility allowance `feas_tol · max(1, |b|)`. With `D₁ = 2b − L − U` and
+/// `D₂ = 2|a_j| − (U − L)`, the substituted members violate the row by at most `(|D₁| + |D₂|) / 2`
+/// at either value of `x_j`, so each held within the allowance keeps the substitution exact up to
+/// a violation the solver accepts anyway.
+fn probing_pivot(w: &Working, i: usize) -> Option<(usize, f64)> {
+    let (mut act_lo, mut act_hi) = (0.0f64, 0.0f64);
+    // What the activity sums carry from their coefficients' running error bounds, and the
+    // magnitude their own rounding scales with.
+    let (mut coef_err, mut mag) = (0.0f64, 0.0f64);
+    let mut n = 0usize;
+    for (&(k, a), &e) in w.row_entries[i].iter().zip(&w.row_err[i]) {
+        if w.cols[k].is_none() {
+            continue;
+        }
+        let (lo, hi) = (w.col_lower[k], w.col_upper[k]);
+        if !lo.is_finite() || !hi.is_finite() {
+            return None;
+        }
+        act_lo += (a * lo).min(a * hi);
+        act_hi += (a * lo).max(a * hi);
+        let bound = lo.abs().max(hi.abs());
+        coef_err += e * bound;
+        mag += a.abs() * bound;
+        n += 1;
+    }
+    let b = w.row_lower[i];
+    let range = act_hi - act_lo;
+    let scale = act_lo.abs().max(act_hi.abs()).max(1.0);
+    let tol = (PROBING_REL_TOL * scale).min(w.int_feas_tol * b.abs().max(1.0));
+    // Each of `act_lo`, `act_hi` is within `act_err` of its true value, and `b` within its
+    // running bound; `D₁` then within `2·(act_err + rhs_err)`, `D₂`'s range within `2·act_err`.
+    let act_err = coef_err + (n as f64) * UNIT_ROUNDOFF * mag;
+    let mid_err = 2.0 * (act_err + w.rhs_err[i]);
+    if range <= tol || (2.0 * b - act_lo - act_hi).abs() + mid_err > tol {
+        return None;
+    }
+    w.row_entries[i]
+        .iter()
+        .zip(&w.row_err[i])
+        .filter(|&(&(k, _), _)| w.cols[k].is_some())
+        .find(|&(&(k, a), &e)| {
+            w.is_int(k)
+                && w.col_upper[k] - w.col_lower[k] == 1.0
+                // The pivot's own coefficient bound enters `2|a_j|` twice, over its unit box.
+                && (2.0 * a.abs() - range).abs() + 2.0 * (e + act_err) <= tol
+        })
+        .map(|(&entry, _)| entry)
+}
+
+/// How close, relative to the row's activity magnitude, [`simple_probing`]'s two equalities (the
+/// pivot's term against half the range, the right-hand side against the midpoint) must hold, where
+/// that is tighter than the row's feasibility allowance.
+const PROBING_REL_TOL: f64 = 1e-9;
+
+/// Substitute every other member of equation `i` out as an affine function of the pivot `x_j`
+/// (coefficient `a_j`), then drop the row. Returns how many columns it substituted.
+fn probe_row(w: &mut Working, i: usize, j: usize, a_j: f64, steps: &mut Vec<Reduction>) -> usize {
+    let members: Vec<(usize, f64)> = w.row_entries[i]
+        .iter()
+        .filter(|&&(k, _)| k != j && w.cols[k].is_some())
+        .copied()
+        .collect();
+    let n = members.len();
+    // At x_j = ℓ_j the rest of the row takes its maximum activity when a_j > 0 (x_j's own term is
+    // then at its minimum), and its minimum when a_j < 0.
+    let rest_max_at_low = a_j > 0.0;
+    let low_j = w.col_lower[j];
+    for (k, b) in members {
+        let (lo, hi) = (w.col_lower[k], w.col_upper[k]);
+        // The member's value at x_j = ℓ_j and at x_j = u_j.
+        let at_low = if (b > 0.0) == rest_max_at_low { hi } else { lo };
+        let at_high = if at_low == hi { lo } else { hi };
+        let slope = at_high - at_low;
+        let intercept = at_low - slope * low_j;
+        substitute_onto(w, i, k, j, intercept, slope);
+        steps.push(Reduction::Substituted {
+            orig_col: k,
+            intercept,
+            deps: vec![(j, -slope)],
+        });
+    }
+    if let Some(ce) = w.cols[j].as_mut() {
+        ce.retain(|&(r, _)| r != i);
+    }
+    drop_row(w, i);
+    n
+}
+
+/// Replace column `k` by `intercept + slope·x_j` in every live row but `skip` and in the
+/// objective, then remove `k` from the model. The row `skip` keeps its entry for `k` until the
+/// caller drops the row.
+fn substitute_onto(w: &mut Working, skip: usize, k: usize, j: usize, intercept: f64, slope: f64) {
+    let c_k = w.col_obj[k];
+    w.obj_offset += c_k * intercept;
+    w.col_obj[j] += c_k * slope;
+    let e_intercept = UNIT_ROUNDOFF * intercept.abs();
+    let rows: Vec<(usize, f64)> = w.cols[k].take().expect("a live member").to_vec();
+    for (r, c) in rows {
+        if !w.row_alive[r] {
+            continue;
+        }
+        let e_c = w.remove_row_col(r, k);
+        w.row_nnz[r] -= 1;
+        w.dirty_row(r);
+        if r == skip {
+            continue;
+        }
+        let constant = c * intercept;
+        if w.row_lower[r].is_finite() {
+            w.row_lower[r] -= constant;
+        }
+        if w.row_upper[r].is_finite() {
+            w.row_upper[r] -= constant;
+        }
+        let side = |v: f64| if v.is_finite() { v.abs() } else { 0.0 };
+        w.rhs_err[r] += c.abs() * e_intercept
+            + intercept.abs() * e_c
+            + UNIT_ROUNDOFF * (constant.abs() + side(w.row_lower[r]).max(side(w.row_upper[r])));
+        let delta = c * slope;
+        if delta.abs() >= FILL_TOL {
+            let e_delta = slope.abs() * e_c + UNIT_ROUNDOFF * delta.abs();
+            fold_dep_into_row(w, r, j, delta, e_delta);
+        }
+    }
+    w.bump_row_type_gen();
+}
 
 /// Choose the pivot column to eliminate through equality row `i` (live entries
 /// `entries` with their coefficients' error bounds `errs`, RHS folded by the caller). Returns `(elim_j, elim_a, net_fill)` for
@@ -5950,6 +6140,7 @@ fn infeasible(orig_num_cols: usize) -> PresolveResult {
         per_side_pivots: 0,
         dominated_columns: 0,
         free_singletons: 0,
+        probed_columns: 0,
     }
 }
 
