@@ -50,6 +50,8 @@
 use einheit_lp::Lp;
 use einheit_lp::compensated::Compensated;
 
+use crate::indicator::{IndicatorKind, Sides};
+
 /// Bounds beyond this magnitude are never derived: a residual large enough to produce one came
 /// through a tiny coefficient and holds no reliable digits, and such a bound cannot tighten an
 /// LP usefully anyway.
@@ -242,6 +244,12 @@ impl NodeBox {
     #[must_use]
     pub fn changed(&self) -> &[u32] {
         &self.changed
+    }
+
+    /// Loads so far: a kind that read [`changed`](Self::changed) under another load starts over.
+    #[must_use]
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     /// Intersect column `j`'s box with `[lo, hi]`, taking the bounds as exact. Integer columns
@@ -654,14 +662,19 @@ pub fn propagate_row(
     Ok(())
 }
 
-/// The search's constraint kinds over one [`NodeBox`] — today the model's linear rows — run until
-/// none moves the box or the work is spent.
+/// The search's constraint kinds over one [`NodeBox`] — the model's linear rows, and its
+/// indicators when it has any — run until none moves the box or the work is spent.
 #[derive(Debug)]
 pub struct Propagator<'r> {
     /// The node's box, and the sink every kind writes through.
     pub nb: NodeBox,
     /// The model's linear rows.
     pub linear: LinearRows<'r>,
+    /// Whether the linear rows propagate. Off, only the indicators do: a model with indicators
+    /// propagates them whether or not node propagation is on.
+    pub linear_on: bool,
+    /// The model's indicators, when it has any.
+    pub indicators: Option<IndicatorKind<'r>>,
 }
 
 impl<'r> Propagator<'r> {
@@ -671,7 +684,17 @@ impl<'r> Propagator<'r> {
         Propagator {
             nb: NodeBox::new(lp),
             linear: LinearRows::new(lp, rows),
+            linear_on: true,
+            indicators: None,
         }
+    }
+
+    /// The same, with the indicators `sides` as a kind, and the linear rows on or off.
+    #[must_use]
+    pub fn with_indicators(mut self, sides: &'r Sides, linear_on: bool) -> Self {
+        self.indicators = Some(IndicatorKind::new(sides));
+        self.linear_on = linear_on;
+        self
     }
 
     /// [`NodeBox::load`].
@@ -684,19 +707,39 @@ impl<'r> Propagator<'r> {
         self.nb.touch(j);
     }
 
-    /// Propagate from every row ([`LinearRows::seed_all`]).
+    /// Propagate from every row ([`LinearRows::seed_all`]) and every indicator.
     pub fn seed_all_rows(&mut self) {
-        self.linear.seed_all();
+        if self.linear_on {
+            self.linear.seed_all();
+        }
+        if let Some(ind) = &mut self.indicators {
+            ind.seed_all();
+        }
     }
 
     /// Run every kind until none moves the box or `work` row nonzeros are spent; the box stays
-    /// valid at the cap, just not at a fixed point.
+    /// valid at the cap, just not at a fixed point. An indicator's slack is fixed whatever the
+    /// budget ([`IndicatorKind`]): the indicators run first, and again after every linear pass
+    /// that moved the box.
     ///
     /// # Errors
     /// [`Infeasible`] when a kind proves the box holds no feasible point.
     pub fn propagate(&mut self, lp: &Lp, tol: Tolerances, work: u64) -> Result<(), Infeasible> {
         let mut left = work;
-        self.linear.propagate(lp, &mut self.nb, tol, &mut left)
+        let Some(ind) = &mut self.indicators else {
+            return self.linear.propagate(lp, &mut self.nb, tol, &mut left);
+        };
+        loop {
+            ind.propagate(lp, &mut self.nb, tol, &mut left)?;
+            if !self.linear_on {
+                return Ok(());
+            }
+            let mark = self.nb.changed().len();
+            self.linear.propagate(lp, &mut self.nb, tol, &mut left)?;
+            if self.nb.changed().len() == mark {
+                return Ok(());
+            }
+        }
     }
 
     /// [`NodeBox::lower`].

@@ -65,8 +65,10 @@ pub trait PrimalHeuristic: Send + Sync {
     /// Propose a point for `lp`, given the root LP optimum `root_x` and the seconds left in the
     /// solve (`None` = no limit). `None` when the heuristic finds nothing. `lp` is the model the
     /// search runs on: the presolved one under
-    /// [`MipOptions::presolve`](crate::MipOptions::presolve), and the point is in its space; the
-    /// search postsolves it before verifying it on the original.
+    /// [`MipOptions::presolve`](crate::MipOptions::presolve), or the model with a slack column
+    /// per indicator side under [`solve_model`](crate::solve_model), and the point is in its
+    /// space; the search carries it back and verifies it on the original — against every
+    /// indicator, too.
     fn run(&self, lp: &Lp, root_x: &[f64], remaining: Option<f64>) -> Option<Vec<f64>>;
 }
 

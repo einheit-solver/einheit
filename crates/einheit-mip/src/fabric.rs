@@ -35,6 +35,7 @@ use einheit_lp::solution::BasisStatus;
 
 use crate::MipOptions;
 use crate::incumbent::{self, Incumbent};
+use crate::indicator::Sides;
 use crate::level2::SharedIncumbent;
 use crate::memory::{MemoryWatch, Pressure};
 use crate::propagate::RowView;
@@ -107,6 +108,13 @@ pub(crate) struct Shared<'a> {
     post: Option<Postsolve<'a>>,
     /// Candidates that passed on the searched model and failed on the original once postsolved.
     postsolve_rejects: AtomicU64,
+    /// The model's indicators, when it has any: the racers then search the model with a slack
+    /// column appended per indicator side ([`crate::indicator`]), and a candidate is carried back
+    /// to [`Self::orig`] by dropping the slacks and checked against every indicator.
+    sides: Option<&'a Sides>,
+    /// Candidates that held on the searched model and broke an indicator — expected from a
+    /// heuristic, which does not know the indicators, and never installed.
+    indicator_rejects: AtomicU64,
     opts: &'a MipOptions,
     /// `+1.0` for Minimize, `-1.0` for Maximize — `key(v) = dir * v`.
     dir: f64,
@@ -186,6 +194,8 @@ impl<'a> Shared<'a> {
             orig,
             post,
             postsolve_rejects: AtomicU64::new(0),
+            sides: None,
+            indicator_rejects: AtomicU64::new(0),
             opts,
             dir,
             start,
@@ -215,6 +225,24 @@ impl<'a> Shared<'a> {
             memory,
             memory_tight: AtomicBool::new(false),
         }
+    }
+
+    /// The same state for a search of a model with indicators `sides`, whose racers search `orig`
+    /// with the slacks appended.
+    pub(crate) fn with_indicators(mut self, sides: &'a Sides) -> Self {
+        self.sides = Some(sides);
+        self
+    }
+
+    /// The model's indicators, when it has any.
+    #[inline]
+    pub(crate) fn sides(&self) -> Option<&'a Sides> {
+        self.sides
+    }
+
+    /// Candidates rejected for breaking an indicator.
+    pub(crate) fn indicator_rejects(&self) -> u64 {
+        self.indicator_rejects.load(Ordering::Relaxed)
     }
 
     /// Publish the relaxation the nodes solve (the first call wins; the lead makes it once,
@@ -312,12 +340,24 @@ impl<'a> Shared<'a> {
     /// `None` when the postsolved point fails, which is counted
     /// ([`MipSolution::postsolve_rejects`](crate::MipSolution::postsolve_rejects)) and reported:
     /// the candidate is dropped and never reaches the incumbent.
+    ///
+    /// On a search with indicators the slacks are dropped instead, the point verified on the
+    /// original, and every indicator checked; a candidate that breaks one is counted
+    /// ([`MipSolution::indicator_rejects`](crate::MipSolution::indicator_rejects)) and dropped
+    /// quietly — a heuristic proposes such points in the normal course.
     pub(crate) fn to_original(&self, inc: Incumbent) -> Option<Incumbent> {
-        let Some(post) = self.post else {
-            return Some(inc);
+        let x = match (self.post, self.sides) {
+            (Some(post), _) => post(&inc.x),
+            (None, Some(sides)) => sides.strip(&inc.x),
+            (None, None) => return Some(inc),
         };
-        let x = post(&inc.x);
         let verified = incumbent::verify(self.orig, &x, self.opts.int_tol, self.opts.feas_tol);
+        if let (Some(v), Some(sides)) = (&verified, self.sides)
+            && !sides.hold(&v.x, self.opts.int_tol, self.opts.feas_tol)
+        {
+            self.indicator_rejects.fetch_add(1, Ordering::Relaxed);
+            return None;
+        }
         if verified.is_none() {
             self.postsolve_rejects.fetch_add(1, Ordering::Relaxed);
             eprintln!(
@@ -370,7 +410,14 @@ impl<'a> Shared<'a> {
         {
             return false;
         }
-        match incumbent::verify(self.orig, &shared.x, self.opts.int_tol, self.opts.feas_tol) {
+        let verified =
+            incumbent::verify(self.orig, &shared.x, self.opts.int_tol, self.opts.feas_tol).filter(
+                |inc| {
+                    self.sides
+                        .is_none_or(|s| s.hold(&inc.x, self.opts.int_tol, self.opts.feas_tol))
+                },
+            );
+        match verified {
             Some(inc) => {
                 let installed = self.offer(inc, false);
                 if installed {

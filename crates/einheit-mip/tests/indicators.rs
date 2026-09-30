@@ -1,0 +1,272 @@
+//! Indicator constraints end to end: `solve_model` on small models with hand-proven optima. The
+//! relaxation leaves an undecided indicator out, so each model's relaxation optimum breaks one, and
+//! only the search — propagation fixing a slack, a split on an indicator's column — reaches the
+//! optimum. A model without indicators is the same search as `solve_mip`.
+
+use std::sync::Arc;
+
+use einheit_lp::{Lp, LpBuilder, Sense, VarType};
+use einheit_mip::{
+    Indicator, MipModel, MipOptions, MipStatus, PrimalHeuristic, solve_mip, solve_model,
+};
+
+const INF: f64 = f64::INFINITY;
+
+fn one_racer() -> MipOptions {
+    // One racer: a search that is deterministic run to run, so node counts can be compared.
+    MipOptions {
+        racers: 1,
+        ..MipOptions::default()
+    }
+}
+
+/// `max 10b + 2c − x − y` over `x, y ≥ 0` with no upper bound, `b, c` binary, and
+/// `b = 1 ⇒ x − y ≥ 4`, `c = 1 ⇒ x + y ≤ 3`. The first row has no upper bound, so no big-M exists
+/// for it. The two cannot hold together (`x ≥ 4 + y` and `x ≤ 3 − y`), so the optimum is 6, at
+/// `b = 1, c = 0, x = 4, y = 0`; `b = 0` gives at most 2. The relaxation, which leaves both rows
+/// out, puts `b = c = 1, x = y = 0` at 12: integral, and breaking the first.
+fn two_implications() -> MipModel {
+    let mut builder = LpBuilder::new();
+    builder.sense(Sense::Maximize);
+    let b = builder.add_var("b", 10.0, 0.0, 1.0);
+    let c = builder.add_var("c", 2.0, 0.0, 1.0);
+    let _x = builder.add_var("x", -1.0, 0.0, INF);
+    let _y = builder.add_var("y", -1.0, 0.0, INF);
+    let _ = (b, c);
+    let mut lp = builder.build().unwrap();
+    lp.col_type = vec![
+        VarType::Binary,
+        VarType::Binary,
+        VarType::Continuous,
+        VarType::Continuous,
+    ];
+    MipModel {
+        lp,
+        indicators: vec![
+            Indicator {
+                z: 0,
+                active: true,
+                cols: vec![2, 3],
+                vals: vec![1.0, -1.0],
+                lo: 4.0,
+                hi: INF,
+            },
+            Indicator {
+                z: 1,
+                active: true,
+                cols: vec![2, 3],
+                vals: vec![1.0, 1.0],
+                lo: -INF,
+                hi: 3.0,
+            },
+        ],
+    }
+}
+
+/// At most two of four free variables nonzero: `chosen[i] = 0 ⇒ v[i] = 0` (active at 0, an
+/// equality row), `Σ chosen ≤ 2`, `−w ≤ v ≤ w` with `w = (3, 5, 4, 1)`, `max Σ v`. The optimum
+/// takes the two largest bounds: 9.
+fn cardinality() -> MipModel {
+    let w = [3.0, 5.0, 4.0, 1.0];
+    let mut builder = LpBuilder::new();
+    builder.sense(Sense::Maximize);
+    let v: Vec<_> = w
+        .iter()
+        .enumerate()
+        .map(|(i, &wi)| builder.add_var(format!("v{i}"), 1.0, -wi, wi))
+        .collect();
+    let chosen: Vec<_> = (0..w.len())
+        .map(|i| builder.add_var(format!("chosen{i}"), 0.0, 0.0, 1.0))
+        .collect();
+    let count: Vec<_> = chosen.iter().map(|&c| (c, 1.0)).collect();
+    builder.add_constraint("count", &count, -INF, 2.0);
+    let _ = v;
+    let mut lp = builder.build().unwrap();
+    lp.col_type = [vec![VarType::Continuous; 4], vec![VarType::Binary; 4]].concat();
+    let indicators = (0..w.len())
+        .map(|i| Indicator {
+            z: 4 + i,
+            active: false,
+            cols: vec![i],
+            vals: vec![1.0],
+            lo: 0.0,
+            hi: 0.0,
+        })
+        .collect();
+    MipModel { lp, indicators }
+}
+
+#[test]
+fn an_implication_whose_row_has_no_bound_solves_to_its_optimum() {
+    let sol = solve_model(&two_implications(), &one_racer());
+    assert_eq!(sol.status, MipStatus::Optimal);
+    assert!((sol.objective - 6.0).abs() < 1e-9, "got {}", sol.objective);
+    assert_eq!(sol.x.len(), 4, "the slacks are not part of the answer");
+    assert_eq!(&sol.x[..2], &[1.0, 0.0]);
+    assert!((sol.x[2] - 4.0).abs() < 1e-9 && sol.x[3].abs() < 1e-9);
+    // The relaxation's integral optimum broke an indicator: the search split on its column.
+    assert!(sol.indicator_branches > 0);
+}
+
+#[test]
+fn an_indicator_active_at_zero_over_an_equality_row_solves() {
+    let sol = solve_model(&cardinality(), &one_racer());
+    assert_eq!(sol.status, MipStatus::Optimal);
+    assert!((sol.objective - 9.0).abs() < 1e-9, "got {}", sol.objective);
+    let nonzero = sol.x[..4].iter().filter(|v| v.abs() > 1e-9).count();
+    assert_eq!(nonzero, 2);
+}
+
+#[test]
+fn node_propagation_on_or_off_reaches_the_same_optimum() {
+    for model in [two_implications(), cardinality()] {
+        let want = solve_model(&model, &one_racer()).objective;
+        for propagation in [false, true] {
+            let opts = MipOptions {
+                propagation,
+                ..one_racer()
+            };
+            let sol = solve_model(&model, &opts);
+            assert_eq!(sol.status, MipStatus::Optimal);
+            assert!(
+                (sol.objective - want).abs() < 1e-9,
+                "propagation {propagation}"
+            );
+        }
+    }
+}
+
+#[test]
+fn several_racers_reach_the_same_optimum() {
+    for (model, want) in [(two_implications(), 6.0), (cardinality(), 9.0)] {
+        let opts = MipOptions {
+            racers: 4,
+            ..MipOptions::default()
+        };
+        let sol = solve_model(&model, &opts);
+        assert_eq!(sol.status, MipStatus::Optimal);
+        assert!((sol.objective - want).abs() < 1e-9, "got {}", sol.objective);
+    }
+}
+
+#[test]
+fn an_unbounded_relaxation_is_not_claimed_unbounded() {
+    // max y over y ≥ 0 with z = 1 ⇒ y ≤ 5 and z = 0 ⇒ y ≤ 3: every point is bounded (the optimum
+    // is 5), but the relaxation, which leaves both rows out, is unbounded. It proves nothing.
+    let mut builder = LpBuilder::new();
+    builder.sense(Sense::Maximize);
+    let _z = builder.add_var("z", 0.0, 0.0, 1.0);
+    let _y = builder.add_var("y", 1.0, 0.0, INF);
+    let mut lp = builder.build().unwrap();
+    lp.col_type = vec![VarType::Binary, VarType::Continuous];
+    let side = |active: bool, hi: f64| Indicator {
+        z: 0,
+        active,
+        cols: vec![1],
+        vals: vec![1.0],
+        lo: -INF,
+        hi,
+    };
+    let model = MipModel {
+        lp,
+        indicators: vec![side(true, 5.0), side(false, 3.0)],
+    };
+    let sol = solve_model(&model, &one_racer());
+    assert_ne!(sol.status, MipStatus::Unbounded);
+    assert_ne!(sol.status, MipStatus::Optimal);
+}
+
+/// `max 3x + 2y s.t. 3x + 4y ≤ 6` over binaries: optimum 3.
+fn knapsack() -> Lp {
+    let mut b = LpBuilder::new();
+    b.sense(Sense::Maximize);
+    let x = b.add_var("x", 3.0, 0.0, 1.0);
+    let y = b.add_var("y", 2.0, 0.0, 1.0);
+    b.add_constraint("cap", &[(x, 3.0), (y, 4.0)], -INF, 6.0);
+    let mut lp = b.build().unwrap();
+    lp.col_type = vec![VarType::Binary; 2];
+    lp
+}
+
+#[test]
+fn a_model_without_indicators_is_the_same_search() {
+    let lp = knapsack();
+    let plain = solve_mip(&lp, &one_racer());
+    let model = solve_model(&MipModel::new(lp), &one_racer());
+    assert_eq!(model.status, plain.status);
+    assert_eq!(model.objective.to_bits(), plain.objective.to_bits());
+    assert_eq!((model.nodes, model.lp_iters), (plain.nodes, plain.lp_iters));
+    assert_eq!((model.indicator_branches, model.indicator_rejects), (0, 0));
+}
+
+#[test]
+fn a_malformed_indicator_is_named() {
+    let mut model = two_implications();
+    model.indicators[0].z = 2; // a continuous column
+    let why = model.check().unwrap_err();
+    assert!(why.contains("not binary"), "{why}");
+    let mut model = two_implications();
+    model.indicators[1].cols.push(9);
+    model.indicators[1].vals.push(1.0);
+    assert!(model.check().unwrap_err().contains("out of range"));
+}
+
+/// Proposes the root LP point as it stands: over the searched model, slacks included.
+struct RootPoint;
+
+impl PrimalHeuristic for RootPoint {
+    fn name(&self) -> &str {
+        "root-point"
+    }
+
+    fn run(&self, _lp: &Lp, root_x: &[f64], _remaining: Option<f64>) -> Option<Vec<f64>> {
+        Some(root_x.to_vec())
+    }
+}
+
+#[test]
+fn a_heuristic_point_that_breaks_an_indicator_is_never_installed() {
+    // The root LP point is integral and holds on the searched model — the slack absorbs the
+    // broken row — so it passes that model's check. It is worth 12, above the optimum 6: were it
+    // installed, the search would prune everything below it and report 12.
+    let opts = MipOptions {
+        heuristics: vec![Arc::new(RootPoint)],
+        ..one_racer()
+    };
+    let sol = solve_model(&two_implications(), &opts);
+    assert_eq!(sol.status, MipStatus::Optimal);
+    assert!((sol.objective - 6.0).abs() < 1e-9, "got {}", sol.objective);
+    assert!(sol.indicator_rejects >= 1);
+}
+
+#[test]
+fn a_parity_contradiction_under_an_indicator_is_not_one_of_the_model() {
+    // z = 1 ⇒ 2x = 1 over an integer x: no integer x meets the row, so z = 0 — but the model is
+    // feasible there. Read as an unconditional equation the row is a contradiction modulo 2; the
+    // parity check must not take it as one. max x + z with x ≤ 3: the optimum is 3.
+    let mut builder = LpBuilder::new();
+    builder.sense(Sense::Maximize);
+    let _x = builder.add_var("x", 1.0, 0.0, 3.0);
+    let _z = builder.add_var("z", 1.0, 0.0, 1.0);
+    let mut lp = builder.build().unwrap();
+    lp.col_type = vec![VarType::Integer, VarType::Binary];
+    let model = MipModel {
+        lp,
+        indicators: vec![Indicator {
+            z: 1,
+            active: true,
+            cols: vec![0],
+            vals: vec![2.0],
+            lo: 1.0,
+            hi: 1.0,
+        }],
+    };
+    let opts = MipOptions {
+        parity: true,
+        ..one_racer()
+    };
+    let sol = solve_model(&model, &opts);
+    assert_eq!(sol.status, MipStatus::Optimal);
+    assert!((sol.objective - 3.0).abs() < 1e-9, "got {}", sol.objective);
+    assert_eq!(&sol.x, &[3.0, 0.0]);
+}

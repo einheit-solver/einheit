@@ -7,16 +7,21 @@
 //! ```
 //!
 //! `--select` picks the formulation an attached instance is flattened with; an instance it does
-//! not name takes its default. `flatten` prints the flat model's size and optionally writes it as
-//! MPS. `solve` runs branch and bound on it and prints one JSON object: the status, the objective,
-//! the formulation picked for every instance, and every column's value by name. `solve-flat`
-//! solves a flat model the frontend already bound (a flat file) and prints the status, the
-//! objective and the column values in column order — how the frontend solves through einheit.
+//! not name takes its default. The model is flattened for einheit-mip, which enforces indicators,
+//! so a formulation stating one may be picked. `flatten` prints the flat model's size and
+//! optionally writes it as MPS (which holds no indicator). `solve` runs branch and bound on it and
+//! prints one JSON object: the status, the objective, the formulation picked for every instance,
+//! and every column's value by name. `solve-flat` solves a flat model the frontend already bound
+//! (a flat file) and prints the status, the objective and the column values in column order — how
+//! the frontend solves through einheit.
 
 use std::process::ExitCode;
 
-use einheit_form::{Data, FlatModel, Flattened, Model, Selection, flatten_with};
-use einheit_mip::{MipOptions, MipStatus, solve_mip};
+use einheit_form::{Data, FlatModel, Flattened, Model, Selection, flatten_enforcing};
+use einheit_mip::{MipOptions, MipStatus, solve_model};
+
+/// What einheit-mip enforces natively: a formulation stating an indicator is eligible.
+const ENFORCES: &[&str] = &["indicator"];
 
 const USAGE: &str = "usage:
   einheit-form flatten    <model.efm> <data.efd> [--select inst=form]... [--mps <out.mps>]
@@ -86,7 +91,8 @@ fn run(args: &[String]) -> Result<(), String> {
     let opts = options(rest)?;
     let model = Model::decode(&read(model_path)?).map_err(|e| format!("{model_path}: {e}"))?;
     let data = Data::decode(&read(data_path)?).map_err(|e| format!("{data_path}: {e}"))?;
-    let flattened = flatten_with(&model, &data, &opts.select).map_err(|e| e.to_string())?;
+    let flattened =
+        flatten_enforcing(&model, &data, &opts.select, ENFORCES).map_err(|e| e.to_string())?;
     let name = stem(model_path);
     match command.as_str() {
         "flatten" => {
@@ -109,8 +115,8 @@ fn run(args: &[String]) -> Result<(), String> {
                 time_limit: opts.time_limit,
                 ..MipOptions::default()
             };
-            let lp = flattened.flat.to_lp(&name).map_err(|e| e.to_string())?;
-            let solution = solve_mip(&lp, &mip);
+            let model = flattened.flat.to_model(&name).map_err(|e| e.to_string())?;
+            let solution = solve_model(&model, &mip);
             println!(
                 "{}",
                 solution_json(&flattened, solution.status, solution.objective, &solution.x)
@@ -128,12 +134,12 @@ fn solve_flat(path: &str, rest: &[String]) -> Result<(), String> {
         return Err("solve-flat takes only --time-limit".to_owned());
     }
     let flat = FlatModel::decode(&read(path)?).map_err(|e| format!("{path}: {e}"))?;
-    let lp = flat.to_lp(&stem(path)).map_err(|e| e.to_string())?;
+    let model = flat.to_model(&stem(path)).map_err(|e| e.to_string())?;
     let mip = MipOptions {
         time_limit: opts.time_limit,
         ..MipOptions::default()
     };
-    let solution = solve_mip(&lp, &mip);
+    let solution = solve_model(&model, &mip);
     let x: Vec<String> = solution.x.iter().map(|&v| number(v)).collect();
     println!(
         "{{\"status\": {}, \"objective\": {}, \"x\": [{}]}}",

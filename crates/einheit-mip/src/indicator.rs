@@ -1,0 +1,601 @@
+//! **Indicator constraints** — `z = v ⇒ lo ≤ a·x ≤ hi` for a binary `z` — enforced by the search
+//! instead of written as a big-M row (Bonami, Lodi, Tramontani & Wiese 2015, *On mathematical
+//! programming with indicator constraints*; Belotti, Bonami, Fischetti, Lodi, Monaci,
+//! Nogales-Gómez & Salvagnin 2016, *On handling indicator constraints in mixed integer
+//! programming*). An implication whose row is unbounded over the domain has no big-M form at all;
+//! only a search that branches on it enforces it.
+//!
+//! **The representation.** Each finite side of an indicator's row becomes a row of the model the
+//! racers search, with a slack column `s ≥ 0` of its own: `a·x − s ≤ hi`, or `a·x + s ≥ lo`. The
+//! slack absorbs any violation, so the relaxation ignores the implication until `z` is decided:
+//!
+//! * **propagation** ([`IndicatorKind`]) fixes `s = 0` once a node fixes `z` at its active value —
+//!   the side is then an ordinary row — and fixes `z` at its other value where the side cannot
+//!   hold with `s = 0` over the node's box. It runs whenever a model has indicators, with or
+//!   without [`MipOptions::propagation`](crate::MipOptions::propagation), which governs the
+//!   linear rows only;
+//! * **branching**: an integral LP point that puts `z` at its active value, in a node that has not
+//!   fixed `z`, and breaks the side is split on `z` ([`Branching::Indicator`](crate::Branching)):
+//!   one child fixes `z` at its active value, and propagation fixes the slack there;
+//! * **verification**: an incumbent is carried back to the model's own columns (the slacks
+//!   dropped) and checked against every indicator its `z` switches on.
+//!
+//! The slacks are appended once, before the search, so a node changes only bounds. Presolve is
+//! not applied to a model with indicators: its MIP mode may substitute a slack out of its row, and
+//! the representation needs the slack.
+
+use einheit_lp::{Lp, VarType};
+
+use crate::propagate::{Infeasible, NodeBox, Propagate, Tolerances, activity};
+
+/// `x[z] = active ⇒ lo ≤ Σ vals·x[cols] ≤ hi`: a row that must hold only where the binary column
+/// `z` takes its active value (`1` when `active`, `0` otherwise).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Indicator {
+    /// The binary column that switches the row.
+    pub z: usize,
+    /// `true`: the row holds where `z = 1`; `false`: where `z = 0`.
+    pub active: bool,
+    /// The row's columns.
+    pub cols: Vec<usize>,
+    /// The row's coefficients, one per column.
+    pub vals: Vec<f64>,
+    /// The row's lower side (may be `-inf`).
+    pub lo: f64,
+    /// The row's upper side (may be `inf`).
+    pub hi: f64,
+}
+
+/// A MIP with indicator constraints: the linear model and its indicators.
+#[derive(Debug, Clone, Default)]
+pub struct MipModel {
+    /// The linear model: columns, rows, objective and integrality.
+    pub lp: Lp,
+    /// The indicators, each over `lp`'s columns.
+    pub indicators: Vec<Indicator>,
+}
+
+impl MipModel {
+    /// A model with no indicators.
+    #[must_use]
+    pub fn new(lp: Lp) -> Self {
+        MipModel {
+            lp,
+            indicators: Vec::new(),
+        }
+    }
+
+    /// Check every indicator against the model.
+    ///
+    /// # Errors
+    /// Why an indicator is malformed: its `z` is not a binary column (integer, bounds within
+    /// `[0, 1]`), a column is out of range, its columns and coefficients differ in length, or its
+    /// sides cross.
+    pub fn check(&self) -> Result<(), String> {
+        let n = self.lp.num_cols();
+        for (k, ind) in self.indicators.iter().enumerate() {
+            if ind.z >= n {
+                return Err(format!("indicator {k}: z = {} is not a column", ind.z));
+            }
+            let (lo, hi) = (self.lp.col_lower[ind.z], self.lp.col_upper[ind.z]);
+            if !self.lp.is_integer(ind.z) || lo < 0.0 || hi > 1.0 {
+                return Err(format!(
+                    "indicator {k}: z = {} is not binary (an integer column within [0, 1])",
+                    ind.z
+                ));
+            }
+            if ind.cols.len() != ind.vals.len() {
+                return Err(format!(
+                    "indicator {k}: columns and coefficients differ in length"
+                ));
+            }
+            if let Some(&j) = ind.cols.iter().find(|&&j| j >= n) {
+                return Err(format!("indicator {k}: column {j} is out of range"));
+            }
+            if ind.lo.is_nan() || ind.hi.is_nan() || ind.lo > ind.hi {
+                return Err(format!("indicator {k}: its sides cross"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The indicators as the search reads them: one **side** per finite side of an indicator's row,
+/// in flat arrays, each with the slack column and the row it was lowered to.
+#[derive(Debug)]
+pub struct Sides {
+    /// Columns of the model before the slacks were appended.
+    n: usize,
+    z: Vec<u32>,
+    active: Vec<bool>,
+    slack: Vec<u32>,
+    /// `true`: `a·x ≤ bound`; `false`: `a·x ≥ bound`.
+    upper: Vec<bool>,
+    bound: Vec<f64>,
+    /// The side's own terms (without the slack), `ptr[k]..ptr[k + 1]`.
+    ptr: Vec<usize>,
+    cols: Vec<u32>,
+    vals: Vec<f64>,
+    /// For each model column, the sides it switches or appears in: `watch_ptr[j]..watch_ptr[j+1]`.
+    watch_ptr: Vec<usize>,
+    watch: Vec<u32>,
+}
+
+impl Sides {
+    /// Sides in this set.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.z.len()
+    }
+
+    /// Whether the set has no side.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.z.is_empty()
+    }
+
+    /// Columns of the model the indicators are over (the slacks come after them).
+    #[must_use]
+    pub fn model_cols(&self) -> usize {
+        self.n
+    }
+
+    fn terms(&self, k: usize) -> (&[u32], &[f64]) {
+        let (a, b) = (self.ptr[k], self.ptr[k + 1]);
+        (&self.cols[a..b], &self.vals[a..b])
+    }
+
+    fn active_value(&self, k: usize) -> f64 {
+        if self.active[k] { 1.0 } else { 0.0 }
+    }
+
+    /// Whether `x` switches side `k` on: its `z` within `int_tol` of the active value.
+    fn switched_on(&self, k: usize, x: &[f64], int_tol: f64) -> bool {
+        (x[self.z[k] as usize] - self.active_value(k)).abs() <= int_tol
+    }
+
+    /// Whether `x` breaks side `k`'s row itself, beyond the feasibility tolerance on its side.
+    fn breaks(&self, k: usize, x: &[f64], feas_tol: f64) -> bool {
+        let (cols, vals) = self.terms(k);
+        let act: f64 = cols
+            .iter()
+            .zip(vals)
+            .map(|(&j, &a)| a * x[j as usize])
+            .sum();
+        let b = self.bound[k];
+        let tol = feas_tol * b.abs().max(1.0);
+        if self.upper[k] {
+            act > b + tol
+        } else {
+            act < b - tol
+        }
+    }
+
+    /// Whether every indicator holds at `x` (a point over the model's columns, or longer): each
+    /// side `x` switches on satisfies its row within the feasibility tolerance.
+    #[must_use]
+    pub fn hold(&self, x: &[f64], int_tol: f64, feas_tol: f64) -> bool {
+        (0..self.len()).all(|k| !self.switched_on(k, x, int_tol) || !self.breaks(k, x, feas_tol))
+    }
+
+    /// The first side `x` switches on and breaks, as `(z, open)`: `open` when the node's box
+    /// (`lower`, `upper` for `z`, read by `bounds_of`) has not fixed `z`, so a split on `z`
+    /// separates the point.
+    pub(crate) fn violation(
+        &self,
+        x: &[f64],
+        bounds_of: impl Fn(usize) -> (f64, f64),
+        int_tol: f64,
+        feas_tol: f64,
+    ) -> Option<(usize, bool)> {
+        (0..self.len())
+            .find(|&k| self.switched_on(k, x, int_tol) && self.breaks(k, x, feas_tol))
+            .map(|k| {
+                let z = self.z[k] as usize;
+                let (lo, hi) = bounds_of(z);
+                (z, lo < hi)
+            })
+    }
+
+    /// `x` over the model's own columns: the slacks dropped.
+    #[must_use]
+    pub fn strip(&self, x: &[f64]) -> Vec<f64> {
+        x[..self.n.min(x.len())].to_vec()
+    }
+}
+
+/// Lower `model`'s indicators into the model the racers search: every finite side of an
+/// indicator's row becomes a row with a slack column of its own (continuous, `[0, inf)`, cost 0),
+/// appended after the model's columns and rows. The model's own columns keep their indices.
+#[must_use]
+pub fn lower(model: &MipModel) -> (Lp, Sides) {
+    let lp = &model.lp;
+    let (n, m) = (lp.num_cols(), lp.num_rows());
+    let mut sides = Sides {
+        n,
+        z: Vec::new(),
+        active: Vec::new(),
+        slack: Vec::new(),
+        upper: Vec::new(),
+        bound: Vec::new(),
+        ptr: vec![0],
+        cols: Vec::new(),
+        vals: Vec::new(),
+        watch_ptr: Vec::new(),
+        watch: Vec::new(),
+    };
+    for ind in &model.indicators {
+        for (upper, bound) in [(false, ind.lo), (true, ind.hi)] {
+            if !bound.is_finite() {
+                continue;
+            }
+            let k = sides.z.len();
+            sides
+                .z
+                .push(u32::try_from(ind.z).expect("column index outgrew u32"));
+            sides.active.push(ind.active);
+            sides
+                .slack
+                .push(u32::try_from(n + k).expect("column index outgrew u32"));
+            sides.upper.push(upper);
+            sides.bound.push(bound);
+            for (&j, &a) in ind.cols.iter().zip(&ind.vals) {
+                if a != 0.0 {
+                    sides
+                        .cols
+                        .push(u32::try_from(j).expect("column index outgrew u32"));
+                    sides.vals.push(a);
+                }
+            }
+            sides.ptr.push(sides.cols.len());
+        }
+    }
+    let s = sides.len();
+
+    // The model's columns gain their entries in the side rows (row m + k), after their own.
+    let mut extra: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n];
+    for k in 0..s {
+        let (cols, vals) = sides.terms(k);
+        for (&j, &a) in cols.iter().zip(vals) {
+            extra[j as usize].push((m + k, a));
+        }
+    }
+    let mut ext = Lp {
+        name: lp.name.clone(),
+        sense: lp.sense,
+        obj: lp.obj.clone(),
+        obj_offset: lp.obj_offset,
+        col_ptr: Vec::with_capacity(n + s + 1),
+        row_idx: Vec::with_capacity(lp.nnz() + sides.cols.len() + s),
+        val: Vec::with_capacity(lp.nnz() + sides.cols.len() + s),
+        col_lower: lp.col_lower.clone(),
+        col_upper: lp.col_upper.clone(),
+        row_lower: lp.row_lower.clone(),
+        row_upper: lp.row_upper.clone(),
+        col_type: lp.col_type.clone(),
+        col_names: lp.col_names.clone(),
+        row_names: lp.row_names.clone(),
+    };
+    ext.col_ptr.push(0);
+    for (j, more) in extra.iter().enumerate() {
+        for k in lp.col_ptr[j]..lp.col_ptr[j + 1] {
+            ext.row_idx.push(lp.row_idx[k]);
+            ext.val.push(lp.val[k]);
+        }
+        for &(i, a) in more {
+            ext.row_idx.push(i);
+            ext.val.push(a);
+        }
+        ext.col_ptr.push(ext.row_idx.len());
+    }
+    let names = lp.col_names.len() == n;
+    let row_names = lp.row_names.len() == m;
+    for k in 0..s {
+        // `a·x − s ≤ hi` or `a·x + s ≥ lo`.
+        ext.row_idx.push(m + k);
+        ext.val.push(if sides.upper[k] { -1.0 } else { 1.0 });
+        ext.col_ptr.push(ext.row_idx.len());
+        ext.obj.push(0.0);
+        ext.col_lower.push(0.0);
+        ext.col_upper.push(f64::INFINITY);
+        if !ext.col_type.is_empty() {
+            ext.col_type.push(VarType::Continuous);
+        }
+        if names {
+            ext.col_names.push(format!("indicator_slack{k}"));
+        }
+        let (lo, hi) = if sides.upper[k] {
+            (f64::NEG_INFINITY, sides.bound[k])
+        } else {
+            (sides.bound[k], f64::INFINITY)
+        };
+        ext.row_lower.push(lo);
+        ext.row_upper.push(hi);
+        if row_names {
+            ext.row_names.push(format!("indicator{k}"));
+        }
+    }
+
+    // Each model column's sides: the ones it switches, then the ones it appears in.
+    let mut watched: Vec<Vec<u32>> = vec![Vec::new(); n];
+    for k in 0..s {
+        let k32 = u32::try_from(k).expect("side index outgrew u32");
+        watched[sides.z[k] as usize].push(k32);
+        let (cols, _) = sides.terms(k);
+        for &j in cols {
+            let list = &mut watched[j as usize];
+            if list.last() != Some(&k32) {
+                list.push(k32);
+            }
+        }
+    }
+    sides.watch_ptr.push(0);
+    for list in &watched {
+        sides.watch.extend_from_slice(list);
+        sides.watch_ptr.push(sides.watch.len());
+    }
+    (ext, sides)
+}
+
+/// Indicators as a constraint kind ([`Propagate`]): a changed column queues the sides it switches
+/// or appears in, and each queued side is propagated.
+///
+/// * A side whose `z` the box fixes at its active value gets its slack fixed at `0`. This is what
+///   makes the side a row: it is never skipped, and it spends none of the work budget.
+/// * A side whose `z` is not fixed, whose row the box cannot meet with a zero slack — its minimum
+///   activity above an upper side, or its maximum below a lower one, beyond the feasibility
+///   tolerance on the side — gets `z` fixed at its other value. This reads the row's activity and
+///   is charged to the work budget, and skipped once it is spent.
+#[derive(Debug)]
+pub struct IndicatorKind<'r> {
+    sides: &'r Sides,
+    queue: Vec<u32>,
+    head: usize,
+    queued: Vec<bool>,
+    /// How far into the box's change log this kind has read, and under which load.
+    seen: usize,
+    generation: u64,
+    /// Slacks fixed at zero and switches fixed off, over the kind's life.
+    pub fixings: u64,
+}
+
+impl<'r> IndicatorKind<'r> {
+    /// The kind over `sides`.
+    #[must_use]
+    pub fn new(sides: &'r Sides) -> Self {
+        IndicatorKind {
+            sides,
+            queue: Vec::with_capacity(sides.len()),
+            head: 0,
+            queued: vec![false; sides.len()],
+            seen: 0,
+            generation: u64::MAX,
+            fixings: 0,
+        }
+    }
+
+    /// Queue every side (the root, where nothing has changed yet).
+    pub fn seed_all(&mut self) {
+        for k in 0..self.sides.len() {
+            self.enqueue(k);
+        }
+    }
+
+    fn enqueue(&mut self, k: usize) {
+        if !self.queued[k] {
+            self.queued[k] = true;
+            self.queue
+                .push(u32::try_from(k).expect("side index outgrew u32"));
+        }
+    }
+
+    /// Queue the sides of every model column the box logged since this kind last read it.
+    fn take_changes(&mut self, nb: &NodeBox) {
+        if self.generation != nb.generation() {
+            self.generation = nb.generation();
+            self.seen = 0;
+        }
+        let changed = nb.changed();
+        while self.seen < changed.len() {
+            let j = changed[self.seen] as usize;
+            self.seen += 1;
+            if j < self.sides.n {
+                for w in self.sides.watch_ptr[j]..self.sides.watch_ptr[j + 1] {
+                    let k = self.sides.watch[w] as usize;
+                    if !self.queued[k] {
+                        self.queued[k] = true;
+                        self.queue.push(self.sides.watch[w]);
+                    }
+                }
+            }
+        }
+    }
+
+    fn clear_queue(&mut self) {
+        for &k in &self.queue[self.head..] {
+            self.queued[k as usize] = false;
+        }
+        self.queue.clear();
+        self.head = 0;
+    }
+
+    fn side(
+        &mut self,
+        k: usize,
+        nb: &mut NodeBox,
+        tol: Tolerances,
+        work: &mut u64,
+    ) -> Result<(), Infeasible> {
+        let sides = self.sides;
+        let z = sides.z[k] as usize;
+        let on = sides.active_value(k);
+        let (lo, hi) = (nb.lower()[z], nb.upper()[z]);
+        if lo == on && hi == on {
+            let s = sides.slack[k] as usize;
+            if nb.upper()[s] > 0.0 && nb.tighten(s, 0.0, 0.0, tol)? {
+                self.fixings += 1;
+            }
+            return Ok(());
+        }
+        if lo == hi || *work == 0 {
+            // Fixed at its other value (the side imposes nothing), or out of budget.
+            return Ok(());
+        }
+        let (cols, vals) = sides.terms(k);
+        *work = work.saturating_sub(cols.len() as u64);
+        let act = activity(nb, cols, vals);
+        let b = sides.bound[k];
+        let side_tol = tol.feas * b.abs().max(1.0);
+        let cannot = if sides.upper[k] {
+            act.min() > b + side_tol
+        } else {
+            act.max() < b - side_tol
+        };
+        if cannot {
+            let off = 1.0 - on;
+            if nb.tighten(z, off, off, tol)? {
+                self.fixings += 1;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Propagate for IndicatorKind<'_> {
+    fn propagate(
+        &mut self,
+        _lp: &Lp,
+        nb: &mut NodeBox,
+        tol: Tolerances,
+        work: &mut u64,
+    ) -> Result<(), Infeasible> {
+        self.take_changes(nb);
+        while self.head < self.queue.len() {
+            let k = self.queue[self.head] as usize;
+            self.head += 1;
+            self.queued[k] = false;
+            if let Err(e) = self.side(k, nb, tol, work) {
+                self.clear_queue();
+                return Err(e);
+            }
+            self.take_changes(nb);
+        }
+        self.clear_queue();
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use einheit_lp::{LpBuilder, Sense};
+
+    /// `b` binary, `x ≥ 0` free above, one row `x ≤ 10`, and `b = 1 ⇒ 2 ≤ x ≤ 5`.
+    fn model() -> MipModel {
+        let mut builder = LpBuilder::new();
+        builder.sense(Sense::Maximize);
+        let b = builder.add_var("b", 1.0, 0.0, 1.0);
+        let x = builder.add_var("x", 1.0, 0.0, f64::INFINITY);
+        builder.add_constraint("cap", &[(x, 1.0)], f64::NEG_INFINITY, 10.0);
+        let _ = b;
+        let mut lp = builder.build().unwrap();
+        lp.col_type = vec![VarType::Binary, VarType::Continuous];
+        MipModel {
+            lp,
+            indicators: vec![Indicator {
+                z: 0,
+                active: true,
+                cols: vec![1],
+                vals: vec![1.0],
+                lo: 2.0,
+                hi: 5.0,
+            }],
+        }
+    }
+
+    fn tol() -> Tolerances {
+        Tolerances {
+            feas: 1e-6,
+            int: 1e-6,
+        }
+    }
+
+    #[test]
+    fn every_finite_side_gets_a_slack_column_and_a_row() {
+        let (ext, sides) = lower(&model());
+        assert_eq!((ext.num_cols(), ext.num_rows()), (4, 3));
+        assert_eq!(sides.len(), 2);
+        // The model's columns keep their indices and their own rows; the slacks follow them.
+        assert_eq!(&ext.col_lower[2..], &[0.0, 0.0]);
+        assert_eq!(&ext.col_upper[2..], &[f64::INFINITY, f64::INFINITY]);
+        assert!(!ext.is_integer(2) && !ext.is_integer(3));
+        // x + s0 ≥ 2 and x − s1 ≤ 5.
+        assert_eq!(&ext.row_lower[1..], &[2.0, f64::NEG_INFINITY]);
+        assert_eq!(&ext.row_upper[1..], &[f64::INFINITY, 5.0]);
+        let col = |j: usize| {
+            (ext.col_ptr[j]..ext.col_ptr[j + 1])
+                .map(|k| (ext.row_idx[k], ext.val[k]))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(col(1), vec![(0, 1.0), (1, 1.0), (2, 1.0)]);
+        assert_eq!(col(2), vec![(1, 1.0)]);
+        assert_eq!(col(3), vec![(2, -1.0)]);
+        // A point is carried back by dropping the slacks.
+        assert_eq!(sides.strip(&[1.0, 7.0, 0.0, 2.0]), vec![1.0, 7.0]);
+    }
+
+    #[test]
+    fn an_indicator_holds_where_its_switch_is_off_or_its_row_is_met() {
+        let (_, sides) = lower(&model());
+        assert!(sides.hold(&[1.0, 4.0], 1e-6, 1e-6));
+        assert!(sides.hold(&[0.0, 9.0], 1e-6, 1e-6));
+        assert!(!sides.hold(&[1.0, 9.0], 1e-6, 1e-6));
+        assert!(!sides.hold(&[1.0, 1.0], 1e-6, 1e-6));
+        let open = |_: usize| (0.0, 1.0);
+        let fixed = |_: usize| (1.0, 1.0);
+        assert_eq!(
+            sides.violation(&[1.0, 9.0], open, 1e-6, 1e-6),
+            Some((0, true))
+        );
+        assert_eq!(
+            sides.violation(&[1.0, 9.0], fixed, 1e-6, 1e-6),
+            Some((0, false))
+        );
+        assert_eq!(sides.violation(&[0.0, 9.0], open, 1e-6, 1e-6), None);
+    }
+
+    #[test]
+    fn a_switch_fixed_on_zeroes_the_slacks() {
+        let (ext, sides) = lower(&model());
+        let mut nb = NodeBox::new(&ext);
+        let mut kind = IndicatorKind::new(&sides);
+        nb.load(&[(0, 1.0, 1.0)]);
+        nb.touch(0);
+        let mut work = 0; // the slack is fixed with no budget left
+        kind.propagate(&ext, &mut nb, tol(), &mut work).unwrap();
+        assert_eq!((nb.upper()[2], nb.upper()[3]), (0.0, 0.0));
+        assert_eq!(kind.fixings, 2);
+    }
+
+    #[test]
+    fn a_row_the_box_cannot_meet_switches_the_indicator_off() {
+        let (ext, sides) = lower(&model());
+        let mut nb = NodeBox::new(&ext);
+        let mut kind = IndicatorKind::new(&sides);
+        // x ≥ 6 in this box: x ≤ 5 cannot hold, so b = 0.
+        nb.load(&[(1, 6.0, 10.0)]);
+        nb.touch(1);
+        let mut work = 100;
+        kind.propagate(&ext, &mut nb, tol(), &mut work).unwrap();
+        assert_eq!((nb.lower()[0], nb.upper()[0]), (0.0, 0.0));
+        // Out of budget, it is left to branching.
+        let mut nb = NodeBox::new(&ext);
+        nb.load(&[(1, 6.0, 10.0)]);
+        nb.touch(1);
+        let mut work = 0;
+        IndicatorKind::new(&sides)
+            .propagate(&ext, &mut nb, tol(), &mut work)
+            .unwrap();
+        assert_eq!(nb.upper()[0], 1.0);
+    }
+}

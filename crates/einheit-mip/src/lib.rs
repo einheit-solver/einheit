@@ -32,6 +32,7 @@ pub mod driver;
 mod fabric;
 pub mod fp;
 pub mod incumbent;
+pub mod indicator;
 pub mod level2;
 mod memory;
 pub mod parity;
@@ -48,7 +49,11 @@ pub use brancher::{
     PseudocostTable, RacerTable, Reliability,
 };
 pub use cores::physical_cores;
-pub use driver::{solve_mip, solve_mip_reported, solve_mip_with, solve_node, solve_node_on};
+pub use driver::{
+    solve_mip, solve_mip_reported, solve_mip_with, solve_model, solve_model_with, solve_node,
+    solve_node_on,
+};
+pub use indicator::{Indicator, MipModel};
 pub use plugin::{BrancherFactory, PrimalHeuristic};
 pub use prune::PruneRule;
 pub use reporter::{Familiar, Fancy, Reporter, ReporterObserver, SearchEvent, Silent};
@@ -197,8 +202,9 @@ pub struct MipOptions {
     /// work on the reduced model. A candidate incumbent is postsolved through the reduction log
     /// and verified on the original model; one that fails is rejected and counted
     /// ([`MipSolution::postsolve_rejects`]), never installed, and a node whose point it was is
-    /// left unresolved, so no proof is claimed past it. Default **off** until the MILP gate
-    /// decides.
+    /// left unresolved, so no proof is claimed past it. Not applied to a model with indicators
+    /// ([`solve_model`]), whose slack columns the MIP mode could substitute away. Default **off**
+    /// until the MILP gate decides.
     pub presolve: bool,
     /// Before the search, prove the model infeasible from its equations modulo 2 when they
     /// contradict each other ([`parity`]): Gaussian elimination over GF(2) on the congruences of
@@ -324,6 +330,10 @@ pub struct MipSolution {
     pub prop_tightenings: u64,
     /// Nodes pruned by propagation without an LP solve (counted in [`nodes`](Self::nodes)).
     pub prop_prunes: u64,
+    /// Integral node points split on an indicator's column because they broke its row
+    /// ([`solve_model`]): the non-vacuity observable of indicator branching. Always zero on a
+    /// model without indicators.
+    pub indicator_branches: u64,
     /// Incumbents installed by a primal **heuristic** (the feasibility pump today) rather than a
     /// node LP — the non-vacuity observable for; `0` on a heuristics-off run.
     pub heur_incumbents: u64,
@@ -400,4 +410,8 @@ pub struct MipSolution {
     /// What probing ([`MipOptions::probing`]) did; [`probing::ProbeReport::OFF`] when it did not
     /// run.
     pub probing: probing::ProbeReport,
+    /// Candidate incumbents that held on the searched model but broke an indicator
+    /// ([`solve_model`]): proposed by a heuristic, which does not know the indicators, and never
+    /// installed. Always zero on a model without indicators.
+    pub indicator_rejects: u64,
 }

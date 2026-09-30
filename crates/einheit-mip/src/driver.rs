@@ -17,6 +17,7 @@ use crate::dive;
 use crate::fabric::{Donated, Halt, Postsolve, Shared};
 use crate::fp;
 use crate::incumbent::{self, Incumbent};
+use crate::indicator::{self, MipModel, Sides};
 use crate::memory::{MemoryWatch, Pressure};
 use crate::parity::{self, ParityOutcome, ParityReport};
 use crate::probing::{self, ProbeReport};
@@ -72,6 +73,71 @@ pub fn solve_mip_reported<Br: Brancher, R: Reporter>(
         MemoryWatch::for_process(opts.memory_limit),
         start,
     )
+}
+
+/// Solve `model` — a MIP with indicator constraints ([`crate::indicator`]) — with most-fractional
+/// branching. Without indicators it is [`solve_mip`] on `model.lp`, the same search.
+///
+/// # Panics
+/// When an indicator is malformed ([`MipModel::check`]).
+#[must_use]
+pub fn solve_model(model: &MipModel, opts: &MipOptions) -> MipSolution {
+    solve_model_with(model, opts, MostFractional)
+}
+
+/// [`solve_model`] with a caller-chosen [`Brancher`].
+///
+/// The racers search `model.lp` with a slack column and a row appended per indicator side
+/// ([`indicator::lower`]); every incumbent is carried back to `model.lp`'s columns and checked
+/// against the indicators before it counts. The parity check ([`MipOptions::parity`]) reads the
+/// model the racers search, where every indicator row carries a continuous slack and so takes no
+/// part. Neither [`MipOptions::presolve`] nor [`MipOptions::probing`] is applied. An unbounded root
+/// relaxation proves nothing here — the indicators it leaves out can bound every point — so that
+/// search reports [`MipStatus::Unknown`].
+///
+/// # Panics
+/// When an indicator is malformed ([`MipModel::check`]).
+#[must_use]
+pub fn solve_model_with<Br: Brancher>(
+    model: &MipModel,
+    opts: &MipOptions,
+    brancher: Br,
+) -> MipSolution {
+    if model.indicators.is_empty() {
+        return solve_mip_with(&model.lp, opts, brancher);
+    }
+    if let Err(why) = model.check() {
+        panic!("a malformed indicator: {why}");
+    }
+    let start = Instant::now();
+    let (searched, sides) = indicator::lower(model);
+    let memory = MemoryWatch::for_process(opts.memory_limit);
+    let parity = if opts.parity {
+        parity::check(&searched, opts.feas_tol)
+    } else {
+        ParityReport::OFF
+    };
+    let mut sol = if parity.outcome == ParityOutcome::Infeasible {
+        // The unconditional equations contradict each other modulo 2: no integer point exists.
+        let shared = Shared::new_at(&model.lp, None, opts, 1.0, 1, memory, start);
+        finish(
+            shared,
+            Outcome::at_root(MipStatus::Infeasible, f64::INFINITY),
+        )
+    } else {
+        race_on_indicators(
+            &searched,
+            &model.lp,
+            &sides,
+            opts,
+            brancher,
+            &mut Silent,
+            memory,
+            start,
+        )
+    };
+    sol.parity = parity;
+    sol
 }
 
 /// The search behind every entry point, with its memory watch passed in (tests pass one with a
@@ -150,6 +216,32 @@ fn race_model<Br: Brancher, R: Reporter>(
     sol
 }
 
+/// A search of `orig` with indicators `sides`, whose racers search `searched`: `orig` with the
+/// indicators' slacks and rows appended.
+#[allow(clippy::too_many_arguments)]
+fn race_on_indicators<Br: Brancher, R: Reporter>(
+    searched: &Lp,
+    orig: &Lp,
+    sides: &Sides,
+    opts: &MipOptions,
+    brancher: Br,
+    rep: &mut R,
+    memory: MemoryWatch,
+    start: Instant,
+) -> MipSolution {
+    race_shared(
+        searched,
+        orig,
+        None,
+        Some(sides),
+        opts,
+        brancher,
+        rep,
+        memory,
+        start,
+    )
+}
+
 /// A search of `orig` whose racers search `lp`: `orig` itself when `post` is `None`, else a
 /// presolved model that `post` maps back to `orig`. Its clock counts from `start`.
 #[allow(clippy::too_many_arguments)]
@@ -191,6 +283,24 @@ fn race_on<Br: Brancher, R: Reporter>(
     } else {
         lp
     };
+    let mut sol = race_shared(lp, orig, post, None, opts, brancher, rep, memory, start);
+    sol.probing = probe;
+    sol
+}
+
+/// [`race_on`], with the indicators when the model has any.
+#[allow(clippy::too_many_arguments)]
+fn race_shared<Br: Brancher, R: Reporter>(
+    lp: &Lp,
+    orig: &Lp,
+    post: Option<Postsolve<'_>>,
+    sides: Option<&Sides>,
+    opts: &MipOptions,
+    brancher: Br,
+    rep: &mut R,
+    memory: MemoryWatch,
+    start: Instant,
+) -> MipSolution {
     let dir = match lp.sense {
         Sense::Minimize => 1.0,
         Sense::Maximize => -1.0,
@@ -211,6 +321,10 @@ fn race_on<Br: Brancher, R: Reporter>(
         Vec::new()
     };
     let shared = Shared::new_at(orig, post, opts, dir, racers, memory, start);
+    let shared = match sides {
+        Some(sides) => shared.with_indicators(sides),
+        None => shared,
+    };
     let outcomes = if forks.is_empty() {
         vec![Racer::new(lp, opts, &shared, 0, brancher, rep).run()]
     } else {
@@ -244,9 +358,7 @@ fn race_on<Br: Brancher, R: Reporter>(
         })
     };
     let outcome = merge(&shared, outcomes);
-    let mut sol = finish(shared, outcome);
-    sol.probing = probe;
-    sol
+    finish(shared, outcome)
 }
 
 /// Solve one node LP: a dual warm start from `warm`, and, when that start fails numerically
@@ -398,6 +510,8 @@ struct RacerStats {
     prop_tightenings: u64,
     /// Nodes propagation pruned without an LP solve.
     prop_prunes: u64,
+    /// Integral points split on an indicator's column ([`Branching::Indicator`]).
+    indicator_branches: u64,
     /// Child LPs the brancher solved to decide branchings (strong branching), and their simplex
     /// iterations — the latter also counted in `lp_iters`.
     sb_probes: u64,
@@ -585,6 +699,7 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
         o.stats.node_retries += h.stats.node_retries;
         o.stats.prop_tightenings += h.stats.prop_tightenings;
         o.stats.prop_prunes += h.stats.prop_prunes;
+        o.stats.indicator_branches += h.stats.indicator_branches;
         o.stats.sb_probes += h.stats.sb_probes;
         o.stats.sb_iters += h.stats.sb_iters;
         o.stats.sb_budget_skips += h.stats.sb_budget_skips;
@@ -676,6 +791,7 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> MipSolution {
         prop_root_tightenings: o.root.prop_tightenings,
         prop_tightenings: o.stats.prop_tightenings,
         prop_prunes: o.stats.prop_prunes,
+        indicator_branches: o.stats.indicator_branches,
         heur_incumbents: o.stats.heur_incumbents,
         fp_pumps: o.stats.fp_pumps,
         dive_solves: o.stats.dive_solves,
@@ -704,6 +820,7 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> MipSolution {
         postsolve_rejects: shared.postsolve_rejects(),
         parity: ParityReport::OFF,
         probing: ProbeReport::OFF,
+        indicator_rejects: shared.indicator_rejects(),
     }
     .reported(pump, o.frontier);
     if o.status == MipStatus::Stopped && o.stopped_by.is_some() {
@@ -920,7 +1037,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         // Root propagation tightens the model's own bounds before the root LP: the root LP, the
         // cut loop and the tree all solve the tightened model, which holds every
         // integer-feasible point of the original.
-        let tightened = if self.opts.propagation {
+        let tightened = if self.propagates() {
             match self.propagate_root() {
                 Ok(t) => t,
                 Err(Infeasible) => return self.outcome(MipStatus::Infeasible, f64::INFINITY),
@@ -996,7 +1113,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     /// tightened.
     fn propagate_root(&mut self) -> Result<Option<Lp>, Infeasible> {
         let rows = RowView::new(self.lp);
-        let mut prop = Propagator::new(self.lp, &rows);
+        let mut prop = self.propagator(self.lp, &rows);
         prop.load(&[]);
         prop.seed_all_rows();
         let work = prop_work(ROOT_PROP_PASSES, rows.nnz());
@@ -1013,6 +1130,26 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         }
         self.trail.clear();
         Ok(Some(model))
+    }
+
+    /// Whether nodes are propagated: node propagation is on, or the model has indicators, whose
+    /// slacks only propagation fixes ([`crate::indicator`]).
+    #[inline]
+    fn propagates(&self) -> bool {
+        self.opts.propagation || self.shared.sides().is_some()
+    }
+
+    /// A propagator over `model`'s rows `rows`, with the model's indicators when it has any; the
+    /// linear rows propagate only when node propagation is on.
+    fn propagator<'r>(&self, model: &Lp, rows: &'r RowView) -> Propagator<'r>
+    where
+        'a: 'r,
+    {
+        let prop = Propagator::new(model, rows);
+        match self.shared.sides() {
+            Some(sides) => prop.with_indicators(sides, self.opts.propagation),
+            None => prop,
+        }
     }
 
     /// The tolerances propagation reads: the ones incumbents are verified with.
@@ -1230,7 +1367,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             let mut trail = std::mem::take(&mut self.trail);
             self.tree.trail_into(id, &mut trail);
             let own_from = trail.len();
-            if self.opts.propagation && self.propagate_node(id, &mut trail).is_err() {
+            if self.propagates() && self.propagate_node(id, &mut trail).is_err() {
                 // A row proves the node's box empty: pruned without an LP solve.
                 self.stats.prop_prunes += 1;
                 self.count_node();
@@ -1303,17 +1440,20 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                     };
                     // Pseudocost learning signal: credit the realized LP-bound rise of
                     // this branch to its column/side. A no-op (inlined away) for stateless
-                    // branchers like the most-fractional carry.
-                    self.brancher.observe(
-                        ncol as usize,
-                        if nstep.up {
-                            BranchDir::Up
-                        } else {
-                            BranchDir::Down
-                        },
-                        f64::from(nstep.frac_dist),
-                        (self.key(sol.objective) - nbound).max(0.0),
-                    );
+                    // branchers like the most-fractional carry. A step that moved no rounding
+                    // distance — an indicator's split of an integral column — teaches nothing.
+                    if nstep.frac_dist > 0.0 {
+                        self.brancher.observe(
+                            ncol as usize,
+                            if nstep.up {
+                                BranchDir::Up
+                            } else {
+                                BranchDir::Down
+                            },
+                            f64::from(nstep.frac_dist),
+                            (self.key(sol.objective) - nbound).max(0.0),
+                        );
+                    }
                     if let Some(stop) =
                         self.process_solved(Some(id), depth, &trail, &sol, &trail[own_from..])
                     {
@@ -1362,9 +1502,10 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         let rows = shared.row_view(relax);
         let tol = self.tolerances();
         let col = self.tree.node(id).col as usize;
-        let prop = self
-            .prop
-            .get_or_insert_with(|| Propagator::new(relax, rows));
+        if self.prop.is_none() {
+            self.prop = Some(self.propagator(relax, rows));
+        }
+        let prop = self.prop.as_mut().expect("the propagator was just made");
         prop.load(trail);
         prop.seed_column(col);
         prop.propagate(relax, tol, prop_work(NODE_PROP_PASSES, rows.nnz()))?;
@@ -1478,9 +1619,36 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             self.stats.lp_iters += node.probe_iters;
             branching
         };
+        // An integral point that switches on an indicator whose row it breaks is split on that
+        // indicator's column while the node leaves it open; one it cannot split falls to the
+        // verification below, which carries the point to the original model and leaves the node
+        // unresolved when it fails there.
+        let branching = match (branching, self.shared.sides()) {
+            (Branching::Integral, Some(sides)) => {
+                let relax = self.relax();
+                let bounds_of = |j: usize| {
+                    trail
+                        .iter()
+                        .rev()
+                        .find(|t| t.0 == j)
+                        .map_or((relax.col_lower[j], relax.col_upper[j]), |t| (t.1, t.2))
+                };
+                match sides.violation(&sol.x, bounds_of, self.opts.int_tol, self.opts.feas_tol) {
+                    Some((z, true)) => {
+                        self.stats.indicator_branches += 1;
+                        Branching::Indicator { col: z }
+                    }
+                    _ => Branching::Integral,
+                }
+            }
+            (branching, _) => branching,
+        };
+        let learn = !matches!(branching, Branching::Indicator { .. });
         let (col, val, keep) = match branching {
             Branching::On { col, val } => (col, val, None),
             Branching::OneSide { col, val, keep } => (col, val, Some(keep)),
+            // Split the binary column at 0 and 1.
+            Branching::Indicator { col } => (col, 0.5, None),
             // Both children of a column are empty: nothing better than the incumbent lies here.
             Branching::Prune => return None,
             Branching::Integral => {
@@ -1539,14 +1707,15 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         // Plunge toward the rounding side of the fractional value (warm-start locality).
         let down_first = val - fl < 0.5;
 
-        // The branch signals for pseudocost learning: rounding distance each side moves.
+        // The branch signals for pseudocost learning: rounding distance each side moves; none for
+        // an indicator's split.
         let down_step = BranchStep {
             up: false,
-            frac_dist: (val - fl) as f32,
+            frac_dist: if learn { (val - fl) as f32 } else { 0.0 },
         };
         let up_step = BranchStep {
             up: true,
-            frac_dist: (ce - val) as f32,
+            frac_dist: if learn { (ce - val) as f32 } else { 0.0 },
         };
         // One packed copy of the parent's basis, shared by both children (each reads it once,
         // when it is picked up) — or none once memory is tight: the children then warm-start
@@ -1752,6 +1921,12 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     /// runs to its proof; the ray-without-integer-points class can branch unboundedly there —
     /// the benchmark reality always carries a `time_limit`.)
     fn resolve_unbounded_root(mut self) -> Outcome {
+        if self.shared.sides().is_some() {
+            // The relaxation leaves out every undecided indicator, and deciding them can bound
+            // every point: an unbounded relaxation proves nothing, and the probe below would
+            // claim it did.
+            return self.outcome(MipStatus::Unknown, f64::NEG_INFINITY);
+        }
         let mut feas = self.lp.clone();
         feas.obj.iter_mut().for_each(|c| *c = 0.0);
         feas.obj_offset = 0.0;

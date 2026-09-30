@@ -16,7 +16,7 @@ use einheit_form::{
     flatten, flatten_enforcing, flatten_with,
 };
 use einheit_lp::{Sense, VarType};
-use einheit_mip::{MipOptions, MipStatus, solve_mip};
+use einheit_mip::{MipOptions, MipStatus, solve_model};
 
 fn fixture_dirs() -> Vec<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
@@ -299,18 +299,8 @@ fn every_fixture_solves_to_its_independent_optimum() {
             .expect("flattens")
             .flat;
         let optimum = expect.optimum;
-        if !flat.indicators.is_empty() {
-            // einheit-mip does not enforce indicators: the model must be refused, not solved
-            // without them. The frontend's exact solver checked this optimum.
-            assert!(
-                matches!(flat.to_lp("fixture"), Err(ToLpError::Indicators(_))),
-                "{}",
-                dir.display()
-            );
-            continue;
-        }
-        let lp = flat.to_lp("fixture").expect("builds");
-        let solution = solve_mip(&lp, &MipOptions::default());
+        let model = flat.to_model("fixture").expect("builds");
+        let solution = solve_model(&model, &MipOptions::default());
         let name = dir.display();
         assert_eq!(solution.status, MipStatus::Optimal, "{name}");
         assert!(
@@ -534,15 +524,30 @@ fn a_consumer_that_enforces_no_indicator_refuses_the_native_formulation() {
 }
 
 #[test]
-fn the_command_line_refuses_a_flat_file_with_indicators() {
+fn the_command_line_solves_a_flat_file_with_indicators() {
     let output = Command::new(env!("CARGO_BIN_EXE_einheit-form"))
         .arg("solve-flat")
         .arg(dir_named("implication-native").join("flat.efl"))
         .output()
         .expect("runs");
-    assert!(!output.status.success(), "{output:?}");
-    let stderr = String::from_utf8(output.stderr).expect("utf-8");
-    assert!(stderr.contains("indicator constraints"), "{stderr}");
+    assert!(output.status.success(), "{output:?}");
+    let stdout = String::from_utf8(output.stdout).expect("utf-8");
+    assert!(stdout.contains("\"status\": \"optimal\""), "{stdout}");
+    assert!(stdout.contains("\"objective\": 6.0"), "{stdout}");
+}
+
+#[test]
+fn an_lp_holds_no_indicator() {
+    // An `Lp` (and MPS written from one) has nowhere to put an indicator: it is refused, never
+    // dropped.
+    let (model, data) = load(&dir_named("implication-native"));
+    let flat = flatten_enforcing(&model, &data, &Selection::new(), &["indicator"])
+        .expect("flattens")
+        .flat;
+    assert!(matches!(
+        flat.to_lp("fixture"),
+        Err(ToLpError::Indicators(2))
+    ));
 }
 
 #[test]

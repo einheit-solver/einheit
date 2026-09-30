@@ -132,6 +132,11 @@ pub enum Branching {
     },
     /// Neither child of some column holds a point better than the incumbent: the node is done.
     Prune,
+    /// The LP point is integral, but it switches on an indicator whose row it breaks, and the
+    /// node has not fixed that indicator's binary column `col` ([`crate::indicator`]): split
+    /// `col` at `0` and `1`. The search decides this, never a brancher; it is kept out of the
+    /// pseudocosts and out of strong branching, since `col` was not fractional.
+    Indicator { col: usize },
 }
 
 /// Forwarding impl so a caller can lend its brancher to the solve and inspect the learned state

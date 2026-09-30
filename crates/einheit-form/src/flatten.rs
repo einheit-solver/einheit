@@ -37,6 +37,7 @@ use std::fmt;
 use std::rc::Rc;
 
 use einheit_lp::{BuildError, Lp, LpBuilder, Sense, VarType};
+use einheit_mip::{Indicator as MipIndicator, MipModel};
 
 use crate::data::{Data, Elem, Entry};
 use crate::ir::{Atom, Attr, Kind, Model};
@@ -129,7 +130,8 @@ pub struct Indicator {
 pub enum ToLpError {
     /// The builder refused the model (a crossed variable box, say).
     Build(BuildError),
-    /// The model states indicators, which an [`Lp`] cannot hold and einheit-mip does not enforce.
+    /// The model states indicators, which an [`Lp`] cannot hold ([`FlatModel::to_model`] carries
+    /// them).
     Indicators(usize),
 }
 
@@ -139,7 +141,7 @@ impl fmt::Display for ToLpError {
             ToLpError::Build(e) => write!(f, "{e}"),
             ToLpError::Indicators(n) => write!(
                 f,
-                "the model states {n} indicator constraints, which einheit-mip does not enforce"
+                "the model states {n} indicator constraints, which an LP cannot hold"
             ),
         }
     }
@@ -169,11 +171,39 @@ impl FlatModel {
     ///
     /// # Errors
     /// [`ToLpError::Build`] when a declared variable box is crossed (`lb > ub`), and
-    /// [`ToLpError::Indicators`] when the model states an indicator, which an [`Lp`] cannot hold.
+    /// [`ToLpError::Indicators`] when the model states an indicator, which an [`Lp`] cannot hold
+    /// ([`to_model`](Self::to_model) carries them).
     pub fn to_lp(&self, name: &str) -> Result<Lp, ToLpError> {
         if !self.indicators.is_empty() {
             return Err(ToLpError::Indicators(self.indicators.len()));
         }
+        self.rows_lp(name).map_err(ToLpError::Build)
+    }
+
+    /// The flat model as an einheit-mip [`MipModel`]: the rows as an [`Lp`], with integrality, and
+    /// the indicators over its columns, which einheit-mip enforces ([`einheit_mip::solve_model`]).
+    ///
+    /// # Errors
+    /// [`BuildError`] when a declared variable box is crossed (`lb > ub`).
+    pub fn to_model(&self, name: &str) -> Result<MipModel, BuildError> {
+        let lp = self.rows_lp(name)?;
+        let indicators = self
+            .indicators
+            .iter()
+            .map(|i| MipIndicator {
+                z: i.column as usize,
+                active: i.active,
+                cols: i.row.coeffs.iter().map(|&(c, _)| c as usize).collect(),
+                vals: i.row.coeffs.iter().map(|&(_, v)| v).collect(),
+                lo: i.row.lo,
+                hi: i.row.hi,
+            })
+            .collect();
+        Ok(MipModel { lp, indicators })
+    }
+
+    /// The rows, objective and integrality as an [`Lp`], the indicators left out.
+    fn rows_lp(&self, name: &str) -> Result<Lp, BuildError> {
         let mut builder = LpBuilder::new().named(name);
         builder.sense(self.sense).objective_offset(self.offset);
         let mut objective = vec![0.0; self.columns.len()];
@@ -192,7 +222,7 @@ impl FlatModel {
             coeffs.extend(row.coeffs.iter().map(|&(col, v)| (refs[col as usize], v)));
             builder.add_constraint(row.name.clone(), &coeffs, row.lo, row.hi);
         }
-        let mut lp = builder.build().map_err(ToLpError::Build)?;
+        let mut lp = builder.build()?;
         lp.col_type = self.columns.iter().map(|c| c.vtype).collect();
         Ok(lp)
     }
