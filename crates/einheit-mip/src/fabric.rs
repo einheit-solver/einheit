@@ -153,7 +153,8 @@ pub(crate) struct Shared<'a> {
 
 impl<'a> Shared<'a> {
     /// The shared state of a search of `orig`, whose racers search the model `post` maps back to
-    /// `orig` (or `orig` itself when `post` is `None`).
+    /// `orig` (or `orig` itself when `post` is `None`), with its clock starting now.
+    #[cfg(test)]
     pub(crate) fn new(
         orig: &'a Lp,
         post: Option<Postsolve<'a>>,
@@ -162,13 +163,27 @@ impl<'a> Shared<'a> {
         racers: usize,
         memory: MemoryWatch,
     ) -> Self {
+        Self::new_at(orig, post, opts, dir, racers, memory, Instant::now())
+    }
+
+    /// [`Shared::new`] with the clock counting from `start`: the instant the solve began, before
+    /// any presolve, so [`Self::elapsed`] and the time limit cover the whole solve.
+    pub(crate) fn new_at(
+        orig: &'a Lp,
+        post: Option<Postsolve<'a>>,
+        opts: &'a MipOptions,
+        dir: f64,
+        racers: usize,
+        memory: MemoryWatch,
+        start: Instant,
+    ) -> Self {
         Shared {
             orig,
             post,
             postsolve_rejects: AtomicU64::new(0),
             opts,
             dir,
-            start: Instant::now(),
+            start,
             inc_key: AtomicU64::new(f64::INFINITY.to_bits()),
             incumbent: Mutex::new(None),
             nodes: AtomicU64::new(0),

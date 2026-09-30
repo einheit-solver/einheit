@@ -58,28 +58,34 @@ pub fn solve_mip_reported<Br: Brancher, R: Reporter>(
     brancher: Br,
     rep: &mut R,
 ) -> MipSolution {
+    // The solve clock starts here, before the MIP-mode presolve, so `wall_secs` and the time
+    // limit cover every stage of the solve, as the field's own clocks do.
+    let start = Instant::now();
     race(
         lp,
         opts,
         brancher,
         rep,
         MemoryWatch::for_process(opts.memory_limit),
+        start,
     )
 }
 
 /// The search behind every entry point, with its memory watch passed in (tests pass one with a
-/// gauge they control). With [`MipOptions::presolve`] the racers search the model einheit-lp's
-/// presolve reduces in its MIP mode, and every incumbent is carried back to `lp` through the
-/// reduction log ([`Shared::to_original`]).
+/// gauge they control) and the instant the solve started, which its clock and time limit count
+/// from. With [`MipOptions::presolve`] the racers search the model einheit-lp's presolve reduces
+/// in its MIP mode, and every incumbent is carried back to `lp` through the reduction log
+/// ([`Shared::to_original`]).
 fn race<Br: Brancher, R: Reporter>(
     lp: &Lp,
     opts: &MipOptions,
     brancher: Br,
     rep: &mut R,
     memory: MemoryWatch,
+    start: Instant,
 ) -> MipSolution {
     if !opts.presolve {
-        return race_on(lp, lp, None, opts, brancher, rep, memory);
+        return race_on(lp, lp, None, opts, brancher, rep, memory, start);
     }
     let presolved = DefaultPresolve::shipped()
         .mip_mode(opts.int_tol, opts.feas_tol)
@@ -90,7 +96,7 @@ fn race<Br: Brancher, R: Reporter>(
     );
     let mut sol = if presolved.status == PresolveStatus::Infeasible {
         // The presolve's MIP mode proved that no integer point exists.
-        let shared = Shared::new(lp, None, opts, 1.0, 1, memory);
+        let shared = Shared::new_at(lp, None, opts, 1.0, 1, memory, start);
         finish(
             shared,
             Outcome::at_root(MipStatus::Infeasible, f64::INFINITY),
@@ -105,6 +111,7 @@ fn race<Br: Brancher, R: Reporter>(
             brancher,
             rep,
             memory,
+            start,
         )
     };
     sol.presolved = Some(sizes);
@@ -112,7 +119,8 @@ fn race<Br: Brancher, R: Reporter>(
 }
 
 /// A search of `orig` whose racers search `lp`: `orig` itself when `post` is `None`, else a
-/// presolved model that `post` maps back to `orig`.
+/// presolved model that `post` maps back to `orig`. Its clock counts from `start`.
+#[allow(clippy::too_many_arguments)]
 fn race_on<Br: Brancher, R: Reporter>(
     lp: &Lp,
     orig: &Lp,
@@ -121,6 +129,7 @@ fn race_on<Br: Brancher, R: Reporter>(
     brancher: Br,
     rep: &mut R,
     memory: MemoryWatch,
+    start: Instant,
 ) -> MipSolution {
     let dir = match lp.sense {
         Sense::Minimize => 1.0,
@@ -141,7 +150,7 @@ fn race_on<Br: Brancher, R: Reporter>(
     } else {
         Vec::new()
     };
-    let shared = Shared::new(orig, post, opts, dir, racers, memory);
+    let shared = Shared::new_at(orig, post, opts, dir, racers, memory, start);
     let outcomes = if forks.is_empty() {
         vec![Racer::new(lp, opts, &shared, 0, brancher, rep).run()]
     } else {
@@ -1703,6 +1712,7 @@ mod tests {
             MostFractional,
             &mut Silent,
             MemoryWatch::none(),
+            Instant::now(),
         );
         assert!(sol.postsolve_rejects > 0, "a candidate was rejected");
         assert!(sol.x.is_empty(), "no rejected point was installed");
@@ -1723,6 +1733,7 @@ mod tests {
             MostFractional,
             &mut Silent,
             MemoryWatch::none(),
+            Instant::now(),
         );
         assert_eq!(sol.status, MipStatus::Optimal);
         assert_eq!(sol.postsolve_rejects, 0);
@@ -1958,13 +1969,21 @@ mod tests {
             racers: 1,
             ..MipOptions::default()
         };
-        let free = race(&lp, &opts, MostFractional, &mut Silent, MemoryWatch::none());
+        let free = race(
+            &lp,
+            &opts,
+            MostFractional,
+            &mut Silent,
+            MemoryWatch::none(),
+            Instant::now(),
+        );
         let tight = race(
             &lp,
             &opts,
             MostFractional,
             &mut Silent,
             watch(1, |_| GIB / 10 * 9),
+            Instant::now(),
         );
         assert_eq!(free.status, MipStatus::Optimal);
         assert_eq!(tight.status, MipStatus::Optimal);
@@ -1977,6 +1996,37 @@ mod tests {
         assert_eq!(tight.memory_limit, Some(GIB));
     }
 
+    /// The solve clock counts from the instant the solve started, before the MIP-mode presolve,
+    /// so `wall_secs` and the time limit cover the presolve as the field's clocks cover theirs.
+    /// The test starts the solve 400 ms in the past: a clock that starts only when the search's
+    /// shared state is built reports a few milliseconds instead.
+    #[test]
+    fn the_solve_clock_counts_from_the_start_of_the_solve_presolve_included() {
+        let lp = binary_knapsack();
+        for presolve in [false, true] {
+            let opts = MipOptions {
+                presolve,
+                racers: 1,
+                ..MipOptions::default()
+            };
+            let start = Instant::now() - Duration::from_millis(400);
+            let sol = race(
+                &lp,
+                &opts,
+                MostFractional,
+                &mut Silent,
+                MemoryWatch::none(),
+                start,
+            );
+            assert_eq!(sol.status, MipStatus::Optimal, "presolve {presolve}");
+            assert!(
+                sol.wall_secs >= 0.4,
+                "presolve {presolve}: the clock read {} s of a solve begun 0.4 s ago",
+                sol.wall_secs
+            );
+        }
+    }
+
     #[test]
     fn full_memory_stops_the_search_with_memlimit_and_a_sound_bound() {
         let lp = multi_knapsack();
@@ -1984,7 +2034,14 @@ mod tests {
             racers: 1,
             ..MipOptions::default()
         };
-        let free = race(&lp, &one, MostFractional, &mut Silent, MemoryWatch::none());
+        let free = race(
+            &lp,
+            &one,
+            MostFractional,
+            &mut Silent,
+            MemoryWatch::none(),
+            Instant::now(),
+        );
         let optimum = free.objective;
         for racers in [1, 4] {
             let opts = MipOptions {
@@ -1993,7 +2050,14 @@ mod tests {
             };
             // Half the budget for eight readings, then all of it.
             let full = watch(16, |k| if k < 8 { GIB / 2 } else { GIB });
-            let sol = race(&lp, &opts, MostFractional, &mut Silent, full);
+            let sol = race(
+                &lp,
+                &opts,
+                MostFractional,
+                &mut Silent,
+                full,
+                Instant::now(),
+            );
             assert_eq!(sol.status, MipStatus::MemLimit, "{racers} racers");
             assert!(
                 sol.nodes < free.nodes,
