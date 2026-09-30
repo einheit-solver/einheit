@@ -36,7 +36,7 @@
 use std::cell::{Cell, RefCell};
 
 use crate::compensated::Compensated;
-use crate::model::{Lp, Sense};
+use crate::model::{Lp, Sense, VarType};
 
 /// One recorded, reversible model reduction. The log stores these in the order
 /// they were applied; [`Reductions::postsolve`] replays them in reverse.
@@ -65,6 +65,10 @@ enum Reduction {
         kept_hi: f64,
         twin_lo: f64,
         twin_hi: f64,
+        /// Whether the kept (as it stood at merge time) and the twin must take integral values:
+        /// the MIP mode's integer merges. Postsolve then splits `z` into integral parts.
+        kept_int: bool,
+        twin_int: bool,
     },
     /// A variable was eliminated via an equality row. The column `orig_col` was
     /// removed by substituting
@@ -244,6 +248,8 @@ impl Reductions {
                     kept_hi,
                     twin_lo,
                     twin_hi,
+                    kept_int,
+                    twin_int,
                 } => {
                     // Split z = x_kept + scale·x_twin back into its pair. z sits within the
                     // Minkowski-summed bounds, so the feasible x_twin interval
@@ -265,12 +271,31 @@ impl Reductions {
                     // ever compare, so no inf arithmetic is performed on them. Seed from 0 so a
                     // fully unbounded intersection (both columns free) yields a finite split
                     // instead of clamping to an infinite end.
-                    let t = 0.0_f64.max(twin_lo).max(feas_lo).min(twin_hi).min(feas_hi);
+                    let (t_lo, t_hi) = (twin_lo.max(feas_lo), twin_hi.min(feas_hi));
+                    let t = if twin_int {
+                        integral_point(t_lo, t_hi)
+                    } else if kept_int {
+                        // The kept part z − scale·t must be the integer: pick it, then solve for t.
+                        let (x_lo, x_hi) = if scale > 0.0 {
+                            (z - scale * t_hi, z - scale * t_lo)
+                        } else {
+                            (z - scale * t_lo, z - scale * t_hi)
+                        };
+                        (z - integral_point(x_lo, x_hi)) / scale
+                    } else {
+                        0.0_f64.max(t_lo).min(t_hi)
+                    };
                     // Guard the seam against round-off at the interval ends: t must be a real
                     // point of both intervals (an empty intersection would mean the folded
-                    // bounds were not the Minkowski sum — a construction bug, not data).
+                    // bounds were not the Minkowski sum — a construction bug, not data). An
+                    // integral split may move t by the relaxation `integral_point` allows.
+                    let seam = if kept_int || twin_int {
+                        1e-7 + MERGE_SPLIT_INT_TOL / scale.abs().min(1.0)
+                    } else {
+                        1e-7
+                    };
                     debug_assert!(
-                        t >= twin_lo - 1e-7 && t <= twin_hi + 1e-7,
+                        t >= twin_lo - seam && t <= twin_hi + seam,
                         "postsolve: twin split {t} outside [{twin_lo}, {twin_hi}]",
                     );
                     x[orig_col] = t;
@@ -728,10 +753,13 @@ pub struct DefaultPresolve {
     /// - an integer column is a substitution pivot only when every other member of the row is
     ///   integer and every coefficient and the right-hand side are integral multiples of its own,
     ///   so that it is an integral combination of integers;
-    /// - an integer column is never an absorbed slack, never half of a duplicate-column pair and
-    ///   never an implied-free singleton: each of those replaces the column by an interval or by a
-    ///   combination of other columns that an integral point of the reduced model need not map
-    ///   back to integrally;
+    /// - a duplicate-column pair with an integer member merges only when every value of the merged
+    ///   column splits back into integral parts: two integer columns at an integral ratio whose
+    ///   image has no holes, or an integer and a continuous column whose continuous range covers
+    ///   the integer's gaps;
+    /// - an integer column is never an absorbed slack and never an implied-free singleton: each
+    ///   replaces the column by an interval that an integral point of the reduced model need not
+    ///   map back to integrally;
     /// - the dual pin and the dominated-column rule are off: both argue from LP duality, which a
     ///   model with integer columns does not have.
     ///
@@ -5088,6 +5116,63 @@ fn merge_parallel_rows(w: &mut Working) -> Result<bool, ()> {
     Ok(changed)
 }
 
+/// Whether the duplicate-column rule may merge twin `k` into kept `j` (`a_k = λ·a_j`, so the pair
+/// constrains the model only through `z = x_j + λ·x_k`) without losing an integral point, and how:
+/// `Some((swap, λ))` merges with the roles swapped when `swap` (the twin kept, the kept removed,
+/// `λ` then the inverse ratio), `None` refuses. Every value of `z` must split back into a point
+/// with each integer member integral (Achterberg, Bixby, Gu, Rothberg & Weninger 2020, §6.3):
+///
+/// * two continuous columns always merge;
+/// * an integer and a continuous column merge into a continuous `z` when the continuous term's
+///   range covers the integer term's gaps: `|λ|·(u_k − ℓ_k) ≥ 1` for a continuous twin, and
+///   `u_j − ℓ_j ≥ |λ|` for a continuous kept column;
+/// * two integer columns merge into an integer `z` when `λ` is an integer and the image
+///   `{x_j + λ·x_k}` has no holes, which holds when `u_j − ℓ_j ≥ |λ| − 1` (always at `|λ| = 1`).
+///   A pair whose inverse ratio is the integer merges with its roles swapped, and `λ` is rounded
+///   so that `z` and its split are exact.
+///
+/// Outside the MIP mode every column is continuous and every pair merges as it stands.
+fn twin_merge(w: &Working, j: usize, k: usize, lambda: f64) -> Option<(bool, f64)> {
+    let range = |c: usize| w.col_upper[c] - w.col_lower[c];
+    match (w.is_int(j), w.is_int(k)) {
+        (false, false) => Some((false, lambda)),
+        (true, false) => (lambda.abs() * range(k) >= 1.0).then_some((false, lambda)),
+        (false, true) => (range(j) >= lambda.abs()).then_some((false, lambda)),
+        (true, true) => {
+            let (swap, ratio, kept) = if lambda.abs() >= 1.0 {
+                (false, lambda, j)
+            } else {
+                (true, 1.0 / lambda, k)
+            };
+            let ratio_int = ratio.round();
+            // The ratio of two coefficients, each carrying its conversion error.
+            let ratio_err = 2.0 * UNIT_ROUNDOFF * ratio.abs();
+            (is_integral(ratio, ratio_err) && range(kept) >= ratio_int.abs() - 1.0)
+                .then_some((swap, ratio_int))
+        }
+    }
+}
+
+/// The integer closest to zero in `[lo, hi]`, for splitting a merged column's value into integral
+/// parts. The interval comes from a solved value and holds an integer up to that value's error, so
+/// its ends are relaxed by [`MERGE_SPLIT_INT_TOL`]; an interval holding none (round-off beyond
+/// that) yields its rounded midpoint.
+fn integral_point(lo: f64, hi: f64) -> f64 {
+    let (a, b) = (
+        (lo - MERGE_SPLIT_INT_TOL).ceil(),
+        (hi + MERGE_SPLIT_INT_TOL).floor(),
+    );
+    if a <= b {
+        0.0_f64.max(a).min(b)
+    } else {
+        (0.5 * (lo + hi)).round()
+    }
+}
+
+/// How far past an integer the ends of a merged column's split interval may sit from round-off in
+/// the solved value: the default integrality tolerance.
+const MERGE_SPLIT_INT_TOL: f64 = 1e-6;
+
 /// **Duplicate-column merge** — HiGHS rule 13's *column* half (see [`DefaultPresolve::dup_cols`]).
 /// Two live columns with identical live-row support, proportional coefficients (`a_k = λ·a_j`)
 /// AND objective coefficients proportional by the same `λ` constrain the model only through
@@ -5119,11 +5204,6 @@ fn merge_duplicate_cols(w: &mut Working, steps: &mut Vec<Reduction>) -> bool {
         let Some(ents_raw) = w.cols[j].as_ref() else {
             continue;
         };
-        // An integer column never merges: `z = x_j + λ·x_k` need not split into integers, so it
-        // is never hashed and never finds a twin (the MIP mode; always false otherwise).
-        if w.is_int(j) {
-            continue;
-        }
         // Scale for value-shape hashing: the max-|v| live entry, ties broken by smallest row id
         // so a proportional pair picks the SAME anchor entry and lands in the same bucket with
         // the same sign convention (HiGHS's rule 13 uses the same tie rule for its scales).
@@ -5191,14 +5271,14 @@ fn merge_duplicate_cols(w: &mut Working, steps: &mut Vec<Reduction>) -> bool {
     for group in &groups {
         for (a, &kj) in group.iter().enumerate() {
             for &kk in &group[a + 1..] {
-                let (j, ref ents_j) = cols[kj];
-                let (k, ref ents_k) = cols[kk];
+                let (mut j, ref ents_j) = cols[kj];
+                let (mut k, ref ents_k) = cols[kk];
                 if w.cols[j].is_none() || w.cols[k].is_none() {
                     continue; // one was already merged away in this scan
                 }
                 // Proportionality scalar from the first entry pair: a_k = λ·a_j. A near-zero λ
                 // would fold degenerate bounds for nothing — skip like a zero pivot.
-                let lambda = match (ents_k.first(), ents_j.first()) {
+                let mut lambda = match (ents_k.first(), ents_j.first()) {
                     (Some(&(_, ak0)), Some(&(_, aj0))) if aj0.abs() > DEP_TOL => ak0 / aj0,
                     _ => continue,
                 };
@@ -5222,6 +5302,16 @@ fn merge_duplicate_cols(w: &mut Working, steps: &mut Vec<Reduction>) -> bool {
                 {
                     continue;
                 }
+                // The MIP mode: `z` must split back into an integral value for every integer
+                // column of the pair (see `twin_merge`).
+                let Some((swap, merge_lambda)) = twin_merge(w, j, k, lambda) else {
+                    continue;
+                };
+                if swap {
+                    std::mem::swap(&mut j, &mut k);
+                }
+                lambda = merge_lambda;
+                let (kept_int, twin_int) = (w.is_int(j), w.is_int(k));
                 // Record pre-merge bounds, then fold the twin into the kept column: the
                 // Minkowski sum [lo_j, hi_j] + λ·[lo_k, hi_k], sides swapped for λ < 0. The
                 // sign cases keep ±inf arithmetic same-signed, so no NaN can form.
@@ -5255,6 +5345,10 @@ fn merge_duplicate_cols(w: &mut Working, steps: &mut Vec<Reduction>) -> bool {
                 // longer exists. Retire both; the next propagation pass re-derives against `z`.
                 w.forget_implied_col(j);
                 w.forget_implied_col(k);
+                // An integer kept column that absorbs a continuous twin stands for a continuous `z`.
+                if kept_int && !twin_int {
+                    w.int_col[j] = false;
+                }
                 steps.push(Reduction::Merged {
                     orig_col: k,
                     kept_orig_col: j,
@@ -5263,6 +5357,8 @@ fn merge_duplicate_cols(w: &mut Working, steps: &mut Vec<Reduction>) -> bool {
                     kept_hi,
                     twin_lo,
                     twin_hi,
+                    kept_int,
+                    twin_int,
                 });
                 changed = true;
             }
@@ -5763,10 +5859,10 @@ fn emit(orig: &Lp, w: &Working) -> (Lp, Vec<usize>) {
     let mut col_lower = Vec::with_capacity(new_n);
     let mut col_upper = Vec::with_capacity(new_n);
     let mut col_names = Vec::with_capacity(new_n);
-    // Carry each surviving column's declared integrality through the remap. This is a faithful
-    // label for a 1:1-kept column; note the current presolve is LP-only and NOT integrality-aware
-    // (it may make reductions invalid for a MILP), so a future B&B path must presolve in a restricted
-    // mode rather than trust this on eliminated/substituted integer columns.
+    // Carry each surviving column's declared integrality through the remap. Outside the MIP mode
+    // the presolve ignores integrality, so the label is faithful only for a column kept 1:1. In the
+    // MIP mode every reduction preserves the integer points, and an integer column that absorbed a
+    // continuous twin is relabelled continuous, since it now stands for a continuous sum.
     let mut col_type = Vec::with_capacity(new_n);
 
     for (new_j, &old_j) in kept_cols.iter().enumerate() {
@@ -5774,7 +5870,14 @@ fn emit(orig: &Lp, w: &Working) -> (Lp, Vec<usize>) {
         col_lower.push(w.col_lower[old_j]);
         col_upper.push(w.col_upper[old_j]);
         col_names.push(orig.col_names[old_j].clone());
-        col_type.push(orig.col_type.get(old_j).copied().unwrap_or_default());
+        let declared = orig.col_type.get(old_j).copied().unwrap_or_default();
+        col_type.push(
+            if declared.is_integer() && !w.int_col.is_empty() && !w.int_col[old_j] {
+                VarType::Continuous
+            } else {
+                declared
+            },
+        );
         let entries = w.cols[old_j].as_ref().expect("kept column is live");
         let mut compact: Vec<(usize, f64)> = entries
             .iter()

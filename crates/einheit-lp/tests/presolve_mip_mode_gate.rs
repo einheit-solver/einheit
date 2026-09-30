@@ -14,7 +14,11 @@
 //!   every other member is integer and every ratio to its coefficient is integral.
 //! * **Slack absorption.** An integer zero-cost singleton column is never absorbed into its row.
 //! * **Implied-free singletons.** An integer column is never substituted out of an inequality.
-//! * **Duplicate columns (§6.3).** Integer twins are never merged.
+//! * **Duplicate columns (§6.3).** A pair with an integer member merges only when every value of
+//!   the merged column splits back into integral parts: two integer columns at an integral ratio
+//!   with no holes in their image, into an integer column; an integer and a continuous column
+//!   whose continuous range covers the integer's gaps, into a continuous column. Postsolve splits
+//!   the merged value integrally.
 //! * **The LP-duality rules (§7.5).** The dual pin and the dominated-column rule are off on a
 //!   model with integer columns.
 //! * **Pure LPs.** A model with no integer column presolves byte-identically with the mode on.
@@ -419,33 +423,141 @@ fn an_integer_slack_is_never_absorbed() {
     assert!((x[2] - 0.3).abs() < 1e-9, "s postsolves to 0.3: {x:?}");
 }
 
-#[test]
-fn integer_twins_are_never_merged() {
-    // x1 and x2 are integer, proportional columns (x2 = 3·x1 in every row and in the cost), so the
-    // duplicate-column rule would merge them into z = x1 + 3·x2 — whose values 2 and 5 no
-    // integers x1 ∈ [0, 1], x2 ∈ [0, 2] produce. A continuous y keeps the rows from folding away.
-    let lp = build(
+/// The duplicate-column rule without its row-count floor, so a two-row fixture reaches it.
+fn floorless() -> DefaultPresolve {
+    DefaultPresolve::shipped().dup_cols_min_rows(Some(0))
+}
+
+/// The reduced model's column named `name`.
+fn reduced_col(res: &PresolveResult, name: &str) -> usize {
+    res.model
+        .col_names
+        .iter()
+        .position(|n| n == name)
+        .unwrap_or_else(|| panic!("{name} is not in the reduced model"))
+}
+
+/// Postsolve the reduced point that gives the merged column `name` the value `z` and every other
+/// surviving column zero.
+fn split(res: &PresolveResult, name: &str, z: f64) -> Vec<f64> {
+    let mut reduced = vec![0.0; res.model.num_cols()];
+    reduced[reduced_col(res, name)] = z;
+    res.reductions.postsolve(&reduced)
+}
+
+/// Two columns `x0`, `x1` proportional in every row and in the cost (`x1`'s column is `ratio`
+/// times `x0`'s), beside a continuous `x2` that keeps the two rows from folding away.
+fn twins(ratio: f64, x0: (f64, f64, VarType), x1: (f64, f64, VarType)) -> Lp {
+    build(
         Sense::Minimize,
-        &[-1.0, -3.0, 1.0],
+        &[-1.0, -ratio, 1.0],
+        &[x0, x1, (0.0, 10.0, VarType::Continuous)],
         &[
-            (0.0, 1.0, VarType::Integer),
-            (0.0, 2.0, VarType::Integer),
-            (0.0, 10.0, VarType::Continuous),
+            (vec![1.0, ratio, 1.0], -INF, 3.5),
+            (vec![2.0, 2.0 * ratio, -1.0], -INF, 7.0),
         ],
-        &[
-            (vec![1.0, 3.0, 1.0], -INF, 5.5),
-            (vec![2.0, 6.0, -1.0], -INF, 9.0),
-        ],
+    )
+}
+
+#[test]
+fn integer_twins_at_unit_ratio_merge_into_an_integer_column() {
+    // x0 + x1 over x0, x1 ∈ [0, 2] integer takes every integer in [0, 4]: z = x0 + x1 is an
+    // integer column, and z = 3 splits into x0 = 2, x1 = 1.
+    let lp = twins(
+        1.0,
+        (0.0, 2.0, VarType::Integer),
+        (0.0, 2.0, VarType::Integer),
     );
-    let floorless = DefaultPresolve::shipped().dup_cols_min_rows(Some(0));
-    let res = floorless.mip_mode(INT_TOL, FEAS_TOL).presolve(&lp);
+    let res = floorless().mip_mode(INT_TOL, FEAS_TOL).presolve(&lp);
+    assert_eq!(res.reductions.merged_columns(), 1);
+    assert!(res.model.is_integer(reduced_col(&res, "x0")));
+    assert_eq!(split(&res, "x0", 3.0)[..2], [2.0, 1.0]);
+}
+
+#[test]
+fn integer_twins_with_a_gapped_image_are_refused() {
+    // x1's column is 3 times x0's: z = x0 + 3·x1 over binaries takes 0, 1, 3 and 4, so its value
+    // 2 splits into no integers. The LP presolve merges the pair.
+    let lp = twins(
+        3.0,
+        (0.0, 1.0, VarType::Integer),
+        (0.0, 1.0, VarType::Integer),
+    );
+    let res = floorless().mip_mode(INT_TOL, FEAS_TOL).presolve(&lp);
     assert_eq!(res.reductions.merged_columns(), 0);
-    let res = floorless.presolve(&lp);
+    let res = floorless().presolve(&lp);
     assert_eq!(
         res.reductions.merged_columns(),
         1,
         "the LP presolve merges the twins"
     );
+}
+
+#[test]
+fn integer_twins_at_an_integral_inverse_ratio_merge_with_roles_swapped() {
+    // x1's column is half x0's, so z = x0 + x1/2 is not integer-valued; with the roles swapped,
+    // z = x1 + 2·x0 over binaries takes every integer in [0, 3]. x1 is kept, and z = 2 splits
+    // into x0 = 1, x1 = 0 (a continuous split would give x0 = 1/2, x1 = 1).
+    let lp = twins(
+        0.5,
+        (0.0, 1.0, VarType::Integer),
+        (0.0, 1.0, VarType::Integer),
+    );
+    let res = floorless().mip_mode(INT_TOL, FEAS_TOL).presolve(&lp);
+    assert_eq!(res.reductions.merged_columns(), 1);
+    assert!(res.model.is_integer(reduced_col(&res, "x1")));
+    assert_eq!(split(&res, "x1", 2.0)[..2], [1.0, 0.0]);
+}
+
+#[test]
+fn an_integer_and_a_continuous_twin_merge_into_a_continuous_column() {
+    // x + y with x ∈ [0, 3] integer and y ∈ [0, 1] continuous takes every value in [0, 4], so the
+    // pair merges into a continuous column, whichever of the two is kept. z = 2.5 splits into the
+    // integer 2 and the continuous 0.5.
+    let lp = twins(
+        1.0,
+        (0.0, 3.0, VarType::Integer),
+        (0.0, 1.0, VarType::Continuous),
+    );
+    let res = floorless().mip_mode(INT_TOL, FEAS_TOL).presolve(&lp);
+    assert_eq!(res.reductions.merged_columns(), 1);
+    assert!(
+        !res.model.is_integer(reduced_col(&res, "x0")),
+        "the kept integer x0 now stands for a continuous sum"
+    );
+    assert_eq!(split(&res, "x0", 2.5)[..2], [2.0, 0.5]);
+
+    let lp = twins(
+        1.0,
+        (0.0, 1.0, VarType::Continuous),
+        (0.0, 3.0, VarType::Integer),
+    );
+    let res = floorless().mip_mode(INT_TOL, FEAS_TOL).presolve(&lp);
+    assert_eq!(res.reductions.merged_columns(), 1);
+    assert!(!res.model.is_integer(reduced_col(&res, "x0")));
+    assert_eq!(split(&res, "x0", 2.5)[..2], [0.5, 2.0]);
+}
+
+#[test]
+fn an_integer_and_a_short_continuous_twin_are_refused() {
+    // x + y with x ∈ [0, 3] integer and y ∈ [0, 0.5] continuous misses (0.5, 1), (1.5, 2) and
+    // (2.5, 3), whichever of the two comes first. The LP presolve merges both pairs.
+    for (x0, x1) in [
+        (
+            (0.0, 3.0, VarType::Integer),
+            (0.0, 0.5, VarType::Continuous),
+        ),
+        (
+            (0.0, 0.5, VarType::Continuous),
+            (0.0, 3.0, VarType::Integer),
+        ),
+    ] {
+        let lp = twins(1.0, x0, x1);
+        let res = floorless().mip_mode(INT_TOL, FEAS_TOL).presolve(&lp);
+        assert_eq!(res.reductions.merged_columns(), 0, "{x0:?} {x1:?}");
+        let res = floorless().presolve(&lp);
+        assert_eq!(res.reductions.merged_columns(), 1, "{x0:?} {x1:?}");
+    }
 }
 
 #[test]
