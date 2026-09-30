@@ -40,6 +40,7 @@
 //! stats.root_cut_rounds=2   # --stats: root cut-loop rounds whose cuts were kept (0 = off)
 //! stats.root_cuts=3         # --stats: cuts in the frozen pool (rows added to the model)
 //! stats.root_cuts_gmi=1     # --stats: of those, GMI cuts (the rest are c-MIR)
+//! stats.root_cuts_agg=0     # --stats: of those, c-MIR cuts over aggregated rows
 //! stats.root_cut_nnz=2      # --stats: nonzeros of those cuts
 //! stats.root_cut_secs=0.001 # --stats: wall seconds of the root cut loop
 //! stats.root_cut_stop=tailoff # --stats: why the loop ended (nocut|tailoff|rounds|time|poolfull|
@@ -55,7 +56,7 @@
 //! ```
 //!
 //! Usage: `einheit-mip <instance.mps|instance.lp> [--time-limit SECS] [--node-limit N]
-//! [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--root-cuts] [--node-handle on|off]
+//! [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--root-cuts] [--cut-aggregation on|off] [--node-handle on|off]
 //! [--propagation on|off] [--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet]
 //! [--sb-budget QUOT] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] [--presolve on|off|default] [--parity on|off] [--probing on|off]
 //! [--output silent|familiar|fancy]`.
@@ -105,6 +106,9 @@
 //!   model plus the cuts it kept. Default off (lever-promotion
 //!   protocol). Every cut is derived in exact arithmetic and valid for every integer-feasible
 //!   point; incumbents are still verified on the original model. `stats.root_cut_*` report it.
+//! - `--cut-aggregation on|off`: with `--root-cuts`, also separate c-MIR cuts from aggregations
+//!   of the original rows, continuous variables complemented at their variable bounds where those
+//!   are nearer (Marchand & Wolsey 2001). Default off; `stats.root_cuts_agg` counts them.
 //! - `--node-handle on|off`: solve each racer's node LPs on one persistent warm-start handle
 //!   (ADR 0079 (the persistent warm-start handle moves its parts through the solver, and keys the
 //!   fast path on the basis statement)) — a plunged child re-solves on its parent's
@@ -218,7 +222,7 @@ fn mps_format_from_args(args: &[String]) -> Result<mps::MpsFormat, String> {
 /// binary, `--time-limit` and `--mip-gap`. Change it and the harness's probe changes with it.
 pub const USAGE: &str = "usage: einheit-mip <instance.mps|instance.lp> [--mps-format free|fixed|auto] \
 [--time-limit SECS] [--node-limit N] [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] \
-[--root-cuts] [--node-handle on|off] [--propagation on|off] [--reduced-cost-fixing on|off] \
+[--root-cuts] [--cut-aggregation on|off] [--node-handle on|off] [--propagation on|off] [--reduced-cost-fixing on|off] \
 [--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet] [--sb-budget QUOT] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] \
 [--presolve on|off|default] [--parity on|off] [--probing on|off] [--output silent|familiar|fancy]";
 
@@ -235,6 +239,7 @@ pub const VALUE_FLAGS: &[&str] = &[
     "--pseudocost-table",
     "--sb-budget",
     "--dse-reopt-per-row-below",
+    "--cut-aggregation",
     "--node-handle",
     "--propagation",
     "--reduced-cost-fixing",
@@ -336,6 +341,16 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
             "--heur-fp" => opts.heur_fp = true,
             "--dive" => opts.dive = true,
             "--root-cuts" => opts.root_cuts = true,
+            "--cut-aggregation" => {
+                let v = it
+                    .next()
+                    .ok_or("--cut-aggregation needs a value (on|off)")?;
+                opts.cut_aggregation = match v.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err(format!("bad --cut-aggregation {v:?} (expected on|off)")),
+                };
+            }
             "--node-handle" => {
                 let v = it.next().ok_or("--node-handle needs a value (on|off)")?;
                 opts.node_handle = match v.as_str() {
@@ -588,6 +603,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
         println!("stats.root_cut_rounds={}", sol.root_cut_rounds);
         println!("stats.root_cuts={}", sol.root_cuts);
         println!("stats.root_cuts_gmi={}", sol.root_cuts_gmi);
+        println!("stats.root_cuts_agg={}", sol.root_cuts_agg);
         println!("stats.root_cut_nnz={}", sol.root_cut_nnz);
         println!("stats.root_cut_secs={}", sol.root_cut_secs);
         println!("stats.root_cut_stop={}", sol.root_cut_stop);

@@ -51,7 +51,7 @@ const LAMBDA_DROP: f64 = 1e-12;
 
 /// Base-row terms below this fraction of the largest `|coefficient|` are relaxed through their
 /// bound — the noise an inexact `λ` leaves on the other basic columns. Provisional.
-const TINY: f64 = 1e-9;
+pub(super) const TINY: f64 = 1e-9;
 
 /// A source row whose exact aggregation would touch more than this many nonzeros is skipped.
 /// Provisional; bounds the root's exact-arithmetic work on large models.
@@ -108,15 +108,26 @@ pub fn integral_rows(lp: &Lp, rows: &RowView) -> Vec<bool> {
 
 /// Reusable `f64` buffers of the screen: the dense structural coefficients of one combination,
 /// the columns it touched, and the complemented terms.
-struct Scratch {
+pub(super) struct Scratch {
     alpha: Vec<f64>,
     seen: Vec<bool>,
     touched: Vec<usize>,
-    terms: Vec<ScreenTerm>,
+    pub(super) terms: Vec<ScreenTerm>,
 }
 
-/// The `f64` mirror of [`BaseRow::from_combination`] followed by the MIR screen (`δ = 1`): the
-/// same complementation, fixed-term constants and tiny-term relaxation, in plain floating point.
+impl Scratch {
+    /// Buffers for combinations over `n` structural columns.
+    pub(super) fn new(n: usize) -> Self {
+        Scratch {
+            alpha: vec![0.0; n],
+            seen: vec![false; n],
+            touched: Vec::new(),
+            terms: Vec::new(),
+        }
+    }
+}
+
+/// The `f64` mirror of [`BaseRow::from_combination`] followed by the MIR screen (`δ = 1`).
 /// Returns the screened efficacy — in the combination's own space (logicals included), so it
 /// ranks rather than decides; the violation equals the substituted cut's.
 #[allow(clippy::too_many_arguments)]
@@ -128,6 +139,23 @@ fn screen_combination(
     s_star: &[f64],
     row_integral: &[bool],
     f0_tau: f64,
+    sc: &mut Scratch,
+) -> Option<f64> {
+    let b = combination_terms(lp, rows, lambda, x_star, s_star, row_integral, sc)?;
+    screen_efficacy(&sc.terms, b, 1.0, f0_tau)
+}
+
+/// The `f64` mirror of [`BaseRow::from_combination`]: the same complementation, fixed-term
+/// constants and tiny-term relaxation, in plain floating point. Fills `sc.terms` with the
+/// complemented terms and returns the complemented right-hand side; `None` when a free variable
+/// carries a coefficient that cannot be relaxed away.
+pub(super) fn combination_terms(
+    lp: &Lp,
+    rows: &RowView,
+    lambda: &[(usize, f64)],
+    x_star: &[f64],
+    s_star: &[f64],
+    row_integral: &[bool],
     sc: &mut Scratch,
 ) -> Option<f64> {
     for &(i, l) in lambda {
@@ -150,15 +178,16 @@ fn screen_combination(
     sc.terms.clear();
     let mut b = 0.0f64;
     let mut ok = true;
+    let n = lp.num_cols();
     let structurals = sc.touched.iter().map(|&j| {
         let (lo, hi) = (lp.col_lower[j], lp.col_upper[j]);
-        (sc.alpha[j], lo, hi, x_star[j], lp.is_integer(j))
+        (j, sc.alpha[j], lo, hi, x_star[j], lp.is_integer(j))
     });
     let logicals = lambda.iter().map(|&(i, l)| {
         let (lo, hi) = (lp.row_lower[i], lp.row_upper[i]);
-        (-l, lo, hi, s_star[i], row_integral[i])
+        (n + i, -l, lo, hi, s_star[i], row_integral[i])
     });
-    for (a, lo, hi, v, is_int) in structurals.chain(logicals) {
+    for (col, a, lo, hi, v, is_int) in structurals.chain(logicals) {
         if a == 0.0 {
             continue;
         }
@@ -191,6 +220,7 @@ fn screen_combination(
             }
         };
         sc.terms.push(ScreenTerm {
+            col,
             a: coef,
             y: y.max(0.0),
             y_ub: hi - lo,
@@ -205,7 +235,7 @@ fn screen_combination(
     if !ok || !b.is_finite() {
         return None;
     }
-    screen_efficacy(&sc.terms, b, 1.0, f0_tau)
+    Some(b)
 }
 
 /// Separate GMI cuts at the optimal point `x_star` of `lp` with basis statement `var_status`
@@ -269,12 +299,7 @@ pub fn separate_gmi(
     // Screen every source row; keep (screened efficacy, multipliers) of the promising ones.
     let mut unit = vec![0.0f64; m];
     let mut rho = vec![0.0f64; m];
-    let mut sc = Scratch {
-        alpha: vec![0.0; n],
-        seen: vec![false; n],
-        touched: Vec::new(),
-        terms: Vec::new(),
-    };
+    let mut sc = Scratch::new(n);
     let mut screened: Vec<(f64, Vec<(usize, f64)>)> = Vec::new();
     for &(_, p) in &sources {
         if deadline.is_some_and(|d| Instant::now() >= d) {

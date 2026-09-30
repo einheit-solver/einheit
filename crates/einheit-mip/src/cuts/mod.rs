@@ -4,14 +4,16 @@
 //! weak-root cells (the scoping's measured table: SCIP's cut loop alone takes b-ball's root
 //! gap 20.0% → 2.3% and carries binkar10_1 inside the 2% band at the root).
 //!
-//! The pieces: the MIR core ([`mir`]); two candidate sources through it — single-row c-MIR over
-//! the original rows ([`separate_cmir`], no aggregation) and Gomory mixed-integer cuts from the
-//! optimal tableau ([`gmi`]); selection ([`manager`]); the frozen pool ([`pool`]); and the root
+//! The pieces: the MIR core ([`mir`]); three candidate sources through it — single-row c-MIR over
+//! the original rows ([`separate_cmir`]), c-MIR over aggregations of the original rows with
+//! variable-bound substitution ([`aggregate`]), and Gomory mixed-integer cuts from the optimal
+//! tableau ([`gmi`]); selection ([`manager`]); the frozen pool ([`pool`]); and the root
 //! separation loop ([`root`]), which the driver runs behind
 //! [`MipOptions::root_cuts`](crate::MipOptions::root_cuts) — **default-off until its ship-gate**
 //! (lever-promotion protocol). The loop's relaxation is the original model with the pool's rows
 //! appended, built once and shared read-only by every racer ([`with_cuts`]).
 
+pub mod aggregate;
 mod dyadic;
 pub mod gmi;
 pub mod manager;
@@ -19,12 +21,13 @@ pub mod mir;
 pub mod pool;
 pub mod root;
 
+pub use aggregate::{Aggregator, separate_aggregated};
 pub use gmi::Derivation;
 pub use gmi::separate_gmi;
 pub use manager::{ManagerParams, select, select_indices};
 pub use mir::{BaseRow, Cut, MirParams, screen_cmir};
 pub use pool::CutPool;
-pub use root::{LoopStop, POOL_NNZ_SHARE, RootCutParams, RootCutRun, root_cut_loop};
+pub use root::{Family, LoopStop, POOL_NNZ_SHARE, RootCutParams, RootCutRun, root_cut_loop};
 
 use einheit_lp::Lp;
 

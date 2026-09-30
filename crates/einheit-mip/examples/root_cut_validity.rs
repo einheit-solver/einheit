@@ -8,15 +8,17 @@
 //!
 //! ```text
 //! cargo run --release -p einheit-mip --example root_cut_validity -- <instance.mps> <point.sol> \
-//!     [--reference] [--pool-nnz-share S] [--max-rounds N] [--incumbent Z|point] [--rcf-passes K]
+//!     [--reference] [--pool-nnz-share S] [--aggregation] [--max-rounds N] [--tailoff F]
+//!     [--incumbent Z|point] [--rcf-passes K]
 //! ```
 //!
 //! `--reference` derives GMI cuts in rational arithmetic instead of the loop's dyadic arithmetic;
 //! the two must give the same pool, bit for bit, which `pool.fingerprint` shows (a hash over every
 //! pooled cut's columns, coefficient bits and right-hand side bits). `--pool-nnz-share` sets the
-//! pool's nonzero budget (`inf` lifts it), and `--max-rounds` the round cap. The loop runs without
-//! a deadline, so the pool depends on the model alone. Prints one `key=value` line per fact;
-//! `violated=0` is the verdict.
+//! pool's nonzero budget (`inf` lifts it). `--aggregation` adds the aggregated c-MIR separator.
+//! `--max-rounds` sets the round cap, and `--tailoff` the relative bound gain below which the loop
+//! stops (`0` never stops on it). The loop runs without a deadline, so the pool depends on the
+//! model alone. Prints one `key=value` line per fact; `violated=0` is the verdict.
 //!
 //! `--incumbent Z` (or `--incumbent point`, the point's own objective) reads what an incumbent of
 //! objective `Z` does to the root before and between loops: `--rcf-passes K` passes (default 3),
@@ -46,12 +48,20 @@ fn main() -> ExitCode {
     while let Some(a) = it.next() {
         match a.as_str() {
             "--reference" => params.derivation = Derivation::Rational,
+            "--aggregation" => params.aggregation = true,
             "--max-rounds" => {
                 let Some(v) = it.next().and_then(|v| v.parse::<u32>().ok()) else {
                     eprintln!("--max-rounds needs a count");
                     return ExitCode::FAILURE;
                 };
                 params.max_rounds = v;
+            }
+            "--tailoff" => {
+                let Some(v) = it.next().and_then(|v| v.parse::<f64>().ok()) else {
+                    eprintln!("--tailoff needs a number");
+                    return ExitCode::FAILURE;
+                };
+                params.tailoff = v;
             }
             "--incumbent" => incumbent = it.next().cloned(),
             "--rcf-passes" => {
@@ -74,7 +84,8 @@ fn main() -> ExitCode {
     if positional.len() != 2 {
         eprintln!(
             "usage: root_cut_validity <instance.mps> <point.sol> [--reference] \
-             [--pool-nnz-share S] [--max-rounds N] [--incumbent Z|point] [--rcf-passes K]"
+             [--pool-nnz-share S] [--aggregation] [--max-rounds N] [--tailoff F] \
+             [--incumbent Z|point] [--rcf-passes K]"
         );
         return ExitCode::FAILURE;
     }
@@ -139,6 +150,8 @@ fn main() -> ExitCode {
     println!("root.cut_bound={}", run.bound_after);
     println!("pool.cuts={}", run.pool.len());
     println!("pool.gmi={}", run.pool_gmi);
+    println!("pool.aggregated={}", run.pool_aggregated);
+    println!("loop.separated={}", run.separated);
     println!("loop.rounds={}", run.rounds);
     println!("loop.secs={}", run.secs);
     println!("loop.stop={}", run.stop.as_str());

@@ -2,9 +2,10 @@
 //! single **bound-complemented** row, plus the bound substitution that produces that row from an
 //! original constraint and maps the resulting cut back to original space.
 //!
-//! One engine, two row sources (the v1 design from the scoping): this module is the shared
-//! core; the original-row separator feeds it here (single-row c-MIR, no aggregation), and the GMI
-//! separator will feed it optimal-tableau rows once the LP-side tableau surface exists.
+//! One engine, several row sources: this module is the shared core. The original-row separator
+//! feeds it single rows (c-MIR); the aggregation separator ([`super::aggregate`]) and the GMI
+//! separator ([`super::gmi`]) feed it row combinations, whose logicals are substituted back
+//! through their rows.
 //!
 //! ## Numerical honesty: exact derivation, outward rounding
 //!
@@ -170,6 +171,8 @@ const DIVISOR_HALVINGS: u32 = 3;
 /// A complemented base-row term in plain `f64` — the screen's view (see [`screen_cmir`]).
 #[derive(Debug, Clone, Copy)]
 pub(super) struct ScreenTerm {
+    /// The variable: a structural column `j < n`, or row `i`'s logical as `n + i`.
+    pub(super) col: usize,
     /// Coefficient of the nonnegative variable in the complemented row.
     pub(super) a: f64,
     /// The complemented variable's value at the separation point.
@@ -250,6 +253,7 @@ pub fn screen_cmir(
         let integral = lp.is_integer(j) && bound.fract() == 0.0;
         any_integral |= integral;
         terms.push(ScreenTerm {
+            col: j,
             a: coef,
             y: y.max(0.0),
             y_ub: hi - lo,
@@ -259,9 +263,23 @@ pub fn screen_cmir(
     if !any_integral || !b.is_finite() {
         return None; // no integrality to exploit: the MIR cut is no stronger than the row
     }
+    best_divisor(&terms, b, f0_tau, min_efficacy)
+}
+
+/// The c-MIR divisor search (Marchand & Wolsey 2001) over a complemented base row
+/// `Σ terms ≤ b` in `f64`: the MIR function on the row divided by `δ = 1` and by each distinct
+/// `|a_j|` of an integer term strictly inside its bounds, then three halvings of the best `δ`.
+/// Returns the best `(δ, efficacy)` when that efficacy reaches `min_efficacy`. A ranking
+/// estimate only: the shipped cut is derived exactly for the chosen `δ`.
+pub(super) fn best_divisor(
+    terms: &[ScreenTerm],
+    b: f64,
+    f0_tau: f64,
+    min_efficacy: f64,
+) -> Option<(f64, f64)> {
     let mut deltas: Vec<f64> = Vec::with_capacity(MAX_DIVISORS + 1);
     deltas.push(1.0);
-    for t in &terms {
+    for t in terms {
         if deltas.len() > MAX_DIVISORS {
             break;
         }
@@ -274,7 +292,7 @@ pub fn screen_cmir(
     }
     let mut best: Option<(f64, f64)> = None;
     for &d in &deltas {
-        if let Some(e) = screen_efficacy(&terms, b, d, f0_tau)
+        if let Some(e) = screen_efficacy(terms, b, d, f0_tau)
             && best.is_none_or(|(_, be)| e > be)
         {
             best = Some((d, e));
@@ -284,13 +302,54 @@ pub fn screen_cmir(
     let mut d = best_d;
     for _ in 0..DIVISOR_HALVINGS {
         d *= 0.5;
-        if let Some(e) = screen_efficacy(&terms, b, d, f0_tau)
+        if let Some(e) = screen_efficacy(terms, b, d, f0_tau)
             && e > best_e
         {
             (best_d, best_e) = (d, e);
         }
     }
     (best_e >= min_efficacy).then_some((best_d, best_e))
+}
+
+/// The complementation step of the c-MIR heuristic (Marchand & Wolsey 2001), in `f64` at the
+/// chosen divisor `delta`: each integer term strictly inside a finite box, largest complemented
+/// value first, is complemented at its other bound, and the change is kept when it raises the
+/// screened efficacy. Complementing `y = u − l − y'` turns the term `a·y` into `−a·y'` and moves
+/// `a·(u − l)` to the right-hand side. Returns the right-hand side, the efficacy and the columns
+/// whose complement was changed; `terms` is left complemented as returned.
+pub(super) fn complement_step(
+    terms: &mut [ScreenTerm],
+    mut b: f64,
+    delta: f64,
+    f0_tau: f64,
+    mut best: f64,
+) -> (f64, f64, Vec<usize>) {
+    let mut order: Vec<usize> = (0..terms.len())
+        .filter(|&k| {
+            let t = &terms[k];
+            t.integral && t.y_ub.is_finite() && t.y > 0.0 && t.y < t.y_ub
+        })
+        .collect();
+    order.sort_by(|&p, &q| terms[q].y.total_cmp(&terms[p].y).then(p.cmp(&q)));
+    let mut flipped = Vec::new();
+    for k in order {
+        let t = terms[k];
+        terms[k] = ScreenTerm {
+            a: -t.a,
+            y: t.y_ub - t.y,
+            ..t
+        };
+        let b_new = b - t.a * t.y_ub;
+        match screen_efficacy(terms, b_new, delta, f0_tau) {
+            Some(e) if e > best => {
+                best = e;
+                b = b_new;
+                flipped.push(t.col);
+            }
+            _ => terms[k] = t,
+        }
+    }
+    (b, best, flipped)
 }
 
 /// One term of the complemented base row (exact).
@@ -361,6 +420,34 @@ impl BaseRow {
             });
         }
         Some(Self { terms, rhs: b })
+    }
+
+    /// Complement the term of variable `col` (a structural column, or `n + i` for row `i`'s
+    /// logical) at its other bound, exactly: `y = (u − l) − y'`, so `c·y` becomes `−c·y'` and
+    /// `c·(u − l)` moves to the right-hand side. `false` (and no change) when the row has no such
+    /// term or its box is not finite on both sides.
+    pub fn flip(&mut self, lp: &Lp, col: usize) -> bool {
+        let n = lp.num_cols();
+        let Some(t) = self.terms.iter_mut().find(|t| t.col == col) else {
+            return false;
+        };
+        let (lo, hi, is_int) = if col < n {
+            (lp.col_lower[col], lp.col_upper[col], lp.is_integer(col))
+        } else {
+            (lp.row_lower[col - n], lp.row_upper[col - n], t.integral)
+        };
+        if !(lo.is_finite() && hi.is_finite()) {
+            return false;
+        }
+        self.rhs -= &t.coef * (rat(hi) - rat(lo));
+        t.coef = -t.coef.clone();
+        let (complement, bound) = match t.complement {
+            Complement::AtLower(_) => (Complement::AtUpper(hi), hi),
+            Complement::AtUpper(_) => (Complement::AtLower(lo), lo),
+        };
+        t.complement = complement;
+        t.integral = is_int && bound.fract() == 0.0;
+        true
     }
 
     /// Apply the MIR function exactly and map the cut back to original space with **outward
@@ -670,12 +757,44 @@ impl BaseRow {
 
 /// The structural coefficients of a cut that carries row logicals (`col ≥ n`): each logical's
 /// coefficient substituted through its row, `s_i = Σ_j A_ij·x_j`, and added to the structural
-/// ones — exactly. Only a row combination at divisor 1 carries logicals, and there every MIR
-/// coefficient times `1 − f0` is dyadic (the base row, `f0` and the bounds all are), so the
-/// per-nonzero sums run on [`Dyadic`] integers and each column divides by `1 − f0` once. A
-/// coefficient that is not dyadic after the scaling refuses the cut (`None`), which cannot
-/// happen for a divisor of 1.
+/// ones — exactly. At divisor 1 every MIR coefficient times `1 − f0` is dyadic (the base row,
+/// `f0` and the bounds all are), so the per-nonzero sums run on [`Dyadic`] integers and each
+/// column divides by `1 − f0` once. Under another divisor (an aggregated row's c-MIR) the scaled
+/// coefficients need not be dyadic, and the sums run in `BigRational` instead — the same exact
+/// result, slower.
 fn substitute_logicals(
+    signed: &[(usize, BigRational)],
+    n: usize,
+    rows: &RowView,
+    one_minus_f0: &BigRational,
+) -> Option<BTreeMap<usize, BigRational>> {
+    substitute_logicals_dyadic(signed, n, rows, one_minus_f0)
+        .or_else(|| Some(substitute_logicals_rational(signed, n, rows)))
+}
+
+/// [`substitute_logicals`] in `BigRational`: each structural coefficient summed exactly.
+fn substitute_logicals_rational(
+    signed: &[(usize, BigRational)],
+    n: usize,
+    rows: &RowView,
+) -> BTreeMap<usize, BigRational> {
+    let mut acc: BTreeMap<usize, BigRational> = BTreeMap::new();
+    for (col, c) in signed {
+        if *col < n {
+            *acc.entry(*col).or_insert_with(BigRational::zero) += c;
+        } else {
+            let (cols, vals) = rows.row(col - n);
+            for (&j, &a) in cols.iter().zip(vals) {
+                *acc.entry(j).or_insert_with(BigRational::zero) += c * rat(a);
+            }
+        }
+    }
+    acc
+}
+
+/// [`substitute_logicals`] on [`Dyadic`] integers; `None` when a scaled coefficient is not
+/// dyadic.
+fn substitute_logicals_dyadic(
     signed: &[(usize, BigRational)],
     n: usize,
     rows: &RowView,
@@ -838,6 +957,46 @@ mod tests {
                     // this f64 dot product may round by ~1 ulp — eval error, not cut error.
                     assert!(cut.violation(&p) <= 1e-12, "invalid at {p:?}: {cut:?}");
                 }
+            }
+        }
+    }
+
+    /// The complementation step keeps a flip that raises the efficacy: `2.5·y_0 − 2·y_1 + 2·y_2
+    /// ≤ 1.25` at `y = (0.5, 0.25, 0.25)` screens 0.045 as complemented; with `y_0` at its other
+    /// bound it screens 0.121.
+    #[test]
+    fn the_complementation_step_keeps_a_flip_that_raises_the_efficacy() {
+        let t = |col, a, y| ScreenTerm {
+            col,
+            a,
+            y,
+            y_ub: 1.0,
+            integral: true,
+        };
+        let mut terms = vec![t(0, 2.5, 0.5), t(1, -2.0, 0.25), t(2, 2.0, 0.25)];
+        let before = screen_efficacy(&terms, 1.25, 1.0, 0.01).expect("in band");
+        let (b, after, flipped) = complement_step(&mut terms, 1.25, 1.0, 0.01, before);
+        assert_eq!(flipped, vec![0]);
+        assert!(after > before + 0.05, "{before} -> {after}");
+        assert!((b - (1.25 - 2.5)).abs() < 1e-12);
+    }
+
+    /// A term moved to its other bound exactly still gives a cut valid at every binary point of
+    /// the row.
+    #[test]
+    fn a_flipped_term_gives_a_valid_cut() {
+        let lp = boxed_lp(&[(0.0, 1.0), (0.0, 1.0), (0.0, 1.0)], 3);
+        let (cols, coefs, rhs) = ([0, 1, 2], [2.5, -2.0, 2.0], 1.25);
+        let x_star = [0.5, 0.25, 0.25];
+        let mut base = BaseRow::from_le_row(&lp, &cols, &coefs, rhs, &x_star).unwrap();
+        assert!(base.flip(&lp, 0));
+        let cut = base.mir_cut(&lp, &MirParams::default()).expect("in band");
+        assert!(cut.violation(&x_star) > 0.0, "{cut:?} does not separate");
+        for p in 0..8u32 {
+            let x: Vec<f64> = (0..3).map(|j| f64::from((p >> j) & 1)).collect();
+            let row: f64 = coefs.iter().zip(&x).map(|(a, v)| a * v).sum();
+            if row <= rhs {
+                assert!(cut.violation(&x) <= 1e-12, "{cut:?} removes {x:?}");
             }
         }
     }

@@ -167,6 +167,11 @@ pub struct MipOptions {
     /// while incumbents are still verified against the original model alone. Default **off**
     /// (lever-promotion protocol: default-off until the ship-gate says otherwise).
     pub root_cuts: bool,
+    /// With [`root_cuts`](Self::root_cuts), also separate c-MIR cuts from **aggregations** of
+    /// the original rows, continuous variables complemented at their variable bounds where those
+    /// are nearer ([`cuts::aggregate`]; Marchand & Wolsey 2001). Default **off** until the MILP
+    /// gate decides (lever-promotion protocol).
+    pub cut_aggregation: bool,
     /// Solve each racer's node LPs on one persistent warm-start handle
     /// ([`LpReopt`](einheit_lp::LpReopt), ADR 0079 (the persistent warm-start handle moves its parts
     /// through the solver, and keys the fast path on the basis statement)): a child the racer
@@ -248,6 +253,7 @@ impl Default for MipOptions {
             feas_tol: 1e-6,
             dive: false,
             root_cuts: false,
+            cut_aggregation: false,
             node_handle: false,
             propagation: false,
             reduced_cost_fixing: false,
@@ -280,6 +286,7 @@ impl std::fmt::Debug for MipOptions {
             .field("feas_tol", &self.feas_tol)
             .field("dive", &self.dive)
             .field("root_cuts", &self.root_cuts)
+            .field("cut_aggregation", &self.cut_aggregation)
             .field("node_handle", &self.node_handle)
             .field("propagation", &self.propagation)
             .field("reduced_cost_fixing", &self.reduced_cost_fixing)
@@ -408,6 +415,8 @@ pub struct MipSolution {
     pub root_cuts: u64,
     /// Of [`root_cuts`](Self::root_cuts), how many are GMI cuts (the rest are c-MIR).
     pub root_cuts_gmi: u64,
+    /// Of [`root_cuts`](Self::root_cuts), how many are c-MIR cuts over aggregated rows.
+    pub root_cuts_agg: u64,
     /// Nonzeros of the pool's cuts — what every node LP carries beyond the model's.
     pub root_cut_nnz: u64,
     /// Wall seconds the root cut loop took.

@@ -3,11 +3,13 @@
 //! moving, or the round cap binds; then freeze what is left into the pool the tree solves
 //! against (ADR 0056 (the node LP view is (original model + global cut pool by reference))).
 //!
-//! **Separation.** Each round offers the manager two families at the current root point:
-//! single-row c-MIR cuts from the **original** rows ([`separate_cmir`]) and GMI cuts from the
-//! current relaxation's optimal tableau ([`separate_gmi`]) — whose rows include earlier rounds'
-//! cuts, so a GMI cut's rank can grow round by round; validity does not depend on rank, since
-//! every derivation is exact.
+//! **Separation.** Each round offers the manager up to three families at the current root point:
+//! single-row c-MIR cuts from the **original** rows ([`separate_cmir`]); with
+//! [`RootCutParams::aggregation`], c-MIR cuts from aggregations of the original rows with
+//! variable-bound substitution ([`separate_aggregated`]); and GMI cuts from the current
+//! relaxation's optimal tableau ([`separate_gmi`]) — whose rows include earlier rounds' cuts, so a
+//! GMI cut's rank can grow round by round; validity does not depend on rank, since every
+//! derivation is exact.
 //!
 //! **Warm re-solve.** A round's cuts enter as new rows with their logicals basic. The previous
 //! optimal basis plus those logicals is a basis of the extended model: the new rows' duals are
@@ -44,8 +46,8 @@
 
 use super::gmi::Derivation;
 use super::{
-    Cut, CutPool, ManagerParams, MirParams, RowView, select_indices, separate_cmir, separate_gmi,
-    with_cuts,
+    Aggregator, Cut, CutPool, ManagerParams, MirParams, RowView, select_indices,
+    separate_aggregated, separate_cmir, separate_gmi, with_cuts,
 };
 use einheit_lp::solution::BasisStatus;
 use einheit_lp::{Lp, Options, Sense, Solution, Status, WarmStart, reoptimize};
@@ -96,6 +98,17 @@ impl LoopStop {
     }
 }
 
+/// Which separator derived a cut.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Family {
+    /// Single-row c-MIR over an original row.
+    Cmir,
+    /// c-MIR over an aggregation of original rows.
+    Aggregated,
+    /// Gomory mixed-integer, from the optimal tableau.
+    Gmi,
+}
+
 /// Parameters of the root loop. The defaults are provisional values, not fitted ones.
 #[derive(Debug, Clone, Copy)]
 pub struct RootCutParams {
@@ -109,6 +122,9 @@ pub struct RootCutParams {
     pub manager: ManagerParams,
     /// Separate single-row c-MIR cuts from the original rows.
     pub cmir: bool,
+    /// Separate c-MIR cuts from aggregations of the original rows, with variable-bound
+    /// substitution ([`separate_aggregated`]).
+    pub aggregation: bool,
     /// Separate GMI cuts from the optimal tableau.
     pub gmi: bool,
     /// The arithmetic GMI cuts are derived in; both give the same cuts.
@@ -126,6 +142,7 @@ impl Default for RootCutParams {
             mir: MirParams::default(),
             manager: ManagerParams::default(),
             cmir: true,
+            aggregation: false,
             gmi: true,
             derivation: Derivation::Dyadic,
             pool_nnz_share: POOL_NNZ_SHARE,
@@ -144,6 +161,8 @@ pub struct RootCutRun {
     pub pool: CutPool,
     /// How many of the pool's cuts are GMI cuts (the rest are c-MIR).
     pub pool_gmi: u64,
+    /// How many of the pool's cuts are aggregated c-MIR cuts.
+    pub pool_aggregated: u64,
     /// Rounds whose cuts were kept (a round whose re-solve failed is not counted).
     pub rounds: u32,
     /// Cuts accepted over all kept rounds, before the freeze dropped the non-binding ones.
@@ -183,8 +202,8 @@ fn retire_slack_cuts(
     relax: Lp,
     sol: Solution,
     cuts: &mut Vec<Cut>,
-    is_gmi: &mut Vec<bool>,
-    inactive: &mut Vec<(Cut, bool)>,
+    family: &mut Vec<Family>,
+    inactive: &mut Vec<(Cut, Family)>,
     lp_opts: &Options,
     warm: &mut Vec<BasisStatus>,
     run: &mut RootCutRun,
@@ -224,16 +243,16 @@ fn retire_slack_cuts(
     if resolved.status != Status::Optimal {
         return (relax, sol); // keep the unreduced relaxation rather than fail
     }
-    let mut kept_gmi = Vec::with_capacity(kept.len());
-    for ((cut, gmi), b) in cuts.drain(..).zip(is_gmi.drain(..)).zip(&binding) {
+    let mut kept_family = Vec::with_capacity(kept.len());
+    for ((cut, f), b) in cuts.drain(..).zip(family.drain(..)).zip(&binding) {
         if *b {
-            kept_gmi.push(gmi);
+            kept_family.push(f);
         } else {
-            inactive.push((cut, gmi));
+            inactive.push((cut, f));
         }
     }
     *cuts = kept;
-    *is_gmi = kept_gmi;
+    *family = kept_family;
     (smaller, resolved)
 }
 
@@ -268,6 +287,7 @@ pub fn root_cut_loop(
         relaxation: None,
         pool: CutPool::new(),
         pool_gmi: 0,
+        pool_aggregated: 0,
         rounds: 0,
         separated: 0,
         lp_iters: 0,
@@ -280,15 +300,15 @@ pub fn root_cut_loop(
     };
     let mut rows = RowView::new(lp);
     let mut cuts: Vec<Cut> = Vec::new();
-    // Per pooled cut: whether it is a GMI cut (else c-MIR).
-    let mut is_gmi: Vec<bool> = Vec::new();
+    // Per pooled cut: the separator that derived it.
+    let mut family: Vec<Family> = Vec::new();
     let mut cur: Option<(Lp, Solution)> = None;
     // The current relaxation's rows, for GMI's aggregation (the original rows until a round
     // keeps cuts).
     let mut cur_rows: Option<RowView> = None;
     // Cuts retired from the relaxation as slack, with their family; each round offers the
     // violated ones to the manager again.
-    let mut inactive: Vec<(Cut, bool)> = Vec::new();
+    let mut inactive: Vec<(Cut, Family)> = Vec::new();
     let mut key = dir * root.objective;
     let mut warm: Vec<BasisStatus> = Vec::with_capacity(n + m);
     // The pool's nonzero budget, and what the kept cuts use of it.
@@ -326,7 +346,25 @@ pub fn root_cut_loop(
         } else {
             Vec::new()
         };
-        let n_cmir = candidates.len();
+        let mut families = vec![Family::Cmir; candidates.len()];
+        if params.aggregation {
+            // Aggregation combines the current relaxation's rows, the loop's kept cuts among
+            // them, as GMI's tableau does: a kept cut is a valid row like any other, and a
+            // combination through it reaches cuts no combination of the model's rows gives.
+            let relax_rows = cur_rows.as_ref().unwrap_or(&rows);
+            let agg = Aggregator::new(model, relax_rows);
+            candidates.extend(separate_aggregated(
+                model,
+                relax_rows,
+                &agg,
+                x,
+                &params.mir,
+                params.manager.min_efficacy,
+                params.manager.max_per_round,
+                separation_deadline,
+            ));
+            families.resize(candidates.len(), Family::Aggregated);
+        }
         if params.gmi {
             candidates.extend(separate_gmi(
                 model,
@@ -339,6 +377,7 @@ pub fn root_cut_loop(
                 separation_deadline,
                 params.derivation,
             ));
+            families.resize(candidates.len(), Family::Gmi);
         }
         let n_fresh = candidates.len();
         candidates.extend(inactive.iter().map(|(c, _)| c.clone()));
@@ -373,9 +412,9 @@ pub fn root_cut_loop(
         for &i in &accepted {
             cuts.push(candidates[i].clone());
             if i < n_fresh {
-                is_gmi.push(i >= n_cmir);
+                family.push(families[i]);
             } else {
-                is_gmi.push(inactive[i - n_fresh].1);
+                family.push(inactive[i - n_fresh].1);
                 revived.push(i - n_fresh);
             }
         }
@@ -395,7 +434,7 @@ pub fn root_cut_loop(
         run.add_lp(&sol);
         if sol.status != Status::Optimal {
             cuts.truncate(kept); // the round is dropped whole
-            is_gmi.truncate(kept);
+            family.truncate(kept);
             run.stop = LoopStop::Resolve;
             break;
         }
@@ -413,7 +452,7 @@ pub fn root_cut_loop(
             relax,
             sol,
             &mut cuts,
-            &mut is_gmi,
+            &mut family,
             &mut inactive,
             lp_opts,
             &mut warm,
@@ -436,7 +475,8 @@ pub fn root_cut_loop(
     if let Some((_, sol)) = &cur {
         run.bound_after = sol.objective;
     }
-    run.pool_gmi = is_gmi.iter().filter(|&&g| g).count() as u64;
+    run.pool_gmi = family.iter().filter(|&&f| f == Family::Gmi).count() as u64;
+    run.pool_aggregated = family.iter().filter(|&&f| f == Family::Aggregated).count() as u64;
     for c in cuts {
         run.pool.push(c);
     }
