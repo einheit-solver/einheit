@@ -1648,6 +1648,7 @@ pub(crate) fn run(
             // The MIP mode's own rules; an LP solve never runs that mode, so they are always 0.
             probed_columns: _,
             dominated_twins: _,
+            equation_singletons: _,
         }) = presolve_stats
         {
             println!("stats.presolve.rows_before={rows_before}");

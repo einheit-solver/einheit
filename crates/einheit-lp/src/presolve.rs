@@ -438,6 +438,9 @@ pub struct PresolveResult {
     /// Integer columns the MIP mode fixed as dominated by an identical twin costing no more
     /// (`fix_dominated_twins`, private); `0` outside the MIP mode.
     pub dominated_twins: u32,
+    /// Column singletons the MIP mode substituted out of their equation
+    /// (`substitute_equation_singletons`, private); `0` outside the MIP mode.
+    pub equation_singletons: u32,
 }
 
 impl PresolveResult {
@@ -471,6 +474,7 @@ impl PresolveResult {
             free_singletons: self.free_singletons,
             probed_columns: self.probed_columns,
             dominated_twins: self.dominated_twins,
+            equation_singletons: self.equation_singletons,
         }
     }
 }
@@ -524,6 +528,9 @@ pub struct PresolveStats {
     /// Integer columns the MIP mode fixed as dominated by an identical twin costing no more
     /// (`fix_dominated_twins`, private); `0` outside the MIP mode.
     pub dominated_twins: u32,
+    /// Column singletons the MIP mode substituted out of their equation
+    /// (`substitute_equation_singletons`, private); `0` outside the MIP mode.
+    pub equation_singletons: u32,
 }
 
 /// What a presolve pass concluded about the model.
@@ -563,6 +570,7 @@ impl Presolver for IdentityPresolve {
             free_singletons: 0,
             probed_columns: 0,
             dominated_twins: 0,
+            equation_singletons: 0,
         }
     }
 }
@@ -2391,6 +2399,7 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
     let mut free_singletons = 0u32;
     let mut probed_columns = 0u32;
     let mut dominated_twins = 0u32;
+    let mut equation_singletons = 0u32;
     // live until a pass fixes nothing AND substitutes nothing — see (i) below.
     let mut dominated_live = dominated_cols;
     let obj_sign = match lp.sense {
@@ -2765,6 +2774,16 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
                 changed = true;
             }
         }
+        // Column singletons out of their equation (the MIP mode only): the row takes the
+        // singleton's box, the other members its cost.
+        if !w.int_col.is_empty() {
+            let n_single = substitute_equation_singletons(&mut w, &mut steps);
+            if n_single > 0 {
+                equation_singletons += u32::try_from(n_single).unwrap_or(u32::MAX);
+                probed_this_pass = true;
+                changed = true;
+            }
+        }
         // the dominated-column rule (i) reads whether this pass substituted anything: a
         // substitution's cost transfer is what creates new domination, so a pass with neither a
         // fix nor a substitution is the rule's fixpoint and retires it for the rest of the run.
@@ -3007,6 +3026,7 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         free_singletons,
         probed_columns,
         dominated_twins,
+        equation_singletons,
     }
 }
 
@@ -4034,6 +4054,133 @@ fn probing_pivot(w: &Working, i: usize) -> Option<(usize, f64)> {
 /// pivot's term against half the range, the right-hand side against the midpoint) must hold, where
 /// that is tighter than the row's feasibility allowance.
 const PROBING_REL_TOL: f64 = 1e-9;
+
+/// **Column singletons out of their equation** — the MIP mode's slack substitution (Achterberg,
+/// Bixby, Gu, Rothberg & Weninger 2020, §4.5). A column `x_s` whose one live entry is in the
+/// equation `Σ a_k·x_k + a_s·x_s = b` is determined by it, `x_s = (b − Σ a_k·x_k) / a_s`, and is
+/// substituted out:
+///
+/// * its box moves onto the row, which keeps `b − a_s·x_s` for `x_s ∈ [ℓ_s, u_s]` as its range;
+/// * its cost moves onto the other members, `c_k −= c_s·a_k/a_s`, and `c_s·b/a_s` onto the
+///   objective's constant;
+/// * a side the other members' bounds already imply is dropped, so a set-partitioning row
+///   `Σ x = 1` whose singleton is a binary becomes the packing row `Σ others ≤ 1`.
+///
+/// An integer `x_s` qualifies only when the row implies its integrality: every other member is
+/// integer, `|a_s|` is the row's least magnitude, and every ratio to it, the right-hand side's
+/// included, is integral within its error bound ([`integral_pivot_magnitude`]). Then `x_s` is
+/// integral at every integer point of the other members, and the substitution loses none. A
+/// continuous `x_s` qualifies when `|a_s|` clears the substitution's stability floor
+/// ([`SUBST_PIVOT_STABILITY`] of the row's largest magnitude); a zero-cost one is usually the
+/// slack absorption's, which runs first. Runs in the MIP mode only, so a pure LP's reductions are
+/// unchanged. Returns how many columns it substituted.
+fn substitute_equation_singletons(w: &mut Working, steps: &mut Vec<Reduction>) -> usize {
+    let mut substituted = 0usize;
+    let mut entries: Vec<(usize, f64)> = Vec::new();
+    let mut errs: Vec<f64> = Vec::new();
+    for s in 0..w.cols.len() {
+        let Some(col) = w.cols[s].as_ref() else {
+            continue;
+        };
+        let mut live = col.iter().filter(|&&(r, a)| w.row_alive[r] && a != 0.0);
+        let (Some(&(i, a_s)), None) = (live.next(), live.next()) else {
+            continue;
+        };
+        let b = w.row_lower[i];
+        if !b.is_finite() || (w.row_upper[i] - b).abs() > EQ_TOL {
+            continue;
+        }
+        entries.clear();
+        errs.clear();
+        for (&(k, a), &e) in w.row_entries[i].iter().zip(&w.row_err[i]) {
+            if w.cols[k].is_some() {
+                entries.push((k, a));
+                errs.push(e);
+            }
+        }
+        // A row holding the singleton alone is the singleton-row rule's.
+        if entries.len() < 2 {
+            continue;
+        }
+        if w.is_int(s) {
+            if integral_pivot_magnitude(w, i, &entries, &errs) != Some(a_s.abs()) {
+                continue;
+            }
+        } else {
+            // The substitution's own stability floor: a small `a_s` would scale every folded
+            // ratio `a_k/a_s` up with its round-off.
+            let max_abs = entries.iter().fold(0.0f64, |m, &(_, a)| m.max(a.abs()));
+            if a_s.abs() < (SUBST_PIVOT_STABILITY * max_abs).max(PIVOT_TOL) {
+                continue;
+            }
+        }
+        let (l_s, u_s) = (w.col_lower[s], w.col_upper[s]);
+        // The rest of the row, `b − a_s·x_s`, ranges over `b − a_s·[ℓ_s, u_s]`.
+        let (t_lo, t_hi) = term_range(a_s, l_s, u_s);
+        let mut new_lo = if t_hi.is_finite() {
+            b - t_hi
+        } else {
+            f64::NEG_INFINITY
+        };
+        let mut new_hi = if t_lo.is_finite() {
+            b - t_lo
+        } else {
+            f64::INFINITY
+        };
+        // Drop a side the other members' own bounds already hold.
+        let (mut rest_lo, mut rest_hi) = (0.0f64, 0.0f64);
+        for &(k, a) in entries.iter().filter(|&&(k, _)| k != s) {
+            let (lo, hi) = term_range(a, w.col_lower[k], w.col_upper[k]);
+            rest_lo += lo;
+            rest_hi += hi;
+        }
+        if rest_lo >= new_lo - FIX_TOL {
+            new_lo = f64::NEG_INFINITY;
+        }
+        if rest_hi <= new_hi + FIX_TOL {
+            new_hi = f64::INFINITY;
+        }
+        // Move the cost, and record `x_s = b/a_s − Σ (a_k/a_s)·x_k` for postsolve.
+        let c_s = w.col_obj[s];
+        let intercept = b / a_s;
+        let deps: Vec<(usize, f64)> = entries
+            .iter()
+            .filter(|&&(k, _)| k != s)
+            .map(|&(k, a)| (k, a / a_s))
+            .collect();
+        if c_s != 0.0 {
+            w.obj_offset += c_s * intercept;
+            for &(k, r) in &deps {
+                w.col_obj[k] -= c_s * r;
+            }
+        }
+        steps.push(Reduction::Substituted {
+            orig_col: s,
+            intercept,
+            deps,
+        });
+        let e_s = w.remove_row_col(i, s);
+        w.cols[s] = None;
+        w.row_nnz[i] -= 1;
+        if new_lo.is_finite() || new_hi.is_finite() {
+            // Each finite side is `b − a_s·bound`: the side's own bound, the coefficient's over the
+            // bound, and the shift's rounding.
+            let bound = l_s.abs().max(if u_s.is_finite() { u_s.abs() } else { 0.0 });
+            w.rhs_err[i] += e_s * bound + UNIT_ROUNDOFF * (b.abs() + a_s.abs() * bound);
+            w.row_lower[i] = new_lo;
+            w.row_upper[i] = new_hi;
+            w.dirty_row(i);
+            w.bump_row_type_gen();
+        } else {
+            drop_row(w, i);
+        }
+        substituted += 1;
+    }
+    if substituted > 0 {
+        w.refresh_singletons();
+    }
+    substituted
+}
 
 /// Substitute every other member of equation `i` out as an affine function of the pivot `x_j`
 /// (coefficient `a_j`), then drop the row. Returns how many columns it substituted.
@@ -6341,6 +6488,7 @@ fn infeasible(orig_num_cols: usize) -> PresolveResult {
         free_singletons: 0,
         probed_columns: 0,
         dominated_twins: 0,
+        equation_singletons: 0,
     }
 }
 

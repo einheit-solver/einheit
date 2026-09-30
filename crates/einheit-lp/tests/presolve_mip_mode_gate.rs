@@ -204,7 +204,11 @@ fn an_integer_pivot_over_a_continuous_member_is_refused() {
         &[(vec![1.0, 1.0, -1.0], 3.0, 3.0)],
     );
     let res = mip().presolve(&lp);
-    assert_eq!(res.reductions.substituted_columns(), 0);
+    // y, a continuous singleton of the equation, may leave through it; nothing else may.
+    assert_eq!(
+        res.reductions.substituted_columns(),
+        res.equation_singletons as usize
+    );
     assert!(
         (0..res.model.num_cols()).any(|j| res.model.is_integer(j)),
         "x stays in the model"
@@ -867,6 +871,82 @@ fn a_continuous_twin_is_not_fixed_as_dominated() {
         1.0,
     ));
     assert_eq!(res.dominated_twins, 0);
+}
+
+/// min 3x1 + 2x2 + 5s + 2x3 over binaries, s.t. `x1 + x2 + s = 1` (s's only row), `x1 + x3 = 1`
+/// and `x2 + x3 ≤ 1`, with `s` of type `s_type` and coefficient `a_s`, and the first row's other
+/// coefficients `a`. The third row keeps x2 and x3 from being singletons themselves.
+fn singleton_partition(a: f64, a_s: f64, s_type: VarType, rhs: f64) -> Lp {
+    build(
+        Sense::Minimize,
+        &[3.0, 2.0, 5.0, 2.0],
+        &[
+            (0.0, 1.0, VarType::Integer),
+            (0.0, 1.0, VarType::Integer),
+            (0.0, 1.0, s_type),
+            (0.0, 1.0, VarType::Integer),
+        ],
+        &[
+            (vec![a, a, a_s, 0.0], rhs, rhs),
+            (vec![1.0, 0.0, 0.0, 1.0], 1.0, 1.0),
+            (vec![0.0, 1.0, 0.0, 1.0], -INF, 1.0),
+        ],
+    )
+}
+
+#[test]
+fn a_binary_singleton_is_substituted_out_of_its_partition_row() {
+    // s = 1 − x1 − x2 is integral at every integer x, so s leaves: its box makes the row
+    // x1 + x2 ≤ 1, and its cost 5 moves onto x1 and x2 (objective 5 − 2x1 − 3x2 + 2x3). The
+    // optimum x1 = 1 (cost 3) survives only with the cost moved: without it nothing rewards x1,
+    // and x3 = 1 with s = 1 in postsolve would cost 7.
+    let lp = singleton_partition(1.0, 1.0, VarType::Integer, 1.0);
+    let res = mip().presolve(&lp);
+    assert_eq!(res.equation_singletons, 1);
+    let x = solve_through(&lp, &res);
+    assert_eq!(x, vec![1.0, 0.0, 0.0, 0.0]);
+    assert_eq!(
+        DefaultPresolve::shipped().presolve(&lp).equation_singletons,
+        0
+    );
+}
+
+#[test]
+fn a_singleton_at_a_fractional_ratio_is_not_substituted() {
+    // 3x1 + 3x2 + 2s = 3: s = (3 − 3x1 − 3x2)/2 is 1.5 at x = 0, so s's integrality is not
+    // implied and the integer s stays. A continuous s is substituted from the same row.
+    let res = mip().presolve(&singleton_partition(3.0, 2.0, VarType::Integer, 3.0));
+    assert_eq!(res.equation_singletons, 0);
+    let lp = singleton_partition(3.0, 2.0, VarType::Continuous, 3.0);
+    let res = mip().presolve(&lp);
+    assert_eq!(res.equation_singletons, 1);
+    let x = solve_through(&lp, &res);
+    assert!(
+        (3.0 * x[0] + 3.0 * x[1] + 2.0 * x[2] - 3.0).abs() < 1e-9,
+        "{x:?}"
+    );
+}
+
+#[test]
+fn a_singleton_beside_a_continuous_member_is_not_substituted() {
+    // The partition row with a continuous y in place of x2: s = 1 − x1 − y is fractional wherever
+    // y is. y also sits in `y + x3 ≤ 1`, so it is no singleton of its own.
+    let lp = build(
+        Sense::Minimize,
+        &[3.0, 2.0, 5.0, 2.0],
+        &[
+            (0.0, 1.0, VarType::Integer),
+            (0.0, 1.0, VarType::Continuous),
+            (0.0, 1.0, VarType::Integer),
+            (0.0, 1.0, VarType::Integer),
+        ],
+        &[
+            (vec![1.0, 1.0, 1.0, 0.0], 1.0, 1.0),
+            (vec![1.0, 0.0, 0.0, 1.0], 1.0, 1.0),
+            (vec![0.0, 1.0, 0.0, 1.0], -INF, 1.0),
+        ],
+    );
+    assert_eq!(mip().presolve(&lp).equation_singletons, 0);
 }
 
 /// Everything a presolve returns, rendered so that two runs compare bit for bit (`{:?}` on an
