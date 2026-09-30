@@ -1651,6 +1651,7 @@ pub(crate) fn run(
             equation_singletons: _,
             cancelled_rows: _,
             lock_pinned_rows: _,
+            implied_rows: _,
         }) = presolve_stats
         {
             println!("stats.presolve.rows_before={rows_before}");

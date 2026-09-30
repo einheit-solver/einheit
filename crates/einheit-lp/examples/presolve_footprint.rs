@@ -56,7 +56,7 @@ fn main() {
     println!(
         "instance={path} mode={mode} status=reduced secs={secs:.4} rows={}>{} cols={}>{} \
          nnz={}>{} ints={}>{} fixed={} subst={} merged={} absorbed={} dominated={} pinned={} \
-         probed={} twins={} single={} cancel={} lockpin={} passes={}",
+         probed={} twins={} single={} cancel={} lockpin={} implied={} passes={}",
         s.rows_before,
         s.rows_after,
         s.cols_before,
@@ -76,6 +76,7 @@ fn main() {
         s.equation_singletons,
         s.cancelled_rows,
         s.lock_pinned_rows,
+        s.implied_rows,
         s.passes,
     );
 }

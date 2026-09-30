@@ -447,6 +447,9 @@ pub struct PresolveResult {
     /// Inequality rows the MIP mode made equations because a continuous column's locks put an
     /// optimum on them (`pin_by_locks`, private); `0` outside the MIP mode.
     pub lock_pinned_rows: u32,
+    /// `≤` rows the MIP mode dropped because another row containing their support implies them
+    /// (`drop_implied_rows`, private); `0` outside the MIP mode.
+    pub implied_rows: u32,
 }
 
 impl PresolveResult {
@@ -483,6 +486,7 @@ impl PresolveResult {
             equation_singletons: self.equation_singletons,
             cancelled_rows: self.cancelled_rows,
             lock_pinned_rows: self.lock_pinned_rows,
+            implied_rows: self.implied_rows,
         }
     }
 }
@@ -545,6 +549,9 @@ pub struct PresolveStats {
     /// Inequality rows the MIP mode made equations because a continuous column's locks put an
     /// optimum on them (`pin_by_locks`, private); `0` outside the MIP mode.
     pub lock_pinned_rows: u32,
+    /// `≤` rows the MIP mode dropped because another row containing their support implies them
+    /// (`drop_implied_rows`, private); `0` outside the MIP mode.
+    pub implied_rows: u32,
 }
 
 /// What a presolve pass concluded about the model.
@@ -587,6 +594,7 @@ impl Presolver for IdentityPresolve {
             equation_singletons: 0,
             cancelled_rows: 0,
             lock_pinned_rows: 0,
+            implied_rows: 0,
         }
     }
 }
@@ -2420,6 +2428,7 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
     let mut equation_singletons = 0u32;
     let mut cancelled_rows = 0u32;
     let mut lock_pinned_rows = 0u32;
+    let mut implied_rows = 0u32;
     // live until a pass fixes nothing AND substitutes nothing — see (i) below.
     let mut dominated_live = dominated_cols;
     let obj_sign = match lp.sense {
@@ -2922,6 +2931,15 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
                 changed = true;
             }
         }
+        // Row dominance (the MIP mode only): a `≤` row another row containing its support implies
+        // is dropped.
+        if !w.int_col.is_empty() {
+            let n_implied = drop_implied_rows(&mut w);
+            if n_implied > 0 {
+                implied_rows += u32::try_from(n_implied).unwrap_or(u32::MAX);
+                changed = true;
+            }
+        }
         #[cfg(feature = "presolve-profile")]
         xstar_probe::check(&w, &format!("p{passes} g1-cancel"));
         // (g2) Duplicate-column merge — HiGHS rule 13's column half. Runs while live; a dry
@@ -3070,6 +3088,7 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         equation_singletons,
         cancelled_rows,
         lock_pinned_rows,
+        implied_rows,
     }
 }
 
@@ -5660,6 +5679,131 @@ fn cancel_contained_equations(w: &mut Working) -> usize {
     rewritten
 }
 
+/// **Row dominance, the packing case** — a `≤` row that another row implies is dropped. Take
+/// `q: Σ_{j∈Q} a_j·x_j ≤ b_q`, with no lower side and every member at a lower bound of at least 0,
+/// and a row `r: Σ_{j∈R} c_j·x_j ≤ b_r` whose support contains `Q`. When `0 ≤ a_j ≤ c_j` on `Q`,
+/// `c_j ≥ 0` on `R ∖ Q` with those members' lower bounds at least 0 too, and `b_r ≤ b_q`, every
+/// point `r` admits has `Σ_Q a_j·x_j ≤ Σ_Q c_j·x_j ≤ Σ_R c_j·x_j ≤ b_r ≤ b_q`, so `q` is redundant
+/// and is dropped with no postsolve step. Two set-packing rows `Σ_A x ≤ 1` and `Σ_B x ≤ 1` with
+/// `A ⊆ B` are the common case: dropping `A`'s row lets columns that differed only in it become
+/// identical, for the dominated-twin rule.
+///
+/// Every comparison is exact in floating point, so round-off never makes a row look implied.
+/// Candidates for `r` are the rows holding `q`'s column with the fewest live rows, under the same
+/// scan budget as [`cancel_contained_equations`]. Runs in the MIP mode only, so a pure LP's
+/// reductions are unchanged. Returns how many rows it dropped.
+fn drop_implied_rows(w: &mut Working) -> usize {
+    let m = w.row_lower.len();
+    let n = w.cols.len();
+    let live_nnz: usize = (0..m)
+        .filter(|&i| w.row_alive[i])
+        .map(|i| w.row_nnz[i])
+        .sum();
+    let mut budget = CANCEL_SCAN_PER_NNZ.saturating_mul(live_nnz);
+    let mut coef_q = vec![0.0f64; n];
+    let mut in_q = vec![false; n];
+    let mut entries_q: Vec<(usize, f64)> = Vec::new();
+    let mut candidates: Vec<usize> = Vec::new();
+    let mut dropped = 0usize;
+    for q in 0..m {
+        if budget == 0 {
+            break;
+        }
+        if !w.row_alive[q] || w.row_nnz[q] == 0 {
+            continue;
+        }
+        let b_q = w.row_upper[q];
+        if !b_q.is_finite() || w.row_lower[q] != f64::NEG_INFINITY {
+            continue;
+        }
+        entries_q.clear();
+        entries_q.extend(
+            w.row_entries[q]
+                .iter()
+                .filter(|&&(j, _)| w.cols[j].is_some())
+                .copied(),
+        );
+        if entries_q.is_empty()
+            || entries_q
+                .iter()
+                .any(|&(j, a)| a <= 0.0 || w.col_lower[j] < 0.0)
+        {
+            continue;
+        }
+        let live_rows = |j: usize| {
+            w.cols[j]
+                .as_ref()
+                .map_or(0, |c| c.iter().filter(|&&(r, _)| w.row_alive[r]).count())
+        };
+        let &(pivot, _) = entries_q
+            .iter()
+            .min_by_key(|&&(j, _)| live_rows(j))
+            .expect("q has entries");
+        candidates.clear();
+        candidates.extend(
+            w.cols[pivot]
+                .as_ref()
+                .expect("a live column")
+                .iter()
+                .filter(|&&(r, _)| r != q && w.row_alive[r])
+                .map(|&(r, _)| r),
+        );
+        for &(j, a) in &entries_q {
+            coef_q[j] = a;
+            in_q[j] = true;
+        }
+        let mut implied = false;
+        for &r in &candidates {
+            if budget == 0 {
+                break;
+            }
+            budget = budget.saturating_sub(w.row_entries[r].len());
+            if w.row_upper[r] > b_q || w.row_nnz[r] < entries_q.len() {
+                continue; // an infinite or larger upper side implies nothing about q
+            }
+            let mut matched = 0usize;
+            let mut dominates = true;
+            for &(j, c) in &w.row_entries[r] {
+                if w.cols[j].is_none() {
+                    continue;
+                }
+                if in_q[j] {
+                    if coef_q[j] > c {
+                        dominates = false;
+                        break;
+                    }
+                    matched += 1;
+                } else if c < 0.0 || w.col_lower[j] < 0.0 {
+                    dominates = false;
+                    break;
+                }
+            }
+            if dominates && matched == entries_q.len() {
+                implied = true;
+                break;
+            }
+        }
+        for &(j, _) in &entries_q {
+            coef_q[j] = 0.0;
+            in_q[j] = false;
+        }
+        if implied {
+            // q leaves every column it held.
+            for &(j, _) in &entries_q {
+                if let Some(ce) = w.cols[j].as_mut() {
+                    ce.retain(|&(r, _)| r != q);
+                }
+            }
+            drop_row(w, q);
+            dropped += 1;
+        }
+    }
+    if dropped > 0 {
+        w.refresh_singletons();
+    }
+    dropped
+}
+
 /// How many row entries [`cancel_contained_equations`] may scan per live nonzero in one pass: a
 /// safety bound against a dense model making the pairwise search quadratic, set well above what
 /// a sparse model's search needs, so it binds only where the search would otherwise blow up.
@@ -6801,6 +6945,7 @@ fn infeasible(orig_num_cols: usize) -> PresolveResult {
         equation_singletons: 0,
         cancelled_rows: 0,
         lock_pinned_rows: 0,
+        implied_rows: 0,
     }
 }
 

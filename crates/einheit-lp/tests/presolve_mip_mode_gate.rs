@@ -1108,6 +1108,74 @@ fn an_integer_column_pins_nothing() {
     assert_eq!(mip().presolve(&lp).lock_pinned_rows, 0);
 }
 
+/// max 4x0 + 2x1 + 2x2 + x3 − 0.1y over binaries and `y ∈ [y_lo, 0]` continuous, s.t.
+/// `q: x0 + q1·x1 ≤ b_q`, `r: x0 + x1 + x2 + y ≤ b_r` and `x0 + x3 ≤ 1`, which keeps x0 and x1 from
+/// being identical. `y`'s cost keeps the slack absorption from folding it into `r`'s side.
+fn packing_pair(q1: f64, b_q: f64, b_r: f64, y_lo: f64) -> Lp {
+    build(
+        Sense::Maximize,
+        &[4.0, 2.0, 2.0, 1.0, -0.1],
+        &[
+            (0.0, 1.0, VarType::Integer),
+            (0.0, 1.0, VarType::Integer),
+            (0.0, 1.0, VarType::Integer),
+            (0.0, 1.0, VarType::Integer),
+            (y_lo, 0.0, VarType::Continuous),
+        ],
+        &[
+            (vec![1.0, q1, 0.0, 0.0, 0.0], -INF, b_q),
+            (vec![1.0, 1.0, 1.0, 0.0, 1.0], -INF, b_r),
+            (vec![1.0, 0.0, 0.0, 1.0, 0.0], -INF, 1.0),
+        ],
+    )
+}
+
+#[test]
+fn a_packing_row_inside_another_is_dropped() {
+    // x0 + x1 ≤ 1 lies inside x0 + x1 + x2 + y ≤ 1 with y ≤ 0 fixed at 0, which implies it, so
+    // it is dropped. The optimum, x0 = 1 at 4, survives.
+    let lp = packing_pair(1.0, 1.0, 1.0, 0.0);
+    let res = mip().presolve(&lp);
+    assert_eq!(res.implied_rows, 1);
+    let x = solve_through(&lp, &res);
+    assert!((objective(&lp, &x) - 4.0).abs() < 1e-9, "{x:?}");
+    assert_eq!(DefaultPresolve::shipped().presolve(&lp).implied_rows, 0);
+}
+
+#[test]
+fn a_row_its_container_does_not_imply_is_kept() {
+    // Each variant breaks one condition, and dropping q would admit x0 = x1 = 1:
+    // - q's coefficient on x1 (2) exceeds r's (1): q forbids x1 = 1 where r allows it;
+    // - r's side (2) exceeds q's (1);
+    // - r's extra member y reaches −1, below 0, so r allows x0 + x1 = 2.
+    for (q1, b_q, b_r, y_lo) in [
+        (2.0, 2.0, 2.0, 0.0),
+        (1.0, 1.0, 2.0, 0.0),
+        (1.0, 1.0, 1.0, -1.0),
+    ] {
+        let lp = packing_pair(q1, b_q, b_r, y_lo);
+        let res = mip().presolve(&lp);
+        assert_eq!(res.implied_rows, 0, "{q1} {b_q} {b_r} {y_lo}");
+    }
+}
+
+#[test]
+fn a_row_with_a_member_outside_its_container_is_kept() {
+    // q = x0 + x1 + x3 ≤ 1 holds x3, which r = x0 + x1 + x2 ≤ 1 does not: r says nothing about
+    // x3, so q is kept. The third row, x2 + x3 ≤ 1, lies inside neither.
+    let lp = build(
+        Sense::Maximize,
+        &[4.0, 2.0, 2.0, 1.0],
+        &[(0.0, 1.0, VarType::Integer); 4],
+        &[
+            (vec![1.0, 1.0, 0.0, 1.0], -INF, 1.0),
+            (vec![1.0, 1.0, 1.0, 0.0], -INF, 1.0),
+            (vec![0.0, 0.0, 1.0, 1.0], -INF, 1.0),
+        ],
+    );
+    assert_eq!(mip().presolve(&lp).implied_rows, 0);
+}
+
 /// Everything a presolve returns, rendered so that two runs compare bit for bit (`{:?}` on an
 /// `f64` prints the shortest string that round-trips).
 fn render(res: &PresolveResult) -> String {
