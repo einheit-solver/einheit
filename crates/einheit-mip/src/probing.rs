@@ -18,6 +18,14 @@
 //! probes together at most [`TOTAL_PASSES`]. Binaries are probed in order of how many rows they
 //! sit in, most first, since those are the probes whose propagation reaches furthest. A side cut
 //! off by its budget keeps what it derived, which is still implied by its value.
+//!
+//! Two things keep a probe cheap without changing what it derives:
+//! * A bound probing establishes becomes the propagator's base bound, so a side loads only its
+//!   own fixing rather than replaying everything established so far.
+//! * The propagator keeps running exact activities of the integral rows
+//!   ([`Propagator::exact_activities`]) and skips a queued row they prove cannot tighten. A
+//!   skipped row is charged to the budget as if scanned, so the budget stops a side where the
+//!   plain scan would.
 
 use einheit_lp::Lp;
 
@@ -77,6 +85,8 @@ pub struct ProbeReport {
     pub stalled: bool,
     /// Whether probing proved the model infeasible.
     pub infeasible: bool,
+    /// Wall time probing took, in microseconds.
+    pub micros: u64,
 }
 
 impl ProbeReport {
@@ -89,6 +99,7 @@ impl ProbeReport {
         budget_spent: false,
         stalled: false,
         infeasible: false,
+        micros: 0,
     };
 }
 
@@ -109,17 +120,32 @@ pub fn probe(
         ran: true,
         ..ProbeReport::OFF
     };
+    let started = std::time::Instant::now();
+    let result = probe_with(lp, tol, budget, report, true);
+    report.micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+    result
+}
+
+/// [`probe`]'s body. `exact` keeps running exact activities of the integral rows
+/// ([`Propagator::exact_activities`]): it skips rows that cannot tighten and changes nothing
+/// probing derives, which the tests check against the plain scan.
+fn probe_with(
+    lp: &Lp,
+    tol: Tolerances,
+    budget: &ProbeBudget,
+    report: &mut ProbeReport,
+    exact: bool,
+) -> Result<Option<Lp>, Infeasible> {
     let rows = RowView::new(lp);
     let nnz = rows.nnz() as f64;
     let side_work = (budget.side_passes * nnz).ceil() as u64;
     let stall_limit = budget.stall;
     let mut budget = ((budget.total_passes * nnz).ceil() as u64).max(WORK_FLOOR);
-    // Probes in a row that fixed and tightened nothing.
-    let mut stall = 0usize;
     let mut prop = Propagator::new(lp, &rows);
 
-    // The global trail: absolute `(col, lo, hi)` bounds, later entries win. It starts with what
-    // propagating every row from the model's own bounds derives.
+    // The global box: the model's bounds with what probing established. It starts with what
+    // propagating every row from the model's own bounds derives. Each established bound is also
+    // made the propagator's base bound, so a side loads only its own fixing.
     let mut global: Vec<(usize, f64, f64)> = Vec::new();
     prop.load(&[]);
     prop.seed_all_rows();
@@ -127,22 +153,27 @@ pub fn probe(
     prop.linear.propagate(lp, &mut prop.nb, tol, &mut work)?;
     budget = work;
     prop.own_tightenings(&mut global);
+    let mut established = !global.is_empty();
     let mut lo = lp.col_lower.clone();
     let mut hi = lp.col_upper.clone();
     for &(j, l, h) in &global {
         lo[j] = l;
         hi[j] = h;
+        prop.set_base(j, l, h);
+    }
+    if exact {
+        prop.exact_activities(lp);
     }
 
+    let mut down: Vec<(usize, f64, f64)> = Vec::new();
+    let mut up: Vec<(usize, f64, f64)> = Vec::new();
+    let mut seen = vec![usize::MAX; lp.num_cols()];
     // Binaries, most rows first.
     let mut candidates: Vec<usize> = (0..lp.num_cols())
         .filter(|&j| lp.is_integer(j) && lo[j] == 0.0 && hi[j] == 1.0)
         .collect();
     candidates.sort_by_key(|&j| std::cmp::Reverse(lp.col_ptr[j + 1] - lp.col_ptr[j]));
-
-    let mut down: Vec<(usize, f64, f64)> = Vec::new();
-    let mut up: Vec<(usize, f64, f64)> = Vec::new();
-    let mut seen = vec![usize::MAX; lp.num_cols()];
+    let mut stall = 0usize;
     for j in candidates {
         if budget == 0 {
             report.budget_spent = true;
@@ -158,7 +189,6 @@ pub fn probe(
         let down_ok = side(
             &mut prop,
             lp,
-            &mut global,
             j,
             0.0,
             tol,
@@ -166,17 +196,7 @@ pub fn probe(
             &mut budget,
             &mut down,
         );
-        let up_ok = side(
-            &mut prop,
-            lp,
-            &mut global,
-            j,
-            1.0,
-            tol,
-            side_work,
-            &mut budget,
-            &mut up,
-        );
+        let up_ok = side(&mut prop, lp, j, 1.0, tol, side_work, &mut budget, &mut up);
         report.probed += 1;
         let consequences = match (down_ok, up_ok) {
             (false, false) => {
@@ -191,13 +211,14 @@ pub fn probe(
             // One side is impossible: the binary takes the other value, with all it implies.
             report.fixed += 1;
             stall = 0;
-            global.push((j, v, v));
+            established = true;
             lo[j] = v;
             hi[j] = v;
+            prop.set_base(j, v, v);
             for &(k, l, h) in derived {
-                global.push((k, l, h));
                 lo[k] = l;
                 hi[k] = h;
+                prop.set_base(k, l, h);
             }
             continue;
         }
@@ -215,9 +236,10 @@ pub fn probe(
             let (l, h) = (l0.min(l1), h0.max(h1));
             if l > lo[k] || h < hi[k] {
                 let (l, h) = (l.max(lo[k]), h.min(hi[k]));
-                global.push((k, l, h));
                 lo[k] = l;
                 hi[k] = h;
+                prop.set_base(k, l, h);
+                established = true;
                 report.tightened += 1;
             }
         }
@@ -231,7 +253,7 @@ pub fn probe(
         }
     }
 
-    if global.is_empty() {
+    if !established {
         return Ok(None);
     }
     let mut model = lp.clone();
@@ -240,14 +262,13 @@ pub fn probe(
     Ok(Some(model))
 }
 
-/// Propagate the global box with column `j` fixed at `v`, spending at most `side_work` of
-/// `budget`. `false` when the side proves the box empty; otherwise `out` holds the side's own
-/// tightenings as absolute `(col, lo, hi)` bounds.
+/// Propagate the global box (the propagator's base bounds) with column `j` fixed at `v`,
+/// spending at most `side_work` of `budget`. `false` when the side proves the box empty;
+/// otherwise `out` holds the side's own tightenings as absolute `(col, lo, hi)` bounds.
 #[allow(clippy::too_many_arguments)]
 fn side(
     prop: &mut Propagator<'_>,
     lp: &Lp,
-    global: &mut Vec<(usize, f64, f64)>,
     j: usize,
     v: f64,
     tol: Tolerances,
@@ -255,9 +276,7 @@ fn side(
     budget: &mut u64,
     out: &mut Vec<(usize, f64, f64)>,
 ) -> bool {
-    global.push((j, v, v));
-    prop.load(global);
-    global.pop();
+    prop.load(&[(j, v, v)]);
     prop.seed_column(j);
     let mut work = side_work.min(*budget);
     let given = work;
@@ -393,5 +412,83 @@ mod tests {
         assert!(r.unwrap().is_none(), "nothing holds on both sides");
         assert_eq!((report.fixed, report.tightened), (0, 0));
         assert_eq!(report.probed, 2);
+    }
+    /// Running exact activities only skip rows that cannot tighten, so probing with them derives
+    /// exactly what the plain scan does: the same verdict, the same box, the same counts. Random
+    /// integer models of set-packing, covering, implication and knapsack rows, with general
+    /// integers and a few continuous columns (whose rows are never kept exactly).
+    #[test]
+    fn exact_activities_change_nothing_probing_derives() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move |k: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % k
+        };
+        let mut nontrivial = 0;
+        for case in 0..300 {
+            let n = 4 + next(12) as usize;
+            let mut b = LpBuilder::new();
+            let mut types = Vec::with_capacity(n);
+            let vars: Vec<_> = (0..n)
+                .map(|j| {
+                    let kind = next(10);
+                    let (hi, ty) = match kind {
+                        0 => (4.0 + next(3) as f64, VarType::Continuous),
+                        1 | 2 => (2.0 + next(4) as f64, VarType::Integer),
+                        _ => (1.0, VarType::Binary),
+                    };
+                    types.push(ty);
+                    b.add_var(format!("x{j}"), next(5) as f64 - 2.0, 0.0, hi)
+                })
+                .collect();
+            for r in 0..2 + next(6) {
+                let len = 2 + next(4) as usize;
+                let mut terms = Vec::with_capacity(len);
+                for _ in 0..len {
+                    let v = vars[next(n as u64) as usize];
+                    if terms.iter().any(|&(w, _)| w == v) {
+                        continue;
+                    }
+                    let a = match next(4) {
+                        0 => -1.0,
+                        1 => 2.0 + next(3) as f64,
+                        _ => 1.0,
+                    };
+                    terms.push((v, a));
+                }
+                let rhs = next(4) as f64;
+                match next(3) {
+                    0 => b.add_constraint(format!("r{r}"), &terms, f64::NEG_INFINITY, rhs),
+                    1 => b.add_constraint(format!("r{r}"), &terms, rhs - 1.0, f64::INFINITY),
+                    _ => b.add_constraint(format!("r{r}"), &terms, rhs, rhs + next(2) as f64),
+                };
+            }
+            let mut lp = b.build().unwrap();
+            lp.col_type = types;
+            let budget = ProbeBudget::default();
+            let (mut with, mut without) = (ProbeReport::OFF, ProbeReport::OFF);
+            let a = probe_with(&lp, TOL, &budget, &mut with, true);
+            let b = probe_with(&lp, TOL, &budget, &mut without, false);
+            match (&a, &b) {
+                (Ok(Some(x)), Ok(Some(y))) => {
+                    assert_eq!(x.col_lower, y.col_lower, "case {case}");
+                    assert_eq!(x.col_upper, y.col_upper, "case {case}");
+                    nontrivial += 1;
+                }
+                (Ok(None), Ok(None)) | (Err(Infeasible), Err(Infeasible)) => {}
+                _ => panic!("case {case}: {a:?} against {b:?}"),
+            }
+            assert_eq!(
+                (with.probed, with.fixed, with.tightened),
+                (without.probed, without.fixed, without.tightened),
+                "case {case}"
+            );
+        }
+        assert!(
+            nontrivial > 50,
+            "only {nontrivial} cases tightened anything"
+        );
     }
 }

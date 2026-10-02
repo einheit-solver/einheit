@@ -168,6 +168,10 @@ pub struct NodeBox {
     generation: u64,
     /// Bound changes applied, over the box's life.
     pub tightenings: u64,
+    /// Every column whose bound was written since `ExactActivities` last read it, when
+    /// `track_dirty` is on; a column may appear more than once.
+    dirty: Vec<u32>,
+    track_dirty: bool,
 }
 
 impl NodeBox {
@@ -188,6 +192,8 @@ impl NodeBox {
             changed: Vec::new(),
             generation: 0,
             tightenings: 0,
+            dirty: Vec::new(),
+            track_dirty: false,
         }
     }
 
@@ -209,6 +215,17 @@ impl NodeBox {
         self.is_int[j]
     }
 
+    /// Make `[l, h]` column `j`'s model bound: every later [`load`](Self::load) starts from it.
+    /// For a caller that establishes bounds valid for the whole search, such as probing, so it
+    /// need not replay them as a trail on every load.
+    pub fn set_base(&mut self, j: usize, l: f64, h: f64) {
+        self.base_lo[j] = l;
+        self.base_hi[j] = h;
+        self.lo[j] = l;
+        self.hi[j] = h;
+        self.dirty(j);
+    }
+
     /// Set the box to the model's bounds with `trail` applied — absolute `(col, lo, hi)` bound
     /// changes, in order, later wins — and forget the previous node's own tightenings and change
     /// log. Costs what the previous box changed plus the trail.
@@ -218,6 +235,9 @@ impl NodeBox {
             self.lo[j] = self.base_lo[j];
             self.hi[j] = self.base_hi[j];
             self.moved_mark[j] = false;
+        }
+        if self.track_dirty {
+            self.dirty.extend_from_slice(&self.moved);
         }
         self.moved.clear();
         for &j in &self.own {
@@ -230,6 +250,7 @@ impl NodeBox {
             self.lo[j] = l;
             self.hi[j] = h;
             self.mark_moved(j);
+            self.dirty(j);
         }
     }
 
@@ -327,6 +348,7 @@ impl NodeBox {
         } else {
             self.hi[j] = new;
         }
+        self.dirty(j);
         Ok(true)
     }
 
@@ -361,6 +383,7 @@ impl NodeBox {
         } else {
             self.lo[j] = new;
         }
+        self.dirty(j);
         Ok(true)
     }
 
@@ -402,12 +425,182 @@ impl NodeBox {
         new > l + CONTINUOUS_STEP * scale.max(1.0)
     }
 
+    /// Log a write to column `j`'s bounds for `ExactActivities`, when it is on.
+    fn dirty(&mut self, j: usize) {
+        if self.track_dirty {
+            self.dirty
+                .push(u32::try_from(j).expect("column index outgrew u32"));
+        }
+    }
+
     fn mark_moved(&mut self, j: usize) {
         if !self.moved_mark[j] {
             self.moved_mark[j] = true;
             self.moved
                 .push(u32::try_from(j).expect("column index outgrew u32"));
         }
+    }
+}
+
+/// Largest coefficient magnitude and finite bound magnitude a row may hold for its activity to
+/// be kept exactly: with at most [`EXACT_MAX_LEN`] members, every partial sum stays below
+/// `2^52`, so each is an integer `f64` adds and subtracts without rounding.
+const EXACT_MAX_COEF: f64 = (1u64 << 20) as f64;
+const EXACT_MAX_BOUND: f64 = (1u64 << 20) as f64;
+const EXACT_MAX_LEN: usize = 1 << 12;
+
+/// **Running exact activities** of the rows whose every term is an integer: integer columns,
+/// integral coefficients and integral finite bounds, within [`EXACT_MAX_COEF`],
+/// [`EXACT_MAX_BOUND`] and [`EXACT_MAX_LEN`]. Their minimum and maximum activities are sums of
+/// integers below `2^52`, so updating them per bound change is exact, and a row's state is known
+/// without reading the row.
+///
+/// A row is **idle** when no member can tighten and no side can prove the box empty. On its
+/// upper side that holds when two or more terms of the minimum activity are infinite, or none
+/// is and `min + span ≤ U`, where `span` bounds every member's `|a|·(u − l)`. Then each member's
+/// bound from that side, `l + (U − min)/a` for `a > 0`, lies at or beyond its own, and the
+/// minimum activity does not exceed `U`. The lower side is the mirror image. Since
+/// [`propagate_row`] never tightens more than exact arithmetic does, skipping an idle row
+/// changes nothing it would have derived.
+///
+/// `span` is an upper bound, not the current maximum: it is raised when a member's range grows
+/// and never lowered, which only lets fewer rows count as idle. A row stops being kept, for good,
+/// when a member's bound turns fractional or too large.
+#[derive(Debug, Clone)]
+struct ExactActivities {
+    exact: Vec<bool>,
+    min: Vec<f64>,
+    max: Vec<f64>,
+    inf_min: Vec<u32>,
+    inf_max: Vec<u32>,
+    span: Vec<f64>,
+    /// The bounds the activities describe, per column.
+    lo: Vec<f64>,
+    hi: Vec<f64>,
+}
+
+/// A term's contribution to the minimum and maximum activity, `None` when infinite.
+fn terms(a: f64, l: f64, h: f64) -> (Option<f64>, Option<f64>) {
+    let (bmin, bmax) = if a > 0.0 { (l, h) } else { (h, l) };
+    (
+        bmin.is_finite().then_some(a * bmin),
+        bmax.is_finite().then_some(a * bmax),
+    )
+}
+
+/// Whether a finite bound keeps a row's activity exact.
+fn exact_bound(b: f64) -> bool {
+    !b.is_finite() || (b.fract() == 0.0 && b.abs() <= EXACT_MAX_BOUND)
+}
+
+impl ExactActivities {
+    fn new(lp: &Lp, rows: &RowView, nb: &NodeBox) -> Self {
+        let m = lp.num_rows();
+        let mut e = ExactActivities {
+            exact: vec![false; m],
+            min: vec![0.0; m],
+            max: vec![0.0; m],
+            inf_min: vec![0; m],
+            inf_max: vec![0; m],
+            span: vec![0.0; m],
+            lo: nb.lo.clone(),
+            hi: nb.hi.clone(),
+        };
+        for i in 0..m {
+            let (cols, vals) = rows.row(i);
+            let integral = cols.len() <= EXACT_MAX_LEN
+                && cols.iter().zip(vals).all(|(&j, &a)| {
+                    let j = j as usize;
+                    nb.is_int[j]
+                        && a.fract() == 0.0
+                        && a.abs() <= EXACT_MAX_COEF
+                        && exact_bound(nb.lo[j])
+                        && exact_bound(nb.hi[j])
+                });
+            if !integral {
+                continue;
+            }
+            e.exact[i] = true;
+            for (&j, &a) in cols.iter().zip(vals) {
+                let (l, h) = (nb.lo[j as usize], nb.hi[j as usize]);
+                e.add(i, a, l, h);
+                e.span[i] = e.span[i].max(a.abs() * (h - l));
+            }
+        }
+        e
+    }
+
+    fn add(&mut self, i: usize, a: f64, l: f64, h: f64) {
+        let (tmin, tmax) = terms(a, l, h);
+        match tmin {
+            Some(t) => self.min[i] += t,
+            None => self.inf_min[i] += 1,
+        }
+        match tmax {
+            Some(t) => self.max[i] += t,
+            None => self.inf_max[i] += 1,
+        }
+    }
+
+    fn remove(&mut self, i: usize, a: f64, l: f64, h: f64) {
+        let (tmin, tmax) = terms(a, l, h);
+        match tmin {
+            Some(t) => self.min[i] -= t,
+            None => self.inf_min[i] -= 1,
+        }
+        match tmax {
+            Some(t) => self.max[i] -= t,
+            None => self.inf_max[i] -= 1,
+        }
+    }
+
+    /// Bring the activities to `nb`'s box, from the columns it logged as written.
+    fn sync(&mut self, lp: &Lp, nb: &mut NodeBox) {
+        for &j in &nb.dirty {
+            let j = j as usize;
+            let (l, h) = (nb.lo[j], nb.hi[j]);
+            let (ol, oh) = (self.lo[j], self.hi[j]);
+            if l == ol && h == oh {
+                continue;
+            }
+            let keeps = exact_bound(l) && exact_bound(h);
+            // A tightening never widens the range, so `span` moves only on a reset to a wider
+            // box.
+            let widened = h - l > oh - ol;
+            for k in lp.col_ptr[j]..lp.col_ptr[j + 1] {
+                let (i, a) = (lp.row_idx[k], lp.val[k]);
+                if a == 0.0 || !self.exact[i] {
+                    continue;
+                }
+                if !keeps {
+                    self.exact[i] = false;
+                    continue;
+                }
+                self.remove(i, a, ol, oh);
+                self.add(i, a, l, h);
+                if widened {
+                    self.span[i] = self.span[i].max(a.abs() * (h - l));
+                }
+            }
+            self.lo[j] = l;
+            self.hi[j] = h;
+        }
+        nb.dirty.clear();
+    }
+
+    /// Whether row `i`, with sides `lo` and `hi`, is idle: no member can tighten and no side can
+    /// prove the box empty.
+    fn idle(&self, i: usize, lo: f64, hi: f64) -> bool {
+        if !self.exact[i] {
+            return false;
+        }
+        let upper = !hi.is_finite()
+            || self.inf_min[i] >= 2
+            || (self.inf_min[i] == 0 && self.min[i] + self.span[i] <= hi);
+        let lower = !lo.is_finite()
+            || self.inf_max[i] >= 2
+            || (self.inf_max[i] == 0 && self.max[i] - self.span[i] >= lo);
+        upper && lower
     }
 }
 
@@ -442,6 +635,9 @@ pub struct LinearRows<'r> {
     generation: u64,
     /// Row visits, over the kind's life.
     pub row_visits: u64,
+    /// Running exact activities, when on ([`LinearRows::exact_activities`]): a row they prove
+    /// idle is not scanned.
+    exact: Option<ExactActivities>,
 }
 
 impl<'r> LinearRows<'r> {
@@ -457,7 +653,18 @@ impl<'r> LinearRows<'r> {
             seen: 0,
             generation: u64::MAX,
             row_visits: 0,
+            exact: None,
         }
+    }
+
+    /// Keep running exact activities of `lp`'s integral rows from `nb`'s box on, and skip a
+    /// queued row they prove can tighten nothing (`ExactActivities`). The box then logs every
+    /// bound write for them. Costs one pass over the matrix here and, per bound change, a pass
+    /// over the changed column.
+    pub fn exact_activities(&mut self, lp: &Lp, nb: &mut NodeBox) {
+        nb.track_dirty = true;
+        nb.dirty.clear();
+        self.exact = Some(ExactActivities::new(lp, self.rows, nb));
     }
 
     /// Queue every row (the root, where nothing has changed yet and everything may tighten).
@@ -516,7 +723,15 @@ impl Propagate for LinearRows<'_> {
             self.head += 1;
             self.queued[i] = false;
             let (cols, vals) = self.rows.row(i);
+            // An idle row is charged as if scanned, so the work cap stops propagation where the
+            // plain scan would and the derivations are the same.
             *work = work.saturating_sub(cols.len() as u64);
+            if let Some(exact) = self.exact.as_mut() {
+                exact.sync(lp, nb);
+                if exact.idle(i, lp.row_lower[i], lp.row_upper[i]) {
+                    continue;
+                }
+            }
             self.row_visits += 1;
             if let Err(e) = propagate_row(nb, cols, vals, lp.row_lower[i], lp.row_upper[i], tol) {
                 self.clear_queue();
@@ -702,6 +917,16 @@ impl<'r> Propagator<'r> {
         self.nb.load(trail);
     }
 
+    /// Keep running exact activities of the linear rows ([`LinearRows::exact_activities`]).
+    pub fn exact_activities(&mut self, lp: &Lp) {
+        self.linear.exact_activities(lp, &mut self.nb);
+    }
+
+    /// Make `[l, h]` column `j`'s model bound for every later load ([`NodeBox::set_base`]).
+    pub fn set_base(&mut self, j: usize, l: f64, h: f64) {
+        self.nb.set_base(j, l, h);
+    }
+
     /// Propagate from column `j`'s rows ([`NodeBox::touch`]).
     pub fn seed_column(&mut self, j: usize) {
         self.nb.touch(j);
@@ -799,7 +1024,7 @@ fn residual(act: Compensated, inf: u32, a: f64, b: f64) -> Option<f64> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Infeasible, Propagator, RowView, Tolerances};
+    use super::{Infeasible, Propagate, Propagator, RowView, Tolerances};
     use einheit_lp::{Lp, LpBuilder, VarType};
 
     const TOL: Tolerances = Tolerances {
@@ -822,6 +1047,34 @@ mod tests {
         let mut lp = b.build().unwrap();
         lp.col_type = vec![VarType::Binary; n];
         lp
+    }
+
+    /// With running exact activities, a set-packing row one of whose members drops to 0 is idle
+    /// (`0 + 1 ≤ 1`) and is not scanned; fixing a member to 1 makes it propagate as before.
+    #[test]
+    fn exact_activities_skip_a_row_that_cannot_tighten() {
+        let row: Vec<(usize, f64)> = (0..6).map(|j| (j, 1.0)).collect();
+        let lp = binaries(6, &[(&row, f64::NEG_INFINITY, 1.0)]);
+        let rows = RowView::new(&lp);
+        for exact in [false, true] {
+            let mut p = Propagator::new(&lp, &rows);
+            p.load(&[]);
+            if exact {
+                p.exact_activities(&lp);
+            }
+            p.load(&[(0, 0.0, 0.0)]);
+            p.seed_column(0);
+            let mut work = u64::MAX;
+            p.linear.propagate(&lp, &mut p.nb, TOL, &mut work).unwrap();
+            assert_eq!(p.linear.row_visits, u64::from(!exact), "exact {exact}");
+            p.load(&[(0, 1.0, 1.0)]);
+            p.seed_column(0);
+            p.linear.propagate(&lp, &mut p.nb, TOL, &mut work).unwrap();
+            assert!(
+                (1..6).all(|j| p.nb.upper()[j] == 0.0),
+                "x0 = 1 fixes the others to 0 (exact {exact})"
+            );
+        }
     }
 
     #[test]

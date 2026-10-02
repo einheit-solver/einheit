@@ -160,8 +160,8 @@
 //!   and to 1 in turn, propagate the rows from each, fix a binary whose one side is impossible, and
 //!   keep the union of both sides' bounds on every other column. The search starts from those
 //!   bounds; incumbents are verified on the model as given. Default `off` until the MILP gate
-//!   decides. `stats.probing_probed`, `stats.probing_fixed`, `stats.probing_tightened` and
-//!   `stats.probing_budget_spent` report it.
+//!   decides. `stats.probing_probed`, `stats.probing_fixed`, `stats.probing_tightened`,
+//!   `stats.probing_budget_spent` and `stats.probing_secs` (its wall time) report it.
 //! - `--probing-passes P`, `--probing-side-passes S`, `--probing-stall K`: probing's work budget —
 //!   the passes over the model's nonzeros all probes and one side may spend, and the probes in a
 //!   row that may find nothing before it stops (`0`, the default, never stops on that). The
@@ -685,6 +685,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
         println!("stats.probing_tightened={}", sol.probing.tightened);
         println!("stats.probing_budget_spent={}", sol.probing.budget_spent);
         println!("stats.probing_stalled={}", sol.probing.stalled);
+        println!("stats.probing_secs={}", sol.probing.micros as f64 * 1e-6);
         // Objective pinned to the BIT, printed DECIMAL — the one base-10 form shared with the LP
         // binary (`fp.obj_bits`); the gate decodes base-10 first and only refines when it agrees.
         println!("fp.obj_bits={}", sol.objective.to_bits());
