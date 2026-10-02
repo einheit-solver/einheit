@@ -25,7 +25,7 @@
 //! stats.racers=1            # --stats: racers that ran
 //! stats.donations=0         # --stats: open nodes one racer handed to another
 //! stats.lp_refactorizes=9   # --stats: from-scratch factorizations across root and node LPs
-//! stats.node_handle=off     # --stats: whether node LPs ran on the persistent handle
+//! stats.node_handle=on      # --stats: whether node LPs ran on the persistent handle
 //! stats.propagation=on      # --stats: whether domain propagation ran
 //! stats.prop_root_tightenings=0 # --stats: bounds root propagation tightened
 //! stats.prop_tightenings=0  # --stats: bounds node propagation tightened, over all nodes
@@ -118,8 +118,8 @@
 //! - `--node-handle on|off`: solve each racer's node LPs on one persistent warm-start handle
 //!   (ADR 0079 (the persistent warm-start handle moves its parts through the solver, and keys the
 //!   fast path on the basis statement)) — a plunged child re-solves on its parent's
-//!   factorization instead of a rebuilt, cold-factorized one. Default `off` until the MILP gate
-//!   decides; `stats.lp_refactorizes` shows what it saves.
+//!   factorization instead of a rebuilt, cold-factorized one. Default `on` (ADR 0140, the MILP
+//!   ladder's Tempo gate); `off` is the control. `stats.lp_refactorizes` shows what it saves.
 //! - `--propagation on|off`: domain propagation — tighten the model's bounds from its rows before
 //!   the root LP, and each node's box from the rows of its branching column before the node's LP;
 //!   a node whose box a row proves empty is pruned without an LP solve. Default `on` (ADR 0137,

@@ -25,6 +25,9 @@ fn opts(bar: Option<usize>) -> MipOptions {
     // One racer: the arms are compared on exact node, iteration and recompute counts, which only
     // a single racer reproduces run to run.
     o.racers = 1;
+    // The stateless node re-solve: the routing bar is read by `einheit_lp::reoptimize`, which
+    // the node LPs take only with the node handle off (ADR 0140 turned it on by default).
+    o.node_handle = false;
     o
 }
 

@@ -186,8 +186,8 @@ pub struct MipOptions {
     /// plunges into from the parent it just solved re-solves on the handle's own column store,
     /// factorization and edge weights, and every other node restores its basis on the handle's
     /// column store. Off, every node LP is the stateless [`reoptimize`](einheit_lp::reoptimize) —
-    /// a rebuilt column store and a cold factorization. Default **off** until the MILP gate
-    /// decides (lever-promotion protocol).
+    /// a rebuilt column store and a cold factorization. Default **on** (ADR 0140, the MILP
+    /// ladder's Tempo gate); `false` is the control.
     pub node_handle: bool,
     /// **Domain propagation** ([`propagate`]): before the root LP, tighten the model's bounds by
     /// activity-based propagation over all rows; before each node's LP, propagate from the rows
@@ -273,7 +273,7 @@ impl Default for MipOptions {
             fix_propagate: true,
             root_cuts: false,
             cut_aggregation: false,
-            node_handle: false,
+            node_handle: true,
             propagation: true,
             reduced_cost_fixing: false,
             lp: Options {
