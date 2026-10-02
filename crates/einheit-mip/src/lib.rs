@@ -168,6 +168,13 @@ pub struct MipOptions {
     /// like any other. Default **on** (ADR 0138, the MILP ladder's Tempo gate); `false`
     /// (`--fix-propagate off`) skips it.
     pub fix_propagate: bool,
+    /// Fix-and-propagate's budget per walk of undone contradictions, retries and backtracks
+    /// together ([`fixprop::MAX_FLIPS`] by default, provisional and not fitted).
+    pub fixprop_flips: usize,
+    /// Whether a fix-and-propagate walk backtracks to an earlier fixing when a column contradicts
+    /// at both its values, instead of ending ([`fixprop::FixPropParams::backtrack`]). Default
+    /// **off** until the MILP gate decides (lever-promotion protocol).
+    pub fixprop_backtrack: bool,
     /// Run the **root separation loop** ([`cuts::root`]) after the root LP is optimal and before
     /// branching: separate globally valid cuts at the root point, append the selected ones, and
     /// re-solve warm, until a round adds nothing, the bound stops moving, or the round cap binds.
@@ -271,6 +278,8 @@ impl Default for MipOptions {
             feas_tol: 1e-6,
             dive: false,
             fix_propagate: true,
+            fixprop_flips: fixprop::MAX_FLIPS,
+            fixprop_backtrack: false,
             root_cuts: false,
             cut_aggregation: false,
             node_handle: true,
@@ -307,6 +316,8 @@ impl std::fmt::Debug for MipOptions {
             .field("feas_tol", &self.feas_tol)
             .field("dive", &self.dive)
             .field("fix_propagate", &self.fix_propagate)
+            .field("fixprop_flips", &self.fixprop_flips)
+            .field("fixprop_backtrack", &self.fixprop_backtrack)
             .field("root_cuts", &self.root_cuts)
             .field("cut_aggregation", &self.cut_aggregation)
             .field("node_handle", &self.node_handle)
@@ -403,8 +414,10 @@ pub struct MipSolution {
     pub fixprop_found: u64,
     /// Integer columns fix-and-propagate fixed by choice, over its walks.
     pub fixprop_decisions: u64,
-    /// Contradictions it undid by flipping a column.
+    /// Contradictions it undid, by trying a column's other value or by backtracking.
     pub fixprop_flips: u64,
+    /// Of those, the backtracks: fixings undone to change an earlier column's value.
+    pub fixprop_backtracks: u64,
     /// Why the walk along the root LP's point ended (`not-run`, `time`, `root-empty`,
     /// `both-roundings`, `flip-cap`, `lp-not-optimal`, `verify-failed`, `found`).
     pub fixprop_stop: &'static str,

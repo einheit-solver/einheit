@@ -56,7 +56,7 @@
 //! ```
 //!
 //! Usage: `einheit-mip <instance.mps|instance.lp> [--time-limit SECS] [--node-limit N]
-//! [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--fix-propagate on|off] [--root-cuts] [--cut-aggregation on|off] [--node-handle on|off]
+//! [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--fix-propagate on|off] [--fixprop-flips N] [--fixprop-backtrack on|off] [--root-cuts] [--cut-aggregation on|off] [--node-handle on|off]
 //! [--propagation on|off] [--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet]
 //! [--sb-budget QUOT] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] [--presolve on|off|default] [--parity on|off] [--probing on|off] [--probing-passes P] [--probing-side-passes S] [--probing-stall K]
 //! [--output silent|familiar|fancy]`.
@@ -106,6 +106,11 @@
 //!   continuous columns ([`crate::fixprop`]); when that finds no point, walk again with the most
 //!   locked columns first, each fixed the way fewer rows forbid. Default `on` (ADR 0138,
 //!   fix-and-propagate runs by default). `stats.fixprop_*` report it.
+//! - `--fixprop-backtrack on|off`: a fix-and-propagate walk whose column contradicts at both
+//!   values backtracks to the latest fixing with a value untried, instead of ending. Default
+//!   `off` until the MILP gate decides; `stats.fixprop_backtracks` counts them.
+//! - `--fixprop-flips N`: each fix-and-propagate walk's budget of undone contradictions, retries
+//!   and backtracks together (default 64, provisional).
 //! - `--root-cuts`: run the root separation loop before branching — single-row c-MIR cuts
 //!   (Marchand & Wolsey 2001) from the original rows and Gomory mixed-integer cuts (Gomory 1960)
 //!   from the optimal tableau, re-solved warm round by round — and solve the tree on the original
@@ -232,7 +237,7 @@ fn mps_format_from_args(args: &[String]) -> Result<mps::MpsFormat, String> {
 /// matching this text, so it is a CONTRACT rather than decoration: it must keep naming the
 /// binary, `--time-limit` and `--mip-gap`. Change it and the harness's probe changes with it.
 pub const USAGE: &str = "usage: einheit-mip <instance.mps|instance.lp> [--mps-format free|fixed|auto] \
-[--time-limit SECS] [--node-limit N] [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--fix-propagate on|off] \
+[--time-limit SECS] [--node-limit N] [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--fix-propagate on|off] [--fixprop-flips N] [--fixprop-backtrack on|off] \
 [--root-cuts] [--cut-aggregation on|off] [--node-handle on|off] [--propagation on|off] [--reduced-cost-fixing on|off] \
 [--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet] [--sb-budget QUOT] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] \
 [--presolve on|off|default] [--parity on|off] [--probing on|off] [--probing-passes P] [--probing-side-passes S] [--probing-stall K] [--output silent|familiar|fancy]";
@@ -256,6 +261,8 @@ pub const VALUE_FLAGS: &[&str] = &[
     "--reduced-cost-fixing",
     "--output",
     "--fix-propagate",
+    "--fixprop-flips",
+    "--fixprop-backtrack",
     "--presolve",
     "--parity",
     "--probing",
@@ -355,6 +362,22 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
             }
             "--heur-fp" => opts.heur_fp = true,
             "--dive" => opts.dive = true,
+            "--fixprop-backtrack" => {
+                let v = it
+                    .next()
+                    .ok_or("--fixprop-backtrack needs a value (on|off)")?;
+                opts.fixprop_backtrack = match v.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err(format!("bad --fixprop-backtrack {v:?} (expected on|off)")),
+                };
+            }
+            "--fixprop-flips" => {
+                let v = it.next().ok_or("--fixprop-flips needs a count")?;
+                opts.fixprop_flips = v
+                    .parse::<usize>()
+                    .map_err(|_| format!("bad --fixprop-flips {v:?}"))?;
+            }
             "--fix-propagate" => {
                 let v = it.next().ok_or("--fix-propagate needs a value (on|off)")?;
                 opts.fix_propagate = match v.as_str() {
@@ -609,6 +632,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
         println!("stats.fixprop_found={}", sol.fixprop_found);
         println!("stats.fixprop_decisions={}", sol.fixprop_decisions);
         println!("stats.fixprop_flips={}", sol.fixprop_flips);
+        println!("stats.fixprop_backtracks={}", sol.fixprop_backtracks);
         println!("stats.fixprop_stop={}", sol.fixprop_stop);
         println!("stats.fixprop_locks_stop={}", sol.fixprop_locks_stop);
         println!("stats.dual_bound={}", sol.dual_bound);

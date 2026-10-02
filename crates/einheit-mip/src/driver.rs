@@ -500,6 +500,7 @@ struct RacerStats {
     fixprop_found: u64,
     fixprop_decisions: u64,
     fixprop_flips: u64,
+    fixprop_backtracks: u64,
     fixprop_stops: [fixprop::FixPropStop; fixprop::GUIDES.len()],
     /// Candidates the node LP called integral that FAILED original-model re-verification —
     /// zero on a healthy solve; a nonzero count is a correctness alarm, reported not swallowed.
@@ -714,6 +715,7 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
         o.stats.fixprop_found += h.stats.fixprop_found;
         o.stats.fixprop_decisions += h.stats.fixprop_decisions;
         o.stats.fixprop_flips += h.stats.fixprop_flips;
+        o.stats.fixprop_backtracks += h.stats.fixprop_backtracks;
         if o.stats.fixprop_stops[0] == fixprop::FixPropStop::NotRun {
             o.stats.fixprop_stops = h.stats.fixprop_stops;
         }
@@ -841,6 +843,7 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> MipSolution {
         fixprop_found: o.stats.fixprop_found,
         fixprop_decisions: o.stats.fixprop_decisions,
         fixprop_flips: o.stats.fixprop_flips,
+        fixprop_backtracks: o.stats.fixprop_backtracks,
         fixprop_stop: o.stats.fixprop_stops[0].as_str(),
         fixprop_locks_stop: o.stats.fixprop_stops[1].as_str(),
         node_retries: o.stats.node_retries,
@@ -1360,10 +1363,15 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             self.opts.int_tol,
             self.opts.feas_tol,
             self.remaining(),
+            fixprop::FixPropParams {
+                max_flips: self.opts.fixprop_flips,
+                backtrack: self.opts.fixprop_backtrack,
+            },
         );
         self.stats.fixprop_walks += out.walks;
         self.stats.fixprop_decisions += out.decisions;
         self.stats.fixprop_flips += out.flips;
+        self.stats.fixprop_backtracks += out.backtracks;
         self.stats.fixprop_stops = out.stops;
         self.stats.lp_iters += out.lp_iters;
         if let Some(inc) = out.incumbent

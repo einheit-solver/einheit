@@ -7,10 +7,14 @@
 //! the rounding is a tie. After each fixing the node propagator ([`crate::propagate`]) runs, so
 //! every consequence (a binary a packing row now forces to 0, a flow bound a capacity row now
 //! caps) is applied before the next choice, and a contradiction surfaces at the fixing that caused
-//! it. A contradiction is undone: the box is rebuilt from the fixings kept so far, the column is
+//! it. A contradiction is undone: the box is rebuilt from the fixings kept so far, and the column is
 //! tried at its other rounding (at the neighbouring value in its box when its LP value was
-//! integral, for a binary the other value), and the walk gives up when that fails too, or after
-//! [`MAX_FLIPS`] such retries.
+//! integral, for a binary the other value). When that fails too, the walk gives up, or, with
+//! backtracking on ([`FixPropParams::backtrack`]), it undoes fixings, latest first, back to the last
+//! one whose other value it has not tried, takes that value and walks on from there (chronological
+//! backtracking, as a constraint solver's depth-first search does). Either way it stops after a
+//! budget of undone contradictions ([`MAX_FLIPS`] by default), every retry and every backtrack
+//! counting one.
 //!
 //! When the walk along the LP's point finds no point, a second walk runs from the root box along
 //! the rows' locks instead ([`Guide::Locks`]): the most locked columns first, each moved the way
@@ -34,9 +38,10 @@ use crate::dive::variable_locks;
 use crate::incumbent::{self, Incumbent};
 use crate::propagate::{NodeBox, Propagator, RowView, Tolerances, activity};
 
-/// Contradictions one walk may undo by flipping a column to its other rounding before it gives
-/// up. Provisional, not fitted: each undo rebuilds the box from the fixings kept, a pass over
-/// them plus a propagation, so the cap bounds that cost.
+/// Contradictions one walk may undo, by trying a column's other value or by backtracking, before it
+/// gives up: the default of [`MipOptions::fixprop_flips`](crate::MipOptions::fixprop_flips).
+/// Provisional, not fitted: each undo rebuilds the box from the fixings kept, a pass over them
+/// plus a propagation, so the cap bounds that cost.
 pub const MAX_FLIPS: usize = 64;
 
 /// Propagation work per fixing, in passes over the model's nonzeros, at least
@@ -56,9 +61,9 @@ pub enum FixPropStop {
     Time,
     /// Propagating the root box alone proved it empty.
     RootEmpty,
-    /// A column contradicted at both its roundings.
+    /// A column contradicted at both its values, and no earlier fixing had a value left to try.
     BothRoundings,
-    /// [`MAX_FLIPS`] contradictions were undone and another came.
+    /// The budget of undone contradictions was spent and another came.
     FlipCap,
     /// Every integer column was fixed, but the LP over the continuous ones did not end optimal.
     LpNotOptimal,
@@ -95,14 +100,35 @@ pub struct FixPropOutcome {
     pub walks: u64,
     /// Integer columns the walks fixed by choice (the rest propagation fixed).
     pub decisions: u64,
-    /// Contradictions undone by flipping to the other rounding.
+    /// Contradictions undone, by trying a column's other value or by backtracking.
     pub flips: u64,
+    /// Of those, the backtracks: fixings undone to change an earlier column's value.
+    pub backtracks: u64,
     /// LP solves (at most one per walk, after its last fixing).
     pub lp_solves: u64,
     /// Simplex iterations in those solves.
     pub lp_iters: u64,
     /// The candidate, verified on the model the walk searched.
     pub incumbent: Option<Incumbent>,
+}
+
+/// How far a walk may go to undo contradictions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FixPropParams {
+    /// Undone contradictions per walk, retries and backtracks together.
+    pub max_flips: usize,
+    /// Whether a column whose both values contradict sends the walk back to an earlier fixing,
+    /// instead of ending it.
+    pub backtrack: bool,
+}
+
+impl Default for FixPropParams {
+    fn default() -> Self {
+        FixPropParams {
+            max_flips: MAX_FLIPS,
+            backtrack: false,
+        }
+    }
 }
 
 /// Which order and values a walk takes its fixings in.
@@ -123,7 +149,7 @@ pub const GUIDES: [Guide; 2] = [Guide::LpPoint, Guide::Locks];
 /// propagating after each, then solving the LP over the continuous columns: first along the root
 /// LP's point `x` (basis `basis`), then, when that finds no point, along the rows' locks.
 /// `orig_check` is the model a candidate is verified on before it is offered: the search's model,
-/// whose columns `model` shares.
+/// whose columns `model` shares. `params` bounds how each walk undoes contradictions.
 #[allow(clippy::too_many_arguments)]
 pub fn fix_and_propagate(
     model: &Lp,
@@ -134,6 +160,7 @@ pub fn fix_and_propagate(
     int_tol: f64,
     feas_tol: f64,
     time_limit: Option<f64>,
+    params: FixPropParams,
 ) -> FixPropOutcome {
     let mut out = FixPropOutcome::default();
     let deadline = time_limit.map(|t| Instant::now() + Duration::from_secs_f64(t.max(0.0)));
@@ -161,6 +188,7 @@ pub fn fix_and_propagate(
             tol,
             work_per_fix,
             deadline,
+            params,
             &mut out,
         ) {
             Some(stop) => stop,
@@ -190,8 +218,10 @@ fn walk(
     tol: Tolerances,
     work_per_fix: u64,
     deadline: Option<Instant>,
+    params: FixPropParams,
     out: &mut FixPropOutcome,
 ) -> Option<FixPropStop> {
+    let max_flips = params.max_flips;
     let n = model.num_cols();
     let mut order: Vec<usize> = (0..n).filter(|&j| model.is_integer(j)).collect();
     match guide {
@@ -210,15 +240,20 @@ fn walk(
         -1.0
     };
 
-    // The fixings kept, as absolute bounds: what a rebuild replays.
+    // The fixings made, in order: a column's position in `order`, its value, and the value not yet
+    // tried. A rebuild replays the values; a backtrack pops back to an untried value.
+    let mut stack: Vec<Decision> = Vec::new();
     let mut kept: Vec<(usize, f64)> = Vec::new();
     let mut flips = 0;
-    for j in order {
+    let mut at = 0;
+    while at < order.len() {
+        let j = order[at];
         if deadline.is_some_and(|d| Instant::now() >= d) {
             return Some(FixPropStop::Time);
         }
         let (lo, hi) = (prop.lower()[j], prop.upper()[j]);
         if lo == hi {
+            at += 1;
             continue; // propagation fixed it already
         }
         // The value first tried, and which way from it the other is taken when the LP value is
@@ -257,24 +292,82 @@ fn walk(
             }
         };
         if fix(prop, model, j, first, tol, work_per_fix) {
-            kept.push((j, first));
+            stack.push(Decision {
+                at,
+                col: j,
+                value: first,
+                other: Some(second),
+            });
             out.decisions += 1;
+            at += 1;
             continue;
         }
-        if flips >= MAX_FLIPS {
+        if flips >= max_flips {
             return Some(FixPropStop::FlipCap);
         }
         flips += 1;
         out.flips += 1;
-        if !rebuild(prop, model, &kept, tol, work_per_fix)
-            || !fix(prop, model, j, second, tol, work_per_fix)
+        replay(&stack, &mut kept);
+        if rebuild(prop, model, &kept, tol, work_per_fix)
+            && fix(prop, model, j, second, tol, work_per_fix)
         {
+            stack.push(Decision {
+                at,
+                col: j,
+                value: second,
+                other: None,
+            });
+            out.decisions += 1;
+            at += 1;
+            continue;
+        }
+        if !params.backtrack {
             return Some(FixPropStop::BothRoundings);
         }
-        kept.push((j, second));
-        out.decisions += 1;
+        // Both values contradict: undo fixings, latest first, back to one with a value untried.
+        loop {
+            let Some(d) = stack.pop() else {
+                return Some(FixPropStop::BothRoundings);
+            };
+            let Some(other) = d.other else { continue };
+            if flips >= max_flips {
+                return Some(FixPropStop::FlipCap);
+            }
+            flips += 1;
+            out.flips += 1;
+            out.backtracks += 1;
+            replay(&stack, &mut kept);
+            if rebuild(prop, model, &kept, tol, work_per_fix)
+                && fix(prop, model, d.col, other, tol, work_per_fix)
+            {
+                stack.push(Decision {
+                    at: d.at,
+                    col: d.col,
+                    value: other,
+                    other: None,
+                });
+                at = d.at + 1;
+                break;
+            }
+        }
     }
     None
+}
+
+/// One fixing a walk made: the column's position in the walk's order, the column, its value, and
+/// the other value still to try on a backtrack (`None` once both are tried).
+#[derive(Debug, Clone, Copy)]
+struct Decision {
+    at: usize,
+    col: usize,
+    value: f64,
+    other: Option<f64>,
+}
+
+/// The fixings of `stack` as absolute bounds, into `kept`.
+fn replay(stack: &[Decision], kept: &mut Vec<(usize, f64)>) {
+    kept.clear();
+    kept.extend(stack.iter().map(|d| (d.col, d.value)));
 }
 
 /// The value next to `v` in the box `[lo, hi]` (`lo < hi`): one up when `up` is preferred or `v`
@@ -423,7 +516,66 @@ mod tests {
     fn walk(lp: &Lp) -> FixPropOutcome {
         let (basis, x) = root(lp);
         let opts = crate::MipOptions::default().lp;
-        fix_and_propagate(lp, lp, &opts, &basis, &x, 1e-6, 1e-6, None)
+        fix_and_propagate(
+            lp,
+            lp,
+            &opts,
+            &basis,
+            &x,
+            1e-6,
+            1e-6,
+            None,
+            FixPropParams::default(),
+        )
+    }
+
+    /// A dead end one level down: min −10a over binaries a, b, c with
+    /// c ≥ a − b, c ≤ 1 − a + b, c ≥ a + b − 1, c ≤ 2 − a − b. The LP sits at a = 1, b = c = ½.
+    /// The walk fixes a = 1 first (its LP value is integral), and nothing propagates. Then b = 0
+    /// forces c to both 1 and 0, and so does b = 1. Only undoing a = 1 reaches a point:
+    /// a = 0 leaves b and c free.
+    #[test]
+    fn a_dead_end_backtracks_to_an_earlier_fixing() {
+        let mut b = LpBuilder::new();
+        let a = b.add_var("a", -10.0, 0.0, 1.0);
+        let bb = b.add_var("b", 0.0, 0.0, 1.0);
+        let c = b.add_var("c", 0.0, 0.0, 1.0);
+        b.add_constraint("r1", &[(c, 1.0), (a, -1.0), (bb, 1.0)], 0.0, f64::INFINITY);
+        b.add_constraint(
+            "r2",
+            &[(c, 1.0), (a, 1.0), (bb, -1.0)],
+            f64::NEG_INFINITY,
+            1.0,
+        );
+        b.add_constraint(
+            "r3",
+            &[(c, 1.0), (a, -1.0), (bb, -1.0)],
+            -1.0,
+            f64::INFINITY,
+        );
+        b.add_constraint(
+            "r4",
+            &[(c, 1.0), (a, 1.0), (bb, 1.0)],
+            f64::NEG_INFINITY,
+            2.0,
+        );
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 3];
+        let (_, x) = root(&lp);
+        assert_eq!(x, vec![1.0, 0.5, 0.5], "the LP point the walk starts from");
+        let (basis, x) = root(&lp);
+        let opts = crate::MipOptions::default().lp;
+        let on = FixPropParams {
+            backtrack: true,
+            ..FixPropParams::default()
+        };
+        let out = fix_and_propagate(&lp, &lp, &opts, &basis, &x, 1e-6, 1e-6, None, on);
+        assert_eq!(out.stops[0], FixPropStop::Found, "{:?}", out.stops);
+        assert_eq!(out.backtracks, 1);
+        let inc = out.incumbent.expect("a feasible point");
+        assert_eq!(inc.x[0], 0.0, "a undone to 0: {:?}", inc.x);
+        // Without backtracking the LP walk ends at the dead end.
+        assert_eq!(walk(&lp).stops[0], FixPropStop::BothRoundings);
     }
 
     /// A set-partitioning row and a packing row: x0 + x1 + x2 = 1, x0 + x1 ≤ 1 with the objective
@@ -530,7 +682,8 @@ mod tests {
     /// x1 + x2 + x3 ≥ 1, x2 = x3, x2 + x3 ≤ 1 over binaries, min 10·x1 + x2 + x3. The LP sits at
     /// x1 = 0, x2 = x3 = 0.5, but no integer point has x1 = 0. The LP walk fixes x1 = 0 first, and
     /// then both values of x2 contradict. The lock walk takes x2 first (the most locked), fixes it
-    /// down (a lock tie, and down is cheaper), and propagation sets x3 = 0 and x1 = 1.
+    /// down (a lock tie, and down is cheaper), and propagation sets x3 = 0 and x1 = 1. With
+    /// backtracking on, the LP walk goes back to x1 = 1 and finds the same point itself.
     #[test]
     fn the_lock_walk_finds_what_the_lp_walk_misses() {
         let mut b = LpBuilder::new();
@@ -553,6 +706,20 @@ mod tests {
         assert_eq!(out.stops, [FixPropStop::BothRoundings, FixPropStop::Found]);
         assert_eq!(out.walks, 2);
         assert_eq!(out.flips, 1, "the lock walk's first value holds");
+        // With backtracking the LP walk goes back past x2 to x1 and finds the point alone.
+        let (basis, x) = root(&lp);
+        let opts = crate::MipOptions::default().lp;
+        let on = FixPropParams {
+            backtrack: true,
+            ..FixPropParams::default()
+        };
+        let out = fix_and_propagate(&lp, &lp, &opts, &basis, &x, 1e-6, 1e-6, None, on);
+        assert_eq!(
+            out.incumbent.expect("a feasible point").x,
+            vec![1.0, 0.0, 0.0]
+        );
+        assert_eq!(out.stops, [FixPropStop::Found, FixPropStop::NotRun]);
+        assert_eq!(out.backtracks, 1);
     }
 
     /// x + y ≥ 1 locks x down while y is free, and nothing once y = 1 satisfies it.
