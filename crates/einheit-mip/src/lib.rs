@@ -239,6 +239,9 @@ pub struct MipOptions {
     /// bounds; incumbents are still verified on the model as given. Default **off** until the
     /// MILP gate decides. [`MipSolution::probing`] reports what it found.
     pub probing: bool,
+    /// Probing's work budget ([`probing::ProbeBudget`]): the per-side and total passes, and the
+    /// probes in a row that may find nothing before it stops. Provisional values, not fitted.
+    pub probing_budget: probing::ProbeBudget,
     /// On a model with indicators ([`solve_model`]), couple each indicator side's slack to its
     /// binary: the row `s ≤ M·(1 − z)` (or `s ≤ M·z` for a side active at 0), with `M` the side's
     /// largest violation over the model's bounds, where that is finite; and, at every node,
@@ -284,6 +287,7 @@ impl Default for MipOptions {
             presolve: false,
             parity: true,
             probing: false,
+            probing_budget: probing::ProbeBudget::default(),
             indicator_coupling: false,
             racers: cores::physical_cores(),
         }
@@ -315,6 +319,7 @@ impl std::fmt::Debug for MipOptions {
             .field("presolve", &self.presolve)
             .field("parity", &self.parity)
             .field("probing", &self.probing)
+            .field("probing_budget", &self.probing_budget)
             .field("racers", &self.racers)
             .finish()
     }

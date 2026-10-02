@@ -267,7 +267,7 @@ fn race_on<Br: Brancher, R: Reporter>(
             feas: opts.feas_tol,
             int: opts.int_tol,
         };
-        match probing::probe(lp, tol, &mut probe) {
+        match probing::probe(lp, tol, &opts.probing_budget, &mut probe) {
             Err(Infeasible) => {
                 let shared = Shared::new_at(orig, post, opts, 1.0, 1, memory, start);
                 let mut sol = finish(

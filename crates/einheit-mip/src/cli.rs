@@ -58,7 +58,7 @@
 //! Usage: `einheit-mip <instance.mps|instance.lp> [--time-limit SECS] [--node-limit N]
 //! [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--fix-propagate on|off] [--root-cuts] [--cut-aggregation on|off] [--node-handle on|off]
 //! [--propagation on|off] [--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet]
-//! [--sb-budget QUOT] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] [--presolve on|off|default] [--parity on|off] [--probing on|off]
+//! [--sb-budget QUOT] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] [--presolve on|off|default] [--parity on|off] [--probing on|off] [--probing-passes P] [--probing-side-passes S] [--probing-stall K]
 //! [--output silent|familiar|fancy]`.
 //!
 //! - `--time-limit SECS` / `--node-limit N`: the benchmark guard rails; exceeding one exits with
@@ -162,6 +162,11 @@
 //!   bounds; incumbents are verified on the model as given. Default `off` until the MILP gate
 //!   decides. `stats.probing_probed`, `stats.probing_fixed`, `stats.probing_tightened` and
 //!   `stats.probing_budget_spent` report it.
+//! - `--probing-passes P`, `--probing-side-passes S`, `--probing-stall K`: probing's work budget —
+//!   the passes over the model's nonzeros all probes and one side may spend, and the probes in a
+//!   row that may find nothing before it stops (`0`, the default, never stops on that). The
+//!   defaults are provisional; the flags exist to fit them. `stats.probing_stalled` reports a
+//!   stall stop.
 //!
 //! The input format is chosen by extension, exactly like `einheit lp`: `.lp` is read as CPLEX LP
 //! format, anything else (incl. `.mps`) as MPS — both honor integrality markers. Those same
@@ -230,7 +235,7 @@ pub const USAGE: &str = "usage: einheit-mip <instance.mps|instance.lp> [--mps-fo
 [--time-limit SECS] [--node-limit N] [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--fix-propagate on|off] \
 [--root-cuts] [--cut-aggregation on|off] [--node-handle on|off] [--propagation on|off] [--reduced-cost-fixing on|off] \
 [--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet] [--sb-budget QUOT] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] \
-[--presolve on|off|default] [--parity on|off] [--probing on|off] [--output silent|familiar|fancy]";
+[--presolve on|off|default] [--parity on|off] [--probing on|off] [--probing-passes P] [--probing-side-passes S] [--probing-stall K] [--output silent|familiar|fancy]";
 
 /// The flags that consume the NEXT argument as their value. Kept beside the parser that consumes
 /// them, so a new option cannot be added in one place and forgotten in the other.
@@ -254,6 +259,9 @@ pub const VALUE_FLAGS: &[&str] = &[
     "--presolve",
     "--parity",
     "--probing",
+    "--probing-passes",
+    "--probing-side-passes",
+    "--probing-stall",
 ];
 
 /// The `--brancher` rule: which [`crate::Brancher`] the solve is monomorphized with.
@@ -471,6 +479,28 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
                     return Err(format!("bad --mps-format {v:?} (expected free|fixed|auto)"));
                 }
             }
+            "--probing-passes" | "--probing-side-passes" => {
+                let flag = a.as_str();
+                let v = it.next().ok_or(format!("{flag} needs a number"))?;
+                let x: f64 = v.parse().map_err(|_| format!("bad {flag} {v:?}"))?;
+                if !(x.is_finite() && x > 0.0) {
+                    return Err(format!("{flag} must be a number > 0, got {v}"));
+                }
+                if flag == "--probing-passes" {
+                    opts.probing_budget.total_passes = x;
+                } else {
+                    opts.probing_budget.side_passes = x;
+                }
+            }
+            "--probing-stall" => {
+                let v = it
+                    .next()
+                    .ok_or("--probing-stall needs a count (0 turns it off)")?;
+                let k: usize = v
+                    .parse()
+                    .map_err(|_| format!("bad --probing-stall {v:?}"))?;
+                opts.probing_budget.stall = (k > 0).then_some(k);
+            }
             "--probing" => {
                 let v = it.next().ok_or("--probing needs a value (on|off)")?;
                 opts.probing = match v.as_str() {
@@ -654,6 +684,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
         println!("stats.probing_fixed={}", sol.probing.fixed);
         println!("stats.probing_tightened={}", sol.probing.tightened);
         println!("stats.probing_budget_spent={}", sol.probing.budget_spent);
+        println!("stats.probing_stalled={}", sol.probing.stalled);
         // Objective pinned to the BIT, printed DECIMAL — the one base-10 form shared with the LP
         // binary (`fp.obj_bits`); the gate decodes base-10 first and only refines when it agrees.
         println!("fp.obj_bits={}", sol.objective.to_bits());

@@ -37,6 +37,29 @@ pub const TOTAL_PASSES: f64 = 100.0;
 /// cost nothing, so the pass counts never stop it below this.
 pub const WORK_FLOOR: u64 = 100_000;
 
+/// Probing's work budget: what one side and all probes together may spend, in passes over the
+/// model's nonzeros, and how many probes in a row may find nothing before probing stops.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ProbeBudget {
+    /// Passes one side of one probe may spend ([`SIDE_PASSES`] by default).
+    pub side_passes: f64,
+    /// Passes all probes together may spend, at least [`WORK_FLOOR`] visits ([`TOTAL_PASSES`] by
+    /// default).
+    pub total_passes: f64,
+    /// Stop after this many probes in a row fix and tighten nothing; `None` never stops on that.
+    pub stall: Option<usize>,
+}
+
+impl Default for ProbeBudget {
+    fn default() -> Self {
+        ProbeBudget {
+            side_passes: SIDE_PASSES,
+            total_passes: TOTAL_PASSES,
+            stall: None,
+        }
+    }
+}
+
 /// What probing did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProbeReport {
@@ -50,6 +73,8 @@ pub struct ProbeReport {
     pub tightened: usize,
     /// Whether the total budget ran out before every binary was probed.
     pub budget_spent: bool,
+    /// Whether probing stopped after [`ProbeBudget::stall`] probes in a row found nothing.
+    pub stalled: bool,
     /// Whether probing proved the model infeasible.
     pub infeasible: bool,
 }
@@ -62,25 +87,35 @@ impl ProbeReport {
         fixed: 0,
         tightened: 0,
         budget_spent: false,
+        stalled: false,
         infeasible: false,
     };
 }
 
-/// Probe `lp`'s binaries under the verification tolerances `tol`. `Ok(Some(model))` is `lp` with
-/// the bounds probing established; `Ok(None)` when it established nothing.
+/// Probe `lp`'s binaries under the verification tolerances `tol`, within `budget`.
+/// `Ok(Some(model))` is `lp` with the bounds probing established; `Ok(None)` when it established
+/// nothing.
 ///
 /// # Errors
 /// [`Infeasible`] when both sides of some binary, or the root propagation itself, prove the box
 /// empty: the model has no integer-feasible point.
-pub fn probe(lp: &Lp, tol: Tolerances, report: &mut ProbeReport) -> Result<Option<Lp>, Infeasible> {
+pub fn probe(
+    lp: &Lp,
+    tol: Tolerances,
+    budget: &ProbeBudget,
+    report: &mut ProbeReport,
+) -> Result<Option<Lp>, Infeasible> {
     *report = ProbeReport {
         ran: true,
         ..ProbeReport::OFF
     };
     let rows = RowView::new(lp);
     let nnz = rows.nnz() as f64;
-    let side_work = (SIDE_PASSES * nnz).ceil() as u64;
-    let mut budget = ((TOTAL_PASSES * nnz).ceil() as u64).max(WORK_FLOOR);
+    let side_work = (budget.side_passes * nnz).ceil() as u64;
+    let stall_limit = budget.stall;
+    let mut budget = ((budget.total_passes * nnz).ceil() as u64).max(WORK_FLOOR);
+    // Probes in a row that fixed and tightened nothing.
+    let mut stall = 0usize;
     let mut prop = Propagator::new(lp, &rows);
 
     // The global trail: absolute `(col, lo, hi)` bounds, later entries win. It starts with what
@@ -115,6 +150,10 @@ pub fn probe(lp: &Lp, tol: Tolerances, report: &mut ProbeReport) -> Result<Optio
         }
         if lo[j] != 0.0 || hi[j] != 1.0 {
             continue; // an earlier probe fixed it
+        }
+        if stall_limit.is_some_and(|k| stall >= k) {
+            report.stalled = true;
+            break;
         }
         let down_ok = side(
             &mut prop,
@@ -151,6 +190,7 @@ pub fn probe(lp: &Lp, tol: Tolerances, report: &mut ProbeReport) -> Result<Optio
         if let Some((v, derived)) = consequences {
             // One side is impossible: the binary takes the other value, with all it implies.
             report.fixed += 1;
+            stall = 0;
             global.push((j, v, v));
             lo[j] = v;
             hi[j] = v;
@@ -162,6 +202,7 @@ pub fn probe(lp: &Lp, tol: Tolerances, report: &mut ProbeReport) -> Result<Optio
             continue;
         }
         // Both sides possible: a column both tightened keeps the union of its two boxes.
+        let tightened_before = report.tightened;
         for (idx, &(k, _, _)) in down.iter().enumerate() {
             seen[k] = idx;
         }
@@ -182,6 +223,11 @@ pub fn probe(lp: &Lp, tol: Tolerances, report: &mut ProbeReport) -> Result<Optio
         }
         for &(k, _, _) in &down {
             seen[k] = usize::MAX;
+        }
+        if report.tightened == tightened_before {
+            stall += 1;
+        } else {
+            stall = 0;
         }
     }
 
@@ -237,7 +283,7 @@ mod tests {
 
     fn probed(lp: &Lp) -> (Result<Option<Lp>, Infeasible>, ProbeReport) {
         let mut report = ProbeReport::OFF;
-        let r = probe(lp, TOL, &mut report);
+        let r = probe(lp, TOL, &ProbeBudget::default(), &mut report);
         (r, report)
     }
 
@@ -289,6 +335,37 @@ mod tests {
     }
 
     /// Both sides of y impossible: x = y and x + y = 1 over binaries.
+    /// A model where no probe finds anything stops after `stall` probes and says so; without a
+    /// stall limit it probes every binary.
+    #[test]
+    fn a_run_of_empty_probes_stops_probing() {
+        let mut b = LpBuilder::new();
+        let x: Vec<_> = (0..6)
+            .map(|k| b.add_var(format!("x{k}"), 1.0, 0.0, 1.0))
+            .collect();
+        // One loose row: no side of any probe is infeasible or tightens anything.
+        let terms: Vec<_> = x.iter().map(|&v| (v, 1.0)).collect();
+        b.add_constraint("loose", &terms, f64::NEG_INFINITY, 10.0);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 6];
+        let mut report = ProbeReport::OFF;
+        let budget = ProbeBudget {
+            stall: Some(2),
+            ..ProbeBudget::default()
+        };
+        assert!(probe(&lp, TOL, &budget, &mut report).unwrap().is_none());
+        assert!(report.stalled);
+        assert_eq!(report.probed, 2);
+        let mut report = ProbeReport::OFF;
+        assert!(
+            probe(&lp, TOL, &ProbeBudget::default(), &mut report)
+                .unwrap()
+                .is_none()
+        );
+        assert!(!report.stalled);
+        assert_eq!(report.probed, 6);
+    }
+
     #[test]
     fn both_sides_impossible_is_infeasible() {
         let mut b = LpBuilder::new();
