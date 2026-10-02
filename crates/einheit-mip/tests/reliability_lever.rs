@@ -68,6 +68,12 @@ fn multi_knapsack() -> Lp {
 fn opts(racers: usize) -> MipOptions {
     MipOptions {
         racers,
+        // Fix-and-propagate off: it proves these tiny models at the root, and the tests count
+        // what branching does with probed children.
+        fix_propagate: false,
+        // Propagation off: these models are small enough that root propagation fixes them before
+        // any branching, and the tests count what branching does with probed children.
+        propagation: false,
         ..MipOptions::default()
     }
 }

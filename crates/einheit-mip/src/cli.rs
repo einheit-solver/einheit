@@ -26,7 +26,7 @@
 //! stats.donations=0         # --stats: open nodes one racer handed to another
 //! stats.lp_refactorizes=9   # --stats: from-scratch factorizations across root and node LPs
 //! stats.node_handle=off     # --stats: whether node LPs ran on the persistent handle
-//! stats.propagation=off     # --stats: whether domain propagation ran
+//! stats.propagation=on      # --stats: whether domain propagation ran
 //! stats.prop_root_tightenings=0 # --stats: bounds root propagation tightened
 //! stats.prop_tightenings=0  # --stats: bounds node propagation tightened, over all nodes
 //! stats.prop_prunes=0       # --stats: nodes propagation pruned without an LP solve
@@ -56,7 +56,7 @@
 //! ```
 //!
 //! Usage: `einheit-mip <instance.mps|instance.lp> [--time-limit SECS] [--node-limit N]
-//! [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--root-cuts] [--cut-aggregation on|off] [--node-handle on|off]
+//! [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--fix-propagate on|off] [--root-cuts] [--cut-aggregation on|off] [--node-handle on|off]
 //! [--propagation on|off] [--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet]
 //! [--sb-budget QUOT] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] [--presolve on|off|default] [--parity on|off] [--probing on|off]
 //! [--output silent|familiar|fancy]`.
@@ -100,6 +100,12 @@
 //! - `--dive`: enable the inline rounding-dive primal heuristic (default OFF — the carry
 //!   is most-fractional B&B alone until the lever wins its gate). `stats.dive_solves` reports the
 //!   LP solves it spent — the non-vacuity observable.
+//! - `--fix-propagate on|off`: at the root, when the LP point is fractional and no incumbent
+//!   exists, fix every integer column in turn (most-integral first) and propagate the rows after
+//!   each fixing, flipping a fixing propagation proves impossible, then solve one LP over the
+//!   continuous columns ([`crate::fixprop`]); when that finds no point, walk again with the most
+//!   locked columns first, each fixed the way fewer rows forbid. Default `on` (ADR 0138,
+//!   fix-and-propagate runs by default). `stats.fixprop_*` report it.
 //! - `--root-cuts`: run the root separation loop before branching — single-row c-MIR cuts
 //!   (Marchand & Wolsey 2001) from the original rows and Gomory mixed-integer cuts (Gomory 1960)
 //!   from the optimal tableau, re-solved warm round by round — and solve the tree on the original
@@ -116,8 +122,8 @@
 //!   decides; `stats.lp_refactorizes` shows what it saves.
 //! - `--propagation on|off`: domain propagation — tighten the model's bounds from its rows before
 //!   the root LP, and each node's box from the rows of its branching column before the node's LP;
-//!   a node whose box a row proves empty is pruned without an LP solve. Default `off` until the
-//!   MILP gate decides; `stats.prop_*` report it.
+//!   a node whose box a row proves empty is pruned without an LP solve. Default `on` (ADR 0137,
+//!   domain propagation runs by default); `stats.prop_*` report it.
 //! - `--reduced-cost-fixing on|off`: once an incumbent exists, bound columns by LP reduced costs
 //!   — globally from the root LP's, re-derived at every better incumbent, and for each node's
 //!   subtree from its own LP's. Default `off` until the MILP gate decides; `stats.rcf_*` report
@@ -221,7 +227,7 @@ fn mps_format_from_args(args: &[String]) -> Result<mps::MpsFormat, String> {
 /// matching this text, so it is a CONTRACT rather than decoration: it must keep naming the
 /// binary, `--time-limit` and `--mip-gap`. Change it and the harness's probe changes with it.
 pub const USAGE: &str = "usage: einheit-mip <instance.mps|instance.lp> [--mps-format free|fixed|auto] \
-[--time-limit SECS] [--node-limit N] [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] \
+[--time-limit SECS] [--node-limit N] [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--fix-propagate on|off] \
 [--root-cuts] [--cut-aggregation on|off] [--node-handle on|off] [--propagation on|off] [--reduced-cost-fixing on|off] \
 [--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet] [--sb-budget QUOT] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] \
 [--presolve on|off|default] [--parity on|off] [--probing on|off] [--output silent|familiar|fancy]";
@@ -244,6 +250,7 @@ pub const VALUE_FLAGS: &[&str] = &[
     "--propagation",
     "--reduced-cost-fixing",
     "--output",
+    "--fix-propagate",
     "--presolve",
     "--parity",
     "--probing",
@@ -340,6 +347,14 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
             }
             "--heur-fp" => opts.heur_fp = true,
             "--dive" => opts.dive = true,
+            "--fix-propagate" => {
+                let v = it.next().ok_or("--fix-propagate needs a value (on|off)")?;
+                opts.fix_propagate = match v.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err(format!("bad --fix-propagate {v:?} (expected on|off)")),
+                };
+            }
             "--root-cuts" => opts.root_cuts = true,
             "--cut-aggregation" => {
                 let v = it
@@ -560,6 +575,12 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
             sol.lp_dse_batched_recomputes
         );
         println!("stats.dive_solves={}", sol.dive_solves);
+        println!("stats.fixprop_walks={}", sol.fixprop_walks);
+        println!("stats.fixprop_found={}", sol.fixprop_found);
+        println!("stats.fixprop_decisions={}", sol.fixprop_decisions);
+        println!("stats.fixprop_flips={}", sol.fixprop_flips);
+        println!("stats.fixprop_stop={}", sol.fixprop_stop);
+        println!("stats.fixprop_locks_stop={}", sol.fixprop_locks_stop);
         println!("stats.dual_bound={}", sol.dual_bound);
         println!("stats.heur_incumbents={}", sol.heur_incumbents);
         println!("stats.fp_pumps={}", sol.fp_pumps);

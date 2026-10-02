@@ -30,6 +30,7 @@ pub mod cuts;
 mod dive;
 pub mod driver;
 mod fabric;
+pub mod fixprop;
 pub mod fp;
 pub mod incumbent;
 pub mod indicator;
@@ -160,6 +161,13 @@ pub struct MipOptions {
     /// pruning can start before the tree happens to bottom out integral on its own. Candidates go
     /// through the same original-model verification as any leaf.
     pub dive: bool,
+    /// Run **fix-and-propagate** at the root ([`fixprop`]) when the root LP is fractional and no
+    /// incumbent exists: fix every integer column in turn, most-integral first, propagate the
+    /// rows after each fixing, flip a fixing that propagation proves impossible, and solve one LP
+    /// over the continuous columns at the end. Its candidate is verified on the original model
+    /// like any other. Default **on** (ADR 0138, the MILP ladder's Tempo gate); `false`
+    /// (`--fix-propagate off`) skips it.
+    pub fix_propagate: bool,
     /// Run the **root separation loop** ([`cuts::root`]) after the root LP is optimal and before
     /// branching: separate globally valid cuts at the root point, append the selected ones, and
     /// re-solve warm, until a round adds nothing, the bound stops moving, or the round cap binds.
@@ -185,8 +193,8 @@ pub struct MipOptions {
     /// activity-based propagation over all rows; before each node's LP, propagate from the rows
     /// of the node's own branching column over the node's box. A node whose box a row proves
     /// empty is pruned without an LP solve; the tightenings are the node's own bound changes, so
-    /// its LP and its children see them. Default **off** until the MILP gate decides
-    /// (lever-promotion protocol).
+    /// its LP and its children see them. Default **on** (ADR 0137, the MILP ladder's Tempo gate);
+    /// `false` (`--propagation off`) skips it.
     pub propagation: bool,
     /// **Reduced-cost fixing** ([`redcost`]): once an incumbent exists, the root LP's reduced
     /// costs bound every column for the whole search, re-derived each time the incumbent
@@ -259,10 +267,11 @@ impl Default for MipOptions {
             int_tol: 1e-6,
             feas_tol: 1e-6,
             dive: false,
+            fix_propagate: true,
             root_cuts: false,
             cut_aggregation: false,
             node_handle: false,
-            propagation: false,
+            propagation: true,
             reduced_cost_fixing: false,
             lp: Options {
                 driver: Driver::Dual,
@@ -293,6 +302,7 @@ impl std::fmt::Debug for MipOptions {
             .field("int_tol", &self.int_tol)
             .field("feas_tol", &self.feas_tol)
             .field("dive", &self.dive)
+            .field("fix_propagate", &self.fix_propagate)
             .field("root_cuts", &self.root_cuts)
             .field("cut_aggregation", &self.cut_aggregation)
             .field("node_handle", &self.node_handle)
@@ -381,6 +391,21 @@ pub struct MipSolution {
     /// fired). The lever's public non-vacuity observable — kept out of `nodes`, which stays the
     /// tree-size diagnostic (a dive is a probe, not search).
     pub dive_solves: u64,
+    /// Fix-and-propagate walks run ([`MipOptions::fix_propagate`]); `0` when it is off or an
+    /// incumbent existed at the root.
+    pub fixprop_walks: u64,
+    /// Incumbents fix-and-propagate installed.
+    pub fixprop_found: u64,
+    /// Integer columns fix-and-propagate fixed by choice, over its walks.
+    pub fixprop_decisions: u64,
+    /// Contradictions it undid by flipping a column.
+    pub fixprop_flips: u64,
+    /// Why the walk along the root LP's point ended (`not-run`, `time`, `root-empty`,
+    /// `both-roundings`, `flip-cap`, `lp-not-optimal`, `verify-failed`, `found`).
+    pub fixprop_stop: &'static str,
+    /// Why the walk along the rows' locks ended, the same tokens; `not-run` when the first walk
+    /// found a point.
+    pub fixprop_locks_stop: &'static str,
     /// Node LPs re-solved cold because their warm start failed numerically (a singular basis, or
     /// a point the final audit rejected) — [`driver::solve_node`]. Zero on a healthy solve.
     pub node_retries: u64,

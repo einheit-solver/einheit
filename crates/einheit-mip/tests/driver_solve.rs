@@ -206,8 +206,11 @@ fn gap_limit_stops_early_with_honest_status_and_within_gap_incumbent() {
     // One racer: it checks the gap at every node, so the stop is seen on a tree this small.
     // Several racers check it every 64 of a racer's nodes and close this proof first
     // (`racing_fabric.rs` covers the gap stop under racing).
+    // Propagation off: with it the knapsack's proof closes before a 40% gap stop can fire, and
+    // this test is about the gap stop (the next test covers the gap limit with propagation on).
     let one = MipOptions {
         racers: 1,
+        propagation: false,
         ..MipOptions::default()
     };
     let exact = solve_mip(&knapsack(), &one);
@@ -247,6 +250,48 @@ fn gap_limit_stops_early_with_honest_status_and_within_gap_incumbent() {
     );
     // The dual bound is a real bound: at least as good as the incumbent (maximize: above it).
     assert!(sol.dual_bound >= sol.objective - 1e-9);
+    assert_integral(&sol.x);
+}
+
+#[test]
+fn a_gap_limit_with_propagation_reports_gaplimit_or_the_proven_optimum() {
+    // The default, propagation on, on the same knapsack under a 40% gap: the run may close the
+    // proof before the gap stop fires. Either way the status must be honest — `GapLimit` with a
+    // residual inside the limit, or `Optimal` at exactly the exact solve's optimum and a closed gap.
+    let one = MipOptions {
+        racers: 1,
+        ..MipOptions::default()
+    };
+    assert!(one.propagation, "this test reads the default");
+    let exact = solve_mip(&knapsack(), &one);
+    assert_eq!(exact.status, MipStatus::Optimal);
+    let sol = solve_mip(
+        &knapsack(),
+        &MipOptions {
+            mip_gap: 0.4,
+            ..one.clone()
+        },
+    );
+    match sol.status {
+        MipStatus::Optimal => {
+            assert!(
+                (sol.objective - exact.objective).abs() <= 1e-9,
+                "optimal {} is not the optimum {}",
+                sol.objective,
+                exact.objective
+            );
+            assert!(
+                sol.gap.abs() <= 1e-9,
+                "optimal with an open gap {}",
+                sol.gap
+            );
+        }
+        MipStatus::GapLimit => {
+            assert!(sol.gap > 0.0 && sol.gap <= 0.4 + 1e-12, "gap {}", sol.gap);
+            assert!(sol.objective <= exact.objective + 1e-9);
+        }
+        other => panic!("unexpected status {other:?}"),
+    }
     assert_integral(&sol.x);
 }
 

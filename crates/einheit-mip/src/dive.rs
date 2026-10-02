@@ -86,7 +86,7 @@ fn most_roundable(lp: &Lp, x: &[f64], int_tol: f64) -> Option<(usize, f64)> {
 /// downward movement, etc. Rounding a variable in a direction with **zero locks can never break
 /// any row** — the canonical cheap feasibility signal a naive nearest-rounding dive lacks (on
 /// binkar10_1/enlight_hard the naive walk aborted infeasible on every attempt).
-fn variable_locks(lp: &Lp) -> (Vec<u32>, Vec<u32>) {
+pub(crate) fn variable_locks(lp: &Lp) -> (Vec<u32>, Vec<u32>) {
     let n = lp.num_cols();
     let mut down = vec![0u32; n];
     let mut up = vec![0u32; n];

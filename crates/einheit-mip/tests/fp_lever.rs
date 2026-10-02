@@ -35,6 +35,9 @@ fn general_integer() -> Lp {
 fn on() -> MipOptions {
     MipOptions {
         heur_fp: true,
+        // Fix-and-propagate off: it runs first at the root and would install the knapsack's
+        // incumbent before the pump, and these tests count what the pump does.
+        fix_propagate: false,
         ..MipOptions::default()
     }
 }
@@ -84,7 +87,14 @@ fn non_vacuity_pump_fires_and_installs_on_the_knapsack() {
 #[test]
 fn default_off_is_inert() {
     // Default (heur_fp = false): the observables are hard zero — the lever costs nothing off.
-    let sol = solve_mip(&knapsack(), &MipOptions::default());
+    // Fix-and-propagate off: on by default, it installs an incumbent `heur_incumbents` counts.
+    let sol = solve_mip(
+        &knapsack(),
+        &MipOptions {
+            fix_propagate: false,
+            ..MipOptions::default()
+        },
+    );
     assert_eq!(sol.heur_incumbents, 0);
     assert_eq!(sol.fp_pumps, 0);
 }

@@ -168,8 +168,11 @@ impl PrimalHeuristic for Propose {
 fn a_heuristic_proposal_is_verified_before_it_counts() {
     let lp = knapsack();
     // (0, 1) is feasible with objective 2; the optimum 3 still wins the search.
+    // Fix-and-propagate off: it runs before plugin heuristics and would install the incumbent
+    // first, and this test counts what the plugin's proposal does.
     let opts = MipOptions {
         heuristics: vec![Arc::new(Propose(vec![0.0, 1.0]))],
+        fix_propagate: false,
         ..MipOptions::default()
     };
     let sol = solve_mip(&lp, &opts);
@@ -180,6 +183,7 @@ fn a_heuristic_proposal_is_verified_before_it_counts() {
     // (1, 1) violates the capacity row: refused.
     let opts = MipOptions {
         heuristics: vec![Arc::new(Propose(vec![1.0, 1.0]))],
+        fix_propagate: false,
         ..MipOptions::default()
     };
     let sol = solve_mip(&lp, &opts);

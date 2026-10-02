@@ -10,6 +10,9 @@ use einheit_mip::{MipOptions, MipStatus, solve_mip};
 fn dive_on() -> MipOptions {
     MipOptions {
         dive: true,
+        // Fix-and-propagate off: it runs first at the root and would install the incumbent the
+        // dive is measured on.
+        fix_propagate: false,
         ..MipOptions::default()
     }
 }
@@ -79,8 +82,11 @@ fn dive_delivers_the_first_incumbent_where_the_tree_alone_has_none() {
     // THE lever's reason to exist (the binkar10_1/enlight_hard pathology in miniature): stop the
     // search after the root alone. Without the dive there is no incumbent at all (objective NaN,
     // nothing ever pruned); with it, the root dive has already banked a verified integer point.
+    // Fix-and-propagate off: on by default, it finds the cover's incumbent at the root, and this
+    // test needs a root with none.
     let cap = MipOptions {
         node_limit: Some(1),
+        fix_propagate: false,
         ..MipOptions::default()
     };
     let bare = solve_mip(&cover(), &cap);
@@ -95,6 +101,7 @@ fn dive_delivers_the_first_incumbent_where_the_tree_alone_has_none() {
         &MipOptions {
             dive: true,
             node_limit: Some(1),
+            fix_propagate: false,
             ..MipOptions::default()
         },
     );

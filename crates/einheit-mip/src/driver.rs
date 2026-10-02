@@ -15,6 +15,7 @@ use crate::brancher::{BranchDir, Brancher, Branching, MostFractional, NodeView};
 use crate::cuts::{self, RootCutParams};
 use crate::dive;
 use crate::fabric::{Donated, Halt, Postsolve, Shared};
+use crate::fixprop;
 use crate::fp;
 use crate::incumbent::{self, Incumbent};
 use crate::indicator::{self, MipModel, Sides};
@@ -494,6 +495,12 @@ struct RacerStats {
     /// LP reoptimizations spent by the rounding dive — the lever's public non-vacuity
     /// observable. Kept OUT of `nodes` (the tree-size diagnostic): a dive is a probe, not search.
     dive_solves: u64,
+    /// Fix-and-propagate walks run, and the incumbents they installed.
+    fixprop_walks: u64,
+    fixprop_found: u64,
+    fixprop_decisions: u64,
+    fixprop_flips: u64,
+    fixprop_stops: [fixprop::FixPropStop; fixprop::GUIDES.len()],
     /// Candidates the node LP called integral that FAILED original-model re-verification —
     /// zero on a healthy solve; a nonzero count is a correctness alarm, reported not swallowed.
     failed_verifications: u64,
@@ -703,6 +710,13 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
         o.stats.lp_dse_batched_recomputes += h.stats.lp_dse_batched_recomputes;
         o.stats.lp_refactorizes += h.stats.lp_refactorizes;
         o.stats.dive_solves += h.stats.dive_solves;
+        o.stats.fixprop_walks += h.stats.fixprop_walks;
+        o.stats.fixprop_found += h.stats.fixprop_found;
+        o.stats.fixprop_decisions += h.stats.fixprop_decisions;
+        o.stats.fixprop_flips += h.stats.fixprop_flips;
+        if o.stats.fixprop_stops[0] == fixprop::FixPropStop::NotRun {
+            o.stats.fixprop_stops = h.stats.fixprop_stops;
+        }
         o.stats.failed_verifications += h.stats.failed_verifications;
         o.stats.unresolved_nodes += h.stats.unresolved_nodes;
         o.stats.unresolved_key = match (o.stats.unresolved_key, h.stats.unresolved_key) {
@@ -823,6 +837,12 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> MipSolution {
         heur_incumbents: o.stats.heur_incumbents,
         fp_pumps: o.stats.fp_pumps,
         dive_solves: o.stats.dive_solves,
+        fixprop_walks: o.stats.fixprop_walks,
+        fixprop_found: o.stats.fixprop_found,
+        fixprop_decisions: o.stats.fixprop_decisions,
+        fixprop_flips: o.stats.fixprop_flips,
+        fixprop_stop: o.stats.fixprop_stops[0].as_str(),
+        fixprop_locks_stop: o.stats.fixprop_stops[1].as_str(),
         node_retries: o.stats.node_retries,
         unresolved_nodes: o.stats.unresolved_nodes,
         sb_probes: o.stats.sb_probes,
@@ -1137,6 +1157,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                         // rounding dive if there is STILL no incumbent. Every candidate goes
                         // through the same original-model verification and only tightens the
                         // cutoff.
+                        self.maybe_fix_propagate(&root.var_status, &root.x);
                         self.maybe_pump_root(&root.x);
                         if self.opts.dive && !self.has_incumbent() {
                             self.try_dive(&[], &root.var_status, &root.x);
@@ -1321,6 +1342,35 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                     h.name()
                 ),
             }
+        }
+    }
+
+    /// Root fix-and-propagate ([`MipOptions::fix_propagate`]): fires only when enabled and no
+    /// incumbent exists yet. The walk proposes; verification on the original model disposes.
+    fn maybe_fix_propagate(&mut self, basis: &[BasisStatus], root_x: &[f64]) {
+        if !self.opts.fix_propagate || self.has_incumbent() {
+            return;
+        }
+        let out = fixprop::fix_and_propagate(
+            self.relax(),
+            self.lp,
+            &self.lp_opts,
+            basis,
+            root_x,
+            self.opts.int_tol,
+            self.opts.feas_tol,
+            self.remaining(),
+        );
+        self.stats.fixprop_walks += out.walks;
+        self.stats.fixprop_decisions += out.decisions;
+        self.stats.fixprop_flips += out.flips;
+        self.stats.fixprop_stops = out.stops;
+        self.stats.lp_iters += out.lp_iters;
+        if let Some(inc) = out.incumbent
+            && self.offer_incumbent(inc)
+        {
+            self.stats.heur_incumbents += 1;
+            self.stats.fixprop_found += 1;
         }
     }
 

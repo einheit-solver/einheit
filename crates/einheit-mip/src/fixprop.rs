@@ -1,0 +1,622 @@
+//! **Fix-and-propagate**: a primal heuristic that fixes every integer column in turn and
+//! propagates the rows after each fixing, with no LP until the walk is done (the shift-and-propagate
+//! family: Berthold & Hendel 2015, *Shift-and-propagate*; Achterberg 2007, §9 on diving).
+//!
+//! From the root LP's point `x`, the integer columns are taken most-integral first, the values
+//! the LP is surest about. Each is fixed to `x_j` rounded, or in a direction no row locks where
+//! the rounding is a tie. After each fixing the node propagator ([`crate::propagate`]) runs, so
+//! every consequence (a binary a packing row now forces to 0, a flow bound a capacity row now
+//! caps) is applied before the next choice, and a contradiction surfaces at the fixing that caused
+//! it. A contradiction is undone: the box is rebuilt from the fixings kept so far, the column is
+//! tried at its other rounding (at the neighbouring value in its box when its LP value was
+//! integral, for a binary the other value), and the walk gives up when that fails too, or after
+//! [`MAX_FLIPS`] such retries.
+//!
+//! When the walk along the LP's point finds no point, a second walk runs from the root box along
+//! the rows' locks instead ([`Guide::Locks`]): the most locked columns first, each moved the way
+//! fewer rows that can still be violated forbid. It reads no LP value, so it reaches points the
+//! LP's rounding steers away from.
+//!
+//! When every integer column is fixed, one warm-started LP over the model with those bounds sets
+//! the continuous columns. Its point is a candidate incumbent: the caller verifies it on the
+//! original model, as it verifies every candidate, so the heuristic can only offer a point and
+//! never admit one.
+//!
+//! This is the difference from the rounding dive (the crate's `dive` module), which re-solves the
+//! LP after every fixing and does not propagate. It learns a fixing was impossible only from an
+//! infeasible LP, several fixings too late.
+
+use einheit_lp::solution::BasisStatus;
+use einheit_lp::{Lp, Options, Sense, Status, WarmStart, reoptimize};
+use std::time::{Duration, Instant};
+
+use crate::dive::variable_locks;
+use crate::incumbent::{self, Incumbent};
+use crate::propagate::{NodeBox, Propagator, RowView, Tolerances, activity};
+
+/// Contradictions one walk may undo by flipping a column to its other rounding before it gives
+/// up. Provisional, not fitted: each undo rebuilds the box from the fixings kept, a pass over
+/// them plus a propagation, so the cap bounds that cost.
+pub const MAX_FLIPS: usize = 64;
+
+/// Propagation work per fixing, in passes over the model's nonzeros, at least
+/// [`WORK_FLOOR`]. Provisional, not fitted: one fixing's consequences rarely run a whole pass.
+pub const PASSES_PER_FIX: f64 = 1.0;
+
+/// The least propagation work a fixing may spend, in row-nonzero visits.
+pub const WORK_FLOOR: u64 = 1_000;
+
+/// Why a walk ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FixPropStop {
+    /// The walk did not run.
+    #[default]
+    NotRun,
+    /// The time limit came before the walk ended.
+    Time,
+    /// Propagating the root box alone proved it empty.
+    RootEmpty,
+    /// A column contradicted at both its roundings.
+    BothRoundings,
+    /// [`MAX_FLIPS`] contradictions were undone and another came.
+    FlipCap,
+    /// Every integer column was fixed, but the LP over the continuous ones did not end optimal.
+    LpNotOptimal,
+    /// The point failed verification on the model.
+    VerifyFailed,
+    /// The point verified: a candidate incumbent.
+    Found,
+}
+
+impl FixPropStop {
+    /// The token `--stats` prints.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FixPropStop::NotRun => "not-run",
+            FixPropStop::Time => "time",
+            FixPropStop::RootEmpty => "root-empty",
+            FixPropStop::BothRoundings => "both-roundings",
+            FixPropStop::FlipCap => "flip-cap",
+            FixPropStop::LpNotOptimal => "lp-not-optimal",
+            FixPropStop::VerifyFailed => "verify-failed",
+            FixPropStop::Found => "found",
+        }
+    }
+}
+
+/// What one walk did.
+#[derive(Debug, Default)]
+pub struct FixPropOutcome {
+    /// Why each walk of [`GUIDES`] ended, in their order; [`FixPropStop::NotRun`] for a walk that
+    /// did not run because one before it found a point.
+    pub stops: [FixPropStop; GUIDES.len()],
+    /// Walks run.
+    pub walks: u64,
+    /// Integer columns the walks fixed by choice (the rest propagation fixed).
+    pub decisions: u64,
+    /// Contradictions undone by flipping to the other rounding.
+    pub flips: u64,
+    /// LP solves (at most one per walk, after its last fixing).
+    pub lp_solves: u64,
+    /// Simplex iterations in those solves.
+    pub lp_iters: u64,
+    /// The candidate, verified on the model the walk searched.
+    pub incumbent: Option<Incumbent>,
+}
+
+/// Which order and values a walk takes its fixings in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Guide {
+    /// The root LP's point: the most integral columns first, each at its nearer rounding.
+    LpPoint,
+    /// The rows' locks: the most locked columns first, each moved the way fewer rows that can
+    /// still be violated forbid, the objective breaking a tie. It reads no LP value, so it reaches
+    /// points the LP's rounding does not (Achterberg 2007, §9.1, on rounding by locks).
+    Locks,
+}
+
+/// The walks, in the order they run; a walk runs only when the ones before it found no point.
+pub const GUIDES: [Guide; 2] = [Guide::LpPoint, Guide::Locks];
+
+/// Walk `model` (the model the root LP solved, rows and bounds), fixing every integer column and
+/// propagating after each, then solving the LP over the continuous columns: first along the root
+/// LP's point `x` (basis `basis`), then, when that finds no point, along the rows' locks.
+/// `orig_check` is the model a candidate is verified on before it is offered: the search's model,
+/// whose columns `model` shares.
+#[allow(clippy::too_many_arguments)]
+pub fn fix_and_propagate(
+    model: &Lp,
+    orig_check: &Lp,
+    lp_opts: &Options,
+    basis: &[BasisStatus],
+    x: &[f64],
+    int_tol: f64,
+    feas_tol: f64,
+    time_limit: Option<f64>,
+) -> FixPropOutcome {
+    let mut out = FixPropOutcome::default();
+    let deadline = time_limit.map(|t| Instant::now() + Duration::from_secs_f64(t.max(0.0)));
+    let tol = Tolerances {
+        feas: feas_tol,
+        int: int_tol,
+    };
+    let rows = RowView::new(model);
+    let work_per_fix = ((PASSES_PER_FIX * rows.nnz() as f64).ceil() as u64).max(WORK_FLOOR);
+    let mut prop = Propagator::new(model, &rows);
+    let locks = variable_locks(model);
+    for (w, guide) in GUIDES.into_iter().enumerate() {
+        if !rebuild(&mut prop, model, &[], tol, work_per_fix) {
+            out.stops[w] = FixPropStop::RootEmpty;
+            return out;
+        }
+        out.walks += 1;
+        let stop = match walk(
+            &mut prop,
+            model,
+            &rows,
+            x,
+            guide,
+            &locks,
+            tol,
+            work_per_fix,
+            deadline,
+            &mut out,
+        ) {
+            Some(stop) => stop,
+            None => finish(
+                &prop, model, orig_check, lp_opts, basis, int_tol, feas_tol, deadline, &mut out,
+            ),
+        };
+        out.stops[w] = stop;
+        if stop == FixPropStop::Found || stop == FixPropStop::Time {
+            break;
+        }
+    }
+    out
+}
+
+/// One walk from the root box in `prop`: every integer column fixed in `guide`'s order and value,
+/// with a propagation after each. `None` when every integer column ends fixed; otherwise why the
+/// walk stopped.
+#[allow(clippy::too_many_arguments)]
+fn walk(
+    prop: &mut Propagator<'_>,
+    model: &Lp,
+    rows: &RowView,
+    x: &[f64],
+    guide: Guide,
+    (down_locks, up_locks): &(Vec<u32>, Vec<u32>),
+    tol: Tolerances,
+    work_per_fix: u64,
+    deadline: Option<Instant>,
+    out: &mut FixPropOutcome,
+) -> Option<FixPropStop> {
+    let n = model.num_cols();
+    let mut order: Vec<usize> = (0..n).filter(|&j| model.is_integer(j)).collect();
+    match guide {
+        Guide::LpPoint => {
+            let frac = |j: usize| (x[j] - x[j].round()).abs();
+            order.sort_by(|&a, &b| frac(a).total_cmp(&frac(b)).then(a.cmp(&b)));
+        }
+        Guide::Locks => {
+            let total = |j: usize| down_locks[j] + up_locks[j];
+            order.sort_by(|&a, &b| total(b).cmp(&total(a)).then(a.cmp(&b)));
+        }
+    }
+    let minimize = if model.sense == Sense::Minimize {
+        1.0
+    } else {
+        -1.0
+    };
+
+    // The fixings kept, as absolute bounds: what a rebuild replays.
+    let mut kept: Vec<(usize, f64)> = Vec::new();
+    let mut flips = 0;
+    for j in order {
+        if deadline.is_some_and(|d| Instant::now() >= d) {
+            return Some(FixPropStop::Time);
+        }
+        let (lo, hi) = (prop.lower()[j], prop.upper()[j]);
+        if lo == hi {
+            continue; // propagation fixed it already
+        }
+        // The value first tried, and which way from it the other is taken when the LP value is
+        // integral or the value is a bound.
+        let (first, second) = match guide {
+            Guide::LpPoint => {
+                let (flo, fhi) = (x[j].floor().clamp(lo, hi), x[j].ceil().clamp(lo, hi));
+                // Nearer rounding first; on a tie, up only when down is locked and up is not.
+                let (dn, up) = (x[j] - flo, fhi - x[j]);
+                let round_up = dn > up || (dn == up && down_locks[j] > 0 && up_locks[j] == 0);
+                let first = if flo == fhi || !round_up { flo } else { fhi };
+                let second = if flo == fhi {
+                    neighbour(first, lo, hi, up_locks[j] <= down_locks[j])
+                } else if first == flo {
+                    fhi
+                } else {
+                    flo
+                };
+                (first, second)
+            }
+            Guide::Locks => {
+                let (dl, ul) = live_locks(&prop.nb, model, rows, j, tol, work_per_fix)
+                    .unwrap_or((down_locks[j], up_locks[j]));
+                let cost = minimize * model.obj[j];
+                let go_up = ul < dl || (ul == dl && cost < 0.0);
+                // A bound in the chosen direction, or the LP value rounded where that is infinite.
+                let at = |v: f64| {
+                    if v.is_finite() {
+                        v
+                    } else {
+                        x[j].round().clamp(lo, hi)
+                    }
+                };
+                let first = if go_up { at(hi) } else { at(lo) };
+                (first, neighbour(first, lo, hi, !go_up))
+            }
+        };
+        if fix(prop, model, j, first, tol, work_per_fix) {
+            kept.push((j, first));
+            out.decisions += 1;
+            continue;
+        }
+        if flips >= MAX_FLIPS {
+            return Some(FixPropStop::FlipCap);
+        }
+        flips += 1;
+        out.flips += 1;
+        if !rebuild(prop, model, &kept, tol, work_per_fix)
+            || !fix(prop, model, j, second, tol, work_per_fix)
+        {
+            return Some(FixPropStop::BothRoundings);
+        }
+        kept.push((j, second));
+        out.decisions += 1;
+    }
+    None
+}
+
+/// The value next to `v` in the box `[lo, hi]` (`lo < hi`): one up when `up` is preferred or `v`
+/// is the lower bound, one down otherwise or at the upper bound.
+fn neighbour(v: f64, lo: f64, hi: f64, up: bool) -> f64 {
+    if v < hi && (up || v <= lo) {
+        v + 1.0
+    } else {
+        v - 1.0
+    }
+}
+
+/// Column `j`'s down and up locks, counted over the rows the box can still violate: a row whose
+/// activity range already lies inside its sides locks nothing. `None` when `j`'s rows hold more
+/// than `budget` nonzeros, and the caller reads the model's locks instead.
+fn live_locks(
+    nb: &NodeBox,
+    model: &Lp,
+    rows: &RowView,
+    j: usize,
+    tol: Tolerances,
+    budget: u64,
+) -> Option<(u32, u32)> {
+    let span = model.col_ptr[j]..model.col_ptr[j + 1];
+    let visits: u64 = span
+        .clone()
+        .map(|k| rows.row(model.row_idx[k]).0.len() as u64)
+        .sum();
+    if visits > budget {
+        return None;
+    }
+    let (mut down, mut up) = (0, 0);
+    for k in span {
+        let (i, a) = (model.row_idx[k], model.val[k]);
+        let (cols, vals) = rows.row(i);
+        let act = activity(nb, cols, vals);
+        let (rlo, rhi) = (model.row_lower[i], model.row_upper[i]);
+        let lo_live = rlo.is_finite() && act.min() < rlo - tol.feas * rlo.abs().max(1.0);
+        let hi_live = rhi.is_finite() && act.max() > rhi + tol.feas * rhi.abs().max(1.0);
+        if (a > 0.0 && lo_live) || (a < 0.0 && hi_live) {
+            down += 1;
+        }
+        if (a > 0.0 && hi_live) || (a < 0.0 && lo_live) {
+            up += 1;
+        }
+    }
+    Some((down, up))
+}
+
+/// Every integer column is fixed in `prop`'s box: the LP over the continuous columns sets the
+/// rest, and the point is verified on `orig_check`.
+#[allow(clippy::too_many_arguments)]
+fn finish(
+    prop: &Propagator<'_>,
+    model: &Lp,
+    orig_check: &Lp,
+    lp_opts: &Options,
+    basis: &[BasisStatus],
+    int_tol: f64,
+    feas_tol: f64,
+    deadline: Option<Instant>,
+    out: &mut FixPropOutcome,
+) -> FixPropStop {
+    let n = orig_check.num_cols();
+    let fixings: Vec<(usize, f64, f64)> = (0..n)
+        .filter(|&j| model.is_integer(j))
+        .map(|j| (j, prop.lower()[j], prop.lower()[j]))
+        .collect();
+    let has_continuous = (0..n).any(|j| !model.is_integer(j));
+    let point = if has_continuous {
+        let warm = WarmStart {
+            basis,
+            bound_changes: &fixings,
+        };
+        let mut o = lp_opts.clone();
+        o.time_limit = deadline.map(|d| d.saturating_duration_since(Instant::now()).as_secs_f64());
+        let sol = reoptimize(model, &warm, &o);
+        out.lp_solves += 1;
+        out.lp_iters += sol.iters;
+        if sol.status != Status::Optimal {
+            return FixPropStop::LpNotOptimal;
+        }
+        sol.x[..n].to_vec()
+    } else {
+        prop.lower()[..n].to_vec()
+    };
+    out.incumbent = incumbent::verify(orig_check, &point, int_tol, feas_tol);
+    if out.incumbent.is_some() {
+        FixPropStop::Found
+    } else {
+        FixPropStop::VerifyFailed
+    }
+}
+
+/// Fix column `j` at `v` and propagate. `false` when the fixing or its propagation proves the box
+/// empty; the box is then left as the contradiction found it, and the caller rebuilds it.
+fn fix(
+    prop: &mut Propagator<'_>,
+    model: &Lp,
+    j: usize,
+    v: f64,
+    tol: Tolerances,
+    work: u64,
+) -> bool {
+    if prop.nb.tighten(j, v, v, tol).is_err() {
+        return false;
+    }
+    prop.propagate(model, tol, work).is_ok()
+}
+
+/// Rebuild the box from the model's bounds and the fixings kept, and propagate. `false` when that
+/// box is empty, which a rebuild of fixings that each propagated cleanly should not produce.
+fn rebuild(
+    prop: &mut Propagator<'_>,
+    model: &Lp,
+    kept: &[(usize, f64)],
+    tol: Tolerances,
+    work: u64,
+) -> bool {
+    prop.load(&[]);
+    prop.seed_all_rows();
+    for &(j, v) in kept {
+        if prop.nb.tighten(j, v, v, tol).is_err() {
+            return false;
+        }
+    }
+    let w = work
+        .saturating_mul(4)
+        .saturating_add(kept.len() as u64 * work);
+    prop.propagate(model, tol, w).is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use einheit_lp::{LpBuilder, Sense, VarType, solve};
+
+    fn root(lp: &Lp) -> (Vec<BasisStatus>, Vec<f64>) {
+        // The search's own LP options: dual simplex, presolve off, so the basis covers every
+        // column and row.
+        let s = solve(lp, &crate::MipOptions::default().lp);
+        assert_eq!(s.status, Status::Optimal);
+        (s.var_status, s.x)
+    }
+
+    fn walk(lp: &Lp) -> FixPropOutcome {
+        let (basis, x) = root(lp);
+        let opts = crate::MipOptions::default().lp;
+        fix_and_propagate(lp, lp, &opts, &basis, &x, 1e-6, 1e-6, None)
+    }
+
+    /// A set-partitioning row and a packing row: x0 + x1 + x2 = 1, x0 + x1 ≤ 1 with the objective
+    /// pulling all three up. The LP sits at a fractional point; the walk fixes one column to 1,
+    /// propagation zeroes the others, and the point is feasible.
+    #[test]
+    fn a_partitioning_row_is_completed_by_propagation() {
+        let mut b = LpBuilder::new();
+        b.sense(Sense::Maximize);
+        let x: Vec<_> = (0..3)
+            .map(|i| b.add_var(format!("x{i}"), 1.0 + f64::from(i) * 0.1, 0.0, 1.0))
+            .collect();
+        b.add_constraint("part", &[(x[0], 1.0), (x[1], 1.0), (x[2], 1.0)], 1.0, 1.0);
+        b.add_constraint(
+            "pack",
+            &[(x[0], 2.0), (x[1], 1.0), (x[2], 1.0)],
+            f64::NEG_INFINITY,
+            1.5,
+        );
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 3];
+        let out = walk(&lp);
+        let inc = out.incumbent.expect("a feasible point");
+        let ones = inc.x.iter().filter(|&&v| v == 1.0).count();
+        assert_eq!(ones, 1, "one column at 1, got {:?}", inc.x);
+    }
+
+    /// x + y ≥ 1, x + z ≥ 1, y + z ≤ 1.2 over binaries, min 10x + y + 2z. Root propagation fixes
+    /// nothing. The LP sits at x = 0.4, which rounds to 0, but x = 0 forces y = z = 1 and breaks
+    /// the third row: propagation reports it at that fixing, and the walk flips x to 1.
+    #[test]
+    fn a_contradiction_flips_the_column() {
+        let mut b = LpBuilder::new();
+        let x = b.add_var("x", 10.0, 0.0, 1.0);
+        let y = b.add_var("y", 1.0, 0.0, 1.0);
+        let z = b.add_var("z", 2.0, 0.0, 1.0);
+        b.add_constraint("xy", &[(x, 1.0), (y, 1.0)], 1.0, f64::INFINITY);
+        b.add_constraint("xz", &[(x, 1.0), (z, 1.0)], 1.0, f64::INFINITY);
+        b.add_constraint("yz", &[(y, 1.0), (z, 1.0)], f64::NEG_INFINITY, 1.2);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 3];
+        let out = walk(&lp);
+        let inc = out.incumbent.expect("a feasible point");
+        assert_eq!(inc.x[0], 1.0, "x flipped to 1: {:?}", inc.x);
+        assert_eq!(out.flips, 1);
+        assert_eq!(out.lp_solves, 0, "no continuous column, no LP");
+        assert_eq!(out.stops, [FixPropStop::Found, FixPropStop::NotRun]);
+    }
+
+    /// A fixed-charge flow: y binary opens capacity 10 for a continuous flow f (f ≤ 10·y), demand
+    /// needs f ≥ 4, and a second continuous g completes f + g = 7. Propagation fixes y = 1 at the
+    /// root, but the continuous columns' own bounds (f = 4, g = 0) miss the equation: only the LP
+    /// after the walk sets them.
+    #[test]
+    fn the_lp_sets_the_continuous_part() {
+        let mut b = LpBuilder::new();
+        let y = b.add_var("y", 5.0, 0.0, 1.0);
+        let f = b.add_var("f", 1.0, 0.0, 20.0);
+        let g = b.add_var("g", 1.0, 0.0, 10.0);
+        b.add_constraint("cap", &[(f, 1.0), (y, -10.0)], f64::NEG_INFINITY, 0.0);
+        b.add_constraint("demand", &[(f, 1.0)], 4.0, f64::INFINITY);
+        b.add_constraint("total", &[(f, 1.0), (g, 1.0)], 7.0, 7.0);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary, VarType::Continuous, VarType::Continuous];
+        let out = walk(&lp);
+        let inc = out.incumbent.expect("a feasible point");
+        assert_eq!(inc.x[0], 1.0);
+        assert!(
+            (inc.x[1] + inc.x[2] - 7.0).abs() < 1e-9,
+            "f + g = 7: {:?}",
+            inc.x
+        );
+        assert!(
+            (4.0 - 1e-9..=10.0 + 1e-9).contains(&inc.x[1]),
+            "f in [4, 10]: {}",
+            inc.x[1]
+        );
+        assert_eq!(out.lp_solves, 1);
+    }
+
+    /// x + 2y ≥ 1, x + 2z ≥ 1, y + z ≤ 1.5 over binaries, min 10x + y + z. Root propagation fixes
+    /// nothing, and the LP sits at x = 0, y = z = 0.5: x's LP value is integral. Fixing x = 0
+    /// rounds y and z up to 1 and breaks the third row, so the walk tries x's other value, 1.
+    #[test]
+    fn an_integral_lp_value_that_contradicts_takes_the_other_value() {
+        let mut b = LpBuilder::new();
+        let x = b.add_var("x", 10.0, 0.0, 1.0);
+        let y = b.add_var("y", 1.0, 0.0, 1.0);
+        let z = b.add_var("z", 1.0, 0.0, 1.0);
+        b.add_constraint("xy", &[(x, 1.0), (y, 2.0)], 1.0, f64::INFINITY);
+        b.add_constraint("xz", &[(x, 1.0), (z, 2.0)], 1.0, f64::INFINITY);
+        b.add_constraint("yz", &[(y, 1.0), (z, 1.0)], f64::NEG_INFINITY, 1.5);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 3];
+        let (_, root_x) = root(&lp);
+        assert_eq!(root_x[0], 0.0, "the LP puts x at 0: {root_x:?}");
+        let out = walk(&lp);
+        let inc = out.incumbent.expect("a feasible point");
+        assert_eq!(inc.x[0], 1.0, "x taken at 1: {:?}", inc.x);
+        assert_eq!(out.flips, 1);
+        assert_eq!(out.stops, [FixPropStop::Found, FixPropStop::NotRun]);
+    }
+
+    /// x1 + x2 + x3 ≥ 1, x2 = x3, x2 + x3 ≤ 1 over binaries, min 10·x1 + x2 + x3. The LP sits at
+    /// x1 = 0, x2 = x3 = 0.5, but no integer point has x1 = 0. The LP walk fixes x1 = 0 first, and
+    /// then both values of x2 contradict. The lock walk takes x2 first (the most locked), fixes it
+    /// down (a lock tie, and down is cheaper), and propagation sets x3 = 0 and x1 = 1.
+    #[test]
+    fn the_lock_walk_finds_what_the_lp_walk_misses() {
+        let mut b = LpBuilder::new();
+        let x1 = b.add_var("x1", 10.0, 0.0, 1.0);
+        let x2 = b.add_var("x2", 1.0, 0.0, 1.0);
+        let x3 = b.add_var("x3", 1.0, 0.0, 1.0);
+        b.add_constraint(
+            "cover",
+            &[(x1, 1.0), (x2, 1.0), (x3, 1.0)],
+            1.0,
+            f64::INFINITY,
+        );
+        b.add_constraint("tie", &[(x2, 1.0), (x3, -1.0)], 0.0, 0.0);
+        b.add_constraint("pack", &[(x2, 1.0), (x3, 1.0)], f64::NEG_INFINITY, 1.0);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 3];
+        let out = walk(&lp);
+        let inc = out.incumbent.expect("a feasible point");
+        assert_eq!(inc.x, vec![1.0, 0.0, 0.0]);
+        assert_eq!(out.stops, [FixPropStop::BothRoundings, FixPropStop::Found]);
+        assert_eq!(out.walks, 2);
+        assert_eq!(out.flips, 1, "the lock walk's first value holds");
+    }
+
+    /// x + y ≥ 1 locks x down while y is free, and nothing once y = 1 satisfies it.
+    #[test]
+    fn a_row_the_box_satisfies_locks_nothing() {
+        let mut b = LpBuilder::new();
+        let x = b.add_var("x", 1.0, 0.0, 1.0);
+        let y = b.add_var("y", 1.0, 0.0, 1.0);
+        b.add_constraint("cover", &[(x, 1.0), (y, 1.0)], 1.0, f64::INFINITY);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 2];
+        let rows = RowView::new(&lp);
+        let mut prop = Propagator::new(&lp, &rows);
+        prop.load(&[]);
+        let tol = Tolerances {
+            feas: 1e-6,
+            int: 1e-6,
+        };
+        assert_eq!(live_locks(&prop.nb, &lp, &rows, 0, tol, 100), Some((1, 0)));
+        prop.nb.tighten(1, 1.0, 1.0, tol).unwrap();
+        assert_eq!(live_locks(&prop.nb, &lp, &rows, 0, tol, 100), Some((0, 0)));
+        assert_eq!(
+            live_locks(&prop.nb, &lp, &rows, 0, tol, 1),
+            None,
+            "over budget"
+        );
+    }
+
+    /// x = y = z and x + y = 1 over binaries: no integer point exists. Both values of the first
+    /// column contradict in each walk, and they give up with no candidate.
+    #[test]
+    fn a_model_with_no_integer_point_gives_up() {
+        let mut b = LpBuilder::new();
+        let x = b.add_var("x", 1.0, 0.0, 1.0);
+        let y = b.add_var("y", 1.0, 0.0, 1.0);
+        let z = b.add_var("z", 1.0, 0.0, 1.0);
+        b.add_constraint("sum", &[(x, 1.0), (y, 1.0)], 1.0, 1.0);
+        b.add_constraint("xz", &[(x, 1.0), (z, -1.0)], 0.0, 0.0);
+        b.add_constraint("yz", &[(y, 1.0), (z, -1.0)], 0.0, 0.0);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 3];
+        let out = walk(&lp);
+        assert!(out.incumbent.is_none());
+        assert_eq!(out.flips, 2, "one per walk");
+        assert_eq!(out.stops, [FixPropStop::BothRoundings; 2]);
+    }
+
+    /// Two binaries that must differ (x + y = 1) and a third tied to the first (z = x): whichever
+    /// the walk fixes first, propagation completes the rest, and no contradiction arises.
+    #[test]
+    fn propagation_fixes_what_follows_from_a_choice() {
+        let mut b = LpBuilder::new();
+        let x = b.add_var("x", 1.0, 0.0, 1.0);
+        let y = b.add_var("y", 1.0, 0.0, 1.0);
+        let z = b.add_var("z", 1.0, 0.0, 1.0);
+        b.add_constraint("one", &[(x, 1.0), (y, 1.0)], 1.0, 1.0);
+        b.add_constraint("tie", &[(x, 1.0), (z, -1.0)], 0.0, 0.0);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 3];
+        let out = walk(&lp);
+        let inc = out.incumbent.expect("a feasible point");
+        assert_eq!(inc.x[0] + inc.x[1], 1.0);
+        assert_eq!(inc.x[0], inc.x[2]);
+        assert_eq!(out.decisions, 1, "one choice, the rest propagated");
+        assert_eq!(out.flips, 0);
+    }
+}
