@@ -15,6 +15,7 @@
 
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::Instant;
 
 use einheit_lp::{EdgeWeightMode, Lp, LpReopt, Options, Solution, Status, StopReason, WarmStart};
 
@@ -87,6 +88,9 @@ pub struct NodeView<'a> {
     pub int_tol: f64,
     /// The options the node LP was solved with, its time limit included.
     pub opts: &'a Options,
+    /// When the solve's time runs out. Each child LP a brancher solves gets only what is left
+    /// before it, so a node with many candidates cannot spend its time limit once per child.
+    pub deadline: Option<Instant>,
     /// Mean simplex iterations per LP the racer has solved so far (root and nodes).
     pub mean_lp_iters: f64,
     /// Simplex iterations of every LP this racer solved outside strong branching, the root's
@@ -100,6 +104,18 @@ pub struct NodeView<'a> {
     pub probes: u64,
     /// Simplex iterations those child LPs took, counted by the brancher.
     pub probe_iters: u64,
+}
+
+/// Set `opts`' time limit to what is left before `deadline`; `false` when nothing is.
+fn time_left(deadline: Option<Instant>, opts: &mut Options) -> bool {
+    match deadline {
+        None => true,
+        Some(d) => {
+            let left = d.saturating_duration_since(Instant::now()).as_secs_f64();
+            opts.time_limit = Some(left);
+            left > 0.0
+        }
+    }
 }
 
 impl NodeView<'_> {
@@ -747,7 +763,7 @@ impl<T: PseudocostTable> Brancher for Reliability<T> {
                 val: top.val,
             };
         }
-        let opts = Options {
+        let mut opts = Options {
             edge_weight: EdgeWeightMode::DualDevex,
             max_iters: ((2.0 * node.mean_lp_iters).ceil() as u64).max(1),
             ..node.opts.clone()
@@ -777,8 +793,11 @@ impl<T: PseudocostTable> Brancher for Reliability<T> {
             let Cand { col, val, .. } = self.cands[i];
             let (lo, hi) = node.col_bounds(col);
             let (fl, ce) = (val.floor(), val.ceil());
+            if !time_left(node.deadline, &mut opts) {
+                break;
+            }
             let down = self.probe(node, &opts, col, lo, fl);
-            if down == Probe::Timeout {
+            if down == Probe::Timeout || !time_left(node.deadline, &mut opts) {
                 break;
             }
             let up = self.probe(node, &opts, col, ce, hi);
@@ -985,6 +1004,18 @@ mod tests {
         bounds: &[(usize, f64, f64)],
         lp_iters: u64,
     ) -> (Branching, u64) {
+        branch_until(rule, lp, cutoff_key, bounds, lp_iters, None)
+    }
+
+    /// [`branch_at`] with the solve's deadline.
+    fn branch_until(
+        rule: &mut dyn Brancher,
+        lp: &Lp,
+        cutoff_key: f64,
+        bounds: &[(usize, f64, f64)],
+        lp_iters: u64,
+        deadline: Option<Instant>,
+    ) -> (Branching, u64) {
         let opts = lp_opts();
         let sol = einheit_lp::solve(lp, &opts);
         assert_eq!(sol.status, Status::Optimal);
@@ -997,6 +1028,7 @@ mod tests {
             cutoff_key,
             int_tol: 1e-6,
             opts: &opts,
+            deadline,
             mean_lp_iters: 50.0,
             lp_iters,
             handle: &mut handle,
@@ -1079,6 +1111,36 @@ mod tests {
             (down - 50.0).abs() < 1e-6 && (up - 50.0).abs() < 1e-6,
             "{down} {up}"
         );
+    }
+
+    /// A deadline already past stops strong branching before its first probe, although the node
+    /// options still carry a time limit: each probe gets what is left before the deadline, not
+    /// that limit afresh. The decision then falls back to the pseudocost scores.
+    #[test]
+    fn strong_branching_stops_at_the_deadline() {
+        let lp = parts(&[(2.0, 0.5, 0.01), (10.0, 0.3, 10.0)]);
+        let past = Instant::now();
+        let (b, probes) = branch_until(
+            &mut Reliability::default(),
+            &lp,
+            f64::INFINITY,
+            &[],
+            0,
+            Some(past),
+        );
+        assert_eq!(probes, 0, "no probe after the deadline");
+        assert!(matches!(b, Branching::On { .. }), "{b:?}");
+        // The same node with time left probes both candidates.
+        let later = Some(Instant::now() + std::time::Duration::from_secs(60));
+        let (_, probes) = branch_until(
+            &mut Reliability::default(),
+            &lp,
+            f64::INFINITY,
+            &[],
+            0,
+            later,
+        );
+        assert_eq!(probes, 4);
     }
 
     #[test]

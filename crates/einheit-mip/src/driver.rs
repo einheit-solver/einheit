@@ -1838,6 +1838,9 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 cutoff_key: self.cutoff_key,
                 int_tol: self.opts.int_tol,
                 opts: &self.node_opts,
+                deadline: self
+                    .remaining()
+                    .map(|r| Instant::now() + Duration::from_secs_f64(r.max(0.0))),
                 mean_lp_iters: (self.stats.lp_iters - self.stats.sb_iters) as f64 / solved,
                 lp_iters,
                 handle: &mut self.sb_handle,
