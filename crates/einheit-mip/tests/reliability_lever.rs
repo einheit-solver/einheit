@@ -74,6 +74,8 @@ fn opts(racers: usize) -> MipOptions {
         // Propagation off: these models are small enough that root propagation fixes them before
         // any branching, and the tests count what branching does with probed children.
         propagation: false,
+        // Presolve off: it reduces these models before branching, for the same reason.
+        presolve: false,
         ..MipOptions::default()
     }
 }

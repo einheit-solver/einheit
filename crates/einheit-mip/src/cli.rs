@@ -110,7 +110,8 @@
 //!   fix-and-propagate runs by default). `stats.fixprop_*` report it.
 //! - `--fixprop-backtrack on|off`: a fix-and-propagate walk whose column contradicts at both
 //!   values backtracks to the latest fixing with a value untried, instead of ending. Default
-//!   `off` until the MILP gate decides; `stats.fixprop_backtracks` counts them.
+//!   `on` with presolve (ADR 0142, presolve runs by default with fix-and-propagate
+//!   backtracking); `stats.fixprop_backtracks` counts them.
 //! - `--fixprop-flips N`: each fix-and-propagate walk's budget of undone contradictions, retries
 //!   and backtracks together (default 64, provisional).
 //! - `--root-cuts`: run the root separation loop before branching — single-row c-MIR cuts
@@ -154,8 +155,8 @@
 //! - `--presolve on|off|default`: `on` runs the whole search on the model einheit-lp's presolve
 //!   reduces in its MIP mode, which keeps the integer solutions ([`MipOptions::presolve`]). Every
 //!   incumbent is postsolved and verified on the original model, and `sol.*` stays in original
-//!   space. `off` and `default` search the original model: the default stays off until the MILP
-//!   gate decides. `stats.presolve_rows` / `stats.presolve_cols` report the reduction and
+//!   space. `off` searches the original model; `default` is `on` (ADR 0142, presolve runs by
+//!   default with fix-and-propagate backtracking). `stats.presolve_rows` / `stats.presolve_cols` report the reduction and
 //!   `stats.postsolve_rejects` the candidates the original model rejected.
 //! - `--parity on|off`: before the search, prove the model infeasible when its equations
 //!   contradict each other modulo 2 ([`crate::parity`]): an equation whose columns, coefficients
@@ -558,7 +559,8 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
                     .ok_or("--presolve needs a value (on|off|default)")?;
                 opts.presolve = match v.as_str() {
                     "on" => true,
-                    "off" | "default" => false,
+                    "off" => false,
+                    "default" => MipOptions::default().presolve,
                     _ => return Err(format!("bad --presolve {v:?} (expected on|off|default)")),
                 };
             }

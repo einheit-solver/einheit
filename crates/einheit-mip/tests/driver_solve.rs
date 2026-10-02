@@ -327,6 +327,8 @@ fn a_root_lp_that_stops_early_claims_no_bound() {
     ] {
         let mut opts = MipOptions::default();
         opts.lp.max_iters = 0;
+        // Presolve off: it solves these tiny models before any LP, and the premise is a root LP.
+        opts.presolve = false;
         let sol = solve_mip(&lp, &opts);
         assert_eq!(sol.status, MipStatus::Unknown);
         assert_eq!(sol.dual_bound, vacuous);

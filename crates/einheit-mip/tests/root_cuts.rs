@@ -312,6 +312,9 @@ fn cmir_closes_the_even_knapsack_at_the_root() {
         &lp,
         &MipOptions {
             racers: 1,
+            // Presolve off: it tightens the knapsack's coefficients itself, and the test reads
+            // what the cut loop does to the original row.
+            presolve: false,
             ..MipOptions::default()
         },
     );
@@ -320,6 +323,7 @@ fn cmir_closes_the_even_knapsack_at_the_root() {
         &MipOptions {
             racers: 1,
             root_cuts: true,
+            presolve: false,
             ..MipOptions::default()
         },
     );

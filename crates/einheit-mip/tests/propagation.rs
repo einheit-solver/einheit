@@ -423,6 +423,9 @@ fn run(
             propagation,
             root_cuts,
             node_handle,
+            // Presolve off: it makes these tiny models' reductions itself, and the tests count what
+            // the search's propagation does.
+            presolve: false,
             // Far above any model here: a propagation that loses a bound makes the search run
             // away, and this turns that into a failed status instead of a hung test.
             node_limit: Some(50_000),

@@ -2448,10 +2448,13 @@ mod tests {
         b.add_constraint("r", &[(x, 0.1), (y, 0.2)], f64::NEG_INFINITY, 0.3);
         let mut lp = b.build().unwrap();
         lp.col_type = vec![VarType::Binary; 2];
-        // An exact check: the premise needs it (the default tolerance accepts the point).
+        // An exact check: the premise needs it (the default tolerance accepts the point). Presolve
+        // off: the premise is the check on the searched model, which presolve would move to the
+        // postsolve's check on the original.
         let opts = MipOptions {
             racers: 1,
             feas_tol: 0.0,
+            presolve: false,
             ..MipOptions::default()
         };
         let got = crate::solve_mip_with(&lp, &opts, MostFractional);

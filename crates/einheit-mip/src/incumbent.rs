@@ -34,7 +34,8 @@ pub fn verify(lp: &Lp, x: &[f64], int_tol: f64, feas_tol: f64) -> Option<Incumbe
             if (*v - r).abs() > int_tol {
                 return None;
             }
-            *v = r;
+            // `+ 0.0` turns a −0 (a slightly negative value rounded, as a postsolve leaves) into 0.
+            *v = r + 0.0;
         }
     }
 
@@ -77,6 +78,20 @@ pub fn verify(lp: &Lp, x: &[f64], int_tol: f64, feas_tol: f64) -> Option<Incumbe
 mod tests {
     use super::*;
     use einheit_lp::{LpBuilder, VarType};
+
+    /// A slightly negative value on an integer column snaps to 0, not −0: `−1e-12` rounds to −0,
+    /// which a postsolve leaves and the CLI would print as `-0`.
+    #[test]
+    fn a_negative_zero_snaps_to_zero() {
+        let lp = knap();
+        let inc = verify(&lp, &[1.0, -1e-12], 1e-6, 1e-6).expect("(1, 0) is feasible");
+        assert_eq!(
+            inc.x[1].to_bits(),
+            0.0f64.to_bits(),
+            "x[1] = {:?}",
+            inc.x[1]
+        );
+    }
 
     /// max x + y  s.t.  2x + 2y ≤ 3,  x, y binary — MIP optimum 1 at (1,0)/(0,1).
     fn knap() -> Lp {

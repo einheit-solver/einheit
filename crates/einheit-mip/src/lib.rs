@@ -173,7 +173,8 @@ pub struct MipOptions {
     pub fixprop_flips: usize,
     /// Whether a fix-and-propagate walk backtracks to an earlier fixing when a column contradicts
     /// at both its values, instead of ending ([`fixprop::FixPropParams::backtrack`]). Default
-    /// **off** until the MILP gate decides (lever-promotion protocol).
+    /// **on**, together with [`presolve`](Self::presolve) (ADR 0142, presolve runs by default with
+    /// fix-and-propagate backtracking).
     pub fixprop_backtrack: bool,
     /// Run the **root separation loop** ([`cuts::root`]) after the root LP is optimal and before
     /// branching: separate globally valid cuts at the root point, append the selected ones, and
@@ -231,8 +232,9 @@ pub struct MipOptions {
     /// and verified on the original model; one that fails is rejected and counted
     /// ([`MipSolution::postsolve_rejects`]), never installed, and a node whose point it was is
     /// left unresolved, so no proof is claimed past it. Not applied to a model with indicators
-    /// ([`solve_model`]), whose slack columns the MIP mode could substitute away. Default **off**
-    /// until the MILP gate decides.
+    /// ([`solve_model`]), whose slack columns the MIP mode could substitute away. Default **on**,
+    /// together with [`fixprop_backtrack`](Self::fixprop_backtrack) (ADR 0142, presolve runs by
+    /// default with fix-and-propagate backtracking).
     pub presolve: bool,
     /// Before the search, prove the model infeasible from its equations modulo 2 when they
     /// contradict each other ([`parity`]): Gaussian elimination over GF(2) on the congruences of
@@ -279,7 +281,7 @@ impl Default for MipOptions {
             dive: false,
             fix_propagate: true,
             fixprop_flips: fixprop::MAX_FLIPS,
-            fixprop_backtrack: false,
+            fixprop_backtrack: true,
             root_cuts: false,
             cut_aggregation: false,
             node_handle: true,
@@ -293,7 +295,7 @@ impl Default for MipOptions {
             callbacks: einheit_lp::Callbacks::new(),
             heuristics: Vec::new(),
             level2: None,
-            presolve: false,
+            presolve: true,
             parity: true,
             probing: false,
             probing_budget: probing::ProbeBudget::default(),
