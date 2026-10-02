@@ -231,6 +231,13 @@ pub struct MipOptions {
     /// bounds; incumbents are still verified on the model as given. Default **off** until the
     /// MILP gate decides. [`MipSolution::probing`] reports what it found.
     pub probing: bool,
+    /// On a model with indicators ([`solve_model`]), couple each indicator side's slack to its
+    /// binary: the row `s ≤ M·(1 − z)` (or `s ≤ M·z` for a side active at 0), with `M` the side's
+    /// largest violation over the model's bounds, where that is finite; and, at every node,
+    /// `s ≤` the largest violation over the node's box. The relaxation then holds what big-M
+    /// would, and tightens with the box. Default **off** until a gate with indicators decides.
+    /// [`MipSolution::indicator_couplings`] counts the rows.
+    pub indicator_coupling: bool,
     /// Racers in the search, each on its own thread: they share the incumbent, and a racer that
     /// runs out of nodes is fed nodes the others donate. The default is [`physical_cores`], one
     /// racer per physical core the process may run on; `1` is one racer on the calling thread.
@@ -268,6 +275,7 @@ impl Default for MipOptions {
             presolve: false,
             parity: true,
             probing: false,
+            indicator_coupling: false,
             racers: cores::physical_cores(),
         }
     }
@@ -446,4 +454,8 @@ pub struct MipSolution {
     /// ([`solve_model`]): proposed by a heuristic, which does not know the indicators, and never
     /// installed. Always zero on a model without indicators.
     pub indicator_rejects: u64,
+    /// Coupling rows `s ≤ M·(1 − z)` added for indicator sides ([`MipOptions::indicator_coupling`]):
+    /// the sides whose largest violation over the model's bounds is finite and positive. Zero when
+    /// coupling is off.
+    pub indicator_couplings: u64,
 }

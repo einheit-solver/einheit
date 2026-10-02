@@ -111,7 +111,7 @@ pub fn solve_model_with<Br: Brancher>(
         panic!("a malformed indicator: {why}");
     }
     let start = Instant::now();
-    let (searched, sides) = indicator::lower(model);
+    let (searched, sides) = indicator::lower(model, opts.indicator_coupling);
     let memory = MemoryWatch::for_process(opts.memory_limit);
     let parity = if opts.parity {
         parity::check(&searched, opts.feas_tol)
@@ -138,6 +138,7 @@ pub fn solve_model_with<Br: Brancher>(
         )
     };
     sol.parity = parity;
+    sol.indicator_couplings = sides.couplings() as u64;
     sol
 }
 
@@ -849,6 +850,7 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> MipSolution {
         parity: ParityReport::OFF,
         probing: ProbeReport::OFF,
         indicator_rejects: shared.indicator_rejects(),
+        indicator_couplings: 0,
     }
     .reported(pump, o.frontier);
     if o.status == MipStatus::Stopped && o.stopped_by.is_some() {

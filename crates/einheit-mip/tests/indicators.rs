@@ -270,3 +270,115 @@ fn a_parity_contradiction_under_an_indicator_is_not_one_of_the_model() {
     assert!((sol.objective - 3.0).abs() < 1e-9, "got {}", sol.objective);
     assert_eq!(&sol.x, &[3.0, 0.0]);
 }
+
+/// A fixed-charge facility model: open `y_i` at cost `f_i`, ship `x_ij ∈ [0, d_j]` at cost `c_ij`,
+/// meet every demand `Σ_i x_ij = d_j`. Native: `y_i = 0 ⇒ Σ_j x_ij ≤ 0`. Big-M: `Σ_j x_ij ≤
+/// (Σ_j d_j)·y_i`, the same `M` the coupling derives from the bounds.
+fn fixed_charge(native: bool) -> MipModel {
+    let f = [8.0, 6.0];
+    let d = [2.0, 3.0, 1.0];
+    let c = [[1.0, 3.0, 2.0], [2.0, 1.0, 4.0]];
+    let mut b = LpBuilder::new();
+    let y: Vec<_> = f
+        .iter()
+        .enumerate()
+        .map(|(i, &fi)| b.add_var(format!("y{i}"), fi, 0.0, 1.0))
+        .collect();
+    let x: Vec<Vec<_>> = (0..2)
+        .map(|i| {
+            (0..3)
+                .map(|j| b.add_var(format!("x{i}{j}"), c[i][j], 0.0, d[j]))
+                .collect()
+        })
+        .collect();
+    for j in 0..3 {
+        b.add_constraint(
+            format!("demand{j}"),
+            &[(x[0][j], 1.0), (x[1][j], 1.0)],
+            d[j],
+            d[j],
+        );
+    }
+    let big_m: f64 = d.iter().sum();
+    if !native {
+        for i in 0..2 {
+            let mut row: Vec<_> = (0..3).map(|j| (x[i][j], 1.0)).collect();
+            row.push((y[i], -big_m));
+            b.add_constraint(format!("link{i}"), &row, -INF, 0.0);
+        }
+    }
+    let mut lp = b.build().unwrap();
+    lp.col_type = [vec![VarType::Binary; 2], vec![VarType::Continuous; 6]].concat();
+    let indicators = if native {
+        (0..2)
+            .map(|i| Indicator {
+                z: i,
+                active: false,
+                cols: (0..3).map(|j| 2 + 3 * i + j).collect(),
+                vals: vec![1.0; 3],
+                lo: -INF,
+                hi: 0.0,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    MipModel { lp, indicators }
+}
+
+#[test]
+fn coupling_gives_the_relaxation_the_big_m_bound() {
+    // Uncoupled, the relaxation opens nothing: its slacks absorb every link. Coupled, it is the
+    // big-M relaxation, whatever branching does after.
+    let opts = |indicator_coupling| MipOptions {
+        indicator_coupling,
+        ..one_racer()
+    };
+    let big_m = solve_mip(&fixed_charge(false).lp, &one_racer());
+    let coupled = solve_model(&fixed_charge(true), &opts(true));
+    let plain = solve_model(&fixed_charge(true), &opts(false));
+    assert!(
+        (coupled.root_lp_bound - big_m.root_lp_bound).abs() < 1e-9,
+        "coupled {} big-M {}",
+        coupled.root_lp_bound,
+        big_m.root_lp_bound
+    );
+    assert!(
+        plain.root_lp_bound < big_m.root_lp_bound - 1.0,
+        "{}",
+        plain.root_lp_bound
+    );
+    assert_eq!(coupled.indicator_couplings, 2);
+    assert_eq!(plain.indicator_couplings, 0);
+    for sol in [&coupled, &plain] {
+        assert_eq!(sol.status, MipStatus::Optimal);
+        assert!(
+            (sol.objective - big_m.objective).abs() < 1e-9,
+            "{}",
+            sol.objective
+        );
+    }
+}
+
+#[test]
+fn coupling_on_or_off_reaches_the_same_optimum() {
+    // An unbounded row gets no coupling row and the same search; a bounded one is coupled.
+    for (model, want) in [(two_implications(), 6.0), (cardinality(), 9.0)] {
+        for indicator_coupling in [false, true] {
+            for propagation in [false, true] {
+                let opts = MipOptions {
+                    indicator_coupling,
+                    propagation,
+                    ..one_racer()
+                };
+                let sol = solve_model(&model, &opts);
+                assert_eq!(sol.status, MipStatus::Optimal);
+                assert!(
+                    (sol.objective - want).abs() < 1e-9,
+                    "coupling {indicator_coupling} propagation {propagation}: {}",
+                    sol.objective
+                );
+            }
+        }
+    }
+}

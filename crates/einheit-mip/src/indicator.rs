@@ -20,13 +20,23 @@
 //! * **verification**: an incumbent is carried back to the model's own columns (the slacks
 //!   dropped) and checked against every indicator its `z` switches on.
 //!
+//! **Coupling** ([`MipOptions::indicator_coupling`](crate::MipOptions::indicator_coupling)): the
+//! slack alone lets the relaxation ignore an undecided implication. With coupling on, a side
+//! whose largest violation `M` over the model's bounds is finite gets the row `s ≤ M·(1 − z)`
+//! (`s ≤ M·z` for a side active at 0) — the big-M row, written on the slack so it binds only
+//! where `z` leaves the side off — and a side that can never be violated gets `s ≤ 0`. At every
+//! node, propagation lowers the slack's upper bound to the largest violation over the node's box,
+//! so the relaxation tightens as branching does. Coupling only removes slack values larger than
+//! any violation, which no feasible point needs.
+//!
 //! The slacks are appended once, before the search, so a node changes only bounds. Presolve is
 //! not applied to a model with indicators: its MIP mode may substitute a slack out of its row, and
 //! the representation needs the slack.
 
+use einheit_lp::compensated::Compensated;
 use einheit_lp::{Lp, VarType};
 
-use crate::propagate::{Infeasible, NodeBox, Propagate, Tolerances, activity};
+use crate::propagate::{BIG, Infeasible, NodeBox, Propagate, ROUNDING_REL, Tolerances, activity};
 
 /// `x[z] = active ⇒ lo ≤ Σ vals·x[cols] ≤ hi`: a row that must hold only where the binary column
 /// `z` takes its active value (`1` when `active`, `0` otherwise).
@@ -119,6 +129,11 @@ pub struct Sides {
     /// For each model column, the sides it switches or appears in: `watch_ptr[j]..watch_ptr[j+1]`.
     watch_ptr: Vec<usize>,
     watch: Vec<u32>,
+    /// Whether the slacks are coupled to their binaries ([`lower`]): the node-local slack bound is
+    /// then propagated too.
+    coupled: bool,
+    /// Coupling rows added.
+    couplings: usize,
 }
 
 impl Sides {
@@ -138,6 +153,45 @@ impl Sides {
     #[must_use]
     pub fn model_cols(&self) -> usize {
         self.n
+    }
+
+    /// Coupling rows `s ≤ M·(1 − z)` the lowering added.
+    #[must_use]
+    pub fn couplings(&self) -> usize {
+        self.couplings
+    }
+
+    /// The largest amount by which side `k`'s row can be violated over the bounds `lower`,
+    /// `upper` (`a·x − hi` for an upper side, `lo − a·x` for a lower one), widened by its rounding
+    /// allowance so it is never below the true value; `0` when no point of the bounds violates the
+    /// side, and `None` when it is unbounded or beyond [`BIG`].
+    fn largest_violation(&self, k: usize, lower: &[f64], upper: &[f64]) -> Option<f64> {
+        let (cols, vals) = self.terms(k);
+        let b = self.bound[k];
+        let mut sum = Compensated::default();
+        let mut mag = b.abs();
+        for (&j, &a) in cols.iter().zip(vals) {
+            let j = j as usize;
+            // The side's worst term: the largest `a·x` for an upper side, the smallest otherwise.
+            let x = if (a > 0.0) == self.upper[k] {
+                upper[j]
+            } else {
+                lower[j]
+            };
+            if !x.is_finite() {
+                return None;
+            }
+            let t = a * x;
+            sum.add(t);
+            mag += t.abs();
+        }
+        let act = sum.value();
+        let worst = if self.upper[k] { act - b } else { b - act };
+        if worst <= 0.0 {
+            return Some(0.0);
+        }
+        let widened = worst + ROUNDING_REL * mag;
+        (widened.is_finite() && widened <= BIG).then_some(widened)
     }
 
     fn terms(&self, k: usize) -> (&[u32], &[f64]) {
@@ -207,8 +261,13 @@ impl Sides {
 /// Lower `model`'s indicators into the model the racers search: every finite side of an
 /// indicator's row becomes a row with a slack column of its own (continuous, `[0, inf)`, cost 0),
 /// appended after the model's columns and rows. The model's own columns keep their indices.
+///
+/// With `coupled`, a side whose largest violation `M` over the model's bounds is finite and
+/// positive also gets a coupling row after the side rows — `s + M·z ≤ M` for a side active at 1,
+/// `s − M·z ≤ 0` for one active at 0 — and a side with `M ≤ 0`, which no point of the box violates,
+/// gets its slack's upper bound set to 0.
 #[must_use]
-pub fn lower(model: &MipModel) -> (Lp, Sides) {
+pub fn lower(model: &MipModel, coupled: bool) -> (Lp, Sides) {
     let lp = &model.lp;
     let (n, m) = (lp.num_cols(), lp.num_rows());
     let mut sides = Sides {
@@ -223,6 +282,8 @@ pub fn lower(model: &MipModel) -> (Lp, Sides) {
         vals: Vec::new(),
         watch_ptr: Vec::new(),
         watch: Vec::new(),
+        coupled,
+        couplings: 0,
     };
     for ind in &model.indicators {
         for (upper, bound) in [(false, ind.lo), (true, ind.hi)] {
@@ -252,12 +313,40 @@ pub fn lower(model: &MipModel) -> (Lp, Sides) {
     }
     let s = sides.len();
 
-    // The model's columns gain their entries in the side rows (row m + k), after their own.
+    // Each side's coupling: `Some(M)` for a coupling row, `Some(0)` for a slack fixed at 0 (the
+    // side always holds), `None` for neither.
+    let coupling: Vec<Option<f64>> = (0..s)
+        .map(|k| {
+            if !coupled {
+                return None;
+            }
+            sides.largest_violation(k, &lp.col_lower, &lp.col_upper)
+        })
+        .collect();
+    // Coupling rows follow the side rows: side k's is row `m + s + rank[k]`.
+    let mut rank = vec![usize::MAX; s];
+    for (k, c) in coupling.iter().enumerate() {
+        if matches!(c, Some(big_m) if *big_m > 0.0) {
+            rank[k] = sides.couplings;
+            sides.couplings += 1;
+        }
+    }
+    let c = sides.couplings;
+
+    // The model's columns gain their entries in the side rows (row m + k), after their own, then
+    // a switch its entries in the coupling rows.
     let mut extra: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n];
     for k in 0..s {
         let (cols, vals) = sides.terms(k);
         for (&j, &a) in cols.iter().zip(vals) {
             extra[j as usize].push((m + k, a));
+        }
+    }
+    for k in 0..s {
+        if let Some(big_m) = coupling[k].filter(|&v| v > 0.0) {
+            // `s + M·z ≤ M` (active at 1) or `s − M·z ≤ 0` (active at 0).
+            let a = if sides.active[k] { big_m } else { -big_m };
+            extra[sides.z[k] as usize].push((m + s + rank[k], a));
         }
     }
     let mut ext = Lp {
@@ -266,8 +355,8 @@ pub fn lower(model: &MipModel) -> (Lp, Sides) {
         obj: lp.obj.clone(),
         obj_offset: lp.obj_offset,
         col_ptr: Vec::with_capacity(n + s + 1),
-        row_idx: Vec::with_capacity(lp.nnz() + sides.cols.len() + s),
-        val: Vec::with_capacity(lp.nnz() + sides.cols.len() + s),
+        row_idx: Vec::with_capacity(lp.nnz() + sides.cols.len() + s + 2 * c),
+        val: Vec::with_capacity(lp.nnz() + sides.cols.len() + s + 2 * c),
         col_lower: lp.col_lower.clone(),
         col_upper: lp.col_upper.clone(),
         row_lower: lp.row_lower.clone(),
@@ -291,13 +380,21 @@ pub fn lower(model: &MipModel) -> (Lp, Sides) {
     let names = lp.col_names.len() == n;
     let row_names = lp.row_names.len() == m;
     for k in 0..s {
-        // `a·x − s ≤ hi` or `a·x + s ≥ lo`.
+        // `a·x − s ≤ hi` or `a·x + s ≥ lo`, then the slack's entry in its coupling row.
         ext.row_idx.push(m + k);
         ext.val.push(if sides.upper[k] { -1.0 } else { 1.0 });
+        if rank[k] != usize::MAX {
+            ext.row_idx.push(m + s + rank[k]);
+            ext.val.push(1.0);
+        }
         ext.col_ptr.push(ext.row_idx.len());
         ext.obj.push(0.0);
         ext.col_lower.push(0.0);
-        ext.col_upper.push(f64::INFINITY);
+        ext.col_upper.push(if coupling[k] == Some(0.0) {
+            0.0
+        } else {
+            f64::INFINITY
+        });
         if !ext.col_type.is_empty() {
             ext.col_type.push(VarType::Continuous);
         }
@@ -313,6 +410,15 @@ pub fn lower(model: &MipModel) -> (Lp, Sides) {
         ext.row_upper.push(hi);
         if row_names {
             ext.row_names.push(format!("indicator{k}"));
+        }
+    }
+    for k in (0..s).filter(|&k| rank[k] != usize::MAX) {
+        let big_m = coupling[k].expect("a ranked side is coupled");
+        ext.row_lower.push(f64::NEG_INFINITY);
+        ext.row_upper
+            .push(if sides.active[k] { big_m } else { 0.0 });
+        if row_names {
+            ext.row_names.push(format!("indicator_coupling{k}"));
         }
     }
 
@@ -346,6 +452,9 @@ pub fn lower(model: &MipModel) -> (Lp, Sides) {
 ///   activity above an upper side, or its maximum below a lower one, beyond the feasibility
 ///   tolerance on the side — gets `z` fixed at its other value. This reads the row's activity and
 ///   is charged to the work budget, and skipped once it is spent.
+/// * With coupling ([`lower`]), the same read also lowers the slack's upper bound to the side's
+///   largest violation over the box: no point of the node needs a larger slack. Like every
+///   derived bound, one beyond [`BIG`] is not applied ([`NodeBox::tighten`]).
 #[derive(Debug)]
 pub struct IndicatorKind<'r> {
     sides: &'r Sides,
@@ -357,6 +466,8 @@ pub struct IndicatorKind<'r> {
     generation: u64,
     /// Slacks fixed at zero and switches fixed off, over the kind's life.
     pub fixings: u64,
+    /// Slack upper bounds lowered to the node's largest violation (coupling only).
+    pub slack_bounds: u64,
 }
 
 impl<'r> IndicatorKind<'r> {
@@ -371,6 +482,7 @@ impl<'r> IndicatorKind<'r> {
             seen: 0,
             generation: u64::MAX,
             fixings: 0,
+            slack_bounds: 0,
         }
     }
 
@@ -456,6 +568,28 @@ impl<'r> IndicatorKind<'r> {
             if nb.tighten(z, off, off, tol)? {
                 self.fixings += 1;
             }
+            return Ok(());
+        }
+        if sides.coupled {
+            let worst = if sides.upper[k] {
+                act.max() - b
+            } else {
+                b - act.min()
+            };
+            let mag = if sides.upper[k] {
+                act.mag_max
+            } else {
+                act.mag_min
+            } + b.abs();
+            let s = sides.slack[k] as usize;
+            let bound = if worst <= 0.0 {
+                0.0
+            } else {
+                worst + ROUNDING_REL * mag
+            };
+            if nb.tighten(s, 0.0, bound, tol)? {
+                self.slack_bounds += 1;
+            }
         }
         Ok(())
     }
@@ -522,7 +656,7 @@ mod tests {
 
     #[test]
     fn every_finite_side_gets_a_slack_column_and_a_row() {
-        let (ext, sides) = lower(&model());
+        let (ext, sides) = lower(&model(), false);
         assert_eq!((ext.num_cols(), ext.num_rows()), (4, 3));
         assert_eq!(sides.len(), 2);
         // The model's columns keep their indices and their own rows; the slacks follow them.
@@ -546,7 +680,7 @@ mod tests {
 
     #[test]
     fn an_indicator_holds_where_its_switch_is_off_or_its_row_is_met() {
-        let (_, sides) = lower(&model());
+        let (_, sides) = lower(&model(), false);
         assert!(sides.hold(&[1.0, 4.0], 1e-6, 1e-6));
         assert!(sides.hold(&[0.0, 9.0], 1e-6, 1e-6));
         assert!(!sides.hold(&[1.0, 9.0], 1e-6, 1e-6));
@@ -566,7 +700,7 @@ mod tests {
 
     #[test]
     fn a_switch_fixed_on_zeroes_the_slacks() {
-        let (ext, sides) = lower(&model());
+        let (ext, sides) = lower(&model(), false);
         let mut nb = NodeBox::new(&ext);
         let mut kind = IndicatorKind::new(&sides);
         nb.load(&[(0, 1.0, 1.0)]);
@@ -579,7 +713,7 @@ mod tests {
 
     #[test]
     fn a_row_the_box_cannot_meet_switches_the_indicator_off() {
-        let (ext, sides) = lower(&model());
+        let (ext, sides) = lower(&model(), false);
         let mut nb = NodeBox::new(&ext);
         let mut kind = IndicatorKind::new(&sides);
         // x ≥ 6 in this box: x ≤ 5 cannot hold, so b = 0.
@@ -597,5 +731,86 @@ mod tests {
             .propagate(&ext, &mut nb, tol(), &mut work)
             .unwrap();
         assert_eq!(nb.upper()[0], 1.0);
+    }
+
+    #[test]
+    fn coupling_writes_the_big_m_row_on_the_slack_of_a_bounded_side() {
+        // b = 1 ⇒ 2 ≤ x ≤ 5 over x ∈ [0, inf): the lower side's largest violation is 2 − 0, the
+        // upper side's is unbounded.
+        let (ext, sides) = lower(&model(), true);
+        assert_eq!(sides.couplings(), 1);
+        assert_eq!((ext.num_cols(), ext.num_rows()), (4, 4));
+        // Row 3: s0 + M·b ≤ M, i.e. s0 ≤ M·(1 − b), with M the largest violation 2 widened by its
+        // rounding allowance: never below the true value, never by more than the allowance.
+        let big_m = ext.row_upper[3];
+        assert!((2.0..=2.0 + 1e-10).contains(&big_m), "{big_m}");
+        assert_eq!(ext.row_lower[3], f64::NEG_INFINITY);
+        let col = |j: usize| {
+            (ext.col_ptr[j]..ext.col_ptr[j + 1])
+                .map(|k| (ext.row_idx[k], ext.val[k]))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(col(0), vec![(3, big_m)]);
+        assert_eq!(col(2), vec![(1, 1.0), (3, 1.0)]);
+        assert_eq!(col(3), vec![(2, -1.0)]);
+        assert_eq!(ext.col_upper[3], f64::INFINITY);
+        // Off, the model is the uncoupled one.
+        let (plain, plain_sides) = lower(&model(), false);
+        assert_eq!((plain.num_rows(), plain_sides.couplings()), (3, 0));
+    }
+
+    #[test]
+    fn a_side_no_point_of_the_box_violates_gets_a_zero_slack_and_no_row() {
+        let mut m = model();
+        m.lp.col_upper[1] = 4.0; // x ≤ 4 never breaks x ≤ 5
+        let (ext, sides) = lower(&m, true);
+        assert_eq!(sides.couplings(), 1); // the lower side still couples
+        assert_eq!(ext.col_upper[3], 0.0);
+        assert_eq!(ext.num_rows(), 4);
+    }
+
+    #[test]
+    fn a_largest_violation_beyond_big_is_neither_a_row_nor_a_slack_bound() {
+        // x ≤ 1e12 breaks x ≤ 5 by up to 1e12: no coupling row at lowering, and no slack bound at
+        // a node whose box still reaches it.
+        let mut m = model();
+        m.lp.col_upper[1] = 1e12;
+        m.indicators[0].lo = f64::NEG_INFINITY;
+        let (ext, sides) = lower(&m, true);
+        assert_eq!((sides.couplings(), ext.num_rows()), (0, 2));
+        let mut nb = NodeBox::new(&ext);
+        nb.load(&[(1, 0.0, 1e11)]);
+        nb.touch(1);
+        let mut work = 100;
+        let mut kind = IndicatorKind::new(&sides);
+        kind.propagate(&ext, &mut nb, tol(), &mut work).unwrap();
+        assert_eq!(nb.upper()[2], f64::INFINITY);
+        assert_eq!(kind.slack_bounds, 0);
+    }
+
+    #[test]
+    fn coupling_lowers_the_slack_bound_to_the_nodes_largest_violation() {
+        let mut m = model();
+        m.lp.col_upper[1] = 50.0;
+        let (ext, sides) = lower(&m, true);
+        let mut nb = NodeBox::new(&ext);
+        let mut kind = IndicatorKind::new(&sides);
+        // x ∈ [0, 7] at this node: the upper side breaks by at most 2.
+        nb.load(&[(1, 0.0, 7.0)]);
+        nb.touch(1);
+        let mut work = 100;
+        kind.propagate(&ext, &mut nb, tol(), &mut work).unwrap();
+        assert!((nb.upper()[3] - 2.0).abs() < 1e-9, "{}", nb.upper()[3]);
+        assert!(kind.slack_bounds >= 1);
+        // Uncoupled, the slack keeps its bound.
+        let (ext, sides) = lower(&m, false);
+        let mut nb = NodeBox::new(&ext);
+        nb.load(&[(1, 0.0, 7.0)]);
+        nb.touch(1);
+        let mut work = 100;
+        IndicatorKind::new(&sides)
+            .propagate(&ext, &mut nb, tol(), &mut work)
+            .unwrap();
+        assert_eq!(nb.upper()[3], f64::INFINITY);
     }
 }
