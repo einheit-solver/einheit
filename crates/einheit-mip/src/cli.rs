@@ -80,13 +80,12 @@
 //!   Default off (lever-promotion protocol); a pump incumbent is verified on the original model
 //!   like any other. `--stats` reports `stats.heur_incumbents` / `stats.fp_pumps`.
 //! - `--brancher most-fractional|pseudocost|reliability`: the branching rule. Default
-//!   `pseudocost` (the carry since the ship-gate flip — a SCOPED 2%-gap-standing win,
-//!   B/A wall SGM 0.8462 on the curated Sprint-10; NOT demonstrated at proven optimum):
-//!   learns per-column per-side LP-bound degradations from every solved child and ranks
-//!   candidates by the product rule (average-pseudocost init, no strong-branching warmup).
-//!   `reliability` (default off) strong-branches the candidates whose pseudocosts are
-//!   unreliable (Achterberg, Koch & Martin 2005); `stats.sb_probes` counts the child LPs it
-//!   solved. `most-fractional` is the stateless baseline arm.
+//!   `reliability` (ADR 0141, reliability branching is the default; MILP Tempo B/A 0.9563 at
+//!   the 60 s cap): strong-branches the candidates whose pseudocosts are unreliable (Achterberg,
+//!   Koch & Martin 2005); `stats.sb_probes` counts the child LPs it solved. `pseudocost` is the
+//!   control: it learns per-column per-side LP-bound degradations from every solved child and
+//!   ranks candidates by the product rule, with no strong branching. `most-fractional` is the
+//!   stateless baseline arm.
 //! - `--pseudocost-table racer|fleet`: where the pseudocost and reliability rules keep their
 //!   statistics. `racer` (the default) gives each racer its own table. `fleet` gives the search
 //!   one table that every racer reads and writes, so one racer's observations and strong
@@ -305,7 +304,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
     let mut opts = MipOptions::default();
     let mut stats = false;
     let mut solution = false;
-    let mut rule = Rule::Pseudocost;
+    let mut rule = Rule::Reliability;
     let mut fleet = false;
     let mut sb_budget: Option<f64> = None;
     let mut output = Output::Silent;

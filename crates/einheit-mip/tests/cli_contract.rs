@@ -94,9 +94,9 @@ fn raw(args: &[&str]) -> (bool, String) {
 /// 2. **an invalid value is rejected** — the flag is really parsed, not silently swallowed into the
 ///    instance path (which is how a *renamed* flag would fail: quietly, as a "cannot read" much
 ///    later, or worse, not at all);
-/// 3. **the no-flag default is `most-fractional`** — the carry. This is the re-default guard: the
-///    ABBA's A arm is the default, so a silent flip to `pseudocost` would compare pseudocost against
-///    itself and report a beautiful 1.00×.
+/// 3. **the no-flag default is `reliability`** — the carry (ADR 0141). This is the re-default
+///    guard: the ABBA's A arm is the default, so a silent flip to another rule would compare that
+///    rule against itself and report a beautiful 1.00×.
 #[test]
 fn brancher_flag_survives_intact() {
     // (1) every documented value accepted, each correct; only reliability solves child LPs to
@@ -125,15 +125,22 @@ fn brancher_flag_survives_intact() {
     let (ok, out) = raw(&["--brancher"]);
     assert!(!ok && out.contains("--brancher"), "bare --brancher: {out}");
 
-    // (3) the DEFAULT is most-fractional (the carry) — the re-default guard.
-    let dflt = run(&["--stats"]);
+    // (3) the DEFAULT is reliability (the carry) — the re-default guard. Only reliability
+    // strong-branches, so equal probe counts tell it from the other two. One racer on both
+    // sides, so the two runs walk the same tree.
+    let dflt = run(&["--stats", "--racers", "1"]);
+    let rel = run(&["--brancher", "reliability", "--stats", "--racers", "1"]);
     assert_eq!(
-        dflt["fp.obj_bits"], mf["fp.obj_bits"],
-        "the no-flag default no longer matches --brancher most-fractional"
+        dflt["fp.obj_bits"], rel["fp.obj_bits"],
+        "the no-flag default no longer matches --brancher reliability"
     );
     assert_eq!(
-        dflt["stats.nodes"], mf["stats.nodes"],
-        "the no-flag default explores a different tree than --brancher most-fractional — the carry \
+        dflt["stats.sb_probes"], rel["stats.sb_probes"],
+        "the no-flag default strong-branches differently from --brancher reliability"
+    );
+    assert_eq!(
+        dflt["stats.nodes"], rel["stats.nodes"],
+        "the no-flag default explores a different tree than --brancher reliability — the carry \
          default may have been silently flipped, which would make an ABBA compare an arm to itself"
     );
 }
