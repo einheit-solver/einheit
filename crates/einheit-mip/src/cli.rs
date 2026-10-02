@@ -24,7 +24,7 @@
 //! stats.sb_budget_skips=0   # --stats: unreliable candidates the budget left unevaluated
 //! stats.racers=1            # --stats: racers that ran
 //! stats.donations=0         # --stats: open nodes one racer handed to another
-//! stats.lp_refactorizes=9   # --stats: from-scratch factorizations across root and node LPs
+//! stats.lp_refactorizes=9   # --stats: from-scratch factorizations across root, node and strong-branching LPs
 //! stats.node_handle=on      # --stats: whether node LPs ran on the persistent handle
 //! stats.propagation=on      # --stats: whether domain propagation ran
 //! stats.prop_root_tightenings=0 # --stats: bounds root propagation tightened
@@ -58,7 +58,7 @@
 //! Usage: `einheit-mip <instance.mps|instance.lp> [--time-limit SECS] [--node-limit N]
 //! [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--fix-propagate on|off] [--fixprop-flips N] [--fixprop-backtrack on|off] [--root-cuts] [--cut-aggregation on|off] [--node-handle on|off]
 //! [--propagation on|off] [--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet]
-//! [--sb-budget QUOT] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] [--presolve on|off|default] [--parity on|off] [--probing on|off] [--probing-passes P] [--probing-side-passes S] [--probing-stall K]
+//! [--sb-budget QUOT] [--sb-chain on|off] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] [--presolve on|off|default] [--parity on|off] [--probing on|off] [--probing-passes P] [--probing-side-passes S] [--probing-stall K]
 //! [--output silent|familiar|fancy]`.
 //!
 //! - `--time-limit SECS` / `--node-limit N`: the benchmark guard rails; exceeding one exits with
@@ -96,6 +96,9 @@
 //!   the budget is spent, unreliable candidates keep their pseudocost scores until the racer's LP
 //!   work earns more. Default off (no bound). `stats.sb_budget` reports the quotient and
 //!   `stats.sb_budget_skips` the candidates it left unevaluated.
+//! - `--sb-chain on|off`: with `--brancher reliability`, start each strong-branching probe from
+//!   the previous probe's final basis of the same node instead of the node's own, which skips
+//!   the restore's refactorization. Default `off` until the MILP gate decides.
 //! - `--dive`: enable the inline rounding-dive primal heuristic (default OFF — the carry
 //!   is most-fractional B&B alone until the lever wins its gate). `stats.dive_solves` reports the
 //!   LP solves it spent — the non-vacuity observable.
@@ -238,7 +241,7 @@ fn mps_format_from_args(args: &[String]) -> Result<mps::MpsFormat, String> {
 pub const USAGE: &str = "usage: einheit-mip <instance.mps|instance.lp> [--mps-format free|fixed|auto] \
 [--time-limit SECS] [--node-limit N] [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--fix-propagate on|off] [--fixprop-flips N] [--fixprop-backtrack on|off] \
 [--root-cuts] [--cut-aggregation on|off] [--node-handle on|off] [--propagation on|off] [--reduced-cost-fixing on|off] \
-[--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet] [--sb-budget QUOT] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] \
+[--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet] [--sb-budget QUOT] [--sb-chain on|off] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] \
 [--presolve on|off|default] [--parity on|off] [--probing on|off] [--probing-passes P] [--probing-side-passes S] [--probing-stall K] [--output silent|familiar|fancy]";
 
 /// The flags that consume the NEXT argument as their value. Kept beside the parser that consumes
@@ -253,6 +256,7 @@ pub const VALUE_FLAGS: &[&str] = &[
     "--brancher",
     "--pseudocost-table",
     "--sb-budget",
+    "--sb-chain",
     "--dse-reopt-per-row-below",
     "--cut-aggregation",
     "--node-handle",
@@ -307,6 +311,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
     let mut rule = Rule::Reliability;
     let mut fleet = false;
     let mut sb_budget: Option<f64> = None;
+    let mut sb_chain = false;
     let mut output = Output::Silent;
 
     let mut it = args.iter();
@@ -465,6 +470,14 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
                     }
                 };
             }
+            "--sb-chain" => {
+                let v = it.next().ok_or("--sb-chain needs a value (on|off)")?;
+                sb_chain = match v.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err(format!("bad --sb-chain {v:?} (expected on|off)")),
+                };
+            }
             "--sb-budget" => {
                 let v = it.next().ok_or("--sb-budget needs a value (a quotient)")?;
                 let q: f64 = v.parse().map_err(|_| format!("bad --sb-budget {v:?}"))?;
@@ -598,14 +611,19 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
         (Rule::Pseudocost, true) => dispatch(&lp, &opts, Pseudocost::fleet(), output, path),
         (Rule::MostFractional, _) => dispatch(&lp, &opts, MostFractional, output, path),
         (Rule::Reliability, false) => {
-            let rel = Reliability::default();
-            let rel = sb_budget.map_or(rel, |q| Reliability::default().with_budget(q));
+            let rel = Reliability::default().with_chain(sb_chain);
+            let rel = match sb_budget {
+                Some(q) => rel.with_budget(q),
+                None => rel,
+            };
             dispatch(&lp, &opts, rel, output, path)
         }
         (Rule::Reliability, true) => {
-            let rel = sb_budget.map_or(Reliability::fleet(), |q| {
-                Reliability::fleet().with_budget(q)
-            });
+            let rel = Reliability::fleet().with_chain(sb_chain);
+            let rel = match sb_budget {
+                Some(q) => rel.with_budget(q),
+                None => rel,
+            };
             dispatch(&lp, &opts, rel, output, path)
         }
     };

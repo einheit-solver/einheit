@@ -17,7 +17,9 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
-use einheit_lp::{EdgeWeightMode, Lp, LpReopt, Options, Solution, Status, StopReason, WarmStart};
+use einheit_lp::{
+    BasisStatus, EdgeWeightMode, Lp, LpReopt, Options, Solution, Status, StopReason, WarmStart,
+};
 
 /// Which side of a branch a child node took (— the pseudocost learning signal).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +106,8 @@ pub struct NodeView<'a> {
     pub probes: u64,
     /// Simplex iterations those child LPs took, counted by the brancher.
     pub probe_iters: u64,
+    /// From-scratch factorizations those child LPs took, counted by the brancher.
+    pub probe_refactorizes: u64,
 }
 
 /// Set `opts`' time limit to what is left before `deadline`; `false` when nothing is.
@@ -560,6 +564,13 @@ pub struct Reliability<T: PseudocostTable = RacerTable> {
     spent: u64,
     /// Unreliable candidates the budget left unevaluated, across the search.
     skips: u64,
+    /// Whether a probe starts from the previous probe's final basis of the same node
+    /// ([`with_chain`](Self::with_chain)).
+    chain: bool,
+    /// The previous probe's final basis statement, and whether a probe of the current node may
+    /// start from it.
+    chain_basis: Vec<BasisStatus>,
+    chain_live: bool,
 }
 
 impl Default for Reliability {
@@ -621,7 +632,27 @@ impl<T: PseudocostTable> Reliability<T> {
             at_root: false,
             spent: 0,
             skips: 0,
+            chain: false,
+            chain_basis: Vec::new(),
+            chain_live: false,
         }
+    }
+
+    /// This rule with chained probes (`on`) or with every probe from the node's basis (off, the
+    /// default).
+    ///
+    /// The child LPs of one node differ from the node's LP only in bounds, and a dual simplex
+    /// basis stays dual feasible when bounds change. So a probe may start from the final basis of
+    /// the node's previous probe instead of the node's own. That basis is the one the
+    /// strong-branching handle already holds factored, so the probe skips the restore and its
+    /// refactorization. A probe that ends optimal, infeasible or at its iteration cap leaves its
+    /// basis for the next; any other end, and every new node, starts again from the node's basis.
+    /// A child's optimum, and so its status and bound, do not depend on the starting basis. The
+    /// path does, so a probe stopped at its iteration cap can report a different gain.
+    #[must_use]
+    pub fn with_chain(mut self, on: bool) -> Self {
+        self.chain = on;
+        self
     }
 
     /// This rule with a strong-branching budget: below the root, the child LPs may take at most
@@ -659,7 +690,8 @@ impl<T: PseudocostTable> Reliability<T> {
     }
 
     /// Solve the child of `node` with column `col` restricted to `[lo, hi]` for at most `iters`
-    /// dual simplex iterations, from the node's basis.
+    /// dual simplex iterations, from the node's basis, or from the previous probe's final basis
+    /// when probes are chained ([`with_chain`](Self::with_chain)).
     fn probe(
         &mut self,
         node: &mut NodeView<'_>,
@@ -674,17 +706,35 @@ impl<T: PseudocostTable> Reliability<T> {
         self.changes.clear();
         self.changes.extend_from_slice(node.bounds);
         self.changes.push((col, lo, hi));
+        let basis = if self.chain_live {
+            &self.chain_basis
+        } else {
+            &node.sol.var_status
+        };
         let warm = WarmStart {
-            basis: &node.sol.var_status,
+            basis,
             bound_changes: &self.changes,
         };
         let child = node.handle.reoptimize(node.lp, &warm, opts);
         self.probes += 1;
+        if self.chain {
+            // The child's final basis is dual feasible for every other child of this node when
+            // its solve ended in phase 2: optimal, infeasible, or at its iteration cap.
+            let phase2 = matches!(child.status, Status::Optimal | Status::Infeasible)
+                || (child.status == Status::IterationLimit
+                    && child.stop_reason == StopReason::IterationCap);
+            self.chain_live = phase2 && child.var_status.len() == node.sol.var_status.len();
+            if self.chain_live {
+                self.chain_basis.clear();
+                self.chain_basis.extend_from_slice(&child.var_status);
+            }
+        }
         if !self.at_root {
             self.spent += child.iters;
         }
         node.probes += 1;
         node.probe_iters += child.iters;
+        node.probe_refactorizes += child.refactorizes;
         let node_key = node.dir * node.sol.objective;
         let key = node.dir * child.objective;
         match child.status {
@@ -723,6 +773,7 @@ impl<T: PseudocostTable> Brancher for Reliability<T> {
             table: self.pc.table.fork(),
         });
         fork.budget = self.budget;
+        fork.chain = self.chain;
         Some(Box::new(fork))
     }
 
@@ -733,6 +784,8 @@ impl<T: PseudocostTable> Brancher for Reliability<T> {
     fn branch(&mut self, node: &mut NodeView<'_>) -> Branching {
         let lp = node.lp;
         self.pc.ensure(lp.num_cols());
+        // A new node: its first probe starts from its own basis.
+        self.chain_live = false;
         self.cands.clear();
         for (j, &v) in node.sol.x.iter().enumerate() {
             if !lp.is_integer(j) {
@@ -1034,6 +1087,7 @@ mod tests {
             handle: &mut handle,
             probes: 0,
             probe_iters: 0,
+            probe_refactorizes: 0,
         };
         let b = rule.branch(&mut node);
         (b, node.probes)
@@ -1090,6 +1144,80 @@ mod tests {
         // it the same first pair.
         let (_, probes) = branch_at(&mut *fork, &lp, f64::INFINITY, below, 1);
         assert_eq!((probes, fork.budget_skips()), (2, 1));
+    }
+
+    /// A child's final basis serves another child of the same node: started from it, the
+    /// strong-branching handle skips the restore (no refactorization) and reaches the same child
+    /// optimum as a probe from the node's basis.
+    #[test]
+    fn a_probe_from_a_sibling_basis_skips_the_refactorization() {
+        let lp = parts(&[(2.0, 0.5, 0.01), (10.0, 0.3, 10.0)]);
+        let opts = lp_opts();
+        let root = einheit_lp::solve(&lp, &opts);
+        assert_eq!(root.status, Status::Optimal);
+        let (lo, hi) = (lp.col_lower[3], lp.col_upper[3]);
+        let down_bounds = [(3, lo, 0.0)];
+        let up_bounds = [(3, 1.0, hi)];
+        let mut handle = LpReopt::new();
+        let down = handle.reoptimize(
+            &lp,
+            &WarmStart {
+                basis: &root.var_status,
+                bound_changes: &down_bounds,
+            },
+            &opts,
+        );
+        assert_eq!(down.status, Status::Optimal);
+        let chained = handle.reoptimize(
+            &lp,
+            &WarmStart {
+                basis: &down.var_status,
+                bound_changes: &up_bounds,
+            },
+            &opts,
+        );
+        assert_eq!(
+            chained.refactorizes, 0,
+            "the held basis needs no refactorization"
+        );
+        let fresh = einheit_lp::reoptimize(
+            &lp,
+            &WarmStart {
+                basis: &root.var_status,
+                bound_changes: &up_bounds,
+            },
+            &opts,
+        );
+        assert_eq!(chained.status, fresh.status);
+        assert!(
+            (chained.objective - fresh.objective).abs() <= 1e-9 * fresh.objective.abs().max(1.0),
+            "{} against {}",
+            chained.objective,
+            fresh.objective
+        );
+    }
+
+    /// Chained probes reach the same decision and the same pseudocost gains as probes from the
+    /// node's basis when every child solves to optimality, and they do chain.
+    #[test]
+    fn chained_probes_decide_as_probes_from_the_node_basis() {
+        let lp = parts(&[(2.0, 0.5, 0.01), (10.0, 0.3, 10.0)]);
+        let mut plain = Reliability::default();
+        let (b0, p0) = branch_root(&mut plain, &lp, f64::INFINITY);
+        let mut chained = Reliability::default().with_chain(true);
+        let (b1, p1) = branch_root(&mut chained, &lp, f64::INFINITY);
+        assert_eq!(format!("{b0:?}"), format!("{b1:?}"));
+        assert_eq!(p0, p1);
+        assert!(
+            chained.chain_live,
+            "the last probe left its basis for the next"
+        );
+        assert!(!plain.chain_live);
+        let (g0, g1) = (plain.pc.gains(3, 0.5), chained.pc.gains(3, 0.5));
+        assert!(
+            (g0.0 - g1.0).abs() < 1e-6 && (g0.1 - g1.1).abs() < 1e-6,
+            "{g0:?} {g1:?}"
+        );
     }
 
     #[test]

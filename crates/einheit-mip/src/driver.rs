@@ -1854,11 +1854,13 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 handle: &mut self.sb_handle,
                 probes: 0,
                 probe_iters: 0,
+                probe_refactorizes: 0,
             };
             let branching = self.brancher.branch(&mut node);
             self.stats.sb_probes += node.probes;
             self.stats.sb_iters += node.probe_iters;
             self.stats.lp_iters += node.probe_iters;
+            self.stats.lp_refactorizes += node.probe_refactorizes;
             branching
         };
         // An integral point that switches on an indicator whose row it breaks is split on that
