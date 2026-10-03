@@ -11,10 +11,13 @@
 //! `key(v) = v` for a `Minimize` model, `key(v) = -v` for `Maximize` — one comparator, no
 //! sense-branching on the hot path. Reported values are mapped back to the model's sense.
 
-use crate::brancher::{BranchDir, Brancher, Branching, MostFractional, NodeView, Pseudocost};
+use crate::brancher::{
+    BranchDir, Brancher, Branching, MostFractional, NodeView, ProbeHelpers, ProbeOutcome,
+    Pseudocost,
+};
 use crate::cuts::{self, RootCutParams, RootCutStops};
 use crate::dive;
-use crate::fabric::{Donated, Halt, HeurJob, Postsolve, RacedProbe, Shared};
+use crate::fabric::{Claimed, Donated, Halt, HeurJob, Postsolve, RacedProbe, Shared, Work};
 use crate::fixprop;
 use crate::fp;
 use crate::incumbent::{self, Incumbent};
@@ -848,6 +851,7 @@ struct RacerStats {
     /// iterations — the latter also counted in `lp_iters`.
     sb_probes: u64,
     sb_iters: u64,
+    sb_helped_probes: u64,
     /// Candidates the brancher's strong-branching budget left unevaluated, read from the brancher
     /// once, when the racer finishes.
     sb_budget_skips: u64,
@@ -1056,6 +1060,7 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
         o.stats.indicator_branches += h.stats.indicator_branches;
         o.stats.sb_probes += h.stats.sb_probes;
         o.stats.sb_iters += h.stats.sb_iters;
+        o.stats.sb_helped_probes += h.stats.sb_helped_probes;
         o.stats.sb_budget_skips += h.stats.sb_budget_skips;
         o.frontier += h.frontier;
         o.open_key = o.open_key.min(h.open_key);
@@ -1172,6 +1177,7 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> MipSolution {
         unresolved_nodes: o.stats.unresolved_nodes,
         sb_probes: o.stats.sb_probes,
         sb_iters: o.stats.sb_iters,
+        sb_helped_probes: o.stats.sb_helped_probes,
         sb_budget_skips: o.stats.sb_budget_skips,
         wall_secs: shared.elapsed(),
         stopped_by: None,
@@ -2408,12 +2414,56 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         if self.shared.racers() == 1 {
             return Err(Stop::Proven); // frontier empty — proof closed
         }
-        match self.shared.wait_for_work(self.me) {
-            Some(d) => Ok(self
-                .tree
-                .adopt(&d.trail, d.step, d.bound_key, d.depth, d.basis)),
-            None => Err(Stop::Halted),
+        loop {
+            match self.shared.wait_for_work(self.me) {
+                Some(Work::Node(d)) => {
+                    return Ok(self
+                        .tree
+                        .adopt(&d.trail, d.step, d.bound_key, d.depth, d.basis));
+                }
+                Some(Work::Probe(claimed)) => self.help_probe(*claimed),
+                None => return Err(Stop::Halted),
+            }
         }
+    }
+
+    /// Solve a child LP the root's branching posted, from the root's basis on this racer's
+    /// strong-branching handle, and record how it ended.
+    fn help_probe(&mut self, claimed: Claimed) {
+        let Claimed {
+            ticket,
+            index,
+            task,
+            opts,
+        } = claimed;
+        let outcome = match self.shared.root_basis() {
+            _ if task.lo > task.hi => ProbeOutcome::empty(),
+            Some(basis) => {
+                let change = [(task.col, task.lo, task.hi)];
+                let warm = WarmStart {
+                    basis,
+                    bound_changes: &change,
+                };
+                let child = self.sb_handle.reoptimize(self.relax(), &warm, &opts);
+                let outcome = ProbeOutcome::of(&child);
+                if outcome.failed() {
+                    self.sb_handle.clear();
+                }
+                self.stats.sb_probes += 1;
+                self.stats.sb_helped_probes += 1;
+                self.stats.sb_iters += outcome.iters;
+                self.stats.lp_iters += outcome.iters;
+                self.stats.lp_refactorizes += outcome.refactorizes;
+                outcome
+            }
+            // No root basis to start from: an outcome the brancher reads as no answer.
+            None => ProbeOutcome {
+                status: Status::IterationLimit,
+                stop_reason: StopReason::SingularBasis,
+                ..ProbeOutcome::empty()
+            },
+        };
+        self.shared.finish(ticket, index, outcome);
     }
 
     /// Hand this racer's most promising open node to an idle racer. The plunge target stays, and
@@ -2490,6 +2540,14 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 probes: 0,
                 probe_iters: 0,
                 probe_refactorizes: 0,
+                helpers: if self.opts.sb_parallel_root
+                    && trail.is_empty()
+                    && self.shared.racers() > 1
+                {
+                    Some(self.shared as &dyn ProbeHelpers)
+                } else {
+                    None
+                },
             };
             let branching = self.brancher.branch(&mut node);
             self.stats.sb_probes += node.probes;
@@ -2984,6 +3042,53 @@ mod tests {
         let mut lp = b.build().unwrap();
         lp.col_type = vec![VarType::Binary; 2];
         lp
+    }
+
+    /// The root's posted child LPs: each task handed out once, to a waiting racer or the poster;
+    /// an outcome read back once recorded; a closed or replaced batch hands out and reads nothing.
+    #[test]
+    fn the_board_hands_each_task_out_once() {
+        use crate::brancher::{ProbeHelpers, ProbeOutcome, ProbeTask};
+        let lp = binary_knapsack();
+        let opts = MipOptions::default();
+        let shared = Shared::new(&lp, None, &opts, 1.0, 3, MemoryWatch::none());
+        let tasks = [
+            ProbeTask {
+                col: 0,
+                lo: 0.0,
+                hi: 0.0,
+            },
+            ProbeTask {
+                col: 0,
+                lo: 1.0,
+                hi: 1.0,
+            },
+            ProbeTask {
+                col: 1,
+                lo: 0.0,
+                hi: 0.0,
+            },
+        ];
+        let ticket = shared.post(&tasks, &Options::default());
+        // A racer waiting for work gets the first task.
+        match shared.wait_for_work(1) {
+            Some(Work::Probe(c)) => assert_eq!((c.ticket, c.index, c.task), (ticket, 0, tasks[0])),
+            _ => panic!("a waiting racer gets the posted task"),
+        }
+        assert_eq!(shared.claim(ticket), Some((1, tasks[1])));
+        // Claimed and not done, or not claimed: no outcome yet.
+        assert_eq!(shared.outcome(ticket, 0), None);
+        assert_eq!(shared.outcome(ticket, 2), None);
+        shared.finish(ticket, 0, ProbeOutcome::empty());
+        assert_eq!(shared.outcome(ticket, 0), Some(ProbeOutcome::empty()));
+        shared.close(ticket);
+        assert_eq!(shared.claim(ticket), None);
+        assert!(shared.claim_posted().is_none());
+        // A new batch replaces the old one, whose ticket then reads nothing.
+        let next = shared.post(&tasks[..1], &Options::default());
+        assert!(next > ticket);
+        assert_eq!(shared.outcome(ticket, 0), None);
+        assert_eq!(shared.claim(next), Some((0, tasks[0])));
     }
 
     #[test]

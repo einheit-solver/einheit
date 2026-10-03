@@ -116,6 +116,93 @@ pub struct NodeView<'a> {
     pub probe_iters: u64,
     /// From-scratch factorizations those child LPs took, counted by the brancher.
     pub probe_refactorizes: u64,
+    /// At the root, the racers waiting for its first nodes, which can solve child LPs from the
+    /// root's basis on their own handles while this one decides ([`ProbeHelpers`]); `None`
+    /// below the root, with one racer, or when the search does not offer them.
+    pub helpers: Option<&'a dyn ProbeHelpers>,
+}
+
+/// One child LP of a root branching: column `col` restricted to `[lo, hi]`, every other bound
+/// the root's, solved from the root LP's basis.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ProbeTask {
+    /// The column branched on.
+    pub col: usize,
+    /// The child's lower bound on it.
+    pub lo: f64,
+    /// The child's upper bound on it.
+    pub hi: f64,
+}
+
+/// How a child LP ended: what a brancher needs to read its side of a branching.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ProbeOutcome {
+    /// The solve's status.
+    pub status: Status,
+    /// Why an `IterationLimit` stopped (its iteration cap, the time limit, or a failure).
+    pub stop_reason: StopReason,
+    /// The child's objective (model sense).
+    pub objective: f64,
+    /// Simplex iterations it took.
+    pub iters: u64,
+    /// From-scratch factorizations it took.
+    pub refactorizes: u64,
+}
+
+impl ProbeOutcome {
+    /// A child with an empty box (`lo > hi`): infeasible without a solve.
+    #[must_use]
+    pub fn empty() -> Self {
+        ProbeOutcome {
+            status: Status::Infeasible,
+            stop_reason: StopReason::Concluded,
+            objective: f64::INFINITY,
+            iters: 0,
+            refactorizes: 0,
+        }
+    }
+
+    /// What `child` ended with.
+    #[must_use]
+    pub fn of(child: &Solution) -> Self {
+        ProbeOutcome {
+            status: child.status,
+            stop_reason: child.stop_reason,
+            objective: child.objective,
+            iters: child.iters,
+            refactorizes: child.refactorizes,
+        }
+    }
+
+    /// A numerical failure: the solve gave no usable answer.
+    #[must_use]
+    pub fn failed(&self) -> bool {
+        self.status == Status::IterationLimit
+            && !matches!(
+                self.stop_reason,
+                StopReason::TimeLimit | StopReason::IterationCap
+            )
+    }
+}
+
+/// Racers that would otherwise wait for the root's first nodes, offered to a brancher at the
+/// root ([`NodeView::helpers`]). The brancher posts a batch of child LPs; the waiting racers claim
+/// them, solve each from the root's basis on their own handle, and record how it ended. The
+/// brancher claims and solves tasks too, and reads the outcomes in its own order, so its decision
+/// does not depend on which racer solved what.
+pub trait ProbeHelpers: Sync {
+    /// Post a batch of tasks, to be solved with `opts`; returns its ticket. A new batch closes the
+    /// previous one.
+    fn post(&self, tasks: &[ProbeTask], opts: &Options) -> u64;
+    /// Claim the next unclaimed task of batch `ticket`, if one is left.
+    fn claim(&self, ticket: u64) -> Option<(usize, ProbeTask)>;
+    /// Record how task `i` of batch `ticket` ended.
+    fn finish(&self, ticket: u64, i: usize, outcome: ProbeOutcome);
+    /// How task `i` of batch `ticket` ended, once some racer recorded it. While another racer is
+    /// still solving it, this waits a little before answering `None`.
+    fn outcome(&self, ticket: u64, i: usize) -> Option<ProbeOutcome>;
+    /// Close batch `ticket`: its unclaimed tasks are dropped.
+    fn close(&self, ticket: u64);
 }
 
 /// Set `opts`' time limit to what is left before `deadline`; `false` when nothing is.
@@ -768,25 +855,94 @@ impl<T: PseudocostTable> Reliability<T> {
         node.probes += 1;
         node.probe_iters += child.iters;
         node.probe_refactorizes += child.refactorizes;
-        let node_key = node.dir * node.sol.objective;
-        let key = node.dir * child.objective;
-        match child.status {
-            Status::Infeasible => Probe::Empty,
-            Status::Optimal if key >= node.cutoff_key => Probe::Empty,
-            Status::Optimal => Probe::Gain((key - node_key).max(0.0)),
-            Status::IterationLimit => match child.stop_reason {
-                StopReason::TimeLimit => Probe::Timeout,
-                StopReason::IterationCap if key.is_finite() => {
-                    Probe::Gain((key - node_key).max(0.0))
-                }
-                _ => {
-                    // A numerical failure: the next probe starts from a fresh handle.
-                    node.handle.clear();
-                    Probe::Unknown
-                }
-            },
-            Status::Unbounded => Probe::Unknown,
+        let outcome = ProbeOutcome::of(&child);
+        if outcome.failed() {
+            // A numerical failure: the next probe starts from a fresh handle.
+            node.handle.clear();
         }
+        read(&outcome, node)
+    }
+
+    /// The child LP of `task` solved by this racer, from the node's basis on its handle.
+    fn solve_task(
+        &mut self,
+        node: &mut NodeView<'_>,
+        opts: &Options,
+        task: ProbeTask,
+    ) -> ProbeOutcome {
+        if task.lo > task.hi {
+            return ProbeOutcome::empty();
+        }
+        self.changes.clear();
+        self.changes.extend_from_slice(node.bounds);
+        self.changes.push((task.col, task.lo, task.hi));
+        let warm = WarmStart {
+            basis: &node.sol.var_status,
+            bound_changes: &self.changes,
+        };
+        let child = node.handle.reoptimize(node.lp, &warm, opts);
+        self.probes += 1;
+        node.probes += 1;
+        node.probe_iters += child.iters;
+        node.probe_refactorizes += child.refactorizes;
+        let outcome = ProbeOutcome::of(&child);
+        if outcome.failed() {
+            node.handle.clear();
+        }
+        outcome
+    }
+
+    /// Task `i` of the posted batch `ticket`: read once some racer recorded it, solving unclaimed
+    /// tasks of the batch here while it waits.
+    fn helped(
+        &mut self,
+        node: &mut NodeView<'_>,
+        helpers: &dyn ProbeHelpers,
+        ticket: u64,
+        i: usize,
+        opts: &Options,
+    ) -> Probe {
+        loop {
+            if let Some(outcome) = helpers.outcome(ticket, i) {
+                return read(&outcome, node);
+            }
+            if let Some((j, task)) = helpers.claim(ticket) {
+                let outcome = self.solve_task(node, opts, task);
+                helpers.finish(ticket, j, outcome);
+                continue;
+            }
+            if node.deadline.is_some_and(|d| Instant::now() >= d) {
+                return Probe::Timeout;
+            }
+        }
+    }
+}
+
+/// Closes a posted batch when the branching that posted it ends.
+struct Closer<'h>(Option<(&'h dyn ProbeHelpers, u64)>);
+
+impl Drop for Closer<'_> {
+    fn drop(&mut self) {
+        if let Some((helpers, ticket)) = self.0 {
+            helpers.close(ticket);
+        }
+    }
+}
+
+/// What `outcome` says about its side of `node`'s branching.
+fn read(outcome: &ProbeOutcome, node: &NodeView<'_>) -> Probe {
+    let node_key = node.dir * node.sol.objective;
+    let key = node.dir * outcome.objective;
+    match outcome.status {
+        Status::Infeasible => Probe::Empty,
+        Status::Optimal if key >= node.cutoff_key => Probe::Empty,
+        Status::Optimal => Probe::Gain((key - node_key).max(0.0)),
+        Status::IterationLimit => match outcome.stop_reason {
+            StopReason::TimeLimit => Probe::Timeout,
+            StopReason::IterationCap if key.is_finite() => Probe::Gain((key - node_key).max(0.0)),
+            _ => Probe::Unknown,
+        },
+        Status::Unbounded => Probe::Unknown,
     }
 }
 
@@ -876,6 +1032,41 @@ impl<T: PseudocostTable> Brancher for Reliability<T> {
         let mut best = self.cands.iter().position(|c| c.settled);
         let mut tries = 0;
         let mut spent_out = false;
+        // At the root, with racers waiting for its first nodes, post every unreliable candidate's
+        // two children in evaluation order: they solve ahead while this racer reads the outcomes in
+        // order, so the lookahead decides exactly as it would one probe at a time.
+        let helpers = if self.at_root && !self.chain {
+            node.helpers
+        } else {
+            None
+        };
+        let mut posted: Option<(u64, Vec<usize>)> = None;
+        if let Some(h) = helpers
+            && time_left(node.deadline, &mut opts)
+        {
+            let mut tasks = Vec::new();
+            let mut slot = vec![usize::MAX; self.cands.len()];
+            for (i, c) in self.cands.iter().enumerate() {
+                if c.settled {
+                    continue;
+                }
+                let (lo, hi) = node.col_bounds(c.col);
+                slot[i] = tasks.len();
+                tasks.push(ProbeTask {
+                    col: c.col,
+                    lo,
+                    hi: c.val.floor(),
+                });
+                tasks.push(ProbeTask {
+                    col: c.col,
+                    lo: c.val.ceil(),
+                    hi,
+                });
+            }
+            posted = Some((h.post(&tasks, &opts), slot));
+        }
+        // Closed on every way out, a decision or a timeout: the racers still waiting stop claiming.
+        let _close = Closer(helpers.zip(posted.as_ref().map(|p| p.0)));
         for i in 0..self.cands.len() {
             if self.cands[i].settled {
                 continue;
@@ -892,11 +1083,20 @@ impl<T: PseudocostTable> Brancher for Reliability<T> {
             if !time_left(node.deadline, &mut opts) {
                 break;
             }
-            let down = self.probe(node, &opts, col, lo, fl);
-            if down == Probe::Timeout || !time_left(node.deadline, &mut opts) {
-                break;
-            }
-            let up = self.probe(node, &opts, col, ce, hi);
+            let (down, up) = if let (Some(h), Some((ticket, slot))) = (helpers, &posted) {
+                let down = self.helped(node, h, *ticket, slot[i], &opts);
+                if down == Probe::Timeout {
+                    break;
+                }
+                let up = self.helped(node, h, *ticket, slot[i] + 1, &opts);
+                (down, up)
+            } else {
+                let down = self.probe(node, &opts, col, lo, fl);
+                if down == Probe::Timeout || !time_left(node.deadline, &mut opts) {
+                    break;
+                }
+                (down, self.probe(node, &opts, col, ce, hi))
+            };
             if up == Probe::Timeout {
                 break;
             }
@@ -1131,6 +1331,7 @@ mod tests {
             probes: 0,
             probe_iters: 0,
             probe_refactorizes: 0,
+            helpers: None,
         };
         let b = rule.branch(&mut node);
         (b, node.probes)
@@ -1362,6 +1563,122 @@ mod tests {
         assert_eq!(probes, 0);
         // Equal learned pseudocosts: the choice is the product rule's, column 0 at ½.
         assert!(matches!(b, Branching::On { col: 0, .. }), "{b:?}");
+    }
+
+    /// Other racers that solved every child of a posted batch before the brancher reads it: each
+    /// task is solved at post time on this helper's own handle, from the root's basis.
+    struct Eager {
+        lp: Lp,
+        basis: Vec<BasisStatus>,
+        posted: std::sync::Mutex<(u64, Vec<ProbeOutcome>)>,
+    }
+
+    impl ProbeHelpers for Eager {
+        fn post(&self, tasks: &[ProbeTask], opts: &Options) -> u64 {
+            let mut handle = LpReopt::new();
+            let outcomes = tasks
+                .iter()
+                .map(|t| {
+                    if t.lo > t.hi {
+                        return ProbeOutcome::empty();
+                    }
+                    let change = [(t.col, t.lo, t.hi)];
+                    let warm = WarmStart {
+                        basis: &self.basis,
+                        bound_changes: &change,
+                    };
+                    ProbeOutcome::of(&handle.reoptimize(&self.lp, &warm, opts))
+                })
+                .collect();
+            let mut posted = self.posted.lock().unwrap();
+            posted.0 += 1;
+            posted.1 = outcomes;
+            posted.0
+        }
+        fn claim(&self, _ticket: u64) -> Option<(usize, ProbeTask)> {
+            None
+        }
+        fn finish(&self, _ticket: u64, _i: usize, _outcome: ProbeOutcome) {}
+        fn outcome(&self, ticket: u64, i: usize) -> Option<ProbeOutcome> {
+            let posted = self.posted.lock().unwrap();
+            (posted.0 == ticket).then(|| posted.1[i])
+        }
+        fn close(&self, _ticket: u64) {}
+    }
+
+    /// Branch the root of `lp` with `helpers` offered.
+    fn branch_helped(
+        rule: &mut dyn Brancher,
+        lp: &Lp,
+        helpers: &dyn ProbeHelpers,
+    ) -> (Branching, u64) {
+        let opts = lp_opts();
+        let sol = einheit_lp::solve(lp, &opts);
+        assert_eq!(sol.status, Status::Optimal);
+        let mut handle = LpReopt::new();
+        let mut node = NodeView {
+            lp,
+            bounds: &[],
+            sol: &sol,
+            dir: 1.0,
+            cutoff_key: f64::INFINITY,
+            int_tol: 1e-6,
+            opts: &opts,
+            deadline: None,
+            mean_lp_iters: 50.0,
+            lp_iters: 0,
+            handle: &mut handle,
+            probes: 0,
+            probe_iters: 0,
+            probe_refactorizes: 0,
+            helpers: Some(helpers),
+        };
+        let b = rule.branch(&mut node);
+        (b, node.probes)
+    }
+
+    fn eager(lp: &Lp) -> Eager {
+        let sol = einheit_lp::solve(lp, &lp_opts());
+        Eager {
+            lp: lp.clone(),
+            basis: sol.var_status,
+            posted: std::sync::Mutex::new((0, Vec::new())),
+        }
+    }
+
+    /// With every child solved by other racers, the root reads their outcomes in its own order and
+    /// takes the decision it takes alone, solving none itself: the lookahead still stops at the
+    /// fifth candidate, and an infeasible child still keeps only the other side.
+    #[test]
+    fn a_helped_root_decides_as_it_would_alone() {
+        let mut spec = vec![(10.0, 0.5, 10.0)];
+        spec.extend(std::iter::repeat_n((2.0, 0.5, 0.01), 6));
+        let lp = parts(&spec);
+        let (alone, probes) = branch_root(&mut Reliability::default(), &lp, f64::INFINITY);
+        assert_eq!(probes, 2 * (1 + u64::from(LOOKAHEAD)));
+        let (helped, own) = branch_helped(&mut Reliability::default(), &lp, &eager(&lp));
+        assert_eq!(helped, alone);
+        assert_eq!(own, 0, "every child was solved by another racer");
+
+        let mut b = LpBuilder::new();
+        let x = b.add_var("x", -1.0, 0.0, 1.0);
+        b.add_constraint("cap", &[(x, 2.0)], f64::NEG_INFINITY, 1.2);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Integer];
+        let (alone, _) = branch_root(&mut Reliability::default(), &lp, f64::INFINITY);
+        let (helped, own) = branch_helped(&mut Reliability::default(), &lp, &eager(&lp));
+        assert_eq!(helped, alone);
+        assert!(
+            matches!(
+                helped,
+                Branching::OneSide {
+                    keep: BranchDir::Down,
+                    ..
+                }
+            ),
+            "{helped:?}"
+        );
+        assert_eq!(own, 0);
     }
 
     #[test]

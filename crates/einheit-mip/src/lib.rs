@@ -49,8 +49,8 @@ pub mod submip;
 pub mod tree;
 
 pub use brancher::{
-    BranchDir, Brancher, Branching, FleetTable, MostFractional, NodeView, Pseudocost,
-    PseudocostTable, RacerTable, Reliability,
+    BranchDir, Brancher, Branching, FleetTable, MostFractional, NodeView, ProbeHelpers,
+    ProbeOutcome, ProbeTask, Pseudocost, PseudocostTable, RacerTable, Reliability,
 };
 pub use cores::physical_cores;
 pub use driver::{
@@ -217,6 +217,12 @@ pub struct MipOptions {
     /// a rebuilt column store and a cold factorization. Default **on** (ADR 0140, the MILP
     /// ladder's Tempo gate); `false` is the control.
     pub node_handle: bool,
+    /// At the root, a branching rule that solves child LPs to decide (reliability branching)
+    /// posts them to the racers waiting for the root's first nodes, which solve them on their own
+    /// handles while it reads the outcomes in order ([`brancher::ProbeHelpers`]). The decision is
+    /// the one the rule takes alone. Default **off** until the MILP gate decides
+    /// (lever-promotion protocol); no effect with one racer.
+    pub sb_parallel_root: bool,
     /// **Domain propagation** ([`propagate`]): before the root LP, tighten the model's bounds by
     /// activity-based propagation over all rows; before each node's LP, propagate from the rows
     /// of the node's own branching column over the node's box. A node whose box a row proves
@@ -347,6 +353,7 @@ impl Default for MipOptions {
             cut_aggregation: true,
             cmir_f0_max: cuts::MirParams::default().cmir_f0_max,
             node_handle: true,
+            sb_parallel_root: false,
             propagation: true,
             reduced_cost_fixing: false,
             restart: false,
@@ -394,6 +401,7 @@ impl std::fmt::Debug for MipOptions {
             .field("cut_aggregation", &self.cut_aggregation)
             .field("cmir_f0_max", &self.cmir_f0_max)
             .field("node_handle", &self.node_handle)
+            .field("sb_parallel_root", &self.sb_parallel_root)
             .field("propagation", &self.propagation)
             .field("reduced_cost_fixing", &self.reduced_cost_fixing)
             .field("restart", &self.restart)
@@ -530,6 +538,9 @@ pub struct MipSolution {
     pub sb_probes: u64,
     /// Simplex iterations of those child LPs, also counted in [`lp_iters`](Self::lp_iters).
     pub sb_iters: u64,
+    /// Of [`sb_probes`](Self::sb_probes), the root child LPs racers waiting for work solved for
+    /// the root's branching ([`MipOptions::sb_parallel_root`]).
+    pub sb_helped_probes: u64,
     /// Unreliable candidates that [`Reliability`]'s strong-branching budget left unevaluated;
     /// `0` without a budget.
     pub sb_budget_skips: u64,

@@ -30,10 +30,11 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-use einheit_lp::Lp;
 use einheit_lp::solution::BasisStatus;
+use einheit_lp::{Lp, Options};
 
 use crate::MipOptions;
+use crate::brancher::{ProbeHelpers, ProbeOutcome, ProbeTask};
 use crate::incumbent::{self, Incumbent};
 use crate::indicator::Sides;
 use crate::level2::SharedIncumbent;
@@ -98,6 +99,36 @@ struct Pool {
     side: usize,
 }
 
+/// What a waiting racer gets: a donated node, or a child LP of the root's branching to solve.
+pub(crate) enum Work {
+    Node(Donated),
+    Probe(Box<Claimed>),
+}
+
+/// A root child LP a waiting racer claimed: its batch, its index, the task and the options.
+pub(crate) struct Claimed {
+    pub(crate) ticket: u64,
+    pub(crate) index: usize,
+    pub(crate) task: ProbeTask,
+    pub(crate) opts: Options,
+}
+
+/// The root branching's posted child LPs ([`ProbeHelpers`]): one batch at a time.
+#[derive(Default)]
+struct Board {
+    ticket: u64,
+    open: bool,
+    tasks: Vec<ProbeTask>,
+    opts: Option<Options>,
+    /// The next unclaimed task.
+    next: usize,
+    outcomes: Vec<Option<ProbeOutcome>>,
+}
+
+/// How long a racer reading a posted batch waits for an outcome another racer is still solving
+/// before it looks for an unclaimed task again.
+const OUTCOME_POLL: Duration = Duration::from_millis(1);
+
 /// How long an idle racer sleeps before it re-checks the time limit and the controllers.
 const IDLE_POLL: Duration = Duration::from_millis(5);
 
@@ -138,6 +169,9 @@ pub(crate) struct Shared<'a> {
     racers: usize,
     pool: Mutex<Pool>,
     work: Condvar,
+    /// The root branching's posted child LPs, and the signal that one of them is done.
+    board: Mutex<Board>,
+    board_done: Condvar,
     /// Idle racers minus pooled nodes, mirrored outside the lock for the busy racers' check.
     hunger: AtomicUsize,
     /// Per racer: the lowest bound key it holds open (`f64` bits), and how many open nodes.
@@ -259,6 +293,8 @@ impl<'a> Shared<'a> {
                 side: 0,
             }),
             work: Condvar::new(),
+            board: Mutex::new(Board::default()),
+            board_done: Condvar::new(),
             hunger: AtomicUsize::new(0),
             bounds: (0..racers)
                 .map(|_| AtomicU64::new(f64::INFINITY.to_bits()))
@@ -726,7 +762,7 @@ impl<'a> Shared<'a> {
     /// Racer `me` has nothing left: wait for a donated node. `None` when the search halted —
     /// by this call when every racer is idle and the pool is empty (the proof closed) or a budget
     /// or controller ended it while waiting, or by another racer.
-    pub(crate) fn wait_for_work(&self, me: usize) -> Option<Donated> {
+    pub(crate) fn wait_for_work(&self, me: usize) -> Option<Work> {
         let mut pool = self.lock_pool();
         // A waiting racer holds nothing.
         self.publish_open(me, f64::INFINITY, 0);
@@ -745,7 +781,11 @@ impl<'a> Shared<'a> {
                 let node = pool.nodes.swap_remove(i);
                 // Cover the node in this racer's slot before the lock that removed it is released.
                 self.publish_open(me, node.bound_key, 0);
-                break Some(node);
+                break Some(Work::Node(node));
+            }
+            // A child LP of the root's branching, posted while the lead decides it.
+            if let Some(claimed) = self.claim_posted() {
+                break Some(Work::Probe(Box::new(claimed)));
             }
             // No racer holds a node: every one waits here or works beside the search.
             if pool.idle + pool.side == self.racers {
@@ -770,6 +810,27 @@ impl<'a> Shared<'a> {
         pool.idle -= 1;
         self.set_hunger(&pool);
         got
+    }
+
+    fn lock_board(&self) -> MutexGuard<'_, Board> {
+        self.board.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The next unclaimed task of the open batch, with its options. Called by a waiting racer
+    /// under the pool lock; the board's lock is always taken after the pool's.
+    pub(crate) fn claim_posted(&self) -> Option<Claimed> {
+        let mut board = self.lock_board();
+        if !board.open || board.next >= board.tasks.len() {
+            return None;
+        }
+        let index = board.next;
+        board.next += 1;
+        Some(Claimed {
+            ticket: board.ticket,
+            index,
+            task: board.tasks[index],
+            opts: board.opts.clone().unwrap_or_default(),
+        })
     }
 
     /// The lowest bound key open anywhere in the search, given racer `me`'s own (`own`, which
@@ -850,5 +911,71 @@ impl<'a> Shared<'a> {
     /// The limit, as reported: the smaller budget in bytes.
     pub(crate) fn memory_limit(&self) -> Option<u64> {
         self.memory.limit.bytes()
+    }
+}
+
+impl ProbeHelpers for Shared<'_> {
+    fn post(&self, tasks: &[ProbeTask], opts: &Options) -> u64 {
+        let ticket = {
+            let mut board = self.lock_board();
+            board.ticket += 1;
+            board.open = true;
+            board.tasks.clear();
+            board.tasks.extend_from_slice(tasks);
+            board.opts = Some(opts.clone());
+            board.next = 0;
+            board.outcomes.clear();
+            board.outcomes.resize(tasks.len(), None);
+            board.ticket
+        };
+        // Wake the racers waiting for work: they claim the tasks.
+        self.work.notify_all();
+        ticket
+    }
+
+    fn claim(&self, ticket: u64) -> Option<(usize, ProbeTask)> {
+        let mut board = self.lock_board();
+        if !board.open || board.ticket != ticket || board.next >= board.tasks.len() {
+            return None;
+        }
+        let i = board.next;
+        board.next += 1;
+        Some((i, board.tasks[i]))
+    }
+
+    fn finish(&self, ticket: u64, i: usize, outcome: ProbeOutcome) {
+        let mut board = self.lock_board();
+        if board.ticket == ticket && i < board.outcomes.len() {
+            board.outcomes[i] = Some(outcome);
+        }
+        drop(board);
+        self.board_done.notify_all();
+    }
+
+    fn outcome(&self, ticket: u64, i: usize) -> Option<ProbeOutcome> {
+        let board = self.lock_board();
+        if board.ticket != ticket || i >= board.outcomes.len() {
+            return None;
+        }
+        if let Some(o) = board.outcomes[i] {
+            return Some(o);
+        }
+        if i >= board.next {
+            return None; // unclaimed: the caller solves it
+        }
+        let board = self
+            .board_done
+            .wait_timeout(board, OUTCOME_POLL)
+            .unwrap_or_else(PoisonError::into_inner)
+            .0;
+        board.outcomes[i]
+    }
+
+    fn close(&self, ticket: u64) {
+        let mut board = self.lock_board();
+        if board.ticket == ticket {
+            board.open = false;
+            board.next = board.tasks.len();
+        }
     }
 }

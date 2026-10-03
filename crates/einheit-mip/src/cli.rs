@@ -22,6 +22,7 @@
 //! stats.pseudocost_table=fleet # --stats: fleet (one shared table) or racer (one per racer)
 //! stats.sb_budget=off       # --stats: the strong-branching budget quotient, off without one
 //! stats.sb_budget_skips=0   # --stats: unreliable candidates the budget left unevaluated
+//! stats.sb_helped_probes=0  # --stats: root child LPs solved by racers waiting for work
 //! stats.racers=1            # --stats: racers that ran
 //! stats.donations=0         # --stats: open nodes one racer handed to another
 //! stats.lp_refactorizes=9   # --stats: from-scratch factorizations across root, node and strong-branching LPs
@@ -63,7 +64,7 @@
 //! [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--fix-propagate on|off] [--sub-mip on|off] [--fixprop-flips N] [--fixprop-backtrack on|off] [--root-cuts [on|off]] [--cut-aggregation on|off] [--cmir-f0-max F] [--node-handle on|off]
 //! [--propagation on|off] [--reduced-cost-fixing on|off] [--restart on|off] [--restart-share F] [--heur-queue on|off]
 //! [--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet]
-//! [--sb-budget QUOT] [--sb-chain on|off] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] [--presolve on|off|default] [--parity on|off] [--probing on|off|race] [--probing-passes P] [--probing-side-passes S] [--probing-stall K]
+//! [--sb-budget QUOT] [--sb-chain on|off] [--sb-parallel-root on|off] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] [--presolve on|off|default] [--parity on|off] [--probing on|off|race] [--probing-passes P] [--probing-side-passes S] [--probing-stall K]
 //! [--output silent|familiar|fancy]`.
 //!
 //! - `--time-limit SECS` / `--node-limit N`: the benchmark guard rails; exceeding one exits with
@@ -96,6 +97,10 @@
 //!   racers) gives the search one table that every racer reads and writes, so one racer's
 //!   observations and strong branching are every racer's. `racer` gives each racer its own table
 //!   (`stats.pseudocost_table` reports which). With one racer the two walk the same tree.
+//! - `--sb-parallel-root on|off`: at the root, reliability posts its child LPs to the racers
+//!   waiting for the root's first nodes, which solve them on their own handles while it reads the
+//!   outcomes in order; the decision is the one it takes alone. Default off;
+//!   `stats.sb_helped_probes` counts the child LPs they solved.
 //! - `--sb-budget QUOT`: with `--brancher reliability`, bound strong branching below the root to
 //!   `QUOT` simplex iterations per iteration of the racer's other LPs, the root's included. Once
 //!   the budget is spent, unreliable candidates keep their pseudocost scores until the racer's LP
@@ -283,7 +288,7 @@ pub const USAGE: &str = "usage: einheit-mip <instance.mps|instance.lp> [--mps-fo
 [--root-cuts [on|off]] [--root-cut-rounds N] [--root-cut-tailoff F] [--root-cut-pool-share S] \
 [--root-cut-effort LPS] [--root-cut-floor SECS] [--root-cut-time-share F] \
 [--cut-aggregation on|off] [--cmir-f0-max F] [--node-handle on|off] [--propagation on|off] [--reduced-cost-fixing on|off] [--restart on|off] [--restart-share F] [--heur-queue on|off] \
-[--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet] [--sb-budget QUOT] [--sb-chain on|off] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] \
+[--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet] [--sb-budget QUOT] [--sb-chain on|off] [--sb-parallel-root on|off] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] \
 [--presolve on|off|default] [--parity on|off] [--probing on|off|race] [--probing-passes P] [--probing-side-passes S] [--probing-stall K] [--output silent|familiar|fancy]";
 
 /// The flags that consume the NEXT argument as their value. Kept beside the parser that consumes
@@ -305,6 +310,7 @@ pub const VALUE_FLAGS: &[&str] = &[
     "--root-cut-floor",
     "--root-cut-time-share",
     "--sb-chain",
+    "--sb-parallel-root",
     "--dse-reopt-per-row-below",
     "--cut-aggregation",
     "--cmir-f0-max",
@@ -603,6 +609,16 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
                     }
                 };
             }
+            "--sb-parallel-root" => {
+                let v = it
+                    .next()
+                    .ok_or("--sb-parallel-root needs a value (on|off)")?;
+                opts.sb_parallel_root = match v.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err(format!("bad --sb-parallel-root {v:?} (expected on|off)")),
+                };
+            }
             "--sb-chain" => {
                 let v = it.next().ok_or("--sb-chain needs a value (on|off)")?;
                 sb_chain = match v.as_str() {
@@ -807,6 +823,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
             None => println!("stats.sb_budget=off"),
         }
         println!("stats.sb_budget_skips={}", sol.sb_budget_skips);
+        println!("stats.sb_helped_probes={}", sol.sb_helped_probes);
         println!("stats.racers={}", sol.racers);
         println!("stats.donations={}", sol.donations);
         println!("stats.lp_refactorizes={}", sol.lp_refactorizes);
