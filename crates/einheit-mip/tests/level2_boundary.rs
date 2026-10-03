@@ -30,9 +30,20 @@ fn knapsack() -> Lp {
     lp
 }
 
+/// `with_hub`'s options without the hub.
+fn without_hub() -> MipOptions {
+    MipOptions {
+        root_cuts: false,
+        ..MipOptions::default()
+    }
+}
+
 fn with_hub(hub: &Loopback) -> MipOptions {
     MipOptions {
         level2: Some(Arc::new(hub.endpoint())),
+        // Root cuts off: the loop closes the knapsack's root, and the search must reach the node
+        // that reads the hub.
+        root_cuts: false,
         ..MipOptions::default()
     }
 }
@@ -40,7 +51,7 @@ fn with_hub(hub: &Loopback) -> MipOptions {
 #[test]
 fn a_point_on_the_hub_is_verified_and_imported() {
     let lp = knapsack();
-    let plain = solve_mip(&lp, &MipOptions::default());
+    let plain = solve_mip(&lp, &without_hub());
     let hub = Loopback::new(false);
     hub.publish(&SharedIncumbent {
         objective: plain.objective,
@@ -57,7 +68,7 @@ fn a_point_on_the_hub_is_verified_and_imported() {
 #[test]
 fn an_invalid_point_on_the_hub_is_rejected() {
     let lp = knapsack();
-    let plain = solve_mip(&lp, &MipOptions::default());
+    let plain = solve_mip(&lp, &without_hub());
     let hub = Loopback::new(false);
     // Every item taken: over capacity, with a tempting objective.
     hub.publish(&SharedIncumbent {

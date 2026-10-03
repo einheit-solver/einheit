@@ -317,9 +317,10 @@ pub fn separate_aggregated(
             // row whose cut only separates with some variables at their other bound is kept.
             if sc.terms.iter().any(|t| t.integral)
                 && let Some((delta, eff)) =
-                    best_divisor(&sc.terms, b, params.f0_tau, f64::NEG_INFINITY)
+                    best_divisor(&sc.terms, b, params.cmir_band(), f64::NEG_INFINITY)
             {
-                let (_, eff, flips) = complement_step(&mut sc.terms, b, delta, params.f0_tau, eff);
+                let (_, eff, flips) =
+                    complement_step(&mut sc.terms, b, delta, params.cmir_band(), eff);
                 if eff >= min_efficacy {
                     screened.push((eff, full.clone(), delta, flips));
                     break;
@@ -369,7 +370,7 @@ pub fn separate_aggregated(
         for col in flips {
             base.flip(lp, col);
         }
-        if let Some(cut) = base.mir_cut_with_rows(lp, Some(rows), params, delta)
+        if let Some(cut) = base.mir_cut_with_rows(lp, Some(rows), params, params.cmir_band(), delta)
             && cut.violation(x_star) > 0.0
         {
             out.push(cut);

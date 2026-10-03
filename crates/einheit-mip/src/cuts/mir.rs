@@ -65,9 +65,17 @@ use std::collections::BTreeMap;
 /// benchmark pulls a knob, never silently.
 #[derive(Debug, Clone, Copy)]
 pub struct MirParams {
-    /// `f0` must sit in `[f0_tau, 1 − f0_tau]` — an RHS too close to integral yields a cut that
-    /// is numerically indistinguishable from the Chvátal round-down and explodes `1/(1−f0)`.
+    /// `f0` must be at least `f0_tau`, and for a GMI cut at most `1 − f0_tau`: an RHS too close
+    /// to integral yields a cut that is numerically indistinguishable from the Chvátal round-down
+    /// and explodes `1/(1−f0)`.
     pub f0_tau: f64,
+    /// A c-MIR cut's `f0` must be at most this (single-row and aggregated c-MIR; GMI keeps
+    /// `1 − f0_tau`). On a flow-balance row divided by an arc capacity `u`, a sink of demand `d`
+    /// gives `f0 = 1 − d/u`, so small demands under a large capacity sit close to 1; the dynamism
+    /// cap still bounds the cut's coefficients. `0.999`, fitted on a synthetic fixed-charge
+    /// network corpus (the 2026-10-02 c-MIR f0-limit fit) together with cut aggregation; GMI
+    /// keeps its symmetric window.
+    pub cmir_f0_max: f64,
     /// Reject a derived cut whose `max|coef| / min-nonzero|coef|` exceeds this dynamism cap.
     pub max_dynamism: f64,
     /// Reject a derived cut carrying any nonzero coefficient with magnitude below this — we do
@@ -81,10 +89,46 @@ impl Default for MirParams {
     fn default() -> Self {
         Self {
             f0_tau: 0.01,
+            cmir_f0_max: 0.999,
             max_dynamism: 1e6,
             min_coef: 1e-9,
             max_rhs: 1e8,
         }
+    }
+}
+
+impl MirParams {
+    /// The `f0` band of a GMI cut: `[f0_tau, 1 − f0_tau]`.
+    #[must_use]
+    pub fn gmi_band(&self) -> F0Band {
+        F0Band {
+            lo: self.f0_tau,
+            hi: 1.0 - self.f0_tau,
+        }
+    }
+
+    /// The `f0` band of a c-MIR cut, single-row or aggregated: `[f0_tau, cmir_f0_max]`.
+    #[must_use]
+    pub fn cmir_band(&self) -> F0Band {
+        F0Band {
+            lo: self.f0_tau,
+            hi: self.cmir_f0_max,
+        }
+    }
+}
+
+/// The closed interval an MIR cut's `f0`, the fractional part of its scaled right-hand side,
+/// must lie in for the cut to be derived.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct F0Band {
+    pub lo: f64,
+    pub hi: f64,
+}
+
+impl F0Band {
+    #[must_use]
+    pub fn contains(&self, f0: f64) -> bool {
+        (self.lo..=self.hi).contains(&f0)
     }
 }
 
@@ -190,11 +234,11 @@ pub(super) fn screen_efficacy(
     terms: &[ScreenTerm],
     b: f64,
     delta: f64,
-    f0_tau: f64,
+    band: F0Band,
 ) -> Option<f64> {
     let beta = b / delta;
     let f0 = beta - beta.floor();
-    if !(f0_tau..=1.0 - f0_tau).contains(&f0) {
+    if !band.contains(f0) {
         return None;
     }
     let one_minus_f0 = 1.0 - f0;
@@ -229,7 +273,7 @@ pub fn screen_cmir(
     coefs: &[f64],
     rhs: f64,
     x_star: &[f64],
-    f0_tau: f64,
+    band: F0Band,
     min_efficacy: f64,
 ) -> Option<(f64, f64)> {
     let mut terms: Vec<ScreenTerm> = Vec::with_capacity(cols.len());
@@ -263,7 +307,7 @@ pub fn screen_cmir(
     if !any_integral || !b.is_finite() {
         return None; // no integrality to exploit: the MIR cut is no stronger than the row
     }
-    best_divisor(&terms, b, f0_tau, min_efficacy)
+    best_divisor(&terms, b, band, min_efficacy)
 }
 
 /// The c-MIR divisor search (Marchand & Wolsey 2001) over a complemented base row
@@ -274,7 +318,7 @@ pub fn screen_cmir(
 pub(super) fn best_divisor(
     terms: &[ScreenTerm],
     b: f64,
-    f0_tau: f64,
+    band: F0Band,
     min_efficacy: f64,
 ) -> Option<(f64, f64)> {
     let mut deltas: Vec<f64> = Vec::with_capacity(MAX_DIVISORS + 1);
@@ -292,7 +336,7 @@ pub(super) fn best_divisor(
     }
     let mut best: Option<(f64, f64)> = None;
     for &d in &deltas {
-        if let Some(e) = screen_efficacy(terms, b, d, f0_tau)
+        if let Some(e) = screen_efficacy(terms, b, d, band)
             && best.is_none_or(|(_, be)| e > be)
         {
             best = Some((d, e));
@@ -302,7 +346,7 @@ pub(super) fn best_divisor(
     let mut d = best_d;
     for _ in 0..DIVISOR_HALVINGS {
         d *= 0.5;
-        if let Some(e) = screen_efficacy(terms, b, d, f0_tau)
+        if let Some(e) = screen_efficacy(terms, b, d, band)
             && e > best_e
         {
             (best_d, best_e) = (d, e);
@@ -321,7 +365,7 @@ pub(super) fn complement_step(
     terms: &mut [ScreenTerm],
     mut b: f64,
     delta: f64,
-    f0_tau: f64,
+    band: F0Band,
     mut best: f64,
 ) -> (f64, f64, Vec<usize>) {
     let mut order: Vec<usize> = (0..terms.len())
@@ -340,7 +384,7 @@ pub(super) fn complement_step(
             ..t
         };
         let b_new = b - t.a * t.y_ub;
-        match screen_efficacy(terms, b_new, delta, f0_tau) {
+        match screen_efficacy(terms, b_new, delta, band) {
             Some(e) if e > best => {
                 best = e;
                 b = b_new;
@@ -565,7 +609,7 @@ impl BaseRow {
     /// cut keeps the exact-derivation guarantee. [`screen_cmir`] picks `delta`.
     #[must_use]
     pub fn mir_cut_scaled(&self, lp: &Lp, params: &MirParams, delta: f64) -> Option<Cut> {
-        self.mir_cut_with_rows(lp, None, params, delta)
+        self.mir_cut_with_rows(lp, None, params, params.cmir_band(), delta)
     }
 
     /// [`mir_cut_scaled`](Self::mir_cut_scaled) for a base row that may carry row logicals
@@ -578,6 +622,7 @@ impl BaseRow {
         lp: &Lp,
         rows: Option<&RowView>,
         params: &MirParams,
+        band: F0Band,
         delta: f64,
     ) -> Option<Cut> {
         if !(delta.is_finite() && delta > 0.0) {
@@ -592,7 +637,7 @@ impl BaseRow {
         };
         let beta = scaled(&self.rhs);
         let f0 = &beta - beta.floor();
-        if f0 < rat(params.f0_tau) || f0 > rat(1.0 - params.f0_tau) {
+        if f0 < rat(band.lo) || f0 > rat(band.hi) {
             return None;
         }
         let one_minus_f0 = BigRational::from_integer(1.into()) - &f0;
@@ -877,7 +922,13 @@ mod tests {
             BaseRow::from_combination(&lp, &rows, &[(0, 1.0)], &x_star, &s_star, &[false], 1e-9)
                 .expect("no free variable");
         let cut = base
-            .mir_cut_with_rows(&lp, Some(&rows), &MirParams::default(), 1.0)
+            .mir_cut_with_rows(
+                &lp,
+                Some(&rows),
+                &MirParams::default(),
+                MirParams::default().cmir_band(),
+                1.0,
+            )
             .expect("f0 = 0.5 is in band");
         assert!(
             cut.violation(&x_star) > 0.4,
@@ -909,6 +960,38 @@ mod tests {
         let lp = boxed_lp(&[(0.0, 5.0)], 1);
         let base = BaseRow::from_le_row(&lp, &[0], &[1.0], 3.0001, &[0.0]).unwrap();
         assert!(base.mir_cut(&lp, &MirParams::default()).is_none());
+    }
+
+    /// c-MIR's `f0` upper limit is its own: a base row at `f0 = 0.995` yields no c-MIR cut under
+    /// a limit below it, yields one under a limit past it, and the GMI band does not move with
+    /// it. The cut is the round-down `x ≤ 3`, valid on the integer points.
+    #[test]
+    fn cmir_f0_limit_is_separate_from_the_gmi_band() {
+        let lp = boxed_lp(&[(0.0, 5.0)], 1);
+        let base = BaseRow::from_le_row(&lp, &[0], &[1.0], 3.995, &[3.995]).unwrap();
+        // A limit below the row's f0 = 0.995, set here: the default (0.999) is past it.
+        let shipped = MirParams {
+            cmir_f0_max: 0.99,
+            ..MirParams::default()
+        };
+        assert!(base.mir_cut_scaled(&lp, &shipped, 1.0).is_none());
+        let raised = MirParams {
+            cmir_f0_max: 0.999,
+            ..MirParams::default()
+        };
+        let cut = base
+            .mir_cut_scaled(&lp, &raised, 1.0)
+            .expect("f0 = 0.995 inside 0.999");
+        assert_eq!((cut.coefs.as_slice(), cut.rhs), (&[1.0][..], 3.0));
+        assert_eq!(raised.gmi_band(), shipped.gmi_band());
+        assert!(
+            base.mir_cut_with_rows(&lp, None, &raised, raised.gmi_band(), 1.0)
+                .is_none()
+        );
+        // The screen agrees with the derivation on both sides of the limit.
+        let x = [3.995];
+        assert!(screen_cmir(&lp, &[0], &[1.0], 3.995, &x, shipped.cmir_band(), 0.0).is_none());
+        assert!(screen_cmir(&lp, &[0], &[1.0], 3.995, &x, raised.cmir_band(), 0.0).is_some());
     }
 
     /// A row touching a free variable is rejected whole — no big-M synthesis.
@@ -974,8 +1057,9 @@ mod tests {
             integral: true,
         };
         let mut terms = vec![t(0, 2.5, 0.5), t(1, -2.0, 0.25), t(2, 2.0, 0.25)];
-        let before = screen_efficacy(&terms, 1.25, 1.0, 0.01).expect("in band");
-        let (b, after, flipped) = complement_step(&mut terms, 1.25, 1.0, 0.01, before);
+        let band = MirParams::default().cmir_band();
+        let before = screen_efficacy(&terms, 1.25, 1.0, band).expect("in band");
+        let (b, after, flipped) = complement_step(&mut terms, 1.25, 1.0, band, before);
         assert_eq!(flipped, vec![0]);
         assert!(after > before + 0.05, "{before} -> {after}");
         assert!((b - (1.25 - 2.5)).abs() < 1e-12);

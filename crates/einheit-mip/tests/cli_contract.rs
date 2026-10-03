@@ -100,10 +100,17 @@ fn raw(args: &[&str]) -> (bool, String) {
 #[test]
 fn brancher_flag_survives_intact() {
     // (1) every documented value accepted, each correct; only reliability solves child LPs to
-    // decide (its root is fractional, so it strong-branches there).
-    let mf = run(&["--brancher", "most-fractional", "--stats"]);
-    let pc = run(&["--brancher", "pseudocost", "--stats"]);
-    let rel = run(&["--brancher", "reliability", "--stats"]);
+    // decide (its root is fractional, so it strong-branches there). Root cuts off: the loop's
+    // c-MIR cut closes this root, which would leave no branching decision to probe.
+    let mf = run(&[
+        "--brancher",
+        "most-fractional",
+        "--root-cuts",
+        "off",
+        "--stats",
+    ]);
+    let pc = run(&["--brancher", "pseudocost", "--root-cuts", "off", "--stats"]);
+    let rel = run(&["--brancher", "reliability", "--root-cuts", "off", "--stats"]);
     for (name, kv) in [
         ("most-fractional", &mf),
         ("pseudocost", &pc),
@@ -351,10 +358,17 @@ fn racers_flag_takes_a_count_or_auto() {
 
 /// `--root-cuts` reaches the solver: on the tiny instance the c-MIR cut `x + y ≤ 1` (divisor 4 on
 /// the complemented capacity row) closes the root to the optimum, and `--stats` reports the loop.
-/// Without the flag the loop does not run and the two root bounds agree.
+/// The loop runs by default and under the bare flag alike; with `--root-cuts off` it does not
+/// run and the two root bounds agree.
 #[test]
 fn root_cuts_flag_runs_the_loop_and_reports_it() {
-    let on = run(&["--root-cuts", "--racers", "1", "--stats"]);
+    let default = run(&["--racers", "1", "--stats"]);
+    let bare = run(&["--root-cuts", "--racers", "1", "--stats"]);
+    let on = run(&["--root-cuts", "on", "--racers", "1", "--stats"]);
+    for got in [&default, &bare] {
+        assert_eq!(got["stats.root_cut_bound"], on["stats.root_cut_bound"]);
+        assert_eq!(got["stats.root_cuts"], on["stats.root_cuts"]);
+    }
     assert_eq!(on["status"], "optimal");
     let obj: f64 = on["objective"].parse().unwrap();
     assert!((obj - (-3.0)).abs() < 1e-9, "objective = {obj}");
@@ -369,10 +383,85 @@ fn root_cuts_flag_runs_the_loop_and_reports_it() {
     assert!(on["stats.root_cut_rounds"].parse::<u32>().unwrap() >= 1);
     assert_eq!(on["stats.nodes"], "1", "the closed root needs no branching");
 
-    let off = run(&["--racers", "1", "--stats"]);
+    let off = run(&["--root-cuts", "off", "--racers", "1", "--stats"]);
     assert_eq!(off["stats.root_cut_rounds"], "0");
     assert_eq!(off["stats.root_cuts"], "0");
     assert_eq!(off["stats.root_lp_bound"], off["stats.root_cut_bound"]);
+}
+
+/// The root cut loop's stop rules reach the loop: with the round cap at 0 the loop keeps no cut
+/// on the tiny instance it otherwise closes in one round, and a value no rule can take is
+/// refused rather than swallowed.
+#[test]
+fn root_cut_stop_flags_reach_the_loop() {
+    // Presolve off: it closes the tiny instance before the root LP the loop works on.
+    let capped = run(&[
+        "--presolve",
+        "off",
+        "--root-cuts",
+        "--root-cut-rounds",
+        "0",
+        "--racers",
+        "1",
+        "--stats",
+    ]);
+    assert_eq!(capped["status"], "optimal");
+    assert_eq!(capped["stats.root_cut_rounds"], "0");
+    assert_eq!(
+        capped["stats.root_lp_bound"],
+        capped["stats.root_cut_bound"]
+    );
+    let open = run(&[
+        "--presolve",
+        "off",
+        "--root-cuts",
+        "--root-cut-pool-share",
+        "inf",
+        "--root-cut-effort",
+        "100",
+        "--root-cut-floor",
+        "1",
+        "--root-cut-time-share",
+        "0.5",
+        "--root-cut-tailoff",
+        "0",
+        "--racers",
+        "1",
+        "--stats",
+    ]);
+    assert_eq!(open["status"], "optimal");
+    assert!(open["stats.root_cut_rounds"].parse::<u32>().unwrap() >= 1);
+    for bad in [
+        ["--root-cut-rounds", "-1"],
+        ["--root-cut-tailoff", "-0.1"],
+        ["--root-cut-effort", "inf"],
+        ["--root-cut-floor", "x"],
+    ] {
+        let (ok, text) = raw(&bad);
+        assert!(!ok, "{bad:?} must be refused, got: {text}");
+    }
+}
+
+/// `--cmir-f0-max` reaches the root loop's c-MIR limit and `--stats` reports it; the default is
+/// 0.999, and a value outside `(0.5, 1)` or junk is refused.
+#[test]
+fn cmir_f0_max_flag_reaches_the_options_and_is_reported() {
+    let shipped = run(&["--root-cuts", "--racers", "1", "--stats"]);
+    assert_eq!(shipped["stats.cmir_f0_max"], "0.999");
+    let lowered = run(&[
+        "--root-cuts",
+        "--cmir-f0-max",
+        "0.99",
+        "--racers",
+        "1",
+        "--stats",
+    ]);
+    assert_eq!(lowered["stats.cmir_f0_max"], "0.99");
+    assert_eq!(lowered["objective"], shipped["objective"]);
+    for bad in ["1", "0.4", "high"] {
+        let (ok, text) = raw(&["--cmir-f0-max", bad]);
+        assert!(!ok, "--cmir-f0-max {bad} must be refused, got: {text}");
+    }
 }
 
 /// `--presolve on` runs the search on the presolved model and reports it; `off` searches the

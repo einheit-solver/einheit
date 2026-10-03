@@ -43,7 +43,12 @@ fn assert_integral(x: &[f64]) {
 
 #[test]
 fn binary_knapsack_solves_to_proven_optimum() {
-    let sol = solve_mip(&knapsack(), &MipOptions::default());
+    // Root cuts off: the loop closes this knapsack's root, and the test is about branching.
+    let opts = MipOptions {
+        root_cuts: false,
+        ..MipOptions::default()
+    };
+    let sol = solve_mip(&knapsack(), &opts);
     assert_eq!(sol.status, MipStatus::Optimal);
     assert!((sol.objective - 3.0).abs() < 1e-9, "got {}", sol.objective);
     assert_eq!(sol.gap, 0.0);
@@ -208,9 +213,11 @@ fn gap_limit_stops_early_with_honest_status_and_within_gap_incumbent() {
     // (`racing_fabric.rs` covers the gap stop under racing).
     // Propagation off: with it the knapsack's proof closes before a 40% gap stop can fire, and
     // this test is about the gap stop (the next test covers the gap limit with propagation on).
+    // Root cuts off for the same reason: the loop closes the knapsack's root.
     let one = MipOptions {
         racers: 1,
         propagation: false,
+        root_cuts: false,
         ..MipOptions::default()
     };
     let exact = solve_mip(&knapsack(), &one);

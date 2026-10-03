@@ -303,6 +303,49 @@ fn even_knapsack() -> Lp {
     lp
 }
 
+/// `MipOptions::cmir_f0_max` reaches the root loop. `max x` over integer `x ∈ [0, 5]` with
+/// `x ≤ 3.995`: the root sits at 3.995, so every MIR base row on it has `f0 = 0.995`. At the
+/// shipped limit of 0.99 neither c-MIR nor GMI derives a cut and the root stays at 3.995; with the
+/// limit at 0.999 the c-MIR round-down `x ≤ 3` closes it.
+#[test]
+fn the_cmir_f0_limit_reaches_the_root_loop() {
+    let mut b = LpBuilder::new();
+    b.sense(Sense::Maximize);
+    let x = b.add_var("x", 1.0, 0.0, 5.0);
+    b.add_constraint("r", &[(x, 1.0)], f64::NEG_INFINITY, 3.995);
+    let mut lp = b.build().unwrap();
+    lp.col_type = vec![VarType::Integer];
+    let opts = |cmir_f0_max: f64| MipOptions {
+        racers: 1,
+        root_cuts: true,
+        cmir_f0_max,
+        // Propagation and presolve would round the row to the bound `x ≤ 3` before the root LP,
+        // and the test reads what the cut loop does with `f0 = 0.995`.
+        propagation: false,
+        presolve: false,
+        ..MipOptions::default()
+    };
+    let shipped = solve_mip(&lp, &opts(0.99));
+    let raised = solve_mip(&lp, &opts(0.999));
+    for sol in [&shipped, &raised] {
+        assert_eq!(sol.status, MipStatus::Optimal);
+        assert!((sol.objective - 3.0).abs() < 1e-9);
+        assert!(
+            (sol.root_lp_bound - 3.995).abs() < 1e-9,
+            "{}",
+            sol.root_lp_bound
+        );
+    }
+    assert_eq!(shipped.root_cuts, 0, "f0 = 0.995 is past the shipped limit");
+    assert!((shipped.root_cut_bound - 3.995).abs() < 1e-9);
+    assert!(raised.root_cuts >= 1);
+    assert!(
+        (raised.root_cut_bound - 3.0).abs() < 1e-9,
+        "the raised limit's cut closes the root, got {}",
+        raised.root_cut_bound
+    );
+}
+
 /// Arm 3b: where c-MIR must fire, the root bound strictly tightens — and here all the way to the
 /// optimum, so the tree is a single node.
 #[test]
@@ -315,6 +358,7 @@ fn cmir_closes_the_even_knapsack_at_the_root() {
             // Presolve off: it tightens the knapsack's coefficients itself, and the test reads
             // what the cut loop does to the original row.
             presolve: false,
+            root_cuts: false,
             ..MipOptions::default()
         },
     );
@@ -647,7 +691,9 @@ fn the_dyadic_gmi_derivation_is_the_rational_one() {
         );
         let rational =
             BaseRow::from_combination(&lp, &rows, &lambda, &x, &s_star, &row_integral, 1e-9)
-                .and_then(|b| b.mir_cut_with_rows(&lp, Some(&rows), &params, 1.0));
+                .and_then(|b| {
+                    b.mir_cut_with_rows(&lp, Some(&rows), &params, params.gmi_band(), 1.0)
+                });
         assert_eq!(dyadic, rational, "case {case}: λ {lambda:?}");
         if dyadic.is_some() {
             cuts += 1;

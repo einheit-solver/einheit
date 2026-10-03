@@ -38,6 +38,8 @@ fn on() -> MipOptions {
         // Fix-and-propagate off: it runs first at the root and would install the knapsack's
         // incumbent before the pump, and these tests count what the pump does.
         fix_propagate: false,
+        // Root cuts off: the loop closes the knapsack's root, and the pump needs a fractional one.
+        root_cuts: false,
         ..MipOptions::default()
     }
 }
@@ -47,7 +49,14 @@ fn same_optimum_oracle_pump_never_changes_the_answer() {
     // Arm 1: ON and OFF must land on the SAME proven optimum — a heuristic incumbent may only
     // reshape the path (pruning earlier), never the reported answer.
     for lp in [knapsack(), general_integer()] {
-        let off = solve_mip(&lp, &MipOptions::default());
+        // Root cuts off in both arms, as `on` has them.
+        let off = solve_mip(
+            &lp,
+            &MipOptions {
+                root_cuts: false,
+                ..MipOptions::default()
+            },
+        );
         let on = solve_mip(&lp, &on());
         assert_eq!(off.status, MipStatus::Optimal);
         assert_eq!(on.status, MipStatus::Optimal);

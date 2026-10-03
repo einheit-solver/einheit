@@ -28,7 +28,7 @@
 use super::RowView;
 use super::dyadic::Dyadic;
 use super::mir::{
-    BaseRow, Complement, Cut, MirParams, ScreenTerm, choose_complement, screen_efficacy,
+    BaseRow, Complement, Cut, F0Band, MirParams, ScreenTerm, choose_complement, screen_efficacy,
 };
 use einheit_lp::basis::BasisColumns;
 use einheit_lp::solution::BasisStatus;
@@ -138,11 +138,11 @@ fn screen_combination(
     x_star: &[f64],
     s_star: &[f64],
     row_integral: &[bool],
-    f0_tau: f64,
+    band: F0Band,
     sc: &mut Scratch,
 ) -> Option<f64> {
     let b = combination_terms(lp, rows, lambda, x_star, s_star, row_integral, sc)?;
-    screen_efficacy(&sc.terms, b, 1.0, f0_tau)
+    screen_efficacy(&sc.terms, b, 1.0, band)
 }
 
 /// The `f64` mirror of [`BaseRow::from_combination`]: the same complementation, fixed-term
@@ -330,7 +330,7 @@ pub fn separate_gmi(
             x_star,
             &s_star,
             &row_integral,
-            params.f0_tau,
+            params.gmi_band(),
             &mut sc,
         ) && e >= min_efficacy
         {
@@ -358,7 +358,9 @@ pub fn separate_gmi(
             ),
             Derivation::Rational => {
                 BaseRow::from_combination(lp, rows, &lambda, x_star, &s_star, &row_integral, TINY)
-                    .and_then(|base| base.mir_cut_with_rows(lp, Some(rows), params, 1.0))
+                    .and_then(|base| {
+                        base.mir_cut_with_rows(lp, Some(rows), params, params.gmi_band(), 1.0)
+                    })
             }
         };
         if let Some(cut) = cut {
@@ -478,8 +480,9 @@ pub fn gmi_cut(
     // 3. The MIR function, every coefficient multiplied by D = 1 − f0.
     let floor_b = b.floor();
     let f0 = b.minus(&floor_b);
-    if f0.compare(&Dyadic::from_f64(params.f0_tau)) == Ordering::Less
-        || f0.compare(&Dyadic::from_f64(1.0 - params.f0_tau)) == Ordering::Greater
+    let band = params.gmi_band();
+    if f0.compare(&Dyadic::from_f64(band.lo)) == Ordering::Less
+        || f0.compare(&Dyadic::from_f64(band.hi)) == Ordering::Greater
     {
         return None;
     }

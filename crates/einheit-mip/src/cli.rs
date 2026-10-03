@@ -41,6 +41,7 @@
 //! stats.root_cuts=3         # --stats: cuts in the frozen pool (rows added to the model)
 //! stats.root_cuts_gmi=1     # --stats: of those, GMI cuts (the rest are c-MIR)
 //! stats.root_cuts_agg=0     # --stats: of those, c-MIR cuts over aggregated rows
+//! stats.cmir_f0_max=0.999   # --stats: the largest f0 a c-MIR cut may have (--cmir-f0-max)
 //! stats.root_cut_nnz=2      # --stats: nonzeros of those cuts
 //! stats.root_cut_secs=0.001 # --stats: wall seconds of the root cut loop
 //! stats.root_cut_stop=tailoff # --stats: why the loop ended (nocut|tailoff|rounds|time|poolfull|
@@ -56,7 +57,7 @@
 //! ```
 //!
 //! Usage: `einheit-mip <instance.mps|instance.lp> [--time-limit SECS] [--node-limit N]
-//! [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--fix-propagate on|off] [--fixprop-flips N] [--fixprop-backtrack on|off] [--root-cuts] [--cut-aggregation on|off] [--node-handle on|off]
+//! [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--fix-propagate on|off] [--fixprop-flips N] [--fixprop-backtrack on|off] [--root-cuts [on|off]] [--cut-aggregation on|off] [--cmir-f0-max F] [--node-handle on|off]
 //! [--propagation on|off] [--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet]
 //! [--sb-budget QUOT] [--sb-chain on|off] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] [--presolve on|off|default] [--parity on|off] [--probing on|off] [--probing-passes P] [--probing-side-passes S] [--probing-stall K]
 //! [--output silent|familiar|fancy]`.
@@ -114,15 +115,25 @@
 //!   backtracking); `stats.fixprop_backtracks` counts them.
 //! - `--fixprop-flips N`: each fix-and-propagate walk's budget of undone contradictions, retries
 //!   and backtracks together (default 64, provisional).
-//! - `--root-cuts`: run the root separation loop before branching — single-row c-MIR cuts
-//!   (Marchand & Wolsey 2001) from the original rows and Gomory mixed-integer cuts (Gomory 1960)
-//!   from the optimal tableau, re-solved warm round by round — and solve the tree on the original
-//!   model plus the cuts it kept. Default off (lever-promotion
-//!   protocol). Every cut is derived in exact arithmetic and valid for every integer-feasible
-//!   point; incumbents are still verified on the original model. `stats.root_cut_*` report it.
+//! - `--root-cuts [on|off]`: run the root separation loop before branching — single-row c-MIR
+//!   cuts (Marchand & Wolsey 2001) from the original rows and Gomory mixed-integer cuts (Gomory
+//!   1960) from the optimal tableau, re-solved warm round by round — and solve the tree on the
+//!   original model plus the cuts it kept. Default `on` (ADR 0143, the root cut loop runs by
+//!   default); the bare flag means `on`. Every cut is derived in exact arithmetic and valid for
+//!   every integer-feasible point; incumbents are still verified on the original model.
+//!   `stats.root_cut_*` report it.
+//! - `--root-cut-rounds N`, `--root-cut-tailoff F`, `--root-cut-pool-share S`,
+//!   `--root-cut-effort LPS`, `--root-cut-floor SECS`, `--root-cut-time-share F`: the root cut
+//!   loop's stop rules — its round cap, its tail-off, the pool's nonzero budget as a share of the
+//!   model's (`inf` lifts it), and its wall budget as root-LP solve times, a floor in seconds and
+//!   a share of the time limit. The defaults are provisional; the flags exist to fit them.
 //! - `--cut-aggregation on|off`: with `--root-cuts`, also separate c-MIR cuts from aggregations
 //!   of the original rows, continuous variables complemented at their variable bounds where those
-//!   are nearer (Marchand & Wolsey 2001). Default off; `stats.root_cuts_agg` counts them.
+//!   are nearer (Marchand & Wolsey 2001). Default `on` (ADR 0143); `stats.root_cuts_agg` counts
+//!   them.
+//! - `--cmir-f0-max F`: with `--root-cuts`, the largest `f0` (the fractional part of the scaled
+//!   right-hand side) a c-MIR cut may have, in `(0.5, 1)`. Default `0.999` (ADR 0143); GMI keeps
+//!   its own window.
 //! - `--node-handle on|off`: solve each racer's node LPs on one persistent warm-start handle
 //!   (ADR 0079 (the persistent warm-start handle moves its parts through the solver, and keys the
 //!   fast path on the basis statement)) — a plunged child re-solves on its parent's
@@ -241,7 +252,9 @@ fn mps_format_from_args(args: &[String]) -> Result<mps::MpsFormat, String> {
 /// binary, `--time-limit` and `--mip-gap`. Change it and the harness's probe changes with it.
 pub const USAGE: &str = "usage: einheit-mip <instance.mps|instance.lp> [--mps-format free|fixed|auto] \
 [--time-limit SECS] [--node-limit N] [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--fix-propagate on|off] [--fixprop-flips N] [--fixprop-backtrack on|off] \
-[--root-cuts] [--cut-aggregation on|off] [--node-handle on|off] [--propagation on|off] [--reduced-cost-fixing on|off] \
+[--root-cuts [on|off]] [--root-cut-rounds N] [--root-cut-tailoff F] [--root-cut-pool-share S] \
+[--root-cut-effort LPS] [--root-cut-floor SECS] [--root-cut-time-share F] \
+[--cut-aggregation on|off] [--cmir-f0-max F] [--node-handle on|off] [--propagation on|off] [--reduced-cost-fixing on|off] \
 [--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet] [--sb-budget QUOT] [--sb-chain on|off] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] \
 [--presolve on|off|default] [--parity on|off] [--probing on|off] [--probing-passes P] [--probing-side-passes S] [--probing-stall K] [--output silent|familiar|fancy]";
 
@@ -257,9 +270,16 @@ pub const VALUE_FLAGS: &[&str] = &[
     "--brancher",
     "--pseudocost-table",
     "--sb-budget",
+    "--root-cut-rounds",
+    "--root-cut-tailoff",
+    "--root-cut-pool-share",
+    "--root-cut-effort",
+    "--root-cut-floor",
+    "--root-cut-time-share",
     "--sb-chain",
     "--dse-reopt-per-row-below",
     "--cut-aggregation",
+    "--cmir-f0-max",
     "--node-handle",
     "--propagation",
     "--reduced-cost-fixing",
@@ -315,7 +335,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
     let mut sb_chain = false;
     let mut output = Output::Silent;
 
-    let mut it = args.iter();
+    let mut it = args.iter().peekable();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--time-limit" => {
@@ -391,7 +411,45 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
                     _ => return Err(format!("bad --fix-propagate {v:?} (expected on|off)")),
                 };
             }
-            "--root-cuts" => opts.root_cuts = true,
+            "--root-cuts" => {
+                // `on|off` is optional: the bare flag predates the default and still means on.
+                opts.root_cuts = match it.peek().map(|v| v.as_str()) {
+                    Some("off") => {
+                        it.next();
+                        false
+                    }
+                    Some("on") => {
+                        it.next();
+                        true
+                    }
+                    _ => true,
+                };
+            }
+            "--root-cut-rounds" => {
+                let v = it.next().ok_or("--root-cut-rounds needs a count")?;
+                opts.root_cut_stops.max_rounds = v
+                    .parse()
+                    .map_err(|_| format!("bad --root-cut-rounds {v:?}"))?;
+            }
+            flag @ ("--root-cut-tailoff"
+            | "--root-cut-pool-share"
+            | "--root-cut-effort"
+            | "--root-cut-floor"
+            | "--root-cut-time-share") => {
+                let v = it.next().ok_or(format!("{flag} needs a number"))?;
+                let x: f64 = v.parse().map_err(|_| format!("bad {flag} {v:?}"))?;
+                if x.is_nan() || x < 0.0 || (x.is_infinite() && flag != "--root-cut-pool-share") {
+                    return Err(format!("{flag} must be a number >= 0, got {v}"));
+                }
+                let s = &mut opts.root_cut_stops;
+                match flag {
+                    "--root-cut-tailoff" => s.tailoff = x,
+                    "--root-cut-pool-share" => s.pool_nnz_share = x,
+                    "--root-cut-effort" => s.effort_lps = x,
+                    "--root-cut-floor" => s.effort_floor_secs = x,
+                    _ => s.time_share = x,
+                }
+            }
             "--cut-aggregation" => {
                 let v = it
                     .next()
@@ -401,6 +459,14 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
                     "off" => false,
                     _ => return Err(format!("bad --cut-aggregation {v:?} (expected on|off)")),
                 };
+            }
+            "--cmir-f0-max" => {
+                let v = it.next().ok_or("--cmir-f0-max needs a value in (0.5, 1)")?;
+                let f: f64 = v.parse().map_err(|_| format!("bad --cmir-f0-max {v:?}"))?;
+                if !(f > 0.5 && f < 1.0) {
+                    return Err(format!("--cmir-f0-max must be in (0.5, 1), got {v}"));
+                }
+                opts.cmir_f0_max = f;
             }
             "--node-handle" => {
                 let v = it.next().ok_or("--node-handle needs a value (on|off)")?;
@@ -698,6 +764,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
         println!("stats.root_cuts={}", sol.root_cuts);
         println!("stats.root_cuts_gmi={}", sol.root_cuts_gmi);
         println!("stats.root_cuts_agg={}", sol.root_cuts_agg);
+        println!("stats.cmir_f0_max={}", opts.cmir_f0_max);
         println!("stats.root_cut_nnz={}", sol.root_cut_nnz);
         println!("stats.root_cut_secs={}", sol.root_cut_secs);
         println!("stats.root_cut_stop={}", sol.root_cut_stop);

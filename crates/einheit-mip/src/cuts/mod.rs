@@ -25,9 +25,11 @@ pub use aggregate::{Aggregator, separate_aggregated};
 pub use gmi::Derivation;
 pub use gmi::separate_gmi;
 pub use manager::{ManagerParams, select, select_indices};
-pub use mir::{BaseRow, Cut, MirParams, screen_cmir};
+pub use mir::{BaseRow, Cut, F0Band, MirParams, screen_cmir};
 pub use pool::CutPool;
-pub use root::{Family, LoopStop, POOL_NNZ_SHARE, RootCutParams, RootCutRun, root_cut_loop};
+pub use root::{
+    Family, LoopStop, POOL_NNZ_SHARE, RootCutParams, RootCutRun, RootCutStops, root_cut_loop,
+};
 
 use einheit_lp::Lp;
 
@@ -114,8 +116,15 @@ pub fn separate_cmir(
             continue;
         }
         let side = |coefs: &[f64], rhs: f64| {
-            let (delta, _) =
-                screen_cmir(lp, cols, coefs, rhs, x_star, params.f0_tau, min_efficacy)?;
+            let (delta, _) = screen_cmir(
+                lp,
+                cols,
+                coefs,
+                rhs,
+                x_star,
+                params.cmir_band(),
+                min_efficacy,
+            )?;
             BaseRow::from_le_row(lp, cols, coefs, rhs, x_star)?.mir_cut_scaled(lp, params, delta)
         };
         if lp.row_upper[i].is_finite()

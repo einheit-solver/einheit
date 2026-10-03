@@ -34,6 +34,18 @@ fn knapsack() -> Lp {
     lp
 }
 
+/// max x + y  s.t.  x + y ≤ 1,  x, y binary — the root LP's optimum is already integral.
+fn integral_root() -> Lp {
+    let mut b = LpBuilder::new();
+    b.sense(Sense::Maximize);
+    let x = b.add_var("x", 1.0, 0.0, 1.0);
+    let y = b.add_var("y", 1.0, 0.0, 1.0);
+    b.add_constraint("one", &[(x, 1.0), (y, 1.0)], f64::NEG_INFINITY, 1.0);
+    let mut lp = b.build().unwrap();
+    lp.col_type = vec![VarType::Binary; 2];
+    lp
+}
+
 /// A market-split style equality knapsack: many nodes, no early incumbent. Deterministic.
 fn hard(n: usize) -> Lp {
     let mut b = LpBuilder::new();
@@ -73,6 +85,27 @@ impl Observer for Journal {
     fn on_search_end(&self, _: &SearchEvent) {
         self.0.lock().unwrap().push("end".into());
     }
+}
+
+/// The root event comes first even when the root LP's point is integral and becomes the
+/// incumbent at once: the hook order is root, then incumbents, then the end.
+#[test]
+fn an_integral_root_reports_the_root_before_its_incumbent() {
+    let journal = Arc::new(Journal::default());
+    // Presolve and root cuts off: the root LP itself must be the integral point, with nothing
+    // solved before it.
+    let mut opts = MipOptions {
+        racers: 1,
+        presolve: false,
+        root_cuts: false,
+        ..MipOptions::default()
+    };
+    opts.callbacks.add_observer(journal.clone());
+    let got = solve_mip(&integral_root(), &opts);
+    assert_eq!(got.status, MipStatus::Optimal);
+    assert_eq!(got.nodes, 1);
+    let events = journal.0.lock().unwrap().clone();
+    assert_eq!(events, ["root", "incumbent", "end"], "{events:?}");
 }
 
 #[test]
@@ -170,9 +203,11 @@ fn a_heuristic_proposal_is_verified_before_it_counts() {
     // (0, 1) is feasible with objective 2; the optimum 3 still wins the search.
     // Fix-and-propagate off: it runs before plugin heuristics and would install the incumbent
     // first, and this test counts what the plugin's proposal does.
+    // Root cuts off: the loop closes the knapsack's root, before plugin heuristics run.
     let opts = MipOptions {
         heuristics: vec![Arc::new(Propose(vec![0.0, 1.0]))],
         fix_propagate: false,
+        root_cuts: false,
         ..MipOptions::default()
     };
     let sol = solve_mip(&lp, &opts);

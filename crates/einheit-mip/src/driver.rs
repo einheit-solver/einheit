@@ -12,7 +12,7 @@
 //! sense-branching on the hot path. Reported values are mapped back to the model's sense.
 
 use crate::brancher::{BranchDir, Brancher, Branching, MostFractional, NodeView};
-use crate::cuts::{self, RootCutParams};
+use crate::cuts::{self, RootCutParams, RootCutStops};
 use crate::dive;
 use crate::fabric::{Donated, Halt, Postsolve, Shared};
 use crate::fixprop;
@@ -613,27 +613,18 @@ fn prop_work(passes: f64, nnz: usize) -> u64 {
     ((passes * nnz as f64).ceil() as u64).max(PROP_WORK_FLOOR)
 }
 
-/// The share of the time limit the root cut loop may spend. Provisional — not fitted; the loop
-/// must leave the tree most of the budget.
-const ROOT_CUT_TIME_SHARE: f64 = 0.2;
-
-/// The root cut loop's effort budget in root-LP solve times. Provisional — not fitted; the round
-/// number is one root solve's worth per round the loop may run (its round cap is 10), so the
-/// loop's cost stays in proportion to the one LP the instance is known to cost.
-const ROOT_CUT_EFFORT_LPS: f64 = 10.0;
-
-/// The root cut loop's effort floor, seconds. Provisional — not fitted; a model whose root LP
-/// takes microseconds still gets the milliseconds one round of separation costs on a small
-/// model, and the loop never costs more than a tenth of a second there.
-const ROOT_CUT_EFFORT_FLOOR_SECS: f64 = 0.1;
-
-/// The root cut loop's wall budget: [`ROOT_CUT_EFFORT_LPS`] root-LP solve times, at least
-/// [`ROOT_CUT_EFFORT_FLOOR_SECS`], and never more than [`ROOT_CUT_TIME_SHARE`] of the time
-/// limit or what is left of it.
-fn root_cut_budget(root_lp_secs: f64, time_limit: Option<f64>, remaining: Option<f64>) -> f64 {
-    let mut budget = (ROOT_CUT_EFFORT_LPS * root_lp_secs).max(ROOT_CUT_EFFORT_FLOOR_SECS);
+/// The root cut loop's wall budget: [`RootCutStops::effort_lps`] root-LP solve times, at least
+/// [`RootCutStops::effort_floor_secs`], and never more than [`RootCutStops::time_share`] of the
+/// time limit or what is left of it.
+fn root_cut_budget(
+    stops: &RootCutStops,
+    root_lp_secs: f64,
+    time_limit: Option<f64>,
+    remaining: Option<f64>,
+) -> f64 {
+    let mut budget = (stops.effort_lps * root_lp_secs).max(stops.effort_floor_secs);
     if let Some(t) = time_limit {
-        budget = budget.min(t * ROOT_CUT_TIME_SHARE);
+        budget = budget.min(t * stops.time_share);
     }
     if let Some(r) = remaining {
         budget = budget.min(r.max(0.0));
@@ -1143,16 +1134,19 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 if self.opts.reduced_cost_fixing {
                     self.certify_root(&root);
                 }
+                // The root event goes out before the root's point is processed: an integral root
+                // becomes the incumbent inside `process_solved`, and the hook order is root, then
+                // incumbents, then the end.
+                if R::ACTIVE {
+                    let e = self.event();
+                    self.rep.on_root(&e);
+                }
+                if let Some(pump) = &self.shared.pump {
+                    pump.root(self.event());
+                }
                 match self.process_solved(None, 0, &[], &root, &[]) {
                     Some(stop) => stop,
                     None => {
-                        if R::ACTIVE {
-                            let e = self.event();
-                            self.rep.on_root(&e);
-                        }
-                        if let Some(pump) = &self.shared.pump {
-                            pump.root(self.event());
-                        }
                         // /: with a fractional root and NO incumbent the cutoff is
                         // +inf and nothing can prune — the root heuristics fire here, before the
                         // tree walk, each behind its own flag: the feasibility pump first (the
@@ -1242,14 +1236,22 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         root: Solution,
         root_lp_secs: f64,
     ) -> (Solution, Option<Lp>) {
-        let budget = root_cut_budget(root_lp_secs, self.opts.time_limit, self.remaining());
+        let stops = &self.opts.root_cut_stops;
+        let budget = root_cut_budget(stops, root_lp_secs, self.opts.time_limit, self.remaining());
         let deadline = Some(Instant::now() + Duration::from_secs_f64(budget));
         let run = cuts::root_cut_loop(
             model,
             &root,
             &self.lp_opts,
             &RootCutParams {
+                max_rounds: stops.max_rounds,
+                tailoff: stops.tailoff,
+                pool_nnz_share: stops.pool_nnz_share,
                 aggregation: self.opts.cut_aggregation,
+                mir: cuts::MirParams {
+                    cmir_f0_max: self.opts.cmir_f0_max,
+                    ..cuts::MirParams::default()
+                },
                 ..RootCutParams::default()
             },
             deadline,
@@ -2528,11 +2530,15 @@ mod tests {
     #[test]
     fn the_root_cut_budget_follows_the_root_lp() {
         let close = |a: f64, b: f64| (a - b).abs() < 1e-12;
-        assert!(close(root_cut_budget(0.5, None, None), 5.0));
-        assert!(close(root_cut_budget(1e-6, None, None), 0.1)); // the floor
-        assert!(close(root_cut_budget(0.5, Some(10.0), Some(9.0)), 2.0)); // a fifth of the limit
-        assert!(close(root_cut_budget(0.5, Some(100.0), Some(1.5)), 1.5)); // what is left
-        assert!(close(root_cut_budget(0.5, Some(100.0), Some(-1.0)), 0.0));
+        let s = RootCutStops::default();
+        assert!(close(root_cut_budget(&s, 0.5, None, None), 5.0));
+        assert!(close(root_cut_budget(&s, 1e-6, None, None), 0.1)); // the floor
+        assert!(close(root_cut_budget(&s, 0.5, Some(10.0), Some(9.0)), 2.0)); // a fifth of the limit
+        assert!(close(root_cut_budget(&s, 0.5, Some(100.0), Some(1.5)), 1.5)); // what is left
+        assert!(close(
+            root_cut_budget(&s, 0.5, Some(100.0), Some(-1.0)),
+            0.0
+        ));
     }
 
     #[test]

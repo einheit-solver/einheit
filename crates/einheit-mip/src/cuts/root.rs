@@ -66,6 +66,52 @@ const TAILOFF: f64 = 1e-4;
 /// at most double the matrix every node rebuilds and factorizes.
 pub const POOL_NNZ_SHARE: f64 = 1.0;
 
+/// The root cut loop's stop rules as the search applies them: the loop's own round cap, tail-off
+/// and pool budget ([`RootCutParams`]), and the wall budget the driver derives from the root LP's
+/// solve time. The defaults are provisional values, not fitted ones.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RootCutStops {
+    /// Stop after this many rounds that added cuts.
+    pub max_rounds: u32,
+    /// Stop once a round raises the root bound by less than this, relative to `max(1, |bound|)`.
+    pub tailoff: f64,
+    /// The pool's nonzero budget as a share of the model's nonzeros; `f64::INFINITY` lifts it.
+    pub pool_nnz_share: f64,
+    /// The loop's wall budget in root-LP solve times.
+    pub effort_lps: f64,
+    /// The least wall budget, seconds.
+    pub effort_floor_secs: f64,
+    /// The most of the time limit the loop may spend.
+    pub time_share: f64,
+}
+
+impl Default for RootCutStops {
+    fn default() -> Self {
+        RootCutStops {
+            max_rounds: MAX_ROUNDS,
+            tailoff: TAILOFF,
+            pool_nnz_share: POOL_NNZ_SHARE,
+            effort_lps: EFFORT_LPS,
+            effort_floor_secs: EFFORT_FLOOR_SECS,
+            time_share: TIME_SHARE,
+        }
+    }
+}
+
+/// The loop's wall budget in root-LP solve times. Provisional — not fitted; the round number is
+/// one root solve's worth per round the loop may run (its round cap is 10), so the loop's cost
+/// stays in proportion to the one LP the instance is known to cost.
+const EFFORT_LPS: f64 = 10.0;
+
+/// The loop's least wall budget, seconds. Provisional — not fitted; a model whose root LP takes
+/// microseconds still gets the milliseconds one round of separation costs on a small model, and
+/// the loop never costs more than a tenth of a second there.
+const EFFORT_FLOOR_SECS: f64 = 0.1;
+
+/// The most of the time limit the loop may spend. Provisional — not fitted; the loop must leave
+/// the tree most of the budget.
+const TIME_SHARE: f64 = 0.2;
+
 /// Why the loop ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoopStop {

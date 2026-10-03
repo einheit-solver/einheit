@@ -76,6 +76,8 @@ fn opts(racers: usize) -> MipOptions {
         propagation: false,
         // Presolve off: it reduces these models before branching, for the same reason.
         presolve: false,
+        // Root cuts off: the loop closes these roots before any branching, for the same reason.
+        root_cuts: false,
         ..MipOptions::default()
     }
 }

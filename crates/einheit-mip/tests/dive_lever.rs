@@ -13,6 +13,8 @@ fn dive_on() -> MipOptions {
         // Fix-and-propagate off: it runs first at the root and would install the incumbent the
         // dive is measured on.
         fix_propagate: false,
+        // Root cuts off: the loop closes the cover's root, leaving no fractional root to dive from.
+        root_cuts: false,
         ..MipOptions::default()
     }
 }
@@ -84,9 +86,11 @@ fn dive_delivers_the_first_incumbent_where_the_tree_alone_has_none() {
     // nothing ever pruned); with it, the root dive has already banked a verified integer point.
     // Fix-and-propagate off: on by default, it finds the cover's incumbent at the root, and this
     // test needs a root with none.
+    // Root cuts off too: the loop closes the cover's root to an integral point.
     let cap = MipOptions {
         node_limit: Some(1),
         fix_propagate: false,
+        root_cuts: false,
         ..MipOptions::default()
     };
     let bare = solve_mip(&cover(), &cap);
@@ -102,6 +106,7 @@ fn dive_delivers_the_first_incumbent_where_the_tree_alone_has_none() {
             dive: true,
             node_limit: Some(1),
             fix_propagate: false,
+            root_cuts: false,
             ..MipOptions::default()
         },
     );

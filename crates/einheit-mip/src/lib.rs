@@ -180,14 +180,23 @@ pub struct MipOptions {
     /// branching: separate globally valid cuts at the root point, append the selected ones, and
     /// re-solve warm, until a round adds nothing, the bound stops moving, or the round cap binds.
     /// The tree then solves the original model plus the frozen pool's rows (ADR 0056 (the node LP view is (original model + global cut pool by reference))),
-    /// while incumbents are still verified against the original model alone. Default **off**
-    /// (lever-promotion protocol: default-off until the ship-gate says otherwise).
+    /// while incumbents are still verified against the original model alone. Default **on**,
+    /// with [`cut_aggregation`](Self::cut_aggregation) and [`cmir_f0_max`](Self::cmir_f0_max)
+    /// at `0.999` (ADR 0143, the root cut loop runs by default).
     pub root_cuts: bool,
+    /// The root cut loop's stop rules ([`cuts::RootCutStops`]): its round cap, tail-off, pool
+    /// budget, and the wall budget taken from the root LP's solve time. The defaults are
+    /// provisional, not fitted.
+    pub root_cut_stops: cuts::RootCutStops,
     /// With [`root_cuts`](Self::root_cuts), also separate c-MIR cuts from **aggregations** of
     /// the original rows, continuous variables complemented at their variable bounds where those
-    /// are nearer ([`cuts::aggregate`]; Marchand & Wolsey 2001). Default **off** until the MILP
-    /// gate decides (lever-promotion protocol).
+    /// are nearer ([`cuts::aggregate`]; Marchand & Wolsey 2001). Default **on** (ADR 0143, the
+    /// root cut loop runs by default).
     pub cut_aggregation: bool,
+    /// With [`root_cuts`](Self::root_cuts), the largest `f0` a c-MIR cut may have, single-row
+    /// and aggregated ([`cuts::MirParams::cmir_f0_max`]); GMI keeps its own symmetric window.
+    /// Default `0.999` ([`cuts::MirParams`]'s); `--cmir-f0-max` sets it.
+    pub cmir_f0_max: f64,
     /// Solve each racer's node LPs on one persistent warm-start handle
     /// ([`LpReopt`](einheit_lp::LpReopt), ADR 0079 (the persistent warm-start handle moves its parts
     /// through the solver, and keys the fast path on the basis statement)): a child the racer
@@ -282,8 +291,10 @@ impl Default for MipOptions {
             fix_propagate: true,
             fixprop_flips: fixprop::MAX_FLIPS,
             fixprop_backtrack: true,
-            root_cuts: false,
-            cut_aggregation: false,
+            root_cuts: true,
+            root_cut_stops: cuts::RootCutStops::default(),
+            cut_aggregation: true,
+            cmir_f0_max: cuts::MirParams::default().cmir_f0_max,
             node_handle: true,
             propagation: true,
             reduced_cost_fixing: false,
@@ -321,7 +332,9 @@ impl std::fmt::Debug for MipOptions {
             .field("fixprop_flips", &self.fixprop_flips)
             .field("fixprop_backtrack", &self.fixprop_backtrack)
             .field("root_cuts", &self.root_cuts)
+            .field("root_cut_stops", &self.root_cut_stops)
             .field("cut_aggregation", &self.cut_aggregation)
+            .field("cmir_f0_max", &self.cmir_f0_max)
             .field("node_handle", &self.node_handle)
             .field("propagation", &self.propagation)
             .field("reduced_cost_fixing", &self.reduced_cost_fixing)
