@@ -19,7 +19,7 @@
 //! stats.unresolved_nodes=0  # --stats: nodes left unverifiable after a cold re-solve (no proof)
 //! stats.sb_probes=0         # --stats: child LPs strong branching solved (0 unless reliability)
 //! stats.sb_iters=0          # --stats: their simplex iterations (also in stats.lp_iters)
-//! stats.pseudocost_table=racer # --stats: racer (one table per racer) or fleet (one shared)
+//! stats.pseudocost_table=fleet # --stats: fleet (one shared table) or racer (one per racer)
 //! stats.sb_budget=off       # --stats: the strong-branching budget quotient, off without one
 //! stats.sb_budget_skips=0   # --stats: unreliable candidates the budget left unevaluated
 //! stats.racers=1            # --stats: racers that ran
@@ -88,10 +88,10 @@
 //!   ranks candidates by the product rule, with no strong branching. `most-fractional` is the
 //!   stateless baseline arm.
 //! - `--pseudocost-table racer|fleet`: where the pseudocost and reliability rules keep their
-//!   statistics. `racer` (the default) gives each racer its own table. `fleet` gives the search
-//!   one table that every racer reads and writes, so one racer's observations and strong
-//!   branching are every racer's (`stats.pseudocost_table` reports it). With one racer the two
-//!   walk the same tree.
+//!   statistics. `fleet` (the default, ADR 0145, the CLI shares one pseudocost table across the
+//!   racers) gives the search one table that every racer reads and writes, so one racer's
+//!   observations and strong branching are every racer's. `racer` gives each racer its own table
+//!   (`stats.pseudocost_table` reports which). With one racer the two walk the same tree.
 //! - `--sb-budget QUOT`: with `--brancher reliability`, bound strong branching below the root to
 //!   `QUOT` simplex iterations per iteration of the racer's other LPs, the root's included. Once
 //!   the budget is spent, unreliable candidates keep their pseudocost scores until the racer's LP
@@ -333,7 +333,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
     let mut stats = false;
     let mut solution = false;
     let mut rule = Rule::Reliability;
-    let mut fleet = false;
+    let mut fleet = true;
     let mut sb_budget: Option<f64> = None;
     let mut sb_chain = false;
     let mut output = Output::Silent;
