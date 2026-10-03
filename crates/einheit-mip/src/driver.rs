@@ -11,16 +11,17 @@
 //! `key(v) = v` for a `Minimize` model, `key(v) = -v` for `Maximize` — one comparator, no
 //! sense-branching on the hot path. Reported values are mapped back to the model's sense.
 
-use crate::brancher::{BranchDir, Brancher, Branching, MostFractional, NodeView};
+use crate::brancher::{BranchDir, Brancher, Branching, MostFractional, NodeView, Pseudocost};
 use crate::cuts::{self, RootCutParams, RootCutStops};
 use crate::dive;
-use crate::fabric::{Donated, Halt, Postsolve, RacedProbe, Shared};
+use crate::fabric::{Donated, Halt, HeurJob, Postsolve, RacedProbe, Shared};
 use crate::fixprop;
 use crate::fp;
 use crate::incumbent::{self, Incumbent};
 use crate::indicator::{self, MipModel, Sides};
 use crate::memory::{MemoryWatch, Pressure};
 use crate::parity::{self, ParityOutcome, ParityReport};
+use crate::plugin::Placement;
 use crate::probing::{self, ProbeBudget, ProbeReport};
 use crate::propagate::{Infeasible, NodeBox, Propagator, RowView, Tolerances};
 use crate::prune::PruneRule;
@@ -28,6 +29,7 @@ use crate::pump::EventPump;
 use crate::redcost::Certificate;
 use crate::reporter::{Reporter, SearchEvent, Silent};
 use crate::restart;
+use crate::submip;
 use crate::tree::{Basis, BranchStep, NodeId, PackedBasis, Tree};
 use crate::{MipOptions, MipSolution, MipStatus};
 use einheit_lp::presolve::{DefaultPresolve, PresolveStatus, Presolver};
@@ -574,7 +576,7 @@ fn race_shared<Br: Brancher, R: Reporter>(
     // Each helper racer gets its own copy of the brancher; a rule that cannot be copied races
     // alone.
     let mut racers = opts.racers.max(1);
-    let forks: Vec<Box<dyn Brancher + Send>> = if racers > 1 {
+    let mut forks: Vec<Box<dyn Brancher + Send>> = if racers > 1 {
         (1..racers)
             .map(|_| brancher.fork())
             .collect::<Option<Vec<_>>>()
@@ -586,16 +588,25 @@ fn race_shared<Br: Brancher, R: Reporter>(
     } else {
         Vec::new()
     };
+    // The heuristics queue's worker takes the last racer's thread: it runs beside the racers
+    // and never searches the tree.
+    let worker = if opts.heur_queue && racers > 1 {
+        racers -= 1;
+        forks.pop()
+    } else {
+        None
+    };
     let shared = Shared::new_at(orig, post, opts, dir, racers, memory, start);
     let shared = match sides {
         Some(sides) => shared.with_indicators(sides),
         None => shared,
     }
-    .with_restart(allow_restart);
+    .with_restart(allow_restart)
+    .with_heur_queue(worker.is_some());
     if let Some(inc) = seed {
         shared.offer(inc, false);
     }
-    let outcomes = if forks.is_empty() {
+    let outcomes = if forks.is_empty() && worker.is_none() {
         vec![Racer::new(lp, opts, &shared, 0, brancher, rep).run()]
     } else {
         // The lead racer solves the root on this thread and keeps the reporter; the helpers wait
@@ -619,12 +630,22 @@ fn race_shared<Br: Brancher, R: Reporter>(
                         .expect("spawn a racer thread")
                 })
                 .collect();
+            let worker = worker.map(|b| {
+                let shared = &shared;
+                std::thread::Builder::new()
+                    .name("einheit-mip-heuristics".into())
+                    .spawn_scoped(s, move || {
+                        let mut quiet = Silent;
+                        Racer::new(lp, opts, shared, racers, b, &mut quiet).serve_heuristics()
+                    })
+                    .expect("spawn the heuristics worker")
+            });
             let lead = Racer::new(lp, opts, &shared, 0, brancher, rep).run();
             // A lead that ended the search at the root releases the waiting helpers; after a race
             // the halt is already recorded and this changes nothing.
             shared.halt(Halt::Root);
             let mut all = vec![lead];
-            all.extend(helpers.into_iter().map(|h| {
+            all.extend(helpers.into_iter().chain(worker).map(|h| {
                 h.join()
                     .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
             }));
@@ -785,6 +806,11 @@ struct RacerStats {
     fixprop_flips: u64,
     fixprop_backtracks: u64,
     fixprop_stops: [fixprop::FixPropStop; fixprop::GUIDES.len()],
+    /// The root sub-MIP: its neighbourhood, why it ended, the share it fixed, its nodes.
+    sub_mip_kind: submip::Kind,
+    sub_mip_stop: submip::Stop,
+    sub_mip_fixed_share: f64,
+    sub_mip_nodes: u64,
     /// Candidates the node LP called integral that FAILED original-model re-verification —
     /// zero on a healthy solve; a nonzero count is a correctness alarm, reported not swallowed.
     failed_verifications: u64,
@@ -795,6 +821,8 @@ struct RacerStats {
     unresolved_key: Option<f64>,
     /// Incumbents installed by a primal heuristic — the lever's non-vacuity observable.
     heur_incumbents: u64,
+    /// Points this racer took from the heuristics queue and ran heuristics from.
+    heur_jobs: u64,
     /// Feasibility-pump LP re-solves.
     fp_pumps: u64,
     /// Node LPs re-solved cold after their warm start failed numerically ([`solve_node`]).
@@ -999,6 +1027,12 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
         if o.stats.fixprop_stops[0] == fixprop::FixPropStop::NotRun {
             o.stats.fixprop_stops = h.stats.fixprop_stops;
         }
+        if o.stats.sub_mip_stop == submip::Stop::NotRun {
+            o.stats.sub_mip_kind = h.stats.sub_mip_kind;
+            o.stats.sub_mip_stop = h.stats.sub_mip_stop;
+            o.stats.sub_mip_fixed_share = h.stats.sub_mip_fixed_share;
+        }
+        o.stats.sub_mip_nodes += h.stats.sub_mip_nodes;
         o.stats.failed_verifications += h.stats.failed_verifications;
         o.stats.unresolved_nodes += h.stats.unresolved_nodes;
         o.stats.unresolved_key = match (o.stats.unresolved_key, h.stats.unresolved_key) {
@@ -1006,6 +1040,7 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
             (a, b) => a.or(b),
         };
         o.stats.heur_incumbents += h.stats.heur_incumbents;
+        o.stats.heur_jobs += h.stats.heur_jobs;
         o.stats.fp_pumps += h.stats.fp_pumps;
         o.stats.node_retries += h.stats.node_retries;
         o.stats.prop_tightenings += h.stats.prop_tightenings;
@@ -1119,6 +1154,7 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> MipSolution {
         restart_fixed: 0,
         indicator_branches: o.stats.indicator_branches,
         heur_incumbents: o.stats.heur_incumbents,
+        heur_jobs: o.stats.heur_jobs,
         fp_pumps: o.stats.fp_pumps,
         dive_solves: o.stats.dive_solves,
         fixprop_walks: o.stats.fixprop_walks,
@@ -1128,6 +1164,10 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> MipSolution {
         fixprop_backtracks: o.stats.fixprop_backtracks,
         fixprop_stop: o.stats.fixprop_stops[0].as_str(),
         fixprop_locks_stop: o.stats.fixprop_stops[1].as_str(),
+        sub_mip_kind: o.stats.sub_mip_kind.as_str(),
+        sub_mip_stop: o.stats.sub_mip_stop.as_str(),
+        sub_mip_fixed_share: o.stats.sub_mip_fixed_share,
+        sub_mip_nodes: o.stats.sub_mip_nodes,
         node_retries: o.stats.node_retries,
         unresolved_nodes: o.stats.unresolved_nodes,
         sb_probes: o.stats.sb_probes,
@@ -1203,6 +1243,10 @@ struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
     /// The model the lead restarts on and the integer columns it fixes, set when the tree walk
     /// stops for a restart ([`Stop::Restart`]).
     pending_restart: Option<(Lp, usize)>,
+    /// The root LP's row duals and point, kept by the lead when the heuristics queue defers the
+    /// root heuristics with restarts on: the restart is then decided in the tree, at each better
+    /// incumbent.
+    root_sol: Option<(Vec<f64>, Vec<f64>)>,
     root_fix_key: f64,
     /// The root box the global bounds are derived in; made at the first derivation.
     root_box: Option<NodeBox>,
@@ -1296,6 +1340,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             cert: Certificate::new(),
             root_fixes: Vec::new(),
             pending_restart: None,
+            root_sol: None,
             root_fix_key: f64::INFINITY,
             root_box: None,
             trail: Vec::new(),
@@ -1454,15 +1499,23 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                         // rounding dive if there is STILL no incumbent. Every candidate goes
                         // through the same original-model verification and only tightens the
                         // cutoff.
-                        self.maybe_fix_propagate(&root.var_status, &root.x);
-                        self.maybe_pump_root(&root.x);
-                        if self.opts.dive && !self.has_incumbent() {
-                            self.try_dive(&[], &root.var_status, &root.x);
+                        let worker = self.queues_heuristics();
+                        self.root_heuristics(&root.var_status, &root.x, worker);
+                        if worker {
+                            // The deferred heuristics run from the root's point on the worker,
+                            // and the tree starts at once.
+                            self.shared.post_root(HeurJob {
+                                basis: root.var_status.clone(),
+                                x: root.x.clone(),
+                                root: true,
+                            });
+                            if self.opts.restart {
+                                self.root_sol = Some((root.row_duals.clone(), root.x.clone()));
+                            }
                         }
-                        self.run_plugin_heuristics(&root.x);
                         self.pull_level2();
                         match self
-                            .restart_decision(&root)
+                            .restart_decision(&root.row_duals, &root.x)
                             .or_else(|| self.probe_checkpoint())
                         {
                             Some(r) => return self.restart_outcome(r),
@@ -1493,6 +1546,53 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 ..self.outcome(MipStatus::Unknown, f64::NAN)
             },
             Restart::NothingBetter => self.end_race(Stop::Proven),
+        }
+    }
+
+    /// Whether the heuristics queue runs ([`MipOptions::heur_queue`]): a worker beside the racers.
+    fn queues_heuristics(&self) -> bool {
+        self.shared.heur_queue()
+    }
+
+    /// Work the heuristics queue until the search halts: the worker's whole life. It is a racer
+    /// in name only: it holds no tree, publishes no bound and takes no donated node.
+    fn serve_heuristics(mut self) -> Outcome {
+        while let Some(job) = self.shared.wait_job() {
+            self.run_job(&job);
+        }
+        self.outcome(MipStatus::Unknown, f64::NAN)
+    }
+
+    /// The root heuristics, from the root's basis and point: fix-and-propagate, the pump, the
+    /// dive and the plugin heuristics, each behind its own flag, while no incumbent exists.
+    fn root_heuristics(&mut self, basis: &[BasisStatus], x: &[f64], worker: bool) {
+        // Inline: fix-and-propagate costs milliseconds and its point often closes the search.
+        self.maybe_fix_propagate(basis, x);
+        self.run_plugin_heuristics(x, Placement::Inline);
+        if !worker {
+            self.deferred_heuristics(basis, x);
+        }
+    }
+
+    /// The heuristics a worker takes when there is one ([`Placement::Defer`]): the pump, the dive,
+    /// the deferred plugin heuristics and the sub-MIP, from the root's basis and point.
+    fn deferred_heuristics(&mut self, basis: &[BasisStatus], x: &[f64]) {
+        self.maybe_pump_root(x);
+        if self.opts.dive && !self.has_incumbent() {
+            self.try_dive(&[], basis, x);
+        }
+        self.run_plugin_heuristics(x, Placement::Defer);
+        self.maybe_sub_mip(x);
+    }
+
+    /// Run heuristics from a point the queue's worker took: the deferred root heuristics from the
+    /// root's, the sub-MIP from any other.
+    fn run_job(&mut self, job: &HeurJob) {
+        self.stats.heur_jobs += 1;
+        if job.root {
+            self.deferred_heuristics(&job.basis, &job.x);
+        } else {
+            self.maybe_sub_mip(&job.x);
         }
     }
 
@@ -1659,7 +1759,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     /// when they fix at least the option's share of the free integer columns;
     /// `Some(Restart::NothingBetter)` says the bounds hold no point at all, so the incumbent is
     /// optimal. `None` searches on.
-    fn restart_decision(&mut self, root: &Solution) -> Option<Restart> {
+    fn restart_decision(&mut self, root_duals: &[f64], root_x: &[f64]) -> Option<Restart> {
         if !self.opts.restart || !self.shared.restart_allowed() || self.shared.halted() {
             return None;
         }
@@ -1673,8 +1773,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         if !cert.certify(
             relax,
             self.dir,
-            &root.row_duals,
-            &root.x,
+            root_duals,
+            root_x,
             &relax.col_lower,
             &relax.col_upper,
             self.lp_opts.optimality_tol,
@@ -1763,8 +1863,11 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
 
     /// The plugin heuristics of [`MipOptions::heuristics`], once, while no incumbent exists. Each
     /// proposal is verified on the original model before it is offered, as a leaf's is.
-    fn run_plugin_heuristics(&mut self, root_x: &[f64]) {
+    fn run_plugin_heuristics(&mut self, root_x: &[f64], placement: Placement) {
         for h in &self.opts.heuristics {
+            if h.placement() != placement {
+                continue;
+            }
             if self.has_incumbent() {
                 return;
             }
@@ -1816,6 +1919,75 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         {
             self.stats.heur_incumbents += 1;
             self.stats.fixprop_found += 1;
+        }
+    }
+
+    /// The root sub-MIP ([`MipOptions::sub_mip`]): over the RINS neighbourhood of the incumbent
+    /// the root heuristics installed, or over the RENS neighbourhood of the root LP point when they
+    /// found none, solved under a node and time budget. The helpers wait for the root's first
+    /// donation, so the sub-MIP races every racer. Its point is verified on the searched model and
+    /// offered like any leaf's.
+    fn maybe_sub_mip(&mut self, root_x: &[f64]) {
+        // The heuristics queue's worker runs the sub-MIP from every point it takes.
+        let on_worker = self.queues_heuristics() && self.me == self.shared.racers();
+        if !self.opts.sub_mip && !on_worker {
+            return;
+        }
+        let model = self.relax();
+        let int_tol = self.opts.int_tol;
+        let nb = match self.shared.search_point() {
+            Some(point) => {
+                self.stats.sub_mip_kind = submip::Kind::Rins;
+                let improve = submip::improvement(model, &point, int_tol);
+                submip::rins(model, root_x, &point, int_tol, improve)
+            }
+            None => {
+                self.stats.sub_mip_kind = submip::Kind::Rens;
+                submip::rens(model, root_x, int_tol)
+            }
+        };
+        self.stats.sub_mip_fixed_share = nb.fixed_share();
+        if nb.fixed_share() < submip::MIN_FIXED_SHARE {
+            self.stats.sub_mip_stop = submip::Stop::FewFixings;
+            return;
+        }
+        let budget = submip::time_budget(self.remaining());
+        if budget < submip::MIN_TIME {
+            self.stats.sub_mip_stop = submip::Stop::Time;
+            return;
+        }
+        // The neighbourhood's search presolves it: with most integer columns fixed, presolve
+        // removes them and what their rows imply, and the search runs on what is left. It runs
+        // the parent's probing and root cut loop as the parent has them set: a neighbourhood is a
+        // smaller MIP, and the same machinery that tightens the parent's root tightens its root.
+        // It does not nest: the sub-MIP runs no sub-MIP of its own.
+        let sub_opts = MipOptions {
+            time_limit: Some(budget),
+            node_limit: Some(submip::NODE_BUDGET),
+            // On the worker the sub-MIP runs on the worker's own thread.
+            racers: if on_worker { 1 } else { self.shared.racers() },
+            sub_mip: false,
+            heur_queue: false,
+            presolve: true,
+            heuristics: Vec::new(),
+            level2: None,
+            callbacks: einheit_lp::Callbacks::new(),
+            ..self.opts.clone()
+        };
+        let sol = solve_mip_with(&nb.sub, &sub_opts, Pseudocost::default());
+        self.stats.sub_mip_nodes += sol.nodes;
+        if !sol.objective.is_finite() || sol.x.len() != self.lp.num_cols() {
+            self.stats.sub_mip_stop = submip::Stop::NoPoint;
+            return;
+        }
+        match incumbent::verify(self.lp, &sol.x, int_tol, self.opts.feas_tol) {
+            Some(inc) => {
+                if self.offer_incumbent(inc) {
+                    self.stats.heur_incumbents += 1;
+                }
+                self.stats.sub_mip_stop = submip::Stop::Found;
+            }
+            None => self.stats.sub_mip_stop = submip::Stop::VerifyFailed,
         }
     }
 
@@ -1878,9 +2050,21 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 None => {}
             }
             // Another racer's incumbent (this racer's own already moved the cutoff).
-            if self.sync_cutoff() && R::ACTIVE {
+            let improved = self.sync_cutoff();
+            if improved && R::ACTIVE {
                 let e = self.event();
                 self.rep.on_incumbent(&e);
+            }
+            // With the root heuristics deferred, the restart is decided at each better incumbent.
+            if improved && let Some((duals, x)) = self.root_sol.take() {
+                match self.restart_decision(&duals, &x) {
+                    Some(Restart::On(model, fixed)) => {
+                        self.pending_restart = Some((*model, fixed));
+                        return Stop::Restart;
+                    }
+                    Some(Restart::NothingBetter) => return Stop::Proven,
+                    None => self.root_sol = Some((duals, x)),
+                }
             }
             if racing {
                 self.shared
@@ -2339,6 +2523,13 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             (branching, _) => branching,
         };
         let learn = !matches!(branching, Branching::Indicator { .. });
+        if matches!(branching, Branching::On { .. }) && self.queues_heuristics() {
+            self.shared.try_post(|| HeurJob {
+                basis: Vec::new(),
+                x: sol.x.clone(),
+                root: false,
+            });
+        }
         let (col, val, keep) = match branching {
             Branching::On { col, val } => (col, val, None),
             Branching::OneSide { col, val, keep } => (col, val, Some(keep)),
@@ -2505,10 +2696,14 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     /// presolved search the candidate is first carried to the original model
     /// ([`Shared::to_original`]); `false` when that fails and the candidate was rejected.
     fn offer_incumbent(&mut self, inc: Incumbent) -> bool {
+        let point = (self.opts.sub_mip || self.queues_heuristics()).then(|| inc.x.clone());
         let Some(inc) = self.shared.to_original(inc) else {
             return false;
         };
         if self.shared.offer(inc, true) {
+            if let Some(point) = point {
+                self.shared.set_search_point(point);
+            }
             self.on_installed();
         }
         true

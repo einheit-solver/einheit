@@ -278,6 +278,54 @@ fn the_search_with_probing_racing_the_root_proves_the_enumerated_optimum() {
     }
 }
 
+/// The heuristics queue ([`MipOptions::heur_queue`]) proves the enumerated optimum (or
+/// infeasibility) on 200 random pure-integer models, with two racers (one searches, one works the
+/// queue) and four, with presolve and restarts on and off: deferring the root heuristics and
+/// diving from promoted nodes may not change an answer, and a restart decided in the tree keeps
+/// it.
+#[test]
+fn the_search_with_the_heuristics_queue_proves_the_enumerated_optimum() {
+    let mut rng = Lcg(2810);
+    let mut jobs = 0u64;
+    for model in 0..200 {
+        let n = rng.int(3, 7) as usize;
+        let m = rng.int(2, 5) as usize;
+        let lp = integer_mip(&mut rng, n, m);
+        let want = enumerated_optimum(&lp);
+        for (racers, presolve, restart) in [(2, true, false), (4, true, true), (4, false, true)] {
+            let got = solve_mip_with(
+                &lp,
+                &MipOptions {
+                    racers,
+                    presolve,
+                    restart,
+                    heur_queue: true,
+                    restart_share: 1e-9,
+                    node_limit: Some(50_000),
+                    ..MipOptions::default()
+                },
+                Pseudocost::default(),
+            );
+            let what =
+                format!("model {model}, {racers} racers, presolve {presolve}, restart {restart}");
+            match want {
+                None => assert_eq!(got.status, MipStatus::Infeasible, "{what}"),
+                Some(z) => {
+                    assert_eq!(got.status, MipStatus::Optimal, "{what}");
+                    assert!(
+                        (got.objective - z).abs() <= 1e-6 * z.abs().max(1.0),
+                        "{what}: {} against the enumerated {z}",
+                        got.objective
+                    );
+                }
+            }
+            jobs += got.heur_jobs;
+        }
+    }
+    eprintln!("{jobs} heuristic jobs");
+    assert!(jobs > 0, "the worker never took a point");
+}
+
 /// A knapsack's optimum by dynamic programming over the integer capacity: its value and a point.
 fn knapsack_optimum(lp: &Lp) -> (f64, Vec<f64>) {
     let n = lp.num_cols();

@@ -27,7 +27,7 @@
 //!   and the flag that, once memory is tight, stops newly stored children from carrying a basis.
 
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use einheit_lp::Lp;
@@ -182,6 +182,26 @@ pub(crate) struct Shared<'a> {
     /// The bounds probing established, once the lead has made them global: every node applies
     /// them to its box, as it does the root's reduced-cost bounds.
     probe_bounds: OnceLock<Vec<(usize, f64, f64)>>,
+    /// The heuristics queue ([`MipOptions::heur_queue`]): one point waiting for the worker.
+    heur_job: Mutex<Option<HeurJob>>,
+    /// Whether `heur_job` holds a point, read without the lock.
+    heur_posted: AtomicBool,
+    /// Wakes the heuristics worker when a point is posted.
+    heur_ready: Condvar,
+    /// Whether a heuristics worker runs beside the racers ([`MipOptions::heur_queue`]).
+    heur_queue: bool,
+    /// The incumbent's point in the searched model's space, kept when a sub-MIP may centre a
+    /// neighbourhood on it ([`MipOptions::sub_mip`], [`MipOptions::heur_queue`]).
+    search_point: Mutex<Option<Arc<Vec<f64>>>>,
+}
+
+/// A point promoted for heuristics ([`MipOptions::heur_queue`]): a node LP's optimal point, and
+/// for the root its basis too. The root's point runs the deferred root heuristics; any other runs
+/// the sub-MIP.
+pub(crate) struct HeurJob {
+    pub(crate) basis: Vec<BasisStatus>,
+    pub(crate) x: Vec<f64>,
+    pub(crate) root: bool,
 }
 
 /// What probing that raced the root left: the bounds it established on the searched model, or
@@ -257,7 +277,40 @@ impl<'a> Shared<'a> {
             probe: OnceLock::new(),
             probe_taken: AtomicBool::new(false),
             probe_bounds: OnceLock::new(),
+            heur_job: Mutex::new(None),
+            heur_posted: AtomicBool::new(false),
+            heur_ready: Condvar::new(),
+            heur_queue: false,
+            search_point: Mutex::new(None),
         }
+    }
+
+    /// Keep the installed incumbent's point in the searched model's space.
+    pub(crate) fn set_search_point(&self, x: Vec<f64>) {
+        *self
+            .search_point
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(x));
+    }
+
+    /// The installed incumbent's point in the searched model's space, when it is kept.
+    pub(crate) fn search_point(&self) -> Option<Arc<Vec<f64>>> {
+        self.search_point
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The same state for a search with a heuristics worker beside its racers, when `on`.
+    pub(crate) fn with_heur_queue(mut self, on: bool) -> Self {
+        self.heur_queue = on;
+        self
+    }
+
+    /// Whether a heuristics worker runs beside the racers.
+    #[inline]
+    pub(crate) fn heur_queue(&self) -> bool {
+        self.heur_queue
     }
 
     /// The same state for a search whose root may ask for a restart, when `on`.
@@ -293,6 +346,53 @@ impl<'a> Shared<'a> {
     /// Make probing's bounds global: every node applies them from now on.
     pub(crate) fn set_probe_bounds(&self, bounds: Vec<(usize, f64, f64)>) {
         let _ = self.probe_bounds.set(bounds);
+    }
+
+    /// Promote the root's point for heuristics. The queue is empty when the lead does, so the root
+    /// is never dropped.
+    pub(crate) fn post_root(&self, job: HeurJob) {
+        *self.heur_job.lock().unwrap_or_else(PoisonError::into_inner) = Some(job);
+        self.heur_posted.store(true, Ordering::Release);
+        self.heur_ready.notify_one();
+    }
+
+    /// Promote a point for heuristics when the queue is empty and its lock free; `make` builds
+    /// the point only then. A racer never waits here: `false` drops the point.
+    pub(crate) fn try_post(&self, make: impl FnOnce() -> HeurJob) -> bool {
+        if self.heur_posted.load(Ordering::Acquire) {
+            return false;
+        }
+        let Ok(mut slot) = self.heur_job.try_lock() else {
+            return false;
+        };
+        if slot.is_some() {
+            return false;
+        }
+        *slot = Some(make());
+        self.heur_posted.store(true, Ordering::Release);
+        drop(slot);
+        self.heur_ready.notify_one();
+        true
+    }
+
+    /// The heuristics worker's next point: it waits until one is posted, and `None` once the
+    /// search has halted. Only the worker waits here; a racer never does.
+    pub(crate) fn wait_job(&self) -> Option<HeurJob> {
+        let mut slot = self.heur_job.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if self.halted() {
+                return None;
+            }
+            if let Some(job) = slot.take() {
+                self.heur_posted.store(false, Ordering::Release);
+                return Some(job);
+            }
+            slot = self
+                .heur_ready
+                .wait_timeout(slot, IDLE_POLL)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
     }
 
     /// The global bounds probing established, once the lead made them so.

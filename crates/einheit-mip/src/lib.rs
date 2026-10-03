@@ -45,6 +45,7 @@ mod pump;
 pub mod redcost;
 pub mod reporter;
 pub mod restart;
+pub mod submip;
 pub mod tree;
 
 pub use brancher::{
@@ -169,6 +170,14 @@ pub struct MipOptions {
     /// like any other. Default **on** (ADR 0138, the MILP ladder's Tempo gate); `false`
     /// (`--fix-propagate off`) skips it.
     pub fix_propagate: bool,
+    /// Run a **sub-MIP at the root** ([`submip`]) after the root heuristics, over a neighbourhood
+    /// of the root LP point: RINS around their incumbent when they found one (fix the integer
+    /// columns where it agrees with the LP point, require an improvement), RENS otherwise (fix the
+    /// integral LP values, box the rest to their roundings). The sub-model is solved as a MIP
+    /// under a node and time budget, racing every racer, with presolve on and the parent's probing
+    /// and root cut loop; its point is verified like any other.
+    /// Default **off** until the MILP gate decides (lever-promotion protocol).
+    pub sub_mip: bool,
     /// Fix-and-propagate's budget per walk of undone contradictions, retries and backtracks
     /// together ([`fixprop::MAX_FLIPS`] by default, provisional and not fitted).
     pub fixprop_flips: usize,
@@ -283,6 +292,16 @@ pub struct MipOptions {
     /// need it one racer while it runs. With one racer it probes before the search, as
     /// [`probing`](Self::probing) does. Default **off** until the MILP gate decides.
     pub probing_race: bool,
+    /// **The heuristics queue**: costly primal heuristics stop blocking the race. Each heuristic
+    /// has a placement ([`plugin::Placement`]). The inline ones (fix-and-propagate, and plugin
+    /// heuristics by default) run on the lead after the root's cut loop, as without the queue.
+    /// The deferred ones (the pump, the dive, the sub-MIP) run on a worker beside the racers, on
+    /// the last racer's thread: the lead promotes the root's point and starts the tree. Racers
+    /// promote the node they just solved when the queue is empty, so promotion never waits and the
+    /// worker paces it, and the worker runs the sub-MIP from each such point. Points the worker
+    /// finds reach the racers as incumbents, which they pull. With one racer there is no worker,
+    /// and every heuristic runs inline. Default **off** until the MILP gate decides.
+    pub heur_queue: bool,
     /// On a model with indicators ([`solve_model`]), couple each indicator side's slack to its
     /// binary: the row `s ≤ M·(1 − z)` (or `s ≤ M·z` for a side active at 0), with `M` the side's
     /// largest violation over the bounds the model's rows imply (its bounds tightened by
@@ -320,6 +339,7 @@ impl Default for MipOptions {
             feas_tol: 1e-6,
             dive: false,
             fix_propagate: true,
+            sub_mip: false,
             fixprop_flips: fixprop::MAX_FLIPS,
             fixprop_backtrack: true,
             root_cuts: true,
@@ -345,6 +365,7 @@ impl Default for MipOptions {
             probing: false,
             probing_budget: probing::ProbeBudget::default(),
             probing_race: false,
+            heur_queue: false,
             indicator_coupling: false,
             indicator_cuts: false,
             racers: cores::physical_cores(),
@@ -365,6 +386,7 @@ impl std::fmt::Debug for MipOptions {
             .field("feas_tol", &self.feas_tol)
             .field("dive", &self.dive)
             .field("fix_propagate", &self.fix_propagate)
+            .field("sub_mip", &self.sub_mip)
             .field("fixprop_flips", &self.fixprop_flips)
             .field("fixprop_backtrack", &self.fixprop_backtrack)
             .field("root_cuts", &self.root_cuts)
@@ -386,6 +408,7 @@ impl std::fmt::Debug for MipOptions {
             .field("probing", &self.probing)
             .field("probing_budget", &self.probing_budget)
             .field("probing_race", &self.probing_race)
+            .field("heur_queue", &self.heur_queue)
             .field("racers", &self.racers)
             .finish()
     }
@@ -460,6 +483,9 @@ pub struct MipSolution {
     /// Incumbents installed by a primal **heuristic** (the feasibility pump today) rather than a
     /// node LP — the non-vacuity observable for; `0` on a heuristics-off run.
     pub heur_incumbents: u64,
+    /// Points the heuristics queue's worker took and ran heuristics from
+    /// ([`MipOptions::heur_queue`]); `0` without the queue.
+    pub heur_jobs: u64,
     /// Pump LP re-solves the feasibility pump performed (diagnostic; `0` when off).
     pub fp_pumps: u64,
     /// LP reoptimizations spent by the rounding dive; `0` when the dive is off (or never
@@ -483,6 +509,14 @@ pub struct MipSolution {
     /// Why the walk along the rows' locks ended, the same tokens; `not-run` when the first walk
     /// found a point.
     pub fixprop_locks_stop: &'static str,
+    /// The root sub-MIP's neighbourhood ([`MipOptions::sub_mip`]): `rins`, `rens`, or `none`.
+    pub sub_mip_kind: &'static str,
+    /// Why it ended (`not-run`, `few-fixings`, `time`, `no-point`, `verify-failed`, `found`).
+    pub sub_mip_stop: &'static str,
+    /// The share of the integer columns its neighbourhood fixed; `0` when it did not run.
+    pub sub_mip_fixed_share: f64,
+    /// Nodes the sub-MIP searched.
+    pub sub_mip_nodes: u64,
     /// Node LPs re-solved cold because their warm start failed numerically (a singular basis, or
     /// a point the final audit rejected) — [`driver::solve_node`]. Zero on a healthy solve.
     pub node_retries: u64,

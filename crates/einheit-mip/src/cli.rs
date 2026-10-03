@@ -35,6 +35,7 @@
 //! stats.rcf_tightenings=0   # --stats: bounds node LPs' reduced costs tightened, over all nodes
 //! stats.rcf_prunes=0        # --stats: nodes reduced-cost fixing closed
 //! stats.rcf_refusals=0      # --stats: LP solutions whose duals could not bound their box
+//! stats.heur_jobs=0         # --stats: points the heuristics queue's worker took
 //! stats.restarts=0          # --stats: times the search restarted from its root
 //! stats.restart_fixed=0     # --stats: integer columns the restarts' root fixings fixed
 //! stats.root_lp_bound=-9.5  # --stats: root LP objective before any cut (NaN: root not optimal)
@@ -59,8 +60,8 @@
 //! ```
 //!
 //! Usage: `einheit-mip <instance.mps|instance.lp> [--time-limit SECS] [--node-limit N]
-//! [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--fix-propagate on|off] [--fixprop-flips N] [--fixprop-backtrack on|off] [--root-cuts [on|off]] [--cut-aggregation on|off] [--cmir-f0-max F] [--node-handle on|off]
-//! [--propagation on|off] [--reduced-cost-fixing on|off] [--restart on|off] [--restart-share F]
+//! [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--fix-propagate on|off] [--sub-mip on|off] [--fixprop-flips N] [--fixprop-backtrack on|off] [--root-cuts [on|off]] [--cut-aggregation on|off] [--cmir-f0-max F] [--node-handle on|off]
+//! [--propagation on|off] [--reduced-cost-fixing on|off] [--restart on|off] [--restart-share F] [--heur-queue on|off]
 //! [--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet]
 //! [--sb-budget QUOT] [--sb-chain on|off] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] [--presolve on|off|default] [--parity on|off] [--probing on|off|race] [--probing-passes P] [--probing-side-passes S] [--probing-stall K]
 //! [--output silent|familiar|fancy]`.
@@ -112,6 +113,10 @@
 //!   continuous columns ([`crate::fixprop`]); when that finds no point, walk again with the most
 //!   locked columns first, each fixed the way fewer rows forbid. Default `on` (ADR 0138,
 //!   fix-and-propagate runs by default). `stats.fixprop_*` report it.
+//! - `--sub-mip on|off`: after the root heuristics, solve a sub-MIP under a node and time budget
+//!   over a neighbourhood of the root LP point ([`crate::submip`]): RINS around their incumbent
+//!   (Danna, Rothberg & Le Pape 2005), RENS when there is none (Berthold 2014). Default `off`.
+//!   `stats.sub_mip_*` report it.
 //! - `--fixprop-backtrack on|off`: a fix-and-propagate walk whose column contradicts at both
 //!   values backtracks to the latest fixing with a value untried, instead of ending. Default
 //!   `on` with presolve (ADR 0142, presolve runs by default with fix-and-propagate
@@ -158,6 +163,12 @@
 //!   share of the free integer columns, start the search over on that model presolved again,
 //!   keeping the incumbent and the root's cuts, at most eight times. Default `off` until the MILP
 //!   gate decides; `stats.restarts` and `stats.restart_fixed` report it.
+//! - `--heur-queue on|off`: costly heuristics stop blocking the race. Inline heuristics
+//!   (fix-and-propagate) still run on the lead after the root's cut loop; the deferred ones (the
+//!   pump, the dive, the sub-MIP) move to a worker on one racer's thread, which runs them from the
+//!   root's point and runs the sub-MIP from each node point the racers promote while the queue is
+//!   empty. Default `off` until the MILP gate decides; `stats.heur_jobs` counts the points the
+//!   worker took.
 //! - `--restart-share F`: with `--restart on`, the share of the root's free integer columns the
 //!   fixings must fix, in `(0, 1]`. Default `0.2`, provisional until its forge fit.
 //! - `--dse-reopt-per-row-below M`: route the DSE recompute of node **re-solves** to the
@@ -268,10 +279,10 @@ fn mps_format_from_args(args: &[String]) -> Result<mps::MpsFormat, String> {
 /// matching this text, so it is a CONTRACT rather than decoration: it must keep naming the
 /// binary, `--time-limit` and `--mip-gap`. Change it and the harness's probe changes with it.
 pub const USAGE: &str = "usage: einheit-mip <instance.mps|instance.lp> [--mps-format free|fixed|auto] \
-[--time-limit SECS] [--node-limit N] [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--fix-propagate on|off] [--fixprop-flips N] [--fixprop-backtrack on|off] \
+[--time-limit SECS] [--node-limit N] [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--fix-propagate on|off] [--sub-mip on|off] [--fixprop-flips N] [--fixprop-backtrack on|off] \
 [--root-cuts [on|off]] [--root-cut-rounds N] [--root-cut-tailoff F] [--root-cut-pool-share S] \
 [--root-cut-effort LPS] [--root-cut-floor SECS] [--root-cut-time-share F] \
-[--cut-aggregation on|off] [--cmir-f0-max F] [--node-handle on|off] [--propagation on|off] [--reduced-cost-fixing on|off] [--restart on|off] [--restart-share F] \
+[--cut-aggregation on|off] [--cmir-f0-max F] [--node-handle on|off] [--propagation on|off] [--reduced-cost-fixing on|off] [--restart on|off] [--restart-share F] [--heur-queue on|off] \
 [--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet] [--sb-budget QUOT] [--sb-chain on|off] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] \
 [--presolve on|off|default] [--parity on|off] [--probing on|off|race] [--probing-passes P] [--probing-side-passes S] [--probing-stall K] [--output silent|familiar|fancy]";
 
@@ -302,8 +313,10 @@ pub const VALUE_FLAGS: &[&str] = &[
     "--reduced-cost-fixing",
     "--restart",
     "--restart-share",
+    "--heur-queue",
     "--output",
     "--fix-propagate",
+    "--sub-mip",
     "--fixprop-flips",
     "--fixprop-backtrack",
     "--presolve",
@@ -430,6 +443,14 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
                     _ => return Err(format!("bad --fix-propagate {v:?} (expected on|off)")),
                 };
             }
+            "--sub-mip" => {
+                let v = it.next().ok_or("--sub-mip needs a value (on|off)")?;
+                opts.sub_mip = match v.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err(format!("bad --sub-mip {v:?} (expected on|off)")),
+                };
+            }
             "--root-cuts" => {
                 // `on|off` is optional: the bare flag predates the default and still means on.
                 opts.root_cuts = match it.peek().map(|v| v.as_str()) {
@@ -511,6 +532,14 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
                     "on" => true,
                     "off" => false,
                     _ => return Err(format!("bad --reduced-cost-fixing {v:?} (expected on|off)")),
+                };
+            }
+            "--heur-queue" => {
+                let v = it.next().ok_or("--heur-queue needs a value (on|off)")?;
+                opts.heur_queue = match v.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err(format!("bad --heur-queue {v:?} (expected on|off)")),
                 };
             }
             "--restart" => {
@@ -758,6 +787,10 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
         println!("stats.fixprop_backtracks={}", sol.fixprop_backtracks);
         println!("stats.fixprop_stop={}", sol.fixprop_stop);
         println!("stats.fixprop_locks_stop={}", sol.fixprop_locks_stop);
+        println!("stats.sub_mip_kind={}", sol.sub_mip_kind);
+        println!("stats.sub_mip_stop={}", sol.sub_mip_stop);
+        println!("stats.sub_mip_fixed_share={}", sol.sub_mip_fixed_share);
+        println!("stats.sub_mip_nodes={}", sol.sub_mip_nodes);
         println!("stats.dual_bound={}", sol.dual_bound);
         println!("stats.heur_incumbents={}", sol.heur_incumbents);
         println!("stats.fp_pumps={}", sol.fp_pumps);
@@ -796,6 +829,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
         println!("stats.rcf_tightenings={}", sol.rcf_tightenings);
         println!("stats.rcf_prunes={}", sol.rcf_prunes);
         println!("stats.rcf_refusals={}", sol.rcf_refusals);
+        println!("stats.heur_jobs={}", sol.heur_jobs);
         println!("stats.restarts={}", sol.restarts);
         println!("stats.restart_fixed={}", sol.restart_fixed);
         println!("stats.root_lp_bound={}", sol.root_lp_bound);

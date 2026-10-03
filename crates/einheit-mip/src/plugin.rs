@@ -62,6 +62,18 @@ impl Brancher for Box<dyn Brancher + Send> {
 /// incumbent exists, after its own root heuristics. A proposed point is verified against the
 /// original model before it may become the incumbent, exactly as a leaf's is; a heuristic can
 /// never install a point a leaf could not.
+/// Where a primal heuristic runs ([`MipOptions::heur_queue`](crate::MipOptions::heur_queue)).
+/// Without the heuristics queue every heuristic runs inline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placement {
+    /// On the lead, after the root's cut loop and before the racers search: a heuristic cheap
+    /// enough that the search should not start without its point.
+    Inline,
+    /// On the heuristics queue's worker, from the root's point, while the racers search: a
+    /// heuristic whose cost the search should not wait for.
+    Defer,
+}
+
 pub trait PrimalHeuristic: Send + Sync {
     /// A name for diagnostics.
     fn name(&self) -> &str;
@@ -74,6 +86,11 @@ pub trait PrimalHeuristic: Send + Sync {
     /// space; the search carries it back and verifies it on the original — against every
     /// indicator, too.
     fn run(&self, lp: &Lp, root_x: &[f64], remaining: Option<f64>) -> Option<Vec<f64>>;
+
+    /// Where the search runs it. The default is [`Placement::Inline`], before the racers search.
+    fn placement(&self) -> Placement {
+        Placement::Inline
+    }
 }
 
 /// The brancher factory `name` in `registry`.
