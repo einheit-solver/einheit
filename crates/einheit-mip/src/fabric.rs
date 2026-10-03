@@ -38,7 +38,8 @@ use crate::incumbent::{self, Incumbent};
 use crate::indicator::Sides;
 use crate::level2::SharedIncumbent;
 use crate::memory::{MemoryWatch, Pressure};
-use crate::propagate::RowView;
+use crate::probing::ProbeReport;
+use crate::propagate::{Infeasible, RowView};
 use crate::pump::EventPump;
 use crate::redcost::Certificate;
 use crate::tree::{Basis, BranchStep};
@@ -92,6 +93,9 @@ struct Pool {
     nodes: Vec<Donated>,
     /// Racers waiting for work.
     idle: usize,
+    /// Racers doing work beside the search before they join it (probing that races the root):
+    /// they hold no node, so the proof may close without them, but they take no node either.
+    side: usize,
 }
 
 /// How long an idle racer sleeps before it re-checks the time limit and the controllers.
@@ -170,6 +174,21 @@ pub(crate) struct Shared<'a> {
     /// Whether the lead's root may ask for a restart ([`MipOptions::restart`]): the caller can
     /// run the restarted search, and has restarts left.
     restart_allowed: bool,
+    /// Probing's result when it races the root ([`MipOptions::probing_race`]): published once
+    /// by the racer that probed.
+    probe: OnceLock<RacedProbe>,
+    /// Set by the lead when it takes the probe's result.
+    probe_taken: AtomicBool,
+    /// The bounds probing established, once the lead has made them global: every node applies
+    /// them to its box, as it does the root's reduced-cost bounds.
+    probe_bounds: OnceLock<Vec<(usize, f64, f64)>>,
+}
+
+/// What probing that raced the root left: the bounds it established on the searched model, or
+/// [`Infeasible`] when it proved there is no integer point, and its report.
+pub(crate) struct RacedProbe {
+    pub(crate) bounds: Result<Vec<(usize, f64, f64)>, Infeasible>,
+    pub(crate) report: ProbeReport,
 }
 
 impl<'a> Shared<'a> {
@@ -217,6 +236,7 @@ impl<'a> Shared<'a> {
             pool: Mutex::new(Pool {
                 nodes: Vec::new(),
                 idle: 0,
+                side: 0,
             }),
             work: Condvar::new(),
             hunger: AtomicUsize::new(0),
@@ -234,6 +254,9 @@ impl<'a> Shared<'a> {
             memory,
             memory_tight: AtomicBool::new(false),
             restart_allowed: false,
+            probe: OnceLock::new(),
+            probe_taken: AtomicBool::new(false),
+            probe_bounds: OnceLock::new(),
         }
     }
 
@@ -247,6 +270,35 @@ impl<'a> Shared<'a> {
     #[inline]
     pub(crate) fn restart_allowed(&self) -> bool {
         self.restart_allowed
+    }
+
+    /// Publish what probing that raced the root left.
+    pub(crate) fn publish_probe(&self, probe: RacedProbe) {
+        let _ = self.probe.set(probe);
+    }
+
+    /// The raced probe's result, to the first caller after it is published; `None` before, and
+    /// to every later caller.
+    #[inline]
+    pub(crate) fn take_probe(&self) -> Option<&RacedProbe> {
+        let probe = self.probe.get()?;
+        (!self.probe_taken.swap(true, Ordering::AcqRel)).then_some(probe)
+    }
+
+    /// The raced probe's report, when probing raced the root and finished.
+    pub(crate) fn probe_report(&self) -> Option<ProbeReport> {
+        self.probe.get().map(|p| p.report)
+    }
+
+    /// Make probing's bounds global: every node applies them from now on.
+    pub(crate) fn set_probe_bounds(&self, bounds: Vec<(usize, f64, f64)>) {
+        let _ = self.probe_bounds.set(bounds);
+    }
+
+    /// The global bounds probing established, once the lead made them so.
+    #[inline]
+    pub(crate) fn probe_bounds(&self) -> &[(usize, f64, f64)] {
+        self.probe_bounds.get().map_or(&[], Vec::as_slice)
     }
 
     /// The same state for a search of a model with indicators `sides`, whose racers search `orig`
@@ -543,6 +595,24 @@ impl<'a> Shared<'a> {
         self.open[me].store(open, Ordering::Relaxed);
     }
 
+    /// Racer `me` starts work beside the search before it joins it (probing that races the
+    /// root). It holds no node, so the proof may close while it works: the search no longer
+    /// waits for it to become idle.
+    pub(crate) fn begin_side_work(&self, me: usize) {
+        let mut pool = self.lock_pool();
+        self.publish_open(me, f64::INFINITY, 0);
+        pool.side += 1;
+        drop(pool);
+        // A racer waiting for work re-checks the proof.
+        self.work.notify_all();
+    }
+
+    /// Racer `me`'s side work is done; it joins the search next.
+    pub(crate) fn end_side_work(&self) {
+        let mut pool = self.lock_pool();
+        pool.side -= 1;
+    }
+
     /// Put a node in the pool for an idle racer.
     pub(crate) fn donate(&self, node: Donated) {
         let mut pool = self.lock_pool();
@@ -577,7 +647,8 @@ impl<'a> Shared<'a> {
                 self.publish_open(me, node.bound_key, 0);
                 break Some(node);
             }
-            if pool.idle == self.racers {
+            // No racer holds a node: every one waits here or works beside the search.
+            if pool.idle + pool.side == self.racers {
                 self.halt(Halt::Proven);
                 break None;
             }

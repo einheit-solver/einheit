@@ -62,7 +62,7 @@
 //! [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--fix-propagate on|off] [--fixprop-flips N] [--fixprop-backtrack on|off] [--root-cuts [on|off]] [--cut-aggregation on|off] [--cmir-f0-max F] [--node-handle on|off]
 //! [--propagation on|off] [--reduced-cost-fixing on|off] [--restart on|off] [--restart-share F]
 //! [--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet]
-//! [--sb-budget QUOT] [--sb-chain on|off] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] [--presolve on|off|default] [--parity on|off] [--probing on|off] [--probing-passes P] [--probing-side-passes S] [--probing-stall K]
+//! [--sb-budget QUOT] [--sb-chain on|off] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] [--presolve on|off|default] [--parity on|off] [--probing on|off|race] [--probing-passes P] [--probing-side-passes S] [--probing-stall K]
 //! [--output silent|familiar|fancy]`.
 //!
 //! - `--time-limit SECS` / `--node-limit N`: the benchmark guard rails; exceeding one exits with
@@ -194,6 +194,10 @@
 //!   bounds; incumbents are verified on the model as given. Default `off` until the MILP gate
 //!   decides. `stats.probing_probed`, `stats.probing_fixed`, `stats.probing_tightened`,
 //!   `stats.probing_budget_spent` and `stats.probing_secs` (its wall time) report it.
+//!   `race` probes every binary on a racer of its own while the lead solves the root, instead of
+//!   before the search: the lead restarts on what it finds when it fixes enough columns, makes it
+//!   global otherwise, and ends the search when it proves the model infeasible. Probing stops
+//!   when the search ends first (`stats.probing_stopped`). Default `off`.
 //! - `--probing-passes P`, `--probing-side-passes S`, `--probing-stall K`: probing's work budget —
 //!   the passes over the model's nonzeros all probes and one side may spend, and the probes in a
 //!   row that may find nothing before it stops (`0`, the default, never stops on that). The
@@ -269,7 +273,7 @@ pub const USAGE: &str = "usage: einheit-mip <instance.mps|instance.lp> [--mps-fo
 [--root-cut-effort LPS] [--root-cut-floor SECS] [--root-cut-time-share F] \
 [--cut-aggregation on|off] [--cmir-f0-max F] [--node-handle on|off] [--propagation on|off] [--reduced-cost-fixing on|off] [--restart on|off] [--restart-share F] \
 [--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet] [--sb-budget QUOT] [--sb-chain on|off] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] \
-[--presolve on|off|default] [--parity on|off] [--probing on|off] [--probing-passes P] [--probing-side-passes S] [--probing-stall K] [--output silent|familiar|fancy]";
+[--presolve on|off|default] [--parity on|off] [--probing on|off|race] [--probing-passes P] [--probing-side-passes S] [--probing-stall K] [--output silent|familiar|fancy]";
 
 /// The flags that consume the NEXT argument as their value. Kept beside the parser that consumes
 /// them, so a new option cannot be added in one place and forgotten in the other.
@@ -637,11 +641,12 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
                 opts.probing_budget.stall = (k > 0).then_some(k);
             }
             "--probing" => {
-                let v = it.next().ok_or("--probing needs a value (on|off)")?;
-                opts.probing = match v.as_str() {
-                    "on" => true,
-                    "off" => false,
-                    _ => return Err(format!("bad --probing {v:?} (expected on|off)")),
+                let v = it.next().ok_or("--probing needs a value (on|off|race)")?;
+                (opts.probing, opts.probing_race) = match v.as_str() {
+                    "on" => (true, false),
+                    "off" => (false, false),
+                    "race" => (false, true),
+                    _ => return Err(format!("bad --probing {v:?} (expected on|off|race)")),
                 };
             }
             "--parity" => {
@@ -823,8 +828,13 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
         println!("stats.parity_rank={}", sol.parity.rank);
         println!(
             "stats.probing={}",
-            if sol.probing.ran { "on" } else { "off" }
+            match (opts.probing_race, sol.probing.ran) {
+                (true, _) => "race",
+                (false, true) => "on",
+                (false, false) => "off",
+            }
         );
+        println!("stats.probing_stopped={}", sol.probing.stopped);
         println!("stats.probing_probed={}", sol.probing.probed);
         println!("stats.probing_fixed={}", sol.probing.fixed);
         println!("stats.probing_tightened={}", sol.probing.tightened);

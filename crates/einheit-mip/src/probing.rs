@@ -85,6 +85,9 @@ pub struct ProbeReport {
     pub stalled: bool,
     /// Whether probing proved the model infeasible.
     pub infeasible: bool,
+    /// Whether probing stopped because its caller asked it to ([`probe_until`]): the search it
+    /// raced ended first.
+    pub stopped: bool,
     /// Wall time probing took, in microseconds.
     pub micros: u64,
 }
@@ -99,6 +102,7 @@ impl ProbeReport {
         budget_spent: false,
         stalled: false,
         infeasible: false,
+        stopped: false,
         micros: 0,
     };
 }
@@ -116,12 +120,28 @@ pub fn probe(
     budget: &ProbeBudget,
     report: &mut ProbeReport,
 ) -> Result<Option<Lp>, Infeasible> {
+    probe_until(lp, tol, budget, report, &|| false)
+}
+
+/// [`probe`], asking `stop` before each binary and ending when it says so: the bounds established
+/// until then hold as [`probe`]'s do, and the report says it stopped. Probing that races the
+/// root on a racer of its own stops this way when the search ends first.
+///
+/// # Errors
+/// As [`probe`].
+pub fn probe_until(
+    lp: &Lp,
+    tol: Tolerances,
+    budget: &ProbeBudget,
+    report: &mut ProbeReport,
+    stop: &dyn Fn() -> bool,
+) -> Result<Option<Lp>, Infeasible> {
     *report = ProbeReport {
         ran: true,
         ..ProbeReport::OFF
     };
     let started = std::time::Instant::now();
-    let result = probe_with(lp, tol, budget, report, true);
+    let result = probe_with(lp, tol, budget, report, true, stop);
     report.micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
     result
 }
@@ -135,6 +155,7 @@ fn probe_with(
     budget: &ProbeBudget,
     report: &mut ProbeReport,
     exact: bool,
+    stop: &dyn Fn() -> bool,
 ) -> Result<Option<Lp>, Infeasible> {
     let rows = RowView::new(lp);
     let nnz = rows.nnz() as f64;
@@ -177,6 +198,10 @@ fn probe_with(
     for j in candidates {
         if budget == 0 {
             report.budget_spent = true;
+            break;
+        }
+        if stop() {
+            report.stopped = true;
             break;
         }
         if lo[j] != 0.0 || hi[j] != 1.0 {
@@ -304,6 +329,32 @@ mod tests {
         let mut report = ProbeReport::OFF;
         let r = probe(lp, TOL, &ProbeBudget::default(), &mut report);
         (r, report)
+    }
+
+    /// A probe asked to stop before its first binary probes none, says it stopped, and keeps
+    /// what the rows established from the model's own bounds: the bounds it returns hold for
+    /// every integer point, however early it stops.
+    #[test]
+    fn a_probe_told_to_stop_probes_nothing_and_says_so() {
+        let mut b = LpBuilder::new();
+        let x = b.add_var("x", 0.0, 0.0, 1.0);
+        let y = b.add_var("y", 0.0, 0.0, 1.0);
+        b.add_constraint("cover", &[(x, 1.0), (y, -1.0)], 0.0, f64::INFINITY);
+        b.add_constraint("pack", &[(x, 1.0), (y, 1.0)], f64::NEG_INFINITY, 1.0);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Continuous, VarType::Binary];
+        let mut report = ProbeReport::OFF;
+        let r = probe_until(&lp, TOL, &ProbeBudget::default(), &mut report, &|| true);
+        assert!(
+            r.unwrap().is_none(),
+            "nothing is established before the first probe"
+        );
+        assert!(report.stopped);
+        assert_eq!((report.probed, report.fixed), (0, 0));
+        // Unstopped, the same probe fixes y (the next test's model).
+        let r = probe_until(&lp, TOL, &ProbeBudget::default(), &mut report, &|| false);
+        assert!(r.unwrap().is_some());
+        assert!(!report.stopped);
     }
 
     /// x ≥ y and x + y ≤ 1, y binary, x continuous in [0, 1]. Propagating the rows from the
@@ -469,8 +520,8 @@ mod tests {
             lp.col_type = types;
             let budget = ProbeBudget::default();
             let (mut with, mut without) = (ProbeReport::OFF, ProbeReport::OFF);
-            let a = probe_with(&lp, TOL, &budget, &mut with, true);
-            let b = probe_with(&lp, TOL, &budget, &mut without, false);
+            let a = probe_with(&lp, TOL, &budget, &mut with, true, &|| false);
+            let b = probe_with(&lp, TOL, &budget, &mut without, false, &|| false);
             match (&a, &b) {
                 (Ok(Some(x)), Ok(Some(y))) => {
                     assert_eq!(x.col_lower, y.col_lower, "case {case}");

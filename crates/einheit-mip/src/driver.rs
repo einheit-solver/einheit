@@ -14,14 +14,14 @@
 use crate::brancher::{BranchDir, Brancher, Branching, MostFractional, NodeView};
 use crate::cuts::{self, RootCutParams, RootCutStops};
 use crate::dive;
-use crate::fabric::{Donated, Halt, Postsolve, Shared};
+use crate::fabric::{Donated, Halt, Postsolve, RacedProbe, Shared};
 use crate::fixprop;
 use crate::fp;
 use crate::incumbent::{self, Incumbent};
 use crate::indicator::{self, MipModel, Sides};
 use crate::memory::{MemoryWatch, Pressure};
 use crate::parity::{self, ParityOutcome, ParityReport};
-use crate::probing::{self, ProbeReport};
+use crate::probing::{self, ProbeBudget, ProbeReport};
 use crate::propagate::{Infeasible, NodeBox, Propagator, RowView, Tolerances};
 use crate::prune::PruneRule;
 use crate::pump::EventPump;
@@ -219,6 +219,7 @@ fn race_model<Br: Brancher, R: Reporter>(
             lp,
             None,
             None,
+            opts.probing_race,
             opts,
             brancher,
             rep,
@@ -248,6 +249,7 @@ fn race_model<Br: Brancher, R: Reporter>(
             lp,
             Some(&post),
             None,
+            opts.probing_race,
             opts,
             brancher,
             rep,
@@ -263,13 +265,15 @@ fn race_model<Br: Brancher, R: Reporter>(
 /// [`race_on`], started over from its root each time the root asks for a restart while restarts
 /// are left ([`MipOptions::restart`]). The restarted model is presolved again when
 /// [`MipOptions::presolve`] is on, mapped back through both presolves, and its search starts
-/// from `seed`: the incumbent found so far, in `orig`'s space.
+/// from `seed`: the incumbent found so far, in `orig`'s space. With `probe_race`, probing races
+/// this search's root ([`MipOptions::probing_race`]); a restarted search does not probe again.
 #[allow(clippy::too_many_arguments)]
 fn race_restarting<Br: Brancher, R: Reporter>(
     lp: &Lp,
     orig: &Lp,
     post: Option<Postsolve<'_>>,
     seed: Option<Incumbent>,
+    probe_race: bool,
     opts: &MipOptions,
     brancher: Br,
     rep: &mut R,
@@ -279,7 +283,7 @@ fn race_restarting<Br: Brancher, R: Reporter>(
 ) -> MipSolution {
     // The restarted search's rule, taken before this search spends the brancher; a rule that
     // cannot start over never restarts.
-    let next = if opts.restart && restarts_left > 0 {
+    let next = if (opts.restart || probe_race) && restarts_left > 0 {
         brancher.fresh()
     } else {
         None
@@ -291,6 +295,7 @@ fn race_restarting<Br: Brancher, R: Reporter>(
         post,
         seed,
         next.is_some(),
+        probe_race,
         opts,
         brancher,
         rep,
@@ -330,6 +335,7 @@ fn race_restarting<Br: Brancher, R: Reporter>(
             orig,
             Some(&post2),
             seed,
+            false,
             opts,
             next,
             rep,
@@ -343,6 +349,7 @@ fn race_restarting<Br: Brancher, R: Reporter>(
             orig,
             post,
             seed,
+            false,
             opts,
             next,
             rep,
@@ -419,6 +426,7 @@ fn race_on_indicators<Br: Brancher, R: Reporter>(
         Some(sides),
         None,
         false,
+        false,
         opts,
         brancher,
         rep,
@@ -431,7 +439,8 @@ fn race_on_indicators<Br: Brancher, R: Reporter>(
 /// A search of `orig` whose racers search `lp`: `orig` itself when `post` is `None`, else a
 /// presolved model that `post` maps back to `orig`. Its clock counts from `start`, and it starts
 /// from `seed`, an incumbent in `orig`'s space, when there is one. With `allow_restart` the root
-/// may end the search with a model to restart on, returned beside the result.
+/// may end the search with a model to restart on, returned beside the result. With `probe_race`
+/// probing races the root on a racer of its own; with one racer it probes before the search.
 #[allow(clippy::too_many_arguments)]
 fn race_on<Br: Brancher, R: Reporter>(
     lp: &Lp,
@@ -439,6 +448,7 @@ fn race_on<Br: Brancher, R: Reporter>(
     post: Option<Postsolve<'_>>,
     seed: Option<Incumbent>,
     allow_restart: bool,
+    probe_race: bool,
     opts: &MipOptions,
     brancher: Br,
     rep: &mut R,
@@ -449,12 +459,20 @@ fn race_on<Br: Brancher, R: Reporter>(
     // are still verified on `orig`.
     let mut probe = ProbeReport::OFF;
     let probed;
-    let lp = if opts.probing {
+    // With one racer there is no racer to probe beside the root: it probes before the search.
+    let probe_first = opts.probing || (probe_race && opts.racers <= 1);
+    let probe_race = probe_race && !probe_first;
+    let lp = if probe_first {
         let tol = Tolerances {
             feas: opts.feas_tol,
             int: opts.int_tol,
         };
-        match probing::probe(lp, tol, &opts.probing_budget, &mut probe) {
+        let budget = if opts.probing {
+            opts.probing_budget
+        } else {
+            race_budget(opts)
+        };
+        match probing::probe(lp, tol, &budget, &mut probe) {
             Err(Infeasible) => {
                 let shared = Shared::new_at(orig, post, opts, 1.0, 1, memory, start);
                 if let Some(inc) = seed {
@@ -483,14 +501,53 @@ fn race_on<Br: Brancher, R: Reporter>(
         None,
         seed,
         allow_restart,
+        probe_race,
         opts,
         brancher,
         rep,
         memory,
         start,
     );
-    sol.probing = probe;
+    if probe_first {
+        sol.probing = probe;
+    }
     (sol, restart)
+}
+
+/// Probing's budget when it races the root ([`MipOptions::probing_race`]): every binary, since
+/// the search does not wait for it, and stopped when the search ends.
+fn race_budget(opts: &MipOptions) -> ProbeBudget {
+    ProbeBudget {
+        total_passes: f64::INFINITY,
+        stall: None,
+        ..opts.probing_budget
+    }
+}
+
+/// Probe `lp` beside the search `shared` describes, as racer `me` before it joins, and publish
+/// what probing found: the bounds it established, or a proof that `lp` holds no integer point. It
+/// stops when the search ends, and the search never waits for it: while it probes, the racer
+/// counts as holding no node.
+fn race_probe(lp: &Lp, opts: &MipOptions, shared: &Shared<'_>, me: usize) {
+    shared.begin_side_work(me);
+    let tol = Tolerances {
+        feas: opts.feas_tol,
+        int: opts.int_tol,
+    };
+    let mut report = ProbeReport::OFF;
+    let bounds = probing::probe_until(lp, tol, &race_budget(opts), &mut report, &|| {
+        shared.halted()
+    })
+    .map(|probed| {
+        probed.map_or_else(Vec::new, |m| {
+            (0..lp.num_cols())
+                .filter(|&j| m.col_lower[j] != lp.col_lower[j] || m.col_upper[j] != lp.col_upper[j])
+                .map(|j| (j, m.col_lower[j], m.col_upper[j]))
+                .collect()
+        })
+    });
+    shared.publish_probe(RacedProbe { bounds, report });
+    shared.end_side_work();
 }
 
 /// [`race_on`], with the indicators when the model has any.
@@ -502,6 +559,7 @@ fn race_shared<Br: Brancher, R: Reporter>(
     sides: Option<&Sides>,
     seed: Option<Incumbent>,
     allow_restart: bool,
+    probe_race: bool,
     opts: &MipOptions,
     brancher: Br,
     rep: &mut R,
@@ -550,6 +608,10 @@ fn race_shared<Br: Brancher, R: Reporter>(
                     std::thread::Builder::new()
                         .name(format!("einheit-mip-racer-{}", i + 1))
                         .spawn_scoped(s, move || {
+                            // The first helper probes while the lead solves the root, then joins.
+                            if i == 0 && probe_race {
+                                race_probe(lp, opts, shared, i + 1);
+                            }
                             let mut quiet = Silent;
                             Racer::new(lp, opts, shared, i + 1, b, &mut quiet).run()
                         })
@@ -689,6 +751,9 @@ enum Stop {
     Memory,
     /// Another racer halted the search.
     Halted,
+    /// The lead restarts the search on what probing found ([`MipOptions::probing_race`]); the
+    /// model waits in [`Racer::pending_restart`].
+    Restart,
 }
 
 /// The root's restart decision ([`Racer::restart_decision`]).
@@ -1085,7 +1150,7 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> MipSolution {
         presolved: None,
         postsolve_rejects: shared.postsolve_rejects(),
         parity: ParityReport::OFF,
-        probing: ProbeReport::OFF,
+        probing: shared.probe_report().unwrap_or(ProbeReport::OFF),
         indicator_rejects: shared.indicator_rejects(),
         indicator_couplings: 0,
     }
@@ -1131,6 +1196,9 @@ struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
     /// The global bounds the root certificate implies at cutoff `root_fix_key`, as absolute
     /// `(col, lo, hi)` bound changes every node applies to its box.
     root_fixes: Vec<(usize, f64, f64)>,
+    /// The model the lead restarts on and the integer columns it fixes, set when the tree walk
+    /// stops for a restart ([`Stop::Restart`]).
+    pending_restart: Option<(Lp, usize)>,
     root_fix_key: f64,
     /// The root box the global bounds are derived in; made at the first derivation.
     root_box: Option<NodeBox>,
@@ -1223,6 +1291,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             prop: None,
             cert: Certificate::new(),
             root_fixes: Vec::new(),
+            pending_restart: None,
             root_fix_key: f64::INFINITY,
             root_box: None,
             trail: Vec::new(),
@@ -1344,6 +1413,9 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 );
                 self.root.lp_bound = root.objective;
                 self.root.cut_bound = root.objective;
+                if let Some(r) = self.probe_checkpoint() {
+                    return self.restart_outcome(r);
+                }
                 let (root, cut_relax) = if self.opts.root_cuts {
                     self.root_cut_loop(root_model, root, root_lp_secs)
                 } else {
@@ -1385,14 +1457,11 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                         }
                         self.run_plugin_heuristics(&root.x);
                         self.pull_level2();
-                        match self.restart_decision(&root) {
-                            Some(Restart::On(model, fixed)) => {
-                                return Outcome {
-                                    restart: Some((*model, fixed)),
-                                    ..self.outcome(MipStatus::Unknown, f64::NAN)
-                                };
-                            }
-                            Some(Restart::NothingBetter) => Stop::Proven,
+                        match self
+                            .restart_decision(&root)
+                            .or_else(|| self.probe_checkpoint())
+                        {
+                            Some(r) => return self.restart_outcome(r),
                             None => self.main_loop(),
                         }
                     }
@@ -1402,7 +1471,69 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             Status::Unbounded => return self.resolve_unbounded_root(),
             Status::IterationLimit => Stop::from_inconclusive(self.remaining()),
         };
+        if let (Stop::Restart, Some((model, fixed))) = (&stop, self.pending_restart.take()) {
+            return Outcome {
+                restart: Some((model, fixed)),
+                ..self.outcome(MipStatus::Unknown, f64::NAN)
+            };
+        }
         self.end_race(stop)
+    }
+
+    /// The outcome of a restart decision: the search ends to restart on the model, or ends
+    /// proven when nothing better than the incumbent is left.
+    fn restart_outcome(&mut self, r: Restart) -> Outcome {
+        match r {
+            Restart::On(model, fixed) => Outcome {
+                restart: Some((*model, fixed)),
+                ..self.outcome(MipStatus::Unknown, f64::NAN)
+            },
+            Restart::NothingBetter => self.end_race(Stop::Proven),
+        }
+    }
+
+    /// The lead's checkpoint for probing that races the root ([`MipOptions::probing_race`]):
+    /// once probing has published, take its result once. A proof that the model has no integer
+    /// point ends the search ([`Restart::NothingBetter`]: proven, with or without an incumbent).
+    /// Bounds that fix at least the restart share of the relaxation's free integer columns
+    /// restart the search on them, when restarts are allowed; otherwise they become global bounds
+    /// every node applies. `None` searches on.
+    fn probe_checkpoint(&mut self) -> Option<Restart> {
+        if !self.lead() {
+            return None;
+        }
+        let shared: &'s Shared<'a> = self.shared;
+        let probe = shared.take_probe()?;
+        let bounds = match &probe.bounds {
+            Err(Infeasible) => return Some(Restart::NothingBetter),
+            Ok(bounds) if bounds.is_empty() => return None,
+            Ok(bounds) => bounds,
+        };
+        let relax = self.relax();
+        let free = |j: usize| relax.is_integer(j) && relax.col_lower[j] < relax.col_upper[j];
+        let n_free = (0..relax.num_cols()).filter(|&j| free(j)).count();
+        let mut model = relax.clone();
+        let mut fixed = 0;
+        for &(j, lo, hi) in bounds {
+            let (l, h) = (lo.max(model.col_lower[j]), hi.min(model.col_upper[j]));
+            if l > h + self.opts.feas_tol {
+                // Probing's bounds and the root's both hold for every integer point: none is left.
+                return Some(Restart::NothingBetter);
+            }
+            if l > h {
+                continue; // the two agree within the tolerance; keep the root's bounds
+            }
+            if free(j) && l == h {
+                fixed += 1;
+            }
+            model.col_lower[j] = l;
+            model.col_upper[j] = h;
+        }
+        if shared.restart_allowed() && restart::triggers(fixed, n_free, self.opts.restart_share) {
+            return Some(Restart::On(Box::new(model), fixed));
+        }
+        shared.set_probe_bounds(bounds.clone());
+        None
     }
 
     /// Root propagation ([`MipOptions::propagation`]): the model's bounds tightened from every
@@ -1582,7 +1713,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             Stop::Unknown => Some(Halt::Unknown),
             Stop::Stopped => Some(Halt::Stopped),
             Stop::Memory => Some(Halt::Memory),
-            Stop::Halted => None,
+            Stop::Halted | Stop::Restart => None,
         };
         if let Some(h) = halt {
             self.shared.halt(h);
@@ -1727,6 +1858,14 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             }
             if self.nodes >= self.next_memory_check && self.memory_full() {
                 return Stop::Memory;
+            }
+            match self.probe_checkpoint() {
+                Some(Restart::On(model, fixed)) => {
+                    self.pending_restart = Some((*model, fixed));
+                    return Stop::Restart;
+                }
+                Some(Restart::NothingBetter) => return Stop::Proven,
+                None => {}
             }
             // Another racer's incumbent (this racer's own already moved the cutoff).
             if self.sync_cutoff() && R::ACTIVE {
@@ -1934,6 +2073,12 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         for &(j, lo, hi) in &self.root_fixes {
             if prop.nb.tighten(j, lo, hi, tol).is_err() {
                 self.stats.rcf_prunes += 1;
+                return Err(Infeasible);
+            }
+        }
+        for &(j, lo, hi) in shared.probe_bounds() {
+            if prop.nb.tighten(j, lo, hi, tol).is_err() {
+                self.stats.prop_prunes += 1;
                 return Err(Infeasible);
             }
         }
@@ -2637,6 +2782,38 @@ mod tests {
     }
 
     #[test]
+    fn a_racer_probing_beside_the_search_does_not_hold_up_its_proof() {
+        // Two racers: racer 1 probes beside the search, racer 0 has nothing left to search and
+        // waits for work. No open node is left anywhere, so racer 0 closes the proof at once
+        // instead of waiting for racer 1's probing to end.
+        let lp = binary_knapsack();
+        let opts = MipOptions {
+            racers: 2,
+            ..MipOptions::default()
+        };
+        let shared = Shared::new(&lp, None, &opts, 1.0, 2, MemoryWatch::none());
+        shared.begin_side_work(1);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::scope(|s| {
+            let shared = &shared;
+            s.spawn(move || {
+                let got = shared.wait_for_work(0);
+                let _ = tx.send(got.is_none());
+            });
+            let returned = rx.recv_timeout(Duration::from_secs(5));
+            if returned.is_err() {
+                shared.halt(Halt::Stopped); // release the waiter so the test ends
+            }
+            assert_eq!(
+                returned,
+                Ok(true),
+                "the waiting racer returned without a node"
+            );
+        });
+        assert_eq!(shared.halt_reason(), Some(Halt::Proven));
+    }
+
+    #[test]
     fn a_restarted_search_whose_model_holds_no_point_answers_with_its_incumbent() {
         // A restart searches the model the root fixing left, from the incumbent so far. When
         // that model holds no point at all (here its capacity row asks for more than every item
@@ -2657,6 +2834,7 @@ mod tests {
             &orig,
             None,
             Some(seed),
+            false,
             &opts,
             MostFractional,
             &mut Silent,
@@ -2689,6 +2867,7 @@ mod tests {
             Some(&corrupt),
             None,
             false,
+            false,
             &opts,
             MostFractional,
             &mut Silent,
@@ -2711,6 +2890,7 @@ mod tests {
             &lp,
             Some(&identity),
             None,
+            false,
             false,
             &opts,
             MostFractional,

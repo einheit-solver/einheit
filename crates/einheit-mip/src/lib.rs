@@ -273,6 +273,16 @@ pub struct MipOptions {
     /// Probing's work budget ([`probing::ProbeBudget`]): the per-side and total passes, and the
     /// probes in a row that may find nothing before it stops. Provisional values, not fitted.
     pub probing_budget: probing::ProbeBudget,
+    /// **Probing races the root** ([`probing::probe_until`]): instead of probing before the
+    /// search, one racer probes every binary while the lead solves the root, and joins the search
+    /// when it is done. The lead takes what probing found at its next checkpoint: after the root
+    /// LP, before the tree, and at every node it pops. Bounds that fix a
+    /// [`restart_share`](Self::restart_share) of the free integer columns restart the search on
+    /// them; other bounds become global bounds every node applies; a proof of infeasibility ends
+    /// the search. Probing stops when the search ends first, so it costs a search that does not
+    /// need it one racer while it runs. With one racer it probes before the search, as
+    /// [`probing`](Self::probing) does. Default **off** until the MILP gate decides.
+    pub probing_race: bool,
     /// On a model with indicators ([`solve_model`]), couple each indicator side's slack to its
     /// binary: the row `s ≤ M·(1 − z)` (or `s ≤ M·z` for a side active at 0), with `M` the side's
     /// largest violation over the bounds the model's rows imply (its bounds tightened by
@@ -327,6 +337,7 @@ impl Default for MipOptions {
             parity: true,
             probing: false,
             probing_budget: probing::ProbeBudget::default(),
+            probing_race: false,
             indicator_coupling: false,
             racers: cores::physical_cores(),
         }
@@ -366,6 +377,7 @@ impl std::fmt::Debug for MipOptions {
             .field("parity", &self.parity)
             .field("probing", &self.probing)
             .field("probing_budget", &self.probing_budget)
+            .field("probing_race", &self.probing_race)
             .field("racers", &self.racers)
             .finish()
     }
