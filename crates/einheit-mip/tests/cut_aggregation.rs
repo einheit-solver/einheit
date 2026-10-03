@@ -184,7 +184,7 @@ fn network_model(rng: &mut Lcg, shape: &NetworkShape) -> (Lp, usize) {
 
 /// The root loop with aggregation and every budget open, so the loop runs until its separators
 /// find nothing or its rounds are spent.
-fn open_loop() -> RootCutParams {
+fn open_loop() -> RootCutParams<'static> {
     RootCutParams {
         aggregation: true,
         max_rounds: 50,

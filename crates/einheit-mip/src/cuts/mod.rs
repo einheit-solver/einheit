@@ -7,15 +7,18 @@
 //! The pieces: the MIR core ([`mir`]); three candidate sources through it — single-row c-MIR over
 //! the original rows ([`separate_cmir`]), c-MIR over aggregations of the original rows with
 //! variable-bound substitution ([`aggregate`]), and Gomory mixed-integer cuts from the optimal
-//! tableau ([`gmi`]); selection ([`manager`]); the frozen pool ([`pool`]); and the root
-//! separation loop ([`root`]), which the driver runs behind
-//! [`MipOptions::root_cuts`](crate::MipOptions::root_cuts) — **default-off until its ship-gate**
-//! (lever-promotion protocol). The loop's relaxation is the original model with the pool's rows
-//! appended, built once and shared read-only by every racer ([`with_cuts`]).
+//! tableau ([`gmi`]); a fourth beside it for models with indicator constraints, the hull
+//! inequalities of each indicator side ([`indicator`]), behind
+//! [`MipOptions::indicator_cuts`](crate::MipOptions::indicator_cuts); selection ([`manager`]); the
+//! frozen pool ([`pool`]); and the root separation loop ([`root`]), which the driver runs behind
+//! [`MipOptions::root_cuts`](crate::MipOptions::root_cuts), on by default. The loop's relaxation is
+//! the original model with the pool's rows appended, built once and shared read-only by every
+//! racer ([`with_cuts`]).
 
 pub mod aggregate;
 mod dyadic;
 pub mod gmi;
+pub mod indicator;
 pub mod manager;
 pub mod mir;
 pub mod pool;
@@ -24,6 +27,7 @@ pub mod root;
 pub use aggregate::{Aggregator, separate_aggregated};
 pub use gmi::Derivation;
 pub use gmi::separate_gmi;
+pub use indicator::separate_indicator;
 pub use manager::{ManagerParams, select, select_indices};
 pub use mir::{BaseRow, Cut, F0Band, MirParams, screen_cmir};
 pub use pool::CutPool;

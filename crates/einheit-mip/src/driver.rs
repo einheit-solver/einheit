@@ -399,6 +399,7 @@ fn carry_first_race(later: &mut MipSolution, first: &MipSolution) {
     later.root_cuts = first.root_cuts;
     later.root_cuts_gmi = first.root_cuts_gmi;
     later.root_cuts_agg = first.root_cuts_agg;
+    later.root_cuts_indicator = first.root_cuts_indicator;
     later.root_cut_nnz = first.root_cut_nnz;
     later.root_cut_secs = first.root_cut_secs;
     later.root_lp_secs = first.root_lp_secs;
@@ -846,6 +847,7 @@ struct RootStats {
     cuts: u64,
     cuts_gmi: u64,
     cuts_agg: u64,
+    cuts_indicator: u64,
     /// Nonzeros of the frozen pool's cuts.
     cut_nnz: u64,
     cut_secs: f64,
@@ -866,6 +868,7 @@ impl Default for RootStats {
             cuts: 0,
             cuts_gmi: 0,
             cuts_agg: 0,
+            cuts_indicator: 0,
             cut_nnz: 0,
             cut_secs: 0.0,
             lp_secs: 0.0,
@@ -1142,6 +1145,7 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> MipSolution {
         root_cuts: o.root.cuts,
         root_cuts_gmi: o.root.cuts_gmi,
         root_cuts_agg: o.root.cuts_agg,
+        root_cuts_indicator: o.root.cuts_indicator,
         root_cut_nnz: o.root.cut_nnz,
         root_cut_secs: o.root.cut_secs,
         root_lp_secs: o.root.lp_secs,
@@ -1612,6 +1616,11 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 tailoff: stops.tailoff,
                 pool_nnz_share: stops.pool_nnz_share,
                 aggregation: self.opts.cut_aggregation,
+                indicators: if self.opts.indicator_cuts {
+                    self.shared.sides()
+                } else {
+                    None
+                },
                 mir: cuts::MirParams {
                     cmir_f0_max: self.opts.cmir_f0_max,
                     ..cuts::MirParams::default()
@@ -1629,6 +1638,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         self.root.cuts = run.pool.len() as u64;
         self.root.cuts_gmi = run.pool_gmi;
         self.root.cuts_agg = run.pool_aggregated;
+        self.root.cuts_indicator = run.pool_indicator;
         self.root.cut_nnz = run.pool.cuts().iter().map(|c| c.cols.len() as u64).sum();
         self.root.cut_bound = run.bound_after;
         self.root.cut_secs = run.secs;

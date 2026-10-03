@@ -75,7 +75,7 @@ fn feasible_exactly(lp: &Lp, x: &[f64]) -> bool {
 
 /// The loop's defaults with the pool's nonzero budget lifted — for the arms that test something
 /// other than that budget and need every cut the loop finds.
-fn unbudgeted() -> RootCutParams {
+fn unbudgeted() -> RootCutParams<'static> {
     RootCutParams {
         pool_nnz_share: f64::INFINITY,
         ..RootCutParams::default()

@@ -291,6 +291,13 @@ pub struct MipOptions {
     /// would, and tightens with the box. Default **off** until a gate with indicators decides.
     /// [`MipSolution::indicator_couplings`] counts the rows.
     pub indicator_coupling: bool,
+    /// With [`root_cuts`](Self::root_cuts), on a model with indicators ([`solve_model`]), also
+    /// separate hull cuts for every indicator side in the root loop ([`cuts::indicator`]): the
+    /// most violated member of the side's convex-hull family over the root model's bounds, which
+    /// includes the tightest big-M row and is stronger wherever the side has more than one term.
+    /// Default **off** until a gate with indicators decides. [`MipSolution::root_cuts_indicator`]
+    /// counts them.
+    pub indicator_cuts: bool,
     /// Racers in the search, each on its own thread: they share the incumbent, and a racer that
     /// runs out of nodes is fed nodes the others donate. The default is [`physical_cores`], one
     /// racer per physical core the process may run on; `1` is one racer on the calling thread.
@@ -339,6 +346,7 @@ impl Default for MipOptions {
             probing_budget: probing::ProbeBudget::default(),
             probing_race: false,
             indicator_coupling: false,
+            indicator_cuts: false,
             racers: cores::physical_cores(),
         }
     }
@@ -519,6 +527,8 @@ pub struct MipSolution {
     pub root_cuts_gmi: u64,
     /// Of [`root_cuts`](Self::root_cuts), how many are c-MIR cuts over aggregated rows.
     pub root_cuts_agg: u64,
+    /// Of [`root_cuts`](Self::root_cuts), indicator hull cuts ([`MipOptions::indicator_cuts`]).
+    pub root_cuts_indicator: u64,
     /// Nonzeros of the pool's cuts — what every node LP carries beyond the model's.
     pub root_cut_nnz: u64,
     /// Wall seconds the root cut loop took.

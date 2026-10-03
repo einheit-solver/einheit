@@ -48,8 +48,9 @@
 use super::gmi::Derivation;
 use super::{
     Aggregator, Cut, CutPool, ManagerParams, MirParams, RowView, select_indices,
-    separate_aggregated, separate_cmir, separate_gmi, with_cuts,
+    separate_aggregated, separate_cmir, separate_gmi, separate_indicator, with_cuts,
 };
+use crate::indicator::Sides;
 use einheit_lp::solution::BasisStatus;
 use einheit_lp::{Lp, Options, Sense, Solution, Status, WarmStart, reoptimize};
 use std::time::{Duration, Instant};
@@ -156,11 +157,13 @@ pub enum Family {
     Aggregated,
     /// Gomory mixed-integer, from the optimal tableau.
     Gmi,
+    /// A hull member of an indicator side ([`separate_indicator`]).
+    Indicator,
 }
 
 /// Parameters of the root loop. The defaults are provisional values, not fitted ones.
 #[derive(Debug, Clone, Copy)]
-pub struct RootCutParams {
+pub struct RootCutParams<'a> {
     /// Stop after this many rounds that added cuts.
     pub max_rounds: u32,
     /// Stop once a round's relative root-bound improvement falls below this.
@@ -181,9 +184,12 @@ pub struct RootCutParams {
     /// The pool's nonzero budget as a share of the model's nonzeros ([`POOL_NNZ_SHARE`]);
     /// `f64::INFINITY` lifts it.
     pub pool_nnz_share: f64,
+    /// Separate hull cuts for these indicator sides, over the model's bounds
+    /// ([`separate_indicator`]); `None` separates none.
+    pub indicators: Option<&'a Sides>,
 }
 
-impl Default for RootCutParams {
+impl Default for RootCutParams<'_> {
     fn default() -> Self {
         RootCutParams {
             max_rounds: MAX_ROUNDS,
@@ -195,6 +201,7 @@ impl Default for RootCutParams {
             gmi: true,
             derivation: Derivation::Dyadic,
             pool_nnz_share: POOL_NNZ_SHARE,
+            indicators: None,
         }
     }
 }
@@ -212,6 +219,8 @@ pub struct RootCutRun {
     pub pool_gmi: u64,
     /// How many of the pool's cuts are aggregated c-MIR cuts.
     pub pool_aggregated: u64,
+    /// How many of the pool's cuts are indicator hull cuts.
+    pub pool_indicator: u64,
     /// Rounds whose cuts were kept (a round whose re-solve failed is not counted).
     pub rounds: u32,
     /// Cuts accepted over all kept rounds, before the freeze dropped the non-binding ones.
@@ -337,6 +346,7 @@ pub fn root_cut_loop(
         pool: CutPool::new(),
         pool_gmi: 0,
         pool_aggregated: 0,
+        pool_indicator: 0,
         rounds: 0,
         separated: 0,
         lp_iters: 0,
@@ -427,6 +437,17 @@ pub fn root_cut_loop(
                 params.derivation,
             ));
             families.resize(candidates.len(), Family::Gmi);
+        }
+        if let Some(sides) = params.indicators {
+            // The bounds are the model's (root-propagated), so the cuts are globally valid.
+            candidates.extend(separate_indicator(
+                sides,
+                &lp.col_lower,
+                &lp.col_upper,
+                x,
+                params.manager.min_efficacy,
+            ));
+            families.resize(candidates.len(), Family::Indicator);
         }
         let n_fresh = candidates.len();
         candidates.extend(inactive.iter().map(|(c, _)| c.clone()));
@@ -526,6 +547,7 @@ pub fn root_cut_loop(
     }
     run.pool_gmi = family.iter().filter(|&&f| f == Family::Gmi).count() as u64;
     run.pool_aggregated = family.iter().filter(|&&f| f == Family::Aggregated).count() as u64;
+    run.pool_indicator = family.iter().filter(|&&f| f == Family::Indicator).count() as u64;
     for c in cuts {
         run.pool.push(c);
     }

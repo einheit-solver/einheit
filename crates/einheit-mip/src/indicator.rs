@@ -201,6 +201,24 @@ impl Sides {
         (&self.cols[a..b], &self.vals[a..b])
     }
 
+    /// Side `k` as `z = v ⇒ w·x ≤ β`: an upper side's own row, a lower side's negated, with its
+    /// switch column and active value. The hull separator reads sides this way.
+    pub(crate) fn as_upper(&self, k: usize) -> UpperSide<'_> {
+        let (cols, vals) = self.terms(k);
+        UpperSide {
+            z: self.z[k] as usize,
+            active: self.active[k],
+            negated: !self.upper[k],
+            beta: if self.upper[k] {
+                self.bound[k]
+            } else {
+                -self.bound[k]
+            },
+            cols,
+            vals,
+        }
+    }
+
     fn active_value(&self, k: usize) -> f64 {
         if self.active[k] { 1.0 } else { 0.0 }
     }
@@ -257,6 +275,33 @@ impl Sides {
     #[must_use]
     pub fn strip(&self, x: &[f64]) -> Vec<f64> {
         x[..self.n.min(x.len())].to_vec()
+    }
+}
+
+/// One indicator side written as `z = v ⇒ w·x ≤ β` ([`Sides::as_upper`]).
+pub(crate) struct UpperSide<'s> {
+    /// The switch column.
+    pub(crate) z: usize,
+    /// `true`: the side holds where `z = 1`; `false`: where `z = 0`.
+    pub(crate) active: bool,
+    /// Whether `w` is the side's row negated (a lower side): `w_j = −vals[j]`.
+    pub(crate) negated: bool,
+    /// The right-hand side `β`.
+    pub(crate) beta: f64,
+    /// The row's columns and coefficients as stored (before negation).
+    pub(crate) cols: &'s [u32],
+    pub(crate) vals: &'s [f64],
+}
+
+impl UpperSide<'_> {
+    /// `w_j` for the `j`-th term.
+    #[inline]
+    pub(crate) fn w(&self, i: usize) -> f64 {
+        if self.negated {
+            -self.vals[i]
+        } else {
+            self.vals[i]
+        }
     }
 }
 

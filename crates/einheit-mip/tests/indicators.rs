@@ -435,3 +435,81 @@ fn coupling_reads_the_bounds_the_rows_imply() {
         by_rows.objective
     );
 }
+
+#[test]
+fn hull_cuts_lift_the_fixed_charge_root_above_big_m() {
+    // `y_i = 0 ⇒ Σ_j x_ij ≤ 0` over `x_ij ∈ [0, d_j]`: big-M is the aggregated row (root 14), the
+    // hull adds `x_ij ≤ d_j·y_i`. Uncoupled, the root LP ignores the implications (7); the hull
+    // cuts alone take the root past big-M, here to the optimum 17.
+    let big_m = solve_mip(&fixed_charge(false).lp, &one_racer());
+    let cuts = MipOptions {
+        indicator_cuts: true,
+        ..one_racer()
+    };
+    let sol = solve_model(&fixed_charge(true), &cuts);
+    assert!(sol.root_cuts_indicator > 0);
+    assert!(
+        sol.root_lp_bound < big_m.root_lp_bound - 1.0,
+        "{}",
+        sol.root_lp_bound
+    );
+    assert!(
+        sol.root_cut_bound > big_m.root_lp_bound + 1e-6,
+        "cut root {} big-M root {}",
+        sol.root_cut_bound,
+        big_m.root_lp_bound
+    );
+    assert_eq!(sol.status, MipStatus::Optimal);
+    assert!(
+        (sol.objective - big_m.objective).abs() < 1e-9,
+        "{}",
+        sol.objective
+    );
+    // Coupled as well, the root starts at big-M's and the optimum is unchanged.
+    let both = solve_model(
+        &fixed_charge(true),
+        &MipOptions {
+            indicator_coupling: true,
+            ..cuts
+        },
+    );
+    assert!(both.root_cut_bound >= big_m.root_lp_bound - 1e-9);
+    assert!(
+        (both.objective - big_m.objective).abs() < 1e-9,
+        "{}",
+        both.objective
+    );
+}
+
+#[test]
+fn hull_cuts_reach_the_same_optimum_and_none_where_rows_are_unbounded() {
+    for (model, want) in [
+        (two_implications(), 6.0),
+        (cardinality(), 9.0),
+        (cardinality_bounded_by_rows(), 9.0),
+    ] {
+        for indicator_coupling in [false, true] {
+            let opts = MipOptions {
+                indicator_coupling,
+                indicator_cuts: true,
+                ..one_racer()
+            };
+            let sol = solve_model(&model, &opts);
+            assert_eq!(sol.status, MipStatus::Optimal);
+            assert!(
+                (sol.objective - want).abs() < 1e-9,
+                "coupling {indicator_coupling}: {}",
+                sol.objective
+            );
+        }
+    }
+    // Both of `two_implications`' rows grow without limit: no side has a hull to separate.
+    let opts = MipOptions {
+        indicator_cuts: true,
+        ..one_racer()
+    };
+    assert_eq!(
+        solve_model(&two_implications(), &opts).root_cuts_indicator,
+        0
+    );
+}
