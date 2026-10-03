@@ -27,9 +27,10 @@
 //! the root LP's own solve time, see the driver's effort budget). Within a round, GMI derivation
 //! stops early enough to leave the round's re-solve its expected time — the previous re-solve's,
 //! or the root LP's for the first — and a round is not started when the previous round's
-//! separation alone would overrun what is left. The pool's nonzeros are capped at
-//! [`POOL_NNZ_SHARE`] of the model's: a candidate that would exceed what is left of that budget
-//! is passed over for a smaller one, and the loop stops once the budget is spent. Every node LP
+//! separation alone would overrun what is left. The pool's nonzeros may be capped at a share of
+//! the model's ([`POOL_NNZ_SHARE`], uncapped by default): a candidate that would exceed what is
+//! left of that budget is passed over for a smaller one, and the loop stops once the budget is
+//! spent. Every node LP
 //! carries the pool, and the per-node warm start rebuilds and refactorizes it, so the pool's
 //! size is a per-node cost.
 //!
@@ -53,22 +54,26 @@ use einheit_lp::solution::BasisStatus;
 use einheit_lp::{Lp, Options, Sense, Solution, Status, WarmStart, reoptimize};
 use std::time::{Duration, Instant};
 
-/// Round cap. Provisional — not fitted (fitting belongs on the forge); bounds the loop when every
-/// round keeps finding violated cuts that move the bound a little.
-const MAX_ROUNDS: u32 = 10;
+/// Round cap: a safety bound. The loop's stop rules were fitted together on a synthetic forge
+/// corpus (the 2026-09-30 root cut stop-rule fit; ADR 0144, the root cut loop ends on its
+/// tail-off), and the fit ends the loop on [`TAILOFF`]; the round, pool and wall budgets are set
+/// loose enough that they do not end it first.
+const MAX_ROUNDS: u32 = 100;
 
 /// Tail-off: stop once a round raises the root bound by less than this, relative to
-/// `max(1, |bound|)`. Provisional — not fitted; the scoping's value.
-const TAILOFF: f64 = 1e-4;
+/// `max(1, |bound|)`. Fitted (ADR 0144, the root cut loop ends on its tail-off): the rule that ends
+/// the loop.
+const TAILOFF: f64 = 1e-3;
 
-/// The pool may carry at most this many nonzeros per nonzero of the model. Provisional — not
-/// fitted; a round number chosen on the node LP's cost, not on a benchmark: at 1.0 the cuts may
-/// at most double the matrix every node rebuilds and factorizes.
-pub const POOL_NNZ_SHARE: f64 = 1.0;
+/// The pool may carry at most this many nonzeros per nonzero of the model; `f64::INFINITY` lifts
+/// the budget, as the fit does (ADR 0144, the root cut loop ends on its tail-off). The pool is a
+/// per-node cost all the same: every node rebuilds and factorizes the matrix with its rows.
+pub const POOL_NNZ_SHARE: f64 = f64::INFINITY;
 
 /// The root cut loop's stop rules as the search applies them: the loop's own round cap, tail-off
 /// and pool budget ([`RootCutParams`]), and the wall budget the driver derives from the root LP's
-/// solve time. The defaults are provisional values, not fitted ones.
+/// solve time. The defaults were fitted together (ADR 0144, the root cut loop ends on its
+/// tail-off): the tail-off ends the loop, and the budgets are safety bounds.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RootCutStops {
     /// Stop after this many rounds that added cuts.
@@ -98,19 +103,17 @@ impl Default for RootCutStops {
     }
 }
 
-/// The loop's wall budget in root-LP solve times. Provisional — not fitted; the round number is
-/// one root solve's worth per round the loop may run (its round cap is 10), so the loop's cost
-/// stays in proportion to the one LP the instance is known to cost.
-const EFFORT_LPS: f64 = 10.0;
+/// The loop's wall budget in root-LP solve times: a safety bound (ADR 0144, the root cut loop ends
+/// on its tail-off), ten root solves per round the loop may run.
+const EFFORT_LPS: f64 = 1000.0;
 
-/// The loop's least wall budget, seconds. Provisional — not fitted; a model whose root LP takes
-/// microseconds still gets the milliseconds one round of separation costs on a small model, and
-/// the loop never costs more than a tenth of a second there.
-const EFFORT_FLOOR_SECS: f64 = 0.1;
+/// The loop's least wall budget, seconds: a safety bound (ADR 0144, the root cut loop ends on its
+/// tail-off).
+const EFFORT_FLOOR_SECS: f64 = 10.0;
 
-/// The most of the time limit the loop may spend. Provisional — not fitted; the loop must leave
-/// the tree most of the budget.
-const TIME_SHARE: f64 = 0.2;
+/// The most of the time limit the loop may spend: the whole of it (ADR 0144, the root cut loop
+/// ends on its tail-off). The tail-off and the round cap end the loop first.
+const TIME_SHARE: f64 = 1.0;
 
 /// Why the loop ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

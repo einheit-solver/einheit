@@ -193,10 +193,12 @@ fn a_level2_point_in_original_space_is_imported_on_a_presolved_search() {
         objective: plain.objective,
         x: plain.x.clone(),
     });
+    // Root cuts off: the loop closes this model's root before the search reads the hub.
     let on = solve_mip(
         &lp,
         &MipOptions {
             level2: Some(Arc::new(hub.endpoint())),
+            root_cuts: false,
             ..opts(true, 1)
         },
     );

@@ -2525,12 +2525,19 @@ mod tests {
         lp
     }
 
-    /// The cut loop's budget: ten root-LP times, a tenth of a second at least, never more than a
-    /// fifth of the time limit nor what is left of it.
+    /// The cut loop's budget: `effort_lps` root-LP times, `effort_floor_secs` at least, never more
+    /// than `time_share` of the time limit nor what is left of it. The stops are set here, ten
+    /// root-LP times, a tenth of a second and a fifth of the limit, so the formula is read with
+    /// every bound active (the defaults lift most of them).
     #[test]
     fn the_root_cut_budget_follows_the_root_lp() {
         let close = |a: f64, b: f64| (a - b).abs() < 1e-12;
-        let s = RootCutStops::default();
+        let s = RootCutStops {
+            effort_lps: 10.0,
+            effort_floor_secs: 0.1,
+            time_share: 0.2,
+            ..RootCutStops::default()
+        };
         assert!(close(root_cut_budget(&s, 0.5, None, None), 5.0));
         assert!(close(root_cut_budget(&s, 1e-6, None, None), 0.1)); // the floor
         assert!(close(root_cut_budget(&s, 0.5, Some(10.0), Some(9.0)), 2.0)); // a fifth of the limit

@@ -185,8 +185,9 @@ pub struct MipOptions {
     /// at `0.999` (ADR 0143, the root cut loop runs by default).
     pub root_cuts: bool,
     /// The root cut loop's stop rules ([`cuts::RootCutStops`]): its round cap, tail-off, pool
-    /// budget, and the wall budget taken from the root LP's solve time. The defaults are
-    /// provisional, not fitted.
+    /// budget, and the wall budget taken from the root LP's solve time. The defaults were fitted
+    /// together (ADR 0144, the root cut loop ends on its tail-off): the loop ends on a tail-off of
+    /// 1e-3, and the budgets are safety bounds.
     pub root_cut_stops: cuts::RootCutStops,
     /// With [`root_cuts`](Self::root_cuts), also separate c-MIR cuts from **aggregations** of
     /// the original rows, continuous variables complemented at their variable bounds where those

@@ -63,7 +63,12 @@ fn non_vacuity_observations_flow_and_state_learns() {
     // brancher in and inspect it after (the &mut forwarding impl).
     let lp = deeper();
     let mut pc = Pseudocost::default();
-    let sol = solve_mip_with(&lp, &MipOptions::default(), &mut pc);
+    // Root cuts off: the loop closes this fixture's root, and the test needs the tree to branch.
+    let opts = MipOptions {
+        root_cuts: false,
+        ..MipOptions::default()
+    };
+    let sol = solve_mip_with(&lp, &opts, &mut pc);
     assert_eq!(sol.status, MipStatus::Optimal);
     assert!(sol.nodes > 1, "fixture must actually branch");
     assert!(

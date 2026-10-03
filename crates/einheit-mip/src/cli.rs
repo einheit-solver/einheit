@@ -126,7 +126,10 @@
 //!   `--root-cut-effort LPS`, `--root-cut-floor SECS`, `--root-cut-time-share F`: the root cut
 //!   loop's stop rules — its round cap, its tail-off, the pool's nonzero budget as a share of the
 //!   model's (`inf` lifts it), and its wall budget as root-LP solve times, a floor in seconds and
-//!   a share of the time limit. The defaults are provisional; the flags exist to fit them.
+//!   a share of the time limit. The defaults were fitted together (ADR 0144, the root cut loop
+//!   ends on its tail-off): a tail-off of 1e-3 ends the loop, and the round, pool and wall
+//!   budgets (100 rounds, no pool budget, 1000 root-LP times with a 10 s floor, the whole time
+//!   limit) are safety bounds.
 //! - `--cut-aggregation on|off`: with `--root-cuts`, also separate c-MIR cuts from aggregations
 //!   of the original rows, continuous variables complemented at their variable bounds where those
 //!   are nearer (Marchand & Wolsey 2001). Default `on` (ADR 0143); `stats.root_cuts_agg` counts
