@@ -44,6 +44,7 @@ pub mod prune;
 mod pump;
 pub mod redcost;
 pub mod reporter;
+pub mod restart;
 pub mod tree;
 
 pub use brancher::{
@@ -221,6 +222,17 @@ pub struct MipOptions {
     /// [`propagation`](Self::propagation) on the rows propagate from them. Default **off** until
     /// the MILP gate decides (lever-promotion protocol).
     pub reduced_cost_fixing: bool,
+    /// **Root restarts** ([`restart`]): after the root's cut loop and heuristics, with an
+    /// incumbent, fix columns from the root LP's reduced costs and the rows, and when at least
+    /// [`restart_share`](Self::restart_share) of the free integer columns are fixed, start the
+    /// search over on that model presolved again, keeping the incumbent and the root's cuts.
+    /// Default **off** until the MILP gate decides (lever-promotion protocol).
+    pub restart: bool,
+    /// The share of the root's free integer columns the fixing must fix for a restart
+    /// ([`restart::SHARE`] by default).
+    pub restart_share: f64,
+    /// Restarts per search at most ([`restart::MAX_RESTARTS`] by default).
+    pub max_restarts: u32,
     /// Node-LP options. `driver` is forced to [`Driver::Dual`] and `presolve` to
     /// [`PresolveMode::Off`] by the driver (the v1 contract; see the crate docs). Its `callbacks`
     /// are cleared for node LPs: the search reports through [`callbacks`](Self::callbacks).
@@ -299,6 +311,9 @@ impl Default for MipOptions {
             node_handle: true,
             propagation: true,
             reduced_cost_fixing: false,
+            restart: false,
+            restart_share: restart::SHARE,
+            max_restarts: restart::MAX_RESTARTS,
             lp: Options {
                 driver: Driver::Dual,
                 presolve: PresolveMode::Off,
@@ -339,6 +354,9 @@ impl std::fmt::Debug for MipOptions {
             .field("node_handle", &self.node_handle)
             .field("propagation", &self.propagation)
             .field("reduced_cost_fixing", &self.reduced_cost_fixing)
+            .field("restart", &self.restart)
+            .field("restart_share", &self.restart_share)
+            .field("max_restarts", &self.max_restarts)
             .field("lp", &self.lp)
             .field("callbacks", &self.callbacks)
             .field("heuristics", &heuristics)
@@ -410,6 +428,10 @@ pub struct MipSolution {
     /// Node LPs whose duals could not bound the node's box (a dual on a side the box leaves
     /// unbounded), so no reduced-cost fixing ran there.
     pub rcf_refusals: u64,
+    /// Times the search restarted from its root ([`MipOptions::restart`]).
+    pub restarts: u32,
+    /// Integer columns the restarts' root fixings fixed, summed over the restarts.
+    pub restart_fixed: u64,
     /// Integral node points split on an indicator's column because they broke its row
     /// ([`solve_model`]): the non-vacuity observable of indicator branching. Always zero on a
     /// model without indicators.

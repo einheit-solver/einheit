@@ -167,6 +167,9 @@ pub(crate) struct Shared<'a> {
     /// Set once a reading reaches [`crate::memory::SOFT`] of the limit; never cleared. While set,
     /// newly stored children carry no basis.
     memory_tight: AtomicBool,
+    /// Whether the lead's root may ask for a restart ([`MipOptions::restart`]): the caller can
+    /// run the restarted search, and has restarts left.
+    restart_allowed: bool,
 }
 
 impl<'a> Shared<'a> {
@@ -230,7 +233,20 @@ impl<'a> Shared<'a> {
             root_certificate: OnceLock::new(),
             memory,
             memory_tight: AtomicBool::new(false),
+            restart_allowed: false,
         }
+    }
+
+    /// The same state for a search whose root may ask for a restart, when `on`.
+    pub(crate) fn with_restart(mut self, on: bool) -> Self {
+        self.restart_allowed = on;
+        self
+    }
+
+    /// Whether the lead's root may ask for a restart.
+    #[inline]
+    pub(crate) fn restart_allowed(&self) -> bool {
+        self.restart_allowed
     }
 
     /// The same state for a search of a model with indicators `sides`, whose racers search `orig`

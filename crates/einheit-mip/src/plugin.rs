@@ -44,6 +44,10 @@ impl Brancher for Box<dyn Brancher + Send> {
         (**self).fork()
     }
 
+    fn fresh(&self) -> Option<Box<dyn Brancher + Send>> {
+        (**self).fresh()
+    }
+
     fn branch(&mut self, node: &mut NodeView<'_>) -> Branching {
         (**self).branch(node)
     }

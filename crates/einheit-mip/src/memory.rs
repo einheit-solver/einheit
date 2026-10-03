@@ -29,6 +29,7 @@
 //! Every reading comes from Linux's `/proc`; elsewhere no limit is known and nothing is read.
 
 use std::io::Read;
+use std::sync::Arc;
 
 /// Nodes a racer solves between two readings of the process's usage. A reading is one small
 /// `/proc` read of a few microseconds, so at the tens of thousands of nodes per second a racer
@@ -94,9 +95,11 @@ pub(crate) enum Pressure {
 }
 
 /// Reads the process's usage; `None` when it cannot.
-pub(crate) type Gauge = Box<dyn Fn() -> Option<MemoryUsage> + Send + Sync>;
+pub(crate) type Gauge = Arc<dyn Fn() -> Option<MemoryUsage> + Send + Sync>;
 
 /// A search's memory limit, the gauge that reads usage against it, and how often a racer reads.
+/// A restarted search reads the same gauge, so a copy shares it.
+#[derive(Clone)]
 pub(crate) struct MemoryWatch {
     pub(crate) limit: MemoryLimit,
     pub(crate) gauge: Gauge,
@@ -114,7 +117,7 @@ impl MemoryWatch {
             .unwrap_or(4096);
         MemoryWatch {
             limit: resolve(user, SystemLimits::read()),
-            gauge: Box::new(move || read_statm(page)),
+            gauge: Arc::new(move || read_statm(page)),
             every: CHECK_NODES,
         }
     }
@@ -124,7 +127,7 @@ impl MemoryWatch {
     pub(crate) fn none() -> Self {
         MemoryWatch {
             limit: MemoryLimit::default(),
-            gauge: Box::new(|| None),
+            gauge: Arc::new(|| None),
             every: CHECK_NODES,
         }
     }
@@ -395,7 +398,7 @@ Max address space         unlimited            unlimited            bytes
                 virtual_bytes: Some(100),
                 resident_bytes: Some(10),
             },
-            gauge: Box::new(move || {
+            gauge: Arc::new(move || {
                 Some(MemoryUsage {
                     virtual_bytes,
                     resident_bytes,
@@ -419,7 +422,7 @@ Max address space         unlimited            unlimited            bytes
         assert_eq!(watch(50, 5).pressure(35), Pressure::Tight);
         // No limit: the gauge is not consulted at all.
         let unread = MemoryWatch {
-            gauge: Box::new(|| panic!("read without a limit")),
+            gauge: Arc::new(|| panic!("read without a limit")),
             ..MemoryWatch::none()
         };
         assert_eq!(unread.pressure(u64::MAX), Pressure::Normal);

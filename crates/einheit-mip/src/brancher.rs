@@ -52,6 +52,14 @@ pub trait Brancher {
         None
     }
 
+    /// A brancher for a restarted search ([`MipOptions::restart`](crate::MipOptions::restart)):
+    /// the same rule and settings with nothing learned, since presolve numbers the restarted
+    /// model's columns afresh. `None` (the default) means the rule cannot start over, and a
+    /// search with it does not restart.
+    fn fresh(&self) -> Option<Box<dyn Brancher + Send>> {
+        None
+    }
+
     /// Decide how a node branches, with the whole node in hand: the relaxation it solved, its
     /// bounds, its optimal solution and the search's cutoff. A rule that looks ahead solves child
     /// LPs from here and counts them in [`NodeView::probes`]. The default is [`select`](Self::select)
@@ -174,6 +182,10 @@ impl<B: Brancher> Brancher for &mut B {
         (**self).fork()
     }
 
+    fn fresh(&self) -> Option<Box<dyn Brancher + Send>> {
+        (**self).fresh()
+    }
+
     fn branch(&mut self, node: &mut NodeView<'_>) -> Branching {
         (**self).branch(node)
     }
@@ -207,6 +219,10 @@ impl Brancher for MostFractional {
     }
 
     fn fork(&self) -> Option<Box<dyn Brancher + Send>> {
+        Some(Box::new(*self))
+    }
+
+    fn fresh(&self) -> Option<Box<dyn Brancher + Send>> {
         Some(Box::new(*self))
     }
 }
@@ -306,6 +322,9 @@ pub trait PseudocostTable: Send + 'static {
     /// The table another racer's rule starts from.
     #[must_use]
     fn fork(&self) -> Self;
+    /// An empty table of the same kind, for a restarted search's rule.
+    #[must_use]
+    fn fresh(&self) -> Self;
 }
 
 /// A table of one racer's own observations. A forked rule gets a copy, and the two then learn
@@ -364,6 +383,10 @@ impl PseudocostTable for RacerTable {
 
     fn fork(&self) -> Self {
         self.clone()
+    }
+
+    fn fresh(&self) -> Self {
+        RacerTable::default()
     }
 }
 
@@ -472,6 +495,10 @@ impl PseudocostTable for FleetTable {
     fn fork(&self) -> Self {
         FleetTable(Arc::clone(&self.0))
     }
+
+    fn fresh(&self) -> Self {
+        FleetTable::default()
+    }
 }
 
 /// The product rule over a column's down and up gains, each floored at [`PC_EPS`].
@@ -513,6 +540,12 @@ impl<T: PseudocostTable> Brancher for Pseudocost<T> {
     fn fork(&self) -> Option<Box<dyn Brancher + Send>> {
         Some(Box::new(Pseudocost {
             table: self.table.fork(),
+        }))
+    }
+
+    fn fresh(&self) -> Option<Box<dyn Brancher + Send>> {
+        Some(Box::new(Pseudocost {
+            table: self.table.fresh(),
         }))
     }
 }
@@ -775,6 +808,16 @@ impl<T: PseudocostTable> Brancher for Reliability<T> {
         fork.budget = self.budget;
         fork.chain = self.chain;
         Some(Box::new(fork))
+    }
+
+    /// The same rule, budget and chaining on an empty table of the same kind.
+    fn fresh(&self) -> Option<Box<dyn Brancher + Send>> {
+        let mut fresh = Reliability::on(Pseudocost {
+            table: self.pc.table.fresh(),
+        });
+        fresh.budget = self.budget;
+        fresh.chain = self.chain;
+        Some(Box::new(fresh))
     }
 
     fn budget_skips(&self) -> u64 {

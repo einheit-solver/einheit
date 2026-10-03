@@ -35,6 +35,8 @@
 //! stats.rcf_tightenings=0   # --stats: bounds node LPs' reduced costs tightened, over all nodes
 //! stats.rcf_prunes=0        # --stats: nodes reduced-cost fixing closed
 //! stats.rcf_refusals=0      # --stats: LP solutions whose duals could not bound their box
+//! stats.restarts=0          # --stats: times the search restarted from its root
+//! stats.restart_fixed=0     # --stats: integer columns the restarts' root fixings fixed
 //! stats.root_lp_bound=-9.5  # --stats: root LP objective before any cut (NaN: root not optimal)
 //! stats.root_cut_bound=-8.5 # --stats: root LP objective on the relaxation the tree solved
 //! stats.root_cut_rounds=2   # --stats: root cut-loop rounds whose cuts were kept (0 = off)
@@ -58,7 +60,8 @@
 //!
 //! Usage: `einheit-mip <instance.mps|instance.lp> [--time-limit SECS] [--node-limit N]
 //! [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--fix-propagate on|off] [--fixprop-flips N] [--fixprop-backtrack on|off] [--root-cuts [on|off]] [--cut-aggregation on|off] [--cmir-f0-max F] [--node-handle on|off]
-//! [--propagation on|off] [--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet]
+//! [--propagation on|off] [--reduced-cost-fixing on|off] [--restart on|off] [--restart-share F]
+//! [--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet]
 //! [--sb-budget QUOT] [--sb-chain on|off] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] [--presolve on|off|default] [--parity on|off] [--probing on|off] [--probing-passes P] [--probing-side-passes S] [--probing-stall K]
 //! [--output silent|familiar|fancy]`.
 //!
@@ -150,6 +153,13 @@
 //!   — globally from the root LP's, re-derived at every better incumbent, and for each node's
 //!   subtree from its own LP's. Default `off` until the MILP gate decides; `stats.rcf_*` report
 //!   it.
+//! - `--restart on|off`: after the root's cut loop and heuristics, with an incumbent, fix columns
+//!   from the root LP's reduced costs and the rows; when the fixings fix at least the restart
+//!   share of the free integer columns, start the search over on that model presolved again,
+//!   keeping the incumbent and the root's cuts, at most eight times. Default `off` until the MILP
+//!   gate decides; `stats.restarts` and `stats.restart_fixed` report it.
+//! - `--restart-share F`: with `--restart on`, the share of the root's free integer columns the
+//!   fixings must fix, in `(0, 1]`. Default `0.2`, provisional until its forge fit.
 //! - `--dse-reopt-per-row-below M`: route the DSE recompute of node **re-solves** to the
 //!   per-row carry kernel when the model has fewer than `M` rows (the batched pass's fixed setup
 //!   never amortizes on tiny warm solves). Default OFF — the shipped batched default stands
@@ -257,7 +267,7 @@ pub const USAGE: &str = "usage: einheit-mip <instance.mps|instance.lp> [--mps-fo
 [--time-limit SECS] [--node-limit N] [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--fix-propagate on|off] [--fixprop-flips N] [--fixprop-backtrack on|off] \
 [--root-cuts [on|off]] [--root-cut-rounds N] [--root-cut-tailoff F] [--root-cut-pool-share S] \
 [--root-cut-effort LPS] [--root-cut-floor SECS] [--root-cut-time-share F] \
-[--cut-aggregation on|off] [--cmir-f0-max F] [--node-handle on|off] [--propagation on|off] [--reduced-cost-fixing on|off] \
+[--cut-aggregation on|off] [--cmir-f0-max F] [--node-handle on|off] [--propagation on|off] [--reduced-cost-fixing on|off] [--restart on|off] [--restart-share F] \
 [--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet] [--sb-budget QUOT] [--sb-chain on|off] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] \
 [--presolve on|off|default] [--parity on|off] [--probing on|off] [--probing-passes P] [--probing-side-passes S] [--probing-stall K] [--output silent|familiar|fancy]";
 
@@ -286,6 +296,8 @@ pub const VALUE_FLAGS: &[&str] = &[
     "--node-handle",
     "--propagation",
     "--reduced-cost-fixing",
+    "--restart",
+    "--restart-share",
     "--output",
     "--fix-propagate",
     "--fixprop-flips",
@@ -496,6 +508,24 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
                     "off" => false,
                     _ => return Err(format!("bad --reduced-cost-fixing {v:?} (expected on|off)")),
                 };
+            }
+            "--restart" => {
+                let v = it.next().ok_or("--restart needs a value (on|off)")?;
+                opts.restart = match v.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err(format!("bad --restart {v:?} (expected on|off)")),
+                };
+            }
+            "--restart-share" => {
+                let v = it.next().ok_or("--restart-share needs a value in (0, 1]")?;
+                let f: f64 = v
+                    .parse()
+                    .map_err(|_| format!("bad --restart-share {v:?}"))?;
+                if !(f > 0.0 && f <= 1.0) {
+                    return Err(format!("--restart-share must be in (0, 1], got {v}"));
+                }
+                opts.restart_share = f;
             }
             // narrow-reopt DSE routing: node re-solves below M rows take the per-row DSE
             // recompute kernel (default off — the shipped batched default stands everywhere).
@@ -761,6 +791,8 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
         println!("stats.rcf_tightenings={}", sol.rcf_tightenings);
         println!("stats.rcf_prunes={}", sol.rcf_prunes);
         println!("stats.rcf_refusals={}", sol.rcf_refusals);
+        println!("stats.restarts={}", sol.restarts);
+        println!("stats.restart_fixed={}", sol.restart_fixed);
         println!("stats.root_lp_bound={}", sol.root_lp_bound);
         println!("stats.root_cut_bound={}", sol.root_cut_bound);
         println!("stats.root_cut_rounds={}", sol.root_cut_rounds);
