@@ -113,7 +113,15 @@ pub fn solve_model_with<Br: Brancher>(
         panic!("a malformed indicator: {why}");
     }
     let start = Instant::now();
-    let (searched, sides) = indicator::lower(model, opts.indicator_coupling);
+    let implied = opts
+        .indicator_coupling
+        .then(|| implied_bounds(&model.lp, opts));
+    let (searched, sides) = indicator::lower(
+        model,
+        implied
+            .as_ref()
+            .map(|(lower, upper)| (lower.as_slice(), upper.as_slice())),
+    );
     let memory = MemoryWatch::for_process(opts.memory_limit);
     let parity = if opts.parity {
         parity::check(&searched, opts.feas_tol)
@@ -142,6 +150,25 @@ pub fn solve_model_with<Br: Brancher>(
     sol.parity = parity;
     sol.indicator_couplings = sides.couplings() as u64;
     sol
+}
+
+/// The bounds `lp`'s rows imply on its columns, for an indicator's coupling to read its `M` from:
+/// the model's bounds tightened by propagating every row, within [`ROOT_PROP_PASSES`]. Every
+/// feasible point lies in them. A model whose rows propagation proves infeasible gets its own
+/// bounds back, and the search finds the infeasibility.
+fn implied_bounds(lp: &Lp, opts: &MipOptions) -> (Vec<f64>, Vec<f64>) {
+    let rows = RowView::new(lp);
+    let mut prop = Propagator::new(lp, &rows);
+    prop.load(&[]);
+    prop.seed_all_rows();
+    let tol = Tolerances {
+        feas: opts.feas_tol,
+        int: opts.int_tol,
+    };
+    match prop.propagate(lp, tol, prop_work(ROOT_PROP_PASSES, rows.nnz())) {
+        Ok(()) => (prop.lower().to_vec(), prop.upper().to_vec()),
+        Err(_) => (lp.col_lower.clone(), lp.col_upper.clone()),
+    }
 }
 
 /// The search behind every entry point, with its memory watch passed in (tests pass one with a

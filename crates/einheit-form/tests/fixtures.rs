@@ -537,6 +537,37 @@ fn the_command_line_solves_a_flat_file_with_indicators() {
 }
 
 #[test]
+fn the_command_line_couples_an_indicator_whose_rows_bound_it() {
+    // `cardinality-native` bounds each `v[i]` by rows of one column, not by its bounds: its eight
+    // sides (two per `v[i] = 0`) are coupled from the bounds the rows imply. `implication-native`'s
+    // rows grow without limit, so nothing is coupled.
+    for (fixture, couplings, optimum) in [
+        ("cardinality-native", 8, 9.0),
+        ("implication-native", 0, 6.0),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_einheit-form"))
+            .arg("solve-flat")
+            .arg(dir_named(fixture).join("flat.efl"))
+            .output()
+            .expect("runs");
+        assert!(output.status.success(), "{output:?}");
+        let stdout = String::from_utf8(output.stdout).expect("utf-8");
+        assert!(
+            stdout.contains("\"status\": \"optimal\""),
+            "{fixture}: {stdout}"
+        );
+        assert!(
+            stdout.contains(&format!("\"objective\": {optimum:?}")),
+            "{fixture}: {stdout}"
+        );
+        assert!(
+            stdout.contains(&format!("\"indicator_couplings\": {couplings}}}")),
+            "{fixture}: {stdout}"
+        );
+    }
+}
+
+#[test]
 fn an_lp_holds_no_indicator() {
     // An `Lp` (and MPS written from one) has nowhere to put an indicator: it is refused, never
     // dropped.

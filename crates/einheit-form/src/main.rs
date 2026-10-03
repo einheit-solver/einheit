@@ -11,14 +11,18 @@
 //! so a formulation stating one may be picked. `flatten` prints the flat model's size and
 //! optionally writes it as MPS (which holds no indicator). `solve` runs branch and bound on it and
 //! prints one JSON object: the status, the objective, the formulation picked for every instance,
-//! and every column's value by name. `solve-flat` solves a flat model the frontend already bound
-//! (a flat file) and prints the status, the objective and the column values in column order — how
-//! the frontend solves through einheit.
+//! every column's value by name, and how many indicator sides were coupled. `solve-flat` solves a
+//! flat model the frontend already bound (a flat file) and prints the status, the objective, the
+//! column values in column order and the coupled sides — how the frontend solves through einheit.
+//!
+//! Both solve with indicator coupling on ([`MipOptions::indicator_coupling`]): an indicator side
+//! whose largest violation is finite over the bounds the model's rows imply is coupled to its
+//! binary, so the relaxation holds what the big-M formulation's would.
 
 use std::process::ExitCode;
 
 use einheit_form::{Data, FlatModel, Flattened, Model, Selection, flatten_enforcing};
-use einheit_mip::{MipOptions, MipStatus, solve_model};
+use einheit_mip::{MipOptions, MipSolution, MipStatus, solve_model};
 
 /// What einheit-mip enforces natively: a formulation stating an indicator is eligible.
 const ENFORCES: &[&str] = &["indicator"];
@@ -111,16 +115,9 @@ fn run(args: &[String]) -> Result<(), String> {
             if opts.mps.is_some() {
                 return Err("--mps applies to flatten".to_owned());
             }
-            let mip = MipOptions {
-                time_limit: opts.time_limit,
-                ..MipOptions::default()
-            };
             let model = flattened.flat.to_model(&name).map_err(|e| e.to_string())?;
-            let solution = solve_model(&model, &mip);
-            println!(
-                "{}",
-                solution_json(&flattened, solution.status, solution.objective, &solution.x)
-            );
+            let solution = solve_model(&model, &mip_options(opts.time_limit));
+            println!("{}", solution_json(&flattened, &solution));
             Ok(())
         }
         _ => Err(USAGE.to_owned()),
@@ -135,19 +132,26 @@ fn solve_flat(path: &str, rest: &[String]) -> Result<(), String> {
     }
     let flat = FlatModel::decode(&read(path)?).map_err(|e| format!("{path}: {e}"))?;
     let model = flat.to_model(&stem(path)).map_err(|e| e.to_string())?;
-    let mip = MipOptions {
-        time_limit: opts.time_limit,
-        ..MipOptions::default()
-    };
-    let solution = solve_model(&model, &mip);
+    let solution = solve_model(&model, &mip_options(opts.time_limit));
     let x: Vec<String> = solution.x.iter().map(|&v| number(v)).collect();
     println!(
-        "{{\"status\": {}, \"objective\": {}, \"x\": [{}]}}",
+        "{{\"status\": {}, \"objective\": {}, \"x\": [{}], \"indicator_couplings\": {}}}",
         json_string(solution.status.as_str()),
         number(solution.objective),
-        x.join(", ")
+        x.join(", "),
+        solution.indicator_couplings
     );
     Ok(())
+}
+
+/// The options both solve commands run einheit-mip with: the time limit, and indicator coupling
+/// on.
+fn mip_options(time_limit: Option<f64>) -> MipOptions {
+    MipOptions {
+        time_limit,
+        indicator_coupling: true,
+        ..MipOptions::default()
+    }
 }
 
 /// A JSON number, or `null` for one that is not finite.
@@ -178,9 +182,10 @@ fn summarize(flat: &FlatModel) {
     );
 }
 
-/// `{"status": …, "objective": …, "picks": {…}, "x": {"name": value, …}}` — `null` for a
-/// missing number.
-fn solution_json(flattened: &Flattened, status: MipStatus, objective: f64, x: &[f64]) -> String {
+/// `{"status": …, "objective": …, "picks": {…}, "x": {"name": value, …},
+/// "indicator_couplings": n}` — `null` for a missing number.
+fn solution_json(flattened: &Flattened, solution: &MipSolution) -> String {
+    let (status, objective, x) = (solution.status, solution.objective, &solution.x);
     let flat = &flattened.flat;
     let number = |v: f64| {
         if v.is_finite() {
@@ -207,11 +212,13 @@ fn solution_json(flattened: &Flattened, status: MipStatus, objective: f64, x: &[
         "bound"
     };
     format!(
-        "{{\"status\": {}, \"objective\": {}, \"picks\": {{{}}}, \"x\": {{{}}}}}",
+        "{{\"status\": {}, \"objective\": {}, \"picks\": {{{}}}, \"x\": {{{}}}, \
+         \"indicator_couplings\": {}}}",
         json_string(status),
         number(objective),
         picks.join(", "),
-        values.join(", ")
+        values.join(", "),
+        solution.indicator_couplings
     )
 }
 

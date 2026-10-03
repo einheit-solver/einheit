@@ -382,3 +382,56 @@ fn coupling_on_or_off_reaches_the_same_optimum() {
         }
     }
 }
+
+/// [`cardinality`] as a modeling layer writes it: the `v[i]` are free columns, and `−w ≤ v ≤ w` are
+/// rows of one column each, not bounds.
+fn cardinality_bounded_by_rows() -> MipModel {
+    let w = [3.0, 5.0, 4.0, 1.0];
+    let mut model = cardinality();
+    let lp = &model.lp;
+    let mut builder = LpBuilder::new();
+    builder.sense(Sense::Maximize);
+    let vars: Vec<_> = (0..lp.num_cols())
+        .map(|j| {
+            let (lo, hi) = if j < w.len() { (-INF, INF) } else { (0.0, 1.0) };
+            builder.add_var(format!("c{j}"), lp.obj[j], lo, hi)
+        })
+        .collect();
+    let count: Vec<_> = vars[w.len()..].iter().map(|&c| (c, 1.0)).collect();
+    builder.add_constraint("count", &count, -INF, 2.0);
+    for (i, &wi) in w.iter().enumerate() {
+        builder.add_constraint(format!("cap{i}"), &[(vars[i], 1.0)], -INF, wi);
+        builder.add_constraint(format!("floor{i}"), &[(vars[i], 1.0)], -wi, INF);
+    }
+    let mut built = builder.build().unwrap();
+    built.col_type.clone_from(&lp.col_type);
+    model.lp = built;
+    model
+}
+
+#[test]
+fn coupling_reads_the_bounds_the_rows_imply() {
+    // Each `v[i]` is bounded only by its rows: its sides' `M` comes from the propagated box, so
+    // all eight sides (two per equality `v[i] = 0`) are coupled, and the root bound is the one
+    // the same model gives with the bounds on the columns.
+    let opts = MipOptions {
+        indicator_coupling: true,
+        ..one_racer()
+    };
+    let by_rows = solve_model(&cardinality_bounded_by_rows(), &opts);
+    let by_columns = solve_model(&cardinality(), &opts);
+    assert_eq!(by_rows.indicator_couplings, 8);
+    assert_eq!(by_columns.indicator_couplings, 8);
+    assert!(
+        (by_rows.root_lp_bound - by_columns.root_lp_bound).abs() < 1e-9,
+        "rows {} columns {}",
+        by_rows.root_lp_bound,
+        by_columns.root_lp_bound
+    );
+    assert_eq!(by_rows.status, MipStatus::Optimal);
+    assert!(
+        (by_rows.objective - 9.0).abs() < 1e-9,
+        "{}",
+        by_rows.objective
+    );
+}

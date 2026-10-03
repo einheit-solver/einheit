@@ -275,7 +275,8 @@ pub struct MipOptions {
     pub probing_budget: probing::ProbeBudget,
     /// On a model with indicators ([`solve_model`]), couple each indicator side's slack to its
     /// binary: the row `s ≤ M·(1 − z)` (or `s ≤ M·z` for a side active at 0), with `M` the side's
-    /// largest violation over the model's bounds, where that is finite; and, at every node,
+    /// largest violation over the bounds the model's rows imply (its bounds tightened by
+    /// propagating every row once), where that is finite; and, at every node,
     /// `s ≤` the largest violation over the node's box. The relaxation then holds what big-M
     /// would, and tightens with the box. Default **off** until a gate with indicators decides.
     /// [`MipSolution::indicator_couplings`] counts the rows.
@@ -536,7 +537,7 @@ pub struct MipSolution {
     /// installed. Always zero on a model without indicators.
     pub indicator_rejects: u64,
     /// Coupling rows `s ≤ M·(1 − z)` added for indicator sides ([`MipOptions::indicator_coupling`]):
-    /// the sides whose largest violation over the model's bounds is finite and positive. Zero when
-    /// coupling is off.
+    /// the sides whose largest violation over the bounds the model's rows imply is finite and
+    /// positive. Zero when coupling is off.
     pub indicator_couplings: u64,
 }
