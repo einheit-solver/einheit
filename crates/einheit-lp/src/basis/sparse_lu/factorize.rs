@@ -224,6 +224,10 @@ pub(super) mod invert_profile {
     pub(super) static ELIM_COLWALK_STEPS: AtomicU64 = AtomicU64::new(0);
     /// The live entries the column-statistics repair walks (the dirty columns' counts).
     pub(super) static ELIM_REPAIR_ENTRIES: AtomicU64 = AtomicU64::new(0);
+    /// Long rows given a slot map (the live arm's rent-or-buy), and the largest map pool one
+    /// inversion held, in entries.
+    pub(super) static ELIM_MAP_BUILDS: AtomicU64 = AtomicU64::new(0);
+    pub(super) static ELIM_MAP_POOL_MAX: AtomicU64 = AtomicU64::new(0);
 
     /// The [`ELIM_LEN_ENTRIES`] / [`ELIM_LEN_ROWS`] band of a row of length `len`.
     #[inline]
@@ -400,7 +404,7 @@ pub(super) mod invert_profile {
     }
 
     /// Every accumulator, in print order: `(label, nanos)`.
-    pub(in super::super) fn snapshot() -> [(&'static str, u64); 56] {
+    pub(in super::super) fn snapshot() -> [(&'static str, u64); 58] {
         [
             ("calls", CALLS.load(Ordering::Relaxed)),
             ("steps", STEPS.load(Ordering::Relaxed)),
@@ -454,6 +458,11 @@ pub(super) mod invert_profile {
                 ELIM_REPAIR_ENTRIES.load(Ordering::Relaxed),
             ),
             ("elim_hits", ELIM_HITS.load(Ordering::Relaxed)),
+            ("elim_map_builds", ELIM_MAP_BUILDS.load(Ordering::Relaxed)),
+            (
+                "elim_map_pool_max",
+                ELIM_MAP_POOL_MAX.load(Ordering::Relaxed),
+            ),
             ("elim_moved", ELIM_MOVED.load(Ordering::Relaxed)),
             (
                 "elim_touched_visits",
@@ -709,8 +718,9 @@ struct ColStats {
     /// The dirty columns, as a worklist (deduped via `dirty`); drained every step. Empty under
     /// [`lazy`](Self::lazy), which never fills it.
     dirty_cols: Vec<usize>,
-    /// Count buckets over the live columns, keyed by the exact `cnt[j]` — the column side of the
-    /// bucketed pivot search (Part 2). Relinked on every count change; a pivoted-out column is
+    /// Count buckets over the live columns, keyed by the exact `cnt[j]` at every step's start — the
+    /// column side of the bucketed pivot search (Part 2). Relinked on every count change, or, in
+    /// the [`defer`](Self::defer) mode, once per step at the commit; a pivoted-out column is
     /// unlinked. Columns that never had a live entry are never linked.
     links: CountLinks,
     /// **Repair on read** (the live column mirror's form): a dirty column stays dirty across
@@ -721,6 +731,15 @@ struct ColStats {
     /// the same either way — a fresh recompute from the same live entries — so the search sees
     /// the same bits.
     lazy: bool,
+    /// **Settled at the commit** (the live arm): during a step the count changes leave the
+    /// buckets alone, and the commit moves each pivot-row column to the front of the bucket for
+    /// its final count ([`settle`](Self::settle)), in the pivot row's order. The buckets end the
+    /// step as the per-update relinks leave them: only the pivot row's columns change count or
+    /// value in a step, no search runs mid-step, and the commit's `remove` moves every one of them
+    /// again (its key is its count, so the target bucket always differs), in the same order — the
+    /// moves before it decide nothing. The commit's move is unconditional because the final count
+    /// can equal the step-start count, where a relink would leave the column in place.
+    defer: bool,
 }
 
 impl Default for ColStats {
@@ -739,6 +758,7 @@ impl ColStats {
             dirty_cols: Vec::new(),
             links: CountLinks::new(m),
             lazy: false,
+            defer: false,
         }
     }
 
@@ -756,6 +776,7 @@ impl ColStats {
         self.dirty_cols.clear();
         self.links.reset(m);
         self.lazy = false;
+        self.defer = false;
     }
 
     /// Mark column `j` dirty: its max lost its last achiever. Eager mode queues it for the
@@ -772,7 +793,9 @@ impl ColStats {
     #[inline]
     fn insert(&mut self, j: usize, v: f64) {
         self.cnt[j] += 1;
-        self.links.relink(j, self.cnt[j]);
+        if !self.defer {
+            self.links.relink(j, self.cnt[j]);
+        }
         if !self.dirty[j] {
             let mag = v.abs();
             if mag > self.max[j] {
@@ -789,7 +812,9 @@ impl ColStats {
     #[inline]
     fn remove(&mut self, j: usize, v: f64) {
         self.cnt[j] -= 1;
-        self.links.relink(j, self.cnt[j]);
+        if !self.defer {
+            self.links.relink(j, self.cnt[j]);
+        }
         if !self.dirty[j] && v.abs() == self.max[j] {
             self.max_cnt[j] -= 1;
             if self.max_cnt[j] == 0 {
@@ -825,9 +850,21 @@ impl ColStats {
                 self.max_cnt[j] += 1;
             }
         }
-        let k = self.cnt[j];
+        if !self.defer {
+            let k = self.cnt[j];
+            self.links.unlink(j);
+            self.links.link(j, k);
+        }
+    }
+
+    /// Deferred mode, at the commit: move column `j` to the front of the bucket for its count,
+    /// whatever bucket it is in — the place the per-update relinks and the commit's own `remove`
+    /// would have left it. Unconditional: see [`defer`](Self::defer).
+    #[inline]
+    fn settle(&mut self, j: usize) {
+        debug_assert!(self.defer, "only the deferred mode settles at the commit");
         self.links.unlink(j);
-        self.links.link(j, k);
+        self.links.link(j, self.cnt[j]);
     }
 
     /// The column was pivoted out: zero its stats so they match what a fresh recompute would see
@@ -1312,6 +1349,10 @@ mod live_arm_fired {
         pub(super) static TOMB_READS: Cell<u64> = const { Cell::new(0) };
         pub(super) static COMPACT_MOVES: Cell<u64> = const { Cell::new(0) };
         pub(super) static READ_REPAIRS: Cell<u64> = const { Cell::new(0) };
+        pub(super) static MAP_BUILDS: Cell<u64> = const { Cell::new(0) };
+        pub(super) static MAPPED_UPDATES: Cell<u64> = const { Cell::new(0) };
+        pub(super) static MAP_RELEASES: Cell<u64> = const { Cell::new(0) };
+        pub(super) static MAP_REUSES: Cell<u64> = const { Cell::new(0) };
     }
 
     pub(super) fn bump(c: &'static LocalKey<Cell<u64>>) {
@@ -1494,6 +1535,402 @@ fn rewrite_row_tomb(
         *rows.len.get_unchecked_mut(i) = len as u32;
         #[cfg(feature = "iter-profile")]
         invert_profile::add(&invert_profile::ELIM_HITS, pf_hits);
+        (live, fill)
+    }
+}
+
+/// "Column not in the row" in a [`SlotMaps`] map, and "no compact id" in its column index.
+const NO_SLOT: u32 = u32::MAX;
+
+/// The live arm's **slot maps**: for a long row, a map from every active column to that column's
+/// slot in the row (or [`NO_SLOT`]), so an update finds the pivot row's columns in the row by
+/// lookup instead of reading the row's whole slot.
+///
+/// A map is indexed by a compact id over the columns still active when the first map is built
+/// (`cid`), so it is as long as the bump, not the basis. No other column can appear in a live row
+/// later: fill lands only in the pivot row's columns, and the pivot row's own entries keep those
+/// counted until the step commits. Building a map costs about the bump's order, so a row is mapped
+/// when the slot entries its scans have read reach it (`price`) — rent or buy: the map is bought
+/// once the rent paid equals its price, which keeps a row's reads within twice what the cheaper of
+/// the two choices would have cost in hindsight. A row that never reads that many entries is never
+/// mapped, so a sparse bump builds none.
+///
+/// The maps live for one inversion. A pivot row's map is cleared through its own live entries and
+/// its block reused, so the pool holds one block per row mapped at the same time, at most. The
+/// per-row arrays live in the kernel's working set: under the persist seam an inversion leaves them
+/// zero ([`end`](Self::end)) and the next one takes them as they are, so a map costs an inversion
+/// nothing until a row is mapped.
+#[derive(Default)]
+struct SlotMaps {
+    /// `which[i]`: one past the index of row `i`'s block in `pool`, or 0 for no map — zero for
+    /// "none" so the array is allocated zeroed, as `paid` is.
+    which: Vec<u32>,
+    /// `paid[i]`: the slot entries row `i`'s scans have read.
+    paid: Vec<u32>,
+    /// The maps, `size` entries each.
+    pool: Vec<u32>,
+    /// Released blocks, every entry [`NO_SLOT`], for the next build.
+    free: Vec<u32>,
+    /// `cid[j]`: column `j`'s compact id, or [`NO_SLOT`]; empty until the first build.
+    cid: Vec<u32>,
+    /// The compact ids of this step's `touched` columns, in `touched` order.
+    touched_c: Vec<u32>,
+    /// The step `touched_c` was gathered for (`usize::MAX`: none yet).
+    touched_step: usize,
+    /// A map's length: the columns active at the first build (0 until then).
+    size: usize,
+    /// The reads at which a row is mapped: the bump's order.
+    price: usize,
+}
+
+impl SlotMaps {
+    /// Ready the maps for an inversion of order `m` priced at `price` reads. Under the persist seam
+    /// the per-row arrays the last inversion left zero are taken as they are; otherwise, or when
+    /// the order changed, they are allocated zeroed.
+    fn begin(&mut self, m: usize, price: usize, persist: bool) {
+        if !persist || self.which.len() != m {
+            self.which = vec![0; m];
+            self.paid = vec![0; m];
+        }
+        debug_assert!(
+            self.which.iter().all(|&w| w == 0) && self.paid.iter().all(|&p| p == 0),
+            "an inversion starts with no map and nothing paid"
+        );
+        self.pool.clear();
+        self.free.clear();
+        self.cid.clear();
+        self.touched_c.clear();
+        self.touched_step = usize::MAX;
+        self.size = 0;
+        self.price = price;
+    }
+
+    /// The elimination finished: every mapped row was released at its pivot, so `which` is zero
+    /// again; zero what the scans paid, row by row over the bump's pivot rows, the only rows a scan
+    /// charges.
+    fn end(&mut self, pivoted: &[usize]) {
+        for &i in pivoted {
+            self.paid.iset(i, 0);
+        }
+        debug_assert!(
+            self.which.iter().all(|&w| w == 0) && self.paid.iter().all(|&p| p == 0),
+            "an inversion ends with no map and nothing paid"
+        );
+    }
+
+    /// Whether row `i` has a map.
+    #[inline]
+    fn mapped(&self, i: usize) -> bool {
+        self.which.iget(i) != 0
+    }
+
+    /// Charge a scan of `len` slot entries to row `i`, or — when the reads paid with this one
+    /// would reach the price — report that the row is to be mapped instead of scanned.
+    #[inline]
+    fn scan_or_map(&mut self, i: usize, len: usize) -> bool {
+        let paid = self.paid.iget(i) as usize + len;
+        if paid >= self.price {
+            return true;
+        }
+        self.paid.iset(i, paid as u32);
+        false
+    }
+
+    /// Make row `i`'s map ready for `step`: number the active columns (`cnt[j] > 0`) at the first
+    /// build, build the row's map if it has none, and gather the compact ids of the step's
+    /// `touched` once.
+    fn prepare(
+        &mut self,
+        i: usize,
+        step: usize,
+        rows: &FlatRows,
+        touched: &[usize],
+        cnt: &[usize],
+    ) {
+        if self.cid.is_empty() {
+            self.cid.resize(cnt.len(), NO_SLOT);
+            let mut n = 0u32;
+            for (j, &c) in cnt.iter().enumerate() {
+                if c > 0 {
+                    self.cid.iset(j, n);
+                    n += 1;
+                }
+            }
+            self.size = n as usize;
+        }
+        if !self.mapped(i) {
+            self.build(i, rows);
+        }
+        if self.touched_step != step {
+            let cid = &self.cid;
+            self.touched_c.clear();
+            self.touched_c.extend(touched.iter().map(|&j| cid.iget(j)));
+            debug_assert!(
+                self.touched_c.iter().all(|&c| c != NO_SLOT),
+                "a pivot-row column has no compact id"
+            );
+            self.touched_step = step;
+        }
+    }
+
+    /// Build row `i`'s map from its slot (tombstones skipped), in a released block if there is one.
+    fn build(&mut self, i: usize, rows: &FlatRows) {
+        let size = self.size;
+        let k = match self.free.pop() {
+            Some(k) => {
+                #[cfg(test)]
+                live_arm_fired::bump(&live_arm_fired::MAP_REUSES);
+                k as usize
+            }
+            None => {
+                let k = self.pool.len() / size;
+                self.pool.resize(self.pool.len() + size, NO_SLOT);
+                k
+            }
+        };
+        let cid = &self.cid;
+        let m = cid.len();
+        let map = &mut self.pool[k * size..(k + 1) * size];
+        debug_assert!(
+            map.iter().all(|&s| s == NO_SLOT),
+            "a block is clear when a build takes it"
+        );
+        for (s, &ju) in rows.row_idx(i).iter().enumerate() {
+            let j = ju as usize;
+            if j < m {
+                map.iset(cid.iget(j) as usize, s as u32);
+            }
+        }
+        self.which.iset(i, k as u32 + 1);
+        #[cfg(feature = "iter-profile")]
+        {
+            invert_profile::add(&invert_profile::ELIM_MAP_BUILDS, 1);
+            invert_profile::raise(&invert_profile::ELIM_MAP_POOL_MAX, self.pool.len() as u64);
+        }
+        #[cfg(test)]
+        live_arm_fired::bump(&live_arm_fired::MAP_BUILDS);
+    }
+
+    /// Row `i` is the step's pivot row and leaves the bump: clear its map through its live
+    /// entries, which the map names exactly, and keep the block for the next build.
+    fn release(&mut self, i: usize, rows: &FlatRows) {
+        if !self.mapped(i) {
+            return;
+        }
+        let k = self.which.iget(i) as usize - 1;
+        let size = self.size;
+        let cid = &self.cid;
+        let m = cid.len();
+        let map = &mut self.pool[k * size..(k + 1) * size];
+        for &ju in rows.row_idx(i) {
+            let j = ju as usize;
+            if j < m {
+                map.iset(cid.iget(j) as usize, NO_SLOT);
+            }
+        }
+        self.which.iset(i, 0);
+        self.free.push(k as u32);
+        #[cfg(test)]
+        live_arm_fired::bump(&live_arm_fired::MAP_RELEASES);
+    }
+
+    /// Row `i`'s map, the compact column ids and this step's compact `touched`. Row `i` must be
+    /// mapped and prepared for the step.
+    #[inline]
+    fn parts(&mut self, i: usize) -> (&mut [u32], &[u32], &[u32]) {
+        debug_assert!(self.mapped(i));
+        let k = self.which.iget(i) as usize - 1;
+        let size = self.size;
+        // SAFETY: a mapped row's index names a `size`-long block of `pool` that `build` allocated.
+        let map = unsafe { self.pool.get_unchecked_mut(k * size..(k + 1) * size) };
+        (map, &self.cid, &self.touched_c)
+    }
+}
+
+/// Debug-only: every live mapped row's map names each of its live entries' slots and nothing
+/// else, and every released block is clear. Runs at every step of a debug factorize.
+#[cfg(debug_assertions)]
+fn assert_maps_consistent(rows: &FlatRows, row_live: &[bool], maps: &SlotMaps) {
+    let m = maps.which.len();
+    let size = maps.size;
+    for (i, &live) in row_live.iter().enumerate() {
+        if !live || !maps.mapped(i) {
+            continue;
+        }
+        let k = maps.which[i] as usize - 1;
+        let map = &maps.pool[k * size..(k + 1) * size];
+        let mut named = 0usize;
+        for (s, &ju) in rows.row_idx(i).iter().enumerate() {
+            let j = ju as usize;
+            if j < m {
+                let c = maps.cid[j];
+                assert_ne!(c, NO_SLOT, "row {i}: col {j} has no compact id");
+                assert_eq!(
+                    map[c as usize], s as u32,
+                    "row {i}: col {j}'s map entry vs its slot {s}"
+                );
+                named += 1;
+            }
+        }
+        let set = map.iter().filter(|&&x| x != NO_SLOT).count();
+        assert_eq!(
+            set, named,
+            "row {i}: its map names {set} slots, the row holds {named}"
+        );
+    }
+    for &k in &maps.free {
+        let k = k as usize;
+        assert!(
+            maps.pool[k * size..(k + 1) * size]
+                .iter()
+                .all(|&s| s == NO_SLOT),
+            "released block {k} is not clear"
+        );
+    }
+}
+
+/// [`rewrite_row_tomb`] for a row with a slot map: the same update — the pivot column's entry and
+/// each cancellation tombstoned, changed values written where they sit, fill appended at the
+/// slot's end in `touched` order — found by walking the pivot row's columns through `map` instead
+/// of reading the slot, `O(touched)` against `O(slot)`. One pass does the updates and the fill,
+/// so the statistics calls interleave where the scan form runs all updates first; the count
+/// buckets end the step the same (every column a step relinks is a pivot-row column the commit
+/// relinks last), each column's max, multiplicity and dirty mark depend only on that column's
+/// own calls, and the fill keeps `touched` order, so the bits are the scan form's.
+///
+/// The map is kept exact: a tombstoned column's entry is cleared, a fill's set to its slot, and a
+/// relocation re-points every survivor.
+#[allow(clippy::too_many_arguments)]
+fn rewrite_row_mapped(
+    rows: &mut FlatRows,
+    i: usize,
+    pc: usize,
+    pc_slot: usize,
+    tomb: u32,
+    mut live: usize,
+    mult: f64,
+    eliminate: bool,
+    dense: &[f64],
+    map: &mut [u32],
+    cid: &[u32],
+    touched: &[usize],
+    touched_c: &[u32],
+    stats: &mut ColStats,
+    col_rows: &mut ColMirror,
+) -> (usize, u64) {
+    debug_assert!(i < rows.off.len(), "row {i} out of bounds");
+    debug_assert_eq!(touched.len(), touched_c.len());
+    let pc_c = cid.iget(pc) as usize;
+    debug_assert_eq!(
+        map.iget(pc_c),
+        pc_slot as u32,
+        "row {i}: map vs the pivot slot"
+    );
+    // SAFETY (the whole function): as `rewrite_row_tomb`; a slot read from the map is `< len` by
+    // the map's exactness, every column id indexed into `dense` and `cid` is `< m`, and every
+    // compact id indexed into `map` is `< size`.
+    unsafe {
+        let mut off = *rows.off.get_unchecked(i) as usize;
+        let mut len = *rows.len.get_unchecked(i) as usize;
+        let mut cap = *rows.cap.get_unchecked(i) as usize;
+        *rows.idx.get_unchecked_mut(off + pc_slot) = tomb;
+        map.iset(pc_c, NO_SLOT);
+        live -= 1;
+        if !eliminate {
+            return (live, 0);
+        }
+        #[cfg(feature = "iter-profile")]
+        let mut pf_hits = 0u64;
+        let mut fill = 0u64;
+        for (&j, &jc) in touched.iter().zip(touched_c) {
+            let jc = jc as usize;
+            let dj = dense.iget(j);
+            let s = map.iget(jc);
+            if s != NO_SLOT {
+                #[cfg(feature = "iter-profile")]
+                {
+                    pf_hits += 1;
+                }
+                let s = s as usize;
+                let v = *rows.val.get_unchecked(off + s);
+                let p = *rows.pos.get_unchecked(off + s);
+                let nv = v - mult * dj;
+                if nv != 0.0 {
+                    stats.change(j, v, nv);
+                    col_rows.set_val(j, p, nv);
+                    *rows.val.get_unchecked_mut(off + s) = nv;
+                } else {
+                    stats.remove(j, v);
+                    *rows.idx.get_unchecked_mut(off + s) = tomb;
+                    map.iset(jc, NO_SLOT);
+                    live -= 1;
+                    #[cfg(test)]
+                    live_arm_fired::bump(&live_arm_fired::CANCEL_TOMBS);
+                    if let Some((mi, mr)) = col_rows.swap_delete(j, p) {
+                        let mo = *rows.off.get_unchecked(mi as usize) as usize;
+                        *rows.pos.get_unchecked_mut(mo + mr as usize) = p;
+                    }
+                }
+                continue;
+            }
+            let nv = -mult * dj;
+            if nv == 0.0 {
+                continue;
+            }
+            if len == cap {
+                // Relocate the live entries, dropping the tombstones; every survivor's mirror
+                // position and map entry follow it.
+                let new_off = rows.idx.len();
+                let new_cap = (live + 1) * rows.growth as usize;
+                rows.idx.reserve(new_cap);
+                rows.val.reserve(new_cap);
+                rows.pos.reserve(new_cap);
+                let mut w = 0usize;
+                for s in 0..len {
+                    let jj = *rows.idx.get_unchecked(off + s);
+                    if jj == tomb {
+                        continue;
+                    }
+                    let vv = *rows.val.get_unchecked(off + s);
+                    let pp = *rows.pos.get_unchecked(off + s);
+                    rows.idx.push(jj);
+                    rows.val.push(vv);
+                    rows.pos.push(pp);
+                    if w != s {
+                        #[cfg(feature = "iter-profile")]
+                        invert_profile::add(&invert_profile::ELIM_MOVED, 1);
+                        #[cfg(test)]
+                        live_arm_fired::bump(&live_arm_fired::COMPACT_MOVES);
+                        col_rows.set_rpos(jj as usize, pp, w as u32);
+                        map.iset(cid.iget(jj as usize) as usize, w as u32);
+                    }
+                    w += 1;
+                }
+                debug_assert_eq!(w, live, "row {i}: live count vs the slot's live entries");
+                rows.idx.resize(new_off + new_cap, 0);
+                rows.val.resize(new_off + new_cap, 0.0);
+                rows.pos.resize(new_off + new_cap, 0);
+                *rows.off.get_unchecked_mut(i) = new_off as u32;
+                *rows.cap.get_unchecked_mut(i) = new_cap as u32;
+                off = new_off;
+                cap = new_cap;
+                len = w;
+            }
+            let p = col_rows.push(j, i as u32, nv, len as u32);
+            *rows.idx.get_unchecked_mut(off + len) = j as u32;
+            *rows.val.get_unchecked_mut(off + len) = nv;
+            *rows.pos.get_unchecked_mut(off + len) = p;
+            map.iset(jc, len as u32);
+            stats.insert(j, nv);
+            len += 1;
+            live += 1;
+            fill += 1;
+        }
+        *rows.len.get_unchecked_mut(i) = len as u32;
+        #[cfg(feature = "iter-profile")]
+        invert_profile::add(&invert_profile::ELIM_HITS, pf_hits);
+        #[cfg(test)]
+        live_arm_fired::bump(&live_arm_fired::MAPPED_UPDATES);
         (live, fill)
     }
 }
@@ -2203,6 +2640,8 @@ struct BumpScratch {
     marks: ScanMarks,
     /// Live mirror: one row's mirror positions while its sidecar is written.
     pos_scratch: Vec<u32>,
+    /// The live arm's slot maps (their per-row arrays are kept zero between inversions).
+    maps: SlotMaps,
 }
 
 #[derive(Default)]
@@ -2347,6 +2786,7 @@ impl BumpInvert {
             mut row_links,
             mut marks,
             mut pos_scratch,
+            mut maps,
         } = std::mem::take(sc);
         // --- Phase A: the flat CSR active submatrix (two passes: count, then scatter) ---
         // The `flat_csc_invert` build verbatim: one contiguous arena, rows filled in
@@ -2771,6 +3211,8 @@ impl BumpInvert {
                     search_limit,
                     tau,
                     col_repair,
+                    &mut maps,
+                    persist,
                     out,
                 )
             });
@@ -2806,6 +3248,7 @@ impl BumpInvert {
                 row_links,
                 marks,
                 pos_scratch,
+                maps,
             };
         }
         // Otherwise the buffers drop here, at the end of the invert, exactly where the carry
@@ -3153,6 +3596,8 @@ pub(super) fn flat_csc_invert(
         search_limit,
         tau,
         false,
+        &mut SlotMaps::default(),
+        false,
         out,
     ) {
         return false;
@@ -3192,6 +3637,8 @@ fn markowitz_eliminate_flat(
     search_limit: Option<usize>,
     tau: f64,
     col_repair: bool,
+    maps: &mut SlotMaps,
+    persist: bool,
     out: &mut FactorArrays<'_>,
 ) -> bool {
     // The live mirror is the `col_repair` seam's form: built live by the caller exactly when the
@@ -3214,6 +3661,7 @@ fn markowitz_eliminate_flat(
     // column's statistics only when the search reads them (`ColStats::lazy`).
     let tomb = m as u32;
     stats.lazy = live;
+    stats.defer = live;
 
     // Per-step scratch (reused; the flat arena means the active-submatrix churn never allocates).
     let mut dense = vec![0.0; m + 1];
@@ -3225,8 +3673,14 @@ fn markowitz_eliminate_flat(
     let mut u_off: Vec<(usize, f64)> = Vec::new();
     let mut touched: Vec<usize> = Vec::new();
     let mut l_col: Vec<(usize, f64)> = Vec::new();
-    // Live arm: the pivot row's positions, copied out at the commit.
+    // Live arm: the pivot row's positions, copied out at the commit, and the long rows' slot maps.
     let mut pr_pos: Vec<u32> = Vec::new();
+    // The long rows' slot maps, priced at the bump's order; the bump's pivot rows are recorded
+    // from here on, and the scans charge only them.
+    let piv_from = out.piv_row.len();
+    if live {
+        maps.begin(m, m - start, persist);
+    }
 
     #[cfg(feature = "iter-profile")]
     let mut density_acc = [(0u64, 0u64); 6];
@@ -3265,6 +3719,7 @@ fn markowitz_eliminate_flat(
         #[cfg(debug_assertions)]
         if live {
             assert_mirror_consistent(rows, row_live, stats, row_links, col_rows);
+            assert_maps_consistent(rows, row_live, maps);
         }
         #[cfg(debug_assertions)]
         for (i, &is_live) in row_live.iter().enumerate() {
@@ -3409,39 +3864,68 @@ fn markowitz_eliminate_flat(
             if live {
                 // The same arithmetic in the same order as the lazy arm below, in place: the row
                 // loses its pivot-column and cancelled entries to tombstones, takes its changed
-                // values where they sit, and appends the fill (`rewrite_row_tomb`).
+                // values where they sit, and appends the fill (`rewrite_row_tomb`, or
+                // `rewrite_row_mapped` for a row with a slot map).
+                let eliminate = mult != 0.0;
+                if eliminate {
+                    l_col.push((i, mult));
+                }
+                // A row whose scans have read `m` slot entries is mapped and walks the pivot row's
+                // columns from then on; any other row is scanned and pays for the scan.
+                let live_i = row_links.key.iget(i);
+                let use_map = maps.mapped(i) || (eliminate && maps.scan_or_map(i, rows.row_len(i)));
                 #[cfg(feature = "iter-profile")]
                 {
                     let len = rows.row_len(i);
-                    pf_entries += len as u64;
+                    // A mapped row visits the pivot row's columns, not its slot.
+                    let visited = if use_map { touched.len() } else { len };
+                    pf_entries += visited as u64;
                     let band = invert_profile::len_band(len);
-                    invert_profile::add(&invert_profile::ELIM_LEN_ENTRIES[band], len as u64);
+                    invert_profile::add(&invert_profile::ELIM_LEN_ENTRIES[band], visited as u64);
                     invert_profile::add(&invert_profile::ELIM_LEN_ROWS[band], 1);
-                    if mult != 0.0 {
+                    if eliminate {
                         invert_profile::add(
                             &invert_profile::ELIM_TOUCHED_VISITS,
                             touched.len() as u64,
                         );
                     }
                 }
-                let eliminate = mult != 0.0;
-                if eliminate {
-                    l_col.push((i, mult));
-                }
-                let (n_new, _fill) = rewrite_row_tomb(
-                    rows,
-                    i,
-                    pc_slot as usize,
-                    tomb,
-                    row_links.key.iget(i),
-                    mult,
-                    eliminate,
-                    &dense,
-                    &mut in_row,
-                    &touched,
-                    stats,
-                    col_rows,
-                );
+                let (n_new, _fill) = if use_map {
+                    maps.prepare(i, step, rows, &touched, &stats.cnt);
+                    let (map, cid, touched_c) = maps.parts(i);
+                    rewrite_row_mapped(
+                        rows,
+                        i,
+                        pc,
+                        pc_slot as usize,
+                        tomb,
+                        live_i,
+                        mult,
+                        eliminate,
+                        &dense,
+                        map,
+                        cid,
+                        &touched,
+                        touched_c,
+                        stats,
+                        col_rows,
+                    )
+                } else {
+                    rewrite_row_tomb(
+                        rows,
+                        i,
+                        pc_slot as usize,
+                        tomb,
+                        live_i,
+                        mult,
+                        eliminate,
+                        &dense,
+                        &mut in_row,
+                        &touched,
+                        stats,
+                        col_rows,
+                    )
+                };
                 #[cfg(feature = "iter-profile")]
                 {
                     pf_fill += _fill;
@@ -3537,6 +4021,7 @@ fn markowitz_eliminate_flat(
         row_live.iset(pr, false);
         row_links.unlink(pr);
         if live {
+            maps.release(pr, rows);
             // The pivot row leaves every column it touched: swap-delete its entries from the
             // mirror (positions parallel to `u_row`, its tombstones skipped as `u_row` skipped
             // them, copied out first — the redirects below write other rows' sidecars).
@@ -3553,6 +4038,7 @@ fn markowitz_eliminate_flat(
             for (&(j, v), &p) in u_row.iter().zip(&pr_pos) {
                 if j != pc {
                     stats.remove(j, v);
+                    stats.settle(j);
                     if let Some((mi, mr)) = col_rows.swap_delete(j, p) {
                         rows.row_pos_mut(mi as usize).iset(mr as usize, p);
                     }
@@ -3617,6 +4103,9 @@ fn markowitz_eliminate_flat(
             density_trace::record(&mut density_acc, live, nnz, t0.elapsed().as_nanos() as u64);
         }
         density_trace::report(m, start, &density_acc);
+    }
+    if live {
+        maps.end(&out.piv_row[piv_from..]);
     }
     true
 }
@@ -4277,19 +4766,24 @@ mod bump_tests {
     }
 
     /// The live arm — rows tombstoned in place, column statistics repaired when the search reads
-    /// them — gives the lazy arm's bits (the row-walk repair at the end of every step and the
+    /// them, long rows walked through slot maps, the count buckets settled at the commit — gives
+    /// the lazy arm's bits (the row-walk repair at the end of every step and the
     /// rewrite that shifts each row's survivors down) on bases shaped like the bumps the
     /// tombstones exist for: a few long rows that sit in most pivot columns, long columns, and
     /// small integers that cancel exactly. The exact search, the shipped cap of 8 and a cap of 1
     /// are read: a capped search's candidates follow the count buckets' order, which the order of
     /// the statistics calls decides, and a cap of 1 takes the first candidate it reaches, so any
-    /// difference in that order changes the pivot (bit identity must hold under every cap). The
+    /// difference in that order changes the pivot (bit identity must hold under every cap; a
+    /// commit that settled a column with a conditional relink fails here, on trial 0's cap of 1). The
     /// debug build's per-step assertions (the maintained statistics against a fresh recompute, the
     /// mirror against the rows) run on both arms, over repeated inverts on one kernel. Each
     /// live-arm path must have fired, or the comparison proved nothing.
     #[test]
     fn the_tombstoned_rows_and_the_repair_on_read_are_bit_identical() {
-        use super::live_arm_fired::{CANCEL_TOMBS, COMPACT_MOVES, READ_REPAIRS, TOMB_READS, get};
+        use super::live_arm_fired::{
+            CANCEL_TOMBS, COMPACT_MOVES, MAP_BUILDS, MAP_RELEASES, MAP_REUSES, MAPPED_UPDATES,
+            READ_REPAIRS, TOMB_READS, get,
+        };
         let mut rng = Rng(0x7011_b5ee_d00d_cafe);
         let mut lazy = BumpInvert::default();
         let mut live = BumpInvert::default();
@@ -4302,6 +4796,10 @@ mod bump_tests {
             get(&TOMB_READS),
             get(&COMPACT_MOVES),
             get(&READ_REPAIRS),
+            get(&MAP_BUILDS),
+            get(&MAPPED_UPDATES),
+            get(&MAP_RELEASES),
+            get(&MAP_REUSES),
         ];
         let mut compared = 0usize;
         for trial in 0..18 {
@@ -4357,12 +4855,20 @@ mod bump_tests {
             get(&TOMB_READS) - before[1],
             get(&COMPACT_MOVES) - before[2],
             get(&READ_REPAIRS) - before[3],
+            get(&MAP_BUILDS) - before[4],
+            get(&MAPPED_UPDATES) - before[5],
+            get(&MAP_RELEASES) - before[6],
+            get(&MAP_REUSES) - before[7],
         ];
         for (what, n) in [
             "a cancellation tombstoned",
             "a tombstone read by a later scan",
             "a survivor moved by a compacting relocation",
             "a column repaired on read",
+            "a long row given a slot map",
+            "an update through a slot map",
+            "a pivot row's map released",
+            "a released block taken by a build",
         ]
         .iter()
         .zip(fired)
