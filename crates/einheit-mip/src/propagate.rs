@@ -348,6 +348,9 @@ impl NodeBox {
         } else {
             self.hi[j] = new;
         }
+        // The box moved: the next load restores it, even when the row that moved it goes on to
+        // prove the box empty before the column is recorded as the node's own.
+        self.mark_moved(j);
         self.dirty(j);
         Ok(true)
     }
@@ -383,6 +386,8 @@ impl NodeBox {
         } else {
             self.lo[j] = new;
         }
+        // As in `tighten_upper`: the next load restores the box.
+        self.mark_moved(j);
         self.dirty(j);
         Ok(true)
     }
@@ -1034,6 +1039,32 @@ mod tests {
 
     /// A row: its `(column, coefficient)` entries and its two sides.
     type Row<'a> = (&'a [(usize, f64)], f64, f64);
+
+    /// A row that tightens a column's upper bound and then proves its lower bound above it fails,
+    /// and the box it failed in is reloaded for the next node or probe. The reload must restore
+    /// the tightened upper bound too: the column moved before the row proved the box empty, so it
+    /// was never recorded as the failed box's own.
+    #[test]
+    fn a_box_a_row_proved_empty_reloads_to_the_model_bounds() {
+        // x integer in [0, 3], y in [0, 0.4]; 2.45 ≤ x + y ≤ 2.5 holds for no integer x. From its
+        // upper side the row lowers x to 2, then from its lower side it raises x to 3: empty.
+        let mut b = LpBuilder::new();
+        let x = b.add_var("x", 0.0, 0.0, 3.0);
+        let y = b.add_var("y", 0.0, 0.0, 0.4);
+        b.add_constraint("r", &[(x, 1.0), (y, 1.0)], 2.45, 2.5);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Integer, VarType::Continuous];
+        let mut nb = super::NodeBox::new(&lp);
+        nb.load(&[]);
+        let r = super::propagate_row(&mut nb, &[0, 1], &[1.0, 1.0], 2.45, 2.5, TOL);
+        assert_eq!(r, Err(Infeasible));
+        nb.load(&[]);
+        assert_eq!(
+            (nb.lower()[0], nb.upper()[0]),
+            (0.0, 3.0),
+            "x is back at its model bounds"
+        );
+    }
 
     fn binaries(n: usize, rows: &[Row<'_>]) -> Lp {
         let mut b = LpBuilder::new();

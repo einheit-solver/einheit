@@ -322,10 +322,9 @@ fn race_restarting<Br: Brancher, R: Reporter>(
             .mip_mode(opts.int_tol, opts.feas_tol)
             .presolve(&model);
         if presolved.status == PresolveStatus::Infeasible {
-            // The restarted model holds no point better than the incumbent.
             sol.restarts += 1;
             sol.restart_fixed += fixed as u64;
-            proven_by_seed_at(&mut sol);
+            restarted_model_is_empty(&mut sol, lp.sense);
             return sol;
         }
         let post2 = |x: &[f64]| {
@@ -373,6 +372,22 @@ fn race_restarting<Br: Brancher, R: Reporter>(
 /// search ends `Infeasible`, and the incumbent is the optimum.
 fn proven_by_seed(sol: &mut MipSolution) {
     if sol.status == MipStatus::Infeasible && !sol.objective.is_nan() {
+        proven_by_seed_at(sol);
+    }
+}
+
+/// A restarted model holds no point at all. It holds every point better than the incumbent, so
+/// with an incumbent that incumbent is optimal. Without one, the restart came from probing, whose
+/// bounds hold for every integer point, so the model has none: `Infeasible`.
+fn restarted_model_is_empty(sol: &mut MipSolution, sense: Sense) {
+    if sol.objective.is_nan() {
+        sol.status = MipStatus::Infeasible;
+        sol.dual_bound = match sense {
+            Sense::Minimize => f64::INFINITY,
+            Sense::Maximize => f64::NEG_INFINITY,
+        };
+        sol.gap = f64::INFINITY;
+    } else {
         proven_by_seed_at(sol);
     }
 }
@@ -3121,6 +3136,35 @@ mod tests {
             );
         });
         assert_eq!(shared.halt_reason(), Some(Halt::Proven));
+    }
+
+    #[test]
+    fn an_empty_restarted_model_is_infeasible_without_an_incumbent_and_optimal_with_one() {
+        // Probing can restart the search before any incumbent exists. When presolve then proves
+        // the restarted model empty, the model holds no integer point: the answer is
+        // `Infeasible`, never an `Optimal` with no point behind it.
+        let lp = binary_knapsack();
+        let mut none = finish(
+            Shared::new(
+                &lp,
+                None,
+                &MipOptions::default(),
+                -1.0,
+                1,
+                MemoryWatch::none(),
+            ),
+            Outcome::at_root(MipStatus::Unknown, f64::NAN),
+        );
+        assert!(none.objective.is_nan());
+        restarted_model_is_empty(&mut none, lp.sense);
+        assert_eq!(none.status, MipStatus::Infeasible);
+        // With an incumbent, that incumbent is the optimum.
+        let mut some = none.clone();
+        some.objective = 3.0;
+        some.x = vec![1.0, 0.0];
+        restarted_model_is_empty(&mut some, lp.sense);
+        assert_eq!(some.status, MipStatus::Optimal);
+        assert!((some.dual_bound - 3.0).abs() < 1e-12);
     }
 
     #[test]

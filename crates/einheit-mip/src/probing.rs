@@ -331,6 +331,53 @@ mod tests {
         (r, report)
     }
 
+    /// A model with one integer point, (−1, 1, 2, 0, −1, 1), which sits on its equation and on
+    /// the upper side of its second row. Probing its one binary must keep that point: the side
+    /// x₁ = 0 is empty, and its failed propagation must not leave a bound behind for the side
+    /// x₁ = 1 (a box a row proves empty is reloaded to the model's bounds, `propagate`).
+    #[test]
+    fn probing_keeps_the_only_point_when_one_side_fails() {
+        let mut b = LpBuilder::new();
+        let lo = [-1.0, 0.0, 0.0, 0.0, -2.0, -1.0];
+        let hi = [1.0, 1.0, 2.0, 3.0, -1.0, 1.0];
+        let v: Vec<_> = (0..6)
+            .map(|j| b.add_var(format!("x{j}"), 0.0, lo[j], hi[j]))
+            .collect();
+        b.add_constraint(
+            "r0",
+            &[
+                (v[0], 1.2),
+                (v[1], 3.0),
+                (v[2], -0.25),
+                (v[3], -2.0),
+                (v[4], -2.5),
+                (v[5], 2.0),
+            ],
+            5.8,
+            5.8,
+        );
+        b.add_constraint(
+            "r1",
+            &[(v[0], -4.0), (v[1], -1.75), (v[3], 0.5), (v[4], 1.5)],
+            -1.25,
+            0.75,
+        );
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Integer; 6];
+        let (r, report) = probed(&lp);
+        let m = r
+            .expect("the model has an integer point")
+            .expect("probing fixes x1");
+        assert!(!report.infeasible);
+        let point = [-1.0, 1.0, 2.0, 0.0, -1.0, 1.0];
+        for (j, &p) in point.iter().enumerate() {
+            assert!(
+                m.col_lower[j] <= p && p <= m.col_upper[j],
+                "column {j} keeps {p}"
+            );
+        }
+    }
+
     /// A probe asked to stop before its first binary probes none, says it stopped, and keeps
     /// what the rows established from the model's own bounds: the bounds it returns hold for
     /// every integer point, however early it stops.

@@ -231,8 +231,10 @@ fn the_search_with_restarts_proves_the_enumerated_optimum() {
             restarts += u64::from(got.restarts);
         }
     }
+    // Whether a model this small restarts depends on the race's timing at three racers, so the
+    // count is reported, not asserted: the knapsack tests below pin, at one racer, that the
+    // restart path runs.
     eprintln!("{restarts} restarts");
-    assert!(restarts > 0, "no model restarted");
 }
 
 /// Probing that races the root ([`MipOptions::probing_race`]) proves the enumerated optimum (or
