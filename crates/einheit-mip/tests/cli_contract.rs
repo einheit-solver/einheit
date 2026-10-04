@@ -464,6 +464,31 @@ fn cmir_f0_max_flag_reaches_the_options_and_is_reported() {
     }
 }
 
+/// `--cut-aggregation-rules` reaches the options and `--stats` reports it: `nearest` by default,
+/// `signed` when asked, the same optimum either way, anything else refused.
+#[test]
+fn cut_aggregation_rules_flag_reaches_the_options_and_is_reported() {
+    let shipped = run(&["--root-cuts", "--racers", "1", "--stats"]);
+    assert_eq!(shipped["stats.cut_aggregation_rules"], "nearest");
+    let signed = run(&[
+        "--root-cuts",
+        "--cut-aggregation-rules",
+        "signed",
+        "--racers",
+        "1",
+        "--stats",
+    ]);
+    assert_eq!(signed["stats.cut_aggregation_rules"], "signed");
+    assert_eq!(signed["objective"], shipped["objective"]);
+    for bad in ["sign", "on", ""] {
+        let (ok, text) = raw(&["--cut-aggregation-rules", bad]);
+        assert!(
+            !ok,
+            "--cut-aggregation-rules {bad} must be refused, got: {text}"
+        );
+    }
+}
+
 /// `--presolve on` runs the search on the presolved model and reports it; `off` searches the
 /// original; `default`, and no flag, are `on` (ADR 0142); anything else is refused. The optimum
 /// and the name-keyed point do not change.

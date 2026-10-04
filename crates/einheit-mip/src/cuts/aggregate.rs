@@ -22,6 +22,16 @@
 //!    eliminated by adding the tightest other row that contains it, with the multiplier that
 //!    cancels it, and the search repeats — at most [`MAX_AGGREGATIONS`] times.
 //!
+//! [`AggregationRules`] selects how steps 1 and 3 treat a continuous variable. Under
+//! [`AggregationRules::Nearest`] a variable bound wins every tie with a simple bound, a variable
+//! complemented at its variable bound is never eliminated, and the search ends when the farthest
+//! variable has no other row. Under [`AggregationRules::Signed`] a tie goes to the side on which
+//! the variable's complemented coefficient is nonnegative, so that the MIR function relaxes it
+//! away: a flow leaving a sink's node at `x = 0 = u·y` keeps its simple bound, and the arc's binary
+//! stays out of the sink's cut. Any variable off all its bounds may be eliminated, the variable
+//! bound counting among them (the bound distance of Marchand & Wolsey 2001), and when the
+//! farthest variable has no other row the next-farthest is tried.
+//!
 //! **Validity does not depend on the heuristic.** Every combination is handed to the exact core
 //! as multipliers over the original rows: [`BaseRow::from_combination`] sums the identity
 //! `Σ_i λ_i·(A_i·x − s_i) = 0` exactly for the multipliers actually chosen (an inexact
@@ -50,6 +60,19 @@ const MAX_ROW_LEN: usize = 500;
 /// A continuous variable within this distance of its nearest bound (simple or variable) is
 /// complemented there, never eliminated.
 const AT_BOUND: f64 = 1e-6;
+
+/// How aggregated c-MIR complements and eliminates continuous variables (module docs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AggregationRules {
+    /// The nearest bound, a variable bound winning a tie; only a variable complemented at a
+    /// simple bound is eliminated, and the farthest one only.
+    #[default]
+    Nearest,
+    /// The nearest bound, a tie going to the side that keeps the complemented coefficient
+    /// nonnegative; every variable off all its bounds may be eliminated, the farthest with a row
+    /// first.
+    Signed,
+}
 
 /// A variable bound on a continuous column from a two-term row `lo ≤ a·x + b·y ≤ hi` of the
 /// model, with `y` integer.
@@ -133,29 +156,63 @@ impl Aggregator {
 }
 
 /// The nearest bound of continuous column `j` at the point: its distance, and the variable bound
-/// it comes from (`None` for a simple bound). A variable bound wins a tie with a simple bound: a
+/// it comes from (`None` for a simple bound). `alpha` is the column's coefficient in the
+/// combination.
+///
+/// Under [`AggregationRules::Nearest`] a variable bound wins every tie with a simple bound: a
 /// flow at 0 on a closed arc (`x = 0 = u·y`) substituted through its bound brings the arc's binary
 /// into the base row, where the rounding can use it; left at its simple bound, the flow stays a
 /// continuous term the relaxation can raise to satisfy the cut without opening the arc.
-fn nearest_bound(lp: &Lp, agg: &Aggregator, j: usize, x_star: &[f64]) -> (f64, Option<VarBound>) {
+///
+/// Under [`AggregationRules::Signed`] a tie goes first to a bound on the side that leaves the
+/// complemented coefficient nonnegative — a lower bound when `alpha > 0`, an upper bound when
+/// `alpha < 0` — since the MIR function relaxes a nonnegative continuous term to zero, and only
+/// then to a variable bound over a simple one. The closed arc entering a sink still brings its
+/// binary in; one leaving it keeps its simple bound, where substituting its variable bound would
+/// put the binary into the sink's cut with coefficient `u/d − 1`.
+fn nearest_bound(
+    lp: &Lp,
+    agg: &Aggregator,
+    j: usize,
+    x_star: &[f64],
+    alpha: f64,
+    rules: AggregationRules,
+) -> (f64, Option<VarBound>) {
     let x = x_star[j];
-    let mut best = ((x - lp.col_lower[j]).min(lp.col_upper[j] - x), None);
+    let (to_lower, to_upper) = (x - lp.col_lower[j], lp.col_upper[j] - x);
+    // (distance, variable bound, the bound is an upper one). The simple bound is the one
+    // `choose_complement` takes.
+    let mut best: (f64, Option<VarBound>, bool) = if to_lower <= to_upper {
+        (to_lower, None, false)
+    } else {
+        (to_upper, None, true)
+    };
+    let signed = rules == AggregationRules::Signed;
+    // The side on which the complemented coefficient is nonnegative.
+    let wanted_upper = alpha < 0.0;
     for &v in agg.bounds_of(j) {
         let y = x_star[v.y];
         let (lo, hi) = (lp.row_lower[v.row], lp.row_upper[v.row]);
         // a·x + b·y ≤ hi bounds x above when a > 0 and below when a < 0; ≥ lo the reverse.
-        for side in [lo, hi] {
+        for (side, is_hi) in [(lo, false), (hi, true)] {
             if !side.is_finite() {
                 continue;
             }
             let bound = (side - v.b * y) / v.a;
+            let upper = is_hi == (v.a > 0.0);
             let d = (x - bound).abs();
-            if d < best.0 || (d == best.0 && best.1.is_none()) {
-                best = (d, Some(v));
+            let wins_tie = if signed {
+                (upper == wanted_upper && best.2 != wanted_upper)
+                    || (upper == best.2 && best.1.is_none())
+            } else {
+                best.1.is_none()
+            };
+            if d < best.0 || (d == best.0 && wins_tie) {
+                best = (d, Some(v), upper);
             }
         }
     }
-    best
+    (best.0, best.1)
 }
 
 /// Relative slack of row `i` at activity `s`: the distance to its nearest finite side over
@@ -170,6 +227,47 @@ fn slack(lp: &Lp, i: usize, s: f64) -> f64 {
         best = best.min((hi - s).max(0.0) / hi.abs().max(1.0));
     }
     best
+}
+
+/// The tightest row of `lp` other than those in `full` that holds column `j`: by relative slack
+/// at the point, then length, then index. Rows longer than [`MAX_ROW_LEN`] and free rows are
+/// never used. Returns the row and `j`'s coefficient in it.
+fn elimination_row(
+    lp: &Lp,
+    rows: &RowView,
+    j: usize,
+    full: &[(usize, f64)],
+    s_star: &[f64],
+) -> Option<(usize, f64)> {
+    let mut pick: Option<(f64, usize, usize, f64)> = None;
+    for k in lp.col_ptr[j]..lp.col_ptr[j + 1] {
+        let (i, a_ij) = (lp.row_idx[k], lp.val[k]);
+        let len = rows.row(i).0.len();
+        if a_ij == 0.0 || len > MAX_ROW_LEN || full.iter().any(|&(r, _)| r == i) {
+            continue;
+        }
+        let sl = slack(lp, i, s_star[i]);
+        if !sl.is_finite() {
+            continue;
+        }
+        if pick.is_none_or(|(ps, pl, pi, _)| (sl, len, i) < (ps, pl, pi)) {
+            pick = Some((sl, len, i, a_ij));
+        }
+    }
+    pick.map(|(_, _, i, a_ij)| (i, a_ij))
+}
+
+/// The first of the candidate columns `elim` (in order) that has an [`elimination_row`]: the
+/// column, the row, and the column's coefficient in it.
+fn choose_elimination(
+    lp: &Lp,
+    rows: &RowView,
+    elim: &[(f64, usize)],
+    full: &[(usize, f64)],
+    s_star: &[f64],
+) -> Option<(usize, usize, f64)> {
+    elim.iter()
+        .find_map(|&(_, j)| elimination_row(lp, rows, j, full, s_star).map(|(i, a)| (j, i, a)))
 }
 
 /// A start row's screened cut: its efficacy, the multipliers over the rows, the divisor, and the
@@ -211,9 +309,9 @@ impl Combo {
 }
 
 /// Separate aggregated c-MIR cuts at the point `x_star` of `lp` (whose rows are `rows`, and
-/// whose model `agg` was read from). At most `max_cuts` cuts are derived exactly, the
-/// best-screened first, and none whose screened efficacy is below `min_efficacy`; work stops at
-/// `deadline`. Returns raw candidates for the manager. Deterministic.
+/// whose model `agg` was read from), under `rules`. At most `max_cuts` cuts are derived exactly,
+/// the best-screened first, and none whose screened efficacy is below `min_efficacy`; work stops
+/// at `deadline`. Returns raw candidates for the manager. Deterministic.
 #[must_use]
 #[allow(clippy::too_many_arguments)]
 pub fn separate_aggregated(
@@ -222,6 +320,7 @@ pub fn separate_aggregated(
     agg: &Aggregator,
     x_star: &[f64],
     params: &MirParams,
+    rules: AggregationRules,
     min_efficacy: f64,
     max_cuts: usize,
     deadline: Option<Instant>,
@@ -275,6 +374,9 @@ pub fn separate_aggregated(
     let mut sc = Scratch::new(n);
     let mut lambda: Vec<(usize, f64)> = Vec::with_capacity(MAX_AGGREGATIONS + 1);
     let mut full: Vec<(usize, f64)> = Vec::new();
+    // (distance, column) of the continuous columns that may be eliminated next.
+    let mut elim: Vec<(f64, usize)> = Vec::new();
+    let signed = rules == AggregationRules::Signed;
     // (screened efficacy, multipliers, divisor) of every start row that screened a cut.
     let mut screened: Vec<Screened> = Vec::new();
     for &(_, start, sign) in &starts {
@@ -290,22 +392,31 @@ pub fn separate_aggregated(
             // complemented there by adding that bound's row.
             full.clear();
             full.extend_from_slice(&lambda);
-            // The column to eliminate next: the continuous one farthest from all its bounds.
-            let mut eliminate: Option<(f64, usize)> = None;
+            // The columns to eliminate next: the continuous ones off all their bounds, farthest
+            // first. Under the nearest rules only the farthest of those complemented at a simple
+            // bound is a candidate.
+            elim.clear();
             for &j in &combo.touched {
                 let a = combo.alpha[j];
                 if lp.is_integer(j) || !is_open(j) || a.abs() <= tiny {
                     continue;
                 }
-                let (dist, vb) = nearest_bound(lp, agg, j, x_star);
+                let (dist, vb) = nearest_bound(lp, agg, j, x_star, a, rules);
                 if let Some(v) = vb
                     && full.iter().all(|&(i, _)| i != v.row)
                 {
                     full.push((v.row, -a / v.a));
-                    continue;
+                    if !signed {
+                        continue;
+                    }
                 }
-                if dist > AT_BOUND && eliminate.is_none_or(|(d, _)| dist > d) {
-                    eliminate = Some((dist, j));
+                if dist > AT_BOUND {
+                    if signed {
+                        elim.push((dist, j));
+                    } else if elim.first().is_none_or(|&(d, _)| dist > d) {
+                        elim.clear();
+                        elim.push((dist, j));
+                    }
                 }
             }
             let Some(b) =
@@ -329,26 +440,10 @@ pub fn separate_aggregated(
             if step == MAX_AGGREGATIONS {
                 break;
             }
-            // Aggregation: eliminate the chosen column through the tightest other row with it.
-            let Some((_, j)) = eliminate else {
-                break;
-            };
-            let mut pick: Option<(f64, usize, usize, f64)> = None;
-            for k in lp.col_ptr[j]..lp.col_ptr[j + 1] {
-                let (i, a_ij) = (lp.row_idx[k], lp.val[k]);
-                let len = rows.row(i).0.len();
-                if a_ij == 0.0 || len > MAX_ROW_LEN || full.iter().any(|&(r, _)| r == i) {
-                    continue;
-                }
-                let sl = slack(lp, i, s_star[i]);
-                if !sl.is_finite() {
-                    continue;
-                }
-                if pick.is_none_or(|(ps, pl, pi, _)| (sl, len, i) < (ps, pl, pi)) {
-                    pick = Some((sl, len, i, a_ij));
-                }
-            }
-            let Some((_, _, i, a_ij)) = pick else {
+            // Aggregation: eliminate a column through the tightest other row that holds it, the
+            // farthest column with such a row first.
+            elim.sort_by(|p, q| q.0.total_cmp(&p.0).then(p.1.cmp(&q.1)));
+            let Some((j, i, a_ij)) = choose_elimination(lp, rows, &elim, &full, &s_star) else {
                 break;
             };
             lambda.push((i, -combo.alpha[j] / a_ij));
@@ -472,7 +567,17 @@ mod tests {
         let (lp, x) = two_arc_node();
         let rows = RowView::new(&lp);
         let agg = Aggregator::new(&lp, &rows);
-        let cuts = separate_aggregated(&lp, &rows, &agg, &x, &MirParams::default(), 1e-4, 10, None);
+        let cuts = separate_aggregated(
+            &lp,
+            &rows,
+            &agg,
+            &x,
+            &MirParams::default(),
+            AggregationRules::Nearest,
+            1e-4,
+            10,
+            None,
+        );
         assert!(
             !cuts.is_empty(),
             "no aggregated cut at the fractional point"
@@ -516,7 +621,17 @@ mod tests {
         let x = vec![2.25, 2.25, 0.75, 0.75];
         let rows = RowView::new(&lp);
         let agg = Aggregator::new(&lp, &rows);
-        let cuts = separate_aggregated(&lp, &rows, &agg, &x, &MirParams::default(), 1e-4, 10, None);
+        let cuts = separate_aggregated(
+            &lp,
+            &rows,
+            &agg,
+            &x,
+            &MirParams::default(),
+            AggregationRules::Nearest,
+            1e-4,
+            10,
+            None,
+        );
         let sep: Vec<&Cut> = cuts.iter().filter(|c| c.violation(&x) > 0.1).collect();
         assert!(!sep.is_empty(), "no separating cut: {cuts:?}");
         // The substituted slacks put the flows into the cut.
@@ -556,7 +671,17 @@ mod tests {
         let x = vec![1.5, 1.5, 1.5, 0.75, 0.75];
         let rows = RowView::new(&lp);
         let agg = Aggregator::new(&lp, &rows);
-        let cuts = separate_aggregated(&lp, &rows, &agg, &x, &MirParams::default(), 1e-4, 10, None);
+        let cuts = separate_aggregated(
+            &lp,
+            &rows,
+            &agg,
+            &x,
+            &MirParams::default(),
+            AggregationRules::Nearest,
+            1e-4,
+            10,
+            None,
+        );
         assert!(
             cuts.iter().any(|c| c.violation(&x) > 0.1),
             "no separating cut: {cuts:?}"
@@ -582,7 +707,17 @@ mod tests {
         let x = vec![1.25, 0.5, 0.25];
         let rows = RowView::new(&lp);
         let agg = Aggregator::new(&lp, &rows);
-        let cuts = separate_aggregated(&lp, &rows, &agg, &x, &MirParams::default(), 1e-4, 10, None);
+        let cuts = separate_aggregated(
+            &lp,
+            &rows,
+            &agg,
+            &x,
+            &MirParams::default(),
+            AggregationRules::Nearest,
+            1e-4,
+            10,
+            None,
+        );
         assert!(
             cuts.iter().any(|c| c.violation(&x) > 0.01),
             "no separating cut: {cuts:?}"
@@ -640,6 +775,7 @@ mod tests {
             &agg,
             &point,
             &MirParams::default(),
+            AggregationRules::Nearest,
             1e-4,
             10,
             None,
@@ -654,5 +790,191 @@ mod tests {
         for cut in &cuts {
             assert_valid_on_grid(&lp, cut, 3, 3);
         }
+    }
+
+    /// A sink of demand 3 with three arcs of capacity 10: `x_a + x_b − x_c = 3`, at
+    /// `x = (3, 0, 0)`, `y = (0.3, 0, 0)`. The arc in carries the demand at its variable bound; the
+    /// second arc in and the arc out are closed (`x = 0 = 10·y`), each at a tie between its
+    /// simple bound and its variable bound. Columns: `x_a, x_b, x_c, y_a, y_b, y_c`.
+    fn sink_with_an_arc_out() -> (Lp, Vec<f64>) {
+        let mut b = LpBuilder::new();
+        let x: Vec<_> = ["xa", "xb", "xc"]
+            .iter()
+            .map(|n| b.add_var(*n, 0.0, 0.0, 10.0))
+            .collect();
+        let y: Vec<_> = ["ya", "yb", "yc"]
+            .iter()
+            .map(|n| b.add_var(*n, 0.0, 0.0, 1.0))
+            .collect();
+        b.add_constraint("sink", &[(x[0], 1.0), (x[1], 1.0), (x[2], -1.0)], 3.0, 3.0);
+        for k in 0..3 {
+            b.add_constraint(
+                format!("cap{k}"),
+                &[(x[k], 1.0), (y[k], -10.0)],
+                f64::NEG_INFINITY,
+                0.0,
+            );
+        }
+        let mut lp = b.build().unwrap();
+        lp.col_type = [[VarType::Continuous; 3], [VarType::Binary; 3]].concat();
+        (lp, vec![3.0, 0.0, 0.0, 0.3, 0.0, 0.0])
+    }
+
+    /// The tie rule itself. Under the nearest rules a variable bound wins every tie; under the
+    /// signed rules a closed arc whose coefficient is positive (the arc out, in the sink's `≤`
+    /// form) keeps its simple lower bound, and one whose coefficient is negative (an arc in) takes
+    /// its variable upper bound.
+    #[test]
+    fn the_signed_rules_break_a_tie_by_the_coefficient_sign() {
+        let (lp, x) = sink_with_an_arc_out();
+        let rows = RowView::new(&lp);
+        let agg = Aggregator::new(&lp, &rows);
+        let vb = |j: usize, alpha: f64, rules| nearest_bound(&lp, &agg, j, &x, alpha, rules);
+        // The arc out, coefficient +1 in the sink's `≥` row taken as `≤` (multiplier −1).
+        assert!(vb(2, 1.0, AggregationRules::Nearest).1.is_some());
+        let (dist, bound) = vb(2, 1.0, AggregationRules::Signed);
+        assert_eq!(dist, 0.0);
+        assert!(bound.is_none(), "the arc out takes its variable bound");
+        // The closed arc in, coefficient −1: its variable bound under both rules.
+        assert_eq!(
+            vb(1, -1.0, AggregationRules::Signed).1.map(|v| v.row),
+            Some(2)
+        );
+        assert_eq!(
+            vb(1, -1.0, AggregationRules::Nearest).1.map(|v| v.row),
+            Some(2)
+        );
+        // No tie: the arc carrying the demand sits at its variable bound under both rules.
+        assert_eq!(
+            vb(0, -1.0, AggregationRules::Signed).1.map(|v| v.row),
+            Some(1)
+        );
+    }
+
+    /// Under the signed rules the sink's cut is the cut-set inequality `y_a + y_b ≥ 1`: the
+    /// closed arc out keeps its simple bound and the MIR function drops it. Under the nearest
+    /// rules every separating cut carries the arc out's binary, `y_a + y_b + (7/3)·y_c − x_c/3 ≥
+    /// 1`, which the relaxation satisfies by opening the arc out a little.
+    #[test]
+    fn a_flow_leaving_a_sink_keeps_its_simple_bound_under_the_signed_rules() {
+        let (lp, x) = sink_with_an_arc_out();
+        let rows = RowView::new(&lp);
+        let agg = Aggregator::new(&lp, &rows);
+        let separate = |rules| {
+            separate_aggregated(
+                &lp,
+                &rows,
+                &agg,
+                &x,
+                &MirParams::default(),
+                rules,
+                1e-4,
+                10,
+                None,
+            )
+        };
+        let signed = separate(AggregationRules::Signed);
+        assert!(
+            signed
+                .iter()
+                .any(|c| c.violation(&x) > 0.5 && c.cols == [3, 4]),
+            "no cut y_a + y_b >= 1 under the signed rules: {signed:?}"
+        );
+        let nearest = separate(AggregationRules::Nearest);
+        assert!(
+            nearest
+                .iter()
+                .filter(|c| c.violation(&x) > 1e-6)
+                .all(|c| c.cols.contains(&5)),
+            "a nearest-rules cut without the arc out's binary: {nearest:?}"
+        );
+        for cut in signed.iter().chain(&nearest) {
+            assert_valid_on_grid(&lp, cut, 3, 3);
+        }
+    }
+
+    /// A path through a flow complemented at its variable bound: a sink `x_1 = 3` fed by a
+    /// transit node `x_0 − x_1 = 0`, capacities `x_k ≤ 4·y_k`, at `x = (3, 3)`, `y = (0.75, 1)`.
+    /// The arc into the sink is open but not full: its nearest bound is its variable bound (1
+    /// away), not its lower bound (3 away). No single row, no single substitution separates. The
+    /// signed rules eliminate it through the transit row, and the cut-set inequality `y_0 ≥ 1` of
+    /// the two nodes separates; the nearest rules never eliminate a column complemented at its
+    /// variable bound and find nothing.
+    #[test]
+    fn a_flow_at_its_variable_bound_side_is_eliminated_under_the_signed_rules() {
+        let mut b = LpBuilder::new();
+        let x0 = b.add_var("x0", 0.0, 0.0, 10.0);
+        let x1 = b.add_var("x1", 0.0, 0.0, 10.0);
+        let y0 = b.add_var("y0", 0.0, 0.0, 1.0);
+        let y1 = b.add_var("y1", 0.0, 0.0, 1.0);
+        b.add_constraint("sink", &[(x1, 1.0)], 3.0, 3.0);
+        b.add_constraint("transit", &[(x0, 1.0), (x1, -1.0)], 0.0, 0.0);
+        b.add_constraint("cap0", &[(x0, 1.0), (y0, -4.0)], f64::NEG_INFINITY, 0.0);
+        b.add_constraint("cap1", &[(x1, 1.0), (y1, -4.0)], f64::NEG_INFINITY, 0.0);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![
+            VarType::Continuous,
+            VarType::Continuous,
+            VarType::Binary,
+            VarType::Binary,
+        ];
+        let x = vec![3.0, 3.0, 0.75, 1.0];
+        let rows = RowView::new(&lp);
+        let agg = Aggregator::new(&lp, &rows);
+        let separate = |rules| {
+            separate_aggregated(
+                &lp,
+                &rows,
+                &agg,
+                &x,
+                &MirParams::default(),
+                rules,
+                1e-4,
+                10,
+                None,
+            )
+        };
+        let signed = separate(AggregationRules::Signed);
+        assert!(
+            signed
+                .iter()
+                .any(|c| c.violation(&x) > 0.2 && c.cols == [2]),
+            "no cut y_0 >= 1 under the signed rules: {signed:?}"
+        );
+        let nearest = separate(AggregationRules::Nearest);
+        assert!(
+            nearest.iter().all(|c| c.violation(&x) <= 1e-6),
+            "the nearest rules separate without the path: {nearest:?}"
+        );
+        for cut in signed.iter().chain(&nearest) {
+            assert_valid_on_grid(&lp, cut, 2, 2);
+        }
+    }
+
+    /// The elimination falls back to the next candidate: the farthest column `z` appears in no
+    /// row besides the combination's, so the next-farthest `x` is eliminated through its other
+    /// row. With `z` alone there is nothing to eliminate.
+    #[test]
+    fn the_next_farthest_column_is_eliminated_when_the_farthest_has_no_row() {
+        let mut b = LpBuilder::new();
+        let z = b.add_var("z", 0.0, 0.0, 10.0);
+        let x = b.add_var("x", 0.0, 0.0, 10.0);
+        let w = b.add_var("w", 0.0, 0.0, 10.0);
+        b.add_constraint("start", &[(z, 1.0), (x, 1.0)], 6.0, 6.0);
+        b.add_constraint("other", &[(x, 1.0), (w, -1.0)], 0.0, 0.0);
+        let lp = b.build().unwrap();
+        let rows = RowView::new(&lp);
+        let s_star = vec![6.0, 0.0];
+        let full = [(0usize, 1.0)];
+        // z is 5 from its bounds, x is 1 from its bounds.
+        let elim = [(5.0, 0usize), (1.0, 1usize)];
+        assert_eq!(
+            choose_elimination(&lp, &rows, &elim, &full, &s_star),
+            Some((1, 1, 1.0))
+        );
+        assert_eq!(
+            choose_elimination(&lp, &rows, &elim[..1], &full, &s_star),
+            None
+        );
     }
 }

@@ -51,6 +51,7 @@
 //!                           #          dominated/largest clique (all 0 without --clique-cuts)
 //! stats.clique_table_secs=0 # --stats: wall seconds building it took
 //! stats.cmir_f0_max=0.999   # --stats: the largest f0 a c-MIR cut may have (--cmir-f0-max)
+//! stats.cut_aggregation_rules=nearest # --stats: the aggregation's rules (--cut-aggregation-rules)
 //! stats.root_cut_nnz=2      # --stats: nonzeros of those cuts
 //! stats.root_cut_secs=0.001 # --stats: wall seconds of the root cut loop
 //! stats.root_cut_stop=tailoff # --stats: why the loop ended (nocut|tailoff|rounds|time|poolfull|
@@ -66,7 +67,7 @@
 //! ```
 //!
 //! Usage: `einheit-mip <instance.mps|instance.lp> [--time-limit SECS] [--node-limit N]
-//! [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--fix-propagate on|off] [--sub-mip on|off] [--sub-mip-rate fixed|adaptive] [--fixprop-flips N] [--fixprop-backtrack on|off] [--root-cuts [on|off]] [--cut-aggregation on|off] [--clique-cuts on|off] [--zero-half-cuts on|off] [--cmir-f0-max F] [--node-handle on|off]
+//! [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--fix-propagate on|off] [--sub-mip on|off] [--sub-mip-rate fixed|adaptive] [--fixprop-flips N] [--fixprop-backtrack on|off] [--root-cuts [on|off]] [--cut-aggregation on|off] [--cut-aggregation-rules nearest|signed] [--clique-cuts on|off] [--zero-half-cuts on|off] [--cmir-f0-max F] [--node-handle on|off]
 //! [--propagation on|off] [--reduced-cost-fixing on|off] [--restart on|off] [--restart-share F] [--heur-queue on|off]
 //! [--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet]
 //! [--sb-budget QUOT] [--sb-chain on|off] [--sb-parallel-root on|off] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] [--presolve on|off|default] [--parity on|off] [--probing on|off|race] [--probing-passes P] [--probing-side-passes S] [--probing-stall K]
@@ -161,6 +162,12 @@
 //!   of the original rows, continuous variables complemented at their variable bounds where those
 //!   are nearer (Marchand & Wolsey 2001). Default `on` (ADR 0143); `stats.root_cuts_agg` counts
 //!   them.
+//! - `--cut-aggregation-rules nearest|signed`: how that aggregation complements and eliminates
+//!   continuous variables. `nearest` (default) lets a variable bound win every tie with a simple
+//!   bound and eliminates only the farthest variable complemented at a simple bound; `signed`
+//!   breaks a tie toward the side that keeps the variable's coefficient nonnegative and
+//!   eliminates any variable off all its bounds, the farthest with another row first.
+//!   `stats.cut_aggregation_rules` reports it.
 //! - `--clique-cuts on|off`: with `--root-cuts`, build the model's clique table — cliques of
 //!   binary literals from its set-packing, set-partitioning, two-literal and implication rows,
 //!   merged into larger ones (Achterberg, Bixby, Gu, Rothberg & Weninger 2020), and with
@@ -249,6 +256,7 @@
 //! markers are what select the MIP engine, so an integer model belongs here rather than with the
 //! `einheit` binary, which solves the continuous relaxation only.
 
+use crate::cuts::AggregationRules;
 use crate::{
     Familiar, Fancy, MipOptions, MostFractional, Pseudocost, Reliability, Reporter,
     solve_mip_reported, solve_mip_with,
@@ -311,7 +319,7 @@ pub const USAGE: &str = "usage: einheit-mip <instance.mps|instance.lp> [--mps-fo
 [--time-limit SECS] [--node-limit N] [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--fix-propagate on|off] [--sub-mip on|off] [--sub-mip-rate fixed|adaptive] [--fixprop-flips N] [--fixprop-backtrack on|off] \
 [--root-cuts [on|off]] [--root-cut-rounds N] [--root-cut-per-round N] [--root-cut-tailoff F] [--root-cut-pool-share S] \
 [--root-cut-effort LPS] [--root-cut-floor SECS] [--root-cut-time-share F] \
-[--cut-aggregation on|off] [--clique-cuts on|off] [--zero-half-cuts on|off] [--cmir-f0-max F] [--node-handle on|off] [--propagation on|off] [--reduced-cost-fixing on|off] [--restart on|off] [--restart-share F] [--heur-queue on|off] \
+[--cut-aggregation on|off] [--cut-aggregation-rules nearest|signed] [--clique-cuts on|off] [--zero-half-cuts on|off] [--cmir-f0-max F] [--node-handle on|off] [--propagation on|off] [--reduced-cost-fixing on|off] [--restart on|off] [--restart-share F] [--heur-queue on|off] \
 [--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet] [--sb-budget QUOT] [--sb-chain on|off] [--sb-parallel-root on|off] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] \
 [--presolve on|off|default] [--parity on|off] [--probing on|off|race] [--probing-passes P] [--probing-side-passes S] [--probing-stall K] [--output silent|familiar|fancy]";
 
@@ -338,6 +346,7 @@ pub const VALUE_FLAGS: &[&str] = &[
     "--sb-parallel-root",
     "--dse-reopt-per-row-below",
     "--cut-aggregation",
+    "--cut-aggregation-rules",
     "--clique-cuts",
     "--zero-half-cuts",
     "--cmir-f0-max",
@@ -556,6 +565,20 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
                     "on" => true,
                     "off" => false,
                     _ => return Err(format!("bad --cut-aggregation {v:?} (expected on|off)")),
+                };
+            }
+            "--cut-aggregation-rules" => {
+                let v = it
+                    .next()
+                    .ok_or("--cut-aggregation-rules needs a value (nearest|signed)")?;
+                opts.cut_aggregation_rules = match v.as_str() {
+                    "nearest" => AggregationRules::Nearest,
+                    "signed" => AggregationRules::Signed,
+                    _ => {
+                        return Err(format!(
+                            "bad --cut-aggregation-rules {v:?} (expected nearest|signed)"
+                        ));
+                    }
                 };
             }
             flag @ ("--clique-cuts" | "--zero-half-cuts") => {
@@ -933,6 +956,13 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
         );
         println!("stats.clique_table_secs={}", t.secs);
         println!("stats.cmir_f0_max={}", opts.cmir_f0_max);
+        println!(
+            "stats.cut_aggregation_rules={}",
+            match opts.cut_aggregation_rules {
+                AggregationRules::Nearest => "nearest",
+                AggregationRules::Signed => "signed",
+            }
+        );
         println!("stats.root_cut_nnz={}", sol.root_cut_nnz);
         println!("stats.root_cut_secs={}", sol.root_cut_secs);
         println!("stats.root_cut_stop={}", sol.root_cut_stop);

@@ -51,7 +51,7 @@
 
 use super::gmi::Derivation;
 use super::{
-    Aggregator, Cut, CutPool, ManagerParams, MirParams, RowView, select_indices,
+    AggregationRules, Aggregator, Cut, CutPool, ManagerParams, MirParams, RowView, select_indices,
     separate_aggregated, separate_clique, separate_cmir, separate_gmi, separate_indicator,
     separate_zero_half, with_cuts,
 };
@@ -187,6 +187,9 @@ pub struct RootCutParams<'a> {
     /// Separate c-MIR cuts from aggregations of the original rows, with variable-bound
     /// substitution ([`separate_aggregated`]).
     pub aggregation: bool,
+    /// How the aggregation complements and eliminates continuous columns
+    /// ([`AggregationRules`]).
+    pub aggregation_rules: AggregationRules,
     /// Separate GMI cuts from the optimal tableau.
     pub gmi: bool,
     /// The arithmetic GMI cuts are derived in; both give the same cuts.
@@ -214,6 +217,7 @@ impl Default for RootCutParams<'_> {
             manager: ManagerParams::default(),
             cmir: true,
             aggregation: false,
+            aggregation_rules: AggregationRules::Nearest,
             gmi: true,
             derivation: Derivation::Dyadic,
             pool_nnz_share: POOL_NNZ_SHARE,
@@ -442,6 +446,7 @@ pub fn root_cut_loop(
                 &agg,
                 x,
                 &params.mir,
+                params.aggregation_rules,
                 params.manager.min_efficacy,
                 params.manager.max_per_round,
                 separation_deadline,

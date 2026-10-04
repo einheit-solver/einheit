@@ -14,11 +14,16 @@
 //!    cut it pools is checked against every binary vector.
 //! 5. **Aggregation combines the loop's own cuts.** On a larger network the loop reaches a bound
 //!    that aggregating the model's rows alone does not.
+//!
+//! Arms 1, 3 and 4 run under both [`AggregationRules`]: the nearest rules and the signed ones.
 
 use einheit_lp::{Lp, LpBuilder, Options, PresolveMode, Sense, Status, VarType, solve};
 use einheit_mip::cuts::{
-    Aggregator, Cut, MirParams, RootCutParams, RowView, root_cut_loop, separate_aggregated,
+    AggregationRules, Aggregator, Cut, MirParams, RootCutParams, RowView, root_cut_loop,
+    separate_aggregated,
 };
+
+const RULES: [AggregationRules; 2] = [AggregationRules::Nearest, AggregationRules::Signed];
 use einheit_mip::{MipOptions, MipStatus, Pseudocost, solve_mip_with};
 
 /// Tiny deterministic LCG — the models are reproducible bit for bit.
@@ -182,11 +187,12 @@ fn network_model(rng: &mut Lcg, shape: &NetworkShape) -> (Lp, usize) {
     (lp, k)
 }
 
-/// The root loop with aggregation and every budget open, so the loop runs until its separators
-/// find nothing or its rounds are spent.
-fn open_loop() -> RootCutParams<'static> {
+/// The root loop with aggregation under `rules` and every budget open, so the loop runs until
+/// its separators find nothing or its rounds are spent.
+fn open_loop(rules: AggregationRules) -> RootCutParams<'static> {
     RootCutParams {
         aggregation: true,
+        aggregation_rules: rules,
         max_rounds: 50,
         pool_nnz_share: f64::INFINITY,
         tailoff: 0.0,
@@ -236,7 +242,7 @@ fn max_activity(lp: &Lp, k: usize, ys: u32, cut: &Cut) -> Option<f64> {
 fn aggregated_cuts_never_remove_a_feasible_point() {
     let mut rng = Lcg(2001);
     let params = MirParams::default();
-    let (mut produced, mut separating) = (0u32, 0u32);
+    let (mut produced, mut separating) = ([0u32; 2], [0u32; 2]);
     for model in 0..300 {
         let (lp, k) = flow_model(&mut rng);
         let rows = RowView::new(&lp);
@@ -255,11 +261,15 @@ fn aggregated_cuts_never_remove_a_feasible_point() {
                 .collect();
             points.push(p);
         }
-        for x in &points {
-            let cuts = separate_aggregated(&lp, &rows, &agg, x, &params, 1e-6, 50, None);
+        for (r, x) in RULES
+            .iter()
+            .flat_map(|&r| points.iter().map(move |x| (r, x)))
+        {
+            let cuts = separate_aggregated(&lp, &rows, &agg, x, &params, r, 1e-6, 50, None);
+            let arm = usize::from(r == AggregationRules::Signed);
             for cut in &cuts {
-                produced += 1;
-                separating += u32::from(cut.violation(x) > 1e-6);
+                produced[arm] += 1;
+                separating[arm] += u32::from(cut.violation(x) > 1e-6);
                 for ys in 0..(1u32 << k) {
                     if let Some(top) = max_activity(&lp, k, ys, cut) {
                         // The probe LP holds its rows to its feasibility tolerance, so its
@@ -278,12 +288,17 @@ fn aggregated_cuts_never_remove_a_feasible_point() {
             }
         }
     }
-    eprintln!("{produced} aggregated cuts, {separating} separating");
-    assert!(produced >= 100, "battery vacuous: only {produced} cuts");
-    assert!(
-        separating >= 50,
-        "only {separating} cuts separate their point"
-    );
+    eprintln!("{produced:?} aggregated cuts (nearest, signed), {separating:?} separating");
+    for arm in 0..2 {
+        assert!(
+            produced[arm] >= 100,
+            "battery vacuous: only {produced:?} cuts"
+        );
+        assert!(
+            separating[arm] >= 50,
+            "only {separating:?} cuts separate their point"
+        );
+    }
 }
 
 /// The optimum over every binary vector, each restriction's flows solved as an LP.
@@ -297,21 +312,22 @@ fn enumerated_optimum(lp: &Lp, k: usize) -> Option<f64> {
 }
 
 /// Arm 3: the search with root cuts and aggregation proves the enumerated optimum on 120 flow
-/// models, at one racer and at four.
+/// models, at one racer and at four, under both rules.
 #[test]
 fn the_search_with_aggregated_cuts_proves_the_enumerated_optimum() {
     let mut rng = Lcg(1999);
-    let mut pooled = 0u64;
+    let mut pooled = [0u64; 2];
     for model in 0..120 {
         let (lp, k) = flow_model(&mut rng);
         let want = enumerated_optimum(&lp, k);
-        for racers in [1, 4] {
+        for (racers, rules) in [1, 4].into_iter().flat_map(|r| RULES.map(|u| (r, u))) {
             let got = solve_mip_with(
                 &lp,
                 &MipOptions {
                     racers,
                     root_cuts: true,
                     cut_aggregation: true,
+                    cut_aggregation_rules: rules,
                     // Far above any model here: a cut that removes the optimum's subtree makes
                     // the search end on a wrong value, and this keeps a runaway from hanging.
                     node_limit: Some(50_000),
@@ -319,7 +335,7 @@ fn the_search_with_aggregated_cuts_proves_the_enumerated_optimum() {
                 },
                 Pseudocost::default(),
             );
-            let what = format!("model {model}, {racers} racers");
+            let what = format!("model {model}, {racers} racers, {rules:?}");
             match want {
                 None => assert_eq!(got.status, MipStatus::Infeasible, "{what}"),
                 Some(z) => {
@@ -331,17 +347,26 @@ fn the_search_with_aggregated_cuts_proves_the_enumerated_optimum() {
                     );
                 }
             }
-            pooled += got.root_cuts_agg;
+            pooled[usize::from(rules == AggregationRules::Signed)] += got.root_cuts_agg;
         }
     }
-    eprintln!("{pooled} aggregated cuts pooled");
-    assert!(pooled > 0, "no aggregated cut was ever pooled");
+    eprintln!("{pooled:?} aggregated cuts pooled (nearest, signed)");
+    assert!(
+        pooled.iter().all(|&p| p > 0),
+        "no aggregated cut was ever pooled under some rules: {pooled:?}"
+    );
 }
 
 /// Arm 4: on 100 small networks (at most 7 arcs), the root loop with aggregation over its own
-/// relaxation; every pooled cut is checked against every binary vector.
+/// relaxation, under both rules; every pooled cut is checked against every binary vector.
 #[test]
 fn the_loops_cuts_never_remove_a_feasible_point() {
+    for rules in RULES {
+        the_loops_cuts_hold(rules);
+    }
+}
+
+fn the_loops_cuts_hold(rules: AggregationRules) {
     let mut rng = Lcg(77);
     let shape = NetworkShape {
         nodes: (3, 5),
@@ -361,7 +386,7 @@ fn the_loops_cuts_never_remove_a_feasible_point() {
         if root.status != Status::Optimal {
             continue;
         }
-        let run = root_cut_loop(&lp, &root, &lp_opts(), &open_loop(), None, 0.0);
+        let run = root_cut_loop(&lp, &root, &lp_opts(), &open_loop(rules), None, 0.0);
         aggregated += run.pool_aggregated;
         for cut in run.pool.cuts() {
             checked += 1;
@@ -379,11 +404,66 @@ fn the_loops_cuts_never_remove_a_feasible_point() {
             }
         }
     }
-    eprintln!("{checked} pooled cuts checked, {aggregated} of them aggregated");
+    eprintln!("{rules:?}: {checked} pooled cuts checked, {aggregated} of them aggregated");
     assert!(checked >= 200, "battery vacuous: only {checked} cuts");
     assert!(
         aggregated >= 100,
         "only {aggregated} aggregated cuts pooled"
+    );
+}
+
+/// Arm 6: the search with root cuts and aggregation under the signed rules proves the
+/// enumerated optimum on 40 small fixed-charge networks (at most 7 arcs), at one racer and at
+/// four: the rules that follow flows along paths change which cuts the networks get.
+#[test]
+fn the_search_on_networks_under_the_signed_rules_proves_the_enumerated_optimum() {
+    let mut rng = Lcg(78);
+    let shape = NetworkShape {
+        nodes: (3, 5),
+        extra_arcs: (1, 4),
+        sinks: (1, 2),
+        cap: 40.0,
+    };
+    let (mut model, mut pooled) = (0, 0u64);
+    while model < 40 {
+        let (lp, k) = network_model(&mut rng, &shape);
+        if k > 7 {
+            continue;
+        }
+        model += 1;
+        let want = enumerated_optimum(&lp, k);
+        for racers in [1, 4] {
+            let got = solve_mip_with(
+                &lp,
+                &MipOptions {
+                    racers,
+                    root_cuts: true,
+                    cut_aggregation: true,
+                    cut_aggregation_rules: AggregationRules::Signed,
+                    node_limit: Some(50_000),
+                    ..MipOptions::default()
+                },
+                Pseudocost::default(),
+            );
+            let what = format!("network {model}, {racers} racers");
+            match want {
+                None => assert_eq!(got.status, MipStatus::Infeasible, "{what}"),
+                Some(z) => {
+                    assert_eq!(got.status, MipStatus::Optimal, "{what}");
+                    assert!(
+                        (got.objective - z).abs() <= 1e-6 * z.abs().max(1.0),
+                        "{what}: {} against the enumerated {z}",
+                        got.objective
+                    );
+                }
+            }
+            pooled += got.root_cuts_agg;
+        }
+    }
+    eprintln!("{pooled} aggregated cuts pooled on the networks");
+    assert!(
+        pooled > 0,
+        "no aggregated cut was ever pooled on the networks"
     );
 }
 
@@ -407,7 +487,14 @@ fn aggregation_combines_the_loops_own_cuts() {
     assert_eq!(k, 27, "the stream no longer draws the pinned network");
     let root = solve(&lp, &lp_opts());
     assert_eq!(root.status, Status::Optimal);
-    let run = root_cut_loop(&lp, &root, &lp_opts(), &open_loop(), None, 0.0);
+    let run = root_cut_loop(
+        &lp,
+        &root,
+        &lp_opts(),
+        &open_loop(AggregationRules::Nearest),
+        None,
+        0.0,
+    );
     assert!(
         run.bound_after >= 477.0 - 1e-6,
         "the loop ended at {} (the model's rows alone reach 462.9)",

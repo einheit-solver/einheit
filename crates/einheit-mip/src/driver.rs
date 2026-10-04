@@ -1793,6 +1793,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 tailoff: stops.tailoff,
                 pool_nnz_share: stops.pool_nnz_share,
                 aggregation: self.opts.cut_aggregation,
+                aggregation_rules: self.opts.cut_aggregation_rules,
                 indicators: if self.opts.indicator_cuts {
                     self.shared.sides()
                 } else {

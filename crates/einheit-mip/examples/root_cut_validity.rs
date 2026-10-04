@@ -8,9 +8,9 @@
 //!
 //! ```text
 //! cargo run --release -p einheit-mip --example root_cut_validity -- <instance.mps> <point.sol> \
-//!     [--reference] [--pool-nnz-share S] [--aggregation] [--max-rounds N] [--tailoff F]
-//!     [--incumbent Z|point] [--rcf-passes K] [--clique] [--zero-half] [--per-round N]
-//!     [--probing-passes P]
+//!     [--reference] [--pool-nnz-share S] [--aggregation] [--aggregation-rules nearest|signed]
+//!     [--max-rounds N] [--tailoff F] [--incumbent Z|point] [--rcf-passes K] [--clique]
+//!     [--zero-half] [--per-round N] [--probing-passes P]
 //! ```
 //!
 //! `--clique` adds clique cuts over the model's clique table, `--zero-half` zero-half cuts, and
@@ -22,7 +22,8 @@
 //! `--reference` derives GMI cuts in rational arithmetic instead of the loop's dyadic arithmetic;
 //! the two must give the same pool, bit for bit, which `pool.fingerprint` shows (a hash over every
 //! pooled cut's columns, coefficient bits and right-hand side bits). `--pool-nnz-share` sets the
-//! pool's nonzero budget (`inf` lifts it). `--aggregation` adds the aggregated c-MIR separator.
+//! pool's nonzero budget (`inf` lifts it). `--aggregation` adds the aggregated c-MIR separator,
+//! and `--aggregation-rules` sets how it complements and eliminates continuous columns.
 //! `--max-rounds` sets the round cap, and `--tailoff` the relative bound gain below which the loop
 //! stops (`0` never stops on it). The loop runs without a deadline, so the pool depends on the
 //! model alone. Prints one `key=value` line per fact; `violated=0` is the verdict.
@@ -40,7 +41,7 @@ use einheit_lp::{
 };
 use einheit_mip::PruneRule;
 use einheit_mip::clique::CliqueTable;
-use einheit_mip::cuts::{Derivation, RootCutParams, root_cut_loop};
+use einheit_mip::cuts::{AggregationRules, Derivation, RootCutParams, root_cut_loop};
 use einheit_mip::probing::{ProbeBudget, ProbeReport, probe_conflicts};
 use einheit_mip::propagate::{Propagator, RowView, Tolerances};
 use einheit_mip::redcost::Certificate;
@@ -59,6 +60,16 @@ fn main() -> ExitCode {
         match a.as_str() {
             "--reference" => params.derivation = Derivation::Rational,
             "--aggregation" => params.aggregation = true,
+            "--aggregation-rules" => {
+                params.aggregation_rules = match it.next().map(String::as_str) {
+                    Some("nearest") => AggregationRules::Nearest,
+                    Some("signed") => AggregationRules::Signed,
+                    _ => {
+                        eprintln!("--aggregation-rules needs nearest or signed");
+                        return ExitCode::FAILURE;
+                    }
+                };
+            }
             "--max-rounds" => {
                 let Some(v) = it.next().and_then(|v| v.parse::<u32>().ok()) else {
                     eprintln!("--max-rounds needs a count");
@@ -110,9 +121,9 @@ fn main() -> ExitCode {
     if positional.len() != 2 {
         eprintln!(
             "usage: root_cut_validity <instance.mps> <point.sol> [--reference] \
-             [--pool-nnz-share S] [--aggregation] [--max-rounds N] [--tailoff F] \
-             [--incumbent Z|point] [--rcf-passes K] [--clique] [--zero-half] [--per-round N] \
-             [--probing-passes P]"
+             [--pool-nnz-share S] [--aggregation] [--aggregation-rules nearest|signed] \
+             [--max-rounds N] [--tailoff F] [--incumbent Z|point] [--rcf-passes K] [--clique] \
+             [--zero-half] [--per-round N] [--probing-passes P]"
         );
         return ExitCode::FAILURE;
     }

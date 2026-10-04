@@ -216,6 +216,13 @@ pub struct MipOptions {
     /// are nearer ([`cuts::aggregate`]; Marchand & Wolsey 2001). Default **on** (ADR 0143, the
     /// root cut loop runs by default).
     pub cut_aggregation: bool,
+    /// With [`cut_aggregation`](Self::cut_aggregation), how the aggregation complements and
+    /// eliminates continuous columns ([`cuts::AggregationRules`]): `Nearest` lets a variable bound
+    /// win every tie and eliminates only the farthest column complemented at a simple bound;
+    /// `Signed` breaks a tie toward the side that keeps the column's coefficient nonnegative and
+    /// eliminates any column off all its bounds, the farthest with a row first. Default `Nearest`;
+    /// `Signed` is raced default off.
+    pub cut_aggregation_rules: cuts::AggregationRules,
     /// With [`root_cuts`](Self::root_cuts), the largest `f0` a c-MIR cut may have, single-row
     /// and aggregated ([`cuts::MirParams::cmir_f0_max`]); GMI keeps its own symmetric window.
     /// Default `0.999` ([`cuts::MirParams`]'s); `--cmir-f0-max` sets it.
@@ -379,6 +386,7 @@ impl Default for MipOptions {
             root_cut_stops: cuts::RootCutStops::default(),
             root_cut_per_round: cuts::ManagerParams::default().max_per_round,
             cut_aggregation: true,
+            cut_aggregation_rules: cuts::AggregationRules::Nearest,
             cmir_f0_max: cuts::MirParams::default().cmir_f0_max,
             node_handle: true,
             sb_parallel_root: false,
@@ -431,6 +439,7 @@ impl std::fmt::Debug for MipOptions {
             .field("root_cut_stops", &self.root_cut_stops)
             .field("root_cut_per_round", &self.root_cut_per_round)
             .field("cut_aggregation", &self.cut_aggregation)
+            .field("cut_aggregation_rules", &self.cut_aggregation_rules)
             .field("cmir_f0_max", &self.cmir_f0_max)
             .field("node_handle", &self.node_handle)
             .field("sb_parallel_root", &self.sb_parallel_root)
