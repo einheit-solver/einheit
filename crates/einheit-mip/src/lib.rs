@@ -253,8 +253,8 @@ pub struct MipOptions {
     /// costs bound every column for the whole search, re-derived each time the incumbent
     /// improves, and each node LP's reduced costs bound the columns of the node's subtree. The
     /// bounds are the node's own bound changes, so its children see them, and with
-    /// [`propagation`](Self::propagation) on the rows propagate from them. Default **off** until
-    /// the MILP gate decides (lever-promotion protocol).
+    /// [`propagation`](Self::propagation) on the rows propagate from them. Default **on** (ADR
+    /// 0151, reduced-cost fixing runs by default); `false` (`--reduced-cost-fixing off`) skips it.
     pub reduced_cost_fixing: bool,
     /// **Root restarts** ([`restart`]): after the root's cut loop and heuristics, with an
     /// incumbent, fix columns from the root LP's reduced costs and the rows, and when at least
@@ -391,7 +391,7 @@ impl Default for MipOptions {
             node_handle: true,
             sb_parallel_root: false,
             propagation: true,
-            reduced_cost_fixing: false,
+            reduced_cost_fixing: true,
             restart: false,
             restart_share: restart::SHARE,
             max_restarts: restart::MAX_RESTARTS,
@@ -585,6 +585,9 @@ pub struct MipSolution {
     /// outstanding the status is never [`MipStatus::Optimal`] or [`MipStatus::Infeasible`] (their
     /// subtrees were not searched), and their bound is in [`dual_bound`](Self::dual_bound).
     pub unresolved_nodes: u64,
+    /// Nodes solved again over their own box because reduced-cost fixing, or what propagation
+    /// derived from it, cut off their LP point.
+    pub node_resolves: u64,
     /// Child LPs the brancher solved to decide branchings — strong branching under
     /// [`Reliability`]; `0` for a rule that reads only the node's LP point.
     pub sb_probes: u64,

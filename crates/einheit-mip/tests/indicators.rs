@@ -136,6 +136,30 @@ fn node_propagation_on_or_off_reaches_the_same_optimum() {
     }
 }
 
+/// Reduced-cost fixing can fix an indicator's switch at its active value after the node's LP
+/// solved; propagation then fixes the side's slack at zero, which cuts the LP point off. The node
+/// is solved again over its box, so the search proves the optimum instead of leaving a node it
+/// cannot split unresolved.
+#[test]
+fn reduced_cost_fixing_on_a_switch_reaches_the_optimum() {
+    for propagation in [true, false] {
+        let opts = MipOptions {
+            // The defect needs the fixings to happen at a node, after its LP solved.
+            reduced_cost_fixing: true,
+            propagation,
+            ..one_racer()
+        };
+        let sol = solve_model(&cardinality(), &opts);
+        assert_eq!(sol.status, MipStatus::Optimal, "propagation {propagation}");
+        assert!(
+            (sol.objective - 9.0).abs() < 1e-9,
+            "propagation {propagation}: got {}",
+            sol.objective
+        );
+        assert_eq!(sol.unresolved_nodes, 0, "propagation {propagation}");
+    }
+}
+
 #[test]
 fn several_racers_reach_the_same_optimum() {
     for (model, want) in [(two_implications(), 6.0), (cardinality(), 9.0)] {

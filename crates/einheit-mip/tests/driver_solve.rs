@@ -213,11 +213,13 @@ fn gap_limit_stops_early_with_honest_status_and_within_gap_incumbent() {
     // (`racing_fabric.rs` covers the gap stop under racing).
     // Propagation off: with it the knapsack's proof closes before a 40% gap stop can fire, and
     // this test is about the gap stop (the next test covers the gap limit with propagation on).
-    // Root cuts off for the same reason: the loop closes the knapsack's root.
+    // Root cuts off for the same reason: the loop closes the knapsack's root. Reduced-cost
+    // fixing off for the same reason too: its bounds close the proof first.
     let one = MipOptions {
         racers: 1,
         propagation: false,
         root_cuts: false,
+        reduced_cost_fixing: false,
         ..MipOptions::default()
     };
     let exact = solve_mip(&knapsack(), &one);

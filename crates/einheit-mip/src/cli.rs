@@ -191,8 +191,8 @@
 //!   domain propagation runs by default); `stats.prop_*` report it.
 //! - `--reduced-cost-fixing on|off`: once an incumbent exists, bound columns by LP reduced costs
 //!   — globally from the root LP's, re-derived at every better incumbent, and for each node's
-//!   subtree from its own LP's. Default `off` until the MILP gate decides; `stats.rcf_*` report
-//!   it.
+//!   subtree from its own LP's. Default `on` (ADR 0151, reduced-cost fixing runs by default);
+//!   `stats.rcf_*` report it.
 //! - `--restart on|off`: after the root's cut loop and heuristics, with an incumbent, fix columns
 //!   from the root LP's reduced costs and the rows; when the fixings fix at least the restart
 //!   share of the free integer columns, start the search over on that model presolved again,
@@ -904,6 +904,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
         println!("stats.fp_pumps={}", sol.fp_pumps);
         println!("stats.node_retries={}", sol.node_retries);
         println!("stats.unresolved_nodes={}", sol.unresolved_nodes);
+        println!("stats.node_resolves={}", sol.node_resolves);
         println!("stats.sb_probes={}", sol.sb_probes);
         println!("stats.sb_iters={}", sol.sb_iters);
         println!(

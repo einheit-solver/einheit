@@ -858,6 +858,9 @@ struct RacerStats {
     /// search can prove nothing while one is outstanding.
     unresolved_nodes: u64,
     unresolved_key: Option<f64>,
+    /// Nodes solved again as their own only child because their own bounds cut off their LP
+    /// point ([`Racer::resolve_as_child`]).
+    node_resolves: u64,
     /// Incumbents installed by a primal heuristic — the lever's non-vacuity observable.
     heur_incumbents: u64,
     /// Points this racer took from the heuristics queue and ran heuristics from.
@@ -1089,6 +1092,7 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
         o.stats.sub_mip_found += h.stats.sub_mip_found;
         o.stats.failed_verifications += h.stats.failed_verifications;
         o.stats.unresolved_nodes += h.stats.unresolved_nodes;
+        o.stats.node_resolves += h.stats.node_resolves;
         o.stats.unresolved_key = match (o.stats.unresolved_key, h.stats.unresolved_key) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
@@ -1229,6 +1233,7 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> MipSolution {
         sub_mip_rate: o.stats.sub_mip_rate,
         node_retries: o.stats.node_retries,
         unresolved_nodes: o.stats.unresolved_nodes,
+        node_resolves: o.stats.node_resolves,
         sb_probes: o.stats.sb_probes,
         sb_iters: o.stats.sb_iters,
         sb_helped_probes: o.stats.sb_helped_probes,
@@ -2440,6 +2445,10 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         let relax = self.relax();
         let tol = self.tolerances();
         let opt_tol = self.lp_opts.optimality_tol;
+        // Propagate from the fixings whenever the search propagates: an indicator's slack is
+        // fixed only by propagation, so a model with indicators propagates with node propagation
+        // off too.
+        let propagates = self.propagates();
         let Some(prop) = self.prop.as_mut() else {
             return Ok(());
         };
@@ -2460,7 +2469,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             return Ok(());
         }
         self.stats.rcf_tightenings += moved;
-        if self.opts.propagation {
+        if propagates {
             let before = prop.nb.tightenings;
             let rows = self.shared.row_view(relax);
             prop.propagate(relax, tol, prop_work(NODE_PROP_PASSES, rows.nnz()))?;
@@ -2631,6 +2640,18 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         let bound_key = self.key(sol.objective);
         if bound_key >= self.cutoff_key {
             return None; // the node's own (tighter) bound is hopeless — prune, don't branch
+        }
+        // Reduced-cost fixing bounds columns after the node's LP solved, and what propagation
+        // derives from those bounds need not hold at the LP point: an indicator's slack is fixed at
+        // zero once its switch is fixed on. Branching reads the point, so a node whose own bounds
+        // cut its point off is solved again over its box, as its only child.
+        let tol = self.opts.feas_tol;
+        if let Some(&(col, lo, hi)) = own
+            .iter()
+            .find(|&&(j, lo, hi)| sol.x[j] < lo - tol || sol.x[j] > hi + tol)
+        {
+            self.resolve_as_child(id, depth, sol, own, bound_key, col, lo, hi);
+            return None;
         }
 
         let branching = {
@@ -2825,6 +2846,51 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             self.tree.close_chain(last, own.len());
         }
         None
+    }
+
+    /// A node whose own bounds cut off its LP point (`col` moved to `lo..=hi`): it keeps the bounds
+    /// in a chain, as a branched node does, and gets one child over the same box, which the search
+    /// solves like any other. The child warm-starts from the node's basis, which stays dual
+    /// feasible under bound changes.
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_as_child(
+        &mut self,
+        id: Option<NodeId>,
+        depth: u32,
+        sol: &Solution,
+        own: &[(usize, f64, f64)],
+        bound_key: f64,
+        col: usize,
+        lo: f64,
+        hi: f64,
+    ) {
+        let chain = match id {
+            Some(id) if !own.is_empty() => {
+                self.stats.chain_entries += own.len() as u64;
+                Some(self.tree.store_chain(id, own, bound_key, depth))
+            }
+            _ => None,
+        };
+        let parent = chain.or(id);
+        let basis: Basis = if self.shared.memory_tight() {
+            None
+        } else {
+            Some(Arc::new(PackedBasis::pack(&sol.var_status)))
+        };
+        let col32 = u32::try_from(col).expect("column index outgrew u32");
+        // A re-solve moves no rounding distance: it teaches the pseudocosts nothing.
+        let step = BranchStep {
+            up: false,
+            frac_dist: 0.0,
+        };
+        let nid = self
+            .tree
+            .store(parent, col32, lo, hi, step, bound_key, depth + 1, basis);
+        self.plunge = Some(nid);
+        self.stats.node_resolves += 1;
+        if let Some(last) = chain {
+            self.tree.close_chain(last, own.len());
+        }
     }
 
     /// A node whose LP point fails the original-model check with every integer column fixed in
@@ -3526,6 +3592,9 @@ mod tests {
         let opts = MipOptions {
             racers: 1,
             node_limit: Some(300),
+            // Reduced-cost fixing off: it proves this tree inside the node limit, and the test
+            // needs nodes left open there.
+            reduced_cost_fixing: false,
             ..MipOptions::default()
         };
         let shared = Shared::new(&lp, None, &opts, -1.0, 1, MemoryWatch::none());
@@ -3657,6 +3726,9 @@ mod tests {
         let capped = MipOptions {
             racers: 1,
             node_limit: Some(300),
+            // Reduced-cost fixing off: it proves this tree inside the node limit, and the test
+            // needs nodes left open there.
+            reduced_cost_fixing: false,
             ..MipOptions::default()
         };
         let bases = |memory| {
