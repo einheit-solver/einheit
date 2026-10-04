@@ -7,8 +7,10 @@
 //!    clique family takes the root bound to 1; without the table it stays at 1.5.
 //! 2. **The search proves the enumerated optimum with both families on**, on random binary
 //!    models made of what a clique table reads — set-packing and set-partitioning rows, pairs,
-//!    implications, knapsack sides — at one racer and at three, with presolve on and off, and
-//!    with probing on and off (with it, probing's conflicts join the clique table).
+//!    implications, knapsack sides — at one racer and at three, with presolve on and off, with
+//!    probing before the search and racing the root (each gives the clique table its conflicts),
+//!    and with restarts on any probe fixing, whose restarted search takes the conflicts carried
+//!    through its presolve.
 //! 3. **The families fire** on those models: the gate is not vacuous.
 
 use einheit_lp::{Driver, Lp, LpBuilder, Options, PresolveMode, Sense, VarType, solve};
@@ -173,14 +175,18 @@ fn enumerated_optimum(lp: &Lp) -> Option<f64> {
     best
 }
 
-fn run(lp: &Lp, racers: usize, presolve: bool, probing: bool) -> MipSolution {
+fn run(lp: &Lp, racers: usize, presolve: bool, probing: bool, restart_share: f64) -> MipSolution {
     solve_mip_with(
         lp,
         &MipOptions {
             racers,
             presolve,
-            // With probing, its conflicts join the clique table.
+            // With probing, its conflicts join the clique table; without it, probing races the
+            // root (the default) and the table takes the racing probe's conflicts once published.
             probing,
+            // A small share restarts the search on any probe fixing, and the restarted search's
+            // table takes the conflicts carried through its presolve.
+            restart_share,
             clique_cuts: true,
             zero_half_cuts: true,
             // Far above any model here: a cut that removes the optimum makes the search report a
@@ -200,20 +206,27 @@ fn the_search_with_clique_and_zero_half_cuts_proves_the_enumerated_optimum() {
     let mut rng = Lcg(2830);
     let (mut clique_cuts, mut zero_half_cuts, mut merged, mut conflicts) =
         (0u64, 0u64, 0usize, 0usize);
+    let mut restarts = 0u64;
     for model in 0..300 {
         let n = rng.int(5, 10) as usize;
         let m = rng.int(4, 10) as usize;
         let lp = packing_mip(&mut rng, n, m);
         let want = enumerated_optimum(&lp);
-        for (racers, presolve, probing) in [
-            (1, false, false),
-            (1, true, true),
-            (3, false, true),
-            (3, true, false),
+        let restarting = 1e-9;
+        let default = MipOptions::default().restart_share;
+        for (racers, presolve, probing, share) in [
+            (1, false, false, default),
+            (1, true, true, default),
+            (3, false, true, default),
+            (3, true, false, default),
+            (3, true, false, restarting),
+            (3, false, false, restarting),
         ] {
-            let got = run(&lp, racers, presolve, probing);
-            let what =
-                format!("model {model}, {racers} racers, presolve {presolve}, probing {probing}");
+            let got = run(&lp, racers, presolve, probing, share);
+            let what = format!(
+                "model {model}, {racers} racers, presolve {presolve}, probing {probing}, \
+                 restart share {share}"
+            );
             match want {
                 None => assert_eq!(got.status, MipStatus::Infeasible, "{what}"),
                 Some(z) => {
@@ -228,6 +241,7 @@ fn the_search_with_clique_and_zero_half_cuts_proves_the_enumerated_optimum() {
             clique_cuts += got.root_cuts_clique;
             zero_half_cuts += got.root_cuts_zerohalf;
             merged += got.clique_table.extended;
+            restarts += u64::from(got.restarts);
             conflicts += got.clique_table.conflicts;
         }
     }
@@ -235,6 +249,7 @@ fn the_search_with_clique_and_zero_half_cuts_proves_the_enumerated_optimum() {
     assert!(zero_half_cuts > 0, "no zero-half cut was pooled");
     assert!(merged > 0, "no clique was merged");
     assert!(conflicts > 0, "probing gave the table no conflict");
+    assert!(restarts > 0, "no search restarted with conflicts to carry");
     eprintln!(
         "{clique_cuts} clique cuts, {zero_half_cuts} zero-half cuts, {merged} merged, \
          {conflicts} conflicts from probing"

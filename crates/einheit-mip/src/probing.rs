@@ -151,12 +151,29 @@ pub fn probe_conflicts(
     report: &mut ProbeReport,
     conflicts: &mut Vec<(u32, u32)>,
 ) -> Result<Option<Lp>, Infeasible> {
+    probe_conflicts_until(lp, tol, budget, report, &|| false, conflicts)
+}
+
+/// [`probe_conflicts`], asking `stop` before each binary as [`probe_until`] does: the conflicts
+/// recorded until then hold as [`probe_conflicts`]'s do. Probing that races the root records
+/// them this way.
+///
+/// # Errors
+/// As [`probe`].
+pub fn probe_conflicts_until(
+    lp: &Lp,
+    tol: Tolerances,
+    budget: &ProbeBudget,
+    report: &mut ProbeReport,
+    stop: &dyn Fn() -> bool,
+    conflicts: &mut Vec<(u32, u32)>,
+) -> Result<Option<Lp>, Infeasible> {
     *report = ProbeReport {
         ran: true,
         ..ProbeReport::OFF
     };
     let started = std::time::Instant::now();
-    let result = probe_with(lp, tol, budget, report, true, &|| false, Some(conflicts));
+    let result = probe_with(lp, tol, budget, report, true, stop, Some(conflicts));
     report.micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
     result
 }

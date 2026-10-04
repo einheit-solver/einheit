@@ -50,6 +50,13 @@
 //! stats.clique_table=0/0/0/0/0 # --stats: the clique table's cliques/row cliques/extended/
 //!                           #          dominated/largest clique (all 0 without --clique-cuts)
 //! stats.clique_table_secs=0 # --stats: wall seconds building it took
+//! stats.last_root_cut_bound=-8.5 # --stats: the last root's cut bound (after restarts, the
+//!                           #          last restarted search's root; else the root's)
+//! stats.last_root_cut_rounds=2 # --stats: its cut loop's kept rounds
+//! stats.last_root_cuts_clique=0 # --stats: clique cuts in its pool
+//! stats.last_root_cuts_zerohalf=0 # --stats: zero-half cuts in its pool
+//! stats.last_clique_table=0/0/0/0/0/0/0 # --stats: its clique table's cliques/row cliques/
+//!                           #          conflicts/equivalent literals/extended/dominated/largest
 //! stats.cmir_f0_max=0.999   # --stats: the largest f0 a c-MIR cut may have (--cmir-f0-max)
 //! stats.cut_aggregation_rules=nearest # --stats: the aggregation's rules (--cut-aggregation-rules)
 //! stats.root_cut_nnz=2      # --stats: nonzeros of those cuts
@@ -956,6 +963,16 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
             t.cliques, t.row_cliques, t.extended, t.dominated, t.largest
         );
         println!("stats.clique_table_secs={}", t.secs);
+        let l = &sol.last_root;
+        println!("stats.last_root_cut_bound={}", l.cut_bound);
+        println!("stats.last_root_cut_rounds={}", l.cut_rounds);
+        println!("stats.last_root_cuts_clique={}", l.cuts_clique);
+        println!("stats.last_root_cuts_zerohalf={}", l.cuts_zerohalf);
+        let t = &l.clique_table;
+        println!(
+            "stats.last_clique_table={}/{}/{}/{}/{}/{}/{}",
+            t.cliques, t.row_cliques, t.conflicts, t.equivalent, t.extended, t.dominated, t.largest
+        );
         println!("stats.cmir_f0_max={}", opts.cmir_f0_max);
         println!(
             "stats.cut_aggregation_rules={}",

@@ -246,6 +246,9 @@ pub(crate) struct HeurJob {
 pub(crate) struct RacedProbe {
     pub(crate) bounds: Result<Vec<(usize, f64, f64)>, Infeasible>,
     pub(crate) report: ProbeReport,
+    /// Pairs of literals the probe proved conflicting, for the clique table; empty unless clique
+    /// cuts asked for them ([`crate::probing::probe_conflicts_until`]).
+    pub(crate) conflicts: Vec<(u32, u32)>,
 }
 
 impl<'a> Shared<'a> {
@@ -353,9 +356,15 @@ impl<'a> Shared<'a> {
         self
     }
 
-    /// The pairs of literals probing proved conflicting before the search.
+    /// The pairs of literals probing proved conflicting: those probing found before the search,
+    /// or, when it races the root instead, those the racing probe has published so far (none
+    /// until it ends). Each holds at every integer-feasible point of the searched model, so the
+    /// table may take them whenever they are there.
     pub(crate) fn conflicts(&self) -> &[(u32, u32)] {
-        &self.conflicts
+        if !self.conflicts.is_empty() {
+            return &self.conflicts;
+        }
+        self.probe.get().map_or(&[], |p| p.conflicts.as_slice())
     }
 
     /// Whether a heuristics worker runs beside the racers.

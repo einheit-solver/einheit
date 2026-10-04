@@ -432,12 +432,22 @@ fn knapsacks_restart_and_keep_their_optimum() {
             on.objective,
             off.objective
         );
+        // Without a restart the last root is the root.
+        assert_eq!(off.last_root.cut_bound, off.root_cut_bound, "model {model}");
         if on.restarts > 0 {
             restarted += 1;
             assert!(
                 on.restart_fixed > 0,
                 "model {model}: a restart fixed nothing"
             );
+            // The last root is the restarted search's: a restriction of the first root's
+            // relaxation (maximized), so its bound lies between the optimum and the first root's.
+            let last = on.last_root.cut_bound;
+            if last.is_finite() {
+                let tol = 1e-6 * on.objective.abs().max(1.0);
+                assert!(last <= on.root_cut_bound + tol, "model {model}: {last}");
+                assert!(last >= on.objective - tol, "model {model}: {last}");
+            }
         }
     }
     assert!(restarted > 0, "no knapsack restarted");

@@ -158,6 +158,26 @@ impl Reductions {
         self.orig_num_cols
     }
 
+    /// For each original column, the reduced-model column whose value postsolve gives it
+    /// unchanged: `Some(j)` when the column survived as reduced column `j` and no twin was
+    /// merged into it, `None` when presolve removed it or merged a twin into it (its reduced
+    /// column then holds the pair's sum). A statement about the original column — a bound, or a
+    /// relation between columns that holds at every point postsolve returns — holds for the
+    /// reduced column it maps to.
+    #[must_use]
+    pub fn reduced_columns(&self) -> Vec<Option<usize>> {
+        let mut map = vec![None; self.orig_num_cols];
+        for (reduced_j, &orig_j) in self.kept_cols.iter().enumerate() {
+            map[orig_j] = Some(reduced_j);
+        }
+        for step in &self.steps {
+            if let &Reduction::Merged { kept_orig_col, .. } = step {
+                map[kept_orig_col] = None;
+            }
+        }
+        map
+    }
+
     /// Number of columns that were **fixed and removed** — contributes to
     /// [`PresolveStats::fixed_columns`].
     #[must_use]
@@ -6954,6 +6974,38 @@ mod tests {
     /// at the arithmetic: three `1e17`-class members retightened to 16 inside one visit
     /// must leave the fourth member's residual at `−48`, not `0`. Built directly on
     /// [`RowActivity`] so the test pins the primitive, not the rule around it.
+    /// `reduced_columns` maps a surviving column to its reduced index, and gives `None` for a
+    /// removed column and for a kept column a twin was merged into.
+    #[test]
+    fn reduced_columns_map_only_unchanged_survivors() {
+        use super::{Reduction, Reductions};
+        let log = Reductions {
+            orig_num_cols: 5,
+            kept_cols: vec![0, 2, 4],
+            steps: vec![
+                Reduction::Fixed {
+                    orig_col: 1,
+                    value: 0.0,
+                },
+                Reduction::Merged {
+                    orig_col: 3,
+                    kept_orig_col: 2,
+                    scale: 1.0,
+                    kept_lo: 0.0,
+                    kept_hi: 1.0,
+                    twin_lo: 0.0,
+                    twin_hi: 1.0,
+                    kept_int: true,
+                    twin_int: true,
+                },
+            ],
+        };
+        assert_eq!(
+            log.reduced_columns(),
+            vec![Some(0), None, None, None, Some(2)]
+        );
+    }
+
     #[test]
     fn row_activity_retighten_keeps_the_small_residual() {
         use super::{Compensated, RowActivity};

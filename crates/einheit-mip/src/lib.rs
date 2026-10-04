@@ -59,6 +59,21 @@ pub use driver::{
     solve_node_on,
 };
 pub use indicator::{Indicator, MipModel};
+
+/// The root cut loop of the last root a search solved: the root itself without a restart, the
+/// last restarted search's root after one.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct LastRoot {
+    /// The root LP objective on the relaxation that root's tree solved (model sense).
+    pub cut_bound: f64,
+    /// Rounds of its cut loop whose cuts were kept.
+    pub cut_rounds: u32,
+    /// Clique cuts and zero-half cuts in its pool.
+    pub cuts_clique: u64,
+    pub cuts_zerohalf: u64,
+    /// What building its clique table did.
+    pub clique_table: clique::CliqueStats,
+}
 pub use plugin::{BrancherFactory, PrimalHeuristic};
 pub use prune::PruneRule;
 pub use reporter::{Familiar, Fancy, Reporter, ReporterObserver, SearchEvent, Silent};
@@ -636,6 +651,9 @@ pub struct MipSolution {
     /// What building the clique table did ([`MipOptions::clique_cuts`]); all zero when it was
     /// not built.
     pub clique_table: clique::CliqueStats,
+    /// The root the search ended on: after restarts, the last restarted search's root, whose
+    /// stats the fields above (the root the search started from) do not show.
+    pub last_root: LastRoot,
     /// Nonzeros of the pool's cuts — what every node LP carries beyond the model's.
     pub root_cut_nnz: u64,
     /// Wall seconds the root cut loop took.

@@ -225,6 +225,7 @@ fn race_model<Br: Brancher, R: Reporter>(
             lp,
             None,
             None,
+            Vec::new(),
             opts.probing_race,
             opts,
             brancher,
@@ -255,6 +256,7 @@ fn race_model<Br: Brancher, R: Reporter>(
             lp,
             Some(&post),
             None,
+            Vec::new(),
             opts.probing_race,
             opts,
             brancher,
@@ -273,12 +275,15 @@ fn race_model<Br: Brancher, R: Reporter>(
 /// [`MipOptions::presolve`] is on, mapped back through both presolves, and its search starts
 /// from `seed`: the incumbent found so far, in `orig`'s space. With `probe_race`, probing races
 /// this search's root ([`MipOptions::probing_race`]); a restarted search does not probe again.
+/// The conflicts probing found carry to the restarted search through its presolve
+/// ([`carry_conflicts`]); `carried` are those this search starts with.
 #[allow(clippy::too_many_arguments)]
 fn race_restarting<Br: Brancher, R: Reporter>(
     lp: &Lp,
     orig: &Lp,
     post: Option<Postsolve<'_>>,
     seed: Option<Incumbent>,
+    carried: Vec<(u32, u32)>,
     probe_race: bool,
     opts: &MipOptions,
     brancher: Br,
@@ -300,6 +305,7 @@ fn race_restarting<Br: Brancher, R: Reporter>(
         orig,
         post,
         seed,
+        carried,
         next.is_some(),
         probe_race,
         opts,
@@ -311,7 +317,7 @@ fn race_restarting<Br: Brancher, R: Reporter>(
     if seeded {
         proven_by_seed(&mut sol);
     }
-    let (Some((model, fixed)), Some(next)) = (restart, next) else {
+    let (Some((model, fixed, conflicts)), Some(next)) = (restart, next) else {
         return sol;
     };
     let seed = (!sol.objective.is_nan()).then(|| Incumbent {
@@ -335,11 +341,13 @@ fn race_restarting<Br: Brancher, R: Reporter>(
                 None => y,
             }
         };
+        let carried = carry_conflicts(&conflicts, &presolved.reductions.reduced_columns());
         race_restarting(
             &presolved.model,
             orig,
             Some(&post2),
             seed,
+            carried,
             false,
             opts,
             next,
@@ -354,6 +362,7 @@ fn race_restarting<Br: Brancher, R: Reporter>(
             orig,
             post,
             seed,
+            conflicts,
             false,
             opts,
             next,
@@ -367,6 +376,32 @@ fn race_restarting<Br: Brancher, R: Reporter>(
     later.restart_fixed += fixed as u64;
     carry_first_race(&mut later, &sol);
     later
+}
+
+/// A search's request to restart: the model to restart on, the integer columns the root fixing
+/// fixed, and the pairs of literals probing proved conflicting, for the restarted search's clique
+/// table.
+type Restarting = (Lp, usize, Vec<(u32, u32)>);
+
+/// Probing's conflicts carried to a presolved model: each literal's column mapped through `map`
+/// ([`einheit_lp::presolve::Reductions::reduced_columns`]), a pair dropped when either column has
+/// no unchanged image there. A conflict holds at every point postsolve returns, so it holds at
+/// every integer-feasible point of the presolved model on the columns it maps to.
+fn carry_conflicts(conflicts: &[(u32, u32)], map: &[Option<usize>]) -> Vec<(u32, u32)> {
+    let image = |l: u32| {
+        let j = map.get((l / 2) as usize).copied().flatten()?;
+        u32::try_from(2 * j).ok().map(|k| k | (l & 1))
+    };
+    conflicts
+        .iter()
+        .filter_map(|&(u, v)| Some((image(u)?, image(v)?)))
+        .collect()
+}
+
+/// Whether a racing probe's result restarts the search: its bounds fix at least `share` of the
+/// `free` free integer columns, or it brings conflicts the root's clique table `missed`.
+fn restarts_on_probe(fixed: usize, free: usize, share: f64, missed: bool) -> bool {
+    restart::triggers(fixed, free, share) || missed
 }
 
 /// A restarted search started from an incumbent and its model holds no better point: the
@@ -401,7 +436,8 @@ fn proven_by_seed_at(sol: &mut MipSolution) {
 }
 
 /// A restarted search's result counts the work of the search before it, and reports the root it
-/// started from: the original model's root bounds and cut loop.
+/// started from: the original model's root bounds and cut loop. Its own root stays in
+/// [`MipSolution::last_root`].
 fn carry_first_race(later: &mut MipSolution, first: &MipSolution) {
     later.nodes += first.nodes;
     later.lp_iters += first.lp_iters;
@@ -467,12 +503,15 @@ fn race_on_indicators<Br: Brancher, R: Reporter>(
 /// from `seed`, an incumbent in `orig`'s space, when there is one. With `allow_restart` the root
 /// may end the search with a model to restart on, returned beside the result. With `probe_race`
 /// probing races the root on a racer of its own; with one racer it probes before the search.
+/// `carried` are pairs of literals of `lp` proved conflicting before this search (by the probing
+/// of the search it restarts), for the clique table.
 #[allow(clippy::too_many_arguments)]
 fn race_on<Br: Brancher, R: Reporter>(
     lp: &Lp,
     orig: &Lp,
     post: Option<Postsolve<'_>>,
     seed: Option<Incumbent>,
+    carried: Vec<(u32, u32)>,
     allow_restart: bool,
     probe_race: bool,
     opts: &MipOptions,
@@ -480,11 +519,11 @@ fn race_on<Br: Brancher, R: Reporter>(
     rep: &mut R,
     memory: MemoryWatch,
     start: Instant,
-) -> (MipSolution, Option<(Lp, usize)>) {
+) -> (MipSolution, Option<Restarting>) {
     // Probing before the racers start: they all search the model with its bounds, and incumbents
     // are still verified on `orig`.
     let mut probe = ProbeReport::OFF;
-    let mut conflicts: Vec<(u32, u32)> = Vec::new();
+    let mut conflicts = carried;
     let probed;
     // With one racer there is no racer to probe beside the root: it probes before the search.
     let probe_first = opts.probing || (probe_race && opts.racers <= 1);
@@ -501,7 +540,10 @@ fn race_on<Br: Brancher, R: Reporter>(
         };
         // Clique cuts take probing's conflicts into the clique table.
         let probed_model = if opts.clique_cuts && opts.root_cuts {
-            probing::probe_conflicts(lp, tol, &budget, &mut probe, &mut conflicts)
+            let mut found = Vec::new();
+            let probed = probing::probe_conflicts(lp, tol, &budget, &mut probe, &mut found);
+            conflicts.extend(found);
+            probed
         } else {
             probing::probe(lp, tol, &budget, &mut probe)
         };
@@ -569,10 +611,22 @@ fn race_probe(lp: &Lp, opts: &MipOptions, shared: &Shared<'_>, me: usize) {
         int: opts.int_tol,
     };
     let mut report = ProbeReport::OFF;
-    let bounds = probing::probe_until(lp, tol, &race_budget(opts), &mut report, &|| {
-        shared.halted()
-    })
-    .map(|probed| {
+    // Clique cuts take probing's conflicts into the clique table.
+    let mut conflicts = Vec::new();
+    let stop = || shared.halted();
+    let probed = if opts.clique_cuts && opts.root_cuts {
+        probing::probe_conflicts_until(
+            lp,
+            tol,
+            &race_budget(opts),
+            &mut report,
+            &stop,
+            &mut conflicts,
+        )
+    } else {
+        probing::probe_until(lp, tol, &race_budget(opts), &mut report, &stop)
+    };
+    let bounds = probed.map(|probed| {
         probed.map_or_else(Vec::new, |m| {
             (0..lp.num_cols())
                 .filter(|&j| m.col_lower[j] != lp.col_lower[j] || m.col_upper[j] != lp.col_upper[j])
@@ -580,7 +634,11 @@ fn race_probe(lp: &Lp, opts: &MipOptions, shared: &Shared<'_>, me: usize) {
                 .collect()
         })
     });
-    shared.publish_probe(RacedProbe { bounds, report });
+    shared.publish_probe(RacedProbe {
+        bounds,
+        report,
+        conflicts,
+    });
     shared.end_side_work();
 }
 
@@ -600,7 +658,7 @@ fn race_shared<Br: Brancher, R: Reporter>(
     rep: &mut R,
     memory: MemoryWatch,
     start: Instant,
-) -> (MipSolution, Option<(Lp, usize)>) {
+) -> (MipSolution, Option<Restarting>) {
     let dir = match lp.sense {
         Sense::Minimize => 1.0,
         Sense::Maximize => -1.0,
@@ -686,7 +744,12 @@ fn race_shared<Br: Brancher, R: Reporter>(
         })
     };
     let mut outcome = merge(&shared, outcomes);
-    let restart = outcome.restart.take();
+    // A restart carries probing's conflicts: they hold for the restarted model, whose points are
+    // points of this one.
+    let restart = outcome
+        .restart
+        .take()
+        .map(|(model, fixed)| (model, fixed, shared.conflicts().to_vec()));
     (finish(shared, outcome), restart)
 }
 
@@ -1254,6 +1317,13 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> MipSolution {
         root_cuts_clique: o.root.cuts_clique,
         root_cuts_zerohalf: o.root.cuts_zero_half,
         clique_table: o.root.clique_table,
+        last_root: crate::LastRoot {
+            cut_bound: o.root.cut_bound,
+            cut_rounds: o.root.cut_rounds,
+            cuts_clique: o.root.cuts_clique,
+            cuts_zerohalf: o.root.cuts_zero_half,
+            clique_table: o.root.clique_table,
+        },
         root_cut_nnz: o.root.cut_nnz,
         root_cut_secs: o.root.cut_secs,
         root_lp_secs: o.root.lp_secs,
@@ -1673,16 +1743,21 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     /// point ends the search ([`Restart::NothingBetter`]: proven, with or without an incumbent).
     /// Bounds that fix at least the restart share of the relaxation's free integer columns
     /// restart the search on them, when restarts are allowed; otherwise they become global bounds
-    /// every node applies. `None` searches on.
+    /// every node applies. So do conflicts the root's clique table missed, because it was built
+    /// before the probe published them: the restarted root's table takes them. `None` searches on.
     fn probe_checkpoint(&mut self) -> Option<Restart> {
         if !self.lead() {
             return None;
         }
         let shared: &'s Shared<'a> = self.shared;
         let probe = shared.take_probe()?;
+        let missed = self.opts.clique_cuts
+            && !probe.conflicts.is_empty()
+            && self.root.cut_stop.is_some()
+            && self.root.clique_table.conflicts == 0;
         let bounds = match &probe.bounds {
             Err(Infeasible) => return Some(Restart::NothingBetter),
-            Ok(bounds) if bounds.is_empty() => return None,
+            Ok(bounds) if bounds.is_empty() && !missed => return None,
             Ok(bounds) => bounds,
         };
         let relax = self.relax();
@@ -1705,7 +1780,9 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             model.col_lower[j] = l;
             model.col_upper[j] = h;
         }
-        if shared.restart_allowed() && restart::triggers(fixed, n_free, self.opts.restart_share) {
+        if shared.restart_allowed()
+            && restarts_on_probe(fixed, n_free, self.opts.restart_share, missed)
+        {
             return Some(Restart::On(Box::new(model), fixed));
         }
         shared.set_probe_bounds(bounds.clone());
@@ -3231,6 +3308,78 @@ mod tests {
         lp
     }
 
+    /// A racing probe restarts the search on its fixings at the share, or on conflicts the root's
+    /// clique table missed whatever it fixes.
+    #[test]
+    fn a_probe_restarts_on_its_fixings_or_on_conflicts_the_table_missed() {
+        assert!(restarts_on_probe(20, 100, 0.2, false));
+        assert!(!restarts_on_probe(19, 100, 0.2, false));
+        assert!(restarts_on_probe(19, 100, 0.2, true));
+        assert!(restarts_on_probe(0, 100, 0.2, true));
+    }
+
+    /// Probing's conflicts map through a presolve: a literal keeps its polarity on its column's
+    /// image, and a pair over a column presolve removed, or merged a twin into, is dropped.
+    #[test]
+    fn conflicts_carry_through_a_presolve_on_the_columns_that_survive_unchanged() {
+        let map = [Some(1), None, Some(0)];
+        let got = carry_conflicts(&[(0, 4), (1, 5), (2, 4), (5, 0)], &map);
+        assert_eq!(got, vec![(2, 0), (3, 1), (1, 2)]);
+    }
+
+    /// The conflicts a search starts with (a restarted search's, carried from the search it
+    /// restarts) reach its clique table.
+    #[test]
+    fn carried_conflicts_reach_the_clique_table() {
+        let lp = binary_knapsack();
+        let opts = MipOptions {
+            racers: 1,
+            clique_cuts: true,
+            // No probing: the table's conflicts are the carried ones alone.
+            probing_race: false,
+            ..MipOptions::default()
+        };
+        for (carried, want) in [(Vec::new(), 0), (vec![(0u32, 2u32)], 1)] {
+            let sol = race_restarting(
+                &lp,
+                &lp,
+                None,
+                None,
+                carried,
+                false,
+                &opts,
+                MostFractional,
+                &mut Silent,
+                MemoryWatch::none(),
+                Instant::now(),
+                0,
+            );
+            assert_eq!(sol.status, MipStatus::Optimal);
+            assert_eq!(sol.clique_table.conflicts, want);
+        }
+    }
+
+    /// The clique table's conflicts: those probing found before the search when it found any,
+    /// else those the probe racing the root published, from the moment it publishes.
+    #[test]
+    fn the_table_takes_the_racing_probes_conflicts_once_published() {
+        let lp = binary_knapsack();
+        let opts = MipOptions::default();
+        let raced = |conflicts| RacedProbe {
+            bounds: Ok(Vec::new()),
+            report: ProbeReport::OFF,
+            conflicts,
+        };
+        let shared = Shared::new(&lp, None, &opts, 1.0, 2, MemoryWatch::none());
+        assert!(shared.conflicts().is_empty());
+        shared.publish_probe(raced(vec![(0, 2)]));
+        assert_eq!(shared.conflicts(), &[(0, 2)]);
+        let first =
+            Shared::new(&lp, None, &opts, 1.0, 2, MemoryWatch::none()).with_conflicts(vec![(1, 3)]);
+        first.publish_probe(raced(vec![(0, 2)]));
+        assert_eq!(first.conflicts(), &[(1, 3)]);
+    }
+
     /// The root's posted child LPs: each task handed out once, to a waiting racer or the poster;
     /// an outcome read back once recorded; a closed or replaced batch hands out and reads nothing.
     #[test]
@@ -3360,6 +3509,7 @@ mod tests {
             &orig,
             None,
             Some(seed),
+            Vec::new(),
             false,
             &opts,
             MostFractional,
@@ -3392,6 +3542,7 @@ mod tests {
             &lp,
             Some(&corrupt),
             None,
+            Vec::new(),
             false,
             false,
             &opts,
@@ -3416,6 +3567,7 @@ mod tests {
             &lp,
             Some(&identity),
             None,
+            Vec::new(),
             false,
             false,
             &opts,
