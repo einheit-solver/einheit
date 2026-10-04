@@ -77,7 +77,7 @@
 //! [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--fix-propagate on|off] [--sub-mip on|off] [--sub-mip-rate fixed|adaptive] [--fixprop-flips N] [--fixprop-backtrack on|off] [--root-cuts [on|off]] [--cut-aggregation on|off] [--cut-aggregation-rules nearest|signed] [--clique-cuts on|off] [--zero-half-cuts on|off] [--cmir-f0-max F] [--node-handle on|off]
 //! [--propagation on|off] [--reduced-cost-fixing on|off] [--restart on|off] [--restart-share F] [--heur-queue on|off] [--heur-time thread|idle]
 //! [--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet]
-//! [--sb-budget QUOT] [--sb-chain on|off] [--sb-parallel-root on|off] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] [--presolve on|off|default] [--parity on|off] [--probing on|off|race] [--probing-passes P] [--probing-side-passes S] [--probing-stall K]
+//! [--sb-budget QUOT] [--sb-chain on|off] [--sb-parallel-root on|off] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] [--presolve on|off|default] [--presolve-pairs on|off] [--parity on|off] [--probing on|off|race] [--probing-passes P] [--probing-side-passes S] [--probing-stall K]
 //! [--output silent|familiar|fancy]`.
 //!
 //! - `--time-limit SECS` / `--node-limit N`: the benchmark guard rails; exceeding one exits with
@@ -239,6 +239,8 @@
 //!   space. `off` searches the original model; `default` is `on` (ADR 0142, presolve runs by
 //!   default with fix-and-propagate backtracking). `stats.presolve_rows` / `stats.presolve_cols` report the reduction and
 //!   `stats.postsolve_rejects` the candidates the original model rejected.
+//! - `--presolve-pairs on|off`: with `--presolve on`, also run the presolve's pairwise
+//!   dominated-column rule ([`MipOptions::presolve_dominated_pairs`]). Default `off`.
 //! - `--parity on|off`: before the search, prove the model infeasible when its equations
 //!   contradict each other modulo 2 ([`crate::parity`]): an equation whose columns, coefficients
 //!   and side are all integer implies a congruence over GF(2), and Gaussian elimination on those
@@ -332,7 +334,7 @@ pub const USAGE: &str = "usage: einheit-mip <instance.mps|instance.lp> [--mps-fo
 [--root-cut-effort LPS] [--root-cut-floor SECS] [--root-cut-time-share F] \
 [--cut-aggregation on|off] [--cut-aggregation-rules nearest|signed] [--clique-cuts on|off] [--zero-half-cuts on|off] [--cmir-f0-max F] [--node-handle on|off] [--propagation on|off] [--reduced-cost-fixing on|off] [--restart on|off] [--restart-share F] [--heur-queue on|off] [--heur-time thread|idle] \
 [--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet] [--sb-budget QUOT] [--sb-chain on|off] [--sb-parallel-root on|off] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] \
-[--presolve on|off|default] [--parity on|off] [--probing on|off|race] [--probing-passes P] [--probing-side-passes S] [--probing-stall K] [--output silent|familiar|fancy]";
+[--presolve on|off|default] [--presolve-pairs on|off] [--parity on|off] [--probing on|off|race] [--probing-passes P] [--probing-side-passes S] [--probing-stall K] [--output silent|familiar|fancy]";
 
 /// The flags that consume the NEXT argument as their value. Kept beside the parser that consumes
 /// them, so a new option cannot be added in one place and forgotten in the other.
@@ -375,6 +377,7 @@ pub const VALUE_FLAGS: &[&str] = &[
     "--fixprop-flips",
     "--fixprop-backtrack",
     "--presolve",
+    "--presolve-pairs",
     "--parity",
     "--probing",
     "--probing-passes",
@@ -808,6 +811,14 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
                     "on" => true,
                     "off" => false,
                     _ => return Err(format!("bad --parity {v:?} (expected on|off)")),
+                };
+            }
+            "--presolve-pairs" => {
+                let v = it.next().ok_or("--presolve-pairs needs a value (on|off)")?;
+                opts.presolve_dominated_pairs = match v.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err(format!("bad --presolve-pairs {v:?} (expected on|off)")),
                 };
             }
             "--presolve" => {

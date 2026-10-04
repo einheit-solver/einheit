@@ -29,6 +29,10 @@
 //! * **Dominated integer twins (§6.4).** Of two identical integer columns, the costlier one is
 //!   fixed at its lower bound when a row forbids both moving up (or the cheaper one has no upper
 //!   bound). Equal costs, no such row, or a continuous pair: nothing is fixed.
+//! * **Dominated columns (§6.4, the pairwise form).** A column that another column dominates (costs
+//!   no less, helps no row more) is fixed at its bound when the other's bound in the moving
+//!   direction is infinite or implied by a row. A bound no row implies, a column heavier in a row,
+//!   or an integer column over a continuous one: nothing is fixed.
 //! * **Pure LPs.** A model with no integer column presolves byte-identically with the mode on.
 
 use einheit_lp::model::{Lp, Sense, VarType};
@@ -1174,6 +1178,218 @@ fn a_row_with_a_member_outside_its_container_is_kept() {
         ],
     );
     assert_eq!(mip().presolve(&lp).implied_rows, 0);
+}
+
+/// min c0·x0 + c1·x1 + c_y·y over `x0 ∈ [0, u0]`, `x1 ∈ [0, 1]` of type `x_type` and `y ∈ [0, y_hi]`
+/// of type `y_type`, s.t. `a0·x0 + x1 − y ≤ 0`, written as `−a0·x0 − x1 + y ≥ 0` when `ge`.
+/// `sign = −1` writes the model in `−x0`, `−x1`: the boxes and the row's coefficients negate, so
+/// the rule meets the columns' lower bounds. The dual
+/// rules are off in the tests that use it, so the pairwise rule alone decides. The optima quoted
+/// are the reduced model's LP optimum replayed (`solve_through`); `c_y = −10` puts y at 1 there.
+#[allow(clippy::too_many_arguments)]
+fn dominance_pair(
+    c: (f64, f64, f64),
+    u0: f64,
+    a0: f64,
+    x_type: (VarType, VarType),
+    y: (f64, VarType),
+    sign: f64,
+    ge: bool,
+) -> Lp {
+    let boxed = |hi: f64, t: VarType| {
+        if sign > 0.0 {
+            (0.0, hi, t)
+        } else {
+            (-hi, 0.0, t)
+        }
+    };
+    let row = if ge {
+        (vec![-sign * a0, -sign, 1.0], 0.0, INF)
+    } else {
+        (vec![sign * a0, sign, -1.0], -INF, 0.0)
+    };
+    build(
+        Sense::Minimize,
+        &[sign * c.0, sign * c.1, c.2],
+        &[boxed(u0, x_type.0), boxed(1.0, x_type.1), (0.0, y.0, y.1)],
+        &[row],
+    )
+}
+
+/// The pairwise rule alone: it is off by default, so these tests turn it on, and the dual rules
+/// off.
+fn pairs_only() -> DefaultPresolve {
+    mip()
+        .dominated_pairs(true)
+        .dual_pin(false)
+        .dominated_cols(false)
+}
+
+/// Is the column named `name` still in the reduced model?
+fn kept(res: &PresolveResult, name: &str) -> bool {
+    res.model.col_names.iter().any(|n| n == name)
+}
+
+#[test]
+fn a_column_dominated_by_one_its_row_bounds_is_fixed() {
+    // x0 is cheaper than x1 and identical to it in x0 + x1 − y ≤ 0, and the row caps x0 at y ≤ 1,
+    // its own bound: moving x1's value onto x0 keeps every row and bound and lowers the cost, so
+    // x1 = 0. The optimum is y = 1, x0 = 1 at −12. With the costs swapped, x0 is the one fixed.
+    // The model in −x0, −x1 exercises the lower bounds. (y may be fixed at 1 too: raising it
+    // with the kept column also keeps the row and lowers the cost.)
+    let cont = (VarType::Continuous, VarType::Continuous);
+    for (sign, ge) in [(1.0, false), (-1.0, false), (1.0, true), (-1.0, true)] {
+        for (c0, c1, fixed) in [(-2.0, -1.0, 1), (-1.0, -2.0, 0)] {
+            let y = (1.0, VarType::Integer);
+            let lp = dominance_pair((c0, c1, -10.0), 1.0, 1.0, cont, y, sign, ge);
+            let res = pairs_only().presolve(&lp);
+            let what = format!("sign {sign} ge {ge} costs {c0} {c1}");
+            assert!(res.dominated_pairs >= 1, "{what}");
+            assert!(!kept(&res, &format!("x{fixed}")), "{what}");
+            assert!(kept(&res, &format!("x{}", 1 - fixed)), "{what}");
+            let x = solve_through(&lp, &res);
+            assert_eq!(x[fixed], 0.0, "{what}: {x:?}");
+            assert!((objective(&lp, &x) + 12.0).abs() < 1e-9, "{what}: {x:?}");
+            assert_eq!(DefaultPresolve::shipped().presolve(&lp).dominated_pairs, 0);
+            // Off by default, in the MIP mode too.
+            assert_eq!(mip().presolve(&lp).dominated_pairs, 0, "{what}");
+        }
+    }
+}
+
+#[test]
+fn a_dominator_its_rows_do_not_bound_fixes_nothing() {
+    // x0 ≤ 0.6, below the 1 the row allows it: moving x1's value onto x0 can break x0's bound,
+    // and the optimum needs x1 = 0.4 (y = 1, x0 = 0.6, at −11.6; x1 fixed at 0 would leave −11.2).
+    let cont = (VarType::Continuous, VarType::Continuous);
+    for (sign, ge) in [(1.0, false), (-1.0, false), (1.0, true), (-1.0, true)] {
+        let y = (1.0, VarType::Integer);
+        let lp = dominance_pair((-2.0, -1.0, -10.0), 0.6, 1.0, cont, y, sign, ge);
+        let res = pairs_only().presolve(&lp);
+        assert!(kept(&res, "x1"), "sign {sign} ge {ge}");
+        let x = solve_through(&lp, &res);
+        assert!(
+            (objective(&lp, &x) + 11.6).abs() < 1e-9,
+            "sign {sign} ge {ge}: {x:?}"
+        );
+    }
+}
+
+#[test]
+fn a_cheaper_column_heavier_in_a_row_dominates_nothing() {
+    // 2x0 + x1 − y ≤ 0: x0 is cheaper (−1.5 against −1) but takes twice x1's share of the row, so
+    // x1 is the better use of it. The optimum is y = 1, x1 = 1 at −11; x1 fixed at 0 would leave
+    // x0 = 0.5 at −10.75.
+    let cont = (VarType::Continuous, VarType::Continuous);
+    for (sign, ge) in [(1.0, false), (-1.0, false), (1.0, true), (-1.0, true)] {
+        let y = (1.0, VarType::Integer);
+        let lp = dominance_pair((-1.5, -1.0, -10.0), 1.0, 2.0, cont, y, sign, ge);
+        let res = pairs_only().presolve(&lp);
+        assert!(kept(&res, "x1"), "sign {sign} ge {ge}");
+        let x = solve_through(&lp, &res);
+        assert!(
+            (objective(&lp, &x) + 11.0).abs() < 1e-9,
+            "sign {sign} ge {ge}: {x:?}"
+        );
+    }
+}
+
+#[test]
+fn a_column_unequal_to_another_in_a_two_sided_row_dominates_nothing() {
+    // 1 ≤ 2x0 + x1 − y + 1 ≤ 1.5 (a ranged row, so coefficients must be equal): x0 is cheaper
+    // (−1.5 against −1) but takes twice x1's share. The optimum is y = 1, x1 = 1, x0 = 0.25 at
+    // −11.375; x1 fixed at 0 would leave x0 = 0.75 at −11.125.
+    let lp = build(
+        Sense::Minimize,
+        &[-1.5, -1.0, -10.0],
+        &[
+            (0.0, 1.0, VarType::Continuous),
+            (0.0, 1.0, VarType::Continuous),
+            (0.0, 1.0, VarType::Integer),
+        ],
+        &[(vec![2.0, 1.0, -1.0], 0.0, 0.5)],
+    );
+    let res = pairs_only().presolve(&lp);
+    assert!(kept(&res, "x1"));
+    let x = solve_through(&lp, &res);
+    assert!((objective(&lp, &x) + 11.375).abs() < 1e-9, "{x:?}");
+}
+
+#[test]
+fn a_column_missing_from_a_row_its_dominator_uses_is_not_fixed() {
+    // x0 + x1 − y ≤ 0 and x0 + x2 + x3 ≤ 0.6: x0 is cheaper than x1 and equal in the first row,
+    // but it also uses the second, which x1 is not in, so moving x1's value onto x0 can break that
+    // row. The first row is no longer than the second, so x1 is among x0's candidates. The optimum
+    // is y = 1, x0 = 0.6, x1 = 0.4 at −11.6; x1 fixed at 0 would leave −11.2.
+    let lp = build(
+        Sense::Minimize,
+        &[-2.0, -1.0, 1.0, 1.0, -10.0],
+        &[
+            (0.0, 1.0, VarType::Continuous),
+            (0.0, 1.0, VarType::Continuous),
+            (0.0, 1.0, VarType::Continuous),
+            (0.0, 1.0, VarType::Continuous),
+            (0.0, 1.0, VarType::Integer),
+        ],
+        &[
+            (vec![1.0, 1.0, 0.0, 0.0, -1.0], -INF, 0.0),
+            (vec![1.0, 0.0, 1.0, 1.0, 0.0], -INF, 0.6),
+        ],
+    );
+    let res = pairs_only().presolve(&lp);
+    assert!(kept(&res, "x1"));
+    let x = solve_through(&lp, &res);
+    assert!((objective(&lp, &x) + 11.6).abs() < 1e-9, "{x:?}");
+}
+
+#[test]
+fn coefficients_known_only_to_the_rows_allowance_dominate_nothing() {
+    // x0 + x1 − y ≤ 0 as in the first fixture, where x1 would be fixed, plus a row at 1e10 scale
+    // and side 0: its coefficients' conversion error bounds, 1.1e-6 each, exceed the row's 1e-6
+    // allowance over a unit move. The row holds x0 and x1 alike, x0 alone (which it helps), or x1
+    // alone (which uses it). Each time the rule refuses to fix x1.
+    for big in [
+        vec![1e10, 1e10, -1e10, 0.0],
+        vec![-1e10, 0.0, 1e10, 0.0],
+        vec![0.0, 1e10, -1e10, 0.0],
+    ] {
+        let what = format!("{big:?}");
+        let lp = build(
+            Sense::Minimize,
+            &[-2.0, -1.0, 0.001, -10.0],
+            &[
+                (0.0, 1.0, VarType::Continuous),
+                (0.0, 1.0, VarType::Continuous),
+                (0.0, 5.0, VarType::Continuous),
+                (0.0, 1.0, VarType::Integer),
+            ],
+            &[(vec![1.0, 1.0, 0.0, -1.0], -INF, 0.0), (big, -INF, 0.0)],
+        );
+        let res = pairs_only().presolve(&lp);
+        assert!(kept(&res, "x1"), "{what}");
+    }
+}
+
+#[test]
+fn an_integer_column_dominates_no_continuous_one() {
+    // min x0 + 1.1·x1 s.t. x0 + x1 ≥ 1.5 and x0 + x1 ≤ 10, x0 integer, x1 continuous. x0 costs
+    // less and the second row implies its bound, but moving x1's value onto x0 would make x0
+    // fractional: the integer optimum is x0 = 1, x1 = 0.5 at 1.55, and x1 fixed at 0 would leave
+    // x0 = 2 at 2. The LP replay cannot see that (x0 = 1.5 at 1.5 either way), so the test reads
+    // x1's survival.
+    let lp = build(
+        Sense::Minimize,
+        &[1.0, 1.1],
+        &[
+            (0.0, INF, VarType::Integer),
+            (0.0, INF, VarType::Continuous),
+        ],
+        &[(vec![1.0, 1.0], 1.5, INF), (vec![1.0, 1.0], -INF, 10.0)],
+    );
+    let res = pairs_only().presolve(&lp);
+    assert!(kept(&res, "x1"));
+    let x = solve_through(&lp, &res);
+    assert!((objective(&lp, &x) - 1.5).abs() < 1e-9, "{x:?}");
 }
 
 /// Everything a presolve returns, rendered so that two runs compare bit for bit (`{:?}` on an

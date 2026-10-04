@@ -262,6 +262,7 @@ fn race_model<Br: Brancher, R: Reporter>(
     }
     let presolved = DefaultPresolve::shipped()
         .mip_mode(opts.int_tol, opts.feas_tol)
+        .dominated_pairs(opts.presolve_dominated_pairs)
         .presolve(lp);
     let sizes = (
         (lp.num_rows(), lp.num_cols()),
@@ -367,6 +368,7 @@ fn race_restarting<Br: Brancher, R: Reporter>(
     let mut later = if opts.presolve {
         let presolved = DefaultPresolve::shipped()
             .mip_mode(opts.int_tol, opts.feas_tol)
+            .dominated_pairs(opts.presolve_dominated_pairs)
             .presolve(&model);
         if presolved.status == PresolveStatus::Infeasible {
             sol.restarts += 1;

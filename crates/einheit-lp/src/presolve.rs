@@ -470,6 +470,10 @@ pub struct PresolveResult {
     /// `≤` rows the MIP mode dropped because another row containing their support implies them
     /// (`drop_implied_rows`, private); `0` outside the MIP mode.
     pub implied_rows: u32,
+    /// Columns the MIP mode fixed as dominated by another column whose bound in the moving
+    /// direction is free or implied by a row (`fix_dominated_pairs`, private); `0` outside the MIP
+    /// mode, and with the rule off ([`DefaultPresolve::dominated_pairs`], the default).
+    pub dominated_pairs: u32,
 }
 
 impl PresolveResult {
@@ -507,6 +511,7 @@ impl PresolveResult {
             cancelled_rows: self.cancelled_rows,
             lock_pinned_rows: self.lock_pinned_rows,
             implied_rows: self.implied_rows,
+            dominated_pairs: self.dominated_pairs,
         }
     }
 }
@@ -572,6 +577,10 @@ pub struct PresolveStats {
     /// `≤` rows the MIP mode dropped because another row containing their support implies them
     /// (`drop_implied_rows`, private); `0` outside the MIP mode.
     pub implied_rows: u32,
+    /// Columns the MIP mode fixed as dominated by another column whose bound in the moving
+    /// direction is free or implied by a row (`fix_dominated_pairs`, private); `0` outside the MIP
+    /// mode, and with the rule off ([`DefaultPresolve::dominated_pairs`], the default).
+    pub dominated_pairs: u32,
 }
 
 /// What a presolve pass concluded about the model.
@@ -615,6 +624,7 @@ impl Presolver for IdentityPresolve {
             cancelled_rows: 0,
             lock_pinned_rows: 0,
             implied_rows: 0,
+            dominated_pairs: 0,
         }
     }
 }
@@ -754,6 +764,12 @@ pub struct DefaultPresolve {
     /// `default()` / the presets (the byte-identical carry); `true` in
     /// [`shipped()`](Self::shipped).
     dominated_cols: bool,
+    /// **dominated columns, the pairwise form** (`fix_dominated_pairs`, private; the MIP mode
+    /// only): fix a column another column dominates, where the dominator's bound in the moving
+    /// direction is infinite or implied by one row. `false` everywhere, the shipped preset
+    /// included: its MILP gate read the twenty-member cross-section inside its null, with one
+    /// member three times as fast and another three times as slow.
+    dominated_pairs: bool,
     free_singleton: bool,
     /// **implied column-bound layer** (`false` — the byte-identical carry). Keeps
     /// propagation-derived column bounds in a SEPARATE layer (`impl_col_lower`/`impl_col_upper`,
@@ -974,6 +990,7 @@ impl DefaultPresolve {
             dup_cols: false,
             absorb_slack_cols: true,
             dominated_cols: false,
+            dominated_pairs: false,
             free_singleton: false,
             dup_cols_min_rows: None,
             // the lever is opt-in; every constructor pins it OFF so the carry stays
@@ -1011,6 +1028,7 @@ impl DefaultPresolve {
             dup_cols: false,
             absorb_slack_cols: true,
             dominated_cols: false,
+            dominated_pairs: false,
             free_singleton: false,
             dup_cols_min_rows: None,
             // the lever is opt-in; every constructor pins it OFF so the carry stays
@@ -1117,6 +1135,14 @@ impl DefaultPresolve {
     #[must_use]
     pub fn dominated_cols(mut self, on: bool) -> Self {
         self.dominated_cols = on;
+        self
+    }
+
+    /// The pairwise dominated-column rule (`fix_dominated_pairs`, private; the MIP mode only).
+    /// Default off, the shipped preset included. See the field.
+    #[must_use]
+    pub fn dominated_pairs(mut self, on: bool) -> Self {
+        self.dominated_pairs = on;
         self
     }
 
@@ -1360,6 +1386,7 @@ impl DefaultPresolve {
                 self.implied_width_bar,
                 self.parallel_rows,
                 dup_cols,
+                self.dominated_pairs,
                 self.absorb_slack_cols,
                 dominated_cols,
                 self.free_singleton,
@@ -1395,6 +1422,7 @@ impl DefaultPresolve {
             self.implied_width_bar,
             self.parallel_rows,
             dup_cols,
+            self.dominated_pairs,
             self.absorb_slack_cols,
             dominated_cols,
             self.free_singleton,
@@ -1440,6 +1468,7 @@ impl DefaultPresolve {
             self.implied_width_bar,
             self.parallel_rows,
             dup_cols,
+            self.dominated_pairs,
             self.absorb_slack_cols,
             dominated_cols,
             self.free_singleton,
@@ -2201,6 +2230,8 @@ fn run_default(
     implied_width_bar: Option<f64>,
     parallel_rows: bool,
     dup_cols: bool,
+    // the pairwise dominated-column rule (the MIP mode only).
+    pair_rule: bool,
     // — absorb zero-cost singleton columns into their row's bounds.
     absorb_slack_cols: bool,
     // the dominated-column rule.
@@ -2230,6 +2261,7 @@ fn run_default(
                 implied_width_bar,
                 parallel_rows,
                 dup_cols,
+                pair_rule,
                 absorb_slack_cols,
                 dominated_cols,
                 free_singleton,
@@ -2291,6 +2323,8 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
     implied_width_bar: Option<f64>,
     parallel_rows: bool,
     dup_cols: bool,
+    // the pairwise dominated-column rule (the MIP mode only).
+    pair_rule: bool,
     // — absorb zero-cost singleton columns into their row's bounds.
     absorb_slack_cols: bool,
     // the dominated-column rule.
@@ -2449,6 +2483,7 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
     let mut cancelled_rows = 0u32;
     let mut lock_pinned_rows = 0u32;
     let mut implied_rows = 0u32;
+    let mut dominated_pairs = 0u32;
     // live until a pass fixes nothing AND substitutes nothing — see (i) below.
     let mut dominated_live = dominated_cols;
     let obj_sign = match lp.sense {
@@ -2989,6 +3024,17 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         }
         #[cfg(feature = "presolve-profile")]
         xstar_probe::check(&w, &format!("p{passes} g3-twins"));
+        // (g4) Dominated columns, the pairwise form (the MIP mode only): a column another column
+        // dominates is fixed where the other's bound in the moving direction is free or implied.
+        if pair_rule && !w.int_col.is_empty() {
+            let fixed = fix_dominated_pairs(&mut w, obj_sign, &mut steps);
+            if fixed > 0 {
+                dominated_pairs += u32::try_from(fixed).unwrap_or(u32::MAX);
+                changed = true;
+            }
+        }
+        #[cfg(feature = "presolve-profile")]
+        xstar_probe::check(&w, &format!("p{passes} g4-pairs"));
 
         // (i) dominated columns — fixed at the bound their reduced cost's sign favours over the
         // implied row-dual box. Last in the pass on purpose: the substitutions above transfer a
@@ -3109,6 +3155,7 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         cancelled_rows,
         lock_pinned_rows,
         implied_rows,
+        dominated_pairs,
     }
 }
 
@@ -6061,41 +6108,8 @@ fn fix_dominated_twins(w: &mut Working, obj_sign: f64, steps: &mut Vec<Reduction
         key.sort_unstable();
         groups.entry(key).or_default().push(j);
     }
-    // Each row's activity range over the current bounds, with the count of infinite terms, and an
-    // error bound on the sums: the side's running bound, each coefficient's over its box, and the
-    // summation's rounding. A conflict must clear it, so round-off never reads as one.
-    let m = w.row_lower.len();
-    let (mut lo_sum, mut hi_sum) = (vec![0.0f64; m], vec![0.0f64; m]);
-    let (mut lo_inf, mut hi_inf) = (vec![0u32; m], vec![0u32; m]);
-    let mut sum_err = vec![0.0f64; m];
-    for r in 0..m {
-        if !w.row_alive[r] {
-            continue;
-        }
-        let (mut mag, mut terms) = (0.0f64, 0usize);
-        for (&(j, a), &e) in w.row_entries[r].iter().zip(&w.row_err[r]) {
-            if w.cols[j].is_none() || a == 0.0 {
-                continue;
-            }
-            let (lo, hi) = (w.col_lower[j], w.col_upper[j]);
-            let (t_lo, t_hi) = term_range(a, lo, hi);
-            if t_lo.is_finite() {
-                lo_sum[r] += t_lo;
-            } else {
-                lo_inf[r] += 1;
-            }
-            if t_hi.is_finite() {
-                hi_sum[r] += t_hi;
-            } else {
-                hi_inf[r] += 1;
-            }
-            let finite = |v: f64| if v.is_finite() { v.abs() } else { 0.0 };
-            mag += finite(t_lo).max(finite(t_hi));
-            sum_err[r] += e * finite(lo).max(finite(hi));
-            terms += 1;
-        }
-        sum_err[r] += w.rhs_err[r] + (terms as f64) * UNIT_ROUNDOFF * mag;
-    }
+    // A conflict must clear the sums' error bound, so round-off never reads as one.
+    let mut sums = RowSums::of(w);
     let mut fixed = 0usize;
     for (key, members) in groups {
         if members.len() < 2 {
@@ -6120,26 +6134,13 @@ fn fix_dominated_twins(w: &mut Working, obj_sign: f64, steps: &mut Vec<Reduction
                     let a = f64::from_bits(bits);
                     // The rest of the row, without j and k, at its least (a > 0 against the upper
                     // side) or greatest (a < 0 against the lower side) activity.
-                    let rest = |sum: &[f64], inf: &[u32], pick_lo: bool| -> Option<f64> {
-                        let own = |c: usize| {
-                            let (t_lo, t_hi) = term_range(a, w.col_lower[c], w.col_upper[c]);
-                            if pick_lo { t_lo } else { t_hi }
-                        };
-                        let (oj, ok) = (own(j), own(k));
-                        let inf_own = u32::from(!oj.is_finite()) + u32::from(!ok.is_finite());
-                        (inf[r] == inf_own).then(|| {
-                            sum[r]
-                                - if oj.is_finite() { oj } else { 0.0 }
-                                - if ok.is_finite() { ok } else { 0.0 }
-                        })
-                    };
-                    let tol = |side: f64| TWIN_CONFLICT_TOL * side.abs().max(1.0) + sum_err[r];
+                    let tol = |side: f64| TWIN_CONFLICT_TOL * side.abs().max(1.0) + sums.err[r];
                     let push = a * u_j + a * (l_k + 1.0);
                     if a > 0.0 && w.row_upper[r].is_finite() {
-                        rest(&lo_sum, &lo_inf, true)
+                        sums.rest(w, r, &[(j, a), (k, a)], true)
                             .is_some_and(|min| min + push > w.row_upper[r] + tol(w.row_upper[r]))
                     } else if a < 0.0 && w.row_lower[r].is_finite() {
-                        rest(&hi_sum, &hi_inf, false)
+                        sums.rest(w, r, &[(j, a), (k, a)], false)
                             .is_some_and(|max| max + push < w.row_lower[r] - tol(w.row_lower[r]))
                     } else {
                         false
@@ -6148,24 +6149,7 @@ fn fix_dominated_twins(w: &mut Working, obj_sign: f64, steps: &mut Vec<Reduction
             if !forced {
                 continue;
             }
-            // Take k's terms out of the activity sums: its rows' sides shift by a·ℓ_k as it is
-            // fixed, so the sums must describe the rows without it.
-            for &(r, a) in w.cols[k].as_ref().expect("a live member") {
-                if !w.row_alive[r] || a == 0.0 {
-                    continue;
-                }
-                let (t_lo, t_hi) = term_range(a, l_k, w.col_upper[k]);
-                if t_lo.is_finite() {
-                    lo_sum[r] -= t_lo;
-                } else {
-                    lo_inf[r] -= 1;
-                }
-                if t_hi.is_finite() {
-                    hi_sum[r] -= t_hi;
-                } else {
-                    hi_inf[r] -= 1;
-                }
-            }
+            sums.remove_col(w, k);
             w.obj_offset += w.col_obj[k] * l_k;
             remove_fixed_column(w, k, l_k);
             steps.push(Reduction::Fixed {
@@ -6173,6 +6157,336 @@ fn fix_dominated_twins(w: &mut Working, obj_sign: f64, steps: &mut Vec<Reduction
                 value: l_k,
             });
             fixed += 1;
+        }
+    }
+    fixed
+}
+
+/// Each live row's activity range over the current column bounds: the finite parts of its least
+/// and greatest activity, the count of infinite terms in each, and an error bound on the sums (the
+/// side's running bound, each coefficient's over its box, and the summation's rounding).
+struct RowSums {
+    lo: Vec<f64>,
+    hi: Vec<f64>,
+    lo_inf: Vec<u32>,
+    hi_inf: Vec<u32>,
+    err: Vec<f64>,
+}
+
+impl RowSums {
+    fn of(w: &Working) -> Self {
+        let m = w.row_lower.len();
+        let mut s = Self {
+            lo: vec![0.0; m],
+            hi: vec![0.0; m],
+            lo_inf: vec![0; m],
+            hi_inf: vec![0; m],
+            err: vec![0.0; m],
+        };
+        for r in 0..m {
+            if !w.row_alive[r] {
+                continue;
+            }
+            let (mut mag, mut terms) = (0.0f64, 0usize);
+            for (&(j, a), &e) in w.row_entries[r].iter().zip(&w.row_err[r]) {
+                if w.cols[j].is_none() || a == 0.0 {
+                    continue;
+                }
+                let (lo, hi) = (w.col_lower[j], w.col_upper[j]);
+                let (t_lo, t_hi) = term_range(a, lo, hi);
+                if t_lo.is_finite() {
+                    s.lo[r] += t_lo;
+                } else {
+                    s.lo_inf[r] += 1;
+                }
+                if t_hi.is_finite() {
+                    s.hi[r] += t_hi;
+                } else {
+                    s.hi_inf[r] += 1;
+                }
+                let finite = |v: f64| if v.is_finite() { v.abs() } else { 0.0 };
+                mag += finite(t_lo).max(finite(t_hi));
+                s.err[r] += e * finite(lo).max(finite(hi));
+                terms += 1;
+            }
+            s.err[r] += w.rhs_err[r] + (terms as f64) * UNIT_ROUNDOFF * mag;
+        }
+        s
+    }
+
+    /// Row `r`'s activity without the listed `(column, coefficient)` terms, at its least
+    /// (`least`) or greatest; `None` while another infinite term remains.
+    fn rest(&self, w: &Working, r: usize, skip: &[(usize, f64)], least: bool) -> Option<f64> {
+        let (sum, inf) = if least {
+            (self.lo[r], self.lo_inf[r])
+        } else {
+            (self.hi[r], self.hi_inf[r])
+        };
+        let (mut own, mut own_inf) = (0.0f64, 0u32);
+        for &(c, a) in skip {
+            let (t_lo, t_hi) = term_range(a, w.col_lower[c], w.col_upper[c]);
+            let t = if least { t_lo } else { t_hi };
+            if t.is_finite() {
+                own += t;
+            } else {
+                own_inf += 1;
+            }
+        }
+        (inf == own_inf).then_some(sum - own)
+    }
+
+    /// Take column `k`'s terms out of the sums, over its current bounds. Called before `k` is
+    /// fixed: its rows' sides then shift by `a·value`, so the sums must describe the rows without it.
+    fn remove_col(&mut self, w: &Working, k: usize) {
+        for &(r, a) in w.cols[k].as_ref().expect("a live column") {
+            if !w.row_alive[r] || a == 0.0 {
+                continue;
+            }
+            let (t_lo, t_hi) = term_range(a, w.col_lower[k], w.col_upper[k]);
+            if t_lo.is_finite() {
+                self.lo[r] -= t_lo;
+            } else {
+                self.lo_inf[r] -= 1;
+            }
+            if t_hi.is_finite() {
+                self.hi[r] -= t_hi;
+            } else {
+                self.hi_inf[r] -= 1;
+            }
+        }
+    }
+}
+
+/// **Dominated columns**, the pairwise form (Gamrath, Koch, Martin, Miltenberger & Weninger 2015;
+/// Achterberg, Bixby, Gu, Rothberg & Weninger 2020, §6.4). Write each column with a sign, `s·x`,
+/// and compare two columns in minimization form. Column `j` (sign `s`) **dominates** column `k`
+/// (sign `t`) when `s·c_j ≤ t·c_k` and, in every row, `s·a_j` helps the row at least as much as
+/// `t·a_k`: no larger in a `≤` row, no smaller in a `≥` row, equal in an equation or a ranged row.
+/// Moving `δ ≥ 0` from `t·x_k` onto `s·x_j` then keeps every row satisfied and does not raise the
+/// cost, and it keeps every bound unless it pushes `s·x_j` past its own bound in that direction.
+///
+/// That bound is what the rule tests. It is either infinite, or **implied by a row**: the row and
+/// the other members' bounds force it, so the moved point, which satisfies the row, keeps it too.
+/// Then any optimum can be moved to one with `t·x_k` at its least, so `x_k` is fixed at `ℓ_k`
+/// (sign `+`) or `u_k` (sign `−`). An integer `j` needs an integer `k`, so the move is integral;
+/// a continuous `j` may take an integer `k`'s units.
+///
+/// Every comparison is exact on the stored values. What a coefficient's running error bound can
+/// still hide moves a row by that bound times the move, so the two columns' bounds over the move's
+/// reach, `u_k − ℓ_k`, must fit each row's feasibility allowance, `feas_tol · max(1, |side|)`; a
+/// `k` with an infinite range is refused. The implication is allowed the same allowance, and is
+/// refused when the activity sums' error bound exceeds it.
+///
+/// **Candidates.** Every `k` that `j` dominates holds an entry in each row where `j` uses the row's
+/// finite side (or in any equation `j` is in), so the candidates are the members of the shortest
+/// such row. A `j` with no such row is skipped. The walk is bounded by the non-zero cancellation's
+/// scan budget. Fixings apply one at a time and each is checked on the model as it then stands, so
+/// two columns that dominate each other fix one of them, not both. Runs in the MIP mode only.
+/// Returns how many columns it fixed.
+fn fix_dominated_pairs(w: &mut Working, obj_sign: f64, steps: &mut Vec<Reduction>) -> usize {
+    let (m, n) = (w.row_lower.len(), w.cols.len());
+    // A column-major copy of the live entries with their error bounds, sorted by row.
+    let mut start = vec![0usize; n + 1];
+    for r in 0..m {
+        if !w.row_alive[r] {
+            continue;
+        }
+        for &(j, a) in &w.row_entries[r] {
+            if w.cols[j].is_some() && a != 0.0 {
+                start[j + 1] += 1;
+            }
+        }
+    }
+    for j in 0..n {
+        start[j + 1] += start[j];
+    }
+    let live_nnz = start[n];
+    let mut fill = start.clone();
+    let mut entries = vec![(0usize, 0.0f64, 0.0f64); live_nnz];
+    for r in 0..m {
+        if !w.row_alive[r] {
+            continue;
+        }
+        for (&(j, a), &e) in w.row_entries[r].iter().zip(&w.row_err[r]) {
+            if w.cols[j].is_some() && a != 0.0 {
+                entries[fill[j]] = (r, a, e);
+                fill[j] += 1;
+            }
+        }
+    }
+    drop(fill);
+    // Each row's feasibility allowance, against its tighter finite side.
+    let allow: Vec<f64> = (0..m)
+        .map(|r| {
+            let (lo, hi) = (w.row_lower[r], w.row_upper[r]);
+            let side = match (lo.is_finite(), hi.is_finite()) {
+                (true, true) => lo.abs().min(hi.abs()),
+                (true, false) => lo.abs(),
+                (false, true) => hi.abs(),
+                (false, false) => f64::INFINITY,
+            };
+            w.int_feas_tol * side.max(1.0)
+        })
+        .collect();
+    let mut sums = RowSums::of(w);
+    let mut budget = CANCEL_SCAN_PER_NNZ.saturating_mul(live_nnz);
+    // `j`'s signed coefficients and error bounds, stamped by row; `must` marks the rows every
+    // dominated column has to hold.
+    let mut stamp = vec![usize::MAX; m];
+    let mut coef = vec![0.0f64; m];
+    let mut cerr = vec![0.0f64; m];
+    let mut must = vec![false; m];
+    let mut cands: Vec<usize> = Vec::new();
+    let mut fixed = 0usize;
+    'cols: for j in 0..n {
+        for s in [1.0f64, -1.0] {
+            if w.cols[j].is_none() {
+                continue 'cols;
+            }
+            let (col_j, bound_j) = (
+                &entries[start[j]..start[j + 1]],
+                if s > 0.0 {
+                    w.col_upper[j]
+                } else {
+                    w.col_lower[j]
+                },
+            );
+            if col_j.is_empty() {
+                continue 'cols;
+            }
+            budget = budget.saturating_sub(col_j.len());
+            if budget == 0 {
+                break 'cols;
+            }
+            // Is s·x_j free to grow: an infinite bound, or one a row implies?
+            let free = !bound_j.is_finite()
+                || col_j.iter().any(|&(r, a, _)| {
+                    let upper_side = s * a > 0.0;
+                    let side = if upper_side {
+                        w.row_upper[r]
+                    } else {
+                        w.row_lower[r]
+                    };
+                    if !side.is_finite() {
+                        return false;
+                    }
+                    let allowance = w.int_feas_tol * side.abs().max(1.0) - sums.err[r];
+                    if allowance < 0.0 {
+                        return false;
+                    }
+                    // The row's slack beyond x_j at its bound, from the rest at its least
+                    // (against the upper side) or greatest (against the lower side).
+                    sums.rest(w, r, &[(j, a)], upper_side).is_some_and(|rest| {
+                        let gap = if upper_side {
+                            side - rest - a * bound_j
+                        } else {
+                            a * bound_j - side + rest
+                        };
+                        gap <= allowance
+                    })
+                });
+            if !free {
+                continue;
+            }
+            // Stamp j, mark the rows a dominated column must hold, and pick the shortest of them.
+            // `reach_j` caps how far a move may go before j's own error bounds use up a row's
+            // allowance.
+            let (mut n_must, mut pick, mut reach_j) = (0usize, None::<usize>, f64::INFINITY);
+            for &(r, a, e) in col_j {
+                let sa = s * a;
+                let (has_lo, has_hi) = (w.row_lower[r].is_finite(), w.row_upper[r].is_finite());
+                stamp[r] = j;
+                coef[r] = sa;
+                cerr[r] = e;
+                // Two-sided rows bind k's coefficient to j's; a one-sided row only where j uses it.
+                must[r] = match (has_lo, has_hi) {
+                    (true, true) => true,
+                    (false, true) => sa > 0.0,
+                    (true, false) => sa < 0.0,
+                    (false, false) => false,
+                };
+                if e > 0.0 {
+                    reach_j = reach_j.min(allow[r] / e);
+                }
+                if must[r] {
+                    n_must += 1;
+                    if pick.is_none_or(|p| w.row_nnz[r] < w.row_nnz[p]) {
+                        pick = Some(r);
+                    }
+                }
+            }
+            let Some(pick) = pick else { continue };
+            if w.row_nnz[pick] < 2 {
+                continue;
+            }
+            let int_j = w.is_int(j);
+            cands.clear();
+            cands.extend(
+                w.row_entries[pick]
+                    .iter()
+                    .filter(|&&(k, a)| k != j && a != 0.0 && w.cols[k].is_some())
+                    .map(|&(k, _)| k),
+            );
+            for &k in &cands {
+                if w.cols[k].is_none() || (int_j && !w.is_int(k)) {
+                    continue;
+                }
+                // The move takes at most k's range from k to j.
+                let reach = w.col_upper[k] - w.col_lower[k];
+                if reach > reach_j {
+                    continue;
+                }
+                let col_k = &entries[start[k]..start[k + 1]];
+                for t in [1.0f64, -1.0] {
+                    let value = if t > 0.0 {
+                        w.col_lower[k]
+                    } else {
+                        w.col_upper[k]
+                    };
+                    if !value.is_finite()
+                        || s * obj_sign * w.col_obj[j] > t * obj_sign * w.col_obj[k]
+                    {
+                        continue;
+                    }
+                    budget = budget.saturating_sub(col_k.len());
+                    if budget == 0 {
+                        break 'cols;
+                    }
+                    let mut hits = 0usize;
+                    let dominates = col_k.iter().all(|&(r, a, e)| {
+                        let ta = t * a;
+                        let (has_lo, has_hi) =
+                            (w.row_lower[r].is_finite(), w.row_upper[r].is_finite());
+                        let (sa, ej) = if stamp[r] == j {
+                            hits += usize::from(must[r]);
+                            (coef[r], cerr[r])
+                        } else {
+                            (0.0, 0.0)
+                        };
+                        // Exact on the stored values; the two error bounds over the move's reach
+                        // must fit the row's allowance.
+                        let holds = if has_lo && has_hi {
+                            sa == ta
+                        } else if has_hi {
+                            sa <= ta
+                        } else if has_lo {
+                            sa >= ta
+                        } else {
+                            true
+                        };
+                        holds && (ej + e) * reach <= allow[r]
+                    });
+                    if !dominates || hits != n_must {
+                        continue;
+                    }
+                    sums.remove_col(w, k);
+                    w.obj_offset += w.col_obj[k] * value;
+                    remove_fixed_column(w, k, value);
+                    steps.push(Reduction::Fixed { orig_col: k, value });
+                    fixed += 1;
+                    break;
+                }
+            }
         }
     }
     fixed
@@ -6966,6 +7280,7 @@ fn infeasible(orig_num_cols: usize) -> PresolveResult {
         cancelled_rows: 0,
         lock_pinned_rows: 0,
         implied_rows: 0,
+        dominated_pairs: 0,
     }
 }
 

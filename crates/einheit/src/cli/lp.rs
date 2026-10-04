@@ -1652,6 +1652,7 @@ pub(crate) fn run(
             cancelled_rows: _,
             lock_pinned_rows: _,
             implied_rows: _,
+            dominated_pairs: _,
         }) = presolve_stats
         {
             println!("stats.presolve.rows_before={rows_before}");
