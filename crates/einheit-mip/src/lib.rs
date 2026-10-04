@@ -74,7 +74,7 @@ pub struct LastRoot {
     /// What building its clique table did.
     pub clique_table: clique::CliqueStats,
 }
-pub use plugin::{BrancherFactory, PrimalHeuristic};
+pub use plugin::{BrancherFactory, HeurTime, PrimalHeuristic};
 pub use prune::PruneRule;
 pub use reporter::{Familiar, Fancy, Reporter, ReporterObserver, SearchEvent, Silent};
 
@@ -336,13 +336,17 @@ pub struct MipOptions {
     /// **The heuristics queue**: costly primal heuristics stop blocking the race. Each heuristic
     /// has a placement ([`plugin::Placement`]). The inline ones (fix-and-propagate, and plugin
     /// heuristics by default) run on the lead after the root's cut loop, as without the queue.
-    /// The deferred ones (the pump, the dive, the sub-MIP) run on a worker beside the racers, on
-    /// the last racer's thread: the lead promotes the root's point and starts the tree. Racers
-    /// promote the node they just solved when the queue is empty, so promotion never waits and the
-    /// worker paces it, and the worker runs the sub-MIP from each such point. Points the worker
-    /// finds reach the racers as incumbents, which they pull. With one racer there is no worker,
-    /// and every heuristic runs inline. Default **off** until the MILP gate decides.
+    /// The deferred ones (the pump, the dive, the sub-MIP) run beside the racers, on the time
+    /// [`heur_time`](Self::heur_time) names: the lead promotes the root's point and starts the
+    /// tree. Racers promote the node they just solved when the queue is empty, so promotion never
+    /// waits and whoever takes the points paces it, and the sub-MIP runs from each such point.
+    /// Points found reach the racers as incumbents, which they pull. With one racer there is no
+    /// queue, and every heuristic runs inline. Default **off** until the MILP gate decides.
     pub heur_queue: bool,
+    /// Where the heuristics queue's work gets its time ([`HeurTime`]): a worker thread taken
+    /// from the racers ([`HeurTime::Thread`], the default), or the racers' idle time
+    /// ([`HeurTime::Idle`]). Read only with [`heur_queue`](Self::heur_queue).
+    pub heur_time: HeurTime,
     /// On a model with indicators ([`solve_model`]), couple each indicator side's slack to its
     /// binary: the row `s ≤ M·(1 − z)` (or `s ≤ M·z` for a side active at 0), with `M` the side's
     /// largest violation over the bounds the model's rows imply (its bounds tightened by
@@ -424,6 +428,7 @@ impl Default for MipOptions {
             probing_budget: probing::ProbeBudget::default(),
             probing_race: true,
             heur_queue: false,
+            heur_time: HeurTime::Thread,
             indicator_coupling: false,
             indicator_cuts: false,
             clique_cuts: false,
@@ -473,6 +478,7 @@ impl std::fmt::Debug for MipOptions {
             .field("probing_budget", &self.probing_budget)
             .field("probing_race", &self.probing_race)
             .field("heur_queue", &self.heur_queue)
+            .field("heur_time", &self.heur_time)
             .field("clique_cuts", &self.clique_cuts)
             .field("zero_half_cuts", &self.zero_half_cuts)
             .field("racers", &self.racers)
@@ -549,7 +555,7 @@ pub struct MipSolution {
     /// Incumbents installed by a primal **heuristic** (the feasibility pump today) rather than a
     /// node LP — the non-vacuity observable for; `0` on a heuristics-off run.
     pub heur_incumbents: u64,
-    /// Points the heuristics queue's worker took and ran heuristics from
+    /// Points of the heuristics queue run, on its worker or on the racers' idle time
     /// ([`MipOptions::heur_queue`]); `0` without the queue.
     pub heur_jobs: u64,
     /// Pump LP re-solves the feasibility pump performed (diagnostic; `0` when off).

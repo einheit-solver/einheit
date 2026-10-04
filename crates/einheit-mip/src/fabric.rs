@@ -22,7 +22,10 @@
 //!   donate. Each racer publishes the lowest bound it holds open in its own slot; a node moving
 //!   through the pool is covered at every instant (the adopter lowers its slot under the lock
 //!   that removes the node), so the global bound read under that lock never over-claims.
-//! * **The halt**: the first stop reason any racer reaches ends every racer.
+//! * **The halt**: the first stop reason any racer reaches ends every racer. A search run as a
+//!   heuristic inside another (a sub-MIP) also stops when the search it runs in halts.
+//! * **The heuristics queue**: one point waiting for a heuristic, run by a worker or by a racer
+//!   that would otherwise wait ([`HeurTime`]).
 //! * **The memory watch** ([`crate::memory`]): the limit, the gauge every racer reads against it,
 //!   and the flag that, once memory is tight, stops newly stored children from carrying a basis.
 
@@ -39,6 +42,7 @@ use crate::incumbent::{self, Incumbent};
 use crate::indicator::Sides;
 use crate::level2::SharedIncumbent;
 use crate::memory::{MemoryWatch, Pressure};
+use crate::plugin::HeurTime;
 use crate::probing::ProbeReport;
 use crate::propagate::{Infeasible, RowView};
 use crate::pump::EventPump;
@@ -94,15 +98,18 @@ struct Pool {
     nodes: Vec<Donated>,
     /// Racers waiting for work.
     idle: usize,
-    /// Racers doing work beside the search before they join it (probing that races the root):
-    /// they hold no node, so the proof may close without them, but they take no node either.
+    /// Racers doing work beside the search (probing that races the root, or a point of the
+    /// heuristics queue): they hold no node, so the proof may close without them, but they take
+    /// no node either.
     side: usize,
 }
 
-/// What a waiting racer gets: a donated node, or a child LP of the root's branching to solve.
+/// What a waiting racer gets: a donated node, a child LP of the root's branching to solve, or a
+/// point the heuristics queue holds ([`HeurTime::Idle`]).
 pub(crate) enum Work {
     Node(Donated),
     Probe(Box<Claimed>),
+    Heur(HeurJob),
 }
 
 /// A root child LP a waiting racer claimed: its batch, its index, the task and the options.
@@ -216,14 +223,23 @@ pub(crate) struct Shared<'a> {
     /// The bounds probing established, once the lead has made them global: every node applies
     /// them to its box, as it does the root's reduced-cost bounds.
     probe_bounds: OnceLock<Vec<(usize, f64, f64)>>,
-    /// The heuristics queue ([`MipOptions::heur_queue`]): one point waiting for the worker.
+    /// The heuristics queue ([`MipOptions::heur_queue`]): one point waiting to be run.
     heur_job: Mutex<Option<HeurJob>>,
     /// Whether `heur_job` holds a point, read without the lock.
     heur_posted: AtomicBool,
     /// Wakes the heuristics worker when a point is posted.
     heur_ready: Condvar,
-    /// Whether a heuristics worker runs beside the racers ([`MipOptions::heur_queue`]).
+    /// Whether the heuristics queue runs ([`MipOptions::heur_queue`]).
     heur_queue: bool,
+    /// Whether racers that would otherwise wait run the queue's points ([`HeurTime::Idle`]),
+    /// rather than a worker of its own.
+    heur_idle: bool,
+    /// Whether a racer runs one of the queue's points ([`HeurTime::Idle`]): they run one at a
+    /// time, as on a worker.
+    heur_running: AtomicBool,
+    /// The halt code of the search this one runs inside as a heuristic, when it does: once that
+    /// search halts, this one stops as a controller would stop it.
+    outer: Option<&'a AtomicU8>,
     /// Pairs of literals probing proved conflicting before the search, for the clique table
     /// ([`crate::probing::probe_conflicts`]); empty unless clique cuts asked probing for them.
     conflicts: Vec<(u32, u32)>,
@@ -323,6 +339,9 @@ impl<'a> Shared<'a> {
             heur_posted: AtomicBool::new(false),
             heur_ready: Condvar::new(),
             heur_queue: false,
+            heur_idle: false,
+            heur_running: AtomicBool::new(false),
+            outer: None,
             conflicts: Vec::new(),
             search_point: Mutex::new(None),
         }
@@ -344,10 +363,24 @@ impl<'a> Shared<'a> {
             .clone()
     }
 
-    /// The same state for a search with a heuristics worker beside its racers, when `on`.
-    pub(crate) fn with_heur_queue(mut self, on: bool) -> Self {
+    /// The same state for a search with the heuristics queue, when `on`, its points run on the
+    /// time `time` names.
+    pub(crate) fn with_heur_queue(mut self, on: bool, time: HeurTime) -> Self {
         self.heur_queue = on;
+        self.heur_idle = on && time == HeurTime::Idle;
         self
+    }
+
+    /// The same state for a search run as a heuristic inside the search whose halt code is
+    /// `outer` ([`Shared::halt_code`]): it stops once that search halts.
+    pub(crate) fn within(mut self, outer: Option<&'a AtomicU8>) -> Self {
+        self.outer = outer;
+        self
+    }
+
+    /// This search's halt code, for a search run inside it to stop on ([`Shared::within`]).
+    pub(crate) fn halt_code(&self) -> &AtomicU8 {
+        &self.halt
     }
 
     /// Probing's conflicts for the clique table.
@@ -367,7 +400,7 @@ impl<'a> Shared<'a> {
         self.probe.get().map_or(&[], |p| p.conflicts.as_slice())
     }
 
-    /// Whether a heuristics worker runs beside the racers.
+    /// Whether the heuristics queue runs.
     #[inline]
     pub(crate) fn heur_queue(&self) -> bool {
         self.heur_queue
@@ -413,7 +446,16 @@ impl<'a> Shared<'a> {
     pub(crate) fn post_root(&self, job: HeurJob) {
         *self.heur_job.lock().unwrap_or_else(PoisonError::into_inner) = Some(job);
         self.heur_posted.store(true, Ordering::Release);
-        self.heur_ready.notify_one();
+        self.wake_for_job();
+    }
+
+    /// Wake whoever runs the queue's points: the worker, or a waiting racer.
+    fn wake_for_job(&self) {
+        if self.heur_idle {
+            self.work.notify_one();
+        } else {
+            self.heur_ready.notify_one();
+        }
     }
 
     /// Promote a point for heuristics when the queue is empty and its lock free; `make` builds
@@ -431,8 +473,47 @@ impl<'a> Shared<'a> {
         *slot = Some(make());
         self.heur_posted.store(true, Ordering::Release);
         drop(slot);
-        self.heur_ready.notify_one();
+        self.wake_for_job();
         true
+    }
+
+    /// The queue's point for racer `me`, which waits for a node ([`HeurTime::Idle`]): the root's
+    /// point always, any other only while no racer runs a point and the other racers hold fewer
+    /// nodes they could spare than there are racers waiting (`idle`, `me` among them), so a node
+    /// is not coming for every one of them. A racer spares every open node but the one it works
+    /// on next. The racer that takes it ends it with [`Shared::end_job`].
+    fn idle_job(&self, me: usize, idle: usize) -> Option<HeurJob> {
+        if !self.heur_idle || !self.heur_posted.load(Ordering::Acquire) {
+            return None;
+        }
+        let mut slot = self.heur_job.lock().unwrap_or_else(PoisonError::into_inner);
+        let root = slot.as_ref()?.root;
+        if !root {
+            if self.heur_running.load(Ordering::Acquire) {
+                return None;
+            }
+            let spare: usize = self
+                .open
+                .iter()
+                .enumerate()
+                .filter(|&(i, _)| i != me)
+                .map(|(_, o)| o.load(Ordering::Relaxed).saturating_sub(1))
+                .sum();
+            if spare >= idle {
+                return None;
+            }
+        }
+        let job = slot.take();
+        self.heur_posted.store(false, Ordering::Release);
+        self.heur_running.store(true, Ordering::Release);
+        job
+    }
+
+    /// A racer finished the point [`Work::Heur`] gave it: it holds no point and no node, and
+    /// joins the search next.
+    pub(crate) fn end_job(&self) {
+        self.heur_running.store(false, Ordering::Release);
+        self.end_side_work();
     }
 
     /// The heuristics worker's next point: it waits until one is posted, and `None` once the
@@ -701,10 +782,11 @@ impl<'a> Shared<'a> {
         self.nodes.load(Ordering::Relaxed)
     }
 
-    /// Whether a controller asked to stop.
+    /// Whether a controller asked to stop, or the search this one runs inside halted.
     #[inline]
     pub(crate) fn stop_requested(&self) -> bool {
         self.pump.as_ref().is_some_and(EventPump::stop_requested)
+            || self.outer.is_some_and(|h| h.load(Ordering::Relaxed) != 0)
     }
 
     /// End the search for every racer with `h`, unless a reason is already recorded.
@@ -767,7 +849,8 @@ impl<'a> Shared<'a> {
         self.work.notify_all();
     }
 
-    /// Racer `me`'s side work is done; it joins the search next.
+    /// Side work is done ([`Shared::begin_side_work`], or a [`Work::Heur`] point); the racer
+    /// joins the search next.
     pub(crate) fn end_side_work(&self) {
         let mut pool = self.lock_pool();
         pool.side -= 1;
@@ -823,6 +906,12 @@ impl<'a> Shared<'a> {
             if self.remaining().is_some_and(|r| r <= 0.0) {
                 self.halt(Halt::Time);
                 break None;
+            }
+            // A racer no node is coming for runs the heuristics queue's point instead. It holds
+            // no node while it does, so the proof may close without it.
+            if let Some(job) = self.idle_job(me, pool.idle) {
+                pool.side += 1;
+                break Some(Work::Heur(job));
             }
             self.set_hunger(&pool);
             pool = self

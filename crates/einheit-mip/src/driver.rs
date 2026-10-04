@@ -25,7 +25,7 @@ use crate::incumbent::{self, Incumbent};
 use crate::indicator::{self, MipModel, Sides};
 use crate::memory::{MemoryWatch, Pressure};
 use crate::parity::{self, ParityOutcome, ParityReport};
-use crate::plugin::Placement;
+use crate::plugin::{HeurTime, Placement};
 use crate::probing::{self, ProbeBudget, ProbeReport};
 use crate::propagate::{Infeasible, NodeBox, Propagator, RowView, Tolerances};
 use crate::prune::PruneRule;
@@ -44,6 +44,7 @@ use einheit_lp::{
     reoptimize, solve,
 };
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 /// Solve `lp` as a MIP with most-fractional branching — the stateless baseline (and the
@@ -51,6 +52,26 @@ use std::time::{Duration, Instant};
 #[must_use]
 pub fn solve_mip(lp: &Lp, opts: &MipOptions) -> MipSolution {
     solve_mip_with(lp, opts, MostFractional)
+}
+
+/// [`solve_mip_with`] for a search run as a heuristic inside another: it stops, as a
+/// controller would stop it, once the search whose halt code is `outer` halts.
+pub(crate) fn solve_mip_within<Br: Brancher>(
+    lp: &Lp,
+    opts: &MipOptions,
+    brancher: Br,
+    outer: &AtomicU8,
+) -> MipSolution {
+    let start = Instant::now();
+    race(
+        lp,
+        opts,
+        brancher,
+        &mut Silent,
+        MemoryWatch::for_process(opts.memory_limit),
+        start,
+        Some(outer),
+    )
 }
 
 /// Solve `lp` as a MIP with a caller-chosen [`Brancher`] (ADR 0002 (Pluggable strategies) —
@@ -81,6 +102,7 @@ pub fn solve_mip_reported<Br: Brancher, R: Reporter>(
         rep,
         MemoryWatch::for_process(opts.memory_limit),
         start,
+        None,
     )
 }
 
@@ -189,6 +211,7 @@ fn race<Br: Brancher, R: Reporter>(
     rep: &mut R,
     memory: MemoryWatch,
     start: Instant,
+    outer: Option<&AtomicU8>,
 ) -> MipSolution {
     let parity = if opts.parity {
         parity::check(lp, opts.feas_tol)
@@ -203,7 +226,7 @@ fn race<Br: Brancher, R: Reporter>(
             Outcome::at_root(MipStatus::Infeasible, f64::INFINITY),
         )
     } else {
-        race_model(lp, opts, brancher, rep, memory, start)
+        race_model(lp, opts, brancher, rep, memory, start, outer)
     };
     sol.parity = parity;
     sol
@@ -218,6 +241,7 @@ fn race_model<Br: Brancher, R: Reporter>(
     rep: &mut R,
     memory: MemoryWatch,
     start: Instant,
+    outer: Option<&AtomicU8>,
 ) -> MipSolution {
     if !opts.presolve {
         return race_restarting(
@@ -232,6 +256,7 @@ fn race_model<Br: Brancher, R: Reporter>(
             rep,
             memory,
             start,
+            outer,
             opts.max_restarts,
         );
     }
@@ -249,6 +274,18 @@ fn race_model<Br: Brancher, R: Reporter>(
             shared,
             Outcome::at_root(MipStatus::Infeasible, f64::INFINITY),
         )
+    } else if outer_halted(outer) {
+        // The search this one runs inside halted while it presolved: it stops here, proving
+        // nothing.
+        let dir = match lp.sense {
+            Sense::Minimize => 1.0,
+            Sense::Maximize => -1.0,
+        };
+        let shared = Shared::new_at(lp, None, opts, dir, 1, memory, start);
+        finish(
+            shared,
+            Outcome::at_root(MipStatus::Stopped, f64::NEG_INFINITY),
+        )
     } else {
         let post = |x: &[f64]| presolved.reductions.postsolve(x);
         race_restarting(
@@ -263,6 +300,7 @@ fn race_model<Br: Brancher, R: Reporter>(
             rep,
             memory,
             start,
+            outer,
             opts.max_restarts,
         )
     };
@@ -290,6 +328,7 @@ fn race_restarting<Br: Brancher, R: Reporter>(
     rep: &mut R,
     memory: MemoryWatch,
     start: Instant,
+    outer: Option<&AtomicU8>,
     restarts_left: u32,
 ) -> MipSolution {
     // The restarted search's rule, taken before this search spends the brancher; a rule that
@@ -313,6 +352,7 @@ fn race_restarting<Br: Brancher, R: Reporter>(
         rep,
         memory.clone(),
         start,
+        outer,
     );
     if seeded {
         proven_by_seed(&mut sol);
@@ -354,6 +394,7 @@ fn race_restarting<Br: Brancher, R: Reporter>(
             rep,
             memory,
             start,
+            outer,
             restarts_left - 1,
         )
     } else {
@@ -369,6 +410,7 @@ fn race_restarting<Br: Brancher, R: Reporter>(
             rep,
             memory,
             start,
+            outer,
             restarts_left - 1,
         )
     };
@@ -376,6 +418,12 @@ fn race_restarting<Br: Brancher, R: Reporter>(
     later.restart_fixed += fixed as u64;
     carry_first_race(&mut later, &sol);
     later
+}
+
+/// Whether the search a search runs inside has halted ([`solve_mip_within`]); `false` for a
+/// search that runs inside none.
+fn outer_halted(outer: Option<&AtomicU8>) -> bool {
+    outer.is_some_and(|h| h.load(Ordering::Relaxed) != 0)
 }
 
 /// A search's request to restart: the model to restart on, the integer columns the root fixing
@@ -494,6 +542,7 @@ fn race_on_indicators<Br: Brancher, R: Reporter>(
         rep,
         memory,
         start,
+        None,
     )
     .0
 }
@@ -519,6 +568,7 @@ fn race_on<Br: Brancher, R: Reporter>(
     rep: &mut R,
     memory: MemoryWatch,
     start: Instant,
+    outer: Option<&AtomicU8>,
 ) -> (MipSolution, Option<Restarting>) {
     // Probing before the racers start: they all search the model with its bounds, and incumbents
     // are still verified on `orig`.
@@ -538,14 +588,17 @@ fn race_on<Br: Brancher, R: Reporter>(
         } else {
             race_budget(opts)
         };
-        // Clique cuts take probing's conflicts into the clique table.
+        // Probing stops when the search this one runs inside halts; the bounds it established
+        // until then hold. Clique cuts take probing's conflicts into the clique table.
+        let stop = || outer_halted(outer);
         let probed_model = if opts.clique_cuts && opts.root_cuts {
             let mut found = Vec::new();
-            let probed = probing::probe_conflicts(lp, tol, &budget, &mut probe, &mut found);
+            let probed =
+                probing::probe_conflicts_until(lp, tol, &budget, &mut probe, &stop, &mut found);
             conflicts.extend(found);
             probed
         } else {
-            probing::probe(lp, tol, &budget, &mut probe)
+            probing::probe_until(lp, tol, &budget, &mut probe, &stop)
         };
         match probed_model {
             Err(Infeasible) => {
@@ -583,6 +636,7 @@ fn race_on<Br: Brancher, R: Reporter>(
         rep,
         memory,
         start,
+        outer,
     );
     if probe_first {
         sol.probing = probe;
@@ -658,6 +712,7 @@ fn race_shared<Br: Brancher, R: Reporter>(
     rep: &mut R,
     memory: MemoryWatch,
     start: Instant,
+    outer: Option<&AtomicU8>,
 ) -> (MipSolution, Option<Restarting>) {
     let dir = match lp.sense {
         Sense::Minimize => 1.0,
@@ -678,9 +733,11 @@ fn race_shared<Br: Brancher, R: Reporter>(
     } else {
         Vec::new()
     };
-    // The heuristics queue's worker takes the last racer's thread: it runs beside the racers
-    // and never searches the tree.
-    let worker = if opts.heur_queue && racers > 1 {
+    // The heuristics queue runs with more than one racer. A worker of its own takes the last
+    // racer's thread: it runs beside the racers and never searches the tree. On the racers' idle
+    // time every racer searches.
+    let queue = opts.heur_queue && racers > 1;
+    let worker = if queue && opts.heur_time == HeurTime::Thread {
         racers -= 1;
         forks.pop()
     } else {
@@ -692,8 +749,9 @@ fn race_shared<Br: Brancher, R: Reporter>(
         None => shared,
     }
     .with_restart(allow_restart)
-    .with_heur_queue(worker.is_some())
-    .with_conflicts(conflicts);
+    .with_heur_queue(queue, opts.heur_time)
+    .with_conflicts(conflicts)
+    .within(outer);
     if let Some(inc) = seed {
         shared.offer(inc, false);
     }
@@ -1384,6 +1442,9 @@ struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
     /// The share of the integer columns the racer's next sub-MIP may fix
     /// ([`MipOptions::sub_mip_adaptive`]).
     fixing_rate: submip::FixingRate,
+    /// Whether the racer runs a point of the heuristics queue: the queue's worker always, a
+    /// racer on the queue's idle time while it does.
+    on_job: bool,
     /// The root LP's row duals and point, kept by the lead when the heuristics queue defers the
     /// root heuristics with restarts on: the restart is then decided in the tree, at each better
     /// incumbent.
@@ -1482,6 +1543,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             root_fixes: Vec::new(),
             pending_restart: None,
             fixing_rate: submip::FixingRate::default(),
+            on_job: false,
             root_sol: None,
             root_fix_key: f64::INFINITY,
             root_box: None,
@@ -1588,6 +1650,10 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             None
         };
         let root_model: &Lp = tightened.as_ref().unwrap_or(self.lp);
+        // A search run inside another stops before its root LP once that search halted.
+        if self.shared.stop_requested() {
+            return self.end_race(Stop::Stopped);
+        }
         let root_started = Instant::now();
         let root = self.solve_lp(root_model);
         let root_lp_secs = root_started.elapsed().as_secs_f64();
@@ -1644,8 +1710,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                         let worker = self.queues_heuristics();
                         self.root_heuristics(&root.var_status, &root.x, worker);
                         if worker {
-                            // The deferred heuristics run from the root's point on the worker,
-                            // and the tree starts at once.
+                            // The deferred heuristics run from the root's point on the queue's
+                            // time, and the tree starts at once.
                             self.shared.post_root(HeurJob {
                                 basis: root.var_status.clone(),
                                 x: root.x.clone(),
@@ -1727,15 +1793,17 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         self.maybe_sub_mip(x);
     }
 
-    /// Run heuristics from a point the queue's worker took: the deferred root heuristics from the
-    /// root's, the sub-MIP from any other.
+    /// Run heuristics from a point the heuristics queue held: the deferred root heuristics from
+    /// the root's, the sub-MIP from any other.
     fn run_job(&mut self, job: &HeurJob) {
         self.stats.heur_jobs += 1;
+        self.on_job = true;
         if job.root {
             self.deferred_heuristics(&job.basis, &job.x);
         } else {
             self.maybe_sub_mip(&job.x);
         }
+        self.on_job = false;
     }
 
     /// The lead's checkpoint for probing that races the root ([`MipOptions::probing_race`]):
@@ -2097,8 +2165,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     /// offered like any leaf's. With [`MipOptions::sub_mip_adaptive`] the neighbourhood fixes at
     /// most the racer's fixing rate ([`submip::FixingRate`]), and what the sub-MIP met adapts it.
     fn maybe_sub_mip(&mut self, root_x: &[f64]) {
-        // The heuristics queue's worker runs the sub-MIP from every point it takes.
-        let on_worker = self.queues_heuristics() && self.me == self.shared.racers();
+        // The heuristics queue runs the sub-MIP from every point it holds.
+        let on_worker = self.on_job;
         if !self.opts.sub_mip && !on_worker {
             return;
         }
@@ -2162,7 +2230,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         let sub_opts = MipOptions {
             time_limit: Some(budget),
             node_limit: Some(submip::NODE_BUDGET),
-            // On the worker the sub-MIP runs on the worker's own thread.
+            // On the queue's time the sub-MIP runs on this racer's thread alone.
             racers: if on_worker { 1 } else { self.shared.racers() },
             sub_mip: false,
             heur_queue: false,
@@ -2172,7 +2240,13 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             callbacks: einheit_lp::Callbacks::new(),
             ..self.opts.clone()
         };
-        let sol = solve_mip_with(&nb.sub, &sub_opts, Pseudocost::default());
+        // It stops when this search halts: a point found after the proof closed is not needed.
+        let sol = solve_mip_within(
+            &nb.sub,
+            &sub_opts,
+            Pseudocost::default(),
+            self.shared.halt_code(),
+        );
         self.stats.sub_mip_nodes += sol.nodes;
         self.stats.sub_mip_runs += 1;
         Some(
@@ -2629,6 +2703,10 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                         .adopt(&d.trail, d.step, d.bound_key, d.depth, d.basis));
                 }
                 Some(Work::Probe(claimed)) => self.help_probe(*claimed),
+                Some(Work::Heur(job)) => {
+                    self.run_job(&job);
+                    self.shared.end_job();
+                }
                 None => return Err(Stop::Halted),
             }
         }
@@ -3352,6 +3430,7 @@ mod tests {
                 &mut Silent,
                 MemoryWatch::none(),
                 Instant::now(),
+                None,
                 0,
             );
             assert_eq!(sol.status, MipStatus::Optimal);
@@ -3459,6 +3538,138 @@ mod tests {
         assert_eq!(shared.halt_reason(), Some(Halt::Proven));
     }
 
+    /// A point of the heuristics queue, as a racer promotes it.
+    fn job(root: bool) -> HeurJob {
+        HeurJob {
+            basis: Vec::new(),
+            x: vec![0.5, 0.5],
+            root,
+        }
+    }
+
+    /// A node donated to the pool, as a busy racer hands it over.
+    fn donated() -> Donated {
+        Donated {
+            trail: Vec::new(),
+            step: BranchStep {
+                up: true,
+                frac_dist: 0.5,
+            },
+            bound_key: 0.0,
+            depth: 1,
+            basis: None,
+        }
+    }
+
+    /// On the racers' idle time ([`HeurTime::Idle`]), a waiting racer leaves a promoted point
+    /// alone while another racer holds a node it can spare, and takes the node that comes. Once no
+    /// racer can spare one, it takes the point, and while it runs it the proof closes without it.
+    /// Points run one at a time: the next waits until the racer running one ends it.
+    #[test]
+    fn a_waiting_racer_runs_a_queued_point_only_when_no_node_is_coming() {
+        let lp = binary_knapsack();
+        let opts = MipOptions::default();
+        let shared = Shared::new(&lp, None, &opts, 1.0, 2, MemoryWatch::none())
+            .with_heur_queue(true, HeurTime::Idle);
+        // Racer 1 holds two open nodes: one it works on next, one it can spare.
+        shared.publish_open(1, 0.0, 2);
+        assert!(shared.try_post(|| job(false)));
+        std::thread::scope(|s| {
+            let shared = &shared;
+            let waiter = s.spawn(move || shared.wait_for_work(0));
+            std::thread::sleep(Duration::from_millis(50));
+            shared.donate(donated());
+            match waiter.join().unwrap() {
+                Some(Work::Node(_)) => {}
+                _ => panic!("the waiting racer takes the node that was coming"),
+            }
+        });
+        // Racer 1 is down to the node it works on: nothing is coming, so the point is taken.
+        shared.publish_open(1, 0.0, 1);
+        match shared.wait_for_work(0) {
+            Some(Work::Heur(j)) => assert!(!j.root),
+            _ => panic!("a racer no node is coming for takes the queued point"),
+        }
+        // Three racers: while racer 0 runs a point, the next one waits for it to end.
+        let second = Shared::new(&lp, None, &opts, 1.0, 3, MemoryWatch::none())
+            .with_heur_queue(true, HeurTime::Idle);
+        assert!(second.try_post(|| job(false)));
+        assert!(matches!(second.wait_for_work(0), Some(Work::Heur(_))));
+        assert!(second.try_post(|| job(false)));
+        second.publish_open(2, 0.0, 1);
+        let (early, got) = std::thread::scope(|s| {
+            let second = &second;
+            let waiter = s.spawn(move || second.wait_for_work(1));
+            std::thread::sleep(Duration::from_millis(50));
+            let early = waiter.is_finished();
+            // End the first point either way, so the waiter is released.
+            second.end_job();
+            (early, waiter.join().unwrap())
+        });
+        assert!(!early, "a second point waits for the first to end");
+        assert!(
+            matches!(got, Some(Work::Heur(_))),
+            "the next point runs once the first ended"
+        );
+        second.end_job();
+        // Racer 0 runs the point and holds no node; racer 1, out of nodes, closes the proof.
+        assert!(shared.wait_for_work(1).is_none());
+        assert_eq!(shared.halt_reason(), Some(Halt::Proven));
+        shared.end_job();
+    }
+
+    /// The root's point goes to the first racer that waits, however many nodes the others could
+    /// spare; with a worker of its own ([`HeurTime::Thread`]) no racer takes a point.
+    #[test]
+    fn the_roots_point_goes_to_the_first_racer_that_waits() {
+        let lp = binary_knapsack();
+        let opts = MipOptions::default();
+        let idle = Shared::new(&lp, None, &opts, 1.0, 2, MemoryWatch::none())
+            .with_heur_queue(true, HeurTime::Idle);
+        idle.publish_open(1, 0.0, 5);
+        idle.post_root(job(true));
+        match idle.wait_for_work(0) {
+            Some(Work::Heur(j)) => assert!(j.root),
+            _ => panic!("a waiting racer takes the root's point"),
+        }
+        idle.end_job();
+
+        let thread = Shared::new(&lp, None, &opts, 1.0, 2, MemoryWatch::none())
+            .with_heur_queue(true, HeurTime::Thread);
+        thread.post_root(job(true));
+        thread.donate(donated());
+        assert!(matches!(thread.wait_for_work(0), Some(Work::Node(_))));
+        assert!(thread.wait_job().is_some_and(|j| j.root));
+    }
+
+    /// A search run inside another ([`solve_mip_within`]) stops once that search halts.
+    #[test]
+    fn a_search_run_inside_another_stops_when_it_halts() {
+        let lp = binary_knapsack();
+        let opts = MipOptions {
+            racers: 1,
+            presolve: false,
+            root_cuts: false,
+            ..MipOptions::default()
+        };
+        let outer = Shared::new(&lp, None, &opts, 1.0, 1, MemoryWatch::none());
+        let inner = Shared::new(&lp, None, &opts, 1.0, 1, MemoryWatch::none())
+            .within(Some(outer.halt_code()));
+        assert!(!inner.stop_requested());
+        outer.halt(Halt::Proven);
+        assert!(inner.stop_requested());
+        // The search itself stops between its stages: after presolve, or before its root LP.
+        for presolve in [true, false] {
+            let opts = MipOptions {
+                presolve,
+                ..opts.clone()
+            };
+            let sol = solve_mip_within(&lp, &opts, Pseudocost::default(), outer.halt_code());
+            assert_eq!(sol.status, MipStatus::Stopped, "presolve {presolve}");
+            assert_eq!(sol.nodes, 0, "presolve {presolve}: no LP solved");
+        }
+    }
+
     #[test]
     fn an_empty_restarted_model_is_infeasible_without_an_incumbent_and_optimal_with_one() {
         // Probing can restart the search before any incumbent exists. When presolve then proves
@@ -3516,6 +3727,7 @@ mod tests {
             &mut Silent,
             MemoryWatch::none(),
             Instant::now(),
+            None,
             0,
         );
         assert_eq!(sol.status, MipStatus::Optimal);
@@ -3550,6 +3762,7 @@ mod tests {
             &mut Silent,
             MemoryWatch::none(),
             Instant::now(),
+            None,
         );
         assert!(sol.postsolve_rejects > 0, "a candidate was rejected");
         assert!(sol.x.is_empty(), "no rejected point was installed");
@@ -3575,6 +3788,7 @@ mod tests {
             &mut Silent,
             MemoryWatch::none(),
             Instant::now(),
+            None,
         );
         assert_eq!(sol.status, MipStatus::Optimal);
         assert_eq!(sol.postsolve_rejects, 0);
@@ -3915,6 +4129,7 @@ mod tests {
             &mut Silent,
             MemoryWatch::none(),
             Instant::now(),
+            None,
         );
         let tight = race(
             &lp,
@@ -3923,6 +4138,7 @@ mod tests {
             &mut Silent,
             watch(1, |_| GIB / 10 * 9),
             Instant::now(),
+            None,
         );
         assert_eq!(free.status, MipStatus::Optimal);
         assert_eq!(tight.status, MipStatus::Optimal);
@@ -3956,6 +4172,7 @@ mod tests {
                 &mut Silent,
                 MemoryWatch::none(),
                 start,
+                None,
             );
             assert_eq!(sol.status, MipStatus::Optimal, "presolve {presolve}");
             assert!(
@@ -3980,6 +4197,7 @@ mod tests {
             &mut Silent,
             MemoryWatch::none(),
             Instant::now(),
+            None,
         );
         let optimum = free.objective;
         for racers in [1, 4] {
@@ -3996,6 +4214,7 @@ mod tests {
                 &mut Silent,
                 full,
                 Instant::now(),
+                None,
             );
             assert_eq!(sol.status, MipStatus::MemLimit, "{racers} racers");
             assert!(

@@ -69,9 +69,23 @@ pub enum Placement {
     /// On the lead, after the root's cut loop and before the racers search: a heuristic cheap
     /// enough that the search should not start without its point.
     Inline,
-    /// On the heuristics queue's worker, from the root's point, while the racers search: a
-    /// heuristic whose cost the search should not wait for.
+    /// On the heuristics queue's time ([`HeurTime`]), from the root's point, while the racers
+    /// search: a heuristic whose cost the search should not wait for.
     Defer,
+}
+
+/// Where the heuristics queue's work gets its time
+/// ([`MipOptions::heur_time`](crate::MipOptions::heur_time)).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum HeurTime {
+    /// A worker on a thread of its own, taken from the racers: the search races on one racer
+    /// fewer, and the worker runs every point it takes as soon as it is posted.
+    #[default]
+    Thread,
+    /// The racers' idle time: every racer searches, and one that waits for a node no other
+    /// racer can spare runs the queued point instead, one point at a time. The root's point is
+    /// run by the first racer that waits, whatever the tree holds.
+    Idle,
 }
 
 pub trait PrimalHeuristic: Send + Sync {

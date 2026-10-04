@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use einheit_lp::{Lp, LpBuilder, Sense, VarType};
 use einheit_mip::plugin::PrimalHeuristic;
-use einheit_mip::{MipOptions, MipSolution, MipStatus, Pseudocost, solve_mip_with};
+use einheit_mip::{HeurTime, MipOptions, MipSolution, MipStatus, Pseudocost, solve_mip_with};
 
 /// Tiny deterministic LCG — the models are reproducible bit for bit.
 struct Lcg(u64);
@@ -281,12 +281,19 @@ fn the_search_with_probing_racing_the_root_proves_the_enumerated_optimum() {
 }
 
 /// The heuristics queue ([`MipOptions::heur_queue`]) proves the enumerated optimum (or
-/// infeasibility) on 200 random pure-integer models, with two racers (one searches, one works the
-/// queue) and four, with presolve and restarts on and off: deferring the root heuristics and
-/// diving from promoted nodes may not change an answer, and a restart decided in the tree keeps
-/// it.
+/// infeasibility) on 200 random pure-integer models, with two racers and four, with presolve and
+/// restarts on and off, on a worker's thread (with two racers, one searches and one works the
+/// queue) and on the racers' idle time ([`HeurTime::Idle`]): deferring the root heuristics and
+/// running the sub-MIP from promoted nodes may not change an answer, and a restart decided in
+/// the tree keeps it.
 #[test]
 fn the_search_with_the_heuristics_queue_proves_the_enumerated_optimum() {
+    for time in [HeurTime::Thread, HeurTime::Idle] {
+        the_queue_proves_the_enumerated_optimum(time);
+    }
+}
+
+fn the_queue_proves_the_enumerated_optimum(time: HeurTime) {
     let mut rng = Lcg(2810);
     let mut jobs = 0u64;
     for model in 0..200 {
@@ -302,14 +309,16 @@ fn the_search_with_the_heuristics_queue_proves_the_enumerated_optimum() {
                     presolve,
                     restart,
                     heur_queue: true,
+                    heur_time: time,
                     restart_share: 1e-9,
                     node_limit: Some(50_000),
                     ..MipOptions::default()
                 },
                 Pseudocost::default(),
             );
-            let what =
-                format!("model {model}, {racers} racers, presolve {presolve}, restart {restart}");
+            let what = format!(
+                "{time:?}: model {model}, {racers} racers, presolve {presolve}, restart {restart}"
+            );
             match want {
                 None => assert_eq!(got.status, MipStatus::Infeasible, "{what}"),
                 Some(z) => {
@@ -324,8 +333,8 @@ fn the_search_with_the_heuristics_queue_proves_the_enumerated_optimum() {
             jobs += got.heur_jobs;
         }
     }
-    eprintln!("{jobs} heuristic jobs");
-    assert!(jobs > 0, "the worker never took a point");
+    eprintln!("{time:?}: {jobs} heuristic jobs");
+    assert!(jobs > 0, "{time:?}: no point of the queue was run");
 }
 
 /// A knapsack's optimum by dynamic programming over the integer capacity: its value and a point.

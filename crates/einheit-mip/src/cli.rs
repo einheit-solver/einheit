@@ -36,7 +36,7 @@
 //! stats.rcf_tightenings=0   # --stats: bounds node LPs' reduced costs tightened, over all nodes
 //! stats.rcf_prunes=0        # --stats: nodes reduced-cost fixing closed
 //! stats.rcf_refusals=0      # --stats: LP solutions whose duals could not bound their box
-//! stats.heur_jobs=0         # --stats: points the heuristics queue's worker took
+//! stats.heur_jobs=0         # --stats: points the heuristics queue ran
 //! stats.restarts=0          # --stats: times the search restarted from its root
 //! stats.restart_fixed=0     # --stats: integer columns the restarts' root fixings fixed
 //! stats.root_lp_bound=-9.5  # --stats: root LP objective before any cut (NaN: root not optimal)
@@ -75,7 +75,7 @@
 //!
 //! Usage: `einheit-mip <instance.mps|instance.lp> [--time-limit SECS] [--node-limit N]
 //! [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--fix-propagate on|off] [--sub-mip on|off] [--sub-mip-rate fixed|adaptive] [--fixprop-flips N] [--fixprop-backtrack on|off] [--root-cuts [on|off]] [--cut-aggregation on|off] [--cut-aggregation-rules nearest|signed] [--clique-cuts on|off] [--zero-half-cuts on|off] [--cmir-f0-max F] [--node-handle on|off]
-//! [--propagation on|off] [--reduced-cost-fixing on|off] [--restart on|off] [--restart-share F] [--heur-queue on|off]
+//! [--propagation on|off] [--reduced-cost-fixing on|off] [--restart on|off] [--restart-share F] [--heur-queue on|off] [--heur-time thread|idle]
 //! [--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet]
 //! [--sb-budget QUOT] [--sb-chain on|off] [--sb-parallel-root on|off] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] [--presolve on|off|default] [--parity on|off] [--probing on|off|race] [--probing-passes P] [--probing-side-passes S] [--probing-stall K]
 //! [--output silent|familiar|fancy]`.
@@ -139,7 +139,7 @@
 //!   `fixed` fixes at most the same share every time; `adaptive` lowers the share after a
 //!   neighbourhood that holds no point, and drops RENS's rounding box, and raises it after one
 //!   whose budget ran out without a point ([`crate::submip::FixingRate`], after Hendel 2022's
-//!   adaptive large neighbourhood search). It matters on the heuristics queue's worker, which runs
+//!   adaptive large neighbourhood search). It matters on the heuristics queue, which runs
 //!   many. Default `fixed`. `stats.sub_mip_runs`, `stats.sub_mip_empty`, `stats.sub_mip_found` and
 //!   `stats.sub_mip_rate` report it.
 //! - `--fixprop-backtrack on|off`: a fix-and-propagate walk whose column contradicts at both
@@ -211,6 +211,10 @@
 //!   root's point and runs the sub-MIP from each node point the racers promote while the queue is
 //!   empty. Default `off` until the MILP gate decides; `stats.heur_jobs` counts the points the
 //!   worker took.
+//! - `--heur-time thread|idle`: with `--heur-queue on`, where the queue's work gets its time.
+//!   `thread` (the default) gives the worker one racer's thread; `idle` keeps every racer
+//!   searching, and a racer that waits for a node no other racer can spare runs the queued point
+//!   instead, one point at a time (the root's point always).
 //! - `--restart-share F`: with `--restart on`, the share of the root's free integer columns the
 //!   fixings must fix, in `(0, 1]`. Default `0.2`, provisional until its forge fit.
 //! - `--dse-reopt-per-row-below M`: route the DSE recompute of node **re-solves** to the
@@ -265,7 +269,7 @@
 
 use crate::cuts::AggregationRules;
 use crate::{
-    Familiar, Fancy, MipOptions, MostFractional, Pseudocost, Reliability, Reporter,
+    Familiar, Fancy, HeurTime, MipOptions, MostFractional, Pseudocost, Reliability, Reporter,
     solve_mip_reported, solve_mip_with,
 };
 use std::process::ExitCode;
@@ -326,7 +330,7 @@ pub const USAGE: &str = "usage: einheit-mip <instance.mps|instance.lp> [--mps-fo
 [--time-limit SECS] [--node-limit N] [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--fix-propagate on|off] [--sub-mip on|off] [--sub-mip-rate fixed|adaptive] [--fixprop-flips N] [--fixprop-backtrack on|off] \
 [--root-cuts [on|off]] [--root-cut-rounds N] [--root-cut-per-round N] [--root-cut-tailoff F] [--root-cut-pool-share S] \
 [--root-cut-effort LPS] [--root-cut-floor SECS] [--root-cut-time-share F] \
-[--cut-aggregation on|off] [--cut-aggregation-rules nearest|signed] [--clique-cuts on|off] [--zero-half-cuts on|off] [--cmir-f0-max F] [--node-handle on|off] [--propagation on|off] [--reduced-cost-fixing on|off] [--restart on|off] [--restart-share F] [--heur-queue on|off] \
+[--cut-aggregation on|off] [--cut-aggregation-rules nearest|signed] [--clique-cuts on|off] [--zero-half-cuts on|off] [--cmir-f0-max F] [--node-handle on|off] [--propagation on|off] [--reduced-cost-fixing on|off] [--restart on|off] [--restart-share F] [--heur-queue on|off] [--heur-time thread|idle] \
 [--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet] [--sb-budget QUOT] [--sb-chain on|off] [--sb-parallel-root on|off] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] \
 [--presolve on|off|default] [--parity on|off] [--probing on|off|race] [--probing-passes P] [--probing-side-passes S] [--probing-stall K] [--output silent|familiar|fancy]";
 
@@ -363,6 +367,7 @@ pub const VALUE_FLAGS: &[&str] = &[
     "--restart",
     "--restart-share",
     "--heur-queue",
+    "--heur-time",
     "--output",
     "--fix-propagate",
     "--sub-mip",
@@ -641,6 +646,14 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
                     "on" => true,
                     "off" => false,
                     _ => return Err(format!("bad --heur-queue {v:?} (expected on|off)")),
+                };
+            }
+            "--heur-time" => {
+                let v = it.next().ok_or("--heur-time needs a value (thread|idle)")?;
+                opts.heur_time = match v.as_str() {
+                    "thread" => HeurTime::Thread,
+                    "idle" => HeurTime::Idle,
+                    _ => return Err(format!("bad --heur-time {v:?} (expected thread|idle)")),
                 };
             }
             "--restart" => {
