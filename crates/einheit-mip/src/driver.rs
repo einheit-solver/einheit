@@ -34,6 +34,7 @@ use crate::redcost::Certificate;
 use crate::reporter::{Reporter, SearchEvent, Silent};
 use crate::restart;
 use crate::submip;
+use crate::symmetry::{self, SymmetryReport};
 use crate::tree::{Basis, BranchStep, NodeId, PackedBasis, Tree};
 use crate::{MipOptions, MipSolution, MipStatus};
 use einheit_lp::presolve::{DefaultPresolve, PresolveStatus, Presolver};
@@ -486,7 +487,9 @@ fn proven_by_seed_at(sol: &mut MipSolution) {
 }
 
 /// A restarted search's result counts the work of the search before it, and reports the root it
-/// started from: the original model's root bounds and cut loop. Its own root stays in
+/// started from: the original model's root bounds and cut loop, and the probing and symmetry
+/// passes run on that model. The restarted model already carries their fixings and cuts, so its
+/// own symmetry pass finds nothing left to break. Its own root stays in
 /// [`MipSolution::last_root`].
 fn carry_first_race(later: &mut MipSolution, first: &MipSolution) {
     later.nodes += first.nodes;
@@ -515,6 +518,7 @@ fn carry_first_race(later: &mut MipSolution, first: &MipSolution) {
     later.root_lp_secs = first.root_lp_secs;
     later.root_cut_stop = first.root_cut_stop;
     later.probing = first.probing;
+    later.symmetry = first.symmetry;
 }
 
 /// A search of `orig` with indicators `sides`, whose racers search `searched`: `orig` with the
@@ -624,6 +628,25 @@ fn race_on<Br: Brancher, R: Reporter>(
     } else {
         lp
     };
+    // Symmetry handling after probing: the racers search the model with its Schreier–Sims cuts
+    // appended, whose feasible set keeps a member of every orbit at the same objective. The cuts
+    // are rows: the columns, and so the conflicts carried for the clique table, are unchanged.
+    let mut sym = SymmetryReport::OFF;
+    let symmetric;
+    let lp = if opts.symmetry {
+        let time = opts.time_limit.map_or(symmetry::TIME_CAP, |t| {
+            (t * symmetry::TIME_SHARE).min(symmetry::TIME_CAP)
+        });
+        match symmetry::handle(lp, time, &mut sym) {
+            Some(model) => {
+                symmetric = model;
+                &symmetric
+            }
+            None => lp,
+        }
+    } else {
+        lp
+    };
     let (mut sol, restart) = race_shared(
         lp,
         orig,
@@ -643,6 +666,7 @@ fn race_on<Br: Brancher, R: Reporter>(
     if probe_first {
         sol.probing = probe;
     }
+    sol.symmetry = sym;
     (sol, restart)
 }
 
@@ -1393,6 +1417,7 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> MipSolution {
         postsolve_rejects: shared.postsolve_rejects(),
         parity: ParityReport::OFF,
         probing: shared.probe_report().unwrap_or(ProbeReport::OFF),
+        symmetry: SymmetryReport::OFF,
         indicator_rejects: shared.indicator_rejects(),
         indicator_couplings: 0,
     }
@@ -3699,6 +3724,44 @@ mod tests {
         restarted_model_is_empty(&mut some, lp.sense);
         assert_eq!(some.status, MipStatus::Optimal);
         assert!((some.dual_bound - 3.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_restarted_search_reports_the_first_symmetry_pass() {
+        // A restart searches a model that already carries the first pass's Schreier–Sims cuts,
+        // so the restarted search's own pass finds the model asymmetric. The result reports the
+        // pass that found the generators and added the cuts.
+        let lp = binary_knapsack();
+        let solution = || {
+            finish(
+                Shared::new(
+                    &lp,
+                    None,
+                    &MipOptions::default(),
+                    -1.0,
+                    1,
+                    MemoryWatch::none(),
+                ),
+                Outcome::at_root(MipStatus::Unknown, f64::NAN),
+            )
+        };
+        let mut first = solution();
+        first.symmetry = SymmetryReport {
+            stop: symmetry::SymmetryStop::Done,
+            generators: 6,
+            moved_columns: 24,
+            leaders: 3,
+            cuts: 9,
+            fixed: 7,
+            secs: 1e-4,
+        };
+        let mut later = solution();
+        later.symmetry = SymmetryReport {
+            stop: symmetry::SymmetryStop::Asymmetric,
+            ..SymmetryReport::OFF
+        };
+        carry_first_race(&mut later, &first);
+        assert_eq!(later.symmetry, first.symmetry);
     }
 
     #[test]

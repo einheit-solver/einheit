@@ -47,6 +47,7 @@ pub mod redcost;
 pub mod reporter;
 pub mod restart;
 pub mod submip;
+pub mod symmetry;
 pub mod tree;
 
 pub use brancher::{
@@ -354,6 +355,15 @@ pub struct MipOptions {
     /// from the racers ([`HeurTime::Thread`], the default), or the racers' idle time
     /// ([`HeurTime::Idle`]). Read only with [`heur_queue`](Self::heur_queue).
     pub heur_time: HeurTime,
+    /// Before the search, find the model's symmetries and add Schreier–Sims cuts ([`symmetry`]):
+    /// for a leader column and its orbit, `x_leader ≥ x_j` on every other member, down a chain of
+    /// stabilizers. Where a row forbids a member and its leader at 1 together, the member is fixed
+    /// to 0 instead. Every orbit of feasible points keeps a member, at the same objective, so the
+    /// optimum value does not change; which optimal point is returned may. Incumbents are still
+    /// verified on the model as given. Default **off**: its MILP gate read a cost, the generator
+    /// search spending its whole time budget on models it does not speed up.
+    /// [`MipSolution::symmetry`] reports what it found.
+    pub symmetry: bool,
     /// On a model with indicators ([`solve_model`]), couple each indicator side's slack to its
     /// binary: the row `s ≤ M·(1 − z)` (or `s ≤ M·z` for a side active at 0), with `M` the side's
     /// largest violation over the bounds the model's rows imply (its bounds tightened by
@@ -437,6 +447,7 @@ impl Default for MipOptions {
             probing_race: true,
             heur_queue: false,
             heur_time: HeurTime::Thread,
+            symmetry: false,
             indicator_coupling: false,
             indicator_cuts: false,
             clique_cuts: false,
@@ -489,6 +500,7 @@ impl std::fmt::Debug for MipOptions {
             .field("heur_time", &self.heur_time)
             .field("clique_cuts", &self.clique_cuts)
             .field("zero_half_cuts", &self.zero_half_cuts)
+            .field("symmetry", &self.symmetry)
             .field("racers", &self.racers)
             .finish()
     }
@@ -693,6 +705,9 @@ pub struct MipSolution {
     /// What probing ([`MipOptions::probing`]) did; [`probing::ProbeReport::OFF`] when it did not
     /// run.
     pub probing: probing::ProbeReport,
+    /// What the symmetry handling ([`MipOptions::symmetry`]) found and added;
+    /// [`symmetry::SymmetryReport::OFF`] when it did not run.
+    pub symmetry: symmetry::SymmetryReport,
     /// Candidate incumbents that held on the searched model but broke an indicator
     /// ([`solve_model`]): proposed by a heuristic, which does not know the indicators, and never
     /// installed. Always zero on a model without indicators.

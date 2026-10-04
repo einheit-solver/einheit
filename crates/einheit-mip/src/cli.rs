@@ -77,7 +77,7 @@
 //! [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--fix-propagate on|off] [--sub-mip on|off] [--sub-mip-rate fixed|adaptive] [--fixprop-flips N] [--fixprop-backtrack on|off] [--root-cuts [on|off]] [--cut-aggregation on|off] [--cut-aggregation-rules nearest|signed] [--clique-cuts on|off] [--zero-half-cuts on|off] [--cmir-f0-max F] [--node-handle on|off]
 //! [--propagation on|off] [--reduced-cost-fixing on|off] [--restart on|off] [--restart-share F] [--heur-queue on|off] [--heur-time thread|idle]
 //! [--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet]
-//! [--sb-budget QUOT] [--sb-chain on|off] [--sb-parallel-root on|off] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] [--presolve on|off|default] [--presolve-pairs on|off] [--parity on|off] [--probing on|off|race] [--probing-passes P] [--probing-side-passes S] [--probing-stall K]
+//! [--sb-budget QUOT] [--sb-chain on|off] [--sb-parallel-root on|off] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] [--presolve on|off|default] [--presolve-pairs on|off] [--parity on|off] [--probing on|off|race] [--probing-passes P] [--probing-side-passes S] [--probing-stall K] [--symmetry on|off]
 //! [--output silent|familiar|fancy]`.
 //!
 //! - `--time-limit SECS` / `--node-limit N`: the benchmark guard rails; exceeding one exits with
@@ -263,6 +263,12 @@
 //!   row that may find nothing before it stops (`0`, the default, never stops on that). The
 //!   defaults are provisional; the flags exist to fit them. `stats.probing_stalled` reports a
 //!   stall stop.
+//! - `--symmetry on|off`: before the search, find the model's symmetries and add Schreier–Sims
+//!   cuts ([`crate::symmetry`]; Liberti & Ostrowski 2014, Salvagnin 2018), fixing to 0 a member a
+//!   row forbids at 1 together with its leader. The optimum value does not change; which optimal
+//!   point is returned may. Default `off` until the MILP gate decides. `stats.symmetry_*` report
+//!   the generators found, the columns they move, the leaders, cuts and fixings, and the seconds
+//!   spent.
 //!
 //! The input format is chosen by extension, exactly like `einheit lp`: `.lp` is read as CPLEX LP
 //! format, anything else (incl. `.mps`) as MPS — both honor integrality markers. Those same
@@ -334,7 +340,7 @@ pub const USAGE: &str = "usage: einheit-mip <instance.mps|instance.lp> [--mps-fo
 [--root-cut-effort LPS] [--root-cut-floor SECS] [--root-cut-time-share F] \
 [--cut-aggregation on|off] [--cut-aggregation-rules nearest|signed] [--clique-cuts on|off] [--zero-half-cuts on|off] [--cmir-f0-max F] [--node-handle on|off] [--propagation on|off] [--reduced-cost-fixing on|off] [--restart on|off] [--restart-share F] [--heur-queue on|off] [--heur-time thread|idle] \
 [--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet] [--sb-budget QUOT] [--sb-chain on|off] [--sb-parallel-root on|off] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] \
-[--presolve on|off|default] [--presolve-pairs on|off] [--parity on|off] [--probing on|off|race] [--probing-passes P] [--probing-side-passes S] [--probing-stall K] [--output silent|familiar|fancy]";
+[--presolve on|off|default] [--presolve-pairs on|off] [--parity on|off] [--probing on|off|race] [--probing-passes P] [--probing-side-passes S] [--probing-stall K] [--symmetry on|off] [--output silent|familiar|fancy]";
 
 /// The flags that consume the NEXT argument as their value. Kept beside the parser that consumes
 /// them, so a new option cannot be added in one place and forgotten in the other.
@@ -383,6 +389,7 @@ pub const VALUE_FLAGS: &[&str] = &[
     "--probing-passes",
     "--probing-side-passes",
     "--probing-stall",
+    "--symmetry",
 ];
 
 /// The `--brancher` rule: which [`crate::Brancher`] the solve is monomorphized with.
@@ -805,6 +812,14 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
                     _ => return Err(format!("bad --probing {v:?} (expected on|off|race)")),
                 };
             }
+            "--symmetry" => {
+                let v = it.next().ok_or("--symmetry needs a value (on|off)")?;
+                opts.symmetry = match v.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err(format!("bad --symmetry {v:?} (expected on|off)")),
+                };
+            }
             "--parity" => {
                 let v = it.next().ok_or("--parity needs a value (on|off)")?;
                 opts.parity = match v.as_str() {
@@ -1041,6 +1056,13 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
         println!("stats.probing_budget_spent={}", sol.probing.budget_spent);
         println!("stats.probing_stalled={}", sol.probing.stalled);
         println!("stats.probing_secs={}", sol.probing.micros as f64 * 1e-6);
+        println!("stats.symmetry_stop={}", sol.symmetry.stop.as_str());
+        println!("stats.symmetry_generators={}", sol.symmetry.generators);
+        println!("stats.symmetry_moved={}", sol.symmetry.moved_columns);
+        println!("stats.symmetry_leaders={}", sol.symmetry.leaders);
+        println!("stats.symmetry_cuts={}", sol.symmetry.cuts);
+        println!("stats.symmetry_fixed={}", sol.symmetry.fixed);
+        println!("stats.symmetry_secs={}", sol.symmetry.secs);
         // Objective pinned to the BIT, printed DECIMAL — the one base-10 form shared with the LP
         // binary (`fp.obj_bits`); the gate decodes base-10 first and only refines when it agrees.
         println!("fp.obj_bits={}", sol.objective.to_bits());
