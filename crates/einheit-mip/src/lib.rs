@@ -25,6 +25,7 @@
 pub mod cli;
 
 pub mod brancher;
+pub mod clique;
 pub mod cores;
 pub mod cuts;
 mod dive;
@@ -206,6 +207,10 @@ pub struct MipOptions {
     /// together (ADR 0144, the root cut loop ends on its tail-off): the loop ends on a tail-off of
     /// 1e-3, and the budgets are safety bounds.
     pub root_cut_stops: cuts::RootCutStops,
+    /// The most cuts one round of the root cut loop adds, over every family together
+    /// ([`cuts::ManagerParams::max_per_round`]). Default `50` ([`cuts::ManagerParams`]'s,
+    /// provisional and not fitted); `--root-cut-per-round` sets it.
+    pub root_cut_per_round: usize,
     /// With [`root_cuts`](Self::root_cuts), also separate c-MIR cuts from **aggregations** of
     /// the original rows, continuous variables complemented at their variable bounds where those
     /// are nearer ([`cuts::aggregate`]; Marchand & Wolsey 2001). Default **on** (ADR 0143, the
@@ -331,6 +336,19 @@ pub struct MipOptions {
     /// Default **off** until a gate with indicators decides. [`MipSolution::root_cuts_indicator`]
     /// counts them.
     pub indicator_cuts: bool,
+    /// With [`root_cuts`](Self::root_cuts), build the model's **clique table** ([`clique`]) —
+    /// cliques of binary literals from its set-packing, set-partitioning, two-literal and
+    /// implication rows, merged into larger ones — and separate clique cuts over it in the root
+    /// loop ([`cuts::clique`]). With [`probing`](Self::probing), the pairs of literals probing
+    /// proves conflicting join the table too ([`probing::probe_conflicts`]). Default **off** until the MILP gate decides (lever-promotion
+    /// protocol). [`MipSolution::root_cuts_clique`] counts the cuts, [`MipSolution::clique_table`]
+    /// describes the table.
+    pub clique_cuts: bool,
+    /// With [`root_cuts`](Self::root_cuts), also separate **zero-half cuts** from combinations of
+    /// the relaxation's rows ([`cuts::zerohalf`]; Caprara & Fischetti 1996). Default **off** until
+    /// the MILP gate decides (lever-promotion protocol). [`MipSolution::root_cuts_zerohalf`]
+    /// counts them.
+    pub zero_half_cuts: bool,
     /// Racers in the search, each on its own thread: they share the incumbent, and a racer that
     /// runs out of nodes is fed nodes the others donate. The default is [`physical_cores`], one
     /// racer per physical core the process may run on; `1` is one racer on the calling thread.
@@ -359,6 +377,7 @@ impl Default for MipOptions {
             fixprop_backtrack: true,
             root_cuts: true,
             root_cut_stops: cuts::RootCutStops::default(),
+            root_cut_per_round: cuts::ManagerParams::default().max_per_round,
             cut_aggregation: true,
             cmir_f0_max: cuts::MirParams::default().cmir_f0_max,
             node_handle: true,
@@ -384,6 +403,8 @@ impl Default for MipOptions {
             heur_queue: false,
             indicator_coupling: false,
             indicator_cuts: false,
+            clique_cuts: false,
+            zero_half_cuts: false,
             racers: cores::physical_cores(),
         }
     }
@@ -408,6 +429,7 @@ impl std::fmt::Debug for MipOptions {
             .field("fixprop_backtrack", &self.fixprop_backtrack)
             .field("root_cuts", &self.root_cuts)
             .field("root_cut_stops", &self.root_cut_stops)
+            .field("root_cut_per_round", &self.root_cut_per_round)
             .field("cut_aggregation", &self.cut_aggregation)
             .field("cmir_f0_max", &self.cmir_f0_max)
             .field("node_handle", &self.node_handle)
@@ -427,6 +449,8 @@ impl std::fmt::Debug for MipOptions {
             .field("probing_budget", &self.probing_budget)
             .field("probing_race", &self.probing_race)
             .field("heur_queue", &self.heur_queue)
+            .field("clique_cuts", &self.clique_cuts)
+            .field("zero_half_cuts", &self.zero_half_cuts)
             .field("racers", &self.racers)
             .finish()
     }
@@ -593,6 +617,13 @@ pub struct MipSolution {
     pub root_cuts_agg: u64,
     /// Of [`root_cuts`](Self::root_cuts), indicator hull cuts ([`MipOptions::indicator_cuts`]).
     pub root_cuts_indicator: u64,
+    /// Of [`root_cuts`](Self::root_cuts), clique cuts ([`MipOptions::clique_cuts`]).
+    pub root_cuts_clique: u64,
+    /// Of [`root_cuts`](Self::root_cuts), zero-half cuts ([`MipOptions::zero_half_cuts`]).
+    pub root_cuts_zerohalf: u64,
+    /// What building the clique table did ([`MipOptions::clique_cuts`]); all zero when it was
+    /// not built.
+    pub clique_table: clique::CliqueStats,
     /// Nonzeros of the pool's cuts — what every node LP carries beyond the model's.
     pub root_cut_nnz: u64,
     /// Wall seconds the root cut loop took.

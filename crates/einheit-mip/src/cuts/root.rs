@@ -9,7 +9,11 @@
 //! variable-bound substitution ([`separate_aggregated`]); and GMI cuts from the current
 //! relaxation's optimal tableau ([`separate_gmi`]) — whose rows include earlier rounds' cuts, so a
 //! GMI cut's rank can grow round by round; validity does not depend on rank, since every
-//! derivation is exact.
+//! derivation is exact. Beside them, behind their own parameters: indicator hull cuts
+//! ([`separate_indicator`]); clique cuts over the model's clique table ([`separate_clique`]),
+//! which hold for every integer point whatever the point they were separated at; and zero-half
+//! cuts from combinations of the current relaxation's rows ([`separate_zero_half`]), the kept
+//! cuts among them, so a zero-half cut can combine earlier rounds' clique cuts.
 //!
 //! **Warm re-solve.** A round's cuts enter as new rows with their logicals basic. The previous
 //! optimal basis plus those logicals is a basis of the extended model: the new rows' duals are
@@ -48,8 +52,10 @@
 use super::gmi::Derivation;
 use super::{
     Aggregator, Cut, CutPool, ManagerParams, MirParams, RowView, select_indices,
-    separate_aggregated, separate_cmir, separate_gmi, separate_indicator, with_cuts,
+    separate_aggregated, separate_clique, separate_cmir, separate_gmi, separate_indicator,
+    separate_zero_half, with_cuts,
 };
+use crate::clique::CliqueTable;
 use crate::indicator::Sides;
 use einheit_lp::solution::BasisStatus;
 use einheit_lp::{Lp, Options, Sense, Solution, Status, WarmStart, reoptimize};
@@ -159,6 +165,10 @@ pub enum Family {
     Gmi,
     /// A hull member of an indicator side ([`separate_indicator`]).
     Indicator,
+    /// A clique of the clique table, or one the greedy grew over it ([`separate_clique`]).
+    Clique,
+    /// A zero-half cut from a combination of the relaxation's rows ([`separate_zero_half`]).
+    ZeroHalf,
 }
 
 /// Parameters of the root loop. The defaults are provisional values, not fitted ones.
@@ -187,6 +197,12 @@ pub struct RootCutParams<'a> {
     /// Separate hull cuts for these indicator sides, over the model's bounds
     /// ([`separate_indicator`]); `None` separates none.
     pub indicators: Option<&'a Sides>,
+    /// Separate clique cuts over this clique table of the model ([`separate_clique`]); `None`
+    /// separates none.
+    pub cliques: Option<&'a CliqueTable>,
+    /// Separate zero-half cuts from combinations of the current relaxation's rows
+    /// ([`separate_zero_half`]).
+    pub zero_half: bool,
 }
 
 impl Default for RootCutParams<'_> {
@@ -202,6 +218,8 @@ impl Default for RootCutParams<'_> {
             derivation: Derivation::Dyadic,
             pool_nnz_share: POOL_NNZ_SHARE,
             indicators: None,
+            cliques: None,
+            zero_half: false,
         }
     }
 }
@@ -221,6 +239,10 @@ pub struct RootCutRun {
     pub pool_aggregated: u64,
     /// How many of the pool's cuts are indicator hull cuts.
     pub pool_indicator: u64,
+    /// How many of the pool's cuts are clique cuts.
+    pub pool_clique: u64,
+    /// How many of the pool's cuts are zero-half cuts.
+    pub pool_zero_half: u64,
     /// Rounds whose cuts were kept (a round whose re-solve failed is not counted).
     pub rounds: u32,
     /// Cuts accepted over all kept rounds, before the freeze dropped the non-binding ones.
@@ -347,6 +369,8 @@ pub fn root_cut_loop(
         pool_gmi: 0,
         pool_aggregated: 0,
         pool_indicator: 0,
+        pool_clique: 0,
+        pool_zero_half: 0,
         rounds: 0,
         separated: 0,
         lp_iters: 0,
@@ -449,6 +473,29 @@ pub fn root_cut_loop(
             ));
             families.resize(candidates.len(), Family::Indicator);
         }
+        if let Some(table) = params.cliques {
+            candidates.extend(separate_clique(
+                table,
+                x,
+                params.manager.min_efficacy,
+                params.manager.max_per_round,
+                separation_deadline,
+            ));
+            families.resize(candidates.len(), Family::Clique);
+        }
+        if params.zero_half {
+            // Over the current relaxation's rows, as aggregation: a kept cut with integer
+            // coefficients, a clique cut above all, is a row a combination may use.
+            candidates.extend(separate_zero_half(
+                model,
+                cur_rows.as_ref().unwrap_or(&rows),
+                x,
+                params.manager.min_efficacy,
+                params.manager.max_per_round,
+                separation_deadline,
+            ));
+            families.resize(candidates.len(), Family::ZeroHalf);
+        }
         let n_fresh = candidates.len();
         candidates.extend(inactive.iter().map(|(c, _)| c.clone()));
         // Efficacy order, then the nonzero budget: a cut that would overrun it is passed over
@@ -548,6 +595,8 @@ pub fn root_cut_loop(
     run.pool_gmi = family.iter().filter(|&&f| f == Family::Gmi).count() as u64;
     run.pool_aggregated = family.iter().filter(|&&f| f == Family::Aggregated).count() as u64;
     run.pool_indicator = family.iter().filter(|&&f| f == Family::Indicator).count() as u64;
+    run.pool_clique = family.iter().filter(|&&f| f == Family::Clique).count() as u64;
+    run.pool_zero_half = family.iter().filter(|&&f| f == Family::ZeroHalf).count() as u64;
     for c in cuts {
         run.pool.push(c);
     }

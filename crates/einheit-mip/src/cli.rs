@@ -45,6 +45,11 @@
 //! stats.root_cuts=3         # --stats: cuts in the frozen pool (rows added to the model)
 //! stats.root_cuts_gmi=1     # --stats: of those, GMI cuts (the rest are c-MIR)
 //! stats.root_cuts_agg=0     # --stats: of those, c-MIR cuts over aggregated rows
+//! stats.root_cuts_clique=0  # --stats: of those, clique cuts (--clique-cuts)
+//! stats.root_cuts_zerohalf=0 # --stats: of those, zero-half cuts (--zero-half-cuts)
+//! stats.clique_table=0/0/0/0/0 # --stats: the clique table's cliques/row cliques/extended/
+//!                           #          dominated/largest clique (all 0 without --clique-cuts)
+//! stats.clique_table_secs=0 # --stats: wall seconds building it took
 //! stats.cmir_f0_max=0.999   # --stats: the largest f0 a c-MIR cut may have (--cmir-f0-max)
 //! stats.root_cut_nnz=2      # --stats: nonzeros of those cuts
 //! stats.root_cut_secs=0.001 # --stats: wall seconds of the root cut loop
@@ -61,7 +66,7 @@
 //! ```
 //!
 //! Usage: `einheit-mip <instance.mps|instance.lp> [--time-limit SECS] [--node-limit N]
-//! [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--fix-propagate on|off] [--sub-mip on|off] [--sub-mip-rate fixed|adaptive] [--fixprop-flips N] [--fixprop-backtrack on|off] [--root-cuts [on|off]] [--cut-aggregation on|off] [--cmir-f0-max F] [--node-handle on|off]
+//! [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--fix-propagate on|off] [--sub-mip on|off] [--sub-mip-rate fixed|adaptive] [--fixprop-flips N] [--fixprop-backtrack on|off] [--root-cuts [on|off]] [--cut-aggregation on|off] [--clique-cuts on|off] [--zero-half-cuts on|off] [--cmir-f0-max F] [--node-handle on|off]
 //! [--propagation on|off] [--reduced-cost-fixing on|off] [--restart on|off] [--restart-share F] [--heur-queue on|off]
 //! [--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet]
 //! [--sb-budget QUOT] [--sb-chain on|off] [--sb-parallel-root on|off] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] [--presolve on|off|default] [--parity on|off] [--probing on|off|race] [--probing-passes P] [--probing-side-passes S] [--probing-stall K]
@@ -150,10 +155,21 @@
 //!   ends on its tail-off): a tail-off of 1e-3 ends the loop, and the round, pool and wall
 //!   budgets (100 rounds, no pool budget, 1000 root-LP times with a 10 s floor, the whole time
 //!   limit) are safety bounds.
+//! - `--root-cut-per-round N`: the most cuts one round of the root cut loop adds, over every
+//!   family together. Default `50`, provisional and not fitted.
 //! - `--cut-aggregation on|off`: with `--root-cuts`, also separate c-MIR cuts from aggregations
 //!   of the original rows, continuous variables complemented at their variable bounds where those
 //!   are nearer (Marchand & Wolsey 2001). Default `on` (ADR 0143); `stats.root_cuts_agg` counts
 //!   them.
+//! - `--clique-cuts on|off`: with `--root-cuts`, build the model's clique table — cliques of
+//!   binary literals from its set-packing, set-partitioning, two-literal and implication rows,
+//!   merged into larger ones (Achterberg, Bixby, Gu, Rothberg & Weninger 2020), and with
+//!   `--probing on` the pairs of literals probing proves conflicting — and separate clique cuts
+//!   over it. Default `off`; `stats.root_cuts_clique` counts the cuts and
+//!   `stats.clique_table` describes the table.
+//! - `--zero-half-cuts on|off`: with `--root-cuts`, also separate zero-half cuts from
+//!   combinations of the relaxation's rows (Caprara & Fischetti 1996; separated as Koster,
+//!   Zymolka & Kutschka 2009). Default `off`; `stats.root_cuts_zerohalf` counts them.
 //! - `--cmir-f0-max F`: with `--root-cuts`, the largest `f0` (the fractional part of the scaled
 //!   right-hand side) a c-MIR cut may have, in `(0.5, 1)`. Default `0.999` (ADR 0143); GMI keeps
 //!   its own window.
@@ -293,9 +309,9 @@ fn mps_format_from_args(args: &[String]) -> Result<mps::MpsFormat, String> {
 /// binary, `--time-limit` and `--mip-gap`. Change it and the harness's probe changes with it.
 pub const USAGE: &str = "usage: einheit-mip <instance.mps|instance.lp> [--mps-format free|fixed|auto] \
 [--time-limit SECS] [--node-limit N] [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--fix-propagate on|off] [--sub-mip on|off] [--sub-mip-rate fixed|adaptive] [--fixprop-flips N] [--fixprop-backtrack on|off] \
-[--root-cuts [on|off]] [--root-cut-rounds N] [--root-cut-tailoff F] [--root-cut-pool-share S] \
+[--root-cuts [on|off]] [--root-cut-rounds N] [--root-cut-per-round N] [--root-cut-tailoff F] [--root-cut-pool-share S] \
 [--root-cut-effort LPS] [--root-cut-floor SECS] [--root-cut-time-share F] \
-[--cut-aggregation on|off] [--cmir-f0-max F] [--node-handle on|off] [--propagation on|off] [--reduced-cost-fixing on|off] [--restart on|off] [--restart-share F] [--heur-queue on|off] \
+[--cut-aggregation on|off] [--clique-cuts on|off] [--zero-half-cuts on|off] [--cmir-f0-max F] [--node-handle on|off] [--propagation on|off] [--reduced-cost-fixing on|off] [--restart on|off] [--restart-share F] [--heur-queue on|off] \
 [--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet] [--sb-budget QUOT] [--sb-chain on|off] [--sb-parallel-root on|off] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] \
 [--presolve on|off|default] [--parity on|off] [--probing on|off|race] [--probing-passes P] [--probing-side-passes S] [--probing-stall K] [--output silent|familiar|fancy]";
 
@@ -312,6 +328,7 @@ pub const VALUE_FLAGS: &[&str] = &[
     "--pseudocost-table",
     "--sb-budget",
     "--root-cut-rounds",
+    "--root-cut-per-round",
     "--root-cut-tailoff",
     "--root-cut-pool-share",
     "--root-cut-effort",
@@ -321,6 +338,8 @@ pub const VALUE_FLAGS: &[&str] = &[
     "--sb-parallel-root",
     "--dse-reopt-per-row-below",
     "--cut-aggregation",
+    "--clique-cuts",
+    "--zero-half-cuts",
     "--cmir-f0-max",
     "--node-handle",
     "--propagation",
@@ -494,6 +513,16 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
                     _ => true,
                 };
             }
+            "--root-cut-per-round" => {
+                let v = it.next().ok_or("--root-cut-per-round needs a count")?;
+                let k: usize = v
+                    .parse()
+                    .map_err(|_| format!("bad --root-cut-per-round {v:?}"))?;
+                if k == 0 {
+                    return Err("--root-cut-per-round must be at least 1".into());
+                }
+                opts.root_cut_per_round = k;
+            }
             "--root-cut-rounds" => {
                 let v = it.next().ok_or("--root-cut-rounds needs a count")?;
                 opts.root_cut_stops.max_rounds = v
@@ -528,6 +557,19 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
                     "off" => false,
                     _ => return Err(format!("bad --cut-aggregation {v:?} (expected on|off)")),
                 };
+            }
+            flag @ ("--clique-cuts" | "--zero-half-cuts") => {
+                let v = it.next().ok_or(format!("{flag} needs a value (on|off)"))?;
+                let on = match v.as_str() {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err(format!("bad {flag} {v:?} (expected on|off)")),
+                };
+                if flag == "--clique-cuts" {
+                    opts.clique_cuts = on;
+                } else {
+                    opts.zero_half_cuts = on;
+                }
             }
             "--cmir-f0-max" => {
                 let v = it.next().ok_or("--cmir-f0-max needs a value in (0.5, 1)")?;
@@ -882,6 +924,14 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
         println!("stats.root_cuts={}", sol.root_cuts);
         println!("stats.root_cuts_gmi={}", sol.root_cuts_gmi);
         println!("stats.root_cuts_agg={}", sol.root_cuts_agg);
+        println!("stats.root_cuts_clique={}", sol.root_cuts_clique);
+        println!("stats.root_cuts_zerohalf={}", sol.root_cuts_zerohalf);
+        let t = &sol.clique_table;
+        println!(
+            "stats.clique_table={}/{}/{}/{}/{}",
+            t.cliques, t.row_cliques, t.extended, t.dominated, t.largest
+        );
+        println!("stats.clique_table_secs={}", t.secs);
         println!("stats.cmir_f0_max={}", opts.cmir_f0_max);
         println!("stats.root_cut_nnz={}", sol.root_cut_nnz);
         println!("stats.root_cut_secs={}", sol.root_cut_secs);

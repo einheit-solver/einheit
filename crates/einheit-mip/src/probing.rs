@@ -19,6 +19,11 @@
 //! sit in, most first, since those are the probes whose propagation reaches furthest. A side cut
 //! off by its budget keeps what it derived, which is still implied by its value.
 //!
+//! **Conflicts.** [`probe_conflicts`] also records, for each binary possible both ways, the
+//! binaries each of its sides fixes: `x_j = v` forcing `x_k = w` makes the literal `x_j = v`
+//! conflict with `x_k = 1 − w`, an edge of the model's conflict graph that no single row need
+//! state ([`crate::clique`]).
+//!
 //! Two things keep a probe cheap without changing what it derives:
 //! * A bound probing establishes becomes the propagator's base bound, so a side loads only its
 //!   own fixing rather than replaying everything established so far.
@@ -123,6 +128,39 @@ pub fn probe(
     probe_until(lp, tol, budget, report, &|| false)
 }
 
+/// Conflicts probing may record, as a multiple of the model's nonzeros, at least
+/// [`CONFLICT_FLOOR`]. Provisional, not fitted: a bound on the memory the record takes, eight
+/// bytes a conflict.
+pub const CONFLICT_SHARE: f64 = 10.0;
+
+/// The least number of conflicts probing may record.
+pub const CONFLICT_FLOOR: usize = 1_000_000;
+
+/// [`probe`], recording into `conflicts` each pair of literals (`2j` for `x_j = 1`, `2j + 1` for
+/// `x_j = 0`) that no integer-feasible point has both of: for every binary possible both ways, its
+/// literal at each side against the literal opposite to each binary that side fixes. At most
+/// [`CONFLICT_SHARE`] of the model's nonzeros are recorded. Each pair holds for every
+/// integer-feasible point of `lp`.
+///
+/// # Errors
+/// As [`probe`].
+pub fn probe_conflicts(
+    lp: &Lp,
+    tol: Tolerances,
+    budget: &ProbeBudget,
+    report: &mut ProbeReport,
+    conflicts: &mut Vec<(u32, u32)>,
+) -> Result<Option<Lp>, Infeasible> {
+    *report = ProbeReport {
+        ran: true,
+        ..ProbeReport::OFF
+    };
+    let started = std::time::Instant::now();
+    let result = probe_with(lp, tol, budget, report, true, &|| false, Some(conflicts));
+    report.micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+    result
+}
+
 /// [`probe`], asking `stop` before each binary and ending when it says so: the bounds established
 /// until then hold as [`probe`]'s do, and the report says it stopped. Probing that races the
 /// root on a racer of its own stops this way when the search ends first.
@@ -141,7 +179,7 @@ pub fn probe_until(
         ..ProbeReport::OFF
     };
     let started = std::time::Instant::now();
-    let result = probe_with(lp, tol, budget, report, true, stop);
+    let result = probe_with(lp, tol, budget, report, true, stop, None);
     report.micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
     result
 }
@@ -156,9 +194,11 @@ fn probe_with(
     report: &mut ProbeReport,
     exact: bool,
     stop: &dyn Fn() -> bool,
+    mut conflicts: Option<&mut Vec<(u32, u32)>>,
 ) -> Result<Option<Lp>, Infeasible> {
     let rows = RowView::new(lp);
     let nnz = rows.nnz() as f64;
+    let conflict_cap = ((CONFLICT_SHARE * nnz) as usize).max(CONFLICT_FLOOR);
     let side_work = (budget.side_passes * nnz).ceil() as u64;
     let stall_limit = budget.stall;
     let mut budget = ((budget.total_passes * nnz).ceil() as u64).max(WORK_FLOOR);
@@ -246,6 +286,22 @@ fn probe_with(
                 prop.set_base(k, l, h);
             }
             continue;
+        }
+        // Both sides possible: each binary a side fixes conflicts with that side's literal.
+        if let Some(out) = conflicts.as_deref_mut() {
+            for (v, derived) in [(0u32, &down), (1u32, &up)] {
+                let at = 2 * j as u32 + (1 - v);
+                for &(k, l, h) in derived {
+                    if out.len() >= conflict_cap {
+                        break;
+                    }
+                    if k != j && l == h && lo[k] == 0.0 && hi[k] == 1.0 && lp.is_integer(k) {
+                        // x_k is forced to l, so its literal at the other value is 0 with x_j = v.
+                        let other = 2 * k as u32 + u32::from(l == 1.0);
+                        out.push((at, other));
+                    }
+                }
+            }
         }
         // Both sides possible: a column both tightened keeps the union of its two boxes.
         let tightened_before = report.tightened;
@@ -567,8 +623,8 @@ mod tests {
             lp.col_type = types;
             let budget = ProbeBudget::default();
             let (mut with, mut without) = (ProbeReport::OFF, ProbeReport::OFF);
-            let a = probe_with(&lp, TOL, &budget, &mut with, true, &|| false);
-            let b = probe_with(&lp, TOL, &budget, &mut without, false, &|| false);
+            let a = probe_with(&lp, TOL, &budget, &mut with, true, &|| false, None);
+            let b = probe_with(&lp, TOL, &budget, &mut without, false, &|| false, None);
             match (&a, &b) {
                 (Ok(Some(x)), Ok(Some(y))) => {
                     assert_eq!(x.col_lower, y.col_lower, "case {case}");

@@ -9,13 +9,17 @@
 //! variable-bound substitution ([`aggregate`]), and Gomory mixed-integer cuts from the optimal
 //! tableau ([`gmi`]); a fourth beside it for models with indicator constraints, the hull
 //! inequalities of each indicator side ([`indicator`]), behind
-//! [`MipOptions::indicator_cuts`](crate::MipOptions::indicator_cuts); selection ([`manager`]); the
+//! [`MipOptions::indicator_cuts`](crate::MipOptions::indicator_cuts); clique cuts over the clique
+//! table ([`clique`]), behind [`MipOptions::clique_cuts`](crate::MipOptions::clique_cuts); zero-half
+//! cuts from combinations of integer rows ([`zerohalf`]), behind
+//! [`MipOptions::zero_half_cuts`](crate::MipOptions::zero_half_cuts); selection ([`manager`]); the
 //! frozen pool ([`pool`]); and the root separation loop ([`root`]), which the driver runs behind
 //! [`MipOptions::root_cuts`](crate::MipOptions::root_cuts), on by default. The loop's relaxation is
 //! the original model with the pool's rows appended, built once and shared read-only by every
 //! racer ([`with_cuts`]).
 
 pub mod aggregate;
+pub mod clique;
 mod dyadic;
 pub mod gmi;
 pub mod indicator;
@@ -23,8 +27,10 @@ pub mod manager;
 pub mod mir;
 pub mod pool;
 pub mod root;
+pub mod zerohalf;
 
 pub use aggregate::{Aggregator, separate_aggregated};
+pub use clique::separate_clique;
 pub use gmi::Derivation;
 pub use gmi::separate_gmi;
 pub use indicator::separate_indicator;
@@ -34,6 +40,7 @@ pub use pool::CutPool;
 pub use root::{
     Family, LoopStop, POOL_NNZ_SHARE, RootCutParams, RootCutRun, RootCutStops, root_cut_loop,
 };
+pub use zerohalf::separate_zero_half;
 
 use einheit_lp::Lp;
 

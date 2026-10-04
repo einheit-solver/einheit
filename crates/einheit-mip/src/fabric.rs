@@ -224,6 +224,9 @@ pub(crate) struct Shared<'a> {
     heur_ready: Condvar,
     /// Whether a heuristics worker runs beside the racers ([`MipOptions::heur_queue`]).
     heur_queue: bool,
+    /// Pairs of literals probing proved conflicting before the search, for the clique table
+    /// ([`crate::probing::probe_conflicts`]); empty unless clique cuts asked probing for them.
+    conflicts: Vec<(u32, u32)>,
     /// The incumbent's point in the searched model's space, kept when a sub-MIP may centre a
     /// neighbourhood on it ([`MipOptions::sub_mip`], [`MipOptions::heur_queue`]).
     search_point: Mutex<Option<Arc<Vec<f64>>>>,
@@ -317,6 +320,7 @@ impl<'a> Shared<'a> {
             heur_posted: AtomicBool::new(false),
             heur_ready: Condvar::new(),
             heur_queue: false,
+            conflicts: Vec::new(),
             search_point: Mutex::new(None),
         }
     }
@@ -341,6 +345,17 @@ impl<'a> Shared<'a> {
     pub(crate) fn with_heur_queue(mut self, on: bool) -> Self {
         self.heur_queue = on;
         self
+    }
+
+    /// Probing's conflicts for the clique table.
+    pub(crate) fn with_conflicts(mut self, conflicts: Vec<(u32, u32)>) -> Self {
+        self.conflicts = conflicts;
+        self
+    }
+
+    /// The pairs of literals probing proved conflicting before the search.
+    pub(crate) fn conflicts(&self) -> &[(u32, u32)] {
+        &self.conflicts
     }
 
     /// Whether a heuristics worker runs beside the racers.

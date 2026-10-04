@@ -9,8 +9,15 @@
 //! ```text
 //! cargo run --release -p einheit-mip --example root_cut_validity -- <instance.mps> <point.sol> \
 //!     [--reference] [--pool-nnz-share S] [--aggregation] [--max-rounds N] [--tailoff F]
-//!     [--incumbent Z|point] [--rcf-passes K]
+//!     [--incumbent Z|point] [--rcf-passes K] [--clique] [--zero-half] [--per-round N]
+//!     [--probing-passes P]
 //! ```
+//!
+//! `--clique` adds clique cuts over the model's clique table, `--zero-half` zero-half cuts, and
+//! `--per-round N` sets the most cuts a round adds. `--probing-passes P` probes the model first at
+//! that budget: the loop then runs on the probed bounds, the clique table takes probing's
+//! conflicts, and `point.outside_probed_box` counts the point's columns outside the probed bounds,
+//! which must be none for a feasible point.
 //!
 //! `--reference` derives GMI cuts in rational arithmetic instead of the loop's dyadic arithmetic;
 //! the two must give the same pool, bit for bit, which `pool.fingerprint` shows (a hash over every
@@ -32,7 +39,9 @@ use einheit_lp::{
     Driver, Lp, Options, PresolveMode, Sense, Solution, Status, fnv1a_f64s, mps, solve,
 };
 use einheit_mip::PruneRule;
+use einheit_mip::clique::CliqueTable;
 use einheit_mip::cuts::{Derivation, RootCutParams, root_cut_loop};
+use einheit_mip::probing::{ProbeBudget, ProbeReport, probe_conflicts};
 use einheit_mip::propagate::{Propagator, RowView, Tolerances};
 use einheit_mip::redcost::Certificate;
 use std::collections::HashMap;
@@ -44,6 +53,7 @@ fn main() -> ExitCode {
     let mut positional = Vec::new();
     let mut incumbent: Option<String> = None;
     let mut rcf_passes = 3u32;
+    let (mut clique, mut probing_passes): (bool, Option<f64>) = (false, None);
     let mut it = args.iter().skip(1);
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -78,6 +88,22 @@ fn main() -> ExitCode {
                 };
                 params.pool_nnz_share = v;
             }
+            "--clique" => clique = true,
+            "--zero-half" => params.zero_half = true,
+            "--per-round" => {
+                let Some(v) = it.next().and_then(|v| v.parse::<usize>().ok()) else {
+                    eprintln!("--per-round needs a count");
+                    return ExitCode::FAILURE;
+                };
+                params.manager.max_per_round = v;
+            }
+            "--probing-passes" => {
+                let Some(v) = it.next().and_then(|v| v.parse::<f64>().ok()) else {
+                    eprintln!("--probing-passes needs a number");
+                    return ExitCode::FAILURE;
+                };
+                probing_passes = Some(v);
+            }
             _ => positional.push(a.clone()),
         }
     }
@@ -85,7 +111,8 @@ fn main() -> ExitCode {
         eprintln!(
             "usage: root_cut_validity <instance.mps> <point.sol> [--reference] \
              [--pool-nnz-share S] [--aggregation] [--max-rounds N] [--tailoff F] \
-             [--incumbent Z|point] [--rcf-passes K]"
+             [--incumbent Z|point] [--rcf-passes K] [--clique] [--zero-half] [--per-round N] \
+             [--probing-passes P]"
         );
         return ExitCode::FAILURE;
     }
@@ -127,6 +154,58 @@ fn main() -> ExitCode {
         presolve: PresolveMode::Off,
         ..Options::default()
     };
+    // Probing first, when asked: its bounds hold at every feasible point, and its conflicts join
+    // the clique table.
+    let mut conflicts = Vec::new();
+    let lp = match probing_passes {
+        Some(p) => {
+            let tol = einheit_mip::propagate::Tolerances {
+                feas: 1e-6,
+                int: 1e-6,
+            };
+            let budget = ProbeBudget {
+                total_passes: p,
+                ..ProbeBudget::default()
+            };
+            let mut report = ProbeReport::OFF;
+            let probed = match probe_conflicts(&lp, tol, &budget, &mut report, &mut conflicts) {
+                Ok(m) => m.unwrap_or_else(|| lp.clone()),
+                Err(_) => {
+                    println!("probing=infeasible");
+                    return ExitCode::SUCCESS;
+                }
+            };
+            let outside = (0..lp.num_cols())
+                .filter(|&j| x[j] < probed.col_lower[j] - 1e-6 || x[j] > probed.col_upper[j] + 1e-6)
+                .count();
+            println!(
+                "probing.fixed={} probing.conflicts={} point.outside_probed_box={outside}",
+                report.fixed,
+                conflicts.len()
+            );
+            probed
+        }
+        None => lp,
+    };
+    let table = clique.then(|| CliqueTable::with_conflicts(&lp, true, &conflicts));
+    if let Some(t) = &table {
+        let s = t.stats();
+        println!(
+            "table.cliques={} table.equivalent={} table.conflicts={}",
+            s.cliques, s.equivalent, s.conflicts
+        );
+        // The point satisfies every clique of the table, and its classes' members agree.
+        let literals = t.literals() as u32;
+        let at = |l: u32| einheit_mip::clique::value(&x, l);
+        let classes_broken = (0..literals)
+            .filter(|&l| (at(l) - at(t.representative(l))).abs() > 1e-6)
+            .count();
+        let cliques_broken = (0..t.len())
+            .filter(|&c| t.clique(c).iter().map(|&l| at(l)).sum::<f64>() > 1.0 + 1e-6)
+            .count();
+        println!("point.classes_broken={classes_broken} point.cliques_broken={cliques_broken}");
+    }
+    params.cliques = table.as_ref();
     let root = solve(&lp, &opts);
     if root.status != Status::Optimal {
         println!("root.status={:?}", root.status);
@@ -151,6 +230,8 @@ fn main() -> ExitCode {
     println!("pool.cuts={}", run.pool.len());
     println!("pool.gmi={}", run.pool_gmi);
     println!("pool.aggregated={}", run.pool_aggregated);
+    println!("pool.clique={}", run.pool_clique);
+    println!("pool.zero_half={}", run.pool_zero_half);
     println!("loop.separated={}", run.separated);
     println!("loop.rounds={}", run.rounds);
     println!("loop.secs={}", run.secs);

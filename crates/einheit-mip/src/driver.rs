@@ -15,6 +15,7 @@ use crate::brancher::{
     BranchDir, Brancher, Branching, MostFractional, NodeView, ProbeHelpers, ProbeOutcome,
     Pseudocost,
 };
+use crate::clique::CliqueTable;
 use crate::cuts::{self, RootCutParams, RootCutStops};
 use crate::dive;
 use crate::fabric::{Claimed, Donated, Halt, HeurJob, Postsolve, RacedProbe, Shared, Work};
@@ -420,6 +421,9 @@ fn carry_first_race(later: &mut MipSolution, first: &MipSolution) {
     later.root_cuts_gmi = first.root_cuts_gmi;
     later.root_cuts_agg = first.root_cuts_agg;
     later.root_cuts_indicator = first.root_cuts_indicator;
+    later.root_cuts_clique = first.root_cuts_clique;
+    later.root_cuts_zerohalf = first.root_cuts_zerohalf;
+    later.clique_table = first.clique_table;
     later.root_cut_nnz = first.root_cut_nnz;
     later.root_cut_secs = first.root_cut_secs;
     later.root_lp_secs = first.root_lp_secs;
@@ -445,6 +449,7 @@ fn race_on_indicators<Br: Brancher, R: Reporter>(
         orig,
         None,
         Some(sides),
+        Vec::new(),
         None,
         false,
         false,
@@ -479,6 +484,7 @@ fn race_on<Br: Brancher, R: Reporter>(
     // Probing before the racers start: they all search the model with its bounds, and incumbents
     // are still verified on `orig`.
     let mut probe = ProbeReport::OFF;
+    let mut conflicts: Vec<(u32, u32)> = Vec::new();
     let probed;
     // With one racer there is no racer to probe beside the root: it probes before the search.
     let probe_first = opts.probing || (probe_race && opts.racers <= 1);
@@ -493,7 +499,13 @@ fn race_on<Br: Brancher, R: Reporter>(
         } else {
             race_budget(opts)
         };
-        match probing::probe(lp, tol, &budget, &mut probe) {
+        // Clique cuts take probing's conflicts into the clique table.
+        let probed_model = if opts.clique_cuts && opts.root_cuts {
+            probing::probe_conflicts(lp, tol, &budget, &mut probe, &mut conflicts)
+        } else {
+            probing::probe(lp, tol, &budget, &mut probe)
+        };
+        match probed_model {
             Err(Infeasible) => {
                 let shared = Shared::new_at(orig, post, opts, 1.0, 1, memory, start);
                 if let Some(inc) = seed {
@@ -520,6 +532,7 @@ fn race_on<Br: Brancher, R: Reporter>(
         orig,
         post,
         None,
+        conflicts,
         seed,
         allow_restart,
         probe_race,
@@ -578,6 +591,7 @@ fn race_shared<Br: Brancher, R: Reporter>(
     orig: &Lp,
     post: Option<Postsolve<'_>>,
     sides: Option<&Sides>,
+    conflicts: Vec<(u32, u32)>,
     seed: Option<Incumbent>,
     allow_restart: bool,
     probe_race: bool,
@@ -620,7 +634,8 @@ fn race_shared<Br: Brancher, R: Reporter>(
         None => shared,
     }
     .with_restart(allow_restart)
-    .with_heur_queue(worker.is_some());
+    .with_heur_queue(worker.is_some())
+    .with_conflicts(conflicts);
     if let Some(inc) = seed {
         shared.offer(inc, false);
     }
@@ -901,6 +916,10 @@ struct RootStats {
     cuts_gmi: u64,
     cuts_agg: u64,
     cuts_indicator: u64,
+    cuts_clique: u64,
+    cuts_zero_half: u64,
+    /// What building the clique table did, when the loop separated clique cuts.
+    clique_table: crate::clique::CliqueStats,
     /// Nonzeros of the frozen pool's cuts.
     cut_nnz: u64,
     cut_secs: f64,
@@ -922,6 +941,9 @@ impl Default for RootStats {
             cuts_gmi: 0,
             cuts_agg: 0,
             cuts_indicator: 0,
+            cuts_clique: 0,
+            cuts_zero_half: 0,
+            clique_table: crate::clique::CliqueStats::default(),
             cut_nnz: 0,
             cut_secs: 0.0,
             lp_secs: 0.0,
@@ -1224,6 +1246,9 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> MipSolution {
         root_cuts_gmi: o.root.cuts_gmi,
         root_cuts_agg: o.root.cuts_agg,
         root_cuts_indicator: o.root.cuts_indicator,
+        root_cuts_clique: o.root.cuts_clique,
+        root_cuts_zerohalf: o.root.cuts_zero_half,
+        clique_table: o.root.clique_table,
         root_cut_nnz: o.root.cut_nnz,
         root_cut_secs: o.root.cut_secs,
         root_lp_secs: o.root.lp_secs,
@@ -1749,6 +1774,16 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         let stops = &self.opts.root_cut_stops;
         let budget = root_cut_budget(stops, root_lp_secs, self.opts.time_limit, self.remaining());
         let deadline = Some(Instant::now() + Duration::from_secs_f64(budget));
+        // The clique table of the model the root LP solved, with probing's conflicts when it
+        // probed: its bounds and those conflicts hold at every integer-feasible point, so its
+        // cliques do.
+        let table = self
+            .opts
+            .clique_cuts
+            .then(|| CliqueTable::with_conflicts(model, true, self.shared.conflicts()));
+        if let Some(t) = &table {
+            self.root.clique_table = t.stats();
+        }
         let run = cuts::root_cut_loop(
             model,
             &root,
@@ -1762,6 +1797,12 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                     self.shared.sides()
                 } else {
                     None
+                },
+                cliques: table.as_ref(),
+                zero_half: self.opts.zero_half_cuts,
+                manager: cuts::ManagerParams {
+                    max_per_round: self.opts.root_cut_per_round,
+                    ..cuts::ManagerParams::default()
                 },
                 mir: cuts::MirParams {
                     cmir_f0_max: self.opts.cmir_f0_max,
@@ -1781,6 +1822,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         self.root.cuts_gmi = run.pool_gmi;
         self.root.cuts_agg = run.pool_aggregated;
         self.root.cuts_indicator = run.pool_indicator;
+        self.root.cuts_clique = run.pool_clique;
+        self.root.cuts_zero_half = run.pool_zero_half;
         self.root.cut_nnz = run.pool.cuts().iter().map(|c| c.cols.len() as u64).sum();
         self.root.cut_bound = run.bound_after;
         self.root.cut_secs = run.secs;
