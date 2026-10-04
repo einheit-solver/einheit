@@ -829,6 +829,12 @@ struct RacerStats {
     sub_mip_stop: submip::Stop,
     sub_mip_fixed_share: f64,
     sub_mip_nodes: u64,
+    /// Sub-MIPs run, those whose neighbourhood held no point, those that found one, and the
+    /// fixing rate the next would use ([`MipOptions::sub_mip_adaptive`]).
+    sub_mip_runs: u64,
+    sub_mip_empty: u64,
+    sub_mip_found: u64,
+    sub_mip_rate: f64,
     /// Candidates the node LP called integral that FAILED original-model re-verification —
     /// zero on a healthy solve; a nonzero count is a correctness alarm, reported not swallowed.
     failed_verifications: u64,
@@ -1052,6 +1058,13 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
             o.stats.sub_mip_fixed_share = h.stats.sub_mip_fixed_share;
         }
         o.stats.sub_mip_nodes += h.stats.sub_mip_nodes;
+        // The rate of the racer that ran the most sub-MIPs: the queue's worker, when there is one.
+        if h.stats.sub_mip_runs > o.stats.sub_mip_runs {
+            o.stats.sub_mip_rate = h.stats.sub_mip_rate;
+        }
+        o.stats.sub_mip_runs += h.stats.sub_mip_runs;
+        o.stats.sub_mip_empty += h.stats.sub_mip_empty;
+        o.stats.sub_mip_found += h.stats.sub_mip_found;
         o.stats.failed_verifications += h.stats.failed_verifications;
         o.stats.unresolved_nodes += h.stats.unresolved_nodes;
         o.stats.unresolved_key = match (o.stats.unresolved_key, h.stats.unresolved_key) {
@@ -1188,6 +1201,10 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> MipSolution {
         sub_mip_stop: o.stats.sub_mip_stop.as_str(),
         sub_mip_fixed_share: o.stats.sub_mip_fixed_share,
         sub_mip_nodes: o.stats.sub_mip_nodes,
+        sub_mip_runs: o.stats.sub_mip_runs,
+        sub_mip_empty: o.stats.sub_mip_empty,
+        sub_mip_found: o.stats.sub_mip_found,
+        sub_mip_rate: o.stats.sub_mip_rate,
         node_retries: o.stats.node_retries,
         unresolved_nodes: o.stats.unresolved_nodes,
         sb_probes: o.stats.sb_probes,
@@ -1264,6 +1281,9 @@ struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
     /// The model the lead restarts on and the integer columns it fixes, set when the tree walk
     /// stops for a restart ([`Stop::Restart`]).
     pending_restart: Option<(Lp, usize)>,
+    /// The share of the integer columns the racer's next sub-MIP may fix
+    /// ([`MipOptions::sub_mip_adaptive`]).
+    fixing_rate: submip::FixingRate,
     /// The root LP's row duals and point, kept by the lead when the heuristics queue defers the
     /// root heuristics with restarts on: the restart is then decided in the tree, at each better
     /// incumbent.
@@ -1361,6 +1381,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             cert: Certificate::new(),
             root_fixes: Vec::new(),
             pending_restart: None,
+            fixing_rate: submip::FixingRate::default(),
             root_sol: None,
             root_fix_key: f64::INFINITY,
             root_box: None,
@@ -1947,35 +1968,65 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     /// the root heuristics installed, or over the RENS neighbourhood of the root LP point when they
     /// found none, solved under a node and time budget. The helpers wait for the root's first
     /// donation, so the sub-MIP races every racer. Its point is verified on the searched model and
-    /// offered like any leaf's.
+    /// offered like any leaf's. With [`MipOptions::sub_mip_adaptive`] the neighbourhood fixes at
+    /// most the racer's fixing rate ([`submip::FixingRate`]), and what the sub-MIP met adapts it.
     fn maybe_sub_mip(&mut self, root_x: &[f64]) {
         // The heuristics queue's worker runs the sub-MIP from every point it takes.
         let on_worker = self.queues_heuristics() && self.me == self.shared.racers();
         if !self.opts.sub_mip && !on_worker {
             return;
         }
+        if !self.opts.sub_mip_adaptive {
+            self.sub_mip_once(root_x, submip::FixingRate::default(), on_worker);
+            return;
+        }
+        // A neighbourhood that holds no point is usually proved empty by its presolve or its
+        // root propagation, in milliseconds, so the same point is tried again at once at the
+        // next rate, until a neighbourhood holds a point, the budget runs out, or the rate can
+        // widen no further.
+        loop {
+            let rate = self.fixing_rate;
+            let Some(outcome) = self.sub_mip_once(root_x, rate, on_worker) else {
+                return;
+            };
+            self.fixing_rate.record(outcome);
+            self.stats.sub_mip_rate = self.fixing_rate.cap();
+            if outcome != submip::Outcome::Empty || self.fixing_rate == rate {
+                return;
+            }
+        }
+    }
+
+    /// One sub-MIP over the neighbourhood of `root_x` that `rate` allows: what it met, or `None`
+    /// when it did not run (too few fixings, or too little time).
+    fn sub_mip_once(
+        &mut self,
+        root_x: &[f64],
+        rate: submip::FixingRate,
+        on_worker: bool,
+    ) -> Option<submip::Outcome> {
         let model = self.relax();
         let int_tol = self.opts.int_tol;
         let nb = match self.shared.search_point() {
             Some(point) => {
                 self.stats.sub_mip_kind = submip::Kind::Rins;
                 let improve = submip::improvement(model, &point, int_tol);
-                submip::rins(model, root_x, &point, int_tol, improve)
+                submip::rins_with(model, root_x, &point, int_tol, improve, rate.cap())
             }
             None => {
                 self.stats.sub_mip_kind = submip::Kind::Rens;
-                submip::rens(model, root_x, int_tol)
+                submip::rens_with(model, root_x, int_tol, rate.cap(), rate.boxed())
             }
         };
         self.stats.sub_mip_fixed_share = nb.fixed_share();
-        if nb.fixed_share() < submip::MIN_FIXED_SHARE {
+        if nb.agreed_share() < submip::MIN_FIXED_SHARE {
             self.stats.sub_mip_stop = submip::Stop::FewFixings;
-            return;
+            return None;
         }
         let budget = submip::time_budget(self.remaining());
         if budget < submip::MIN_TIME {
             self.stats.sub_mip_stop = submip::Stop::Time;
-            return;
+            return None;
         }
         // The neighbourhood's search presolves it: with most integer columns fixed, presolve
         // removes them and what their rows imply, and the search runs on what is left. It runs
@@ -1997,19 +2048,30 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         };
         let sol = solve_mip_with(&nb.sub, &sub_opts, Pseudocost::default());
         self.stats.sub_mip_nodes += sol.nodes;
-        if !sol.objective.is_finite() || sol.x.len() != self.lp.num_cols() {
-            self.stats.sub_mip_stop = submip::Stop::NoPoint;
-            return;
-        }
-        match incumbent::verify(self.lp, &sol.x, int_tol, self.opts.feas_tol) {
-            Some(inc) => {
-                if self.offer_incumbent(inc) {
-                    self.stats.heur_incumbents += 1;
+        self.stats.sub_mip_runs += 1;
+        Some(
+            if !sol.objective.is_finite() || sol.x.len() != self.lp.num_cols() {
+                self.stats.sub_mip_stop = submip::Stop::NoPoint;
+                if sol.status == MipStatus::Infeasible {
+                    self.stats.sub_mip_empty += 1;
+                    submip::Outcome::Empty
+                } else {
+                    submip::Outcome::BudgetOut
                 }
-                self.stats.sub_mip_stop = submip::Stop::Found;
-            }
-            None => self.stats.sub_mip_stop = submip::Stop::VerifyFailed,
-        }
+            } else {
+                self.stats.sub_mip_found += 1;
+                match incumbent::verify(self.lp, &sol.x, int_tol, self.opts.feas_tol) {
+                    Some(inc) => {
+                        if self.offer_incumbent(inc) {
+                            self.stats.heur_incumbents += 1;
+                        }
+                        self.stats.sub_mip_stop = submip::Stop::Found;
+                    }
+                    None => self.stats.sub_mip_stop = submip::Stop::VerifyFailed,
+                }
+                submip::Outcome::Found
+            },
+        )
     }
 
     /// Root feasibility pump: fires only when enabled AND no incumbent exists yet. The

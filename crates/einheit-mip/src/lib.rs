@@ -178,6 +178,13 @@ pub struct MipOptions {
     /// and root cut loop; its point is verified like any other.
     /// Default **off** until the MILP gate decides (lever-promotion protocol).
     pub sub_mip: bool,
+    /// Adapt the sub-MIP's **fixing rate** from one sub-MIP to the next
+    /// ([`submip::FixingRate`]): a neighbourhood that holds no point makes the next fix fewer
+    /// integer columns and drops RENS's rounding box; one whose budget runs out without a point
+    /// makes the next fix more. It matters where one racer runs many sub-MIPs, the heuristics
+    /// queue's worker. `false` fixes at most [`submip::MAX_FIXED_SHARE`] every time.
+    /// Default **off** until the MILP gate decides (lever-promotion protocol).
+    pub sub_mip_adaptive: bool,
     /// Fix-and-propagate's budget per walk of undone contradictions, retries and backtracks
     /// together ([`fixprop::MAX_FLIPS`] by default, provisional and not fitted).
     pub fixprop_flips: usize,
@@ -346,6 +353,7 @@ impl Default for MipOptions {
             dive: false,
             fix_propagate: true,
             sub_mip: false,
+            sub_mip_adaptive: false,
             fixprop_flips: fixprop::MAX_FLIPS,
             fixprop_backtrack: true,
             root_cuts: true,
@@ -394,6 +402,7 @@ impl std::fmt::Debug for MipOptions {
             .field("dive", &self.dive)
             .field("fix_propagate", &self.fix_propagate)
             .field("sub_mip", &self.sub_mip)
+            .field("sub_mip_adaptive", &self.sub_mip_adaptive)
             .field("fixprop_flips", &self.fixprop_flips)
             .field("fixprop_backtrack", &self.fixprop_backtrack)
             .field("root_cuts", &self.root_cuts)
@@ -525,6 +534,15 @@ pub struct MipSolution {
     pub sub_mip_fixed_share: f64,
     /// Nodes the sub-MIP searched.
     pub sub_mip_nodes: u64,
+    /// Sub-MIPs run, across every racer.
+    pub sub_mip_runs: u64,
+    /// Sub-MIPs whose neighbourhood held no point (RENS) or no better point (RINS).
+    pub sub_mip_empty: u64,
+    /// Sub-MIPs that found a point.
+    pub sub_mip_found: u64,
+    /// The fixing rate the busiest racer's next sub-MIP would use
+    /// ([`MipOptions::sub_mip_adaptive`]); `0` when it never adapted.
+    pub sub_mip_rate: f64,
     /// Node LPs re-solved cold because their warm start failed numerically (a singular basis, or
     /// a point the final audit rejected) — [`driver::solve_node`]. Zero on a healthy solve.
     pub node_retries: u64,

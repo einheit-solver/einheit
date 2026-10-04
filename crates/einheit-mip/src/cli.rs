@@ -61,7 +61,7 @@
 //! ```
 //!
 //! Usage: `einheit-mip <instance.mps|instance.lp> [--time-limit SECS] [--node-limit N]
-//! [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--fix-propagate on|off] [--sub-mip on|off] [--fixprop-flips N] [--fixprop-backtrack on|off] [--root-cuts [on|off]] [--cut-aggregation on|off] [--cmir-f0-max F] [--node-handle on|off]
+//! [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--fix-propagate on|off] [--sub-mip on|off] [--sub-mip-rate fixed|adaptive] [--fixprop-flips N] [--fixprop-backtrack on|off] [--root-cuts [on|off]] [--cut-aggregation on|off] [--cmir-f0-max F] [--node-handle on|off]
 //! [--propagation on|off] [--reduced-cost-fixing on|off] [--restart on|off] [--restart-share F] [--heur-queue on|off]
 //! [--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet]
 //! [--sb-budget QUOT] [--sb-chain on|off] [--sb-parallel-root on|off] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] [--presolve on|off|default] [--parity on|off] [--probing on|off|race] [--probing-passes P] [--probing-side-passes S] [--probing-stall K]
@@ -122,6 +122,13 @@
 //!   over a neighbourhood of the root LP point ([`crate::submip`]): RINS around their incumbent
 //!   (Danna, Rothberg & Le Pape 2005), RENS when there is none (Berthold 2014). Default `off`.
 //!   `stats.sub_mip_*` report it.
+//! - `--sub-mip-rate fixed|adaptive`: how much of the model a sub-MIP's neighbourhood fixes.
+//!   `fixed` fixes at most the same share every time; `adaptive` lowers the share after a
+//!   neighbourhood that holds no point, and drops RENS's rounding box, and raises it after one
+//!   whose budget ran out without a point ([`crate::submip::FixingRate`], after Hendel 2022's
+//!   adaptive large neighbourhood search). It matters on the heuristics queue's worker, which runs
+//!   many. Default `fixed`. `stats.sub_mip_runs`, `stats.sub_mip_empty`, `stats.sub_mip_found` and
+//!   `stats.sub_mip_rate` report it.
 //! - `--fixprop-backtrack on|off`: a fix-and-propagate walk whose column contradicts at both
 //!   values backtracks to the latest fixing with a value untried, instead of ending. Default
 //!   `on` with presolve (ADR 0142, presolve runs by default with fix-and-propagate
@@ -284,7 +291,7 @@ fn mps_format_from_args(args: &[String]) -> Result<mps::MpsFormat, String> {
 /// matching this text, so it is a CONTRACT rather than decoration: it must keep naming the
 /// binary, `--time-limit` and `--mip-gap`. Change it and the harness's probe changes with it.
 pub const USAGE: &str = "usage: einheit-mip <instance.mps|instance.lp> [--mps-format free|fixed|auto] \
-[--time-limit SECS] [--node-limit N] [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--fix-propagate on|off] [--sub-mip on|off] [--fixprop-flips N] [--fixprop-backtrack on|off] \
+[--time-limit SECS] [--node-limit N] [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--fix-propagate on|off] [--sub-mip on|off] [--sub-mip-rate fixed|adaptive] [--fixprop-flips N] [--fixprop-backtrack on|off] \
 [--root-cuts [on|off]] [--root-cut-rounds N] [--root-cut-tailoff F] [--root-cut-pool-share S] \
 [--root-cut-effort LPS] [--root-cut-floor SECS] [--root-cut-time-share F] \
 [--cut-aggregation on|off] [--cmir-f0-max F] [--node-handle on|off] [--propagation on|off] [--reduced-cost-fixing on|off] [--restart on|off] [--restart-share F] [--heur-queue on|off] \
@@ -323,6 +330,7 @@ pub const VALUE_FLAGS: &[&str] = &[
     "--output",
     "--fix-propagate",
     "--sub-mip",
+    "--sub-mip-rate",
     "--fixprop-flips",
     "--fixprop-backtrack",
     "--presolve",
@@ -455,6 +463,20 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
                     "on" => true,
                     "off" => false,
                     _ => return Err(format!("bad --sub-mip {v:?} (expected on|off)")),
+                };
+            }
+            "--sub-mip-rate" => {
+                let v = it
+                    .next()
+                    .ok_or("--sub-mip-rate needs a value (fixed|adaptive)")?;
+                opts.sub_mip_adaptive = match v.as_str() {
+                    "fixed" => false,
+                    "adaptive" => true,
+                    _ => {
+                        return Err(format!(
+                            "bad --sub-mip-rate {v:?} (expected fixed|adaptive)"
+                        ));
+                    }
                 };
             }
             "--root-cuts" => {
@@ -807,6 +829,10 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
         println!("stats.sub_mip_stop={}", sol.sub_mip_stop);
         println!("stats.sub_mip_fixed_share={}", sol.sub_mip_fixed_share);
         println!("stats.sub_mip_nodes={}", sol.sub_mip_nodes);
+        println!("stats.sub_mip_runs={}", sol.sub_mip_runs);
+        println!("stats.sub_mip_empty={}", sol.sub_mip_empty);
+        println!("stats.sub_mip_found={}", sol.sub_mip_found);
+        println!("stats.sub_mip_rate={}", sol.sub_mip_rate);
         println!("stats.dual_bound={}", sol.dual_bound);
         println!("stats.heur_incumbents={}", sol.heur_incumbents);
         println!("stats.fp_pumps={}", sol.fp_pumps);

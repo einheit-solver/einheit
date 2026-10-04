@@ -22,7 +22,8 @@ use einheit_lp::{Lp, Sense};
 use crate::cuts::{self, Cut};
 use crate::propagate::RowView;
 
-/// The least share of the integer columns a neighbourhood must fix. Provisional, not fitted.
+/// The least share of the integer columns a neighbourhood's rule must fix, before the cap frees any
+/// ([`Neighbourhood::agreed_share`]). Provisional, not fitted.
 pub const MIN_FIXED_SHARE: f64 = 0.3;
 
 /// The most a neighbourhood may fix: above it, the fixed integer columns that share a row with a
@@ -42,6 +43,74 @@ pub const TIME_CAP: f64 = 10.0;
 
 /// The least budget, in seconds, worth starting a sub-MIP for.
 pub const MIN_TIME: f64 = 0.05;
+
+/// The most an adapted fixing rate fixes ([`FixingRate`]). Provisional, not fitted.
+pub const RATE_MAX: f64 = 0.9;
+
+/// The step an adapted fixing rate moves by after each sub-MIP ([`FixingRate`]). Provisional,
+/// not fitted.
+pub const RATE_STEP: f64 = 0.1;
+
+/// What one sub-MIP met in its neighbourhood, as [`FixingRate::record`] reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// The neighbourhood holds no point (RENS) or no better point (RINS): it was too narrow.
+    Empty,
+    /// The budget ran out with no point found: the neighbourhood was too wide to search.
+    BudgetOut,
+    /// A point was found.
+    Found,
+}
+
+/// The share of the integer columns a neighbourhood may fix, adapted from one sub-MIP to the
+/// next, as in adaptive large neighbourhood search (Hendel 2022): a neighbourhood that holds no
+/// point fixes too much, so the next fixes [`RATE_STEP`] less; one the budget ran out on without
+/// a point fixes too little, so the next fixes [`RATE_STEP`] more. It starts at
+/// [`MAX_FIXED_SHARE`], stays within [`MIN_FIXED_SHARE`] and [`RATE_MAX`], and stays where it is
+/// after a point.
+///
+/// RENS's box, the floor and ceiling of each fractional column, is part of what makes a
+/// neighbourhood narrow: once one neighbourhood has held no point, RENS no longer boxes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FixingRate {
+    cap: f64,
+    boxed: bool,
+}
+
+impl Default for FixingRate {
+    fn default() -> Self {
+        FixingRate {
+            cap: MAX_FIXED_SHARE,
+            boxed: true,
+        }
+    }
+}
+
+impl FixingRate {
+    /// The share of the integer columns the next neighbourhood may fix.
+    #[must_use]
+    pub fn cap(&self) -> f64 {
+        self.cap
+    }
+
+    /// Whether the next RENS neighbourhood boxes its fractional columns.
+    #[must_use]
+    pub fn boxed(&self) -> bool {
+        self.boxed
+    }
+
+    /// Adapt to what the last sub-MIP met.
+    pub fn record(&mut self, outcome: Outcome) {
+        match outcome {
+            Outcome::Empty => {
+                self.boxed = false;
+                self.cap = (self.cap - RATE_STEP).max(MIN_FIXED_SHARE);
+            }
+            Outcome::BudgetOut => self.cap = (self.cap + RATE_STEP).min(RATE_MAX),
+            Outcome::Found => {}
+        }
+    }
+}
 
 /// Which neighbourhood the sub-MIP searched.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -107,6 +176,10 @@ pub struct Neighbourhood {
     pub sub: Lp,
     /// Integer columns fixed.
     pub fixed: usize,
+    /// Integer columns the neighbourhood's rule fixed before any were freed to meet the cap: the
+    /// columns where the incumbent and the LP point agree (RINS), or where the LP point is
+    /// integral (RENS).
+    pub agreed: usize,
     /// Integer columns in the model.
     pub integers: usize,
 }
@@ -115,11 +188,22 @@ impl Neighbourhood {
     /// The share of the integer columns fixed.
     #[must_use]
     pub fn fixed_share(&self) -> f64 {
-        if self.integers == 0 {
-            0.0
-        } else {
-            self.fixed as f64 / self.integers as f64
-        }
+        share(self.fixed, self.integers)
+    }
+
+    /// The share of the integer columns the neighbourhood's rule fixed, before the cap freed any:
+    /// how far the LP point (RENS) or its agreement with the incumbent (RINS) pins the model.
+    #[must_use]
+    pub fn agreed_share(&self) -> f64 {
+        share(self.agreed, self.integers)
+    }
+}
+
+fn share(part: usize, whole: usize) -> f64 {
+    if whole == 0 {
+        0.0
+    } else {
+        part as f64 / whole as f64
     }
 }
 
@@ -136,6 +220,19 @@ pub fn rins(
     int_tol: f64,
     improve: f64,
 ) -> Neighbourhood {
+    rins_with(model, root_x, incumbent, int_tol, improve, MAX_FIXED_SHARE)
+}
+
+/// [`rins`], fixing at most the share `cap` of the integer columns.
+#[must_use]
+pub fn rins_with(
+    model: &Lp,
+    root_x: &[f64],
+    incumbent: &[f64],
+    int_tol: f64,
+    improve: f64,
+    cap: f64,
+) -> Neighbourhood {
     let mut sub = model.clone();
     let (mut fixed, mut integers) = (0usize, 0usize);
     for j in 0..model.num_cols() {
@@ -151,7 +248,8 @@ pub fn rins(
             fixed += 1;
         }
     }
-    widen(model, &mut sub, &mut fixed, integers);
+    let agreed = fixed;
+    widen(model, &mut sub, &mut fixed, integers, cap);
     // The improvement row, in the `≤` form `with_cuts` appends: `Σ c·x ≤ z − improve` when
     // minimising, `−Σ c·x ≤ −(z + improve)` when maximising, `z` the incumbent's objective
     // without the model's constant.
@@ -183,6 +281,7 @@ pub fn rins(
     Neighbourhood {
         sub,
         fixed,
+        agreed,
         integers,
     }
 }
@@ -192,6 +291,15 @@ pub fn rins(
 /// `model`'s bounds. Every rounding of the LP point lies in it.
 #[must_use]
 pub fn rens(model: &Lp, root_x: &[f64], int_tol: f64) -> Neighbourhood {
+    rens_with(model, root_x, int_tol, MAX_FIXED_SHARE, true)
+}
+
+/// [`rens`], fixing at most the share `cap` of the integer columns, and restricting the
+/// fractional columns to their floor and ceiling only when `boxed`. Unboxed, a fractional column
+/// keeps `model`'s bounds: on a general integer column the box can hold no point of the model even
+/// where the fixings leave room for one.
+#[must_use]
+pub fn rens_with(model: &Lp, root_x: &[f64], int_tol: f64, cap: f64, boxed: bool) -> Neighbourhood {
     let mut sub = model.clone();
     let (mut fixed, mut integers) = (0usize, 0usize);
     for (j, &v) in root_x.iter().enumerate().take(model.num_cols()) {
@@ -205,20 +313,22 @@ pub fn rens(model: &Lp, root_x: &[f64], int_tol: f64) -> Neighbourhood {
             sub.col_lower[j] = v;
             sub.col_upper[j] = v;
             fixed += 1;
-        } else {
+        } else if boxed {
             sub.col_lower[j] = v.floor().max(lo);
             sub.col_upper[j] = v.ceil().min(hi);
         }
     }
-    widen(model, &mut sub, &mut fixed, integers);
+    let agreed = fixed;
+    widen(model, &mut sub, &mut fixed, integers, cap);
     Neighbourhood {
         sub,
         fixed,
+        agreed,
         integers,
     }
 }
 
-/// Free fixed integer columns of `sub` until at most [`MAX_FIXED_SHARE`] of the `integers` are
+/// Free fixed integer columns of `sub` until at most the share `cap` of the `integers` are
 /// fixed: in rounds, every fixed integer column that shares a row with a reached column, in row
 /// order, back to `model`'s bounds. The free integer columns are reached at the start, and so is
 /// every continuous column of a row a reached column is in, one round later. Freeing grows the
@@ -226,8 +336,8 @@ pub fn rens(model: &Lp, root_x: &[f64], int_tol: f64) -> Neighbourhood {
 /// fractional (RENS), which is where a better or a first point has to differ from them. Passing
 /// through continuous columns lets it cross a network's flow rows, where integer columns share no
 /// row with each other.
-fn widen(model: &Lp, sub: &mut Lp, fixed: &mut usize, integers: usize) {
-    let target = (MAX_FIXED_SHARE * integers as f64).floor() as usize;
+fn widen(model: &Lp, sub: &mut Lp, fixed: &mut usize, integers: usize, cap: f64) {
+    let target = (cap * integers as f64).floor() as usize;
     if *fixed <= target {
         return;
     }
@@ -362,6 +472,71 @@ mod tests {
         assert_eq!((nb.sub.col_lower[1], nb.sub.col_upper[1]), (2.0, 3.0));
         assert_eq!((nb.sub.col_lower[2], nb.sub.col_upper[2]), (0.0, 9.0));
         assert_eq!(nb.sub.num_rows(), 1);
+    }
+
+    /// Unboxed, RENS fixes the integral values and leaves a fractional general integer column its
+    /// model bounds.
+    #[test]
+    fn unboxed_rens_leaves_the_fractional_columns_their_bounds() {
+        let mut b = LpBuilder::new();
+        let x = b.add_var("x", 1.0, 0.0, 9.0);
+        let y = b.add_var("y", 1.0, 0.0, 9.0);
+        b.add_constraint("r", &[(x, 1.0), (y, 1.0)], 1.0, f64::INFINITY);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Integer; 2];
+        let nb = rens_with(&lp, &[4.0, 2.4], 1e-6, MAX_FIXED_SHARE, false);
+        assert_eq!((nb.fixed, nb.agreed), (1, 1));
+        assert_eq!((nb.sub.col_lower[0], nb.sub.col_upper[0]), (4.0, 4.0));
+        assert_eq!((nb.sub.col_lower[1], nb.sub.col_upper[1]), (0.0, 9.0));
+    }
+
+    /// A lower cap frees more of the agreeing columns, and [`Neighbourhood::agreed_share`] keeps
+    /// what the rule fixed before any were freed.
+    #[test]
+    fn a_lower_cap_frees_more_and_keeps_the_agreed_share() {
+        let mut b = LpBuilder::new();
+        let x: Vec<_> = (0..10)
+            .map(|j| b.add_var(format!("x{j}"), 1.0, 0.0, 1.0))
+            .collect();
+        for j in 0..9 {
+            b.add_constraint(
+                format!("r{j}"),
+                &[(x[j], 1.0), (x[j + 1], 1.0)],
+                1.0,
+                f64::INFINITY,
+            );
+        }
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 10];
+        let mut root = vec![1.0; 10];
+        root[0] = 0.5;
+        let nb = rens_with(&lp, &root, 1e-6, 0.4, true);
+        assert_eq!((nb.fixed, nb.agreed, nb.integers), (4, 9, 10));
+        assert!((nb.agreed_share() - 0.9).abs() < 1e-12);
+    }
+
+    /// The rate steps down after a neighbourhood with no point, drops the box, and stops at the
+    /// least share; it steps up after a budget that ran out, up to its most; a point leaves it.
+    #[test]
+    fn the_fixing_rate_follows_what_the_sub_mip_met() {
+        let mut rate = FixingRate::default();
+        assert_eq!((rate.cap(), rate.boxed()), (MAX_FIXED_SHARE, true));
+        rate.record(Outcome::Found);
+        assert_eq!((rate.cap(), rate.boxed()), (MAX_FIXED_SHARE, true));
+        rate.record(Outcome::Empty);
+        assert!((rate.cap() - (MAX_FIXED_SHARE - RATE_STEP)).abs() < 1e-12);
+        assert!(!rate.boxed(), "an empty neighbourhood drops the box");
+        for _ in 0..20 {
+            rate.record(Outcome::Empty);
+        }
+        assert_eq!(rate.cap(), MIN_FIXED_SHARE);
+        rate.record(Outcome::BudgetOut);
+        assert!((rate.cap() - (MIN_FIXED_SHARE + RATE_STEP)).abs() < 1e-12);
+        for _ in 0..20 {
+            rate.record(Outcome::BudgetOut);
+        }
+        assert_eq!(rate.cap(), RATE_MAX);
+        assert!(!rate.boxed(), "the box stays dropped");
     }
 
     /// A neighbourhood fixing nearly everything is widened out from the free column through the
