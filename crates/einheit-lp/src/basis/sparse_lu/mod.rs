@@ -28,6 +28,11 @@ mod factorize;
 mod flat_csc;
 use factorize::InvertKernel;
 
+/// The `iter-profile` basis dump: `refactorize` writes the basis it is handed to a file when
+/// `EINHEIT_BASIS_DUMP` names a directory, for matched-basis replay of the factorization.
+#[cfg(feature = "iter-profile")]
+mod basis_dump;
+
 /// Forrest–Tomlin update + factor-structure rebuilds (`ft_update`, `build_transpose_adj`,
 /// `rebuild_u_col_adj`, the off-diagonal invariant), carved out of `SparseLu`
 /// The `FtEtaFile` type stays here (shared with the solves). Byte-identical move.
@@ -253,8 +258,8 @@ struct FlatRows {
     /// **Position sidecar** — the bump kernel's, enabled by [`enable_pos`](Self::enable_pos): for
     /// the entry at arena slot `t`, `pos[t]` is its index in its column's live mirror list
     /// (`ColMirror`, the factorize kernel's column→rows adjacency kept exact). Empty unless
-    /// enabled, parallel to `idx` while it is; only the kernel's in-place row rewrite
-    /// (`rewrite_row_live`) maintains it, so the solve-path mutators (`append_entry`,
+    /// enabled, parallel to `idx` while it is; only the kernel's tombstoned row update
+    /// (`rewrite_row_tomb`) maintains it, so the solve-path mutators (`append_entry`,
     /// `remove_entry`, `replace_row`) never touch it.
     pos: Vec<u32>,
     /// **Relocation growth factor** — how much capacity a row claims when it outgrows its slot.
@@ -390,7 +395,7 @@ impl FlatRows {
 
     /// Enable the position sidecar over the current arena — one zeroed slot per arena slot. The
     /// bump kernel fills it while it builds the live column mirror and keeps it current through
-    /// its in-place row rewrite (`rewrite_row_live`); nothing else writes it.
+    /// its tombstoned row update (`rewrite_row_tomb`); nothing else writes it.
     fn enable_pos(&mut self) {
         self.pos.clear();
         self.pos.resize(self.idx.len(), 0);

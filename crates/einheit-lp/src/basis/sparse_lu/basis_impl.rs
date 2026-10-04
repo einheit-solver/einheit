@@ -33,6 +33,9 @@ impl Basis for SparseLu {
     }
 
     fn refactorize(&mut self, cols: &dyn BasisColumns) -> bool {
+        // Measurement only: the matched-basis dump, armed by `EINHEIT_BASIS_DUMP`.
+        #[cfg(feature = "iter-profile")]
+        super::basis_dump::maybe_dump(cols);
         // a rebuild the driver asked for on drift is answered by this one.
         self.drift_rebuild.set(false);
         // exact-retry: factor with the configured Markowitz search; if a **capped** search reports
