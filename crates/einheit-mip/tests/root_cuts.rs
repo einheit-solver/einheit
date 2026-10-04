@@ -319,10 +319,11 @@ fn the_cmir_f0_limit_reaches_the_root_loop() {
         racers: 1,
         root_cuts: true,
         cmir_f0_max,
-        // Propagation and presolve would round the row to the bound `x ≤ 3` before the root LP,
-        // and the test reads what the cut loop does with `f0 = 0.995`.
+        // Propagation, presolve and probing would round the row to the bound `x ≤ 3` before the
+        // root LP, and the test reads what the cut loop does with `f0 = 0.995`.
         propagation: false,
         presolve: false,
+        probing_race: false,
         ..MipOptions::default()
     };
     let shipped = solve_mip(&lp, &opts(0.99));

@@ -211,16 +211,17 @@
 //!   finds `0 ≡ 1` or proves nothing. Default `on`; `off` skips it. `stats.parity`
 //!   reports `off`, `none`, `consistent`, `budget` or `infeasible`, and `stats.parity_rows`,
 //!   `stats.parity_cols` and `stats.parity_rank` the system it built.
-//! - `--probing on|off`: before the search, probe every binary ([`crate::probing`]): fix it to 0
-//!   and to 1 in turn, propagate the rows from each, fix a binary whose one side is impossible, and
-//!   keep the union of both sides' bounds on every other column. The search starts from those
-//!   bounds; incumbents are verified on the model as given. Default `off` until the MILP gate
-//!   decides. `stats.probing_probed`, `stats.probing_fixed`, `stats.probing_tightened`,
-//!   `stats.probing_budget_spent` and `stats.probing_secs` (its wall time) report it.
+//! - `--probing on|off|race`: `on` probes every binary before the search ([`crate::probing`]):
+//!   fix it to 0 and to 1 in turn, propagate the rows from each, fix a binary whose one side is
+//!   impossible, and keep the union of both sides' bounds on every other column. The search starts
+//!   from those bounds; incumbents are verified on the model as given. `stats.probing_probed`,
+//!   `stats.probing_fixed`, `stats.probing_tightened`, `stats.probing_budget_spent` and
+//!   `stats.probing_secs` (its wall time) report it.
 //!   `race` probes every binary on a racer of its own while the lead solves the root, instead of
 //!   before the search: the lead restarts on what it finds when it fixes enough columns, makes it
 //!   global otherwise, and ends the search when it proves the model infeasible. Probing stops
-//!   when the search ends first (`stats.probing_stopped`). Default `off`.
+//!   when the search ends first (`stats.probing_stopped`). Default `race` (ADR 0150, probing
+//!   races the root by default); `off` turns probing off.
 //! - `--probing-passes P`, `--probing-side-passes S`, `--probing-stall K`: probing's work budget —
 //!   the passes over the model's nonzeros all probes and one side may spend, and the probes in a
 //!   row that may find nothing before it stops (`0`, the default, never stops on that). The

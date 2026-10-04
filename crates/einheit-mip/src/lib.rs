@@ -303,7 +303,8 @@ pub struct MipOptions {
     /// them; other bounds become global bounds every node applies; a proof of infeasibility ends
     /// the search. Probing stops when the search ends first, so it costs a search that does not
     /// need it one racer while it runs. With one racer it probes before the search, as
-    /// [`probing`](Self::probing) does. Default **off** until the MILP gate decides.
+    /// [`probing`](Self::probing) does. Default **on** (ADR 0150, probing races the root by
+    /// default); `false` searches without probing unless [`probing`](Self::probing) is on.
     pub probing_race: bool,
     /// **The heuristics queue**: costly primal heuristics stop blocking the race. Each heuristic
     /// has a placement ([`plugin::Placement`]). The inline ones (fix-and-propagate, and plugin
@@ -379,7 +380,7 @@ impl Default for MipOptions {
             parity: true,
             probing: false,
             probing_budget: probing::ProbeBudget::default(),
-            probing_race: false,
+            probing_race: true,
             heur_queue: false,
             indicator_coupling: false,
             indicator_cuts: false,

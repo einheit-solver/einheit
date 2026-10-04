@@ -78,6 +78,8 @@ fn opts(racers: usize) -> MipOptions {
         presolve: false,
         // Root cuts off: the loop closes these roots before any branching, for the same reason.
         root_cuts: false,
+        // Probing off: it fixes these one-column models before any branching, for the same reason.
+        probing_race: false,
         ..MipOptions::default()
     }
 }
