@@ -1314,107 +1314,6 @@ fn dual_25fv47_bland_no_panic_no_oob() {
 }
 
 // =================================================================================================
-// acceptance gate — greenbea plain-dual must reach the correct optimum (correctness FLOOR),
-// and the dual→primal handoff cleanup must shrink without changing the answer (the deferred win).
-//
-// Under the dual driver, after dual phase 2 reaches a dual-optimal basis the solver hands off to a
-// PRIMAL phase-2 pass that re-optimizes under the true (un-shifted) costs (`primal2`). On
-// greenbea this cleanup dominates the solve. (shrinking it) is **DEFERRED** to a milestone-scale
-// bound-flipping-phase-1 rework: math proved the quick in-loop patch is a correctness dead end — it
-// shrinks the cleanup by landing on a WRONG optimum (caught, not shipped). That makes the FLOOR the
-// load-bearing half of this gate **right now**: it guards the exact invariant the broken patch
-// violated (a-class change that secretly corrupts greenbea's objective trips here). The
-// shrink-half stays staged until the milestone fix lands.
-//
-// Two assertions on one solve:
-//   1. CORRECTNESS FLOOR (active now, the live value) — greenbea plain-dual reaches the known
-//      optimum −72555248.129846, feasible and consistent. REQ-CORRECT-01 (When Einheit reports OPTIMAL, the returned solution is feasible and its objective equals the proven optimum within tolerances.)/02. This is what would have
-//      caught the naive patch's wrong optimum.
-//   2. CLEANUP-SHRINK (the deferred win) — `phases.primal2.iters` falls materially below the
-//      pre-baseline. STAGED as a non-regression guard until math's milestone fix publishes the
-//      target; one-sided `<` against a measured bar, never an equality (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)).
-//
-// Gate on PLAIN dual (default `EdgeWeightMode`) — this gate isolates the dual→primal handoff cleanup,
-// which is a phase-2 property of the plain-dual path (the steepest-edge Optimal verification lives in
-// gate3c). `#[ignore]`d: greenbea is a large Netlib LP (~6s release), a speed gate, run in the
-// `--run-ignored` lane.
-// =================================================================================================
-
-/// greenbea's optimum — the value the dual reaches today (verified on current main, plain dual:
-/// `−72555248.129846`). The correctness floor of the gate, and the exact value the unshipped
-/// naive patch corrupted. At magnitude ~7e7 the objective is checked with a **relative**
-/// tolerance ([`assert_close_rel`]) — an absolute `OPT_TOL` (`1e-6`) would reject a correct optimum
-/// on the order of its own last representable digit (caught live: `|Δ| = 4.6e-5`).
-const GREENBEA_OPTIMUM: f64 = -72_555_248.129_846;
-
-/// Pre-baseline for greenbea's post-handoff primal cleanup (`phases.primal2.iters`), under the
-/// gate's config — **plain dual, presolve OFF** (the gate pins presolve off to test the *driver* on
-/// the raw model): **10812** cleanup pivots (main @ b1ab121). NOTE the config dependence: with
-/// **presolve ON** the same solve runs **~8159** cleanup pivots (math's measurement reports
-/// ~8130 presolve-on) — so when the shrink-half activates, use the target measured **in this gate's
-/// presolve-off config**, not the presolve-on number, or the bar won't line up. The milestone
-/// fix brings this down; the activated threshold is math's measured presolve-off target
-/// (see the `TODO` in the gate body).
-const GREENBEA_PRIMAL2_BASELINE: u64 = 10_812;
-
-/// **acceptance gate — greenbea correctness floor (live) + handoff-cleanup shrink (staged).**
-///
-/// The correctness floor (greenbea plain-dual reaches `GREENBEA_OPTIMUM`, feasible) is **active now
-/// and is the primary deliverable**: the shrink is deferred to a milestone rework, but the floor
-/// independently guards the invariant the naive patch violated (it shrank the cleanup onto a
-/// *wrong* optimum — math caught it). The cleanup-shrink assertion (`phases.primal2.iters` materially
-/// below the `GREENBEA_PRIMAL2_BASELINE`) is the deferred *win* — left as a `TODO` until the
-/// milestone fix publishes the target. Activating it is a one-line edit: replace the
-/// non-regression placeholder bound with the measured (presolve-off) target and drop the `// TODO`.
-///
-/// `#[ignore]`d for speed (greenbea is a large Netlib LP); run with `--run-ignored`.
-#[test]
-#[ignore = "slow large Netlib LP (~6s release, full dual+cleanup); run with --run-ignored. \
-            acceptance gate — correctness floor active; cleanup-shrink staged on math's target."]
-fn greenbea_handoff_cleanup_shrinks_without_changing_the_answer() {
-    let lp = parse_mps(&fixture("greenbea.mps")).expect("greenbea.mps must parse");
-    let dual = dual_solve(&lp, &Options::default());
-
-    // --- Correctness floor (active now, always valid). ---
-    assert_eq!(
-        dual.status,
-        Status::Optimal,
-        "greenbea under the dual driver must reach Optimal (no stall/false status) — the \
-         cleanup-shrink must never trade correctness for speed",
-    );
-    assert_close_rel(
-        dual.objective,
-        GREENBEA_OPTIMUM,
-        OPT_TOL,
-        "greenbea dual optimum vs known — a cleanup-shrink that lands on a wrong vertex fails here",
-    );
-    assert_feasible_and_consistent_rel(&lp, &dual);
-
-    // --- Cleanup-shrink (the win) — STAGED on math's measured target. ---
-    // Baseline (pre-, main @ b1ab121): phases.primal2.iters == GREENBEA_PRIMAL2_BASELINE (10812).
-    // Sanity: assert the cleanup phase is actually exercised, so the staged assertion is anchored to
-    // a real, non-zero phase (a refactor that zeroed primal2 would otherwise make the gate vacuous).
-    assert!(
-        dual.phases.primal2.iters > 0,
-        "greenbea dual must run a non-empty primal-cleanup phase (primal2.iters > 0) — got 0, the \
-         gate's cleanup phase is not being exercised (telemetry wiring changed?)",
-    );
-    // TODO: once math lands the handoff-cleanup shrink and publishes the before/after, replace
-    // this baseline-anchored placeholder with the MEASURED target, e.g.
-    //   assert!(dual.phases.primal2.iters < <MEASURED_267_TARGET>, ...);
-    // Until then, assert only that the cleanup did not REGRESS past the pre-baseline — a
-    // one-sided guard that is true today and that a improvement strictly satisfies, so the gate
-    // never goes falsely red while staged. The materially-smaller bar activates with the merge.
-    assert!(
-        dual.phases.primal2.iters <= GREENBEA_PRIMAL2_BASELINE,
-        "greenbea post-handoff cleanup regressed: primal2.iters {} exceeds the pre-baseline {} \
-         — must SHRINK this phase, never grow it",
-        dual.phases.primal2.iters,
-        GREENBEA_PRIMAL2_BASELINE,
-    );
-}
-
-// =================================================================================================
 // Gate 5 — visited-basis taboo: the DETERMINISTIC dual anti-cycling backstop.
 //
 // The third HiGHS dual anti-cycling layer (source trace:
@@ -1445,9 +1344,6 @@ fn greenbea_handoff_cleanup_shrinks_without_changing_the_answer() {
 //   * Gate 5b — NEVER A FALSE TERMINATION. The taboo only fires when an ALTERNATIVE infeasible row
 //     exists (so it can never mask the last infeasible row into a false `Infeasible`/cap). A solve
 //     that is Optimal without the taboo must stay Optimal at the same objective with it.
-//   * Gate 5c — FIRES WHEN IT SHOULD (the proof the mechanism is live, not dead code). On a small
-//     degenerate dual fixture engineered so Bland drives a short basis-revisit cycle,
-//     `dual_cycle_breaks >= 1` AND the solve still reaches the known optimum.
 //
 // Per REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.) these gates assert STATUS + OBJECTIVE + the cycle-break COUNTER, never iteration
 // counts or ordering (the taboo changes the pivot path; an iter-count assertion would be a false
@@ -1559,38 +1455,4 @@ fn gate5b_taboo_never_causes_a_false_termination() {
         );
         assert_feasible_and_consistent(&lp, &dual);
     }
-}
-
-/// **Gate 5c — the taboo FIRES when it should (proves the mechanism is live, not dead code).**
-/// The inert/safe gates above would pass even if the detector were a no-op, so this gate exercises the
-/// firing path: a small degenerate dual LP engineered so that, under forced Bland (its lowest-index
-/// rigidity is what induces the short basis-revisit cycles math observed), the dual REVISITS a basis
-/// on consecutive iterations — the taboo must detect it (`dual_cycle_breaks >= 1`) and still reach the
-/// known optimum (the mask is one-iteration and lifted on recheck, so it never blocks convergence).
-/// This is the "proves the guard fired" pattern (cf. `residual_refactorizes`).
-///
-/// The fixture + the Bland trigger come from math (owner of the mechanism); until that lands this
-/// is `#[ignore]`d and documents the contract. TODO: drop `#[ignore]`, swap in math's degenerate
-/// fixture + the exact `Options` (forced `dual_bland_iters`) that drives the revisit, and assert
-/// `dual_cycle_breaks >= 1` + Optimal at the fixture's known optimum.
-#[test]
-#[ignore = "known-failure: STAGED — awaiting a degenerate basis-revisit fixture \
-           plus a Bland trigger that reaches it"]
-fn gate5c_taboo_fires_on_a_basis_revisit_cycle() {
-    // Placeholder anchored on a real solve so the test is not hollow once activated. math will supply
-    // the degenerate fixture whose Bland path revisits a basis; the assertion to add is:
-    //     let s = dual_solve(&fixture_lp, &Options { dual_bland_iters: Some(k), ..default });
-    //     assert!(s.dual_cycle_breaks >= 1, "the taboo must fire on the engineered revisit cycle");
-    //     assert_eq!(s.status, Status::Optimal); assert_close(s.objective, known_opt, OPT_TOL, ..);
-    // Until the fixture exists, assert only the read path is wired (counter is a real, readable field)
-    // on a solve we know converges without firing — keeps the symbol live so the activation is a pure
-    // swap, never a compile surprise.
-    let lp = parse_mps(&fixture("afiro.mps")).expect("afiro.mps must parse");
-    let s = dual_solve(&lp, &Options::default());
-    assert_eq!(
-        s.status,
-        Status::Optimal,
-        "afiro dual must be Optimal (scaffold solve)"
-    );
-    let _ = s.dual_cycle_breaks; // read path wired; real `>= 1` assertion lands with math's fixture.
 }

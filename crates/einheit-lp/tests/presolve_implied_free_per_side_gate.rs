@@ -18,10 +18,6 @@
 //! * **Non-vacuity** — on a fixture the two-sided carry leaves untouched (the fixture asserts it
 //!   does), the per-side form substitutes the singleton, drops its row, fixes the emptied column,
 //!   and reports `per_side_pivots > 0`; the carry reports `0`.
-//! * **Default pinning** — `default()` stays two-sided; `shipped()` carries the per-side form and
-//!   `shipped().implied_free_per_side(false)` (`lp.simplex.presolve.implied_free_two_sided`) is the
-//!   pre-flip carry; the fixture distinguishes the two, so an ABBA's A arm cannot silently become
-//!   the lever.
 
 use einheit_lp::presolve::{DefaultPresolve, ImpliedLayer, PresolveStatus, Presolver};
 use einheit_lp::simplex::{Options, PresolveMode, solve};
@@ -238,35 +234,6 @@ fn the_empty_column_rule_respects_the_favoured_bound() {
         Status::Unbounded,
         "the simplex, not presolve, gives the unbounded verdict"
     );
-}
-
-/// **Default pinning.** `default()` stays the two-sided carry (explicit `false` is byte-identical
-/// to it); `shipped()` carries the per-side form — explicit `true` is byte-identical to
-/// `shipped()`, and `shipped().implied_free_per_side(false)` (the CLI's
-/// `lp.simplex.presolve.implied_free_two_sided`) is the pre-flip carry, which the fixture distinguishes.
-#[test]
-fn flag_off_is_the_carry() {
-    let lp = one_sided_lp(Sense::Minimize);
-    assert_eq!(
-        shape(&DefaultPresolve::default(), &lp),
-        shape(
-            &DefaultPresolve::default().implied_free_per_side(false),
-            &lp
-        ),
-        "explicit false must be byte-identical to the default"
-    );
-    assert_eq!(
-        shape(&carry_base(), &lp),
-        shape(&carry_base().implied_free_per_side(true), &lp),
-        "shipped() with explicit true must be byte-identical to shipped()"
-    );
-    let (shipped_shape, shipped_fired) = shape(&carry_base(), &lp);
-    let (carry_shape, carry_fired) = shape(&carry_base().implied_free_per_side(false), &lp);
-    assert_ne!(
-        shipped_shape, carry_shape,
-        "the flip's non-vacuity pin: the pre-flip carry must differ from shipped() here"
-    );
-    assert_eq!((shipped_fired, carry_fired), (1, 0));
 }
 
 fn maros_r7() -> Lp {

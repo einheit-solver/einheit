@@ -21,12 +21,9 @@
 //!   `#[ignore]`d hard tier (greenbea/25fv47) for the nightly.
 //! * **Non-vacuity** — the guard-only counter [`Solution::packed_updates`] (`on > 0 && off ==
 //!   0`), proving the Options→basis routing genuinely engaged.
-//! * **Default pin** — the no-flag default is the packed scheme —
-//!   ADR 0074 (the packed FT-update scheme is the shipped default) —
-//!   bit-identical to an explicit `packed` arm and firing;
-//!   `ft_scheme_packed: false` (`lp.simplex.factorization.update_scheme = "carry"`) is the off-switch and reaches the carry;
-//!   an unknown scheme name fails loudly; an explicit `append` keeps precedence over the
-//!   packed default.
+//! * **Selector** — `ft_scheme_packed: false` (`lp.simplex.factorization.update_scheme = "carry"`)
+//!   is the off-switch and reaches the carry; an unknown scheme name fails loudly; an explicit
+//!   `append` keeps precedence over `packed`.
 //!
 //! Wall says nothing here — the matched-basis probe and the Tempo ship-gate live in the
 //! `packed-u-store-1957` experiment.
@@ -505,19 +502,11 @@ fn packed_reaches_same_optimum_on_the_fast_roster() {
     );
 }
 
-/// **Default pin.** The no-flag default is the packed scheme —
-/// ADR 0074 (the packed FT-update scheme is the shipped default) —
-/// bit-identical to an explicit `packed` arm and firing; `ft_scheme_packed: false` is the off-switch that reaches
-/// the carry (the A arm of any re-race); a raw `SparseLu` still constructs as the carry; the
-/// selector resolves `packed` and rejects an unknown name; an explicit `append` keeps precedence
-/// over the packed default.
+/// **The selector and the construction order.** The selector resolves `packed` and rejects an
+/// unknown name; an explicit `append` keeps precedence over `packed`; turning `packed` off reaches
+/// the carry (the A arm of any re-race).
 #[test]
-fn no_flag_default_is_packed_and_carry_is_the_off_switch() {
-    assert!(
-        Options::default().ft_scheme_packed,
-        "the packed scheme is the shipped default (ADR 0074 — the packed FT-update scheme is the shipped default)"
-    );
-    assert_eq!(SparseLu::new(4).ft_scheme_name(), "carry");
+fn the_scheme_selector_resolves_packed_and_append_keeps_precedence() {
     assert_eq!(
         SparseLu::new(4)
             .ft_scheme_by_name("packed")
@@ -549,28 +538,6 @@ fn no_flag_default_is_packed_and_carry_is_the_off_switch() {
         "carry",
         "the off-switch reaches the carry"
     );
-    // End-to-end: the no-flag default is bit-identical to the explicit packed arm and fires; the
-    // off-switch arm never fires — on a fixture where the default is measured nonzero, so the
-    // zero is evidence and not a vacuous pass.
-    let lp = parse_mps(&fixture("adlittle.mps")).expect("parse fixture");
-    let default_arm = solve(
-        &lp,
-        &Options {
-            presolve: PresolveMode::Off,
-            ..Options::default()
-        },
-    );
-    let explicit_packed = solve_arm(&lp, true);
-    assert_eq!(default_arm.status, explicit_packed.status);
-    assert_eq!(
-        default_arm.objective.to_bits(),
-        explicit_packed.objective.to_bits()
-    );
-    assert_eq!(default_arm.iters, explicit_packed.iters);
-    assert!(default_arm.packed_updates > 0, "the default must fire here");
-    let off = solve_arm(&lp, false);
-    assert_eq!(off.status, Status::Optimal);
-    assert_eq!(off.packed_updates, 0, "the off-switch must reach the carry");
 }
 
 /// **Hard tier** — the ill-conditioned heavies under long eta chains and mid-solve

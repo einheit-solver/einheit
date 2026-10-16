@@ -29,10 +29,6 @@
 //!   floor that runs on every CI push. (The lever rarely *fires* on these non-degenerate instances —
 //!   the non-vacuity proof that it actually overrode a pick lives in PE-4, at the degenerate tier where
 //!   the filter exists to fire.)
-//! * **PE-2 — the lever is default-off** ([`positive_edge_is_off_by_default`]): `Options::default()
-//!   .dual_positive_edge == false`. It is an opt-in degeneracy lever (it changes the pivot path and is
-//!   only a candidate win on the degenerate tier) — this catches a careless default flip, the same
-//!   protection the ROT-2 gate gives its lever.
 //! * **PE-3 — hard-tier roster** ([`carry_matches_primal_and_published_*`]): on the worst-conditioned
 //!   broad-9 Netlib instances (greenbea / 25fv47 / 80bau3b / degen3) the **carry** (dual + DSE) reaches
 //!   the **same objective** as the independent **primal** driver AND the **published high-precision
@@ -177,27 +173,6 @@ fn positive_edge_reaches_same_optimum_fast() {
             &format!("{name}: positive-edge ON objective vs the independent primal oracle"),
         );
     }
-}
-
-// =================================================================================================
-// PE-2 — the lever is now the COMPILED DEFAULT (promoted, was default-off pre-promotion).
-// =================================================================================================
-
-/// **PE-2 (inverted by the promotion).** `dual_positive_edge` is now **on** in `Options::default()`:
-/// the verified broad-9 wall win (0.855×) promoted positive-edge from an opt-in lever to the
-/// compiled carry. The contract is the mirror of what it was — this guards the carry from a *silent
-/// UN-arming*: if a careless edit flips the default back off (or the promotion is accidentally reverted),
-/// this fails loudly here, the same default-flip drift-trap discipline. (Pre-promotion this asserted
-/// the lever was OFF; post-promotion it asserts ON — flipped, not deleted, so the protection points at
-/// the new carry.) The choice stays pluggable (ADR 0002 (Pluggable strategies)): `solve_with*` / the CLI may still disable it
-/// explicitly (`dual_positive_edge: false`, or arm-but-observe-only via `psi ≥ 1` — see PE-2b).
-#[test]
-fn positive_edge_is_on_by_default() {
-    assert!(
-        Options::default().dual.positive_edge.enabled,
-        "dual positive-edge is the COMPILED CARRY since the promotion (verified 0.855× broad-9 \
-         wall win) — it must be ON by default; a silent un-arming (revert to false) must fail here"
-    );
 }
 
 // =================================================================================================

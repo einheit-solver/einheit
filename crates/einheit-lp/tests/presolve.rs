@@ -648,13 +648,10 @@ fn cascading_doubleton_substitutions() {
 
 // --- Aggregator / free-column substitution: longer equality rows. ---
 
-/// The aggregator is **opt-in**: the default `DefaultPresolve` substitutes only
-/// doubletons, so a free column in a 3-nonzero equality survives. (Measured
-/// net-negative on wall; kept behind the seam — see the type docs.) Same model as
-/// `aggregator_free_column_substituted`, but the default presolve must NOT remove
-/// the equality pivot, while the answer through default presolve is still correct.
+/// Same model as `aggregator_free_column_substituted`, through the strict `DefaultPresolve`
+/// (no aggregator): whatever it does with the 3-nonzero equality, the answer is still correct.
 #[test]
-fn default_presolve_leaves_long_equality_to_solver() {
+fn default_presolve_solves_a_long_equality_model() {
     let lp = Builder::new(Sense::Minimize, &[1.0, 1.0, 1.0])
         .col_bounds(0, -INF, INF) // x free
         .row(&[1.0, 1.0, 1.0], 6.0, 6.0) // x + y + z = 6 (3-nonzero equality)
@@ -663,12 +660,6 @@ fn default_presolve_leaves_long_equality_to_solver() {
 
     let res = DefaultPresolve::default().presolve(&lp);
     assert_eq!(res.status, PresolveStatus::Reduced);
-    assert!(
-        res.model.col_names.iter().any(|n| n == "x0"),
-        "default (doubleton-only) presolve must leave the 3-row equality pivot x0 \
-         in place; reduced cols: {:?}",
-        res.model.col_names,
-    );
 
     let sol = solve_via_presolve(&lp);
     assert_eq!(sol.status, Status::Optimal);

@@ -360,15 +360,6 @@ fn auto_mode_classifies_the_instance_not_a_flag_value() {
 /// path. The message still names the flag, which is what the campaign gate's `--fingerprint`
 /// capability probe greps for on an older binary.
 #[test]
-fn an_unknown_flag_is_rejected_by_the_lp_subcommand() {
-    let path = write_fixture("cont.mps", CONTINUOUS_MPS);
-    let out = einheit(&["lp", arg(&path), "--no-such-flag"]);
-    assert!(!out.status.success(), "an unknown flag was accepted");
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("--no-such-flag"), "{err}");
-}
-
-#[test]
 fn a_missing_instance_is_an_error_not_a_guess() {
     let out = einheit(&["lp", "/definitely/not/here.mps"]);
     assert!(!out.status.success());

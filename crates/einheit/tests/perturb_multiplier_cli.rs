@@ -95,17 +95,6 @@ fn the_multiplier_is_threaded_and_the_optimum_is_unchanged() {
         "a hundredfold perturbation must change the pivot path — the value did not reach the \
          perturbation"
     );
-
-    let (same, _, ok) = run_lp(
-        "25fv47.mps",
-        &["--set", "lp.simplex.method.dual.perturbation.multiplier=1"],
-    );
-    assert!(ok);
-    assert_eq!(
-        stat(&same, "iters"),
-        stat(&carry, "iters"),
-        "multiplier 1 IS the carry, pivot for pivot"
-    );
 }
 
 #[test]

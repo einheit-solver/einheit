@@ -1,5 +1,5 @@
-//! CLI gate for the instance-adaptive **FT-chain route** (`lp.simplex.adaptive.ft_chain`): default-off and
-//! silent, armed it records the class it chose and reaches the carry's optimum, an explicit
+//! CLI gate for the instance-adaptive **FT-chain route** (`lp.simplex.adaptive.ft_chain`): armed it
+//! records the class it chose and reaches the carry's optimum, an explicit
 //! `lp.simplex.adaptive.ft_chain = false` disarms it, and an explicit pin on either routed knob
 //! (`lp.simplex.factorization.refactor_clock`, `lp.simplex.factorization.update_scheme`) stands it down. Where the recorded class deviates from the
 //! carry, the counter that class names must move — a route is a firing canary only.
@@ -64,19 +64,6 @@ fn objective(stdout: &str) -> f64 {
         .trim()
         .parse()
         .expect("objective parses")
-}
-
-#[test]
-fn the_route_is_off_by_default_and_records_nothing() {
-    for fixture in POOL {
-        let (out, ok) = run_lp(fixture, &[]);
-        assert!(ok, "{fixture}: solve failed:\n{out}");
-        assert_eq!(
-            stat_opt(&out, ROUTE_KEY),
-            None,
-            "{fixture}: the FT-chain route is default-off and must leave no stats line"
-        );
-    }
 }
 
 #[test]

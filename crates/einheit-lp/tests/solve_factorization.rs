@@ -16,8 +16,10 @@
 //! * **Ill-conditioned coefficients** — bases whose entries span many orders of
 //!   magnitude, where threshold pivoting earns its keep; the optimum must still
 //!   be hit (Numerical stability — MIP solving is done in floating point, so "exact" really means "exact within tolerances"; getting the tolerances and the arithmetic order right is what keeps that honest.).
-//! * **Hard Netlib regression** — `25fv47` and `80bau3b` at their published
-//!   optima, the large LPs that motivate the LU (the dense `B⁻¹` is ~290× off,
+//! * **Hard Netlib regression** — `greenbea` at its published optimum (the false-`Unbounded`
+//!   eta-drift canary) and `25fv47` through both factorizations; the plain carry-vs-published
+//!   checks for `25fv47` / `80bau3b` live in `solve_known_optima.rs`. These are the large LPs
+//!   that motivate the LU (the dense `B⁻¹` is ~290× off,
 //!   `2026-06-28-lp-einheit-hard (the honest goal verdict on the `hard` Netlib tier: ~290× slower than HiGHS once the simplex does real work (dense `B⁻¹` + Dantzig), inverting the quick suite. Sizes the sparse-LU / Devex roadmap; seeds the hard-tier lp/regression-gate baseline.)`). These are slow in a debug
 //!   build, so they are `#[ignore]` and run explicitly
 //!   (`cargo nextest run -p einheit-lp --run-ignored all`) when validating the
@@ -38,7 +40,7 @@ use einheit_model::{Lp, Sense};
 
 const INF: f64 = f64::INFINITY;
 
-/// Tiny deterministic LCG (mirrors `solve_invariants.rs` / `basis_solve_property.rs`).
+/// Tiny deterministic LCG (mirrors `solve_invariants.rs`).
 struct Rng(u64);
 impl Rng {
     fn next_u64(&mut self) -> u64 {
@@ -271,36 +273,6 @@ fn ill_conditioned_small_pivot_reaches_hand_computed_optimum() {
 // A wrong value here is a *correctness* failure of the factorization, not a slow
 // result. Ignored by default because they are minutes-slow in a debug build with
 // the dense baseline; run with `--run-ignored all` to validate the LU.
-
-/// 25fv47 (Netlib, 822×1571) — published optimum 5501.8458883.
-#[test]
-#[ignore = "slow large Netlib LP; run with --run-ignored all to validate the factorization"]
-fn hard_25fv47_known_optimum() {
-    let lp = parse_mps(&fixture("25fv47.mps")).expect("25fv47.mps must parse");
-    let sol = solve(&lp, &Options::default());
-    assert_eq!(
-        sol.status,
-        Status::Optimal,
-        "25fv47 is feasible and bounded"
-    );
-    assert_close(sol.objective, 5_501.845_888_3, OPT_TOL, "25fv47 optimum");
-    assert_feasible_and_consistent(&lp, &sol);
-}
-
-/// 80bau3b (Netlib, 2263×9799) — published optimum 987224.19241.
-#[test]
-#[ignore = "slow large Netlib LP; run with --run-ignored all to validate the factorization"]
-fn hard_80bau3b_known_optimum() {
-    let lp = parse_mps(&fixture("80bau3b.mps")).expect("80bau3b.mps must parse");
-    let sol = solve(&lp, &Options::default());
-    assert_eq!(
-        sol.status,
-        Status::Optimal,
-        "80bau3b is feasible and bounded"
-    );
-    assert_close(sol.objective, 987_224.192_41, OPT_TOL, "80bau3b optimum");
-    assert_feasible_and_consistent(&lp, &sol);
-}
 
 /// greenbea (Netlib, 2393×5405) — published optimum −72555248.130. The dense
 /// `B⁻¹` baseline **timed out** on this instance (`> 120 s`,

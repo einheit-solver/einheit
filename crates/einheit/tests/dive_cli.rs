@@ -235,10 +235,10 @@ fn a_malformed_or_missing_dive_file_exits_non_zero() {
 }
 
 #[test]
-fn the_persistent_handle_is_the_default_and_replays_the_chain_without_a_factorize_per_node() {
-    // The dive replays through the persistent handle by default (the carry since 2026-09-02):
-    // every child is warm-started from the basis the handle already holds, so no re-solve
-    // factorizes at entry. `lp.simplex.warm_start.handle = false` is the stateless control. Same statuses and
+fn the_persistent_handle_replays_the_chain_without_a_factorize_per_node() {
+    // Through the persistent handle every child is warm-started from the basis the handle
+    // already holds, so no re-solve factorizes at entry. `lp.simplex.warm_start.handle = false`
+    // is the stateless control. Same statuses and
     // objectives on both, and the observable that separates them — the second node's
     // `refactorizes` — reads 0 on the handle against the stateless entry's one.
     let dive = write("chain-handle", "dive", DIVE);
@@ -252,7 +252,14 @@ fn the_persistent_handle_is_the_default_and_replays_the_chain_without_a_factoriz
         "lp.simplex.warm_start.handle=false",
     ]);
     assert!(ok, "stateless replay failed:\n{plain}\n{err}");
-    let (ok, warm, err) = run(&["--set", "lp.simplex.presolve.mode=off", "--dive", path]);
+    let (ok, warm, err) = run(&[
+        "--set",
+        "lp.simplex.presolve.mode=off",
+        "--dive",
+        path,
+        "--set",
+        "lp.simplex.warm_start.handle=true",
+    ]);
     assert!(ok, "handle replay failed:\n{warm}\n{err}");
 
     assert_eq!(value(&plain, "dive.reopt_handle").as_deref(), Some("0"));
@@ -293,15 +300,22 @@ fn the_persistent_handle_is_the_default_and_replays_the_chain_without_a_factoriz
 fn the_child_pricer_option_is_honoured_and_reported_per_node() {
     let dive = write("chain-pricer", "dive", DIVE);
     let path = dive.to_str().unwrap();
-    // The default is the field's rule (ADR 0093 (a warm child inherits its parent's steepest-edge weights)): every warm child on its parent's
-    // steepest-edge weights.
-    let (ok, inherit, err) = run(&["--set", "lp.simplex.presolve.mode=off", "--dive", path]);
+    // `inherit` (ADR 0093 (a warm child inherits its parent's steepest-edge weights)): every warm
+    // child on its parent's steepest-edge weights.
+    let (ok, inherit, err) = run(&[
+        "--set",
+        "lp.simplex.presolve.mode=off",
+        "--dive",
+        path,
+        "--set",
+        "lp.simplex.warm_start.edge_weight=inherit",
+    ]);
     assert!(ok, "replay failed:\n{inherit}\n{err}");
     assert_eq!(
         value(&inherit, "dive.node.1.pricer").as_deref(),
         Some("steepest")
     );
-    // `devex` is the off-switch: a fresh Devex framework on every child (ADR 0081 (a warm child re-solved on the handle prices on a fresh Devex framework)'s arm).
+    // `devex`: a fresh Devex framework on every child (ADR 0081 (a warm child re-solved on the handle prices on a fresh Devex framework)'s arm).
     let (ok, devex, err) = run(&[
         "--set",
         "lp.simplex.presolve.mode=off",

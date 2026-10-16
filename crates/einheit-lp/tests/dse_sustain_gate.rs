@@ -14,8 +14,6 @@
 //!
 //! ## What each gate proves
 //!
-//! * **SUS-1 — default-off** ([`sustain_is_off_by_default`]): `Options::default().dual_dse_sustain
-//!   == false`. Sustain is an opt-in challenger; the carry keeps the/schedule.
 //! * **SUS-2 — below-bar byte-identity** ([`sustain_below_bar_is_byte_identical`]): on small
 //!   instances (`m < 600`: afiro, adlittle) the armed flag must change **nothing** — identical
 //!   status, bit-identical objective, identical iteration count and recompute count. This is the
@@ -59,24 +57,6 @@ fn dual_dse(lp: &Lp, sustain: bool) -> Solution {
             ..Options::default()
         },
     )
-}
-
-// =================================================================================================
-// SUS-1 — default-off.
-// =================================================================================================
-
-/// **SUS-1 (updated by the promotion).** `dual_dse_sustain` is `true` in `Options::default()`:
-/// the verified Sprint ABBA (v2 bar-600, ON B/A 0.9202, all same-optimum, tester-certified) promoted the
-/// trusted-recurrence schedule to the compiled carry. The guard now pins the *intended* default
-/// loudly — a careless flip back to the recompute schedule fails here. The choice stays pluggable
-/// (`lp.simplex.method.dual.pricing.steepest.sustain = false` selects the pre-schedule).
-#[test]
-fn sustain_is_on_by_default() {
-    assert!(
-        Options::default().dual.dse.sustain,
-        "dual_dse_sustain is part of the compiled carry since the promotion — it must be ON \
-         by default (the verified Sprint ABBA win); the pre-schedule stays selectable"
-    );
 }
 
 // =================================================================================================

@@ -14,9 +14,6 @@
 //!   add net fill `+1 > cap 0`), the exemption is shown to actually admit it: `rows_after` strictly
 //!   drops. A vacuous fixture (doubleton admitted by the carry anyway) fails loudly the other way —
 //!   the carry arm asserts the doubleton *survives*.
-//! * **Default pinning (ADR 0047 (the doubleton exemption (HiGHS rule 9) is the shipped presolve default))** — `default()` stays strict; `shipped()` carries the exemption and
-//!   `shipped().doubleton_uncapped(false)` (`lp.simplex.presolve.doubleton_capped`) is the pre-flip carry;
-//!   the fixture distinguishes the two, so the ABBA's A arm cannot silently become the lever.
 
 use einheit_lp::presolve::{DefaultPresolve, PresolveStatus, Presolver};
 use einheit_lp::simplex::{Options, PresolveMode, solve};
@@ -159,35 +156,6 @@ fn exemption_admits_a_strict_rejected_doubleton_and_stays_same_optimum() {
     assert!(
         (exempt_opt - 4.0).abs() < OPT_TOL,
         "exempt optimum {exempt_opt} != 4"
-    );
-}
-
-/// **Default pinning (ADR 0047 (the doubleton exemption (HiGHS rule 9) is the shipped presolve default)).** `default()` stays the strict carry (explicit `false` is
-/// byte-identical to it); `shipped()` now carries the exemption — explicit `true` is byte-identical
-/// to `shipped()`, and `shipped().doubleton_uncapped(false)` (the CLI's `lp.simplex.presolve.doubleton_capped`)
-/// is the pre-flip carry, which the fixture distinguishes (the flip's non-vacuity pin).
-#[test]
-fn flag_off_is_the_carry() {
-    let lp = strict_rejected_doubleton_lp();
-    assert_eq!(
-        shape(&DefaultPresolve::default(), &lp),
-        shape(&DefaultPresolve::default().doubleton_uncapped(false), &lp),
-        "explicit false must be byte-identical to the default"
-    );
-    assert_eq!(
-        shape(&DefaultPresolve::shipped(), &lp),
-        shape(&DefaultPresolve::shipped().doubleton_uncapped(true), &lp),
-        "ADR 0047 (the doubleton exemption (HiGHS rule 9) is the shipped presolve default): shipped() with explicit true must be byte-identical to shipped()"
-    );
-    // ADR 0057 (The aggregator keep-gate retires; the Admit half was reverted same-day) retired the keep-gate from `shipped()`, and the UNGATED aggressive pass (fill
-    // cap 5) substitutes this fixture's doubleton in both arms — so the ADR 0047 (the doubleton exemption (HiGHS rule 9) is the shipped presolve default) non-vacuity
-    // contrast lives on the strict carry, where the cap is the only thing refusing the pivot.
-    let (uncapped_rows, _, _) = shape(&DefaultPresolve::default().doubleton_uncapped(true), &lp);
-    let (capped_rows, _, _) = shape(&DefaultPresolve::default(), &lp);
-    assert!(
-        uncapped_rows < capped_rows,
-        "ADR 0047 (the doubleton exemption (HiGHS rule 9) is the shipped presolve default) non-vacuity: the exemption must reach fewer rows than the capped strict carry \
-         on the fixture: {uncapped_rows} !< {capped_rows}"
     );
 }
 

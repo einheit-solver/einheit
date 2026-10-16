@@ -1,17 +1,16 @@
 //! Gate for the instance-adaptive **FT-chain route** — the refactor-clock × FT-update-scheme pair
 //! chosen per instance from the solve-time model dimensions.
 //!
-//! Four things must hold, and the first two are about the plumbing rather than the tree:
+//! Three things must hold, and the first two are about the plumbing rather than the tree:
 //!
 //! - **Same optimum.** Routing may change the path, never the answer. Over a probe pool and a
 //!   real Netlib model, the armed solve reaches the carry's optimum and records the route the pure
 //!   tree gives on the same features — the plumbing applies what the tree chose, nothing else.
 //! - **The carry class IS the shipped pair.** Where the router answers `Carry`, the solve runs the
 //!   compiled default's schedule exactly (same refactorize count, no append updates).
-//! - **Not constant.** A router that never deviates over the pool is vacuous.
-//! - **A deviation changes work.** Where the router leaves the carry, the counter that deviation
-//!   is supposed to move actually moves — `refactorizes` for the clock, `append_updates` for the
-//!   scheme. Recording a route proves the predictor ran; only the count proves the knob changed
+//! - **A deviation changes work.** A router that never deviates over the pool is vacuous; where
+//!   the router leaves the carry, the counter that deviation is supposed to move actually moves —
+//!   `refactorizes` for the clock, `append_updates` for the scheme. Recording a route proves the predictor ran; only the count proves the knob changed
 //!   work, the same non-vacuity rule the training labels are screened on.
 
 mod common;
@@ -111,11 +110,19 @@ fn armed() -> simplex::Options {
 #[test]
 fn same_optimum_with_the_router_armed_and_the_route_recorded() {
     for (name, lp) in probe_pool() {
-        let carry = solve(&lp, &simplex::Options::default());
+        // The unrouted solve is the oracle: disarmed explicitly, so it records no route whatever
+        // the compiled default of the unit.
+        let carry = solve(
+            &lp,
+            &simplex::Options {
+                adaptive_ft_chain: Some(false),
+                ..simplex::Options::default()
+            },
+        );
         assert_eq!(carry.status, Status::Optimal, "{name}: carry must solve");
         assert_eq!(
             carry.adaptive_ft_chain, None,
-            "{name}: the router is default-off; the carry must record no route"
+            "{name}: a disarmed router must record no route"
         );
 
         let predicted = solve(&lp, &armed());
@@ -160,20 +167,6 @@ fn the_carry_route_reproduces_the_compiled_default_exactly() {
 }
 
 #[test]
-fn the_router_is_not_constant_over_the_probe_pool() {
-    let routes: Vec<(String, FtChainRoute)> = probe_pool()
-        .iter()
-        .map(|(n, lp)| (n.clone(), ft_chain(&ModelDims::of(lp))))
-        .collect();
-    assert!(
-        routes.iter().any(|(_, r)| *r != FtChainRoute::Carry),
-        "every probe routed to the shipped pair ({routes:?}) — a router that never deviates is \
-         vacuous. Either the fit collapsed, or a re-fit moved the evidence boxes out from under \
-         the fixtures; re-mint them rather than relaxing this."
-    );
-}
-
-#[test]
 fn a_deviating_route_actually_changes_the_work_its_class_names() {
     let mut deviating = 0usize;
     let mut moved = 0usize;
@@ -202,7 +195,9 @@ fn a_deviating_route_actually_changes_the_work_its_class_names() {
     }
     assert!(
         deviating > 0,
-        "no probe deviates — see the_router_is_not_constant_over_the_probe_pool"
+        "no probe deviates — a router that never deviates is vacuous. Either the fit collapsed, \
+         or a re-fit moved the evidence boxes out from under the fixtures; re-mint them rather than \
+         relaxing this."
     );
     assert!(
         moved > 0,

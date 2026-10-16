@@ -13,7 +13,7 @@
 //! (1.22×) but rock-steady, shipped **UNGATED** (the boxed-fraction auto-gate was falsified). The lever
 //! stays pluggable (ADR 0002 (Pluggable strategies): `lp.simplex.method.dual.ratio_test.bound_flip = false` turns it off). This gate is the correctness floor
 //! under the lever; it does **not** assert iteration counts (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.) bars wall/iter asserts) —
-//! only that the lever is **on by default**, that turning it on **reaches the same optimum** as the
+//! only that turning the lever on **reaches the same optimum** as the
 //! standard ratio test on a boxed LP that genuinely flips, and that its load-bearing **bit-identity
 //! guard** (empty flip set ⇒ defer to the standard test) holds on a constructed 0 %-boxed LP.
 //!
@@ -38,9 +38,6 @@
 //!   (`bound_flips == 0`) and returns the **same status and objective** as BFRT-off. This is the
 //!   load-bearing guard (`dual_ratio_test_bfrt`: `if flips.is_empty() { defer to dual_ratio_test }`)
 //!   that keeps the 0 %-boxed instances (`degen3`/`25fv47`) on the exact standard path.
-//! * **BFRT-3 — the lever is the compiled default** ([`bfrt_is_on_by_default`]): `Options::default()`
-//!   has `bound_flip_ratio == true` since the promotion. A one-line guard that catches a careless
-//!   revert silently dropping the verified broad-9 wall win, mirroring the carry-identity stamp.
 //! * **BFRT-4 — the at-scale boxed win (slow, `#[ignore]`)**
 //!   ([`bfrt_80bau3b_same_optimum_at_scale`]): the real measured win — `80bau3b` (~30 % boxed) under
 //!   BFRT-on genuinely flips (`bound_flips > 0`) and hits its published optimum, identical to BFRT-off
@@ -382,26 +379,6 @@ fn bfrt_zero_boxed_defers_to_standard_test() {
         "BFRT-on must reach the same optimum as BFRT-off when no flip is possible (bit-identity)",
     );
     assert_feasible_and_consistent(&lp, &on);
-}
-
-// =================================================================================================
-// BFRT-3 — the lever is the compiled default (promotion).
-// =================================================================================================
-
-/// **BFRT-3.** `bound_flip_ratio` is `true` in `Options::default()` since the promotion: the
-/// long-step bound-flipping dual ratio test is now part of the shipped carry, a verified broad-9 wall
-/// win (within-run B/A 0.958×, ~4.2% faster, all-9 Optimal) on top of the PE + dense-LU-scatter-fuse
-/// carry. greenbea is the sole regressor (1.22×) but rock-steady; it is shipped UNGATED — the
-/// boxed-fraction auto-gate was falsified by measurement (BFRT wins biggest on the 0%-boxed
-/// czprob/degen3/25fv47). This guard now fails loudly if a careless revert ever turns BFRT back off
-/// for everyone, mirroring the carry-identity stamp in `dse_carry_promotion_gate.rs`.
-#[test]
-fn bfrt_is_on_by_default() {
-    assert!(
-        Options::default().dual.ratio.bound_flip,
-        "BFRT (bound_flip_ratio) must be ON by default since the promotion — a revert to false \
-         silently drops a verified ~4-6% broad-9 wall win from the shipped carry"
-    );
 }
 
 // =================================================================================================

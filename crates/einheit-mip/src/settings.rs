@@ -983,8 +983,8 @@ mod tests {
         )
         .unwrap();
         let d = Options::default();
-        assert_eq!(r.brancher.name(), "reliability");
-        assert_eq!((r.table.as_str(), r.sb_budget.as_str()), ("fleet", "off"));
+        assert_eq!(r.brancher.name(), DEFAULT_BRANCHING);
+        assert_eq!(r.sb_budget, "off", "no budget is set");
         assert_eq!(
             (opts.fix_propagate, opts.heur_fp, opts.dive, opts.sub_mip),
             (d.fix_propagate, d.heur_fp, d.dive, d.sub_mip)

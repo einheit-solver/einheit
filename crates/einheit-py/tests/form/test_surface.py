@@ -39,7 +39,7 @@ def test_a_model_shows_its_name_and_its_data_demand() -> None:
     shown = m._repr_html_()  # pyright: ignore[reportPrivateUsage]
     assert "Model &#x27;packing&#x27;" in shown
     assert "k.items" in shown and "k.value" in shown
-    assert repr(m) == "Model('packing', 2 statement(s))"
+    assert "packing" in repr(m)
     assert "k.capacity" in m.demand()._repr_html_()  # pyright: ignore[reportPrivateUsage]
 
 

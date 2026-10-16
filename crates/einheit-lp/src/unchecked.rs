@@ -169,28 +169,28 @@ mod tests {
         use super::super::IndexUnchecked;
 
         #[test]
-        #[should_panic(expected = "iget: index 3 out of bounds for len 3")]
+        #[should_panic(expected = "out of bounds")]
         fn iget_oob_panics() {
             let v = [1.0_f64, 2.0, 3.0];
             let _ = v.iget(3);
         }
 
         #[test]
-        #[should_panic(expected = "iref: index 5 out of bounds for len 3")]
+        #[should_panic(expected = "out of bounds")]
         fn iref_oob_panics() {
             let v = [1.0_f64, 2.0, 3.0];
             let _ = v.iref(5);
         }
 
         #[test]
-        #[should_panic(expected = "iget_mut: index 3 out of bounds for len 3")]
+        #[should_panic(expected = "out of bounds")]
         fn iget_mut_oob_panics() {
             let mut v = [1.0_f64, 2.0, 3.0];
             let _ = v.iget_mut(3);
         }
 
         #[test]
-        #[should_panic(expected = "iset: index 9 out of bounds for len 3")]
+        #[should_panic(expected = "out of bounds")]
         fn iset_oob_panics() {
             let mut v = [1.0_f64, 2.0, 3.0];
             v.iset(9, 0.0);

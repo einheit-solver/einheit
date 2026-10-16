@@ -121,56 +121,6 @@ fn maintained_sweep_is_bit_identical_under_dantzig() {
     assert!(fired > 0, "the Dantzig arm never ran the maintained sweep");
 }
 
-/// **Default pin + the off-switch + the route leaves the sweep alone.** `Options::chuzr_sweep`
-/// ships as [`ChuzrSweep::Maintained`] —
-/// ADR 0075 (the maintained-violation CHUZR sweep is the shipped default)
-/// — so a no-flag solve on a model the route declines (adlittle — small, dense) runs the
-/// maintained sweep, not the candidate set; `Gather` — `lp.simplex.method.dual.row_choice.sweep = "gather"` — is the
-/// off-switch that reaches the pre-flip carry and runs zero maintained scans; and the two are
-/// bit-identical with the slipstream route ARMED (the shipped configuration): naming the sweep
-/// shape does not disturb the route, and the route does not disturb the sweep.
-#[test]
-fn the_default_is_maintained_and_gather_is_the_off_switch() {
-    assert_eq!(
-        Options::default().chuzr_sweep,
-        ChuzrSweep::Maintained,
-        "ADR 0075 (the maintained-violation CHUZR sweep is the shipped default) — if this is Gather the promotion was reverted"
-    );
-    let lp = parse_mps(&fixture("adlittle.mps")).expect("parse fixture");
-    let default_arm = solve(
-        &lp,
-        &Options {
-            presolve: PresolveMode::Off,
-            ..Options::default()
-        },
-    );
-    assert!(
-        default_arm.chuzr_maintained_scans > 0,
-        "the no-flag binary must run the maintained sweep — the default did not take"
-    );
-    assert_eq!(
-        default_arm.chuzr_set_scans, 0,
-        "the shipped route must decline adlittle — it is small and dense"
-    );
-    let off_switch = solve(
-        &lp,
-        &Options {
-            presolve: PresolveMode::Off,
-            chuzr_sweep: ChuzrSweep::Gather,
-            ..Options::default()
-        },
-    );
-    assert_eq!(
-        off_switch.chuzr_maintained_scans, 0,
-        "`--set lp.simplex.method.dual.row_choice.sweep=gather` must reach the pre-flip carry"
-    );
-    assert_eq!(
-        off_switch.chuzr_set_scans, 0,
-        "naming the sweep shape pinned the route on"
-    );
-    assert_bit_identical("adlittle-off-switch", &default_arm, &off_switch);
-}
-
 /// **Hard tier** — long solves with refactorizes, phase-1 bound flips, DSE re-chooses, BFRT
 /// folds, and the debug differential after every scan. The taboo-rescan counter is *reported*,
 /// not pinned at zero, because greenbea is the DSE bogus-Farkas cell that taboos rows — where

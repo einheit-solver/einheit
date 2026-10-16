@@ -102,18 +102,21 @@ fn a_favoured_bound_that_is_infinite_still_reaches_the_optimum() {
     same_optimum(&favoured_bound_infinite(), "infinite favoured bound");
 }
 
+/// The other loop on the dual form, the dual simplex, reaches the same optimum on every dual
+/// column kind.
 #[test]
-fn the_dual_loop_stays_the_default() {
-    assert_eq!(Options::default().dualize_loop, DualizeLoop::Dual);
+fn the_dual_loop_reaches_the_shipped_optimum_with_every_dual_column_kind() {
     let lp = kinds();
     let a = solve(&lp, &shipped());
     let d = solve(
         &lp,
         &Options {
             dualize: true,
+            dualize_loop: DualizeLoop::Dual,
             ..shipped()
         },
     );
     assert_eq!(d.status, Status::Optimal);
+    assert!(d.dualized, "the solve says it ran on the dual form");
     assert!((a.objective - d.objective).abs() <= 1e-7 * (1.0 + a.objective.abs()));
 }

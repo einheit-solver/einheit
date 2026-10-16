@@ -66,11 +66,15 @@ fn cold_and_warm_compositions(opts: &Options) -> (String, String) {
     (cold.composition, warm.composition)
 }
 
-/// **The pin.** Under `Options::default()` the warm path runs the carry's screened ratio test —
-/// the same composition the cold solve reports.
+/// **The pin.** With the screen on (the carry since ADR 0039 (fixed nonbasics are refused dual ratio-test candidacy (the movability screen))) the warm path runs the screened
+/// ratio test — the same composition the cold solve reports. The screen is set explicitly so the
+/// arm keeps its meaning across a default flip.
 #[test]
-fn warm_start_runs_the_carry_ratio_test_under_default_options() {
-    let (cold, warm) = cold_and_warm_compositions(&Options::default());
+fn warm_start_runs_the_screened_ratio_test_when_the_screen_is_on() {
+    let mut opts = Options::default();
+    opts.dual.ratio.bound_flip = true;
+    opts.dual.ratio.movability_screen = true;
+    let (cold, warm) = cold_and_warm_compositions(&opts);
     assert!(
         cold.contains("DualBfrtScreenedRatio"),
         "the cold carry is the screened BFRT: {cold}"

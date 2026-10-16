@@ -12,9 +12,8 @@
 //!   need and the risky half of this rule.
 //! * **Non-vacuity** — on the crafted fixture the ON arm must merge strictly more columns than
 //!   the OFF arm (which provably merges none), observable via `merged_columns`.
-//! * **Default pinning (post-flip, ADR 0037 (the duplicate-column merge ships default-ON above a 1200-row floor))** — the no-flag `shipped()` config IS the merge-ON
-//!   arm above the `DUP_COLS_MIN_ROWS` floor, equals the OFF arm bit-for-bit below it (the floor
-//!   is load-bearing), and `dup_cols(false)` stays reachable as the A arm of history.
+//! * **The row floor** — `dup_cols_min_rows` keeps the rule off models below it: a floor above
+//!   the model's row count leaves the reduction bit-for-bit the OFF arm's, one at it merges.
 
 use einheit_lp::presolve::{DefaultPresolve, PresolveStatus, Presolver};
 use einheit_lp::simplex::{Options, PresolveMode};
@@ -195,37 +194,31 @@ fn dup_cols_reach_the_same_optimum_on_the_roster() {
     }
 }
 
-/// **Default pinning, post-flip (ADR 0037 (the duplicate-column merge ships default-ON above a 1200-row floor))** — the no-flag shipped config IS the merge-ON arm,
-/// and the `DUP_COLS_MIN_ROWS` floor is load-bearing on both sides of it:
-/// * on a SMALL model (this fixture, m = 3) the no-flag config must equal the OFF arm
-///   bit-for-bit — the floor keeps the rule away from the sub-10 ms solves whose node-leg loss
-///   it was set for;
-/// * with the floor pinned to 0 the same no-flag semantics merge (the rule is ON, not absent);
-/// * `dup_cols(false)` remains the reachable A arm of history (drift-trap escape hatch).
+/// **The row floor** (`dup_cols_min_rows`) keeps the rule away from small models — the sub-10 ms
+/// solves whose node-leg loss it was set for. A floor one row above the model leaves the reduction
+/// bit-for-bit the OFF arm's; a floor equal to the model's row count lets the rule merge.
 #[test]
-fn shipped_default_is_the_merge_on_arm_above_the_floor() {
+fn the_row_floor_keeps_the_merge_off_small_models() {
     let lp = duplicate_column_lp();
-    let noflag = DefaultPresolve::shipped().presolve(&lp);
+    let m = lp.num_rows();
     let off = DefaultPresolve::shipped().dup_cols(false).presolve(&lp);
+    let above = DefaultPresolve::shipped()
+        .dup_cols(true)
+        .dup_cols_min_rows(Some(m + 1))
+        .presolve(&lp);
     assert_eq!(
-        noflag.model.val, off.model.val,
-        "below the floor the no-flag config must be byte-identical to the OFF arm (ADR 0037 (the duplicate-column merge ships default-ON above a 1200-row floor)'s \
-         floor is load-bearing)"
+        above.model.val, off.model.val,
+        "a model below the floor must reduce exactly as the OFF arm does"
     );
-    let noflag_floor0 = DefaultPresolve::shipped()
-        .dup_cols_min_rows(Some(0))
+    assert_eq!(above.model.num_cols(), off.model.num_cols());
+    let at = DefaultPresolve::shipped()
+        .dup_cols(true)
+        .dup_cols_min_rows(Some(m))
         .presolve(&lp);
     assert!(
-        noflag_floor0.model.num_cols() < off.model.num_cols(),
-        "with the floor at 0 the no-flag shipped config must MERGE — the flip is real, the \
-         fixture is only below its floor"
-    );
-    let on_floor0 = DefaultPresolve::shipped()
-        .dup_cols(true)
-        .dup_cols_min_rows(Some(0))
-        .presolve(&lp);
-    assert_eq!(
-        noflag_floor0.model.val, on_floor0.model.val,
-        "no-flag must be byte-identical to the explicit ON arm at the same floor"
+        at.model.num_cols() < off.model.num_cols(),
+        "a model at the floor must merge its twins ({} cols, off {})",
+        at.model.num_cols(),
+        off.model.num_cols()
     );
 }

@@ -1,6 +1,5 @@
 //! **sustain size-gate override — correctness gate.** The `sustain_min_rows` Option seam
-//! (`lp.simplex.method.dual.pricing.steepest.sustain_min_rows = N`) overrides `DSE_SUSTAIN_MIN_ROWS` (600). Two arms: default pinning
-//! (`None` is the byte-identical carry) + non-vacuity (bar=0 activates sustain on a sub-600 solve —
+//! (`lp.simplex.method.dual.pricing.steepest.sustain_min_rows = N`) overrides `DSE_SUSTAIN_MIN_ROWS` (600). The arm: non-vacuity (bar=0 activates sustain on a sub-600 solve —
 //! the public `dse_recomputes` counter drops) + same-optimum. The lever's verdict is DEAD
 //! (`sustain-min-rows-1122`); the seam ships default-`None` as a constructible axis.
 
@@ -51,17 +50,6 @@ fn solve_at(lp: &Lp, bar: Option<usize>) -> einheit_lp::solution::Solution {
     };
     opts.dual.dse.sustain_min_rows = bar;
     solve(lp, &opts)
-}
-
-/// **Default pinning.** `None` and an explicit 600 are the byte-identical carry.
-#[test]
-fn explicit_default_bar_is_the_carry() {
-    let lp = band_lp(120);
-    let carry = solve_at(&lp, None);
-    let explicit = solve_at(&lp, Some(600));
-    assert_eq!(carry.iters, explicit.iters);
-    assert_eq!(carry.dse_recomputes, explicit.dse_recomputes);
-    assert_eq!(carry.objective.to_bits(), explicit.objective.to_bits());
 }
 
 /// **Non-vacuity + same-optimum.** bar=0 activates sustain on this sub-600 solve: the recompute

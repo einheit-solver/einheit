@@ -9,9 +9,8 @@
 //!
 //! What this gate is for. The route changes which answer path the solve takes and must not change
 //! the answer, so the spine is a same-optimum oracle plus a non-vacuity arm (→ `lever-gate`). On
-//! top of that it pins the three plumbing rules every instance-adaptive unit holds: the carry
-//! records no route at all, an explicit pin on the routed knob stands the route down, and the unit
-//! is off unless asked for.
+//! top of that it pins the plumbing rules every instance-adaptive unit holds: an explicit
+//! `false` disarms it, and an explicit pin on the routed knob stands the route down.
 //!
 //! The tree is **fitted** (2026-08-13, 623 labeled rows of 936, carry P/R 0.79/0.91), and the
 //! five-cell acceptance arm is the assertion that matters — the only check standing between the fit
@@ -112,35 +111,6 @@ const ROUTE_KEY: &str = "stats.adaptive.compound";
 // ---------------------------------------------------------------------------------------------
 // Plumbing — independent of which way the fitted tree routes.
 // ---------------------------------------------------------------------------------------------
-
-/// The unit is off unless asked for, and an unarmed solve records no route.
-///
-/// This is the arm that makes every OTHER measurement in the repo safe to keep: while
-/// `COMPOUND_DEFAULT` is `false`, a default binary must be untouched by this code, and "the route
-/// echo is absent" is the binary-level proof of it.
-#[test]
-fn the_route_is_off_by_default_and_records_nothing() {
-    route_is_off_by_default_over(POOL);
-}
-
-/// The same arm over the nightly pool (`qap10`); see [`POOL_NIGHTLY`].
-#[test]
-#[ignore = "slow: qap10's root LP is 40-90 s per arm optimized; the nightly --run-ignored lane"]
-fn the_route_is_off_by_default_and_records_nothing_on_qap10() {
-    route_is_off_by_default_over(POOL_NIGHTLY);
-}
-
-fn route_is_off_by_default_over(pool: &[&str]) {
-    for fixture in pool {
-        let (out, ok) = run_lp(fixture, &[]);
-        assert!(ok, "{fixture}: default solve failed:\n{out}");
-        assert_eq!(
-            stat_opt(&out, ROUTE_KEY),
-            None,
-            "{fixture}: an unarmed solve printed a route — the unit ran when it should not have"
-        );
-    }
-}
 
 /// Armed, the route is recorded on every model, and it reaches the carry's optimum.
 ///

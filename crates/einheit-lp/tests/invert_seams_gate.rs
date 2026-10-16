@@ -14,9 +14,6 @@
 //! bits, iteration counts, refactorize counts) against the seams-off path for each seam alone
 //! and both together, and that the seams engaged.
 //!
-//! * **ISG-1** ([`the_seams_are_on_by_default_and_the_off_path_never_runs_them`]): the seams
-//!   are the default (ADR 0096 (the inversion builds its working set in one pass and keeps it across inverts)) and the callback build, reached by the off switches, is
-//!   bit-identical and never runs them.
 //! * **ISG-2** ([`each_seam_is_bit_identical_to_the_carry`]): on every fixture each seam, and
 //!   both together, return the carry's bits; the single-pass build ran on every invert and the
 //!   persist seam reused its working set (a fixture with more than one refactorize).
@@ -25,7 +22,7 @@ mod common;
 
 use common::fixture;
 use einheit_lp::SparseLu;
-use einheit_lp::simplex::{Options, PresolveMode, solve, solve_with_basis};
+use einheit_lp::simplex::{Options, PresolveMode, solve_with_basis};
 use einheit_lp::solution::{Solution, Status};
 use einheit_model::Lp;
 use einheit_model::mps::parse_mps;
@@ -74,28 +71,6 @@ fn assert_bit_identical(name: &str, carry: &Solution, lever: &Solution) {
 
 fn load(name: &str) -> Lp {
     parse_mps(&fixture(name)).unwrap_or_else(|e| panic!("{name} must parse: {e:?}"))
-}
-
-/// **ISG-1.** Promoted 2026-09-14 (ADR 0096 (the inversion builds its working set in one pass and keeps it across inverts)): both seams are the DEFAULT — the library `solve`
-/// runs the single-pass build on every inversion — and the callback build with per-call
-/// allocation is what now needs the off switches; it is still reachable, still bit-identical,
-/// and never runs the seam.
-#[test]
-fn the_seams_are_on_by_default_and_the_off_path_never_runs_them() {
-    let lp = load("25fv47.mps");
-    let sol = solve(&lp, &base());
-    assert_eq!(sol.status, Status::Optimal);
-    assert_eq!(
-        sol.invert_single_pass_inverts, sol.refactorizes,
-        "the default path runs the single-pass build on every inversion (Tempo 0.9964, ADR 0096 (the inversion builds its working set in one pass and keeps it across inverts))"
-    );
-    assert!(sol.refactorizes >= 1);
-    let off = solve_arm(&lp, false, false);
-    assert_bit_identical("25fv47 (seams off)", &sol, &off);
-    assert_eq!(
-        off.invert_single_pass_inverts, 0,
-        "the callback build must never run the single-pass seam"
-    );
 }
 
 /// **ISG-2.** Each seam alone, and both together, are bit-identical to the carry on every

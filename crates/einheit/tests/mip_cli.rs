@@ -193,15 +193,17 @@ fn config_prints_the_mip_keys_commented() {
     let (stdout, _) = ok(&einheit(&["config"]));
     for line in [
         "# [mip]",
-        "# preview_notice = true",
         "# [mip.branching]",
-        "# use = \"reliability\"",
         "# [mip.cuts.separators]",
         "# [mip.heuristics]",
         "# [mip.lazy]",
     ] {
         assert!(stdout.lines().any(|l| l == line), "no `{line}`:\n{stdout}");
     }
+    assert!(
+        stdout.lines().any(|l| l.starts_with("# preview_notice = ")),
+        "no `preview_notice`:\n{stdout}"
+    );
     let tail = &stdout[stdout.find("# [mip]").unwrap()..];
     assert!(
         tail.lines().all(|l| l.is_empty() || l.starts_with('#')),

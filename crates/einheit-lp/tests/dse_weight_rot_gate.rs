@@ -20,7 +20,7 @@
 //! an **iteration-efficiency** lever, **not** bit-identical. The only correctness contract is the one
 //! that matters for any pricing change: it must reach the **same optimum**. This gate is the
 //! correctness floor under the lever; it does **not** assert iteration or wall counts
-//! (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.) bars those) — only that the lever is **off by default**, that turning it on
+//! (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.) bars those) — only that turning the lever on
 //! **reaches the same optimum** as DSE-without-the-guard (and as Dantzig and the primal), and — as a
 //! non-iter *observation* — that the guard **actually fires** (`dse_recomputes > 0`) on a rot-prone
 //! instance, so the same-optimum claim is not vacuously about a run where no recompute ever happened.
@@ -31,9 +31,6 @@
 //!   dual-feasible fixtures and the cold Netlib roots (afiro/adlittle), DSE + smart-refresh reaches
 //!   the same `Optimal` objective as DSE without it, as dual+Dantzig, and as the primal oracle; the
 //!   point is feasible. The cheap correctness floor that runs on every CI push.
-//! * **ROT-2 — the lever is default-off** ([`rot_smart_refresh_is_off_by_default`]):
-//!   `Options::default().dual_dse_smart_refresh == false`. The guard is an opt-in lever (it changes
-//!   the pivot path and is only a win on the storm instances) — this catches a careless default flip.
 //! * **ROT-3 — the guard fires + same optimum at scale (slow, `#[ignore]`)**
 //!   ([`rot_smart_refresh_fires_and_holds_optimum_at_scale`]): on greenbea (the re-choose-storm
 //!   instance the guard exists for), smart-refresh **actually recomputes** (`dse_recomputes > 0` — the
@@ -264,26 +261,6 @@ fn rot_smart_refresh_reaches_same_optimum_fast() {
         );
         assert_feasible_and_consistent(&lp, &on);
     }
-}
-
-// =================================================================================================
-// ROT-2 — the lever is now part of the compiled carry.
-// =================================================================================================
-
-/// **ROT-2 (updated by).** `dual_dse_smart_refresh` is now `true` in `Options::default()`: the
-/// user-approved promotion flipped the compiled default to the dual + DSE + bound-flip +
-/// cheaper-arm (the 2026-06-14-cheaper-dse-22-396 (cheaper- (DSE smart-refresh with the periodic floor raised 25→250, divisor 100→25): the FIRST verified lever to BEAT the carry. Single-binary within-run broad-9 ABBA r=4, all-9 Optimal both arms — B (DSE+cheaper-) is 0.918× the carry on wall (8.2% faster). degen3 0.58× (3.37→1.95s) + 25fv47 0.58× carry it past the honest greenbea 1.42× / scfxm2 1.33× losses. recomputes cheap (greenbea 376→72, 25fv47 125→39) and ≈ refactorize-tied. Moves our standing 7.34× → 6.64× HiGHS. Ships default-off opt-in; NOT yet the carry (greenbea regression is factor-2-critical — needs a robustness + presolve-on follow-up).) verified win, re-confirmed on the broad-9
-/// wall ABBA — within-run B/A 0.842× vs the Dantzig carry, all-9 Optimal). It is no longer opt-in.
-/// The guard still pins the *intended* default loudly: if a careless edit ever flips it back off (or
-/// the carry regresses to Dantzig), this fails — the same protection ROT-2 always gave, now pointed
-/// at the new carry. The choice stays pluggable (ADR 0002 (Pluggable strategies)): `solve_with*`/CLI select any other arm.
-#[test]
-fn rot_smart_refresh_is_on_by_default() {
-    assert!(
-        Options::default().dual.dse.smart_refresh,
-        "the DSE weight-rot guard (dual_dse_smart_refresh) is part of the compiled carry since \
-         — it must be ON by default (the dual+DSE+cheaper-arm, the verified broad-9 win)"
-    );
 }
 
 // =================================================================================================

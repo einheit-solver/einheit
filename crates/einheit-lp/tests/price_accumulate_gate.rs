@@ -9,9 +9,6 @@
 //! (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)). Every assertion here is observable: status, objective, feasibility, and the
 //! public `price_accumulate_projections` counter.
 //!
-//! * **PA-1 — the compiled default** ([`price_accumulate_default_is_pinned`]): ON since ADR 0055 (row-wise PRICE by plain accumulation, the column sweep only above 0.75)
-//!   (Cruise 0.9241); a flip back lands here deliberately, `lp.simplex.method.dual.price_accumulate = false` stays the
-//!   pre-flip carry.
 //! * **PA-2 — same optimum + fires** ([`price_accumulate_fires_and_reaches_same_optimum`]): on
 //!   25fv47 (whose ρ comes back dense — both the tracked and the untracked arm are exercised, and
 //!   the sweep above 0.75) and adlittle the lever forms projections (`price_accumulate_projections
@@ -51,17 +48,6 @@ fn gate(name: &str, band: FeasBand) {
         armed.price_accumulate_projections,
         carry.price_accumulate_projections,
         &format!("{name}: row-wise accumulate projections"),
-    );
-}
-
-/// **PA-1.** The shipped default is `true` (ADR 0055 (row-wise PRICE by plain accumulation, the column sweep only above 0.75) — Cruise 0.9241, Sprint 0.9456, 22/22 same
-/// optimum). A flip back lands here deliberately; `lp.simplex.method.dual.price_accumulate = false` is the pre-flip carry.
-#[test]
-fn price_accumulate_default_is_pinned() {
-    assert!(
-        Options::default().price_accumulate,
-        "price_accumulate is part of the compiled carry since ADR 0055 (row-wise PRICE by plain accumulation, the column sweep only above 0.75) — it must be ON by default \
-         (the verified Cruise ship-gate win); the rank-ordered arms stay selectable"
     );
 }
 

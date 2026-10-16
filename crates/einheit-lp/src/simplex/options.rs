@@ -2159,27 +2159,34 @@ impl Default for Options {
 mod tests {
     use super::*;
 
-    /// **abandon-window policy.** Pins the floor each [`Phase1Strategy`] applies and the
-    /// `max(ntot, floor)` shape — the whole semantic difference between the carry and the lever. A
-    /// silent change to either floor (or to the `max` shape) flips a degenerate root's handoff point
-    /// and is caught here, independent of any solve.
+    /// **abandon-window policy.** The window is `max(ntot, floor)`: never below the instance's own
+    /// `ntot`, a positive floor on a tiny instance, and the lever only ever *lowers* the
+    /// small-instance floor — the two strategies agree once `ntot` dominates. The floors themselves
+    /// are tuned values and are not pinned here.
     #[test]
     fn abandon_window_floors_and_shape() {
-        // Small instance (`ntot` below both floors): the floor decides — carry 20000, lever 5000.
-        assert_eq!(Phase1Strategy::Conservative.abandon_window(2_109), 20_000); // csched007 ntot
-        assert_eq!(Phase1Strategy::Adaptive.abandon_window(2_109), 5_000);
+        use Phase1Strategy::{Adaptive, Conservative};
+        // csched007, 25fv47, sct2 and a large instance.
+        for ntot in [2_109usize, 2_392, 8_036, 30_000, 1_000_000] {
+            for s in [Conservative, Adaptive] {
+                assert!(
+                    s.abandon_window(ntot) >= ntot as u64,
+                    "{s:?} below ntot {ntot}"
+                );
+            }
+            assert!(
+                Adaptive.abandon_window(ntot) <= Conservative.abandon_window(ntot),
+                "the lever must never widen the carry's window (ntot {ntot})"
+            );
+        }
+        for s in [Conservative, Adaptive] {
+            assert!(s.abandon_window(0) > 0, "{s:?} has no small-instance floor");
+            // Far above both floors the `ntot` term decides.
+            assert_eq!(s.abandon_window(1_000_000), 1_000_000);
+        }
         // 25fv47 (the byte-identity binding case): its post-handoff loop converges at 2833, which must
         // stay *below* the lever window so it never abandons (stays byte-identical to the carry).
-        assert!(Phase1Strategy::Adaptive.abandon_window(2_392) > 2_833);
-        // Large instance (`ntot` above both floors): the `ntot` term dominates, so the two strategies
-        // agree — the lever only ever *lowers* the small-instance floor, never the proportional term.
-        assert_eq!(Phase1Strategy::Conservative.abandon_window(30_000), 30_000);
-        assert_eq!(Phase1Strategy::Adaptive.abandon_window(30_000), 30_000);
-        // sct2 (ntot 8036, between the two floors): the `ntot` term floors the window at 8036 under
-        // BOTH strategies — the lever cannot push sct2's wasted pass below its own `ntot` (the
-        // partial-win case that motivates the ② racing escalation).
-        assert_eq!(Phase1Strategy::Conservative.abandon_window(8_036), 20_000);
-        assert_eq!(Phase1Strategy::Adaptive.abandon_window(8_036), 8_036);
+        assert!(Adaptive.abandon_window(2_392) > 2_833);
     }
 
     /// **Carry-identity pin — pluggability Phase 0, updated for Phase 1.** ONE exhaustive

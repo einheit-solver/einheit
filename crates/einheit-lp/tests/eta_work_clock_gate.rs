@@ -1,16 +1,18 @@
 //! The eta-walk work clock (`Options::eta_work_clock`, default off): a solve with the clock armed
 //! reaches the shipped optimum, the clock fires where a small `RHO` says the walk has outgrown the
-//! factor, never fires where a huge one says it has not, and the carry's default is untouched.
+//! factor, and never fires where a huge one says it has not.
 
 use einheit_lp::simplex::{Driver, Options, PresolveMode, solve};
 use einheit_lp::solution::Status;
 use einheit_model::LpBuilder;
 use einheit_model::{Lp, Sense};
 
+/// The reference arm: the shipped dual solve with the clock disarmed explicitly.
 fn shipped() -> Options {
     Options {
         driver: Driver::Dual,
         presolve: PresolveMode::Off,
+        eta_work_clock: None,
         ..Options::default()
     }
 }
@@ -79,7 +81,7 @@ fn same_optimum(lp: &Lp, rho: f64, what: &str) -> (u64, u64) {
     );
     assert_eq!(
         a.work_clock_refactorizes, 0,
-        "{what}: the carry's clock is disarmed"
+        "{what}: a disarmed clock never fires"
     );
     (b.work_clock_refactorizes, b.refactorizes)
 }
@@ -106,9 +108,4 @@ fn a_small_rho_fires_the_clock_on_a_long_staircase_at_the_shipped_optimum() {
 fn a_huge_rho_never_fires_and_the_chain_runs_to_the_guard() {
     let (trips, _) = same_optimum(&staircase(300), 1e12, "staircase");
     assert_eq!(trips, 0, "the clock fired at RHO 1e12");
-}
-
-#[test]
-fn the_carry_is_disarmed() {
-    assert!(Options::default().eta_work_clock.is_none());
 }

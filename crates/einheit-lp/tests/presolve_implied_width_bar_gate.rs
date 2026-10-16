@@ -14,8 +14,6 @@
 //! * **Non-vacuity** — on a fixture where propagation materializes a wide box, the reduced model's
 //!   column bound is **finite without** the bar and **infinite with** it (asserted directly on the
 //!   emitted `Lp`), and the boxed-column census drops on real greenbea.
-//! * **Default pinning** — bar-off is the carry: `shipped()` and `shipped().implied_width_bar(None)`
-//!   produce identical reduced shapes and bounds.
 
 use einheit_lp::presolve::{DefaultPresolve, ImpliedLayer, PresolveStatus, Presolver};
 use einheit_lp::simplex::{Options, PresolveMode, solve};
@@ -188,20 +186,6 @@ fn narrow_materialization_survives_the_bar() {
         "a narrow implied bound must materialize identically under the bar"
     );
     assert!(barred_model.col_upper[0].is_finite());
-}
-
-/// **Default pinning.** Bar-off IS the carry, on both the shipped and strict paths.
-#[test]
-fn bar_off_is_the_carry() {
-    let lp = wide_box_lp();
-    let a = reduced(&DefaultPresolve::shipped(), &lp);
-    let b = reduced(&DefaultPresolve::shipped().implied_width_bar(None), &lp);
-    assert_eq!(
-        (a.num_rows(), a.num_cols(), a.nnz()),
-        (b.num_rows(), b.num_cols(), b.nnz())
-    );
-    assert_eq!(a.col_lower, b.col_lower);
-    assert_eq!(a.col_upper, b.col_upper);
 }
 
 /// **greenbea at scale** (ignored lane): the boxed-column census collapses under the bar and the

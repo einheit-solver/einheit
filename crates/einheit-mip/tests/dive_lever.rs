@@ -48,11 +48,15 @@ fn cover() -> Lp {
 }
 
 #[test]
-fn dive_is_off_by_default() {
-    // The carry is untouched: default options never spend a dive LP solve.
+fn dive_off_spends_no_dive_solve() {
+    // Switched off, the dive never spends an LP solve.
     let sol = mip::solve(
         &knapsack(),
-        &mip::Options::default().with_brancher(mip::BranchingRule::most_fractional()),
+        &mip::Options {
+            dive: false,
+            ..mip::Options::default()
+        }
+        .with_brancher(mip::BranchingRule::most_fractional()),
     );
     assert_eq!(sol.dive_solves, 0);
     assert_eq!(sol.status, mip::Status::Optimal);

@@ -105,20 +105,6 @@ fn armed() -> simplex::Options {
 }
 
 #[test]
-fn the_router_is_not_constant_over_the_probe_pool() {
-    let routes: Vec<(String, RefactorClockRoute)> = probe_pool()
-        .iter()
-        .map(|(n, lp)| (n.clone(), refactor_clock(&ModelDims::of(lp))))
-        .collect();
-    assert!(
-        routes.iter().any(|(_, r)| *r != RefactorClockRoute::Carry),
-        "every probe routed to the shipped constant ({routes:?}) — a router that never deviates \
-         is vacuous. Either the fit collapsed, or a re-fit moved the evidence boxes out from under \
-         the fixtures; re-mint them rather than relaxing this."
-    );
-}
-
-#[test]
 fn a_deviating_route_actually_changes_the_refactorize_schedule() {
     // The non-vacuity arm proper, in the sharper form this knob demands. Over the pool there must
     // exist a probe where the router leaves the shipped constant AND the solver's own refactorize
@@ -142,7 +128,9 @@ fn a_deviating_route_actually_changes_the_refactorize_schedule() {
     }
     assert!(
         deviating > 0,
-        "no probe deviates — see the_router_is_not_constant_over_the_probe_pool"
+        "no probe deviates — a router that never deviates is vacuous. Either the fit collapsed, \
+         or a re-fit moved the evidence boxes out from under the fixtures; re-mint them rather than \
+         relaxing this."
     );
     assert!(
         count_moved > 0,
@@ -155,11 +143,19 @@ fn a_deviating_route_actually_changes_the_refactorize_schedule() {
 #[test]
 fn same_optimum_with_the_router_armed_and_the_route_recorded() {
     for (name, lp) in probe_pool() {
-        let carry = solve(&lp, &simplex::Options::default());
+        // The unrouted solve is the oracle: disarmed explicitly, so it records no route whatever
+        // the compiled default of the unit.
+        let carry = solve(
+            &lp,
+            &simplex::Options {
+                adaptive_refactor_clock: Some(false),
+                ..simplex::Options::default()
+            },
+        );
         assert_eq!(carry.status, Status::Optimal, "{name}: carry must solve");
         assert_eq!(
             carry.adaptive_refactor_clock, None,
-            "{name}: the router is default-off; the carry must record no route"
+            "{name}: a disarmed router must record no route"
         );
 
         let predicted = solve(&lp, &armed());

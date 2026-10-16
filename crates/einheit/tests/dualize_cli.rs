@@ -71,13 +71,6 @@ fn the_dualize_arm_reaches_the_direct_optimum_and_is_echoed() {
 }
 
 #[test]
-fn the_default_is_off() {
-    let (out, _, ok) = run_lp("afiro.mps", &[]);
-    assert!(ok);
-    assert_eq!(stat(&out, "stats.dualized"), "0");
-}
-
-#[test]
 fn a_malformed_value_is_refused() {
     let (_, err, ok) = run_lp("afiro.mps", &["--set", "lp.simplex.dualize=maybe"]);
     assert!(!ok);

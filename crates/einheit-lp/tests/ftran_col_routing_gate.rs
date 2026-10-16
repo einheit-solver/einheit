@@ -4,10 +4,8 @@
 //! result-density estimate (the same per-class density estimate HiGHS keeps — the τ-class estimator is never
 //! shared). The reachability solve reorders the triangular arithmetic, so the lever is a
 //! same-optimum path change (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)) — never byte-identity. Default **on** (ADR 0019 (the class-routed entering-column FTRAN is the default),
-//! promoted on the post-re-race): the no-flag carry is the class-routed arm, pinned
-//! bit-identical to explicit-on below; explicit-off is the A-arm of history, pinned dark by the
-//! counter (the default-flip drift trap). The wall verdict lives in the
-//! `ftran-class-routing-1144` experiment, never here.
+//! promoted on the post-re-race); explicit-off is the A-arm of history, pinned dark by the
+//! counter. The wall verdict lives in the `ftran-class-routing-1144` experiment, never here.
 
 mod common;
 
@@ -92,43 +90,6 @@ fn routing_fires_and_holds_the_optimum_on_a_banded_lp() {
         "class-routed entering-column FTRAN on band-200",
     );
     assert_same_optimum("band-200", &lp, &off, &on, FeasBand::Absolute);
-}
-
-/// **Default-pinning (ADR 0019 (the class-routed entering-column FTRAN is the default)).** The no-flag default must be the class-routed arm —
-/// bit-identical to an explicit `ftran_col_routing: true` and with the guard counter firing — so
-/// a silent re-default cannot make an ABBA's two arms the same lever (the default-flip drift
-/// trap). `lp.simplex.solves.ftran_col_routing = false` / an explicit `false` remains the A-arm of history, pinned
-/// dark by the counter.
-#[test]
-fn no_flag_default_is_the_class_routed_arm() {
-    assert!(
-        Options::default().ftran_col_routing,
-        "ADR 0019 (the class-routed entering-column FTRAN is the default): the class routing is the shipped default"
-    );
-    let lp = band_lp(120);
-    let default_arm = solve(
-        &lp,
-        &Options {
-            presolve: PresolveMode::Off,
-            ..Options::default()
-        },
-    );
-    let explicit_on = solve_arm(&lp, true);
-    assert_eq!(default_arm.status, explicit_on.status);
-    assert_eq!(
-        default_arm.objective.to_bits(),
-        explicit_on.objective.to_bits()
-    );
-    assert_eq!(default_arm.iters, explicit_on.iters);
-    assert!(
-        default_arm.col_ftran_sparse_routes > 0,
-        "the shipped default must actually route the col class on the band fixture"
-    );
-    let explicit_off = solve_arm(&lp, false);
-    assert_eq!(
-        explicit_off.col_ftran_sparse_routes, 0,
-        "the off arm (the A-arm of history) must never take the class-routed sparse path"
-    );
 }
 
 // --- basis-level router mechanics (the two-signal gate + the per-class split) -----------------

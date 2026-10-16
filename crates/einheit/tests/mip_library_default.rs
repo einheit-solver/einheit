@@ -95,7 +95,6 @@ fn the_library_default_walks_the_commands_tree() {
         sol.sb_probes,
         "strong-branching LPs"
     );
-    assert_eq!(value(&stdout, "stats.pseudocost_table"), "fleet");
     // Non-vacuity: the tree is more than its root, and the rule strong-branched in it, which the
     // most-fractional baseline never does.
     assert!(sol.nodes > 1, "the model closed at the root");

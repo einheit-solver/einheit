@@ -8,6 +8,7 @@ against the files the Python library traced before it moved).
 from __future__ import annotations
 
 import random
+from typing import cast
 
 import pytest
 
@@ -63,8 +64,8 @@ def test_the_sampler_is_the_cores_and_takes_its_options() -> None:
     a = FacilityLocation.sample(random.Random(3), facilities=3, customers=4)
     b = FacilityLocation.sample(random.Random(3), facilities=3, customers=4)
     assert a == b
-    assert a["facilities"] == ["f0", "f1", "f2"]
-    assert a["customers"] == ["c0", "c1", "c2", "c3"]
+    assert len(cast("list[str]", a["facilities"])) == 3
+    assert len(cast("list[str]", a["customers"])) == 4
     assert "capacity" in LotSizing.sample(random.Random(1), capacitated=True)
     assert "capacity" not in LotSizing.sample(random.Random(1))
     with pytest.raises(SchemaError, match="takes no option"):

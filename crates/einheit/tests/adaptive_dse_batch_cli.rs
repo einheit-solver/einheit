@@ -5,7 +5,6 @@
 //!
 //!   * `lp.simplex.adaptive.dse_batch --stats` → the key is present (0 or 1 — the route itself is the
 //!     fitted tree's business, not this test's);
-//!   * default (no flag) → absent (the predictor is default-off);
 //!   * `--set lp.simplex.adaptive.dse_batch=true --set lp.simplex.method.dual.pricing.steepest.recompute_batched=false` → absent — an explicit knob pin always
 //!     wins over the predictor (the precedence contract in the CLI docs).
 
@@ -45,15 +44,6 @@ fn predict_flag_surfaces_the_route_on_stats() {
     assert!(
         stdout.contains("stats.adaptive.dse_batch="),
         "armed predictor must surface its route; stdout:\n{stdout}"
-    );
-}
-
-#[test]
-fn default_run_records_no_route() {
-    let stdout = run_lp(&[]);
-    assert!(
-        !stdout.contains("stats.adaptive.dse_batch="),
-        "default-off predictor must not surface a route; stdout:\n{stdout}"
     );
 }
 

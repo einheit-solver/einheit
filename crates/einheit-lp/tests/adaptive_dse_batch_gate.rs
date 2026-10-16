@@ -67,24 +67,16 @@ fn probe_pool() -> Vec<Lp> {
 }
 
 #[test]
-fn tree_is_not_constant_over_the_probe_pool() {
-    let routes: Vec<bool> = probe_pool()
-        .iter()
-        .map(|lp| dse_batch(&ModelDims::of(lp)))
-        .collect();
-    assert!(
-        routes.iter().any(|&r| r) && routes.iter().any(|&r| !r),
-        "the fitted tree routes every probe the same way ({routes:?}) — a constant predictor is \
-         vacuous; re-fit or re-scope before shipping "
-    );
-}
-
-#[test]
 fn same_optimum_with_prediction_armed_and_route_recorded_both_directions() {
     let mut seen_batched = false;
     let mut seen_per_row = false;
     for lp in probe_pool() {
-        let carry_opts = simplex::Options::default();
+        // The unrouted solve is the oracle: disarmed explicitly, so it records no route whatever
+        // the compiled default of the unit.
+        let carry_opts = simplex::Options {
+            adaptive_dse_batch: Some(false),
+            ..simplex::Options::default()
+        };
         let carry = simplex::solve_with_pricing(
             &lp,
             &carry_opts,
@@ -94,7 +86,7 @@ fn same_optimum_with_prediction_armed_and_route_recorded_both_directions() {
         assert_eq!(carry.status, Status::Optimal);
         assert_eq!(
             carry.adaptive_dse_batch, None,
-            "the predictor is default-off; the carry must record no route"
+            "a disarmed predictor must record no route"
         );
 
         let predict_opts = simplex::Options {

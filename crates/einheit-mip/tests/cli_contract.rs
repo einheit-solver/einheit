@@ -359,17 +359,14 @@ fn racers_flag_takes_a_count_or_auto() {
 
 /// `--root-cuts` reaches the solver: on the tiny instance the c-MIR cut `x + y ≤ 1` (divisor 4 on
 /// the complemented capacity row) closes the root to the optimum, and `--stats` reports the loop.
-/// The loop runs by default and under the bare flag alike; with `--root-cuts off` it does not
-/// run and the two root bounds agree.
+/// The bare flag runs the loop as `--root-cuts on` does; with `--root-cuts off` it does not run
+/// and the two root bounds agree.
 #[test]
 fn root_cuts_flag_runs_the_loop_and_reports_it() {
-    let default = run(&["--racers", "1", "--stats"]);
     let bare = run(&["--root-cuts", "--racers", "1", "--stats"]);
     let on = run(&["--root-cuts", "on", "--racers", "1", "--stats"]);
-    for got in [&default, &bare] {
-        assert_eq!(got["stats.root_cut_bound"], on["stats.root_cut_bound"]);
-        assert_eq!(got["stats.root_cuts"], on["stats.root_cuts"]);
-    }
+    assert_eq!(bare["stats.root_cut_bound"], on["stats.root_cut_bound"]);
+    assert_eq!(bare["stats.root_cuts"], on["stats.root_cuts"]);
     assert_eq!(on["status"], "optimal");
     let obj: f64 = on["objective"].parse().unwrap();
     assert!((obj - (-3.0)).abs() < 1e-9, "objective = {obj}");
@@ -443,12 +440,11 @@ fn root_cut_stop_flags_reach_the_loop() {
     }
 }
 
-/// `--cmir-f0-max` reaches the root loop's c-MIR limit and `--stats` reports it; the default is
-/// 0.999, and a value outside `(0.5, 1)` or junk is refused.
+/// `--cmir-f0-max` reaches the root loop's c-MIR limit and `--stats` reports it; a value outside
+/// `(0.5, 1)` or junk is refused.
 #[test]
 fn cmir_f0_max_flag_reaches_the_options_and_is_reported() {
     let shipped = run(&["--root-cuts", "--racers", "1", "--stats"]);
-    assert_eq!(shipped["stats.cmir_f0_max"], "0.999");
     let lowered = run(&[
         "--root-cuts",
         "--cmir-f0-max",
@@ -465,12 +461,19 @@ fn cmir_f0_max_flag_reaches_the_options_and_is_reported() {
     }
 }
 
-/// `--cut-aggregation-rules` reaches the options and `--stats` reports it: `nearest` by default,
-/// `signed` when asked, the same optimum either way, anything else refused.
+/// `--cut-aggregation-rules` reaches the options and `--stats` reports it: `nearest` and `signed`
+/// as asked, the same optimum either way, anything else refused.
 #[test]
 fn cut_aggregation_rules_flag_reaches_the_options_and_is_reported() {
-    let shipped = run(&["--root-cuts", "--racers", "1", "--stats"]);
-    assert_eq!(shipped["stats.cut_aggregation_rules"], "nearest");
+    let nearest = run(&[
+        "--root-cuts",
+        "--cut-aggregation-rules",
+        "nearest",
+        "--racers",
+        "1",
+        "--stats",
+    ]);
+    assert_eq!(nearest["stats.cut_aggregation_rules"], "nearest");
     let signed = run(&[
         "--root-cuts",
         "--cut-aggregation-rules",
@@ -480,7 +483,7 @@ fn cut_aggregation_rules_flag_reaches_the_options_and_is_reported() {
         "--stats",
     ]);
     assert_eq!(signed["stats.cut_aggregation_rules"], "signed");
-    assert_eq!(signed["objective"], shipped["objective"]);
+    assert_eq!(signed["objective"], nearest["objective"]);
     for bad in ["sign", "on", ""] {
         let (ok, text) = raw(&["--cut-aggregation-rules", bad]);
         assert!(
@@ -491,9 +494,8 @@ fn cut_aggregation_rules_flag_reaches_the_options_and_is_reported() {
 }
 
 /// `--presolve on` runs the search on the presolved model and reports it; `off` searches the
-/// original; `default`, and no flag, are `on` (ADR 0142, presolve runs by default
-/// with fix-and-propagate backtracking); anything else is refused. The optimum
-/// and the name-keyed point do not change.
+/// original; `default` is what no flag does; anything else is refused. The optimum and the
+/// name-keyed point do not change.
 #[test]
 fn presolve_flag_reaches_the_search_and_reports_it() {
     let on = run(&["--presolve", "on", "--racers", "1", "--stats", "--solution"]);
@@ -509,20 +511,16 @@ fn presolve_flag_reaches_the_search_and_reports_it() {
     assert_eq!(off["stats.presolve"], "off");
     assert!(!off.contains_key("stats.presolve_rows"));
     assert_eq!(off["objective"], on["objective"]);
-    // The default is on (ADR 0142, presolve runs by default with fix-and-propagate
-    // backtracking): `default` and no flag both search the presolved model.
-    for args in [
-        &["--presolve", "default", "--racers", "1", "--stats"][..],
-        &["--racers", "1", "--stats"][..],
-    ] {
-        let dflt = run(args);
-        assert_eq!(dflt["stats.presolve"], "on", "{args:?}");
-        assert_eq!(
-            dflt["stats.presolve_rows"], on["stats.presolve_rows"],
-            "{args:?}"
-        );
-        assert_eq!(dflt["objective"], on["objective"], "{args:?}");
-    }
+    // `default` is the no-flag behaviour, whichever way the default points.
+    let named = run(&["--presolve", "default", "--racers", "1", "--stats"]);
+    let unset = run(&["--racers", "1", "--stats"]);
+    assert_eq!(named["stats.presolve"], unset["stats.presolve"]);
+    assert_eq!(
+        named.get("stats.presolve_rows"),
+        unset.get("stats.presolve_rows")
+    );
+    assert_eq!(named["objective"], on["objective"]);
+    assert_eq!(unset["objective"], on["objective"]);
     let (ok, out) = raw(&["--presolve", "sometimes"]);
     assert!(!ok, "--presolve sometimes must be refused: {out}");
 }

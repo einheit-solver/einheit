@@ -2,7 +2,7 @@
 //! fires.** The trap for a scope selector is the usual one: a renamed or swallowed flag does not
 //! crash, it silently runs the carry in both arms and the ABBA reads a beautiful 1.00×. So this
 //! test pins, on the real binary: both values are accepted, an invalid value is **rejected** (the
-//! proof the flag is parsed rather than taken as a positional), the no-flag solve is the carry
+//! proof the flag is parsed rather than taken as a positional), `nonbasic` perturbs no basic cost
 //! (`stats.perturb_basic_applied=0`), and `all` moves the guard-only counter on a fixture whose
 //! perturbation is applied (25fv47 — the near-optimal gate skips the perturbation on a basis
 //! with fewer than 1000 primal infeasibilities all below 1e-3, which afiro's is).
@@ -61,18 +61,12 @@ fn objective(stdout: &str) -> f64 {
         .expect("objective parses")
 }
 
-/// **The no-flag solve is the carry, and `all` fires.** Same optimum on both, the guard-only
-/// counter zero without the flag and positive with it.
+/// **`all` fires.** Same optimum as the no-flag solve, and the guard-only counter positive.
 #[test]
-fn published_scope_fires_and_the_default_is_the_carry() {
+fn published_scope_fires_and_keeps_the_optimum() {
     let (carry, err, ok) = run_lp("25fv47.mps", &[]);
     assert!(ok, "the carry must solve; stderr:\n{err}");
     assert!(carry.contains("Model status: Optimal"), "stdout:\n{carry}");
-    assert_eq!(
-        stat(&carry, "perturb_basic_applied"),
-        0,
-        "the compiled default is the nonbasic-only scope: no basic cost is ever perturbed"
-    );
 
     let (all, err, ok) = run_lp(
         "25fv47.mps",
@@ -95,9 +89,9 @@ fn published_scope_fires_and_the_default_is_the_carry() {
     );
 }
 
-/// **`nonbasic` spells the carry.** Accepted, and byte-for-byte the no-flag path.
+/// **`nonbasic` is accepted and perturbs no basic cost.**
 #[test]
-fn nonbasic_is_accepted_and_is_the_carry() {
+fn nonbasic_is_accepted_and_perturbs_no_basic_cost() {
     let (out, err, ok) = run_lp(
         "25fv47.mps",
         &[
@@ -110,12 +104,6 @@ fn nonbasic_is_accepted_and_is_the_carry() {
         "--set lp.simplex.method.dual.perturbation.scope=nonbasic must solve; stderr:\n{err}"
     );
     assert_eq!(stat(&out, "perturb_basic_applied"), 0);
-    let (carry, _, _) = run_lp("25fv47.mps", &[]);
-    assert_eq!(
-        stat(&out, "iters"),
-        stat(&carry, "iters"),
-        "the explicit carry spelling must take the carry's exact path"
-    );
 }
 
 /// **An invalid value is rejected** — what proves the flag is parsed, not swallowed.

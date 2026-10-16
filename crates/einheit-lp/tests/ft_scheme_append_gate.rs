@@ -20,9 +20,9 @@
 //! * **Non-vacuity** — the guard-only counter [`Solution::append_updates`] (`on > 0 && off ==
 //!   0`), proving the Options→basis routing genuinely engaged — a same-optimum pass with the
 //!   scheme silently unrouted would be two identical carries agreeing.
-//! * **Default pin** — the no-flag default is the carry, bit-identical to an explicit
-//!   `carry` arm, and an unknown scheme name fails loudly (the flag-wiring arm: a renamed or
-//!   swallowed selector must not silently time the carry).
+//! * **Selector** — both scheme names resolve to themselves and an unknown scheme name fails
+//!   loudly (the flag-wiring arm: a renamed or swallowed selector must not silently time the
+//!   carry).
 //!
 //! Wall says nothing here — the chain-curve micro-gate and the Sprint ship-gate live in the
 //! `ft-scheme-append-1156` experiment.
@@ -392,16 +392,10 @@ fn append_reaches_same_optimum_on_the_fast_roster() {
     );
 }
 
-/// **Default pin.** The no-flag default is the carry — bit-identical to an explicit carry arm —
-/// so a silent re-default cannot make an ABBA's two arms the same lever; the selector rejects an
-/// unknown name (the flag-wiring arm), and both scheme names resolve to themselves.
+/// **The selector.** Both scheme names resolve to themselves, and an unknown name is rejected
+/// (the flag-wiring arm).
 #[test]
-fn no_flag_default_is_the_carry() {
-    assert!(
-        !Options::default().ft_scheme_append,
-        ": the append scheme must stay a default-off race arm"
-    );
-    assert_eq!(SparseLu::new(4).ft_scheme_name(), "carry");
+fn the_scheme_selector_resolves_both_names_and_rejects_an_unknown_one() {
     assert_eq!(
         SparseLu::new(4)
             .ft_scheme_by_name("append")
@@ -420,23 +414,6 @@ fn no_flag_default_is_the_carry() {
         SparseLu::new(4).ft_scheme_by_name("bogus").is_none(),
         "an unknown scheme name must fail loudly, never silently time the carry"
     );
-    // End-to-end: the no-flag default solve is bit-identical to the explicit carry arm.
-    let lp = parse_mps(&fixture("adlittle.mps")).expect("parse fixture");
-    let default_arm = solve(
-        &lp,
-        &Options {
-            presolve: PresolveMode::Off,
-            ..Options::default()
-        },
-    );
-    let explicit_carry = solve_arm(&lp, false);
-    assert_eq!(default_arm.status, explicit_carry.status);
-    assert_eq!(
-        default_arm.objective.to_bits(),
-        explicit_carry.objective.to_bits()
-    );
-    assert_eq!(default_arm.iters, explicit_carry.iters);
-    assert_eq!(default_arm.append_updates, 0);
 }
 
 /// **Hard tier** — the ill-conditioned heavies under long eta chains and mid-solve

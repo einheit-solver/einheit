@@ -9,7 +9,6 @@
 //! * **Same optimum** — both arms reach the identical optimum end-to-end.
 //! * **Non-vacuity** — the ON arm substitutes the lone negative column through its row (strictly
 //!   fewer rows); the OFF arm provably keeps it.
-//! * **Default pinning** — the shipped config equals the OFF arm bit-for-bit.
 
 use einheit_lp::presolve::{DefaultPresolve, ImpliedLayer, PresolveStatus, Presolver};
 use einheit_lp::simplex::{Options, PresolveMode};
@@ -106,27 +105,5 @@ fn the_lone_negative_member_is_admitted_as_implied_free_only_under_the_arm() {
         rows_on < rows_off,
         "non-vacuity: the arm must substitute the lone negative column through its row \
          (off={rows_off}, on={rows_on})"
-    );
-}
-
-#[test]
-fn the_shipped_default_is_the_on_arm() {
-    // ADR 0082 (gen1's aggregator stack ships: lone-infinite implied bounds, and the aggregator's fill discipline is the field's): shipped is the ON arm;
-    // `implied_lone_infinite(false)` is the pre-flip carry.
-    let lp = lone_negative_lp();
-    let shipped = DefaultPresolve::shipped().presolve(&lp);
-    let on = DefaultPresolve::shipped()
-        .implied_lone_infinite(true)
-        .presolve(&lp);
-    let off = DefaultPresolve::shipped()
-        .implied_lone_infinite(false)
-        .presolve(&lp);
-    assert_eq!(shipped.model.num_rows(), on.model.num_rows());
-    assert_eq!(shipped.model.num_cols(), on.model.num_cols());
-    assert!(
-        off.model.num_rows() > shipped.model.num_rows(),
-        "the off arm keeps the lone negative column's row (off={}, shipped={})",
-        off.model.num_rows(),
-        shipped.model.num_rows()
     );
 }

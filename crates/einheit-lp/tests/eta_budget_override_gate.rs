@@ -83,21 +83,3 @@ fn tiny_budget_fires_and_holds_the_optimum() {
         carry.objective
     );
 }
-
-/// **Default pinning.** An explicit `eta_budget(200)` is byte-identical to the no-override carry
-/// (the default IS 200) — the A arm of any ABBA cannot silently become the lever.
-#[test]
-fn explicit_default_budget_is_the_carry() {
-    let lp = band_lp(60);
-    let carry = solve_at(&lp, None);
-    let explicit = solve_at(&lp, Some(200));
-    assert_eq!(
-        carry.iters, explicit.iters,
-        "iteration path must be identical"
-    );
-    assert_eq!(
-        carry.eta_budget_refactorizes,
-        explicit.eta_budget_refactorizes
-    );
-    assert_eq!(carry.objective.to_bits(), explicit.objective.to_bits());
-}

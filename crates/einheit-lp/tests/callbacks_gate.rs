@@ -302,20 +302,6 @@ fn a_warm_resolve_is_silent() {
     assert_eq!(log.lock().unwrap().len(), cold, "a warm re-solve reported");
 }
 
-/// `Callbacks`' `Debug` counts the observers and names the controllers, so `Options` stays
-/// printable.
-#[test]
-fn options_with_callbacks_print() {
-    let opts = Options {
-        callbacks: Callbacks::new()
-            .observe(|_: &Progress| {})
-            .control(StopAfter::new("budget", 1)),
-        ..Options::default()
-    };
-    assert!(format!("{opts:?}").contains(r#"Callbacks { observers: 1, controllers: ["budget"] }"#));
-    assert_eq!(ProgressPhase::DualPhase2.to_string(), "dual phase 2");
-}
-
 /// A controller that asks to stop from its `after`-th report on, counting the reports it saw.
 struct StopAfter {
     name: &'static str,

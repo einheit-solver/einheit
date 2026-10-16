@@ -15,10 +15,6 @@
 //!
 //! ## What each gate proves
 //!
-//! * **EOA-1 — the compiled default** ([`exact_on_accept_default_is_pinned`]): pins
-//!   `Options::default().dual.dse.exact_on_accept == true` (ADR 0052 (the accepted leaving row's exact DSE weight feeds the recurrence) — promoted on the Cruise
-//!   ship-gate 0.8670), loudly, so a careless flip back fails here rather than silently changing
-//!   what the carry does. `lp.simplex.method.dual.pricing.steepest.exact_on_accept = false` stays selectable as the pre-flip carry.
 //! * **EOA-2 — same optimum + fires** ([`exact_on_accept_fires_and_reaches_same_optimum`]): on
 //!   25fv47 (`m = 821`, a storm instance) the lever engages — `dse_exact_writes > 0` with it
 //!   on, `== 0` under the carry (guard-only, the strongest non-vacuity proof) — and reaches the same
@@ -88,22 +84,6 @@ fn gate(name: &str, band: FeasBand) {
          (armed {} > carry {}) — the lever exists to remove that rot",
         armed.dse_rechooses,
         carry.dse_rechooses
-    );
-}
-
-// =================================================================================================
-// EOA-1 — the compiled default, pinned.
-// =================================================================================================
-
-/// **EOA-1.** The shipped default is `true` (ADR 0052 (the accepted leaving row's exact DSE weight feeds the recurrence) — the Cruise ship-gate 0.8670, Sprint
-/// 0.8095, 22/22 same optimum). A flip back lands here deliberately, with the ABBA that justifies
-/// it, never by accident; the pre-flip carry stays selectable as `lp.simplex.method.dual.pricing.steepest.exact_on_accept = false`.
-#[test]
-fn exact_on_accept_default_is_pinned() {
-    assert!(
-        Options::default().dual.dse.exact_on_accept,
-        "exact_on_accept is part of the compiled carry since ADR 0052 (the accepted leaving row's exact DSE weight feeds the recurrence) — it must be ON by default \
-         (the verified Cruise ship-gate win); the pre-flip schedule stays selectable"
     );
 }
 

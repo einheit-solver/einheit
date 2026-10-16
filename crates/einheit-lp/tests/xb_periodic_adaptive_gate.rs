@@ -8,8 +8,8 @@
 //! buys pivots (greenbeb takes 3.8× the iterations without it, the 2026-09-09 ill-conditioned
 //! read). A cadence that reads the drift must back off on the first and hold on the second.
 //!
-//! * **PPA-1** ([`the_cadence_is_off_by_default_and_the_carry_skips_nothing`]): the compiled
-//!   default is the unconditional refresh, and it passes over no period.
+//! * **PPA-1** ([`the_unconditional_refresh_skips_nothing`]): the unconditional refresh passes
+//!   over no period.
 //! * **PPA-2** ([`a_quiet_model_backs_the_periodic_refresh_off`]): on `degen3` the armed cadence
 //!   fires a small fraction of the carry's periodic count and reaches the same optimum.
 //! * **PPA-3** ([`a_drifting_model_keeps_the_periodic_refresh_on`]): on `greenbea` and `25fv47` it
@@ -57,12 +57,7 @@ fn same_objective(a: &Solution, b: &Solution, name: &str) {
 
 /// **PPA-1.**
 #[test]
-fn the_cadence_is_off_by_default_and_the_carry_skips_nothing() {
-    assert!(
-        !Options::default().xb_periodic_adaptive,
-        "the periodic refresh is unconditional in the carry until its Tempo ship-gate reads the \
-         drift-gated form; `--set lp.simplex.resync.periodic_adaptive=true` is the race arm"
-    );
+fn the_unconditional_refresh_skips_nothing() {
     let carry = solve_fixture("degen3.mps", false);
     assert!(
         carry.xb_periodic_resyncs > 0,

@@ -44,7 +44,6 @@ junit = { path = "junit.xml" }
 default-filter = """
     not test(=capture_fingerprints)
     and not test(=differential_sweep_long)
-    and not test(=gate5c_taboo_fires_on_a_basis_revisit_cycle)
     and not test(=the_pool_exercises_both_compounds)
     and not test(=the_five_increment_5_cells_route_as_measured)
 """

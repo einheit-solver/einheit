@@ -92,13 +92,3 @@ fn primal_fixed_screen_same_optimum_and_fires() {
         "primal fixed screen: cleanup pivots OFF vs ON over the sweep",
     );
 }
-
-/// The compiled default is pinned here as well as in `Options`' own pin: a flip must update
-/// both, and the arm above keeps its meaning either way because it pins the field explicitly.
-#[test]
-fn primal_fixed_screen_default_pin() {
-    assert!(
-        Options::default().primal_fixed_screen,
-        "primal_fixed_screen is the shipped default (ADR 0076 (the primal pricing screens fixed nonbasics)) — `--set lp.simplex.method.primal.fixed_screen=false` is the pre-flip carry"
-    );
-}

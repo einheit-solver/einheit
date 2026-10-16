@@ -3,10 +3,8 @@
 //! child's distance from optimality: a near-optimal child declines it, so a short re-solve pays
 //! neither the strip nor the primal cleanup, and a wrong decline is repaired at the first recompute
 //! that exposes the drift. Which of the two is right is a wall question the ladder decides; this
-//! gate pins that the arm exists, is off by default, fires when armed, and never moves an optimum.
+//! gate pins that the arm fires when armed and never moves an optimum.
 //!
-//! * **PWE-1 — the compiled default** ([`perturb_warm_at_entry_default_is_off`]): pins
-//!   `Options::default().dual.perturb_warm_at_entry == false`. The carry gates.
 //! * **PWE-2 — the arms diverge, and the optimum holds**
 //!   ([`the_armed_entry_perturbation_fires_and_holds_the_optimum`]): on a near-optimal warm child —
 //!   the case the carry's gate declines — the carry declines and does not perturb, the armed arm
@@ -87,16 +85,6 @@ fn warm_child(lp: &Lp, warm_entry: bool) -> Solution {
         },
         &opts,
     )
-}
-
-/// **PWE-1.**
-#[test]
-fn perturb_warm_at_entry_default_is_off() {
-    assert!(
-        !Options::default().dual.perturb_warm_at_entry,
-        "the entry-time warm perturbation is a default-off race arm — the carry gates the entry \
-         call on the child's distance from optimality"
-    );
 }
 
 /// **PWE-2.**

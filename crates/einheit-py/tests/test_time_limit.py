@@ -70,9 +70,3 @@ def test_a_nonsense_deadline_is_refused_rather_than_ignored(bad: float) -> None:
     limit' would hand an UNBOUNDED solve to code that explicitly asked for a bounded one."""
     with pytest.raises(ValueError, match="time_limit"):
         einheit.solve(_staircase(), time_limit=bad)
-
-
-def test_no_deadline_is_still_the_default() -> None:
-    """Omitting the argument must not start bounding solves that never asked to be bounded."""
-    sol = einheit.solve(_staircase(), driver="dual", presolve=False)
-    assert sol.is_optimal and sol.stop_reason == "concluded"

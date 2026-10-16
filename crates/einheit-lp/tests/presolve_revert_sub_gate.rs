@@ -13,8 +13,6 @@
 //!   Netlib roster.
 //! * **Non-vacuity** — on the crafted chain the multi arm must take strictly FEWER outer passes
 //!   (`PresolveResult::passes`, the observable); equal counts mean the seam is dead.
-//! * **Default pinning** — the no-flag `shipped()` config equals the single arm bit-for-bit (the
-//!   pre-carry) until a deliberate flip changes it.
 
 use einheit_lp::presolve::{DefaultPresolve, ImpliedLayer, PresolveStatus, Presolver};
 use einheit_lp::simplex::{Options, PresolveMode};
@@ -191,30 +189,4 @@ fn revert_arms_reach_the_same_optimum_on_the_roster() {
             "{name}: same optimum: single={obj_s} multi={obj_m}"
         );
     }
-}
-
-/// **Default pinning** — since the flip the shipped `revert_multi_sub` field is TRUE, so
-/// whenever a gate is set (ADR 0057 (The aggregator keep-gate retires; the Admit half was reverted same-day) removed it from `shipped()`; `lp.simplex.presolve.agg_gate` sets it)
-/// the no-extra-flag config IS the multi-substitution revert arm, bit-for-bit;
-/// `lp.simplex.presolve.revert_sub = "single"` remains the reachable A arm of history (the default-flip
-/// drift trap's escape hatch).
-#[test]
-fn shipped_default_is_the_multi_sub_revert_arm() {
-    let lp = revert_doubleton_chain_lp();
-    let gated = || DefaultPresolve::shipped().aggregator_row_gate(Some(1.0));
-    let noflag = gated().presolve(&lp);
-    let multi = gated().revert_multi_sub(true).presolve(&lp);
-    let single = gated().revert_multi_sub(false).presolve(&lp);
-    assert_eq!(
-        noflag.passes, multi.passes,
-        "no-flag default must equal the multi-substitution arm (flip)"
-    );
-    assert_eq!(
-        noflag.model.val, multi.model.val,
-        "reduced matrix must be byte-identical to the multi arm"
-    );
-    assert!(
-        single.passes > noflag.passes,
-        "the single arm must remain reachable and distinct (drift-trap escape hatch)"
-    );
 }

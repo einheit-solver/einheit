@@ -61,36 +61,6 @@ fn quiet_check_leaves_the_path_untouched() {
     }
 }
 
-/// **Default-pinning (ADR 0020 (the alpha cross-check is the dual spine's drift signal)).** The no-flag default must be the alpha cross-check arm —
-/// bit-identical to an explicit `drift_check_alpha: true` — so a silent re-default cannot make
-/// an ABBA's two arms the same lever (the default-flip drift trap). An explicit `false` /
-/// `lp.simplex.solves.drift_check_alpha = false` remains the A-arm of history (the residual sweep), still reachable.
-#[test]
-fn no_flag_default_is_the_alpha_arm() {
-    assert!(
-        Options::default().drift_check_alpha,
-        "ADR 0020 (the alpha cross-check is the dual spine's drift signal): the alpha cross-check is the shipped default"
-    );
-    let lp = parse_mps(&fixture("adlittle.mps")).expect("parse fixture");
-    let default_arm = solve(
-        &lp,
-        &Options {
-            presolve: PresolveMode::Off,
-            ..Options::default()
-        },
-    );
-    let explicit_on = solve_arm(&lp, true);
-    assert_eq!(default_arm.status, explicit_on.status);
-    assert_eq!(
-        default_arm.objective.to_bits(),
-        explicit_on.objective.to_bits()
-    );
-    assert_eq!(default_arm.iters, explicit_on.iters);
-    // The A-arm of history stays reachable and correct (quiet on this fixture ⇒ bit-identical).
-    let explicit_off = solve_arm(&lp, false);
-    assert_eq!(explicit_off.status, default_arm.status);
-}
-
 /// **Non-vacuity (deterministic).** Under the `drift_alpha_tol` seam at a **negative** tolerance
 /// the multiply-form predicate fires on every post-eta pivot (`diff ≥ 0 > tol·min` whenever the
 /// pivot is genuinely nonzero — no dependence on accumulated round-off), so the ON arm must

@@ -1,8 +1,8 @@
 //! **flag-pinning — `lp.simplex.method.dual.perturbation.before_phase1` is parsed, and demonstrably fires.** The
 //! trap for a race-arm flag is the usual one: a renamed or swallowed flag does not crash, it
 //! silently runs the carry in both arms and the ABBA reads a beautiful 1.00×. So this test pins,
-//! on the real binary: the no-flag solve is the carry (`stats.perturb_before_phase1_applied=0`,
-//! `stats.perturb_bound_flip_applied>0`), the flag moves the guard-only counter and zeroes the
+//! on the real binary: the no-flag solve perturbs at the handoff
+//! (`stats.perturb_bound_flip_applied>0`), the flag moves the guard-only counter and zeroes the
 //! handoff one (the perturbation is carried through, not re-drawn), `--no-…` is accepted and
 //! reads as the carry, and the objective matches across the three. 25fv47 is the fixture: its
 //! cold basis is far from near-optimal, so the perturbation is applied on every arm.
@@ -65,11 +65,6 @@ fn perturb_before_phase1_flag_is_parsed_and_fires() {
     let (carry, ok) = run_lp("25fv47.mps", &[]);
     assert!(ok, "the no-flag solve must succeed:\n{carry}");
     assert!(carry.contains("Model status: Optimal"), "{carry}");
-    assert_eq!(
-        stat(&carry, "perturb_before_phase1_applied"),
-        0,
-        "the compiled default must be OFF (the carry perturbs at the handoff)"
-    );
     assert!(
         stat(&carry, "perturb_bound_flip_applied") > 0,
         "the carry must perturb 25fv47 at the handoff, or the reads below are vacuous"

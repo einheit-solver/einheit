@@ -116,11 +116,6 @@ fn the_fired_arm_reaches_the_carry_optimum() {
         stat(&arm, "fp.obj_bits"),
         "the switch changed the optimum, not just the path to it"
     );
-    assert_eq!(
-        stat(&carry, "stats.dse_abandoned"),
-        "0",
-        "the carry must never abandon DSE"
-    );
 }
 
 /// **The carry is byte-identical where the switch does not fire.** On a fixture below the

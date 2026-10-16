@@ -25,24 +25,21 @@
 //!
 //! ## The arms
 //!
-//! 1. [`the_compiled_default_arms_the_budget`] — the default pin. `lp.simplex.method.dual.phase1.stall_budget = false` is the
-//!    A arm of any re-race of ADR 0044 (the phase-1 grind is escaped by abandoning early, not by fixing its cause), and it only reaches the pre-flip carry while the compiled
-//!    default is `true`.
-//! 2. [`abandoning_keeps_the_optimum`] — same-optimum + non-vacuity (`on > 0 && off == 0`) with the
+//! 1. [`abandoning_keeps_the_optimum`] — same-optimum + non-vacuity (`on > 0 && off == 0`) with the
 //!    cap forced to 1.
-//! 3. [`the_shipped_cap_stays_out_of_a_healthy_solve`] — the negative pin, non-vacuous only because
-//!    arm 2 measures the same fixtures firing: these models CAN abandon, and under the shipped cap
+//! 2. [`the_shipped_cap_stays_out_of_a_healthy_solve`] — the negative pin, non-vacuous only because
+//!    arm 1 measures the same fixtures firing: these models CAN abandon, and under the shipped cap
 //!    they do not.
 //!
 //! Both measurement arms repeat on a hard tier (`25fv47`, `degen3`) behind `#[ignore]`, since a
 //! stall budget's most plausible mis-fire is on a genuinely degenerate solve and `afiro` cannot
 //! speak for one.
 //!
-//! A fourth arm, `the_shipped_cap_fires_once_on_a_real_grinder`, watched the **shipped** cap of 64
+//! A third arm, `the_shipped_cap_fires_once_on_a_real_grinder`, watched the **shipped** cap of 64
 //! fire on `mushroom-best`. It is **retired (2026-08-20)**: measured across the ladder's 76
 //! committed members, all 93 Netlib LPs and `mushroom-best` itself, the largest
 //! `max_stall_since_commit` anywhere is **2** — the cap cannot be reached, so the arm had nowhere
-//! to point. The mechanism stays gated by arm 2 (which forces the cap to 1); what is no longer
+//! to point. The mechanism stays gated by arm 1 (which forces the cap to 1); what is no longer
 //! gated is whether 64 is ever *reached*, now recorded on
 //! ADR 0044 (the phase-1 grind is escaped by abandoning early, not by fixing its cause) as a property of the solver rather than asserted
 //! of a fixture. The rationale sits above the retired arm's former position.
@@ -96,22 +93,6 @@ fn solve_arm(lp: &Lp, budget: bool, cap: Option<u64>) -> Solution {
         ..Options::default()
     };
     solve(lp, &opts)
-}
-
-/// **The default pin.** ADR 0044 (the phase-1 grind is escaped by abandoning early, not by fixing its cause) promoted the budget; the assertion that it is still promoted is
-/// what keeps `lp.simplex.method.dual.phase1.stall_budget = false` meaning "the pre-flip carry" rather than "the default,
-/// spelled twice".
-#[test]
-fn the_compiled_default_arms_the_budget() {
-    assert!(
-        Options::default().phase1_stall_budget,
-        "/ ADR 0044 (the phase-1 grind is escaped by abandoning early, not by fixing its cause): the synthetic phase-1 stall budget is the shipped default",
-    );
-    assert_eq!(
-        Options::default().debug.phase1_stall_cap,
-        None,
-        "production runs the shipped PHASE1_STALL_CAP — the seam is a gate-only override",
-    );
 }
 
 /// **Same-optimum + non-vacuity.** With the bar forced to 1 the synthetic loop abandons on its

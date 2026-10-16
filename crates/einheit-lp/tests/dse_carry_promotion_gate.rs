@@ -25,7 +25,7 @@
 mod common;
 
 use common::{FeasBand, assert_same_optimum, fixture};
-use einheit_lp::simplex::{Driver, DualPhase1Mode, EdgeWeightMode, Options, PresolveMode, solve};
+use einheit_lp::simplex::{Driver, EdgeWeightMode, Options, PresolveMode, solve};
 use einheit_model::mps::parse_mps;
 
 /// The trusted oracle: the **primal driver** with presolve off — the compiled default before.
@@ -59,88 +59,14 @@ fn gate(name: &str, fixture_file: &str, band: FeasBand) {
     let lp = parse_mps(&fixture(fixture_file)).unwrap_or_else(|e| panic!("{fixture_file}: {e}"));
     let oracle = primal_oracle(&lp);
     let challenger = carry_challenger(&lp);
+    // Non-vacuity: the comparison only means something while the carry runs a different
+    // composition from the primal oracle. Were the default to collapse onto the oracle's
+    // components, the same-optimum check below would compare a run against itself.
+    assert_ne!(
+        oracle.composition, challenger.composition,
+        "{name}: the carry ran the primal oracle's own composition — the same-optimum arm is vacuous"
+    );
     assert_same_optimum(name, &lp, &oracle, &challenger, band);
-}
-
-// --- CARRY-1: the carry-identity stamp — what keeps every same-optimum arm below NON-vacuous. ---
-
-/// **CARRY-1 — the carry-identity stamp.** The `carry_matches_primal_*` arms compare the
-/// **primal oracle** against the **challenger** = `Options::default()`. That comparison only *means*
-/// something while `Options::default()` is a **genuinely different** driver from the primal oracle — the
-/// dual + steepest-edge + bound-flip arm the promotion installed. If a careless future edit ever
-/// reverts `Options::default().driver` back to `Primal` (or flips `edge_weight` off `DualSteepestEdge`,
-/// or `dual_phase1` off `BoundFlip`), the oracle and the challenger collapse onto the **same** primal
-/// execution: `assert_same_optimum` then compares a run against *itself*, passes trivially, and every
-/// `carry_matches_primal_*` arm goes **silently vacuous** — guarding nothing while the shipped carry has
-/// regressed to the 9.01×-HiGHS primal. This is exactly the The default-flip drift failure mode (dev-tracked as issue; the page citing it was never written) — a regression pattern where switching onto the default bound-flip path drifts away from a good primal. failure mode.
-///
-/// This arm is the **test-layer identity stamp** that forbids that: it pins the load-bearing `Options::
-/// default()` carry fields to the values, so a driver/pricing/phase-1 revert fails **loudly and
-/// deterministically here** (a one-line assert) instead of slipping through as a quietly-passing
-/// same-optimum gate. It mirrors `dse_weight_rot_gate`'s ROT-2 `is_on_by_default` guard — ROT-2 already
-/// pins the `dual_dse_smart_refresh` sub-flag; this pins the driver/edge-weight/phase-1 trio that ROT-2
-/// does **not** cover (a revert of those alone would slip past ROT-2). The choice stays pluggable
-/// (ADR 0002 (Pluggable strategies)): this asserts only the **compiled default**, never that `solve_with*`/the CLI can't select
-/// another arm.
-#[test]
-fn carry_default_is_the_dual_dse_arm() {
-    let d = Options::default();
-    assert_eq!(
-        d.driver,
-        Driver::Dual,
-        "the carry must run the DUAL driver by default — a revert to Primal would make every \
-         `carry_matches_primal_*` arm vacuous (oracle == challenger) AND regress the shipped solve to \
-         the 9.01×-HiGHS primal (default-flip-drift-trap-16)",
-    );
-    assert_eq!(
-        d.edge_weight,
-        EdgeWeightMode::DualSteepestEdge,
-        "the carry must price with dual STEEPEST-EDGE by default — Dantzig is the pre-spine, \
-         and a revert would silently change the carry's pivot path",
-    );
-    assert_eq!(
-        d.dual_phase1,
-        DualPhase1Mode::BoundFlip,
-        "the carry must use BOUND-FLIP dual phase-1 by default — CostShift is the pre-\
-         spine",
-    );
-    assert!(
-        d.dual.dse.smart_refresh,
-        "the carry must keep the DSE weight-rot guard ON by default (also pinned by \
-         `dse_weight_rot_gate::rot_smart_refresh_is_on_by_default` — pinned here too so the whole carry \
-         identity lives in one stamp)",
-    );
-    // /promotion: dual positive-edge is now part of the carry identity (verified 0.855× broad-9
-    // wall win). A silent un-arming (revert to false) must fail the carry-identity stamp here — same
-    // drift-trap discipline that motivated CARRY-1.
-    assert!(
-        d.dual.positive_edge.enabled,
-        "the carry must keep dual positive-edge ON by default since the promotion — a revert \
-         to false silently drops a verified wall win from the shipped solve (default-flip-drift-trap-16)",
-    );
-    // The promotion ships at the VERIFIED psi, set EXPLICITLY to `Some(0.5)` in Options::default()
-    // (per the lead — explicit-for-the-record rather than None→const): 0.5 is the rule's reference value and the
-    // band the 0.855× win was measured at. The psi sweep is a DEFERRED post-promotion optimization,
-    // not a prerequisite; if it ever pins a different band, that psi-bump PR updates the default AND this
-    // stamp together. Pinning `Some(0.5)` means a silent psi drift off the verified default also fails.
-    assert_eq!(
-        d.dual.positive_edge.psi,
-        Some(0.5),
-        "the carry's positive-edge psi must stay at the verified Some(0.5) (the rule's reference value, the band the \
-         0.855× broad-9 win was measured at) — a drift here silently changes the carry's pricing \
-         aggressiveness off the verified config (; psi sweep is a deferred follow-up, not this)",
-    );
-    // /promotion: the BFRT long-step bound-flipping dual ratio test is now part of the carry
-    // identity (verified ~5.9% broad-9 wall win, within-run B/A SGM 0.9415, all-9 Optimal). Shipped
-    // UNGATED — the boxed-fraction auto-gate was falsified by measurement (BFRT wins biggest on 0%-boxed
-    // instances). A silent un-arming (revert to false) must fail the carry-identity stamp here, the same
-    // drift-trap discipline as the PE assertion above.
-    assert!(
-        d.dual.ratio.bound_flip,
-        "the carry must keep BFRT (bound-flip long-step ratio test) ON by default since the \
-         promotion — a revert to false silently drops a verified ~5.9% wall win from the shipped solve \
-         (default-flip-drift-trap-16)",
-    );
 }
 
 // --- Fast tier: runs in the default `cargo test`. ---

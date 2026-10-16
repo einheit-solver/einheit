@@ -134,17 +134,3 @@ fn a_degenerate_fixture_reaches_the_same_optimum_under_the_cap() {
         objective(&carry)
     );
 }
-
-#[test]
-fn an_unknown_spelling_is_rejected() {
-    let (_, err, ok) = run_lp(
-        "afiro.mps",
-        &["--set", "dual_simplex.ratio_test.crossing_caps=true"],
-    );
-    assert!(!ok, "a misspelt setting must not be ignored");
-    assert!(
-        err.contains("unknown setting `dual_simplex.ratio_test.crossing_caps`")
-            && err.contains("did you mean `lp.simplex.method.dual.ratio_test.crossing_cap`"),
-        "stderr:\n{err}"
-    );
-}

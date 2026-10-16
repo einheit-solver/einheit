@@ -5,7 +5,6 @@
 //!
 //!   * `lp.simplex.adaptive.refactor_clock --stats` → the key is present (the α itself, or `0` for
 //!     disarmed — which α is the fitted tree's business, not this test's);
-//!   * default (no flag) → absent (the router is default-off, so plain einheit is unchanged);
 //!   * `--set lp.simplex.adaptive.refactor_clock=true --set lp.simplex.adaptive.refactor_clock=false` → absent (last flag wins, and the
 //!     off-switch really switches off);
 //!   * `--set lp.simplex.adaptive.refactor_clock=true --set lp.simplex.factorization.refactor_clock=1.5` → absent — an explicit pin on the routed
@@ -57,15 +56,6 @@ fn the_flag_surfaces_the_routed_alpha_on_stats() {
     assert!(
         value >= 0.0,
         "the routed α is non-negative; 0 encodes the disarmed route"
-    );
-}
-
-#[test]
-fn the_router_is_off_by_default() {
-    let stdout = run_lp(&[]);
-    assert!(
-        !stdout.contains(KEY),
-        "plain einheit must run no predictor — found a route in:\n{stdout}"
     );
 }
 

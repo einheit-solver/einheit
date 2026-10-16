@@ -66,19 +66,12 @@ fn band_lp(n: usize) -> Lp {
     }
 }
 
-/// **Non-vacuity + default-pinning + flag-rejection.** The constructed arm must really carry the
-/// kernel it asked for (`invert_backend_name` reflection — with the driver's use-the-passed-basis
-/// contract this is what makes the same-optimum arms non-vacuous), the no-flag default must still
-/// be the carry (the default-flip drift trap), and an unknown name must be REJECTED rather than
+/// **Non-vacuity + flag-rejection.** The constructed arm must really carry the kernel it asked
+/// for (`invert_backend_name` reflection — with the driver's use-the-passed-basis contract this is
+/// what makes the same-optimum arms non-vacuous), and an unknown name must be REJECTED rather than
 /// silently timing the carry (what proves the selector is parsed, not swallowed).
 #[test]
-fn backend_seam_installs_pins_the_default_and_rejects_typos() {
-    assert_eq!(
-        SparseLu::new(8).invert_backend_name(),
-        "bump",
-        "the no-flag default must be the shipped carry (bump since ADR 0016 (The default INVERT backend is the peel+bump kernel) — this assert is \
-         the default-pin arm and MUST be updated deliberately on any future flip)"
-    );
+fn backend_seam_installs_the_named_kernel_and_rejects_typos() {
     assert_eq!(
         SparseLu::new(8)
             .invert_backend("bump")

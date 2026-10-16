@@ -11,8 +11,6 @@
 //!   the shipped presolve; ganges, the golden corpus's witness, no longer diverges there), the two
 //!   arms' REDUCED MODELS must actually differ (the engagement proof: if the seam were silently
 //!   dead both arms would be byte-identical there) while dimensions and optimum still agree.
-//! * **Default pinning** — the no-flag `shipped()` config equals the cursor arm bit-for-bit (the
-//!   flipped default) until a deliberate flip changes it.
 
 use einheit_lp::presolve::{DefaultPresolve, PresolveStatus, Presolver};
 use einheit_lp::simplex::{Options, PresolveMode};
@@ -67,22 +65,6 @@ fn drain_arms_reduce_identically_and_reach_the_same_optimum() {
             "{name}: same optimum required (rescan {r_obj} vs cursor {c_obj})"
         );
     }
-}
-
-/// **Default pinning (ADR 0018 (The multi-substitution drain resumes at a cursor (no rescan-from-0))).** The no-flag shipped config IS the cursor drain: identical
-/// reduced matrices bit-for-bit vs an explicit `drain_cursor(true)` — a silent re-default cannot
-/// make the ABBA's arms the same lever. Updated deliberately at any future flip, never silently.
-#[test]
-fn no_flag_shipped_is_the_cursor_drain() {
-    let lp = parse_mps(&fixture("adlittle.mps")).expect("parse fixture");
-    let a = DefaultPresolve::shipped().presolve(&lp);
-    let b = DefaultPresolve::shipped().drain_cursor(true).presolve(&lp);
-    assert_eq!(a.model.col_ptr, b.model.col_ptr);
-    assert_eq!(a.model.row_idx, b.model.row_idx);
-    assert_eq!(
-        a.model.val.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-        b.model.val.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
-    );
 }
 
 /// Resolve a cache-only instance from this checkout or the main checkout's gitignored cache

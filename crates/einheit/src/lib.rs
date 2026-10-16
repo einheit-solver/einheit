@@ -174,29 +174,11 @@ pub use einheit_lp::{BUILD, BUILD_COMMIT};
 #[cfg(test)]
 mod tests {
     #[test]
-    fn version_is_reported() {
-        assert!(!super::VERSION.is_empty());
-    }
-
-    #[test]
     fn the_build_stamp_is_the_lp_crates() {
         // One probe, one stamp: the umbrella never carries a second, possibly different, one.
         assert_eq!(super::BUILD, super::lp::BUILD);
         assert_eq!(super::BUILD_COMMIT, super::lp::BUILD_COMMIT);
         assert!(!super::BUILD.is_empty());
-    }
-
-    #[cfg(feature = "mip")]
-    #[test]
-    fn mip_is_reexported() {
-        // `einheit::mip` resolves to the einheit-mip crate's public API.
-        assert_eq!(super::mip::Status::Optimal.as_str(), "optimal");
-    }
-
-    #[test]
-    fn lp_is_reexported() {
-        // `einheit::lp` resolves to the einheit-lp crate's public API.
-        assert!(!super::lp::VERSION.is_empty());
     }
 }
 

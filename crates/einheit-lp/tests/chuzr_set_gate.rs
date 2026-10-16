@@ -82,43 +82,6 @@ fn chuzr_set_is_bit_identical_on_the_fast_roster() {
     );
 }
 
-/// **Member-default pin.** `Options::chuzr_set` stays `false`, and since ADR 0088 (the sparse x_B fold is unconditional and the slipstream size route is not carried) nothing turns it on
-/// by default: the route that used to decide it per solve is no longer carried. So member 1 is
-/// simply absent from the carry, reachable only by `lp.simplex.method.dual.slipstream.candidate_set` or by arming `lp.simplex.method.dual.slipstream.enabled`.
-///
-/// On adlittle the default solve must therefore be bit-identical to an explicit `chuzr_set: false`
-/// and leave the counter at zero — which is now true of every model, not just the ones the route
-/// declined.
-#[test]
-fn the_member_default_is_off_and_the_route_owns_it() {
-    assert!(
-        !Options::default().chuzr_set,
-        "ADR 0088 (the sparse x_B fold is unconditional and the slipstream size route is not carried): member 1 is not in the carry — \
-         only `--set lp.simplex.method.dual.slipstream.candidate_set=true` or an armed `--set lp.simplex.method.dual.slipstream.enabled=true` turns it on"
-    );
-    assert!(
-        !Options::default().slipstream_route,
-        "ADR 0088 (the sparse x_B fold is unconditional and the slipstream size route is not carried): the route is NOT carried — \
-         re-measured on Tempo it reads 1.0015 vs null [0.9925, 1.0076], p = 0.637, a wash. A true \
-         here means the disarming was reverted"
-    );
-    let lp = parse_mps(&fixture("adlittle.mps")).expect("parse fixture");
-    let default_arm = solve(
-        &lp,
-        &Options {
-            presolve: PresolveMode::Off,
-            ..Options::default()
-        },
-    );
-    assert_eq!(
-        default_arm.chuzr_set_scans, 0,
-        "the shipped route must decline adlittle — it is small and dense, the losing side of the \
-         crossing the route exists to respect"
-    );
-    let explicit_off = solve_arm(&lp, false);
-    assert_bit_identical("adlittle-default", &default_arm, &explicit_off);
-}
-
 /// **Hard tier** — long solves with refactorizes, phase-1 bound flips, DSE re-chooses, BFRT
 /// folds, and taboo traffic all exercising the maintenance sites; the debug superset
 /// differential runs after every set-arm scan. Slow large Netlib solves; nightly

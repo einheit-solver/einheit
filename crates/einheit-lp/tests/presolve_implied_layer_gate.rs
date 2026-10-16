@@ -29,8 +29,6 @@
 //! * **Mode separation** — `Admit` admits the same pivot the row-local form rejects, and leaves
 //!   every emitted column bound byte-identical to the carry. Without this the two halves could
 //!   not be raced apart, and a mode that silently shielded geometry would read as a free win.
-//! * **Default pinning** — the no-flag `shipped()` config is the layer-OFF arm (the lever ships
-//!   default-off), and both non-`Off` modes are reachable.
 //!
 //! The hard-tier arm pins the measured admission split the issue specifies: greenbea (92%
 //! equality rows) must reduce strictly further with the layer on, while 80bau3b (zero equality
@@ -283,37 +281,6 @@ fn layer_reaches_the_no_presolve_optimum_on_the_roster() {
             assert_original_feasible(&lp, x, obj, &format!("{name} {label}"));
         }
     }
-}
-
-/// The layer ships **`Off`** (: the ADR 0057 (The aggregator keep-gate retires; the Admit half was reverted same-day) Admit default returned a wrong optimum on
-/// sierra/d2q06c and was reverted the same day): the no-flag shipped config must be the Off arm
-/// bit-for-bit, and the `Admit` arm must stay reachable and genuinely different on a fixture the
-/// layer's admissibility decides — it is the B arm of the eventual fix. Without this, a
-/// future default drift silently turns ABBA arms into the same lever.
-#[test]
-fn shipped_default_is_the_layer_admit_arm() {
-    // ADR 0072 (the certified implied-bound layer and the layer-fed dual pin are the shipped presolve default):
-    // the no-flag config is the Admit arm; `off` is the pre-flip carry and must stay reachable
-    // and different, so an ABBA can still build both arms from one binary.
-    let lp = cross_row_implied_free_lp();
-    let noflag = DefaultPresolve::shipped().presolve(&lp);
-    let admit = DefaultPresolve::shipped()
-        .implied_layer(ImpliedLayer::Admit)
-        .presolve(&lp);
-    let off = DefaultPresolve::shipped()
-        .implied_layer(ImpliedLayer::Off)
-        .presolve(&lp);
-    assert_eq!(
-        noflag.model.val, admit.model.val,
-        "the no-flag shipped config must be byte-identical to the Admit arm"
-    );
-    assert_eq!(noflag.model.col_lower, admit.model.col_lower);
-    assert!(
-        off.model.num_cols() > noflag.model.num_cols(),
-        "the Off arm must stay reachable and actually different (shipped={} cols, off={} cols)",
-        noflag.model.num_cols(),
-        off.model.num_cols()
-    );
 }
 
 /// **Mode separation** — `Admit` is the predicate half ALONE. It must eliminate the same

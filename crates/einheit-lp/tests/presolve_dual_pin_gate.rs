@@ -31,8 +31,8 @@
 //!   as a reduction.
 //! * **Inertness** — the counter must be 0 on a roster instance whose rows carry no one-signed
 //!   dual, pinning that the rule is surgical rather than firing everywhere.
-//! * **Default pinning** — the no-flag `shipped()` config has the lever OFF, and the OFF arm's
-//!   reduced model is byte-identical to today's carry.
+//! * **The off switch** — `dual_pin(false)` reaches the rule with the implied layer on as well:
+//!   nothing is pinned and the fallback never runs.
 //! * **Adversarial** — a fixture whose derived row dual sits at the tolerance boundary must not be
 //!   converted (the strict test is what separates "provably tight" from "tight by round-off"),
 //!   and an unbounded model must not be turned into an infeasible one.
@@ -347,30 +347,25 @@ fn fires_on_80bau3b_which_has_no_equality_rows() {
     );
 }
 
-/// The lever ships default-off and the OFF arm must be the carry, model for model.
+/// The off switch reaches the rule with the implied layer on too, where the layer feeds it (every
+/// other arm here builds on `carry_base()`, layer off): the crafted row pins with the switch on and
+/// not with it off, and with it off nothing is pinned and the fallback never runs.
 #[test]
-fn the_shipped_default_pins_and_the_off_arm_is_the_carry() {
-    // ADR 0072 (the certified implied-bound layer and the layer-fed dual pin are the shipped presolve default):
-    // the pin ships ON, so a no-flag run pins the crafted row and `lp.simplex.presolve.dual_pin = "off"` is
-    // the pre-flip carry. Every other arm in this gate builds on `carry_base()` (layer off, pin
-    // off) so it measures the pin's own mechanism, not the layer's reading.
+fn the_off_switch_disables_the_pin_with_the_layer_on() {
+    let layered = || DefaultPresolve::shipped().implied_layer(ImpliedLayer::Admit);
     let crafted = dual_pin_lp();
-    assert_eq!(
-        DefaultPresolve::shipped().presolve(&crafted).pinned_rows,
-        1,
-        "shipped() pins the fixture — if this reads 0 the compiled default has flipped back"
+    assert!(
+        layered().dual_pin(true).presolve(&crafted).pinned_rows > 0,
+        "non-vacuity: with the layer on the switch-on arm must pin the crafted row"
     );
     assert_eq!(
-        DefaultPresolve::shipped()
-            .dual_pin(false)
-            .presolve(&crafted)
-            .pinned_rows,
+        layered().dual_pin(false).presolve(&crafted).pinned_rows,
         0,
         "the off switch reaches the rule"
     );
     for name in ["afiro.mps", "adlittle.mps"] {
         let lp = parse_mps(&fixture(name)).expect("fixture parses");
-        let off = DefaultPresolve::shipped().dual_pin(false).presolve(&lp);
+        let off = layered().dual_pin(false).presolve(&lp);
         assert_eq!(off.pinned_rows, 0, "{name}: the off arm pins nothing");
         assert!(
             !off.pin_fallback,

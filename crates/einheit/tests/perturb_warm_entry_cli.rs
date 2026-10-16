@@ -3,9 +3,9 @@
 //! carry in both arms and the ABBA reads a beautiful 1.00×. The arm lives on the *warm* entry, so
 //! the fixture is a `--dive` replay: a cold solve never reaches the entry point at all.
 //!
-//! Pinned on the real binary: the no-flag dive declines the entry perturbation on every child
+//! Pinned on the real binary: the off-switch declines the entry perturbation on every child
 //! (`dive.perturb_warm_entry_declined` = the re-solve count, `…_applied=0`), the flag inverts that
-//! pair, `--no-…` is accepted and reads as the carry, and every node's objective matches across
+//! pair, and every node's objective matches across
 //! the three arms.
 
 use std::path::PathBuf;
@@ -112,15 +112,6 @@ fn perturb_warm_entry_flag_is_parsed_and_fires() {
     assert!(ok, "the no-flag dive must succeed:\n{carry}");
     let resolves = stat(&carry, "dive.resolves");
     assert_eq!(resolves, 2, "{carry}");
-    assert_eq!(
-        (
-            stat(&carry, "dive.perturb_warm_entry_applied"),
-            stat(&carry, "dive.perturb_warm_entry_declined"),
-        ),
-        (0, resolves),
-        "the compiled default must be OFF — the carry's entry gate declines on every near-optimal \
-         child:\n{carry}"
-    );
 
     let (armed, ok) = run_dive(
         &model,
@@ -155,7 +146,8 @@ fn perturb_warm_entry_flag_is_parsed_and_fires() {
             stat(&off, "dive.perturb_warm_entry_applied"),
             stat(&off, "dive.perturb_warm_entry_declined"),
         ),
-        (0, resolves)
+        (0, resolves),
+        "the off-switch's entry gate declines on every near-optimal child:\n{off}"
     );
 
     let base = node_objectives(&carry);

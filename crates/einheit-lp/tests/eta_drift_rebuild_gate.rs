@@ -1,16 +1,17 @@
 //! The drift-triggered rebuild (`Options::eta_drift_rebuild`, default off): a solve with the arm
-//! reaches the shipped optimum, reports how many rebuilds the periodic resync's drift asked for,
-//! and the carry's default is untouched.
+//! reaches the shipped optimum and reports how many rebuilds the periodic resync's drift asked for.
 
 use einheit_lp::simplex::{Driver, Options, PresolveMode, solve};
 use einheit_lp::solution::Status;
 use einheit_model::LpBuilder;
 use einheit_model::{Lp, Sense};
 
+/// The reference arm: the shipped dual solve with the drift-triggered rebuild off explicitly.
 fn shipped() -> Options {
     Options {
         driver: Driver::Dual,
         presolve: PresolveMode::Off,
+        eta_drift_rebuild: false,
         ..Options::default()
     }
 }
@@ -78,7 +79,7 @@ fn same_optimum(lp: &Lp, what: &str) {
     );
     assert_eq!(
         a.drift_refactorizes, 0,
-        "{what}: the carry never asks on drift"
+        "{what}: the arm off never asks on drift"
     );
     assert!(
         b.refactorizes <= a.refactorizes.max(1) * 2 + 2,
@@ -96,10 +97,4 @@ fn the_arm_reaches_the_shipped_optimum_on_every_dual_column_kind() {
 #[test]
 fn the_arm_reaches_the_shipped_optimum_on_a_long_staircase() {
     same_optimum(&staircase(300), "staircase");
-}
-
-#[test]
-fn the_carry_keeps_the_count_budget_and_the_arm_is_off() {
-    let opts = Options::default();
-    assert!(!opts.eta_drift_rebuild);
 }

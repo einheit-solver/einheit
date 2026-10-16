@@ -14,10 +14,6 @@
 //!
 //! ## What each gate proves
 //!
-//! * **PS-1 — the compiled default** ([`perturb_scope_default_is_pinned`]): pins
-//!   `Options::default().dual.perturb_scope == PerturbScope::Nonbasic`, so the published scope
-//!   only becomes the carry through a deliberate promotion, and the two arms of any ABBA on it
-//!   stay distinct configurations.
 //! * **PS-2 — fires + same optimum** ([`perturb_scope_all_fires_and_reaches_same_optimum`]): on
 //!   25fv47 and degen3 the published scope engages — `perturb_basic_applied > 0` under `All`,
 //!   `== 0` under the carry (guard-only: the carry never touches a basic variable, so the count is
@@ -66,22 +62,6 @@ fn gate(name: &str, band: FeasBand) {
         published.perturb_basic_applied,
         carry.perturb_basic_applied,
         &format!("{name}: basic costs perturbed under the published scope"),
-    );
-}
-
-// =================================================================================================
-// PS-1 — the compiled default, pinned.
-// =================================================================================================
-
-/// **PS-1.** The shipped default is the carry's nonbasic-only scope. A flip lands here
-/// deliberately, with the ABBA that justifies it, never by accident.
-#[test]
-fn perturb_scope_default_is_pinned() {
-    assert_eq!(
-        Options::default().dual.perturb_scope,
-        PerturbScope::Nonbasic,
-        "the perturbation's scope is the seat-directed nonbasic-only form until the published \
-         scope wins the ship-gate; a promotion re-pins this with its verdict"
     );
 }
 

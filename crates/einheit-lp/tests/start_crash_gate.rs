@@ -155,33 +155,31 @@ fn crash_is_rank_safe_and_holds_optimum_at_scale() {
     );
 }
 
-/// **Default-pinning (carry sacrosanct).** The no-flag default must NOT crash — `start_crash` is
-/// off by default, and even an explicit `lp.simplex.method.primal.start_crash` is **primal-only**: the dual carry ignores
-/// it (`crash_seated == 0`), so the shipped default can never silently gain a crash. This pins the A
-/// arm of the node-shape race (the default-flip drift trap).
+/// **The crash is primal-only.** An explicit `lp.simplex.method.primal.start_crash` under the dual
+/// driver is ignored (`crash_seated == 0`) and leaves the dual carry byte-untouched, and the
+/// primal driver without it never crashes.
 #[test]
-fn default_and_dual_carry_never_crash() {
-    assert!(
-        !Options::default().start_crash,
-        ": the primal start-construction crash is default-off (carry sacrosanct)"
-    );
+fn the_dual_driver_never_crashes() {
     let lp = difference_constraint_lp(48);
-    // The shipped default (dual carry) never crashes.
-    let carry = dual_carry(&lp);
+    let dual = |start_crash: bool| {
+        solve(
+            &lp,
+            &Options {
+                driver: Driver::Dual,
+                presolve: PresolveMode::Off,
+                start_crash,
+                ..Options::default()
+            },
+        )
+    };
+    let carry = dual(false);
     assert_eq!(
         carry.crash_seated, 0,
         "the dual carry must never run the crash construction"
     );
     // An explicit start_crash under the DUAL driver is ignored (primal-only) — the dual carry stays
     // byte-untouched, and the counter proves the branch was not taken.
-    let dual_with_flag = solve(
-        &lp,
-        &Options {
-            presolve: PresolveMode::Off,
-            start_crash: true,
-            ..Options::default() // driver stays Dual
-        },
-    );
+    let dual_with_flag = dual(true);
     assert_eq!(
         dual_with_flag.crash_seated, 0,
         "start_crash under the dual driver must be a no-op (the crash is primal-only)"

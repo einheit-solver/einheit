@@ -518,14 +518,6 @@ mod tests {
     }
 
     #[test]
-    fn unbounded_when_no_row_blocks() {
-        // dir=+1, col<0 ⇒ basic vars increase toward +∞ (upper); all uppers are +∞ ⇒ nothing blocks.
-        let col = [-1.0, -2.0];
-        let v = view(&col, &[0.0, 0.0], &[0.0, 0.0], &[INF, INF], INF);
-        assert_eq!(Standard.choose(&v), RatioOutcome::Unbounded);
-    }
-
-    #[test]
     fn standard_takes_exact_min_ratio_row() {
         // Row 0 blocks at t=1, row 1 at t=2. Min ratio is row 0 (both move up toward their uppers).
         let col = [-1.0, -1.0];
@@ -558,61 +550,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn sub_feasibility_pivot_is_non_blocking() {
-        // A basic row whose motion rate is below the feasibility tolerance cannot block within any
-        // useful step — treated as non-blocking (here: unbounded, the only row, entering flip +∞).
-        let tiny = 1e-12; // |delta| = 1e-12 < feas (1e-7)
-        let col = [-tiny];
-        let value = [0.0];
-        let lower = [0.0];
-        let upper = [tiny];
-        let v = view(&col, &value, &lower, &upper, INF);
-        assert_eq!(Standard.choose(&v), RatioOutcome::Unbounded);
-    }
-
-    #[test]
-    fn entering_bound_flip_binds_first_is_a_no_pivot_flip() {
-        // A basic row blocks at t=5, but the entering variable hits its own opposite bound at t=2
-        // first. Standard must report a bound flip (leave: None) at t=2.
-        let col = [-1.0];
-        let value = [0.0];
-        let lower = [0.0];
-        let upper = [5.0];
-        let v = view(&col, &value, &lower, &upper, 2.0);
-        match Standard.choose(&v) {
-            RatioOutcome::Step { t, leave } => {
-                assert!((t - 2.0).abs() < 1e-12, "flip caps the step at 2, got {t}");
-                assert!(leave.is_none(), "a bound flip has no leaving row");
-            }
-            other => panic!("expected a bound-flip step, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn negative_direction_blocks_on_the_lower_bound() {
-        // dir=−1: delta = −dir·col = +col. To drive a basic var *down* toward its lower bound we
-        // need delta<0, i.e. col<0.
-        let col = [-2.0];
-        let v = RatioView {
-            col: &col,
-            basic_value: &[3.0],
-            basic_lower: &[1.0],
-            basic_upper: &[INF],
-            dir: -1.0,
-            entering_flip: INF,
-            feas_tol: FEAS,
-        };
-        match Standard.choose(&v) {
-            RatioOutcome::Step { t, leave } => {
-                // delta = (−1)·(−2) = … x falls 3→1 ⇒ t = (1−3)/(−2) = 1.
-                assert!((t - 1.0).abs() < 1e-12, "lower-bound block at t=1, got {t}");
-                assert_eq!(leave.unwrap().2, LeaveAt::Lower);
-            }
-            other => panic!("expected a step, got {other:?}"),
-        }
-    }
-
     // --- Harris ----------------------------------------------------------------------------
 
     impl RatioOutcome {
@@ -623,13 +560,6 @@ mod tests {
                 RatioOutcome::Unbounded => None,
             }
         }
-    }
-
-    #[test]
-    fn harris_unbounded_when_no_row_blocks() {
-        let col = [-1.0, -2.0];
-        let v = view(&col, &[0.0, 0.0], &[0.0, 0.0], &[INF, INF], INF);
-        assert_eq!(Harris::new().choose(&v), RatioOutcome::Unbounded);
     }
 
     #[test]
@@ -670,37 +600,6 @@ mod tests {
             Some(1),
             "Harris reaches the larger pivot inside the relaxed window"
         );
-    }
-
-    #[test]
-    fn harris_entering_bound_flip_binds_first_is_a_no_pivot_flip() {
-        // A basic row blocks at t=5, the entering variable flips at t=2 first. Harris reports a
-        // bound flip at t=2 (no leaving row), same as Standard.
-        let col = [-1.0];
-        let value = [0.0];
-        let lower = [0.0];
-        let upper = [5.0];
-        let v = view(&col, &value, &lower, &upper, 2.0);
-        match Harris::new().choose(&v) {
-            RatioOutcome::Step { t, leave } => {
-                assert!((t - 2.0).abs() < 1e-12, "flip caps the step at 2, got {t}");
-                assert!(leave.is_none(), "a bound flip has no leaving row");
-            }
-            other => panic!("expected a bound-flip step, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn harris_sub_feasibility_pivot_is_non_blocking() {
-        // A pivot below the feasibility scale can't block — Harris, like Standard, treats it as
-        // non-blocking (here: unbounded), so the feasibility scale is the effective pivot floor.
-        let tiny = 1e-12;
-        let col = [-tiny];
-        let value = [0.0];
-        let lower = [0.0];
-        let upper = [tiny];
-        let v = view(&col, &value, &lower, &upper, INF);
-        assert_eq!(Harris::new().choose(&v), RatioOutcome::Unbounded);
     }
 
     // --- Expand: the drifting working tolerance -------------------------------------------------

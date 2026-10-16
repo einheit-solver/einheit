@@ -318,14 +318,14 @@ fn gap_limit_stops_early_with_honest_status_and_within_gap_incumbent() {
 
 #[test]
 fn a_gap_limit_with_propagation_reports_gaplimit_or_the_proven_optimum() {
-    // The default, propagation on, on the same knapsack under a 40% gap: the run may close the
-    // proof before the gap stop fires. Either way the status must be honest — `GapLimit` with a
-    // residual inside the limit, or `Optimal` at exactly the exact solve's optimum and a closed gap.
+    // Propagation on, on the same knapsack under a 40% gap: the run may close the proof before
+    // the gap stop fires. Either way the status must be honest — `GapLimit` with a residual
+    // inside the limit, or `Optimal` at exactly the exact solve's optimum and a closed gap.
     let one = mip::Options {
         racers: 1,
+        propagation: true,
         ..mip::Options::default()
     };
-    assert!(one.propagation, "this test reads the default");
     let exact = mip::solve(
         &knapsack(),
         &one.clone()

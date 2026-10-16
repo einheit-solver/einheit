@@ -389,25 +389,14 @@ def test_farkas_ray_is_none_on_primal_driver() -> None:
     assert sol.farkas_ray is None
 
 
-def test_farkas_ray_is_populated_on_dual_infeasible() -> None:
-    # The dual driver must produce a non-empty Farkas ray on an infeasible model
-    # (contract: Infeasible + dual driver => Some(ray)).
+def test_farkas_ray_length_equals_num_rows() -> None:
+    # The dual driver must produce a Farkas ray on an infeasible model (contract: Infeasible + dual
+    # driver => Some(ray)), and the ray y has length m (one entry per constraint row).
     #
     # `presolve=False` is load-bearing, not tidiness: presolve proves this model infeasible in ZERO
     # iterations, the dual driver never runs, and the contract -- documented on `farkas_ray`
     # as "non-None only when the DUAL DRIVER concludes infeasible" -- is then satisfied by a `None`.
     # Without the pin this asserts on a code path it never reached.
-    lp = einheit.parse_lp(CONTRADICTORY_LP)
-    sol = einheit.solve(lp, driver="dual", presolve=False)
-    assert sol.status == "infeasible"
-    assert sol.farkas_ray is not None
-    assert len(sol.farkas_ray) > 0, "ray must be non-empty (length m)"
-
-
-def test_farkas_ray_length_equals_num_rows() -> None:
-    # The Farkas ray y has length m (one entry per constraint row).
-    # `presolve=False` for the same reason as the test above: presolve settles this model before the
-    # dual driver runs, and only the dual driver produces a ray.
     lp = einheit.parse_lp(CONTRADICTORY_LP)
     sol = einheit.solve(lp, driver="dual", presolve=False)
     assert sol.status == "infeasible"

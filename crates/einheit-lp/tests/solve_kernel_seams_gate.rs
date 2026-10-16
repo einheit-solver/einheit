@@ -15,9 +15,6 @@
 //! and for both together, and that the mark-walk's own debug assertions (the emitted order is
 //! strictly ascending, no node lost) hold on every fixture.
 //!
-//! * **SKS-1** ([`the_seams_are_on_by_default_and_the_off_path_never_walks`]): the seams are
-//!   the default (ADR 0095 (the packed sparse solves order their reached set by a mark-walk and reach in place)) and the sort-and-copy path, reached by the off switches, is
-//!   bit-identical and never walks.
 //! * **SKS-2** ([`each_seam_is_bit_identical_to_the_carry`]): on every fixture each seam, and
 //!   both together, return the carry's bits; the mark-walk engages (a reached set of at least
 //!   `MARK_WALK_MIN_NODES`) on at least one fixture, so the file cannot pass on a walk that never
@@ -30,7 +27,7 @@ mod common;
 
 use common::fixture;
 use einheit_lp::SparseLu;
-use einheit_lp::simplex::{Options, PresolveMode, solve, solve_with_basis};
+use einheit_lp::simplex::{Options, PresolveMode, solve_with_basis};
 use einheit_lp::solution::{Solution, Status};
 use einheit_model::Lp;
 use einheit_model::mps::parse_mps;
@@ -82,26 +79,6 @@ fn assert_bit_identical(name: &str, carry: &Solution, lever: &Solution) {
 
 fn load(name: &str) -> Lp {
     parse_mps(&fixture(name)).unwrap_or_else(|e| panic!("{name} must parse: {e:?}"))
-}
-
-/// **SKS-1.** Promoted 2026-09-14 (ADR 0095 (the packed sparse solves order their reached set by a mark-walk and reach in place)): both seams are the DEFAULT — the library `solve`
-/// orders its reached sets by the mark-walk — and the sort-and-copy path is what now needs the
-/// off switches; it is still reachable, still bit-identical, and never walks.
-#[test]
-fn the_seams_are_on_by_default_and_the_off_path_never_walks() {
-    let lp = load("greenbea.mps");
-    let sol = solve(&lp, &base());
-    assert_eq!(sol.status, Status::Optimal);
-    assert!(
-        sol.solve_mark_walk_emits > 0,
-        "the default path orders its reached sets by the mark-walk (Tempo 0.9855, ADR 0095 (the packed sparse solves order their reached set by a mark-walk and reach in place))"
-    );
-    let off = solve_arm(&lp, false, false, None);
-    assert_bit_identical("greenbea (seams off)", &sol, &off);
-    assert_eq!(
-        off.solve_mark_walk_emits, 0,
-        "the sort-and-copy arm must never order a reached set by the mark-walk"
-    );
 }
 
 /// **SKS-2.** Each seam alone, and both together, are bit-identical to the carry on every

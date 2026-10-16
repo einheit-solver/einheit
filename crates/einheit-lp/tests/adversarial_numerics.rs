@@ -59,29 +59,6 @@ fn build(
 
 // --- Free variables -------------------------------------------------------------------------
 
-/// A **free** variable (both bounds infinite) constrained to a finite optimum.
-/// `min y  s.t.  x + y = 4,  x ≤ 1,  y free`.
-/// y = 4 − x; minimizing y pushes x up to its cap x = 1, so y = 3. Optimum 3.
-/// The free y starts nonbasic-at-zero and must be driven negative-free correctly.
-#[test]
-fn free_variable_reaches_finite_optimum() {
-    let lp = build(
-        Sense::Minimize,
-        &[0.0, 1.0],
-        &[(NEG_INF, 1.0), (NEG_INF, INF)], // x ≤ 1 (free below), y fully free
-        &[(vec![1.0, 1.0], 4.0, 4.0)],
-    );
-    let sol = solve(&lp, &Options::default());
-    assert_eq!(sol.status, Status::Optimal);
-    assert_close(
-        sol.objective,
-        3.0,
-        OPT_TOL,
-        "free var: min y s.t. x+y=4, x<=1",
-    );
-    assert_feasible_and_consistent(&lp, &sol);
-}
-
 /// A free variable that should settle at a **negative** value — the sign trap.
 /// `min x + y  s.t.  x − y = 2,  0 ≤ x ≤ 5,  y free`.
 /// y = x − 2; objective x + y = 2x − 2, minimized by x = 0 ⇒ y = −2, objective −2.
@@ -106,27 +83,6 @@ fn free_variable_optimal_negative() {
     );
 }
 
-/// Two free variables, an unbounded direction: a free column with an open
-/// objective direction must be detected as `Unbounded`, not parked at 0.
-/// `min x − y  s.t.  x − y = 0,  x,y free`  →  x = y, objective 0 on the whole
-/// line — bounded at 0. Tweak: `min -y s.t. x - y = 0, x free, y free` is
-/// unbounded (y → +∞, x follows). We assert the unbounded one.
-#[test]
-fn free_variables_unbounded_direction_detected() {
-    let lp = build(
-        Sense::Minimize,
-        &[0.0, -1.0],
-        &[(NEG_INF, INF), (NEG_INF, INF)],
-        &[(vec![1.0, -1.0], 0.0, 0.0)], // x = y
-    );
-    let sol = solve(&lp, &Options::default());
-    assert_eq!(
-        sol.status,
-        Status::Unbounded,
-        "min -y with x=y and both free is unbounded (y->+inf)"
-    );
-}
-
 // --- Equality-heavy systems -----------------------------------------------------------------
 
 /// A square equality system with a **unique** feasible point — the simplex must
@@ -148,122 +104,7 @@ fn unique_equality_system_is_recovered() {
     assert_close(sol.x[1], 1.0, 1e-6, "y = 1");
 }
 
-/// A small **Leontief / network-flow**-style equality system: every row is an
-/// equality, the matrix is sparse and the feasible region is a single point, so
-/// phase 1 must drive every logical out. `n = 4` chained equalities:
-/// `x0 = 1, x0 + x1 = 3, x1 + x2 = 4, x2 + x3 = 5` ⇒ x0=1,x1=2,x2=2,x3=3.
-/// Objective `Σx = 8`.
-#[test]
-fn chained_equality_system_unique_solution() {
-    let lp = build(
-        Sense::Minimize,
-        &[1.0, 1.0, 1.0, 1.0],
-        &[(NEG_INF, INF); 4],
-        &[
-            (vec![1.0, 0.0, 0.0, 0.0], 1.0, 1.0),
-            (vec![1.0, 1.0, 0.0, 0.0], 3.0, 3.0),
-            (vec![0.0, 1.0, 1.0, 0.0], 4.0, 4.0),
-            (vec![0.0, 0.0, 1.0, 1.0], 5.0, 5.0),
-        ],
-    );
-    let sol = solve(&lp, &Options::default());
-    assert_eq!(sol.status, Status::Optimal);
-    assert_close(sol.objective, 8.0, OPT_TOL, "chained eq system Σx");
-    assert_feasible_and_consistent(&lp, &sol);
-}
-
-/// An **inconsistent** equality system must be `Infeasible`, not a bogus optimum.
-/// `x + y = 1, x + y = 2` cannot both hold.
-#[test]
-fn inconsistent_equalities_are_infeasible() {
-    let lp = build(
-        Sense::Minimize,
-        &[1.0, 1.0],
-        &[(0.0, INF), (0.0, INF)],
-        &[(vec![1.0, 1.0], 1.0, 1.0), (vec![1.0, 1.0], 2.0, 2.0)],
-    );
-    let sol = solve(&lp, &Options::default());
-    assert_eq!(
-        sol.status,
-        Status::Infeasible,
-        "x+y=1 and x+y=2 is infeasible"
-    );
-}
-
-// --- Degeneracy / cycling -------------------------------------------------------------------
-
-/// **Beale's cycling example** — the classic LP that cycles forever under naive
-/// Dantzig pricing with the textbook tie-break. The anti-cycling fallback
-/// (Bland's rule) must drive it to the true optimum.
-///
-/// `min −0.75 x4 + 150 x5 − 0.02 x6 + 6 x7`  s.t.
-///   `0.25 x4 − 60 x5 − 0.04 x6 + 9 x7 ≤ 0`
-///   `0.5 x4 − 90 x5 − 0.02 x6 + 3 x7 ≤ 0`
-///   `x6 ≤ 1`,  all `x ≥ 0`.
-/// Known optimum: **−0.05** (Beale 1955). A solver that cycles never returns;
-/// hitting −0.05 proves the anti-cycling path works.
-#[test]
-fn beale_cycling_example_reaches_optimum() {
-    let lp = build(
-        Sense::Minimize,
-        &[-0.75, 150.0, -0.02, 6.0],
-        &[(0.0, INF), (0.0, INF), (0.0, 1.0), (0.0, INF)],
-        &[
-            (vec![0.25, -60.0, -0.04, 9.0], NEG_INF, 0.0),
-            (vec![0.5, -90.0, -0.02, 3.0], NEG_INF, 0.0),
-        ],
-    );
-    let sol = solve(&lp, &Options::default());
-    assert_eq!(
-        sol.status,
-        Status::Optimal,
-        "Beale's example must terminate at the optimum, not cycle"
-    );
-    assert_close(sol.objective, -0.05, OPT_TOL, "Beale optimum -0.05");
-    assert_feasible_and_consistent(&lp, &sol);
-}
-
-/// A **highly degenerate** transportation-style LP: total supply exactly meets
-/// demand with many zero-valued basic variables, so a large fraction of pivots
-/// are degenerate (step length 0). The optimum is hand-known; the test passes
-/// only if the solver makes progress through the degeneracy (anti-cycling) rather
-/// than stalling. `3 supplies of 1 each, 3 demands of 1 each, identity-ish costs`.
-#[test]
-fn highly_degenerate_assignment_reaches_optimum() {
-    // 3x3 assignment: x_{ij}, column index i*3 + j. Cost picks the diagonal.
-    let n = 9;
-    let cost = vec![
-        1.0, 9.0, 9.0, // source 0 cheapest to sink 0
-        9.0, 1.0, 9.0, // source 1 -> sink 1
-        9.0, 9.0, 1.0, // source 2 -> sink 2
-    ];
-    let mut rows: Vec<(Vec<f64>, f64, f64)> = Vec::new();
-    for i in 0..3 {
-        let mut r = vec![0.0; n];
-        for j in 0..3 {
-            r[i * 3 + j] = 1.0;
-        }
-        rows.push((r, 1.0, 1.0)); // each source ships 1
-    }
-    for j in 0..3 {
-        let mut r = vec![0.0; n];
-        for i in 0..3 {
-            r[i * 3 + j] = 1.0;
-        }
-        rows.push((r, 1.0, 1.0)); // each sink receives 1
-    }
-    let lp = build(Sense::Minimize, &cost, &vec![(0.0, 1.0); n], &rows);
-    let sol = solve(&lp, &Options::default());
-    assert_eq!(sol.status, Status::Optimal);
-    // Optimal assignment is the diagonal: cost 1+1+1 = 3.
-    assert_close(
-        sol.objective,
-        3.0,
-        OPT_TOL,
-        "degenerate assignment optimum 3",
-    );
-    assert_feasible_and_consistent(&lp, &sol);
-}
+// --- Ill-conditioning and large-magnitude infeasibility -----------------------------------
 
 /// **Regression for** — a feasible but ill-conditioned equality system must reach its optimum at
 /// the *default* feasibility tolerance, not be falsely rejected as `Infeasible`.
@@ -321,8 +162,8 @@ fn feasible_vandermonde_is_optimal_at_default_tol() {
 /// variable/bound magnitude. That is safe (a violating variable sits at `v ≈ bound`, so the
 /// admitted absolute violation stays `≈ feas·(1+|bound|)`, bounded by the data), but the property
 /// must be **guarded**: the relative bar must never grow so large that a genuinely infeasible
-/// LP on a *large-magnitude* row is certified feasible. The existing infeasible tests
-/// ([`inconsistent_equalities_are_infeasible`], `disjoint_halfspaces`, `contradictory_constraints`)
+/// LP on a *large-magnitude* row is certified feasible. The other infeasible cases (the
+/// cross-driver `inconsistent_equalities` fixture, `disjoint_halfspaces`, `contradictory_constraints`)
 /// only exercise origin-scale infeasibility, where the bar is `≈ feas` and the risk does not appear.
 ///
 /// Here `x0` is forced onto a magnitude-`1e6` row that demands `x0 = 5`, while `x0 ∈ [0, 2]`: a
@@ -354,8 +195,8 @@ fn large_magnitude_infeasibility_is_not_masked_by_the_relative_bar() {
 // =================================================================================================
 // Cross-driver adversarial guard — the SAME hard cases must hold under the DUAL driver too.
 //
-// The cases above run through the default **primal** driver. The **dual** driver's leaving/entering
-// choice is a *different* path (the row-wise dual ratio test + its own Bland anti-cycling, not the
+// The cases above run through the default driver. The **dual** driver's leaving/entering
+// choice is a *different* path from the primal's (the row-wise dual ratio test + its own Bland anti-cycling, not the
 // primal Harris/EXPAND — see the dual-driver-validation-gate spec), so primal-green does NOT imply
 // dual-green. As the dual becomes the factor-2 lever and heads toward default, DSE
 // and BFRT will touch exactly this choose/ratio path — any of them could silently break a
@@ -365,10 +206,10 @@ fn large_magnitude_infeasibility_is_not_masked_by_the_relative_bar() {
 // optimal corner). It is GREEN today (measured), so it LOCKS IN the current robustness: a future
 // dual-path change that regresses a hard case fails here as a *correctness* failure, not a slow run.
 //
-// Fixtures mirror the primal tests above (Beale cycling, the highly-degenerate assignment, the
-// Vandermonde, the unique/chained equality systems, free variables, and the infeasible/unbounded
-// cases). They are rebuilt here rather than shared so this guard is self-contained and the primal
-// tests keep their path-specific deep checks (e.g. the free variable settling negative).
+// The roster: Beale cycling, the highly-degenerate assignment, the Vandermonde, the unique/chained
+// equality systems, free variables, and the infeasible/unbounded cases. The single-driver tests
+// above keep only the path-specific deep checks this roster does not make (the free variable
+// settling negative, the unique equality system's point).
 // =================================================================================================
 
 /// The observable outcome a fixture must reach — checked identically under each driver.
@@ -426,7 +267,7 @@ fn vandermonde_fixture() -> Lp {
     build(Sense::Minimize, &vec![1.0; m], &vec![(0.0, 2.0); m], &rows)
 }
 
-/// Every adversarial fixture as `(name, Lp, expected Outcome)`, mirroring the primal tests above.
+/// Every adversarial fixture as `(name, Lp, expected Outcome)`.
 fn adversarial_fixtures() -> Vec<(&'static str, Lp, Outcome)> {
     vec![
         // Free variable driven to a finite optimum (min y s.t. x+y=4, x≤1, y free) → 3.

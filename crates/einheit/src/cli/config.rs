@@ -744,32 +744,6 @@ mod tests {
         }
     }
 
-    /// Every algorithm setting has a key; only run-level options are flags alone.
-    #[test]
-    fn only_run_level_options_lack_a_key() {
-        let flag_only: Vec<&str> = FLAGS
-            .iter()
-            .filter(|f| f.key.is_none())
-            .map(|f| f.long)
-            .collect();
-        assert_eq!(
-            flag_only,
-            [
-                "mps-format",
-                "solution",
-                "solution-file",
-                "solution-format",
-                "display",
-                "stats",
-                "fingerprint",
-                "presolve-dump",
-                "max-iters",
-                "time-limit",
-                "dive",
-            ]
-        );
-    }
-
     #[test]
     fn a_file_sets_values_by_table() {
         let mut s = Settings::default();

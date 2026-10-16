@@ -161,7 +161,7 @@ mod diff_gate {
     use super::super::FlatRows;
     use super::super::PIVOT_THRESHOLD;
     use super::super::factorize::{FactorArrays, InvertKernel, MarkowitzInvert};
-    use super::{FactorizeBackend, FlatCscInvert};
+    use super::FlatCscInvert;
     use crate::basis::BasisColumns;
 
     /// Deterministic LCG (the crate-wide fixture generator), so the corpus is reproducible run to run.
@@ -441,14 +441,6 @@ mod diff_gate {
             b.set(i, c, 0.0);
         }
         b
-    }
-
-    /// The delegating scaffold IS the incumbent, so the two kernels must be selected as *distinct*
-    /// backends by the env selector — proving the differential harness compares the two real arms and
-    /// isn't a self-comparison. (A non-vacuity guard on the gate wiring itself.)
-    #[test]
-    fn selector_distinguishes_the_two_backends() {
-        assert_ne!(FactorizeBackend::Markowitz, FactorizeBackend::FlatCsc);
     }
 
     /// **The differential gate.** Over a broad adversarial corpus, `FlatCscInvert` must produce

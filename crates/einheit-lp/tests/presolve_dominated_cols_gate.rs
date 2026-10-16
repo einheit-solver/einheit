@@ -11,8 +11,6 @@
 //!   `y ∈ [−3, 1]` *through* `n` and `p`; read against its own bound `p`'s reduced cost `1 − y`
 //!   would look non-negative and `p` would be fixed at 0 on a model whose optimum needs `p = 3`.
 //!   The rule must leave that model untouched.
-//! * **Default pinning** — `default()` stays off; `shipped()` carries the rule and
-//!   `shipped().dominated_cols(false)` (`lp.simplex.presolve.dominated_cols = "off"`) is the pre-flip carry.
 //! * **The incident cell (nightly, cache-only)** — maros-r7 reaches the field's `2152 × 6605`
 //!   (835 dominated columns after the per-side substitutions) at the published optimum.
 
@@ -203,32 +201,6 @@ fn a_witness_never_reads_its_own_bound() {
     );
     let opt = optimum_via(&lever, &lp);
     assert!((opt - 3.2).abs() < OPT_TOL, "optimum {opt} != 3.2");
-}
-
-/// **Default pinning.** `default()` stays off (explicit `false` is byte-identical to it);
-/// `shipped()` carries the rule — explicit `true` is byte-identical to `shipped()`, and
-/// `shipped().dominated_cols(false)` (`lp.simplex.presolve.dominated_cols = "off"`) is the pre-flip carry,
-/// which the fixture distinguishes.
-#[test]
-fn flag_off_is_the_carry() {
-    let lp = dominated_lp(Sense::Minimize);
-    assert_eq!(
-        shape(&DefaultPresolve::default(), &lp),
-        shape(&DefaultPresolve::default().dominated_cols(false), &lp),
-        "explicit false must be byte-identical to the default"
-    );
-    assert_eq!(
-        shape(&DefaultPresolve::shipped(), &lp),
-        shape(&DefaultPresolve::shipped().dominated_cols(true), &lp),
-        "shipped() with explicit true must be byte-identical to shipped()"
-    );
-    let (shipped_shape, shipped_fired) = shape(&DefaultPresolve::shipped(), &lp);
-    let (carry_shape, carry_fired) = shape(&DefaultPresolve::shipped().dominated_cols(false), &lp);
-    assert_ne!(
-        shipped_shape, carry_shape,
-        "the flip's non-vacuity pin: the pre-flip carry must differ from shipped() here"
-    );
-    assert_eq!((shipped_fired, carry_fired), (1, 0));
 }
 
 fn maros_r7() -> Lp {

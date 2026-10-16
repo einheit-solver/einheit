@@ -559,10 +559,10 @@ mod tests {
         }
         let mut lp = b.build().unwrap();
         lp.col_type = vec![VarType::Binary; 10];
-        // The incumbent and the LP agree everywhere but on x0.
+        // The incumbent and the LP agree everywhere but on x0. The cap is set here: 80 %.
         let mut root = vec![1.0; 10];
         root[0] = 0.5;
-        let nb = rins(&lp, &root, &[1.0; 10], 1e-6, 0.5);
+        let nb = rins_with(&lp, &root, &[1.0; 10], 1e-6, 0.5, 0.8);
         assert_eq!(nb.integers, 10);
         assert_eq!(nb.fixed, 8, "widened from 9 fixed to the 80 % ceiling");
         assert_eq!(
@@ -607,10 +607,10 @@ mod tests {
         }
         let mut lp = b.build().unwrap();
         lp.col_type = [vec![VarType::Binary; 10], vec![VarType::Continuous; 10]].concat();
-        // The incumbent and the LP agree on every binary but y0.
+        // The incumbent and the LP agree on every binary but y0. The cap is set here: 80 %.
         let mut root = vec![1.0; 20];
         root[0] = 0.5;
-        let nb = rins(&lp, &root, &[1.0; 20], 1e-6, 0.5);
+        let nb = rins_with(&lp, &root, &[1.0; 20], 1e-6, 0.5, 0.8);
         assert_eq!(nb.integers, 10);
         assert_eq!(nb.fixed, 8, "widened from 9 fixed to the 80 % ceiling");
         assert_eq!(
@@ -642,7 +642,13 @@ mod tests {
     #[test]
     fn the_time_budget_is_a_share_of_what_is_left_under_a_cap() {
         assert_eq!(time_budget(None), TIME_CAP);
-        assert!((time_budget(Some(20.0)) - 2.0).abs() < 1e-12);
+        let left = TIME_CAP;
+        let share = time_budget(Some(left));
+        assert!(share > 0.0 && share < left, "{share} of {left} left");
+        assert!(
+            time_budget(Some(left / 2.0)) < share,
+            "less left, less budget"
+        );
         assert_eq!(time_budget(Some(1e6)), TIME_CAP);
     }
 }

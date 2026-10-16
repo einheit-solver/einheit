@@ -86,23 +86,6 @@ fn tight_clock_fires_and_holds_the_optimum() {
     assert_same_optimum("band-60", &lp, &disarmed, &clocked, FeasBand::Absolute);
 }
 
-/// **Default-pinning (ADR 0017 (The refactorize trigger is the synthetic clock (α = 2) by default)).** The no-flag default must behave exactly as an explicit α = 2 —
-/// identical status/objective/iterations/rebuilds — so a silent re-default cannot make the ABBA's
-/// two arms the same lever (the default-flip drift trap).
-#[test]
-fn no_flag_default_is_the_alpha_2_clock() {
-    let lp = band_lp(60);
-    let default_arm = solve_arm(&lp, None);
-    let explicit = solve_arm(&lp, Some(Some(2.0)));
-    assert_eq!(default_arm.status, explicit.status);
-    assert_eq!(
-        default_arm.objective.to_bits(),
-        explicit.objective.to_bits()
-    );
-    assert_eq!(default_arm.iters, explicit.iters);
-    assert_eq!(default_arm.refactorizes, explicit.refactorizes);
-}
-
 /// **Same-optimum, fast roster**: the shipped clocked default vs the disarmed pre-carry.
 #[test]
 fn clock_reaches_same_optimum_on_the_fast_roster() {

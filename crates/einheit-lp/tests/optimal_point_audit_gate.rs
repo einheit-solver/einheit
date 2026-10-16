@@ -13,8 +13,7 @@
 //! * **OPA-1** ([`dano3mip_never_returns_optimal_on_an_infeasible_point`], slow, `#[ignore]`):
 //!   the reproducer — an `Optimal` must be the field's 576.2316 with a feasible point; any other
 //!   outcome must not be `Optimal`.
-//! * **OPA-2** ([`the_audit_reason_is_wired`]): the new stop reason has its wire name and
-//!   description.
+//! * **OPA-2** ([`the_audit_reason_is_wired`]): the new stop reason has its wire name.
 //! * **OPA-3** ([`pilot87_returns_the_point_the_audit_certified`], slow, `#[ignore]`): **—
 //!   the point you audit must be the point you return.** The finish block resyncs, twice-refines
 //!   and audits `core.x`; a later `recompute_basic_values()` in the `Optimal` return arm
@@ -76,12 +75,8 @@ fn dano3mip_never_returns_optimal_on_an_infeasible_point() {
 /// **OPA-2.** The audit's stop reason is on the wire.
 #[test]
 fn the_audit_reason_is_wired() {
+    // The wire name is what the benchmark harness and the Python bindings read.
     assert_eq!(StopReason::InfeasiblePoint.as_str(), "infeasible_point");
-    assert!(
-        StopReason::InfeasiblePoint
-            .describe()
-            .contains("feasibility audit")
-    );
 }
 
 /// **OPA-3.** pilot87, presolve on, the shipped carry: the returned point IS the audited

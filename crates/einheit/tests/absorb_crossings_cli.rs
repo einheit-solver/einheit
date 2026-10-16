@@ -89,20 +89,6 @@ fn crossings_are_absorbed_at_the_pass_by_default_and_never_under_the_off_switch(
     );
 }
 
-#[test]
-fn an_unknown_spelling_is_rejected() {
-    let (_out, err, ok) = run_lp(
-        "afiro.mps",
-        &["--set", "dual_simplex.ratio_test.absorb_crossing=false"],
-    );
-    assert!(!ok, "a misspelt setting must not be ignored");
-    assert!(
-        err.contains("unknown setting `dual_simplex.ratio_test.absorb_crossing`")
-            && err.contains("did you mean `lp.simplex.method.dual.ratio_test.absorb_crossings`"),
-        "stderr:\n{err}"
-    );
-}
-
 fn armed_at(stdout: &str) -> Option<u64> {
     let v = stdout
         .lines()

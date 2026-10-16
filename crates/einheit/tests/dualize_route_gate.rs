@@ -43,17 +43,6 @@ fn run_lp(fixture: &str, args: &[&str]) -> (String, String, bool) {
 }
 
 #[test]
-fn the_route_is_off_by_default_and_records_nothing() {
-    let (out, err, ok) = run_lp("afiro.mps", &[]);
-    assert!(ok, "{err}");
-    assert!(
-        !out.contains("stats.adaptive.dualize="),
-        "an unarmed solve printed a route:\n{out}"
-    );
-    assert!(out.contains("stats.dualized=0"));
-}
-
-#[test]
 fn the_explicit_off_arm_records_nothing() {
     let (out, err, ok) = run_lp("afiro.mps", &["--set", "lp.simplex.adaptive.dualize=false"]);
     assert!(ok, "{err}");

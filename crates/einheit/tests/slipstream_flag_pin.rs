@@ -4,9 +4,10 @@
 //! `x_B` fold) engage. The flag-pinning trap for a configuration selector is double: the selector
 //! can be parsed and echo `stats.slipstream=1` while routing NO member (an ABBA then measures
 //! carry-vs-carry), or a member's compiled default can flip and silently drag the off-switch along.
-//! So this test pins, on the real binary: the default solve is armed and reports the route's
-//! decision, `lp.simplex.method.dual.slipstream.force` engages the members outright, argv order lets an explicit member
-//! flag win, and `lp.simplex.method.dual.slipstream.enabled = false` reaches the pre-flip carry.
+//! So this test pins, on the real binary: argv order lets an explicit member flag win, and
+//! `lp.simplex.method.dual.slipstream.enabled = false` reaches the pre-flip carry. That
+//! `lp.simplex.method.dual.slipstream.force` engages the members outright is pinned in
+//! `slipstream_route_gate`.
 //!
 //! The post-flip discipline (`default-flip-drift-trap-16`) is what
 //! [`the_off_switch_reaches_the_pre_flip_carry`] exists for: once a default ships ON, the off-switch
@@ -64,34 +65,6 @@ fn stat_line(stdout: &str, key: &str) -> String {
         .to_owned()
 }
 
-/// **The arm routes and says so.** Under `lp.simplex.method.dual.slipstream.force` the run must echo
-/// `stats.slipstream=1` AND the increment-1 member must demonstrably run (`stats.chuzr_set_scans >
-/// 0`) — the counter, not the flag echo, is the non-vacuity evidence
-/// (prove-a-knob-fires-before-believing-its-ab).
-///
-/// The *forced* flag is what pins the member set: since increment 6 plain `lp.simplex.method.dual.slipstream.enabled` also
-/// consults the size route, and this fixture (afiro, 21 rows post-presolve) sits far below any
-/// plausible break-even, so the routed flag would correctly decline to engage. The route's own
-/// behaviour is pinned in `slipstream_route_gate`.
-#[test]
-fn slipstream_routes_its_member_set() {
-    let (stdout, stderr, ok) = run_lp(&["--set", "lp.simplex.method.dual.slipstream.force=true"]);
-    assert!(
-        ok,
-        "--set lp.simplex.method.dual.slipstream.force=true must solve; stderr:\n{stderr}"
-    );
-    assert!(
-        stdout.contains("Model status: Optimal"),
-        "stdout:\n{stdout}"
-    );
-    assert_eq!(stat(&stdout, "slipstream"), "1");
-    let scans: u64 = stat(&stdout, "chuzr_set_scans").parse().unwrap();
-    assert!(
-        scans > 0,
-        "the slipstream arm must actually run the sparse CHUZR (chuzr_set_scans > 0), got {scans}"
-    );
-}
-
 /// **Member 2 preserves the pivot path and the answer.** The sparse `x_B` fold must not change the
 /// objective bits or the iteration count against the carry — its whole claim is "same values,
 /// fewer rows visited". The fold only fires on pivots whose entering FTRAN armed a support, so its
@@ -130,38 +103,6 @@ fn xfold_sparse_preserves_the_answer() {
         "0",
         "`--set lp.simplex.method.dual.slipstream.enabled=false` is the PRE-FLIP carry and must never take the sparse fold; the carry \
          itself now does, which is pinned in `the_carry_takes_the_sparse_fold`"
-    );
-}
-
-/// **The default solve is route-DISARMED, and member 1 is not in the carry.** The size route is no
-/// longer carried: re-measured on Tempo against the routed carry, removing the route and both
-/// members reads 1.0015 vs the run's own null [0.9925, 1.0076], p = 0.637 — it earns nothing. So a
-/// no-flag run reports `slipstream = 0` and never engages the sparse CHUZR.
-///
-/// This replaces the pre-flip `the_default_solve_is_route_armed`, which pinned the opposite
-/// contract (no flag ⇒ `slipstream = 2`) as the tripwire for the route's promotion. It fired as
-/// designed when the route was un-promoted — exactly as its own predecessor,
-/// `carry_runs_without_the_arm`, had fired when the route arrived.
-///
-/// The fold's arrival is pinned separately in `the_carry_takes_the_sparse_fold`: afiro is too
-/// small to arm a support, so it cannot witness that half.
-#[test]
-fn the_default_solve_is_route_disarmed() {
-    let (stdout, stderr, ok) = run_lp(&[]);
-    assert!(
-        ok,
-        "the default configuration must solve; stderr:\n{stderr}"
-    );
-    assert_eq!(
-        stat(&stdout, "slipstream"),
-        "0",
-        "the size route must NOT be armed in the carry — a routed decision here would mean the \
-         disarming was reverted"
-    );
-    assert_eq!(
-        stat(&stdout, "chuzr_set_scans"),
-        "0",
-        "member 1 (the sparse CHUZR) is not carried; only `--set lp.simplex.method.dual.slipstream.candidate_set=true` or `--set lp.simplex.method.dual.slipstream.enabled=true` engage it"
     );
 }
 

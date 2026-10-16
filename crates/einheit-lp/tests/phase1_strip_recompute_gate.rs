@@ -7,10 +7,6 @@
 //! costs of the costs before the strip. It changes the pivot path wherever that event occurs and
 //! must not change the answer, so this is a same-optimum gate, not a byte-identity one.
 //!
-//! * **PSR-1** ([`the_lever_is_off_by_default_and_fires_where_the_event_occurs`]): the compiled
-//!   default is off, and on `degen3` with presolve off, where the carry's handoff phase 2 starts on
-//!   stale reduced costs, the lever fires. Without the second half the first would stay green
-//!   through a default flip.
 //! * **PSR-2** ([`same_optimum_presolve_off`], [`same_optimum_presolve_on`]): lever on and off
 //!   reach the same optimum at a feasible point on the roster, in both presolve views.
 //! * **PSR-3** ([`the_carry_prices_on_stale_reduced_costs_and_the_lever_never_does`]): the
@@ -68,22 +64,6 @@ fn same_optimum(presolve: PresolveMode, extra: &[(&str, FeasBand)]) {
         let lever = arm(&lp, presolve, true);
         assert_same_optimum(&format!("{name} ({presolve:?})"), &lp, &carry, &lever, band);
     }
-}
-
-/// **PSR-1.**
-#[test]
-fn the_lever_is_off_by_default_and_fires_where_the_event_occurs() {
-    assert!(
-        !Options::default().phase1_strip_recompute,
-        "phase 1's strip recompute is off in the carry until it wins the ship-gate"
-    );
-    let lp = load("degen3.mps");
-    let on = arm(&lp, PresolveMode::Off, true);
-    assert!(
-        on.dual_phase1_strip_recomputes > 0,
-        "degen3 (presolve off) must be a fixture the lever acts on, or the default pin above is \
-         itself vacuous"
-    );
 }
 
 /// **PSR-2, presolve off** (the engine view; greenbea carries the event here).

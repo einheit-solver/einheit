@@ -13,9 +13,6 @@
 //!
 //! ## What each gate proves
 //!
-//! * **PBP-1 — the compiled default** ([`perturb_before_phase1_default_is_off`]): pins
-//!   `Options::default().dual.perturb_before_phase1 == false` — a default-off race arm; the carry
-//!   perturbs at the handoff. A flip lands here deliberately, with its ABBA.
 //! * **PBP-2 — fires + same optimum** ([`perturb_before_phase1_fires_and_reaches_same_optimum`]):
 //!   on 25fv47 and degen3 the lever engages — `perturb_before_phase1_applied > 0` armed, `== 0`
 //!   under the carry (guard-only, the non-vacuity proof) — and both arms reach the same optimum,
@@ -79,21 +76,6 @@ fn gate(name: &str, band: FeasBand) {
     assert_eq!(
         armed.perturb_bound_flip_applied, 0,
         "{name}: the entry perturbation is carried through the handoff, never re-drawn there"
-    );
-}
-
-// =================================================================================================
-// PBP-1 — the compiled default, pinned.
-// =================================================================================================
-
-/// **PBP-1.** The shipped default is `false`: a default-off race arm. A flip lands here
-/// deliberately, with the ABBA that justifies it, never by accident.
-#[test]
-fn perturb_before_phase1_default_is_off() {
-    assert!(
-        !Options::default().dual.perturb_before_phase1,
-        "perturb_before_phase1 is a default-off race arm — the carry perturbs at the handoff \
-         (ADR 0053 (the bound-flip handoff is perturbed like every HiGHS dual solve)); a flip needs its ship-gate"
     );
 }
 

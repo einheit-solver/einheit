@@ -13,17 +13,13 @@
 //! the drift must back off on the first and hold on the second, and one that merely counts pivots
 //! cannot tell them apart.
 //!
-//! * **ADP-1** ([`the_cadence_is_off_by_default_and_skips_nothing`]): the compiled default is the
-//!   positional carry, and it passes over no firing.
+//! * **ADP-1** ([`the_positional_arm_skips_nothing`]): the positional arm passes over no firing.
 //! * **ADP-2** ([`a_quiet_model_backs_the_guard_off`]): on `degen3` the armed cadence fires a small
 //!   fraction of the carry's count and reaches the same optimum.
 //! * **ADP-3** ([`a_drifting_model_keeps_the_guard_on`]): on `25fv47` it does **not** back off — the
 //!   complement without which ADP-2 would also pass on a cadence that simply stops firing.
-//! * **ADP-4** ([`an_absent_override_is_the_compiled_constant`]): the two constants are exposed so a
-//!   forge sweep can vary them per solve, and an unflagged solve must be byte-identical to the one
-//!   that read the constants directly — otherwise the sweep's own baseline is not the carry.
-//! * **ADP-5** ([`the_overrides_actually_reach_the_cadence`]): each override changes the behaviour
-//!   it names. Without this, ADP-4 would also pass on a wiring that silently ignores both.
+//! * **ADP-5** ([`the_overrides_actually_reach_the_cadence`]): each of the two exposed constants'
+//!   overrides changes the behaviour it names.
 
 mod common;
 
@@ -58,17 +54,10 @@ fn solve_fixture(name: &str, adaptive: bool) -> Solution {
     sol
 }
 
-/// **ADP-1.** Promoted 2026-09-12: the cadence is the DEFAULT, and turning it off is what now
-/// needs a flag. The positional arm is still reachable (`lp.simplex.resync.adaptive = false`) and is still
-/// the thing the measured cadence is measured against, so this case keeps both halves — it just
-/// swapped which one is the default.
+/// **ADP-1.** The positional arm (`lp.simplex.resync.adaptive = false`) is what the measured
+/// cadence is measured against; it fires on position alone and passes over nothing.
 #[test]
-fn the_cadence_is_on_by_default_and_the_positional_arm_skips_nothing() {
-    assert!(
-        Options::default().xb_resync_adaptive,
-        "the long-chain guard fires on the drift it last replaced by default (Tempo 0.9017, \
-         ADR 0091 (the long-chain x_B guard fires on measured drift)); `--set lp.simplex.resync.adaptive=false` is the off switch"
-    );
+fn the_positional_arm_skips_nothing() {
     let carry = solve_fixture("degen3.mps", false);
     assert!(
         carry.xb_resyncs > 0,
@@ -77,19 +66,6 @@ fn the_cadence_is_on_by_default_and_the_positional_arm_skips_nothing() {
     assert_eq!(
         carry.xb_adaptive_skips, 0,
         "the positional arm passes over no firing, by construction"
-    );
-    // …and the promoted default does skip, which is what makes the flip observable rather than
-    // asserted: a promotion that changed no behaviour would pass the line above and nothing else.
-    let promoted = solve_fixture("degen3.mps", true);
-    assert!(
-        promoted.xb_adaptive_skips > 0,
-        "the promoted default must actually skip firings on degen3, or the flip is cosmetic"
-    );
-    assert!(
-        promoted.xb_resyncs < carry.xb_resyncs,
-        "skipping firings must leave fewer resyncs: {} against the positional arm's {}",
-        promoted.xb_resyncs,
-        carry.xb_resyncs
     );
 }
 
@@ -146,34 +122,8 @@ fn a_drifting_model_keeps_the_guard_on() {
     );
 }
 
-/// **ADP-4.** A sweep varies these per solve; its baseline arm passes neither flag, so "no
-/// override" has to mean *exactly* the compiled constant — not "close to it".
-#[test]
-fn an_absent_override_is_the_compiled_constant() {
-    assert!(
-        Options::default().xb_adaptive_quiet_fraction.is_none()
-            && Options::default().xb_adaptive_skip_cap.is_none(),
-        "the overrides default to the compiled constants, which is what makes an unflagged run the \
-         carry"
-    );
-    let lp = parse_mps(&fixture("degen3.mps")).expect("degen3 must parse");
-    let implicit = solve(&lp, &opts(true));
-    let explicit = solve(&lp, &opts_tuned(Some(1.0 / 64.0), Some(1024)));
-
-    assert_eq!(
-        (implicit.xb_resyncs, implicit.xb_adaptive_skips),
-        (explicit.xb_resyncs, explicit.xb_adaptive_skips),
-        "passing the compiled values explicitly changed the cadence, so the unflagged arm is not \
-         the carry the sweep will compare against"
-    );
-    assert_eq!(
-        implicit.iters, explicit.iters,
-        "the pivot path must not move either"
-    );
-}
-
-/// **ADP-5.** The complement: a wiring that parsed both flags and dropped them on the floor would
-/// pass ADP-4 and every other case in this file.
+/// **ADP-5.** A wiring that parsed both flags and dropped them on the floor would pass every other
+/// case in this file.
 #[test]
 fn the_overrides_actually_reach_the_cadence() {
     let lp = parse_mps(&fixture("degen3.mps")).expect("degen3 must parse");

@@ -3,11 +3,9 @@
 //! pre-flip carry): the long-chain guard recomputes the basic values from scratch on every pivot
 //! whose eta count is within `margin` of the eta budget.
 //!
-//! Four arms, the house shape: **default pinning** (`None` is the byte-identical carry),
-//! **non-vacuity in both directions** (a wide margin makes the guard fire far more often, a zero
-//! margin silences it entirely — read off the public `stats.xb_resyncs` counter), a
-//! **discrimination** arm proving the fixture can tell the pinned value from another, and
-//! **same-optimum** across all of them.
+//! The arms: **non-vacuity in both directions** (a wide margin makes the guard fire far more often,
+//! a zero margin silences it entirely — read off the public `stats.xb_resyncs` counter) and
+//! **same-optimum** across them.
 //!
 //! ## The fixture size is load-bearing, and it was not
 //!
@@ -22,8 +20,8 @@
 //! | 400 | 0 | 0 | 0 | 0 | 353 |
 //! | **800** | **20** | **0** | **20** | **100** | 717 |
 //!
-//! Everything here runs at **800**, and [`explicit_default_margin_is_the_carry`] carries the
-//! discrimination arm, so a fixture that stops distinguishing the arms fails loudly instead of
+//! Everything here runs at **800**, and the zero-margin arm asserts the guard fires under the
+//! compiled default, so a fixture that stops distinguishing the arms fails loudly instead of
 //! passing quietly.
 //!
 //! The gate matters more than usual here. The guard is not decoration: incremental `x_B` drift near
@@ -83,35 +81,6 @@ fn solve_at(lp: &Lp, margin: Option<usize>) -> einheit_lp::solution::Solution {
         ..Options::default()
     };
     solve(lp, &opts)
-}
-
-/// **Default pinning, with the arm that stops it being vacuous.** `None` and an explicit **10** are
-/// the same run, bit for bit — so the seam ships byte-identical to the carry and the compiled const
-/// stays the production value — *and* an explicit **50** (the pre-flip value) is visibly a
-/// different run on the same fixture. Without the second half the first is green on any fixture
-/// where the guard never fires, which is exactly how the stale `Some(50)` pin survived the flip.
-#[test]
-fn explicit_default_margin_is_the_carry() {
-    let lp = band_lp(GUARD_FIRING_ROWS);
-    let carry = solve_at(&lp, None);
-    let explicit = solve_at(&lp, Some(10));
-    assert_eq!(carry.iters, explicit.iters);
-    assert_eq!(carry.xb_resyncs, explicit.xb_resyncs);
-    assert_eq!(carry.objective.to_bits(), explicit.objective.to_bits());
-
-    // The pin means nothing unless the fixture can tell the pinned value from another one.
-    assert!(
-        carry.xb_resyncs > 0,
-        "the fixture must fire the guard under the compiled default, or the pin above is vacuous \
-         (got {})",
-        carry.xb_resyncs
-    );
-    let pre_flip = solve_at(&lp, Some(50));
-    assert_ne!(
-        carry.xb_resyncs, pre_flip.xb_resyncs,
-        "margin 50 (the pre-flip value) must be distinguishable from the compiled default on \
-         this fixture; if it is not, this fixture no longer pins anything"
-    );
 }
 
 /// **Non-vacuity, upward.** A margin as wide as the budget drives the guard's threshold down to its

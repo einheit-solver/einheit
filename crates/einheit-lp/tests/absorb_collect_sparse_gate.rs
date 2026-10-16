@@ -6,8 +6,6 @@
 //! byte-identity with the full walk: the gate asserts bit-equality (objective bits, iteration
 //! counts, refactorize counts) between the arms.
 //!
-//! * **ACS-1** ([`the_sparse_collection_is_on_by_default_and_never_fires_off`]): the compiled
-//!   default is the collection (ADR 0101 (the absorption walks only what can have crossed)); the off arm never reports a candidate walk.
 //! * **ACS-2** ([`the_sparse_collection_is_bit_identical_to_the_walk`]): on every fixture the on
 //!   arm returns the walk's bits, and on the boxed fixtures it walked candidates — the file
 //!   cannot pass on a collection that never fires.
@@ -76,21 +74,6 @@ fn assert_bit_identical(name: &str, carry: &Solution, lever: &Solution) {
 
 fn load(name: &str) -> Lp {
     parse_mps(&fixture(name)).unwrap_or_else(|e| panic!("{name} must parse: {e:?}"))
-}
-
-#[test]
-fn the_sparse_collection_is_on_by_default_and_never_fires_off() {
-    assert!(
-        Options::default().dual.absorb_collect_sparse,
-        "ADR 0101: the absorption walks only what can have crossed by default; \
-         `--set lp.simplex.method.dual.ratio_test.absorb_collect_sparse=false` reaches the carry's support walks"
-    );
-    let sol = solve_arm(&load("80bau3b.mps"), false, |_| {});
-    assert_eq!(sol.status, Status::Optimal);
-    assert_eq!(
-        sol.absorb_sparse_candidate_walks, 0,
-        "the walk must never report a decided call"
-    );
 }
 
 #[test]

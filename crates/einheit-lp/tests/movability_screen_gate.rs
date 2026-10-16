@@ -205,21 +205,6 @@ fn the_screen_fires_and_preserves_the_optimum() {
     );
 }
 
-/// **CARRY GUARD — the screen is ON by default (ADR 0039 (fixed nonbasics are refused dual ratio-test candidacy (the movability screen))).**
-///
-/// It was promoted on the ship-gate ABBA (Sprint cross-section 0.9099, Cruise 0.9452, every cell
-/// `obj_ok`, A-arm validity control clean) — see the `2026-08-05-movability-screen (The movability screen)` experiment. This
-/// guard now runs the other way: a default flip is the quiet way a carry lever silently reverts, and
-/// the win is large enough that losing it unnoticed would be expensive.
-#[test]
-fn the_screen_is_on_in_the_shipped_default() {
-    assert!(
-        Options::default().dual.ratio.movability_screen,
-        "the movability screen is the carry (ADR 0039 (fixed nonbasics are refused dual ratio-test candidacy (the movability screen))) — flipping it off gives back a measured \
-         9% of Sprint wall"
-    );
-}
-
 /// **FIRING ARM — the observable that no vacuous fixture can fake (feature `stats`).**
 ///
 /// The same-optimum arms above pass whether or not the screen fires, so on their own they prove

@@ -102,12 +102,13 @@ fn non_vacuity_pump_fires_and_installs_on_the_knapsack() {
 }
 
 #[test]
-fn default_off_is_inert() {
-    // Default (heur_fp = false): the observables are hard zero — the lever costs nothing off.
-    // Fix-and-propagate off: on by default, it installs an incumbent `heur_incumbents` counts.
+fn off_is_inert() {
+    // Off (heur_fp = false): the observables are hard zero — the lever costs nothing off.
+    // Fix-and-propagate off: it installs an incumbent `heur_incumbents` counts.
     let sol = mip::solve(
         &knapsack(),
         &mip::Options {
+            heur_fp: false,
             fix_propagate: false,
             ..mip::Options::default()
         }

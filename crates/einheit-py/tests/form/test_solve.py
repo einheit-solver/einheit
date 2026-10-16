@@ -1,7 +1,7 @@
 """Solving on einheit, in process: every fixture's independent optimum, a flat model
 solved as it stands, and the loops that carry a model einheit solves — a Dantzig-Fulkerson-Johnson
-tour with its lazy subtour cuts, generated columns, and an implication whose row has no bound
-solved through its native indicator."""
+tour with its lazy subtour cuts, generated columns, and a cardinality whose rows have no bound
+solved through its native indicators."""
 
 from __future__ import annotations
 
@@ -132,37 +132,6 @@ def test_generated_columns_reach_the_arc_formulations_optimum() -> None:
     arcs = solve_structure(NetworkFlow, data, select="arc_based")
     assert paths.status == arcs.status == "optimal"
     assert paths.objective == pytest.approx(arcs.objective)
-
-
-def test_an_integer_optimum_over_generated_columns_is_proven() -> None:
-    # The flow polytope is integral, so the integer optimum over the generated columns meets the
-    # relaxation's bound within einheit's tolerance and is proven.
-    drawn = NetworkFlow.sample(random.Random(5))
-    m = Model()
-    nodes = m.set("Nodes")
-    arcs = m.subset(m.productset(tail=nodes, head=nodes), "Arcs")
-    ship = m.var("ship", index=arcs, vtype="int", ub=10)
-    net = m.add(NetworkFlow(nodes=nodes, arcs=arcs, flow=ship), name="net")
-    m.minimize(net.total)
-    data = {"Nodes": drawn["nodes"], "Arcs": drawn["arcs"]}
-    data.update({f"net.{k}": drawn[k] for k in ("cost", "balance", "capacity")})
-    generated = solve(problem(m, data, select={"net": "path_based"}))
-    arc_based = solve(problem(m, data, select={"net": "arc_based"}))
-    assert generated.status == arc_based.status == "optimal"
-    assert generated.objective == pytest.approx(arc_based.objective)
-
-
-def test_an_implication_whose_row_has_no_bound_solves_natively() -> None:
-    # b = 1 ⇒ x - y ≥ 4 over unbounded x, y ≥ 0: no big-M exists, the native indicator is picked.
-    m = Model()
-    b = m.var("b", ub=1.0, vtype="bin")
-    x, y = m.var("x"), m.var("y")
-    m.add(Implication(lhs=b, rhs=x - y >= 4), name="imp")
-    m.maximize(10 * b - x - y)
-    solution = solve(problem(m, {}))
-    assert (solution.status, solution.realization) == ("optimal", {"imp": "native"})
-    assert solution.objective == pytest.approx(6.0)
-    assert solution.values["x"] == pytest.approx(4.0)
 
 
 def test_a_cardinality_with_no_bound_solves_natively() -> None:

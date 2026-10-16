@@ -8,7 +8,6 @@
 //!   duplicate-inequality fixture and the fixture roster.
 //! * **Non-vacuity** — on the crafted fixture the ON arm must remove strictly more rows (the
 //!   inequality twins the OFF arm provably keeps).
-//! * **Default pinning** — the no-flag `shipped()` config equals the OFF arm bit-for-bit.
 
 use einheit_lp::presolve::{DefaultPresolve, PresolveStatus, Presolver};
 use einheit_lp::simplex::{Options, PresolveMode};
@@ -130,25 +129,4 @@ fn parallel_rows_reach_the_same_optimum_on_the_roster() {
             "{name}: same optimum: off={obj_off} on={obj_on}"
         );
     }
-}
-
-/// **Default pinning** — since the flip the no-flag shipped config IS the merge-ON arm,
-/// bit-for-bit; `parallel_rows(false)` remains the reachable A arm of history.
-#[test]
-fn shipped_default_is_the_merge_on_arm() {
-    let lp = duplicate_inequality_lp();
-    let noflag = DefaultPresolve::shipped().presolve(&lp);
-    let on = DefaultPresolve::shipped().parallel_rows(true).presolve(&lp);
-    let off = DefaultPresolve::shipped()
-        .parallel_rows(false)
-        .presolve(&lp);
-    assert_eq!(noflag.model.num_rows(), on.model.num_rows());
-    assert_eq!(
-        noflag.model.val, on.model.val,
-        "reduced matrix must be byte-identical to the ON arm (flip)"
-    );
-    assert!(
-        off.model.num_rows() > noflag.model.num_rows(),
-        "the OFF arm must remain reachable and distinct (drift-trap escape hatch)"
-    );
 }

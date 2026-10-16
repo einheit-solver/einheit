@@ -9,9 +9,6 @@
 //! counts, refactorize counts), and the debug-build differential inside `dual_choose_leaving`
 //! re-derives the sweep's pick beside every lean pick on every fixture.
 //!
-//! * **MLL-1** ([`the_lean_list_is_on_by_default_and_the_plain_list_never_refreshes`]): the
-//!   compiled default is the lean list (ADR 0097 (the merit-cutoff list refreshes at an epoch, keeps its ties by index and its band in a reserve)); the plain list is still reachable and never
-//!   refreshes.
 //! * **MLL-2** ([`the_lean_list_is_bit_identical_to_the_list`]): on every fixture the lean arm
 //!   returns the list's bits.
 //! * **MLL-3** ([`the_lean_list_holds_under_the_gather_sweep_and_devex`]): the same against the
@@ -88,24 +85,6 @@ fn assert_bit_identical(name: &str, carry: &Solution, lever: &Solution) {
 
 fn load(name: &str) -> Lp {
     parse_mps(&fixture(name)).unwrap_or_else(|e| panic!("{name} must parse: {e:?}"))
-}
-
-/// **MLL-1.** Promoted 2026-09-14 (ADR 0097 (the merit-cutoff list refreshes at an epoch, keeps its ties by index and its band in a reserve)): the lean list is the DEFAULT, and ADR 0094 (the dual leaving-row choice reads a merit-cutoff list)'s list
-/// as it was is what now needs the off switch; it is still reachable, still bit-identical, and
-/// never refreshes.
-#[test]
-fn the_lean_list_is_on_by_default_and_the_plain_list_never_refreshes() {
-    assert!(
-        Options::default().chuzr_list_lean,
-        "the merit-cutoff list is kept lean by default (Tempo 0.9924, ADR 0097 (the merit-cutoff list refreshes at an epoch, keeps its ties by index and its band in a reserve)); \
-         `--set lp.simplex.method.dual.row_choice.lean_list=false` is the off switch"
-    );
-    let sol = solve_arm(&load("25fv47.mps"), false, |_| {});
-    assert_eq!(sol.status, Status::Optimal);
-    assert_eq!(
-        sol.chuzr_list_refreshes, 0,
-        "the plain list must never serve an epoch by a refresh"
-    );
 }
 
 /// **MLL-2.** Bit-identical to the plain list on every fixture.

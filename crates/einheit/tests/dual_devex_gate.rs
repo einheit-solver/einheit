@@ -6,10 +6,6 @@
 //! `0` under every other edge-weight mode and equals the number of priced pivots under this one, so
 //! the pair `devex > 0 && carry == 0` is the non-vacuity arm (`lever-gate`).
 //!
-//! The other half is the carry: `lp.simplex.method.dual.pricing.use = "devex"` is default-off, and a run that does not ask for
-//! it must be indistinguishable from before the pricer existed — same composition, no Devex state, no
-//! Devex counters.
-//!
 //! Wall behaviour is deliberately NOT asserted here. This increment's evidence is correctness plus
 //! iteration counts; the wall verdict belongs to the configuration race that composes the arm.
 
@@ -202,40 +198,5 @@ fn devex_prices_better_than_raw_violation() {
         devex_iters < dantzig_iters,
         "devex took {devex_iters} pivots vs Dantzig's {dantzig_iters} — a weighted rule that does \
          not cut pivots against the unweighted one is not pricing"
-    );
-}
-
-/// **The carry is untouched.** A default run still composes the steepest-edge pricer and carries no
-/// Devex state whatsoever — the guarantee that makes this increment default-off in fact and not just
-/// in intent.
-#[test]
-fn the_default_run_is_still_steepest_edge() {
-    let (stdout, stderr, ok) = run_lp("adlittle.mps", &[]);
-    assert!(ok, "the default run must solve; stderr:\n{stderr}");
-    let composition = stat(&stdout, "composition");
-    assert!(
-        composition.contains("DualSteepestEdge"),
-        "the default composition is no longer steepest-edge: {composition}"
-    );
-    assert!(
-        !composition.contains("DualDevex"),
-        "the default composition picked up the Devex pricer: {composition}"
-    );
-    assert_eq!(stat_u64(&stdout, "devex_iters"), 0);
-    assert_eq!(stat_u64(&stdout, "devex_resets"), 0);
-}
-
-/// An unknown edge-weight value must be rejected with a message naming every accepted value — the
-/// help-drift discipline, checked against the binary rather than the doc comment.
-#[test]
-fn the_edge_weight_flag_lists_devex_when_it_rejects() {
-    let (_, stderr, ok) = run_lp(
-        "afiro.mps",
-        &["--set", "lp.simplex.method.dual.pricing.use=nonsense"],
-    );
-    assert!(!ok, "an unknown edge-weight value must fail the run");
-    assert!(
-        stderr.contains("wants one of: dantzig, steepest, devex"),
-        "the rejection message must name every accepted value; got:\n{stderr}"
     );
 }

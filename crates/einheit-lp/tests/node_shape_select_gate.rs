@@ -14,7 +14,7 @@
 //! - **the carry-tax guard**: on the Netlib cross-section fixtures (afiro … greenbea/25fv47/80bau3b)
 //!   the detector routes to `Carry` — a `Crash` route there would be a false-positive carry-tax. Runs
 //!   the O(nnz) detector directly, so even the large fixtures are fast (no solve);
-//! - **default pin**: selector off ⇒ route `Off` and the carry is byte-untouched.
+//! - **disarmed**: selector off ⇒ route `Off` and the crash never runs.
 
 mod common;
 
@@ -228,18 +228,20 @@ fn carry_tax_guard_netlib_cross_section_all_route_to_carry() {
     }
 }
 
-/// **Default pin (carry sacrosanct).** The selector is default-off; off, `solve` stamps `Off` and runs
-/// the dual carry byte-identically (same objective bits + iters as the plain carry). This keeps the A
-/// arm of the race pinned (the default-flip drift trap): a silent default flip cannot make the routed
-/// and carry arms the same solver.
+/// **The disarmed selector.** With `node_shape_select` off, `solve` stamps route `Off` and never
+/// runs the crash — even on a network LP the armed selector would route to it.
 #[test]
-fn default_off_is_route_off_and_byte_identical_carry() {
-    assert!(
-        !Options::default().node_shape_select,
-        "inc2: the node-shape selector is default-off (carry sacrosanct)"
-    );
+fn a_disarmed_selector_stamps_off_and_never_crashes() {
     let lp = network_lp(64); // even on a network LP, the disarmed selector does NOT crash it
-    let off = carry(&lp);
+    let off = solve(
+        &lp,
+        &Options {
+            presolve: PresolveMode::Off,
+            node_shape_select: false,
+            ..Options::default()
+        },
+    );
+    assert_eq!(off.status, Status::Optimal);
     assert_eq!(
         off.node_shape_route,
         NodeShapeRoute::Off,
@@ -249,15 +251,4 @@ fn default_off_is_route_off_and_byte_identical_carry() {
         off.crash_seated, 0,
         "disarmed selector must never run the crash"
     );
-    // The disarmed path is byte-identical to an explicit plain carry solve.
-    let plain = solve(
-        &lp,
-        &Options {
-            presolve: PresolveMode::Off,
-            ..Options::default()
-        },
-    );
-    assert_eq!(off.objective.to_bits(), plain.objective.to_bits());
-    assert_eq!(off.iters, plain.iters);
-    assert_eq!(off.status, Status::Optimal);
 }

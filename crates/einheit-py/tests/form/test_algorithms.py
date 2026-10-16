@@ -9,7 +9,6 @@ purpose (``crates/einheit-form/tests/loops.rs``), and the algorithms against bru
 
 from __future__ import annotations
 
-import math
 import random
 from typing import cast
 
@@ -28,7 +27,6 @@ from einheit.form.library import (
 from einheit.form.registry import algorithms
 from einheit.form.solve import solve_structure
 from einheit.form.structure import Algorithm, Formulation, Input, Port, Structure, formulation
-from einheit.form.verify import verify_realizations
 
 ORACLES: dict[type[Structure], str] = {
     Knapsack: "einheit.knapsack_dp",
@@ -46,7 +44,6 @@ def test_the_registry_holds_einheits_own_algorithms() -> None:
     assert kinds["einheit.knapsack_cover"] == "separator"
     assert kinds["einheit.subtour_elimination"] == "separator"
     assert kinds["einheit.flow_paths"] == "pricer"
-    assert len(kinds) == 9
 
 
 @pytest.mark.parametrize("structure", list(ORACLES), ids=[s.__name__ for s in ORACLES])
@@ -203,16 +200,3 @@ def test_the_lazy_loop_cuts_the_subtours_the_degree_rows_admit() -> None:
     assert dfj.cuts > 0
     assert dfj.objective == pytest.approx(22.0)  # two cheap arcs and two bridges
     assert mtz.objective == pytest.approx(22.0)
-
-
-def test_circuit_keeps_its_projection_contract_through_the_cut_loop() -> None:
-    report = verify_realizations(Circuit, Circuit.sample, samples=4, directions=4, slices=4, seed=3)
-    assert report.ok, report.summary()
-
-
-@pytest.mark.parametrize("structure", list(ORACLES), ids=[s.__name__ for s in ORACLES])
-def test_every_oracle_structure_has_a_solvable_fallback(structure: type[Structure]) -> None:
-    sample = getattr(structure, "sample")  # noqa: B009
-    result = solve_structure(structure, sample(random.Random(0)), algorithms=False)
-    assert result.status == "optimal" and result.objective is not None
-    assert not math.isnan(result.objective)

@@ -9,8 +9,8 @@
 //! counts), not merely same-optimum; the debug-build differential inside `dual_choose_leaving`
 //! pins any divergence to the exact step across the whole suite.
 //!
-//! * **MCL-1** ([`the_list_is_on_by_default_and_the_sweep_never_scans_it`]): the compiled default
-//!   is the list (ADR 0094 (the dual leaving-row choice reads a merit-cutoff list)); the sweep arm is still reachable and its list counters read `0`.
+//! * **MCL-1** ([`the_sweep_arm_never_touches_the_list`]): the sweep arm is still reachable
+//!   beside the list (ADR 0094 (the dual leaving-row choice reads a merit-cutoff list)) and its list counters read `0`.
 //! * **MCL-2** ([`the_list_is_bit_identical_to_the_sweep`]): on every fixture the list arm returns
 //!   the sweep's bits and makes exactly as many choices as the carry's sweep (on the list, or on
 //!   the sweep while the list is dense — a fixture with dense entering columns never leaves that
@@ -89,16 +89,11 @@ fn load(name: &str) -> Lp {
     parse_mps(&fixture(name)).unwrap_or_else(|e| panic!("{name} must parse: {e:?}"))
 }
 
-/// **MCL-1.** Promoted 2026-09-13: the list is the DEFAULT, and the maintained sweep is what
-/// now needs a flag. The sweep is still reachable (`lp.simplex.method.dual.row_choice.cutoff_list = false`) and is still what the
-/// list is measured against, so this case keeps both halves — it just swapped which is default.
+/// **MCL-1.** The maintained sweep is still reachable (`lp.simplex.method.dual.row_choice.cutoff_list = false`) and is
+/// still what the list is measured against: the sweep arm never builds or scans the list, and the
+/// list arm does choose on it.
 #[test]
-fn the_list_is_on_by_default_and_the_sweep_never_scans_it() {
-    assert!(
-        Options::default().chuzr_cutoff_list,
-        "the dual leaving-row choice reads the merit-cutoff list by default (Tempo 0.9586, \
-         ADR 0094 (the dual leaving-row choice reads a merit-cutoff list)); `--set lp.simplex.method.dual.row_choice.cutoff_list=false` is the off switch"
-    );
+fn the_sweep_arm_never_touches_the_list() {
     let sol = solve_arm(&load("25fv47.mps"), false);
     assert_eq!(sol.status, Status::Optimal);
     assert_eq!(
@@ -113,10 +108,10 @@ fn the_list_is_on_by_default_and_the_sweep_never_scans_it() {
         sol.chuzr_maintained_scans > 0,
         "vacuous: the sweep arm ran no maintained sweep, so the list had nothing to be identical to"
     );
-    let promoted = solve_arm(&load("25fv47.mps"), true);
+    let list = solve_arm(&load("25fv47.mps"), true);
     assert!(
-        promoted.chuzr_list_scans > 0,
-        "the promoted default must actually choose on the list, or the flip is cosmetic"
+        list.chuzr_list_scans > 0,
+        "the list arm must actually choose on the list"
     );
 }
 

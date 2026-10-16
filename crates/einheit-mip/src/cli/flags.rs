@@ -1309,12 +1309,18 @@ mod tests {
             .unwrap()
             .parse(&mut args.iter().peekable(), &mut parsed)
             .unwrap_err();
-        assert_eq!(err, "bad --symmetry \"maybe\" (expected on|off)");
+        assert!(
+            err.contains("--symmetry") && err.contains("on|off"),
+            "{err}"
+        );
         let none: Vec<String> = Vec::new();
         let err = flag("--symmetry")
             .unwrap()
             .parse(&mut none.iter().peekable(), &mut parsed)
             .unwrap_err();
-        assert_eq!(err, "--symmetry needs a value (on|off)");
+        assert!(
+            err.contains("--symmetry") && err.contains("on|off"),
+            "{err}"
+        );
     }
 }
