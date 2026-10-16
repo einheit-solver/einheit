@@ -132,22 +132,24 @@ einheit-py-typing:
 
 # Format + autofix the PyO3 bindings package in place. Convenience, not a CI job.
 einheit-py-fmt:
-    cd crates/einheit-py && uv run ruff check --fix .
-    cd crates/einheit-py && uv run ruff format .
+    cd crates/einheit-py && uv sync --no-install-project --inexact -q
+    cd crates/einheit-py && uv run --no-sync ruff check --fix .
+    cd crates/einheit-py && uv run --no-sync ruff format .
 
-# Build the PyO3 bindings into the package's uv env (editable). Needs a Rust toolchain.
+# Build the PyO3 bindings into the package's uv env, a debug build. Needs a Rust toolchain.
 python-build:
-    cd crates/einheit-py && uv run maturin develop
+    bash scripts/einheit-py-module.sh --debug
 
 # Build the bindings, then run their pytest suite. Not a hygiene CI job (it compiles Rust);
 # run it locally.
 python-test: python-build
-    cd crates/einheit-py && uv run pytest
+    cd crates/einheit-py && uv run --no-sync pytest
 
 # Build a release wheel (bundled Rust + Python) via maturin. The wheel lands in
 # crates/einheit-py/target/wheels/ and can be installed with `pip install --find-links`.
 python-wheel:
-    cd crates/einheit-py && uv run maturin build --release --features extension-module
+    cd crates/einheit-py && uv sync --no-install-project --inexact -q
+    cd crates/einheit-py && uv run --no-sync maturin build --release --features extension-module
 
 # Run the public CI pipeline locally, in CI order.
 code-hygiene: rust-formatting rust-linting rust-testing gated-features rust-dependencies einheit-py-linting einheit-py-typing
@@ -244,10 +246,10 @@ docs-examples: docs-plugin-examples
         cargo run -q -p einheit-good-lp --example "$m" > "$tmp/$m.good-lp.txt"
     done
 
+    bash "$root/scripts/einheit-py-module.sh" --debug
     cd "$root/crates/einheit-py"
-    uv run maturin develop -q
     for m in product_mix diet transportation blending; do
-        uv run python "examples/$m.py" > "$tmp/$m.pyomo.txt"
+        uv run --no-sync python "examples/$m.py" > "$tmp/$m.pyomo.txt"
     done
 
     # The three models with a unique optimum agree byte for byte, and their pages say so in
@@ -288,9 +290,9 @@ docs-examples: docs-plugin-examples
     # The stop-a-solve guide's controller.
     cargo run -q -p einheit --example stop_solve > "$tmp/stop-solve.rust.txt"
     cd "$root/crates/einheit-py"
-    uv run python examples/mip_knapsack.py > "$tmp/mip-knapsack.python.txt"
-    uv run python examples/mip_knapsack_pulp.py > "$tmp/mip-knapsack.pulp.txt"
-    uv run python examples/mip_knapsack_pyomo.py > "$tmp/mip-knapsack.pyomo.txt"
+    uv run --no-sync python examples/mip_knapsack.py > "$tmp/mip-knapsack.python.txt"
+    uv run --no-sync python examples/mip_knapsack_pulp.py > "$tmp/mip-knapsack.pulp.txt"
+    uv run --no-sync python examples/mip_knapsack_pyomo.py > "$tmp/mip-knapsack.pyomo.txt"
     # The MILP Python page says the two modelling layers print the same thing.
     diff -u "$tmp/mip-knapsack.pulp.txt" "$tmp/mip-knapsack.pyomo.txt"
     cp "$tmp/mip-knapsack.pulp.txt" "$tmp/mip-knapsack.layers.txt"
@@ -309,7 +311,7 @@ docs-examples: docs-plugin-examples
     # The einheit.form guide: the Python example, then `einheit form solve` on the model file and
     # the data file it writes. The knapsack's optimum is unique, so both print the same point.
     cd "$root/crates/einheit-py"
-    uv run python -W ignore::UserWarning examples/form_knapsack.py "$tmp" \
+    uv run --no-sync python -W ignore::UserWarning examples/form_knapsack.py "$tmp" \
         > "$tmp/form-knapsack.python.txt"
     cd "$root"
     cargo run -q -p einheit -- form solve "$tmp/pack.efm" "$tmp/pack.efd" \
