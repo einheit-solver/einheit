@@ -117,14 +117,18 @@ spelling:
 workflow-lint:
     actionlint
 
-# CI job "einheit-py-linting": ruff lint + format check on the PyO3 bindings (uv).
+# CI job "einheit-py-linting": ruff lint + format check on the PyO3 bindings (uv). Neither this
+# nor the typing recipe builds the native module: `--no-install-project` installs only the tools and
+# the dependencies, and `--inexact` leaves an already-built module installed.
 einheit-py-linting:
-    cd crates/einheit-py && uv run ruff check .
-    cd crates/einheit-py && uv run ruff format --check .
+    cd crates/einheit-py && uv sync --no-install-project --inexact -q
+    cd crates/einheit-py && uv run --no-sync ruff check .
+    cd crates/einheit-py && uv run --no-sync ruff format --check .
 
 # CI job "einheit-py-typing": basedpyright type-check on the PyO3 bindings (uv).
 einheit-py-typing:
-    cd crates/einheit-py && uv run basedpyright
+    cd crates/einheit-py && uv sync --no-install-project --inexact -q
+    cd crates/einheit-py && uv run --no-sync basedpyright
 
 # Format + autofix the PyO3 bindings package in place. Convenience, not a CI job.
 einheit-py-fmt:

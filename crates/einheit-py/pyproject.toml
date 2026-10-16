@@ -78,7 +78,7 @@ typeCheckingMode = "standard"
 # einheit.form was written strict-clean from its first line and stays so: its package and its tests
 # are checked strict, the bindings that predate it standard.
 strict = ["python/einheit/form", "tests/form"]
-extraPaths = ["tests/form"]
+extraPaths = ["tests/form", "python"]
 # The native module `einheit._einheit` is a compiled extension with only a `.pyi`
 # stub — no `.py` source. That is correct and intended, so silence the "couldn't
 # resolve the source module" warning (types still come from the stub). This also lets
