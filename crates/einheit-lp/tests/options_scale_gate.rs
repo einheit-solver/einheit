@@ -5,14 +5,14 @@
 //! einheit-mip's root LP silently solved unscaled while `Options::default()` claimed the carry.
 //! These arms pin the mechanism, not an instance: a model whose coefficient spread the gate
 //! accepts must come back with [`Solution::scaling_applied`] set through `solve`, must not through
-//! `solve` with the flag off or through the raw `solve_with` entry, and the optimum must not move.
+//! `solve` with the flag off or through the raw `solve_with_basis` entry, and the optimum must not move.
 //! A well-balanced model is the non-vacuity control — the scaler declines and the flag stays off.
 
 use einheit_lp::SparseLu;
-use einheit_lp::builder::LpBuilder;
-use einheit_lp::model::Lp;
-use einheit_lp::simplex::{Options, solve, solve_with};
+use einheit_lp::simplex::{Options, solve, solve_with_basis};
 use einheit_lp::solution::Status;
+use einheit_model::Lp;
+use einheit_model::LpBuilder;
 
 /// `min x0 + x1 + x2` over three rows that share the columns but not the row scale:
 /// `1e3·(x0 + x1 + x2) ≥ 3e3`, `1e-3·(x0 + 2x1 + x2) ≥ 4e-3`, `x0 + x1 + 2x2 ≥ 4`, `x ≥ 0`.
@@ -115,11 +115,11 @@ fn scale_off_and_the_raw_entry_never_scale_and_reach_the_same_optimum() {
         !unscaled.scaling_applied,
         "scale=false must leave the model untouched"
     );
-    let raw = solve_with(&lp, &Options::default(), SparseLu::new(lp.num_rows()));
+    let raw = solve_with_basis(&lp, &Options::default(), SparseLu::new(lp.num_rows()));
     assert_eq!(raw.status, Status::Optimal);
     assert!(
         !raw.scaling_applied,
-        "solve_with is a raw strategy entry: it never scales"
+        "solve_with_basis is a raw strategy entry: it never scales"
     );
     let scaled = solve(&lp, &Options::default());
     assert!(scaled.scaling_applied);

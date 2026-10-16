@@ -1,0 +1,117 @@
+---
+title: Dual pricer
+description: A dual pricer chooses the leaving row inside the built-in dual simplex. What einheit passes it, what it may return, what einheit keeps correct whatever it returns, and an example in Rust, C and C++.
+sidebar:
+  order: 2
+---
+
+import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
+import rust from '../../../../../../crates/einheit-example-plugin/src/pricer.rs?raw';
+import c from '../../../../../../crates/einheit-plugin-abi/examples/c-box/box.c?raw';
+import cpp from '../../../../../../crates/einheit-plugin-abi/examples/cpp-box/box.cpp?raw';
+import twoRows from '../../../../../../crates/einheit-plugin-abi/examples/models/two-rows.mps?raw';
+import rustOut from '../_output/dual-pricer.rust.txt?raw';
+import cOut from '../_output/dual-pricer.c.txt?raw';
+import cppOut from '../_output/dual-pricer.cpp.txt?raw';
+
+A dual pricer chooses the leaving row inside the built-in dual simplex. Everything else in the
+solve is einheit's: presolve, scaling, the ratio test and the factorization. The ABI kind name is
+`dual-pricer`.
+
+## When einheit calls it
+
+einheit creates a pricer for each solve of the dual simplex that selects it, and calls it from one
+thread, in this order:
+
+1. `requests` once, after the pricer is created. It says what the pricer needs at each pivot. A
+   pricer that asks for `τ` receives it in `update`; computing it costs one extra FTRAN per pivot,
+   so a pricer that does not ask does not pay for it.
+2. `start(rows)` once, before the first choice. On a warm re-solve through a persistent warm-start
+   handle (`LpReopt`, or `--dive`), einheit keeps the pricer of the previous solve and calls
+   `resume(rows, same_basis)` instead. `same_basis` is true when the solve enters on the basis the
+   previous solve left on, so weights kept for that basis are still current.
+3. `phase_start(phase)` as dual phase 1 or dual phase 2 begins.
+4. `choose` for each leaving row.
+5. `update(pivot)` after each pivot.
+6. `refactorized()` after each refactorization of the basis from scratch.
+
+Only `choose` is required. Every other call has a default that does nothing, and the default
+`resume` calls `start`.
+
+## What it receives
+
+- **`choose`** receives, for each basis row, the primal infeasibility of its basic variable past
+  the feasibility tolerance, or `0` for a row that may not leave.
+- **`update`** receives the leaving row `r`, the entering column `α = B⁻¹a_q` (the pivot element
+  is `α[r]`), the exact `‖ρ‖²` of the leaving row's BTRAN image `ρ = B⁻ᵀe_r`, and `τ = B⁻¹ρ` when
+  the pricer asked for it. `τ` is absent after a pivot where a refactorization fell between forming
+  it and the pivot. Every vector is indexed by basis row and taken before the pivot.
+
+## What it may return
+
+`choose` returns the leaving row: a row whose infeasibility is positive, or no row when none may
+leave. In C, write the row to `row`, or `EH_NO_ROW`.
+
+## What einheit guarantees
+
+The dual simplex keeps the solve correct whatever the pricer returns. A row whose infeasibility is
+`0`, an index out of range, no row while a row may leave, or an error is replaced by the row with
+the largest infeasibility. A pricer changes the path and the time to the optimum, never the
+optimum.
+
+The pricer owns the whole choice of the leaving row: the built-in pricers' positive-edge
+preference does not apply to it. When the anti-cycling rule takes over after a long run of
+degenerate pivots, it chooses the row itself without calling the pricer. A warm re-solve that runs
+on the model's LP dual (`lp.simplex.warm_start.dual_form`) runs the primal simplex there, where no
+dual pricer applies.
+
+## Select it
+
+| Where | How |
+| --- | --- |
+| Command line | `--set lp.simplex.method.dual.pricing.use=<plugin>.<item>` |
+| Settings file | `[lp.simplex.method.dual.pricing]` `use = "<plugin>.<item>"` |
+| Python | `einheit.solve(lp, dual_pricer="<plugin>.<item>")` |
+
+The built-in pricers are `steepest`, the default, `devex` and `dantzig`. The pricer is used for
+every solve of the run, including the warm re-solves of `--dive`. The item's own settings sit
+under `lp.simplex.method.dual.pricing.<plugin>.<item>.<key>`. `--stats` names the pricer in
+`stats.composition`.
+
+## Example
+
+The Rust example, `steepest-edge`, keeps dual steepest-edge weights with the Forrest–Goldfarb
+update, so it asks for `τ`. The C and C++ examples, `c-box.largest` and `cpp-box.largest`, take
+the row with the largest infeasibility (Dantzig's rule) and keep no state. Each run solves this
+model and keeps the lines of `--stats` that name the pricer:
+
+<Code code={twoRows} lang="text" title="two-rows.mps" />
+
+<Tabs syncKey="plugin-language">
+<TabItem label="Rust">
+<Code code={rust} lang="rust" title="crates/einheit-example-plugin/src/pricer.rs" />
+<Code lang="console" code={`$ einheit lp two-rows.mps --stats \\
+    --set plugins.path=target/debug/libeinheit_example_plugin.so \\
+    --set lp.simplex.method.dual.pricing.use=einheit-example-plugin.steepest-edge \\
+    | grep -E '^(Model status|Objective value|stats\\.(composition|iters)=)'
+${rustOut}`} />
+</TabItem>
+<TabItem label="C">
+<Code code={c} lang="c" title="crates/einheit-plugin-abi/examples/c-box/box.c" />
+<Code lang="console" code={`$ einheit lp two-rows.mps --stats \\
+    --set plugins.path=build/examples/c-box/c-box.so \\
+    --set lp.simplex.method.dual.pricing.use=c-box.largest \\
+    | grep -E '^(Model status|Objective value|stats\\.(composition|iters)=)'
+${cOut}`} />
+</TabItem>
+<TabItem label="C++">
+<Code code={cpp} lang="cpp" title="crates/einheit-plugin-abi/examples/cpp-box/box.cpp" />
+<Code lang="console" code={`$ einheit lp two-rows.mps --stats \\
+    --set plugins.path=build/examples/cpp-box/cpp-box.so \\
+    --set lp.simplex.method.dual.pricing.use=cpp-box.largest \\
+    | grep -E '^(Model status|Objective value|stats\\.(composition|iters)=)'
+${cppOut}`} />
+</TabItem>
+</Tabs>
+
+The fifth entry of `stats.composition` is the dual pricer.

@@ -25,10 +25,10 @@
 mod common;
 
 use common::{assert_feasible_and_consistent_rel, find_in_cache};
-use einheit_lp::model::{Lp, Sense};
-use einheit_lp::mps::parse_mps;
 use einheit_lp::simplex::{Driver, Options, PresolveMode, solve};
 use einheit_lp::solution::Status;
+use einheit_model::mps::parse_mps;
+use einheit_model::{Lp, Sense};
 
 /// `min −c·x  s.t.  a·x ≤ 1,  x ≥ 0` — one column, one row.
 fn reach_lp(c: f64, a: f64) -> Lp {

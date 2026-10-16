@@ -38,6 +38,8 @@
 
 use super::dualize::{DualCol, DualForm, dual_form};
 use super::*;
+use crate::dual_phase1::CostShiftPhase1;
+use crate::dual_ratio_test::DualTextbookRatio;
 use crate::solution::{BasisStatus, ReoptForm};
 
 /// The dual form held across a dive's children, with the index maps the basis carry needs.
@@ -67,7 +69,7 @@ pub(super) struct DualDive {
     /// multiplier applied at the child); the dual-form child perturbs its right-hand sides by it.
     perturb_base: f64,
     /// The dual-form solver's parts left by the previous child, the next child's fast path.
-    persist: Option<Persist<SparseLu>>,
+    persist: Option<Persist>,
     /// Children this dive solved on the dual form, and children handed back to the shipped
     /// child.
     pub(super) children: u64,
@@ -256,7 +258,7 @@ impl DualDive {
                 (SolverSeed::Persisted(Box::new(p)), false)
             }
             _ => (
-                SolverSeed::Fresh(SparseLu::new(self.form.lp.num_rows())),
+                SolverSeed::Fresh(Box::new(SparseLu::new(self.form.lp.num_rows()))),
                 true,
             ),
         };
@@ -264,12 +266,10 @@ impl DualDive {
             &self.form.lp,
             &child_opts,
             seed,
-            Devex::new(),
-            Standard,
-            Serial,
-            DualDantzig,
-            DualTextbookRatio,
-            CostShiftPhase1,
+            Box::new(Devex::new()),
+            Box::new(Standard),
+            Box::new(Serial),
+            DualCaps::of::<DualTextbookRatio, CostShiftPhase1>(NativePricer::Dantzig).into(),
         );
         // the pair map serves the long step and the perturbation alike: which basics are one of a
         // `z±` pair is what both read.
@@ -566,17 +566,7 @@ impl DualDive {
     }
 }
 
-impl<
-    'a,
-    B: Basis,
-    P: Pricing,
-    R: RatioTest,
-    O: SolveOrchestrator,
-    DP: DualPricer,
-    DR: DualRatioTest,
-    H: DualPhase1,
-> Solver<'a, B, P, R, O, DP, DR, H>
-{
+impl<'a> Solver<'a> {
     /// The primal driver's warm entry: seat `statement`, factorize it, and run the primal phases
     /// from it — phase 1 only if the seated point is not feasible, then phase 2. The mirror of
     /// `warm_run_persist` for a solve whose start is primal feasible and dual infeasible (the
@@ -587,7 +577,7 @@ impl<
     pub(super) fn warm_run_primal_persist(
         mut self,
         statement: &[BasisStatus],
-    ) -> (Solution, Persist<B>) {
+    ) -> (Solution, Persist) {
         assert_eq!(
             statement.len(),
             self.core.ntot,
@@ -694,8 +684,8 @@ pub(super) fn solve_root(lp: &Lp, opts: &Options) -> Option<Solution> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::builder::LpBuilder;
     use crate::simplex::{PresolveMode, solve};
+    use einheit_model::LpBuilder;
 
     /// max 5x + 4y  s.t.  6x + 4y ≤ 24,  x + 2y ≤ 6,  0 ≤ x, y ≤ 10 — the branching model the
     /// handle gates use; its root is x = 3, y = 1.5.

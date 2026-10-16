@@ -1,0 +1,112 @@
+---
+title: Search & racing
+description: The racers and how they share one tree, node selection by diving with best-bound backtracking, pruning, and how a node is stored. A preview.
+sidebar:
+  order: 1
+---
+
+import B from '../../../../components/B.astro';
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+:::caution[Preview]
+The MILP solver is a preview. The search, its options and their defaults may change in any release.
+:::
+
+## Racers
+
+The search runs several **racers**, each on its own thread, over one tree. The lead racer solves the
+root; the others wait for nodes.
+
+- **Work sharing.** Once per node, a racer with work checks whether any racer is idle. If one is, it
+  hands over its open node with the best bound, never its last one and never the child it is about to
+  solve. An idle racer takes the handed-over node with the best bound, and that node's bound stays
+  counted in the global bound while it moves. `stats.donations` counts the handovers.
+- **The incumbent is shared.** A racer that finds a better point publishes it; every racer reads the
+  best value once per node and prunes against it.
+- **The end.** The search is proven when every racer is idle and no node is waiting. The first limit
+  any racer reaches stops all of them.
+
+With more than one racer, the order nodes are solved in depends on timing, so the node count, the
+solve time and, when a model has several optimal points, which one is returned vary from run to run.
+The status and the optimal objective value do not. With one racer the search runs on the calling
+thread and is deterministic: the same model and options give the same node count and the same point
+on every run.
+
+The branching rule must support copying itself for each racer; a [plugin](/plugins/kinds/brancher/) rule that
+cannot runs with one racer and a warning. With the
+[heuristics queue](/milp/heuristics/#the-heuristics-queue) on its own thread, one racer's thread runs
+the queue.
+
+## Node selection
+
+Each racer **dives**: after branching it continues into one child (see
+[Branching](/milp/branching/#which-child-is-solved-first)) and stores the other as an open node. When
+a dive ends, because a node is pruned, infeasible or integral, the racer takes its open node with the
+best bound. A node's bound is its parent's LP objective; ties go to the node stored first. There is
+no other node selection rule.
+
+A node is pruned without solving its LP when its bound is not better than the incumbent by more than
+a relative tolerance of `1e-9`. When every column with a nonzero objective coefficient is integer and
+the coefficients are integers, the objective can only take multiples of their greatest common
+divisor, and a node must be better by that step.
+
+A node stores only its own bound change, a reference to its parent and a compact copy of its parent's
+final basis, two bits per column, shared by both children. Its LP starts from that basis; see
+[Node LPs](/milp/search/node-lps/).
+
+## When it matters
+
+Diving finds integer points early, because a dive goes deep, and keeps consecutive node LPs close to
+each other, so each re-solve is short. Best-bound backtracking raises the global bound by always
+returning to the weakest open node. Racing multiplies the nodes per second: on a model whose tree is
+large, more racers solve it faster, and on a model solved at the root they add nothing.
+
+## Options
+
+### `racers` <B k="carry">one per physical core</B> · `--racers N|auto`
+
+The number of racers. `auto` is one per physical core in the process's CPU affinity mask, so
+`taskset` and cgroup cpusets are respected and two hardware threads of one core count once. Where the
+core layout cannot be read, the count of logical CPUs is used. `1` is a deterministic search on the
+calling thread. `stats.racers` reports how many ran.
+
+## Examples
+
+<Tabs>
+  <TabItem label="CLI">
+    ```console
+    # A deterministic search.
+    $ einheit mip model.mps --racers 1
+
+    # Four racers.
+    $ einheit mip model.mps --racers 4 --stats
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use einheit::mps;
+    use einheit::Options;
+
+    let lp = mps::parse_mps(&std::fs::read_to_string("model.mps")?)?;
+    let mut opts = Options::default();
+    opts.mip.racers = 4;
+    let sol = einheit::solve_with(&lp, &opts);
+    ```
+  </TabItem>
+  <TabItem label="Python">
+    ```python
+    import einheit
+
+    lp = einheit.parse_mps(open("model.mps").read())
+    sol = einheit.solve(lp, racers=1)
+    ```
+  </TabItem>
+</Tabs>
+
+## References
+
+- A. H. Land, A. G. Doig, *An automatic method of solving discrete programming problems*,
+  Econometrica 28 (1960), doi:10.2307/1910129 — branch and bound.
+- J. T. Linderoth, M. W. P. Savelsbergh, *A computational study of search strategies for mixed
+  integer programming*, INFORMS Journal on Computing 11 (1999), doi:10.1287/ijoc.11.2.173 — node
+  selection, diving and best-bound backtracking compared.

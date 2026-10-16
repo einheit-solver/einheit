@@ -643,7 +643,11 @@ pub fn gmi_cut(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use einheit_lp::{Driver, LpBuilder, Options, PresolveMode, Sense, Status, VarType, solve};
+    use einheit_lp::{
+        Driver, Options as LpOptions, PresolveMode, Sense, Status as LpStatus, VarType,
+        solve as lp_solve,
+    };
+    use einheit_model::LpBuilder;
 
     /// `B⁻ᵀe_p` from the factorization of the solver's final basis is row `p` of `B⁻¹`: the
     /// tableau row it produces has coefficient 1 on its own basic variable and 0 on every other.
@@ -663,13 +667,13 @@ mod tests {
         b.add_constraint("r1", &[(x, 1.0), (y, -1.0), (z, 2.0)], -1.0, 3.25);
         let mut lp = b.build().unwrap();
         lp.col_type = vec![VarType::Integer; 3];
-        let opts = Options {
+        let opts = LpOptions {
             driver: Driver::Dual,
             presolve: PresolveMode::Off,
-            ..Options::default()
+            ..LpOptions::default()
         };
-        let sol = solve(&lp, &opts);
-        assert_eq!(sol.status, Status::Optimal);
+        let sol = lp_solve(&lp, &opts);
+        assert_eq!(sol.status, LpStatus::Optimal);
         let (n, m) = (lp.num_cols(), lp.num_rows());
         let basic: Vec<usize> = (0..n + m)
             .filter(|&v| sol.var_status[v] == BasisStatus::Basic)

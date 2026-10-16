@@ -1,0 +1,8 @@
+status=optimal
+objective=29
+sol.tent=1
+sol.stove=0
+sol.lantern=1
+sol.rope=1
+sol.camera=0
+sol.books=1

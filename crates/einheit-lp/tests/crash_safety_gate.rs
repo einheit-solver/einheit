@@ -38,9 +38,9 @@ use std::time::{Duration, Instant};
 
 use common::fixture;
 use einheit_lp::basis::{Basis, BasisColumns, SparseLu};
-use einheit_lp::mps::parse_mps;
 use einheit_lp::simplex::{Driver, Options, PresolveMode, solve};
 use einheit_lp::solution::Status;
+use einheit_model::mps::parse_mps;
 
 /// A minimal **rank-deficient** `m×m` basis that also serves as its own [`BasisColumns`] view — the
 /// deterministic singular basis the repair analysis runs on. Column-major dense, like the

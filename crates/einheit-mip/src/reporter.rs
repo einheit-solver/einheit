@@ -6,7 +6,7 @@
 //! * [`Silent`] — the default and the bench mode. Its [`Reporter::ACTIVE`] is `false`, so every
 //!   hook site in the driver (`if R::ACTIVE { … }`) is **statically dead code** — zero cycles on
 //!   the hot path, not "a cheap branch" (the instrumentation-compiles-out discipline; the
-//!   default `solve_mip` path is this mode).
+//!   default `solve` path is this mode).
 //! * [`Familiar`] — a HiGHS-flavored progress log: banner, column header, a throttled table row
 //!   per progress tick, a `*` row per new incumbent, a summary block at the end.
 //! * [`Fancy`] — a live ANSI HUD redrawn in place: **nps as the frame rate** (the game-engine
@@ -20,7 +20,7 @@
 //! compare, and only when it says yes does the (non-free) [`SearchEvent`] snapshot get assembled.
 //! The caller that owns the reporter invokes [`Reporter::on_done`] after the solve returns.
 
-use crate::MipSolution;
+use crate::Solution;
 
 /// One snapshot of the search, in model sense. Defined beside the [`Observer`](einheit_lp::Observer)
 /// callbacks in einheit-lp, so a reporter and an observer are handed the same value.
@@ -40,7 +40,7 @@ pub trait Reporter {
     /// A throttled progress tick (see [`Reporter::progress_due`]).
     fn on_progress(&mut self, _e: &SearchEvent) {}
     /// The solve concluded — invoked by the reporter's OWNER (the CLI), not the driver.
-    fn on_done(&mut self, _sol: &MipSolution) {}
+    fn on_done(&mut self, _sol: &Solution) {}
     /// Cheap per-node rate limit, checked BEFORE an event snapshot is built. Implementations
     /// should keep this to a time compare; returning `true` arms one [`Reporter::on_progress`].
     fn progress_due(&mut self, _elapsed: f64) -> bool {
@@ -128,7 +128,7 @@ impl Reporter for Familiar {
         self.row(' ', e);
     }
 
-    fn on_done(&mut self, sol: &MipSolution) {
+    fn on_done(&mut self, sol: &Solution) {
         eprintln!(
             "einheit-mip: {} — objective {}, bound {}, gap {:.4}%, {} nodes ({:.0} nps), \
              {} LP iters, {:.1}s",
@@ -238,7 +238,7 @@ impl Reporter for Fancy {
         self.frame(e);
     }
 
-    fn on_done(&mut self, sol: &MipSolution) {
+    fn on_done(&mut self, sol: &Solution) {
         // Leave the last frame standing; close with one plain summary line below it.
         eprintln!(
             "\x1b[K\x1b[1m{}\x1b[0m — objective {}, bound {}, gap {:.4}%, {} nodes in {:.1}s",
@@ -264,7 +264,7 @@ impl Reporter for Fancy {
 /// events reach the reporter under a lock, on the search's event thread. The reporter's own rate
 /// limit ([`Reporter::progress_due`]) still applies to the periodic events.
 ///
-/// Use it to put [`Familiar`] or [`Fancy`] in [`MipOptions::callbacks`](crate::MipOptions::callbacks)
+/// Use it to put [`Familiar`] or [`Fancy`] in [`Options::callbacks`](crate::Options::callbacks)
 /// beside other observers. [`Reporter::on_done`] is not an observer event: call it on
 /// [`into_inner`](Self::into_inner)'s reporter after the solve.
 pub struct ReporterObserver<R>(std::sync::Mutex<R>);

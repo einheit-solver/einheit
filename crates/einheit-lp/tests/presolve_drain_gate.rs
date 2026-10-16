@@ -1,5 +1,5 @@
 //! **drain-cursor — correctness gate.** The multi-substitution drain's resume cursor
-//! ([`DefaultPresolve::drain_cursor`] / `presolve.drain = "cursor" | "rescan"`) removes the
+//! ([`DefaultPresolve::drain_cursor`] / `lp.simplex.presolve.drain = "cursor" | "rescan"`) removes the
 //! rescan-from-0-per-acceptance accidental quadratic (26.6% of greenbea's post-flip wall). The
 //! cursor defers a behind-the-cursor re-eligibility to the next outer fixpoint pass, so the
 //! substitution ORDER can differ (measured: 11/12 golden instances byte-identical; ganges
@@ -14,12 +14,12 @@
 //! * **Default pinning** — the no-flag `shipped()` config equals the cursor arm bit-for-bit (the
 //!   flipped default) until a deliberate flip changes it.
 
-use einheit_lp::model::Lp;
-use einheit_lp::mps::parse_mps;
 use einheit_lp::presolve::{DefaultPresolve, PresolveStatus, Presolver};
 use einheit_lp::simplex::{Options, PresolveMode};
 use einheit_lp::solution::Status;
 use einheit_lp::{Devex, SparseLu, simplex};
+use einheit_model::Lp;
+use einheit_model::mps::parse_mps;
 
 mod common;
 use common::fixture;

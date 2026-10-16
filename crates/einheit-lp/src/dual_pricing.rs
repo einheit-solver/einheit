@@ -1,149 +1,347 @@
-//! Dual pricing — the pluggable dual leaving-row (edge-weight) rule (ADR 0002 (Pluggable strategies), Phase 2).
+//! Dual pricing — the dual simplex's leaving-row rule, as a component (ADR 0002 (Pluggable
+//! strategies)).
 //!
-//! Where [`Pricing`](crate::pricing::Pricing) is the *primal* entering-variable rule, `DualPricer`
-//! is its dual counterpart: which **basic** variable **leaves** is scored by an edge weight, and the
-//! rule trades per-pivot weight-maintenance cost against iteration count. It is the shipped carry's
-//! most important pricing decision — the dual driver is the default — so, like the primal rule, it is
-//! a **statically-dispatched type**, not a runtime enum (ADR 0002 (Pluggable strategies),
-//! ADR 0004 (Hot-path zero-overhead policy)).
+//! Where [`Pricing`](crate::pricing::Pricing) is the *primal* entering-variable rule, a
+//! [`DualPricer`] is its dual counterpart: which **basic** variable **leaves**. It is chosen once per
+//! solve and called twice per dual pivot:
 //!
-//! Three rules ship, matching the three [`EdgeWeightMode`](crate::simplex::EdgeWeightMode) the CLI
-//! selects between:
-//! - [`DualDantzig`] — score the raw bound violation `Δᵢ`. No per-row edge state; the baseline /
-//!   oracle. Cheap per step, many steps.
-//! - [`DualSteepestEdge`] — the dual steepest-edge rule: score `Δᵢ² / wᵢ` against the reference
-//!   weights `wᵢ ≈ ‖B⁻ᵀeᵢ‖²`, maintained by the Forrest–Goldfarb rank-1 recurrence with the HiGHS
-//!   write-back-on-select drift control. Far fewer iterations; the shipped carry. Its tuning is
-//!   [`DseConfig`] (nested off the flag bag in Phase 1).
-//! - [`DualDevex`] — the reference-framework rule: the same `Δᵢ² / wᵢ` scoring against weights
-//!   that approximate the edge norm **restricted to a reference set of variables**, maintained from
-//!   the pivotal row and entering column the iteration already computes. No `τ = B⁻¹ρ` FTRAN and no
-//!   `m`-BTRAN recompute — the cheap middle between Dantzig's pivot count and DSE's per-pivot tax.
-//!   Default-off; it exists as the destination a DSE-affordability switch can fall back to.
+//! - [`choose_leaving`](DualPricer::choose_leaving) picks a row from the rows that may leave — each
+//!   with its primal infeasibility past tolerance, the rows that may not leave (feasible, or masked
+//!   this pass by the loop's anti-cycling taboos) set to `0.0`;
+//! - [`update`](DualPricer::update) is told about the pivot that followed, with the entering column
+//!   `α = B⁻¹a_q`, the exact `‖ρ‖² = ‖B⁻ᵀe_r‖²` of the leaving row, and — only when the pricer asked
+//!   for it — `τ = B⁻¹ρ`.
 //!
-//! ## Two independent discriminants, not one ladder
+//! A pricer owns its state (its edge weights) and declares at construction which costly quantities
+//! it needs ([`DualPricerRequests`]); the loop computes only those. `τ` costs one FTRAN per pivot.
+//! The loop also tells it when a phase starts ([`phase_start`](DualPricer::phase_start)), when the
+//! basis is refactorized ([`refactorized`](DualPricer::refactorized)), and, on a persistent
+//! warm-start handle, when a re-solve continues with the pricer of the previous solve
+//! ([`resume`](DualPricer::resume)), so it can keep or reset its weights.
 //!
-//! [`USES_EDGE_WEIGHTS`](DualPricer::USES_EDGE_WEIGHTS) says the driver allocates the per-row weight
-//! vector and CHUZR scores `Δᵢ²/wᵢ`; [`USES_STEEPEST_EDGE`](DualPricer::USES_STEEPEST_EDGE) says
-//! those weights are *exact edge norms*, which is what licenses the DSE-specific machinery — the `τ`
-//! FTRAN, the Forrest–Goldfarb sweep, the write-back-on-select validation against `ρᵀρ`, and the
-//! exact whole-vector recompute. Devex sets the first and clears the second: it wants the scoring
-//! but none of the exactness apparatus, because its weights are not norms of `B⁻ᵀeᵢ` at all.
+//! ## The built-in pricers
 //!
-//! ## Phase 2 shape — identity as a type, state still on the driver
+//! Three ship, matching the three [`EdgeWeightMode`](crate::simplex::EdgeWeightMode) values:
+//! - [`DualDantzig`] — the largest raw infeasibility `Δᵢ`. No state, nothing requested.
+//! - [`DualSteepestEdge`] — `Δᵢ² / wᵢ` against edge weights `wᵢ ≈ ‖B⁻ᵀeᵢ‖²`, maintained by the
+//!   Forrest–Goldfarb update (Forrest & Goldfarb 1992), which needs `τ`. The shipped carry.
+//! - [`DualDevex`] — the same scoring against reference-framework weights (Forrest & Goldfarb's
+//!   dual Devex), which need no extra solve.
 //!
-//! This is the first step of the Phase 2
-//! lift. Today the DSE-vs-Dantzig choice is a construction-time flag
-//! (`opts.driver == Dual && opts.edge_weight == DualSteepestEdge`) that decides whether the row-weight
-//! `Vec` is allocated; the dual hot loop then dispatches on `!dse_weight.is_empty()`. This trait makes
-//! the *identity* a **compile-time type parameter** `DP: DualPricer` on the `Solver`, so that decision
-//! monomorphizes on [`DualPricer::USES_STEEPEST_EDGE`] with no runtime branch, and the carry is a
-//! nameable type (`DualSteepestEdge`) instead of an enum value.
-//!
-//! The DSE numeric **state** (`dse_weight`, `dse_tau`, the rank-1 sweep, the recompute, positive-edge)
-//! now lives on [`DualSimplex`](crate::simplex) alongside this marker, since the Phase-4 carve;
-//! its per-pivot **behaviour** still sits on sibling `impl Solver` blocks and reaches that state
-//! through `self.dual`. Growing the behavioural seam (`choose_leaving` / `on_pivot` / the
-//! `validate_weights` rot-guard) onto this trait needs those methods to take a borrowed
-//! `SimplexCore<F, O>` instead of `&mut self`-over-everything, which in turn needs the shared
-//! plumbing that still touches DSE state (`refactorize_basis`, `apply_step`) split into a core
-//! operation plus a driver hook. Keeping the trait identity-only until then is what makes each step
-//! byte-identical by construction — zero float operations move, only the dispatch predicate turns
-//! compile-time.
+//! The dual simplex in this crate recognizes its own three pricers and runs each as part of its
+//! loop: the carry's steepest edge validates a chosen row's weight against the exact `‖ρ‖²`
+//! before accepting it, recomputes weights after a refactorization, keeps candidate lists, and may
+//! switch to Devex when steepest edge stops paying, all of which reach state only the loop holds.
+//! Their [`choose_leaving`](DualPricer::choose_leaving) and [`update`](DualPricer::update) methods
+//! implement the textbook rules over this interface and are what a solve runs when the same rule
+//! is wrapped as a component of its own; the reported optimum is the same either way.
 //!
 //! ## Semantics, not policy
 //!
-//! Like the primal rule, a dual pricer may pick *any* eligible leaving row — that only changes *which*
-//! optimal vertex and how many iterations, never the optimum (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)). Anti-cycling (dual
-//! Bland after enough degenerate steps) lives in the driver and overrides the rule when engaged, so
-//! termination holds regardless of the pricer.
+//! A dual pricer may pick *any* row that may leave — that only changes *which* optimal vertex and
+//! how many iterations, never the optimum (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)).
+//! The loop keeps correctness: dual Bland after enough degenerate steps overrides the pricer, and a
+//! pick that is not a row that may leave — or no pick while one exists — is replaced by the
+//! largest infeasibility.
 
-use crate::simplex::DseConfig;
+use std::any::Any;
 
-/// The dual leaving-row (edge-weight) rule (ADR 0002 (Pluggable strategies) pluggable strategy). Selected as a **type**
-/// parameter of the solver and dispatched statically on the per-pivot hot path.
-///
-/// Phase 2 exposes the rule's **identity** — its associated tuning [`Config`](Self::Config)
-/// and the monomorphized [`USES_STEEPEST_EDGE`](Self::USES_STEEPEST_EDGE) discriminant the driver
-/// gates on — the weight state it governs sits on `DualSimplex` beside it (Phase 4). The
-/// behavioural methods (leaving-row selection, the post-pivot weight update, the weight-rot
-/// recompute) move onto this trait once the driver methods take a borrowed `SimplexCore` rather than
-/// `&mut self` over everything; see the module docs for what that is waiting on.
-pub trait DualPricer {
-    /// The rule's compile-time tuning, defaulting field-by-field to the carry's `const`s so an unset
-    /// config is byte-identical to the shipped default ([`DseConfig`] for steepest-edge; `()` for
-    /// Dantzig, which has none).
-    type Config: Default + Clone;
-
-    /// Whether this rule scores by a **per-row edge weight** (`Δᵢ²/wᵢ`) rather than the raw violation.
-    /// The driver allocates the row-weight vector **iff** this is `true` (and the dual driver is
-    /// running); `false` selects the raw-violation Dantzig path with no edge state. Both
-    /// [`DualSteepestEdge`] and [`DualDevex`] set it — they differ in what the weights *mean* and how
-    /// they are maintained, not in how CHUZR reads them, so the scoring loop is shared and carries no
-    /// extra branch.
-    const USES_EDGE_WEIGHTS: bool;
-
-    /// Whether those weights are **exact steepest-edge norms** `wᵢ ≈ ‖B⁻ᵀeᵢ‖²`. This is the gate on
-    /// every piece of machinery that is only meaningful for a norm: the `τ = B⁻¹ρ` FTRAN, the
-    /// Forrest–Goldfarb rank-1 sweep, the write-back-on-select validation against the exact `ρᵀρ`,
-    /// and the exact whole-vector recompute. A monomorphized constant, so the hot loop carries no
-    /// branch and a `false` arm compiles the machinery out entirely.
-    const USES_STEEPEST_EDGE: bool;
-
-    /// Whether this rule maintains **Devex reference-framework** weights — the per-pivot `max` update
-    /// plus the framework reset. Mutually exclusive with [`USES_STEEPEST_EDGE`](Self::USES_STEEPEST_EDGE);
-    /// both false is Dantzig.
-    const USES_DEVEX: bool;
+/// The costly quantities a [`DualPricer`] asks the loop to compute at each pivot. Default: none.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct DualPricerRequests {
+    /// `τ = B⁻¹ρ`, the FTRAN of the leaving row's BTRAN image `ρ = B⁻ᵀe_r` — what the
+    /// steepest-edge update needs. One extra FTRAN per pivot.
+    pub tau: bool,
 }
 
-/// Dual Dantzig: enter the leaving row with the largest raw bound violation `Δᵢ`. No per-row edge
-/// state, no extra FTRAN — the cheap baseline and the DSE oracle.
+/// The phase of the dual simplex a [`DualPricer`] is told is starting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DualPricerPhase {
+    /// Dual phase 1: reaching a dual-feasible basis.
+    Phase1,
+    /// Dual phase 2: reaching primal feasibility from a dual-feasible basis.
+    Phase2,
+}
+
+/// The rows a [`DualPricer`] chooses the leaving row from.
+#[derive(Debug, Clone, Copy)]
+pub struct LeavingView<'a> {
+    /// Per basis row, the primal infeasibility of its basic variable past the feasibility tolerance:
+    /// `> 0.0` for a row that may leave, `0.0` for one that may not.
+    pub infeasibility: &'a [f64],
+}
+
+/// One dual pivot, as a [`DualPricer`]'s [`update`](DualPricer::update) sees it. Every vector is
+/// indexed by basis row and taken before the pivot.
+#[derive(Debug, Clone, Copy)]
+pub struct DualPivot<'a> {
+    /// The leaving row `r`.
+    pub row: usize,
+    /// The entering column `α = B⁻¹a_q`; the pivot element is `column[row]`.
+    pub column: &'a [f64],
+    /// `‖ρ‖² = ‖B⁻ᵀe_r‖²`, exact.
+    pub rho_norm2: f64,
+    /// `τ = B⁻¹ρ`, present when the pricer requested it and no refactorization intervened between
+    /// forming it and this pivot.
+    pub tau: Option<&'a [f64]>,
+}
+
+/// The dual simplex's leaving-row rule (ADR 0002 (Pluggable strategies)): a component chosen once
+/// per solve. See the module docs.
+pub trait DualPricer: Any + Send {
+    /// The component's name, as [`Solution::composition`](crate::Solution::composition) reports it.
+    fn name(&self) -> &str {
+        std::any::type_name::<Self>()
+    }
+
+    /// What the pricer needs the loop to compute at each pivot.
+    fn requests(&self) -> DualPricerRequests {
+        DualPricerRequests::default()
+    }
+
+    /// A solve over `rows` basis rows starts from a basis the pricer has not seen. Called once,
+    /// before the first choice, unless the solve resumes a warm-start handle's pricer
+    /// ([`resume`](Self::resume)).
+    fn start(&mut self, rows: usize) {
+        let _ = rows;
+    }
+
+    /// A warm re-solve on a persistent warm-start handle continues with the pricer the handle's
+    /// previous solve left. `same_basis`: it enters on the basis that solve left on, so state kept
+    /// for that basis (edge weights) is still current; otherwise the basis was restored from
+    /// another statement. Default: forget everything, as [`start`](Self::start).
+    fn resume(&mut self, rows: usize, same_basis: bool) {
+        let _ = same_basis;
+        self.start(rows);
+    }
+
+    /// A dual phase starts.
+    fn phase_start(&mut self, phase: DualPricerPhase) {
+        let _ = phase;
+    }
+
+    /// The basis was refactorized from scratch: the same basis, a fresh factorization. A pricer
+    /// whose state drifts with the update sequence may resynchronize here.
+    fn refactorized(&mut self) {}
+
+    /// The leaving row: an index whose `view.infeasibility` is positive, or `None` when there is
+    /// none.
+    fn choose_leaving(&mut self, view: &LeavingView<'_>) -> Option<usize>;
+
+    /// The pivot on the row this pricer chose has been taken.
+    fn update(&mut self, pivot: &DualPivot<'_>) {
+        let _ = pivot;
+    }
+}
+
+/// The largest score `infeasibility[i]² / weight[i]` (`weight` empty: `infeasibility[i]`) over the
+/// rows that may leave; the first of equal scores wins.
+fn argmax(infeasibility: &[f64], weight: &[f64]) -> Option<usize> {
+    let mut best = None;
+    let mut best_score = 0.0_f64;
+    for (i, &d) in infeasibility.iter().enumerate() {
+        if d <= 0.0 {
+            continue;
+        }
+        let score = if weight.is_empty() {
+            d
+        } else {
+            d * d / weight[i]
+        };
+        if score > best_score {
+            best_score = score;
+            best = Some(i);
+        }
+    }
+    best
+}
+
+/// The floor every maintained weight is held above, so a score never divides by zero.
+const MIN_WEIGHT: f64 = 1e-4;
+
+/// Dual Dantzig: the leaving row with the largest raw infeasibility `Δᵢ`. No state, no extra
+/// solve — the cheap baseline and the steepest-edge oracle.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct DualDantzig;
 
 impl DualPricer for DualDantzig {
-    type Config = ();
-    const USES_EDGE_WEIGHTS: bool = false;
-    const USES_STEEPEST_EDGE: bool = false;
-    const USES_DEVEX: bool = false;
+    fn choose_leaving(&mut self, view: &LeavingView<'_>) -> Option<usize> {
+        argmax(view.infeasibility, &[])
+    }
 }
 
-/// Dual steepest-edge: score each infeasible basic row by `Δᵢ² / wᵢ`, where `wᵢ ≈ ‖B⁻ᵀeᵢ‖²`
-/// is the reference edge weight maintained by the Forrest–Goldfarb rank-1 recurrence and the HiGHS
-/// write-back-on-select drift control. Far fewer iterations than Dantzig at the cost of one extra
-/// FTRAN (`τ = B⁻¹ρ`) per pivot plus the cheap weight sweep. The shipped carry; tuned by
-/// [`DseConfig`].
-#[derive(Debug, Default, Clone, Copy)]
-pub struct DualSteepestEdge;
+/// Dual steepest edge: score each row by `Δᵢ² / wᵢ` with `wᵢ ≈ ‖B⁻ᵀeᵢ‖²`, the edge weights the
+/// Forrest–Goldfarb update keeps from `τ`. Far fewer iterations than Dantzig for one extra FTRAN
+/// per pivot. The shipped carry; tuned by [`DseConfig`](crate::simplex::DseConfig).
+#[derive(Debug, Default, Clone)]
+pub struct DualSteepestEdge {
+    weight: Vec<f64>,
+}
 
 impl DualPricer for DualSteepestEdge {
-    type Config = DseConfig;
-    const USES_EDGE_WEIGHTS: bool = true;
-    const USES_STEEPEST_EDGE: bool = true;
-    const USES_DEVEX: bool = false;
+    fn requests(&self) -> DualPricerRequests {
+        DualPricerRequests { tau: true }
+    }
+
+    fn start(&mut self, rows: usize) {
+        self.weight.clear();
+        self.weight.resize(rows, 1.0);
+    }
+
+    /// Keeps the weights on the basis they were maintained for; resets them on a restored basis.
+    fn resume(&mut self, rows: usize, same_basis: bool) {
+        if !same_basis || self.weight.len() != rows {
+            self.start(rows);
+        }
+    }
+
+    fn choose_leaving(&mut self, view: &LeavingView<'_>) -> Option<usize> {
+        argmax(view.infeasibility, &self.weight)
+    }
+
+    /// `w_r ← ‖ρ‖² / α_r²`; for `i ≠ r`, `w_i ← max(w_i − 2(α_i/α_r)τ_i + (α_i/α_r)²‖ρ‖², ε)`.
+    fn update(&mut self, pivot: &DualPivot<'_>) {
+        let r = pivot.row;
+        let alpha_r = pivot.column[r];
+        if alpha_r == 0.0 {
+            return;
+        }
+        let rho2 = pivot.rho_norm2;
+        if let Some(tau) = pivot.tau {
+            for (i, (&a, &t)) in pivot.column.iter().zip(tau).enumerate() {
+                if i == r || a == 0.0 {
+                    continue;
+                }
+                let k = a / alpha_r;
+                self.weight[i] = (self.weight[i] - 2.0 * k * t + k * k * rho2).max(MIN_WEIGHT);
+            }
+        }
+        self.weight[r] = (rho2 / (alpha_r * alpha_r)).max(MIN_WEIGHT);
+    }
 }
 
-/// Dual Devex: score each infeasible basic row by `Δᵢ² / wᵢ` exactly as steepest-edge does,
-/// but against **reference-framework** weights rather than exact edge norms. The framework fixes a
-/// reference set `R` (the basic variables at framework setup) and every weight starts at `1`; `wᵢ`
-/// then tracks a lower bound on `‖(B⁻ᵀeᵢ)|_R‖²` through a per-pivot `max` over the entering column's
-/// support. Both inputs — the pivotal row and the entering column image — are already computed by the
-/// iteration, so Devex costs **no extra solve at all**: no `τ = B⁻¹ρ` FTRAN, no `m`-BTRAN recompute.
-///
-/// The weights are an approximation the recurrence cannot repair, so accuracy is restored by
-/// *restarting*: when the maintained weight of a pivotal row diverges too far from its exact
-/// reference-framework value the whole framework is rebuilt (weights back to `1`, reference set back
-/// to the current basics). See the `devex` module for the recurrence, the reset bound, and their
-/// provenance.
+/// Dual Devex: score each row by `Δᵢ² / wᵢ` against reference-framework weights rather than exact
+/// edge norms. Every weight starts at `1`, and each pivot raises the weights on the entering
+/// column's support to at least `(α_i/α_r)² w_r`, so Devex needs no extra solve.
 ///
 /// Default-off. Its role in the slipstream configuration is the *destination* — the rule a
 /// DSE-affordability switch can fall back to on instances where the steepest-edge tax does not pay.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct DualDevex;
+#[derive(Debug, Default, Clone)]
+pub struct DualDevex {
+    weight: Vec<f64>,
+}
 
 impl DualPricer for DualDevex {
-    type Config = ();
-    const USES_EDGE_WEIGHTS: bool = true;
-    const USES_STEEPEST_EDGE: bool = false;
-    const USES_DEVEX: bool = true;
+    fn start(&mut self, rows: usize) {
+        self.weight.clear();
+        self.weight.resize(rows, 1.0);
+    }
+
+    /// Keeps the reference framework on the basis it was built for; resets it otherwise.
+    fn resume(&mut self, rows: usize, same_basis: bool) {
+        if !same_basis || self.weight.len() != rows {
+            self.start(rows);
+        }
+    }
+
+    fn choose_leaving(&mut self, view: &LeavingView<'_>) -> Option<usize> {
+        argmax(view.infeasibility, &self.weight)
+    }
+
+    /// `w_i ← max(w_i, (α_i/α_r)² w_r)` for `i ≠ r`, then `w_r ← max(w_r / α_r², 1)`.
+    fn update(&mut self, pivot: &DualPivot<'_>) {
+        let r = pivot.row;
+        let alpha_r = pivot.column[r];
+        if alpha_r == 0.0 {
+            return;
+        }
+        let wr = self.weight[r];
+        for (i, &a) in pivot.column.iter().enumerate() {
+            if i == r || a == 0.0 {
+                continue;
+            }
+            let k = a / alpha_r;
+            self.weight[i] = self.weight[i].max(k * k * wr);
+        }
+        self.weight[r] = (wr / (alpha_r * alpha_r)).max(1.0);
+    }
+}
+
+/// How a solve chooses its dual pricer: by name, through a constructor that builds a fresh pricer
+/// for every solve. Set it on [`Options::dual_pricer`](crate::simplex::Options::dual_pricer) to run
+/// a pricer the [`EdgeWeightMode`](crate::simplex::EdgeWeightMode) selector cannot name.
+#[derive(Clone)]
+pub struct DualPricerFactory {
+    name: std::sync::Arc<str>,
+    make: std::sync::Arc<dyn Fn() -> Box<dyn DualPricer> + Send + Sync>,
+}
+
+impl DualPricerFactory {
+    /// A factory named `name` whose pricers `make` builds.
+    pub fn new(
+        name: impl Into<std::sync::Arc<str>>,
+        make: impl Fn() -> Box<dyn DualPricer> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            make: std::sync::Arc::new(make),
+        }
+    }
+
+    /// The name the factory was registered under.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// A fresh pricer for one solve.
+    #[must_use]
+    pub fn make(&self) -> Box<dyn DualPricer> {
+        (self.make)()
+    }
+}
+
+impl std::fmt::Debug for DualPricerFactory {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DualPricerFactory")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dantzig_picks_the_largest_infeasibility_and_skips_rows_that_may_not_leave() {
+        let view = LeavingView {
+            infeasibility: &[0.0, 2.0, 5.0, 5.0, 0.0],
+        };
+        assert_eq!(DualDantzig.choose_leaving(&view), Some(2));
+        let none = LeavingView {
+            infeasibility: &[0.0, 0.0],
+        };
+        assert_eq!(DualDantzig.choose_leaving(&none), None);
+    }
+
+    /// One pivot of the steepest-edge update on `B = I`: the new weights are the exact
+    /// `‖B'⁻ᵀeᵢ‖²` of the next basis.
+    #[test]
+    fn the_steepest_edge_update_is_exact_on_an_identity_basis() {
+        // B = I, entering column a_q = (2, 1, 0): B' = [a_q, e_1, e_2]. ρ = e_0, τ = e_0.
+        let mut p = DualSteepestEdge::default();
+        p.start(3);
+        let column = [2.0, 1.0, 0.0];
+        let tau = [1.0, 0.0, 0.0];
+        p.update(&DualPivot {
+            row: 0,
+            column: &column,
+            rho_norm2: 1.0,
+            tau: Some(&tau),
+        });
+        // B'⁻¹ rows: e_0/2, e_1 − e_0/2, e_2 → norms² 0.25, 1.25, 1.
+        assert_eq!(p.weight, vec![0.25, 1.25, 1.0]);
+    }
 }

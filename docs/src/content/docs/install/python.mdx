@@ -1,6 +1,6 @@
 ---
 title: Python
-description: Install the einheit Python bindings from PyPI with the PuLP and Pyomo extras, or build the wheel with maturin.
+description: Install the einheit Python bindings from PyPI with the PuLP, Pyomo and command-line extras, or build the wheel with maturin.
 sidebar:
   order: 2
 ---
@@ -24,6 +24,19 @@ pip install "einheit[pulp]"
 pip install "einheit[pyomo]"
 pip install "einheit[pulp,pyomo]"
 ```
+
+### The command line
+
+The `cli` extra installs the `einheit` command into the same environment:
+
+```sh
+pip install "einheit[cli]"
+uv tool install "einheit[cli]"   # the command on its own, in an environment uv manages
+```
+
+The command comes from the wheel `einheit-cli`, at the same version as the package. A command
+installed with `cargo install einheit` lives in `~/.cargo/bin` and this one in the environment's
+`bin` directory, so the two never overwrite each other; whichever comes first on `PATH` runs.
 
 ## Build from source
 

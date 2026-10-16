@@ -1,0 +1,104 @@
+---
+title: Primal heuristic
+description: A primal heuristic offers integer-feasible points to the MILP search. When einheit runs it, what it receives, what einheit checks about every point it offers, and an example in Rust and C. A preview.
+sidebar:
+  order: 6
+  badge:
+    text: preview
+    variant: caution
+---
+
+import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
+import rust from '../../../../../../crates/einheit-example-plugin/src/heuristic.rs?raw';
+import c from '../../../../../../crates/einheit-plugin-abi/examples/c-mip/heuristic.c?raw';
+import rustOut from '../_output/heuristic.rust.txt?raw';
+import cOut from '../_output/heuristic.c.txt?raw';
+
+:::caution[Preview]
+The MIP plugin kinds are part of the MILP preview. Their Rust traits, C tables and settings may
+change in any release, and a plugin built for one preview release may be refused by the next.
+:::
+
+A primal heuristic offers integer-feasible points to the [MILP search](/milp/). A good point found
+early lets the search prune more of its tree. The ABI kind name is `mip-heuristic`.
+
+## When einheit calls it
+
+The heuristic declares when it runs, when it is added to its plugin:
+
+- **At the root**: **inline**, on the first racer after the root cut loop and before the tree
+  starts; **deferred**, on the heuristics queue beside the racers when the queue is on
+  (`--heur-queue on`), and inline otherwise; or **never**.
+- **In the tree**: at every `node_every`-th node each racer solves, from the node's LP point. `0`
+  means never.
+
+einheit creates one heuristic per solve, from the item's settings, and calls it from every racer.
+In Rust it takes `&self` and must be `Send + Sync`. In C, its table's `calls` says how: with
+`EH_CALLS_SERIAL` einheit holds a lock around every call; with `EH_CALLS_CONCURRENT` calls can
+come from several racers at once, and the heuristic protects its own state.
+
+## What it receives
+
+- **The context**: the model the search runs on, the racer, the nodes solved so far, the best point
+  and its objective when there is one, the seconds left, and `offer_point`. See
+  [MIP plugins](/plugins/mip/#what-every-call-receives).
+- **An LP point**: the root's, or the node's.
+
+## What it may return
+
+A heuristic offers points through `offer_point`, as many as it likes, each with one finite value
+per column of the model it sees. It returns success or an error. An error is reported, and the
+search goes on.
+
+## What einheit guarantees
+
+Every offered point is checked after the call returns, against the model's rows, bounds and
+integrality and against every [lazy-constraint check](/plugins/kinds/lazy/). A point that fails is
+dropped. A point that holds becomes the search's best point when it is better than the current
+one. A heuristic cannot make the search report a wrong answer.
+
+When one of its points becomes the search's best point, the result names the heuristic in
+`plugins.contributed=`, also when a better point replaces it later.
+
+## Select it
+
+| Where | How |
+| --- | --- |
+| Command line | `--set mip.heuristics.use=<plugin>.<item>,<plugin>.<item>` |
+| Settings file | `[mip.heuristics]` `use = ["<plugin>.<item>"]` |
+| Python | `einheit.solve(lp, heuristics=["<plugin>.<item>"])` |
+| Rust | `mip::Options::heuristics`, from `einheit::mip::plugin::heuristic(&registry, "<plugin>.<item>")` |
+
+The list replaces the default, `["fix-propagate"]`. To keep fix-and-propagate, list it beside the
+plugin's heuristic. The item's own settings sit under `mip.heuristics.<plugin>.<item>.<key>`. With
+only branchers and heuristics selected, presolve stays on, and the heuristic sees the presolved
+model; see [MIP plugins](/plugins/mip/#the-model-a-plugin-sees).
+
+## Example
+
+The example `round-down` rounds each integer column of the LP point down and offers the result. On
+a knapsack, whose row has nonnegative coefficients, the rounded point always fits. It runs inline
+at the root and never at a node. Each run solves the knapsack on the
+[brancher](/plugins/kinds/brancher/#example) page with `round-down` as the only heuristic.
+
+There is no C++ example: `einheit/plugin.hpp` covers the four LP kinds only.
+
+<Tabs syncKey="plugin-language">
+<TabItem label="Rust">
+<Code code={rust} lang="rust" title="crates/einheit-example-plugin/src/heuristic.rs" />
+<Code lang="console" code={`$ einheit mip knapsack.lp --racers 1 --set mip.preview_notice=false \\
+    --set plugins.path=target/debug/libeinheit_example_plugin.so \\
+    --set mip.heuristics.use=einheit-example-plugin.round-down
+${rustOut}`} />
+</TabItem>
+<TabItem label="C">
+<Code code={c} lang="c" title="crates/einheit-plugin-abi/examples/c-mip/heuristic.c" />
+<Code lang="console" code={`$ einheit mip knapsack.lp --racers 1 --set mip.preview_notice=false \\
+    --set plugins.path=build/examples/c-mip/c-mip.so \\
+    --set mip.heuristics.use=c-mip.round-down
+${cOut}`} />
+</TabItem>
+</Tabs>
+
+The offered point, worth 21, became the search's first best point, so the result names the
+heuristic. The search then found the optimum, 29, in the tree.

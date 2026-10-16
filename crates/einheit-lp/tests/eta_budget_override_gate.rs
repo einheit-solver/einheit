@@ -1,14 +1,14 @@
 //! **eta-budget override — correctness gate.** The chainable
-//! [`SparseLu::eta_budget`] combinator (+ `factorization.eta_budget = K`) makes the refactorize-vs-drift axis
+//! [`SparseLu::eta_budget`] combinator (+ `lp.simplex.factorization.eta_budget = K`) makes the refactorize-vs-drift axis
 //! constructible below the 200 default (only ever measured upward). The override changes the
 //! refactorize cadence → different FT-update chains → a different (legitimately moving) pivot
 //! path, so it earns the two-arm same-optimum + non-vacuity gate; the wall verdict lives in the
 //! experiment's Sprint ABBA, never here.
 
 use einheit_lp::basis::SparseLu;
-use einheit_lp::model::{Lp, Sense};
-use einheit_lp::simplex::{Options, PresolveMode, solve_with};
+use einheit_lp::simplex::{Options, PresolveMode, solve_with_basis};
 use einheit_lp::solution::Status;
+use einheit_model::{Lp, Sense};
 
 const OPT_TOL: f64 = 1e-6;
 
@@ -56,7 +56,7 @@ fn solve_at(lp: &Lp, budget: Option<usize>) -> einheit_lp::solution::Solution {
         Some(k) => SparseLu::new(lp.num_rows()).eta_budget(k),
         None => SparseLu::new(lp.num_rows()),
     };
-    solve_with(lp, &opts, basis)
+    solve_with_basis(lp, &opts, basis)
 }
 
 /// **Same-optimum + non-vacuity.** A budget of 1 forces a rebuild after every update —

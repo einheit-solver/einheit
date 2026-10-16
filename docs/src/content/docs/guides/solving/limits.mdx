@@ -1,0 +1,98 @@
+---
+title: Set a time limit or a gap
+description: Stop a solve before it proves optimality — with a time limit, a node limit, a memory limit or a relative gap — and read what the stopped solve reports.
+---
+
+import { Code } from '@astrojs/starlight/components';
+import example from '../../../../../../crates/einheit/examples/mip_limits.rs?raw';
+import exampleOut from './_output/mip-limits.rust.txt?raw';
+import cliOut from './_output/mip-limits.cli.txt?raw';
+
+By default, einheit solves a MILP until it proves the optimum. On a hard model that can take a long
+time. A **limit** stops the search earlier. A stopped search still returns the best point it found
+and a **dual bound**: no integer point is better than the bound, so the two together say how far
+from optimal the point can be.
+
+## Choose a limit
+
+| Limit | Stops the search when | Command line | Rust (`einheit::Options`) | Python (`einheit.solve`) |
+| --- | --- | --- | --- | --- |
+| Time | the solve has run this many seconds. | `--time-limit SECS` | `time_limit` | `time_limit` |
+| Gap | the relative gap is at most this fraction. | `--mip-gap FRAC` | `mip.mip_gap` | `mip_gap` |
+| Nodes | the search has solved this many node LPs. | `--node-limit N` | `mip.node_limit` | `node_limit` |
+| Memory | the search uses this much resident memory. | `--memory-limit MIB` | `mip.memory_limit`, in bytes | none |
+
+- Use a **time limit** when the answer has a deadline. Where the search stops depends on the
+  machine and on the run.
+- Use a **gap** when a point within a known distance of the optimum is good enough. A gap of 0.01
+  stops at a point at most 1% from the optimum.
+- Use a **node limit** for runs that must be repeatable. With one racer, the search stops at the
+  same point every time.
+
+You can set several limits at once. The search stops at the first one it reaches.
+
+## Step 1: Set a limit on the command line
+
+This run solves the knapsack from [Plug in your own branching rule](/guides/milp/branching-rule/)
+with a limit of 3 nodes. `--stats` adds the dual bound and the gap:
+
+<Code lang="console" code={`$ einheit mip knapsack.lp --racers 1 --node-limit 3 --set mip.preview_notice=false --stats \\
+    | grep -E '^(status|objective|stats\\.(dual_bound|gap|nodes))='
+${cliOut}`} />
+
+The search stopped at 3 nodes with the point 27. No point is better than 29.25, so the point is at
+most 8.3% from the optimum.
+
+## Step 2: Set a limit from a Rust program
+
+Set the limits on `einheit::Options`. `time_limit` applies to whichever solver runs; the MILP
+limits are under `mip`. This example solves the same knapsack three times: without a limit, with a
+node limit, and with a gap of 5%:
+
+<Code code={example} lang="rust" title="crates/einheit/examples/mip_limits.rs" />
+
+<Code lang="console" code={`$ cargo run -p einheit --example mip_limits
+${exampleOut}`} />
+
+From Python, pass the limits to `einheit.solve`:
+
+```python
+sol = einheit.solve(lp, time_limit=60.0, mip_gap=0.01)
+print(sol.status, sol.objective, sol.dual_bound, sol.gap)
+```
+
+## Step 3: Read what the solve reports
+
+| Status (command line; Rust and Python) | Meaning |
+| --- | --- |
+| `optimal` | The point is optimal. The dual bound equals the objective. |
+| `gaplimit`, `gap_limit` | The gap reached `mip_gap`. The point is within that gap of the optimum. |
+| `timelimit`, `time_limit` | The time limit was reached. |
+| `nodelimit`, `node_limit` | The node limit was reached. |
+| `memlimit`, `memory_limit` | The memory limit was reached. |
+
+The **gap** is
+
+$$
+\text{gap} = \frac{|\text{objective} - \text{dual bound}|}{\max(1, |\text{objective}|)}
+$$
+
+In the node-limit run above, that is $|27 - 29.25| / 27 = 0.0833$. The gap is infinite when the
+search has no point yet. A stopped search with no point reports no objective; increase the limit,
+or check the model for infeasibility.
+
+[What each status claims](/milp/limits/#what-each-status-claims) lists every status, including
+`unknown`.
+
+## Limits on an LP solve
+
+An LP solve has a time limit, `--time-limit`, and an iteration limit, `--max-iters` (default
+1,000,000). A solve that reaches either reports `Iteration limit`, never a false `Optimal`. See
+[Limits & tolerances](/lp/limits/).
+
+## Related pages
+
+- [Limits, gap & tolerances](/milp/limits/): every MILP limit, the dual bound and the tolerances.
+- [Stop a solve on your own condition](/guides/monitoring/stop-a-solve/): stop on a condition no
+  limit expresses.
+- [Output & statistics](/cli/output/#mip-output): the MILP result lines and statistics.

@@ -1,0 +1,3 @@
+status=optimal
+objective=52
+plugins.contributed=c-mip.subtours@1.0.0

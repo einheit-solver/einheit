@@ -31,7 +31,7 @@
 //! infeasible LP, several fixings too late.
 
 use einheit_lp::solution::BasisStatus;
-use einheit_lp::{Lp, Options, Sense, Status, WarmStart, reoptimize};
+use einheit_lp::{Lp, Options as LpOptions, Sense, Status as LpStatus, WarmStart, reoptimize};
 use std::time::{Duration, Instant};
 
 use crate::dive::variable_locks;
@@ -39,7 +39,7 @@ use crate::incumbent::{self, Incumbent};
 use crate::propagate::{NodeBox, Propagator, RowView, Tolerances, activity};
 
 /// Contradictions one walk may undo, by trying a column's other value or by backtracking, before it
-/// gives up: the default of [`MipOptions::fixprop_flips`](crate::MipOptions::fixprop_flips).
+/// gives up: the default of [`Options::fixprop_flips`](crate::Options::fixprop_flips).
 /// Provisional, not fitted: each undo rebuilds the box from the fixings kept, a pass over them
 /// plus a propagation, so the cap bounds that cost.
 pub const MAX_FLIPS: usize = 64;
@@ -154,7 +154,7 @@ pub const GUIDES: [Guide; 2] = [Guide::LpPoint, Guide::Locks];
 pub fn fix_and_propagate(
     model: &Lp,
     orig_check: &Lp,
-    lp_opts: &Options,
+    lp_opts: &LpOptions,
     basis: &[BasisStatus],
     x: &[f64],
     int_tol: f64,
@@ -424,7 +424,7 @@ fn finish(
     prop: &Propagator<'_>,
     model: &Lp,
     orig_check: &Lp,
-    lp_opts: &Options,
+    lp_opts: &LpOptions,
     basis: &[BasisStatus],
     int_tol: f64,
     feas_tol: f64,
@@ -447,7 +447,7 @@ fn finish(
         let sol = reoptimize(model, &warm, &o);
         out.lp_solves += 1;
         out.lp_iters += sol.iters;
-        if sol.status != Status::Optimal {
+        if sol.status != LpStatus::Optimal {
             return FixPropStop::LpNotOptimal;
         }
         sol.x[..n].to_vec()
@@ -503,19 +503,20 @@ fn rebuild(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use einheit_lp::{LpBuilder, Sense, VarType, solve};
+    use einheit_lp::{Sense, VarType, solve as lp_solve};
+    use einheit_model::LpBuilder;
 
     fn root(lp: &Lp) -> (Vec<BasisStatus>, Vec<f64>) {
         // The search's own LP options: dual simplex, presolve off, so the basis covers every
         // column and row.
-        let s = solve(lp, &crate::MipOptions::default().lp);
-        assert_eq!(s.status, Status::Optimal);
+        let s = lp_solve(lp, &crate::Options::default().lp);
+        assert_eq!(s.status, LpStatus::Optimal);
         (s.var_status, s.x)
     }
 
     fn walk(lp: &Lp) -> FixPropOutcome {
         let (basis, x) = root(lp);
-        let opts = crate::MipOptions::default().lp;
+        let opts = crate::Options::default().lp;
         fix_and_propagate(
             lp,
             lp,
@@ -564,7 +565,7 @@ mod tests {
         let (_, x) = root(&lp);
         assert_eq!(x, vec![1.0, 0.5, 0.5], "the LP point the walk starts from");
         let (basis, x) = root(&lp);
-        let opts = crate::MipOptions::default().lp;
+        let opts = crate::Options::default().lp;
         let on = FixPropParams {
             backtrack: true,
             ..FixPropParams::default()
@@ -708,7 +709,7 @@ mod tests {
         assert_eq!(out.flips, 1, "the lock walk's first value holds");
         // With backtracking the LP walk goes back past x2 to x1 and finds the point alone.
         let (basis, x) = root(&lp);
-        let opts = crate::MipOptions::default().lp;
+        let opts = crate::Options::default().lp;
         let on = FixPropParams {
             backtrack: true,
             ..FixPropParams::default()

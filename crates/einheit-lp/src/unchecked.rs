@@ -36,6 +36,9 @@
 //! assert_eq!(v.iref(0), &99.0);         // `&v[0]` (works for non-`Copy` too)
 //! ```
 
+// This module is the unchecked indexing itself: ADR 0004 (Hot-path zero-overhead policy).
+#![allow(unsafe_code)]
+
 /// Debug-checked unchecked indexing over a `[T]` (and thus `Vec<T>` / `Box<[T]>` / `[T; N]` via
 /// deref/unsize). Bring it into scope (`use einheit_lp::unchecked::IndexUnchecked;`) to call the
 /// accessors on any slice. See the module docs for the release-unchecked / debug-checked contract.

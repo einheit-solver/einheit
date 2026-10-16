@@ -10,7 +10,7 @@ Run it:
     uv run python examples/product_mix.py
 
 The documentation page that embeds this file is at
-https://docs.einheit.tech/modeling/product-mix/.
+https://docs.einheit.tech/guides/modeling/product-mix/.
 """
 
 from __future__ import annotations

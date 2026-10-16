@@ -18,11 +18,11 @@
 //! Two arms must agree with the carry: `Admit` (the fixed admission refuses the stale word and
 //! falls back to the row-local derivation, which cannot certify `x2` on its pivot row) and `Off`.
 
-use einheit_lp::model::{Lp, Sense};
-use einheit_lp::mps::parse_mps;
 use einheit_lp::presolve::{DefaultPresolve, ImpliedLayer, PresolveStatus, Presolver};
 use einheit_lp::simplex::{Options, PresolveMode, solve};
 use einheit_lp::solution::Status;
+use einheit_model::mps::parse_mps;
+use einheit_model::{Lp, Sense};
 
 mod common;
 use common::find_in_cache;

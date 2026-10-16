@@ -15,6 +15,11 @@ import starlight from '@astrojs/starlight';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
 
+/** The landing's copy glyph (the install card's copy button), as a CSS url for Expressive Code. */
+const COPY_GLYPH = `url("data:image/svg+xml,${encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="black" stroke-width="1"><rect x="5.5" y="5.5" width="8" height="8"/><path d="M3.5 10.5h-1v-8h8v1"/></svg>',
+)}")`;
+
 /**
  * Einheit's outward-facing documentation site.
  *
@@ -41,6 +46,26 @@ export default defineConfig({
   site: 'https://docs.einheit.tech',
   trailingSlash: 'always',
   /**
+   * Pages that moved. Each old URL is built as a page that sends the reader to the new one, so a
+   * link to it from outside the site keeps working: the crate READMEs on crates.io link the old
+   * MIP plugin page, and published crate versions cannot be edited. The MILP interface pages moved
+   * from the einheit-mip group into the interface groups; the MILP settings page was split between
+   * Solver settings, `einheit mip` and the options overview.
+   */
+  redirects: {
+    '/milp/plugins/': '/plugins/mip/',
+    '/python/plugins/': '/plugins/python/',
+    '/milp/cli/': '/cli/mip/',
+    '/milp/rust/': '/library/mip/',
+    '/milp/python/': '/python/mip/',
+    '/milp/settings/': '/milp/options/',
+    '/modeling/': '/guides/modeling/',
+    '/modeling/product-mix/': '/guides/modeling/product-mix/',
+    '/modeling/diet/': '/guides/modeling/diet/',
+    '/modeling/transportation/': '/guides/modeling/transportation/',
+    '/modeling/blending/': '/guides/modeling/blending/',
+  },
+  /**
    * Math is written as LaTeX and rendered to HTML at BUILD time by KaTeX. No
    * script runs in the reader's browser, so the canonical form is as static as
    * the paragraph beside it and costs nothing to display.
@@ -53,7 +78,7 @@ export default defineConfig({
     rehypePlugins: [rehypeKatex],
   },
   /**
-   * The Modeling pages render their examples straight out of the example files the crates
+   * The Modeling guides render their examples straight out of the example files the crates
    * ship -- `?raw` imports of `crates/einheit-py/examples/` and
    * `crates/einheit-good-lp/examples/`, rather than fenced copies of them. That is the whole
    * point of those pages: the snippet on the page is the file that was executed, so it cannot
@@ -93,20 +118,22 @@ export default defineConfig({
           root: 'einheit',
           base: 'api/rust',
           label: 'Rust API',
-          // The umbrella crate re-exports these (einheit-lp as `lp`, einheit-plugin
-          // as `plugin`), and rustdoc's JSON does not follow a re-export across
-          // crates — so each is read on its own and mounted where the umbrella
-          // publishes it. einheit-mip is not listed: it is not public.
+          // The umbrella crate re-exports these (einheit-lp as `lp`, einheit-model as
+          // `model`, einheit-plugin as `plugin`, einheit-mip as `mip`), and rustdoc's JSON does not follow a
+          // re-export across crates — so each is read on its own and mounted where
+          // the umbrella publishes it.
           crates: [
             { name: 'lp', json: '../target/rustdoc-json/einheit_lp.json' },
+            { name: 'model', json: '../target/rustdoc-json/einheit_model.json' },
+            { name: 'mip', json: '../target/rustdoc-json/einheit_mip.json' },
             { name: 'plugin', json: '../target/rustdoc-json/einheit_plugin.json' },
           ],
         }),
       ],
       title: 'einheit',
       description:
-        'einheit — a linear-programming solver written in Rust. Guides for the CLI, the einheit-lp library, the Python bindings, and the complete configuration reference.',
-      tagline: 'A linear-programming solver written in Rust.',
+        'einheit — a linear and mixed-integer programming solver written in Rust. Guides for the CLI, the einheit-lp library, the MILP solver (a preview), the Python bindings, and the complete configuration reference.',
+      tagline: 'A linear and mixed-integer programming solver written in Rust.',
       logo: {
         light: './src/assets/logo-light.svg',
         dark: './src/assets/logo-dark.svg',
@@ -128,14 +155,13 @@ export default defineConfig({
       // (the math inherits the page's ink and the mono face rather than KaTeX's).
       customCss: ['katex/dist/katex.min.css', './src/styles/custom.css'],
       components: {
-        // Dark is the default, and the picker offers Dark/Light only — no OS-following "Auto".
+        // Light is the default, and the picker offers Light/Dark only — no OS-following "Auto".
         // BOTH overrides are required: the picker re-resolves the theme after hydration, so
         // changing the provider alone is silently undone. See each file for the detail.
         ThemeProvider: './src/components/ThemeProvider.astro',
         ThemeSelect: './src/components/ThemeSelect.astro',
       },
-      // Dark-first, matching the dark-themed rustdoc reference at /api/.
-      // (Starlight ships a light/dark toggle; `dark` is the default it lands on.)
+      // One code theme per site theme; the site opens on light (see ThemeProvider.astro).
       expressiveCode: {
         themes: ['github-dark-default', 'github-light'],
         styleOverrides: {
@@ -143,6 +169,9 @@ export default defineConfig({
           codeFontFamily: 'var(--ein-font-mono)',
           frames: {
             shadowColor: 'transparent',
+            // The landing's copy glyph: two hairline squares. Expressive Code draws the icon as a
+            // mask, so only its shape counts and the theme supplies the colour.
+            copyIcon: COPY_GLYPH,
           },
         },
       },
@@ -166,14 +195,70 @@ export default defineConfig({
         },
         {
           // Between Installation and the CLI on purpose: a reader who has just installed einheit
-          // may not yet have a model to point it at, and this is the section that gets them one.
-          label: 'Modeling',
+          // may not yet have a model to point it at, and Modeling is the subsection that gets them
+          // one. Each guide answers one question and links to the reference pages for the detail,
+          // so the reference sections below stay the one place a fact is stated.
+          label: 'Guides',
           items: [
-            { label: 'Fundamentals', slug: 'modeling' },
-            { label: 'Product mix', slug: 'modeling/product-mix' },
-            { label: 'The diet problem', slug: 'modeling/diet' },
-            { label: 'Transportation', slug: 'modeling/transportation' },
-            { label: 'Blending', slug: 'modeling/blending' },
+            { label: 'All guides', slug: 'guides' },
+            {
+              label: 'Modeling',
+              items: [
+                { label: 'Fundamentals', slug: 'guides/modeling' },
+                { label: 'Product mix', slug: 'guides/modeling/product-mix' },
+                { label: 'The diet problem', slug: 'guides/modeling/diet' },
+                { label: 'Transportation', slug: 'guides/modeling/transportation' },
+                { label: 'Blending', slug: 'guides/modeling/blending' },
+                {
+                  label: 'Model with einheit.form',
+                  slug: 'guides/modeling/einheit-form',
+                  badge: { text: 'preview', variant: 'caution' },
+                },
+              ],
+            },
+            {
+              label: 'Solving',
+              items: [{ label: 'Set a time limit or a gap', slug: 'guides/solving/limits' }],
+            },
+            {
+              label: 'Logging and monitoring',
+              items: [
+                { label: 'Produce custom logs', slug: 'guides/monitoring/custom-logs' },
+                { label: 'Stop a solve on your own condition', slug: 'guides/monitoring/stop-a-solve' },
+              ],
+            },
+            {
+              label: 'Extending the MILP search',
+              items: [
+                {
+                  label: 'Add a lazy constraint',
+                  slug: 'guides/milp/lazy-constraints',
+                  badge: { text: 'preview', variant: 'caution' },
+                },
+                {
+                  label: 'Add your own cutting planes',
+                  slug: 'guides/milp/cutting-planes',
+                  badge: { text: 'preview', variant: 'caution' },
+                },
+                {
+                  label: 'Plug in your own branching rule',
+                  slug: 'guides/milp/branching-rule',
+                  badge: { text: 'preview', variant: 'caution' },
+                },
+                {
+                  label: 'Feed the search your own solutions',
+                  slug: 'guides/milp/heuristic',
+                  badge: { text: 'preview', variant: 'caution' },
+                },
+              ],
+            },
+            {
+              label: 'Writing plugins',
+              items: [
+                { label: 'Give your plugin settings', slug: 'guides/plugins/settings' },
+                { label: 'Replace the LP solver with your own', slug: 'guides/plugins/lp-backend' },
+              ],
+            },
           ],
         },
         {
@@ -181,15 +266,87 @@ export default defineConfig({
           items: [
             { label: 'The einheit command', slug: 'cli' },
             { label: 'einheit lp', slug: 'cli/lp' },
+            {
+              label: 'einheit mip',
+              slug: 'cli/mip',
+              badge: { text: 'preview', variant: 'caution' },
+            },
             { label: 'Output & statistics', slug: 'cli/output' },
             { label: 'Solver settings', slug: 'cli/config' },
             { label: 'Option and setting reference', slug: 'cli/reference' },
           ],
         },
         {
-          label: 'MILP support',
-          slug: 'milp',
-          badge: { text: 'coming soon', variant: 'default' },
+          // The solver, laid out like einheit-lp: an overview, the options at a glance, then a
+          // sub-group per component whose leaves are approach pages in one shape (mechanism, when
+          // it matters, options, CLI/Rust/Python examples, references). Its interfaces live in
+          // their own groups (Command line, Rust library, Python bindings), each badged there. A
+          // preview: every page carries a caution aside saying so, and the group's badge says it
+          // in the sidebar.
+          label: 'einheit-mip',
+          badge: { text: 'preview', variant: 'caution' },
+          items: [
+            { label: 'The MILP solver', slug: 'milp' },
+            { label: 'Every option at a glance', slug: 'milp/options' },
+            {
+              label: 'Presolve',
+              items: [
+                { label: 'Presolve', slug: 'milp/presolve' },
+                { label: 'Parity check', slug: 'milp/presolve/parity' },
+                { label: 'Symmetry handling', slug: 'milp/presolve/symmetry' },
+              ],
+            },
+            {
+              label: 'Propagation & probing',
+              items: [
+                { label: 'Domain propagation', slug: 'milp/propagation' },
+                { label: 'Probing', slug: 'milp/propagation/probing' },
+              ],
+            },
+            {
+              label: 'Cutting planes',
+              items: [
+                { label: 'Cutting planes', slug: 'milp/cuts' },
+                { label: 'c-MIR', slug: 'milp/cuts/cmir' },
+                { label: 'Aggregation', slug: 'milp/cuts/aggregation' },
+                { label: 'Gomory mixed-integer', slug: 'milp/cuts/gmi' },
+                { label: 'Clique', slug: 'milp/cuts/clique' },
+                { label: 'Zero-half', slug: 'milp/cuts/zero-half' },
+                { label: 'Indicator', slug: 'milp/cuts/indicator' },
+              ],
+            },
+            {
+              label: 'Branching',
+              items: [
+                { label: 'Branching', slug: 'milp/branching' },
+                { label: 'Most-fractional', slug: 'milp/branching/most-fractional' },
+                { label: 'Pseudocost', slug: 'milp/branching/pseudocost' },
+                { label: 'Reliability', slug: 'milp/branching/reliability' },
+              ],
+            },
+            {
+              label: 'Primal heuristics',
+              items: [
+                { label: 'Primal heuristics', slug: 'milp/heuristics' },
+                { label: 'Fix-and-propagate', slug: 'milp/heuristics/fix-and-propagate' },
+                { label: 'Feasibility pump', slug: 'milp/heuristics/feasibility-pump' },
+                { label: 'Rounding dive', slug: 'milp/heuristics/rounding-dive' },
+                { label: 'Sub-MIP', slug: 'milp/heuristics/sub-mip' },
+              ],
+            },
+            {
+              label: 'Search & racing',
+              items: [
+                { label: 'Search & racing', slug: 'milp/search' },
+                { label: 'Node LPs', slug: 'milp/search/node-lps' },
+                { label: 'Reduced-cost fixing', slug: 'milp/search/reduced-cost-fixing' },
+                { label: 'Restarts', slug: 'milp/search/restarts' },
+              ],
+            },
+            { label: 'Limits, gap & tolerances', slug: 'milp/limits' },
+            // The page lives in the Plugins section; this entry links to it.
+            { label: 'MIP plugins', link: '/plugins/mip/' },
+          ],
         },
         {
           label: 'einheit-lp',
@@ -249,6 +406,11 @@ export default defineConfig({
             { label: 'Building a model', slug: 'library/model' },
             { label: 'Reading a Solution', slug: 'library/solution' },
             { label: 'good_lp backend', slug: 'library/good-lp' },
+            {
+              label: 'MILP from Rust',
+              slug: 'library/mip',
+              badge: { text: 'preview', variant: 'caution' },
+            },
             // Filled by starlight-rustdoc with the module tree. A placeholder
             // rather than a hand-written list because the tree is derived from
             // the crates on every build, and a list maintained here would be a
@@ -257,14 +419,47 @@ export default defineConfig({
           ],
         },
         {
+          // Everything about plugins: the kinds, using them, and writing them in each language.
+          // Each kind's page carries its examples in every language that has one.
           label: 'Plugins',
           items: [
             { label: 'Plugins', slug: 'plugins' },
-            { label: 'Observers and controllers', slug: 'plugins/callbacks' },
-            { label: 'Writing a plugin', slug: 'plugins/writing' },
-            { label: 'Selecting plugins', slug: 'plugins/selecting' },
-            { label: 'Building einheit with plugins', slug: 'plugins/installing' },
-            { label: 'Replacing one seat', slug: 'plugins/seats' },
+            { label: 'Examples', slug: 'plugins/examples' },
+            {
+              label: 'Kinds',
+              items: [
+                { label: 'LP backend', slug: 'plugins/kinds/lp-backend' },
+                { label: 'Dual pricer', slug: 'plugins/kinds/dual-pricer' },
+                { label: 'Observer', slug: 'plugins/kinds/observer' },
+                { label: 'Controller', slug: 'plugins/kinds/controller' },
+                { label: 'MIP plugins', slug: 'plugins/mip' },
+                { label: 'Brancher', slug: 'plugins/kinds/brancher' },
+                { label: 'Primal heuristic', slug: 'plugins/kinds/heuristic' },
+                { label: 'Cut separator', slug: 'plugins/kinds/separator' },
+                { label: 'Lazy-constraint check', slug: 'plugins/kinds/lazy' },
+              ],
+            },
+            {
+              label: 'Using plugins',
+              items: [
+                { label: 'Loading plugins', slug: 'plugins/loading' },
+                { label: 'Selecting plugins', slug: 'plugins/selecting' },
+                { label: 'Plugin settings', slug: 'plugins/settings' },
+                { label: 'Plugins in Python', slug: 'plugins/python' },
+                { label: 'Callbacks in a Rust program', slug: 'plugins/callbacks' },
+              ],
+            },
+            {
+              label: 'Writing plugins',
+              items: [
+                { label: 'In Rust', slug: 'plugins/writing' },
+                { label: 'In C', slug: 'plugins/c' },
+                { label: 'In C++', slug: 'plugins/cpp' },
+                { label: 'Building and packaging', slug: 'plugins/building' },
+                { label: 'Distributing a plugin', slug: 'plugins/distributing' },
+                { label: 'The plugin ABI', slug: 'plugins/abi' },
+              ],
+            },
           ],
         },
         {
@@ -272,7 +467,13 @@ export default defineConfig({
           items: [
             { label: 'Overview', slug: 'python' },
             { label: 'Native API', slug: 'python/native-api' },
-            { label: 'Callbacks and plugins', slug: 'python/plugins' },
+            {
+              label: 'MILP from Python',
+              slug: 'python/mip',
+              badge: { text: 'preview', variant: 'caution' },
+            },
+            // The page lives in the Plugins section; this entry links to it.
+            { label: 'Plugins', link: '/plugins/python/' },
             { label: 'PuLP backend', slug: 'python/pulp' },
             { label: 'Pyomo backend', slug: 'python/pyomo' },
             pythonApiGroup,

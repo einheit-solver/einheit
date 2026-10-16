@@ -13,9 +13,9 @@
 //! (same solve, same fixtures) and this test re-greens. That coupling is the point: the two gates
 //! share one hashing, so they can never silently drift apart.
 
-use einheit_lp::mps::parse_mps;
 use einheit_lp::simplex::{Options, solve};
 use einheit_lp::{fnv1a_f64s, fnv1a_usizes};
+use einheit_model::mps::parse_mps;
 
 /// One fixture's frozen golden — a subset of the `refactor_behavior_identity::GOLDENS` row, just
 /// the fields this test pins (the FNV hashes, their lengths, and the objective bits).
@@ -60,7 +60,7 @@ const GOLDENS: &[Golden] = &[
     },
 ];
 
-fn fixture(name: &str) -> einheit_lp::model::Lp {
+fn fixture(name: &str) -> einheit_model::Lp {
     let mut path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     path.push("tests/fixtures");
     path.push(name);

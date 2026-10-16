@@ -42,11 +42,11 @@ use common::{
     OPT_TOL, assert_close, assert_feasible_and_consistent, assert_feasible_and_consistent_rel,
     fixture,
 };
-use einheit_lp::model::{Lp, Sense};
-use einheit_lp::mps::parse_mps;
 use einheit_lp::presolve::{DefaultPresolve, FillRules, PresolveStatus, Presolver};
 use einheit_lp::simplex::{Options, PRESOLVE_AUTO_ROWS_THRESHOLD, PresolveMode, solve};
 use einheit_lp::solution::{Solution, Status};
+use einheit_model::mps::parse_mps;
+use einheit_model::{Lp, Sense};
 
 const INF: f64 = f64::INFINITY;
 const NEG_INF: f64 = f64::NEG_INFINITY;
@@ -780,7 +780,7 @@ fn off_suppresses_presolve_above_threshold() {
 
 // =================================================================================================
 // Fill-cap optimum-preservation gate — the HARD-STOP on shipping ANY non-strict aggregator
-// fill cap (the cap=5 ship and the opt-in `presolve.fill_cap = N` knob).
+// fill cap (the cap=5 ship and the opt-in `lp.simplex.presolve.fill_cap = N` knob).
 //
 // The strict-default gate above proves the *shipped* reduction set (doubletons-only, aggregator
 // OFF) is answer-preserving. This gate extends that guarantee to the **aggregator under looser

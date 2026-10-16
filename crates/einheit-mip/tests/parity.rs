@@ -1,8 +1,9 @@
 //! The parity check through the solve: the same answer with it on and off, and on a proof, no LP.
 
-use einheit_lp::{Lp, LpBuilder, Sense, VarType};
+use einheit_lp::{Lp, Sense, VarType};
+use einheit_mip as mip;
 use einheit_mip::parity::ParityOutcome;
-use einheit_mip::{MipOptions, MipStatus, solve_mip};
+use einheit_model::LpBuilder;
 
 /// Lights Out on a row of `n` cells: pressing cell `j` toggles `j` and its neighbours, and light
 /// `i` must end `targets[i]` (`Σ presses − 2·y_i = target_i`, `y_i` integer). The objective counts
@@ -37,14 +38,19 @@ fn lights_out_row(targets: &[f64]) -> Lp {
     lp
 }
 
-fn solve(lp: &Lp, parity: bool) -> einheit_mip::MipSolution {
+fn solve(lp: &Lp, parity: bool) -> einheit_mip::Solution {
     // One racer: the two arms compare statuses and optima, not paths.
-    let opts = MipOptions {
+    let opts = mip::Options {
         parity,
         racers: 1,
-        ..MipOptions::default()
+        ..mip::Options::default()
     };
-    solve_mip(lp, &opts)
+    mip::solve(
+        lp,
+        &opts
+            .clone()
+            .with_brancher(mip::BranchingRule::most_fractional()),
+    )
 }
 
 #[test]
@@ -52,8 +58,12 @@ fn an_infeasible_board_is_proved_before_any_lp() {
     let lp = lights_out_row(&[1.0, 0.0]);
     let off = solve(&lp, false);
     let on = solve(&lp, true);
-    assert_eq!(off.status, MipStatus::Infeasible, "the search's own answer");
-    assert_eq!(on.status, MipStatus::Infeasible);
+    assert_eq!(
+        off.status,
+        mip::Status::Infeasible,
+        "the search's own answer"
+    );
+    assert_eq!(on.status, mip::Status::Infeasible);
     assert_eq!(on.parity.outcome, ParityOutcome::Infeasible);
     assert_eq!(
         (on.nodes, on.lp_iters),
@@ -69,8 +79,8 @@ fn a_solvable_board_keeps_its_optimum() {
         let lp = lights_out_row(targets);
         let off = solve(&lp, false);
         let on = solve(&lp, true);
-        assert_eq!(off.status, MipStatus::Optimal, "{targets:?}");
-        assert_eq!(on.status, MipStatus::Optimal, "{targets:?}");
+        assert_eq!(off.status, mip::Status::Optimal, "{targets:?}");
+        assert_eq!(on.status, mip::Status::Optimal, "{targets:?}");
         assert_eq!(on.objective, off.objective, "{targets:?}");
         assert_eq!(on.parity.outcome, ParityOutcome::Consistent, "{targets:?}");
     }

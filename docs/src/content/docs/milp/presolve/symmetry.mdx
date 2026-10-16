@@ -1,0 +1,86 @@
+---
+title: Symmetry handling
+description: Find permutations of the columns that map the model onto itself and add Schreier-Sims symmetry-breaking cuts. Off by default. A preview.
+sidebar:
+  order: 3
+---
+
+import B from '../../../../components/B.astro';
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+:::caution[Preview]
+The MILP solver is a preview. Symmetry handling and its default may change in any release.
+:::
+
+A **symmetry** of a model is a permutation of its columns that maps the rows, the bounds and the
+objective onto themselves. It maps every feasible point to a feasible point of the same objective,
+so a branch and bound search explores many equivalent subtrees.
+
+After probing and before the root LP:
+
+1. **Detection.** Generators of the symmetry group are found by partition refinement with
+   individualization on the coloured column-row graph. Every candidate is checked on the model
+   before it is kept; a search cut short by its budget finds fewer generators, never a wrong one.
+2. **Cuts.** For a leading column and the other members of its orbit, the cut `x_leader ≥ x_j` is
+   added, then down a chain of stabilizers, leader by leader. At most 200 leaders are used.
+3. **Fixings.** Where a row forbids a member and its leader at 1 together, the member is fixed to 0
+   instead of cut. The leader is chosen to conflict with as many members of its orbit as it can,
+   since the cuts alone do not move the root bound and the fixings do.
+
+Every orbit of feasible points keeps a member with the same objective, so the optimal value does
+not change. Which optimal point is returned can.
+
+## When it matters
+
+Models with interchangeable objects, such as identical machines, bins, vehicles or colours, have
+many symmetric optima. Without symmetry handling the search proves the same bound in each copy of
+the tree. On such models the cuts can remove most of the tree. On models without symmetry the
+detection costs time and finds nothing, which is why it is off by default: in measurement, the time
+spent on models it did not speed up outweighed its gains.
+
+## Options
+
+### `symmetry` <B k="off">false</B> · `--symmetry on|off`
+
+Detect symmetries and add the cuts and fixings. The detection spends at most 5 % of the time limit
+and at most 5 seconds. Skipped on a search with a plugin separator or lazy-constraint check.
+`stats.symmetry_*` reports what it found. <B k="path">path change</B>: the optimal value is the same,
+the point returned can differ.
+
+## Examples
+
+<Tabs>
+  <TabItem label="CLI">
+    ```console
+    $ einheit mip model.mps --symmetry on --stats
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use einheit::mps;
+    use einheit::Options;
+
+    let lp = mps::parse_mps(&std::fs::read_to_string("model.mps")?)?;
+    let mut opts = Options::default();
+    opts.mip.symmetry = true;
+    let sol = einheit::solve_with(&lp, &opts);
+    ```
+  </TabItem>
+  <TabItem label="Python">
+    The Python bindings do not expose symmetry handling. A solve from Python runs without it.
+  </TabItem>
+</Tabs>
+
+## References
+
+- L. Liberti, J. Ostrowski, *Stabilizer-based symmetry breaking constraints for mathematical
+  programs*, Journal of Global Optimization 60 (2014), doi:10.1007/s10898-013-0106-6 — the cuts
+  along a chain of stabilizers.
+- D. Salvagnin, *Symmetry breaking inequalities from the Schreier-Sims table*, CPAIOR 2018, Lecture
+  Notes in Computer Science 10848 (2018), doi:10.1007/978-3-319-93031-2_37 — the leader cuts from
+  the Schreier-Sims table and the fixings in conflicting orbits.
+- B. D. McKay, A. Piperno, *Practical graph isomorphism, II*, Journal of Symbolic Computation 60
+  (2014), doi:10.1016/j.jsc.2013.09.003 — partition refinement for finding the symmetries.
+- V. Kaibel, M. E. Pfetsch, *Packing and partitioning orbitopes*, Mathematical Programming 114
+  (2008), doi:10.1007/s10107-006-0081-5 — on packing and partitioning structure the fixings reach
+  what orbitopal fixing does.

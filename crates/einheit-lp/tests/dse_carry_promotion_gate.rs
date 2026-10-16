@@ -25,11 +25,11 @@
 mod common;
 
 use common::{FeasBand, assert_same_optimum, fixture};
-use einheit_lp::mps::parse_mps;
 use einheit_lp::simplex::{Driver, DualPhase1Mode, EdgeWeightMode, Options, PresolveMode, solve};
+use einheit_model::mps::parse_mps;
 
 /// The trusted oracle: the **primal driver** with presolve off — the compiled default before.
-fn primal_oracle(lp: &einheit_lp::model::Lp) -> einheit_lp::solution::Solution {
+fn primal_oracle(lp: &einheit_model::Lp) -> einheit_lp::solution::Solution {
     solve(
         lp,
         &Options {
@@ -43,7 +43,7 @@ fn primal_oracle(lp: &einheit_lp::model::Lp) -> einheit_lp::solution::Solution {
 
 /// The challenger: the **current compiled carry** (`Options::default()`) with presolve off. Post-
 /// this is the dual+DSE+arm; pinning it to `default()` keeps the gate honest across future flips.
-fn carry_challenger(lp: &einheit_lp::model::Lp) -> einheit_lp::solution::Solution {
+fn carry_challenger(lp: &einheit_model::Lp) -> einheit_lp::solution::Solution {
     solve(
         lp,
         &Options {

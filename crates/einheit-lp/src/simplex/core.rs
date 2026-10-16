@@ -9,17 +9,17 @@
 //!
 //! It is deliberately **driver-agnostic**: nothing here knows about dual steepest-edge weights,
 //! bound-flip phase 1, Devex reference frames, or a ratio test. Those live with the driver that
-//! owns them. That split is what lets a driver be a *type* — the ADR 0002 (Pluggable strategies)
-//! north-star shape `LpSolver<DualSimplex<Pricer, Phase1, RatioTest, Factorization>>` — instead of
-//! one monolith holding every strategy's state at once: a driver composes the core it pivots
-//! against, rather than inheriting it.
+//! owns them. That split is what lets a driver own its strategies' state instead of one monolith holding
+//! every strategy's state at once: a driver composes the core it pivots against, rather than
+//! inheriting it.
 //!
-//! ## Two type parameters, both hot
+//! ## Two seats, resolved once per solve
 //!
-//! `SimplexCore<F, O>` is generic over exactly the two seams the **per-pivot** path crosses, so both
-//! are monomorphized and the carry composition compiles to the same instructions it did before the
-//! carve (ADR 0004 (Hot-path zero-overhead policy)). The *policy* seams (pricer, ratio test, phase 1) are
-//! parameters of the **driver**, not of the core — the core never dispatches on them.
+//! The core holds exactly the two seats the **per-pivot** path crosses — the factorization and the
+//! orchestrator — as components resolved before the first pivot (`Box<dyn Basis + Send>`,
+//! `Box<dyn SolveOrchestrator + Send>`). Each FTRAN, BTRAN or update is one call through the component's
+//! table, never one per entry of a solve. The *policy* seats (pricer, ratio test, phase 1) belong to the **driver**, not to the
+//! core — the core never dispatches on them.
 //!
 //! ## This phase: state, not behaviour
 //!
@@ -36,7 +36,7 @@ use super::*;
 /// [`SolveOrchestrator`] seams, the reusable solve scratch, and the factorization counters.
 ///
 /// See the [module docs](self) for why this is split out of the driver and what stays behind.
-pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
+pub(super) struct SimplexCore<'a> {
     pub(super) lp: &'a Lp,
     pub(super) opts: &'a Options,
 
@@ -81,14 +81,14 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
 
     /// The pluggable basis factorization (sparse LU / dense inverse), maintained across pivots
     /// (ADR 0002 (Pluggable strategies), basis-factorization).
-    pub(super) basis_fact: B,
+    pub(super) basis_fact: Box<dyn Basis + Send>,
     /// `basis_fact` factors `basis` as it stands (a persisted handle's factorization, or a solve
     /// that has refactorized at least once). False on a fresh solver until the first factorize.
     pub(super) lu_valid: bool,
     /// The pluggable **per-pivot solve orchestrator** (ADR 0007 (Structural-approach seam (the swap framework that gates parallel structural builds)), Seam O): how the FTRAN/BTRAN
     /// solves are dispatched against [`Basis`]. The carry [`Serial`]
     /// is a zero-sized pass-through, so the default composition is byte-identical to a direct call.
-    pub(super) orchestrator: O,
+    pub(super) orchestrator: Box<dyn SolveOrchestrator + Send>,
     /// Dense scratch RHS for FTRAN/BTRAN, length `m`; reused to avoid per-iteration allocation.
     pub(super) rhs_buf: Vec<f64>,
     /// Dense scratch result for FTRAN/BTRAN, length `m`; reused likewise.
@@ -473,7 +473,7 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     /// start-construction crash ([`construct_crash_start`](crate::simplex)) seated into the starting
     /// basis (displacing their pivot-row logical). `0` on every solve where the crash did not run
     /// (the dual carry, the no-crash primal) — a guard-only observable the correctness gate reads to
-    /// prove the crash actually fired (`> 0` with `primal_simplex.start_crash`, `0` without). Set **once** at
+    /// prove the crash actually fired (`> 0` with `lp.simplex.method.primal.start_crash`, `0` without). Set **once** at
     /// solve start, never per-pivot; surfaced on [`Solution::crash_seated`]. Algorithm-essential (the
     /// gate asserts on it), so un-gated per the instrumentation rule.
     pub(super) crash_seated: usize,
@@ -497,7 +497,7 @@ pub(super) struct SimplexCore<'a, B: Basis, O: SolveOrchestrator> {
     pub(super) warm_restart_abandoned: bool,
 }
 
-impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
+impl SimplexCore<'_> {
     pub(super) fn nonbasic_value(&self, k: usize, at: NonbasicAt) -> f64 {
         match at {
             NonbasicAt::Lower => self.lo[k],
@@ -548,7 +548,7 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
         #[cfg(feature = "iter-profile")]
         let xb_f = std::time::Instant::now();
         self.orchestrator
-            .ftran(&self.basis_fact, &self.rhs_buf, &mut self.out_buf);
+            .ftran(&*self.basis_fact, &self.rhs_buf, &mut self.out_buf);
         #[cfg(feature = "iter-profile")]
         {
             self.xb_ftran_nanos += xb_f.elapsed().as_nanos() as u64;
@@ -674,7 +674,7 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
             return 0.0;
         }
         self.orchestrator
-            .ftran(&self.basis_fact, &self.rhs_buf, &mut self.out_buf);
+            .ftran(&*self.basis_fact, &self.rhs_buf, &mut self.out_buf);
         for i in 0..self.m {
             self.x[self.basis[i]] -= self.out_buf[i];
         }
@@ -713,7 +713,7 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
     pub(super) fn btran_dense(&self, rhs: &[f64], out: &mut Vec<f64>) {
         out.clear();
         out.resize(self.m, 0.0);
-        self.orchestrator.btran(&self.basis_fact, rhs, out);
+        self.orchestrator.btran(&*self.basis_fact, rhs, out);
     }
 
     pub(super) fn btran_weighted_rows(&mut self, rows: &[(usize, f64)]) {
@@ -722,7 +722,7 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
             self.e_buf.push(i, w);
         }
         self.orchestrator
-            .btran_sparse(&self.basis_fact, &self.e_buf, &mut self.rho_buf);
+            .btran_sparse(&*self.basis_fact, &self.e_buf, &mut self.rho_buf);
         self.rho_row = None;
     }
 
@@ -733,7 +733,7 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
         // Advisory and self-retiring, like `arm_spike_stash`.
         self.basis_fact.arm_pivot_row_stash(row);
         self.orchestrator
-            .btran_sparse(&self.basis_fact, &self.e_buf, &mut self.rho_buf);
+            .btran_sparse(&*self.basis_fact, &self.e_buf, &mut self.rho_buf);
         self.rho_row = Some(row); // tag ρ's row for the update seam's handshake
         let rho = &self.rho_buf.values;
         let mut rho_sq = 0.0;
@@ -1096,7 +1096,7 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
                 self.col_rhs_buf.push(row as usize, val);
             }
             self.orchestrator.ftran_sparse_col(
-                &self.basis_fact,
+                &*self.basis_fact,
                 &self.col_rhs_buf,
                 &mut self.col_out_buf,
             );
@@ -1133,7 +1133,7 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
             .zip(seed_vals)
             .map(|(&row, &val)| (row, val));
         self.orchestrator
-            .ftran_seeded(&self.basis_fact, &mut seeds, &mut out);
+            .ftran_seeded(&*self.basis_fact, &mut seeds, &mut out);
         if self.opts.ftran_col_routing {
             self.basis_fact.observe_col_result(&out);
         }
@@ -1194,7 +1194,7 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
     /// `Optimal` finish, where every perturbation and shift has been stripped from `cost`.
     pub(super) fn model_sense_duals(&self) -> Vec<f64> {
         let mut y = self.btran(&self.cost);
-        if self.lp.sense == crate::model::Sense::Maximize {
+        if self.lp.sense == einheit_model::Sense::Maximize {
             for v in &mut y {
                 *v = -*v;
             }
@@ -1210,7 +1210,7 @@ impl<B: Basis, O: SolveOrchestrator> SimplexCore<'_, B, O> {
             *cbi = cost[self.basis[i]];
         }
         let mut y = vec![0.0; self.m];
-        self.orchestrator.btran(&self.basis_fact, &cb, &mut y);
+        self.orchestrator.btran(&*self.basis_fact, &cb, &mut y);
         y
     }
 

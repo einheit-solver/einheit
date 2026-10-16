@@ -1,6 +1,6 @@
 ---
 title: Quick start
-description: Solve an LP from the command line, from Rust, and from Python.
+description: Solve a model from the command line, from Rust, and from Python.
 sidebar:
   order: 3
 ---
@@ -11,8 +11,8 @@ The same solver, three ways in. Pick one.
 
 <Tabs>
   <TabItem label="Command line">
-    The binary takes an instance and, optionally, a subcommand. With no subcommand it solves the
-    model as a linear program.
+    The binary takes an instance and, optionally, a subcommand. With no subcommand it solves a
+    linear program with the simplex method and a model with integer columns by branch and bound.
 
     ```console
     $ einheit afiro.mps
@@ -22,17 +22,18 @@ The same solver, three ways in. Pick one.
     Simplex iterations: 3
     ```
 
-    This release solves linear programs only. If any column is marked integer or binary, the bare
-    command refuses the model and exits with an error that names `einheit lp`. Run `einheit lp` on
-    an integer model to solve its continuous **relaxation**:
+    If any column is marked integer or binary, the model is solved by the
+    [MILP solver](/milp/), a preview, which prints `status=` and `objective=` lines and a
+    preview notice on stderr. `knapsack.lp` is listed on [`einheit mip`](/cli/mip/#a-first-solve):
 
     ```console
-    $ einheit lp knap8.mps
-    Running einheit-lp 0.5.0
-    Model status: Optimal
-    Objective value: 20.000000000000
-    Simplex iterations: 1
+    $ einheit knapsack.lp
+    einheit: MILP is a preview — interfaces and defaults may change.
+    status=optimal
+    objective=29
     ```
+
+    Run `einheit lp` on an integer model to solve its continuous **relaxation** instead.
 
     The format is chosen by file extension: `.lp` is read as [CPLEX LP](/formats/lp/),
     anything else (including `.mps`) as [MPS](/formats/mps/).
@@ -41,30 +42,29 @@ The same solver, three ways in. Pick one.
   </TabItem>
   <TabItem label="Rust">
     ```rust
-    use einheit::lp::mps::parse_mps;
-    use einheit::lp::simplex::{Options, solve};
-    use einheit::lp::solution::Status;
+    use einheit::mps::parse_mps;
+    use einheit::Status;
 
     fn run(path: &str) -> std::io::Result<()> {
         let text = std::fs::read_to_string(path)?;
-        let lp = parse_mps(&text).expect("valid MPS");
+        let model = parse_mps(&text).expect("valid MPS");
 
-        let sol = solve(&lp, &Options::default());
+        let sol = einheit::solve(&model);
 
-        match sol.status {
-            Status::Optimal => {
-                println!("optimum = {:.6} in {} iterations", sol.objective, sol.iters)
-            }
+        match sol.status() {
+            Status::Optimal => println!("optimum = {:.6}", sol.objective()),
             Status::Infeasible => println!("infeasible"),
             Status::Unbounded => println!("unbounded"),
-            Status::IterationLimit => println!("no answer within the resource caps"),
+            other => println!("no answer: {}", other.as_str()),
         }
         Ok(())
     }
     ```
 
-    `solve` returns no error type and does not panic on a well-formed model: every outcome is a
-    `Status`. `Options::default()` **is** the shipped configuration — see
+    `einheit::solve` solves an LP with the simplex method and a model with integer columns by
+    branch and bound, as the command does. It returns no error type and does not panic on a
+    well-formed model: every outcome is a `Status`. It runs the default options, which **are** the
+    shipped configuration; `einheit::solve_with` takes an `einheit::Options` — see
     [How configuration works](/start/configuration/).
 
     Next: [Overview](/library/embedding/).

@@ -7,8 +7,9 @@
 //! reduced-cost and nonbasic-status arrays the [`PriceView`] borrows).
 //!
 //! Pairing it with a core is what makes a primal solve a *composition* rather than a monolith:
-//! `PrimalSimplex<Devex, Standard>` names the shipped primal composition as a type, and swapping
-//! either parameter is a type substitution, not a runtime flag (ADR 0002 (Pluggable strategies)).
+//! Its pricer and ratio test are components resolved once per solve (`Box<dyn Pricing + Send>`,
+//! `Box<dyn RatioTest + Send>`); the shipped pair is `Devex` and `Standard` (ADR 0002 (Pluggable
+//! strategies)).
 //!
 //! ## The core is borrowed, not owned
 //!
@@ -28,12 +29,12 @@ use super::*;
 
 /// The primal driver's own strategies and per-pivot views — everything a primal pivot needs that is
 /// not in the shared [`SimplexCore`]. See the [module docs](self).
-pub(super) struct PrimalSimplex<P: Pricing, R: RatioTest> {
+pub(super) struct PrimalSimplex {
     /// The pluggable entering-variable rule (Dantzig / Devex), maintaining its own per-pivot state
     /// (ADR 0002 (Pluggable strategies), pricing).
-    pub(super) pricer: P,
+    pub(super) pricer: Box<dyn Pricing + Send>,
     /// The pluggable leaving-variable rule (Standard baseline) (ADR 0002, ratio-test).
-    pub(super) ratio: R,
+    pub(super) ratio: Box<dyn RatioTest + Send>,
     /// Per-row basic-variable value / box, length `m`; refilled each ratio test so the [`RatioView`]
     /// borrows contiguous slices indexed by basis row (vs the driver's per-variable arrays indexed
     /// by variable). Reused to avoid per-iteration allocation.

@@ -27,10 +27,10 @@ mod common;
 
 use common::{FeasBand, assert_lever_fired, assert_same_optimum, fixture};
 use einheit_lp::basis::{Basis, BasisColumns, SparseLu, SparseVec};
-use einheit_lp::model::Lp;
-use einheit_lp::mps::parse_mps;
 use einheit_lp::simplex::{Options, PresolveMode, solve};
 use einheit_lp::solution::{Solution, Status};
+use einheit_model::Lp;
+use einheit_model::mps::parse_mps;
 
 /// Solve with the anchored store on/off. Presolve off so the roster models are solved as-is; the
 /// column store is the only difference.
@@ -432,7 +432,7 @@ fn anchor_is_bit_identical_on_a_hard_instance() {
             // the packed scheme, which never touches the anchored store, so unpinned arms compare
             // packed with packed and the non-vacuity arm below reads 0 (the nightly failure that
             // re-grounded this arm). The anchored store lives in the carry scheme,
-            // `factorization.update_scheme = "carry"`; `opts_on` inherits the pin.
+            // `lp.simplex.factorization.update_scheme = "carry"`; `opts_on` inherits the pin.
             ft_scheme_packed: false,
             ..Options::default()
         };

@@ -1,0 +1,4 @@
+Model status: Optimal
+Objective value: -12.000000000000
+stats.composition=(einheit_lp::basis::sparse_lu::SparseLu, einheit_lp::pricing::Devex, einheit_lp::ratio_test::Standard, einheit_lp::orchestrator::Serial, cpp-box.largest, einheit_lp::dual_ratio_test::DualBfrtScreenedRatio, einheit_lp::dual_phase1::BoundFlipPhase1)
+stats.iters=2

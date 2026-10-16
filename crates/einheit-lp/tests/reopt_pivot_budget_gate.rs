@@ -21,9 +21,8 @@
 //!   budget under the child's Devex path aborts a child that the whole root lets conclude.
 
 use einheit_lp::simplex::{EdgeWeightMode, PresolveMode, ReoptEdgeWeight};
-use einheit_lp::{
-    Driver, Lp, LpBuilder, LpReopt, Options, Sense, Status, StopReason, WarmStart, solve,
-};
+use einheit_lp::{Driver, Lp, LpReopt, Options, Sense, Status, StopReason, WarmStart, solve};
+use einheit_model::LpBuilder;
 
 fn dual_opts(budget: bool) -> Options {
     ratio_opts(budget, 1.0)

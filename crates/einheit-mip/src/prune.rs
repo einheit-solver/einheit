@@ -77,7 +77,8 @@ fn gcd(mut a: u64, mut b: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use einheit_lp::{LpBuilder, VarType};
+    use einheit_lp::VarType;
+    use einheit_model::LpBuilder;
 
     fn lp_with(obj: &[f64], types: &[VarType]) -> Lp {
         let mut b = LpBuilder::new();

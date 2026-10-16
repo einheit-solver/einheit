@@ -15,9 +15,9 @@
 mod common;
 
 use common::{OPT_TOL, assert_close, assert_feasible_and_consistent};
-use einheit_lp::model::{Lp, Sense};
 use einheit_lp::simplex::{Driver, DualPhase1Mode, EdgeWeightMode, Options, PresolveMode, solve};
 use einheit_lp::solution::Status;
+use einheit_model::{Lp, Sense};
 
 /// The exact reduced LP from `presolve_property` trial 306 (LCG seed `0x9E50_1E50_0609_2026`), the
 /// minimal reproducer: 2 cols × 1 row, Maximize. x0 ∈ [0, 2.547], x1 ∈ [0.673, 4.150] (x1 boxed); a

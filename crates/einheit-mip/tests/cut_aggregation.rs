@@ -1,5 +1,5 @@
 //! Aggregated c-MIR's correctness gate ([`einheit_mip::cuts::aggregate`],
-//! [`MipOptions::cut_aggregation`]):
+//! [`mip::Options::cut_aggregation`]):
 //!
 //! 1. **No feasible point is ever removed.** On small random fixed-charge flow models (flows
 //!    bounded by binary arcs through variable-bound rows, node balance rows, a budget row over the
@@ -17,14 +17,15 @@
 //!
 //! Arms 1, 3 and 4 run under both [`AggregationRules`]: the nearest rules and the signed ones.
 
-use einheit_lp::{Lp, LpBuilder, Options, PresolveMode, Sense, Status, VarType, solve};
+use einheit_lp::{Lp, Options, PresolveMode, Sense, Status, VarType, solve};
 use einheit_mip::cuts::{
     AggregationRules, Aggregator, Cut, MirParams, RootCutParams, RowView, root_cut_loop,
     separate_aggregated,
 };
+use einheit_model::LpBuilder;
 
 const RULES: [AggregationRules; 2] = [AggregationRules::Nearest, AggregationRules::Signed];
-use einheit_mip::{MipOptions, MipStatus, Pseudocost, solve_mip_with};
+use einheit_mip as mip;
 
 /// Tiny deterministic LCG — the models are reproducible bit for bit.
 struct Lcg(u64);
@@ -321,9 +322,9 @@ fn the_search_with_aggregated_cuts_proves_the_enumerated_optimum() {
         let (lp, k) = flow_model(&mut rng);
         let want = enumerated_optimum(&lp, k);
         for (racers, rules) in [1, 4].into_iter().flat_map(|r| RULES.map(|u| (r, u))) {
-            let got = solve_mip_with(
+            let got = mip::solve(
                 &lp,
-                &MipOptions {
+                &mip::Options {
                     racers,
                     root_cuts: true,
                     cut_aggregation: true,
@@ -331,15 +332,17 @@ fn the_search_with_aggregated_cuts_proves_the_enumerated_optimum() {
                     // Far above any model here: a cut that removes the optimum's subtree makes
                     // the search end on a wrong value, and this keeps a runaway from hanging.
                     node_limit: Some(50_000),
-                    ..MipOptions::default()
-                },
-                Pseudocost::default(),
+                    ..mip::Options::default()
+                }
+                .with_brancher(
+                    mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap(),
+                ),
             );
             let what = format!("model {model}, {racers} racers, {rules:?}");
             match want {
-                None => assert_eq!(got.status, MipStatus::Infeasible, "{what}"),
+                None => assert_eq!(got.status, mip::Status::Infeasible, "{what}"),
                 Some(z) => {
-                    assert_eq!(got.status, MipStatus::Optimal, "{what}");
+                    assert_eq!(got.status, mip::Status::Optimal, "{what}");
                     assert!(
                         (got.objective - z).abs() <= 1e-6 * z.abs().max(1.0),
                         "{what}: {} against the enumerated {z}",
@@ -433,23 +436,25 @@ fn the_search_on_networks_under_the_signed_rules_proves_the_enumerated_optimum()
         model += 1;
         let want = enumerated_optimum(&lp, k);
         for racers in [1, 4] {
-            let got = solve_mip_with(
+            let got = mip::solve(
                 &lp,
-                &MipOptions {
+                &mip::Options {
                     racers,
                     root_cuts: true,
                     cut_aggregation: true,
                     cut_aggregation_rules: AggregationRules::Signed,
                     node_limit: Some(50_000),
-                    ..MipOptions::default()
-                },
-                Pseudocost::default(),
+                    ..mip::Options::default()
+                }
+                .with_brancher(
+                    mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap(),
+                ),
             );
             let what = format!("network {model}, {racers} racers");
             match want {
-                None => assert_eq!(got.status, MipStatus::Infeasible, "{what}"),
+                None => assert_eq!(got.status, mip::Status::Infeasible, "{what}"),
                 Some(z) => {
-                    assert_eq!(got.status, MipStatus::Optimal, "{what}");
+                    assert_eq!(got.status, mip::Status::Optimal, "{what}");
                     assert!(
                         (got.objective - z).abs() <= 1e-6 * z.abs().max(1.0),
                         "{what}: {} against the enumerated {z}",

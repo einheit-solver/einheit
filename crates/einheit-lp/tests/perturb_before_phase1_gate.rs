@@ -34,10 +34,10 @@
 mod common;
 
 use common::{FeasBand, assert_lever_fired, assert_same_optimum, fixture};
-use einheit_lp::model::Lp;
-use einheit_lp::mps::parse_mps;
 use einheit_lp::simplex::{Driver, DualConfig, EdgeWeightMode, Options, PresolveMode, solve};
 use einheit_lp::solution::Solution;
+use einheit_model::Lp;
+use einheit_model::mps::parse_mps;
 
 /// Solve `lp` with the dual carry, presolve pinned off, toggling only `perturb_before_phase1`.
 fn dual_arm(lp: &Lp, perturb_before_phase1: bool) -> Solution {

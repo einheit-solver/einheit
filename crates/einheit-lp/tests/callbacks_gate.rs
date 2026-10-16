@@ -25,16 +25,17 @@
 use std::sync::{Arc, Mutex};
 
 use einheit_lp::basis::SparseLu;
-use einheit_lp::mps::parse_mps;
 use einheit_lp::pricing::Devex;
 use einheit_lp::simplex::{
     self, Callbacks, Control, Controller, DualPhase1Mode, PresolveMode, Progress, ProgressEvent,
     ProgressPhase,
 };
 use einheit_lp::{
-    Driver, Lp, LpBuilder, LpReopt, Options, Sense, Solution, Status, StopReason, WarmStart,
-    fnv1a_f64s, fnv1a_usizes,
+    Driver, Lp, LpReopt, Options, Sense, Solution, Status, StopReason, WarmStart, fnv1a_f64s,
+    fnv1a_usizes,
 };
+use einheit_model::LpBuilder;
+use einheit_model::mps::parse_mps;
 
 fn fixture(name: &str) -> Lp {
     let mut path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));

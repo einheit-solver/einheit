@@ -25,9 +25,9 @@
 
 mod common;
 
-use einheit_lp::mps::parse_mps;
 use einheit_lp::solution::Status;
 use einheit_lp::{Devex, SparseLu, canary, simplex};
+use einheit_model::mps::parse_mps;
 
 /// Does the environment select the flat kernel? Mirrors `FactorizeBackend::from_env`'s accepted
 /// spellings — deliberately duplicated rather than exported, so a silent change to the selector's

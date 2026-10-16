@@ -547,7 +547,7 @@ pub enum FtChainRoute {
 }
 
 impl FtChainRoute {
-    /// The routed synthetic-clock α — `None` disarms the clock, exactly as `factorization.refactor_clock = "off"`.
+    /// The routed synthetic-clock α — `None` disarms the clock, exactly as `lp.simplex.factorization.refactor_clock = "off"`.
     #[must_use]
     pub fn alpha(self) -> Option<f64> {
         match self {
@@ -586,7 +586,8 @@ pub fn ft_chain(features: &ModelDims) -> FtChainRoute {
 #[cfg(test)]
 mod tests {
     use super::{CompoundRoute, ModelDims};
-    use crate::{LpBuilder, Options, Sense};
+    use crate::{Options, Sense};
+    use einheit_model::LpBuilder;
 
     /// The degeneracy proxies on a model built to make each one answer differently: one
     /// equality row, one row at a zero right-hand side, one row a shifted start point puts *on*

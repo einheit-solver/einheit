@@ -15,12 +15,12 @@ bound to break ties and degeneracy that stall the loop on ill-conditioned models
 removed at the cleanup boundary, so **the returned optimum is at the true costs**. It uses a fixed
 RNG seed, so it is reproducible.
 
-### `dual.perturb` <B k="off">false</B> · `dual_simplex.perturbation.enabled`
+### `dual.perturb` <B k="off">false</B> · `lp.simplex.method.dual.perturbation.enabled`
 
 <Aside type="caution" title="The default is misleading on its own">
 The field defaults to `false`, but the steepest-edge path turns perturbation on regardless of this
 flag. Under the default configuration (dual driver + steepest edge) it is therefore **effectively on**.
-`dual_simplex.perturbation.enabled` matters when you have selected `dual_simplex.pricing = "dantzig"`.
+`lp.simplex.method.dual.perturbation.enabled` matters when you have selected `lp.simplex.method.dual.pricing.use = "dantzig"`.
 </Aside>
 
 ## When it matters
@@ -35,7 +35,7 @@ which attacks the same problem at pivot-selection level rather than by modifying
   <TabItem label="CLI">
     ```console
     # Unweighted Dantzig pricing with explicit perturbation.
-    $ einheit lp model.mps --set dual_simplex.pricing=dantzig --set dual_simplex.perturbation.enabled=true --stats
+    $ einheit lp model.mps --set lp.simplex.method.dual.pricing.use=dantzig --set lp.simplex.method.dual.perturbation.enabled=true --stats
     ```
   </TabItem>
   <TabItem label="Rust">

@@ -1,11 +1,11 @@
-//! The built-in `einheit.tracing` observer: selected by name, it emits the solve's start, progress
+//! The built-in `tracing` observer: selected by name, it emits the solve's start, progress
 //! and end as `tracing` events, and the solve is unchanged.
 #![cfg(feature = "tracing")]
 
 use std::sync::{Arc, Mutex};
 
-use einheit_lp::mps::parse_mps;
 use einheit_lp::{Lp, Options, Status, fnv1a_f64s};
+use einheit_model::mps::parse_mps;
 use einheit_plugin::Registry;
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
@@ -60,13 +60,11 @@ impl Subscriber for Recorder {
 fn the_tracing_observer_emits_the_solve_and_changes_nothing() {
     let lp = fixture("25fv47.mps");
     let registry = Registry::builtin();
-    let plain = registry
-        .solve("einheit.simplex", &lp, &Options::default())
-        .unwrap();
+    let plain = registry.solve("simplex", &lp, &Options::default()).unwrap();
 
     let recorder = Recorder::default();
     let traced = tracing::subscriber::with_default(recorder.clone(), || {
-        let callbacks = registry.callbacks(&["einheit.tracing"], &[]).unwrap();
+        let callbacks = registry.callbacks(&["tracing"], &[]).unwrap();
         let options = Options {
             callbacks,
             ..Options::default()

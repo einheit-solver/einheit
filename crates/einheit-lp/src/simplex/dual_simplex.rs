@@ -1,13 +1,10 @@
-//! The **dual simplex backend** — the dual driver's own strategies and state (Phase 4).
+//! The **dual simplex backend** — the dual driver's own components and state (Phase 4).
 //!
 //! [`DualSimplex`] is the half of a dual pivot that the [`SimplexCore`] deliberately does not know
-//! about. Its three strategies are type parameters, statically dispatched and monomorphized
-//! (ADR 0002 (Pluggable strategies), ADR 0004 (Hot-path zero-overhead policy)):
-//! [`DualPricer`] (the leaving-row / edge-weight rule — [`DualSteepestEdge`] for the carry),
-//! [`DualRatioTest`] (the CHUZC leaving step — [`DualBfrtRatio`] for the carry), and
-//! [`DualPhase1`] (how dual feasibility is reached — [`BoundFlipPhase1`] for the carry). So
-//! `DualSimplex<DualSteepestEdge, DualBfrtRatio, BoundFlipPhase1>` *is* the shipped dual
-//! composition, named as one type.
+//! about. Its three components — the leaving-row rule (the dual pricer: steepest edge for the
+//! carry), the leaving step (the dual ratio test: the screened bound-flipping test for the carry)
+//! and the route to dual feasibility (dual phase 1: the bound-flip phase 1 for the carry) — are
+//! resolved once per solve into [`DualCaps`], the flags the loop reads.
 //!
 //! Alongside them sits the state those strategies maintain and nothing else reads: the steepest-edge
 //! reference weights and their refresh schedule, the positive-edge compatibility partition, the
@@ -32,32 +29,28 @@ use super::*;
 
 /// The dual driver's three pluggable strategies and the state they maintain — everything a dual
 /// pivot needs that is not in the shared [`SimplexCore`]. See the [module docs](self).
-pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> {
-    /// The pluggable **dual leaving-row (edge-weight) rule** ([`DualPricer`], Phase 2): the dual
-    /// counterpart to [`pricer`](PrimalSimplex::pricer). Today a zero-sized marker
-    /// ([`DualSteepestEdge`] for the carry, [`DualDantzig`] for the oracle) that carries only the rule's
-    /// *identity*: the DSE weight state (`dse_weight`/`dse_tau`/…) sits beside it on this struct and is
-    /// gated by the monomorphized [`DualPricer::USES_STEEPEST_EDGE`] const rather than the old runtime
-    /// `edge_weight` enum. The marker becomes the *stateful* owner of those weights once the driver
-    /// methods take a borrowed [`SimplexCore`] instead of `&mut self` over everything — hence the field
-    /// is stored (not `PhantomData`) even though today only the type-level const is read.
-    #[allow(dead_code)]
-    pub(super) pricer: DP,
-    /// The pluggable **dual leaving-step (CHUZC) rule** ([`DualRatioTest`], Phase 3): the dual
-    /// counterpart to [`ratio`](PrimalSimplex::ratio). A zero-sized marker ([`DualBfrtRatio`] for the carry,
-    /// [`DualTextbookRatio`] for the exact-ratio oracle) carrying only the rule's *identity* — the
-    /// BFRT/textbook methods stay on this struct, gated by the monomorphized
-    /// [`DualRatioTest::USES_BOUND_FLIP`] const instead of the old `opts.dual.ratio.bound_flip` bool
-    /// (only the const is read today, never the value; its tuning `DualRatioConfig` sits on this
-    /// struct).
-    #[allow(dead_code)]
-    pub(super) ratio: DR,
-    /// The pluggable **dual phase-1 rule** ([`DualPhase1`], Phase 3): a zero-sized marker
-    /// ([`BoundFlipPhase1`] for the carry, [`CostShiftPhase1`] for the spine). A **cold** seam —
-    /// the `run()` dispatch reads the monomorphized [`DualPhase1::USES_BOUND_FLIP`] const once per
-    /// solve — type-for-identity, cold-dispatch-for-execution — never a hot-loop parameter.
-    #[allow(dead_code)]
-    pub(super) phase1: H,
+pub(super) struct DualSimplex {
+    /// The dual seats' components for this solve, as the capability flags the loop reads
+    /// ([`DualCaps`]): which edge weights the pricer keeps, whether the ratio test flips bounds and
+    /// screens fixed nonbasics, and which phase 1 runs. Fixed for the solve.
+    pub(super) caps: DualCaps,
+    /// The dual pricer when it is not one of the loop's own: called through its interface once per
+    /// choice and once per pivot. `None` for the loop's own pricers, which run inline.
+    pub(super) pricer: Option<Box<dyn DualPricer>>,
+    /// The view `pricer` chooses from, length `m` when it is set: each row's infeasibility past
+    /// tolerance, `0.0` for a row that may not leave. Reused across choices.
+    pub(super) pricer_view: Vec<f64>,
+    /// `τ = B⁻¹ρ` for `pricer`, length `m` when it requests `τ`, empty otherwise.
+    pub(super) pricer_tau: SparseVec,
+    /// The accepted leaving row's exact `‖ρ‖²`, for `pricer`'s update.
+    pub(super) pricer_rho_norm2: f64,
+    /// Choices of `pricer` the loop replaced with the largest infeasibility because they named a
+    /// row that may not leave, or none while one could.
+    pub(super) pricer_fallbacks: u64,
+    /// `pricer` is a warm-start handle's pricer carried from the previous solve, owed a
+    /// [`resume`](crate::DualPricer::resume) once the warm entry knows whether the basis is the one
+    /// it left.
+    pub(super) pricer_resume_pending: bool,
     /// Total DSE CHUZR **re-chooses** (the write-back-on-select rejections in
     /// [`dual_choose_leaving_validated`](Solver::dual_choose_leaving_validated)): each is one extra
     /// leaving-row BTRAN. Perf's found this is a per-pivot *storm* (≈83/iter on degen3 under DSE) —
@@ -71,7 +64,7 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// [`dse_rechooses`](Self::dse_rechooses) to show the storm-vs-refresh tradeoff.
     pub(super) dse_recomputes: u64,
     /// **batched-recompute firing counter** — of the [`dse_recomputes`](Self::dse_recomputes)
-    /// above, how many were serviced by the blocked B⁻ᵀ row-norms kernel (`dual_simplex.steepest_edge.recompute_batched`)
+    /// above, how many were serviced by the blocked B⁻ᵀ row-norms kernel (`lp.simplex.method.dual.pricing.steepest.recompute_batched`)
     /// rather than the `m`-BTRAN per-row carry. Guard-only: `0` under the carry, `> 0` only when the
     /// batched path fired — the *discriminating* non-vacuity observable for the same-optimum gate and
     /// the Sprint ABBA (`dse_recomputes` counts the event for either kernel, so it can't tell them
@@ -228,7 +221,7 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     /// reports *how far* it was from clearing it — a bare zero count cannot distinguish "nowhere
     /// near" from "just under".
     pub(super) dse_cost_measure_max: f64,
-    /// **DSE abandonment — the arm.** `true` when `dual_simplex.steepest_edge.abandon` is set *and* the running
+    /// **DSE abandonment — the arm.** `true` when `lp.simplex.method.dual.pricing.steepest.abandon` is set *and* the running
     /// pricer is steepest-edge under the dual driver. It is the runtime flag that turns the per-role
     /// density sensor above from instrumentation into load-bearing input, and the only thing that
     /// lets [`dse_abandoned`](Self::dse_abandoned) ever become `true`. Never mutated after
@@ -1082,7 +1075,7 @@ pub(super) struct DualSimplex<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> 
     pub(super) small_pivot_relaxed: std::cell::Cell<bool>,
 }
 
-impl<DP: DualPricer, DR: DualRatioTest, H: DualPhase1> DualSimplex<DP, DR, H> {
+impl DualSimplex {
     /// Every edge weight was just rewritten wholesale — an exact recompute, a framework reset, a
     /// unit reset. The merit-cutoff CHUZR list reads this beside `xb_epoch` and rebuilds at its
     /// next choice. Nothing else reads it; a bump on an unarmed solve costs one add.

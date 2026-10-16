@@ -1,4 +1,4 @@
-//! **flag-pinning — `dual_simplex.perturbation.warm_entry` is parsed, and demonstrably fires.** The trap for a
+//! **flag-pinning — `lp.simplex.method.dual.perturbation.warm_entry` is parsed, and demonstrably fires.** The trap for a
 //! race-arm flag is the usual one: a renamed or swallowed flag does not crash, it silently runs the
 //! carry in both arms and the ABBA reads a beautiful 1.00×. The arm lives on the *warm* entry, so
 //! the fixture is a `--dive` replay: a cold solve never reaches the entry point at all.
@@ -59,11 +59,11 @@ fn run_dive(model: &PathBuf, dive: &PathBuf, args: &[&str]) -> (String, bool) {
         .arg(model)
         .arg("--stats")
         .arg("--set")
-        .arg("presolve.mode=off")
+        .arg("lp.simplex.presolve.mode=off")
         // the perturbation itself, so the arm under test is its *timing* and not whether the
         // perturbation runs at all.
         .arg("--set")
-        .arg("dual_simplex.perturbation.enabled=true")
+        .arg("lp.simplex.method.dual.perturbation.enabled=true")
         .arg("--dive")
         .arg(dive);
     for a in args {
@@ -125,7 +125,10 @@ fn perturb_warm_entry_flag_is_parsed_and_fires() {
     let (armed, ok) = run_dive(
         &model,
         &dive,
-        &["--set", "dual_simplex.perturbation.warm_entry=true"],
+        &[
+            "--set",
+            "lp.simplex.method.dual.perturbation.warm_entry=true",
+        ],
     );
     assert!(ok, "the armed dive must succeed:\n{armed}");
     assert_eq!(
@@ -134,14 +137,17 @@ fn perturb_warm_entry_flag_is_parsed_and_fires() {
             stat(&armed, "dive.perturb_warm_entry_declined"),
         ),
         (resolves, 0),
-        "--set dual_simplex.perturbation.warm_entry=true must invert the pair, or every wall read on this arm is \
+        "--set lp.simplex.method.dual.perturbation.warm_entry=true must invert the pair, or every wall read on this arm is \
          carry-vs-carry:\n{armed}"
     );
 
     let (off, ok) = run_dive(
         &model,
         &dive,
-        &["--set", "dual_simplex.perturbation.warm_entry=false"],
+        &[
+            "--set",
+            "lp.simplex.method.dual.perturbation.warm_entry=false",
+        ],
     );
     assert!(ok, "the explicit off-switch must be accepted:\n{off}");
     assert_eq!(

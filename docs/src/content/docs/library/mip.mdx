@@ -1,0 +1,220 @@
+---
+title: MILP from Rust
+description: Solve a mixed-integer model with einheit::solve or einheit::mip::solve, choose the branching rule, and read the solution. A preview.
+sidebar:
+  order: 6
+---
+
+import { Code } from '@astrojs/starlight/components';
+import example from '../../../../../crates/einheit/examples/mip_knapsack.rs?raw';
+import output from './_output/mip-knapsack.rust.txt?raw';
+
+:::caution[Preview]
+`einheit::mip` is part of the MILP preview. Its types, functions and defaults may change in any
+release, including a patch release.
+:::
+
+The [MILP solver](/milp/) is the crate `einheit-mip`, re-exported by the `einheit` crate as `einheit::mip`.
+
+`einheit::solve` solves a model with integer columns by branch and bound: the search the `einheit`
+command runs by default. Use it unless you need to report progress or solve a model with
+indicator constraints. Those take `einheit::mip`'s own entry points, below.
+
+```rust
+use einheit::mps;
+use einheit::Options;
+
+let lp = mps::parse_mps(&std::fs::read_to_string("model.mps")?)?;
+let mut opts = Options::default();
+opts.mip.mip_gap = 0.01;
+let sol = einheit::solve_with(&lp, &opts);
+let search = sol.mip().expect("the model has integer columns");
+println!("{} {} {}", sol.status().as_str(), sol.objective(), search.gap);
+```
+
+## The `mip` feature
+
+`einheit::mip` is behind the cargo feature `mip`, which is on by default:
+
+```sh
+cargo add einheit
+```
+
+A build without it has the LP solver only. The `einheit` command refuses integer models, and
+`einheit::solve` returns `Status::Unsupported` for them:
+
+```sh
+cargo add einheit --no-default-features --features cli
+```
+
+## Build a model and solve it
+
+A MIP is an `einheit::Lp` whose `col_type` marks the integer columns. Build it with
+`LpBuilder`, as for an LP (see [Building a model](/library/model/)), then set `col_type`:
+`VarType::Integer` or `VarType::Binary` for each integer column, `VarType::Continuous` for the
+rest. A binary column also needs the bounds `[0, 1]`.
+
+This example packs the most value into a 13 kg backpack:
+
+<Code code={example} lang="rust" title="crates/einheit/examples/mip_knapsack.rs" />
+
+It prints:
+
+<Code code={output} lang="text" />
+
+## Read a model from a file
+
+The readers keep integrality markers:
+
+```rust
+use einheit::{lp_format, mps};
+
+let lp = mps::parse_mps(&std::fs::read_to_string("model.mps")?)?;
+let lp = lp_format::parse_lp(&std::fs::read_to_string("model.lp")?)?;
+```
+
+## Choose the entry point
+
+| Function | Solves |
+| --- | --- |
+| `einheit::solve(&lp)`, `einheit::solve_with(&lp, &opts)` | any model: branch and bound when it has integer columns, the simplex otherwise; `solve` uses the default options |
+| `mip::solve(&lp, &opts)` | a model with integer columns |
+| `mip::solve_reported(&lp, &opts, &mut reporter)` | the same, with a `Reporter` receiving search events |
+| `mip::solve_model(&model, &opts)` | a `mip::Model` with [indicator constraints](/milp/cuts/indicator/) |
+
+`einheit::solve` and `mip::solve` run the search the `einheit` command runs: its default branching
+rule and the components the options select. With the default options and the same number of
+racers, it is the search `einheit mip model.mps` runs, as the example shows.
+
+## Choose the branching rule
+
+`mip::Options::brancher` names the branching rule. Without one, `einheit::solve`, `mip::solve` and
+`mip::solve_reported` use reliability branching with one pseudocost table shared by all racers,
+the rule the `einheit` command runs. `mip::solve_model` uses most-fractional.
+
+`BranchingRule::builtin` names one of einheit's rules, `most-fractional`, `pseudocost` or
+`reliability`, with its settings as `(key, value)` pairs:
+
+```rust
+use einheit::mip::{self, BranchingRule};
+
+let opts = mip::Options::default()
+    .with_brancher(BranchingRule::builtin("pseudocost", &[("table", "racer")])?);
+let sol = mip::solve(&lp, &opts);
+```
+
+The settings of each rule are the keys under `mip.branching` in the
+[option reference](/milp/options/). `BranchingRule::most_fractional()` is the baseline the other
+rules are compared against. A rule from a plugin is resolved by name; see
+[Plugins from Rust](#plugins-from-rust).
+
+A rule learns during a search, so a solve does not share it: every solve creates the rule anew
+from `brancher`, and each racer gets its own copy.
+
+## Options
+
+`mip::Options::default()` holds the defaults the `einheit` command runs with. With
+`einheit::solve_with` they are the field `Options::mip`. Change a field with struct update syntax:
+
+```rust
+use einheit::mip;
+
+let opts = mip::Options {
+    time_limit: Some(60.0),
+    mip_gap: 0.01,
+    racers: 4,
+    ..mip::Options::default()
+};
+```
+
+| Field | Default | Command-line option |
+| --- | --- | --- |
+| `time_limit: Option<f64>` | `None` | `--time-limit` |
+| `node_limit: Option<u64>` | `None` | `--node-limit` |
+| `memory_limit: Option<u64>` (bytes) | `None` | `--memory-limit` (MiB) |
+| `mip_gap: f64` | `0.0` | `--mip-gap` |
+| `racers: usize` | one per physical core | `--racers` |
+| `int_tol: f64` | `1e-6` | none |
+| `feas_tol: f64` | `1e-6` | none |
+| `presolve: bool` | `true` | `--presolve` |
+| `root_cuts: bool` | `true` | `--root-cuts` |
+| `propagation: bool` | `true` | `--propagation` |
+| `reduced_cost_fixing: bool` | `true` | `--reduced-cost-fixing` |
+| `fix_propagate: bool` | `true` | `--fix-propagate` |
+| `symmetry: bool` | `false` | `--symmetry` |
+| `callbacks` | none | `observers.use`, `controllers.use` |
+| `heuristics`, `separators`, `lazy` | empty | plugin items of `mip.heuristics.use`, `mip.cuts.separators.use`, `mip.lazy.use` |
+
+[Every option at a glance](/milp/options/) lists every field with its default and its
+command-line option, and the [API reference](/api/rust/) documents each one.
+
+## Read the solution
+
+Every `einheit::mip` entry point returns a `mip::Solution`, and `einheit::Solution::mip()`
+returns the same struct. Its values are in the model's original sense and over
+the original model's columns, whether or not presolve ran.
+
+| Field | Meaning |
+| --- | --- |
+| `status: mip::Status` | `Optimal`, `Infeasible`, `Unbounded`, `TimeLimit`, `NodeLimit`, `GapLimit`, `MemLimit`, `Stopped` or `Unknown`. `status.as_str()` gives the command line's token. |
+| `objective: f64` | The best point's objective. `NaN` when no point was found. |
+| `x: Vec<f64>` | The best point, one value per column. Empty when no point was found. |
+| `dual_bound: f64` | The proven bound on the optimal objective. |
+| `gap: f64` | The relative gap. `0.0` at `Optimal`. |
+| `nodes: u64` | Node LPs solved, including the root. |
+| `wall_secs: f64` | Solve time in seconds. |
+| `contributors`, `trusted`, `proof_withdrawn` | The plugin items the result depends on. See [MIP plugins](/plugins/mip/#what-einheit-checks). |
+
+The remaining fields are the statistics `--stats` prints.
+
+## Plugins from Rust
+
+`einheit::mip::plugin::registry()` returns a registry holding einheit's own MIP parts. Load or add
+plugins to it, then resolve an item by name and put it in `mip::Options`:
+
+```rust
+use einheit::mip::plugin;
+use einheit::mip;
+
+let mut registry = plugin::registry();
+registry.load("target/release/libeinheit_tsp_plugin.dylib")?;
+let opts = mip::Options {
+    lazy: vec![plugin::lazy(&registry, "tsp.subtours")?],
+    ..mip::Options::default()
+};
+```
+
+`plugin::heuristic` and `plugin::separator` do the same for the other kinds, and
+`plugin::brancher` returns a branching rule for `Options::brancher`. Every entry point runs the
+plugin items `opts` holds. See [MIP plugins](/plugins/mip/).
+
+A plugin does not need to be a library. Build one in your program and add it to the registry with
+`add_plugin`, then select its items by name. Here is a branching rule that branches on the first
+fractional column:
+
+```rust
+use einheit::mip::{self, plugin};
+use einheit::mip::sdk::{Branch, Brancher, Ctx, MipItems, Node};
+use einheit::plugin::sdk::{Error, Plugin};
+
+struct FirstFractional;
+
+impl Brancher for FirstFractional {
+    fn branch(&mut self, _ctx: &Ctx<'_>, node: &Node<'_>) -> Result<Branch, Error> {
+        match node.x.iter().position(|v| (v - v.round()).abs() > node.int_tol) {
+            Some(col) => Ok(Branch::On { col, value: node.x[col] }),
+            None => Ok(Branch::Default),
+        }
+    }
+}
+
+let mut registry = plugin::registry();
+registry.add_plugin(
+    Plugin::new("mine", "0.1.0").mip_brancher("first", |_| Ok(FirstFractional)),
+)?;
+let opts = mip::Options::default().with_brancher(plugin::brancher(&registry, "mine.first")?);
+let sol = mip::solve(&lp, &opts);
+```
+
+The item factory may capture values from your program. See
+[Writing a plugin in Rust](/plugins/writing/) for the other kinds.

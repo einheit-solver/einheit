@@ -120,12 +120,12 @@ use common::{
     FeasBand, OPT_TOL, assert_close, assert_close_rel, assert_feasible_and_consistent,
     assert_lever_fired, assert_metric_strictly_greater, assert_same_optimum, fixture,
 };
-use einheit_lp::model::{Lp, Sense};
 use einheit_lp::simplex::{
     DebugSeams, Driver, DseConfig, DualConfig, DualPhase1Mode, EdgeWeightMode, Options,
     Phase1Strategy, PresolveMode, solve,
 };
 use einheit_lp::solution::Solution;
+use einheit_model::{Lp, Sense};
 
 // =================================================================================================
 // Caps — generous, correctness-only (mirrors `root_lp_convergence_gate`).
@@ -274,7 +274,7 @@ fn solve_adaptive_unscaled(lp: &Lp) -> Solution {
 
 /// Parse a frozen root-LP fixture (the captures — reused, never regenerated).
 fn root_lp(fixture_name: &str) -> Lp {
-    einheit_lp::mps::parse_mps(&fixture(fixture_name))
+    einheit_model::mps::parse_mps(&fixture(fixture_name))
         .unwrap_or_else(|e| panic!("{fixture_name} must parse as a pure LP: {e:?}"))
 }
 
@@ -705,7 +705,7 @@ fn greenbea_adaptive_inert_byte_identical() {
 
 /// Parse an always-present fixture under `tests/fixtures/` (afiro, greenbea, 25fv47, …).
 fn parse_lp_fixture(name: &str) -> Lp {
-    einheit_lp::mps::parse_mps(&fixture(name))
+    einheit_model::mps::parse_mps(&fixture(name))
         .unwrap_or_else(|e| panic!("{name} must parse as a pure LP: {e:?}"))
 }
 
@@ -727,6 +727,6 @@ fn cache_lp(rel: &str) -> Lp {
     };
     let text = std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
-    einheit_lp::mps::parse_mps(&text)
+    einheit_model::mps::parse_mps(&text)
         .unwrap_or_else(|e| panic!("{} must parse as a pure LP: {e:?}", path.display()))
 }

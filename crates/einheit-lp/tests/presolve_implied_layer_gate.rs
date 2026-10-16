@@ -1,6 +1,6 @@
 //! **Separate implied column-bound layer — correctness gate.**
 //!
-//! [`DefaultPresolve::implied_layer`] / `presolve.implied_layer = "off" | "admit" | "full"` keeps
+//! [`DefaultPresolve::implied_layer`] / `lp.simplex.presolve.implied_layer = "off" | "admit" | "full"` keeps
 //! propagation-derived column bounds beside the model's own (the same layered structure HiGHS keeps)
 //! and consumes that layer in the implied-free pivot test using HiGHS's per-side form. Two things
 //! change and neither may change the answer: the aggregator admits pivots whose box is implied by
@@ -39,12 +39,12 @@
 //! "the layer merely reshaped boxes". Both run with the dual pin off, because the shipped pin
 //! manufactures equations the predicate would then be consulted on (see the arm).
 
-use einheit_lp::model::{Lp, Sense, VarType};
-use einheit_lp::mps::parse_mps;
 use einheit_lp::presolve::{DefaultPresolve, ImpliedLayer, PresolveStatus, Presolver};
 use einheit_lp::simplex::{Options, PresolveMode, solve};
 use einheit_lp::solution::Status;
 use einheit_lp::{Devex, SparseLu, simplex};
+use einheit_model::mps::parse_mps;
+use einheit_model::{Lp, Sense, VarType};
 
 mod common;
 use common::fixture;

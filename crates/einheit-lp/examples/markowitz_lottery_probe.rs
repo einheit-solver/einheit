@@ -39,9 +39,10 @@
 //!
 //! Pure measurement tooling — not part of the solver.
 
-use einheit_lp::simplex::{Options, solve_with};
+use einheit_lp::SparseLu;
+use einheit_lp::simplex::{Options, solve_with_basis};
 use einheit_lp::solution::Status;
-use einheit_lp::{SparseLu, mps};
+use einheit_model::mps;
 
 /// Eta budgets spanning the old cliff, including the two cells the 2026-06-11 matrix found red
 /// (50 under cap8, 60 under exact) and the large budget where the count cap is effectively off and
@@ -90,7 +91,9 @@ fn main() {
     };
 
     println!("markowitz-lottery-probe instance={path} rows={m} known_optimum={known}");
-    println!("carry: Options::default() (dual + DSE + bound-flip); solve_with => presolve OFF");
+    println!(
+        "carry: Options::default() (dual + DSE + bound-flip); solve_with_basis => presolve OFF"
+    );
     println!();
     println!("  mode   budget       status      wall     iters");
 
@@ -100,7 +103,7 @@ fn main() {
         for &budget in BUDGETS {
             let basis = SparseLu::with_eta_budget(m, budget).markowitz_cap(*limit);
             let t0 = std::time::Instant::now();
-            let sol = solve_with(&lp, &opts, basis);
+            let sol = solve_with_basis(&lp, &opts, basis);
             let secs = t0.elapsed().as_secs_f64();
 
             // A cell is green only if it both concluded Optimal AND landed on the known optimum:

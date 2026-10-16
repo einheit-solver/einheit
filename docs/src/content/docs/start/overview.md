@@ -1,13 +1,13 @@
 ---
 title: What Einheit is
-description: The LP engine, the interfaces, and what the solver can and cannot prove today.
+description: The LP engine, the MILP solver, the interfaces, and what the solver can and cannot prove today.
 sidebar:
   order: 1
 ---
 
-Einheit is a linear-programming solver written in Rust. It solves an LP to a proven optimum, or
-proves it infeasible or unbounded. Mixed-integer support is
-[experimental and coming soon](/milp/).
+Einheit is a linear and mixed-integer programming solver written in Rust. It solves an LP to a proven optimum, or
+proves it infeasible or unbounded. Its [MILP solver](/milp/), a preview, solves mixed-integer
+programs by branch and bound on the same LP engine.
 
 ## The engine
 
@@ -35,8 +35,8 @@ driver. [The LP solver](/lp/) walks the full pipeline and names every technique.
 
 | Interface | Entry point | Use it when |
 | --- | --- | --- |
-| **Command line** | `einheit`, `einheit lp` | You have a file and want an answer, or you are benchmarking. |
-| **Rust library** | `einheit::lp` (the `einheit-lp` crate) | You are embedding the solver, building models in memory, or warm-starting. |
+| **Command line** | `einheit`, `einheit lp`, `einheit mip` | You have a file and want an answer, or you are benchmarking. |
+| **Rust library** | `einheit::solve`; the engines as `einheit::lp` (the `einheit-lp` crate) and `einheit::mip` (the `einheit-mip` crate) | You are embedding the solver, building models in memory, or warm-starting. |
 | **Python** | `import einheit` | You model in Python, PuLP, or Pyomo. |
 
 ## The shape of a problem
@@ -58,8 +58,9 @@ this shape, so nothing downstream needs a special case. `A` is stored column-maj
 objective is minimised or maximised per the model's `OBJSENSE`, and results are always reported back
 in the model's **original** sense.
 
-Integer and binary columns are read faithfully from the input; `einheit lp` solves the
-**relaxation**, which is a well-defined solve of the same model.
+Integer and binary columns are read faithfully from the input. `einheit` solves a model with
+integer columns by [branch and bound](/milp/); `einheit lp` solves its **relaxation**, which is a
+well-defined solve of the same model.
 
 ## What it will and will not claim
 
@@ -69,6 +70,7 @@ The solver is deliberately conservative about its own status tokens:
   "close enough" stop.
 - Hitting an iteration or time cap reports that cap. It never degrades into a false
   `Optimal` or `Infeasible`.
+- A MIP solve stopped at a relative gap reports `gaplimit`, not `optimal`.
 
 ## Where to go next
 

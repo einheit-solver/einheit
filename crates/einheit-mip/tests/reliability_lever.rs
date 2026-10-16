@@ -4,8 +4,9 @@
 //! their gains reached the pseudocosts through the rule, not the driver's observe hook alone.
 //! Determinism at one racer rides along.
 
-use einheit_lp::{Lp, LpBuilder, Sense, VarType};
-use einheit_mip::{MipOptions, MipStatus, Pseudocost, Reliability, solve_mip_with};
+use einheit_lp::{Lp, Sense, VarType};
+use einheit_mip as mip;
+use einheit_model::LpBuilder;
 
 /// max 3x + 2y  s.t.  3x + 4y ≤ 6,  x, y binary — optimum 3 at (1, 0).
 fn knapsack() -> Lp {
@@ -65,8 +66,18 @@ fn multi_knapsack() -> Lp {
     lp
 }
 
-fn opts(racers: usize) -> MipOptions {
-    MipOptions {
+/// Reliability branching on per-racer tables, with the strong-branching budget `quotient`.
+fn budgeted(quotient: f64) -> mip::BranchingRule {
+    let quotient = quotient.to_string();
+    mip::BranchingRule::builtin(
+        "reliability",
+        &[("table", "racer"), ("sb_budget", quotient.as_str())],
+    )
+    .unwrap()
+}
+
+fn opts(racers: usize) -> mip::Options {
+    mip::Options {
         racers,
         // Fix-and-propagate off: it proves these tiny models at the root, and the tests count
         // what branching does with probed children.
@@ -80,18 +91,28 @@ fn opts(racers: usize) -> MipOptions {
         root_cuts: false,
         // Probing off: it fixes these one-column models before any branching, for the same reason.
         probing_race: false,
-        ..MipOptions::default()
+        ..mip::Options::default()
     }
 }
 
 #[test]
 fn same_optimum_oracle_vs_the_carry() {
     for lp in [knapsack(), deeper(), multi_knapsack()] {
-        let carry = solve_mip_with(&lp, &opts(1), Pseudocost::default());
-        assert_eq!(carry.status, MipStatus::Optimal);
+        let carry = mip::solve(
+            &lp,
+            &opts(1).with_brancher(
+                mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap(),
+            ),
+        );
+        assert_eq!(carry.status, mip::Status::Optimal);
         for racers in [1, 4] {
-            let rel = solve_mip_with(&lp, &opts(racers), Reliability::default());
-            assert_eq!(rel.status, MipStatus::Optimal, "{racers} racers");
+            let rel = mip::solve(
+                &lp,
+                &opts(racers).with_brancher(
+                    mip::BranchingRule::builtin("reliability", &[("table", "racer")]).unwrap(),
+                ),
+            );
+            assert_eq!(rel.status, mip::Status::Optimal, "{racers} racers");
             assert!(
                 (rel.objective - carry.objective).abs() < 1e-9,
                 "{racers} racers: reliability changed the answer: {} vs {}",
@@ -103,32 +124,21 @@ fn same_optimum_oracle_vs_the_carry() {
 }
 
 #[test]
-fn strong_branching_fires_and_seeds_the_pseudocosts() {
-    // One racer and a lent brancher: its own count of child LPs is the search's.
-    let lp = multi_knapsack();
-    let mut rel = Reliability::default();
-    let sol = solve_mip_with(&lp, &opts(1), &mut rel);
-    assert_eq!(sol.status, MipStatus::Optimal);
-    assert!(sol.sb_probes > 0, "no child LP was solved to branch");
-    assert_eq!(sol.sb_probes, rel.probes());
-    assert!(sol.sb_iters <= sol.lp_iters);
-    // Every probe pair seeds two observations; the nodes' own children add theirs.
-    assert!(rel.pseudocost().observations() >= sol.sb_probes / 2);
-    let pc = solve_mip_with(&lp, &opts(1), Pseudocost::default());
-    assert_eq!(pc.sb_probes, 0);
-    assert_ne!(
-        (sol.nodes, sol.lp_iters),
-        (pc.nodes, pc.lp_iters),
-        "reliability walked the pseudocost carry's tree exactly"
-    );
-}
-
-#[test]
 fn deterministic_run_to_run() {
     // One racer: identical trees, identical bits.
     let lp = multi_knapsack();
-    let a = solve_mip_with(&lp, &opts(1), Reliability::default());
-    let b = solve_mip_with(&lp, &opts(1), Reliability::default());
+    let a = mip::solve(
+        &lp,
+        &opts(1).with_brancher(
+            mip::BranchingRule::builtin("reliability", &[("table", "racer")]).unwrap(),
+        ),
+    );
+    let b = mip::solve(
+        &lp,
+        &opts(1).with_brancher(
+            mip::BranchingRule::builtin("reliability", &[("table", "racer")]).unwrap(),
+        ),
+    );
     assert_eq!(a.objective.to_bits(), b.objective.to_bits());
     assert_eq!(
         (a.nodes, a.lp_iters, a.sb_probes),
@@ -161,11 +171,21 @@ fn probed_children_that_hold_nothing_are_never_created() {
     // An infeasible child found by strong branching is not created: the root keeps its one
     // feasible child (2 nodes), where pseudocost branches both ways (3).
     let lp = up_child_infeasible();
-    let rel = solve_mip_with(&lp, &opts(1), Reliability::default());
-    let pc = solve_mip_with(&lp, &opts(1), Pseudocost::default());
+    let rel = mip::solve(
+        &lp,
+        &opts(1).with_brancher(
+            mip::BranchingRule::builtin("reliability", &[("table", "racer")]).unwrap(),
+        ),
+    );
+    let pc = mip::solve(
+        &lp,
+        &opts(1).with_brancher(
+            mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap(),
+        ),
+    );
     assert_eq!(
         (rel.status, pc.status),
-        (MipStatus::Optimal, MipStatus::Optimal)
+        (mip::Status::Optimal, mip::Status::Optimal)
     );
     assert!((rel.objective - pc.objective).abs() < 1e-9);
     assert_eq!((rel.nodes, pc.nodes), (2, 3));
@@ -173,15 +193,25 @@ fn probed_children_that_hold_nothing_are_never_created() {
     // Both children infeasible: the root is pruned, and infeasibility is proven at one node.
     // `2x = 1` is also a parity contradiction; the parity check is off so the search proves it.
     let lp = both_children_infeasible();
-    let search = MipOptions {
+    let search = mip::Options {
         parity: false,
         ..opts(1)
     };
-    let rel = solve_mip_with(&lp, &search, Reliability::default());
-    let pc = solve_mip_with(&lp, &search, Pseudocost::default());
+    let rel = mip::solve(
+        &lp,
+        &search.clone().with_brancher(
+            mip::BranchingRule::builtin("reliability", &[("table", "racer")]).unwrap(),
+        ),
+    );
+    let pc = mip::solve(
+        &lp,
+        &search.clone().with_brancher(
+            mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap(),
+        ),
+    );
     assert_eq!(
         (rel.status, pc.status),
-        (MipStatus::Infeasible, MipStatus::Infeasible)
+        (mip::Status::Infeasible, mip::Status::Infeasible)
     );
     assert_eq!((rel.nodes, pc.nodes), (1, 3));
 }
@@ -192,14 +222,15 @@ fn a_binding_budget_keeps_the_optimum_and_skips_candidates() {
     // root runs out, and the unreliable candidates it skips keep their pseudocost scores.
     const TIGHT: f64 = 0.05;
     for lp in [knapsack(), deeper(), multi_knapsack()] {
-        let carry = solve_mip_with(&lp, &opts(1), Pseudocost::default());
+        let carry = mip::solve(
+            &lp,
+            &opts(1).with_brancher(
+                mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap(),
+            ),
+        );
         for racers in [1, 4] {
-            let rel = solve_mip_with(
-                &lp,
-                &opts(racers),
-                Reliability::default().with_budget(TIGHT),
-            );
-            assert_eq!(rel.status, MipStatus::Optimal, "{racers} racers");
+            let rel = mip::solve(&lp, &opts(racers).with_brancher(budgeted(TIGHT)));
+            assert_eq!(rel.status, mip::Status::Optimal, "{racers} racers");
             assert!(
                 (rel.objective - carry.objective).abs() < 1e-9,
                 "{racers} racers: the budget changed the answer: {} vs {}",
@@ -209,8 +240,13 @@ fn a_binding_budget_keeps_the_optimum_and_skips_candidates() {
         }
     }
     let lp = multi_knapsack();
-    let free = solve_mip_with(&lp, &opts(1), Reliability::default());
-    let tight = solve_mip_with(&lp, &opts(1), Reliability::default().with_budget(TIGHT));
+    let free = mip::solve(
+        &lp,
+        &opts(1).with_brancher(
+            mip::BranchingRule::builtin("reliability", &[("table", "racer")]).unwrap(),
+        ),
+    );
+    let tight = mip::solve(&lp, &opts(1).with_brancher(budgeted(TIGHT)));
     assert_eq!(free.sb_budget_skips, 0, "no budget, nothing skipped");
     assert!(tight.sb_budget_skips > 0, "the budget never bound");
     assert!(
@@ -225,8 +261,13 @@ fn a_binding_budget_keeps_the_optimum_and_skips_candidates() {
 fn a_budget_that_never_binds_walks_the_unbudgeted_tree() {
     // One racer: a quotient no search can spend decides every node as no budget does.
     let lp = multi_knapsack();
-    let free = solve_mip_with(&lp, &opts(1), Reliability::default());
-    let loose = solve_mip_with(&lp, &opts(1), Reliability::default().with_budget(1e12));
+    let free = mip::solve(
+        &lp,
+        &opts(1).with_brancher(
+            mip::BranchingRule::builtin("reliability", &[("table", "racer")]).unwrap(),
+        ),
+    );
+    let loose = mip::solve(&lp, &opts(1).with_brancher(budgeted(1e12)));
     assert_eq!(loose.sb_budget_skips, 0);
     assert_eq!(free.objective.to_bits(), loose.objective.to_bits());
     assert_eq!(

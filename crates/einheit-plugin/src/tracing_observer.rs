@@ -1,15 +1,16 @@
-//! The built-in observer `einheit.tracing`: every observer event, re-emitted as a `tracing` event.
+//! The built-in observer `tracing`: every observer event, re-emitted as a `tracing` event.
 //!
 //! Enable it with the `tracing` feature and select it like any observer
-//! (`observers.enabled = ["einheit.tracing"]`). Any `tracing` subscriber then receives the solve:
+//! (`observers.use = ["tracing"]`). Any `tracing` subscriber then receives the solve:
 //! a JSON log, an OpenTelemetry exporter, a flame graph. Events are emitted at `INFO` for the start
 //! and end of a solve and at `DEBUG` for progress reports, under the target `einheit`.
 //!
 //! `tracing` is not the callback contract: its fields are loosely typed and an event cannot return
 //! a value, so it cannot carry a [`Progress`] as a struct or stop a solve. The typed
-//! [`Observer`] is the contract; this observer forwards it.
+//! [`Observer`] is the contract; this observer forwards it. It is written with the plugin SDK and
+//! reaches a solve through the same function tables as a plugin's observer.
 
-use einheit_lp::{Observer, Progress, Solution, SolveInfo};
+use einheit_plugin_sdk::{Observer, Progress, SolutionView, SolveInfo};
 
 /// Re-emits every observer event as a `tracing` event under the target `einheit`.
 #[derive(Debug, Clone, Copy, Default)]
@@ -33,22 +34,22 @@ impl Observer for TracingObserver {
             event = "progress",
             phase = p.phase.label(),
             kind = ?p.event,
-            iters = p.iters,
+            iters = p.iterations,
             objective = p.objective,
             primal_infeasibility = p.primal_infeasibility,
             dual_infeasibility = p.dual_infeasibility,
-            elapsed_secs = p.elapsed.as_secs_f64(),
+            elapsed_secs = p.elapsed,
         );
     }
 
-    fn on_solve_end(&self, s: &Solution) {
+    fn on_solve_end(&self, s: &SolutionView<'_>) {
         tracing::info!(
             target: "einheit",
             event = "solve_end",
             status = s.status.as_str(),
             stop_reason = s.stop_reason.as_str(),
             objective = s.objective,
-            iters = s.iters,
+            iters = s.iterations,
         );
     }
 }

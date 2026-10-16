@@ -49,8 +49,11 @@ ignores — so without the explicit `OBJSENSE` section a maximization model woul
 
 ## Limitations
 
-- **LP only.** A model with integer or binary variables raises `ValueError` rather than being
-  silently relaxed. Set `cat='Continuous'` if you want the relaxation.
+- **Integer variables** are solved by the [MILP solver](/python/mip/#pulp-and-pyomo), a preview.
+  `EinheitSolver(mip=False)` solves the continuous relaxation instead, and `timeLimit`,
+  `gapRel`, `maxNodes` and `threads` reach the search. A search stopped by a limit with an
+  integer-feasible point reports `LpStatusOptimal`; `prob.sol_status` says whether the point is
+  proven optimal. See [MILP from Python](/python/mip/#pulp-and-pyomo).
 - **No duals or reduced costs** — they are not surfaced by the bindings yet.
 
 ## API

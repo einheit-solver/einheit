@@ -9,24 +9,25 @@
 //!
 //! ## Shape of the API
 //!
-//! **Model construction** — three interchangeable paths, all producing the same [`Lp`]:
+//! **Model construction** lives in the `einheit-model` crate, which this crate re-exports [`Lp`],
+//! [`Sense`] and [`VarType`] from. Three interchangeable paths, all producing the same [`Lp`]:
 //!
-//! - [`mps::parse_mps`] — parse an MPS file (MIPLIB / Netlib format) into an [`Lp`].
-//! - [`lp_format::parse_lp`] — parse a CPLEX / Gurobi LP-format file into an [`Lp`].
-//! - [`LpBuilder`] — build an [`Lp`] in code with `add_var` / `add_constraint` / `build`.
+//! - [`einheit_model::mps::parse_mps`] — parse an MPS file (MIPLIB / Netlib format).
+//! - [`einheit_model::lp_format::parse_lp`] — parse a CPLEX / Gurobi LP-format file.
+//! - [`einheit_model::LpBuilder`] — build a model in code with `add_var` / `add_constraint` /
+//!   `build`.
 //!
 //! **Solve**:
 //!
 //! - [`simplex::solve`] — solve an [`Lp`] with the shipped composition, returning a [`Solution`].
-//! - [`simplex::Options`] — tolerances, iteration cap, driver (primal / dual), presolve toggle.
-//! - [`simplex::solve_as`] — solve with a strategy composition named as a type: the shipped
-//!   [`simplex::Carry`] with any of its nine seats overridden through the `With*` adapters, so a
-//!   strategy of your own can take a seat.
+//! - [`simplex::Options`] — tolerances, iteration cap, driver (primal / dual), presolve toggle,
+//!   and the run-time selectors that choose each seat's component.
 //!
 //! ### Quick start (builder)
 //!
 //! ```
-//! use einheit_lp::{LpBuilder, Sense, simplex, Status};
+//! use einheit_lp::{Sense, simplex, Status};
+//! use einheit_model::LpBuilder;
 //!
 //! // maximize  3x + 2y   s.t.  x + y ≤ 4,  x + 3y ≤ 6,  x, y ≥ 0
 //! let mut b = LpBuilder::new();
@@ -44,7 +45,8 @@
 //! ### Quick start (MPS)
 //!
 //! ```no_run
-//! use einheit_lp::{mps, simplex};
+//! use einheit_lp::simplex;
+//! use einheit_model::mps;
 //!
 //! let lp = mps::parse_mps(&std::fs::read_to_string("afiro.mps").unwrap()).unwrap();
 //! let sol = simplex::solve(&lp, &Default::default());
@@ -53,7 +55,6 @@
 
 pub mod adaptive;
 pub mod basis;
-pub mod builder;
 /// Firing canaries proving a default-off code path ran (measurement only, `stats`-gated).
 #[cfg(feature = "stats")]
 pub mod canary;
@@ -62,9 +63,6 @@ pub mod dual_phase1;
 pub mod dual_pricing;
 pub mod dual_ratio_test;
 pub mod fingerprint;
-pub mod lp_format;
-pub mod model;
-pub mod mps;
 pub mod orchestrator;
 pub mod presolve;
 pub mod pricing;
@@ -75,13 +73,16 @@ pub mod solution;
 pub mod unchecked;
 
 pub use basis::{Basis, DenseInverse, SparseLu, SparseVec};
-pub use builder::{BuildError, LpBuilder, VarRef};
 pub use dual_phase1::{BoundFlipPhase1, CostShiftPhase1, DualPhase1};
-pub use dual_pricing::{DualDantzig, DualDevex, DualPricer, DualSteepestEdge};
+pub use dual_pricing::{
+    DualDantzig, DualDevex, DualPivot, DualPricer, DualPricerFactory, DualPricerPhase,
+    DualPricerRequests, DualSteepestEdge, LeavingView,
+};
 pub use dual_ratio_test::{DualBfrtRatio, DualBfrtScreenedRatio, DualRatioTest, DualTextbookRatio};
 pub use fingerprint::{fnv1a_f64s, fnv1a_usizes};
-pub use lp_format::{LpError, parse_lp};
-pub use model::{Lp, Sense, VarType};
+// The model the simplex solves, re-exported because every solve signature names it. The parsers and
+// the builder are not: they belong to einheit-model, and `einheit` re-exports them at its root.
+pub use einheit_model::{Lp, Sense, VarType};
 pub use orchestrator::{Runtime, Serial, SerialRuntime, SolveOrchestrator};
 pub use presolve::{
     DefaultPresolve, IdentityPresolve, ImpliedLayer, PresolveResult, PresolveStats, PresolveStatus,
@@ -91,12 +92,11 @@ pub use pricing::{Dantzig, Devex, Pricing};
 pub use ratio_test::{Expand, Harris, RatioTest, Standard};
 pub use scaling::{GeometricMean, Scaler, Scaling};
 pub use simplex::{
-    Callbacks, Carry, Composition, Control, Controller, Driver, EdgeWeightMode, LpReopt, Observer,
-    Options, PRESOLVE_AUTO_ROWS_THRESHOLD, PresolveMode, Progress, ProgressEvent, ProgressPhase,
-    SearchEvent, SolveInfo, Strategy, WarmStart, WithBasis, WithDualPhase1, WithDualPricer,
-    WithDualRatioTest, WithOrchestrator, WithPresolver, WithPricing, WithRatioTest, WithScaler,
-    carry_composition, farkas_ray_is_valid, reoptimize, solve, solve_as, solve_with,
-    solve_with_presolve, solve_with_pricing, solve_with_ratio_test, solve_with_scaler,
+    Callbacks, Control, Controller, Driver, EdgeWeightMode, LpReopt, Observer, Options,
+    PRESOLVE_AUTO_ROWS_THRESHOLD, PresolveMode, Progress, ProgressEvent, ProgressPhase,
+    SearchEvent, SolveInfo, WarmStart, carry_composition, farkas_ray_is_valid, reoptimize, solve,
+    solve_with_basis, solve_with_presolve, solve_with_pricing, solve_with_ratio_test,
+    solve_with_scaler,
 };
 pub use solution::{BasisStatus, PhaseBreakdown, PhaseStats, Solution, Status, StopReason};
 pub use unchecked::IndexUnchecked;

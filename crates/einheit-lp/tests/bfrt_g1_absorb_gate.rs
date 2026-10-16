@@ -22,10 +22,10 @@
 mod common;
 
 use common::{find_in_cache, fixture};
-use einheit_lp::model::Lp;
-use einheit_lp::mps::parse_mps;
 use einheit_lp::simplex::{ChuzrSweep, EdgeWeightMode, Options, PresolveMode, solve};
 use einheit_lp::solution::{Solution, Status};
+use einheit_model::Lp;
+use einheit_model::mps::parse_mps;
 
 const FIXTURES: &[&str] = &[
     "afiro.mps",
@@ -85,7 +85,7 @@ fn the_absorb_skip_is_on_by_default_and_never_fires_off() {
     assert!(
         Options::default().dual.ratio.g1_absorb_skip,
         "the first group's absorption stop is decided before the heap by default; \
-         `--set dual_simplex.ratio_test.g1_absorb_skip=false` reaches the carry's walk"
+         `--set lp.simplex.method.dual.ratio_test.g1_absorb_skip=false` reaches the carry's walk"
     );
     let sol = solve_arm(&load("80bau3b.mps"), false, |_| {});
     assert_eq!(sol.status, Status::Optimal);

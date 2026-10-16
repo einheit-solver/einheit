@@ -1,5 +1,5 @@
 //! **x_B resync-margin seam — correctness gate.** The `xb_resync_margin` Option seam
-//! (`resync.margin = N`) overrides `XB_RESYNC_MARGIN` (**10** since ADR 0028 — cut the x_B resync margin 50 → 10 — so 50 reaches the
+//! (`lp.simplex.resync.margin = N`) overrides `XB_RESYNC_MARGIN` (**10** since ADR 0028 — cut the x_B resync margin 50 → 10 — so 50 reaches the
 //! pre-flip carry): the long-chain guard recomputes the basic values from scratch on every pivot
 //! whose eta count is within `margin` of the eta budget.
 //!
@@ -32,9 +32,9 @@
 //! buys wall by giving up an answer — which is the one trade the soul forbids. A wall number for
 //! this knob is meaningless without the optimum assertion beside it.
 
-use einheit_lp::model::{Lp, Sense};
 use einheit_lp::simplex::{Options, PresolveMode, solve};
 use einheit_lp::solution::Status;
+use einheit_model::{Lp, Sense};
 
 const OPT_TOL: f64 = 1e-6;
 

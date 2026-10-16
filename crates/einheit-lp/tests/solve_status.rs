@@ -7,9 +7,9 @@
 
 mod common;
 
-use einheit_lp::model::{Lp, Sense};
 use einheit_lp::simplex::{Options, PresolveMode, solve};
 use einheit_lp::solution::Status;
+use einheit_model::{Lp, Sense};
 
 const INF: f64 = f64::INFINITY;
 

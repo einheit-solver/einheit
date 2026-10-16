@@ -1,5 +1,5 @@
 //! Reduced-cost fixing's correctness gate ([`einheit_mip::redcost`],
-//! [`MipOptions::reduced_cost_fixing`]):
+//! [`mip::Options::reduced_cost_fixing`]):
 //!
 //! 1. **No point better than the cutoff is ever removed.** On small random pure-integer models
 //!    every integer point of a node box is enumerated. The box's LP is solved, its duals are
@@ -10,10 +10,11 @@
 //! 3. **The mechanism runs.** On knapsacks, the columns it fixes are ones the search would
 //!    otherwise branch on: fewer nodes to the same optimum.
 
-use einheit_lp::{Lp, LpBuilder, Options, PresolveMode, Sense, Status, VarType, solve};
+use einheit_lp::{Lp, Options, PresolveMode, Sense, Status, VarType, solve};
+use einheit_mip as mip;
 use einheit_mip::propagate::{NodeBox, Tolerances};
 use einheit_mip::redcost::Certificate;
-use einheit_mip::{MipOptions, MipSolution, MipStatus, Pseudocost, solve_mip_with};
+use einheit_model::LpBuilder;
 
 const TOL: Tolerances = Tolerances {
     feas: 1e-6,
@@ -262,19 +263,19 @@ fn reduced_cost_fixing_never_removes_a_point_that_beats_the_cutoff() {
     assert!(emptied > 0, "no box was ever emptied");
 }
 
-fn run(lp: &Lp, racers: usize, rcf: bool, propagation: bool) -> MipSolution {
-    solve_mip_with(
+fn run(lp: &Lp, racers: usize, rcf: bool, propagation: bool) -> mip::Solution {
+    mip::solve(
         lp,
-        &MipOptions {
+        &mip::Options {
             racers,
             reduced_cost_fixing: rcf,
             propagation,
             // Far above any model here: a fixing that loses a bound makes the search run away,
             // and this turns that into a failed status instead of a hung test.
             node_limit: Some(50_000),
-            ..MipOptions::default()
-        },
-        Pseudocost::default(),
+            ..mip::Options::default()
+        }
+        .with_brancher(mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap()),
     )
 }
 
@@ -302,9 +303,9 @@ fn the_search_with_reduced_cost_fixing_proves_the_enumerated_optimum() {
             let got = run(&lp, racers, true, propagation);
             let what = format!("model {model}, {racers} racers, propagation {propagation}");
             match want {
-                None => assert_eq!(got.status, MipStatus::Infeasible, "{what}"),
+                None => assert_eq!(got.status, mip::Status::Infeasible, "{what}"),
                 Some(z) => {
-                    assert_eq!(got.status, MipStatus::Optimal, "{what}");
+                    assert_eq!(got.status, mip::Status::Optimal, "{what}");
                     assert!(
                         (got.objective - z).abs() <= 1e-6 * z.abs().max(1.0),
                         "{what}: {} against the enumerated {z}",
@@ -355,8 +356,8 @@ fn reduced_cost_fixing_spares_the_branchings_on_the_columns_it_fixes() {
         // One racer: node counts are compared, so the search must be deterministic.
         let off = run(&lp, 1, false, false);
         let on = run(&lp, 1, true, false);
-        assert_eq!(off.status, MipStatus::Optimal, "model {model}");
-        assert_eq!(on.status, MipStatus::Optimal, "model {model}");
+        assert_eq!(off.status, mip::Status::Optimal, "model {model}");
+        assert_eq!(on.status, mip::Status::Optimal, "model {model}");
         assert!(
             (on.objective - off.objective).abs() < 1e-6,
             "model {model}: {} with fixing, {} without",

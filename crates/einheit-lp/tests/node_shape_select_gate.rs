@@ -19,10 +19,10 @@
 mod common;
 
 use common::{FeasBand, assert_same_optimum, fixture};
-use einheit_lp::model::{Lp, Sense};
-use einheit_lp::mps::parse_mps;
 use einheit_lp::simplex::{Options, PresolveMode, node_shape_metrics, node_shape_route, solve};
 use einheit_lp::solution::{NodeShapeRoute, Status};
+use einheit_model::mps::parse_mps;
+use einheit_model::{Lp, Sense};
 
 /// Solve with the selector armed (presolve off so the routing reads the raw fixture as-is).
 fn selected(lp: &Lp) -> einheit_lp::solution::Solution {

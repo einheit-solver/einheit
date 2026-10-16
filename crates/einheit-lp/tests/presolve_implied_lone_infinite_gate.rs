@@ -1,5 +1,5 @@
 //! **lone-infinite implied bounds — correctness gate.** `DefaultPresolve::implied_lone_infinite`
-//! / `presolve.implied_lone_infinite`: with the implied column-bound layer on, the layer records
+//! / `lp.simplex.presolve.implied_lone_infinite`: with the implied column-bound layer on, the layer records
 //! a member's implied bound even when that member is its row's ONE unbounded contributor on that
 //! side (HiGHS's single-infinite-contributor rule). The carry's residual reads `−∞` the moment
 //! any member, itself included, is unbounded, so a `[0, ∞)` column whose lower bound is implied
@@ -11,11 +11,11 @@
 //!   fewer rows); the OFF arm provably keeps it.
 //! * **Default pinning** — the shipped config equals the OFF arm bit-for-bit.
 
-use einheit_lp::model::{Lp, Sense, VarType};
 use einheit_lp::presolve::{DefaultPresolve, ImpliedLayer, PresolveStatus, Presolver};
 use einheit_lp::simplex::{Options, PresolveMode};
 use einheit_lp::solution::Status;
 use einheit_lp::{Devex, SparseLu, simplex};
+use einheit_model::{Lp, Sense, VarType};
 
 const OPT_TOL: f64 = 1e-6;
 const INF: f64 = f64::INFINITY;

@@ -19,7 +19,7 @@
 //! Each iteration solves two systems against the basis `B` (the columns of `[A | −I]` for the
 //! basic variables): **FTRAN** `B d = a_q` for the entering column and **BTRAN** `Bᵀ y = c_B` for
 //! the duals. These go through the pluggable [`Basis`] seam (ADR 0002 (Pluggable strategies)): the
-//! driver is generic over the factorization, so it is statically dispatched on the hot path. The
+//! factorization is a component resolved once per solve, called once per solve operation. The
 //! milestone 3 default is a **sparse LU** with Markowitz threshold pivoting and a product-form eta
 //! update ([`SparseLu`]); the milestone 1–2 dense `B⁻¹`
 //! ([`DenseInverse`](crate::basis::DenseInverse)) remains behind the same seam as a reference.
@@ -32,18 +32,14 @@
 
 use crate::basis::{Basis, BasisColumns, SparseLu, SparseVec};
 use crate::compensated::Compensated;
-use crate::dual_phase1::{BoundFlipPhase1, CostShiftPhase1, DualPhase1};
-use crate::dual_pricing::{DualDantzig, DualDevex, DualPricer, DualSteepestEdge};
-use crate::dual_ratio_test::{
-    DualBfrtRatio, DualBfrtScreenedRatio, DualRatioTest, DualTextbookRatio,
-};
-use crate::model::{Lp, Sense};
+use crate::dual_pricing::DualPricer;
 use crate::orchestrator::{Serial, SolveOrchestrator};
 use crate::presolve::{DefaultPresolve, PresolveStatus, Presolver};
 use crate::pricing::{self, Devex, PivotInfo, PriceView, Pricing};
 use crate::ratio_test::{self, LeaveAt, RatioTest, RatioView, Standard};
-use crate::scaling::Scaler;
+use crate::scaling::{GeometricMean, Scaler};
 use crate::solution::{NodeShapeRoute, PhaseBreakdown, PhaseStats, Solution, Status, StopReason};
+use einheit_model::{Lp, Sense};
 
 /// FTRAN-residual tolerance that triggers an early refactorize (lp-numerics: "refactorize when
 /// `‖Bx − a‖` grows past a tolerance"). When the entering column's recovered residual
@@ -61,7 +57,7 @@ const REFACTOR_RESIDUAL_TOL: f64 = 1e-7;
 /// order of one FTRAN), and skipped entirely while the eta chain is too short to have drifted (see
 /// [`Solver::refactorize_if_drifted`]). Since ADR 0020 (the alpha cross-check is the dual spine's drift signal) the **dual spine defaults away from this
 /// sweep** to the O(1) alpha cross-check ([`Options::drift_check_alpha`], [`NUMERICAL_TROUBLE_TOL`]);
-/// the residual sweep remains the primal loops' guard and the dual's `solves.drift_check_alpha = false` A-arm.
+/// the residual sweep remains the primal loops' guard and the dual's `lp.simplex.solves.drift_check_alpha = false` A-arm.
 const RESIDUAL_CHECK_EVERY: u64 = 1;
 
 /// Don't bother measuring the residual until the eta chain is at least this long — a freshly
@@ -138,7 +134,7 @@ const DSE_ACCEPT_RATIO: f64 = 0.25;
 /// threshold effect, not a pivot-path roll. `60` is past the plateau: `25fv47` regresses there
 /// (13 → 16 recomputes, 2767 → 2927 iterations), because over-relaxing lets rot accumulate until it
 /// triggers anyway, more expensively. 30 is the conservative end of the flat region.
-/// `dual_simplex.steepest_edge.divergence_max = 9` reaches the pre-flip carry.
+/// `lp.simplex.method.dual.pricing.steepest.divergence_max = 9` reaches the pre-flip carry.
 ///
 /// **Off since ADR 0083 (the DSE divergence reset is removed: the field's weight schedule), 2026-09-04: the reset never fires.** HiGHS never recomputes its DSE
 /// weights mid-solve — its recurrence is ours byte for byte and its escape from a diverged weight
@@ -147,7 +143,7 @@ const DSE_ACCEPT_RATIO: f64 = 0.25;
 /// gone woodw solves in 0.040 s from 0.291 s at 3% more pivots; pilot87, where its 28 firings were
 /// paying, takes 7% longer (the filed debt). Tempo ABBA 0.9920 against the run's own null
 /// [0.9946, 1.0056], obj_ok 39/39, 37 of 39 cells pivot-identical. The per-CHUZR exact write and
-/// the refactorize sweep are the whole schedule. `dual_simplex.steepest_edge.divergence_max = 30` reaches the pre-flip
+/// the refactorize sweep are the whole schedule. `lp.simplex.method.dual.pricing.steepest.divergence_max = 30` reaches the pre-flip
 /// carry; the constant stays a sweep seam.
 const DSE_DIVERGENCE_RATIO_MAX: f64 = f64::INFINITY;
 
@@ -254,7 +250,7 @@ const DSE_MAX_RECHOOSE_PER_M: u32 = 2;
 ///
 /// The response is flat between 5 and 25 rather than a knife edge (Sprint 0.9246 at 5, per-iteration
 /// 0.945 at 25), and **0 is worse than 10** — the window is not pure overhead, it also saves the
-/// iterations that drift would otherwise cost. `resync.margin = N` overrides it; `50` reaches the
+/// iterations that drift would otherwise cost. `lp.simplex.resync.margin = N` overrides it; `50` reaches the
 /// pre-flip carry.
 const XB_RESYNC_MARGIN: usize = 10;
 
@@ -463,12 +459,18 @@ use self::core::SimplexCore;
 mod primal_simplex;
 use primal_simplex::PrimalSimplex;
 
-/// The **dual backend** — `DualSimplex<DP, DR, H>`: the dual driver's three pluggable strategies and
-/// the state they maintain, split off the `Solver` monolith so the shipped dual composition is one
-/// named type (Phase 4). State only in this phase; the methods stay in `dual.rs` / `dual_ratio.rs`
-/// / `dse.rs`.
+/// The **dual backend** — `DualSimplex`: the dual seats' capabilities and the state the dual
+/// driver maintains, split off the `Solver` monolith (Phase 4). State only; the methods stay in
+/// `dual.rs` / `dual_ratio.rs` / `dse.rs`.
 mod dual_simplex;
 use dual_simplex::DualSimplex;
+
+/// The dual seats' capabilities, resolved once per solve from the run-time selectors.
+mod dual_caps;
+
+/// The dual pricer called through its interface, when it is not one of the loop's own.
+mod pricer_seat;
+use dual_caps::{DualCaps, DualSeats, NativePricer};
 
 /// The primal simplex driver — two-phase primal, pricing entry, primal ratio test — carved out of
 /// the `Solver` loop. Shares `phase2`/`price`/`reduced_cost`/feasibility helpers with
@@ -510,75 +512,32 @@ mod small_basis;
 mod progress;
 pub use progress::{Progress, ProgressEvent, ProgressPhase};
 
-/// One seat replaced by a type, chosen at run time: the functions a plugin seat runs through.
-mod seats;
-pub use seats::{PresolveSeat, PrimalRule, RawSeatSolve, ScaleSeat, SeatFns, SeatKind};
-
 /// Observers and controllers: the callbacks a solve reports to.
 mod callbacks;
 pub use callbacks::{Callbacks, Control, Controller, Observer, SearchEvent, SolveInfo};
 
-/// The composition seam: a strategy identity named as a type, the shipped [`Carry`] preset, and
-/// the per-seat forwarding adapters. See the module docs.
-mod composition;
-pub use composition::{
-    Carry, Composition, Strategy, WithBasis, WithDualPhase1, WithDualPricer, WithDualRatioTest,
-    WithOrchestrator, WithPresolver, WithPricing, WithRatioTest, WithScaler, compose,
-};
-
 /// Solve `lp` and return its [`Solution`].
 ///
-/// Runs the shipped composition — [`Carry`] — with the dual-side strategies selected by the
-/// runtime selectors on `opts` (`edge_weight`, `dual_phase1`, `dual.ratio.*`), which under
-/// `Options::default()` name the carry's own. This is the **runtime facade**: a caller picks among
-/// the compositions compiled into the crate by value. To name a composition as a *type* — including
-/// a strategy the crate does not ship — use [`solve_as`]; under `Options::default()`,
-/// `solve_as::<Carry>` runs the same monomorphization as this function.
+/// Runs the built-in simplex with the components the run-time selectors on `opts` name: the dual
+/// pricer (`edge_weight`), the dual ratio test (`dual.ratio.*`) and dual phase 1 (`dual_phase1`)
+/// are resolved once, before the first pivot, and under `Options::default()` they are the carry's
+/// own ([`carry_composition`] names them). [`Solution::composition`] reports what ran.
 ///
 /// Honours [`Options::presolve`] and [`Options::scale`]: when set (the carry default) the presolved
-/// model is scaled through [`solve_scaled`] with the residual-gated [`GeometricMean`](crate::scaling::GeometricMean) before the
+/// model is scaled through [`solve_scaled`] with the residual-gated [`GeometricMean`] before the
 /// inner solve — the same composition the CLI runs, so the library `solve` *is* the shipped carry.
 /// The scaler declines (identity, no clone, byte-identical path) wherever scaling would not deliver
 /// a well-conditioned matrix; when it fires, [`Solution::scaling_applied`] says so.
 #[must_use]
 pub fn solve(lp: &Lp, opts: &Options) -> Solution {
-    solve_pipeline::<Carry>(lp, opts, |model, use_opts| {
-        solve_with(model, use_opts, SparseLu::new(model.num_rows()))
+    solve_pipeline(lp, opts, |model, use_opts| {
+        solve_with_basis(model, use_opts, SparseLu::new(model.num_rows()))
     })
 }
 
-/// Solve `lp` with the strategy composition `C`, named as a type.
-///
-/// This is the **composition path** beside the runtime facade [`solve`]: every one of the nine
-/// seam seats — [`Basis`], [`Pricing`], [`RatioTest`], [`SolveOrchestrator`], [`DualPricer`],
-/// [`DualRatioTest`], [`DualPhase1`], [`Scaler`], [`Presolver`] — is the associated type
-/// `C` names, constructed fresh through [`Strategy::fresh`] and monomorphized into the solve. A type
-/// from outside the crate takes a seat the same way a shipped one does, so the seams are open
-/// (ADR 0002 (Pluggable strategies)). Start from [`Carry`] and override one seat with a `With*`
-/// adapter or [`compose!`].
-///
-/// The pipeline is [`solve`]'s: presolve per [`Options::presolve`] with `C::Presolver`, scaling per
-/// [`Options::scale`] with `C::Scaler`, the node-shape route when armed, and the instance-adaptive
-/// hints the facade applies. `opts` keeps every tolerance, limit and per-strategy `Config`; only
-/// its four dual **identity** selectors (`edge_weight`, `dual_phase1`, `dual.ratio.bound_flip`,
-/// `dual.ratio.movability_screen`) are inert here, because `C` has already answered them — and so
-/// is the compound adaptive unit, which re-picks the dual pricer at runtime and has no pricer to
-/// pick on a path whose pricer is a type. [`Solution::composition`] reports what ran, equal to
-/// [`Composition::name`] for `C`.
-#[must_use]
-pub fn solve_as<C: Composition>(lp: &Lp, opts: &Options) -> Solution {
-    solve_pipeline::<C>(lp, opts, run_composed::<C>)
-}
-
-/// The pipeline both [`solve`] and [`solve_as`] run — the node-shape route, presolve and scaling
-/// per `opts`, around an `inner` solve of the model the pipeline hands it. `C` supplies the
-/// presolver and scaler; `inner` supplies the per-pivot composition (the facade's erase boundary for
-/// [`solve`], the typed composition for [`solve_as`]).
-fn solve_pipeline<C: Composition>(
-    lp: &Lp,
-    opts: &Options,
-    inner: impl Fn(&Lp, &Options) -> Solution,
-) -> Solution {
+/// The pipeline [`solve`] runs — the node-shape route, presolve and scaling per `opts`, around an
+/// `inner` solve of the model the pipeline hands it.
+fn solve_pipeline(lp: &Lp, opts: &Options, inner: impl Fn(&Lp, &Options) -> Solution) -> Solution {
     let enabled = match opts.presolve {
         PresolveMode::Off => false,
         PresolveMode::On => true,
@@ -604,13 +563,14 @@ fn solve_pipeline<C: Composition>(
         }
         _ => opts,
     };
-    let presolver = C::Presolver::fresh(lp, use_opts);
+    let presolver = DefaultPresolve::shipped();
     let run = |model: &Lp| {
         if use_opts.scale {
             // the reduced model is scaled, so presolve and scaling both run — the CLI's
             // composition, now the library's too.
-            let scaler = C::Scaler::fresh(model, use_opts);
-            solve_scaled(model, &scaler, |scaled| inner(scaled, use_opts))
+            solve_scaled(model, &GeometricMean::default(), |scaled| {
+                inner(scaled, use_opts)
+            })
         } else {
             inner(model, use_opts)
         }
@@ -708,7 +668,7 @@ pub fn node_shape_metrics(lp: &Lp) -> (f64, u32) {
 /// solve. When disabled, the original model is solved untouched.
 ///
 /// `solve_fn` MUST size its own basis from the [`Lp`] it is handed (the reduced model has fewer rows
-/// than the original) — e.g. `|m| solve_with(m, opts, SparseLu::new(m.num_rows()))`. This is the
+/// than the original) — e.g. `|m| solve_with_basis(m, opts, SparseLu::new(m.num_rows()))`. This is the
 /// choke point that keeps the solver presolve-agnostic; it only ever sees the model it is given.
 #[must_use]
 pub fn solve_with_presolve<F: Fn(&Lp) -> Solution>(
@@ -720,8 +680,7 @@ pub fn solve_with_presolve<F: Fn(&Lp) -> Solution>(
 }
 
 /// [`solve_with_presolve`] over an explicit [`Presolver`] — the one presolve choke point, shared by
-/// the shipped-presolver wrapper above and the composition path (whose presolver is
-/// `C::Presolver`).
+/// the shipped-presolver wrapper above and [`solve`]'s pipeline.
 fn presolve_then<F: Fn(&Lp) -> Solution>(
     lp: &Lp,
     presolver: &impl Presolver,
@@ -750,34 +709,51 @@ fn presolve_then<F: Fn(&Lp) -> Solution>(
     }
 }
 
-/// The strategy composition the **shipped carry** names — [`Carry`]'s [`Composition::name`].
-/// Compare it against [`Solution::composition`], which the solve fills in from the arm that
-/// actually ran.
+/// The composition the **shipped carry** names: the seven per-pivot components `Options::default()`
+/// is meant to run, written down here rather than resolved from the defaults. Compare it against
+/// [`Solution::composition`], which the solve fills in from the components that actually ran.
 ///
 /// This is the second half of the carry guardrail, and the two halves catch different mistakes:
 /// the `carry_identity_is_pinned` golden pins the default [`Options`] **values** (a moved
-/// tolerance, a flipped bool), while this pins the default **strategy identity** (a pricer, ratio
+/// tolerance, a flipped bool), while this pins the default **component identity** (a pricer, ratio
 /// test, or phase-1 rule quietly swapped). Either can move without the other noticing — the
-/// `EdgeWeightMode` selector and the `DualPricer` type it erases to are different things — so both
-/// are pinned.
+/// `EdgeWeightMode` selector and the component it resolves to are different things — so both are
+/// pinned.
 ///
 /// Changing the carry is of course allowed; it just cannot happen *silently*. A deliberate promotion
-/// updates [`Carry`] in the same PR as the default it promotes, exactly as a lever promotion
+/// updates this name in the same PR as the default it promotes, exactly as a lever promotion
 /// re-captures the fingerprint.
 #[must_use]
 pub fn carry_composition() -> &'static str {
-    Carry::name()
+    static CARRY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    CARRY.get_or_init(|| {
+        use std::any::type_name;
+        let primal = [
+            type_name::<SparseLu>(),
+            type_name::<Devex>(),
+            type_name::<Standard>(),
+            type_name::<Serial>(),
+        ];
+        composition_name(primal, &DualCaps::carry())
+    })
 }
 
-/// The dual ratio seat, resolved from its two runtime selectors — the value both erase boundaries
-/// ([`run_dual_erased`] and the warm-start entry [`reoptimize`]) match on, so they cannot resolve
-/// the same `Options` to different [`DualRatioTest`] types.
+/// The name of a composition: the basis, primal pricing, primal ratio test and orchestrator
+/// components' names and the three dual components', rendered `(a, b, …)` — the way `type_name`
+/// renders a tuple, so a built-in composition reads exactly as its seven-tuple of types.
+fn composition_name(primal: [&str; 4], dual: &DualCaps) -> String {
+    let [basis, pricing, ratio, orchestrator] = primal;
+    let [pricer, dual_ratio, phase1] = &dual.names;
+    format!("({basis}, {pricing}, {ratio}, {orchestrator}, {pricer}, {dual_ratio}, {phase1})")
+}
+
+/// The dual ratio seat, resolved from its two runtime selectors — the value [`DualCaps::resolve`]
+/// reads for every entry, cold and warm, so they cannot resolve the same `Options` to different
+/// ratio tests.
 ///
-/// The axis is three-valued once the movability screen exists — textbook, BFRT, and BFRT+screen.
-/// Widening THIS axis rather than adding a fourth boolean one (which would double each table) keeps
-/// [`DualBfrtRatio`]'s monomorphization exactly as before, so the carry's codegen is untouched by a
-/// default-off lever. `bound_flip = false` is the textbook test whatever the screen flag says: the
-/// screen is a BFRT candidate filter and has no textbook counterpart.
+/// The axis is three-valued — textbook, BFRT, and BFRT+screen. `bound_flip = false` is the
+/// textbook test whatever the screen flag says: the screen is a BFRT candidate filter and has no
+/// textbook counterpart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RatioPick {
     Textbook,
@@ -797,154 +773,53 @@ impl DualRatioConfig {
     }
 }
 
-/// **Phase 2/3 — the runtime→type erase boundary for the dual composition.** Resolve the three
-/// runtime dual selectors — [`EdgeWeightMode`] → [`DualPricer`], [`RatioPick`] (from
-/// `opts.dual.ratio`) → [`DualRatioTest`], [`DualPhase1Mode`] → [`DualPhase1`] — into their
-/// compile-time types, then
-/// construct and run the monomorphized [`Solver`]. This is the *single* ADR-0007 (Structural-approach seam (the swap framework that gates parallel structural builds)) registry point where
-/// the dual composition crosses from runtime values into compile-time-specialized code (the dual
-/// analogue of how the primal pricer flows in via [`solve_with_pricing`]), so every caller keeps
-/// passing `opts` and the hot loop stays branch-free. The `3×3×2` arms are the bounded, auditable set
-/// of runtime-reachable dual compositions; each is byte-identical to the pre-
-/// `Solver::new(..).run()` under the matching selectors. The warm-start entry [`reoptimize`] keeps
-/// a twin table over the same three selectors (it runs `warm_run`, not `run`).
-fn run_dual_erased<'a, B: Basis, P: Pricing, R: RatioTest, O: SolveOrchestrator>(
-    lp: &'a Lp,
-    opts: &'a Options,
-    basis: B,
-    pricing: P,
-    ratio: R,
-    orchestrator: O,
+/// **The dual entry.** Route the instance (the adaptive units that amend `opts` or hint the basis),
+/// resolve the dual seats from the routed `opts` — once, before the first pivot — and run the
+/// solver. Every cold entry funnels through here, so the components a solve runs are always the
+/// ones its routed `Options` name. The warm-start entry [`reoptimize`] resolves through the same
+/// [`DualCaps::resolve`].
+fn run_dual(
+    lp: &Lp,
+    opts: &Options,
+    basis: Box<dyn Basis + Send>,
+    pricing: Box<dyn Pricing + Send>,
+    ratio: Box<dyn RatioTest + Send>,
+    orchestrator: Box<dyn SolveOrchestrator + Send>,
 ) -> Solution {
-    let routing = route_instance(lp, opts, &basis, true);
-    let opts = routing.opts.as_ref().unwrap_or(opts);
-    // One construct-and-run per composition; only the matched arm executes, so the single move of
-    // `basis`/`pricing`/`ratio`/`orchestrator` into `Solver::new` is well-formed in every arm.
-    macro_rules! run {
-        ($dp:expr, $dr:expr, $h:expr) => {
-            construct_and_run(lp, opts, basis, pricing, ratio, orchestrator, $dp, $dr, $h)
-        };
-    }
-    use DualPhase1Mode::{BoundFlip as PhBoundFlip, CostShift as PhCostShift};
-    use EdgeWeightMode::{
-        DualDantzig as EwDantzig, DualDevex as EwDevex, DualSteepestEdge as EwDse,
-    };
-    use RatioPick::{Bfrt as RBfrt, BfrtScreened as RScreened, Textbook as RTextbook};
-    let mut sol = match (opts.edge_weight, opts.dual.ratio.pick(), opts.dual_phase1) {
-        (EwDse, RScreened, PhBoundFlip) => {
-            run!(DualSteepestEdge, DualBfrtScreenedRatio, BoundFlipPhase1)
-        }
-        (EwDse, RScreened, PhCostShift) => {
-            run!(DualSteepestEdge, DualBfrtScreenedRatio, CostShiftPhase1)
-        }
-        (EwDantzig, RScreened, PhBoundFlip) => {
-            run!(DualDantzig, DualBfrtScreenedRatio, BoundFlipPhase1)
-        }
-        (EwDantzig, RScreened, PhCostShift) => {
-            run!(DualDantzig, DualBfrtScreenedRatio, CostShiftPhase1)
-        }
-        (EwDse, RBfrt, PhBoundFlip) => run!(DualSteepestEdge, DualBfrtRatio, BoundFlipPhase1),
-        (EwDse, RBfrt, PhCostShift) => run!(DualSteepestEdge, DualBfrtRatio, CostShiftPhase1),
-        (EwDse, RTextbook, PhBoundFlip) => {
-            run!(DualSteepestEdge, DualTextbookRatio, BoundFlipPhase1)
-        }
-        (EwDse, RTextbook, PhCostShift) => {
-            run!(DualSteepestEdge, DualTextbookRatio, CostShiftPhase1)
-        }
-        (EwDantzig, RBfrt, PhBoundFlip) => run!(DualDantzig, DualBfrtRatio, BoundFlipPhase1),
-        (EwDantzig, RBfrt, PhCostShift) => run!(DualDantzig, DualBfrtRatio, CostShiftPhase1),
-        (EwDantzig, RTextbook, PhBoundFlip) => {
-            run!(DualDantzig, DualTextbookRatio, BoundFlipPhase1)
-        }
-        (EwDantzig, RTextbook, PhCostShift) => {
-            run!(DualDantzig, DualTextbookRatio, CostShiftPhase1)
-        }
-        // the Devex arms. A third value on the edge-weight axis costs six more
-        // monomorphizations and leaves the existing twelve — the carry's among them — generated
-        // exactly as before, which is the property a default-off pricer has to keep.
-        (EwDevex, RScreened, PhBoundFlip) => {
-            run!(DualDevex, DualBfrtScreenedRatio, BoundFlipPhase1)
-        }
-        (EwDevex, RScreened, PhCostShift) => {
-            run!(DualDevex, DualBfrtScreenedRatio, CostShiftPhase1)
-        }
-        (EwDevex, RBfrt, PhBoundFlip) => run!(DualDevex, DualBfrtRatio, BoundFlipPhase1),
-        (EwDevex, RBfrt, PhCostShift) => run!(DualDevex, DualBfrtRatio, CostShiftPhase1),
-        (EwDevex, RTextbook, PhBoundFlip) => run!(DualDevex, DualTextbookRatio, BoundFlipPhase1),
-        (EwDevex, RTextbook, PhCostShift) => run!(DualDevex, DualTextbookRatio, CostShiftPhase1),
-    };
-    routing.stamp(&mut sol);
-    sol
-}
-
-/// **The composition path's erase-free twin of [`run_dual_erased`].** Every seat is `C`'s
-/// associated type, constructed through [`Strategy::fresh`] on the model this entry is handed (the
-/// reduced model when presolve ran), so there is nothing to erase: the [`Solver`] is monomorphized
-/// on `C` exactly as the facade's matched arm is on its selectors. The instance-adaptive routing is
-/// the facade's too, minus the compound unit (it re-picks the dual pricer at runtime; here the
-/// pricer is `C::DualPricer` and there is nothing to re-pick).
-fn run_composed<C: Composition>(lp: &Lp, opts: &Options) -> Solution {
-    let basis = C::Basis::fresh(lp, opts);
-    let routing = route_instance(lp, opts, &basis, false);
+    let routing = route_instance(lp, opts, &*basis);
     let opts = routing.opts.as_ref().unwrap_or(opts);
     let mut sol = construct_and_run(
-        lp,
-        opts,
-        basis,
-        C::Pricing::fresh(lp, opts),
-        C::RatioTest::fresh(lp, opts),
-        C::Orchestrator::fresh(lp, opts),
-        C::DualPricer::fresh(lp, opts),
-        C::DualRatioTest::fresh(lp, opts),
-        C::DualPhase1::fresh(lp, opts),
-    );
-    routing.stamp(&mut sol);
-    sol
-}
-
-/// Construct the monomorphized [`Solver`] for one composition and run it. The one place a
-/// composition's nine values meet the solver, shared by the facade's erase arms and the composition
-/// path.
-///
-/// setup attribution (feature `iter-profile`): time the `[A|−I]` form build + solver
-/// construction separately from the run, so a cold-solve setup cost splits into form-build vs
-/// first-factorize vs rest (the driver prints the factorize half). Prints once per solve;
-/// compiles out of a default release build.
-#[allow(clippy::too_many_arguments)]
-#[inline]
-fn construct_and_run<
-    'a,
-    B: Basis,
-    P: Pricing,
-    R: RatioTest,
-    O: SolveOrchestrator,
-    DP: DualPricer,
-    DR: DualRatioTest,
-    H: DualPhase1,
->(
-    lp: &'a Lp,
-    opts: &'a Options,
-    basis: B,
-    pricing: P,
-    ratio: R,
-    orchestrator: O,
-    dual_pricer: DP,
-    dual_ratio: DR,
-    dual_phase1: H,
-) -> Solution {
-    #[cfg(feature = "iter-profile")]
-    let sp_construct = std::time::Instant::now();
-    let s = Solver::new(
         lp,
         opts,
         basis,
         pricing,
         ratio,
         orchestrator,
-        dual_pricer,
-        dual_ratio,
-        dual_phase1,
+        DualCaps::resolve(opts),
     );
+    routing.stamp(&mut sol);
+    sol
+}
+
+/// Construct the [`Solver`] and run it — the one place the components meet the solver.
+///
+/// setup attribution (feature `iter-profile`): time the `[A|−I]` form build + solver
+/// construction separately from the run, so a cold-solve setup cost splits into form-build vs
+/// first-factorize vs rest (the driver prints the factorize half). Prints once per solve;
+/// compiles out of a default release build.
+#[inline]
+fn construct_and_run<'a>(
+    lp: &'a Lp,
+    opts: &'a Options,
+    basis: Box<dyn Basis + Send>,
+    pricing: Box<dyn Pricing + Send>,
+    ratio: Box<dyn RatioTest + Send>,
+    orchestrator: Box<dyn SolveOrchestrator + Send>,
+    dual: DualSeats,
+) -> Solution {
+    #[cfg(feature = "iter-profile")]
+    let sp_construct = std::time::Instant::now();
+    let s = Solver::new(lp, opts, basis, pricing, ratio, orchestrator, dual);
     #[cfg(feature = "iter-profile")]
     eprintln!(
         "setup-profile: construct_nanos={}",
@@ -985,17 +860,8 @@ impl InstanceRouting {
 ///
 /// Every armed unit reads the same solve-time dimensions, so the `O(nnz + n log n)` derivation
 /// happens once; with no unit armed it does not happen at all.
-///
-/// `select_pricer`: whether the compound unit may re-pick the dual pricer. True on the facade,
-/// whose pricer is still a runtime selector at this point; false on the composition path, whose
-/// pricer is a type.
-fn route_instance<B: Basis>(
-    lp: &Lp,
-    opts: &Options,
-    basis: &B,
-    select_pricer: bool,
-) -> InstanceRouting {
-    let compound_armed = select_pricer && opts.adaptive_compound_enabled();
+fn route_instance(lp: &Lp, opts: &Options, basis: &dyn Basis) -> InstanceRouting {
+    let compound_armed = opts.adaptive_compound_enabled();
     let dims = (opts.adaptive_dse_batch_enabled()
         || opts.adaptive_refactor_clock_enabled()
         || opts.slipstream_route
@@ -1092,14 +958,20 @@ fn route_instance<B: Basis>(
 /// before the first solve, so it may be passed in fresh. Used to cross-check basis implementations
 /// against the same pricing.
 ///
-/// `solve_with`, [`solve_with_pricing`] and [`solve_with_ratio_test`] are the **value ladder**: the
+/// `solve_with_basis`, [`solve_with_pricing`] and [`solve_with_ratio_test`] are the **value ladder**: the
 /// primal-side seats are passed as constructed values, positionally, and the dual-side seats come
 /// from the runtime selectors on `opts`, exactly as [`solve`] resolves them. They run the model they
-/// are handed, raw. To name every seat as a type — and to reach the dual-side and orchestrator
-/// seats — use [`solve_as`].
+/// are handed, raw.
 #[must_use]
-pub fn solve_with<B: Basis>(lp: &Lp, opts: &Options, basis: B) -> Solution {
-    run_dual_erased(lp, opts, basis, Devex::new(), Standard, Serial)
+pub fn solve_with_basis<B: Basis + Send + 'static>(lp: &Lp, opts: &Options, basis: B) -> Solution {
+    run_dual(
+        lp,
+        opts,
+        Box::new(basis),
+        Box::new(Devex::new()),
+        Box::new(Standard),
+        Box::new(Serial),
+    )
 }
 
 /// Solve `lp` with an explicit matrix [`Scaler`] (ADR 0002 (Pluggable strategies)), default [`SparseLu`] /[`Devex`] /
@@ -1107,20 +979,20 @@ pub fn solve_with<B: Basis>(lp: &Lp, opts: &Options, basis: B) -> Solution {
 /// is **unscaled** on return (the objective is already in original units — see [`crate::scaling`]).
 /// This is the opt-in path; the default [`solve`] does not scale.
 ///
-/// Pass [`GeometricMean`](crate::scaling::GeometricMean) for iterated geometric-mean scaling, the
+/// Pass [`GeometricMean`] for iterated geometric-mean scaling, the
 /// fix for severely ill-conditioned instances where a relative feasibility tolerance alone is not
 /// enough to certify a feasible point.
 #[must_use]
 pub fn solve_with_scaler<S: Scaler>(lp: &Lp, opts: &Options, scaler: &S) -> Solution {
     let basis_rows = lp.num_rows();
     solve_scaled(lp, scaler, |scaled| {
-        run_dual_erased(
+        run_dual(
             scaled,
             opts,
-            SparseLu::new(basis_rows),
-            Devex::new(),
-            Standard,
-            Serial,
+            Box::new(SparseLu::new(basis_rows)),
+            Box::new(Devex::new()),
+            Box::new(Standard),
+            Box::new(Serial),
         )
     })
 }
@@ -1133,7 +1005,7 @@ pub fn solve_with_scaler<S: Scaler>(lp: &Lp, opts: &Options, scaler: &S) -> Solu
 ///
 /// This is the single choke point where scaling enters the solve, keeping the solver itself
 /// scaling-agnostic (it only ever sees a better-conditioned `Lp`). Public so a caller composing its
-/// own basis/pricer/presolve (e.g. the CLI's `scaling.enabled` path) can scale the model it hands the
+/// own basis/pricer/presolve (e.g. the CLI's `lp.simplex.scaling.enabled` path) can scale the model it hands the
 /// inner solve without going through [`solve_with_scaler`]'s fixed `SparseLu`/`Devex` choice.
 #[must_use]
 pub fn solve_scaled<S: Scaler, F: FnOnce(&Lp) -> Solution>(
@@ -1160,27 +1032,45 @@ pub fn solve_scaled<S: Scaler, F: FnOnce(&Lp) -> Solution>(
 /// Solve `lp` with an explicit [`Basis`] factorization **and** [`Pricing`] rule (default
 /// [`Standard`] ratio test, **no scaling**). Both may be passed in fresh.
 #[must_use]
-pub fn solve_with_pricing<B: Basis, P: Pricing>(
+pub fn solve_with_pricing<B: Basis + Send + 'static, P: Pricing + Send + 'static>(
     lp: &Lp,
     opts: &Options,
     basis: B,
     pricing: P,
 ) -> Solution {
-    run_dual_erased(lp, opts, basis, pricing, Standard, Serial)
+    run_dual(
+        lp,
+        opts,
+        Box::new(basis),
+        Box::new(pricing),
+        Box::new(Standard),
+        Box::new(Serial),
+    )
 }
 
 /// Solve `lp` with an explicit [`Basis`], [`Pricing`], **and** [`RatioTest`] rule — full control
 /// over all three pluggable strategies (ADR 0002 (Pluggable strategies)), **no scaling**. All may be passed in fresh. Used
 /// to cross-check ratio-test rules against the same pricing and factorization.
 #[must_use]
-pub fn solve_with_ratio_test<B: Basis, P: Pricing, R: RatioTest>(
+pub fn solve_with_ratio_test<
+    B: Basis + Send + 'static,
+    P: Pricing + Send + 'static,
+    R: RatioTest + Send + 'static,
+>(
     lp: &Lp,
     opts: &Options,
     basis: B,
     pricing: P,
     ratio: R,
 ) -> Solution {
-    run_dual_erased(lp, opts, basis, pricing, ratio, Serial)
+    run_dual(
+        lp,
+        opts,
+        Box::new(basis),
+        Box::new(pricing),
+        Box::new(ratio),
+        Box::new(Serial),
+    )
 }
 
 /// **visited-basis taboo — per-column hash.** Mixes a basic column index into a 64-bit value
@@ -1229,7 +1119,7 @@ fn column_hash(col: usize) -> u64 {
 ///   absolute drop of every `|z_j| ≤ feas_tol` erased exactly these terms — on a badly scaled model
 ///   whose ray comes through an ill-conditioned basis, hundreds of `z_j ∈ (1e-9, 1e-7)` on
 ///   one-sided columns were dropped and a bounded "interval" was manufactured (pilot87 →
-///   `Infeasible` after 3975 pivots under `dual_simplex.perturbation.bound_flip`; a feasible LP).
+///   `Infeasible` after 3975 pivots under `lp.simplex.method.dual.perturbation.bound_flip`; a feasible LP).
 /// - Every sum — `z = Aᵀy`, the two interval ends — is **compensated** (Neumaier), the f64
 ///   analogue of the compensated-arithmetic type HiGHS uses for the same `Aᵀy` product: the gap
 ///   test is absolute in
@@ -1579,9 +1469,9 @@ fn build_row_view(csc: &ColCsc, m: usize) -> RowView {
 /// counters, phase records, perturbation and cost-shift state, the node's bounds — is rebuilt
 /// fresh by [`Solver::build`], so a persisted solve is a stateless [`reopt::reoptimize`] minus
 /// exactly the rebuild and the cold factorize (the follow-on of the reopt contract).
-struct Persist<B> {
+struct Persist {
     parts: Parts,
-    basis_fact: B,
+    basis_fact: Box<dyn Basis + Send>,
 }
 
 /// The owned, factorization-independent half of [`Persist`].
@@ -1618,15 +1508,18 @@ struct Parts {
     /// The primal driver's exact steepest-edge weights (`PrimalSimplex::pse_weight`), carried
     /// across a handle's children; empty when the path is off.
     primal_pse_weight: Vec<f64>,
+    /// The dual pricer the previous solve called through its interface, kept so a warm re-solve
+    /// can continue with its state ([`DualPricer::resume`]); `None` for the loop's own pricers.
+    pricer: Option<Box<dyn DualPricer>>,
 }
 
 /// How a [`Solver`] starts: from nothing (the cold and stateless-warm paths) or from the parts a
 /// previous solve persisted.
-enum SolverSeed<B> {
-    Fresh(B),
+enum SolverSeed {
+    Fresh(Box<dyn Basis + Send>),
     /// Boxed: the parts are a page of pointers against a fresh seed's one factorization, and a
     /// seed is built once per warm solve, never per pivot.
-    Persisted(Box<Persist<B>>),
+    Persisted(Box<Persist>),
 }
 
 /// Per-column dual feasibility tolerances: `optimality_tol` scaled down on a column whose entries
@@ -1647,16 +1540,7 @@ fn dual_tolerances(csc: &ColCsc, n: usize, ntot: usize, opt: f64) -> Vec<f64> {
         .collect()
 }
 
-struct Solver<
-    'a,
-    B: Basis,
-    P: Pricing,
-    R: RatioTest,
-    O: SolveOrchestrator,
-    DP: DualPricer,
-    DR: DualRatioTest,
-    H: DualPhase1,
-> {
+struct Solver<'a> {
     /// The **shared per-pivot machinery** ([`SimplexCore`], Phase 4): the model in solver
     /// coordinates, the basis statement, the [`Basis`] (Seam F) / [`SolveOrchestrator`] (Seam O)
     /// seams the linear algebra runs through, the reusable FTRAN/BTRAN + pivot-row scratch, and the
@@ -1664,19 +1548,18 @@ struct Solver<
     /// state — and it is **shared**, not owned by a backend: a solve can hand off between drivers
     /// mid-flight (the bound-flip dual phase 1 finishes on a primal cleanup over the *same*
     /// basis), so there is exactly one basis statement and the two backends take turns on it.
-    core: SimplexCore<'a, B, O>,
+    core: SimplexCore<'a>,
 
     /// The **primal backend** ([`PrimalSimplex`], Phase 4): the primal driver's own
     /// entering/leaving rules and the per-pivot views they are handed. `PrimalSimplex<Devex,
     /// Standard>` is the shipped primal composition, named as a type.
-    primal: PrimalSimplex<P, R>,
+    primal: PrimalSimplex,
 
-    /// The **dual backend** ([`DualSimplex`], Phase 4): the dual driver's three pluggable
-    /// strategies and the state they maintain (steepest-edge weights and their schedule,
+    /// The **dual backend** ([`DualSimplex`], Phase 4): the dual seats' capabilities ([`DualCaps`])
+    /// and the state the dual driver maintains (steepest-edge weights and their schedule,
     /// positive-edge, perturbation, maintained reduced costs, the taboos, bound-flip phase-1
-    /// bookkeeping). `DualSimplex<DualSteepestEdge, DualBfrtRatio, BoundFlipPhase1>` is the shipped
-    /// carry composition, named as one type.
-    dual: DualSimplex<DP, DR, H>,
+    /// bookkeeping).
+    dual: DualSimplex,
 
     /// The progress reports' solver-side state ([`progress`]) — `None` unless
     /// [`Options::callbacks`] is not empty. Declared last: it is cold, and a solve without
@@ -1684,40 +1567,31 @@ struct Solver<
     progress: Option<progress::ProgressState>,
 }
 
-impl<
-    'a,
-    B: Basis,
-    P: Pricing,
-    R: RatioTest,
-    O: SolveOrchestrator,
-    DP: DualPricer,
-    DR: DualRatioTest,
-    H: DualPhase1,
-> Solver<'a, B, P, R, O, DP, DR, H>
-{
-    /// The seven ADR-0002 (Pluggable strategies) strategy choices **this** monomorphization runs with, as a type name
-    /// (Phase 5). Reported on [`Solution::composition`] so the answer names the composition
-    /// that produced it.
+impl<'a> Solver<'a> {
+    /// The seven per-pivot components **this** solve runs with, by name. Reported on
+    /// [`Solution::composition`] so the answer names the components that produced it.
     ///
-    /// It reads the type parameters directly, so it is the composition that *executed* — not a table
-    /// describing what should have executed. A mirrored table could drift from the erase boundary;
-    /// this cannot. Resolves at compile time to a `&'static str` constant, so it costs one pointer
-    /// store per solve and nothing per pivot.
-    fn composition() -> &'static str {
-        std::any::type_name::<(B, P, R, O, DP, DR, H)>()
+    /// It reads the solver's own components and the dual capabilities it was built with, so it
+    /// is the composition that *executed* — not a table describing what should have executed.
+    /// Built once per solve, never per pivot.
+    fn composition(&self) -> String {
+        let primal = [
+            self.core.basis_fact.name(),
+            self.primal.pricer.name(),
+            self.primal.ratio.name(),
+            self.core.orchestrator.name(),
+        ];
+        composition_name(primal, &self.dual.caps)
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn new(
         lp: &'a Lp,
         opts: &'a Options,
-        basis_fact: B,
-        pricer: P,
-        ratio: R,
-        orchestrator: O,
-        dual_pricer: DP,
-        dual_ratio: DR,
-        dual_phase1: H,
+        basis_fact: Box<dyn Basis + Send>,
+        pricer: Box<dyn Pricing + Send>,
+        ratio: Box<dyn RatioTest + Send>,
+        orchestrator: Box<dyn SolveOrchestrator + Send>,
+        dual: DualSeats,
     ) -> Self {
         Self::build(
             lp,
@@ -1726,9 +1600,7 @@ impl<
             pricer,
             ratio,
             orchestrator,
-            dual_pricer,
-            dual_ratio,
-            dual_phase1,
+            dual,
         )
     }
 
@@ -1736,27 +1608,37 @@ impl<
     /// factorization, the basis and the edge weights either built fresh or taken over from a
     /// previous solve's [`Persist`]. The node bounds, costs, counters and phase records are always
     /// fresh — a persisted solve differs from a fresh one only in what it did not have to rebuild.
-    #[allow(clippy::too_many_arguments)]
     fn build(
         lp: &'a Lp,
         opts: &'a Options,
-        seed: SolverSeed<B>,
-        mut pricer: P,
-        ratio: R,
-        orchestrator: O,
-        dual_pricer: DP,
-        dual_ratio: DR,
-        dual_phase1: H,
+        seed: SolverSeed,
+        mut pricer: Box<dyn Pricing + Send>,
+        ratio: Box<dyn RatioTest + Send>,
+        orchestrator: Box<dyn SolveOrchestrator + Send>,
+        dual: DualSeats,
     ) -> Self {
         let n = lp.num_cols();
         let m = lp.num_rows();
         let ntot = n + m;
-        let (mut basis_fact, kept): (B, Option<Parts>) = match seed {
+        let (mut basis_fact, mut kept): (Box<dyn Basis + Send>, Option<Parts>) = match seed {
             SolverSeed::Fresh(b) => (b, None),
             SolverSeed::Persisted(p) => {
                 let p = *p;
                 (p.basis_fact, Some(p.parts))
             }
+        };
+        // A warm re-solve continues with the previous solve's interface pricer when it is the one
+        // this solve selects; the warm entry then tells it whether the basis is the one it left.
+        let kept_pricer = kept.as_mut().and_then(|k| k.pricer.take());
+        let (dual_pricer, pricer_resume_pending) = match (dual.pricer, kept_pricer) {
+            (Some(new), Some(old)) if old.name() == new.name() => (Some(old), true),
+            (new, _) => (
+                new.map(|mut p| {
+                    p.start(m);
+                    p
+                }),
+                false,
+            ),
         };
         if let Some(k) = &kept {
             assert_eq!(
@@ -1811,20 +1693,16 @@ impl<
         // the dual driver and a weighted pricer are selected, so every other path (the primal default,
         // dual+Dantzig) carries no edge state and pays neither the storage nor the per-pivot upkeep.
         //
-        // Phase 2: the pricer identity is the type parameter `DP`, so the gate reads a
-        // monomorphized const rather than the runtime `edge_weight` enum (the CLI/bindings selector
-        // erases to `DP` at the `Solver::new` construction boundary). Same value in the same context, so
-        // the allocation decision — and thus every downstream `!dse_weight.is_empty()` dispatch — is
-        // byte-identical to the enum path it replaces.
-        //
-        // splits the const in two: `USES_EDGE_WEIGHTS` decides the *vector*, `USES_STEEPEST_EDGE`
-        // the DSE-only `τ` scratch. Devex sets the first and clears the second, and for the two
-        // pre-existing pricers both consts read exactly as the single one did.
-        let weights_enabled = opts.driver == Driver::Dual && DP::USES_EDGE_WEIGHTS;
-        let dse_enabled = opts.driver == Driver::Dual && DP::USES_STEEPEST_EDGE;
+        // The pricer's capabilities decide both: `edge_weights` the *vector*, `steepest_edge` the
+        // DSE-only `τ` scratch. Devex sets the first and clears the second.
+        let weights_enabled = opts.driver == Driver::Dual && dual.caps.edge_weights;
+        let dse_enabled = opts.driver == Driver::Dual && dual.caps.steepest_edge;
         // positive-edge is a dual leaving-row filter; meaningful only under the dual driver.
         // Allocating the `w` buffer only when armed keeps the base solve byte-for-byte unchanged.
-        let positive_edge_enabled = opts.driver == Driver::Dual && opts.dual.positive_edge.enabled;
+        // A pricer called through its interface owns the whole choice, so the positive-edge
+        // preference — a filter over the loop's own pricers' candidates — is not armed for it.
+        let positive_edge_enabled =
+            opts.driver == Driver::Dual && opts.dual.positive_edge.enabled && dual_pricer.is_none();
         // The maintained CHUZR sweep and the candidate set share one violation cache; either
         // arm turns the touch sites on. Resolved once so the hot sites test one bool.
         let chuzr_sweep_maintained =
@@ -2074,7 +1952,7 @@ impl<
                 singular_basis: false,
                 infeasible_point: false,
                 stopped_by: None,
-                crash_seated: 0, // set by construct_crash_start when primal_simplex.start_crash arms it
+                crash_seated: 0, // set by construct_crash_start when lp.simplex.method.primal.start_crash arms it
                 startup_no_repair: false, // armed only around a donated-basis startup factorize
                 crash_abandoned: false, // set if a singular crash basis is abandoned
                 warm_restart_abandoned: false, // set if a singular warm restore is abandoned
@@ -2121,9 +1999,23 @@ impl<
                         .dse
                         .sustain_min_rows
                         .unwrap_or(DSE_SUSTAIN_MIN_ROWS),
+                caps: dual.caps,
+                pricer_view: if dual_pricer.is_some() {
+                    vec![0.0; m]
+                } else {
+                    Vec::new()
+                },
+                pricer_tau: SparseVec::zeros(
+                    if dual_pricer.as_ref().is_some_and(|p| p.requests().tau) {
+                        m
+                    } else {
+                        0
+                    },
+                ),
+                pricer_rho_norm2: 0.0,
+                pricer_fallbacks: 0,
                 pricer: dual_pricer,
-                ratio: dual_ratio,
-                phase1: dual_phase1,
+                pricer_resume_pending,
                 dse_rechooses: 0,
                 dse_recomputes: 0,
                 dse_batched_recomputes: 0,
@@ -2625,10 +2517,7 @@ fn dual_consider_entering(
     bland: bool,
     j: usize,
     a: f64,
-    // `DR::SCREENS_FIXED` at every call site. Not a const generic only because an associated const
-    // cannot be used as one on stable (`generic_const_exprs`); every caller is monomorphized on
-    // `DR`, so this argument IS a compile-time constant there and the branch folds away — the carry
-    // pays nothing.
+    // the dual ratio test's `screens_fixed` capability, read once per ratio test by the caller.
     screen_fixed: bool,
     crossing_cap: bool,
     clamps: &mut u64,
@@ -2643,7 +2532,7 @@ fn dual_consider_entering(
     // movability screen — the same predicate as the BFRT collect closure, applied here so the
     // whole form is carried over rather than only the path the census measured. A fixed variable cannot
     // move, so no sign condition on its reduced cost holds it, and the ratio it would contribute is
-    // a wall that is not there. `SCREEN_FIXED` is a const generic: `false` compiles away.
+    // a wall that is not there. `screen_fixed` is fixed for the solve, so the branch is predicted.
     if screen_fixed && lo[j] == hi[j] {
         return;
     }
@@ -2735,6 +2624,8 @@ mod positive_edge_buffer_tests {
     //! of release entirely (zero production surface — the racing-solver instrumentation bar).
 
     use super::*;
+    use crate::dual_phase1::BoundFlipPhase1;
+    use crate::dual_ratio_test::DualBfrtRatio;
 
     /// A tiny dual-feasible-ish LP (2 rows, 3 structural cols) — enough that the dual-degenerate set `D`
     /// is non-empty after we pin reduced costs, so the refresh does real aggregation + FTRAN.
@@ -2761,18 +2652,7 @@ mod positive_edge_buffer_tests {
     /// Build an armed (dual + positive-edge) `Solver` with a factorized all-logical basis, and pin the
     /// structural reduced costs into the dual-degenerate band so `D` is non-empty (the refresh aggregates
     /// them). Returns a solver on which `positive_edge_refresh()` does real work.
-    fn armed_solver_at_refreshable_state(
-        lp: &Lp,
-    ) -> Solver<
-        '_,
-        SparseLu,
-        Devex,
-        Standard,
-        Serial,
-        DualSteepestEdge,
-        DualBfrtRatio,
-        BoundFlipPhase1,
-    > {
+    fn armed_solver_at_refreshable_state(lp: &Lp) -> Solver<'_> {
         let opts = Box::leak(Box::new(Options {
             driver: Driver::Dual,
             edge_weight: EdgeWeightMode::DualSteepestEdge,
@@ -2789,13 +2669,11 @@ mod positive_edge_buffer_tests {
         let mut s = Solver::new(
             lp,
             opts,
-            SparseLu::new(lp.num_rows()),
-            Devex::new(),
-            Standard,
-            Serial,
-            DualSteepestEdge,
-            DualBfrtRatio,
-            BoundFlipPhase1,
+            Box::new(SparseLu::new(lp.num_rows())),
+            Box::new(Devex::new()),
+            Box::new(Standard),
+            Box::new(Serial),
+            DualCaps::of::<DualBfrtRatio, BoundFlipPhase1>(NativePricer::SteepestEdge).into(),
         );
         // Factorize the all-logical B = −I (never singular) so the refresh's FTRAN is valid.
         s.refactorize_basis();
@@ -2951,6 +2829,8 @@ mod chuzr_sweep_taboo_tests {
     //! against the gather scan on the same state. `#[cfg(test)]` — zero production surface.
 
     use super::*;
+    use crate::dual_phase1::BoundFlipPhase1;
+    use crate::dual_ratio_test::DualBfrtRatio;
 
     /// min x0+x1+x2 s.t. x0+x1 ≥ 1, x1+x2 ≥ 2, x0+x2 ≥ 3, x ≥ 0. At the all-logical basis every
     /// row activity is 0, so all three rows are below their lower bounds by 1, 2 and 3 — three
@@ -2974,19 +2854,7 @@ mod chuzr_sweep_taboo_tests {
         }
     }
 
-    fn solver_at_the_all_logical_basis(
-        lp: &Lp,
-        sweep: ChuzrSweep,
-    ) -> Solver<
-        '_,
-        SparseLu,
-        Devex,
-        Standard,
-        Serial,
-        DualSteepestEdge,
-        DualBfrtRatio,
-        BoundFlipPhase1,
-    > {
+    fn solver_at_the_all_logical_basis(lp: &Lp, sweep: ChuzrSweep) -> Solver<'_> {
         let opts = Box::leak(Box::new(Options {
             driver: Driver::Dual,
             edge_weight: EdgeWeightMode::DualSteepestEdge,
@@ -2998,13 +2866,11 @@ mod chuzr_sweep_taboo_tests {
         let mut s = Solver::new(
             lp,
             opts,
-            SparseLu::new(lp.num_rows()),
-            Devex::new(),
-            Standard,
-            Serial,
-            DualSteepestEdge,
-            DualBfrtRatio,
-            BoundFlipPhase1,
+            Box::new(SparseLu::new(lp.num_rows())),
+            Box::new(Devex::new()),
+            Box::new(Standard),
+            Box::new(Serial),
+            DualCaps::of::<DualBfrtRatio, BoundFlipPhase1>(NativePricer::SteepestEdge).into(),
         );
         s.core.init_nonbasic_at_bounds();
         s.refactorize_basis();
@@ -3016,18 +2882,7 @@ mod chuzr_sweep_taboo_tests {
         s
     }
 
-    fn pick(
-        s: &mut Solver<
-            '_,
-            SparseLu,
-            Devex,
-            Standard,
-            Serial,
-            DualSteepestEdge,
-            DualBfrtRatio,
-            BoundFlipPhase1,
-        >,
-    ) -> (usize, NonbasicAt, u64, bool) {
+    fn pick(s: &mut Solver<'_>) -> (usize, NonbasicAt, u64, bool) {
         let (i, at, delta, pe) = s.dual_choose_leaving().expect("three rows are infeasible");
         (i, at, delta.to_bits(), pe)
     }
@@ -3111,6 +2966,8 @@ mod recompute_perturbation_tests {
     //! flag set, and the correction asked to repair. `#[cfg(test)]` — zero production surface.
 
     use super::*;
+    use crate::dual_phase1::BoundFlipPhase1;
+    use crate::dual_ratio_test::DualBfrtRatio;
 
     /// min x2 s.t. x0 + x1 ≤ 4, x1 + x2 ≤ 4, 0 ≤ x ≤ 1. Two zero-cost boxed columns (the
     /// dual-degenerate population), one costed column so the perturbation has a base to scale
@@ -3135,18 +2992,7 @@ mod recompute_perturbation_tests {
         }
     }
 
-    fn solver_at_the_all_logical_basis(
-        lp: &Lp,
-    ) -> Solver<
-        '_,
-        SparseLu,
-        Devex,
-        Standard,
-        Serial,
-        DualSteepestEdge,
-        DualBfrtRatio,
-        BoundFlipPhase1,
-    > {
+    fn solver_at_the_all_logical_basis(lp: &Lp) -> Solver<'_> {
         let opts = Box::leak(Box::new(Options {
             driver: Driver::Dual,
             edge_weight: EdgeWeightMode::DualSteepestEdge,
@@ -3156,13 +3002,11 @@ mod recompute_perturbation_tests {
         let mut s = Solver::new(
             lp,
             opts,
-            SparseLu::new(lp.num_rows()),
-            Devex::new(),
-            Standard,
-            Serial,
-            DualSteepestEdge,
-            DualBfrtRatio,
-            BoundFlipPhase1,
+            Box::new(SparseLu::new(lp.num_rows())),
+            Box::new(Devex::new()),
+            Box::new(Standard),
+            Box::new(Serial),
+            DualCaps::of::<DualBfrtRatio, BoundFlipPhase1>(NativePricer::SteepestEdge).into(),
         );
         s.core.init_nonbasic_at_bounds();
         s.refactorize_basis();
@@ -3174,18 +3018,7 @@ mod recompute_perturbation_tests {
 
     /// A hair past the sign on both zero-cost boxed columns — the overshoot the ratio test's tie
     /// groups leave, twice the optimality tolerance so the correction must act.
-    fn inject_wrong_signs(
-        s: &mut Solver<
-            '_,
-            SparseLu,
-            Devex,
-            Standard,
-            Serial,
-            DualSteepestEdge,
-            DualBfrtRatio,
-            BoundFlipPhase1,
-        >,
-    ) {
+    fn inject_wrong_signs(s: &mut Solver<'_>) {
         let opt = s.core.opts.optimality_tol;
         for k in [0, 1] {
             assert!(matches!(

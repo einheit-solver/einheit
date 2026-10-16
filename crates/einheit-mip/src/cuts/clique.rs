@@ -495,7 +495,8 @@ fn cuts_of(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use einheit_lp::{Lp, LpBuilder, VarType};
+    use einheit_lp::{Lp, VarType};
+    use einheit_model::LpBuilder;
 
     /// Five binaries: the triangle `a + b ≤ 1`, `b + c ≤ 1`, `a + c ≤ 1` over three rows,
     /// `3d − 4e ≥ −1` (`e = 1` forces `d = 1`: `e` conflicts with `d̄`), and `c + 2d ≤ 2.5`.

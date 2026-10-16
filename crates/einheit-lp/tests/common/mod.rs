@@ -20,8 +20,8 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use einheit_lp::model::Lp;
 use einheit_lp::solution::{Solution, Status};
+use einheit_model::Lp;
 
 /// Absolute tolerance for objective-vs-known-optimum comparisons (task spec).
 pub const OPT_TOL: f64 = 1e-6;
@@ -245,7 +245,7 @@ pub enum FeasBand {
 /// in the original variable space.
 ///
 /// Decoupled from *how* each arm is produced: the caller passes the two already-computed
-/// [`Solution`]s (the routing-flip consumer toggles a basis flag and runs `solve_with`; the
+/// [`Solution`]s (the routing-flip consumer toggles a basis flag and runs `solve_with_basis`; the
 /// presolve-rule consumer round-trips through `presolve → solve(reduced) → postsolve`), and
 /// this asserts only the observable outcome. Never asserts exact `==`, the iteration count,
 /// or a specific vertex (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.) — the lever legitimately changes all three).

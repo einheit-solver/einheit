@@ -14,7 +14,7 @@ The dual ratio test picks the **entering column** once the leaving row is fixed.
 
 ## The two approaches
 
-### `bound_flip` <B k="carry">true</B> · `dual_simplex.ratio_test.bound_flip = false`
+### `bound_flip` <B k="carry">true</B> · `lp.simplex.method.dual.ratio_test.bound_flip = false`
 
 The **bound-flipping (long-step) ratio test**. Instead of stopping at the first breakpoint, extend
 the dual step *through* the breakpoints of **boxed** nonbasic variables, flipping each to its
@@ -30,7 +30,7 @@ stats.bound_flips=1        # total bound flips taken
 stats.bound_flip_steps=1   # long-step pivots
 ```
 
-### `pivot_growth` <B k="off">None</B> · `dual_simplex.ratio_test.pivot_growth = F`
+### `pivot_growth` <B k="off">None</B> · `lp.simplex.method.dual.ratio_test.pivot_growth = F`
 
 A Harris-style relaxation. When `Some(τ)`, the ratio test runs a two-pass scheme: admit every
 breakpoint within a relative band `τ·(1 + t_min)` of the minimum, then enter the one with the
@@ -38,9 +38,9 @@ breakpoint within a relative band `τ·(1 + t_min)` of the minimum, then enter t
 stable pivots on degenerate rows.
 
 Disabled under Bland's rule and under the long step, so in practice you need
-`dual_simplex.ratio_test.bound_flip = false` for it to bite.
+`lp.simplex.method.dual.ratio_test.bound_flip = false` for it to bite.
 
-### `movability_screen` <B k="carry">true</B> · `dual_simplex.ratio_test.movability_screen = false`
+### `movability_screen` <B k="carry">true</B> · `lp.simplex.method.dual.ratio_test.movability_screen = false`
 
 Refuse a **fixed** nonbasic column candidacy in the ratio test: a column whose bounds are equal
 cannot move, so it can never be the entering variable. This is what selects the *screened* arm, so
@@ -49,7 +49,7 @@ the shipped composition reads `DualBfrtScreenedRatio` rather than `DualBfrtRatio
 Known cost, not yet removed: the test reads `lo`/`hi`, two indexed loads the candidate loop does
 not otherwise make, so an instance with no fixed nonbasics pays for it and gets nothing.
 
-### `small_pivot_rel` <B k="carry">Some(1e-9)</B> · `dual_simplex.ratio_test.small_pivot_rel = "off"`
+### `small_pivot_rel` <B k="carry">Some(1e-9)</B> · `lp.simplex.method.dual.ratio_test.small_pivot_rel = "off"`
 
 A relative floor under the chosen pivot. Every candidate below it is excluded in one retry pass,
 and the no-entering path's fresh refactorize plus the Farkas proof stand in for refinement, so a
@@ -58,14 +58,14 @@ spurious no-entering never declares.
 It is free where it never fires: the row's largest entry is scanned only when the chosen pivot is
 already below `1e-2`, so a healthy ratio test pays one compare.
 
-### `crossing_cap` <B k="off">false</B> · `dual_simplex.ratio_test.crossing_cap`
+### `crossing_cap` <B k="off">false</B> · `lp.simplex.method.dual.ratio_test.crossing_cap`
 
 Cap how far a candidate may cross its sign by what remains of the feasibility tolerance *after what
 it has already crossed*, rather than allowing a full tolerance on every pivot. On a massively tied
 dual the per-pivot allowance accumulates, outruns the cost perturbation, and hands the repair
 hundreds of boxed columns to flip per refactorize. <B k="path">path change</B>, same optimum.
 
-### `g1_absorb_skip` <B k="carry">true</B> · `dual_simplex.ratio_test.g1_absorb_skip = false`
+### `g1_absorb_skip` <B k="carry">true</B> · `lp.simplex.method.dual.ratio_test.g1_absorb_skip = false`
 
 Decide the first group's absorption stop before the heap is built, and skip the heapify and the
 walk when the prediction holds by a `1e-8` margin. **Byte-identical by construction** — debug
@@ -84,10 +84,10 @@ counters first to confirm numerics are actually the problem.
   <TabItem label="CLI">
     ```console
     # The comparison arm without the long step.
-    $ einheit lp model.mps --set dual_simplex.ratio_test.bound_flip=false --stats | grep bound_flip
+    $ einheit lp model.mps --set lp.simplex.method.dual.ratio_test.bound_flip=false --stats | grep bound_flip
 
     # Harris-style relaxed pivot selection (requires the line above).
-    $ einheit lp model.mps --set dual_simplex.ratio_test.bound_flip=false --set dual_simplex.ratio_test.pivot_growth=1e-2 --stats
+    $ einheit lp model.mps --set lp.simplex.method.dual.ratio_test.bound_flip=false --set lp.simplex.method.dual.ratio_test.pivot_growth=1e-2 --stats
     ```
   </TabItem>
   <TabItem label="Rust">

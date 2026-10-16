@@ -1,7 +1,8 @@
 """PuLP solver backend for Einheit.
 
 Exposes :class:`EinheitSolver`, a :class:`pulp.LpSolver` subclass, so a PuLP model can
-be solved by the native einheit LP solver:
+be solved by the native einheit solver — the simplex method for a linear program, branch and
+bound (a preview) for a model with integer or binary variables:
 
 .. code:: python
 
@@ -28,11 +29,16 @@ real MPS ``OBJSENSE`` section. PuLP's default writes the sense as a ``*SENSE:`` 
 which einheit's parser ignores — it would silently minimize a maximize model. The
 explicit ``OBJSENSE`` is what makes maximize models correct.
 
-**Scope / gaps:** einheit solves **linear programs** today — no integer or
-binary variables, no SOS/quadratic terms, and duals/reduced costs are not yet surfaced
-by the bindings. A model with integrality is **rejected** with a clear error rather than
-silently relaxed, matching the einheit.pyomo backend. Relax integrality (or drop the
-integer category) to solve the continuous relaxation with einheit.
+**Integer variables:** a model with ``Integer`` or ``Binary`` variables is written with its
+integrality markers and solved by branch and bound, which is a preview: the first such solve in
+a process issues :class:`einheit.PreviewWarning`. ``EinheitSolver(mip=False)`` solves the
+continuous relaxation instead. The solver's ``timeLimit``, ``gapRel``, ``maxNodes`` and
+``threads`` options set the search's time limit, relative gap, node limit and racers. A limit
+stop with an incumbent is reported as PuLP reports one, optimal status with an integer-feasible
+solution.
+
+**Scope / gaps:** no SOS or quadratic terms, and duals/reduced costs are not yet surfaced by the
+bindings.
 """
 
 from __future__ import annotations
@@ -75,15 +81,17 @@ from pulp import (  # noqa: E402
     LpStatusUnbounded,
 )
 from pulp.constants import (  # noqa: E402
+    LpContinuous,
     LpSolutionInfeasible,
+    LpSolutionIntegerFeasible,
     LpSolutionNoSolutionFound,
     LpSolutionOptimal,
 )
 
-# einheit's wire status -> PuLP (objective status, solution status). einheit reports LP
-# outcomes; the mapping is exact for the four it can return. PuLP draws no distinction
-# between "no solution because unbounded" and "...because the cap was hit", so both map
-# to the same not-solved / no-solution pair.
+# einheit's wire status -> PuLP (objective status, solution status), for an outcome with no
+# point to report or a proven one. PuLP draws no distinction between "no solution because
+# unbounded" and "...because the cap was hit", so both map to the same not-solved / no-solution
+# pair. A MIP limit stop that holds an incumbent is mapped by `_status` instead.
 _STATUS_MAP: dict[str, tuple[int, int]] = {
     "optimal": (LpStatusOptimal, LpSolutionOptimal),
     "infeasible": (LpStatusInfeasible, LpSolutionInfeasible),
@@ -92,12 +100,23 @@ _STATUS_MAP: dict[str, tuple[int, int]] = {
 }
 
 
-class EinheitSolver(LpSolver):
-    """PuLP solver backend that solves a model with the einheit LP solver.
+def _status(sol: einheit.Solution) -> tuple[int, int]:
+    """PuLP's (objective status, solution status) for ``sol``.
 
-    Use like any other PuLP solver: ``prob.solve(EinheitSolver())``. LP only — a model
-    with integer/binary variables is rejected (documents the gap); relax
-    integrality to solve the continuous relaxation.
+    A MIP stopped by a limit with a verified incumbent is what PuLP's own MIP solvers report as
+    optimal status with an integer-feasible solution; without one it is not solved.
+    """
+    if sol.nodes is not None and sol.status not in _STATUS_MAP and sol.x:
+        return (LpStatusOptimal, LpSolutionIntegerFeasible)
+    return _STATUS_MAP.get(sol.status, (LpStatusNotSolved, LpSolutionNoSolutionFound))
+
+
+class EinheitSolver(LpSolver):
+    """PuLP solver backend that solves a model with einheit.
+
+    Use like any other PuLP solver: ``prob.solve(EinheitSolver())``. A model with
+    integer/binary variables is solved by branch and bound; ``EinheitSolver(mip=False)``
+    solves its continuous relaxation.
     """
 
     name = "EinheitSolver"
@@ -109,45 +128,40 @@ class EinheitSolver(LpSolver):
     def actualSolve(self, lp: LpProblem) -> int:
         """Solve ``lp`` in place: set its status and variable values, return the status.
 
-        Writes ``lp`` to a temporary MPS file (with an explicit ``OBJSENSE`` section),
-        hands it to einheit, then assigns the primal solution back onto ``lp``'s
-        variables by name. Mirrors what PuLP's bundled solvers do in ``actualSolve``.
+        Writes ``lp`` to a temporary MPS file (with an explicit ``OBJSENSE`` section and,
+        for a MIP, its integrality markers), hands it to einheit, then assigns the primal
+        solution back onto ``lp``'s variables by name. Mirrors what PuLP's bundled solvers do
+        in ``actualSolve``.
         """
-        self._reject_unsupported(lp)
+        integer = self.mip and any(v.cat != LpContinuous for v in lp.variables())
 
         with tempfile.TemporaryDirectory(prefix="einheit-pulp-") as tmpdir:
             mps_path = os.path.join(tmpdir, "model.mps")
             # with_objsense=True -> a real MPS OBJSENSE section (not a *SENSE: comment),
-            # so einheit honours maximize. mip=0 writes the continuous relaxation; we have
-            # already rejected integrality above, so this only affects bound formatting.
-            lp.writeMPS(mps_path, mip=0, with_objsense=True)
+            # so einheit honours maximize. mip=1 writes the integrality markers; mip=0 the
+            # continuous relaxation.
+            lp.writeMPS(mps_path, mip=int(integer), with_objsense=True)
             with open(mps_path) as fh:
                 model = einheit.parse_mps(fh.read())
 
-        sol = einheit.solve(model)
+        if integer:
+            sol = einheit.solve(
+                model,
+                time_limit=self.timeLimit,
+                mip_gap=self.optionsDict.get("gapRel"),
+                node_limit=self.optionsDict.get("maxNodes"),
+                racers=self.optionsDict.get("threads"),
+            )
+        else:
+            sol = einheit.solve(model, relax=model.has_integer_vars)
 
-        obj_status, sol_status = _STATUS_MAP.get(
-            sol.status, (LpStatusNotSolved, LpSolutionNoSolutionFound)
-        )
+        obj_status, sol_status = _status(sol)
         lp.assignStatus(obj_status, sol_status)
 
-        if sol.is_optimal:
+        if sol.is_optimal or (sol.nodes is not None and sol.x):
             self._assign_primals(lp, model, sol)
 
         return obj_status
-
-    @staticmethod
-    def _reject_unsupported(lp: LpProblem) -> None:
-        """Raise if the model has integer/binary variables — einheit is LP-only."""
-        from pulp.constants import LpContinuous
-
-        for var in lp.variables():
-            if var.cat != LpContinuous:
-                raise ValueError(
-                    "einheit solves linear programs only: variable "
-                    f"{var.name!r} is {var.cat}. Relax integrality (cat='Continuous') "
-                    "to solve the continuous relaxation with einheit."
-                )
 
     @staticmethod
     def _assign_primals(lp: LpProblem, model: einheit.Lp, sol: einheit.Solution) -> None:

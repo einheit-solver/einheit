@@ -14,10 +14,10 @@
 //! non-vacuity guard so the scaled arm can never silently degrade to the unscaled one. Correctness
 //! only, never the pivot path (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)); Scaling — multiplies each row and column of the constraint matrix by a positive factor before solving, to improve numerical conditioning., Numerical stability — MIP solving is done in floating point, so "exact" really means "exact within tolerances"; getting the tolerances and the arithmetic order right is what keeps that honest..
 
-use einheit_lp::model::{Lp, Sense};
 use einheit_lp::scaling::{GeometricMean, Scaler};
 use einheit_lp::simplex::{Options, solve, solve_with_scaler};
 use einheit_lp::solution::Status;
+use einheit_model::{Lp, Sense};
 
 const INF: f64 = f64::INFINITY;
 

@@ -1,36 +1,69 @@
 //! The registry: every plugin's items by kind and qualified name.
 
-use super::backend::{LpBackend, SimplexBackend, SolveCtx, Solved};
+use super::abi::{self, RawItem, RawPlugin};
+use super::builtin::BUILTIN;
 use super::config::{PluginConfig, SettingSpec};
-use super::name::{Kind, RegistryError, check};
-use einheit_lp::simplex::SeatFns;
-use einheit_lp::{Callbacks, Controller, Lp, Observer, Options, SolveInfo};
-use std::any::{Any, TypeId, type_name};
+use super::name::{Kind, RegistryError, intern};
+use einheit_lp::{Callbacks, Lp, Options, Solution, SolveInfo};
+use einheit_plugin_abi::{
+    EH_KIND_CONTROLLER, EH_KIND_DUAL_PRICER, EH_KIND_LP_BACKEND, EH_KIND_OBSERVER,
+};
+use einheit_plugin_sdk::Entry;
 use std::collections::BTreeMap;
+use std::ffi::c_void;
 use std::fmt;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// A crate's contribution to einheit: a name, a version, and the items it registers.
-pub trait Plugin {
-    /// The plugin's name, by convention its crate's name. Every item it registers is named
-    /// `<name>.<item>`. Lower-case letters, digits, `-` and `_`, starting with a letter.
-    fn name(&self) -> &'static str;
+use crate::discover::{self, Installed, Project};
 
-    /// The plugin's version, reported beside every solve it takes part in; usually
-    /// `env!("CARGO_PKG_VERSION")`.
-    fn version(&self) -> &'static str;
+/// The environment variable listing plugin libraries, or directories of them, separated as the
+/// platform separates `PATH`.
+pub const PLUGIN_PATH_VAR: &str = "EINHEIT_PLUGIN_PATH";
 
-    /// Register the plugin's items.
-    fn register(&self, registrar: &mut Registrar<'_>);
+/// The paths [`PLUGIN_PATH_VAR`] lists, empty entries left out.
+#[must_use]
+pub fn plugin_path_var() -> Vec<PathBuf> {
+    std::env::var_os(PLUGIN_PATH_VAR)
+        .map(|v| {
+            std::env::split_paths(&v)
+                .filter(|p| !p.as_os_str().is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The plugin libraries under `path`: the file itself, or every file in the directory whose name
+/// ends in the platform's library suffix (`.so`, `.dylib`, `.dll`), in name order. A directory
+/// that cannot be read holds none.
+#[must_use]
+pub fn libraries(path: &Path) -> Vec<PathBuf> {
+    if !path.is_dir() {
+        return vec![path.to_path_buf()];
+    }
+    let mut found: Vec<PathBuf> = std::fs::read_dir(path)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.ends_with(std::env::consts::DLL_SUFFIX))
+        })
+        .collect();
+    found.sort();
+    found
 }
 
 /// A plugin's name and version.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginInfo {
     /// The plugin's name.
-    pub name: &'static str,
+    pub name: String,
     /// The plugin's version.
-    pub version: &'static str,
+    pub version: String,
 }
 
 impl fmt::Display for PluginInfo {
@@ -39,31 +72,40 @@ impl fmt::Display for PluginInfo {
     }
 }
 
-type BackendFactory = Arc<dyn Fn(&PluginConfig) -> Box<dyn LpBackend> + Send + Sync>;
-
-/// A registered backend: how to build it, and which einheit settings tables it reads.
-#[derive(Clone)]
-struct BackendEntry {
-    factory: BackendFactory,
-    reads: &'static [&'static str],
+/// A solve run through the registry: the solution, and which backend and plugin produced it.
+#[derive(Debug, Clone)]
+pub struct Solved {
+    /// The backend's solution.
+    pub solution: Solution,
+    /// The backend's qualified name, e.g. `acme.fast`, or `simplex` for the built-in simplex.
+    pub backend: String,
+    /// The backend's plugin as `name@version`.
+    pub plugin: String,
 }
-type ObserverFactory = Arc<dyn Fn(&PluginConfig) -> Arc<dyn Observer> + Send + Sync>;
-type ControllerFactory = Arc<dyn Fn(&PluginConfig) -> Arc<dyn Controller> + Send + Sync>;
 
-/// One registered item: its plugin and how to build it.
+/// One registered item: its plugin and the item.
 #[derive(Clone)]
-struct Entry<T> {
-    plugin: &'static str,
+struct Registered<T> {
+    plugin: String,
     value: T,
+}
+
+/// An item's qualified name: `<plugin>.<item>`, or the bare item name for einheit's own parts.
+fn qualified(plugin: &str, item: &str) -> String {
+    if plugin == BUILTIN {
+        item.to_owned()
+    } else {
+        format!("{plugin}.{item}")
+    }
 }
 
 /// Every item of one kind, by qualified name.
 struct Items<T> {
     kind: Kind,
-    by_name: BTreeMap<String, Entry<T>>,
+    by_name: BTreeMap<String, Registered<T>>,
 }
 
-impl<T: Clone> Items<T> {
+impl<T> Items<T> {
     fn new(kind: Kind) -> Self {
         Self {
             kind,
@@ -71,28 +113,15 @@ impl<T: Clone> Items<T> {
         }
     }
 
-    fn insert(&mut self, plugin: &'static str, item: &str, value: T) -> Result<(), RegistryError> {
-        check(item)?;
-        let name = format!("{plugin}.{item}");
-        if self.by_name.contains_key(&name) {
-            return Err(RegistryError::DuplicateItem {
-                kind: self.kind,
-                name,
-            });
-        }
-        self.by_name.insert(name, Entry { plugin, value });
-        Ok(())
-    }
-
-    /// Resolve `name`: a qualified name exactly, or a bare item name when exactly one plugin has
-    /// it. Returns the qualified name and the entry.
-    fn resolve(&self, name: &str) -> Result<(&str, &Entry<T>), RegistryError> {
+    /// Resolve `name`: a qualified name or one of einheit's own (unqualified) names exactly, or
+    /// a bare item name when exactly one plugin has it. Returns the qualified name and the entry.
+    fn resolve(&self, name: &str) -> Result<(&str, &Registered<T>), RegistryError> {
         if let Some((qualified, entry)) = self.by_name.get_key_value(name) {
             return Ok((qualified, entry));
         }
         if !name.contains('.') {
             let suffix = format!(".{name}");
-            let matches: Vec<(&String, &Entry<T>)> = self
+            let matches: Vec<(&String, &Registered<T>)> = self
                 .by_name
                 .iter()
                 .filter(|(q, _)| q.ends_with(&suffix))
@@ -118,51 +147,90 @@ impl<T: Clone> Items<T> {
 }
 
 /// Every plugin's items. Start from [`Registry::builtin`] (einheit's own parts) and add plugins
-/// with [`with`](Self::with). Nothing registered runs until a caller selects it by name.
+/// with [`load`](Self::load) (a plugin library) or [`add`](Self::add) (a plugin compiled into
+/// this program). Nothing added runs until a caller selects it by name.
+///
+/// einheit's own parts and every plugin enter the same way: through the plugin C ABI's function
+/// tables, so a loaded plugin can do everything a built-in part can.
 pub struct Registry {
     plugins: Vec<PluginInfo>,
-    configs: BTreeMap<&'static str, PluginConfig>,
-    /// The settings each plugin declares, in declaration order.
-    specs: BTreeMap<&'static str, Vec<SettingSpec>>,
-    backends: Items<BackendEntry>,
-    observers: Items<ObserverFactory>,
-    controllers: Items<ControllerFactory>,
-    seats: Items<SeatFns>,
-    /// Items of kinds other crates define, by (kind type, qualified name). Each value is an
-    /// `Arc<T>` for the kind's type `T`.
-    extensions: BTreeMap<(TypeId, String), Entry<Arc<dyn Any + Send + Sync>>>,
-    extension_kinds: BTreeMap<TypeId, &'static str>,
+    configs: BTreeMap<String, PluginConfig>,
+    /// The settings each item declares, by qualified item name, in declaration order.
+    specs: BTreeMap<String, Vec<SettingSpec>>,
+    backends: Items<Arc<RawItem>>,
+    observers: Items<Arc<RawItem>>,
+    controllers: Items<Arc<RawItem>>,
+    pricers: Items<Arc<RawItem>>,
+    /// Items of kinds this crate does not call, by kind: another crate of the program calls them
+    /// through [`foreign`](Registry::foreign), and a listing shows them.
+    foreign: BTreeMap<&'static str, Items<Arc<RawItem>>>,
+    /// The plugins of linked plugin crates, as `(name, version)`: adding one of them again is a
+    /// no-op rather than a duplicate.
+    linked: Vec<(String, String)>,
+    /// Installed plugins offered by [`offer`](Registry::offer) and not loaded yet.
+    offered: Vec<Installed>,
+    /// The library each loaded plugin came from, by plugin name.
+    sources: BTreeMap<String, PathBuf>,
+    /// What loading offered plugins left out, for the caller to show.
+    warnings: Vec<String>,
 }
 
-/// The name einheit's own parts register under.
-const BUILTIN: &str = "einheit";
+/// An item of a kind this crate does not call, for the crate that defines the kind
+/// ([`Registry::foreign`]): its function table, its data and the settings it is created with.
+/// The defining crate reads the table as its kind's definition lays it out.
+#[derive(Clone)]
+pub struct ForeignItem {
+    pub(crate) name: String,
+    plugin: PluginInfo,
+    pub(crate) item: Arc<RawItem>,
+    pub(crate) config: PluginConfig,
+}
 
-/// The built-in simplex's name.
-const BUILTIN_SIMPLEX: &str = "einheit.simplex";
-
-/// The built-in simplex reads every einheit setting.
-const SIMPLEX_READS: &[&str] = &["*"];
-
-/// einheit's own parts, registered like any plugin's.
-struct Builtin;
-
-impl Plugin for Builtin {
-    fn name(&self) -> &'static str {
-        BUILTIN
+impl ForeignItem {
+    /// The item's qualified name: `<plugin>.<item>`, or the bare item name for einheit's own.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        &self.name
     }
 
-    fn version(&self) -> &'static str {
-        crate::VERSION
+    /// The item's plugin.
+    #[must_use]
+    pub fn plugin(&self) -> &PluginInfo {
+        &self.plugin
     }
 
-    fn register(&self, r: &mut Registrar<'_>) {
-        r.lp_backend_reading(SIMPLEX_READS, "simplex", |_config| {
-            Box::new(SimplexBackend::new())
-        });
-        #[cfg(feature = "tracing")]
-        r.observer("tracing", |_config| {
-            Arc::new(super::tracing_observer::TracingObserver)
-        });
+    /// Whether the item is one of einheit's own parts.
+    #[must_use]
+    pub fn builtin(&self) -> bool {
+        self.plugin.name == BUILTIN
+    }
+
+    /// The item's kind.
+    #[must_use]
+    pub fn kind(&self) -> &str {
+        &self.item.kind
+    }
+
+    /// The item's function table, as its plugin gave it: valid for the rest of the process.
+    #[must_use]
+    pub fn table(&self) -> *const c_void {
+        self.item.table()
+    }
+
+    /// The item's settings: the declared defaults with the run's values applied.
+    #[must_use]
+    pub fn config(&self) -> &PluginConfig {
+        &self.config
+    }
+}
+
+impl fmt::Debug for ForeignItem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ForeignItem")
+            .field("name", &self.name)
+            .field("plugin", &self.plugin.to_string())
+            .field("kind", &self.item.kind)
+            .finish_non_exhaustive()
     }
 }
 
@@ -177,117 +245,499 @@ impl Registry {
             backends: Items::new(Kind::Backend),
             observers: Items::new(Kind::Observer),
             controllers: Items::new(Kind::Controller),
-            seats: Items::new(Kind::Seat),
-            extensions: BTreeMap::new(),
-            extension_kinds: BTreeMap::new(),
+            pricers: Items::new(Kind::DualPricer),
+            foreign: BTreeMap::new(),
+            linked: Vec::new(),
+            offered: Vec::new(),
+            sources: BTreeMap::new(),
+            warnings: Vec::new(),
         }
     }
 
     /// A registry holding einheit's own parts, as the plugin `einheit`: the backend
-    /// `einheit.simplex`.
+    /// `simplex`, and with the `tracing` feature the observer `tracing`.
     #[must_use]
+    ///
+    /// It also holds the plugin of every plugin crate linked into this program
+    /// ([`einheit_plugin_sdk::linked`]): a dependency that exports its plugin with
+    /// `export_plugin!` and that the program's code names (`use my_plugin as _;` is enough). One
+    /// that the registry refuses is left out and named in [`warnings`](Self::warnings).
     pub fn builtin() -> Self {
-        Self::empty()
-            .with(Builtin)
-            .expect("einheit's own parts register cleanly")
+        let mut registry = Self::empty()
+            .with(super::builtin::entry())
+            .expect("einheit's own parts register cleanly");
+        for entry in einheit_plugin_sdk::linked() {
+            match abi::read_entry(entry, "a linked plugin crate").and_then(|raw| {
+                let key = (raw.name.clone(), raw.version.clone());
+                registry.insert(raw).map(|_| key)
+            }) {
+                Ok(key) => registry.linked.push(key),
+                Err(e) => registry
+                    .warnings
+                    .push(format!("a linked plugin crate is left out: {e}")),
+            }
+        }
+        registry
     }
 
-    /// This registry plus `plugin`'s items. Refused, with the registry unchanged, when the
-    /// plugin's name is invalid or taken, or when it registers an invalid or duplicate item.
-    pub fn with(mut self, plugin: impl Plugin) -> Result<Self, RegistryError> {
-        self.add(&plugin)?;
+    /// This registry plus the plugin `entry` describes. Refused, with the registry unchanged, as
+    /// [`add`](Self::add) refuses.
+    pub fn with(mut self, entry: Entry) -> Result<Self, RegistryError> {
+        self.add(entry)?;
         Ok(self)
     }
 
-    /// Add `plugin`'s items. Refused, with nothing added, when the plugin's name is invalid or
-    /// taken, or when it registers an invalid or duplicate item.
-    pub fn add(&mut self, plugin: &dyn Plugin) -> Result<(), RegistryError> {
-        let name = plugin.name();
-        check(name)?;
-        if self.plugins.iter().any(|p| p.name == name) {
-            return Err(RegistryError::DuplicatePlugin {
-                plugin: name.to_owned(),
+    /// Add the plugin `entry` describes: a plugin compiled into this program
+    /// ([`einheit_plugin_sdk::plugin_entry!`]). Refused, with nothing added, when the plugin
+    /// breaks the plugin ABI, its name is taken, or it has an invalid or duplicate item.
+    ///
+    /// Adding a plugin the registry already holds because its crate is linked into this program
+    /// ([`builtin`](Self::builtin)) returns it and changes nothing.
+    pub fn add(&mut self, entry: Entry) -> Result<PluginInfo, RegistryError> {
+        let raw = abi::read_entry(entry, "a plugin compiled into this program")?;
+        if self
+            .linked
+            .iter()
+            .any(|(name, version)| *name == raw.name && *version == raw.version)
+        {
+            return Ok(PluginInfo {
+                name: raw.name,
+                version: raw.version,
             });
         }
-        // Register into a scratch registry first, so a refused plugin leaves nothing behind.
-        let mut scratch = Registry::empty();
-        let mut registrar = Registrar {
-            plugin: name,
-            registry: &mut scratch,
-            error: None,
-        };
-        plugin.register(&mut registrar);
-        if let Some(error) = registrar.error {
-            return Err(error);
-        }
-        for (k, v) in scratch.backends.by_name {
-            self.backends.by_name.insert(k, v);
-        }
-        for (k, v) in scratch.observers.by_name {
-            self.observers.by_name.insert(k, v);
-        }
-        for (k, v) in scratch.controllers.by_name {
-            self.controllers.by_name.insert(k, v);
-        }
-        for (k, v) in scratch.seats.by_name {
-            self.seats.by_name.insert(k, v);
-        }
-        self.extensions.extend(scratch.extensions);
-        self.extension_kinds.extend(scratch.extension_kinds);
-        if let Some(specs) = scratch.specs.remove(name) {
-            let mut defaults = PluginConfig::new();
-            for spec in &specs {
-                defaults.set(spec.key, spec.default.clone());
+        self.insert(raw)
+    }
+
+    /// Add `plugin`, built by this program at run time: its items may capture data, as an item
+    /// of a [`plugin_entry!`](einheit_plugin_sdk::plugin_entry) cannot. Refused, with nothing
+    /// added, as [`add`](Self::add) refuses.
+    pub fn add_plugin(
+        &mut self,
+        plugin: einheit_plugin_sdk::Plugin,
+    ) -> Result<PluginInfo, RegistryError> {
+        let raw = abi::read_built(plugin)?;
+        self.insert(raw)
+    }
+
+    /// Load the plugin library at `path` and add its plugin. The library stays loaded for the
+    /// rest of the process. Refused, with nothing added, as [`add`](Self::add) refuses, or when
+    /// the library cannot be loaded or has no `einheit_plugin_entry`.
+    ///
+    /// Loading a library runs its code: load only plugins you trust.
+    pub fn load(&mut self, path: impl AsRef<Path>) -> Result<PluginInfo, RegistryError> {
+        let path = path.as_ref();
+        let raw = abi::load(path)?;
+        let info = self.insert(raw)?;
+        self.sources.insert(info.name.clone(), path.to_path_buf());
+        // A plugin loaded by path is no longer one to load from the folder.
+        self.offered
+            .retain(|p| p.name.as_deref() != Some(info.name.as_str()));
+        Ok(info)
+    }
+
+    /// einheit's own parts, the plugins installed in the user plugin folder
+    /// ([`discover::plugin_dir`]) and the libraries `EINHEIT_PLUGIN_PATH` lists, every one of them
+    /// loaded. A library the folder holds that cannot be loaded is left out and named in
+    /// [`warnings`](Self::warnings); one the variable names refuses the registry. A program that
+    /// wants only what it links and names starts from [`builtin`](Self::builtin) instead.
+    ///
+    /// Loading a library runs its code: install only plugins you trust.
+    ///
+    /// # Errors
+    /// When a library `EINHEIT_PLUGIN_PATH` names cannot be loaded.
+    pub fn discover() -> Result<Self, RegistryError> {
+        let mut registry = Self::builtin();
+        for path in plugin_path_var() {
+            for library in libraries(&path) {
+                registry.load(&library)?;
             }
-            self.configs.insert(name, defaults);
-            self.specs.insert(name, specs);
         }
-        self.plugins.push(PluginInfo {
-            name,
-            version: plugin.version(),
-        });
+        if let Some(dir) = discover::plugin_dir() {
+            registry.offer_folder(&dir);
+        }
+        registry.load_offered();
+        Ok(registry)
+    }
+
+    /// Offer every plugin installed in the folder `dir` ([`discover::installed`]); what the folder
+    /// holds but cannot offer goes to [`warnings`](Self::warnings).
+    pub fn offer_folder(&mut self, dir: &Path) {
+        let (found, warnings) = discover::installed(dir);
+        self.warnings.extend(warnings);
+        for plugin in found {
+            self.offer(plugin);
+        }
+    }
+
+    /// Offer an installed plugin without loading it: [`load_for`](Self::load_for) loads it when a
+    /// name selects it, [`load_offered`](Self::load_offered) when a listing needs every plugin. A
+    /// plugin already loaded, or already offered, under the same name keeps its place: a library
+    /// named by path wins over the folder.
+    pub fn offer(&mut self, plugin: Installed) {
+        if let Some(name) = &plugin.name
+            && (self.plugins.iter().any(|p| &p.name == name)
+                || self.offered.iter().any(|p| p.name.as_ref() == Some(name)))
+        {
+            return;
+        }
+        self.offered.push(plugin);
+    }
+
+    /// The installed plugins offered and not loaded yet.
+    pub fn offered(&self) -> impl Iterator<Item = &Installed> {
+        self.offered.iter()
+    }
+
+    /// Leave the offered plugins named in `plugins` out: they are never loaded from the folder.
+    pub fn withdraw(&mut self, plugins: &[String]) {
+        self.offered
+            .retain(|p| p.name.as_ref().is_none_or(|n| !plugins.contains(n)));
+    }
+
+    /// Load the offered plugins that the item names `names` could select: for `<plugin>.<item>`,
+    /// the plugin of that name; for a bare name that is not one of einheit's own, every offered
+    /// plugin, since any may have it. Libraries copied into the folder without a directory of
+    /// their own are loaded whenever a name needs a plugin, since their names are not known.
+    ///
+    /// # Errors
+    /// When the plugin a qualified name selects cannot be loaded. Other offered plugins that fail
+    /// are left out and named in [`warnings`](Self::warnings).
+    pub fn load_for<'n>(
+        &mut self,
+        names: impl IntoIterator<Item = &'n str>,
+    ) -> Result<(), RegistryError> {
+        let mut wanted: Vec<&str> = Vec::new();
+        let mut all = false;
+        for name in names {
+            match name.split_once('.') {
+                Some((plugin, _)) => {
+                    if !self.plugins.iter().any(|p| p.name == plugin) {
+                        wanted.push(plugin);
+                    }
+                }
+                None => all |= !self.specs.contains_key(name),
+            }
+        }
+        if all {
+            self.load_offered();
+            return Ok(());
+        }
+        for plugin in wanted {
+            if let Some(i) = self
+                .offered
+                .iter()
+                .position(|p| p.name.as_deref() == Some(plugin))
+            {
+                let offered = self.offered.remove(i);
+                self.load_installed(&offered)?;
+            } else if self.offered.iter().any(|p| p.name.is_none()) {
+                let loose: Vec<Installed> = self
+                    .offered
+                    .iter()
+                    .filter(|p| p.name.is_none())
+                    .cloned()
+                    .collect();
+                self.offered.retain(|p| p.name.is_some());
+                for p in loose {
+                    if let Err(e) = self.load_installed(&p) {
+                        self.warnings.push(e.to_string());
+                    }
+                }
+            }
+        }
         Ok(())
     }
 
-    /// Set the settings `plugin`'s item factories read. Replaces any earlier settings, the
-    /// declared defaults included.
-    pub fn configure(&mut self, plugin: &'static str, config: PluginConfig) {
-        self.configs.insert(plugin, config);
+    /// Load every offered plugin. One that cannot be loaded is left out and named in
+    /// [`warnings`](Self::warnings).
+    pub fn load_offered(&mut self) {
+        for plugin in std::mem::take(&mut self.offered) {
+            if let Err(e) = self.load_installed(&plugin) {
+                self.warnings.push(e.to_string());
+            }
+        }
     }
 
-    /// The settings `plugin` declares, in declaration order; empty for an unknown plugin.
+    /// Load an installed plugin's library, warning when it changed since it was installed, and
+    /// refusing it when it is not the plugin its directory names.
+    fn load_installed(&mut self, plugin: &Installed) -> Result<(), RegistryError> {
+        if let Some(want) = plugin.manifest.as_ref().and_then(|m| m.sha256.as_deref())
+            && discover::sha256(&plugin.library).is_ok_and(|have| have != want)
+        {
+            self.warnings.push(format!(
+                "the plugin library `{}` changed after it was installed",
+                plugin.library.display()
+            ));
+        }
+        let raw = abi::load(&plugin.library)?;
+        if let Some(name) = &plugin.name
+            && &raw.name != name
+        {
+            return Err(RegistryError::InvalidPlugin {
+                plugin: name.clone(),
+                reason: format!(
+                    "the library `{}` is the plugin `{}`, and its directory names `{name}`",
+                    plugin.library.display(),
+                    raw.name
+                ),
+            });
+        }
+        let info = self.insert(raw)?;
+        self.sources.insert(info.name, plugin.library.clone());
+        Ok(())
+    }
+
+    /// Check the plugins `project` requires: each must be loaded or offered, at a version its
+    /// requirement accepts. An offered plugin without a manifest is loaded to read its version.
+    ///
+    /// # Errors
+    /// Naming the first plugin missing or at another version, and the command that installs it.
+    pub fn check_required(&mut self, project: &Project) -> Result<(), String> {
+        let file = project.path.display();
+        for req in &project.require {
+            let mut version = self
+                .plugins
+                .iter()
+                .find(|p| p.name == req.plugin)
+                .map(|p| p.version.clone());
+            if version.is_none()
+                && let Some(i) = self
+                    .offered
+                    .iter()
+                    .position(|p| p.name.as_ref() == Some(&req.plugin))
+            {
+                version = match self.offered[i].version() {
+                    Some(v) => Some(v.to_owned()),
+                    None => {
+                        let offered = self.offered.remove(i);
+                        self.load_installed(&offered).map_err(|e| e.to_string())?;
+                        self.plugins
+                            .iter()
+                            .find(|p| p.name == req.plugin)
+                            .map(|p| p.version.clone())
+                    }
+                };
+            }
+            let wants = req
+                .version
+                .as_ref()
+                .map(|v| format!(" {v}"))
+                .unwrap_or_default();
+            match version {
+                None => {
+                    return Err(format!(
+                        "`{file}` requires the plugin `{}`{wants}, which is not installed; run \
+                         `cargo einheit sync` to install it",
+                        req.plugin
+                    ));
+                }
+                Some(v) if !req.accepts(&v) => {
+                    return Err(format!(
+                        "`{file}` requires the plugin `{}`{wants}, and the installed one is {v}; \
+                         run `cargo einheit sync` to install the version it requires",
+                        req.plugin
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// What offering and loading installed plugins left out, oldest first; taking them empties
+    /// the list.
+    pub fn take_warnings(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.warnings)
+    }
+
+    /// What offering and loading installed plugins left out, oldest first.
     #[must_use]
-    pub fn settings(&self, plugin: &str) -> &[SettingSpec] {
-        self.specs.get(plugin).map_or(&[], Vec::as_slice)
+    pub fn warnings(&self) -> &[String] {
+        &self.warnings
     }
 
-    /// Set `plugin`'s settings from text values, as a settings file or `--set` gives them: each
-    /// key must be one the plugin declares, and each value must parse as the setting's kind. A
-    /// setting not given keeps its default. Refused, with nothing changed, on the first key or
-    /// value that fails; the message names it.
+    /// The library the plugin `plugin` was loaded from; `None` for einheit's own parts and a
+    /// plugin compiled into this program.
+    #[must_use]
+    pub fn source(&self, plugin: &str) -> Option<&Path> {
+        self.sources.get(plugin).map(PathBuf::as_path)
+    }
+
+    /// Add the parts `entry` describes to einheit's own: a crate of this program that holds more
+    /// of einheit's parts registers them here, under the plugin `einheit`, so they are named
+    /// without a plugin as the built-in simplex is. Refused, with nothing added, as
+    /// [`add`](Self::add) refuses, when the entry's plugin is not named `einheit`, or when one of
+    /// its items is named like one already registered.
+    pub fn extend_builtin(&mut self, entry: Entry) -> Result<(), RegistryError> {
+        let raw = abi::read_entry(entry, "einheit's own parts")?;
+        if raw.name != BUILTIN {
+            return Err(RegistryError::InvalidPlugin {
+                plugin: raw.name,
+                reason: format!("only the plugin `{BUILTIN}` extends einheit's own parts"),
+            });
+        }
+        if !self.plugins.iter().any(|p| p.name == BUILTIN) {
+            self.insert(raw)?;
+            return Ok(());
+        }
+        for item in &raw.items {
+            if self.specs.contains_key(&item.name)
+                || self.plugins.iter().any(|p| p.name == item.name)
+            {
+                return Err(RegistryError::DuplicateItem {
+                    kind: kind_of(&item.kind),
+                    name: item.name.clone(),
+                });
+            }
+        }
+        self.check_items(&raw)?;
+        self.insert_items(raw.name, raw.items);
+        Ok(())
+    }
+
+    fn insert(&mut self, raw: RawPlugin) -> Result<PluginInfo, RegistryError> {
+        if self.plugins.iter().any(|p| p.name == raw.name) {
+            return Err(RegistryError::DuplicatePlugin { plugin: raw.name });
+        }
+        // einheit's own parts are named without their plugin, so `lp.simplex.…` holds the
+        // built-in simplex's settings; a plugin of that name would put its items' settings there.
+        if self.configs.contains_key(&raw.name) {
+            return Err(RegistryError::ReservedName { plugin: raw.name });
+        }
+        self.check_items(&raw)?;
+        let plugin = raw.name.clone();
+        self.insert_items(raw.name, raw.items);
+        let info = PluginInfo {
+            name: plugin,
+            version: raw.version,
+        };
+        self.plugins.push(info.clone());
+        Ok(info)
+    }
+
+    /// Refuse a plugin whose items repeat a name, or an item that repeats a setting's key.
+    fn check_items(&self, raw: &RawPlugin) -> Result<(), RegistryError> {
+        // Item names are unique within a plugin, whatever their kind: an item's qualified name is
+        // where its settings are kept and how a run names them.
+        let mut seen: Vec<&str> = Vec::new();
+        for item in &raw.items {
+            if seen.contains(&item.name.as_str()) {
+                return Err(RegistryError::DuplicateItem {
+                    kind: kind_of(&item.kind),
+                    name: qualified(&raw.name, &item.name),
+                });
+            }
+            seen.push(&item.name);
+            let mut keys: Vec<&str> = Vec::new();
+            for spec in &item.settings {
+                if keys.contains(&spec.key.as_str()) {
+                    return Err(RegistryError::DuplicateItem {
+                        kind: Kind::Setting,
+                        name: format!("{}.{}", qualified(&raw.name, &item.name), spec.key),
+                    });
+                }
+                keys.push(&spec.key);
+            }
+        }
+        Ok(())
+    }
+
+    /// Register `items` of the plugin `plugin`, checked by [`check_items`](Self::check_items).
+    fn insert_items(&mut self, plugin: String, items: Vec<RawItem>) {
+        for item in items {
+            let qualified = qualified(&plugin, &item.name);
+            let mut defaults = PluginConfig::new();
+            for spec in &item.settings {
+                defaults.set(spec.key.clone(), spec.default.clone());
+            }
+            self.configs.insert(qualified.clone(), defaults);
+            self.specs.insert(qualified.clone(), item.settings.clone());
+            let entry = Registered {
+                plugin: plugin.clone(),
+                value: Arc::new(item),
+            };
+            let items = match entry.value.kind.as_str() {
+                EH_KIND_LP_BACKEND => &mut self.backends,
+                EH_KIND_OBSERVER => &mut self.observers,
+                EH_KIND_CONTROLLER => &mut self.controllers,
+                EH_KIND_DUAL_PRICER => &mut self.pricers,
+                other => {
+                    let kind = intern(other);
+                    self.foreign
+                        .entry(kind)
+                        .or_insert_with(|| Items::new(Kind::Other(kind)))
+                }
+            };
+            items.by_name.insert(qualified, entry);
+        }
+    }
+
+    /// Set the settings the item `item` (a qualified name) is created with. Replaces any earlier
+    /// settings, the declared defaults included.
+    pub fn configure(&mut self, item: &str, config: PluginConfig) {
+        self.configs.insert(item.to_owned(), config);
+    }
+
+    /// The settings the item `item` (a qualified name) declares, in declaration order; empty for
+    /// an unknown item.
+    #[must_use]
+    pub fn settings(&self, item: &str) -> &[SettingSpec] {
+        self.specs.get(item).map_or(&[], Vec::as_slice)
+    }
+
+    /// Set the item `item`'s settings from text values, as a settings file or `--set` gives them:
+    /// each key must be one the item declares, and each value must parse as the setting's kind. A
+    /// setting not given keeps its value. Refused, with nothing changed, on the first key or value
+    /// that fails; the message names it.
     pub fn configure_text<'k>(
         &mut self,
-        plugin: &str,
+        item: &str,
         values: impl IntoIterator<Item = (&'k str, &'k str)>,
     ) -> Result<(), String> {
-        let Some(info) = self.plugins.iter().find(|p| p.name == plugin) else {
-            let names: Vec<&str> = self.plugins.iter().map(|p| p.name).collect();
+        let base = self.configs.get(item).cloned().unwrap_or_default();
+        let config = self.parse_onto(item, base, values)?;
+        self.configs.insert(item.to_owned(), config);
+        Ok(())
+    }
+
+    /// The item `item`'s settings at their declared defaults with the text `values` applied,
+    /// checked as [`configure_text`](Self::configure_text) checks them, without changing the
+    /// registry. Pass the result to [`solve_with`](Self::solve_with) or
+    /// [`callbacks_with`](Self::callbacks_with) to use these settings for one call.
+    pub fn item_config<'k>(
+        &self,
+        item: &str,
+        values: impl IntoIterator<Item = (&'k str, &'k str)>,
+    ) -> Result<PluginConfig, String> {
+        let mut defaults = PluginConfig::new();
+        for spec in self.settings(item) {
+            defaults.set(spec.key.clone(), spec.default.clone());
+        }
+        self.parse_onto(item, defaults, values)
+    }
+
+    fn parse_onto<'k>(
+        &self,
+        item: &str,
+        mut config: PluginConfig,
+        values: impl IntoIterator<Item = (&'k str, &'k str)>,
+    ) -> Result<PluginConfig, String> {
+        if !self.specs.contains_key(item) {
+            let names: Vec<&str> = self.specs.keys().map(String::as_str).collect();
             return Err(format!(
-                "no plugin is named `{plugin}`; linked: {}",
+                "no plugin item is named `{item}`; loaded: {}",
                 names.join(", ")
             ));
-        };
-        let name = info.name;
-        let specs = self.settings(name).to_vec();
-        let mut config = self.configs.get(name).cloned().unwrap_or_default();
+        }
+        let specs = self.settings(item);
         for (key, text) in values {
             let Some(spec) = specs.iter().find(|s| s.key == key) else {
-                let keys: Vec<&str> = specs.iter().map(|s| s.key).collect();
+                let keys: Vec<&str> = specs.iter().map(|s| s.key.as_str()).collect();
                 return Err(if keys.is_empty() {
-                    format!("`plugins.{name}.{key}`: the plugin `{name}` has no settings")
+                    format!("`{item}` has no settings, so `{key}` is not one")
                 } else {
                     format!(
-                        "`plugins.{name}.{key}`: unknown setting; `{name}` has: {}",
+                        "`{item}` has no setting `{key}`; it has: {}",
                         keys.join(", ")
                     )
                 });
@@ -295,21 +745,22 @@ impl Registry {
             let value = spec
                 .kind
                 .parse(text)
-                .map_err(|why| format!("`plugins.{name}.{key}`: {why}"))?;
+                .map_err(|why| format!("`{item}`'s setting `{key}` {why}"))?;
             config.set(key, value);
         }
-        self.configs.insert(name, config);
-        Ok(())
+        Ok(config)
     }
 
     /// The einheit settings tables the backend `name` reads: `["*"]` for every setting (the
     /// built-in simplex), empty for a backend that reads none of einheit's settings.
-    pub fn backend_reads(&self, name: &str) -> Result<&'static [&'static str], RegistryError> {
-        self.backends.resolve(name).map(|(_, e)| e.value.reads)
+    pub fn backend_reads(&self, name: &str) -> Result<Vec<String>, RegistryError> {
+        self.backends
+            .resolve(name)
+            .map(|(_, e)| e.value.reads.clone())
     }
 
-    /// The registered plugins, in the order they were added; einheit's own first when the
-    /// registry started from [`builtin`](Self::builtin).
+    /// The plugins, in the order they were added; einheit's own first when the registry started
+    /// from [`builtin`](Self::builtin).
     pub fn plugins(&self) -> impl Iterator<Item = &PluginInfo> {
         self.plugins.iter()
     }
@@ -319,32 +770,46 @@ impl Registry {
         self.plugins.iter().filter(|p| p.name != BUILTIN)
     }
 
-    /// Every registered item's qualified name of `kind`, sorted.
+    /// Every item's qualified name of `kind`, sorted.
     #[must_use]
     pub fn names(&self, kind: Kind) -> Vec<String> {
         match kind {
             Kind::Backend => self.backends.by_name.keys().cloned().collect(),
             Kind::Observer => self.observers.by_name.keys().cloned().collect(),
             Kind::Controller => self.controllers.by_name.keys().cloned().collect(),
-            Kind::Seat => self.seats.by_name.keys().cloned().collect(),
+            Kind::DualPricer => self.pricers.by_name.keys().cloned().collect(),
             Kind::Setting => self
                 .specs
                 .iter()
-                .flat_map(|(p, specs)| specs.iter().map(move |s| format!("{p}.{}", s.key)))
+                .flat_map(|(item, specs)| specs.iter().map(move |s| format!("{item}.{}", s.key)))
                 .collect(),
-            Kind::Extension(ty) => self
-                .extensions
-                .keys()
-                .filter(|(id, _)| self.extension_kinds.get(id) == Some(&ty))
-                .map(|(_, name)| name.clone())
-                .collect(),
+            Kind::Other(kind) => self
+                .foreign
+                .get(kind)
+                .map(|items| items.by_name.keys().cloned().collect())
+                .unwrap_or_default(),
         }
     }
 
-    fn config(&self, plugin: &str) -> &PluginConfig {
+    /// The qualified names of the items whose kind this crate does not call, by kind.
+    #[must_use]
+    pub fn other_items(&self) -> BTreeMap<String, Vec<String>> {
+        self.foreign
+            .iter()
+            .map(|(kind, items)| ((*kind).to_owned(), items.by_name.keys().cloned().collect()))
+            .collect()
+    }
+
+    /// The item `item`'s settings: `overrides`' entry for it when there is one, else the registry's.
+    fn config_in<'a>(
+        &'a self,
+        item: &str,
+        overrides: &'a BTreeMap<String, PluginConfig>,
+    ) -> &'a PluginConfig {
         static EMPTY: std::sync::OnceLock<PluginConfig> = std::sync::OnceLock::new();
-        self.configs
-            .get(plugin)
+        overrides
+            .get(item)
+            .or_else(|| self.configs.get(item))
             .unwrap_or_else(|| EMPTY.get_or_init(PluginConfig::new))
     }
 
@@ -360,131 +825,205 @@ impl Registry {
         self.backends.resolve(name).map(|(q, _)| q.to_owned())
     }
 
-    /// Build the backend `name` with its plugin's settings.
-    pub fn backend(&self, name: &str) -> Result<Box<dyn LpBackend>, RegistryError> {
-        let (_, entry) = self.backends.resolve(name)?;
-        Ok((entry.value.factory)(self.config(entry.plugin)))
+    /// The qualified name `name` resolves to among the items of `kind`: a backend, an observer,
+    /// a controller or a dual pricer.
+    pub fn resolve(&self, kind: Kind, name: &str) -> Result<String, RegistryError> {
+        let items = match kind {
+            Kind::Backend => &self.backends,
+            Kind::Observer => &self.observers,
+            Kind::Controller => &self.controllers,
+            Kind::DualPricer => &self.pricers,
+            Kind::Other(other) => match self.foreign.get(other) {
+                Some(items) => items,
+                None => {
+                    return Err(RegistryError::Unknown {
+                        kind,
+                        name: name.to_owned(),
+                        available: Vec::new(),
+                    });
+                }
+            },
+            Kind::Setting => {
+                return Err(RegistryError::Unknown {
+                    kind,
+                    name: name.to_owned(),
+                    available: Vec::new(),
+                });
+            }
+        };
+        items.resolve(name).map(|(q, _)| q.to_owned())
     }
 
-    /// Solve `lp` on the backend `name` under `options`. The observers in `options.callbacks`
-    /// are told the solve started and ended, around the backend's own progress reports.
+    /// The dual pricer `name`, as the factory a solve's [`Options::dual_pricer`] takes: a fresh
+    /// pricer for every solve, created with the item's settings (`configs`' entry for it when
+    /// there is one, else the registry's).
+    ///
+    /// einheit's own pricers (`steepest`, `devex`, `dantzig`) are handed over as the dual
+    /// simplex's own types, which it runs inline exactly as the `edge_weight` selector would. A
+    /// plugin's pricer is created once here, so a pricer that cannot be created is refused before
+    /// the solve; the dual simplex then calls each solve's pricer through its table. A later
+    /// creation that fails leaves the choice to the dual simplex's largest-infeasibility rule and
+    /// prints why.
+    pub fn dual_pricer(
+        &self,
+        name: &str,
+        configs: &BTreeMap<String, PluginConfig>,
+    ) -> Result<einheit_lp::DualPricerFactory, RegistryError> {
+        let (qualified, entry) = self.pricers.resolve(name)?;
+        if entry.plugin == BUILTIN {
+            return Ok(match qualified {
+                "steepest" => einheit_lp::DualPricerFactory::new(qualified, || {
+                    Box::new(einheit_lp::DualSteepestEdge::default())
+                }),
+                "devex" => einheit_lp::DualPricerFactory::new(qualified, || {
+                    Box::new(einheit_lp::DualDevex::default())
+                }),
+                _ => einheit_lp::DualPricerFactory::new(qualified, || {
+                    Box::new(einheit_lp::DualDantzig)
+                }),
+            });
+        }
+        let config = self.config_in(qualified, configs).clone();
+        let item = Arc::clone(&entry.value);
+        drop(abi::dual_pricer(&item, &config, qualified)?);
+        let owned = qualified.to_owned();
+        Ok(einheit_lp::DualPricerFactory::new(
+            qualified,
+            move || match abi::dual_pricer(&item, &config, &owned) {
+                Ok(pricer) => Box::new(pricer) as Box<dyn einheit_lp::DualPricer>,
+                Err(why) => {
+                    eprintln!("einheit: {why}; the dual simplex chooses by largest infeasibility");
+                    Box::new(NoChoice(owned.clone()))
+                }
+            },
+        ))
+    }
+
+    /// Solve `lp` on the backend `name` under `options`. The observers in `options.callbacks` are
+    /// told the solve started and ended, around the backend's own progress reports; its
+    /// controllers are asked at each report.
     pub fn solve(&self, name: &str, lp: &Lp, options: &Options) -> Result<Solved, RegistryError> {
+        self.solve_with(name, lp, options, &BTreeMap::new())
+    }
+
+    /// [`solve`](Self::solve) with the settings of the items in `configs` (by qualified name) taken from there
+    /// instead of the registry, for this call only (see [`item_config`](Self::item_config)).
+    pub fn solve_with(
+        &self,
+        name: &str,
+        lp: &Lp,
+        options: &Options,
+        configs: &BTreeMap<String, PluginConfig>,
+    ) -> Result<Solved, RegistryError> {
         let (qualified, entry) = self.backends.resolve(name)?;
-        let config = self.config(entry.plugin);
-        let mut backend = (entry.value.factory)(config);
+        let config = self.config_in(qualified, configs);
         options.callbacks.solve_started(&SolveInfo::new(
             qualified,
             lp.num_rows(),
             lp.num_cols(),
             lp.nnz(),
         ));
-        let solution = backend.solve(lp, &SolveCtx::new(options, config));
+        let solution = abi::solve(&entry.value, config, qualified, lp, options, 1)?;
         options.callbacks.solve_ended(&solution);
         Ok(Solved {
             solution,
             backend: qualified.to_owned(),
-            plugin: self.info(entry.plugin).to_string(),
+            plugin: self.info(&entry.plugin).to_string(),
         })
     }
 
-    /// The seat `name`: its qualified name, and the functions that run it.
-    pub fn seat(&self, name: &str) -> Result<(String, SeatFns), RegistryError> {
-        self.seats
-            .resolve(name)
-            .map(|(q, e)| (q.to_owned(), e.value))
-    }
-
-    /// Solve `lp` with the built-in simplex and the seat `name` in its seat, under `options`: the
-    /// library pipeline ([`einheit_lp::solve`]) with one seat replaced. Observers are told the
-    /// solve started and ended, as [`solve`](Self::solve) tells them.
-    pub fn solve_seat(
-        &self,
-        name: &str,
-        lp: &Lp,
-        options: &Options,
-    ) -> Result<Solved, RegistryError> {
-        let (qualified, entry) = self.seats.resolve(name)?;
-        options.callbacks.solve_started(&SolveInfo::new(
-            BUILTIN_SIMPLEX,
-            lp.num_rows(),
-            lp.num_cols(),
-            lp.nnz(),
-        ));
-        let solution = (entry.value.solve)(lp, options);
-        options.callbacks.solve_ended(&solution);
-        Ok(Solved {
-            solution,
-            backend: format!("{BUILTIN_SIMPLEX} with {qualified}"),
-            plugin: self.info(entry.plugin).to_string(),
-        })
-    }
-
-    /// The observers and controllers named, built with their plugins' settings, in the order
+    /// The observers and controllers named, created with their plugins' settings, in the order
     /// given.
     pub fn callbacks(
         &self,
         observers: &[&str],
         controllers: &[&str],
     ) -> Result<Callbacks, RegistryError> {
+        self.callbacks_with(observers, controllers, &BTreeMap::new())
+    }
+
+    /// [`callbacks`](Self::callbacks) with the settings of the items in `configs` taken from
+    /// there instead of the registry, for this call only.
+    pub fn callbacks_with(
+        &self,
+        observers: &[&str],
+        controllers: &[&str],
+        configs: &BTreeMap<String, PluginConfig>,
+    ) -> Result<Callbacks, RegistryError> {
         let mut callbacks = Callbacks::new();
         for name in observers {
-            let (_, entry) = self.observers.resolve(name)?;
-            callbacks.add_observer((entry.value)(self.config(entry.plugin)));
+            let (qualified, entry) = self.observers.resolve(name)?;
+            callbacks.add_observer(abi::observer(
+                &entry.value,
+                self.config_in(qualified, configs),
+                qualified,
+            )?);
         }
         for name in controllers {
-            let (_, entry) = self.controllers.resolve(name)?;
-            callbacks.add_controller((entry.value)(self.config(entry.plugin)));
+            let (qualified, entry) = self.controllers.resolve(name)?;
+            callbacks.add_controller(abi::controller(
+                &entry.value,
+                self.config_in(qualified, configs),
+                qualified,
+            )?);
         }
         Ok(callbacks)
     }
 
-    /// The item `name` of the extension kind `T`, registered with
-    /// [`Registrar::extension`].
-    pub fn extension<T: ?Sized + Send + Sync + 'static>(
+    /// The item `name` of the kind `kind`, a kind this crate does not call, created with the
+    /// registry's settings for it: for the crate that defines the kind, which calls its table.
+    /// `name` resolves as for every kind.
+    pub fn foreign(&self, kind: &'static str, name: &str) -> Result<ForeignItem, RegistryError> {
+        self.foreign_with(kind, name, &BTreeMap::new())
+    }
+
+    /// [`foreign`](Self::foreign) with the settings of the items in `configs` taken from there
+    /// instead of the registry.
+    pub fn foreign_with(
         &self,
+        kind: &'static str,
         name: &str,
-    ) -> Result<Arc<T>, RegistryError> {
-        let id = TypeId::of::<T>();
-        let kind = Kind::Extension(type_name::<T>());
-        let of_kind: Vec<&String> = self
-            .extensions
-            .keys()
-            .filter(|(i, _)| *i == id)
-            .map(|(_, n)| n)
-            .collect();
-        let qualified = if of_kind.iter().any(|n| *n == name) {
-            name.to_owned()
-        } else {
-            let suffix = format!(".{name}");
-            let matches: Vec<&&String> = if name.contains('.') {
-                Vec::new()
-            } else {
-                of_kind.iter().filter(|n| n.ends_with(&suffix)).collect()
-            };
-            match matches.as_slice() {
-                [one] => (**one).clone(),
-                [] => {
-                    return Err(RegistryError::Unknown {
-                        kind,
-                        name: name.to_owned(),
-                        available: of_kind.into_iter().cloned().collect(),
-                    });
-                }
-                _ => {
-                    return Err(RegistryError::Ambiguous {
-                        kind,
-                        name: name.to_owned(),
-                        candidates: matches.into_iter().map(|n| (*n).clone()).collect(),
-                    });
-                }
-            }
+        configs: &BTreeMap<String, PluginConfig>,
+    ) -> Result<ForeignItem, RegistryError> {
+        let Some(items) = self.foreign.get(kind) else {
+            return Err(RegistryError::Unknown {
+                kind: Kind::Other(kind),
+                name: name.to_owned(),
+                available: Vec::new(),
+            });
         };
-        let entry = &self.extensions[&(id, qualified)];
-        let value = entry
-            .value
-            .downcast_ref::<Arc<T>>()
-            .expect("an extension is stored as an Arc of its kind's type");
-        Ok(Arc::clone(value))
+        let (qualified, entry) = items.resolve(name)?;
+        Ok(ForeignItem {
+            name: qualified.to_owned(),
+            plugin: self.info(&entry.plugin).clone(),
+            item: Arc::clone(&entry.value),
+            config: self.config_in(qualified, configs).clone(),
+        })
+    }
+}
+
+/// A dual pricer that could not be created: it never chooses, so the dual simplex takes the
+/// largest infeasibility at every pivot.
+struct NoChoice(String);
+
+impl einheit_lp::DualPricer for NoChoice {
+    fn name(&self) -> &str {
+        &self.0
+    }
+
+    fn choose_leaving(&mut self, _view: &einheit_lp::LeavingView<'_>) -> Option<usize> {
+        None
+    }
+}
+
+/// The registry kind of an ABI item kind.
+fn kind_of(kind: &str) -> Kind {
+    match kind {
+        EH_KIND_LP_BACKEND => Kind::Backend,
+        EH_KIND_OBSERVER => Kind::Observer,
+        EH_KIND_CONTROLLER => Kind::Controller,
+        EH_KIND_DUAL_PRICER => Kind::DualPricer,
+        other => Kind::Other(intern(other)),
     }
 }
 
@@ -502,140 +1041,56 @@ impl fmt::Debug for Registry {
             .field("backends", &self.names(Kind::Backend))
             .field("observers", &self.names(Kind::Observer))
             .field("controllers", &self.names(Kind::Controller))
+            .field("dual_pricers", &self.names(Kind::DualPricer))
             .finish_non_exhaustive()
     }
 }
 
-/// What a plugin registers its items through. Each method names the item without the plugin;
-/// the registry qualifies it. A refused item (an invalid or duplicate name) refuses the whole
-/// plugin when [`Registry::add`] returns.
-pub struct Registrar<'a> {
-    plugin: &'static str,
-    registry: &'a mut Registry,
-    error: Option<RegistryError>,
-}
+#[cfg(test)]
+mod pricer_tests {
+    use super::*;
+    use einheit_lp::simplex::{EdgeWeightMode, solve};
 
-impl Registrar<'_> {
-    /// The name of the plugin registering.
-    #[must_use]
-    pub fn plugin(&self) -> &'static str {
-        self.plugin
+    fn fixture(name: &str) -> Lp {
+        let path = format!(
+            "{}/../einheit-lp/tests/fixtures/{name}",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        einheit_model::mps::parse_mps(&std::fs::read_to_string(path).unwrap()).unwrap()
     }
 
-    fn record(&mut self, result: Result<(), RegistryError>) {
-        if let Err(e) = result
-            && self.error.is_none()
-        {
-            self.error = Some(e);
+    /// einheit's own Dantzig pricer through its C table — the path a loaded pricer takes — takes
+    /// the inline Dantzig's pivots: the table carries everything the rule needs. Positive-edge off
+    /// on both sides: it prefers among the inline pricers' candidates only.
+    #[test]
+    fn the_builtin_dantzig_through_its_table_takes_the_inline_pivots() {
+        let registry = Registry::builtin();
+        let (qualified, entry) = registry.pricers.resolve("dantzig").unwrap();
+        assert_eq!(qualified, "dantzig");
+        let item = Arc::clone(&entry.value);
+        let config = registry.config_in("dantzig", &BTreeMap::new()).clone();
+        let through_table =
+            einheit_lp::DualPricerFactory::new("einheit.dantzig-table", move || {
+                Box::new(abi::dual_pricer(&item, &config, "einheit.dantzig-table").unwrap())
+            });
+        for name in ["afiro.mps", "adlittle.mps", "25fv47.mps"] {
+            let lp = fixture(name);
+            let mut inline = Options {
+                edge_weight: EdgeWeightMode::DualDantzig,
+                ..Options::default()
+            };
+            inline.dual.positive_edge.enabled = false;
+            let mut table = Options {
+                dual_pricer: Some(through_table.clone()),
+                ..Options::default()
+            };
+            table.dual.positive_edge.enabled = false;
+            let a = solve(&lp, &inline);
+            let b = solve(&lp, &table);
+            assert_eq!(a.status, b.status, "{name}");
+            assert_eq!(a.iters, b.iters, "{name}: iterations");
+            assert_eq!(a.objective.to_bits(), b.objective.to_bits(), "{name}");
+            assert!(b.composition.contains("einheit.dantzig-table"));
         }
-    }
-
-    /// Register an LP backend that reads none of einheit's own settings. `factory` builds a fresh
-    /// backend for each use from the plugin's settings.
-    pub fn lp_backend(
-        &mut self,
-        item: &str,
-        factory: impl Fn(&PluginConfig) -> Box<dyn LpBackend> + Send + Sync + 'static,
-    ) {
-        self.lp_backend_reading(&[], item, factory);
-    }
-
-    /// Register an LP backend that reads the einheit settings under the tables in `reads` (e.g.
-    /// `["simplex", "presolve"]`; `["*"]` for all). The command line refuses an einheit setting
-    /// the selected backend does not read, so a run cannot set something that would be ignored.
-    pub fn lp_backend_reading(
-        &mut self,
-        reads: &'static [&'static str],
-        item: &str,
-        factory: impl Fn(&PluginConfig) -> Box<dyn LpBackend> + Send + Sync + 'static,
-    ) {
-        let entry = BackendEntry {
-            factory: Arc::new(factory),
-            reads,
-        };
-        let r = self.registry.backends.insert(self.plugin, item, entry);
-        self.record(r);
-    }
-
-    /// Register a strategy type in one of the nine seats, built with the [`SeatFns`] constructor
-    /// for that seat. A caller selects it by name for one solve; every other seat stays the
-    /// built-in simplex's. The seat traits change as the solver changes, so this is behind the
-    /// `unstable-seats` feature, and a seat plugin should pin the exact einheit version.
-    #[cfg(feature = "unstable-seats")]
-    pub fn seat(&mut self, item: &str, seat: SeatFns) {
-        let r = self.registry.seats.insert(self.plugin, item, seat);
-        self.record(r);
-    }
-
-    /// Declare one of the plugin's settings. Its default is in the plugin's settings until a caller
-    /// sets it.
-    pub fn setting(&mut self, spec: SettingSpec) {
-        let r = check(spec.key).and_then(|()| {
-            let specs = self.registry.specs.entry(self.plugin).or_default();
-            if specs.iter().any(|s| s.key == spec.key) {
-                return Err(RegistryError::DuplicateItem {
-                    kind: Kind::Setting,
-                    name: format!("{}.{}", self.plugin, spec.key),
-                });
-            }
-            specs.push(spec);
-            Ok(())
-        });
-        self.record(r);
-    }
-
-    /// Register an observer. `factory` builds it from the plugin's settings when a caller
-    /// selects it.
-    pub fn observer(
-        &mut self,
-        item: &str,
-        factory: impl Fn(&PluginConfig) -> Arc<dyn Observer> + Send + Sync + 'static,
-    ) {
-        let r = self
-            .registry
-            .observers
-            .insert(self.plugin, item, Arc::new(factory));
-        self.record(r);
-    }
-
-    /// Register a controller. `factory` builds it from the plugin's settings when a caller
-    /// selects it.
-    pub fn controller(
-        &mut self,
-        item: &str,
-        factory: impl Fn(&PluginConfig) -> Arc<dyn Controller> + Send + Sync + 'static,
-    ) {
-        let r = self
-            .registry
-            .controllers
-            .insert(self.plugin, item, Arc::new(factory));
-        self.record(r);
-    }
-
-    /// Register an item of a kind another crate defines: the kind is the type `T` (usually a
-    /// trait object, e.g. a factory trait), and callers look the item up with
-    /// [`Registry::extension::<T>`](Registry::extension).
-    pub fn extension<T: ?Sized + Send + Sync + 'static>(&mut self, item: &str, value: Arc<T>) {
-        let r = check(item).and_then(|()| {
-            let id = TypeId::of::<T>();
-            let name = format!("{}.{item}", self.plugin);
-            let key = (id, name.clone());
-            if self.registry.extensions.contains_key(&key) {
-                return Err(RegistryError::DuplicateItem {
-                    kind: Kind::Extension(type_name::<T>()),
-                    name,
-                });
-            }
-            self.registry.extensions.insert(
-                key,
-                Entry {
-                    plugin: self.plugin,
-                    value: Arc::new(value) as Arc<dyn Any + Send + Sync>,
-                },
-            );
-            self.registry.extension_kinds.insert(id, type_name::<T>());
-            Ok(())
-        });
-        self.record(r);
     }
 }

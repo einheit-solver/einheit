@@ -1,4 +1,4 @@
-//! **flag-pinning — `dual_simplex.perturbation.multiplier` is parsed, and its value reaches the perturbation.**
+//! **flag-pinning — `lp.simplex.method.dual.perturbation.multiplier` is parsed, and its value reaches the perturbation.**
 //! A probe knob has the same trap as a scope selector: a swallowed flag does not crash, it runs
 //! the carry in both arms and the ABBA reads 1.00×. Pinned on the real binary: a positive value is
 //! accepted, a non-positive or non-numeric one is **rejected** (the proof the flag is parsed
@@ -27,7 +27,7 @@ fn run_lp(fixture: &str, args: &[&str]) -> (String, String, bool) {
         .arg(fixture_path(fixture))
         .arg("--stats")
         .arg("--set")
-        .arg("presolve.mode=off");
+        .arg("lp.simplex.presolve.mode=off");
     for a in args {
         cmd.arg(a);
     }
@@ -74,11 +74,14 @@ fn the_multiplier_is_threaded_and_the_optimum_is_unchanged() {
 
     let (big, err, ok) = run_lp(
         "25fv47.mps",
-        &["--set", "dual_simplex.perturbation.multiplier=100"],
+        &[
+            "--set",
+            "lp.simplex.method.dual.perturbation.multiplier=100",
+        ],
     );
     assert!(
         ok,
-        "--set dual_simplex.perturbation.multiplier=100 must solve; stderr:\n{err}"
+        "--set lp.simplex.method.dual.perturbation.multiplier=100 must solve; stderr:\n{err}"
     );
     assert!(big.contains("Model status: Optimal"), "stdout:\n{big}");
     let (oc, ob) = (objective(&carry), objective(&big));
@@ -95,7 +98,7 @@ fn the_multiplier_is_threaded_and_the_optimum_is_unchanged() {
 
     let (same, _, ok) = run_lp(
         "25fv47.mps",
-        &["--set", "dual_simplex.perturbation.multiplier=1"],
+        &["--set", "lp.simplex.method.dual.perturbation.multiplier=1"],
     );
     assert!(ok);
     assert_eq!(
@@ -112,19 +115,19 @@ fn a_non_positive_or_non_numeric_multiplier_is_rejected() {
             "afiro.mps",
             &[
                 "--set",
-                &format!("dual_simplex.perturbation.multiplier={bad}"),
+                &format!("lp.simplex.method.dual.perturbation.multiplier={bad}"),
             ],
         );
         assert!(!ok, "multiplier {bad} must be rejected");
         assert!(
-            err.contains("dual_simplex.perturbation.multiplier")
+            err.contains("lp.simplex.method.dual.perturbation.multiplier")
                 && err.contains("wants a positive"),
             "stderr for {bad}:\n{err}"
         );
     }
     let (_, err, ok) = run_lp(
         "afiro.mps",
-        &["--set", "dual_simplex.perturbation.multiplier="],
+        &["--set", "lp.simplex.method.dual.perturbation.multiplier="],
     );
     assert!(!ok);
     assert!(err.contains("wants a positive"), "stderr:\n{err}");

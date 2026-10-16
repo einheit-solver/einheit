@@ -28,9 +28,9 @@
 mod common;
 
 use common::fixture;
-use einheit_lp::mps::parse_mps;
 use einheit_lp::simplex::{Options, PresolveMode, solve};
 use einheit_lp::solution::{Solution, Status};
+use einheit_model::mps::parse_mps;
 
 /// Presolve off: the guard is being measured on the raw model, and the reduced one is a different
 /// conditioning problem.
@@ -59,7 +59,7 @@ fn solve_fixture(name: &str, adaptive: bool) -> Solution {
 }
 
 /// **ADP-1.** Promoted 2026-09-12: the cadence is the DEFAULT, and turning it off is what now
-/// needs a flag. The positional arm is still reachable (`resync.adaptive = false`) and is still
+/// needs a flag. The positional arm is still reachable (`lp.simplex.resync.adaptive = false`) and is still
 /// the thing the measured cadence is measured against, so this case keeps both halves — it just
 /// swapped which one is the default.
 #[test]
@@ -67,7 +67,7 @@ fn the_cadence_is_on_by_default_and_the_positional_arm_skips_nothing() {
     assert!(
         Options::default().xb_resync_adaptive,
         "the long-chain guard fires on the drift it last replaced by default (Tempo 0.9017, \
-         ADR 0091 (the long-chain x_B guard fires on measured drift)); `--set resync.adaptive=false` is the off switch"
+         ADR 0091 (the long-chain x_B guard fires on measured drift)); `--set lp.simplex.resync.adaptive=false` is the off switch"
     );
     let carry = solve_fixture("degen3.mps", false);
     assert!(

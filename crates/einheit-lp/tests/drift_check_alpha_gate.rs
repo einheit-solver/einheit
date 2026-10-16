@@ -13,10 +13,10 @@
 mod common;
 
 use common::{FeasBand, assert_lever_fired, assert_same_optimum, fixture};
-use einheit_lp::model::Lp;
-use einheit_lp::mps::parse_mps;
 use einheit_lp::simplex::{DebugSeams, Options, PresolveMode, solve};
 use einheit_lp::solution::{Solution, Status};
+use einheit_model::Lp;
+use einheit_model::mps::parse_mps;
 
 /// Solve with the alpha cross-check on/off (presolve off so the roster models are solved as-is).
 fn solve_arm(lp: &Lp, alpha: bool) -> Solution {
@@ -64,7 +64,7 @@ fn quiet_check_leaves_the_path_untouched() {
 /// **Default-pinning (ADR 0020 (the alpha cross-check is the dual spine's drift signal)).** The no-flag default must be the alpha cross-check arm —
 /// bit-identical to an explicit `drift_check_alpha: true` — so a silent re-default cannot make
 /// an ABBA's two arms the same lever (the default-flip drift trap). An explicit `false` /
-/// `solves.drift_check_alpha = false` remains the A-arm of history (the residual sweep), still reachable.
+/// `lp.simplex.solves.drift_check_alpha = false` remains the A-arm of history (the residual sweep), still reachable.
 #[test]
 fn no_flag_default_is_the_alpha_arm() {
     assert!(

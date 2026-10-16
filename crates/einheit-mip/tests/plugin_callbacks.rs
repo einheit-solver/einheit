@@ -13,14 +13,13 @@
 
 use std::sync::{Arc, Mutex};
 
-use einheit_lp::{
-    Control, Controller, Lp, LpBuilder, Observer, Progress, SearchEvent, Sense, VarType,
-};
-use einheit_mip::plugin::{self, PrimalHeuristic};
-use einheit_mip::{
-    MipOptions, MipStatus, MostFractional, Reporter, ReporterObserver, solve_mip, solve_mip_with,
-};
-use einheit_plugin::Registry;
+use einheit_lp::{Control, Controller, Lp, Observer, Progress, SearchEvent, Sense, VarType};
+use einheit_mip as mip;
+use einheit_mip::plugin::{self, Heuristic};
+use einheit_mip::{Reporter, ReporterObserver};
+use einheit_mip_sdk::{AtRoot, Ctx, MipItems};
+use einheit_model::LpBuilder;
+use einheit_plugin_sdk::{Error, Plugin};
 
 /// max 3x + 2y  s.t.  3x + 4y ≤ 6,  x, y binary — optimum 3 at (1, 0).
 fn knapsack() -> Lp {
@@ -94,15 +93,20 @@ fn an_integral_root_reports_the_root_before_its_incumbent() {
     let journal = Arc::new(Journal::default());
     // Presolve and root cuts off: the root LP itself must be the integral point, with nothing
     // solved before it.
-    let mut opts = MipOptions {
+    let mut opts = mip::Options {
         racers: 1,
         presolve: false,
         root_cuts: false,
-        ..MipOptions::default()
+        ..mip::Options::default()
     };
     opts.callbacks.add_observer(journal.clone());
-    let got = solve_mip(&integral_root(), &opts);
-    assert_eq!(got.status, MipStatus::Optimal);
+    let got = mip::solve(
+        &integral_root(),
+        &opts
+            .clone()
+            .with_brancher(mip::BranchingRule::most_fractional()),
+    );
+    assert_eq!(got.status, mip::Status::Optimal);
     assert_eq!(got.nodes, 1);
     let events = journal.0.lock().unwrap().clone();
     assert_eq!(events, ["root", "incumbent", "end"], "{events:?}");
@@ -111,12 +115,20 @@ fn an_integral_root_reports_the_root_before_its_incumbent() {
 #[test]
 fn an_observer_sees_the_search_and_changes_nothing() {
     let lp = knapsack();
-    let plain = solve_mip(&lp, &MipOptions::default());
+    let plain = mip::solve(
+        &lp,
+        &mip::Options::default().with_brancher(mip::BranchingRule::most_fractional()),
+    );
     let journal = Arc::new(Journal::default());
-    let mut opts = MipOptions::default();
+    let mut opts = mip::Options::default();
     opts.callbacks.add_observer(journal.clone());
-    let watched = solve_mip(&lp, &opts);
-    assert_eq!(watched.status, MipStatus::Optimal);
+    let watched = mip::solve(
+        &lp,
+        &opts
+            .clone()
+            .with_brancher(mip::BranchingRule::most_fractional()),
+    );
+    assert_eq!(watched.status, mip::Status::Optimal);
     assert_eq!(
         (watched.nodes, watched.objective),
         (plain.nodes, plain.objective)
@@ -148,11 +160,16 @@ impl Controller for StopAtFirstSnapshot {
 #[test]
 fn a_controller_stops_the_search_and_is_named() {
     let lp = hard(40);
-    let budget = MipOptions {
+    let budget = mip::Options {
         time_limit: Some(3.0),
-        ..MipOptions::default()
+        ..mip::Options::default()
     };
-    let full = solve_mip(&lp, &budget);
+    let full = mip::solve(
+        &lp,
+        &budget
+            .clone()
+            .with_brancher(mip::BranchingRule::most_fractional()),
+    );
     assert!(
         full.wall_secs > 0.3,
         "the instance must outlast a snapshot: {}s",
@@ -160,8 +177,13 @@ fn a_controller_stops_the_search_and_is_named() {
     );
     let mut opts = budget.clone();
     opts.callbacks = einheit_lp::Callbacks::new().control(StopAtFirstSnapshot);
-    let stopped = solve_mip(&lp, &opts);
-    assert_eq!(stopped.status, MipStatus::Stopped);
+    let stopped = mip::solve(
+        &lp,
+        &opts
+            .clone()
+            .with_brancher(mip::BranchingRule::most_fractional()),
+    );
+    assert_eq!(stopped.status, mip::Status::Stopped);
     assert_eq!(stopped.status.as_str(), "stopped");
     assert_eq!(stopped.stopped_by.as_deref(), Some("first-snapshot"));
     assert!(
@@ -173,28 +195,50 @@ fn a_controller_stops_the_search_and_is_named() {
 }
 
 #[test]
-fn a_brancher_by_name_is_the_type_it_names() {
+fn a_brancher_by_name_is_the_rule_it_names() {
     let lp = knapsack();
-    let registry = Registry::builtin().with(plugin::plugin()).unwrap();
-    let factory = plugin::brancher(&registry, "most-fractional").unwrap();
-    let by_name = solve_mip_with(&lp, &MipOptions::default(), factory.build(&lp));
-    let by_type = solve_mip_with(&lp, &MipOptions::default(), MostFractional);
+    let registry = plugin::registry();
+    let by_name = mip::solve(
+        &lp,
+        &mip::Options::default()
+            .with_brancher(plugin::brancher(&registry, "most-fractional").unwrap()),
+    );
+    let by_type = mip::solve(
+        &lp,
+        &mip::Options::default().with_brancher(mip::BranchingRule::most_fractional()),
+    );
     assert_eq!(
         (by_name.nodes, by_name.objective),
         (by_type.nodes, by_type.objective)
     );
-    assert!(plugin::brancher(&registry, "einheit-mip.pseudocost").is_ok());
+    assert!(plugin::brancher(&registry, "pseudocost").is_ok());
+    assert!(plugin::brancher(&registry, "nope").is_err());
 }
 
+/// Offers one fixed point while there is no incumbent.
 struct Propose(Vec<f64>);
 
-impl PrimalHeuristic for Propose {
-    fn name(&self) -> &str {
-        "propose"
+impl einheit_mip_sdk::Heuristic for Propose {
+    fn run(&self, ctx: &Ctx<'_>, _x: &[f64]) -> Result<(), Error> {
+        if ctx.incumbent().is_none() {
+            ctx.offer_point(&self.0)?;
+        }
+        Ok(())
     }
-    fn run(&self, _: &Lp, _: &[f64], _: Option<f64>) -> Option<Vec<f64>> {
-        Some(self.0.clone())
-    }
+}
+
+/// The heuristic `test.propose`, offering `x`, from a plugin built here.
+fn propose(x: Vec<f64>) -> Heuristic {
+    let mut registry = plugin::registry();
+    registry
+        .add_plugin(Plugin::new("test", "0.1.0").mip_heuristic(
+            "propose",
+            AtRoot::Inline,
+            0,
+            move |_| Ok(Propose(x.clone())),
+        ))
+        .unwrap();
+    plugin::heuristic(&registry, "propose").unwrap()
 }
 
 #[test]
@@ -204,24 +248,36 @@ fn a_heuristic_proposal_is_verified_before_it_counts() {
     // Fix-and-propagate off: it runs before plugin heuristics and would install the incumbent
     // first, and this test counts what the plugin's proposal does.
     // Root cuts off: the loop closes the knapsack's root, before plugin heuristics run.
-    let opts = MipOptions {
-        heuristics: vec![Arc::new(Propose(vec![0.0, 1.0]))],
+    let opts = mip::Options {
+        heuristics: vec![propose(vec![0.0, 1.0])],
         fix_propagate: false,
         root_cuts: false,
-        ..MipOptions::default()
+        ..mip::Options::default()
     };
-    let sol = solve_mip(&lp, &opts);
-    assert_eq!(sol.status, MipStatus::Optimal);
+    let sol = mip::solve(
+        &lp,
+        &opts
+            .clone()
+            .with_brancher(mip::BranchingRule::most_fractional()),
+    );
+    assert_eq!(sol.status, mip::Status::Optimal);
     assert_eq!(sol.heur_incumbents, 1);
     assert!((sol.objective - 3.0).abs() < 1e-9);
+    // The point that became the incumbent names its plugin.
+    assert_eq!(sol.contributors, ["test.propose@0.1.0"]);
 
     // (1, 1) violates the capacity row: refused.
-    let opts = MipOptions {
-        heuristics: vec![Arc::new(Propose(vec![1.0, 1.0]))],
+    let opts = mip::Options {
+        heuristics: vec![propose(vec![1.0, 1.0])],
         fix_propagate: false,
-        ..MipOptions::default()
+        ..mip::Options::default()
     };
-    let sol = solve_mip(&lp, &opts);
+    let sol = mip::solve(
+        &lp,
+        &opts
+            .clone()
+            .with_brancher(mip::BranchingRule::most_fractional()),
+    );
     assert_eq!(sol.heur_incumbents, 0);
     assert!((sol.objective - 3.0).abs() < 1e-9);
 }
@@ -246,10 +302,15 @@ impl Reporter for Counting {
 fn a_reporter_runs_as_an_observer() {
     let lp = knapsack();
     let reporter = Arc::new(ReporterObserver::new(Counting::default()));
-    let mut opts = MipOptions::default();
+    let mut opts = mip::Options::default();
     opts.callbacks.add_observer(reporter.clone());
-    let sol = solve_mip(&lp, &opts);
-    assert_eq!(sol.status, MipStatus::Optimal);
+    let sol = mip::solve(
+        &lp,
+        &opts
+            .clone()
+            .with_brancher(mip::BranchingRule::most_fractional()),
+    );
+    assert_eq!(sol.status, mip::Status::Optimal);
     drop(opts);
     let counting = Arc::try_unwrap(reporter).ok().unwrap().into_inner();
     assert_eq!(counting.roots, 1);

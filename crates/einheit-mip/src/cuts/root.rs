@@ -58,7 +58,10 @@ use super::{
 use crate::clique::CliqueTable;
 use crate::indicator::Sides;
 use einheit_lp::solution::BasisStatus;
-use einheit_lp::{Lp, Options, Sense, Solution, Status, WarmStart, reoptimize};
+use einheit_lp::{
+    Lp, Options as LpOptions, Sense, Solution as LpSolution, Status as LpStatus, WarmStart,
+    reoptimize,
+};
 use std::time::{Duration, Instant};
 
 /// Round cap: a safety bound. The loop's stop rules were fitted together on a synthetic forge
@@ -169,6 +172,8 @@ pub enum Family {
     Clique,
     /// A zero-half cut from a combination of the relaxation's rows ([`separate_zero_half`]).
     ZeroHalf,
+    /// A row a plugin's separator wrote, by the separator's place in the run's list.
+    Plugin(u16),
 }
 
 /// Parameters of the root loop. The defaults are provisional values, not fitted ones.
@@ -234,7 +239,7 @@ pub struct RootCutRun {
     /// The relaxation the tree solves — the original model with the pool's rows appended — and
     /// its optimal root solution (a basis `n + m + k` long). `None` when no cut survived to the
     /// freeze: the tree then solves the original model from the original root solution.
-    pub relaxation: Option<(Lp, Solution)>,
+    pub relaxation: Option<(Lp, LpSolution)>,
     /// The frozen pool; its cuts are the appended rows, in order.
     pub pool: CutPool,
     /// How many of the pool's cuts are GMI cuts (the rest are c-MIR).
@@ -247,6 +252,8 @@ pub struct RootCutRun {
     pub pool_clique: u64,
     /// How many of the pool's cuts are zero-half cuts.
     pub pool_zero_half: u64,
+    /// The family of each of the pool's cuts, in pool order.
+    pub pool_families: Vec<Family>,
     /// Rounds whose cuts were kept (a round whose re-solve failed is not counted).
     pub rounds: u32,
     /// Cuts accepted over all kept rounds, before the freeze dropped the non-binding ones.
@@ -266,7 +273,7 @@ pub struct RootCutRun {
 }
 
 impl RootCutRun {
-    fn add_lp(&mut self, sol: &Solution) {
+    fn add_lp(&mut self, sol: &LpSolution) {
         self.lp_iters += sol.iters;
         self.lp_dse_recomputes += sol.dse_recomputes;
         self.lp_dse_batched_recomputes += sol.dse_batched_recomputes;
@@ -284,14 +291,14 @@ impl RootCutRun {
 fn retire_slack_cuts(
     lp: &Lp,
     relax: Lp,
-    sol: Solution,
+    sol: LpSolution,
     cuts: &mut Vec<Cut>,
     family: &mut Vec<Family>,
     inactive: &mut Vec<(Cut, Family)>,
-    lp_opts: &Options,
+    lp_opts: &LpOptions,
     warm: &mut Vec<BasisStatus>,
     run: &mut RootCutRun,
-) -> (Lp, Solution) {
+) -> (Lp, LpSolution) {
     let (n, m) = (lp.num_cols(), lp.num_rows());
     let binding: Vec<bool> = (0..cuts.len())
         .map(|r| sol.var_status[n + m + r] != BasisStatus::Basic)
@@ -324,7 +331,7 @@ fn retire_slack_cuts(
         lp_opts,
     );
     run.add_lp(&resolved);
-    if resolved.status != Status::Optimal {
+    if resolved.status != LpStatus::Optimal {
         return (relax, sol); // keep the unreduced relaxation rather than fail
     }
     let mut kept_family = Vec::with_capacity(kept.len());
@@ -345,6 +352,142 @@ fn left(deadline: Option<Instant>) -> Option<f64> {
     deadline.map(|d| d.saturating_duration_since(Instant::now()).as_secs_f64())
 }
 
+/// One round of the root loop as a separator reads it: the model, the current relaxation and its
+/// optimal point and basis, the rows, the parameters and the deadline.
+pub(crate) struct Round<'a> {
+    /// The model the loop started from.
+    pub(crate) lp: &'a Lp,
+    /// The current relaxation: `lp` with the kept cuts appended, or `lp` before the first.
+    pub(crate) model: &'a Lp,
+    /// `lp`'s rows (single-row c-MIR reuses their scratch).
+    pub(crate) rows: &'a mut RowView,
+    /// The current relaxation's rows, once a round kept cuts.
+    pub(crate) relax_rows: Option<&'a RowView>,
+    /// The relaxation's optimal point and basis.
+    pub(crate) x: &'a [f64],
+    pub(crate) basis: &'a [BasisStatus],
+    pub(crate) params: &'a RootCutParams<'a>,
+    /// When separation must stop to leave the round's re-solve its time.
+    pub(crate) deadline: Option<Instant>,
+}
+
+impl Round<'_> {
+    /// Separate the family `family` of einheit's own at the round's point, adding its candidates
+    /// to `out`. A family without its input (indicators, a clique table) adds nothing.
+    pub(crate) fn separate(&mut self, family: Family, out: &mut Vec<Cut>) {
+        let p = self.params;
+        let (min_efficacy, max_per_round) = (p.manager.min_efficacy, p.manager.max_per_round);
+        match family {
+            Family::Cmir => out.extend(separate_cmir(
+                self.rows,
+                self.lp,
+                self.x,
+                &p.mir,
+                min_efficacy,
+            )),
+            Family::Aggregated => {
+                // Aggregation combines the current relaxation's rows, the loop's kept cuts among
+                // them, as GMI's tableau does: a kept cut is a valid row like any other, and a
+                // combination through it reaches cuts no combination of the model's rows gives.
+                let relax_rows = self.relax_rows.unwrap_or(self.rows);
+                let agg = Aggregator::new(self.model, relax_rows);
+                out.extend(separate_aggregated(
+                    self.model,
+                    relax_rows,
+                    &agg,
+                    self.x,
+                    &p.mir,
+                    p.aggregation_rules,
+                    min_efficacy,
+                    max_per_round,
+                    self.deadline,
+                ));
+            }
+            Family::Gmi => out.extend(separate_gmi(
+                self.model,
+                self.relax_rows.unwrap_or(self.rows),
+                self.x,
+                self.basis,
+                &p.mir,
+                min_efficacy,
+                max_per_round,
+                self.deadline,
+                p.derivation,
+            )),
+            Family::Indicator => {
+                if let Some(sides) = p.indicators {
+                    // The bounds are the model's (root-propagated), so the cuts are globally
+                    // valid.
+                    out.extend(separate_indicator(
+                        sides,
+                        &self.lp.col_lower,
+                        &self.lp.col_upper,
+                        self.x,
+                        min_efficacy,
+                    ));
+                }
+            }
+            Family::Clique => {
+                if let Some(table) = p.cliques {
+                    out.extend(separate_clique(
+                        table,
+                        self.x,
+                        min_efficacy,
+                        max_per_round,
+                        self.deadline,
+                    ));
+                }
+            }
+            // Over the current relaxation's rows, as aggregation: a kept cut with integer
+            // coefficients, a clique cut above all, is a row a combination may use.
+            Family::ZeroHalf => out.extend(separate_zero_half(
+                self.model,
+                self.relax_rows.unwrap_or(self.rows),
+                self.x,
+                min_efficacy,
+                max_per_round,
+                self.deadline,
+            )),
+            Family::Plugin(_) => {}
+        }
+    }
+}
+
+/// Who separates each round: the loop hands it the round and takes back the candidates with the
+/// family of each.
+pub(crate) trait Separation {
+    /// Separate `round`, adding candidates to `out` and the family of each to `families`.
+    fn separate(&mut self, round: &mut Round<'_>, out: &mut Vec<Cut>, families: &mut Vec<Family>);
+}
+
+/// The families `params` turns on, separated in place, in the loop's order.
+struct Inline;
+
+impl Separation for Inline {
+    fn separate(&mut self, round: &mut Round<'_>, out: &mut Vec<Cut>, families: &mut Vec<Family>) {
+        for family in round.params.families() {
+            round.separate(family, out);
+            families.resize(out.len(), family);
+        }
+    }
+}
+
+impl RootCutParams<'_> {
+    /// The families these parameters turn on, in the order a round separates them.
+    pub(crate) fn families(&self) -> impl Iterator<Item = Family> + use<> {
+        [
+            (self.cmir, Family::Cmir),
+            (self.aggregation, Family::Aggregated),
+            (self.gmi, Family::Gmi),
+            (self.indicators.is_some(), Family::Indicator),
+            (self.cliques.is_some(), Family::Clique),
+            (self.zero_half, Family::ZeroHalf),
+        ]
+        .into_iter()
+        .filter_map(|(on, family)| on.then_some(family))
+    }
+}
+
 /// Run the root separation loop on `lp` from its optimal root solution `root` (`var_status`
 /// `n + m` long). `lp_opts` are the node-LP options (dual driver, presolve off); `deadline`
 /// bounds the loop's wall time; `root_lp_secs` is the root LP's solve time, the first round's
@@ -353,15 +496,37 @@ fn left(deadline: Option<Instant>) -> Option<f64> {
 #[must_use]
 pub fn root_cut_loop(
     lp: &Lp,
-    root: &Solution,
-    lp_opts: &Options,
+    root: &LpSolution,
+    lp_opts: &LpOptions,
     params: &RootCutParams,
     deadline: Option<Instant>,
     root_lp_secs: f64,
 ) -> RootCutRun {
+    root_cut_loop_with(
+        lp,
+        root,
+        lp_opts,
+        params,
+        deadline,
+        root_lp_secs,
+        &mut Inline,
+    )
+}
+
+/// [`root_cut_loop`] with each round separated by `separation`: the search's list of separators,
+/// called through the plugin registry.
+pub(crate) fn root_cut_loop_with(
+    lp: &Lp,
+    root: &LpSolution,
+    lp_opts: &LpOptions,
+    params: &RootCutParams,
+    deadline: Option<Instant>,
+    root_lp_secs: f64,
+    separation: &mut dyn Separation,
+) -> RootCutRun {
     let started = Instant::now();
     let (n, m) = (lp.num_cols(), lp.num_rows());
-    debug_assert_eq!(root.status, Status::Optimal);
+    debug_assert_eq!(root.status, LpStatus::Optimal);
     debug_assert_eq!(root.var_status.len(), n + m);
     let dir = match lp.sense {
         Sense::Minimize => 1.0,
@@ -375,6 +540,7 @@ pub fn root_cut_loop(
         pool_indicator: 0,
         pool_clique: 0,
         pool_zero_half: 0,
+        pool_families: Vec::new(),
         rounds: 0,
         separated: 0,
         lp_iters: 0,
@@ -389,7 +555,7 @@ pub fn root_cut_loop(
     let mut cuts: Vec<Cut> = Vec::new();
     // Per pooled cut: the separator that derived it.
     let mut family: Vec<Family> = Vec::new();
-    let mut cur: Option<(Lp, Solution)> = None;
+    let mut cur: Option<(Lp, LpSolution)> = None;
     // The current relaxation's rows, for GMI's aggregation (the original rows until a round
     // keeps cuts).
     let mut cur_rows: Option<RowView> = None;
@@ -428,79 +594,20 @@ pub fn root_cut_loop(
             Some((r, s)) => (r, &s.x, &s.var_status),
             None => (lp, &root.x, &root.var_status),
         };
-        let mut candidates = if params.cmir {
-            separate_cmir(&mut rows, lp, x, &params.mir, params.manager.min_efficacy)
-        } else {
-            Vec::new()
+        let mut candidates = Vec::new();
+        let mut families = Vec::new();
+        let mut round = Round {
+            lp,
+            model,
+            rows: &mut rows,
+            relax_rows: cur_rows.as_ref(),
+            x,
+            basis,
+            params,
+            deadline: separation_deadline,
         };
-        let mut families = vec![Family::Cmir; candidates.len()];
-        if params.aggregation {
-            // Aggregation combines the current relaxation's rows, the loop's kept cuts among
-            // them, as GMI's tableau does: a kept cut is a valid row like any other, and a
-            // combination through it reaches cuts no combination of the model's rows gives.
-            let relax_rows = cur_rows.as_ref().unwrap_or(&rows);
-            let agg = Aggregator::new(model, relax_rows);
-            candidates.extend(separate_aggregated(
-                model,
-                relax_rows,
-                &agg,
-                x,
-                &params.mir,
-                params.aggregation_rules,
-                params.manager.min_efficacy,
-                params.manager.max_per_round,
-                separation_deadline,
-            ));
-            families.resize(candidates.len(), Family::Aggregated);
-        }
-        if params.gmi {
-            candidates.extend(separate_gmi(
-                model,
-                cur_rows.as_ref().unwrap_or(&rows),
-                x,
-                basis,
-                &params.mir,
-                params.manager.min_efficacy,
-                params.manager.max_per_round,
-                separation_deadline,
-                params.derivation,
-            ));
-            families.resize(candidates.len(), Family::Gmi);
-        }
-        if let Some(sides) = params.indicators {
-            // The bounds are the model's (root-propagated), so the cuts are globally valid.
-            candidates.extend(separate_indicator(
-                sides,
-                &lp.col_lower,
-                &lp.col_upper,
-                x,
-                params.manager.min_efficacy,
-            ));
-            families.resize(candidates.len(), Family::Indicator);
-        }
-        if let Some(table) = params.cliques {
-            candidates.extend(separate_clique(
-                table,
-                x,
-                params.manager.min_efficacy,
-                params.manager.max_per_round,
-                separation_deadline,
-            ));
-            families.resize(candidates.len(), Family::Clique);
-        }
-        if params.zero_half {
-            // Over the current relaxation's rows, as aggregation: a kept cut with integer
-            // coefficients, a clique cut above all, is a row a combination may use.
-            candidates.extend(separate_zero_half(
-                model,
-                cur_rows.as_ref().unwrap_or(&rows),
-                x,
-                params.manager.min_efficacy,
-                params.manager.max_per_round,
-                separation_deadline,
-            ));
-            families.resize(candidates.len(), Family::ZeroHalf);
-        }
+        separation.separate(&mut round, &mut candidates, &mut families);
+        debug_assert_eq!(families.len(), candidates.len());
         let n_fresh = candidates.len();
         candidates.extend(inactive.iter().map(|(c, _)| c.clone()));
         // Efficacy order, then the nonzero budget: a cut that would overrun it is passed over
@@ -554,7 +661,7 @@ pub fn root_cut_loop(
         );
         reserve = resolve_start.elapsed();
         run.add_lp(&sol);
-        if sol.status != Status::Optimal {
+        if sol.status != LpStatus::Optimal {
             cuts.truncate(kept); // the round is dropped whole
             family.truncate(kept);
             run.stop = LoopStop::Resolve;
@@ -602,6 +709,7 @@ pub fn root_cut_loop(
     run.pool_indicator = family.iter().filter(|&&f| f == Family::Indicator).count() as u64;
     run.pool_clique = family.iter().filter(|&&f| f == Family::Clique).count() as u64;
     run.pool_zero_half = family.iter().filter(|&&f| f == Family::ZeroHalf).count() as u64;
+    run.pool_families = family;
     for c in cuts {
         run.pool.push(c);
     }

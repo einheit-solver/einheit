@@ -15,7 +15,8 @@
 
 use std::time::Instant;
 
-use einheit_lp::{Driver, Lp, Options, Solution, Status, WarmStart, mps, reoptimize, solve};
+use einheit_lp::{Driver, Lp, Options, Solution, Status, WarmStart, reoptimize, solve};
+use einheit_model::mps;
 
 fn dual_opts() -> Options {
     Options {

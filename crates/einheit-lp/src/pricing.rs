@@ -60,6 +60,11 @@ pub struct PivotInfo<'a> {
 
 /// The entering-variable rule (ADR 0002 (Pluggable strategies) pluggable strategy).
 pub trait Pricing {
+    /// The component's name, as [`Solution::composition`](crate::Solution::composition) reports it.
+    fn name(&self) -> &'static str {
+        std::any::type_name::<Self>()
+    }
+
     /// Reset all per-variable state for a problem of `ntot` variables (called once at solve start).
     fn reset(&mut self, ntot: usize);
 

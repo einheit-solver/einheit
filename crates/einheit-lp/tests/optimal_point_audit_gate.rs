@@ -29,9 +29,9 @@
 mod common;
 
 use common::cache_dirs;
-use einheit_lp::mps::parse_mps;
 use einheit_lp::simplex::{Options, PresolveMode, solve};
 use einheit_lp::solution::{Status, StopReason};
+use einheit_model::mps::parse_mps;
 
 /// **OPA-1.** dano3mip, presolve off, the shipped dual carry. ~10 minutes.
 #[test]

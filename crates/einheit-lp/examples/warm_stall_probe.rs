@@ -18,8 +18,9 @@ use std::time::Instant;
 
 use einheit_lp::scaling::{GeometricMean, Scaler, Scaling};
 use einheit_lp::{
-    BasisStatus, Driver, Options, PresolveMode, Solution, Status, WarmStart, mps, reoptimize, solve,
+    BasisStatus, Driver, Options, PresolveMode, Solution, Status, WarmStart, reoptimize, solve,
 };
+use einheit_model::mps;
 
 fn basis_to_text(b: &[BasisStatus]) -> String {
     b.iter()

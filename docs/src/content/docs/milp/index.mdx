@@ -1,0 +1,155 @@
+---
+title: The MILP solver
+description: What einheit-mip is, the pipeline a solve runs through, what it reports, what it does not do yet, and which page governs each stage. A preview.
+sidebar:
+  order: 1
+---
+
+import Flow from '../../../components/Flow.astro';
+
+:::caution[Preview]
+The MILP solver is a preview. Its interfaces, settings, defaults and output may change in any
+release without a deprecation period.
+:::
+
+`einheit-mip` solves mixed-integer linear programs (MILPs): linear programs in which some columns
+must take integer values. It finds an integer-feasible point and proves that no better one exists,
+or proves that the model has none. The command line runs it as [`einheit mip`](/cli/mip/), the
+Rust library exposes it as [`einheit::mip`](/library/mip/), and the Python bindings run it from
+[`einheit.solve`](/python/mip/).
+
+## How it solves a model
+
+The solver is a **branch and bound** search. Every node of the search tree is a linear program,
+solved by the [einheit-lp dual simplex](/lp/dual-simplex/). A node differs from its parent in the
+bounds of its columns, so each node starts from its parent's final basis instead of solving from
+scratch.
+
+<Flow
+  label="The MILP pipeline, from the model to the tree search."
+  steps={[
+    { label: 'parity', note: 'Integer equations checked modulo 2.' },
+    { label: 'presolve', note: 'Reductions that keep every integer solution.' },
+    { label: 'probing', note: 'Binaries fixed both ways, beside the root LP.' },
+    { label: 'root LP', note: 'After root propagation.' },
+    { label: 'root cuts', note: 'c-MIR, aggregation, GMI.' },
+    { label: 'heuristics', note: 'Fix-and-propagate.' },
+    { label: 'tree', mark: true, repeat: true, note: 'Racers: propagate, solve, branch.' },
+  ]}
+/>
+
+### 1. Parity check
+
+Equations whose columns, coefficients and right-hand side are all integer are checked for a
+contradiction modulo 2. A contradiction proves the model infeasible before any LP is solved.
+
+→ [Parity check](/milp/presolve/parity/)
+
+### 2. Presolve
+
+The model is reduced by einheit-lp's presolve in its MIP mode, which keeps every integer solution.
+Every point found later is mapped back and checked on the original model.
+
+→ [Presolve](/milp/presolve/)
+
+### 3. Probing and root propagation
+
+A racer probes every binary column while the lead solves the root: it fixes the column to 0 and to
+1, propagates the rows, and keeps what both sides imply. Before the root LP, domain propagation
+tightens the bounds of the model the root LP, the cuts and the tree solve.
+
+→ [Probing](/milp/propagation/probing/) · [Domain propagation](/milp/propagation/)
+
+### 4. Root cuts
+
+Rounds of cutting planes tighten the root relaxation: complemented mixed-integer rounding (c-MIR)
+cuts from single rows and from aggregations of rows, and Gomory mixed-integer cuts from the
+optimal tableau. Every c-MIR and Gomory cut is derived in exact arithmetic. The loop ends when a
+round improves the bound by less than `1e-3`, relatively.
+
+→ [Cutting planes](/milp/cuts/)
+
+### 5. Root heuristic
+
+When the root point is fractional and no integer point is known, fix-and-propagate fixes the
+integer columns one by one, propagating after each fixing, and solves an LP over the remaining
+continuous columns.
+
+→ [Fix-and-propagate](/milp/heuristics/fix-and-propagate/)
+
+### 6. The tree
+
+Racers search the tree in parallel. Each racer dives into a child of the node it just solved and
+takes the open node with the best bound when the dive ends. At each node, domain propagation
+tightens bounds before the LP is solved, and reduced-cost fixing tightens them after it once an
+integer point is known. The branching rule is **reliability branching**: strong branching on
+columns whose pseudocosts are not yet reliable, pseudocosts after that.
+
+→ [Branching](/milp/branching/) · [Search & racing](/milp/search/)
+
+Several more techniques are built in and off by default: clique cuts, zero-half cuts, symmetry
+handling, the feasibility pump, a rounding dive, a sub-MIP heuristic (RINS and RENS) and root
+restarts. [Every option at a glance](/milp/options/) lists how to turn each on.
+
+## Racing
+
+A solve runs several **racers**, by default one per physical core the process may use. The racers
+search one tree. They share the best integer point found so far, and a racer that runs out of nodes
+takes open nodes from another. Every racer prunes against the best point any racer has found.
+
+With more than one racer, the order nodes are solved in varies from run to run, so the node count,
+the solve time and, when a model has several optimal points, which one is returned can vary. The
+status and the optimal objective value do not vary. One racer (`--racers 1`) gives a deterministic
+search.
+
+## What a solve reports
+
+| Value | Meaning |
+| --- | --- |
+| Status | `optimal`, `infeasible`, `unbounded`, or the limit that stopped the search: `timelimit`, `nodelimit`, `gaplimit`, `memlimit`. `stopped` when a controller stopped it, `unknown` when no claim can be made. |
+| Objective | The objective of the best integer-feasible point, in the model's sense. `NaN` when none was found. |
+| Point | The best integer-feasible point, over the original model's columns. |
+| Dual bound | A proven bound on the optimal objective, in the model's sense. |
+| Gap | The distance between the objective and the dual bound, divided by the larger of 1 and the objective's magnitude. `0` at `optimal`; infinite when no point or no finite bound is known. |
+| Nodes | The number of node LPs the search solved. |
+
+Every point is checked against the original model before it is reported, whichever presolve,
+heuristic or plugin produced it.
+
+`optimal` means the gap is closed: no integer-feasible point is better than the one returned,
+within the feasibility and integrality tolerance of `1e-6`. A search that stops at a relative gap
+you set reports `gaplimit`, not `optimal`. A search stopped by a time, node or memory limit returns
+the best point it has and the remaining gap; the status names the limit and claims nothing more.
+
+→ [Limits, gap & tolerances](/milp/limits/) · [Output & statistics](/cli/output/#mip-output)
+
+## What it does not do yet
+
+- **No conflict analysis.** An infeasible node does not produce a learned constraint.
+- **Cuts at the root only.** einheit's own cut separators run in the root cut loop. The cuts kept
+  there stay in every node's relaxation; no new cuts are separated in the tree, except by a
+  [plugin separator](/plugins/kinds/separator/).
+- **Linear models only.** No quadratic objectives or constraints, no SOS constraints, and no
+  indicator constraints in the input formats.
+- **No initial solution from a file.** A known point can be offered from a
+  [plugin](/plugins/mip/), not read from a solution file.
+- **A deterministic search uses one racer.** With several racers, two runs can take different
+  paths.
+- **Defaults are provisional.** Several limits and budgets are not yet fitted, and a default may
+  change between releases.
+
+## Where each configuration group lives
+
+| Stage | Page |
+| --- | --- |
+| Time, node, memory and gap limits; tolerances | [Limits, gap & tolerances](/milp/limits/) |
+| Presolve's MIP mode | [Presolve](/milp/presolve/) · [Parity check](/milp/presolve/parity/) · [Symmetry handling](/milp/presolve/symmetry/) |
+| Bound tightening without an LP | [Domain propagation](/milp/propagation/) · [Probing](/milp/propagation/probing/) |
+| The root cut loop | [Cutting planes](/milp/cuts/) · [c-MIR](/milp/cuts/cmir/) · [Aggregation](/milp/cuts/aggregation/) · [GMI](/milp/cuts/gmi/) · [Clique](/milp/cuts/clique/) · [Zero-half](/milp/cuts/zero-half/) · [Indicator](/milp/cuts/indicator/) |
+| The branching rule | [Branching](/milp/branching/) · [Most-fractional](/milp/branching/most-fractional/) · [Pseudocost](/milp/branching/pseudocost/) · [Reliability](/milp/branching/reliability/) |
+| Primal heuristics | [Primal heuristics](/milp/heuristics/) · [Fix-and-propagate](/milp/heuristics/fix-and-propagate/) · [Feasibility pump](/milp/heuristics/feasibility-pump/) · [Rounding dive](/milp/heuristics/rounding-dive/) · [Sub-MIP](/milp/heuristics/sub-mip/) |
+| Racers and node selection | [Search & racing](/milp/search/) · [Node LPs](/milp/search/node-lps/) · [Reduced-cost fixing](/milp/search/reduced-cost-fixing/) · [Restarts](/milp/search/restarts/) |
+| Plugin branching rules, heuristics, separators, lazy checks | [MIP plugins](/plugins/mip/) |
+
+Every option, with its library field, command-line option and default, is listed together on
+[Every option at a glance](/milp/options/).

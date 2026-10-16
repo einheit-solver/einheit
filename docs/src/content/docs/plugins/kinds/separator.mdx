@@ -1,0 +1,129 @@
+---
+title: Cut separator
+description: A cut separator adds cutting planes to the MILP search's relaxation. When einheit calls it, what its rows must satisfy, what einheit checks and what it takes on trust, and an example in Rust and C. A preview.
+sidebar:
+  order: 7
+  badge:
+    text: preview
+    variant: caution
+---
+
+import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
+import rust from '../../../../../../crates/einheit-example-plugin/src/separator.rs?raw';
+import c from '../../../../../../crates/einheit-plugin-abi/examples/c-mip/separator.c?raw';
+import noneOut from '../_output/separator.none.txt?raw';
+import rustOut from '../_output/separator.rust.txt?raw';
+import cOut from '../_output/separator.c.txt?raw';
+
+:::caution[Preview]
+The MIP plugin kinds are part of the MILP preview. Their Rust traits, C tables and settings may
+change in any release, and a plugin built for one preview release may be refused by the next.
+:::
+
+A cut separator adds rows to the [MILP search](/milp/)'s relaxation that cut off its current LP
+point. The ABI kind name is `mip-separator`.
+
+## When einheit calls it
+
+- **At the root**, in every round of the root cut loop. Its rows join the candidates of the round
+  and go through the same selection and pool as einheit's own cuts.
+- **In the tree**, at every `node_every`-th node each racer solves, as the separator declares when
+  it is added to its plugin. `0` means the root only. At a node, the rows the search selects join
+  every racer's relaxation, and the node is solved again.
+
+einheit creates one separator per solve, from the item's settings, and calls it from every racer.
+In Rust it takes `&self` and must be `Send + Sync`. In C, its table's `calls` is `EH_CALLS_SERIAL`
+(einheit holds a lock around every call) or `EH_CALLS_CONCURRENT` (the separator protects its own
+state).
+
+## What it receives
+
+- **The context**: the model the search runs on, the racer, the nodes solved so far, the best point
+  and its objective when there is one, the seconds left, and `offer_point`. See
+  [MIP plugins](/plugins/mip/#what-every-call-receives).
+- **The LP point** to separate.
+- **A row sink**: `Rows::add`, `at_most` and `at_least` in Rust, `EhRowSink::add_row` in C. Each
+  row is `lower <= Σ vals[k] · x[cols[k]] <= upper` over the model's columns; an infinite side is
+  absent. The sink copies each row before it returns.
+
+## What it may return
+
+Rows, written to the sink, and success or an error. An error is reported, and the rows written
+before it are kept.
+
+**A separator's rows must hold for every integer-feasible point of the model.** A row that cuts off
+a feasible point can cut off the optimum. einheit cannot check this in general.
+
+## What einheit guarantees
+
+- **Rows are checked for form.** A row is refused when a column is out of range or repeated, a
+  coefficient or a finite side is not finite, neither side is finite, `lower > upper`, or every
+  coefficient is zero.
+- **Rows are checked against verified points.** A row that the current best point violates is
+  refused. If a row already in the search is violated by a point verified later, the row was
+  invalid, and the search withdraws its claim of a proof: it reports neither `optimal` nor
+  `infeasible`, its dual bound becomes unbounded, it still returns its best point, and it names
+  the separator in `plugins.proof_withdrawn=`.
+- **The result names what it rests on.** Every separator whose rows entered the search is listed
+  in `plugins.trusted=`. A run that uses no plugin separator reports `optimal` with the same
+  meaning as a run without plugins.
+- With a separator selected, the search runs on the model as given: presolve, symmetry handling
+  and restarts are off. See [MIP plugins](/plugins/mip/#the-model-a-plugin-sees).
+
+An invalid row that no verified point contradicts can still cut off the optimum. The result then
+names the separator it depends on.
+
+## Select it
+
+| Where | How |
+| --- | --- |
+| Command line | `--set mip.cuts.separators.use=<plugin>.<item>,<plugin>.<item>` |
+| Settings file | `[mip.cuts.separators]` `use = ["<plugin>.<item>"]` |
+| Python | `einheit.solve(lp, separators=["<plugin>.<item>"])` |
+| Rust | `mip::Options::separators`, from `einheit::mip::plugin::separator(&registry, "<plugin>.<item>")` |
+
+The list replaces the default, `["cmir", "aggregation", "gmi"]`. To keep einheit's own
+separators, list them beside the plugin's. The item's own settings sit under
+`mip.cuts.separators.<plugin>.<item>.<key>`.
+
+## Example
+
+The example `cover` adds cover inequalities for knapsack rows. If a set `C` of a knapsack row's
+columns weighs more than the capacity, no feasible point sets all of `C` to 1, so
+$\sum_{j \in C} x_j \le |C| - 1$ holds for every feasible point. The separator builds `C` from the
+columns with the largest LP values and adds the row when the LP point violates it. It runs at the
+root only.
+
+Each run solves the knapsack on the [brancher](/plugins/kinds/brancher/#example) page with
+`cover` as the only separator, and keeps the lines of `--stats` about the root. With no
+separator, the root bound stays at the LP bound:
+
+<Code lang="console" code={`$ einheit mip knapsack.lp --racers 1 --set mip.preview_notice=false --stats \\
+    --set mip.cuts.separators.use= \\
+    | grep -E '^(status|objective|plugins\\.|stats\\.(nodes|root_lp_bound|root_cut_bound|root_cuts_plugin)=)'
+${noneOut}`} />
+
+There is no C++ example: `einheit/plugin.hpp` covers the four LP kinds only.
+
+<Tabs syncKey="plugin-language">
+<TabItem label="Rust">
+<Code code={rust} lang="rust" title="crates/einheit-example-plugin/src/separator.rs" />
+<Code lang="console" code={`$ einheit mip knapsack.lp --racers 1 --set mip.preview_notice=false --stats \\
+    --set plugins.path=target/debug/libeinheit_example_plugin.so \\
+    --set mip.cuts.separators.use=einheit-example-plugin.cover \\
+    | grep -E '^(status|objective|plugins\\.|stats\\.(nodes|root_lp_bound|root_cut_bound|root_cuts_plugin)=)'
+${rustOut}`} />
+</TabItem>
+<TabItem label="C">
+<Code code={c} lang="c" title="crates/einheit-plugin-abi/examples/c-mip/separator.c" />
+<Code lang="console" code={`$ einheit mip knapsack.lp --racers 1 --set mip.preview_notice=false --stats \\
+    --set plugins.path=build/examples/c-mip/c-mip.so \\
+    --set mip.cuts.separators.use=c-mip.cover \\
+    | grep -E '^(status|objective|plugins\\.|stats\\.(nodes|root_lp_bound|root_cut_bound|root_cuts_plugin)=)'
+${cOut}`} />
+</TabItem>
+</Tabs>
+
+The cover cut raises the root bound from 30.14 to 30. The result lists the separator under
+`plugins.trusted=`, because the proof of optimality rests on its row. A stronger root does not
+always shorten the search: on this model the run takes 12 nodes against 9.

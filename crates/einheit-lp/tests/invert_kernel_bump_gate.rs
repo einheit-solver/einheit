@@ -10,10 +10,10 @@ mod common;
 
 use common::{FeasBand, assert_same_optimum, fixture};
 use einheit_lp::basis::SparseLu;
-use einheit_lp::model::{Lp, Sense};
-use einheit_lp::mps::parse_mps;
-use einheit_lp::simplex::{Options, PresolveMode, solve_with};
+use einheit_lp::simplex::{Options, PresolveMode, solve_with_basis};
 use einheit_lp::solution::{Solution, Status};
+use einheit_model::mps::parse_mps;
+use einheit_model::{Lp, Sense};
 
 /// Solve with an explicitly selected INVERT backend (`None` = the shipped carry), presolve off so
 /// the caller-constructed basis (and its kernel) is THE basis the driver factorizes.
@@ -28,7 +28,7 @@ fn solve_arm(lp: &Lp, backend: Option<&str>) -> Solution {
             .unwrap_or_else(|| panic!("unknown backend {name:?}")),
         None => SparseLu::new(lp.num_rows()),
     };
-    solve_with(lp, &opts, basis)
+    solve_with_basis(lp, &opts, basis)
 }
 
 /// A banded LP that leaves a non-trivial bump after the peel (every row/column has ≥ 3 entries, so

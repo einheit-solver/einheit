@@ -1,0 +1,94 @@
+---
+title: Controller
+description: A controller can stop a solve. When einheit asks it, what it may answer, what a stopped solve reports, and an example in Rust, C and C++.
+sidebar:
+  order: 4
+---
+
+import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
+import rust from '../../../../../../crates/einheit-example-plugin/src/controller.rs?raw';
+import c from '../../../../../../crates/einheit-plugin-abi/examples/c-counter/counter.c?raw';
+import cpp from '../../../../../../crates/einheit-plugin-abi/examples/cpp-counter/counter.cpp?raw';
+import rustOut from '../_output/controller.rust.txt?raw';
+import cOut from '../_output/controller.c.txt?raw';
+import cppOut from '../_output/controller.cpp.txt?raw';
+
+A controller reads a solve's reports and can stop the solve. It cannot change the path the solve
+takes. The ABI kind name is `controller`.
+
+## When einheit calls it
+
+einheit creates a controller once per run that selects it, from the item's settings, and asks it:
+
+- **`poll`** at each progress report of an LP solve: at each refactorization of the basis from
+  scratch and at the end of each phase of the built-in simplex, and whenever a plugin backend
+  reports.
+- **`poll_search`** at each periodic report of a MILP search, at most every 0.1 seconds.
+
+Both are optional; one that is absent always lets the solve continue. In C++ they are `stop` and
+`stop_search`. The reports are the ones an [observer](/plugins/kinds/observer/) receives.
+Controllers are asked after the observers, in the order listed.
+
+## What it may return
+
+`Continue` or `Stop`: `EH_CONTINUE` or `EH_STOP` in C, `false` or `true` in C++.
+
+## What einheit guarantees
+
+- A stop ends the solve at its next loop iteration, the same way an expired time limit ends it.
+  The solve does no extra work in its loops for a controller that never stops it.
+- An LP solve that was stopped reports the status `Iteration limit`, the stop reason `stopped`, and
+  the name of the controller, as `stopped_by`. A MILP search reports the status `stopped`.
+- When several controllers ask to stop at the same report, the first one listed is named. A stop
+  asked for at the last report of a solve that then finishes is not reported: the solve
+  concluded.
+- A controller may be called from several threads at once, on the same state, so keep its state
+  behind a lock or an atomic.
+- A panic in a Rust `poll`, or an exception in a C++ `stop`, is caught at the boundary, printed to
+  standard error, and the solve continues.
+
+## Select it
+
+| Where | How |
+| --- | --- |
+| Command line | `--set controllers.use=<plugin>.<item>,<plugin>.<item>` |
+| Settings file | `[controllers]` `use = ["<plugin>.<item>"]` |
+| Python | `einheit.solve(lp, controllers=["<plugin>.<item>"])` |
+| Rust | `Registry::callbacks(&[], &["<plugin>.<item>"])` |
+
+The item's own settings sit under `controllers.<plugin>.<item>.<key>`.
+
+## Example
+
+The Rust example, `pivot-budget`, stops a solve once it has taken `max_pivots` pivots. The C and
+C++ examples, `c-counter.stop` and `cpp-counter.stop`, stop it once it has taken `after`
+iterations. Each run sets the limit to 1 on the two-row model of the
+[dual pricer](/plugins/kinds/dual-pricer/#example) page, which takes two pivots to solve. The
+controller asks to stop at the report made after the first pivot. The solve stops at its next loop
+iteration, after the second pivot, and reports that a controller stopped it rather than an
+optimum.
+
+<Tabs syncKey="plugin-language">
+<TabItem label="Rust">
+<Code code={rust} lang="rust" title="crates/einheit-example-plugin/src/controller.rs" />
+<Code lang="console" code={`$ einheit lp two-rows.mps \\
+    --set plugins.path=target/debug/libeinheit_example_plugin.so \\
+    --set controllers.use=einheit-example-plugin.pivot-budget \\
+    --set controllers.einheit-example-plugin.pivot-budget.max_pivots=1
+${rustOut}`} />
+</TabItem>
+<TabItem label="C">
+<Code code={c} lang="c" title="crates/einheit-plugin-abi/examples/c-counter/counter.c" />
+<Code lang="console" code={`$ einheit lp two-rows.mps \\
+    --set plugins.path=build/examples/c-counter/c-counter.so \\
+    --set controllers.use=c-counter.stop --set controllers.c-counter.stop.after=1
+${cOut}`} />
+</TabItem>
+<TabItem label="C++">
+<Code code={cpp} lang="cpp" title="crates/einheit-plugin-abi/examples/cpp-counter/counter.cpp" />
+<Code lang="console" code={`$ einheit lp two-rows.mps \\
+    --set plugins.path=build/examples/cpp-counter/cpp-counter.so \\
+    --set controllers.use=cpp-counter.stop --set controllers.cpp-counter.stop.after=1
+${cppOut}`} />
+</TabItem>
+</Tabs>

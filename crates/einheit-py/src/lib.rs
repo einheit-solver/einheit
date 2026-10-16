@@ -1,8 +1,8 @@
-//! PyO3 bindings exposing [Einheit](einheit)'s LP solver to Python as the `einheit`
+//! PyO3 bindings exposing [Einheit](einheit)'s LP and MILP solvers to Python as the `einheit`
 //! package.
 //!
-//! A **thin, well-typed wrapper** over the public `einheit::lp` API: parse
-//! an [MPS](einheit::lp::mps) string into an `Lp`, `solve` it, and read the status,
+//! A **thin, well-typed wrapper** over the public `einheit::lp` and `einheit::mip` APIs: parse
+//! an [MPS](einheit::mps) string into an `Lp`, `solve` it, and read the status,
 //! objective, and primal solution off a `Solution` (the names the Python API exposes; the
 //! Rust items are the `PyLp` / `solve` / `PySolution` definitions below). The Rust surface
 //! stays the source of truth — this layer only marshals types across the FFI boundary and
@@ -12,24 +12,27 @@
 //! re-exports it as the public `einheit` package (so `import einheit` works and the
 //! type stubs apply). See `crates/einheit-py/python/einheit/`.
 
-use einheit::lp::builder::{BuildError, LpBuilder as RustLpBuilder, Sense, VarRef as RustVarRef};
-use einheit::lp::lp_format::parse_lp as rust_parse_lp;
-use einheit::lp::model::Lp as RustLp;
-use einheit::lp::mps::parse_mps as rust_parse_mps;
+use einheit::Lp as RustLp;
+use einheit::VarType;
 use einheit::lp::simplex::{
-    Callbacks, Control, Controller, Driver, EdgeWeightMode, LpReopt as RustLpReopt, Observer,
-    Options, PresolveMode, Progress as RustProgress, WarmStart as RustWarmStart,
-    reoptimize as rust_reoptimize, solve as rust_solve,
+    Driver, EdgeWeightMode, LpReopt as RustLpReopt, Options, PresolveMode,
+    WarmStart as RustWarmStart, reoptimize as rust_reoptimize, solve as rust_solve,
 };
 use einheit::lp::solution::{BasisStatus, Status};
+use einheit::lp_format::parse_lp as rust_parse_lp;
+use einheit::mps::parse_mps as rust_parse_mps;
+use einheit::{BuildError, LpBuilder as RustLpBuilder, Sense, VarRef as RustVarRef};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use std::sync::Mutex;
+use pyo3::types::PyDict;
+
+mod form;
+mod plugins;
 
 /// A linear program: what [`parse_mps`] / [`parse_lp`] / [`LpBuilder`] produce and
 /// [`solve`] consumes (exposed to Python as `einheit.Lp`).
 ///
-/// An opaque, read-only handle over the Rust [`einheit::lp::model::Lp`] — construct it
+/// An opaque, read-only handle over the Rust [`einheit::Lp`] — construct it
 /// with [`parse_mps`], [`parse_lp`], or an [`LpBuilder`], inspect its shape, and hand it
 /// to [`solve`].
 #[pyclass(name = "Lp", frozen, module = "einheit")]
@@ -75,6 +78,13 @@ impl PyLp {
     #[getter]
     fn row_names(&self) -> Vec<String> {
         self.inner.row_names.clone()
+    }
+
+    /// `True` when any column is integer or binary: [`solve`] then runs branch and bound, unless
+    /// it is asked to `relax`.
+    #[getter]
+    fn has_integer_vars(&self) -> bool {
+        self.inner.has_integer_vars()
     }
 
     fn __repr__(&self) -> String {
@@ -158,6 +168,32 @@ struct PySolution {
     /// before the node was re-entered on Devex; `None` when no abort happened.
     #[pyo3(get)]
     tau_abort: Option<u64>,
+    /// The backend that solved, by qualified name: `"simplex"` unless `solve` named a
+    /// plugin's backend.
+    #[pyo3(get)]
+    backend: String,
+    /// The backend's plugin as `"name@version"`, so a result can be traced to the code that
+    /// produced it.
+    #[pyo3(get)]
+    plugin: String,
+    /// Branch-and-bound nodes processed; `None` for an LP solve.
+    #[pyo3(get)]
+    nodes: Option<u64>,
+    /// The proven bound on the optimum (model sense) a MIP solve reached; `None` for an LP solve.
+    #[pyo3(get)]
+    dual_bound: Option<f64>,
+    /// The relative gap between `objective` and `dual_bound`: `0.0` when optimal, `inf` with no
+    /// incumbent; `None` for an LP solve.
+    #[pyo3(get)]
+    gap: Option<f64>,
+}
+
+/// The built-in simplex's qualified name.
+const BUILTIN_BACKEND: &str = "simplex";
+
+/// einheit's own plugin as `name@version`.
+fn builtin_plugin() -> String {
+    format!("einheit@{}", einheit::VERSION)
 }
 
 /// Validate a caller-supplied wall deadline in seconds.
@@ -274,6 +310,8 @@ impl PyVarRef {
 #[pyclass(name = "LpBuilder", module = "einheit")]
 struct PyLpBuilder {
     inner: RustLpBuilder,
+    /// The columns `add_var` declared integer, with their type, applied by `build`.
+    integer: Vec<(usize, VarType)>,
 }
 
 #[pymethods]
@@ -287,6 +325,7 @@ impl PyLpBuilder {
     fn new(name: &str) -> Self {
         PyLpBuilder {
             inner: RustLpBuilder::new().named(name),
+            integer: Vec::new(),
         }
     }
 
@@ -322,10 +361,21 @@ impl PyLpBuilder {
     ///   obj: Objective coefficient.
     ///   lower: Lower bound; use ``-math.inf`` for no lower bound.
     ///   upper: Upper bound; use ``math.inf`` for no upper bound.
+    ///   integer: Restrict the variable to integer values (binary when its bounds are
+    ///     ``[0, 1]``). A model with an integer variable is solved by branch and bound.
     ///
     /// Variables are numbered ``0, 1, …`` in the order they are added.
-    fn add_var(&mut self, name: &str, obj: f64, lower: f64, upper: f64) -> PyVarRef {
+    #[pyo3(signature = (name, obj, lower, upper, *, integer = false))]
+    fn add_var(&mut self, name: &str, obj: f64, lower: f64, upper: f64, integer: bool) -> PyVarRef {
         let vref = self.inner.add_var(name, obj, lower, upper);
+        if integer {
+            let kind = if lower == 0.0 && upper == 1.0 {
+                VarType::Binary
+            } else {
+                VarType::Integer
+            };
+            self.integer.push((vref.index(), kind));
+        }
         PyVarRef { inner: vref }
     }
 
@@ -374,10 +424,17 @@ impl PyLpBuilder {
         // Move `inner` out, leaving an empty builder in its place so the PyO3 object
         // stays valid. This mirrors Rust's `build(self)` consume-and-reset contract.
         let builder = std::mem::replace(&mut self.inner, RustLpBuilder::new());
-        builder
-            .build()
-            .map(|inner| PyLp { inner })
-            .map_err(build_error_to_py)
+        let integer = std::mem::take(&mut self.integer);
+        let mut inner = builder.build().map_err(build_error_to_py)?;
+        if !integer.is_empty() {
+            // `col_type` may be empty for an all-continuous model; give it one entry per column.
+            let n = inner.num_cols();
+            inner.col_type.resize(n, VarType::Continuous);
+            for (j, kind) in integer {
+                inner.col_type[j] = kind;
+            }
+        }
+        Ok(PyLp { inner })
     }
 }
 
@@ -408,144 +465,32 @@ fn parse_lp(text: &str) -> PyResult<PyLp> {
         .map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
-/// One progress report handed to Python callbacks (exposed as `einheit.Progress`).
-///
-/// Made at every refactorization of a running simplex phase and once at the end of each phase,
-/// never per pivot.
-#[pyclass(name = "Progress", frozen, module = "einheit")]
-struct PyProgress {
-    /// The running phase: `"primal phase 1"`, `"dual phase 1"`, `"dual phase 2"`,
-    /// `"primal phase 2"` or `"cleanup"`.
-    #[pyo3(get)]
-    phase: &'static str,
-    /// Why the report was made: `"refactorization"` or `"phase_end"`.
-    #[pyo3(get)]
-    event: &'static str,
-    /// Simplex pivots so far.
-    #[pyo3(get)]
-    iters: u64,
-    /// The current point's objective; `nan` in the dual phase 1.
-    #[pyo3(get)]
-    objective: f64,
-    /// The sum of basic bound violations.
-    #[pyo3(get)]
-    primal_infeasibility: f64,
-    /// The sum of wrong-signed reduced costs; `nan` where the loop keeps none.
-    #[pyo3(get)]
-    dual_infeasibility: f64,
-    /// Seconds since the solver was built for the model.
-    #[pyo3(get)]
-    elapsed: f64,
-}
-
-#[pymethods]
-impl PyProgress {
-    fn __repr__(&self) -> String {
-        format!(
-            "Progress(phase={:?}, event={:?}, iters={}, objective={})",
-            self.phase, self.event, self.iters, self.objective
-        )
-    }
-}
-
-impl From<&RustProgress> for PyProgress {
-    fn from(p: &RustProgress) -> Self {
-        PyProgress {
-            phase: p.phase.label(),
-            event: match p.event {
-                einheit::lp::ProgressEvent::Refactorization => "refactorization",
-                einheit::lp::ProgressEvent::PhaseEnd => "phase_end",
-                _ => "other",
-            },
-            iters: p.iters,
-            objective: p.objective,
-            primal_infeasibility: p.primal_infeasibility,
-            dual_infeasibility: p.dual_infeasibility,
-            elapsed: p.elapsed.as_secs_f64(),
-        }
-    }
-}
-
-/// A Python object as a solve's observer and controller. Its optional methods are called with a
-/// [`PyProgress`] under the GIL: `on_progress(progress)`, and `poll(progress)`, whose result stops
-/// the solve when truthy (a string names the controller, `True` reports it as `"python"`). The
-/// first exception a method raises stops the solve and is raised from `solve`.
-struct PyCallbacks {
-    target: Py<PyAny>,
-    error: Mutex<Option<PyErr>>,
-    /// The name the first stop gave; `"python"` when `poll` returned `True`.
-    stopped_by: std::sync::OnceLock<String>,
-}
-
-impl PyCallbacks {
-    fn call(&self, method: &str, p: &RustProgress) -> Option<Py<PyAny>> {
-        Python::attach(|py| {
-            let target = self.target.bind(py);
-            if !target.hasattr(method).unwrap_or(false) {
-                return None;
-            }
-            match target.call_method1(method, (PyProgress::from(p),)) {
-                Ok(v) => Some(v.unbind()),
-                Err(e) => {
-                    let mut slot = self.error.lock().expect("callback error slot");
-                    if slot.is_none() {
-                        *slot = Some(e);
-                    }
-                    None
-                }
-            }
-        })
-    }
-
-    fn failed(&self) -> bool {
-        self.error.lock().expect("callback error slot").is_some()
-    }
-}
-
-impl Observer for PyCallbacks {
-    fn on_progress(&self, p: &RustProgress) {
-        self.call("on_progress", p);
-    }
-}
-
-impl Controller for PyCallbacks {
-    fn name(&self) -> &str {
-        // Asked only after `poll` asked to stop, which sets the name.
-        self.stopped_by.get().map_or("python", String::as_str)
-    }
-
-    fn poll(&self, p: &RustProgress) -> Control {
-        if self.failed() {
-            return Control::Stop;
-        }
-        let Some(result) = self.call("poll", p) else {
-            return if self.failed() {
-                Control::Stop
-            } else {
-                Control::Continue
-            };
-        };
-        Python::attach(|py| {
-            let result = result.bind(py);
-            if let Ok(name) = result.extract::<String>() {
-                if name.is_empty() {
-                    return Control::Continue;
-                }
-                let _ = self.stopped_by.set(name);
-                Control::Stop
-            } else if result.is_truthy().unwrap_or(false) {
-                let _ = self.stopped_by.set("python".to_string());
-                Control::Stop
-            } else {
-                Control::Continue
-            }
-        })
-    }
-}
-
 /// Solve `lp` and return its [`PySolution`] (Python `einheit.Solution`).
 ///
-/// All keyword arguments default to `None`, which passes through to
+/// A model with integer or binary columns ([`PyLp::has_integer_vars`]) is solved by **branch and
+/// bound**, the search `einheit model.mps` runs — a preview whose interfaces and defaults may
+/// change. `relax=True` solves its continuous relaxation instead. A MIP solve reads `time_limit`,
+/// `presolve` (the MIP search's presolve), `observers`, `controllers`, `plugin_settings` and:
+///
+/// - `node_limit` — stop after this many branch-and-bound nodes (`"node_limit"`).
+/// - `mip_gap` — stop once the relative gap is at most this, in `[0, 1)` (`"gap_limit"`; only the
+///   exact proof is `"optimal"`).
+/// - `racers` — searchers racing over one tree; one per physical core by default. With one, the
+///   search is the same run to run.
+/// - `brancher`, `heuristics`, `separators`, `lazy` — the search's components by name, as the
+///   slots `mip.branching.use`, `mip.heuristics.use`, `mip.cuts.separators.use` and
+///   `mip.lazy.use` name them: einheit's own (`"reliability"`, `"pump"`, `"gmi"`) or a plugin's.
+///   `plugin_settings` sets a selected component's settings, keyed by the name it was selected
+///   by (`{"reliability": {"chain": False}}`).
+///
+/// A MIP's `status` is `"optimal"`, `"infeasible"`, `"unbounded"`, `"time_limit"`,
+/// `"node_limit"`, `"gap_limit"`, `"memory_limit"`, `"stopped"` or `"unknown"`; on a limit stop
+/// `objective` and `x` are the best verified incumbent (`NaN` and empty when there is none), and
+/// `nodes`, `dual_bound` and `gap` say how far the proof got. The LP-only arguments (`max_iters`,
+/// `driver`, `edge_weight`, `backend`, `dual_pricer`) are refused on a MIP solve, and the MIP-only
+/// ones on an LP solve, with `ValueError`.
+///
+/// On an LP solve, all keyword arguments default to `None`, which passes through to
 /// [`Options::default()`](einheit::lp::simplex::Options) — the Python surface always
 /// tracks the Rust default without hardcoding any value here. Pass an explicit value
 /// to override:
@@ -555,11 +500,25 @@ impl Controller for PyCallbacks {
 /// - `presolve` — `True` forces presolve on; `False` forces it off; `None` (default) keeps
 ///   the Rust default, which is on.
 /// - `edge_weight` — `"steepest"` (the Rust default, dual steepest-edge) or `"dantzig"`.
+/// - `backend` — a plugin's LP backend by name (`"my-plugin.fast"`); `None` is the built-in
+///   simplex. A plugin backend solves the model as given: the options above are the built-in
+///   simplex's, and only the limits reach it.
+/// - `observers`, `controllers` — plugin observers and controllers by name, in order.
+/// - `dual_pricer` — the dual simplex's leaving-row rule by name: einheit's own (`"steepest"`,
+///   `"devex"`, `"dantzig"`) or a plugin's (`"my-plugin.rule"`). It and `edge_weight` choose the
+///   same thing, so naming both is refused.
+/// - `plugin_settings` — `{item: {key: value}}` by qualified item name, each item's settings for
+///   this call, starting from its defaults.
 ///
-/// Raises `ValueError` on an unrecognized `driver` or `edge_weight` string. The solve
-/// releases the GIL so other Python threads make progress while the CPU-bound simplex runs.
+/// Plugin names come from the libraries installed packages provide (loaded by the `einheit`
+/// package). Raises `ValueError` on an unrecognized `driver` or `edge_weight` string, an unknown
+/// plugin part, or a setting a plugin does not declare or of the wrong type, before the solve
+/// starts. The solve releases the GIL so other Python threads make progress while the CPU-bound
+/// simplex runs.
 #[pyfunction]
-#[pyo3(signature = (lp, *, max_iters=None, time_limit=None, driver=None, presolve=None, edge_weight=None, callbacks=None))]
+#[pyo3(signature = (lp, *, max_iters=None, time_limit=None, driver=None, presolve=None, edge_weight=None, backend=None, observers=None, controllers=None, plugin_settings=None, dual_pricer=None, relax=false, node_limit=None, mip_gap=None, racers=None, brancher=None, heuristics=None, separators=None, lazy=None))]
+// the Python signature IS the argument list: every knob a solve exposes is a keyword, and
+// grouping them behind a struct would hide them from `help()` and from the caller.
 #[allow(clippy::too_many_arguments)]
 fn solve(
     py: Python<'_>,
@@ -569,24 +528,78 @@ fn solve(
     driver: Option<&str>,
     presolve: Option<bool>,
     edge_weight: Option<&str>,
-    callbacks: Option<Py<PyAny>>,
+    backend: Option<&str>,
+    observers: Option<Vec<String>>,
+    controllers: Option<Vec<String>>,
+    plugin_settings: Option<Bound<'_, PyDict>>,
+    dual_pricer: Option<&str>,
+    relax: bool,
+    node_limit: Option<u64>,
+    mip_gap: Option<f64>,
+    racers: Option<usize>,
+    brancher: Option<String>,
+    heuristics: Option<Vec<String>>,
+    separators: Option<Vec<String>>,
+    lazy: Option<Vec<String>>,
 ) -> PyResult<PySolution> {
-    let mut opts = Options::default();
-    // Python callbacks: one bridge object as both observer and controller. None leaves the
-    // callbacks empty, so the solve never takes the GIL at a report point.
-    let bridge = callbacks.map(|target| {
-        std::sync::Arc::new(PyCallbacks {
-            target,
-            error: Mutex::new(None),
-            stopped_by: std::sync::OnceLock::new(),
-        })
-    });
-    if let Some(b) = &bridge {
-        let mut set = Callbacks::new();
-        set.add_observer(b.clone());
-        set.add_controller(b.clone());
-        opts.callbacks = set;
+    let mip_only = [
+        ("node_limit", node_limit.is_some()),
+        ("mip_gap", mip_gap.is_some()),
+        ("racers", racers.is_some()),
+        ("brancher", brancher.is_some()),
+        ("heuristics", heuristics.is_some()),
+        ("separators", separators.is_some()),
+        ("lazy", lazy.is_some()),
+    ];
+    if lp.inner.has_integer_vars() && !relax {
+        let lp_only = [
+            ("max_iters", max_iters.is_some()),
+            ("driver", driver.is_some()),
+            ("edge_weight", edge_weight.is_some()),
+            ("backend", backend.is_some()),
+            ("dual_pricer", dual_pricer.is_some()),
+        ];
+        if let Some((name, _)) = lp_only.iter().find(|(_, set)| *set) {
+            return Err(PyValueError::new_err(format!(
+                "{name} is a setting of the LP solve, and this model has integer columns, so it \
+                 is solved by branch and bound; pass relax=True to solve its continuous \
+                 relaxation"
+            )));
+        }
+        let mip = Mip {
+            time_limit,
+            presolve,
+            node_limit,
+            mip_gap,
+            racers,
+            components: einheit::mip::settings::Components {
+                brancher,
+                heuristics,
+                separators,
+                lazy: lazy.unwrap_or_default(),
+                observers: observers.unwrap_or_default(),
+                controllers: controllers.unwrap_or_default(),
+                settings: plugins::texts(plugin_settings.as_ref())?,
+            },
+        };
+        return solve_branch_and_bound(py, lp, mip);
     }
+    if let Some((name, _)) = mip_only.iter().find(|(_, set)| *set) {
+        let why = if relax {
+            "relax=True solves the continuous relaxation"
+        } else {
+            "this model has no integer columns"
+        };
+        return Err(PyValueError::new_err(format!(
+            "{name} is a setting of the MIP solve, and {why}, which is an LP solve"
+        )));
+    }
+    if dual_pricer.is_some() && edge_weight.is_some() {
+        return Err(PyValueError::new_err(
+            "edge_weight and dual_pricer both choose the dual pricing rule; name one",
+        ));
+    }
+    let mut opts = Options::default();
     if let Some(cap) = max_iters {
         opts.max_iters = cap;
     }
@@ -620,19 +633,59 @@ fn solve(
             }
         };
     }
-    // Drop the GIL for the solve; Python callbacks re-take it at each report.
+    // Plugin parts, selected by name from the libraries installed packages provide: observers
+    // and controllers join the callbacks, and a plugin backend replaces the built-in solve.
+    // Every name and setting is checked before the solve starts.
+    let mut plugin_backend = None;
+    if backend.is_some()
+        || observers.is_some()
+        || controllers.is_some()
+        || plugin_settings.is_some()
+        || dual_pricer.is_some()
+    {
+        let registry = plugins::snapshot();
+        let configs = plugins::configs(&registry, plugin_settings.as_ref())?;
+        let names = |v: &Option<Vec<String>>| -> Vec<String> { v.clone().unwrap_or_default() };
+        let (obs, ctl) = (names(&observers), names(&controllers));
+        let obs: Vec<&str> = obs.iter().map(String::as_str).collect();
+        let ctl: Vec<&str> = ctl.iter().map(String::as_str).collect();
+        let selected = registry
+            .callbacks_with(&obs, &ctl, &configs)
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        opts.callbacks.extend(selected);
+        if let Some(name) = dual_pricer {
+            let factory = registry
+                .dual_pricer(name, &configs)
+                .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            opts.dual_pricer = Some(factory);
+        }
+        if let Some(name) = backend {
+            let qualified = registry
+                .resolve_backend(name)
+                .map_err(|e| PyValueError::new_err(e.to_string()))?;
+            if qualified != BUILTIN_BACKEND {
+                plugin_backend = Some((registry, qualified, configs));
+            }
+        }
+    }
+    // Drop the GIL for the solve; nothing in it calls back into Python.
     // Wall is measured HERE, around the solve only: the model is already parsed, so this is the
     // solve-only quantity, symmetric with `highspy`'s perf_counter around `run()`.
-    let (sol, wall) = py.detach(|| {
+    let (solved, wall) = py.detach(|| {
         let t0 = std::time::Instant::now();
-        let sol = rust_solve(&lp.inner, &opts);
-        (sol, t0.elapsed().as_secs_f64())
+        let solved = match &plugin_backend {
+            Some((registry, name, configs)) => registry
+                .solve_with(name, &lp.inner, &opts, configs)
+                .map(|s| (s.solution, s.backend, s.plugin)),
+            None => Ok((
+                rust_solve(&lp.inner, &opts),
+                BUILTIN_BACKEND.to_owned(),
+                builtin_plugin(),
+            )),
+        };
+        (solved, t0.elapsed().as_secs_f64())
     });
-    if let Some(b) = &bridge
-        && let Some(err) = b.error.lock().expect("callback error slot").take()
-    {
-        return Err(err);
-    }
+    let (sol, backend, plugin) = solved.map_err(|e| PyValueError::new_err(e.to_string()))?;
     Ok(PySolution {
         status: sol.status.as_str().to_owned(),
         objective: sol.objective,
@@ -651,7 +704,97 @@ fn solve(
         pricer: None,
         budget_abort: None,
         tau_abort: None,
+        backend,
+        plugin,
+        nodes: None,
+        dual_bound: None,
+        gap: None,
     })
+}
+
+/// The arguments a MIP solve reads.
+struct Mip {
+    time_limit: Option<f64>,
+    presolve: Option<bool>,
+    node_limit: Option<u64>,
+    mip_gap: Option<f64>,
+    racers: Option<usize>,
+    components: einheit::mip::settings::Components,
+}
+
+/// Branch and bound on `lp` — the search `einheit model.mps` runs, with the components the
+/// arguments name. Every name and setting is checked before the search starts.
+fn solve_branch_and_bound(py: Python<'_>, lp: &PyLp, args: Mip) -> PyResult<PySolution> {
+    use einheit::mip;
+
+    let mut opts = mip::Options {
+        time_limit: check_time_limit(args.time_limit)?,
+        node_limit: args.node_limit,
+        ..mip::Options::default()
+    };
+    if let Some(g) = args.mip_gap {
+        if !(0.0..1.0).contains(&g) {
+            return Err(PyValueError::new_err(format!(
+                "mip_gap must be a relative gap in [0, 1), got {g}"
+            )));
+        }
+        opts.mip_gap = g;
+    }
+    if let Some(n) = args.racers {
+        if n == 0 {
+            return Err(PyValueError::new_err("racers must be at least 1"));
+        }
+        opts.racers = n;
+    }
+    if let Some(p) = args.presolve {
+        opts.presolve = p;
+    }
+    let mut registry = plugins::fresh()?;
+    einheit::mip::settings::configure(&mut registry, &args.components, &mut opts)
+        .map_err(PyValueError::new_err)?;
+    // Drop the GIL for the search; nothing in it calls back into Python.
+    let sol = py.detach(|| einheit::mip::solve(&lp.inner, &opts));
+    drop(registry);
+    let stop_reason = match sol.status {
+        mip::Status::Optimal | mip::Status::Infeasible | mip::Status::Unbounded => "concluded",
+        status => mip_status(status),
+    };
+    Ok(PySolution {
+        status: mip_status(sol.status).to_owned(),
+        objective: sol.objective,
+        x: sol.x,
+        iterations: sol.lp_iters,
+        farkas_ray: None,
+        basis: Vec::new(),
+        refactorizations: sol.lp_refactorizes,
+        wall_secs: sol.wall_secs,
+        stop_reason: stop_reason.to_owned(),
+        stopped_by: sol.stopped_by,
+        pricer: None,
+        budget_abort: None,
+        tau_abort: None,
+        backend: BUILTIN_BACKEND.to_owned(),
+        plugin: builtin_plugin(),
+        nodes: Some(sol.nodes),
+        dual_bound: Some(sol.dual_bound),
+        gap: Some(sol.gap),
+    })
+}
+
+/// A MIP status as the Python surface spells it, in the style of the LP's `"iteration_limit"`.
+fn mip_status(status: einheit::mip::Status) -> &'static str {
+    use einheit::mip;
+    match status {
+        mip::Status::Optimal => "optimal",
+        mip::Status::Infeasible => "infeasible",
+        mip::Status::Unbounded => "unbounded",
+        mip::Status::TimeLimit => "time_limit",
+        mip::Status::NodeLimit => "node_limit",
+        mip::Status::GapLimit => "gap_limit",
+        mip::Status::MemLimit => "memory_limit",
+        mip::Status::Stopped => "stopped",
+        mip::Status::Unknown => "unknown",
+    }
 }
 
 /// Re-solve `lp` under a child node's bounds by **dual warm start** from a parent basis.
@@ -746,6 +889,11 @@ fn warm_solution(sol: einheit::lp::solution::Solution, wall: f64) -> PySolution 
         }),
         budget_abort: sol.reopt_budget_abort,
         tau_abort: sol.reopt_tau_abort,
+        backend: BUILTIN_BACKEND.to_owned(),
+        plugin: builtin_plugin(),
+        nodes: None,
+        dual_bound: None,
+        gap: None,
     }
 }
 
@@ -869,7 +1017,6 @@ fn _einheit(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__build_commit__", einheit::BUILD_COMMIT)?;
     m.add_class::<PyLp>()?;
     m.add_class::<PySolution>()?;
-    m.add_class::<PyProgress>()?;
     m.add_class::<PyVarRef>()?;
     m.add_class::<PyLpBuilder>()?;
     m.add_class::<PyLpReopt>()?;
@@ -877,5 +1024,19 @@ fn _einheit(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(parse_lp, m)?)?;
     m.add_function(wrap_pyfunction!(solve, m)?)?;
     m.add_function(wrap_pyfunction!(reoptimize, m)?)?;
+    m.add_function(wrap_pyfunction!(plugins::load_plugin, m)?)?;
+    m.add_function(wrap_pyfunction!(plugins::installed_plugins, m)?)?;
+    m.add_function(wrap_pyfunction!(plugins::check_project, m)?)?;
+    m.add_function(wrap_pyfunction!(plugins::plugins, m)?)?;
+    // The native half of `einheit.form`: one extension module carries both packages, so einheit
+    // is linked into the process once. It is registered under its package path, so
+    // `from einheit.form import _core` finds it once `einheit._einheit` has been imported.
+    let py = m.py();
+    let core = PyModule::new(py, "einheit.form._core")?;
+    form::register(&core)?;
+    m.add("_form_core", &core)?;
+    py.import("sys")?
+        .getattr("modules")?
+        .set_item("einheit.form._core", &core)?;
     Ok(())
 }

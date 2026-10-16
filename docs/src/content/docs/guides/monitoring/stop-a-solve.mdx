@@ -1,0 +1,132 @@
+---
+title: Stop a solve on your own condition
+description: End a solve early when your program decides to, with a controller — a cancel flag in a Rust program, or a controller plugin for the einheit command and Python.
+---
+
+import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
+import program from '../../../../../../crates/einheit/examples/stop_solve.rs?raw';
+import programOut from './_output/stop-solve.rust.txt?raw';
+import pluginRust from '../../../../../../crates/einheit-example-plugin/src/controller.rs?raw';
+import pluginC from '../../../../../../crates/einheit-plugin-abi/examples/c-counter/counter.c?raw';
+import pluginCpp from '../../../../../../crates/einheit-plugin-abi/examples/cpp-counter/counter.cpp?raw';
+import rustOut from '../../plugins/_output/controller.rust.txt?raw';
+import cOut from '../../plugins/_output/controller.c.txt?raw';
+import cppOut from '../../plugins/_output/controller.cpp.txt?raw';
+
+A **controller** reads a solve's progress reports and can stop the solve. Use one when the reason
+to stop is your program's: a user pressed cancel, the client of a request went away, or a budget
+of your own ran out.
+
+If the condition is time, nodes, memory or a gap, use a built-in limit instead. See
+[Set a time limit or a gap](/guides/solving/limits/).
+
+## How a stop works
+
+einheit asks each controller at every progress report: at each refactorization from scratch and at
+the end of each phase of an LP solve, and at each periodic report of a MILP search, at most every
+0.1 seconds. A controller answers `Continue` or `Stop`.
+
+A stop ends the solve at its next loop iteration, the same way a time limit does. A controller
+cannot change the path the solve takes, only end it.
+
+| The solve | Reports after a stop |
+| --- | --- |
+| An LP solve | `einheit::solve` reports the status `stopped`, and `stopped_by` names the controller. The command line prints `Iteration limit (stopped by a controller)`. |
+| A MILP search | the status `stopped`, with its best point and dual bound. |
+
+## Step 1: Stop a solve from a Rust program
+
+In a Rust program, a controller is a type that implements `einheit::lp::simplex::Controller`. This
+example stops a solve when a shared flag is set, which is how a cancel button works:
+
+<Code code={program} lang="rust" title="crates/einheit/examples/stop_solve.rs" />
+
+<Code lang="console" code={`$ cargo run -p einheit --example stop_solve
+${programOut}`} />
+
+The parts that matter:
+
+- **`name`** is what a stopped solve reports in `stopped_by`.
+- **`poll`** answers an LP solve's reports, and **`poll_search`** a MILP search's. Each defaults to
+  `Continue` in the plugin SDK; in a Rust program, `poll` is required.
+- **The flag is an `Arc<AtomicBool>`.** einheit may ask a controller from several threads at once,
+  so its state must be safe to share. The program keeps a clone of the flag and sets it from any
+  thread.
+- **`Callbacks::new().control(…)`** attaches the controller. The simplex reads `opts.lp.callbacks`
+  and the MILP search reads `opts.mip.callbacks`.
+
+## Step 2: Stop a solve from the command line
+
+The `einheit` command runs controllers from plugins. The Rust example below is the controller
+`pivot-budget` of the plugin `einheit-example-plugin`. It stops a solve once it has taken
+`max_pivots` pivots, a setting the run chooses:
+
+<Tabs syncKey="plugin-language">
+<TabItem label="Rust">
+<Code code={pluginRust} lang="rust" title="crates/einheit-example-plugin/src/controller.rs" />
+<Code lang="console" code={`$ einheit lp two-rows.mps \\
+    --set plugins.path=target/release/libeinheit_example_plugin.so \\
+    --set controllers.use=einheit-example-plugin.pivot-budget \\
+    --set controllers.einheit-example-plugin.pivot-budget.max_pivots=1
+${rustOut}`} />
+</TabItem>
+<TabItem label="C">
+<Code code={pluginC} lang="c" title="crates/einheit-plugin-abi/examples/c-counter/counter.c" />
+<Code lang="console" code={`$ einheit lp two-rows.mps \\
+    --set plugins.path=build/examples/c-counter/c-counter.so \\
+    --set controllers.use=c-counter.stop --set controllers.c-counter.stop.after=1
+${cOut}`} />
+</TabItem>
+<TabItem label="C++">
+<Code code={pluginCpp} lang="cpp" title="crates/einheit-plugin-abi/examples/cpp-counter/counter.cpp" />
+<Code lang="console" code={`$ einheit lp two-rows.mps \\
+    --set plugins.path=build/examples/cpp-counter/cpp-counter.so \\
+    --set controllers.use=cpp-counter.stop --set controllers.cpp-counter.stop.after=1
+${cppOut}`} />
+</TabItem>
+</Tabs>
+
+The limit is 1 pivot, and the model takes 2. The controller asks to stop at the report after the
+first pivot. The solve stops at its next loop iteration, after the second pivot, and reports that
+a controller stopped it.
+
+The plugin registers the controller with its setting:
+
+```rust
+Plugin::new("einheit-example-plugin", env!("CARGO_PKG_VERSION"))
+    .controller("pivot-budget", |config| Ok(PivotBudget::new(config)))
+    .setting(Setting::int(
+        "max_pivots",
+        10_000,
+        "The pivot count after which `pivot-budget` stops a solve.",
+    ))
+```
+
+## Step 3: Stop a solve from Python
+
+From Python, a controller comes from an installed plugin package. Select it by its qualified name,
+and set its settings with `plugin_settings`:
+
+```python
+sol = einheit.solve(
+    lp,
+    controllers=["einheit-example-plugin.pivot-budget"],
+    plugin_settings={"einheit-example-plugin.pivot-budget": {"max_pivots": 500}},
+)
+```
+
+Python code cannot be a controller. See [Plugins in Python](/plugins/python/).
+
+## Common problems
+
+| You see | Cause | Fix |
+| --- | --- | --- |
+| The solve ran to the end although the controller asked to stop | The stop came at the last report of a solve that then finished. The solve concluded, and the stop is not reported. | Nothing to fix: the answer is complete. |
+| A MILP search on a small model is never stopped | The search finished before its first periodic report, at most 0.1 seconds in. | Expected. A controller cannot stop a search between reports. |
+| The command line prints `Iteration limit` for a stopped LP | The LP solver reports a controller's stop as an iteration limit, with the stop reason `stopped`. | Read the words in parentheses, or `stopped_by` in a program, to tell a controller's stop from the iteration cap. |
+
+## Related pages
+
+- [Controller](/plugins/kinds/controller/): the reference for the kind.
+- [Produce custom logs](/guides/monitoring/custom-logs/): observers, which receive the same reports.
+- [Callbacks in a Rust program](/plugins/callbacks/).

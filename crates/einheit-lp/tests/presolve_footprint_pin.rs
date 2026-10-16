@@ -40,8 +40,8 @@
 mod common;
 
 use common::fixture;
-use einheit_lp::mps::parse_mps;
 use einheit_lp::presolve::{DefaultPresolve, PresolveStatus, Presolver};
+use einheit_model::mps::parse_mps;
 
 /// One fixture's footprint, rendered as a single comparable line.
 fn footprint(name: &str) -> String {

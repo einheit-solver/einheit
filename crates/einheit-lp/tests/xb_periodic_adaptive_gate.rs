@@ -25,9 +25,9 @@
 mod common;
 
 use common::fixture;
-use einheit_lp::mps::parse_mps;
 use einheit_lp::simplex::{Options, PresolveMode, solve};
 use einheit_lp::solution::{Solution, Status};
+use einheit_model::mps::parse_mps;
 
 /// Presolve off: the cadence is being measured on the raw model, and the reduced one is a
 /// different conditioning problem.
@@ -61,7 +61,7 @@ fn the_cadence_is_off_by_default_and_the_carry_skips_nothing() {
     assert!(
         !Options::default().xb_periodic_adaptive,
         "the periodic refresh is unconditional in the carry until its Tempo ship-gate reads the \
-         drift-gated form; `--set resync.periodic_adaptive=true` is the race arm"
+         drift-gated form; `--set lp.simplex.resync.periodic_adaptive=true` is the race arm"
     );
     let carry = solve_fixture("degen3.mps", false);
     assert!(

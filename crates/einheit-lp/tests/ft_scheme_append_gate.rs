@@ -35,10 +35,10 @@ mod common;
 
 use common::{FeasBand, assert_lever_fired, assert_same_optimum, fixture};
 use einheit_lp::basis::{Basis, BasisColumns, DenseInverse, SparseLu, SparseVec};
-use einheit_lp::model::Lp;
-use einheit_lp::mps::parse_mps;
 use einheit_lp::simplex::{Options, PresolveMode, solve};
 use einheit_lp::solution::{Solution, Status};
+use einheit_model::Lp;
+use einheit_model::mps::parse_mps;
 
 /// A genuine nonzero in the dense reference (the `sparse_equivalence` support threshold).
 const DENSE_NONZERO: f64 = 1e-10;

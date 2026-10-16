@@ -6,7 +6,7 @@
 //! `0` under every other edge-weight mode and equals the number of priced pivots under this one, so
 //! the pair `devex > 0 && carry == 0` is the non-vacuity arm (`lever-gate`).
 //!
-//! The other half is the carry: `dual_simplex.pricing = "devex"` is default-off, and a run that does not ask for
+//! The other half is the carry: `lp.simplex.method.dual.pricing.use = "devex"` is default-off, and a run that does not ask for
 //! it must be indistinguishable from before the pricer existed — same composition, no Devex state, no
 //! Devex counters.
 //!
@@ -74,15 +74,18 @@ fn objective(stdout: &str) -> f64 {
 fn solved(instance: &str, mode: &str) -> (f64, u64, u64, u64) {
     let (stdout, stderr, ok) = run_lp(
         instance,
-        &["--set", &format!("dual_simplex.pricing={mode}")],
+        &[
+            "--set",
+            &format!("lp.simplex.method.dual.pricing.use={mode}"),
+        ],
     );
     assert!(
         ok,
-        "{instance} under --set dual_simplex.pricing={mode} failed:\n{stderr}"
+        "{instance} under --set lp.simplex.method.dual.pricing.use={mode} failed:\n{stderr}"
     );
     assert!(
         stdout.contains("Model status: Optimal"),
-        "{instance} under --set dual_simplex.pricing={mode} did not reach Optimal:\n{stdout}"
+        "{instance} under --set lp.simplex.method.dual.pricing.use={mode} did not reach Optimal:\n{stdout}"
     );
     (
         objective(&stdout),
@@ -113,14 +116,14 @@ fn devex_reaches_the_same_optimum_as_the_carry() {
     }
 }
 
-/// **Non-vacuity.** `dual_simplex.pricing = "devex"` must actually price with the new rule, and no other mode may
+/// **Non-vacuity.** `lp.simplex.method.dual.pricing.use = "devex"` must actually price with the new rule, and no other mode may
 /// touch it. Without this the same-optimum test above passes on a build where Devex is dead code.
 #[test]
 fn devex_fires_only_under_its_own_flag() {
     let (_, iters, devex_iters, _) = solved("adlittle.mps", "devex");
     assert!(
         devex_iters > 0,
-        "the Devex recurrence never ran under --set dual_simplex.pricing=devex (devex_iters == 0)"
+        "the Devex recurrence never ran under --set lp.simplex.method.dual.pricing.use=devex (devex_iters == 0)"
     );
     assert!(
         devex_iters <= iters,
@@ -130,11 +133,11 @@ fn devex_fires_only_under_its_own_flag() {
         let (_, _, devex_iters, devex_resets) = solved("adlittle.mps", carry);
         assert_eq!(
             devex_iters, 0,
-            "--set dual_simplex.pricing={carry} ran the Devex recurrence ({devex_iters} updates)"
+            "--set lp.simplex.method.dual.pricing.use={carry} ran the Devex recurrence ({devex_iters} updates)"
         );
         assert_eq!(
             devex_resets, 0,
-            "--set dual_simplex.pricing={carry} rebuilt a Devex framework ({devex_resets} resets)"
+            "--set lp.simplex.method.dual.pricing.use={carry} rebuilt a Devex framework ({devex_resets} resets)"
         );
     }
 }
@@ -152,7 +155,10 @@ fn devex_runs_none_of_the_steepest_edge_machinery() {
     // Both sides of the `DSE_SUSTAIN_MIN_ROWS` bar: below it the refactorize-time recompute path is
     // live, above it sustain suppresses it, and the two reach the counters differently.
     for instance in ["afiro.mps", "adlittle.mps", "25fv47.mps"] {
-        let (stdout, _, ok) = run_lp(instance, &["--set", "dual_simplex.pricing=devex"]);
+        let (stdout, _, ok) = run_lp(
+            instance,
+            &["--set", "lp.simplex.method.dual.pricing.use=devex"],
+        );
         assert!(ok, "{instance} must solve under devex");
         assert_eq!(
             stat_u64(&stdout, "dse_recomputes"),
@@ -223,7 +229,10 @@ fn the_default_run_is_still_steepest_edge() {
 /// help-drift discipline, checked against the binary rather than the doc comment.
 #[test]
 fn the_edge_weight_flag_lists_devex_when_it_rejects() {
-    let (_, stderr, ok) = run_lp("afiro.mps", &["--set", "dual_simplex.pricing=nonsense"]);
+    let (_, stderr, ok) = run_lp(
+        "afiro.mps",
+        &["--set", "lp.simplex.method.dual.pricing.use=nonsense"],
+    );
     assert!(!ok, "an unknown edge-weight value must fail the run");
     assert!(
         stderr.contains("wants one of: dantzig, steepest, devex"),

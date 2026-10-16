@@ -61,7 +61,7 @@ this is the layout the hot loops want.
 ## By hand
 
 ```rust
-use einheit::lp::model::{Lp, Sense, VarType};
+use einheit::{Lp, Sense, VarType};
 use einheit::lp::simplex::{Options, solve};
 use einheit::lp::solution::Status;
 
@@ -102,8 +102,7 @@ The builder handles the CSC packing and validates on `build()`. Add variables (e
 opaque `VarRef`), reference them in constraints, then build.
 
 ```rust
-use einheit::lp::builder::LpBuilder;
-use einheit::lp::model::Sense;
+use einheit::{LpBuilder, Sense};
 use einheit::lp::simplex::{Options, solve};
 
 let mut b = LpBuilder::new().named("demo");
@@ -137,10 +136,10 @@ Set `col_type` to `VarType::Integer` or `VarType::Binary` to declare integrality
 pub enum VarType { Continuous, Integer, Binary }
 ```
 
-The LP engine reads it but does not act on it — `simplex::solve` solves the **relaxation**, treating
-an integer column as a bounded continuous one. `Lp::has_integer_vars()` is what CLI auto-detection
-reads. Mixed-integer optimization itself is experimental and coming soon; see
-[MILP support](/milp/).
+`einheit::solve` reads it: a model with integer columns is solved by branch and bound
+([`einheit::mip`](/library/mip/), a preview). `Lp::has_integer_vars()` is the test it and the
+command line use. The simplex alone, `einheit::lp::solve`, does not act on it: it solves the
+**relaxation**, treating an integer column as a bounded continuous one.
 
 A `Binary` column carries the declared box `[0, 1]` in `col_lower`/`col_upper`; the type is the
 declaration, the bounds are still where the box lives.
@@ -148,11 +147,10 @@ declaration, the bounds are still where the box lives.
 ## Reading a model instead
 
 ```rust
-use einheit::lp::{lp_format::parse_lp, mps::parse_mps};
+use einheit::{parse_lp, parse_mps};
 
 let lp = parse_mps(&std::fs::read_to_string("model.mps")?)?;
 let lp = parse_lp(&std::fs::read_to_string("model.lp")?)?;
-# Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
 Both produce the same `Lp`, so nothing downstream needs to know which reader ran. See

@@ -1,16 +1,58 @@
 ---
 title: Reading a Solution
-description: Status, the answer, the warm-start state, and every diagnostic counter on the Solution struct.
+description: What einheit::solve returns, and the simplex's Solution — status, the answer, the warm-start state, and every diagnostic counter.
 sidebar:
   order: 4
 ---
 
-`Solution` carries four kinds of thing: **the verdict**, **the answer**, **the warm-start state**,
+`einheit::solve` returns an `einheit::Solution`, the same type whichever engine ran. Its first
+section below covers it. The rest of the page covers the simplex's own `einheit::lp::Solution`, which
+`einheit::lp::solve` returns and `einheit::Solution::lp()` gives access to. Branch and bound's
+`einheit::mip::Solution` is on [MILP from Rust](/library/mip/#read-the-solution).
+
+## What `einheit::solve` returns
+
+| Method | Returns |
+| --- | --- |
+| `status()` | An `einheit::Status`, below. Match on it before reading the rest. |
+| `objective()` | The objective in the model's original sense: the optimum, or after a limit stop of branch and bound the best point found. `NaN` when there is no point. |
+| `x()` | The point, one value per column. Empty when there is no point. |
+| `lp()` | `Some(&einheit::lp::Solution)` when the model was solved by the simplex, `None` otherwise. |
+| `mip()` | `Some(&einheit::mip::Solution)` when the model was solved by branch and bound, `None` otherwise. Present with the `mip` feature. |
+
+`einheit::Status` has a variant for every outcome of either engine. `Status::as_str()` gives the
+token in the second column, the same token the Python bindings report.
+
+| Variant | Token | Meaning |
+| --- | --- | --- |
+| `Optimal` | `optimal` | Solved to a proven optimum. |
+| `Infeasible` | `infeasible` | Proven to have no feasible point, or no integer-feasible point. |
+| `Unbounded` | `unbounded` | Proven unbounded. |
+| `Feasible` | `feasible` | An einheit_form model solved to a validated point that is not proven optimal, for example by an algorithm that does not prove optimality. |
+| `Bound` | `bound` | An einheit_form model solved with a declared relaxation picked: the optimum is a bound on the model's, and the point need not be feasible for it. |
+| `IterationLimit` | `iteration_limit` | The simplex stopped at `max_iters`. |
+| `TimeLimit` | `time_limit` | The time limit expired before the solve concluded. |
+| `NodeLimit` | `node_limit` | Branch and bound stopped at its node limit. |
+| `GapLimit` | `gap_limit` | Branch and bound closed the gap to `mip_gap`. The point is within that gap of the optimum, not proven optimal. |
+| `MemoryLimit` | `memory_limit` | Branch and bound stopped at its memory limit. |
+| `Stopped` | `stopped` | A [controller](/plugins/callbacks/) stopped the solve. |
+| `Unknown` | `unknown` | The solve ended without a conclusion it can name, for example on a numerical failure. |
+| `Unsupported` | `unsupported` | The model has integer columns or indicators and the build has no `mip` feature, or an einheit_form model requires a solver einheit does not have. Nothing was solved. |
+
+The simplex reports every limit as `IterationLimit` with a [`StopReason`](#the-verdict).
+`einheit::Status` reads that reason: an iteration cap is `IterationLimit`, a time limit
+`TimeLimit`, a controller's stop `Stopped`, and any other reason `Unknown`.
+
+## The simplex's `Solution`
+
+`einheit::lp::Solution` carries four kinds of thing: **the verdict**, **the answer**, **the warm-start state**,
 and **diagnostics**. Only the first two matter for solving a model. The warm-start state lets a
 caller re-solve after a bound change, as a branch-and-bound code does at every node, and the
 diagnostics report what the solve did.
 
-## The verdict
+### The verdict
+
+The simplex's verdict is an `einheit::lp::Status`:
 
 ```rust
 pub enum Status {
@@ -47,7 +89,7 @@ pub enum StopReason {
 reported `IterationLimit`, because the returned point failed the audit. Read `stop_reason` before
 treating an `IterationLimit` as a timeout.
 
-## The answer
+### The answer
 
 | Field | Type | Notes |
 | --- | --- | --- |
@@ -91,7 +133,7 @@ if let Some(y) = &sol.farkas_ray {
 }
 ```
 
-## The warm-start state
+### The warm-start state
 
 Three fields together form the complete state needed to restore this basis in a child solve — the
 state [`reoptimize`](/library/entry-points/#warm-start) consumes.
@@ -126,7 +168,7 @@ let child = reoptimize(
 
 See [Entry points](/library/entry-points/#warm-start).
 
-## Which composition ran
+### Which composition ran
 
 ```rust
 pub composition: &'static str,
@@ -139,12 +181,12 @@ when presolve concluded without a solve.
 This is the field behind `stats.composition`: it names the composition that produced this answer,
 so a result can be traced to the code that produced it.
 
-## Diagnostics
+### Diagnostics
 
 None of these change the answer. They report how much work each part of the solve did, and let a
 test prove that a code path actually ran.
 
-### Refactorization
+#### Refactorization
 
 | Field | Notes |
 | --- | --- |
@@ -165,14 +207,14 @@ refactorizes == 1 (startup) + residual + eta_budget + other
 `singular_repairs` is **not** part of that sum — a repair is an *overlay* on whichever trigger
 fired, so it is orthogonal rather than a fifth trigger.
 
-### Solve routing, updates, pricing
+#### Solve routing, updates, pricing
 
 | Field | Notes |
 | --- | --- |
 | `col_ftran_sparse_routes` | Entering-column FTRANs that took the sparse route. |
 | `adj_guard_relaxed_patches` | Patches the stricter guard would have declined. |
 | `append_updates` | Append-scheme firings (`0` under the default). |
-| `packed_updates` | Packed-scheme firings (`0` under `factorization.update_scheme = "carry"` or `append`). |
+| `packed_updates` | Packed-scheme firings (`0` under `lp.simplex.factorization.update_scheme = "carry"` or `append`). |
 | `chuzr_set_scans` | Candidate-set CHUZR scans (`0` under the default). |
 | `dse_rechooses` | CHUZR re-choices from a rejected cheap weight. |
 | `dse_recomputes` | Exact whole-vector weight recomputes. |
@@ -180,7 +222,7 @@ fired, so it is orthogonal rather than a fifth trigger.
 | `dse_refactor_sweeps` | Sustain sweeps across a rebuild. |
 | `positive_edge_overrides` | Pivots where the compatibility filter overrode the DSE choice. |
 
-### Ratio test, phase 1, start construction
+#### Ratio test, phase 1, start construction
 
 | Field | Notes |
 | --- | --- |
@@ -198,7 +240,7 @@ and any conclusion drawn from that run is vacuous. This is the most common way a
 no difference" result turns out to be measuring nothing at all.
 :::
 
-### Per-phase breakdown
+#### Per-phase breakdown
 
 ```rust
 pub struct PhaseStats { pub iters: u64, pub wall_secs: f64, pub refactorizes: u64 }
@@ -209,7 +251,7 @@ The counter-to-loop mapping depends on the driver **and** the phase-1 mode, and 
 literal under the default configuration — `primal2` counts a *dual* loop there. The full mapping is
 on [Output & statistics](/cli/output/#per-phase-breakdown).
 
-### Feature-gated counters
+#### Feature-gated counters
 
 A build with the `stats` Cargo feature adds validation-BTRAN density fields, the bound-flipping
 ratio test's breakpoint accounting, and CHUZR sweep timing. They do not exist in a default build —

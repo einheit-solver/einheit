@@ -415,7 +415,8 @@ pub fn time_budget(remaining: Option<f64>) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use einheit_lp::{LpBuilder, VarType};
+    use einheit_lp::VarType;
+    use einheit_model::LpBuilder;
 
     /// Minimise `x0 + x1 + 2·x2` over binaries: the agreeing column is fixed, the others are left
     /// free, and the improvement row asks for less than the incumbent's 3.

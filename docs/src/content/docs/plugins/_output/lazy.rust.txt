@@ -1,0 +1,3 @@
+status=optimal
+objective=52
+plugins.contributed=tsp.subtours@0.1.0

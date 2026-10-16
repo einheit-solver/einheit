@@ -14,8 +14,9 @@
 //! The **wire status is deliberately unchanged** — `einheit-py` documents and tests exactly four
 //! values and the benchmark harness buckets on the string, so the reason rides beside it.
 
-use einheit_lp::simplex::{Options, solve_with};
-use einheit_lp::{SparseLu, Status, StopReason, mps::parse_mps};
+use einheit_lp::simplex::{Options, solve_with_basis};
+use einheit_lp::{SparseLu, Status, StopReason};
+use einheit_model::mps::parse_mps;
 
 /// A model big enough that a 5-iteration cap genuinely bites.
 const MODEL: &str = "\
@@ -41,7 +42,7 @@ ENDATA
 #[test]
 fn a_concluded_solve_reports_concluded() {
     let lp = parse_mps(MODEL).expect("parse");
-    let sol = solve_with(&lp, &Options::default(), SparseLu::new(lp.num_rows()));
+    let sol = solve_with_basis(&lp, &Options::default(), SparseLu::new(lp.num_rows()));
     assert_eq!(sol.status, Status::Optimal);
     assert_eq!(
         sol.stop_reason,
@@ -57,7 +58,7 @@ fn an_exhausted_iteration_cap_reports_the_cap() {
         max_iters: 1,
         ..Options::default()
     };
-    let sol = solve_with(&lp, &opts, SparseLu::new(lp.num_rows()));
+    let sol = solve_with_basis(&lp, &opts, SparseLu::new(lp.num_rows()));
     assert_eq!(sol.status, Status::IterationLimit);
     assert_eq!(
         sol.stop_reason,
@@ -76,7 +77,7 @@ fn an_expired_deadline_reports_the_deadline_not_the_cap() {
         time_limit: Some(0.0),
         ..Options::default()
     };
-    let sol = solve_with(&lp, &opts, SparseLu::new(lp.num_rows()));
+    let sol = solve_with_basis(&lp, &opts, SparseLu::new(lp.num_rows()));
     assert_eq!(sol.status, Status::IterationLimit);
     assert_eq!(
         sol.stop_reason,

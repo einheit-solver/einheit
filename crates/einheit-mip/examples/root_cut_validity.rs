@@ -36,15 +36,14 @@
 //! columns fall outside the box: none may when the point is better than `Z`, and then every cut
 //! must hold at it too.
 
-use einheit_lp::{
-    Driver, Lp, Options, PresolveMode, Sense, Solution, Status, fnv1a_f64s, mps, solve,
-};
+use einheit_lp::{Driver, Lp, Options, PresolveMode, Sense, Solution, Status, fnv1a_f64s, solve};
 use einheit_mip::PruneRule;
 use einheit_mip::clique::CliqueTable;
 use einheit_mip::cuts::{AggregationRules, Derivation, RootCutParams, root_cut_loop};
 use einheit_mip::probing::{ProbeBudget, ProbeReport, probe_conflicts};
 use einheit_mip::propagate::{Propagator, RowView, Tolerances};
 use einheit_mip::redcost::Certificate;
+use einheit_model::mps;
 use std::collections::HashMap;
 use std::process::ExitCode;
 

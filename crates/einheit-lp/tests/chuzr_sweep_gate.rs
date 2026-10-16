@@ -23,10 +23,10 @@
 mod common;
 
 use common::{find_in_cache, fixture};
-use einheit_lp::model::Lp;
-use einheit_lp::mps::parse_mps;
 use einheit_lp::simplex::{ChuzrSweep, EdgeWeightMode, Options, PresolveMode, solve};
 use einheit_lp::solution::{Solution, Status};
+use einheit_model::Lp;
+use einheit_model::mps::parse_mps;
 
 /// Solve with the sweep shape pinned (presolve off so the roster models are solved as-is).
 ///
@@ -125,7 +125,7 @@ fn maintained_sweep_is_bit_identical_under_dantzig() {
 /// ships as [`ChuzrSweep::Maintained`] —
 /// ADR 0075 (the maintained-violation CHUZR sweep is the shipped default)
 /// — so a no-flag solve on a model the route declines (adlittle — small, dense) runs the
-/// maintained sweep, not the candidate set; `Gather` — `dual_simplex.row_choice.sweep = "gather"` — is the
+/// maintained sweep, not the candidate set; `Gather` — `lp.simplex.method.dual.row_choice.sweep = "gather"` — is the
 /// off-switch that reaches the pre-flip carry and runs zero maintained scans; and the two are
 /// bit-identical with the slipstream route ARMED (the shipped configuration): naming the sweep
 /// shape does not disturb the route, and the route does not disturb the sweep.
@@ -162,7 +162,7 @@ fn the_default_is_maintained_and_gather_is_the_off_switch() {
     );
     assert_eq!(
         off_switch.chuzr_maintained_scans, 0,
-        "`--set dual_simplex.row_choice.sweep=gather` must reach the pre-flip carry"
+        "`--set lp.simplex.method.dual.row_choice.sweep=gather` must reach the pre-flip carry"
     );
     assert_eq!(
         off_switch.chuzr_set_scans, 0,

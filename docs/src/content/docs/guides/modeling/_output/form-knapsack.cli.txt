@@ -1,0 +1,1 @@
+{"status": "optimal", "objective": 22.0, "picks": {}, "x": {"take[tent]": 0.0, "take[stove]": 1.0, "take[food]": 1.0, "take[camera]": 1.0, "take[book]": 1.0}, "indicator_couplings": 0}

@@ -73,12 +73,9 @@
 //! sol.x1=1                  # --solution: one line per variable, NAME-keyed, ORIGINAL-model space
 //! ```
 //!
-//! Usage: `einheit-mip <instance.mps|instance.lp> [--time-limit SECS] [--node-limit N]
-//! [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--fix-propagate on|off] [--sub-mip on|off] [--sub-mip-rate fixed|adaptive] [--fixprop-flips N] [--fixprop-backtrack on|off] [--root-cuts [on|off]] [--cut-aggregation on|off] [--cut-aggregation-rules nearest|signed] [--clique-cuts on|off] [--zero-half-cuts on|off] [--cmir-f0-max F] [--node-handle on|off]
-//! [--propagation on|off] [--reduced-cost-fixing on|off] [--restart on|off] [--restart-share F] [--heur-queue on|off] [--heur-time thread|idle]
-//! [--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet]
-//! [--sb-budget QUOT] [--sb-chain on|off] [--sb-parallel-root on|off] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] [--presolve on|off|default] [--presolve-pairs on|off] [--parity on|off] [--probing on|off|race] [--probing-passes P] [--probing-side-passes S] [--probing-stall K] [--symmetry on|off]
-//! [--output silent|familiar|fancy]`.
+//! The options are the table in [`flags`](crate::cli::flags): the parser reads them from it, the
+//! usage line ([`usage`](crate::cli::usage)) is printed from it, and the docs site's option
+//! reference is generated from it.
 //!
 //! - `--time-limit SECS` / `--node-limit N`: the benchmark guard rails; exceeding one exits with
 //!   `status=timelimit` / `status=nodelimit` and the best verified incumbent so far — a resource
@@ -98,18 +95,20 @@
 //!   incumbent exists — the no-incumbent breaker (an early verified incumbent turns pruning on).
 //!   Default off (lever-promotion protocol); a pump incumbent is verified on the original model
 //!   like any other. `--stats` reports `stats.heur_incumbents` / `stats.fp_pumps`.
-//! - `--brancher most-fractional|pseudocost|reliability`: the branching rule. Default
-//!   `reliability` (ADR 0141, reliability branching is the default; MILP Tempo B/A 0.9563 at
-//!   the 60 s cap): strong-branches the candidates whose pseudocosts are unreliable (Achterberg,
-//!   Koch & Martin 2005); `stats.sb_probes` counts the child LPs it solved. `pseudocost` is the
-//!   control: it learns per-column per-side LP-bound degradations from every solved child and
-//!   ranks candidates by the product rule, with no strong branching. `most-fractional` is the
+//! - `--brancher NAME`: the branching rule, `mip.branching.use` in the settings tree: einheit's
+//!   own `most-fractional`, `pseudocost` or `reliability`, or a plugin's. Default `reliability`
+//!   (ADR 0141, reliability branching is the default; MILP Tempo B/A 0.9563 at the 60 s cap):
+//!   strong-branches the candidates whose pseudocosts are unreliable (Achterberg, Koch & Martin
+//!   2005); `stats.sb_probes` counts the child LPs it solved. `pseudocost` is the control: it
+//!   learns per-column per-side LP-bound degradations from every solved child and ranks
+//!   candidates by the product rule, with no strong branching. `most-fractional` is the
 //!   stateless baseline arm.
 //! - `--pseudocost-table racer|fleet`: where the pseudocost and reliability rules keep their
-//!   statistics. `fleet` (the default, ADR 0145, the CLI shares one pseudocost table across the
-//!   racers) gives the search one table that every racer reads and writes, so one racer's
-//!   observations and strong branching are every racer's. `racer` gives each racer its own table
-//!   (`stats.pseudocost_table` reports which). With one racer the two walk the same tree.
+//!   statistics, the setting `table` of either rule. `fleet` (the default, ADR 0145, the CLI
+//!   shares one pseudocost table across the racers) gives the search one table that every racer
+//!   reads and writes, so one racer's observations and strong branching are every racer's.
+//!   `racer` gives each racer its own table (`stats.pseudocost_table` reports which). With one
+//!   racer the two walk the same tree.
 //! - `--sb-parallel-root on|off`: at the root, reliability posts its child LPs to the racers
 //!   waiting for the root's first nodes, which solve them on their own handles while it reads the
 //!   outcomes in order; the decision is the one it takes alone. Default off;
@@ -167,8 +166,8 @@
 //!   family together. Default `50`, provisional and not fitted.
 //! - `--cut-aggregation on|off`: with `--root-cuts`, also separate c-MIR cuts from aggregations
 //!   of the original rows, continuous variables complemented at their variable bounds where those
-//!   are nearer (Marchand & Wolsey 2001). Default `on` (ADR 0143); `stats.root_cuts_agg` counts
-//!   them.
+//!   are nearer (Marchand & Wolsey 2001). Default `on` (ADR 0143, the root cut loop runs by
+//!   default); `stats.root_cuts_agg` counts them.
 //! - `--cut-aggregation-rules nearest|signed`: how that aggregation complements and eliminates
 //!   continuous variables. `nearest` (default) lets a variable bound win every tie with a simple
 //!   bound and eliminates only the farthest variable complemented at a simple bound; `signed`
@@ -185,13 +184,13 @@
 //!   combinations of the relaxation's rows (Caprara & Fischetti 1996; separated as Koster,
 //!   Zymolka & Kutschka 2009). Default `off`; `stats.root_cuts_zerohalf` counts them.
 //! - `--cmir-f0-max F`: with `--root-cuts`, the largest `f0` (the fractional part of the scaled
-//!   right-hand side) a c-MIR cut may have, in `(0.5, 1)`. Default `0.999` (ADR 0143); GMI keeps
-//!   its own window.
+//!   right-hand side) a c-MIR cut may have, in `(0.5, 1)`. Default `0.999` (ADR 0143, the root cut
+//!   loop runs by default); GMI keeps its own window.
 //! - `--node-handle on|off`: solve each racer's node LPs on one persistent warm-start handle
 //!   (ADR 0079 (the persistent warm-start handle moves its parts through the solver, and keys the
 //!   fast path on the basis statement)) — a plunged child re-solves on its parent's
-//!   factorization instead of a rebuilt, cold-factorized one. Default `on` (ADR 0140, the MILP
-//!   ladder's Tempo gate); `off` is the control. `stats.lp_refactorizes` shows what it saves.
+//!   factorization instead of a rebuilt, cold-factorized one. Default `on` (ADR 0140, the node
+//!   handle runs by default); `off` is the control. `stats.lp_refactorizes` shows what it saves.
 //! - `--propagation on|off`: domain propagation — tighten the model's bounds from its rows before
 //!   the root LP, and each node's box from the rows of its branching column before the node's LP;
 //!   a node whose box a row proves empty is pruned without an LP solve. Default `on` (ADR 0137,
@@ -234,13 +233,13 @@
 //!   is a HiGHS-flavored progress table; `fancy` is a live ANSI HUD (nps as the frame rate) for
 //!   understanding, not production.
 //! - `--presolve on|off|default`: `on` runs the whole search on the model einheit-lp's presolve
-//!   reduces in its MIP mode, which keeps the integer solutions ([`MipOptions::presolve`]). Every
+//!   reduces in its MIP mode, which keeps the integer solutions ([`Options::presolve`]). Every
 //!   incumbent is postsolved and verified on the original model, and `sol.*` stays in original
 //!   space. `off` searches the original model; `default` is `on` (ADR 0142, presolve runs by
 //!   default with fix-and-propagate backtracking). `stats.presolve_rows` / `stats.presolve_cols` report the reduction and
 //!   `stats.postsolve_rejects` the candidates the original model rejected.
 //! - `--presolve-pairs on|off`: with `--presolve on`, also run the presolve's pairwise
-//!   dominated-column rule ([`MipOptions::presolve_dominated_pairs`]). Default `off`.
+//!   dominated-column rule ([`Options::presolve_dominated_pairs`]). Default `off`.
 //! - `--parity on|off`: before the search, prove the model infeasible when its equations
 //!   contradict each other modulo 2 ([`crate::parity`]): an equation whose columns, coefficients
 //!   and side are all integer implies a congruence over GF(2), and Gaussian elimination on those
@@ -270,33 +269,89 @@
 //!   the generators found, the columns they move, the leaders, cuts and fixings, and the seconds
 //!   spent.
 //!
+//! - `--set KEY=VALUE`, `--config FILE.toml`, `--plugin PATH`: the settings tree (see
+//!   `settings.rs`). Its slots select the search's components by name from the plugin
+//!   registry — `mip.branching.use`, `mip.heuristics.use`, `mip.cuts.separators.use`,
+//!   `mip.lazy.use`, `observers.use`, `controllers.use` — and a component's settings sit under
+//!   its slot at its name (`mip.branching.reliability.chain=true`,
+//!   `mip.lazy.<plugin>.<item>.<key>=…`). `--plugin` (and `plugins.path`, after
+//!   `EINHEIT_PLUGIN_PATH`) loads plugin libraries, or every library in a directory. A name the
+//!   registry does not know, a setting it does not declare, and a setting of a component its slot
+//!   does not select are refused before the model is read. The tree is applied after the flags,
+//!   so a set slot decides what its flags would. A solve that used a plugin's rows or points
+//!   prints `plugins.contributed=` with each `<plugin>.<item>@<version>`, and
+//!   `plugins.trusted=` with the separators whose rows it took on trust.
+//!
 //! The input format is chosen by extension, exactly like `einheit lp`: `.lp` is read as CPLEX LP
 //! format, anything else (incl. `.mps`) as MPS — both honor integrality markers. Those same
-//! markers are what select the MIP engine, so an integer model belongs here rather than with the
-//! `einheit` binary, which solves the continuous relaxation only.
+//! markers are what `einheit` reads to send a model here.
+//!
+//! Two binaries run this parser: `einheit` ([`run_with`](crate::cli::run_with) with
+//! [`Entry::EINHEIT`](crate::cli::Entry::EINHEIT), which prints the preview notice unless
+//! `mip.preview_notice = false`) and the `einheit-mip` development binary
+//! ([`run`](crate::cli::run)). The solve, the flags and the output are the same in both.
 
 use crate::cuts::AggregationRules;
-use crate::{
-    Familiar, Fancy, HeurTime, MipOptions, MostFractional, Pseudocost, Reliability, Reporter,
-    solve_mip_reported, solve_mip_with,
-};
+use crate::driver::{search_reported, search_with};
+use crate::{Familiar, Fancy, Options, Reporter};
+use flags::{Output, Parsed};
 use std::process::ExitCode;
 
-use einheit_lp::model::Lp;
-use einheit_lp::{lp_format, mps};
+use einheit_model::Lp;
+use einheit_model::{lp_format, mps};
 
-/// A model the caller already parsed, named by the path it came from.
-///
-/// The umbrella binary used to hand one over after auto-detecting the mode; nothing does now, so
-/// every caller passes `None`. The parameter stays because the solve path is otherwise identical
-/// and a second copy of it, differing only in this, would be the thing that drifts.
+pub mod flags;
+
+/// A model the caller already parsed, named by the path it came from: `einheit` reads the model
+/// to see whether it has integer columns, and hands it over so it is read once.
 pub type Preloaded<'a> = Option<(&'a str, Lp)>;
+
+/// Which binary runs the parser: the name its messages carry, and the preview notice it prints.
+#[derive(Debug, Clone, Copy)]
+pub struct Entry {
+    /// The program name messages carry (`einheit-mip: …`).
+    pub program: &'static str,
+    /// The command the usage line names (`einheit-mip`, `einheit mip`).
+    pub command: &'static str,
+    /// The line printed on stderr before the solve, unless `mip.preview_notice = false`.
+    pub preview_notice: Option<&'static str>,
+}
+
+impl Entry {
+    /// The `einheit-mip` development binary: no notice.
+    pub const DEVELOPMENT: Entry = Entry {
+        program: "einheit-mip",
+        command: "einheit-mip",
+        preview_notice: None,
+    };
+
+    /// The shipped `einheit` binary.
+    pub const EINHEIT: Entry = Entry {
+        program: "einheit",
+        command: "einheit mip",
+        preview_notice: Some(PREVIEW_NOTICE),
+    };
+}
+
+/// The notice `einheit` prints on stderr before a MIP solve. Never on stdout, which carries the
+/// solution and statistics contract.
+pub const PREVIEW_NOTICE: &str = "einheit: MILP is a preview — interfaces and defaults may change.";
+
+/// The usage line with `command` (`einheit-mip`, `einheit mip`) as the command it names, printed
+/// for `-h` and cited when no instance path was given. It names every option in [`flags::FLAGS`].
+///
+/// The MILP benchmark harness probes a candidate binary by running it with no arguments and
+/// matching this text, so it is a CONTRACT rather than decoration: it must keep naming the
+/// binary, `--time-limit` and `--mip-gap`.
+#[must_use]
+pub fn usage(command: &str) -> String {
+    flags::usage(command)
+}
 
 /// Read a model, choosing the reader by extension: `.lp` is CPLEX LP format, anything else is MPS.
 ///
-/// A local copy rather than a shared one. This crate deliberately does not depend on the umbrella
-/// — that dependency is what kept `einheit` unpublishable — and the alternative, a third crate
-/// holding six lines of file-reading, buys nothing.
+/// A local copy of the `einheit` binary's reader: `einheit` depends on this crate, not the other
+/// way round, and six lines of file reading do not warrant a third crate.
 fn load_with(path: &str, format: mps::MpsFormat) -> Result<Lp, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
     let is_lp_format = std::path::Path::new(path)
@@ -329,533 +384,74 @@ fn mps_format_from_args(args: &[String]) -> Result<mps::MpsFormat, String> {
     Ok(mps::MpsFormat::Auto)
 }
 
-/// The one usage line, printed for `-h` and cited when no instance path was given.
-///
-/// The MILP benchmark harness probes a candidate binary by running it with no arguments and
-/// matching this text, so it is a CONTRACT rather than decoration: it must keep naming the
-/// binary, `--time-limit` and `--mip-gap`. Change it and the harness's probe changes with it.
-pub const USAGE: &str = "usage: einheit-mip <instance.mps|instance.lp> [--mps-format free|fixed|auto] \
-[--time-limit SECS] [--node-limit N] [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--fix-propagate on|off] [--sub-mip on|off] [--sub-mip-rate fixed|adaptive] [--fixprop-flips N] [--fixprop-backtrack on|off] \
-[--root-cuts [on|off]] [--root-cut-rounds N] [--root-cut-per-round N] [--root-cut-tailoff F] [--root-cut-pool-share S] \
-[--root-cut-effort LPS] [--root-cut-floor SECS] [--root-cut-time-share F] \
-[--cut-aggregation on|off] [--cut-aggregation-rules nearest|signed] [--clique-cuts on|off] [--zero-half-cuts on|off] [--cmir-f0-max F] [--node-handle on|off] [--propagation on|off] [--reduced-cost-fixing on|off] [--restart on|off] [--restart-share F] [--heur-queue on|off] [--heur-time thread|idle] \
-[--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet] [--sb-budget QUOT] [--sb-chain on|off] [--sb-parallel-root on|off] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] \
-[--presolve on|off|default] [--presolve-pairs on|off] [--parity on|off] [--probing on|off|race] [--probing-passes P] [--probing-side-passes S] [--probing-stall K] [--symmetry on|off] [--output silent|familiar|fancy]";
-
-/// The flags that consume the NEXT argument as their value. Kept beside the parser that consumes
-/// them, so a new option cannot be added in one place and forgotten in the other.
-pub const VALUE_FLAGS: &[&str] = &[
-    "--mps-format",
-    "--time-limit",
-    "--node-limit",
-    "--memory-limit",
-    "--racers",
-    "--mip-gap",
-    "--brancher",
-    "--pseudocost-table",
-    "--sb-budget",
-    "--root-cut-rounds",
-    "--root-cut-per-round",
-    "--root-cut-tailoff",
-    "--root-cut-pool-share",
-    "--root-cut-effort",
-    "--root-cut-floor",
-    "--root-cut-time-share",
-    "--sb-chain",
-    "--sb-parallel-root",
-    "--dse-reopt-per-row-below",
-    "--cut-aggregation",
-    "--cut-aggregation-rules",
-    "--clique-cuts",
-    "--zero-half-cuts",
-    "--cmir-f0-max",
-    "--node-handle",
-    "--propagation",
-    "--reduced-cost-fixing",
-    "--restart",
-    "--restart-share",
-    "--heur-queue",
-    "--heur-time",
-    "--output",
-    "--fix-propagate",
-    "--sub-mip",
-    "--sub-mip-rate",
-    "--fixprop-flips",
-    "--fixprop-backtrack",
-    "--presolve",
-    "--presolve-pairs",
-    "--parity",
-    "--probing",
-    "--probing-passes",
-    "--probing-side-passes",
-    "--probing-stall",
-    "--symmetry",
-];
-
-/// The `--brancher` rule: which [`crate::Brancher`] the solve is monomorphized with.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Rule {
-    MostFractional,
-    Pseudocost,
-    Reliability,
-}
-
-/// The `--output` mode: which [`Reporter`] the solve is monomorphized with.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Output {
-    Silent,
-    Familiar,
-    Fancy,
-}
-
-/// Run `einheit mip` over `argv` (the arguments after the subcommand, or the whole command line
-/// when the mode came from auto-detection). `preloaded` is the auto path's already-parsed model —
-/// used only when it names the same path this parser resolved.
+/// Run the `einheit-mip` development binary over `argv` (the arguments without `argv[0]`).
+/// `preloaded` is a model the caller already parsed — used only when it names the same path this
+/// parser resolved.
 pub fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
-    match solve(argv, preloaded) {
+    run_with(argv, preloaded, Entry::DEVELOPMENT)
+}
+
+/// Run the MIP command line as `entry` over `argv` (the arguments after `einheit mip`, or the
+/// whole command line when `einheit` chose the MIP engine from the model).
+pub fn run_with(argv: &[String], preloaded: Preloaded<'_>, entry: Entry) -> ExitCode {
+    match solve(argv, preloaded, entry) {
         Ok(()) => ExitCode::SUCCESS,
         Err(msg) => {
-            eprintln!("einheit-mip: {msg}");
+            eprintln!("{}: {msg}", entry.program);
             ExitCode::FAILURE
         }
     }
 }
 
-fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
+fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), String> {
     let mut path: Option<&str> = None;
-    let mut opts = MipOptions::default();
-    let mut stats = false;
-    let mut solution = false;
-    let mut rule = Rule::Reliability;
-    let mut fleet = true;
-    let mut sb_budget: Option<f64> = None;
-    let mut sb_chain = false;
-    let mut output = Output::Silent;
-
+    let mut parsed = Parsed::default();
+    // The project file's settings come first, so every flag, `--config` and `--set` overrides them.
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    let project = einheit_plugin::discover::find_project(&cwd)
+        .map_err(|why| format!("the project file {why}"))?;
+    if let Some(project) = &project {
+        parsed.tree.read_project(project)?;
+    }
     let mut it = args.iter().peekable();
     while let Some(a) = it.next() {
-        match a.as_str() {
-            "--time-limit" => {
-                let v = it.next().ok_or("--time-limit needs a value (seconds)")?;
-                let secs: f64 = v.parse().map_err(|_| format!("bad --time-limit {v:?}"))?;
-                if !secs.is_finite() || secs <= 0.0 {
-                    return Err(format!("--time-limit must be positive, got {v}"));
-                }
-                opts.time_limit = Some(secs);
-            }
-            "--node-limit" => {
-                let v = it.next().ok_or("--node-limit needs a value")?;
-                let n: u64 = v.parse().map_err(|_| format!("bad --node-limit {v:?}"))?;
-                opts.node_limit = Some(n);
-            }
-            "--memory-limit" => {
-                let v = it.next().ok_or("--memory-limit needs a value (MiB)")?;
-                let mib: u64 = v
-                    .parse()
-                    .map_err(|_| format!("bad --memory-limit {v:?} (expected MiB)"))?;
-                if mib == 0 {
-                    return Err("--memory-limit must be at least 1 MiB".into());
-                }
-                opts.memory_limit = Some(mib.saturating_mul(1 << 20));
-            }
-            "--mip-gap" => {
-                let v = it
-                    .next()
-                    .ok_or("--mip-gap needs a value (relative fraction)")?;
-                let g: f64 = v.parse().map_err(|_| format!("bad --mip-gap {v:?}"))?;
-                if !(0.0..1.0).contains(&g) {
-                    return Err(format!("--mip-gap must be in [0, 1), got {v}"));
-                }
-                opts.mip_gap = g;
-            }
-            "--racers" => {
-                let v = it.next().ok_or("--racers needs a value (N or auto)")?;
-                opts.racers = if v == "auto" {
-                    crate::physical_cores()
-                } else {
-                    let n: usize = v
-                        .parse()
-                        .map_err(|_| format!("bad --racers {v:?} (expected N or auto)"))?;
-                    if n == 0 {
-                        return Err("--racers must be at least 1".into());
-                    }
-                    n
-                };
-            }
-            "--heur-fp" => opts.heur_fp = true,
-            "--dive" => opts.dive = true,
-            "--fixprop-backtrack" => {
-                let v = it
-                    .next()
-                    .ok_or("--fixprop-backtrack needs a value (on|off)")?;
-                opts.fixprop_backtrack = match v.as_str() {
-                    "on" => true,
-                    "off" => false,
-                    _ => return Err(format!("bad --fixprop-backtrack {v:?} (expected on|off)")),
-                };
-            }
-            "--fixprop-flips" => {
-                let v = it.next().ok_or("--fixprop-flips needs a count")?;
-                opts.fixprop_flips = v
-                    .parse::<usize>()
-                    .map_err(|_| format!("bad --fixprop-flips {v:?}"))?;
-            }
-            "--fix-propagate" => {
-                let v = it.next().ok_or("--fix-propagate needs a value (on|off)")?;
-                opts.fix_propagate = match v.as_str() {
-                    "on" => true,
-                    "off" => false,
-                    _ => return Err(format!("bad --fix-propagate {v:?} (expected on|off)")),
-                };
-            }
-            "--sub-mip" => {
-                let v = it.next().ok_or("--sub-mip needs a value (on|off)")?;
-                opts.sub_mip = match v.as_str() {
-                    "on" => true,
-                    "off" => false,
-                    _ => return Err(format!("bad --sub-mip {v:?} (expected on|off)")),
-                };
-            }
-            "--sub-mip-rate" => {
-                let v = it
-                    .next()
-                    .ok_or("--sub-mip-rate needs a value (fixed|adaptive)")?;
-                opts.sub_mip_adaptive = match v.as_str() {
-                    "fixed" => false,
-                    "adaptive" => true,
-                    _ => {
-                        return Err(format!(
-                            "bad --sub-mip-rate {v:?} (expected fixed|adaptive)"
-                        ));
-                    }
-                };
-            }
-            "--root-cuts" => {
-                // `on|off` is optional: the bare flag predates the default and still means on.
-                opts.root_cuts = match it.peek().map(|v| v.as_str()) {
-                    Some("off") => {
-                        it.next();
-                        false
-                    }
-                    Some("on") => {
-                        it.next();
-                        true
-                    }
-                    _ => true,
-                };
-            }
-            "--root-cut-per-round" => {
-                let v = it.next().ok_or("--root-cut-per-round needs a count")?;
-                let k: usize = v
-                    .parse()
-                    .map_err(|_| format!("bad --root-cut-per-round {v:?}"))?;
-                if k == 0 {
-                    return Err("--root-cut-per-round must be at least 1".into());
-                }
-                opts.root_cut_per_round = k;
-            }
-            "--root-cut-rounds" => {
-                let v = it.next().ok_or("--root-cut-rounds needs a count")?;
-                opts.root_cut_stops.max_rounds = v
-                    .parse()
-                    .map_err(|_| format!("bad --root-cut-rounds {v:?}"))?;
-            }
-            flag @ ("--root-cut-tailoff"
-            | "--root-cut-pool-share"
-            | "--root-cut-effort"
-            | "--root-cut-floor"
-            | "--root-cut-time-share") => {
-                let v = it.next().ok_or(format!("{flag} needs a number"))?;
-                let x: f64 = v.parse().map_err(|_| format!("bad {flag} {v:?}"))?;
-                if x.is_nan() || x < 0.0 || (x.is_infinite() && flag != "--root-cut-pool-share") {
-                    return Err(format!("{flag} must be a number >= 0, got {v}"));
-                }
-                let s = &mut opts.root_cut_stops;
-                match flag {
-                    "--root-cut-tailoff" => s.tailoff = x,
-                    "--root-cut-pool-share" => s.pool_nnz_share = x,
-                    "--root-cut-effort" => s.effort_lps = x,
-                    "--root-cut-floor" => s.effort_floor_secs = x,
-                    _ => s.time_share = x,
-                }
-            }
-            "--cut-aggregation" => {
-                let v = it
-                    .next()
-                    .ok_or("--cut-aggregation needs a value (on|off)")?;
-                opts.cut_aggregation = match v.as_str() {
-                    "on" => true,
-                    "off" => false,
-                    _ => return Err(format!("bad --cut-aggregation {v:?} (expected on|off)")),
-                };
-            }
-            "--cut-aggregation-rules" => {
-                let v = it
-                    .next()
-                    .ok_or("--cut-aggregation-rules needs a value (nearest|signed)")?;
-                opts.cut_aggregation_rules = match v.as_str() {
-                    "nearest" => AggregationRules::Nearest,
-                    "signed" => AggregationRules::Signed,
-                    _ => {
-                        return Err(format!(
-                            "bad --cut-aggregation-rules {v:?} (expected nearest|signed)"
-                        ));
-                    }
-                };
-            }
-            flag @ ("--clique-cuts" | "--zero-half-cuts") => {
-                let v = it.next().ok_or(format!("{flag} needs a value (on|off)"))?;
-                let on = match v.as_str() {
-                    "on" => true,
-                    "off" => false,
-                    _ => return Err(format!("bad {flag} {v:?} (expected on|off)")),
-                };
-                if flag == "--clique-cuts" {
-                    opts.clique_cuts = on;
-                } else {
-                    opts.zero_half_cuts = on;
-                }
-            }
-            "--cmir-f0-max" => {
-                let v = it.next().ok_or("--cmir-f0-max needs a value in (0.5, 1)")?;
-                let f: f64 = v.parse().map_err(|_| format!("bad --cmir-f0-max {v:?}"))?;
-                if !(f > 0.5 && f < 1.0) {
-                    return Err(format!("--cmir-f0-max must be in (0.5, 1), got {v}"));
-                }
-                opts.cmir_f0_max = f;
-            }
-            "--node-handle" => {
-                let v = it.next().ok_or("--node-handle needs a value (on|off)")?;
-                opts.node_handle = match v.as_str() {
-                    "on" => true,
-                    "off" => false,
-                    _ => return Err(format!("bad --node-handle {v:?} (expected on|off)")),
-                };
-            }
-            "--propagation" => {
-                let v = it.next().ok_or("--propagation needs a value (on|off)")?;
-                opts.propagation = match v.as_str() {
-                    "on" => true,
-                    "off" => false,
-                    _ => return Err(format!("bad --propagation {v:?} (expected on|off)")),
-                };
-            }
-            "--reduced-cost-fixing" => {
-                let v = it
-                    .next()
-                    .ok_or("--reduced-cost-fixing needs a value (on|off)")?;
-                opts.reduced_cost_fixing = match v.as_str() {
-                    "on" => true,
-                    "off" => false,
-                    _ => return Err(format!("bad --reduced-cost-fixing {v:?} (expected on|off)")),
-                };
-            }
-            "--heur-queue" => {
-                let v = it.next().ok_or("--heur-queue needs a value (on|off)")?;
-                opts.heur_queue = match v.as_str() {
-                    "on" => true,
-                    "off" => false,
-                    _ => return Err(format!("bad --heur-queue {v:?} (expected on|off)")),
-                };
-            }
-            "--heur-time" => {
-                let v = it.next().ok_or("--heur-time needs a value (thread|idle)")?;
-                opts.heur_time = match v.as_str() {
-                    "thread" => HeurTime::Thread,
-                    "idle" => HeurTime::Idle,
-                    _ => return Err(format!("bad --heur-time {v:?} (expected thread|idle)")),
-                };
-            }
-            "--restart" => {
-                let v = it.next().ok_or("--restart needs a value (on|off)")?;
-                opts.restart = match v.as_str() {
-                    "on" => true,
-                    "off" => false,
-                    _ => return Err(format!("bad --restart {v:?} (expected on|off)")),
-                };
-            }
-            "--restart-share" => {
-                let v = it.next().ok_or("--restart-share needs a value in (0, 1]")?;
-                let f: f64 = v
-                    .parse()
-                    .map_err(|_| format!("bad --restart-share {v:?}"))?;
-                if !(f > 0.0 && f <= 1.0) {
-                    return Err(format!("--restart-share must be in (0, 1], got {v}"));
-                }
-                opts.restart_share = f;
-            }
-            // narrow-reopt DSE routing: node re-solves below M rows take the per-row DSE
-            // recompute kernel (default off — the shipped batched default stands everywhere).
-            "--dse-reopt-per-row-below" => {
-                let v = it
-                    .next()
-                    .ok_or("--dse-reopt-per-row-below needs a value (rows)")?;
-                let m: usize = v
-                    .parse()
-                    .map_err(|_| format!("bad --dse-reopt-per-row-below {v:?}"))?;
-                if m == 0 {
-                    return Err("--dse-reopt-per-row-below must be positive".into());
-                }
-                opts.lp.dse_reopt_per_row_below = Some(m);
-            }
-            "--brancher" => {
-                let v = it
-                    .next()
-                    .ok_or("--brancher needs a value (most-fractional|pseudocost|reliability)")?;
-                rule = match v.as_str() {
-                    "most-fractional" => Rule::MostFractional,
-                    "pseudocost" => Rule::Pseudocost,
-                    "reliability" => Rule::Reliability,
-                    _ => {
-                        return Err(format!(
-                            "bad --brancher {v:?} (expected most-fractional|pseudocost|reliability)"
-                        ));
-                    }
-                };
-            }
-            "--pseudocost-table" => {
-                let v = it
-                    .next()
-                    .ok_or("--pseudocost-table needs a value (racer|fleet)")?;
-                fleet = match v.as_str() {
-                    "racer" => false,
-                    "fleet" => true,
-                    _ => {
-                        return Err(format!(
-                            "bad --pseudocost-table {v:?} (expected racer|fleet)"
-                        ));
-                    }
-                };
-            }
-            "--sb-parallel-root" => {
-                let v = it
-                    .next()
-                    .ok_or("--sb-parallel-root needs a value (on|off)")?;
-                opts.sb_parallel_root = match v.as_str() {
-                    "on" => true,
-                    "off" => false,
-                    _ => return Err(format!("bad --sb-parallel-root {v:?} (expected on|off)")),
-                };
-            }
-            "--sb-chain" => {
-                let v = it.next().ok_or("--sb-chain needs a value (on|off)")?;
-                sb_chain = match v.as_str() {
-                    "on" => true,
-                    "off" => false,
-                    _ => return Err(format!("bad --sb-chain {v:?} (expected on|off)")),
-                };
-            }
-            "--sb-budget" => {
-                let v = it.next().ok_or("--sb-budget needs a value (a quotient)")?;
-                let q: f64 = v.parse().map_err(|_| format!("bad --sb-budget {v:?}"))?;
-                if !q.is_finite() || q < 0.0 {
-                    return Err(format!("--sb-budget must be finite and >= 0, got {v}"));
-                }
-                sb_budget = Some(q);
-            }
-            "--output" => {
-                let v = it
-                    .next()
-                    .ok_or("--output needs a value (silent|familiar|fancy)")?;
-                output = match v.as_str() {
-                    "silent" => Output::Silent,
-                    "familiar" => Output::Familiar,
-                    "fancy" => Output::Fancy,
-                    _ => {
-                        return Err(format!(
-                            "bad --output {v:?} (expected silent|familiar|fancy)"
-                        ));
-                    }
-                };
-            }
-            "--stats" => stats = true,
-            "--solution" => solution = true,
-            // Value-checked here for an immediate rejection; the format itself reaches the loader
-            // below via `mps_format_from_args` (which must
-            // read it before the subcommand is known).
-            "--mps-format" => {
-                let v = it
-                    .next()
-                    .ok_or("--mps-format needs a value (free|fixed|auto)")?;
-                if !matches!(v.as_str(), "free" | "fixed" | "auto") {
-                    return Err(format!("bad --mps-format {v:?} (expected free|fixed|auto)"));
-                }
-            }
-            "--probing-passes" | "--probing-side-passes" => {
-                let flag = a.as_str();
-                let v = it.next().ok_or(format!("{flag} needs a number"))?;
-                let x: f64 = v.parse().map_err(|_| format!("bad {flag} {v:?}"))?;
-                if !(x.is_finite() && x > 0.0) {
-                    return Err(format!("{flag} must be a number > 0, got {v}"));
-                }
-                if flag == "--probing-passes" {
-                    opts.probing_budget.total_passes = x;
-                } else {
-                    opts.probing_budget.side_passes = x;
-                }
-            }
-            "--probing-stall" => {
-                let v = it
-                    .next()
-                    .ok_or("--probing-stall needs a count (0 turns it off)")?;
-                let k: usize = v
-                    .parse()
-                    .map_err(|_| format!("bad --probing-stall {v:?}"))?;
-                opts.probing_budget.stall = (k > 0).then_some(k);
-            }
-            "--probing" => {
-                let v = it.next().ok_or("--probing needs a value (on|off|race)")?;
-                (opts.probing, opts.probing_race) = match v.as_str() {
-                    "on" => (true, false),
-                    "off" => (false, false),
-                    "race" => (false, true),
-                    _ => return Err(format!("bad --probing {v:?} (expected on|off|race)")),
-                };
-            }
-            "--symmetry" => {
-                let v = it.next().ok_or("--symmetry needs a value (on|off)")?;
-                opts.symmetry = match v.as_str() {
-                    "on" => true,
-                    "off" => false,
-                    _ => return Err(format!("bad --symmetry {v:?} (expected on|off)")),
-                };
-            }
-            "--parity" => {
-                let v = it.next().ok_or("--parity needs a value (on|off)")?;
-                opts.parity = match v.as_str() {
-                    "on" => true,
-                    "off" => false,
-                    _ => return Err(format!("bad --parity {v:?} (expected on|off)")),
-                };
-            }
-            "--presolve-pairs" => {
-                let v = it.next().ok_or("--presolve-pairs needs a value (on|off)")?;
-                opts.presolve_dominated_pairs = match v.as_str() {
-                    "on" => true,
-                    "off" => false,
-                    _ => return Err(format!("bad --presolve-pairs {v:?} (expected on|off)")),
-                };
-            }
-            "--presolve" => {
-                let v = it
-                    .next()
-                    .ok_or("--presolve needs a value (on|off|default)")?;
-                opts.presolve = match v.as_str() {
-                    "on" => true,
-                    "off" => false,
-                    "default" => MipOptions::default().presolve,
-                    _ => return Err(format!("bad --presolve {v:?} (expected on|off|default)")),
-                };
-            }
-            other if other.starts_with('-') => return Err(format!("unknown flag {other:?}")),
-            other => {
-                if path.replace(other).is_some() {
+        match flags::flag(a) {
+            Some(flag) => flag.parse(&mut it, &mut parsed)?,
+            None if a.starts_with('-') => return Err(format!("unknown flag {a:?}")),
+            None => {
+                if path.replace(a).is_some() {
                     return Err("more than one instance path given".into());
                 }
             }
         }
     }
-    let path = path.ok_or(USAGE)?;
+    let Parsed {
+        mut opts,
+        flags: branching,
+        tree,
+        output,
+        stats,
+        solution,
+    } = parsed;
+    let path = path.ok_or_else(|| usage(entry.command))?;
+
+    // The plugins, the slots' selections and every component's settings, checked before the model
+    // is read: a name the registry does not know is refused here.
+    let mut registry = crate::plugin::registry();
+    crate::settings::load_plugins(&mut registry, &tree)?;
+    let loaded = registry
+        .load_for(crate::settings::selected_names(&tree))
+        .map_err(|e| e.to_string())
+        .and_then(|()| {
+            project
+                .as_ref()
+                .map_or(Ok(()), |p| registry.check_required(p))
+        });
+    for warning in registry.take_warnings() {
+        eprintln!("{}: warning: {warning}", entry.program);
+    }
+    loaded?;
+    let resolved = crate::settings::resolve(&mut registry, &tree, &branching, &mut opts)?;
 
     // Reuse auto-detection's parse when it read this same instance; otherwise load it here through
     // the shared by-extension router.
@@ -863,59 +459,59 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
         Some((detected, model)) if detected == path => model,
         _ => load_with(path, mps_format_from_args(args)?)?,
     };
+    if let Some(notice) = entry.preview_notice
+        && tree.preview_notice != Some(false)
+    {
+        eprintln!("{notice}");
+    }
 
     // Dispatch (×): brancher AND reporter are both monomorphized in — six paths
-    // through one helper. `silent` stays the zero-reporting path (`solve_mip_with`); the other
-    // two ride `solve_mip_reported` and get their `on_done` here (the driver never owns the
+    // through one helper. `silent` stays the zero-reporting path (`search_with`); the other
+    // two ride `search_reported` and get their `on_done` here (the driver never owns the
     // reporter's end-of-life).
     fn dispatch<Br: crate::Brancher>(
         lp: &einheit_lp::Lp,
-        opts: &MipOptions,
+        opts: &Options,
         brancher: Br,
         output: Output,
         path: &str,
-    ) -> crate::MipSolution {
+    ) -> crate::Solution {
         match output {
-            Output::Silent => solve_mip_with(lp, opts, brancher),
+            Output::Silent => search_with(lp, opts, brancher),
             Output::Familiar => {
                 let mut rep = Familiar::new(lp, path);
-                let sol = solve_mip_reported(lp, opts, brancher, &mut rep);
+                let sol = search_reported(lp, opts, brancher, &mut rep);
                 rep.on_done(&sol);
                 sol
             }
             Output::Fancy => {
                 let mut rep = Fancy::new();
-                let sol = solve_mip_reported(lp, opts, brancher, &mut rep);
+                let sol = search_reported(lp, opts, brancher, &mut rep);
                 rep.on_done(&sol);
                 sol
             }
         }
     }
-    let sol = match (rule, fleet) {
-        (Rule::Pseudocost, false) => dispatch(&lp, &opts, Pseudocost::default(), output, path),
-        (Rule::Pseudocost, true) => dispatch(&lp, &opts, Pseudocost::fleet(), output, path),
-        (Rule::MostFractional, _) => dispatch(&lp, &opts, MostFractional, output, path),
-        (Rule::Reliability, false) => {
-            let rel = Reliability::default().with_chain(sb_chain);
-            let rel = match sb_budget {
-                Some(q) => rel.with_budget(q),
-                None => rel,
-            };
-            dispatch(&lp, &opts, rel, output, path)
-        }
-        (Rule::Reliability, true) => {
-            let rel = Reliability::fleet().with_chain(sb_chain);
-            let rel = match sb_budget {
-                Some(q) => rel.with_budget(q),
-                None => rel,
-            };
-            dispatch(&lp, &opts, rel, output, path)
-        }
-    };
+    let brancher = resolved
+        .brancher
+        .create()
+        .map_err(|e| format!("the branching rule `{}`: {e}", resolved.brancher.name()))?;
+    let sol = dispatch(&lp, &opts, brancher, output, path);
 
     // The pinned contract, always: status + objective (the best VERIFIED incumbent, model sense).
     println!("status={}", sol.status.as_str());
     println!("objective={}", sol.objective);
+    // What the answer rests on besides einheit itself: every plugin whose rows or points the
+    // search used, and the separators whose rows it took on trust.
+    if !sol.contributors.is_empty() {
+        println!("plugins.contributed={}", sol.contributors.join(","));
+    }
+    if !sol.trusted.is_empty() {
+        println!("plugins.trusted={}", sol.trusted.join(","));
+    }
+    if let Some(who) = &sol.proof_withdrawn {
+        println!("plugins.proof_withdrawn={who}");
+    }
 
     if stats {
         println!("stats.nodes={}", sol.nodes);
@@ -953,14 +549,8 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
         println!("stats.node_resolves={}", sol.node_resolves);
         println!("stats.sb_probes={}", sol.sb_probes);
         println!("stats.sb_iters={}", sol.sb_iters);
-        println!(
-            "stats.pseudocost_table={}",
-            if fleet { "fleet" } else { "racer" }
-        );
-        match sb_budget {
-            Some(q) => println!("stats.sb_budget={q}"),
-            None => println!("stats.sb_budget=off"),
-        }
+        println!("stats.pseudocost_table={}", resolved.table);
+        println!("stats.sb_budget={}", resolved.sb_budget);
         println!("stats.sb_budget_skips={}", sol.sb_budget_skips);
         println!("stats.sb_helped_probes={}", sol.sb_helped_probes);
         println!("stats.racers={}", sol.racers);
@@ -996,6 +586,9 @@ fn solve(args: &[String], preloaded: Preloaded<'_>) -> Result<(), String> {
         println!("stats.root_cuts_agg={}", sol.root_cuts_agg);
         println!("stats.root_cuts_clique={}", sol.root_cuts_clique);
         println!("stats.root_cuts_zerohalf={}", sol.root_cuts_zerohalf);
+        println!("stats.root_cuts_plugin={}", sol.root_cuts_plugin);
+        println!("stats.node_cuts={}", sol.node_cuts);
+        println!("stats.lazy_rows={}", sol.lazy_rows);
         let t = &sol.clique_table;
         println!(
             "stats.clique_table={}/{}/{}/{}/{}",

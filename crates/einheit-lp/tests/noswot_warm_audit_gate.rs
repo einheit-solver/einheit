@@ -13,9 +13,9 @@
 mod common;
 
 use common::{assert_close_rel, find_in_cache};
-use einheit_lp::mps::parse_mps;
 use einheit_lp::solution::BasisStatus;
 use einheit_lp::{Driver, Options, PresolveMode, Status, StopReason, WarmStart, reoptimize, solve};
+use einheit_model::mps::parse_mps;
 
 /// The node's bound changes, root first: `(column, lower, upper)`.
 const TRAIL: &[(usize, f64, f64)] = &[

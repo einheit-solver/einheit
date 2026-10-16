@@ -29,7 +29,9 @@
 //!   the previous pump basis is an obvious follow-up once this earns its place.
 
 use crate::incumbent::{self, Incumbent};
-use einheit_lp::{Driver, Lp, Options, PresolveMode, Sense, Status, solve};
+use einheit_lp::{
+    Driver, Lp, Options as LpOptions, PresolveMode, Sense, Status as LpStatus, solve as lp_solve,
+};
 
 /// Budget knobs, compiled constants first (tuning is measurement-pulled).
 const MAX_PUMPS: usize = 60;
@@ -90,10 +92,10 @@ pub fn feasibility_pump(
     pump_lp.obj_offset = 0.0;
     pump_lp.obj = vec![0.0; lp.num_cols()];
 
-    let lp_opts = Options {
+    let lp_opts = LpOptions {
         driver: Driver::Dual,
         presolve: PresolveMode::Off,
-        ..Options::default()
+        ..LpOptions::default()
     };
 
     // Key-space objective direction (+c for Minimize, −c for Maximize) and its 2-norm, for the
@@ -166,9 +168,9 @@ pub fn feasibility_pump(
         }
         let mut o = lp_opts.clone();
         o.time_limit = remaining().map(|r| r.max(0.0));
-        let sol = solve(&pump_lp, &o);
+        let sol = lp_solve(&pump_lp, &o);
         stats.pumps += 1;
-        if sol.status != Status::Optimal {
+        if sol.status != LpStatus::Optimal {
             return None; // time/iteration budget inside the pump LP — stop honestly
         }
         x_star = sol.x;

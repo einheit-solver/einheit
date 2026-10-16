@@ -9,8 +9,9 @@
 //! only emitted never-violated cuts, would pass a bare validity sweep while testing nothing (the
 //! vacuous-canary lesson), so we require both cuts produced AND separating cuts observed.
 
-use einheit_lp::{Lp, LpBuilder, VarType};
+use einheit_lp::{Lp, VarType};
 use einheit_mip::cuts::{BaseRow, MirParams};
+use einheit_model::LpBuilder;
 use num_rational::BigRational;
 use num_traits::Zero;
 

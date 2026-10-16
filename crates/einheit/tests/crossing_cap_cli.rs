@@ -1,4 +1,4 @@
-//! **flag-pinning — `dual_simplex.ratio_test.crossing_cap` is parsed, fires, and keeps the optimum.** The cap is a
+//! **flag-pinning — `lp.simplex.method.dual.ratio_test.crossing_cap` is parsed, fires, and keeps the optimum.** The cap is a
 //! race arm on the dual ratio test's tie window: a candidate already across its sign is budgeted
 //! only the remaining tolerance. Pinned on the real binary: the no-flag solve reports zero clamps
 //! (the carry never budgets), the flag reports clamps on a degenerate fixture (the value reached
@@ -26,7 +26,7 @@ fn run_lp(fixture: &str, args: &[&str]) -> (String, String, bool) {
         .arg(fixture_path(fixture))
         .arg("--stats")
         .arg("--set")
-        .arg("presolve.mode=off");
+        .arg("lp.simplex.presolve.mode=off");
     for a in args {
         cmd.arg(a);
     }
@@ -80,11 +80,14 @@ fn the_cap_runs_its_budgeted_pass_on_wide_ties_and_never_on_the_carry() {
 
     let (cap, err, ok) = run_lp(
         "greenbea.mps",
-        &["--set", "dual_simplex.ratio_test.crossing_cap=true"],
+        &[
+            "--set",
+            "lp.simplex.method.dual.ratio_test.crossing_cap=true",
+        ],
     );
     assert!(
         ok,
-        "--set dual_simplex.ratio_test.crossing_cap=true must solve; stderr:\n{err}"
+        "--set lp.simplex.method.dual.ratio_test.crossing_cap=true must solve; stderr:\n{err}"
     );
     assert!(cap.contains("Model status: Optimal"), "stdout:\n{cap}");
     assert!(
@@ -114,11 +117,14 @@ fn a_degenerate_fixture_reaches_the_same_optimum_under_the_cap() {
 
     let (cap, err, ok) = run_lp(
         "25fv47.mps",
-        &["--set", "dual_simplex.ratio_test.crossing_cap=true"],
+        &[
+            "--set",
+            "lp.simplex.method.dual.ratio_test.crossing_cap=true",
+        ],
     );
     assert!(
         ok,
-        "--set dual_simplex.ratio_test.crossing_cap=true must solve; stderr:\n{err}"
+        "--set lp.simplex.method.dual.ratio_test.crossing_cap=true must solve; stderr:\n{err}"
     );
     assert!(cap.contains("Model status: Optimal"), "stdout:\n{cap}");
     assert!(
@@ -138,7 +144,7 @@ fn an_unknown_spelling_is_rejected() {
     assert!(!ok, "a misspelt setting must not be ignored");
     assert!(
         err.contains("unknown setting `dual_simplex.ratio_test.crossing_caps`")
-            && err.contains("did you mean `dual_simplex.ratio_test.crossing_cap`"),
+            && err.contains("did you mean `lp.simplex.method.dual.ratio_test.crossing_cap`"),
         "stderr:\n{err}"
     );
 }

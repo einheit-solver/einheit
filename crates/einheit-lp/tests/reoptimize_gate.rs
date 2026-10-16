@@ -12,9 +12,9 @@
 use einheit_lp::simplex::DualPhase1Mode;
 use einheit_lp::simplex::PresolveMode;
 use einheit_lp::{
-    BasisStatus, Driver, Lp, LpBuilder, Options, Sense, Solution, Status, WarmStart, reoptimize,
-    solve,
+    BasisStatus, Driver, Lp, Options, Sense, Solution, Status, WarmStart, reoptimize, solve,
 };
+use einheit_model::LpBuilder;
 
 fn dual_opts() -> Options {
     Options {

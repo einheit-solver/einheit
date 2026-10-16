@@ -83,6 +83,28 @@ lp = b.build()                                   # raises ValueError on bad boun
 - `Solution` — `status` (`"optimal"` | `"infeasible"` | `"unbounded"` | `"iteration_limit"`),
   `is_optimal`, `objective`, `x`, `iterations`.
 
+## Modeling with einheit.form (preview)
+
+`einheit.form` is a modeling layer: a model is written once, with no instance data, and bound to
+data later; structures such as a knapsack or a network flow come with several formulations and
+algorithms, picked per instance. A model is bound for a solver and solved with `einheit.solve`:
+
+```python
+import einheit
+import einheit.form as ef
+from einheit.form.library import Knapsack
+
+m = ef.Model("pack")
+k = m.add(Knapsack(), name="k")
+m.maximize(k.total)
+problem = ef.problem(m, data)            # bound for einheit.mip, the default solver
+sol = einheit.solve(problem, time_limit=60)
+print(sol.status, sol.objective, sol.realization)
+```
+
+`einheit.form` is a preview: its interfaces, its file format and its structure library may change
+between releases.
+
 ## Links
 
 - Documentation: <https://docs.einheit.tech> — installation, the PuLP and Pyomo guides, and the

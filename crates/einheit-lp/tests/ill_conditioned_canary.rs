@@ -33,7 +33,7 @@
 //!   proof that (a) the eta chain genuinely drifts and (b) the recovery path works.
 //! * [`ill_conditioned_lp_stays_optimal_at_huge_eta_budget`] — a fast smoke test that
 //!   an ill-conditioned LP (~1e8 coefficient spread) solved through the public
-//!   `solve_with` API at a huge eta budget (count-cap backstop effectively off) still
+//!   `solve_with_basis` API at a huge eta budget (count-cap backstop effectively off) still
 //!   reaches its hand-known optimum. It exercises the residual-trigger code path on a
 //!   real solve; it does **not** claim to fail without the trigger (verified it does
 //!   not — see above), so it guards against a crash/wrong-answer regression on
@@ -52,9 +52,9 @@ mod common;
 
 use common::{OPT_TOL, assert_close, assert_feasible_and_consistent};
 use einheit_lp::basis::{Basis, BasisColumns, SparseLu};
-use einheit_lp::model::{Lp, Sense};
-use einheit_lp::simplex::{Options, solve_with};
+use einheit_lp::simplex::{Options, solve_with_basis};
 use einheit_lp::solution::Status;
+use einheit_model::{Lp, Sense};
 
 /// The driver's FTRAN-residual refactorize threshold (`simplex.rs`
 /// `REFACTOR_RESIDUAL_TOL`). Mirrored here so the drift test asserts against the
@@ -294,7 +294,7 @@ fn build(
 
 /// **Fast smoke test.** An LP whose constraint coefficients span ~1e8 (a
 /// transportation problem with rows scaled by alternating `1e8`/`1`) solved through
-/// the public `solve_with` API at an eta budget so large (`100_000`) the count-cap
+/// the public `solve_with_basis` API at an eta budget so large (`100_000`) the count-cap
 /// backstop is effectively off — the residual trigger is the only refactorize
 /// control left. It must reach the hand-known optimum (see
 /// [`ill_conditioned_instance`]); a crash, a false `Unbounded`/`Infeasible`, or a
@@ -320,7 +320,7 @@ fn ill_conditioned_lp_stays_optimal_at_huge_eta_budget() {
     // real by `eta_chain_drifts_past_refactor_tolerance`) from corrupting the
     // ratio test. A regression in the trigger surfaces here as a wrong status or
     // a wrong objective, not a slow run.
-    let sol = solve_with(
+    let sol = solve_with_basis(
         &lp,
         &Options::default(),
         SparseLu::with_eta_budget(m, 100_000),

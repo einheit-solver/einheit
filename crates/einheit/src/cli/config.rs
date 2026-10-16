@@ -1,31 +1,42 @@
 //! Solver settings from a TOML file (`--config`) and one at a time (`--set section.key=value`).
 //!
-//! Every algorithm setting is an entry of the option table in [`super::flags`] with a key such
-//! as `dual_simplex.pricing` or `factorization.eta_budget`. The key's first parts name the part of
-//! the solver it belongs to, and a config file uses them as TOML tables:
+//! Settings form a tree of slots and components. The slot `lp.use` selects the component that
+//! solves the LP, the built-in `simplex` by default, and the settings of the selected component
+//! sit under its name. The built-in simplex's own choices are slots too: `lp.simplex.method.use`
+//! selects the dual or primal simplex, whose settings sit under `lp.simplex.method.dual` and
+//! `lp.simplex.method.primal`; `lp.simplex.method.dual.pricing.use` selects the dual pricing rule,
+//! with the steepest-edge settings under `lp.simplex.method.dual.pricing.steepest`.
+//!
+//! Every setting of the built-in simplex is an entry of the option table in [`super::flags`],
+//! keyed by its path. A config file uses the path's parts as TOML tables:
 //!
 //! ```toml
-//! [presolve]
+//! [lp.simplex.presolve]
 //! mode = "off"
 //!
-//! [dual_simplex]
-//! pricing = "devex"
+//! [lp.simplex.method.dual.pricing]
+//! use = "devex"
 //!
-//! [dual_simplex.ratio_test]
+//! [lp.simplex.method.dual.ratio_test]
 //! bound_flip = false
 //! ```
 //!
+//! A setting of a component its slot does not select is refused when the slot is set (see
+//! [`check_components`]), and a key the tree replaced is refused with its new key named
+//! ([`super::renamed`]).
+//!
 //! A file, a `--set`, and (while they exist) the algorithm flags all apply a setting through the
 //! same table entry, so the three cannot disagree. Within one file the settings apply in table
-//! order, which puts a setting that configures several others (`dual_simplex.slipstream.enabled`)
+//! order, which puts a setting that configures several others (`lp.simplex.method.dual.slipstream.enabled`)
 //! before the specific ones beside it, so the specific one wins.
 //!
 //! A key the table does not know, a value a setting does not accept, and `false` for a setting
 //! that can only be switched on are all refused with the key named. A refused file is never
 //! partly applied: the run stops.
 //!
-//! Three keys select parts by name from the plugin registry — `lp.backend`, `observers.enabled`
-//! and `controllers.enabled` — and `plugins.<plugin>.<key>` sets a plugin's own setting. These
+//! `plugins.path` lists plugin libraries, or directories of them, to load. Three slots select parts
+//! by name from the plugin registry — `lp.use`, `observers.use` and `controllers.use` — and a
+//! plugin item's setting is `<slot>.<plugin>.<item>.<key>`, under the slot the item fills. These
 //! are recorded here and checked against the registry before the model is read
 //! ([`super::plugins`]).
 
@@ -42,11 +53,62 @@ pub(crate) enum Value {
     List(Vec<String>),
 }
 
-/// The keys that select parts from the plugin registry.
-pub(crate) const BACKEND_KEY: &str = "lp.backend";
-pub(crate) const OBSERVERS_KEY: &str = "observers.enabled";
-pub(crate) const CONTROLLERS_KEY: &str = "controllers.enabled";
-pub(crate) const SEAT_KEY: &str = "lp.seat";
+/// The keys that select parts from the plugin registry: the slots of the configuration tree.
+pub(crate) const BACKEND_KEY: &str = "lp.use";
+pub(crate) const OBSERVERS_KEY: &str = "observers.use";
+pub(crate) const CONTROLLERS_KEY: &str = "controllers.use";
+/// The plugin libraries, or directories of them, a run loads.
+pub(crate) const PATH_KEY: &str = "plugins.path";
+
+/// Installed plugins a run never loads from the user plugin folder.
+pub(crate) const DISABLE_KEY: &str = "plugins.disable";
+
+/// Whether a run reads the user plugin folder.
+pub(crate) const DISCOVER_KEY: &str = "plugins.discover";
+
+/// The project file's top-level tables that belong to the MIP search, which `einheit lp` leaves to
+/// it.
+const MIP_TABLES: [&str; 1] = ["mip"];
+
+/// Where the built-in simplex's settings sit: the settings of the component `simplex` selected in
+/// the slot `lp`. No plugin may be named `simplex`, so no plugin item's settings sit here.
+pub(crate) const BUILTIN_PREFIX: &str = "lp.simplex.";
+
+/// The slots whose plugin items take settings under them, `<slot>.<plugin>.<item>.<key>`.
+pub(crate) const ITEM_SLOTS: [&str; 3] = ["lp", "observers", "controllers"];
+
+/// The built-in dual simplex's pricer slot. Its `use` names one of the dual simplex's own pricers
+/// or a plugin's (`<plugin>.<item>`), whose settings sit at `<slot>.<plugin>.<item>.<key>`.
+pub(crate) const PRICER_SLOT: &str = "lp.simplex.method.dual.pricing";
+
+/// Whether `key` is a setting of a plugin's dual pricer, `PRICER_SLOT.<plugin>.<item>.<key>`. The
+/// dual simplex's own pricers' settings have one segment fewer.
+fn is_pricer_plugin_key(key: &str) -> bool {
+    key.strip_prefix(PRICER_SLOT)
+        .and_then(|r| r.strip_prefix('.'))
+        .is_some_and(|r| r.split('.').count() == 3)
+}
+
+/// What a key the tree replaced is now called, for the refusal that names it.
+fn replaced(key: &str) -> Option<String> {
+    if let Some(new) = super::renamed::renamed(key) {
+        return Some(format!("`{key}` is now `{new}`"));
+    }
+    Some(match key {
+        "lp.backend" => format!("`{key}` is now `{BACKEND_KEY}`"),
+        "observers.enabled" => format!("`{key}` is now `{OBSERVERS_KEY}`"),
+        "controllers.enabled" => format!("`{key}` is now `{CONTROLLERS_KEY}`"),
+        _ => {
+            let rest = key.strip_prefix("plugins.")?;
+            let (plugin, setting) = rest.split_once('.')?;
+            format!(
+                "`{key}`: a setting belongs to a plugin item, under the slot the item fills: \
+                 `lp.{plugin}.<item>.{setting}`, `observers.{plugin}.<item>.{setting}` or \
+                 `controllers.{plugin}.<item>.{setting}`"
+            )
+        }
+    })
+}
 
 /// Record a selection or plugin setting; `None` when `key` is neither, so the caller looks it up
 /// in the option table.
@@ -66,18 +128,77 @@ fn apply_plugin_key(s: &mut Settings, key: &str, value: Value) -> Option<Result<
             .collect()),
         Value::Bool(_) => Err("wants a list of names".to_string()),
     };
-    if let Some(rest) = key.strip_prefix("plugins.") {
-        let Some((plugin, setting)) = rest.split_once('.') else {
-            return Some(Err(format!("`{key}` is not `plugins.<plugin>.<setting>`")));
+    if key == PATH_KEY {
+        return Some(list(value).map(|paths| s.plugin_paths = paths));
+    }
+    if key == DISABLE_KEY {
+        return Some(list(value).map(|names| s.plugin_disable = names));
+    }
+    if key == DISCOVER_KEY {
+        return Some(match value {
+            Value::Bool(b) => {
+                s.plugin_discover = b;
+                Ok(())
+            }
+            Value::Text(t) if t == "true" || t == "false" => {
+                s.plugin_discover = t == "true";
+                Ok(())
+            }
+            _ => Err("wants true or false".to_string()),
+        });
+    }
+    if let Some(why) = replaced(key) {
+        return Some(Err(why));
+    }
+    // The pricer slot: a plugin's pricer by its qualified name, and that pricer's settings. One
+    // of the dual simplex's own is the option table's to set.
+    if key == format!("{PRICER_SLOT}.use") {
+        let name = match &value {
+            Value::Text(t) => t.clone(),
+            _ => return None,
         };
+        if name.contains('.') {
+            s.dual_pricer = Some(name);
+            // Naming the pricer is the decision the `compound` route would take.
+            s.edge_weight_explicit = true;
+            return Some(Ok(()));
+        }
+        s.dual_pricer = None;
+        return None;
+    }
+    if is_pricer_plugin_key(key) {
+        let rest = &key[PRICER_SLOT.len() + 1..];
+        let segments: Vec<&str> = rest.split('.').collect();
         return Some(single(value).map(|text| {
-            s.plugin_values
-                .push((plugin.to_string(), setting.to_string(), text));
+            s.plugin_values.push(super::flags::PluginValue {
+                slot: PRICER_SLOT.to_string(),
+                item: format!("{}.{}", segments[0], segments[1]),
+                key: segments[2].to_string(),
+                text,
+            });
+        }));
+    }
+    // The built-in simplex's settings, known or not, are the option table's to judge.
+    if key.starts_with(BUILTIN_PREFIX) {
+        return None;
+    }
+    // `<slot>.<plugin>.<item>.<key>`: a plugin item's setting. Plugin, item and setting names
+    // hold no dot, so the four segments are unambiguous, quoted (`lp."acme.fast".depth`) or not.
+    let segments: Vec<&str> = key.split('.').collect();
+    if let [slot, plugin, item, setting] = segments.as_slice()
+        && ITEM_SLOTS.contains(slot)
+    {
+        return Some(single(value).map(|text| {
+            s.plugin_values.push(super::flags::PluginValue {
+                slot: (*slot).to_string(),
+                item: format!("{plugin}.{item}"),
+                key: (*setting).to_string(),
+                text,
+            });
         }));
     }
     Some(match key {
         BACKEND_KEY => single(value).map(|name| s.backend = Some(name)),
-        SEAT_KEY => single(value).map(|name| s.seat = Some(name)),
         OBSERVERS_KEY => list(value).map(|names| s.observers = names),
         CONTROLLERS_KEY => list(value).map(|names| s.controllers = names),
         _ => return None,
@@ -90,12 +211,17 @@ pub(crate) fn entry(key: &str) -> Option<&'static Flag> {
 }
 
 /// "unknown setting `x`", with the closest known key when one is near.
+/// The candidates are the tree's keys and the flat keys it replaced, so a misspelt flat key (from
+/// an old script) is answered with the tree key of the flat key it is closest to.
 fn unknown(key: &str) -> String {
-    let closest = FLAGS
+    let current = FLAGS
         .iter()
         .filter_map(|f| f.key)
-        .map(|k| (edit_distance(key, k), k))
-        .min();
+        .map(|k| (edit_distance(key, k), k));
+    let flat = super::renamed::RENAMED
+        .iter()
+        .map(|(old, new)| (edit_distance(key, old), *new));
+    let closest = current.chain(flat).min();
     match closest {
         Some((d, k)) if d <= key.len().max(4) / 3 => {
             format!("unknown setting `{key}` (did you mean `{k}`?)")
@@ -154,7 +280,7 @@ pub(crate) fn apply(s: &mut Settings, flag: &'static Flag, value: Value) -> Resu
         }
         Shape::Value { choices, set, .. } => {
             let on_off = choices.iter().any(|c| c[0] == "on");
-            // `--set presolve.mode=false` means what the file's `mode = false` means. Only the two
+            // `--set lp.simplex.presolve.mode=false` means what the file's `mode = false` means. Only the two
             // TOML booleans: `yes` stays a value the setting refuses.
             let value = match value {
                 Value::Text(t) if on_off && matches!(t.as_str(), "true" | "false") => {
@@ -243,12 +369,22 @@ fn flatten(
             toml::Value::String(t) => Value::Text(t.clone()),
             toml::Value::Integer(i) => Value::Text(i.to_string()),
             toml::Value::Float(f) => Value::Text(format!("{f:?}")),
-            toml::Value::Array(items) if key == OBSERVERS_KEY || key == CONTROLLERS_KEY => {
+            toml::Value::Array(items)
+                if [
+                    OBSERVERS_KEY,
+                    CONTROLLERS_KEY,
+                    PATH_KEY,
+                    DISABLE_KEY,
+                    "observers.enabled",
+                    "controllers.enabled",
+                ]
+                .contains(&key.as_str()) =>
+            {
                 let names: Option<Vec<String>> = items
                     .iter()
                     .map(|i| i.as_str().map(str::to_string))
                     .collect();
-                Value::List(names.ok_or_else(|| format!("`{key}` wants a list of names"))?)
+                Value::List(names.ok_or_else(|| format!("`{key}` wants a list of strings"))?)
             }
             toml::Value::Array(_) | toml::Value::Datetime(_) => {
                 return Err(format!("`{key}` wants a single value"));
@@ -266,13 +402,48 @@ pub(crate) fn apply_toml(
     applied: &mut Vec<&'static str>,
 ) -> Result<(), String> {
     let table: toml::Table = text.parse().map_err(|e: toml::de::Error| e.to_string())?;
+    apply_table(s, &table, applied)
+}
+
+/// Apply the project file's settings: its tables for the MIP search are the MIP search's, and
+/// the rest is applied as a config file is.
+pub(crate) fn apply_project(
+    s: &mut Settings,
+    project: &einheit_plugin::discover::Project,
+    applied: &mut Vec<&'static str>,
+) -> Result<(), String> {
+    let mut table = project.settings.clone();
+    for mip in MIP_TABLES {
+        table.remove(mip);
+    }
+    apply_table(s, &table, applied)
+}
+
+/// Apply a parsed config file. Every key is checked before any is applied.
+fn apply_table(
+    s: &mut Settings,
+    table: &toml::Table,
+    applied: &mut Vec<&'static str>,
+) -> Result<(), String> {
     let mut values = BTreeMap::new();
-    flatten(&table, "", &mut values)?;
+    flatten(table, "", &mut values)?;
     let plugin_keys: Vec<String> = values
         .keys()
         .filter(|k| {
+            is_pricer_plugin_key(k)
+                || (k.as_str() == format!("{PRICER_SLOT}.use")
+                    && values
+                        .get(*k)
+                        .is_some_and(|v| matches!(v, Value::Text(t) if t.contains('.'))))
+                || !k.starts_with(BUILTIN_PREFIX)
+        })
+        .filter(|k| {
             k.starts_with("plugins.")
-                || [BACKEND_KEY, SEAT_KEY, OBSERVERS_KEY, CONTROLLERS_KEY].contains(&k.as_str())
+                || ITEM_SLOTS
+                    .iter()
+                    .any(|slot| k.strip_prefix(slot).is_some_and(|r| r.starts_with('.')))
+                || [BACKEND_KEY, OBSERVERS_KEY, CONTROLLERS_KEY].contains(&k.as_str())
+                || ["lp.backend", "observers.enabled", "controllers.enabled"].contains(&k.as_str())
         })
         .cloned()
         .collect();
@@ -280,12 +451,14 @@ pub(crate) fn apply_toml(
         .keys()
         .find(|k| entry(k).is_none() && !plugin_keys.contains(k))
     {
-        return Err(unknown(key));
+        return Err(replaced(key).unwrap_or_else(|| unknown(key)));
     }
     for key in plugin_keys {
         let value = values.remove(&key).expect("collected from the map");
+        // A key under a plugin slot that is neither its `use` nor an item's setting
+        // (`lp.fast`, two segments) is not a setting at all.
         apply_plugin_key(s, &key, value)
-            .expect("a selection or plugin key")
+            .ok_or_else(|| unknown(&key))?
             .map_err(|why| format!("`{key}`: {why}"))?;
     }
     for flag in FLAGS {
@@ -309,8 +482,42 @@ pub(crate) fn apply_file(
     apply_toml(s, &text, applied).map_err(|why| format!("{path}: {why}"))
 }
 
-/// The table a key sits in, and its name there: `dual_simplex.ratio_test.bound_flip` →
-/// (`dual_simplex.ratio_test`, `bound_flip`).
+/// Refuse a setting of a component its slot does not select: with `lp.simplex.method.use =
+/// "primal"` given, any `lp.simplex.method.dual.…` key is a setting that would never be read. Only
+/// a slot the settings name is checked: an unnamed slot may be decided at run time (the dual
+/// pricing route), so the settings of each of its components may apply.
+pub(crate) fn check_components(s: &Settings, applied: &[&'static str]) -> Result<(), String> {
+    for slot_key in applied.iter().filter(|k| k.ends_with(".use")) {
+        let Some(flag) = entry(slot_key) else {
+            continue;
+        };
+        let Shape::Value { choices, .. } = flag.shape else {
+            continue;
+        };
+        let Some(chosen) = (flag.default)(s) else {
+            continue;
+        };
+        let slot = &slot_key[..slot_key.len() - ".use".len()];
+        for key in applied {
+            let Some((component, _)) = key
+                .strip_prefix(slot)
+                .and_then(|rest| rest.strip_prefix('.'))
+                .and_then(|rest| rest.split_once('.'))
+            else {
+                continue;
+            };
+            if component != chosen && choices.iter().any(|c| c[0] == component) {
+                return Err(format!(
+                    "`{key}` is a setting of `{component}`, and `{slot_key}` selects `{chosen}`"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The table a key sits in, and its name there: `lp.simplex.method.dual.ratio_test.bound_flip` →
+/// (`lp.simplex.method.dual.ratio_test`, `bound_flip`).
 fn split(key: &str) -> (&str, &str) {
     key.rsplit_once('.').unwrap_or(("", key))
 }
@@ -401,8 +608,9 @@ pub(crate) fn render(s: &Settings, applied: &[&'static str]) -> String {
     out
 }
 
-/// The plugin part of `einheit config`: the three selection keys, with the names `registry`
-/// offers, and each plugin's declared settings. A key a run set prints as a live line.
+/// The plugin part of `einheit config`: the three slots with the names `registry` offers, the
+/// plugin path, and the settings of every loaded plugin item under the slot it fills. A key a run
+/// set prints as a live line.
 pub(crate) fn render_plugins(s: &Settings, registry: &einheit_plugin::Registry) -> String {
     use einheit_plugin::Kind;
     let mut out = String::new();
@@ -420,29 +628,10 @@ pub(crate) fn render_plugins(s: &Settings, registry: &einheit_plugin::Registry) 
     );
     match &s.backend {
         Some(name) => {
-            let _ = writeln!(out, "backend = {name:?}");
+            let _ = writeln!(out, "use = {name:?}");
         }
         None => {
-            let _ = writeln!(out, "# backend = {:?}", super::plugins::BUILTIN_BACKEND);
-        }
-    }
-    let seats = registry.names(Kind::Seat);
-    if !seats.is_empty() || s.seat.is_some() {
-        comment(
-            &mut out,
-            &format!(
-                "A strategy type from a plugin in one of the built-in simplex's seats, by name. \
-                 Available: {}.",
-                seats.join(", ")
-            ),
-        );
-        match &s.seat {
-            Some(name) => {
-                let _ = writeln!(out, "seat = {name:?}");
-            }
-            None => {
-                let _ = writeln!(out, "# seat = \"\"");
-            }
+            let _ = writeln!(out, "# use = {:?}", super::plugins::BUILTIN_BACKEND);
         }
     }
     for (table, kind, chosen) in [
@@ -463,31 +652,69 @@ pub(crate) fn render_plugins(s: &Settings, registry: &einheit_plugin::Registry) 
             ),
         );
         if chosen.is_empty() {
-            let _ = writeln!(out, "# enabled = []");
+            let _ = writeln!(out, "# use = []");
         } else {
-            let _ = writeln!(out, "enabled = {}", quoted(chosen));
+            let _ = writeln!(out, "use = {}", quoted(chosen));
         }
     }
-    for plugin in registry.plugins() {
-        let specs = registry.settings(plugin.name);
-        if specs.is_empty() {
-            continue;
-        }
-        let _ = writeln!(out, "\n[plugins.{}]", plugin.name);
-        for spec in specs {
-            let _ = writeln!(out);
-            comment(&mut out, spec.help);
-            let set = s
-                .plugin_values
-                .iter()
-                .rev()
-                .find(|(p, k, _)| p == plugin.name && k == spec.key);
-            match set.and_then(|(_, _, text)| spec.kind.parse(text).ok()) {
-                Some(value) => {
-                    let _ = writeln!(out, "{} = {}", spec.key, value.to_toml());
-                }
-                None => {
-                    let _ = writeln!(out, "# {} = {}", spec.key, spec.default.to_toml());
+    let _ = writeln!(out, "\n[plugins]\n");
+    comment(
+        &mut out,
+        "Plugin libraries, or directories of them, to load before the run; the paths in \
+         EINHEIT_PLUGIN_PATH are loaded first.",
+    );
+    if s.plugin_paths.is_empty() {
+        let _ = writeln!(out, "# path = []");
+    } else {
+        let _ = writeln!(out, "path = {}", quoted(&s.plugin_paths));
+    }
+    let _ = writeln!(out);
+    comment(
+        &mut out,
+        "Installed plugins never loaded from the user plugin folder, by plugin name.",
+    );
+    if s.plugin_disable.is_empty() {
+        let _ = writeln!(out, "# disable = []");
+    } else {
+        let _ = writeln!(out, "disable = {}", quoted(&s.plugin_disable));
+    }
+    let _ = writeln!(out);
+    comment(
+        &mut out,
+        "Whether the user plugin folder is read; false loads only the libraries `path` and \
+         EINHEIT_PLUGIN_PATH name.",
+    );
+    if s.plugin_discover {
+        let _ = writeln!(out, "# discover = true");
+    } else {
+        let _ = writeln!(out, "discover = false");
+    }
+    for (slot, kind) in [
+        ("lp", Kind::Backend),
+        ("observers", Kind::Observer),
+        ("controllers", Kind::Controller),
+    ] {
+        for item in registry.names(kind) {
+            let specs = registry.settings(&item);
+            if specs.is_empty() {
+                continue;
+            }
+            let _ = writeln!(out, "\n[{slot}.{item:?}]");
+            for spec in specs {
+                let _ = writeln!(out);
+                comment(&mut out, &spec.help);
+                let set = s
+                    .plugin_values
+                    .iter()
+                    .rev()
+                    .find(|v| v.slot == slot && v.item == item && v.key == spec.key);
+                match set.and_then(|v| spec.kind.parse(&v.text).ok()) {
+                    Some(value) => {
+                        let _ = writeln!(out, "{} = {}", spec.key, value.to_toml());
+                    }
+                    None => {
+                        let _ = writeln!(out, "# {} = {}", spec.key, spec.default.to_toml());
+                    }
                 }
             }
         }
@@ -549,8 +776,9 @@ mod tests {
         let mut applied = Vec::new();
         apply_toml(
             &mut s,
-            "[presolve]\nmode = \"off\"\n\n[dual_simplex]\npricing = \"devex\"\n\n\
-             [dual_simplex.ratio_test]\nbound_flip = false\n\n[factorization]\neta_budget = 50\n",
+            "[lp.simplex.presolve]\nmode = \"off\"\n\n[lp.simplex.method.dual.pricing]\n\
+             use = \"devex\"\n\n[lp.simplex.method.dual.ratio_test]\nbound_flip = false\n\n\
+             [lp.simplex.factorization]\neta_budget = 50\n",
             &mut applied,
         )
         .unwrap();
@@ -570,13 +798,13 @@ mod tests {
         let (mut a, mut b) = (Settings::default(), Settings::default());
         apply_toml(
             &mut a,
-            "dual_simplex.phase1.method = \"costshift\"\n",
+            "lp.simplex.method.dual.phase1.use = \"costshift\"\n",
             &mut Vec::new(),
         )
         .unwrap();
         apply_toml(
             &mut b,
-            "[dual_simplex.phase1]\nmethod = \"costshift\"\n",
+            "[lp.simplex.method.dual.phase1]\nuse = \"costshift\"\n",
             &mut Vec::new(),
         )
         .unwrap();
@@ -584,16 +812,33 @@ mod tests {
     }
 
     #[test]
+    fn a_file_key_under_a_plugin_slot_that_is_no_setting_is_refused() {
+        // `lp.fast` sits under the slot `lp` but is neither `lp.use` nor an item's setting; a
+        // file holding it was a panic.
+        for file in ["[lp]\nfast = true\n", "[observers]\nloud = 1\n"] {
+            let mut s = Settings::default();
+            let why = apply_toml(&mut s, file, &mut Vec::new()).unwrap_err();
+            assert!(why.contains("unknown setting"), "{file}: {why}");
+        }
+    }
+
+    #[test]
     fn unknown_keys_are_refused_with_a_suggestion() {
         let mut s = Settings::default();
         let e = apply_toml(
             &mut s,
-            "[dual_simplex]\npricng = \"devex\"\n",
+            "[lp.simplex.method.dual]\npricng = \"devex\"\n",
             &mut Vec::new(),
         )
         .unwrap_err();
-        assert!(e.contains("unknown setting `dual_simplex.pricng`"), "{e}");
-        assert!(e.contains("did you mean `dual_simplex.pricing`"), "{e}");
+        assert!(
+            e.contains("unknown setting `lp.simplex.method.dual.pricng`"),
+            "{e}"
+        );
+        assert!(
+            e.contains("did you mean `lp.simplex.method.dual.pricing.use`"),
+            "{e}"
+        );
         let e = apply_set(&mut s, "nonsense.key=1", &mut Vec::new()).unwrap_err();
         assert!(e.contains("unknown setting"), "{e}");
     }
@@ -607,7 +852,7 @@ mod tests {
         assert!(
             apply_toml(
                 &mut s,
-                "presolve.mode = \"off\"\nbogus = 1\n",
+                "lp.simplex.presolve.mode = \"off\"\nbogus = 1\n",
                 &mut Vec::new()
             )
             .is_err()
@@ -618,11 +863,22 @@ mod tests {
     #[test]
     fn bad_values_name_the_key_and_what_it_wants() {
         let mut s = Settings::default();
-        let e = apply_set(&mut s, "dual_simplex.pricing=dvex", &mut Vec::new()).unwrap_err();
+        let e = apply_set(
+            &mut s,
+            "lp.simplex.method.dual.pricing.use=dvex",
+            &mut Vec::new(),
+        )
+        .unwrap_err();
         assert!(e.contains("dantzig, steepest, devex"), "{e}");
-        let e = apply_set(&mut s, "factorization.eta_budget=0", &mut Vec::new()).unwrap_err();
+        let e = apply_set(
+            &mut s,
+            "lp.simplex.factorization.eta_budget=0",
+            &mut Vec::new(),
+        )
+        .unwrap_err();
         assert!(e.contains("positive integer"), "{e}");
-        let e = apply_toml(&mut s, "simplex.driver = [1, 2]\n", &mut Vec::new()).unwrap_err();
+        let e =
+            apply_toml(&mut s, "lp.simplex.method.use = [1, 2]\n", &mut Vec::new()).unwrap_err();
         assert!(e.contains("single value"), "{e}");
         let e = apply_set(&mut s, "no-equals-sign", &mut Vec::new()).unwrap_err();
         assert!(e.contains("section.key=value"), "{e}");
@@ -633,9 +889,19 @@ mod tests {
     #[test]
     fn a_switch_without_an_off_form_refuses_false() {
         let mut s = Settings::default();
-        let e = apply_set(&mut s, "presolve.aggregator=false", &mut Vec::new()).unwrap_err();
+        let e = apply_set(
+            &mut s,
+            "lp.simplex.presolve.aggregator=false",
+            &mut Vec::new(),
+        )
+        .unwrap_err();
         assert!(e.contains("can only be set to true"), "{e}");
-        apply_set(&mut s, "presolve.aggregator=true", &mut Vec::new()).unwrap();
+        apply_set(
+            &mut s,
+            "lp.simplex.presolve.aggregator=true",
+            &mut Vec::new(),
+        )
+        .unwrap();
         assert!(s.presolve_flags.aggregator);
     }
 
@@ -644,23 +910,83 @@ mod tests {
         let mut s = Settings::default();
         apply_toml(
             &mut s,
-            "presolve.dup_cols = false\nsimplex.dualize = true\n",
+            "lp.simplex.presolve.dup_cols = false\nlp.simplex.dualize = true\n",
             &mut Vec::new(),
         )
         .unwrap();
         assert_eq!(s.presolve_flags.dup_cols, Some(false));
         assert!(s.dualize && s.dualize_explicit);
-        assert!(apply_set(&mut s, "presolve.dup_cols=yes", &mut Vec::new()).is_err());
+        assert!(apply_set(&mut s, "lp.simplex.presolve.dup_cols=yes", &mut Vec::new()).is_err());
     }
 
     /// `--set` takes the same booleans for an on/off setting as a file does.
     #[test]
     fn set_booleans_reach_on_off_settings() {
         let mut s = Settings::default();
-        apply_set(&mut s, "presolve.dup_cols=false", &mut Vec::new()).unwrap();
-        apply_set(&mut s, "simplex.dualize=true", &mut Vec::new()).unwrap();
+        apply_set(
+            &mut s,
+            "lp.simplex.presolve.dup_cols=false",
+            &mut Vec::new(),
+        )
+        .unwrap();
+        apply_set(&mut s, "lp.simplex.dualize=true", &mut Vec::new()).unwrap();
         assert_eq!(s.presolve_flags.dup_cols, Some(false));
         assert!(s.dualize && s.dualize_explicit);
+    }
+
+    fn components(sets: &[&str]) -> Result<(), String> {
+        let mut s = Settings::default();
+        let mut applied = Vec::new();
+        for set in sets {
+            apply_set(&mut s, set, &mut applied).unwrap();
+        }
+        check_components(&s, &applied)
+    }
+
+    /// A component's settings are refused only when its slot is set to another component. An
+    /// unset slot may be decided at run time, so its components' settings all stand.
+    #[test]
+    fn settings_of_an_unselected_component_are_refused() {
+        let steepest = "lp.simplex.method.dual.pricing.steepest.recompute_interval=50";
+        components(&[steepest]).unwrap();
+        components(&["lp.simplex.method.dual.pricing.use=steepest", steepest]).unwrap();
+        // An alias selects the component it names.
+        components(&["lp.simplex.method.dual.pricing.use=dse", steepest]).unwrap();
+        let e = components(&["lp.simplex.method.dual.pricing.use=devex", steepest]).unwrap_err();
+        assert!(
+            e.contains("is a setting of `steepest`, and `lp.simplex.method.dual.pricing.use` selects `devex`"),
+            "{e}"
+        );
+        // In either order: the check runs over the whole selection.
+        let e = components(&[steepest, "lp.simplex.method.use=primal"]).unwrap_err();
+        assert!(e.contains("is a setting of `dual`"), "{e}");
+        // A slot's own settings are not a component's.
+        components(&[
+            "lp.simplex.method.dual.phase1.use=costshift",
+            "lp.simplex.method.dual.phase1.strategy=adaptive",
+        ])
+        .unwrap();
+    }
+
+    /// Every key the tree replaced is refused with its new key, from a file and from `--set`.
+    #[test]
+    fn a_replaced_key_names_its_new_key() {
+        let mut s = Settings::default();
+        let e = apply_set(&mut s, "presolve.mode=off", &mut Vec::new()).unwrap_err();
+        assert!(
+            e.contains("`presolve.mode` is now `lp.simplex.presolve.mode`"),
+            "{e}"
+        );
+        let e = apply_toml(
+            &mut s,
+            "[dual_simplex.steepest_edge]\nsustain = true\n",
+            &mut Vec::new(),
+        )
+        .unwrap_err();
+        assert!(
+            e.contains("is now `lp.simplex.method.dual.pricing.steepest.sustain`"),
+            "{e}"
+        );
     }
 
     /// The printed defaults load to the defaults: every line is commented out.
@@ -687,14 +1013,14 @@ mod tests {
         let mut s = Settings::default();
         let mut applied = Vec::new();
         for set in [
-            "dual_simplex.pricing=devex",
-            "presolve.fill_cap=5",
-            "factorization.refactor_clock=off",
-            "dual_simplex.phase1.route_shift_share=0.25",
-            "dual_simplex.slipstream.force=true",
-            "solves.mark_walk=false",
-            "warm_start.pivot_budget=on",
-            "dual_simplex.ratio_test.small_pivot_rel=off",
+            "lp.simplex.method.dual.pricing.use=devex",
+            "lp.simplex.presolve.fill_cap=5",
+            "lp.simplex.factorization.refactor_clock=off",
+            "lp.simplex.method.dual.phase1.route_shift_share=0.25",
+            "lp.simplex.method.dual.slipstream.force=true",
+            "lp.simplex.solves.mark_walk=false",
+            "lp.simplex.warm_start.pivot_budget=on",
+            "lp.simplex.method.dual.ratio_test.small_pivot_rel=off",
         ] {
             apply_set(&mut s, set, &mut applied).unwrap();
         }

@@ -1,0 +1,2 @@
+flag clear: status=optimal
+flag set:   status=stopped stopped_by=cancel

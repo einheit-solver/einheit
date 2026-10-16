@@ -39,7 +39,7 @@
 //! so the scheme is same-optimum-gated (`ft_scheme_packed_gate`), never fingerprint-gated. The
 //! shipped default since ADR 0074 (the packed FT-update scheme is the shipped default):
 //! promoted on a verified Tempo B/A 0.9340 / Sprint 0.8994 with every leg winning and the same
-//! optimum on every cell; `factorization.update_scheme = "carry"` is the pre-flip carry.
+//! optimum on every cell; `lp.simplex.factorization.update_scheme = "carry"` is the pre-flip carry.
 //!
 //! [`Basis::arm_pivot_row_stash`]: crate::basis::Basis::arm_pivot_row_stash
 
@@ -66,6 +66,7 @@ pub(super) struct PackedCols {
     end: Vec<u32>,
 }
 
+#[allow(unsafe_code)] // unchecked indexing on a hot path: ADR 0004 (Hot-path zero-overhead policy)
 impl PackedCols {
     pub(super) fn new() -> Self {
         Self {

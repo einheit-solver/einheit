@@ -1,12 +1,12 @@
-//! Acceptance test for the native [`LpBuilder`](einheit_lp::builder::LpBuilder): a model
+//! Acceptance test for the native [`LpBuilder`](einheit_model::LpBuilder): a model
 //! built in code is **identical** to the same model parsed from MPS — same matrix (CSC), bounds,
 //! names, sense, and objective offset — and solves to the same optimum. This is the contract that
 //! lets the bindings and bridges stop hand-assembling CSC or round-tripping through files.
 
-use einheit_lp::builder::LpBuilder;
-use einheit_lp::model::{Lp, Sense};
 use einheit_lp::simplex::{Options, solve};
 use einheit_lp::solution::Status;
+use einheit_model::LpBuilder;
+use einheit_model::{Lp, Sense};
 
 const INF: f64 = f64::INFINITY;
 const NEG_INF: f64 = f64::NEG_INFINITY;
@@ -72,14 +72,14 @@ fn build_reference() -> Lp {
 
 #[test]
 fn builder_matches_parsed_mps_field_for_field() {
-    let parsed = einheit_lp::mps::parse_mps(REFERENCE_MPS).expect("reference MPS parses");
+    let parsed = einheit_model::mps::parse_mps(REFERENCE_MPS).expect("reference MPS parses");
     let built = build_reference();
     assert_lp_eq(&built, &parsed);
 }
 
 #[test]
 fn builder_and_parsed_mps_solve_to_the_same_optimum() {
-    let parsed = einheit_lp::mps::parse_mps(REFERENCE_MPS).expect("reference MPS parses");
+    let parsed = einheit_model::mps::parse_mps(REFERENCE_MPS).expect("reference MPS parses");
     let built = build_reference();
     let opts = Options::default();
 

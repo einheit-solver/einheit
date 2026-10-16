@@ -14,17 +14,22 @@ Documentation = "https://docs.einheit.tech"
 # Optional modeling-layer backends. `pip install einheit[pyomo]` pulls Pyomo so
 # `import einheit.pyomo` registers the SolverFactory("einheit") backend;
 # `pip install einheit[pulp]` pulls PuLP so `einheit.pulp.EinheitSolver` works.
+# `pip install einheit[cli]` adds the `einheit` command, the wheel `crates/einheit/pyproject.toml`
+# builds, at this release's version.
 [project.optional-dependencies]
 pyomo = ["pyomo>=6.8"]
 pulp = ["pulp>=2.7"]
-# Python plugins discovered through the `einheit` entry-point group (`einheit.plugins`).
-plugins = ["pluggy>=1.5"]
+cli = ["einheit-cli==0.5.0"]
 
 [build-system]
 # maturin builds the PyO3 extension (`crates/einheit-py`, the `_einheit` cdylib) and
 # packs it with the hand-written `python/einheit/` package into one wheel.
 requires = ["maturin>=1.7,<2"]
 build-backend = "maturin"
+
+# In this repository the `cli` extra builds the command from the sibling crate.
+[tool.uv.sources]
+einheit-cli = { path = "../einheit" }
 
 [tool.maturin]
 # Mixed Rust/Python layout: the Python package lives under `python/`, the compiled
@@ -49,13 +54,19 @@ dev = [
   "maturin>=1.7,<2",
   "pyomo>=6.8",
   "pulp>=2.7",
-  "pluggy>=1.5",
 ]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# `tests/form/` holds einheit.form's suite, whose test modules share names with the bindings'
+# (`test_solve.py`), and imports its shared builders by name (`fixtures`, `cross_language`).
+addopts = ["--import-mode=importlib"]
+pythonpath = ["tests/form", "tests"]
 
 [tool.ruff]
 line-length = 100
 target-version = "py311"
-src = ["python", "tests"]
+src = ["python", "tests", "tests/form"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
@@ -64,6 +75,10 @@ select = ["E", "F", "I", "UP", "B", "SIM", "RUF"]
 include = ["python", "tests"]
 pythonVersion = "3.11"
 typeCheckingMode = "standard"
+# einheit.form was written strict-clean from its first line and stays so: its package and its tests
+# are checked strict, the bindings that predate it standard.
+strict = ["python/einheit/form", "tests/form"]
+extraPaths = ["tests/form"]
 # The native module `einheit._einheit` is a compiled extension with only a `.pyi`
 # stub — no `.py` source. That is correct and intended, so silence the "couldn't
 # resolve the source module" warning (types still come from the stub). This also lets

@@ -1,0 +1,6 @@
+@PACKAGE_INIT@
+
+include("${CMAKE_CURRENT_LIST_DIR}/einheit_pluginTargets.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/EinheitPlugin.cmake")
+
+check_required_components(einheit_plugin)

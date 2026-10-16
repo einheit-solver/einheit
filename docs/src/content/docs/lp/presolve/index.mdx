@@ -17,7 +17,7 @@ aggressive** it is (the `DefaultPresolve` presolver object).
 
 ## Whether it runs
 
-## `presolve` <B k="carry">On</B> · `presolve.mode = "on" | "off" | "auto"`
+## `presolve` <B k="carry">On</B> · `lp.simplex.presolve.mode = "on" | "off" | "auto"`
 
 | Mode | Behaviour |
 | --- | --- |
@@ -26,7 +26,7 @@ aggressive** it is (the `DefaultPresolve` presolver object).
 | `Auto` | Presolve only when the model has ≥ **2 000** rows. The historical row-gated regime, superseded — the aggressive reduction set closed the medium-tier regression the gate existed to dodge. |
 
 ```console
-$ einheit lp model.mps --set presolve.mode=off
+$ einheit lp model.mps --set lp.simplex.presolve.mode=off
 ```
 
 <Aside type="caution">
@@ -56,7 +56,7 @@ DefaultPresolve::with_aggregator_fill(10, usize::MAX) // net fill cap 10, NO per
 ```
 
 That is the configuration the shipped binary runs. The fill limits are a net cap of 10 and no
-per-row cap at all. `presolve.strict` forces the conservative `DefaultPresolve::default()`
+per-row cap at all. `lp.simplex.presolve.strict` forces the conservative `DefaultPresolve::default()`
 instead — doubletons only, strict fill rules.
 
 <Aside type="tip" title="Flags apply only when passed">

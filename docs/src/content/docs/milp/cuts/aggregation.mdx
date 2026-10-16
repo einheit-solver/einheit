@@ -1,0 +1,102 @@
+---
+title: Aggregated c-MIR cuts
+description: c-MIR cuts from combinations of rows that eliminate continuous columns, with variable-bound substitution. On by default. A preview.
+sidebar:
+  order: 3
+---
+
+import B from '../../../../components/B.astro';
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+:::caution[Preview]
+The MILP solver is a preview. The separator, its rules and their defaults may change in any
+release.
+:::
+
+Many strong cuts come from no single row but from a combination of rows. The aggregation separator
+builds that combination and applies [c-MIR](/milp/cuts/cmir/) to it:
+
+1. A **start row** is taken that holds a continuous column away from its bounds. Start rows are
+   ordered by their slack, tightest first, up to 2,000 per round. Each is taken as the `≤` of the
+   side nearer the point; an equation is tried both ways.
+2. Each continuous column is complemented at its nearer bound. A bound can be a **variable bound**:
+   a two-column row `a·x + b·y` with `x` continuous and `y` integer, which bounds `x` by a multiple
+   of `y`.
+3. The aggregated row is screened for a c-MIR cut, including a step that flips integer columns to
+   their other bound when that raises the efficacy. If the cut reaches the minimum efficacy, the
+   search for this start row ends.
+4. Otherwise the continuous column farthest from its bound is **eliminated**: another row that
+   holds it, the tightest first, is added with the factor that cancels it. At most 5 eliminations
+   are made per start row.
+
+The cuts that pass the screen are derived in exact arithmetic, as single-row c-MIR cuts are.
+Aggregation works on the current relaxation, so cuts kept from earlier rounds can be combined too.
+
+## When it matters
+
+Fixed-charge network and lot-sizing models link a continuous flow to an integer decision through
+one row and constrain the flow through another. Neither row alone gives a useful cut; their
+combination gives the flow cover. Aggregation is on by default and is the main source of root
+bound on such models. It is also the most expensive of the default separators, bounded by the start
+row and length limits.
+
+## Options
+
+### `cut_aggregation` <B k="carry">true</B> · `--cut-aggregation on|off` · `mip.cuts.separators.use` (`aggregation`)
+
+Run the aggregation separator.
+
+### `cut_aggregation_rules` <B k="carry">Nearest</B> · `--cut-aggregation-rules nearest|signed`
+
+| Value | Complementing | Elimination |
+| --- | --- | --- |
+| `nearest` <B k="carry">default</B> | The nearer bound; a variable bound wins a tie. | Only the farthest column complemented at a simple bound; none when that column has no other row. |
+| `signed` | The nearer bound; a tie goes to the side that keeps the coefficient nonnegative. | Any column off all its bounds, the farthest with another row first. |
+
+<B k="path">path change</B>: the rules produce different cuts, so the search can take a different
+path. The fixed-limit constants (5 eliminations, 2,000 start rows, rows of at most 500 nonzeros) are
+provisional and not fitted.
+
+### `cmir_f0_max` <B k="carry">0.999</B> · `--cmir-f0-max F`
+
+Shared with single-row c-MIR; see [c-MIR cuts](/milp/cuts/cmir/#options).
+
+## Examples
+
+<Tabs>
+  <TabItem label="CLI">
+    ```console
+    $ einheit mip model.mps --cut-aggregation-rules signed
+    $ einheit mip model.mps --cut-aggregation off
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use einheit::mps;
+    use einheit::mip::cuts::AggregationRules;
+    use einheit::Options;
+
+    let lp = mps::parse_mps(&std::fs::read_to_string("model.mps")?)?;
+    let mut opts = Options::default();
+    opts.mip.cut_aggregation_rules = AggregationRules::Signed;
+    let sol = einheit::solve_with(&lp, &opts);
+    ```
+  </TabItem>
+  <TabItem label="Python">
+    ```python
+    import einheit
+
+    lp = einheit.parse_mps(open("model.mps").read())
+    # The default separators without aggregation.
+    sol = einheit.solve(lp, separators=["cmir", "gmi"])
+    ```
+
+    `cut_aggregation_rules` is not available from Python.
+  </TabItem>
+</Tabs>
+
+## References
+
+- H. Marchand, L. A. Wolsey, *Aggregation and mixed integer rounding to solve MIPs*, Operations
+  Research 49 (2001), doi:10.1287/opre.49.3.363.11211 — the aggregation heuristic, variable-bound
+  substitution and the complementation step this separator implements.

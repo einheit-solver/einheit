@@ -1,5 +1,5 @@
 //! **parallel-row merge — correctness gate.** The generalized (all-row-type) parallel-row
-//! merge ([`DefaultPresolve::parallel_rows`] / `presolve.parallel_rows`): proportional
+//! merge ([`DefaultPresolve::parallel_rows`] / `lp.simplex.presolve.parallel_rows`): proportional
 //! same-support row pairs fold by bound intersection — the rule the equality-only
 //! dependent-equation pass cannot apply to inequality twins (ic97_potential's root carries 523
 //! such pairs; `2026-07-22-glop-iteration-split (Increment 2: GLOP iteration counts vs ours on the sampled node ladder split the remaining node-leg gap into three named classes. fhnw-binpack4-4 + tr12-30: ITERATION PARITY (we take 1-5% FEWER pivots) — their gap is pure per-solve mechanics (fixed slice + tiny-m per-iter costs). exp-1-500-5-5: 2.6-2.8x GLOP's iterations; binkar10_1: 1.4-1.7x — cold-start path gaps. ic97_potential: a PRESOLVE-DEPTH CHASM — GLOP finishes the root in 0 iterations (d5: 23) where our presolve leaves 1046 rows and the solve grinds 582 cold pivots.)`). Same-optimum class, two-arm gate:
@@ -10,12 +10,12 @@
 //!   inequality twins the OFF arm provably keeps).
 //! * **Default pinning** — the no-flag `shipped()` config equals the OFF arm bit-for-bit.
 
-use einheit_lp::model::{Lp, Sense, VarType};
-use einheit_lp::mps::parse_mps;
 use einheit_lp::presolve::{DefaultPresolve, PresolveStatus, Presolver};
 use einheit_lp::simplex::{Options, PresolveMode};
 use einheit_lp::solution::Status;
 use einheit_lp::{Devex, SparseLu, simplex};
+use einheit_model::mps::parse_mps;
+use einheit_model::{Lp, Sense, VarType};
 
 mod common;
 use common::fixture;

@@ -5,15 +5,16 @@ edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 license.workspace = true
-description = "Einheit — a linear programming solver: the umbrella crate and the `einheit` CLI."
+description = "Einheit — a linear and mixed-integer programming solver: the umbrella crate and the `einheit` CLI."
 readme = "README.md"
-keywords = ["linear-programming", "lp", "solver", "optimization", "simplex"]
+keywords = ["linear-programming", "milp", "solver", "optimization", "simplex"]
 categories = ["mathematics", "science", "command-line-utilities"]
 
-# The ONE CLI entrypoint. `einheit <file>` solves an LP and refuses a model with integer columns;
-# `einheit lp <file>` solves any model as an LP (the relaxation, for an integer model). The retired `einheit-lp`
-# binaries lived in the sibling crates; those are now pure libraries and this crate — the umbrella
-# that already re-exports both — owns the command-line surface.
+# The ONE CLI entrypoint. `einheit <file>` solves an LP, and a model with integer columns by branch
+# and bound (with the `mip` feature; without it such a model is refused); `einheit lp <file>` solves
+# any model as an LP (the relaxation, for an integer model) and `einheit mip <file>` any model by
+# branch and bound. The engines are libraries in the sibling crates; this crate, the umbrella that
+# re-exports them, owns the command-line surface.
 [[bin]]
 name = "einheit"
 path = "src/main.rs"
@@ -24,13 +25,41 @@ required-features = ["cli"]
 name = "cli_reference"
 required-features = ["cli"]
 
+# The MILP Rust page of the docs site renders this example and the output it prints.
+[[example]]
+name = "mip_knapsack"
+required-features = ["mip"]
+
+# The docs site's guide to custom logs renders this example and the output it prints.
+[[example]]
+name = "custom_log"
+required-features = ["mip"]
+
+# The docs site's guide to limits renders this example and the output it prints.
+[[example]]
+name = "mip_limits"
+required-features = ["mip"]
+
+# The docs site's guide to stopping a solve renders this example and the output it prints.
+[[example]]
+name = "stop_solve"
+required-features = ["mip"]
+
 [dependencies]
 # Solver components live in sibling crates and are re-exported here so they share one public
-# root (`einheit::lp`). See crates/einheit-lp. The MILP engine is in development and deliberately
-# NOT a dependency here — see this crate's lib.rs for why.
+# root (`einheit::lp`, `einheit::mip`). See crates/einheit-lp and crates/einheit-mip.
 einheit-lp.workspace = true
+# The model and its readers, re-exported at the root (`einheit::mps`, `einheit::lp_format`,
+# `einheit::LpBuilder`): a model is read the same way whichever solver runs it.
+einheit-model.workspace = true
+# The MILP engine, re-exported as `einheit::mip` and run by the CLI on integer models. A preview:
+# optional behind the default `mip` feature.
+einheit-mip = { workspace = true, optional = true }
 # The plugin registry, re-exported as `einheit::plugin`.
 einheit-plugin.workspace = true
+# The einheit_form modeling layer, re-exported as `einheit::form`, whose models einheit solves.
+# A preview, optional behind the default `form` feature.
+einheit-form = { workspace = true, optional = true }
 
 # The command-line parser. Optional so a library user of `einheit` does not build it: the `cli`
 # feature (on by default) is what the `einheit` binary needs. `string` lets the `--no-…` forms be
@@ -53,16 +82,26 @@ toml = { version = "1.1", optional = true, default-features = false, features = 
   "serde",
 ] }
 
+[dev-dependencies]
+# The form tests write oracles of their own and add them to the algorithm registry as plugins.
+einheit-form-sdk.workspace = true
+einheit-plugin-sdk.workspace = true
+
 # The CLI lives here, so einheit-lp's build-time gates must be reachable through the umbrella:
 # `cargo build -p einheit --features stats` has to switch the SAME `cfg(feature = "stats")` the
 # `--stats` prints in `cli::lp` are gated on. Every measurement feature is a pure forward to
-# einheit-lp; `cli` is the only feature this crate defines for itself.
+# einheit-lp; `cli` and `mip` are the features this crate defines for itself.
 [features]
-default = ["cli"]
+default = ["cli", "mip", "form"]
 cli = ["dep:clap", "dep:toml"]
-# Lets plugins register a strategy type in one of the nine seats; see `einheit::plugin`.
-unstable-seats = ["einheit-plugin/unstable-seats"]
-# The built-in observer `einheit.tracing`; see `einheit::plugin`.
+# The MILP engine (a preview): `einheit::mip`, and branch and bound in the CLI. Without it the CLI
+# refuses an integer model and says this build has no `mip` feature.
+mip = ["dep:einheit-mip"]
+# The einheit_form modeling layer (a preview): `einheit::form`, `einheit::solve` on a bound form
+# problem, and `einheit form` in the CLI. Its models are solved by branch and bound, so it needs
+# `mip`.
+form = ["mip", "dep:einheit-form"]
+# The built-in observer `tracing`; see `einheit::plugin`.
 tracing = ["einheit-plugin/tracing"]
 btran-profile = ["einheit-lp/btran-profile"]
 dse-trip-probe = ["einheit-lp/dse-trip-probe"]

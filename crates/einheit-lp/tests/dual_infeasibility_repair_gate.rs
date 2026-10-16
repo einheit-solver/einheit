@@ -26,9 +26,9 @@
 mod common;
 
 use common::{assert_close_rel, assert_feasible_and_consistent_rel, find_in_cache, fixture};
-use einheit_lp::mps::parse_mps;
 use einheit_lp::simplex::{Driver, EdgeWeightMode, Options, PresolveMode, solve};
 use einheit_lp::solution::Status;
+use einheit_model::mps::parse_mps;
 
 /// **DIR-1.** dano3mip presolve ON (the shipped default) converges to the field's value.
 /// `cargo nextest run --run-ignored all -E 'test(dano3mip_presolved_shape_converges)'`.

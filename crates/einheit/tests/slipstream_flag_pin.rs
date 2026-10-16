@@ -5,8 +5,8 @@
 //! can be parsed and echo `stats.slipstream=1` while routing NO member (an ABBA then measures
 //! carry-vs-carry), or a member's compiled default can flip and silently drag the off-switch along.
 //! So this test pins, on the real binary: the default solve is armed and reports the route's
-//! decision, `dual_simplex.slipstream.force` engages the members outright, argv order lets an explicit member
-//! flag win, and `dual_simplex.slipstream.enabled = false` reaches the pre-flip carry.
+//! decision, `lp.simplex.method.dual.slipstream.force` engages the members outright, argv order lets an explicit member
+//! flag win, and `lp.simplex.method.dual.slipstream.enabled = false` reaches the pre-flip carry.
 //!
 //! The post-flip discipline (`default-flip-drift-trap-16`) is what
 //! [`the_off_switch_reaches_the_pre_flip_carry`] exists for: once a default ships ON, the off-switch
@@ -64,21 +64,21 @@ fn stat_line(stdout: &str, key: &str) -> String {
         .to_owned()
 }
 
-/// **The arm routes and says so.** Under `dual_simplex.slipstream.force` the run must echo
+/// **The arm routes and says so.** Under `lp.simplex.method.dual.slipstream.force` the run must echo
 /// `stats.slipstream=1` AND the increment-1 member must demonstrably run (`stats.chuzr_set_scans >
 /// 0`) — the counter, not the flag echo, is the non-vacuity evidence
 /// (prove-a-knob-fires-before-believing-its-ab).
 ///
-/// The *forced* flag is what pins the member set: since increment 6 plain `dual_simplex.slipstream.enabled` also
+/// The *forced* flag is what pins the member set: since increment 6 plain `lp.simplex.method.dual.slipstream.enabled` also
 /// consults the size route, and this fixture (afiro, 21 rows post-presolve) sits far below any
 /// plausible break-even, so the routed flag would correctly decline to engage. The route's own
 /// behaviour is pinned in `slipstream_route_gate`.
 #[test]
 fn slipstream_routes_its_member_set() {
-    let (stdout, stderr, ok) = run_lp(&["--set", "dual_simplex.slipstream.force=true"]);
+    let (stdout, stderr, ok) = run_lp(&["--set", "lp.simplex.method.dual.slipstream.force=true"]);
     assert!(
         ok,
-        "--set dual_simplex.slipstream.force=true must solve; stderr:\n{stderr}"
+        "--set lp.simplex.method.dual.slipstream.force=true must solve; stderr:\n{stderr}"
     );
     assert!(
         stdout.contains("Model status: Optimal"),
@@ -98,7 +98,7 @@ fn slipstream_routes_its_member_set() {
 /// counter is asserted consistent (fires ⇒ flag was on), not necessarily positive on this small
 /// fixture — the ladder A/B carries the positive-fire evidence on real instances.
 ///
-/// The A arm is `dual_simplex.slipstream.enabled = false`: post-flip a no-flag run is the routed configuration, and while
+/// The A arm is `lp.simplex.method.dual.slipstream.enabled = false`: post-flip a no-flag run is the routed configuration, and while
 /// afiro routes out (so the two would agree here), naming the off-switch is what keeps this a
 /// carry-vs-member comparison on any fixture rather than on this one.
 #[test]
@@ -106,13 +106,13 @@ fn xfold_sparse_preserves_the_answer() {
     let (carry, _, ok_a) = run_lp(&[
         "--fingerprint",
         "--set",
-        "dual_simplex.slipstream.enabled=false",
+        "lp.simplex.method.dual.slipstream.enabled=false",
     ]);
     assert!(ok_a);
     let (arm, _, ok_b) = run_lp(&[
         "--fingerprint",
         "--set",
-        "dual_simplex.slipstream.sparse_x_fold=true",
+        "lp.simplex.method.dual.slipstream.sparse_x_fold=true",
     ]);
     assert!(ok_b);
     assert_eq!(
@@ -128,7 +128,7 @@ fn xfold_sparse_preserves_the_answer() {
     assert_eq!(
         stat(&carry, "xfold_sparse_folds"),
         "0",
-        "`--set dual_simplex.slipstream.enabled=false` is the PRE-FLIP carry and must never take the sparse fold; the carry \
+        "`--set lp.simplex.method.dual.slipstream.enabled=false` is the PRE-FLIP carry and must never take the sparse fold; the carry \
          itself now does, which is pinned in `the_carry_takes_the_sparse_fold`"
     );
 }
@@ -161,7 +161,7 @@ fn the_default_solve_is_route_disarmed() {
     assert_eq!(
         stat(&stdout, "chuzr_set_scans"),
         "0",
-        "member 1 (the sparse CHUZR) is not carried; only `--set dual_simplex.slipstream.candidate_set=true` or `--set dual_simplex.slipstream.enabled=true` engage it"
+        "member 1 (the sparse CHUZR) is not carried; only `--set lp.simplex.method.dual.slipstream.candidate_set=true` or `--set lp.simplex.method.dual.slipstream.enabled=true` engage it"
     );
 }
 
@@ -171,7 +171,7 @@ fn the_default_solve_is_route_disarmed() {
 ///
 /// 80bau3b is used rather than afiro because the fold only fires on pivots whose entering FTRAN
 /// armed a support: afiro solves in 3 iterations and arms none, while 80bau3b folds on 2,893 of its
-/// 2,897 pivots. `dual_simplex.slipstream.sparse_x_fold = false` is the A arm of any re-race and must fold zero times.
+/// 2,897 pivots. `lp.simplex.method.dual.slipstream.sparse_x_fold = false` is the A arm of any re-race and must fold zero times.
 #[test]
 fn the_carry_takes_the_sparse_fold() {
     let (carry, stderr, ok) = run_lp_on("80bau3b.mps", &[]);
@@ -188,13 +188,16 @@ fn the_carry_takes_the_sparse_fold() {
 
     let (off, _, ok_off) = run_lp_on(
         "80bau3b.mps",
-        &["--set", "dual_simplex.slipstream.sparse_x_fold=false"],
+        &[
+            "--set",
+            "lp.simplex.method.dual.slipstream.sparse_x_fold=false",
+        ],
     );
     assert!(ok_off, "the off-switch must solve");
     assert_eq!(
         stat(&off, "xfold_sparse_folds"),
         "0",
-        "`--set dual_simplex.slipstream.sparse_x_fold=false` is the pre-flip carry and must never take the fold"
+        "`--set lp.simplex.method.dual.slipstream.sparse_x_fold=false` is the pre-flip carry and must never take the fold"
     );
 }
 
@@ -205,23 +208,24 @@ fn the_carry_takes_the_sparse_fold() {
 /// what belongs here is that the switch reaches a distinct, member-free configuration at all.
 #[test]
 fn the_off_switch_reaches_the_pre_flip_carry() {
-    let (stdout, stderr, ok) = run_lp(&["--set", "dual_simplex.slipstream.enabled=false"]);
+    let (stdout, stderr, ok) =
+        run_lp(&["--set", "lp.simplex.method.dual.slipstream.enabled=false"]);
     assert!(ok, "the off-switch must solve; stderr:\n{stderr}");
     assert_eq!(stat(&stdout, "slipstream"), "0");
     assert_eq!(stat(&stdout, "chuzr_set_scans"), "0");
     assert_eq!(stat(&stdout, "xfold_sparse_folds"), "0");
 }
 
-/// **Argv order: an explicit member flag wins over the selector.** `--set dual_simplex.slipstream.enabled=true --set dual_simplex.slipstream.candidate_set=false`
+/// **Argv order: an explicit member flag wins over the selector.** `--set lp.simplex.method.dual.slipstream.enabled=true --set lp.simplex.method.dual.slipstream.candidate_set=false`
 /// keeps the arm identity but removes the member; the inverse order re-enables it. This is the
 /// documented sugar-at-position semantics.
 #[test]
 fn explicit_member_flag_wins_by_position() {
     let (stdout, _, ok) = run_lp(&[
         "--set",
-        "dual_simplex.slipstream.enabled=true",
+        "lp.simplex.method.dual.slipstream.enabled=true",
         "--set",
-        "dual_simplex.slipstream.candidate_set=false",
+        "lp.simplex.method.dual.slipstream.candidate_set=false",
     ]);
     assert!(ok);
     assert_eq!(stat(&stdout, "slipstream"), "1");
@@ -229,20 +233,20 @@ fn explicit_member_flag_wins_by_position() {
 
     let (stdout, _, ok) = run_lp(&[
         "--set",
-        "dual_simplex.slipstream.candidate_set=false",
+        "lp.simplex.method.dual.slipstream.candidate_set=false",
         "--set",
-        "dual_simplex.slipstream.enabled=true",
+        "lp.simplex.method.dual.slipstream.enabled=true",
     ]);
     assert!(ok);
     let scans: u64 = stat(&stdout, "chuzr_set_scans").parse().unwrap();
     assert!(
         scans > 0,
-        "later --set dual_simplex.slipstream.enabled=true must re-enable the member"
+        "later --set lp.simplex.method.dual.slipstream.enabled=true must re-enable the member"
     );
 }
 
-/// **The off-switch wins at argv position, and `dual_simplex.slipstream.enabled` re-arms after it.** Post-flip these
-/// are the two orderings that matter: `--set dual_simplex.slipstream.enabled=true --set dual_simplex.slipstream.enabled=false` must land on the carry (the
+/// **The off-switch wins at argv position, and `lp.simplex.method.dual.slipstream.enabled` re-arms after it.** Post-flip these
+/// are the two orderings that matter: `--set lp.simplex.method.dual.slipstream.enabled=true --set lp.simplex.method.dual.slipstream.enabled=false` must land on the carry (the
 /// later setting wins, so a script that appends the off-switch gets it), and `false` then `true`
 /// must land back on the shipped routed configuration — which on afiro is the
 /// routed-out `2`, not `0`.
@@ -250,9 +254,9 @@ fn explicit_member_flag_wins_by_position() {
 fn the_last_slipstream_flag_on_the_argv_wins() {
     let (stdout, _, ok) = run_lp(&[
         "--set",
-        "dual_simplex.slipstream.enabled=true",
+        "lp.simplex.method.dual.slipstream.enabled=true",
         "--set",
-        "dual_simplex.slipstream.enabled=false",
+        "lp.simplex.method.dual.slipstream.enabled=false",
     ]);
     assert!(ok);
     assert_eq!(stat(&stdout, "slipstream"), "0");
@@ -260,14 +264,14 @@ fn the_last_slipstream_flag_on_the_argv_wins() {
 
     let (stdout, _, ok) = run_lp(&[
         "--set",
-        "dual_simplex.slipstream.enabled=false",
+        "lp.simplex.method.dual.slipstream.enabled=false",
         "--set",
-        "dual_simplex.slipstream.enabled=true",
+        "lp.simplex.method.dual.slipstream.enabled=true",
     ]);
     assert!(ok);
     assert_eq!(
         stat(&stdout, "slipstream"),
         "2",
-        "a later --set dual_simplex.slipstream.enabled=true must re-arm the route, not leave the arm off"
+        "a later --set lp.simplex.method.dual.slipstream.enabled=true must re-arm the route, not leave the arm off"
     );
 }

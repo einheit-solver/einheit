@@ -1,0 +1,80 @@
+---
+title: Feasibility pump
+description: Alternate between rounding the LP point and finding the LP point nearest the rounding, with the objective mixed in. Off by default. A preview.
+sidebar:
+  order: 3
+---
+
+import B from '../../../../components/B.astro';
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+:::caution[Preview]
+The MILP solver is a preview. The heuristic and its defaults may change in any release.
+:::
+
+The feasibility pump alternates between two points: an LP-feasible point `x*` and its rounding `x̃`.
+Each round re-solves the LP with an objective that pulls `x*` toward `x̃`, then rounds the new `x*`.
+It stops when the two coincide, which is an integer point of the relaxation.
+
+- **The distance objective.** An integer column rounded to its lower bound gets coefficient `+1`,
+  one rounded to its upper bound `−1`, and one rounded to an interior value `0`. For binaries this is
+  the exact distance.
+- **The objective pump.** The distance is mixed with the model's objective,
+  `(1 − α)·Δ/‖Δ‖ + α·c/‖c‖`, with `α` starting at 1 and multiplied by 0.9 each round, so the first
+  point found tends to be a good one.
+- **Cycles.** When a rounding repeats within the last three rounds, the `T` most fractional integer
+  columns flip their rounding, with `T` drawn between a twentieth and a fifth of their number from a
+  fixed seed. The pump is deterministic.
+- **Budget.** At most 60 rounds, within the time left. Each round's LP is a cold solve.
+
+It runs at the root, once, when the root point is fractional and no point is known.
+
+## When it matters
+
+On models whose relaxation stays fractional deep into the tree, branch and bound can run for its
+whole budget without an integer point, and nothing is pruned. The pump targets exactly that case. On
+models where fix-and-propagate already finds a point, it does not run.
+
+## Options
+
+### `heur_fp` <B k="off">false</B> · `--heur-fp` · `mip.heuristics.use` (`pump`)
+
+Run the pump. `--heur-fp` takes no value.
+
+## Examples
+
+<Tabs>
+  <TabItem label="CLI">
+    ```console
+    $ einheit mip model.mps --heur-fp
+    $ einheit mip model.mps --set mip.heuristics.use=fix-propagate,pump
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use einheit::mps;
+    use einheit::Options;
+
+    let lp = mps::parse_mps(&std::fs::read_to_string("model.mps")?)?;
+    let mut opts = Options::default();
+    opts.mip.heur_fp = true;
+    let sol = einheit::solve_with(&lp, &opts);
+    ```
+  </TabItem>
+  <TabItem label="Python">
+    ```python
+    import einheit
+
+    lp = einheit.parse_mps(open("model.mps").read())
+    sol = einheit.solve(lp, heuristics=["fix-propagate", "pump"])
+    ```
+  </TabItem>
+</Tabs>
+
+## References
+
+- M. Fischetti, F. Glover, A. Lodi, *The feasibility pump*, Mathematical Programming 104 (2005),
+  doi:10.1007/s10107-004-0570-3 — the pump, its distance objective and its cycle perturbation.
+- T. Achterberg, T. Berthold, *Improving the feasibility pump*, Discrete Optimization 4 (2007),
+  doi:10.1016/j.disopt.2006.10.004 — the objective pump, mixing in the model's objective with a
+  decaying weight.

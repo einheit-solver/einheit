@@ -1,4 +1,4 @@
-//! **Reciprocal pivots — correctness gate.** `SparseLu::set_recip_pivots(true)` (`solves.recip_pivots`)
+//! **Reciprocal pivots — correctness gate.** `SparseLu::set_recip_pivots(true)` (`lp.simplex.solves.recip_pivots`)
 //! finalizes every U pivot as `acc * (1/diag)` instead of `acc / diag`, taking the divide's latency
 //! off the back-solve's row-to-row dependency chain. Two properties:
 //!
@@ -11,10 +11,10 @@
 //!   it), and with them disarmed.
 
 use einheit_lp::basis::{Basis, BasisColumns, SparseLu};
-use einheit_lp::mps::parse_mps;
 use einheit_lp::pricing::Devex;
 use einheit_lp::simplex::{Options, PresolveMode, solve_with_pricing};
 use einheit_lp::solution::Status;
+use einheit_model::mps::parse_mps;
 
 mod common;
 use common::fixture;

@@ -1,0 +1,85 @@
+---
+title: Gomory mixed-integer cuts
+description: Gomory mixed-integer cuts from rows of the optimal simplex tableau, derived exactly. On by default. A preview.
+sidebar:
+  order: 4
+---
+
+import B from '../../../../components/B.astro';
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+:::caution[Preview]
+The MILP solver is a preview. The separator and its defaults may change in any release.
+:::
+
+At an optimal basis, a basic integer column at a fractional value has a tableau row: the row of
+`B⁻¹A` that expresses it in the nonbasic columns. That row is an equation every point satisfies,
+and mixed-integer rounding of it gives a **Gomory mixed-integer (GMI) cut** that the current LP
+point violates.
+
+- **Source rows.** Basic integer columns whose fractional part lies in `[0.01, 0.99]`, most
+  fractional first, up to 100 per round.
+- **The tableau row.** Row `p` of `B⁻¹` is computed from a fresh factorization of the basis.
+  Multipliers below `1e-12` of the largest are dropped, and a source row whose combination would
+  touch more than 200,000 nonzeros is skipped.
+- **Exact derivation.** The cut is derived from the original rows with the multipliers actually
+  used, in exact arithmetic, and rounded outward. An inexact tableau row costs strength, not
+  validity.
+
+Each source row is screened in floating point; those that reach the minimum efficacy are derived,
+best first, up to the round's cut limit.
+
+## When it matters
+
+GMI cuts apply to any model, with no structure to detect, and close a large share of the root gap
+on general integer programs. Because they are read from the current tableau, each round's cuts are
+built on the previous round's, which raises their rank and their density. The minimum-efficacy
+filter and the tail-off rule keep that in check.
+
+## Options
+
+### `cut_gmi` <B k="carry">true</B> · `mip.cuts.separators.use` (`gmi`)
+
+Run the GMI separator. On the command line, leave `gmi` out of the separator list to turn it off.
+The constants above are not options.
+
+## Examples
+
+<Tabs>
+  <TabItem label="CLI">
+    ```console
+    # The default separators without GMI.
+    $ einheit mip model.mps --set mip.cuts.separators.use=cmir,aggregation
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use einheit::mps;
+    use einheit::Options;
+
+    let lp = mps::parse_mps(&std::fs::read_to_string("model.mps")?)?;
+    let mut opts = Options::default();
+    opts.mip.cut_gmi = false;
+    let sol = einheit::solve_with(&lp, &opts);
+    ```
+  </TabItem>
+  <TabItem label="Python">
+    ```python
+    import einheit
+
+    lp = einheit.parse_mps(open("model.mps").read())
+    sol = einheit.solve(lp, separators=["cmir", "aggregation"])
+    ```
+  </TabItem>
+</Tabs>
+
+## References
+
+- R. E. Gomory, *An algorithm for the mixed integer problem*, RAND report RM-2597 (1960),
+  reprinted in *50 Years of Integer Programming 1958–2008*, Springer (2010),
+  doi:10.1007/978-3-540-68279-0_4 — the cut.
+- E. Balas, S. Ceria, G. Cornuéjols, N. Natraj, *Gomory cuts revisited*, Operations Research
+  Letters 19 (1996), doi:10.1016/0167-6377(96)00007-7 — GMI cuts in rounds at the root.
+- W. Cook, S. Dash, R. Fukasawa, M. Goycoolea, *Numerically safe Gomory mixed-integer cuts*,
+  INFORMS Journal on Computing 21 (2009), doi:10.1287/ijoc.1090.0324 — deriving the cut so that
+  round-off cannot make it invalid.

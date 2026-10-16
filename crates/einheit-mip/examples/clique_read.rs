@@ -24,13 +24,14 @@
 //! Prints one `key=value` line per fact.
 
 use einheit_lp::presolve::{DefaultPresolve, PresolveStatus, Presolver};
-use einheit_lp::{Driver, Lp, Options, PresolveMode, Solution, Status, mps, solve};
+use einheit_lp::{Driver, Lp, Options, PresolveMode, Solution, Status, solve};
 use einheit_mip::clique::CliqueTable;
 use einheit_mip::cuts::clique::{EXACT_VERTICES, max_weight_clique, separate_clique};
 use einheit_mip::cuts::zerohalf::{separate_zero_half, zero_half_read};
 use einheit_mip::cuts::{RootCutParams, RowView as CutRows, root_cut_loop};
 use einheit_mip::probing::{ProbeBudget, ProbeReport, probe_conflicts};
 use einheit_mip::propagate::{Propagator, RowView, Tolerances};
+use einheit_model::mps;
 use std::process::ExitCode;
 use std::time::Instant;
 

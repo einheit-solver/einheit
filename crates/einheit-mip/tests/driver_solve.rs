@@ -1,11 +1,12 @@
-//! End-to-end driver tests: whole `solve_mip` runs on tiny models with hand-proven optima, plus
-//! the budget stops ([`MipOptions::time_limit`] / [`MipOptions::node_limit`]) and the pinned CLI
+//! End-to-end driver tests: whole most-fractional searches on tiny models with hand-proven optima, plus
+//! the budget stops ([`mip::Options::time_limit`] / [`mip::Options::node_limit`]) and the pinned CLI
 //! contract. The invariant under test everywhere: a status of `Optimal` is only ever a **proven**
 //! optimum, and a budget stop is reported as itself — never as a false claim
 //! (The MILP benchmarking methodology (the MILP counterpart of the LP benchmarking-methodology page; this specific page was never written) — covers never-over-prune correctness and racing to a proven optimum as the verdict.; the redesign: the time limit is a solver config parameter).
 
-use einheit_lp::{Lp, LpBuilder, Sense, VarType};
-use einheit_mip::{MipOptions, MipStatus, solve_mip};
+use einheit_lp::{Lp, Sense, VarType};
+use einheit_mip as mip;
+use einheit_model::LpBuilder;
 
 /// max 3x + 2y  s.t.  3x + 4y ≤ 6,  x, y binary. LP relaxation is fractional (x=1, y=3/4,
 /// obj 4.5); the MIP optimum is 3 at (1, 0) — the search must branch to prove it.
@@ -44,12 +45,17 @@ fn assert_integral(x: &[f64]) {
 #[test]
 fn binary_knapsack_solves_to_proven_optimum() {
     // Root cuts off: the loop closes this knapsack's root, and the test is about branching.
-    let opts = MipOptions {
+    let opts = mip::Options {
         root_cuts: false,
-        ..MipOptions::default()
+        ..mip::Options::default()
     };
-    let sol = solve_mip(&knapsack(), &opts);
-    assert_eq!(sol.status, MipStatus::Optimal);
+    let sol = mip::solve(
+        &knapsack(),
+        &opts
+            .clone()
+            .with_brancher(mip::BranchingRule::most_fractional()),
+    );
+    assert_eq!(sol.status, mip::Status::Optimal);
     assert!((sol.objective - 3.0).abs() < 1e-9, "got {}", sol.objective);
     assert_eq!(sol.gap, 0.0);
     assert!((sol.dual_bound - sol.objective).abs() < 1e-9);
@@ -59,8 +65,11 @@ fn binary_knapsack_solves_to_proven_optimum() {
 
 #[test]
 fn general_integer_solves_to_proven_optimum() {
-    let sol = solve_mip(&general_integer(), &MipOptions::default());
-    assert_eq!(sol.status, MipStatus::Optimal);
+    let sol = mip::solve(
+        &general_integer(),
+        &mip::Options::default().with_brancher(mip::BranchingRule::most_fractional()),
+    );
+    assert_eq!(sol.status, mip::Status::Optimal);
     assert!(
         (sol.objective - (-6.0)).abs() < 1e-9,
         "got {}",
@@ -79,8 +88,11 @@ fn pure_lp_is_solved_as_its_own_relaxation() {
     b.add_constraint("cap", &[(x, 3.0), (y, 4.0)], f64::NEG_INFINITY, 6.0);
     let lp = b.build().unwrap();
 
-    let sol = solve_mip(&lp, &MipOptions::default());
-    assert_eq!(sol.status, MipStatus::Optimal);
+    let sol = mip::solve(
+        &lp,
+        &mip::Options::default().with_brancher(mip::BranchingRule::most_fractional()),
+    );
+    assert_eq!(sol.status, mip::Status::Optimal);
     assert!((sol.objective - 4.5).abs() < 1e-9, "got {}", sol.objective);
     assert_eq!(sol.nodes, 1);
 }
@@ -95,8 +107,11 @@ fn integer_infeasible_is_proven_infeasible() {
     let mut lp = b.build().unwrap();
     lp.col_type = vec![VarType::Binary];
 
-    let sol = solve_mip(&lp, &MipOptions::default());
-    assert_eq!(sol.status, MipStatus::Infeasible);
+    let sol = mip::solve(
+        &lp,
+        &mip::Options::default().with_brancher(mip::BranchingRule::most_fractional()),
+    );
+    assert_eq!(sol.status, mip::Status::Infeasible);
     assert!(sol.x.is_empty());
 }
 
@@ -108,20 +123,28 @@ fn lp_infeasible_root_is_infeasible() {
     let mut lp = b.build().unwrap();
     lp.col_type = vec![VarType::Integer];
 
-    let sol = solve_mip(&lp, &MipOptions::default());
-    assert_eq!(sol.status, MipStatus::Infeasible);
+    let sol = mip::solve(
+        &lp,
+        &mip::Options::default().with_brancher(mip::BranchingRule::most_fractional()),
+    );
+    assert_eq!(sol.status, mip::Status::Infeasible);
 }
 
 #[test]
 fn time_limit_stops_cleanly_and_never_claims_optimal() {
     // An expired budget must surface as TimeLimit — the internal config parameter
     // is due for a redesign, not a kill; whatever is reported alongside is the verified incumbent or NaN.
-    let opts = MipOptions {
+    let opts = mip::Options {
         time_limit: Some(1e-9),
-        ..MipOptions::default()
+        ..mip::Options::default()
     };
-    let sol = solve_mip(&knapsack(), &opts);
-    assert_eq!(sol.status, MipStatus::TimeLimit);
+    let sol = mip::solve(
+        &knapsack(),
+        &opts
+            .clone()
+            .with_brancher(mip::BranchingRule::most_fractional()),
+    );
+    assert_eq!(sol.status, mip::Status::TimeLimit);
     if !sol.objective.is_nan() {
         // Any incumbent reported at a budget stop is a real feasible point (3 is the optimum;
         // in a Maximize model every verified incumbent is ≤ it).
@@ -132,22 +155,36 @@ fn time_limit_stops_cleanly_and_never_claims_optimal() {
 
 #[test]
 fn node_limit_stops_cleanly_and_never_claims_optimal() {
-    let opts = MipOptions {
+    let opts = mip::Options {
         node_limit: Some(1),
-        ..MipOptions::default()
+        ..mip::Options::default()
     };
-    let sol = solve_mip(&knapsack(), &opts);
-    assert_eq!(sol.status, MipStatus::NodeLimit);
+    let sol = mip::solve(
+        &knapsack(),
+        &opts
+            .clone()
+            .with_brancher(mip::BranchingRule::most_fractional()),
+    );
+    assert_eq!(sol.status, mip::Status::NodeLimit);
     assert_eq!(sol.nodes, 1, "the cap is exact: root only");
 }
 
 #[test]
 fn no_time_limit_means_run_to_proof() {
-    let opts = MipOptions {
+    let opts = mip::Options {
         time_limit: None,
-        ..MipOptions::default()
+        ..mip::Options::default()
     };
-    assert_eq!(solve_mip(&knapsack(), &opts).status, MipStatus::Optimal);
+    assert_eq!(
+        mip::solve(
+            &knapsack(),
+            &opts
+                .clone()
+                .with_brancher(mip::BranchingRule::most_fractional())
+        )
+        .status,
+        mip::Status::Optimal
+    );
 }
 
 #[test]
@@ -161,8 +198,11 @@ fn unbounded_root_with_integer_point_is_proven_unbounded() {
     let mut lp = b.build().unwrap();
     lp.col_type = vec![VarType::Integer];
 
-    let sol = solve_mip(&lp, &MipOptions::default());
-    assert_eq!(sol.status, MipStatus::Unbounded);
+    let sol = mip::solve(
+        &lp,
+        &mip::Options::default().with_brancher(mip::BranchingRule::most_fractional()),
+    );
+    assert_eq!(sol.status, mip::Status::Unbounded);
 }
 
 #[test]
@@ -179,25 +219,30 @@ fn unbounded_relaxation_without_integer_point_never_claims_unbounded() {
     let mut lp = b.build().unwrap();
     lp.col_type = vec![VarType::Integer; 2];
 
-    let opts = MipOptions {
+    let opts = mip::Options {
         node_limit: Some(500),
-        ..MipOptions::default()
+        ..mip::Options::default()
     };
-    let sol = solve_mip(&lp, &opts);
+    let sol = mip::solve(
+        &lp,
+        &opts
+            .clone()
+            .with_brancher(mip::BranchingRule::most_fractional()),
+    );
     assert_ne!(
         sol.status,
-        MipStatus::Unbounded,
+        mip::Status::Unbounded,
         "unproven Unbounded is a wrong claim"
     );
-    assert_ne!(sol.status, MipStatus::Optimal);
+    assert_ne!(sol.status, mip::Status::Optimal);
     // Infeasible would be a CORRECT proof if the probe closes; a budget stop is the honest floor.
     assert!(
         matches!(
             sol.status,
-            MipStatus::Infeasible
-                | MipStatus::NodeLimit
-                | MipStatus::TimeLimit
-                | MipStatus::Unknown
+            mip::Status::Infeasible
+                | mip::Status::NodeLimit
+                | mip::Status::TimeLimit
+                | mip::Status::Unknown
         ),
         "got {:?}",
         sol.status
@@ -215,23 +260,32 @@ fn gap_limit_stops_early_with_honest_status_and_within_gap_incumbent() {
     // this test is about the gap stop (the next test covers the gap limit with propagation on).
     // Root cuts off for the same reason: the loop closes the knapsack's root. Reduced-cost
     // fixing off for the same reason too: its bounds close the proof first.
-    let one = MipOptions {
+    let one = mip::Options {
         racers: 1,
         propagation: false,
         root_cuts: false,
         reduced_cost_fixing: false,
-        ..MipOptions::default()
+        ..mip::Options::default()
     };
-    let exact = solve_mip(&knapsack(), &one);
-    assert_eq!(exact.status, MipStatus::Optimal);
+    let exact = mip::solve(
+        &knapsack(),
+        &one.clone()
+            .with_brancher(mip::BranchingRule::most_fractional()),
+    );
+    assert_eq!(exact.status, mip::Status::Optimal);
 
-    let opts = MipOptions {
+    let opts = mip::Options {
         mip_gap: 0.4,
         ..one.clone()
     };
-    let sol = solve_mip(&knapsack(), &opts);
+    let sol = mip::solve(
+        &knapsack(),
+        &opts
+            .clone()
+            .with_brancher(mip::BranchingRule::most_fractional()),
+    );
     // Honest status: within-gap is reported as gaplimit, NEVER optimal (soul: says so plainly).
-    assert_eq!(sol.status, MipStatus::GapLimit);
+    assert_eq!(sol.status, mip::Status::GapLimit);
     // Non-vacuity: the gap stop actually cut work off the exact proof.
     assert!(
         sol.nodes < exact.nodes,
@@ -267,22 +321,27 @@ fn a_gap_limit_with_propagation_reports_gaplimit_or_the_proven_optimum() {
     // The default, propagation on, on the same knapsack under a 40% gap: the run may close the
     // proof before the gap stop fires. Either way the status must be honest — `GapLimit` with a
     // residual inside the limit, or `Optimal` at exactly the exact solve's optimum and a closed gap.
-    let one = MipOptions {
+    let one = mip::Options {
         racers: 1,
-        ..MipOptions::default()
+        ..mip::Options::default()
     };
     assert!(one.propagation, "this test reads the default");
-    let exact = solve_mip(&knapsack(), &one);
-    assert_eq!(exact.status, MipStatus::Optimal);
-    let sol = solve_mip(
+    let exact = mip::solve(
         &knapsack(),
-        &MipOptions {
+        &one.clone()
+            .with_brancher(mip::BranchingRule::most_fractional()),
+    );
+    assert_eq!(exact.status, mip::Status::Optimal);
+    let sol = mip::solve(
+        &knapsack(),
+        &mip::Options {
             mip_gap: 0.4,
             ..one.clone()
-        },
+        }
+        .with_brancher(mip::BranchingRule::most_fractional()),
     );
     match sol.status {
-        MipStatus::Optimal => {
+        mip::Status::Optimal => {
             assert!(
                 (sol.objective - exact.objective).abs() <= 1e-9,
                 "optimal {} is not the optimum {}",
@@ -295,7 +354,7 @@ fn a_gap_limit_with_propagation_reports_gaplimit_or_the_proven_optimum() {
                 sol.gap
             );
         }
-        MipStatus::GapLimit => {
+        mip::Status::GapLimit => {
             assert!(sol.gap > 0.0 && sol.gap <= 0.4 + 1e-12, "gap {}", sol.gap);
             assert!(sol.objective <= exact.objective + 1e-9);
         }
@@ -315,12 +374,17 @@ fn gap_limit_never_under_claims_a_closed_proof() {
     let mut lp = b.build().unwrap();
     lp.col_type = vec![VarType::Integer];
 
-    let opts = MipOptions {
+    let opts = mip::Options {
         mip_gap: 0.5,
-        ..MipOptions::default()
+        ..mip::Options::default()
     };
-    let sol = solve_mip(&lp, &opts);
-    assert_eq!(sol.status, MipStatus::Optimal);
+    let sol = mip::solve(
+        &lp,
+        &opts
+            .clone()
+            .with_brancher(mip::BranchingRule::most_fractional()),
+    );
+    assert_eq!(sol.status, mip::Status::Optimal);
     assert!((sol.objective - 2.0).abs() < 1e-9);
     assert_eq!(sol.gap, 0.0);
 }
@@ -334,14 +398,118 @@ fn a_root_lp_that_stops_early_claims_no_bound() {
         (knapsack(), f64::INFINITY),
         (general_integer(), f64::NEG_INFINITY),
     ] {
-        let mut opts = MipOptions::default();
+        let mut opts = mip::Options::default();
         opts.lp.max_iters = 0;
         // Presolve off: it solves these tiny models before any LP, and the premise is a root LP.
         opts.presolve = false;
-        let sol = solve_mip(&lp, &opts);
-        assert_eq!(sol.status, MipStatus::Unknown);
+        let sol = mip::solve(
+            &lp,
+            &opts
+                .clone()
+                .with_brancher(mip::BranchingRule::most_fractional()),
+        );
+        assert_eq!(sol.status, mip::Status::Unknown);
         assert_eq!(sol.dual_bound, vacuous);
         assert!(sol.gap.is_infinite());
         assert!(sol.objective.is_nan());
     }
+}
+
+/// A piecewise-linear function chosen by segment, its point pinned near (−0.75, −3.1) by tight
+/// bounds on `s.x` and `s.y`. On some platforms the presolve's aggregation postsolves the
+/// presolved optimum to a point that breaks `from[p0,p1]` by 3.4·10⁻⁶, beyond the feasibility
+/// tolerance, so the original model rejects it. The optimum is 0 either way.
+const REJECTED_BY_POSTSOLVE: &str = r#"NAME          model
+ROWS
+ N  OBJ
+ E  s.multiple_choice.one_segment
+ G  s.multiple_choice.from[p0,p1]
+ G  s.multiple_choice.from[p1,p2]
+ G  s.multiple_choice.from[p2,p3]
+ G  s.multiple_choice.from[p3,p4]
+ L  s.multiple_choice.to[p0,p1]
+ L  s.multiple_choice.to[p1,p2]
+ L  s.multiple_choice.to[p2,p3]
+ L  s.multiple_choice.to[p3,p4]
+ E  s.multiple_choice.line[p0,p1]
+ E  s.multiple_choice.line[p1,p2]
+ E  s.multiple_choice.line[p2,p3]
+ E  s.multiple_choice.line[p3,p4]
+ E  s.multiple_choice.x
+ E  s.multiple_choice.y
+COLUMNS
+    MARKER                 'MARKER'                 'INTORG'
+    s.multiple_choice.pick[p0,p1]  s.multiple_choice.one_segment  1.00000000000000000e0
+    s.multiple_choice.pick[p0,p1]  s.multiple_choice.from[p0,p1]  6.00000000000000000e0
+    s.multiple_choice.pick[p0,p1]  s.multiple_choice.to[p0,p1]  5.00000000000000000e0
+    s.multiple_choice.pick[p0,p1]  s.multiple_choice.line[p0,p1]  -1.00000000000000000e0
+    s.multiple_choice.pick[p1,p2]  s.multiple_choice.one_segment  1.00000000000000000e0
+    s.multiple_choice.pick[p1,p2]  s.multiple_choice.from[p1,p2]  5.00000000000000000e0
+    s.multiple_choice.pick[p1,p2]  s.multiple_choice.to[p1,p2]  3.00000000000000000e0
+    s.multiple_choice.pick[p1,p2]  s.multiple_choice.line[p1,p2]  2.30000000000000000e1
+    s.multiple_choice.pick[p2,p3]  s.multiple_choice.one_segment  1.00000000000000000e0
+    s.multiple_choice.pick[p2,p3]  s.multiple_choice.from[p2,p3]  3.00000000000000000e0
+    s.multiple_choice.pick[p2,p3]  s.multiple_choice.to[p2,p3]  -2.00000000000000000e0
+    s.multiple_choice.pick[p2,p3]  s.multiple_choice.line[p2,p3]  1.40000000000000000e1
+    s.multiple_choice.pick[p3,p4]  s.multiple_choice.one_segment  1.00000000000000000e0
+    s.multiple_choice.pick[p3,p4]  s.multiple_choice.from[p3,p4]  -2.00000000000000000e0
+    s.multiple_choice.pick[p3,p4]  s.multiple_choice.to[p3,p4]  -6.00000000000000000e0
+    s.multiple_choice.pick[p3,p4]  s.multiple_choice.line[p3,p4]  4.00000000000000000e0
+    MARKER                 'MARKER'                 'INTEND'
+    s.multiple_choice.x[p0,p1]  s.multiple_choice.from[p0,p1]  1.00000000000000000e0
+    s.multiple_choice.x[p0,p1]  s.multiple_choice.to[p0,p1]  1.00000000000000000e0
+    s.multiple_choice.x[p0,p1]  s.multiple_choice.x  -1.00000000000000000e0
+    s.multiple_choice.x[p1,p2]  s.multiple_choice.from[p1,p2]  1.00000000000000000e0
+    s.multiple_choice.x[p1,p2]  s.multiple_choice.to[p1,p2]  1.00000000000000000e0
+    s.multiple_choice.x[p1,p2]  s.multiple_choice.line[p1,p2]  5.00000000000000000e0
+    s.multiple_choice.x[p1,p2]  s.multiple_choice.x  -1.00000000000000000e0
+    s.multiple_choice.x[p2,p3]  s.multiple_choice.from[p2,p3]  1.00000000000000000e0
+    s.multiple_choice.x[p2,p3]  s.multiple_choice.to[p2,p3]  1.00000000000000000e0
+    s.multiple_choice.x[p2,p3]  s.multiple_choice.line[p2,p3]  -2.00000000000000000e0
+    s.multiple_choice.x[p2,p3]  s.multiple_choice.x  -1.00000000000000000e0
+    s.multiple_choice.x[p3,p4]  s.multiple_choice.from[p3,p4]  1.00000000000000000e0
+    s.multiple_choice.x[p3,p4]  s.multiple_choice.to[p3,p4]  1.00000000000000000e0
+    s.multiple_choice.x[p3,p4]  s.multiple_choice.line[p3,p4]  2.00000000000000000e0
+    s.multiple_choice.x[p3,p4]  s.multiple_choice.x  -1.00000000000000000e0
+    s.multiple_choice.y[p0,p1]  s.multiple_choice.line[p0,p1]  1.00000000000000000e0
+    s.multiple_choice.y[p0,p1]  s.multiple_choice.y  -1.00000000000000000e0
+    s.multiple_choice.y[p1,p2]  s.multiple_choice.line[p1,p2]  2.00000000000000000e0
+    s.multiple_choice.y[p1,p2]  s.multiple_choice.y  -1.00000000000000000e0
+    s.multiple_choice.y[p2,p3]  s.multiple_choice.line[p2,p3]  5.00000000000000000e0
+    s.multiple_choice.y[p2,p3]  s.multiple_choice.y  -1.00000000000000000e0
+    s.multiple_choice.y[p3,p4]  s.multiple_choice.line[p3,p4]  4.00000000000000000e0
+    s.multiple_choice.y[p3,p4]  s.multiple_choice.y  -1.00000000000000000e0
+    s.x  s.multiple_choice.x  1.00000000000000000e0
+    s.y  s.multiple_choice.y  1.00000000000000000e0
+RHS
+    RHS  s.multiple_choice.one_segment  1.00000000000000000e0
+BOUNDS
+ UP BND  s.multiple_choice.pick[p0,p1]  1.00000000000000000e0
+ UP BND  s.multiple_choice.pick[p1,p2]  1.00000000000000000e0
+ UP BND  s.multiple_choice.pick[p2,p3]  1.00000000000000000e0
+ UP BND  s.multiple_choice.pick[p3,p4]  1.00000000000000000e0
+ FR BND  s.multiple_choice.x[p0,p1]
+ FR BND  s.multiple_choice.x[p1,p2]
+ FR BND  s.multiple_choice.x[p2,p3]
+ FR BND  s.multiple_choice.x[p3,p4]
+ FR BND  s.multiple_choice.y[p0,p1]
+ FR BND  s.multiple_choice.y[p1,p2]
+ FR BND  s.multiple_choice.y[p2,p3]
+ FR BND  s.multiple_choice.y[p3,p4]
+ LO BND  s.x  -7.50000499994252334e-1
+ UP BND  s.x  -7.49998499994252277e-1
+ LO BND  s.y  -3.10000289999750089e0
+ UP BND  s.y  -3.09999669999790095e0
+ENDATA
+"#;
+
+#[test]
+fn a_model_whose_postsolve_can_break_its_point_is_proven() {
+    let lp = einheit_model::mps::parse_mps(REJECTED_BY_POSTSOLVE).unwrap();
+    let sol = mip::solve(
+        &lp,
+        &mip::Options::default().with_brancher(mip::BranchingRule::most_fractional()),
+    );
+    assert_eq!(sol.status, mip::Status::Optimal);
+    assert!(sol.objective.abs() < 1e-9, "got {}", sol.objective);
 }

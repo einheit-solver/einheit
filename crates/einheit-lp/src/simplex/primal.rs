@@ -22,17 +22,7 @@ enum LongStep {
 /// largest-pivot tiebreak among the rows tied at the leaving breakpoint.
 const LONG_STEP_TIE_TOL: f64 = 1e-9;
 
-impl<
-    'a,
-    B: Basis,
-    P: Pricing,
-    R: RatioTest,
-    O: SolveOrchestrator,
-    DP: DualPricer,
-    DR: DualRatioTest,
-    H: DualPhase1,
-> Solver<'a, B, P, R, O, DP, DR, H>
-{
+impl<'a> Solver<'a> {
     // --- Phase 1: minimize bound infeasibility ---------------------------------------------
 
     /// Drive the basis to primal feasibility. Returns `Some(status)` if the problem is proven
@@ -1315,7 +1305,7 @@ impl<
     /// basis (`s` basic, every structural nonbasic at a bound) into a **nonsingular structural crash
     /// basis** by seating structural columns into a triangular / spanning-forest structure, and
     /// return how many were seated (the [`crash_seated`](crate::simplex) non-vacuity count). Called
-    /// from [`run`](Self::run) under `--set simplex.driver=primal --set primal_simplex.start_crash=true` **before** the first
+    /// from [`run`](Self::run) under `--set lp.simplex.method.use=primal --set lp.simplex.method.primal.start_crash=true` **before** the first
     /// factorization; the caller then factorizes the result and recomputes the basic values.
     ///
     /// **The mechanism (2026-07-24-racing-charter-node-shape-1203 (Racing charter (build-gate entry) for the rung-1 node-shape method race — a primal + start- construction configuration raced beside the dual carry on network-like node roots. The prize is measured, not argued: on the merged ic97 root GLOP's shipped primal solves in 0 iterations (its from-scratch start basis lands on an optimal vertex; all-lower is infeasible, so it is genuine basis construction, robust to initial_basis NONE|TRIANGULAR), where our dual pays 558 iterations. The crash-start-1199 config matrix proved this is a METHOD-SHAPE fact, not a dual lever — GLOP's own dual pays 546-630 iters (bracketing our 558), so a dual-lane crash ceilings at ~2% and was refused pre- build; the prize re-routes here. The injection census gives the exact mechanism: on our all-slack handoff, dual feasibility FORCES the 43 c<0 boxed columns to Upper (no third choice on a boxed column), injecting sum|x|=317 that knocks 504/523 basics out of box; the 558-iter phase-2 walks it back, while GLOP's structural crash basis seats the same 43 at Lower (their optimal-tree position) and is optimal at iteration 0. Our OWN primal is worse (970 iters, 899 in phase-1) — the start construction is the load-bearing half, not the method flip. Field-proven ceiling: Bixby 2002 Table 15 — best-of-three (primal/dual/barrier) beats any single algorithm 3.3-8.9x because each wins a significant fraction of models; the degen4 dualize arc is a 5x method-shape lever on one model. Honest bound: the node leg is ~5 cells of the Cruise SGM and node-cell wins barely move the suite headline — the real prize is the worst Cruise leg closing where the shape fires + the MILP node workload ahead (B&B feeds the LP engine cold node roots all day). Rung-1 (both drivers already ship in-tree); built pluggable/default-off, carry sacrosanct; debt owner LP Specialist.)).** Our own primal from the

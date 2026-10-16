@@ -1,13 +1,13 @@
 # einheit
 
-Einheit is a linear programming solver written in Rust. It solves LPs with a primal and a dual
-simplex method over a sparse LU factorization, with presolve and steepest-edge pricing.
-Mixed-integer programming is in development: a branch-and-bound search that races its work across
-cores. It is not part of a release yet.
+Einheit is a linear and mixed-integer programming solver written in Rust. It solves LPs with a
+primal and a dual simplex method over a sparse LU factorization, with presolve and steepest-edge
+pricing, and mixed-integer programs (MILPs) with a branch-and-bound search that races its work
+across cores. **MILP is a preview**: its interfaces and defaults may change between releases.
 
 This is the umbrella crate and the supported entry point to Einheit. It ships the `einheit`
-command-line tool and re-exports the LP engine as `einheit::lp`, the path the documentation and
-the API reference are written against. The engine is also published on its own as
+command-line tool and re-exports the LP engine as `einheit::lp` and the MILP engine as
+`einheit::mip`, the paths the documentation and the API reference are written against. The engine is also published on its own as
 [`einheit-lp`](https://crates.io/crates/einheit-lp).
 
 ## Install
@@ -24,8 +24,8 @@ Add the library to a project:
 cargo add einheit
 ```
 
-Both need Rust 1.96 or newer. The command-line tool is the default `cli` feature, so a project
-that uses only the library can leave it and its argument parser out:
+Both need Rust 1.96 or newer. The command-line tool is the default `cli` feature and the MILP
+engine the default `mip` feature, so a project that uses only the LP library can leave both out:
 
 ```sh
 cargo add einheit --no-default-features
@@ -36,20 +36,29 @@ For Python, install the [`einheit`](https://pypi.org/project/einheit/) package f
 ## The command line
 
 ```sh
-einheit model.mps                               # solve a linear program
-einheit lp model.mps --stats                    # force the LP engine, with a statistics block
+einheit model.mps                               # solve an LP, or a MILP by branch and bound
+einheit model.mps --time-limit 60 --stats       # a MILP with a time limit and a statistics block
+einheit lp model.mps --stats                    # force the LP engine (a MILP's relaxation)
+einheit mip model.mps                           # force branch and bound
 einheit lp model.mps --solution-file model.sol  # write the solution (.sol, or JSON for .json)
-einheit lp --help                               # every option, grouped, with its default
+einheit lp --help                               # every LP option, grouped, with its default
+einheit mip --help                              # every MILP option
 ```
 
-`einheit` reads MPS and CPLEX LP format, chosen by file extension. A model with integer variables
-is reported rather than solved: its continuous relaxation has a different optimum, and returning
-that silently would look like an answer.
+`einheit` reads MPS and CPLEX LP format, chosen by file extension. A model with integer or binary
+variables is solved by branch and bound; `einheit lp` solves its continuous relaxation on purpose.
+A MILP solve prints a one-line preview notice on stderr, which `--set mip.preview_notice=false`
+turns off.
 
 ## As a library
 
+`einheit::solve` solves any model: by the simplex when it is an LP, by branch and bound when it has
+integer columns. `einheit::solve_with` does the same under an `einheit::Options`.
+
 ```rust
-use einheit::lp::{LpBuilder, Sense, Status, simplex};
+use einheit::lp::Sense;
+use einheit::LpBuilder;
+use einheit::Status;
 
 // maximize 3x + 2y  subject to  x + y <= 4,  x + 3y <= 6,  x, y >= 0
 let mut b = LpBuilder::new();
@@ -59,15 +68,16 @@ let y = b.add_var("y", 2.0, 0.0, f64::INFINITY);
 b.add_constraint("c1", &[(x, 1.0), (y, 1.0)], f64::NEG_INFINITY, 4.0);
 b.add_constraint("c2", &[(x, 1.0), (y, 3.0)], f64::NEG_INFINITY, 6.0);
 
-let lp = b.build().unwrap();
-let solution = simplex::solve(&lp, &Default::default());
+let model = b.build().unwrap();
+let solution = einheit::solve(&model);
 
-assert_eq!(solution.status, Status::Optimal);
-assert!((solution.objective - 12.0).abs() < 1e-6);
+assert_eq!(solution.status(), Status::Optimal);
+assert!((solution.objective() - 12.0).abs() < 1e-6);
 ```
 
-Always match on `status` before reading `objective` or `x` — they carry no meaning on a
-non-optimal outcome.
+Always match on `status()` before reading `objective()` or `x()` — they carry no meaning on a
+non-optimal outcome. Each engine also has its own `solve`, `einheit::lp::solve` and
+`einheit::mip::solve`, with that engine's options and result in full.
 
 ## Links
 

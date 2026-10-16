@@ -6,18 +6,19 @@ use std::fmt;
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Kind {
-    /// An [`LpBackend`](super::LpBackend).
+    /// An LP backend ([`einheit_plugin_sdk::LpBackend`]).
     Backend,
     /// An [`Observer`](einheit_lp::Observer).
     Observer,
     /// A [`Controller`](einheit_lp::Controller).
     Controller,
+    /// A [`DualPricer`](einheit_lp::DualPricer): the built-in dual simplex's leaving-row rule.
+    DualPricer,
     /// A plugin setting.
     Setting,
-    /// A strategy type in one of the nine seats.
-    Seat,
-    /// An item of a kind another crate defines, named by that kind's type.
-    Extension(&'static str),
+    /// An item of a kind another crate of the program defines and calls, named by the kind's
+    /// string, e.g. a kind whose tables are declared outside the public header.
+    Other(&'static str),
 }
 
 impl fmt::Display for Kind {
@@ -26,9 +27,9 @@ impl fmt::Display for Kind {
             Kind::Backend => f.write_str("backend"),
             Kind::Observer => f.write_str("observer"),
             Kind::Controller => f.write_str("controller"),
+            Kind::DualPricer => f.write_str("dual pricer"),
             Kind::Setting => f.write_str("setting"),
-            Kind::Seat => f.write_str("seat"),
-            Kind::Extension(ty) => write!(f, "extension `{ty}`"),
+            Kind::Other(kind) => f.write_str(kind),
         }
     }
 }
@@ -45,6 +46,12 @@ pub enum RegistryError {
     },
     /// Two plugins have the same name.
     DuplicatePlugin {
+        /// The plugin name.
+        plugin: String,
+    },
+    /// A plugin is named like one of einheit's own parts, whose settings sit under the same
+    /// key (`lp.simplex.…`).
+    ReservedName {
         /// The plugin name.
         plugin: String,
     },
@@ -73,6 +80,35 @@ pub enum RegistryError {
         /// The qualified names it matches, sorted.
         candidates: Vec<String>,
     },
+    /// A plugin library could not be loaded.
+    Load {
+        /// The library's path.
+        path: String,
+        /// Why.
+        reason: String,
+    },
+    /// A plugin's descriptor breaks the plugin ABI: a wrong version, a size, a name, a missing
+    /// function.
+    InvalidPlugin {
+        /// The plugin's name, or where it came from when the name could not be read.
+        plugin: String,
+        /// What is wrong.
+        reason: String,
+    },
+    /// A plugin could not create the item selected.
+    Create {
+        /// The item's qualified name.
+        name: String,
+        /// The plugin's reason.
+        reason: String,
+    },
+    /// A backend failed instead of returning a solution.
+    Solve {
+        /// The backend's qualified name.
+        backend: String,
+        /// The backend's reason.
+        reason: String,
+    },
 }
 
 impl fmt::Display for RegistryError {
@@ -86,6 +122,11 @@ impl fmt::Display for RegistryError {
             RegistryError::DuplicatePlugin { plugin } => {
                 write!(f, "two plugins are named `{plugin}`")
             }
+            RegistryError::ReservedName { plugin } => write!(
+                f,
+                "a plugin cannot be named `{plugin}`: einheit has a part of that name, and its \
+                 settings sit under the same key"
+            ),
             RegistryError::DuplicateItem { kind, name } => {
                 write!(f, "the {kind} `{name}` is registered twice")
             }
@@ -110,15 +151,45 @@ impl fmt::Display for RegistryError {
                 "the {kind} name `{name}` matches {}; name one with its plugin",
                 candidates.join(", ")
             ),
+            RegistryError::Load { path, reason } => {
+                write!(
+                    f,
+                    "the plugin library `{path}` could not be loaded: {reason}"
+                )
+            }
+            RegistryError::InvalidPlugin { plugin, reason } => {
+                write!(f, "the plugin `{plugin}` is refused: {reason}")
+            }
+            RegistryError::Create { name, reason } => {
+                write!(f, "`{name}` could not be created: {reason}")
+            }
+            RegistryError::Solve { backend, reason } => {
+                write!(f, "the backend `{backend}` failed: {reason}")
+            }
         }
     }
 }
 
 impl std::error::Error for RegistryError {}
 
+/// `kind` as a string that lives for the process, one allocation per distinct kind: a kind names
+/// a [`Kind::Other`], and a program sees a handful of kinds.
+pub(crate) fn intern(kind: &str) -> &'static str {
+    static KINDS: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+    let mut kinds = KINDS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(k) = kinds.iter().find(|k| **k == kind) {
+        return k;
+    }
+    let k: &'static str = Box::leak(kind.into());
+    kinds.push(k);
+    k
+}
+
 /// Check a plugin or item name: lower-case ASCII letters, digits, `-` and `_`, starting with a
 /// letter. Crate names fit this, so a plugin can be named after its crate.
-pub(super) fn check(name: &str) -> Result<(), RegistryError> {
+pub(crate) fn check(name: &str) -> Result<(), RegistryError> {
     let mut chars = name.chars();
     let valid = chars.next().is_some_and(|c| c.is_ascii_lowercase())
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');

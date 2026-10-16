@@ -33,11 +33,11 @@
 mod common;
 
 use common::{OPT_TOL, assert_close, assert_feasible_and_consistent, assert_lever_fired};
-use einheit_lp::model::{Lp, Sense};
 use einheit_lp::simplex::{
     Driver, DseConfig, DualConfig, EdgeWeightMode, Options, PositiveEdgeConfig, PresolveMode, solve,
 };
 use einheit_lp::solution::{Solution, Status};
+use einheit_model::{Lp, Sense};
 
 /// Assemble an `Lp` from dense rows `lo ≤ coeffs·x ≤ hi` and per-column boxes (CSC) — the same shape
 /// as the sibling `dse_weight_rot_gate` / `dual_driver_gate` builders.

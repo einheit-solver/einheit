@@ -8,17 +8,17 @@
 //!   never engages is the carry with extra steps and a route that always engages is the blanket arm
 //!   the 2026-08-12-two-member-arm-20-cycle-gate (The two-member arm's 20-cycle promotion-grade reads, presolve ON: Sprint 1.0049, Cruise 0.9840, with the node leg a formal WIN at both tiers (0.9924 / 0.9498 against its own null) and formal LOSSes on Sprint's sparse leg and Cruise's dense + degenerate legs. The blanket arm is blocked by the worse-on-a-leg blocker; the size route is increment 6, with the mechanism itself confirmed.) already blocked;
 //! - **routed OUT is not actually the carry** — the whole promise of routing out is that the solve
-//!   is byte-for-byte what `dual_simplex.slipstream.enabled = false` does, so the objective bits, the iteration count and
+//!   is byte-for-byte what `lp.simplex.method.dual.slipstream.enabled = false` does, so the objective bits, the iteration count and
 //!   both member counters are compared against an off-switch run of the same instance;
 //! - **the escape hatch is gone** — every A/B arm of increments 1-5 was the unrouted arm, so
-//!   `dual_simplex.slipstream.force` must still reach it, on a model the route would have declined;
+//!   `lp.simplex.method.dual.slipstream.force` must still reach it, on a model the route would have declined;
 //! - **the route overrides an explicit knob** — naming a member disarms the route instead of being
 //!   silently overwritten by it.
 //!
 //! The pool spans both axes the route is fitted on — two decades of `rows` (21 to 3249), and row
 //! degrees from 2.99 to 16.5 — so it cannot be satisfied by a tree that reads one leaf.
 //!
-//! **The A arm is `dual_simplex.slipstream.enabled = false`, not "no flags".** Post-flip the no-flag invocation IS the
+//! **The A arm is `lp.simplex.method.dual.slipstream.enabled = false`, not "no flags".** Post-flip the no-flag invocation IS the
 //! routed configuration, so comparing against it would compare the route with itself. The
 //! off-switch is the only spelling of the pre-flip carry (`default-flip-drift-trap-16`).
 
@@ -71,7 +71,7 @@ fn run(instance: &str, args: &[&str]) -> Vec<(String, String)> {
         .arg("--stats")
         .arg("--fingerprint")
         .arg("--set")
-        .arg("presolve.mode=on");
+        .arg("lp.simplex.presolve.mode=on");
     for a in args {
         cmd.arg(a);
     }
@@ -110,29 +110,32 @@ fn the_size_route_decides_both_ways_and_each_decision_is_honest() {
     let mut routed_out = Vec::new();
 
     for instance in POOL {
-        // A = the pre-flip carry, now spelled with BOTH switches. `dual_simplex.slipstream.enabled = false` alone no
+        // A = the pre-flip carry, now spelled with BOTH switches. `lp.simplex.method.dual.slipstream.enabled = false` alone no
         // longer reaches it: it restores the members to their compiled defaults, and member 2's
         // default is now `true`, so the fold keeps running. That is the correct meaning — member 2
         // has left the slipstream configuration — but it means the A arm has to say so.
         // B = the route, spelled explicitly: it is no longer the shipped default, because
         // re-measured on Tempo against the routed carry it reads 1.0015 vs null
         // [0.9925, 1.0076], p = 0.637. This test is about whether the route DECIDES honestly when
-        // it is armed, which is still worth pinning for as long as `dual_simplex.slipstream.enabled` exists.
+        // it is armed, which is still worth pinning for as long as `lp.simplex.method.dual.slipstream.enabled` exists.
         let carry = run(
             instance,
             &[
                 "--set",
-                "dual_simplex.slipstream.enabled=false",
+                "lp.simplex.method.dual.slipstream.enabled=false",
                 "--set",
-                "dual_simplex.slipstream.sparse_x_fold=false",
+                "lp.simplex.method.dual.slipstream.sparse_x_fold=false",
             ],
         );
-        let routed = run(instance, &["--set", "dual_simplex.slipstream.enabled=true"]);
+        let routed = run(
+            instance,
+            &["--set", "lp.simplex.method.dual.slipstream.enabled=true"],
+        );
 
         assert_eq!(
             get(&carry, "stats.slipstream"),
             "0",
-            "{instance}: --set dual_simplex.slipstream.enabled=false must disarm the arm entirely"
+            "{instance}: --set lp.simplex.method.dual.slipstream.enabled=false must disarm the arm entirely"
         );
         assert_eq!(
             get(&carry, "stats.chuzr_set_scans"),
@@ -192,14 +195,14 @@ fn the_size_route_decides_both_ways_and_each_decision_is_honest() {
     );
 }
 
-/// **The unrouted arm is still reachable.** Every A/B arm of increments 1-5 was `dual_simplex.slipstream.enabled` as
-/// it meant then, so `dual_simplex.slipstream.force` has to reproduce it — including on a model the route
+/// **The unrouted arm is still reachable.** Every A/B arm of increments 1-5 was `lp.simplex.method.dual.slipstream.enabled` as
+/// it meant then, so `lp.simplex.method.dual.slipstream.force` has to reproduce it — including on a model the route
 /// declines, which is what makes this a test of the escape hatch rather than of the route.
 #[test]
 fn force_engages_below_the_break_even() {
     let routed = run(
         "afiro.mps",
-        &["--set", "dual_simplex.slipstream.enabled=true"],
+        &["--set", "lp.simplex.method.dual.slipstream.enabled=true"],
     );
     assert_eq!(
         get(&routed, "stats.slipstream"),
@@ -210,20 +213,20 @@ fn force_engages_below_the_break_even() {
 
     let forced = run(
         "afiro.mps",
-        &["--set", "dual_simplex.slipstream.force=true"],
+        &["--set", "lp.simplex.method.dual.slipstream.force=true"],
     );
     assert_eq!(get(&forced, "stats.slipstream"), "1");
     let scans: u64 = get(&forced, "stats.chuzr_set_scans").parse().unwrap();
     assert!(
         scans > 0,
-        "--set dual_simplex.slipstream.force=true must engage the members"
+        "--set lp.simplex.method.dual.slipstream.force=true must engage the members"
     );
     assert_eq!(
         get(&forced, "fp.obj_bits"),
         get(
             &run(
                 "afiro.mps",
-                &["--set", "dual_simplex.slipstream.enabled=false"]
+                &["--set", "lp.simplex.method.dual.slipstream.enabled=false"]
             ),
             "fp.obj_bits"
         ),
@@ -231,8 +234,8 @@ fn force_engages_below_the_break_even() {
     );
 }
 
-/// **An explicit member knob outranks the route.** `dual_simplex.slipstream.candidate_set` names the knob, so the route stands
-/// down and the argv is what runs — the same precedence `factorization.refactor_clock` has over its predictor.
+/// **An explicit member knob outranks the route.** `lp.simplex.method.dual.slipstream.candidate_set` names the knob, so the route stands
+/// down and the argv is what runs — the same precedence `lp.simplex.factorization.refactor_clock` has over its predictor.
 /// Asserted on a model the route would otherwise decline, so a pass cannot be the route agreeing by
 /// coincidence.
 ///
@@ -244,7 +247,7 @@ fn force_engages_below_the_break_even() {
 /// be rediscovered.
 #[test]
 fn naming_a_member_disarms_the_route() {
-    // Spelled WITH `dual_simplex.slipstream.enabled` because the route is no longer armed by default; this is the
+    // Spelled WITH `lp.simplex.method.dual.slipstream.enabled` because the route is no longer armed by default; this is the
     // precedence question — an explicit member knob outranks an armed route — and it needs the
     // route armed to mean anything. afiro is a model the route declines, so a pass cannot be the
     // route agreeing by coincidence.
@@ -252,9 +255,9 @@ fn naming_a_member_disarms_the_route() {
         "afiro.mps",
         &[
             "--set",
-            "dual_simplex.slipstream.enabled=true",
+            "lp.simplex.method.dual.slipstream.enabled=true",
             "--set",
-            "dual_simplex.slipstream.candidate_set=true",
+            "lp.simplex.method.dual.slipstream.candidate_set=true",
         ],
     );
     assert_eq!(
@@ -265,16 +268,16 @@ fn naming_a_member_disarms_the_route() {
     let scans: u64 = get(&pinned, "stats.chuzr_set_scans").parse().unwrap();
     assert!(scans > 0, "the pinned member must run");
 
-    // The negative pin is the same rule in the other direction: `dual_simplex.slipstream.candidate_set = false` keeps member 1
+    // The negative pin is the same rule in the other direction: `lp.simplex.method.dual.slipstream.candidate_set = false` keeps member 1
     // off whatever the route would have said. Asserted on the engage probe — the one pool model
     // this router DOES engage — so a pass tests the pin rather than the route happening to agree.
     let pinned_off = run(
         "slipstream-engage-probe.mps",
         &[
             "--set",
-            "dual_simplex.slipstream.enabled=true",
+            "lp.simplex.method.dual.slipstream.enabled=true",
             "--set",
-            "dual_simplex.slipstream.candidate_set=false",
+            "lp.simplex.method.dual.slipstream.candidate_set=false",
         ],
     );
     assert_eq!(get(&pinned_off, "stats.slipstream"), "1");

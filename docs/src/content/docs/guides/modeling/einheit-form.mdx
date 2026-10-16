@@ -1,0 +1,124 @@
+---
+title: Model with einheit.form
+description: Write a model once with no data, bind it to data for a solver, and solve it with einheit.solve — from Python, from Rust, or from the command line. A preview.
+sidebar:
+  order: 6
+  badge:
+    text: preview
+    variant: caution
+---
+
+import { Code } from '@astrojs/starlight/components';
+import example from '../../../../../../crates/einheit-py/examples/form_knapsack.py?raw';
+import exampleOut from './_output/form-knapsack.python.txt?raw';
+import cliOut from './_output/form-knapsack.cli.txt?raw';
+
+:::caution[Preview]
+`einheit.form` is a preview. Its interfaces, its file format and its structure library may change
+in any release without a deprecation period. A model file written for another format version is
+refused, not misread.
+:::
+
+`einheit.form` is einheit's modeling layer. You write a model once, over sets and parameters that
+hold no data yet. Data enters in a separate step, **bind**, which checks it against what the model
+reads and reports every gap. A bound model is a **problem**: the model, its data, and the solver it
+is meant for. `einheit.solve` solves a problem as it solves an `Lp`.
+
+The pages before this one build each model in PuLP, Pyomo or good_lp. Use `einheit.form` when the
+same model runs on many data sets, or when you want the solver to choose among several formulations
+of a structure.
+
+## Step 1: Write the model and solve it
+
+This example packs a knapsack. The model declares a set, three parameters and a binary variable per
+item, and none of them holds a value:
+
+<Code code={example} lang="python" title="crates/einheit-py/examples/form_knapsack.py" />
+
+<Code lang="console" code={`$ python examples/form_knapsack.py
+${exampleOut}`} />
+
+- `check_data` reports what the data lacks before anything is solved: here, every parameter.
+- `ef.problem(m, data)` binds the data for the default solver, `einheit.mip`.
+- `einheit.solve(problem)` returns an `einheit.form.Solution`. `values` maps each column's name to
+  its value.
+
+`m.problem(data)` is the same as `ef.problem(m, data)`.
+
+## Step 2: Choose a solver
+
+The solver a problem is meant for decides which formulations bind may pick, so you name it when you
+bind:
+
+```python
+p = ef.problem(m, data, solver="einheit.mip", settings={"cuts": False, "rounds": 20})
+sol = einheit.solve(p, time_limit=60)
+```
+
+| Solver | Solves | Settings |
+| --- | --- | --- |
+| `einheit.mip` (the default) | the model by branch and bound, with the cut loops, or the column loop when a formulation generates its columns | `cuts` (default `True`), `rounds` (default 50), `time_limit` |
+| `einheit.lp` | the linear relaxation: integrality is dropped, and no formulation that states an indicator is picked | `time_limit` |
+
+- A setting the solver does not read raises `TypeMismatchError` when you bind.
+- A solver einheit does not have is replaced by `einheit.mip`, and the solution's `notes` say so.
+  With `required=True`, nothing is solved and the status is `unsupported`.
+- `einheit.solve` takes only `time_limit` and `relax` for a problem. The LP and MIP options of an
+  `Lp` solve raise `TypeError`.
+
+## Step 3: Read the solution
+
+| Field | Holds |
+| --- | --- |
+| `status` | `optimal`, `infeasible` or `unbounded`; `feasible` for a point that is validated but not proven optimal; `bound` when a declared relaxation was picked; a limit (`time_limit`) or `unsupported` when nothing was found |
+| `objective` | the objective, or `None` without a point |
+| `values` | each column's value, by name |
+| `picks` | the formulation picked for each structure instance, and why |
+| `realization` | what realized each instance: a formulation, or an algorithm |
+| `cuts` | how many rows the cut loops added |
+| `notes` | every choice and every degradation, one sentence each |
+
+A stop short of a proof is a status, not an exception. Read `notes` for the reason.
+
+## Solve from Rust
+
+The same steps in Rust use `einheit::form` (the `form` Cargo feature, on by default):
+
+```rust
+use einheit::form::{self, Binding, Data, Model, SolverRequest, Value};
+
+let model = Model::decode(&std::fs::read("pack.efm")?)?;
+let data = Data::decode(&std::fs::read("pack.efd")?)?;
+let input = form::read_data(&model, &data)?;
+let binding = Binding {
+    solver: SolverRequest::new("einheit.mip").set("rounds", Value::Int(20)),
+    ..Binding::default()
+};
+let problem = form::bind(model, input, binding)?;
+let sol = einheit::solve(&problem);
+println!("{} {}", sol.status().as_str(), sol.objective());
+```
+
+`einheit::solve_with(&problem, &opts)` takes `einheit::Options`, such as a time limit. `sol.form()` returns the full result, with the picks and the notes. `einheit::form::solve` returns
+the same result, or an error for a solve that stopped short of a proof.
+
+## Solve from the command line
+
+`einheit form` reads a model file (`.efm`) and its data file (`.efd`). Run with a directory
+argument, the example above writes both: `m.save(path)` writes the model, and
+`m.bind(data).data_bytes()` the data.
+
+<Code lang="console" code={`$ einheit form solve pack.efm pack.efd
+${cliOut}`} />
+
+`einheit form flatten pack.efm pack.efd --mps pack.mps` writes the flat model as MPS instead.
+`--select instance=formulation` picks a structure's formulation. The command line runs no cut or
+column loop, so it never picks a formulation that needs one.
+
+## Structures
+
+A **structure** is a reusable part with several formulations, such as `Knapsack`, `NetworkFlow`,
+`ShortestPath`, `Assignment` or `Circuit` in `einheit.form.library`. You attach it to a model, and
+bind picks one formulation per instance: the one you `select`, else the first whose preference holds
+on the data, else its default. A structure can also name algorithms by string, such as an exact
+oracle or a cut separator, which einheit's plugins provide.

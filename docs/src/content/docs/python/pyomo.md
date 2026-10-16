@@ -51,8 +51,9 @@ is unreliable. The symbol map is the only dependable bridge back to the original
 
 ## Limitations
 
-- **LP only.** A model with integer or binary variables raises `ValueError`. Relax the integrality
-  to solve the continuous relaxation.
+- **Integer variables** are solved by the [MILP solver](/python/mip/#pulp-and-pyomo), a preview.
+  `solve(m, relax=True)` solves the continuous relaxation instead, and `time_limit`, `rel_gap`,
+  `node_limit` and `threads` reach the search.
 - **No duals or reduced costs** yet.
 
 ## API

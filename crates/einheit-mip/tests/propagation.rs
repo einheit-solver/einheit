@@ -1,4 +1,4 @@
-//! Domain propagation's correctness gate ([`einheit_mip::propagate`], [`MipOptions::propagation`]):
+//! Domain propagation's correctness gate ([`einheit_mip::propagate`], [`mip::Options::propagation`]):
 //!
 //! 1. **No integer-feasible point is ever removed.** On small random pure-integer models every
 //!    integer point of the box is enumerated: after propagating the root box, a random node box,
@@ -15,10 +15,11 @@
 //!    empty is pruned without an LP solve.
 //! 5. **gr4x6** (MIPLIB), where widened continuous bounds once cost the optimum, proves it.
 
-use einheit_lp::mps::parse_mps;
-use einheit_lp::{Lp, LpBuilder, Sense, VarType};
+use einheit_lp::{Lp, Sense, VarType};
+use einheit_mip as mip;
 use einheit_mip::propagate::{Infeasible, Propagator, RowView, Tolerances};
-use einheit_mip::{MipOptions, MipSolution, MipStatus, Pseudocost, solve_mip_with};
+use einheit_model::LpBuilder;
+use einheit_model::mps::parse_mps;
 use std::path::PathBuf;
 
 const TOL: Tolerances = Tolerances {
@@ -415,10 +416,10 @@ fn run(
     propagation: bool,
     root_cuts: bool,
     node_handle: bool,
-) -> MipSolution {
-    solve_mip_with(
+) -> mip::Solution {
+    mip::solve(
         lp,
-        &MipOptions {
+        &mip::Options {
             racers,
             propagation,
             root_cuts,
@@ -432,9 +433,9 @@ fn run(
             // Far above any model here: a propagation that loses a bound makes the search run
             // away, and this turns that into a failed status instead of a hung test.
             node_limit: Some(50_000),
-            ..MipOptions::default()
-        },
-        Pseudocost::default(),
+            ..mip::Options::default()
+        }
+        .with_brancher(mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap()),
     )
 }
 
@@ -460,9 +461,9 @@ fn the_search_with_propagation_proves_the_enumerated_optimum() {
             let what =
                 format!("model {model}, {racers} racers, cuts {root_cuts}, handle {node_handle}");
             match want {
-                None => assert_eq!(got.status, MipStatus::Infeasible, "{what}"),
+                None => assert_eq!(got.status, mip::Status::Infeasible, "{what}"),
                 Some(z) => {
-                    assert_eq!(got.status, MipStatus::Optimal, "{what}");
+                    assert_eq!(got.status, mip::Status::Optimal, "{what}");
                     assert!(
                         (got.objective - z).abs() <= 1e-6 * z.abs().max(1.0),
                         "{what}: {} against the enumerated {z}",
@@ -493,7 +494,7 @@ fn root_propagation_rounds_an_integer_bound() {
     let on = run(&lp, 1, true, false, false);
     assert_eq!(
         (on.status, off.status),
-        (MipStatus::Optimal, MipStatus::Optimal)
+        (mip::Status::Optimal, mip::Status::Optimal)
     );
     assert_eq!((on.objective, off.objective), (3.0, 3.0));
     assert_eq!(on.prop_root_tightenings, 1, "y ≤ 3 at the root");
@@ -526,7 +527,7 @@ fn a_node_propagation_proves_empty_is_pruned_without_an_lp() {
     let on = run(&lp, 1, true, false, false);
     assert_eq!(
         (on.status, off.status),
-        (MipStatus::Infeasible, MipStatus::Infeasible)
+        (mip::Status::Infeasible, mip::Status::Infeasible)
     );
     assert_eq!(
         on.prop_root_tightenings, 0,
@@ -578,7 +579,7 @@ fn gr4x6_proves_its_optimum_with_propagation() {
     let lp = parse_mps(&std::fs::read_to_string(&path).expect("read")).expect("parse");
     for node_handle in [true, false] {
         let on = run(&lp, 1, true, false, node_handle);
-        assert_eq!(on.status, MipStatus::Optimal, "handle {node_handle}");
+        assert_eq!(on.status, mip::Status::Optimal, "handle {node_handle}");
         assert!(
             (on.objective - 202.35).abs() < 1e-6,
             "handle {node_handle}: {} against 202.35",

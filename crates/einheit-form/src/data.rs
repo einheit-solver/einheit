@@ -7,8 +7,7 @@
 //! was bound for, and [`crate::flatten()`] refuses to pair it with any other model.
 
 use std::collections::HashMap;
-use std::fmt;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::cbor::{self, Value};
 use crate::ir::{ArtifactError, SELF_DESCRIBE};
@@ -16,49 +15,11 @@ use crate::ir::{ArtifactError, SELF_DESCRIBE};
 /// The data format version this reader understands.
 pub const DATA_VERSION: i64 = 1;
 
+/// The format tag a data file's body opens with.
+pub const DATA_TAG: &str = "einheit_form/data";
+
 /// A set element: a text or integer key, or a tuple with one component per product axis.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum Elem {
-    /// A text key.
-    Text(Rc<str>),
-    /// An integer key.
-    Int(i64),
-    /// A member of a product set; the unit set's one member is the empty tuple.
-    Tuple(Rc<[Elem]>),
-}
-
-impl Elem {
-    /// The unit set's member, `()`.
-    #[must_use]
-    pub fn unit() -> Elem {
-        Elem::Tuple(Rc::from(Vec::new()))
-    }
-
-    /// Whether this is the empty tuple `()`.
-    #[must_use]
-    pub fn is_unit(&self) -> bool {
-        matches!(self, Elem::Tuple(parts) if parts.is_empty())
-    }
-}
-
-impl fmt::Display for Elem {
-    /// The key text inside a flat row or column name: `x[u,v]`.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Elem::Text(s) => f.write_str(s),
-            Elem::Int(i) => write!(f, "{i}"),
-            Elem::Tuple(parts) => {
-                for (i, part) in parts.iter().enumerate() {
-                    if i > 0 {
-                        f.write_str(",")?;
-                    }
-                    write!(f, "{part}")?;
-                }
-                Ok(())
-            }
-        }
-    }
-}
+pub use einheit_form_sdk::Elem;
 
 /// One leaf's data.
 #[derive(Debug, Clone)]
@@ -94,7 +55,7 @@ impl Data {
         let [tag, version, model, entries] = body.as_array().unwrap_or_default() else {
             return bad("a data file is [format, version, model, entries]");
         };
-        if tag.as_text() != Some("einheit_form/data") || *version != Value::Int(DATA_VERSION) {
+        if tag.as_text() != Some(DATA_TAG) || *version != Value::Int(DATA_VERSION) {
             return bad(format!(
                 "not an einheit_form data file of version {DATA_VERSION}"
             ));
@@ -138,7 +99,7 @@ impl Data {
 
 fn elem(value: &Value) -> Result<Elem, ArtifactError> {
     match value {
-        Value::Text(s) => Ok(Elem::Text(Rc::from(s.as_str()))),
+        Value::Text(s) => Ok(Elem::Text(Arc::from(s.as_str()))),
         Value::Int(i) => Ok(Elem::Int(*i)),
         Value::Array(parts) => Ok(Elem::Tuple(
             parts
@@ -149,4 +110,60 @@ fn elem(value: &Value) -> Result<Elem, ArtifactError> {
         )),
         _ => bad(format!("{value:?} is not an element")),
     }
+}
+
+/// `elem` as CBOR: text, an integer, or an array of elements.
+#[must_use]
+pub fn elem_value(elem: &Elem) -> Value {
+    match elem {
+        Elem::Text(s) => Value::Text(s.to_string()),
+        Elem::Int(i) => Value::Int(*i),
+        Elem::Tuple(parts) => Value::Array(parts.iter().map(elem_value).collect()),
+    }
+}
+
+/// The data file for a bind of the model with fingerprint `model_fingerprint`: every set's members
+/// in order, every parameter's entries.
+///
+/// # Panics
+/// On a NaN parameter value, which bind never produces.
+#[must_use]
+pub fn encode_data(
+    model_fingerprint: &str,
+    sets: &[(String, Vec<Elem>)],
+    params: &[(String, Vec<(Elem, f64)>)],
+) -> Vec<u8> {
+    let mut entries = Vec::with_capacity(sets.len() + params.len());
+    for (name, members) in sets {
+        entries.push((
+            Value::Text(name.clone()),
+            Value::Map(vec![(
+                Value::Text("set".to_owned()),
+                Value::Array(members.iter().map(elem_value).collect()),
+            )]),
+        ));
+    }
+    for (name, table) in params {
+        entries.push((
+            Value::Text(name.clone()),
+            Value::Map(vec![(
+                Value::Text("param".to_owned()),
+                Value::Map(
+                    table
+                        .iter()
+                        .map(|(k, v)| (elem_value(k), Value::Float(*v)))
+                        .collect(),
+                ),
+            )]),
+        ));
+    }
+    let body = Value::Array(vec![
+        Value::Text(DATA_TAG.to_owned()),
+        Value::Int(DATA_VERSION),
+        Value::Text(model_fingerprint.to_owned()),
+        Value::Map(entries),
+    ]);
+    let mut out = Vec::new();
+    cbor::encode(&Value::Tag(SELF_DESCRIBE, Box::new(body)), &mut out);
+    out
 }

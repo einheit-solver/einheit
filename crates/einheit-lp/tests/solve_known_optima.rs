@@ -18,10 +18,10 @@ use common::{
     OPT_TOL, assert_close, assert_close_rel, assert_feasible_and_consistent,
     assert_feasible_and_consistent_rel, fixture,
 };
-use einheit_lp::model::{Lp, Sense};
-use einheit_lp::mps::parse_mps;
 use einheit_lp::simplex::{Options, solve};
 use einheit_lp::solution::Status;
+use einheit_model::mps::parse_mps;
+use einheit_model::{Lp, Sense};
 
 const INF: f64 = f64::INFINITY;
 

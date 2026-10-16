@@ -3,8 +3,8 @@
 Build a PuLP model, solve it through ``EinheitSolver``, and assert the optimum plus that
 primal values load back onto the model's ``LpVariable`` objects — the whole point of the
 backend. Also covers status mapping (infeasible / unbounded), the maximize-sense path
-(the ``OBJSENSE`` gotcha), and the loud rejection of integer variables (einheit is
-LP-only). PuLP is an optional dependency, so skip cleanly if absent.
+(the ``OBJSENSE`` gotcha), and integer/binary variables solved by branch and bound or, with
+``mip=False``, relaxed. PuLP is an optional dependency, so skip cleanly if absent.
 """
 
 from __future__ import annotations
@@ -93,15 +93,63 @@ def test_unbounded_model_reports_unbounded() -> None:
     assert status == pulp.LpStatusUnbounded
 
 
-def test_integer_variable_is_rejected_not_silently_relaxed() -> None:
-    # einheit is LP-only; an integer variable must raise, not silently solve the
-    # relaxation. The error names the variable and the fix.
-    prob = pulp.LpProblem("integer", pulp.LpMaximize)
+def _knapsack():
+    # max 5a + 4b + 3c + 2n  s.t.  2a + 3b + c + 2n <= 5.5, a,b,c binary, n integer in [0, 3].
+    # Relaxation 34/3; integer optimum 10 (a = c = n = 1, b = 0), checked by enumeration
+    # in the test.
+    prob = pulp.LpProblem("knapsack", pulp.LpMaximize)
+    bins = [pulp.LpVariable(name, cat="Binary") for name in ("a", "b", "c")]
     n = pulp.LpVariable("n", lowBound=0, upBound=3, cat="Integer")
-    prob += n
+    a, b, c = bins
+    prob += 5 * a + 4 * b + 3 * c + 2 * n
+    prob += 2 * a + 3 * b + c + 2 * n <= 5.5
+    return prob, bins, n
 
-    with pytest.raises(ValueError, match="linear programs only"):
-        prob.solve(_solver())
+
+def _enumerated_optimum() -> float:
+    best = float("-inf")
+    for a in (0, 1):
+        for b in (0, 1):
+            for c in (0, 1):
+                for n in range(4):
+                    if 2 * a + 3 * b + c + 2 * n <= 5.5:
+                        best = max(best, 5 * a + 4 * b + 3 * c + 2 * n)
+    return best
+
+
+@pytest.mark.filterwarnings("ignore::einheit.PreviewWarning")
+def test_integer_and_binary_variables_are_solved_by_branch_and_bound() -> None:
+    prob, bins, n = _knapsack()
+
+    status = prob.solve(_solver())
+
+    assert status == pulp.LpStatusOptimal
+    assert pulp.value(prob.objective) == pytest.approx(_enumerated_optimum(), abs=OPT_TOL)
+    for var in [*bins, n]:
+        value = var.varValue
+        assert value is not None and value == round(value), var.name
+    assert all(v.varValue in (0, 1) for v in bins)
+
+
+@pytest.mark.filterwarnings("ignore::einheit.PreviewWarning")
+def test_the_solver_options_reach_the_search() -> None:
+    # One racer and the solver's time limit and gap: the search runs with them and still proves
+    # the optimum on a model this small.
+    prob, _, _ = _knapsack()
+
+    status = prob.solve(EinheitSolver(msg=False, timeLimit=30, gapRel=0.0, threads=1))
+
+    assert status == pulp.LpStatusOptimal
+    assert pulp.value(prob.objective) == pytest.approx(_enumerated_optimum(), abs=OPT_TOL)
+
+
+def test_mip_false_solves_the_relaxation() -> None:
+    prob, _, _ = _knapsack()
+
+    status = prob.solve(EinheitSolver(msg=False, mip=False))
+
+    assert status == pulp.LpStatusOptimal
+    assert pulp.value(prob.objective) > _enumerated_optimum() + 0.5
 
 
 def test_solver_reports_available() -> None:

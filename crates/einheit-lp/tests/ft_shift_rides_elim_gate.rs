@@ -23,10 +23,10 @@ mod common;
 
 use common::{FeasBand, assert_lever_fired, assert_same_optimum, fixture};
 use einheit_lp::basis::{Basis, BasisColumns, SparseLu, SparseVec};
-use einheit_lp::model::Lp;
-use einheit_lp::mps::parse_mps;
 use einheit_lp::simplex::{Options, PresolveMode, solve};
 use einheit_lp::solution::{Solution, Status};
+use einheit_model::Lp;
+use einheit_model::mps::parse_mps;
 
 /// Solve with the lever on/off. Presolve off so the roster models are solved as-is; the append pass
 /// is the only difference.
@@ -367,7 +367,7 @@ fn rides_elim_is_bit_identical_on_a_hard_instance() {
         // ADR 0074 (the packed FT-update scheme is the shipped default): the default update is the
         // packed scheme, which has no shifted-row append pass, so an unpinned pair of arms runs the
         // lever in neither and the non-vacuity arm below reads 0 (the nightly failure that
-        // re-grounded this arm). The lever lives in the carry scheme, `factorization.update_scheme = "carry"`, and both
+        // re-grounded this arm). The lever lives in the carry scheme, `lp.simplex.factorization.update_scheme = "carry"`, and both
         // arms pin it.
         let opts_off = Options {
             presolve: PresolveMode::On,

@@ -1,0 +1,118 @@
+---
+title: Reliability branching
+description: Pseudocost branching that strong-branches columns whose pseudocosts are not yet reliable. The default rule, with its budget, chaining and parallel root. A preview.
+sidebar:
+  order: 4
+---
+
+import B from '../../../../components/B.astro';
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+:::caution[Preview]
+The MILP solver is a preview. The branching rules, their settings and their defaults may change in
+any release.
+:::
+
+Reliability branching uses [pseudocosts](/milp/branching/pseudocost/) where they are
+**reliable**, and strong branching where they are not. A column's pseudocosts are reliable once both
+directions have at least **8** observations. With the shared `fleet` table the count is over all
+racers, so a column one racer has strong-branched is reliable for every racer.
+
+At a node:
+
+1. The fractional columns are ranked by pseudocost score.
+2. If every one is reliable, the top one is taken without strong branching.
+3. Otherwise, the unreliable columns are **strong-branched** in rank order: both children are
+   solved from the node's basis, priced with Devex, with an iteration limit of twice the racer's
+   average LP iterations per node. Each probe's two gains are recorded as pseudocost observations.
+4. A probed column's score is the product rule over its measured gains. The evaluation stops after
+   **4** probes in a row that do not beat the best score.
+
+A strong-branching probe also proves things:
+
+- both children infeasible, or both at or above the cutoff: the node is pruned;
+- one child infeasible or above the cutoff: only the other child is kept.
+
+A probe that hits its iteration limit counts with its partial gain. If the time limit stops the
+probes, the pseudocost ranking decides.
+
+## When it matters
+
+Reliability branching is the default because it puts the expensive decisions where they pay: at
+the top of the tree, where pseudocosts are still guesses and a choice decides the most nodes. Once
+a column is reliable, it costs a table read like pseudocost branching. Its cost is the strong
+branching LPs; `stats.sb_*` counts them and their iterations. On a model where those LPs are
+expensive and the tree is shallow, `sb_budget` caps what they may spend.
+
+## Options
+
+### `table` <B k="carry">fleet</B> · `--pseudocost-table fleet|racer` · `mip.branching.reliability.table`
+
+One pseudocost table for all racers, or one per racer. See
+[Branching](/milp/branching/#the-selector).
+
+### `sb_budget` <B k="off">off</B> · `--sb-budget QUOT` · `mip.branching.reliability.sb_budget`
+
+Below the root, strong branching may spend at most `QUOT` simplex iterations per iteration of the
+racer's other LPs. Once a racer's budget is spent, its unreliable columns keep their pseudocost
+scores and the best score over all columns is taken. The root's probes are never counted. The value
+is `off` or a number of at least 0.
+
+### `chain` <B k="off">false</B> · `--sb-chain on|off` · `mip.branching.reliability.chain`
+
+Start each strong-branching probe at a node from the previous probe's final basis, which saves
+restoring and refactorizing the node's basis. The chain restarts at each node and after a probe
+that does not end optimal, infeasible or at its iteration limit. <B k="path">path change</B>: the
+probes can end at different bases, so the chosen column can differ.
+
+### `sb_parallel_root` <B k="off">false</B> · `--sb-parallel-root on|off`
+
+At the root, the other racers are waiting for the first nodes. With this on, the lead posts the
+probes of every unreliable column, the waiting racers solve them on their own LP handles, and the
+lead reads the results in its own order, so the chosen column is the one it would choose alone. It
+has no effect with one racer or with `chain` on. It is a `mip::Options` field, not a setting of the
+rule.
+
+## Examples
+
+<Tabs>
+  <TabItem label="CLI">
+    ```console
+    $ einheit mip model.mps --sb-budget 0.5 --sb-chain on
+    $ einheit mip model.mps --set mip.branching.reliability.sb_budget=0.5
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use einheit::mps;
+    use einheit::mip::{self, BranchingRule};
+
+    let lp = mps::parse_mps(&std::fs::read_to_string("model.mps")?)?;
+    // The command line's rule, with a strong-branching budget and chained probes.
+    let rule = BranchingRule::builtin("reliability", &[("sb_budget", "0.5"), ("chain", "true")])?;
+    let sol = mip::solve(&lp, &mip::Options::default().with_brancher(rule));
+    ```
+  </TabItem>
+  <TabItem label="Python">
+    ```python
+    import einheit
+
+    lp = einheit.parse_mps(open("model.mps").read())
+    sol = einheit.solve(
+        lp,
+        brancher="reliability",
+        plugin_settings={"reliability": {"sb_budget": "0.5", "chain": True}},
+    )
+    ```
+
+    `sb_parallel_root` is not available from Python.
+  </TabItem>
+</Tabs>
+
+## References
+
+- T. Achterberg, T. Koch, A. Martin, *Branching rules revisited*, Operations Research Letters 33
+  (2005), doi:10.1016/j.orl.2004.04.002 — reliability branching, its reliability threshold and its
+  lookahead, as implemented here.
+- T. Achterberg, *Constraint Integer Programming*, PhD thesis, TU Berlin (2007),
+  doi:10.14279/depositonce-1634 — reliability branching in its full setting, with pseudocost initialization by strong branching.

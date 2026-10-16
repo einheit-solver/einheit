@@ -32,9 +32,6 @@ mod common;
 
 use common::find_in_cache;
 use einheit_lp::basis::SparseLu;
-use einheit_lp::builder::LpBuilder;
-use einheit_lp::model::Lp;
-use einheit_lp::mps::parse_mps;
 use einheit_lp::pricing::Devex;
 use einheit_lp::scaling::GeometricMean;
 use einheit_lp::simplex::{
@@ -42,6 +39,9 @@ use einheit_lp::simplex::{
     solve_with_presolve, solve_with_pricing,
 };
 use einheit_lp::solution::{Solution, Status};
+use einheit_model::Lp;
+use einheit_model::LpBuilder;
+use einheit_model::mps::parse_mps;
 
 /// The carry with the relative floor on (`Some(1e-9)`, the default) or off (`None`).
 fn options(floor_on: bool) -> Options {
@@ -150,7 +150,7 @@ fn solve_shipped(lp: &Lp, opts: &Options) -> Solution {
 }
 
 /// `vol1` in the **engine-isolation** view: scaling on (it is armed in the carry), presolve off.
-/// This is what `presolve.mode = "off"` runs, and the pass every ABBA takes beside the decisive one.
+/// This is what `lp.simplex.presolve.mode = "off"` runs, and the pass every ABBA takes beside the decisive one.
 fn solve_scaled_only(lp: &Lp, opts: &Options) -> Solution {
     solve_scaled(lp, &GeometricMean::default(), |m| {
         solve_with_pricing(m, opts, SparseLu::new(m.num_rows()), Devex::new())

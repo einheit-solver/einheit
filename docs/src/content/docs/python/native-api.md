@@ -186,13 +186,14 @@ does.
 A `time_limit` that is hit reports `"iteration_limit"`, so read `Solution.stop_reason` to tell a
 deadline from a genuine iteration cap.
 
+## Integer models
+
+`solve` on a model with integer or binary columns runs the [MILP solver](/python/mip/), a
+preview, and `solve(lp, relax=True)` solves the continuous relaxation with the LP solver. The MIP
+arguments and the MIP fields of `Solution` are described in [MILP from Python](/python/mip/).
+
 ## What is not exposed
 
-- **Integer optimization.** Integrality is read and recorded, and `solve` then optimizes the
-  continuous **relaxation** of the model. It is not rejected and no warning is issued, so a
-  mixed-integer model returns a bound rather than an integer solution. The
-  [PuLP](/python/pulp/) and [Pyomo](/python/pyomo/) backends raise `ValueError` instead.
-  Mixed-integer optimization is experimental and coming soon; see [MILP support](/milp/).
 - **Duals and reduced costs.**
 - **The other ~80 solver options.** Use the [CLI](/cli/lp/) or the
   [Rust library](/library/embedding/).

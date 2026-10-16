@@ -32,11 +32,11 @@
 mod common;
 
 use common::{OPT_TOL, assert_close, assert_feasible_and_consistent};
-use einheit_lp::model::{Lp, Sense};
 use einheit_lp::simplex::{
     DebugSeams, Driver, DualPhase1Mode, EdgeWeightMode, Options, PresolveMode, solve,
 };
 use einheit_lp::solution::{Solution, Status};
+use einheit_model::{Lp, Sense};
 
 /// Abandon-floor override for the challenger: the post-handoff loop on the fixture grinds well past
 /// this (measured ~55 iters in [`bound_flip_grinds_past_the_floor`]), so the internal budget trips and

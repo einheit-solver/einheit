@@ -26,14 +26,14 @@ mod common;
 
 use common::{FeasBand, assert_metric_strictly_greater, assert_same_optimum, fixture};
 use einheit_lp::basis::SparseLu;
-use einheit_lp::model::Lp;
-use einheit_lp::mps::parse_mps;
 use einheit_lp::pricing::Devex;
 use einheit_lp::scaling::GeometricMean;
 use einheit_lp::simplex::{
     Options, PresolveMode, solve_scaled, solve_with_presolve, solve_with_pricing,
 };
 use einheit_lp::solution::Solution;
+use einheit_model::Lp;
+use einheit_model::mps::parse_mps;
 
 /// The sweep: equality-row fixtures whose unscreened perturbation cleanup prices fixed slacks
 /// (measured on the carry, presolve ON, by the fixture screen that sized this lever). Each
@@ -99,6 +99,6 @@ fn primal_fixed_screen_same_optimum_and_fires() {
 fn primal_fixed_screen_default_pin() {
     assert!(
         Options::default().primal_fixed_screen,
-        "primal_fixed_screen is the shipped default (ADR 0076 (the primal pricing screens fixed nonbasics)) — `--set primal_simplex.fixed_screen=false` is the pre-flip carry"
+        "primal_fixed_screen is the shipped default (ADR 0076 (the primal pricing screens fixed nonbasics)) — `--set lp.simplex.method.primal.fixed_screen=false` is the pre-flip carry"
     );
 }

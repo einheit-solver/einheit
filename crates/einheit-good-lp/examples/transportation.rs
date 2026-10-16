@@ -13,7 +13,7 @@
 //! ```
 //!
 //! The documentation page that embeds this file is at
-//! <https://docs.einheit.tech/modeling/transportation/>.
+//! <https://docs.einheit.tech/guides/modeling/transportation/>.
 
 use einheit_good_lp::einheit;
 use good_lp::{Expression, Solution, SolverModel, Variable, constraint, variable, variables};

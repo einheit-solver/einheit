@@ -20,10 +20,10 @@
 mod common;
 
 use common::{FeasBand, assert_lever_fired, assert_same_optimum, fixture};
-use einheit_lp::model::{Lp, Sense};
-use einheit_lp::mps::parse_mps;
 use einheit_lp::simplex::{Driver, Options, PresolveMode, solve};
 use einheit_lp::solution::{Solution, Status};
+use einheit_model::mps::parse_mps;
+use einheit_model::{Lp, Sense};
 
 /// Solve with the **primal** driver and the crash on/off (presolve off so the roster models are
 /// solved as-is and the crash sees the raw structural columns). This is the lever's own A/B: OFF is
@@ -156,7 +156,7 @@ fn crash_is_rank_safe_and_holds_optimum_at_scale() {
 }
 
 /// **Default-pinning (carry sacrosanct).** The no-flag default must NOT crash — `start_crash` is
-/// off by default, and even an explicit `primal_simplex.start_crash` is **primal-only**: the dual carry ignores
+/// off by default, and even an explicit `lp.simplex.method.primal.start_crash` is **primal-only**: the dual carry ignores
 /// it (`crash_seated == 0`), so the shipped default can never silently gain a crash. This pins the A
 /// arm of the node-shape race (the default-flip drift trap).
 #[test]
@@ -199,7 +199,7 @@ fn default_and_dual_carry_never_crash() {
     let primal_off = primal_arm(&lp, false);
     assert_eq!(
         primal_off.crash_seated, 0,
-        "primal without --set primal_simplex.start_crash=true must never crash (the A arm of the ABBA)"
+        "primal without --set lp.simplex.method.primal.start_crash=true must never crash (the A arm of the ABBA)"
     );
 }
 

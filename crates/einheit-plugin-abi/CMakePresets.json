@@ -1,0 +1,58 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": {"major": 3, "minor": 25, "patch": 0},
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "EINHEIT_EXECUTABLE": "$env{EINHEIT_EXECUTABLE}"
+      }
+    },
+    {
+      "name": "dev",
+      "displayName": "The examples, built and run through the einheit binary $EINHEIT_EXECUTABLE",
+      "inherits": "base",
+      "cacheVariables": {"CMAKE_BUILD_TYPE": "Debug"}
+    },
+    {
+      "name": "asan",
+      "displayName": "The examples under AddressSanitizer; $EINHEIT_PLUGIN_PRELOAD names its runtime",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_C_FLAGS_INIT": "-fsanitize=address -fno-omit-frame-pointer",
+        "CMAKE_CXX_FLAGS_INIT": "-fsanitize=address -fno-omit-frame-pointer",
+        "CMAKE_MODULE_LINKER_FLAGS_INIT": "-fsanitize=address",
+        "EINHEIT_PLUGIN_PRELOAD": "$env{EINHEIT_PLUGIN_PRELOAD}"
+      }
+    }
+  ],
+  "buildPresets": [
+    {"name": "dev", "configurePreset": "dev"},
+    {"name": "asan", "configurePreset": "asan"}
+  ],
+  "testPresets": [
+    {"name": "dev", "configurePreset": "dev", "output": {"outputOnFailure": true}, "execution": {"noTestsAction": "error"}},
+    {"name": "asan", "configurePreset": "asan", "output": {"outputOnFailure": true}, "execution": {"noTestsAction": "error"}}
+  ],
+  "workflowPresets": [
+    {
+      "name": "dev",
+      "steps": [
+        {"type": "configure", "name": "dev"},
+        {"type": "build", "name": "dev"},
+        {"type": "test", "name": "dev"}
+      ]
+    },
+    {
+      "name": "asan",
+      "steps": [
+        {"type": "configure", "name": "asan"},
+        {"type": "build", "name": "asan"},
+        {"type": "test", "name": "asan"}
+      ]
+    }
+  ]
+}

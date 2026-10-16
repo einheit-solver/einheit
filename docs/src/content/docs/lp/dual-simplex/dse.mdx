@@ -23,7 +23,7 @@ cost of running DSE at all, which is what the maintenance knobs below manage.
 
 ## The selector
 
-### `edge_weight` <B k="carry">DualSteepestEdge</B> · `dual_simplex.pricing = "steepest" | "dantzig" | "devex"`
+### `edge_weight` <B k="carry">DualSteepestEdge</B> · `lp.simplex.method.dual.pricing.use = "steepest" | "dantzig" | "devex"`
 
 | Variant | What it does |
 | --- | --- |
@@ -31,7 +31,7 @@ cost of running DSE at all, which is what the maintenance knobs below manage.
 | `DualDantzig` | Rank by raw `\|Δ\|`. No per-pivot weight state. |
 | `DualDevex` | Rank by `Δ² / wᵢ` with Devex reference-framework weights: an approximation of the steepest-edge norms that needs no extra solve per pivot. |
 
-`dual_simplex.pricing` has no effect under the primal driver.
+`lp.simplex.method.dual.pricing.use` has no effect under the primal driver.
 
 ## Weight maintenance
 
@@ -39,13 +39,13 @@ The recurrence accumulates round-off ("rot"). These knobs decide how aggressivel
 BTRANs correcting it. All live on `Options::dual::dse` and are read only under
 `Driver::Dual` + `EdgeWeightMode::DualSteepestEdge`.
 
-### `smart_refresh` <B k="carry">true</B> · `dual_simplex.steepest_edge.smart_refresh = false`
+### `smart_refresh` <B k="carry">true</B> · `lp.simplex.method.dual.pricing.steepest.smart_refresh = false`
 
 Recompute the whole weight vector exactly on a rare periodic floor and once per from-scratch
 refactorize. A third layer, a divergence-ratio trigger, exists in the code but is **disarmed in the
 shipped configuration** (`divergence_max` below), so it never fires unless you set the bar yourself.
 
-### `sustain` <B k="carry">true</B> · `dual_simplex.steepest_edge.sustain = false`
+### `sustain` <B k="carry">true</B> · `lp.simplex.method.dual.pricing.steepest.sustain = false`
 
 Trust the recurrence across refactorizes. When on (and `m ≥ 600`), the schedule above is reshaped:
 the refactorize-tied recompute and the periodic floor are disabled, and the per-pivot sweep is never
@@ -57,12 +57,12 @@ Write-back-on-select and the accept bar are untouched, so pricing quality stays 
 <B k="path">path change</B> — weight drift can flip a tie-adjacent pivot. Same optimum, possibly a
 different vertex.
 
-### `recompute_interval` <B k="off">None</B> · `dual_simplex.steepest_edge.recompute_interval = N`
+### `recompute_interval` <B k="off">None</B> · `lp.simplex.method.dual.pricing.steepest.recompute_interval = N`
 
 The superseded fixed-cadence probe: recompute exactly every `N` accepted pivots. Kept as a
 measurement seam; `smart_refresh` replaced it.
 
-### `exact_on_accept` <B k="carry">true</B> · `dual_simplex.steepest_edge.exact_on_accept = false`
+### `exact_on_accept` <B k="carry">true</B> · `lp.simplex.method.dual.pricing.steepest.exact_on_accept = false`
 
 Write the accepted leaving row's **exact** weight back into the recurrence, not just on a reject.
 
@@ -72,7 +72,7 @@ from above. Every touched row then inherited that error, which is the rot the mi
 exists to reset. The exact value is already in hand from the CHUZR BTRAN, so this costs one store
 per pivot. <B k="path">path change</B>.
 
-### `abandon` <B k="off">false</B> · `dual_simplex.steepest_edge.abandon`
+### `abandon` <B k="off">false</B> · `lp.simplex.method.dual.pricing.steepest.abandon`
 
 Switch from steepest-edge to Devex mid-solve when the weights stop reducing the iteration count.
 Used by the slipstream configuration, not by the default one, and has no effect under any pricer
@@ -84,10 +84,10 @@ Four knobs override compiled constants. All default to `None`, meaning "use the 
 
 | Option | Setting | Constant | Value |
 | --- | --- | --- | --- |
-| `accept_ratio` | `dual_simplex.steepest_edge.accept_ratio = F` | `DSE_ACCEPT_RATIO` | `0.25` |
-| `divergence_max` | `dual_simplex.steepest_edge.divergence_max = F` | `DSE_DIVERGENCE_RATIO_MAX` | `∞` (disarmed) |
-| `max_rechoose_per_m` | `dual_simplex.steepest_edge.max_rechoose_per_m = N` | `DSE_MAX_RECHOOSE_PER_M` | `2` (cap = `2·m`) |
-| `sustain_min_rows` | `dual_simplex.steepest_edge.sustain_min_rows = N` | `DSE_SUSTAIN_MIN_ROWS` | `600` |
+| `accept_ratio` | `lp.simplex.method.dual.pricing.steepest.accept_ratio = F` | `DSE_ACCEPT_RATIO` | `0.25` |
+| `divergence_max` | `lp.simplex.method.dual.pricing.steepest.divergence_max = F` | `DSE_DIVERGENCE_RATIO_MAX` | `∞` (disarmed) |
+| `max_rechoose_per_m` | `lp.simplex.method.dual.pricing.steepest.max_rechoose_per_m = N` | `DSE_MAX_RECHOOSE_PER_M` | `2` (cap = `2·m`) |
+| `sustain_min_rows` | `lp.simplex.method.dual.pricing.steepest.sustain_min_rows = N` | `DSE_SUSTAIN_MIN_ROWS` | `600` |
 
 - **`accept_ratio`** — during CHUZR a cheap (recurrence) edge weight is accepted iff
   `cheap ≥ ratio · exact`; otherwise the row is re-chosen against a freshly computed weight.
@@ -105,9 +105,9 @@ Four knobs override compiled constants. All default to `None`, meaning "use the 
 The whole-vector recompute runs as a blocked `B⁻ᵀ` row-norms kernel (one factor stream per tile)
 instead of `m` separate per-row BTRANs. Both the library and the CLI default this **on**:
 
-- `set_dse_recompute_batched(false)` on the basis object, or `dual_simplex.steepest_edge.recompute_batched = false`, restores
+- `set_dse_recompute_batched(false)` on the basis object, or `lp.simplex.method.dual.pricing.steepest.recompute_batched = false`, restores
   the per-row kernel. <B k="path">path change</B>
-- `dual_simplex.steepest_edge.batch_tile = N` sets the lanes per blocked pass, dispatched over `{4, 8, 16, 32, 64}`; other
+- `lp.simplex.method.dual.pricing.steepest.batch_tile = N` sets the lanes per blocked pass, dispatched over `{4, 8, 16, 32, 64}`; other
   values fall back to the default `32`. The answer is tile-width-invariant.
 - An instance-adaptive route can make this choice per model — see
   [Adaptive routes](/lp/adaptive/).
@@ -131,13 +131,13 @@ constants above exist to tune.
     Sweep the accept threshold on a storm-prone instance:
 
     ```console
-    $ einheit lp csched007.mps --set dual_simplex.steepest_edge.accept_ratio=0.1 --stats | grep dse_
+    $ einheit lp csched007.mps --set lp.simplex.method.dual.pricing.steepest.accept_ratio=0.1 --stats | grep dse_
     ```
 
     Run with unweighted Dantzig pricing, to compare against the default:
 
     ```console
-    $ einheit lp model.mps --set dual_simplex.pricing=dantzig --stats
+    $ einheit lp model.mps --set lp.simplex.method.dual.pricing.use=dantzig --stats
     ```
   </TabItem>
   <TabItem label="Rust">

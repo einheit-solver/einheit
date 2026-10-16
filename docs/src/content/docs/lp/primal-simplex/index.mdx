@@ -37,7 +37,7 @@ primal on an ordinary solve. Reach for it when:
 - A model gives you a naturally feasible starting basis, where the primal's advantage over the dual
   is largest.
 
-Select it with `simplex.driver = "primal"` or `Options.driver = Driver::Primal`.
+Select it with `lp.simplex.method.use = "primal"` or `Options.driver = Driver::Primal`.
 
 ## Approaches in this driver
 
@@ -51,7 +51,7 @@ Select it with `simplex.driver = "primal"` or `Options.driver = Driver::Primal`.
 <Tabs>
   <TabItem label="CLI">
     ```console
-    $ einheit lp afiro.mps --set simplex.driver=primal
+    $ einheit lp afiro.mps --set lp.simplex.method.use=primal
     Running einheit-lp 0.5.0
     Model status: Optimal
     Objective value: -464.753142857143
@@ -60,7 +60,8 @@ Select it with `simplex.driver = "primal"` or `Options.driver = Driver::Primal`.
   </TabItem>
   <TabItem label="Rust">
     ```rust
-    use einheit::lp::{mps::parse_mps, Driver};
+    use einheit::lp::Driver;
+    use einheit::mps::parse_mps;
     use einheit::lp::simplex::{Options, solve};
 
     let lp = parse_mps(&std::fs::read_to_string("afiro.mps").unwrap()).unwrap();

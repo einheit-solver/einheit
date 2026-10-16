@@ -21,10 +21,10 @@ mod common;
 
 use common::{find_in_cache, fixture};
 use einheit_lp::SparseLu;
-use einheit_lp::model::Lp;
-use einheit_lp::mps::parse_mps;
-use einheit_lp::simplex::{ChuzrSweep, EdgeWeightMode, Options, PresolveMode, solve_with};
+use einheit_lp::simplex::{ChuzrSweep, EdgeWeightMode, Options, PresolveMode, solve_with_basis};
 use einheit_lp::solution::{Solution, Status};
+use einheit_model::Lp;
+use einheit_model::mps::parse_mps;
 
 const FIXTURES: &[&str] = &[
     "afiro.mps",
@@ -51,7 +51,7 @@ fn solve_arm(lp: &Lp, lean: bool, extra: impl FnOnce(&mut Options)) -> Solution 
     extra(&mut opts);
     let basis = SparseLu::new(lp.num_rows());
     basis.set_dense_solve_lean(lean);
-    solve_with(lp, &opts, basis)
+    solve_with_basis(lp, &opts, basis)
 }
 
 #[track_caller]
@@ -77,12 +77,12 @@ fn load(name: &str) -> Lp {
 fn the_lean_path_is_on_by_default_and_the_off_path_never_fires_it() {
     let lp = load("25fv47.mps");
     let basis = SparseLu::new(lp.num_rows());
-    let sol = solve_with(&lp, &base(), basis);
+    let sol = solve_with_basis(&lp, &base(), basis);
     assert_eq!(sol.status, Status::Optimal);
     assert!(
         sol.dense_solve_lean_solves > 0,
         "the lean dense FTRAN is the default (Tempo 0.9889, ADR 0099 (the dense FTRAN touches only what carries a value)); \
-         `--set solves.dense_lean=false` is the off switch"
+         `--set lp.simplex.solves.dense_lean=false` is the off switch"
     );
     let off = solve_arm(&lp, false, |_| {});
     assert_eq!(off.status, Status::Optimal);

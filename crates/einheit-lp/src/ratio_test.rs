@@ -107,6 +107,11 @@ pub enum RatioOutcome {
 /// per-iteration `select` from the `&mut` `reset`/`on_pivot` updates. `choose` itself stays `&self`
 /// (read-only on the hot path); the mutation lives in the hooks the driver calls around it.
 pub trait RatioTest {
+    /// The component's name, as [`Solution::composition`](crate::Solution::composition) reports it.
+    fn name(&self) -> &'static str {
+        std::any::type_name::<Self>()
+    }
+
     /// Choose the step length and leaving variable for the entering move described by `view`.
     fn choose(&self, view: &RatioView) -> RatioOutcome;
 

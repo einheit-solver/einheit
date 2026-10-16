@@ -1,0 +1,9 @@
+status     optimal
+objective  29
+dual bound 29
+gap        0
+nodes      10
+pack       tent
+pack       lantern
+pack       rope
+pack       books

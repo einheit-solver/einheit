@@ -28,9 +28,10 @@
 
 use einheit_lp::simplex::PresolveMode;
 use einheit_lp::{
-    BasisStatus, Driver, Lp, LpBuilder, LpReopt, Options, Sense, Status, StopReason, WarmStart,
-    reoptimize, solve,
+    BasisStatus, Driver, Lp, LpReopt, Options, Sense, Status, StopReason, WarmStart, reoptimize,
+    solve,
 };
+use einheit_model::LpBuilder;
 
 fn dual_opts() -> Options {
     Options {

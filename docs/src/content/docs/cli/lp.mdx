@@ -32,7 +32,7 @@ The CLI starts from `Options::default()` and each setting overrides one field, s
 | Option | What it does |
 | --- | --- |
 | `--config PATH` | Read solver settings from a TOML file. |
-| `--set KEY=VALUE` | Change one solver setting, for example `--set presolve.mode=off`. Repeatable. |
+| `--set KEY=VALUE` | Change one solver setting, for example `--set lp.simplex.presolve.mode=off`. Repeatable. |
 | `--max-iters N` | Stop after `N` simplex iterations and report `Iteration limit`. |
 | `--time-limit SECS` | Stop after `SECS` wall seconds and report `Iteration limit`. |
 | `--solution` | Print the optimal primal point on stdout as `sol.NAME=value` lines. |
@@ -55,20 +55,20 @@ lists every setting with its values and default, and each part has a guide:
 
 | Table | What it controls | Guide |
 | --- | --- | --- |
-| `[simplex]` | Which simplex algorithm runs, dualizing, method routing | [Start bases & method routing](/lp/routing/) |
-| `[presolve]` | Whether to presolve, and each reduction rule | [Presolve](/lp/presolve/) |
-| `[scaling]` | Geometric-mean scaling | [Scaling](/lp/scaling/) |
-| `[primal_simplex]` | The primal entering rule, the crash basis, primal pricing | [Primal simplex](/lp/primal-simplex/) |
-| `[dual_simplex]` | The dual leaving-row rule and pivot-row formation | [Dual simplex](/lp/dual-simplex/) |
-| `[dual_simplex.steepest_edge]` | Steepest-edge weights: recomputes, refresh, abandonment | [Steepest-edge pricing](/lp/dual-simplex/dse/) |
-| `[dual_simplex.ratio_test]` | The long-step ratio test, pivot tolerances, crossing absorption, positive edge | [Ratio test](/lp/dual-simplex/ratio-test/) · [Positive edge](/lp/dual-simplex/positive-edge/) |
-| `[dual_simplex.perturbation]` | Cost perturbation against degeneracy | [Cost perturbation](/lp/dual-simplex/perturbation/) |
-| `[dual_simplex.phase1]` | How the dual reaches a dual-feasible basis | [Phase 1](/lp/dual-simplex/phase-1/) |
-| `[dual_simplex.slipstream]`, `[dual_simplex.row_choice]` | The leaving-row choice's data structures | [Dual simplex](/lp/dual-simplex/) |
-| `[factorization]`, `[solves]` | The basis factorization, its update, and the triangular solves | [Factorization](/lp/factorization/) |
-| `[resync]` | When the basic solution is recomputed from scratch | [Limits & tolerances](/lp/limits/) |
-| `[adaptive]` | Instance-adaptive routes | [Adaptive routes](/lp/adaptive/) |
-| `[warm_start]` | How `--dive` re-solves each node | [Dual simplex](/lp/dual-simplex/) |
+| `[lp.simplex]`, `[lp.simplex.method]` | Which simplex method runs, dualizing, method routing | [Start bases & method routing](/lp/routing/) |
+| `[lp.simplex.presolve]` | Whether to presolve, and each reduction rule | [Presolve](/lp/presolve/) |
+| `[lp.simplex.scaling]` | Geometric-mean scaling | [Scaling](/lp/scaling/) |
+| `[lp.simplex.method.primal]`, `[lp.simplex.method.primal.pricing]` | The primal entering rule, the crash basis, primal pricing | [Primal simplex](/lp/primal-simplex/) |
+| `[lp.simplex.method.dual]`, `[lp.simplex.method.dual.pricing]` | The dual leaving-row rule and pivot-row formation | [Dual simplex](/lp/dual-simplex/) |
+| `[lp.simplex.method.dual.pricing.steepest]` | Steepest-edge weights: recomputes, refresh, abandonment | [Steepest-edge pricing](/lp/dual-simplex/dse/) |
+| `[lp.simplex.method.dual.ratio_test]` | The long-step ratio test, pivot tolerances, crossing absorption, positive edge | [Ratio test](/lp/dual-simplex/ratio-test/) · [Positive edge](/lp/dual-simplex/positive-edge/) |
+| `[lp.simplex.method.dual.perturbation]` | Cost perturbation against degeneracy | [Cost perturbation](/lp/dual-simplex/perturbation/) |
+| `[lp.simplex.method.dual.phase1]` | How the dual reaches a dual-feasible basis | [Phase 1](/lp/dual-simplex/phase-1/) |
+| `[lp.simplex.method.dual.slipstream]`, `[lp.simplex.method.dual.row_choice]` | The leaving-row choice's data structures | [Dual simplex](/lp/dual-simplex/) |
+| `[lp.simplex.factorization]`, `[lp.simplex.solves]` | The basis factorization, its update, and the triangular solves | [Factorization](/lp/factorization/) |
+| `[lp.simplex.resync]` | When the basic solution is recomputed from scratch | [Limits & tolerances](/lp/limits/) |
+| `[lp.simplex.adaptive]` | Instance-adaptive routes | [Adaptive routes](/lp/adaptive/) |
+| `[lp.simplex.warm_start]` | How `--dive` re-solves each node | [Dual simplex](/lp/dual-simplex/) |
 
 Most settings exist to compare one solver configuration against another. A switch that is on by
 default can be set to `false`, because that is the only way to run the configuration the default
@@ -76,13 +76,13 @@ replaced.
 
 <Aside type="danger" title="Some combinations are rejected">
 ```console
-$ einheit lp m.mps --set factorization.adj_guard_consumption=true --set factorization.update_column_u=false
-einheit lp: factorization.adj_guard_consumption requires factorization.update_column_u — …
+$ einheit lp m.mps --set lp.simplex.factorization.adj_guard_consumption=true --set lp.simplex.factorization.update_column_u=false
+einheit lp: lp.simplex.factorization.adj_guard_consumption requires lp.simplex.factorization.update_column_u — …
 ```
 A guard that is inert without the mechanism it is tuned for is refused rather than accepted.
 Accepting it would let a benchmark enable the guard alone and measure the default against itself.
-`factorization.u_anchor` without `factorization.update_column_u`, `--dive` with
-`simplex.dualize = "on"`, and `--dive` without `presolve.mode = "off"` and the dual driver are
+`lp.simplex.factorization.u_anchor` without `lp.simplex.factorization.update_column_u`, `--dive` with
+`lp.simplex.dualize = "on"`, and `--dive` without `lp.simplex.presolve.mode = "off"` and the dual driver are
 refused for the same reason.
 </Aside>
 
@@ -91,8 +91,8 @@ refused for the same reason.
 `--config` and `--set` apply left to right, so a later one overrides an earlier one:
 
 ```console
-$ einheit lp m.mps --set scaling.enabled=false --set scaling.enabled=true   # scaling on
-$ einheit lp m.mps --config tuned.toml --set presolve.mode=off              # the file, then presolve off
+$ einheit lp m.mps --set lp.simplex.scaling.enabled=false --set lp.simplex.scaling.enabled=true   # scaling on
+$ einheit lp m.mps --config tuned.toml --set lp.simplex.presolve.mode=off              # the file, then presolve off
 ```
 
 ## Recipes
@@ -106,16 +106,16 @@ $ einheit lp model.mps --solution-file model.sol
 $ einheit lp model.mps --solution-file model.json
 
 # Raw model, no presolve, no scaling — what a correctness comparison wants.
-$ einheit lp model.mps --set presolve.mode=off --set scaling.enabled=false --fingerprint
+$ einheit lp model.mps --set lp.simplex.presolve.mode=off --set lp.simplex.scaling.enabled=false --fingerprint
 
 # The primal cross-check: a second implementation that must agree on the answer.
-$ einheit lp model.mps --set simplex.driver=primal --set primal_simplex.pricer=devex
+$ einheit lp model.mps --set lp.simplex.method.use=primal --set lp.simplex.method.primal.pricing.use=devex
 
 # The dual simplex without steepest edge or the long-step ratio test.
-$ einheit lp model.mps --set dual_simplex.pricing=dantzig --set dual_simplex.ratio_test.bound_flip=false
+$ einheit lp model.mps --set lp.simplex.method.dual.pricing.use=dantzig --set lp.simplex.method.dual.ratio_test.bound_flip=false
 
 # A saved configuration, printed from the settings it should hold.
-$ einheit config --set presolve.mode=off --set dual_simplex.pricing=devex > devex.toml
+$ einheit config --set lp.simplex.presolve.mode=off --set lp.simplex.method.dual.pricing.use=devex > devex.toml
 $ einheit lp model.mps --config devex.toml
 
 # Bounded: fail fast instead of grinding.

@@ -2,8 +2,10 @@
 //! search, never the answer. With one racer the fleet table and the racer table walk the same
 //! tree bit for bit; with several, every repeated run proves the single racer's optimum.
 
-use einheit_lp::{Lp, LpBuilder, Sense, VarType};
-use einheit_mip::{Brancher, MipOptions, MipStatus, Pseudocost, Reliability, solve_mip_with};
+use einheit_lp::{Lp, Sense, VarType};
+use einheit_mip as mip;
+
+use einheit_model::LpBuilder;
 
 /// A 6-var general-integer model that needs a real tree: min −(5a+4b+3c+7d+2e+6f) s.t. two
 /// overlapping capacity rows, vars in [0, 3].
@@ -51,16 +53,21 @@ fn multi_knapsack() -> Lp {
     lp
 }
 
-fn opts(racers: usize) -> MipOptions {
-    MipOptions {
+/// einheit's own rule `name` with its statistics table `table` (`racer` or `fleet`).
+fn rule(name: &str, table: &str) -> mip::BranchingRule {
+    mip::BranchingRule::builtin(name, &[("table", table)]).unwrap()
+}
+
+fn opts(racers: usize) -> mip::Options {
+    mip::Options {
         racers,
-        ..MipOptions::default()
+        ..mip::Options::default()
     }
 }
 
 /// Nodes, iterations, child LPs and the objective's bits of one solve.
-fn trace(lp: &Lp, racers: usize, rule: impl Brancher) -> (u64, u64, u64, u64, MipStatus) {
-    let s = solve_mip_with(lp, &opts(racers), rule);
+fn trace(lp: &Lp, racers: usize, rule: mip::BranchingRule) -> (u64, u64, u64, u64, mip::Status) {
+    let s = mip::solve(lp, &opts(racers).with_brancher(rule));
     (
         s.nodes,
         s.lp_iters,
@@ -75,12 +82,12 @@ fn one_racer_walks_the_same_tree_on_either_table() {
     // One racer: one writer, the same arithmetic in the same order.
     for lp in [deeper(), multi_knapsack()] {
         assert_eq!(
-            trace(&lp, 1, Pseudocost::default()),
-            trace(&lp, 1, Pseudocost::fleet())
+            trace(&lp, 1, rule("pseudocost", "racer")),
+            trace(&lp, 1, rule("pseudocost", "fleet"))
         );
         assert_eq!(
-            trace(&lp, 1, Reliability::default()),
-            trace(&lp, 1, Reliability::fleet())
+            trace(&lp, 1, rule("reliability", "racer")),
+            trace(&lp, 1, rule("reliability", "fleet"))
         );
     }
 }
@@ -88,14 +95,33 @@ fn one_racer_walks_the_same_tree_on_either_table() {
 #[test]
 fn every_raced_run_on_a_fleet_table_proves_the_optimum() {
     for lp in [deeper(), multi_knapsack()] {
-        let optimum = solve_mip_with(&lp, &opts(1), Pseudocost::default()).objective;
+        let optimum = mip::solve(
+            &lp,
+            &opts(1).with_brancher(
+                mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap(),
+            ),
+        )
+        .objective;
         for racers in [2, 4, 8] {
             for run in 0..3 {
                 for sol in [
-                    solve_mip_with(&lp, &opts(racers), Pseudocost::fleet()),
-                    solve_mip_with(&lp, &opts(racers), Reliability::fleet()),
+                    mip::solve(
+                        &lp,
+                        &opts(racers)
+                            .with_brancher(mip::BranchingRule::builtin("pseudocost", &[]).unwrap()),
+                    ),
+                    mip::solve(
+                        &lp,
+                        &opts(racers).with_brancher(
+                            mip::BranchingRule::builtin("reliability", &[]).unwrap(),
+                        ),
+                    ),
                 ] {
-                    assert_eq!(sol.status, MipStatus::Optimal, "{racers} racers, run {run}");
+                    assert_eq!(
+                        sol.status,
+                        mip::Status::Optimal,
+                        "{racers} racers, run {run}"
+                    );
                     assert!(
                         (sol.objective - optimum).abs() < 1e-9,
                         "{racers} racers, run {run}: {} against {optimum}",

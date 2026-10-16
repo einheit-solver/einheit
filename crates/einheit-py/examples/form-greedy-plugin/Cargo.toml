@@ -1,0 +1,17 @@
+# An example einheit_form plugin in Rust: a greedy knapsack oracle. `cargo einheit install --path .`
+# installs it into the user plugin folder, where einheit.form finds it and a model names its oracle
+# by string (`Algorithm("greedy.knapsack")`). Its own workspace, so it builds on its own.
+[package]
+name = "einheit-form-example-greedy"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+einheit-form-sdk = { path = "../../../einheit-form-sdk" }
+einheit-plugin-sdk = { path = "../../../einheit-plugin-sdk" }
+
+[workspace]

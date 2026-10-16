@@ -4,7 +4,7 @@
 //! binkar10_1\'s root (aggressive reduction 19.5% < the 0.20 gate → REVERT) measured 201 passes /
 //! 98.7 ms to drain 200 substitutions the aggressive arm\'s multi-sub took in 2 passes
 //! (`2026-07-22-node-phase-map (Increment 1: the node-leg phase map over the sampled depth ladder (root/mid/deep x five instances, iter-profile + stats + presolve-profile). Three loss classes named: (1) a PRESOLVE FIXPOINT DRIP — binkar10_1 root runs 201 presolve passes, 98.7ms (depeq rebuild 48.6ms + propagate 18.4 + dominated 15.9 + forcing 15.2) to remove 200 rows, 4-6x the entire solve; (2) the whole solve is the phase-1 arc (dual_loop.iters=1 everywhere) - cold-start dual-feasibility work of 440-1100 pivots/node; (3) per-iter costs carry heavy-tier defaults: eta chains run ~115 updates between rebuilds at m~600-1000 (rebuilds cost only 80-300us here), ftupd 3.3-4.3us + resync tail 2.6-3.5us per pivot.)`). The lever ([`DefaultPresolve::revert_multi_sub`] /
-//! `presolve.revert_sub = "multi" | "single"`) lets the revert arm inherit the shipped
+//! `lp.simplex.presolve.revert_sub = "multi" | "single"`) lets the revert arm inherit the shipped
 //! multi-substitution + drain-cursor machinery (strict carry fill rules unchanged) — the/
 //! same-fixpoint-family argument, so a same-optimum (order-may-differ) change, gated two-arm:
 //!
@@ -16,12 +16,12 @@
 //! * **Default pinning** — the no-flag `shipped()` config equals the single arm bit-for-bit (the
 //!   pre-carry) until a deliberate flip changes it.
 
-use einheit_lp::model::{Lp, Sense, VarType};
-use einheit_lp::mps::parse_mps;
 use einheit_lp::presolve::{DefaultPresolve, ImpliedLayer, PresolveStatus, Presolver};
 use einheit_lp::simplex::{Options, PresolveMode};
 use einheit_lp::solution::Status;
 use einheit_lp::{Devex, SparseLu, simplex};
+use einheit_model::mps::parse_mps;
+use einheit_model::{Lp, Sense, VarType};
 
 mod common;
 use common::fixture;
@@ -194,9 +194,9 @@ fn revert_arms_reach_the_same_optimum_on_the_roster() {
 }
 
 /// **Default pinning** — since the flip the shipped `revert_multi_sub` field is TRUE, so
-/// whenever a gate is set (ADR 0057 (The aggregator keep-gate retires; the Admit half was reverted same-day) removed it from `shipped()`; `presolve.agg_gate` sets it)
+/// whenever a gate is set (ADR 0057 (The aggregator keep-gate retires; the Admit half was reverted same-day) removed it from `shipped()`; `lp.simplex.presolve.agg_gate` sets it)
 /// the no-extra-flag config IS the multi-substitution revert arm, bit-for-bit;
-/// `presolve.revert_sub = "single"` remains the reachable A arm of history (the default-flip
+/// `lp.simplex.presolve.revert_sub = "single"` remains the reachable A arm of history (the default-flip
 /// drift trap's escape hatch).
 #[test]
 fn shipped_default_is_the_multi_sub_revert_arm() {

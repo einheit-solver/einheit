@@ -470,7 +470,7 @@ impl SparseLu {
     /// carry a `DSE_MIN_WEIGHT` floor and are recompute-to-exact. Gated same-optimum + Sprint ABBA,
     /// not the fingerprint. Writes the **raw** `‖ρ‖²` (the caller applies `DSE_MIN_WEIGHT`).
     pub(super) fn btran_row_norms_batched(&self, norms: &mut [f64]) {
-        // Dispatch to the const-generic kernel on the runtime tile width (`dual_simplex.steepest_edge.batch_tile`,
+        // Dispatch to the const-generic kernel on the runtime tile width (`lp.simplex.method.dual.pricing.steepest.batch_tile`,
         // default [`DSE_BATCH_LANES`]) — the const-generic `B` keeps the inner lane loops on
         // fixed-size stack arrays that the compiler vectorizes. The branch fires once per recompute
         // (rare), so it is off the pivot hot path.

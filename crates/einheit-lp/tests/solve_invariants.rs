@@ -22,9 +22,9 @@
 mod common;
 
 use common::{OPT_TOL, assert_close, assert_feasible_and_consistent};
-use einheit_lp::model::{Lp, Sense};
 use einheit_lp::simplex::{Options, solve};
 use einheit_lp::solution::Status;
+use einheit_model::{Lp, Sense};
 
 /// Tiny deterministic LCG — reproducible instance generation, no extern crate.
 struct Rng(u64);

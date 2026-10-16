@@ -94,7 +94,8 @@ fn raw(args: &[&str]) -> (bool, String) {
 /// 2. **an invalid value is rejected** — the flag is really parsed, not silently swallowed into the
 ///    instance path (which is how a *renamed* flag would fail: quietly, as a "cannot read" much
 ///    later, or worse, not at all);
-/// 3. **the no-flag default is `reliability`** — the carry (ADR 0141). This is the re-default
+/// 3. **the no-flag default is `reliability`** — the carry (ADR 0141, reliability
+///    branching is the default). This is the re-default
 ///    guard: the ABBA's A arm is the default, so a silent flip to another rule would compare that
 ///    rule against itself and report a beautiful 1.00×.
 #[test]
@@ -490,7 +491,8 @@ fn cut_aggregation_rules_flag_reaches_the_options_and_is_reported() {
 }
 
 /// `--presolve on` runs the search on the presolved model and reports it; `off` searches the
-/// original; `default`, and no flag, are `on` (ADR 0142); anything else is refused. The optimum
+/// original; `default`, and no flag, are `on` (ADR 0142, presolve runs by default
+/// with fix-and-propagate backtracking); anything else is refused. The optimum
 /// and the name-keyed point do not change.
 #[test]
 fn presolve_flag_reaches_the_search_and_reports_it() {
@@ -507,7 +509,8 @@ fn presolve_flag_reaches_the_search_and_reports_it() {
     assert_eq!(off["stats.presolve"], "off");
     assert!(!off.contains_key("stats.presolve_rows"));
     assert_eq!(off["objective"], on["objective"]);
-    // The default is on (ADR 0142): `default` and no flag both search the presolved model.
+    // The default is on (ADR 0142, presolve runs by default with fix-and-propagate
+    // backtracking): `default` and no flag both search the presolved model.
     for args in [
         &["--presolve", "default", "--racers", "1", "--stats"][..],
         &["--racers", "1", "--stats"][..],
@@ -550,4 +553,85 @@ fn memory_limit_flag_rejects_a_non_count() {
         assert!(!ok, "--memory-limit {bad} must be rejected: {out}");
         assert!(out.contains("--memory-limit"), "{out}");
     }
+}
+
+/// The settings tree selects the search's components by name, and refuses before the model is
+/// read: an unknown name, an unknown setting, and a setting of a component its slot does not
+/// select. The model path here does not exist, so a refusal that came after reading would say so.
+#[test]
+fn the_settings_tree_refuses_before_the_model_is_read() {
+    let missing = std::env::temp_dir().join("einheit-mip-no-such-model.mps");
+    let refuse = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_einheit-mip"))
+            .arg(&missing)
+            .args(args)
+            .output()
+            .expect("binary runs");
+        assert!(!out.status.success(), "{args:?} was accepted");
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(
+            !err.contains("cannot read"),
+            "{args:?} read the model first: {err}"
+        );
+        err
+    };
+    let err = refuse(&["--set", "mip.branching.use=strong"]);
+    assert!(
+        err.contains("`mip.branching.use`") && err.contains("reliability"),
+        "{err}"
+    );
+    let err = refuse(&["--set", "mip.lazy.use=acme.subtours"]);
+    assert!(err.contains("`mip.lazy.use`"), "{err}");
+    let err = refuse(&["--set", "mip.cuts.separators.use=gmi,nope"]);
+    assert!(err.contains("`mip.cuts.separators.use`"), "{err}");
+    let err = refuse(&["--set", "mip.branching.reliability.nope=1"]);
+    assert!(err.contains("nope"), "{err}");
+    let err = refuse(&["--set", "mip.branching.pseudocost.table=racer"]);
+    assert!(err.contains("does not select"), "{err}");
+    let err = refuse(&["--set", "mip.nodes.use=x"]);
+    assert!(err.contains("unknown setting"), "{err}");
+    let err = refuse(&["--plugin", "/no/such/plugin.dylib"]);
+    assert!(err.contains("could not be loaded"), "{err}");
+}
+
+/// The tree and the flags reach the same search: `mip.branching.use` is `--brancher`, a set
+/// separator list decides the separators, and a file sets what `--set` does.
+#[test]
+fn the_settings_tree_selects_what_the_flags_select() {
+    let by_flag = run(&["--brancher", "pseudocost", "--racers", "1", "--stats"]);
+    let by_tree = run(&[
+        "--set",
+        "mip.branching.use=pseudocost",
+        "--racers",
+        "1",
+        "--stats",
+    ]);
+    assert_eq!(by_flag["stats.nodes"], by_tree["stats.nodes"]);
+    assert_eq!(by_flag["fp.obj_bits"], by_tree["fp.obj_bits"]);
+    assert_eq!(by_tree["stats.sb_probes"], "0");
+    let racer = run(&[
+        "--set",
+        "mip.branching.use=pseudocost",
+        "--set",
+        "mip.branching.pseudocost.table=racer",
+        "--stats",
+    ]);
+    assert_eq!(racer["stats.pseudocost_table"], "racer");
+
+    let dir = std::env::temp_dir().join(format!("einheit-mip-config-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("mip.toml");
+    std::fs::write(
+        &file,
+        "[mip.branching]\nuse = \"pseudocost\"\n[mip.branching.pseudocost]\ntable = \"racer\"\n",
+    )
+    .unwrap();
+    let from_file = run(&["--config", file.to_str().unwrap(), "--stats"]);
+    assert_eq!(from_file["stats.pseudocost_table"], "racer");
+    assert_eq!(from_file["stats.sb_probes"], "0");
+    std::fs::remove_dir_all(&dir).ok();
+
+    // No separator at all: the root cut loop finds nothing to add.
+    let none = run(&["--set", "mip.cuts.separators.use=", "--stats"]);
+    assert_eq!(none["stats.root_cuts"], "0");
 }

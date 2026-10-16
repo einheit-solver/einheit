@@ -1,22 +1,22 @@
 //! **The warm path runs the carry's ratio test** — the dual warm start (`reoptimize`) resolves
-//! the same `DualRatioTest` monomorphization a cold `solve` does under the same `Options`.
+//! the same dual ratio test a cold `solve` does under the same `Options`.
 //!
 //! ADR 0039 (fixed nonbasics are refused dual ratio-test candidacy (the movability screen))
-//! promoted the movability screen into the carry: `Options::default()` erases the dual ratio
-//! seat to `DualBfrtScreenedRatio`. The cold erase boundary and the warm one are two match
-//! tables over the same runtime selectors, and nothing in the type system forces them to agree —
-//! the warm table once matched on `bound_flip` alone and every BFRT arm named the unscreened
-//! `DualBfrtRatio`, so every branch-and-bound child solve ran the pre-promotion ratio test while
-//! the root ran the carry's. This gate pins the two tables to one resolution.
+//! promoted the movability screen into the carry: `Options::default()` resolves the dual ratio
+//! seat to `DualBfrtScreenedRatio`. The warm entry once resolved the seat through its own table,
+//! which matched on `bound_flip` alone and named the unscreened `DualBfrtRatio`, so every
+//! branch-and-bound child solve ran the pre-promotion ratio test while the root ran the carry's.
+//! Both entries now resolve through one function; this gate pins that they agree.
 //!
-//! Both arms read `Solution::composition`, which is the executed monomorphization's type name
-//! (not a table describing it), so the assertion is on what actually ran.
+//! Both arms read `Solution::composition`, which names the components that executed (not a table
+//! describing them), so the assertion is on what actually ran.
 //!
 //! The mechanism is pinned on an inline LP rather than a fetched instance: identity is decided
-//! at the erase boundary before the first pivot, so any model that reaches the dual driver
+//! when the solve resolves its components, before the first pivot, so any model that reaches the dual driver
 //! exercises it.
 
-use einheit_lp::{Lp, LpBuilder, Options, Sense, Status, WarmStart, reoptimize, solve};
+use einheit_lp::{Lp, Options, Sense, Status, WarmStart, reoptimize, solve};
+use einheit_model::LpBuilder;
 
 /// max 5x + 4y  s.t.  6x + 4y <= 24,  x + 2y <= 6,  x, y in [0, 10] — LP optimum (3, 1.5),
 /// so `y` is fractional and the floor child `y <= 1` is a genuine warm re-solve.
@@ -33,7 +33,7 @@ fn branching_lp() -> Lp {
 /// Solve the root cold, warm-start the `y <= 1` child from its basis, and return the two
 /// executed compositions `(cold, warm)` — the cold arm re-solved on the child's bounds so the two
 /// solves are of the same model.
-fn cold_and_warm_compositions(opts: &Options) -> (&'static str, &'static str) {
+fn cold_and_warm_compositions(opts: &Options) -> (String, String) {
     let lp = branching_lp();
     let root = solve(&lp, opts);
     assert_eq!(root.status, Status::Optimal);
@@ -81,12 +81,12 @@ fn warm_start_runs_the_carry_ratio_test_under_default_options() {
     );
     assert_eq!(
         warm, cold,
-        "the warm and cold erase boundaries resolved different compositions"
+        "the warm and cold entries resolved different compositions"
     );
 }
 
-/// **The non-vacuity arm.** Switching the screen off (`dual_simplex.ratio_test.movability_screen = "off"`) must still
-/// steer the warm path to the unscreened `DualBfrtRatio` — and the two boundaries must still
+/// **The non-vacuity arm.** Switching the screen off (`lp.simplex.method.dual.ratio_test.movability_screen = "off"`) must still
+/// steer the warm path to the unscreened `DualBfrtRatio` — and the two entries must still
 /// agree — so the pin above can only be green because the selector really is read on the warm
 /// path, not because the reporter returns a constant.
 #[test]

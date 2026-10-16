@@ -1,0 +1,114 @@
+---
+title: einheit mip
+description: The MIP subcommand — choosing the solver, the preview notice, the command-line options, and recipes. A preview.
+sidebar:
+  order: 3
+---
+
+import { Code } from '@astrojs/starlight/components';
+import knapsack from '../../../../../crates/einheit/examples/knapsack.lp?raw';
+import plain from './_output/knapsack.cli.txt?raw';
+
+:::caution[Preview]
+`einheit mip`, its options and its output are part of the MILP preview and may change in any
+release.
+:::
+
+Parse an MPS or CPLEX LP file and solve it by branch and bound with the
+[MILP solver](/milp/).
+
+```console
+$ einheit mip [OPTIONS] <INSTANCE>
+```
+
+`einheit mip --help` prints the usage line, which names every option. The
+[option reference](/cli/reference/#mip-command-line-options) lists them with their defaults. The
+search's components are selected in the [`mip.*` settings](/cli/config/#mip-settings), set in a
+TOML file with `--config` or one at a time with `--set`.
+
+## Choose the solver
+
+| Command | What it solves |
+| --- | --- |
+| `einheit model.mps` | A model with integer or binary columns by branch and bound; any other model as a linear program. |
+| `einheit mip model.mps` | Any model by branch and bound. |
+| `einheit lp model.mps` | Any model as a linear program. On an integer model this is the continuous **relaxation**: integrality is dropped. |
+
+`einheit` reads the model first and checks its integrality markers; see
+[Auto-detection](/cli/#auto-detection). MPS and CPLEX LP files are both read; see
+[MPS](/formats/mps/#integrality) and [CPLEX LP](/formats/lp/#integrality) for the markers.
+`einheit model.mps` accepts the options on this page when the model has integer columns.
+
+## A first solve
+
+This model is a 0-1 knapsack with six items:
+
+<Code code={knapsack} lang="text" title="knapsack.lp" />
+
+<Code code={`$ einheit knapsack.lp\n${plain}`} lang="console" />
+
+The first line goes to stderr; the other lines are stdout. Every output line, the solution, the
+`stats.*` keys and the progress log are described in [Output & statistics](/cli/output/#mip-output).
+
+## The preview notice
+
+Before every MIP solve, `einheit` prints one line on stderr:
+
+```text
+einheit: MILP is a preview — interfaces and defaults may change.
+```
+
+The line never appears on stdout, so it does not affect scripts that read the result. To turn it
+off, set `mip.preview_notice` to `false`:
+
+```console
+$ einheit mip model.mps --set mip.preview_notice=false
+```
+
+or in a settings file passed with `--config`:
+
+```toml
+[mip]
+preview_notice = false
+```
+
+## Command-line options
+
+`einheit mip --help` prints the usage line, which names every option. The
+[option reference](/cli/reference/#mip-command-line-options) lists each option with its default,
+grouped by the part of the search it governs, and links to the page that describes each technique.
+It is generated from the option table the parser reads, so it lists exactly the options the
+binary accepts.
+
+An option that takes `on|off` needs the value. `--root-cuts` is the one exception: without a value
+it means `on`.
+
+The [settings](/cli/config/#mip-settings) select the branching rule, the heuristics, the cut
+separators and any lazy-constraint checks. They are applied after the other options, and a setting
+overrides the option that switches the same component. Plugins are described in
+[MIP plugins](/plugins/mip/).
+
+## Errors
+
+`einheit` exits with status `0` whenever the solve ran, whatever the result. It exits with `1`,
+and a message on stderr, when the file cannot be read or an option or setting is refused. Options
+and settings are checked before the model is read.
+
+## Recipes
+
+```console
+# A time limit and a 1 % gap: stops at whichever comes first.
+$ einheit mip model.mps --time-limit 60 --mip-gap 0.01
+
+# A deterministic search: the same node count and point on every run.
+$ einheit mip model.mps --racers 1
+
+# The statistics and the best point, without the preview notice.
+$ einheit mip model.mps --stats --solution --set mip.preview_notice=false
+
+# Turn on the techniques that are off by default.
+$ einheit mip model.mps --clique-cuts on --zero-half-cuts on --sub-mip on --heur-fp
+
+# Pseudocost branching with one table per racer.
+$ einheit mip model.mps --set mip.branching.use=pseudocost --set mip.branching.pseudocost.table=racer
+```

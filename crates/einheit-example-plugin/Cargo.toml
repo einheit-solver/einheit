@@ -5,14 +5,21 @@ edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 license.workspace = true
-description = "An example Einheit plugin: an LP backend, an observer and a controller with a setting."
+description = "An example Einheit plugin: an LP backend, a dual pricer, an observer, a controller with a setting, and a MILP brancher, primal heuristic and cut separator."
 readme = "README.md"
 # A template to copy, not a crate to depend on.
 publish = false
 
+[lib]
+# `cdylib` is the plugin library einheit loads; `rlib` lets the tests name the crate.
+crate-type = ["cdylib", "rlib"]
+
 [dependencies]
-# `unstable-seats` for the seat this plugin registers.
-einheit = { workspace = true, features = ["unstable-seats"] }
+# The model type and the simplex the `dantzig` backend solves with.
+einheit.workspace = true
+# The MILP kinds: the brancher, the heuristic and the separator.
+einheit-mip-sdk.workspace = true
+einheit-plugin-sdk.workspace = true
 
 [lints]
 workspace = true

@@ -1,10 +1,12 @@
-//! Symmetry handling (`MipOptions::symmetry`): on models whose columns come in interchangeable
+//! Symmetry handling (`mip::Options::symmetry`): on models whose columns come in interchangeable
 //! blocks, the search finds the symmetry, adds its Schreier–Sims cuts, and proves the same optimum
 //! as without them, at one racer and several; the point it returns is feasible for the model as
 //! given.
 
-use einheit_lp::{Lp, LpBuilder, VarType};
-use einheit_mip::{MipOptions, MipStatus, incumbent, solve_mip};
+use einheit_lp::{Lp, VarType};
+use einheit_mip as mip;
+use einheit_mip::incumbent;
+use einheit_model::LpBuilder;
 
 /// Bin packing: items of `sizes` into `bins` identical bins of `cap`, `x[i][b]` item `i` in bin
 /// `b`, `y[b]` bin `b` used, minimise the bins used.
@@ -67,20 +69,26 @@ fn five_cycle(colours: usize) -> Lp {
     lp
 }
 
-fn opts(racers: usize, symmetry: bool) -> MipOptions {
-    MipOptions {
+fn opts(racers: usize, symmetry: bool) -> mip::Options {
+    mip::Options {
         racers,
         symmetry,
-        ..MipOptions::default()
+        ..mip::Options::default()
     }
 }
 
 fn check(lp: &Lp, optimum: f64) {
     for racers in [1, 3] {
-        let off = solve_mip(lp, &opts(racers, false));
-        let on = solve_mip(lp, &opts(racers, true));
+        let off = mip::solve(
+            lp,
+            &opts(racers, false).with_brancher(mip::BranchingRule::most_fractional()),
+        );
+        let on = mip::solve(
+            lp,
+            &opts(racers, true).with_brancher(mip::BranchingRule::most_fractional()),
+        );
         for (arm, sol) in [("off", &off), ("on", &on)] {
-            assert_eq!(sol.status, MipStatus::Optimal, "{arm}, {racers} racers");
+            assert_eq!(sol.status, mip::Status::Optimal, "{arm}, {racers} racers");
             assert!(
                 (sol.objective - optimum).abs() < 1e-9,
                 "{arm}, {racers} racers: {}",
@@ -116,12 +124,13 @@ fn colouring_keeps_its_optimum() {
 fn the_fixings_move_the_root_bound() {
     let lp = five_cycle(4);
     let root = |symmetry: bool| {
-        let sol = solve_mip(
+        let sol = mip::solve(
             &lp,
-            &MipOptions {
+            &mip::Options {
                 node_limit: Some(1),
                 ..opts(1, symmetry)
-            },
+            }
+            .with_brancher(mip::BranchingRule::most_fractional()),
         );
         sol.root_lp_bound
     };
@@ -144,8 +153,11 @@ fn distinct_bins_find_no_symmetry() {
             lp.val[e] = -cap;
         }
     }
-    let sol = solve_mip(&lp, &opts(1, true));
-    assert_eq!(sol.status, MipStatus::Optimal);
+    let sol = mip::solve(
+        &lp,
+        &opts(1, true).with_brancher(mip::BranchingRule::most_fractional()),
+    );
+    assert_eq!(sol.status, mip::Status::Optimal);
     assert_eq!(sol.symmetry.generators, 0, "{:?}", sol.symmetry);
     assert_eq!(sol.symmetry.cuts, 0);
 }

@@ -13,7 +13,8 @@
 //!    nonbasic structurals.
 
 use einheit_lp::simplex::PresolveMode;
-use einheit_lp::{BasisStatus, Driver, LpBuilder, Options, Status, solve};
+use einheit_lp::{BasisStatus, Driver, Options, Status, solve};
+use einheit_model::LpBuilder;
 
 const INF: f64 = f64::INFINITY;
 

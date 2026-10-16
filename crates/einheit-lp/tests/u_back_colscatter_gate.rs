@@ -11,10 +11,10 @@ mod common;
 
 use common::{FeasBand, assert_lever_fired, assert_same_optimum, fixture};
 use einheit_lp::basis::{Basis, BasisColumns, SparseLu};
-use einheit_lp::model::Lp;
-use einheit_lp::mps::parse_mps;
 use einheit_lp::simplex::{Options, PresolveMode, solve};
 use einheit_lp::solution::Solution;
+use einheit_model::Lp;
+use einheit_model::mps::parse_mps;
 
 /// Solve with the colscatter lever on/off (presolve off so the roster models are solved as-is).
 fn solve_arm(lp: &Lp, colscatter: bool) -> Solution {

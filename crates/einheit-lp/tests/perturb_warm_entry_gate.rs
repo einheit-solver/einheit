@@ -17,9 +17,8 @@
 //!   solve does not reach the warm entry point, so both counters are `0` with the arm armed or not.
 
 use einheit_lp::simplex::PresolveMode;
-use einheit_lp::{
-    Driver, Lp, LpBuilder, Options, Sense, Solution, Status, WarmStart, reoptimize, solve,
-};
+use einheit_lp::{Driver, Lp, Options, Sense, Solution, Status, WarmStart, reoptimize, solve};
+use einheit_model::LpBuilder;
 
 /// The dual carry with presolve pinned off (the warm entry never presolves anyway) and the
 /// perturbation itself pinned ON, so the arm under test is the *timing* gate and not whether the

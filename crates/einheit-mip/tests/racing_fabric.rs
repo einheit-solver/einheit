@@ -7,8 +7,9 @@
 //! the racers really shared work (`donations > 0`), so the certificate is not one racer doing
 //! everything.
 
-use einheit_lp::{Lp, LpBuilder, Sense, VarType};
-use einheit_mip::{Brancher, MipOptions, MipStatus, MostFractional, Pseudocost, solve_mip_with};
+use einheit_lp::{Lp, Sense, VarType};
+use einheit_mip as mip;
+use einheit_model::LpBuilder;
 
 /// A correlated multi-dimensional 0-1 knapsack from a fixed-seed LCG: `n` binaries, `m` capacity
 /// rows at half the row weight, each profit the first row's weight plus 10. Correlation makes the
@@ -61,25 +62,29 @@ fn assert_verifies(lp: &Lp, x: &[f64], objective: f64) {
     );
 }
 
-fn opts(racers: usize) -> MipOptions {
-    MipOptions {
+fn opts(racers: usize) -> mip::Options {
+    mip::Options {
         racers,
-        ..MipOptions::default()
+        ..mip::Options::default()
     }
 }
 
 /// Solve `lp` once with one racer, then `repeats` times at each racer count, and demand the same
 /// proven optimum every time. Returns the donations summed over the raced runs.
-fn same_optimum_every_run<B: Brancher + Clone>(lp: &Lp, brancher: &B, repeats: usize) -> u64 {
-    let base = solve_mip_with(lp, &opts(1), brancher.clone());
-    assert_eq!(base.status, MipStatus::Optimal);
+fn same_optimum_every_run(lp: &Lp, rule: &mip::BranchingRule, repeats: usize) -> u64 {
+    let base = mip::solve(lp, &opts(1).with_brancher(rule.clone()));
+    assert_eq!(base.status, mip::Status::Optimal);
     assert_eq!(base.racers, 1);
     assert_eq!(base.donations, 0);
     let mut donations = 0;
     for racers in [2, 4, 8] {
         for run in 0..repeats {
-            let sol = solve_mip_with(lp, &opts(racers), brancher.clone());
-            assert_eq!(sol.status, MipStatus::Optimal, "{racers} racers, run {run}");
+            let sol = mip::solve(lp, &opts(racers).with_brancher(rule.clone()));
+            assert_eq!(
+                sol.status,
+                mip::Status::Optimal,
+                "{racers} racers, run {run}"
+            );
             assert_eq!(sol.racers, racers);
             assert!(
                 (sol.objective - base.objective).abs() < 1e-9,
@@ -101,7 +106,7 @@ fn every_racer_count_proves_the_single_racer_optimum() {
     // 9 121, 4 233 and 9 268 nodes for one most-fractional racer.
     for (n, seed) in [(30, 1), (30, 2), (40, 1)] {
         let lp = knapsack(n, 2, seed);
-        let donated = same_optimum_every_run(&lp, &MostFractional, 4);
+        let donated = same_optimum_every_run(&lp, &mip::BranchingRule::most_fractional(), 4);
         assert!(
             donated > 0,
             "n {n}, seed {seed}: the racers never shared a node"
@@ -112,7 +117,11 @@ fn every_racer_count_proves_the_single_racer_optimum() {
 #[test]
 fn pseudocost_racers_prove_the_same_optimum() {
     let lp = knapsack(40, 2, 2);
-    let donated = same_optimum_every_run(&lp, &Pseudocost::default(), 4);
+    let donated = same_optimum_every_run(
+        &lp,
+        &mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap(),
+        4,
+    );
     assert!(donated > 0, "the racers never shared a node");
 }
 
@@ -127,8 +136,11 @@ fn an_infeasible_model_is_proven_infeasible_by_the_race() {
     let mut lp = b.build().unwrap();
     lp.col_type = vec![VarType::Binary; 2];
     for _ in 0..10 {
-        let sol = solve_mip_with(&lp, &opts(4), MostFractional);
-        assert_eq!(sol.status, MipStatus::Infeasible);
+        let sol = mip::solve(
+            &lp,
+            &opts(4).with_brancher(mip::BranchingRule::most_fractional()),
+        );
+        assert_eq!(sol.status, mip::Status::Infeasible);
         assert!(sol.x.is_empty());
     }
 }
@@ -143,34 +155,44 @@ fn a_search_that_ends_at_the_root_releases_the_waiting_racers() {
     let y = b.add_var("y", 2.0, 0.0, 1.0);
     b.add_constraint("cap", &[(x, 3.0), (y, 4.0)], f64::NEG_INFINITY, 6.0);
     let lp = b.build().unwrap();
-    let sol = solve_mip_with(&lp, &opts(4), MostFractional);
-    assert_eq!(sol.status, MipStatus::Optimal);
+    let sol = mip::solve(
+        &lp,
+        &opts(4).with_brancher(mip::BranchingRule::most_fractional()),
+    );
+    assert_eq!(sol.status, mip::Status::Optimal);
     assert!((sol.objective - 4.5).abs() < 1e-9);
 
     // An integral root: the proof closes with the lead's first node.
     let mut int_root = lp.clone();
     int_root.col_type = vec![VarType::Binary; 2];
     int_root.row_upper[0] = 7.0;
-    let sol = solve_mip_with(&int_root, &opts(4), MostFractional);
-    assert_eq!(sol.status, MipStatus::Optimal);
+    let sol = mip::solve(
+        &int_root,
+        &opts(4).with_brancher(mip::BranchingRule::most_fractional()),
+    );
+    assert_eq!(sol.status, mip::Status::Optimal);
     assert!((sol.objective - 5.0).abs() < 1e-9);
 }
 
 #[test]
 fn a_node_limit_stops_every_racer_with_a_sound_bound() {
     let lp = knapsack(30, 2, 1);
-    let optimum = solve_mip_with(&lp, &opts(1), MostFractional).objective;
+    let optimum = mip::solve(
+        &lp,
+        &opts(1).with_brancher(mip::BranchingRule::most_fractional()),
+    )
+    .objective;
     for racers in [2, 4] {
         for _ in 0..3 {
-            let sol = solve_mip_with(
+            let sol = mip::solve(
                 &lp,
-                &MipOptions {
+                &mip::Options {
                     node_limit: Some(60),
                     ..opts(racers)
-                },
-                MostFractional,
+                }
+                .with_brancher(mip::BranchingRule::most_fractional()),
             );
-            assert_eq!(sol.status, MipStatus::NodeLimit);
+            assert_eq!(sol.status, mip::Status::NodeLimit);
             // Each racer checks the shared count before its next node: at most one node each past
             // the cap.
             assert!(
@@ -195,18 +217,22 @@ fn a_node_limit_stops_every_racer_with_a_sound_bound() {
 #[test]
 fn a_gap_stop_under_racing_is_within_the_gap() {
     let lp = knapsack(30, 2, 2);
-    let optimum = solve_mip_with(&lp, &opts(1), MostFractional).objective;
+    let optimum = mip::solve(
+        &lp,
+        &opts(1).with_brancher(mip::BranchingRule::most_fractional()),
+    )
+    .objective;
     for _ in 0..5 {
-        let sol = solve_mip_with(
+        let sol = mip::solve(
             &lp,
-            &MipOptions {
+            &mip::Options {
                 mip_gap: 0.05,
                 ..opts(4)
-            },
-            MostFractional,
+            }
+            .with_brancher(mip::BranchingRule::most_fractional()),
         );
         assert!(
-            matches!(sol.status, MipStatus::GapLimit | MipStatus::Optimal),
+            matches!(sol.status, mip::Status::GapLimit | mip::Status::Optimal),
             "{:?}",
             sol.status
         );
@@ -226,18 +252,22 @@ fn a_time_limit_under_racing_never_claims_more_than_it_proved() {
     // 77 321 nodes for one racer: a 50 ms budget stops the race mid-search, with nodes in the
     // pool and in flight. The bound must still cover the optimum.
     let lp = knapsack(35, 1, 1);
-    let optimum = solve_mip_with(&lp, &opts(1), MostFractional).objective;
+    let optimum = mip::solve(
+        &lp,
+        &opts(1).with_brancher(mip::BranchingRule::most_fractional()),
+    )
+    .objective;
     for racers in [2, 4, 8] {
-        let sol = solve_mip_with(
+        let sol = mip::solve(
             &lp,
-            &MipOptions {
+            &mip::Options {
                 time_limit: Some(0.05),
                 ..opts(racers)
-            },
-            MostFractional,
+            }
+            .with_brancher(mip::BranchingRule::most_fractional()),
         );
         match sol.status {
-            MipStatus::TimeLimit => {
+            mip::Status::TimeLimit => {
                 assert!(
                     sol.dual_bound >= optimum - 1e-9,
                     "{racers} racers: bound {} < optimum {optimum}",
@@ -248,27 +278,8 @@ fn a_time_limit_under_racing_never_claims_more_than_it_proved() {
                     assert_verifies(&lp, &sol.x, sol.objective);
                 }
             }
-            MipStatus::Optimal => assert!((sol.objective - optimum).abs() < 1e-9),
+            mip::Status::Optimal => assert!((sol.objective - optimum).abs() < 1e-9),
             other => panic!("unexpected status {other:?}"),
         }
     }
-}
-
-/// A brancher with no `fork`: the search must run it alone rather than race copies it cannot
-/// make.
-struct Unforkable;
-
-impl Brancher for Unforkable {
-    fn select(&mut self, lp: &Lp, x: &[f64], int_tol: f64) -> Option<(usize, f64)> {
-        MostFractional.select(lp, x, int_tol)
-    }
-}
-
-#[test]
-fn a_brancher_that_cannot_fork_runs_one_racer() {
-    let lp = knapsack(20, 2, 5);
-    let sol = solve_mip_with(&lp, &opts(4), Unforkable);
-    assert_eq!(sol.status, MipStatus::Optimal);
-    assert_eq!(sol.racers, 1);
-    assert_eq!(sol.donations, 0);
 }

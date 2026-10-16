@@ -66,13 +66,13 @@ impl Basis for SparseLu {
 
     fn set_dse_recompute_batched_hint(&self, batched: bool) {
         // the instance-adaptive DSE-recompute seam — same Cell the CLI's explicit
-        // `dual_simplex.steepest_edge.recompute_batched` setter writes.
+        // `lp.simplex.method.dual.pricing.steepest.recompute_batched` setter writes.
         self.set_dse_recompute_batched(batched);
     }
 
     fn set_refactor_clock_hint(&self, alpha: Option<f64>) {
         // the instance-adaptive refactorize-clock seam — same Cell the chainable
-        // `refactor_clock` / `refactor_clock_off` builders and the CLI's `factorization.refactor_clock` write.
+        // `refactor_clock` / `refactor_clock_off` builders and the CLI's `lp.simplex.factorization.refactor_clock` write.
         self.set_refactor_clock_alpha(alpha);
     }
 

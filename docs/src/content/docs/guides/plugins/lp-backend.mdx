@@ -1,0 +1,151 @@
+---
+title: Replace the LP solver with your own
+description: Run an LP solve with a solver of your own, such as another library or a specialised algorithm, by wrapping it as an LP backend plugin. What the backend receives, what it must return, and how a run selects it.
+---
+
+import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
+import rust from '../../../../../../crates/einheit-example-plugin/src/backend.rs?raw';
+import c from '../../../../../../crates/einheit-plugin-abi/examples/c-box/box.c?raw';
+import cpp from '../../../../../../crates/einheit-plugin-abi/examples/cpp-box/box.cpp?raw';
+import twoRows from '../../../../../../crates/einheit-plugin-abi/examples/models/two-rows.mps?raw';
+import box from '../../../../../../crates/einheit-plugin-abi/examples/models/box.mps?raw';
+import rustOut from '../../plugins/_output/lp-backend.rust.txt?raw';
+import cOut from '../../plugins/_output/lp-backend.c.txt?raw';
+import cppOut from '../../plugins/_output/lp-backend.cpp.txt?raw';
+
+An **LP backend** solves a whole linear program in place of einheit's built-in simplex. Write one
+to run einheit's command line, Python bindings and model readers on top of another solver: a
+library you already use, a GPU solver, or an algorithm for a special structure in your models.
+
+## Before you start
+
+- **einheit checks the form of a backend's answer, not its correctness.** It refuses a vector of
+  the wrong length, a value that is not finite, and an `optimal` status without an objective and a
+  point. It does not check that an `optimal` point is feasible or optimal. Load only backends you
+  trust.
+- **The backend receives the model as the run read it.** einheit's presolve, scaling and dual form
+  do not run in front of a plugin backend.
+- To change only which row leaves the basis inside einheit's own dual simplex, write a
+  [dual pricer](/plugins/kinds/dual-pricer/) instead. A backend is for a solver that differs in
+  more than that.
+
+## Step 1: Write the backend
+
+A backend implements `LpBackend`. einheit calls its `solve` once per solve, from one thread, with
+three arguments:
+
+| Argument | What it holds |
+| --- | --- |
+| `lp` | The model: minimize or maximize `obj · x + obj_offset` subject to `row_lower <= A x <= row_upper` and `col_lower <= x <= col_upper`. `A` is stored by column (`col_ptr`, `row_idx`, `val`). Infinite bounds are IEEE infinities. The arrays are valid for the call only. |
+| `ctx` | The run's limits, `time_limit()` and `iteration_limit()`, each `None` when the run sets none; `threads()`, the number of threads the backend may use; and `report`, which passes a progress report to the run's observers and controllers. |
+| `out` | The solution sink, where the backend writes its result. |
+
+The Rust example, `dantzig`, wraps einheit's own simplex with a different pricing rule. A backend
+that wraps another solver has the same three parts: convert the model, carry over the limits,
+write the result.
+
+<Tabs syncKey="plugin-language">
+<TabItem label="Rust">
+<Code code={rust} lang="rust" title="crates/einheit-example-plugin/src/backend.rs" />
+
+`einheit::plugin::lp_from_view` copies the model into einheit's own type, and
+`einheit::plugin::write_solution` writes an einheit solution to the sink. A backend around another
+solver converts from `lp`'s arrays to that solver's model, and writes its result with the sink's
+setters below.
+</TabItem>
+<TabItem label="C">
+<Code code={c} lang="c" title="crates/einheit-plugin-abi/examples/c-box/box.c" />
+
+The C example, `box`, solves a model without rows: each column goes to the bound its cost favours.
+It writes its result with the sink's setters directly.
+</TabItem>
+<TabItem label="C++">
+<Code code={cpp} lang="cpp" title="crates/einheit-plugin-abi/examples/cpp-box/box.cpp" />
+
+The C++ example is the same backend as the C one.
+</TabItem>
+</Tabs>
+
+## Step 2: Write the result
+
+The backend writes through the solution sink:
+
+| Setter | What it sets |
+| --- | --- |
+| `set_status` | The status (`optimal`, `infeasible`, `unbounded` or `stopped`) and the stop reason (`concluded`, `iteration_limit`, `time_limit`, `controller`, `numerical` or `other`). Required. |
+| `set_objective` | The objective, in the model's sense, with `obj_offset` included. |
+| `set_x` | The primal point, one value per column. |
+| `set_row_duals` | The row duals, one value per row. |
+| `set_iterations` | The iteration count the run reports. |
+
+An `optimal` result needs a finite objective and a value for every column. A backend that cannot
+solve the model returns an error with a message; the run stops with that message and the item's
+name.
+
+To make observers and controllers work with your backend, call `ctx.report` with a progress report
+at the points your solver can. When `report` returns `Control::Stop`, a controller asked to
+stop: end the solve and set the status `stopped` with the stop reason `controller`.
+
+## Step 3: Register it
+
+Add the backend with `lp_backend`. The second argument names the tables of the built-in simplex's
+settings the backend reads, as they sit under `lp.simplex`: `presolve` for `lp.simplex.presolve.*`,
+or `*` for all. A run that sets a table the backend does not read is refused, so no setting is
+silently ignored. `dantzig` reads none:
+
+```rust
+Plugin::new("einheit-example-plugin", env!("CARGO_PKG_VERSION"))
+    .lp_backend("dantzig", &[], |_| Ok(DantzigSimplex))
+```
+
+Build the plugin with `cargo build --release`.
+
+## Step 4: Solve with it
+
+Select the backend with `lp.use`. The Rust example runs on the first model, the C and C++ examples
+on the second:
+
+<Code code={twoRows} lang="text" title="two-rows.mps" />
+
+<Code code={box} lang="text" title="box.mps" />
+
+<Tabs syncKey="plugin-language">
+<TabItem label="Rust">
+<Code lang="console" code={`$ einheit lp two-rows.mps --solution \\
+    --set plugins.path=target/release/libeinheit_example_plugin.so \\
+    --set lp.use=einheit-example-plugin.dantzig
+${rustOut}`} />
+</TabItem>
+<TabItem label="C">
+<Code lang="console" code={`$ einheit lp box.mps --solution \\
+    --set plugins.path=build/examples/c-box/c-box.so \\
+    --set lp.use=c-box.box --set lp.c-box.box.tie=upper
+${cOut}`} />
+</TabItem>
+<TabItem label="C++">
+<Code lang="console" code={`$ einheit lp box.mps --solution \\
+    --set plugins.path=build/examples/cpp-box/cpp-box.so \\
+    --set lp.use=cpp-box.box --set lp.cpp-box.box.tie=upper
+${cppOut}`} />
+</TabItem>
+</Tabs>
+
+Every result names the backend that produced it and its plugin, on the Solve row of a terminal,
+in `Solution.backend` and `Solution.plugin` in Python, and in `Solved::backend` and
+`Solved::plugin` in Rust. From Python, pass `backend="einheit-example-plugin.dantzig"` to
+`einheit.solve`. From Rust, call `Registry::solve("einheit-example-plugin.dantzig", &lp, &options)`.
+
+## Common problems
+
+| You see | Cause | Fix |
+| --- | --- | --- |
+| The run reports the backend's failure instead of an answer | The result had no status, an unknown status, or `optimal` without a finite objective and a full point. | Set the status, the objective and every column's value. |
+| A run is refused before the model is read | It sets a built-in simplex setting the backend does not read. | Declare the tables the backend reads in `lp_backend`, or drop the setting. |
+| Observers report nothing | The backend never calls `ctx.report`. | Report at the points your solver can, such as each iteration batch or phase end. |
+
+## Related pages
+
+- [LP backend](/plugins/kinds/lp-backend/): the reference for the kind.
+- [Selecting plugins](/plugins/selecting/#settings-a-backend-does-not-read): settings a backend
+  does not read.
+- [The plugin ABI](/plugins/abi/): the C interface every backend implements.

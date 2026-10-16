@@ -92,17 +92,7 @@ thread_local! {
         const { std::cell::RefCell::new((0, 0, 0.0, 0.0, 0)) };
 }
 
-impl<
-    'a,
-    B: Basis,
-    P: Pricing,
-    R: RatioTest,
-    O: SolveOrchestrator,
-    DP: DualPricer,
-    DR: DualRatioTest,
-    H: DualPhase1,
-> Solver<'a, B, P, R, O, DP, DR, H>
-{
+impl<'a> Solver<'a> {
     /// Dual **phase 1**: make the current (cold-root) basis **dual-feasible** before the
     /// [`dual_phase2`](Self::dual_phase2) loop runs, by the **cost-shifting** approach
     /// (`dual-phase-1`, HiGHS / Koberstein — never big-M). Two cheap structural devices, no separate
@@ -403,9 +393,7 @@ impl<
     /// cannot separate it, which is what stalled DSE on degen3, and Devex's weights are a coarser
     /// approximation of the same quantity. Both pre-existing arms read exactly as before.
     fn effective_dual_perturb(&self) -> bool {
-        // Phase 2: the pricer identity is a monomorphized const, not the runtime `edge_weight`
-        // enum — same value, byte-identical decision.
-        self.core.opts.dual.perturb || DP::USES_EDGE_WEIGHTS
+        self.core.opts.dual.perturb || self.dual.caps.edge_weights
     }
 
     /// **Apply the dual cost perturbation** (HiGHS its cost-perturbation step), gated on **not near-optimal**.
@@ -1567,7 +1555,7 @@ impl<
             // The warm child's τ-cost guard tripped on the previous pivot: stop here, on a
             // completed pivot, and let the handle re-enter the node on Devex
             // (`StopReason::TauCostAbort`).
-            if DP::USES_STEEPEST_EDGE && self.dual.reopt_tau_guard_tripped {
+            if self.dual.caps.steepest_edge && self.dual.reopt_tau_guard_tripped {
                 return Status::IterationLimit;
             }
             if self.hit_resource_limit() {
@@ -1673,6 +1661,7 @@ impl<
             #[cfg(any(feature = "ftran-profile", feature = "iter-profile"))]
             let tau_t0 = std::time::Instant::now();
             self.dse_form_tau();
+            self.interface_form_tau();
             #[cfg(any(feature = "ftran-profile", feature = "iter-profile"))]
             {
                 self.dual.tau_ftran_nanos += tau_t0.elapsed().as_nanos() as u64;
@@ -1687,7 +1676,7 @@ impl<
             // **residual** leaving-row motion (the flips have already absorbed part of `infeas`). With
             // BFRT off, or when the flip set is empty (no boxed breakpoints — `degen3`/`25fv47`), this is
             // bit-identical to the standard smallest-ratio test.
-            let entering = if DR::USES_BOUND_FLIP {
+            let entering = if self.dual.caps.bound_flip_ratio {
                 let pick = self.dual_ratio_test_bfrt(leave_at, infeas, &alpha, &self.dual.dual_d);
                 // the relative small-pivot floor: a chosen pivot that is numerically zero
                 // relative to its row is refused and the test re-run with the floor raised
@@ -1737,7 +1726,7 @@ impl<
                 let signed = residual / -self.core.alpha_buf[q];
                 let dir = if signed >= 0.0 { 1.0 } else { -1.0 };
                 (q, dir, signed.abs())
-            } else if DR::USES_BOUND_FLIP {
+            } else if self.dual.caps.bound_flip_ratio {
                 // BFRT enabled but no eligible entering — the dual no-entering signal.
                 match self.dual_handle_no_entering(p, leave_at) {
                     Some(status) => return status,
@@ -1976,9 +1965,12 @@ impl<
             // 5. Edge-weight update. Under Devex that is the reference-framework `max`
             // recurrence plus the staleness test — no refactorize guard, because every input belongs
             // to the pre-pivot basis and was produced by the factor this pivot itself used. The arm is
-            // selected by a monomorphized const plus the abandonment latch, so the Dantzig
-            // build carries neither the call nor the test and an unarmed steepest-edge build carries
-            // only the never-taken flag read.
+            // selected by the pricer's capability plus the abandonment latch, so a Dantzig solve
+            // and an unarmed steepest-edge solve pay only a never-taken flag read.
+            if self.dual.pricer.is_some() {
+                let refactorized = self.core.refactorizes != refac_before;
+                self.interface_update(p, &col, refactorized);
+            }
             if self.devex_pricing_active() {
                 #[cfg(feature = "iter-profile")]
                 let ip_t = std::time::Instant::now();
@@ -2069,14 +2061,16 @@ impl<
                 // The pivot that detects an unaffordable DSE is still a DSE pivot; the framework is
                 // built at the end of it, so the *next* pivot is cleanly a Devex pivot with nothing
                 // half-applied across the boundary. `dse_abandon_armed` is only ever true under
-                // steepest-edge, and the const keeps the call out of the other monomorphizations.
-                if DP::USES_STEEPEST_EDGE && self.dual.dse_abandon_armed && !self.dual.dse_abandoned
+                // steepest-edge, and the capability test keeps the other pricers from reaching it.
+                if self.dual.caps.steepest_edge
+                    && self.dual.dse_abandon_armed
+                    && !self.dual.dse_abandoned
                 {
                     self.dse_abandon_check();
                 }
                 // The warm child's τ-cost guard, asked at the same point for the same reason. It
                 // never switches the pricer here: it trips, and the loop exits at its next top.
-                if DP::USES_STEEPEST_EDGE
+                if self.dual.caps.steepest_edge
                     && self.dual.reopt_tau_guard_armed
                     && !self.dual.reopt_tau_guard_tripped
                 {
@@ -2310,7 +2304,7 @@ impl<
         let mut ray = vec![0.0; self.core.m];
         self.core
             .orchestrator
-            .btran(&self.core.basis_fact, &e, &mut ray);
+            .btran(&*self.core.basis_fact, &e, &mut ray);
         for yi in &mut ray {
             *yi *= sign;
         }
@@ -2437,7 +2431,7 @@ impl<
     /// **.** Whether row `i` is currently cycle-tabooed by the visited-basis detector. `false` off
     /// the dual path (the mask is empty), so CHUZR's skip check is panic-free everywhere.
     #[inline]
-    fn dual_cycle_tabooed(&self, i: usize) -> bool {
+    pub(super) fn dual_cycle_tabooed(&self, i: usize) -> bool {
         self.dual.dual_cycle_taboo.get(i).copied().unwrap_or(false)
     }
 
@@ -2467,6 +2461,11 @@ impl<
     /// [`positive_edge_overrides`](DualSimplex::positive_edge_overrides). `false` whenever positive-edge is
     /// off, in the Bland path, or the compatible preference coincided with the base max.
     pub(super) fn dual_choose_leaving(&mut self) -> Option<(usize, NonbasicAt, f64, bool)> {
+        // A pricer that is not one of the loop's own chooses through its interface; under dual
+        // Bland the loop's lowest-index rule below owns the choice.
+        if self.dual.pricer.is_some() && !self.dual_bland_active() {
+            return self.interface_choose_leaving();
+        }
         // the index-driven arm (HiGHS its maintained candidate set shape) — scan the maintained
         // candidate set instead of all `m` rows. Byte-identical to the sweep: members re-check
         // the sweep's exact predicate on the same floats in ascending order (non-members would
@@ -3475,8 +3474,9 @@ impl<
         // the vector holds reference-framework weights from the switch onward, so validating them
         // against `ρᵀρ` would reject every candidate and rewrite them back into edge norms — undoing
         // the switch one row at a time.
-        let dse =
-            DP::USES_STEEPEST_EDGE && !self.dual.dse_weight.is_empty() && !self.dual.dse_abandoned;
+        let dse = self.dual.caps.steepest_edge
+            && !self.dual.dse_weight.is_empty()
+            && !self.dual.dse_abandoned;
         // /sweep seams resolved ONCE per CHUZR call (None ⇒ compiled const → byte-identical):
         // the accept threshold is hoisted out of the per-candidate loop below so the hot path pays no
         // per-candidate Option branch.
@@ -3539,6 +3539,7 @@ impl<
             #[cfg(feature = "stats")]
             let sparse_btrans_before = self.core.basis_fact.sparse_btran_count();
             let exact = self.core.btran_leaving_row(p);
+            self.dual.pricer_rho_norm2 = exact;
             #[cfg(feature = "iter-profile")]
             self.dual
                 .ip_chuzr_vbtran_nanos
@@ -3811,7 +3812,7 @@ impl<
     ///
     /// O(|pivot-row support|) via `alpha_touched` when the sparse scatter filled it, O(ntot)
     /// after a dense sweep — either way no BTRAN and no per-column dots.
-    /// `dual_simplex.ratio_test.absorb_crossings`: walk the pivot row's support the update just touched and shift
+    /// `lp.simplex.method.dual.ratio_test.absorb_crossings`: walk the pivot row's support the update just touched and shift
     /// every nonbasic whose reduced cost now sits on the wrong side of its bound by at most the
     /// tolerance back to exactly zero — the recorded shift `record_cost_shift` keeps, stripped at
     /// the end with the perturbation. A crossing is what the ratio test's tie window allows a

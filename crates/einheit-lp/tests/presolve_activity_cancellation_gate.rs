@@ -28,11 +28,11 @@
 mod common;
 
 use common::cache_dirs;
-use einheit_lp::model::{Lp, Sense};
-use einheit_lp::mps::parse_mps;
 use einheit_lp::presolve::{DefaultPresolve, PresolveStatus, Presolver};
 use einheit_lp::simplex::{Options, PresolveMode, solve};
 use einheit_lp::solution::Status;
+use einheit_model::mps::parse_mps;
+use einheit_model::{Lp, Sense};
 
 /// `−x1 − x2 − x3 + x4 = 0`, `x1..x3 ∈ [0, big]`, `x4 ∈ [lo4, 16]`, minimize `−x4`.
 fn pilot87_row(big: f64, lo4: f64) -> Lp {

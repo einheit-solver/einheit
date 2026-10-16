@@ -1,5 +1,5 @@
 //! **doubleton fill exemption — correctness gate.** The lever
-//! ([`FillRules::doubleton_uncapped`] / `presolve.doubleton_uncapped`) lets a **doubleton**
+//! ([`FillRules::doubleton_uncapped`] / `lp.simplex.presolve.doubleton_uncapped`) lets a **doubleton**
 //! substitution bypass the matrix-wide net-fill cap — HiGHS rule-9 parity: a doubleton adds at most
 //! one nonzero per touched row by construction, so only the matrix-wide cap ever rejected one, and
 //! on the-gate REVERT path (strict `cap = 0`, where degen3 actually runs) that cap rejects
@@ -15,17 +15,17 @@
 //!   drops. A vacuous fixture (doubleton admitted by the carry anyway) fails loudly the other way —
 //!   the carry arm asserts the doubleton *survives*.
 //! * **Default pinning (ADR 0047 (the doubleton exemption (HiGHS rule 9) is the shipped presolve default))** — `default()` stays strict; `shipped()` carries the exemption and
-//!   `shipped().doubleton_uncapped(false)` (`presolve.doubleton_capped`) is the pre-flip carry;
+//!   `shipped().doubleton_uncapped(false)` (`lp.simplex.presolve.doubleton_capped`) is the pre-flip carry;
 //!   the fixture distinguishes the two, so the ABBA's A arm cannot silently become the lever.
 
-use einheit_lp::model::{Lp, Sense};
 use einheit_lp::presolve::{DefaultPresolve, PresolveStatus, Presolver};
 use einheit_lp::simplex::{Options, PresolveMode, solve};
 use einheit_lp::solution::Status;
+use einheit_model::{Lp, Sense};
 
 mod common;
 use common::fixture;
-use einheit_lp::mps::parse_mps;
+use einheit_model::mps::parse_mps;
 
 const INF: f64 = f64::INFINITY;
 const OPT_TOL: f64 = 1e-6;
@@ -164,7 +164,7 @@ fn exemption_admits_a_strict_rejected_doubleton_and_stays_same_optimum() {
 
 /// **Default pinning (ADR 0047 (the doubleton exemption (HiGHS rule 9) is the shipped presolve default)).** `default()` stays the strict carry (explicit `false` is
 /// byte-identical to it); `shipped()` now carries the exemption — explicit `true` is byte-identical
-/// to `shipped()`, and `shipped().doubleton_uncapped(false)` (the CLI's `presolve.doubleton_capped`)
+/// to `shipped()`, and `shipped().doubleton_uncapped(false)` (the CLI's `lp.simplex.presolve.doubleton_capped`)
 /// is the pre-flip carry, which the fixture distinguishes (the flip's non-vacuity pin).
 #[test]
 fn flag_off_is_the_carry() {

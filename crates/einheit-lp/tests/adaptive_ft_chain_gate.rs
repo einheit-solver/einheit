@@ -19,10 +19,10 @@ mod common;
 use common::{FeasBand, assert_same_optimum, fixture};
 use einheit_lp::adaptive::instance::{FtChainRoute, ModelDims, RefactorClockRoute, ft_chain};
 use einheit_lp::basis::SparseLu;
-use einheit_lp::builder::LpBuilder;
-use einheit_lp::mps::parse_mps;
 use einheit_lp::pricing::Devex;
 use einheit_lp::{Lp, Status, simplex};
+use einheit_model::LpBuilder;
+use einheit_model::mps::parse_mps;
 
 fn diagonal_lp(m: usize) -> Lp {
     let mut b = LpBuilder::new().named("chain-gate-diag");

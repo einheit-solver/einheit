@@ -23,9 +23,8 @@
 //!   on a handle that never saw the parent's solve.
 
 use einheit_lp::simplex::{EdgeWeightMode, PresolveMode, ReoptEdgeWeight};
-use einheit_lp::{
-    Driver, Lp, LpBuilder, LpReopt, Options, Sense, Status, StopReason, WarmStart, solve,
-};
+use einheit_lp::{Driver, Lp, LpReopt, Options, Sense, Status, StopReason, WarmStart, solve};
+use einheit_model::LpBuilder;
 
 /// The inheriting child under the guard, at an explicit settle so the test pins the mechanism
 /// rather than the shipped constant.

@@ -1,0 +1,81 @@
+---
+title: Node LPs
+description: How each node's LP is solved — the dual simplex warm from the parent's basis, on one persistent handle per racer that reuses the parent's factorization. A preview.
+sidebar:
+  order: 2
+---
+
+import B from '../../../../components/B.astro';
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+:::caution[Preview]
+The MILP solver is a preview. Node LPs, their options and their defaults may change in any release.
+:::
+
+Every node LP is solved by the [dual simplex](/lp/dual-simplex/) without presolve, warm from the
+parent's final basis, which the node stores. A child differs from its parent only in its bounds, so
+the parent's basis stays dual feasible and the re-solve is usually a few pivots. A node stored while
+memory was tight has no basis and starts from the root's; see
+[Limits, gap & tolerances](/milp/limits/#memory).
+
+**The node handle.** Each racer solves its node LPs on one persistent LP handle. A child solved right
+after its parent, which is what a dive does, reuses the parent's column store, factorization and
+steepest-edge weights; only the child's bounds change. Any other node, taken from the open nodes or
+handed over by another racer, restores its basis on the handle's column store and refactorizes.
+After a numerical failure the handle is cleared and the node is solved again from scratch. Strong
+branching uses a second handle per racer.
+
+## When it matters
+
+Node LPs are most of a search's time. Reusing the factorization saves a refactorization per node on
+every step of a dive, which is the common case, and keeping the steepest-edge weights saves their
+recomputation. The saving grows with the size of the basis.
+
+## Options
+
+### `node_handle` <B k="carry">true</B> · `--node-handle on|off`
+
+Solve node LPs on the persistent handle. Off, every node LP rebuilds its column store and factorizes
+cold; that is the comparison the handle was measured against.
+
+### `--dse-reopt-per-row-below M` <B k="off">off</B>
+
+For node re-solves of a model with fewer than `M` rows, recompute dual steepest-edge weights row by
+row instead of in one batch. It sets the node LPs' `dse_reopt_per_row_below` option and has no
+effect on cold solves.
+
+### `lp`
+
+The node LPs' [LP options](/lp/options/). The search forces the dual simplex and turns presolve off.
+
+## Examples
+
+<Tabs>
+  <TabItem label="CLI">
+    ```console
+    $ einheit mip model.mps --node-handle off --stats
+    $ einheit mip model.mps --dse-reopt-per-row-below 500
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use einheit::mps;
+    use einheit::Options;
+
+    let lp = mps::parse_mps(&std::fs::read_to_string("model.mps")?)?;
+    let mut opts = Options::default();
+    opts.mip.node_handle = false;
+    opts.mip.lp.dse_reopt_per_row_below = Some(500);
+    let sol = einheit::solve_with(&lp, &opts);
+    ```
+  </TabItem>
+  <TabItem label="Python">
+    The Python bindings solve node LPs with the defaults and cannot change them.
+  </TabItem>
+</Tabs>
+
+## References
+
+- J. J. Forrest, D. Goldfarb, *Steepest-edge simplex algorithms for linear programming*,
+  Mathematical Programming 57 (1992), doi:10.1007/BF01581089 — the dual steepest-edge weights the
+  handle keeps from node to node.

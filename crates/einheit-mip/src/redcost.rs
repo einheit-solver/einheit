@@ -183,7 +183,8 @@ impl Certificate {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use einheit_lp::{LpBuilder, Sense, VarType};
+    use einheit_lp::{Sense, VarType};
+    use einheit_model::LpBuilder;
 
     const TOL: Tolerances = Tolerances {
         feas: 1e-6,

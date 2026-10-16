@@ -24,10 +24,11 @@
 mod common;
 
 use common::fixture;
-use einheit_lp::mps::parse_mps;
+use einheit_lp::Sense;
 use einheit_lp::simplex::{Options, PresolveMode, solve};
 use einheit_lp::solution::Status;
-use einheit_lp::{LpBuilder, Sense};
+use einheit_model::LpBuilder;
+use einheit_model::mps::parse_mps;
 
 /// Presolve off, so the guard sees the raw model — the reduced model is a different conditioning
 /// problem and the census would be describing something else.

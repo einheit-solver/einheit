@@ -2,10 +2,10 @@
 //! reaches the shipped optimum, reports how many rebuilds the periodic resync's drift asked for,
 //! and the carry's default is untouched.
 
-use einheit_lp::builder::LpBuilder;
-use einheit_lp::model::{Lp, Sense};
 use einheit_lp::simplex::{Driver, Options, PresolveMode, solve};
 use einheit_lp::solution::Status;
+use einheit_model::LpBuilder;
+use einheit_model::{Lp, Sense};
 
 fn shipped() -> Options {
     Options {

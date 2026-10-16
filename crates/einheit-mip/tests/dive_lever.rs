@@ -4,18 +4,19 @@
 //! verification as any leaf, so the optimum reported with the dive ON must match the lever-OFF
 //! carry exactly on these hand-proven fixtures.
 
-use einheit_lp::{Lp, LpBuilder, Sense, VarType};
-use einheit_mip::{MipOptions, MipStatus, solve_mip};
+use einheit_lp::{Lp, Sense, VarType};
+use einheit_mip as mip;
+use einheit_model::LpBuilder;
 
-fn dive_on() -> MipOptions {
-    MipOptions {
+fn dive_on() -> mip::Options {
+    mip::Options {
         dive: true,
         // Fix-and-propagate off: it runs first at the root and would install the incumbent the
         // dive is measured on.
         fix_propagate: false,
         // Root cuts off: the loop closes the cover's root, leaving no fractional root to dive from.
         root_cuts: false,
-        ..MipOptions::default()
+        ..mip::Options::default()
     }
 }
 
@@ -49,19 +50,28 @@ fn cover() -> Lp {
 #[test]
 fn dive_is_off_by_default() {
     // The carry is untouched: default options never spend a dive LP solve.
-    let sol = solve_mip(&knapsack(), &MipOptions::default());
+    let sol = mip::solve(
+        &knapsack(),
+        &mip::Options::default().with_brancher(mip::BranchingRule::most_fractional()),
+    );
     assert_eq!(sol.dive_solves, 0);
-    assert_eq!(sol.status, MipStatus::Optimal);
+    assert_eq!(sol.status, mip::Status::Optimal);
 }
 
 #[test]
 fn same_optimum_with_dive_on() {
     // The same-optimum oracle: lever ON reproduces the carry's proven optimum exactly.
     for lp in [knapsack(), cover()] {
-        let off = solve_mip(&lp, &MipOptions::default());
-        let on = solve_mip(&lp, &dive_on());
-        assert_eq!(off.status, MipStatus::Optimal);
-        assert_eq!(on.status, MipStatus::Optimal);
+        let off = mip::solve(
+            &lp,
+            &mip::Options::default().with_brancher(mip::BranchingRule::most_fractional()),
+        );
+        let on = mip::solve(
+            &lp,
+            &dive_on().with_brancher(mip::BranchingRule::most_fractional()),
+        );
+        assert_eq!(off.status, mip::Status::Optimal);
+        assert_eq!(on.status, mip::Status::Optimal);
         assert!(
             (on.objective - off.objective).abs() < 1e-9,
             "dive changed the optimum: {} vs {}",
@@ -74,9 +84,12 @@ fn same_optimum_with_dive_on() {
 #[test]
 fn dive_fires_on_a_fractional_root() {
     // Non-vacuity: the lever demonstrably ran (spent LP solves) when enabled on a fractional root.
-    let sol = solve_mip(&cover(), &dive_on());
+    let sol = mip::solve(
+        &cover(),
+        &dive_on().with_brancher(mip::BranchingRule::most_fractional()),
+    );
     assert!(sol.dive_solves > 0, "the dive never fired");
-    assert_eq!(sol.status, MipStatus::Optimal);
+    assert_eq!(sol.status, mip::Status::Optimal);
 }
 
 #[test]
@@ -87,30 +100,35 @@ fn dive_delivers_the_first_incumbent_where_the_tree_alone_has_none() {
     // Fix-and-propagate off: on by default, it finds the cover's incumbent at the root, and this
     // test needs a root with none.
     // Root cuts off too: the loop closes the cover's root to an integral point.
-    let cap = MipOptions {
+    let cap = mip::Options {
         node_limit: Some(1),
         fix_propagate: false,
         root_cuts: false,
-        ..MipOptions::default()
+        ..mip::Options::default()
     };
-    let bare = solve_mip(&cover(), &cap);
-    assert_eq!(bare.status, MipStatus::NodeLimit);
+    let bare = mip::solve(
+        &cover(),
+        &cap.clone()
+            .with_brancher(mip::BranchingRule::most_fractional()),
+    );
+    assert_eq!(bare.status, mip::Status::NodeLimit);
     assert!(
         bare.objective.is_nan(),
         "fixture drifted: the tree alone found an incumbent at the root"
     );
 
-    let with_dive = solve_mip(
+    let with_dive = mip::solve(
         &cover(),
-        &MipOptions {
+        &mip::Options {
             dive: true,
             node_limit: Some(1),
             fix_propagate: false,
             root_cuts: false,
-            ..MipOptions::default()
-        },
+            ..mip::Options::default()
+        }
+        .with_brancher(mip::BranchingRule::most_fractional()),
     );
-    assert_eq!(with_dive.status, MipStatus::NodeLimit);
+    assert_eq!(with_dive.status, mip::Status::NodeLimit);
     assert!(
         (with_dive.objective - 2.0).abs() < 1e-9,
         "the root dive must land the verified optimum-value incumbent, got {}",
@@ -123,7 +141,10 @@ fn dive_delivers_the_first_incumbent_where_the_tree_alone_has_none() {
 fn failed_dive_changes_nothing() {
     // knapsack's nearest-rounding walk goes infeasible: the dive aborts honestly, the search
     // proceeds exactly as the carry and still proves the same optimum.
-    let sol = solve_mip(&knapsack(), &dive_on());
-    assert_eq!(sol.status, MipStatus::Optimal);
+    let sol = mip::solve(
+        &knapsack(),
+        &dive_on().with_brancher(mip::BranchingRule::most_fractional()),
+    );
+    assert_eq!(sol.status, mip::Status::Optimal);
     assert!((sol.objective - 3.0).abs() < 1e-9, "got {}", sol.objective);
 }

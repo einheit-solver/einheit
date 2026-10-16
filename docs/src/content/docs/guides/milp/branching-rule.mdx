@@ -1,0 +1,140 @@
+---
+title: Plug in your own branching rule
+description: Choose the column the MILP search branches on with your own rule, written as a brancher plugin. A walkthrough with a rule that branches on the column with the largest cost. A preview.
+sidebar:
+  badge:
+    text: preview
+    variant: caution
+---
+
+import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
+import rust from '../../../../../../crates/einheit-example-plugin/src/brancher.rs?raw';
+import c from '../../../../../../crates/einheit-plugin-abi/examples/c-mip/brancher.c?raw';
+import knapsack from '../../../../../../crates/einheit/examples/knapsack.lp?raw';
+import rustOut from '../../plugins/_output/brancher.rust.txt?raw';
+import cOut from '../../plugins/_output/brancher.c.txt?raw';
+
+:::caution[Preview]
+Branchers are part of the [MILP solver](/milp/), which is a preview. Their Rust traits, C tables
+and settings may change in any release.
+:::
+
+At every node whose LP point is fractional, the MILP search picks an integer column and splits the
+node into two children: one with the column rounded down, one with it rounded up. The rule that
+picks the column decides the shape of the tree. einheit's default rule is
+[reliability branching](/milp/branching/reliability/). When you know which decisions matter most
+in your problem, write a **brancher** plugin that picks them first.
+
+This guide uses the brancher `max-cost` from the example plugin `einheit-example-plugin`. It
+branches on the fractional column with the largest objective coefficient.
+
+## Before you start
+
+A brancher changes the search's path and its time, never its answer: every child is solved and
+bounded the same way, whatever the brancher picks. A bad rule makes the search slower, not wrong.
+
+You need the `einheit` command and a Rust toolchain. Set up the plugin crate as in
+[Add a lazy constraint](/guides/milp/lazy-constraints/#step-2-create-the-plugin-crate). The runs
+below use one racer, so the search takes the same path every time.
+
+## Step 1: Write the brancher
+
+A brancher implements `Brancher`. einheit calls `branch` once per fractional node with the
+context `ctx` and the node: its depth, its LP point `x`, its bound changes and the integrality
+tolerance. The brancher returns one of two answers:
+
+| Return | einheit |
+| --- | --- |
+| `Branch::On { col, value }` | creates the children `x[col] <= floor(value)` and `x[col] >= ceil(value)`. |
+| `Branch::Default` | branches on the most fractional integer column. |
+
+<Tabs syncKey="plugin-language">
+<TabItem label="Rust">
+<Code code={rust} lang="rust" title="crates/einheit-example-plugin/src/brancher.rs" />
+</TabItem>
+<TabItem label="C">
+<Code code={c} lang="c" title="crates/einheit-plugin-abi/examples/c-mip/brancher.c" />
+
+The C brancher is the item `max-cost` of the plugin `c-mip`. See
+[Writing a plugin in C](/plugins/c/#mip-items).
+</TabItem>
+</Tabs>
+
+The rule loops over the columns, keeps the integer ones whose value is fractional by more than
+`node.int_tol`, and picks the one with the largest absolute cost. When no column qualifies, it
+returns `Branch::Default`.
+
+Each racer has its own brancher and calls it from its own thread, so `branch` takes `&mut self`
+and the brancher can keep state without a lock. A rule that learns from the search, such as a
+pseudocost rule, implements the optional `observe` method, which receives the bound change of each
+child.
+
+## Step 2: Register it
+
+Add the brancher with `mip_brancher`. The closure creates it from the item's settings; this one
+reads the setting `log`, declared right after it:
+
+```rust
+Plugin::new("einheit-example-plugin", env!("CARGO_PKG_VERSION"))
+    .mip_brancher("max-cost", |config| Ok(MaxCost::new(config)))
+    .setting(Setting::bool(
+        "log",
+        false,
+        "Print each branching decision to standard error.",
+    ))
+```
+
+Build the plugin with `cargo build --release`.
+
+## Step 3: Solve with it
+
+The model is a knapsack with six items:
+
+<Code code={knapsack} lang="text" title="knapsack.lp" />
+
+Select the brancher with `mip.branching.use`, and turn on its `log` setting to see each decision:
+
+<Tabs syncKey="plugin-language">
+<TabItem label="Rust">
+<Code lang="console" code={`$ einheit mip knapsack.lp --racers 1 --set mip.preview_notice=false \\
+    --set plugins.path=target/release/libeinheit_example_plugin.so \\
+    --set mip.branching.use=einheit-example-plugin.max-cost \\
+    --set mip.branching.einheit-example-plugin.max-cost.log=true
+${rustOut}`} />
+</TabItem>
+<TabItem label="C">
+<Code lang="console" code={`$ einheit mip knapsack.lp --racers 1 --set mip.preview_notice=false \\
+    --set plugins.path=build/examples/c-mip/c-mip.so \\
+    --set mip.branching.use=c-mip.max-cost \\
+    --set mip.branching.c-mip.max-cost.log=true
+${cOut}`} />
+</TabItem>
+</Tabs>
+
+Columns are numbered from 0 in the order the model declares them, so the first decision, column 4,
+is `camera`, the item worth 15. A run selects one brancher; it replaces the default rule.
+
+From Python, pass `brancher="einheit-example-plugin.max-cost"` to `einheit.solve`. From Rust,
+resolve it with `einheit::mip::plugin::brancher(&registry, "einheit-example-plugin.max-cost")?`
+and set it as the field `brancher` of `einheit::mip::Options`.
+
+## Step 4: Compare it with the default
+
+A branching rule is only worth keeping when it makes your models faster. Solve each model with
+`--stats` once with your rule and once without, and compare `stats.nodes` and the solve time.
+einheit's built-in rules are `reliability` (the default), `pseudocost` and `most-fractional`; set
+`mip.branching.use` to one of them to compare against it.
+
+## Common problems
+
+| You see | Cause | Fix |
+| --- | --- | --- |
+| The search branches as if the brancher were not there | einheit ignored the answer: `col` was not an integer column, or `value` was not fractional and strictly inside the column's bounds at the node. | Read the bounds from the node's bound changes, and check the value against `node.int_tol`. |
+| Column numbers that do not match your model | With only branchers and heuristics selected, presolve stays on, and the brancher sees the presolved model. | Run with `--presolve off` when the rule needs the model's own columns. |
+| An error message from the brancher | `branch` returned an error. | einheit reports it and branches as for the default. Fix the error. |
+
+## Related pages
+
+- [Brancher](/plugins/kinds/brancher/): the reference for the kind.
+- [Branching](/milp/branching/): einheit's own rules.
+- [Plugin settings](/plugins/settings/): settings like `log`.

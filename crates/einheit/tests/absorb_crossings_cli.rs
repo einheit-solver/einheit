@@ -1,6 +1,6 @@
 //! Per-pass absorption of boxed crossings — the carry since ADR 0080 (a boxed candidate's sign crossing is absorbed at the pass, not flipped at the recompute): on by default, greenbea's
 //! dual (whose passes cross on boxed columns) shifts some at the pass; under
-//! `dual_simplex.ratio_test.absorb_crossings = false` none is ever shifted; the optimum is the same either way.
+//! `lp.simplex.method.dual.ratio_test.absorb_crossings = false` none is ever shifted; the optimum is the same either way.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -22,7 +22,7 @@ fn run_lp(fixture: &str, args: &[&str]) -> (String, String, bool) {
         .arg(fixture_path(fixture))
         .arg("--stats")
         .arg("--set")
-        .arg("presolve.mode=off");
+        .arg("lp.simplex.presolve.mode=off");
     for a in args {
         cmd.arg(a);
     }
@@ -60,7 +60,10 @@ fn objective(stdout: &str) -> f64 {
 fn crossings_are_absorbed_at_the_pass_by_default_and_never_under_the_off_switch() {
     let (carry, err, ok) = run_lp(
         "greenbea.mps",
-        &["--set", "dual_simplex.ratio_test.absorb_crossings=false"],
+        &[
+            "--set",
+            "lp.simplex.method.dual.ratio_test.absorb_crossings=false",
+        ],
     );
     assert!(ok, "the off arm must solve; stderr:\n{err}");
     assert!(carry.contains("Model status: Optimal"), "stdout:\n{carry}");
@@ -95,7 +98,7 @@ fn an_unknown_spelling_is_rejected() {
     assert!(!ok, "a misspelt setting must not be ignored");
     assert!(
         err.contains("unknown setting `dual_simplex.ratio_test.absorb_crossing`")
-            && err.contains("did you mean `dual_simplex.ratio_test.absorb_crossings`"),
+            && err.contains("did you mean `lp.simplex.method.dual.ratio_test.absorb_crossings`"),
         "stderr:\n{err}"
     );
 }
@@ -119,7 +122,10 @@ fn the_storm_gate_absorbs_only_after_a_recompute_flip_storm_and_reports_where_it
     // greenbea's recomputes read, the optimum is the carry's.
     let (storm, err, ok) = run_lp(
         "greenbea.mps",
-        &["--set", "dual_simplex.ratio_test.absorb_gate=storm"],
+        &[
+            "--set",
+            "lp.simplex.method.dual.ratio_test.absorb_gate=storm",
+        ],
     );
     assert!(ok, "the storm arm must solve; stderr:\n{err}");
     assert!(storm.contains("Model status: Optimal"), "stdout:\n{storm}");
@@ -138,14 +144,14 @@ fn the_storm_gate_absorbs_only_after_a_recompute_flip_storm_and_reports_where_it
         objective(&carry)
     );
 
-    // `dual_simplex.ratio_test.absorb_crossings = false` wins over the gate: nothing is absorbed, armed or not.
+    // `lp.simplex.method.dual.ratio_test.absorb_crossings = false` wins over the gate: nothing is absorbed, armed or not.
     let (off, err, ok) = run_lp(
         "greenbea.mps",
         &[
             "--set",
-            "dual_simplex.ratio_test.absorb_gate=storm",
+            "lp.simplex.method.dual.ratio_test.absorb_gate=storm",
             "--set",
-            "dual_simplex.ratio_test.absorb_crossings=false",
+            "lp.simplex.method.dual.ratio_test.absorb_crossings=false",
         ],
     );
     assert!(ok, "stderr:\n{err}");
@@ -153,7 +159,10 @@ fn the_storm_gate_absorbs_only_after_a_recompute_flip_storm_and_reports_where_it
 
     let (_out, err, ok) = run_lp(
         "greenbea.mps",
-        &["--set", "dual_simplex.ratio_test.absorb_gate=bogus"],
+        &[
+            "--set",
+            "lp.simplex.method.dual.ratio_test.absorb_gate=bogus",
+        ],
     );
     assert!(!ok, "an unknown gate must be refused; stderr:\n{err}");
 }
@@ -170,7 +179,10 @@ fn absorb_once_shifts_a_column_at_most_once_per_interval_and_defers_the_rest_to_
 
     let (once, err, ok) = run_lp(
         "greenbea.mps",
-        &["--set", "dual_simplex.ratio_test.absorb_once=true"],
+        &[
+            "--set",
+            "lp.simplex.method.dual.ratio_test.absorb_once=true",
+        ],
     );
     assert!(ok, "the once arm must solve; stderr:\n{err}");
     assert!(once.contains("Model status: Optimal"), "stdout:\n{once}");
@@ -194,9 +206,9 @@ fn absorb_once_shifts_a_column_at_most_once_per_interval_and_defers_the_rest_to_
         "greenbea.mps",
         &[
             "--set",
-            "dual_simplex.ratio_test.absorb_once=true",
+            "lp.simplex.method.dual.ratio_test.absorb_once=true",
             "--set",
-            "dual_simplex.ratio_test.absorb_crossings=false",
+            "lp.simplex.method.dual.ratio_test.absorb_crossings=false",
         ],
     );
     assert!(ok, "stderr:\n{err}");
@@ -216,7 +228,10 @@ fn absorb_bounded_stops_absorbing_a_column_past_the_tolerance_and_reports_it() {
 
     let (bounded, err, ok) = run_lp(
         "greenbea.mps",
-        &["--set", "dual_simplex.ratio_test.absorb_bounded=true"],
+        &[
+            "--set",
+            "lp.simplex.method.dual.ratio_test.absorb_bounded=true",
+        ],
     );
     assert!(ok, "the bounded arm must solve; stderr:\n{err}");
     assert!(
@@ -240,9 +255,9 @@ fn absorb_bounded_stops_absorbing_a_column_past_the_tolerance_and_reports_it() {
         "greenbea.mps",
         &[
             "--set",
-            "dual_simplex.ratio_test.absorb_bounded=true",
+            "lp.simplex.method.dual.ratio_test.absorb_bounded=true",
             "--set",
-            "dual_simplex.ratio_test.absorb_crossings=false",
+            "lp.simplex.method.dual.ratio_test.absorb_crossings=false",
         ],
     );
     assert!(ok, "stderr:\n{err}");

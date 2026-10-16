@@ -1,5 +1,5 @@
 //! **implied-bound width bar — correctness gate.** The lever
-//! ([`DefaultPresolve::implied_width_bar`] / `presolve.implied_width_bar = W`) suppresses
+//! ([`DefaultPresolve::implied_width_bar`] / `lp.simplex.presolve.implied_width_bar = W`) suppresses
 //! **materializing** a propagation-derived implied bound that would turn a previously infinite
 //! column side finite while leaving a box wider than `W`. Such a bound is redundant for the solver
 //! (it is implied by the rows) but turns a one-sided column into a boxed one, and the BoundFlip
@@ -17,14 +17,14 @@
 //! * **Default pinning** — bar-off is the carry: `shipped()` and `shipped().implied_width_bar(None)`
 //!   produce identical reduced shapes and bounds.
 
-use einheit_lp::model::{Lp, Sense};
 use einheit_lp::presolve::{DefaultPresolve, ImpliedLayer, PresolveStatus, Presolver};
 use einheit_lp::simplex::{Options, PresolveMode, solve};
 use einheit_lp::solution::Status;
+use einheit_model::{Lp, Sense};
 
 mod common;
 use common::fixture;
-use einheit_lp::mps::parse_mps;
+use einheit_model::mps::parse_mps;
 
 const INF: f64 = f64::INFINITY;
 const OPT_TOL: f64 = 1e-6;

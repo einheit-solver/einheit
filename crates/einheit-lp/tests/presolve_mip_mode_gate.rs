@@ -35,13 +35,13 @@
 //!   or an integer column over a continuous one: nothing is fixed.
 //! * **Pure LPs.** A model with no integer column presolves byte-identically with the mode on.
 
-use einheit_lp::model::{Lp, Sense, VarType};
-use einheit_lp::mps::parse_mps;
 use einheit_lp::presolve::{
     DefaultPresolve, ImpliedLayer, PresolveResult, PresolveStatus, Presolver, round_integer_bounds,
 };
 use einheit_lp::simplex::{Options, PresolveMode, solve};
 use einheit_lp::solution::Status;
+use einheit_model::mps::parse_mps;
+use einheit_model::{Lp, Sense, VarType};
 
 mod common;
 use common::fixture;
@@ -1103,6 +1103,32 @@ fn a_column_bounded_short_of_its_row_pins_nothing() {
     assert_eq!(res.lock_pinned_rows, 0);
     let x = solve_through(&lp, &res);
     assert!((objective(&lp, &x) - 80.0).abs() < 1e-9, "{x:?}");
+}
+
+#[test]
+fn a_column_bounded_short_of_its_row_by_a_tolerance_pins_nothing() {
+    // y costs nothing and lies in [2 − 5·10⁻⁶, 2 − 10⁻⁶]; its one up-lock is u + y ≤ 2 with the
+    // binary u fixed at 0, so the row implies y ≤ 2 and y stops 10⁻⁶ short of it. Pinning the
+    // row would ask y = 2 against y ≤ 2 − 10⁻⁶, a box crossed by more than presolve's own
+    // infeasibility tolerance: a feasible model reported infeasible. Every y in the box is
+    // optimal.
+    let lp = build(
+        Sense::Minimize,
+        &[0.0, 0.0],
+        &[
+            (0.0, 0.0, VarType::Integer),
+            (2.0 - 5e-6, 2.0 - 1e-6, VarType::Continuous),
+        ],
+        &[
+            (vec![0.0, 1.0], -2.0, INF),
+            (vec![0.0, 1.0], -INF, 2.0),
+            (vec![1.0, 1.0], -INF, 2.0),
+        ],
+    );
+    let res = mip().presolve(&lp);
+    assert_eq!(res.lock_pinned_rows, 0);
+    let x = solve_through(&lp, &res);
+    assert!((2.0 - 5e-6..=2.0 - 1e-6).contains(&x[1]), "{x:?}");
 }
 
 #[test]

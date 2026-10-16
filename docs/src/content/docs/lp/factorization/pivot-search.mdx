@@ -12,17 +12,17 @@ import B from '../../../../components/B.astro';
 These are configured on the `SparseLu` object, not on `Options`. They are not covered by `Options::default()`, and two of them have a **library default that
 differs from the CLI default**.
 
-## Markowitz search <B k="carry">8</B> · `factorization.markowitz_limit = N | "exact"`
+## Markowitz search <B k="carry">8</B> · `lp.simplex.factorization.markowitz_limit = N | "exact"`
 
 The pivot search trades stability against speed and fill. `SparseLu::new` caps it: it accepts the
-best threshold-stable pivot once 8 candidates have been examined. `factorization.markowitz_limit = N`
+best threshold-stable pivot once 8 candidates have been examined. `lp.simplex.factorization.markowitz_limit = N`
 changes the cap, and `"exact"` runs the exact bucketed search instead — provably the same pivot an
 exhaustive sweep picks under the pinned `(score, row, col)` tie-break, found through count buckets.
 The exact search was the default until it measured fill-adverse on dense bumps.
 
 ```console
-$ einheit lp model.mps --set factorization.markowitz_limit=8      # the default, named
-$ einheit lp model.mps --set factorization.markowitz_limit=exact  # the exact search
+$ einheit lp model.mps --set lp.simplex.factorization.markowitz_limit=8      # the default, named
+$ einheit lp model.mps --set lp.simplex.factorization.markowitz_limit=exact  # the exact search
 ```
 
 ```rust
@@ -31,7 +31,7 @@ SparseLu::with_search_limit(m, 8)   // the same, named
 SparseLu::with_exact_search(m)      // the exact bucketed search
 ```
 
-## INVERT backend <B k="carry">bump</B> · `factorization.backend = "bump" | "markowitz" | "flat_csc"`
+## INVERT backend <B k="carry">bump</B> · `lp.simplex.factorization.use = "bump" | "markowitz" | "flat_csc"`
 
 Which from-scratch factorization kernel runs. `bump` — a triangular peel followed by Markowitz on the
 remaining bump — is the default. `markowitz` and `flat_csc` are older kernels kept for measurement;

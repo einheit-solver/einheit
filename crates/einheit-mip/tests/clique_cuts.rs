@@ -1,5 +1,5 @@
-//! Clique cuts over the clique table ([`MipOptions::clique_cuts`]) and zero-half cuts
-//! ([`MipOptions::zero_half_cuts`]): the correctness gate.
+//! Clique cuts over the clique table ([`mip::Options::clique_cuts`]) and zero-half cuts
+//! ([`mip::Options::zero_half_cuts`]): the correctness gate.
 //!
 //! 1. **A merged clique closes a root gap the rows leave.** Maximise `a + b + c` over binaries
 //!    with `a + b ≤ 1`, `b + c ≤ 1`, `a + c ≤ 1`: the LP takes all three at ½ for 1.5, the optimum
@@ -13,10 +13,11 @@
 //!    through its presolve.
 //! 3. **The families fire** on those models: the gate is not vacuous.
 
-use einheit_lp::{Driver, Lp, LpBuilder, Options, PresolveMode, Sense, VarType, solve};
+use einheit_lp::{Driver, Lp, Options, PresolveMode, Sense, VarType, solve};
+use einheit_mip as mip;
 use einheit_mip::clique::CliqueTable;
 use einheit_mip::cuts::{RootCutParams, root_cut_loop};
-use einheit_mip::{MipOptions, MipSolution, MipStatus, Pseudocost, solve_mip_with};
+use einheit_model::LpBuilder;
 
 fn triangle() -> Lp {
     let mut b = LpBuilder::new();
@@ -175,10 +176,10 @@ fn enumerated_optimum(lp: &Lp) -> Option<f64> {
     best
 }
 
-fn run(lp: &Lp, racers: usize, presolve: bool, probing: bool, restart_share: f64) -> MipSolution {
-    solve_mip_with(
+fn run(lp: &Lp, racers: usize, presolve: bool, probing: bool, restart_share: f64) -> mip::Solution {
+    mip::solve(
         lp,
-        &MipOptions {
+        &mip::Options {
             racers,
             presolve,
             // With probing, its conflicts join the clique table; without it, probing races the
@@ -192,9 +193,9 @@ fn run(lp: &Lp, racers: usize, presolve: bool, probing: bool, restart_share: f64
             // Far above any model here: a cut that removes the optimum makes the search report a
             // worse one, and a runaway search becomes a failed status instead of a hung test.
             node_limit: Some(50_000),
-            ..MipOptions::default()
-        },
-        Pseudocost::default(),
+            ..mip::Options::default()
+        }
+        .with_brancher(mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap()),
     )
 }
 
@@ -213,7 +214,7 @@ fn the_search_with_clique_and_zero_half_cuts_proves_the_enumerated_optimum() {
         let lp = packing_mip(&mut rng, n, m);
         let want = enumerated_optimum(&lp);
         let restarting = 1e-9;
-        let default = MipOptions::default().restart_share;
+        let default = mip::Options::default().restart_share;
         for (racers, presolve, probing, share) in [
             (1, false, false, default),
             (1, true, true, default),
@@ -228,9 +229,9 @@ fn the_search_with_clique_and_zero_half_cuts_proves_the_enumerated_optimum() {
                  restart share {share}"
             );
             match want {
-                None => assert_eq!(got.status, MipStatus::Infeasible, "{what}"),
+                None => assert_eq!(got.status, mip::Status::Infeasible, "{what}"),
                 Some(z) => {
-                    assert_eq!(got.status, MipStatus::Optimal, "{what}");
+                    assert_eq!(got.status, mip::Status::Optimal, "{what}");
                     assert!(
                         (got.objective - z).abs() <= 1e-6 * z.abs().max(1.0),
                         "{what}: {} against the enumerated {z}",

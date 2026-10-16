@@ -1,7 +1,7 @@
 //! The DSE divergence reset is off by default — ADR 0083: the DSE divergence reset is removed: the field's weight schedule. No divergence-triggered exact recompute
 //! (HiGHS never recomputes mid-solve); the per-CHUZR exact write and the refactorize sweep stay.
-//! Two-arm gate: the shipped default and `dual_simplex.steepest_edge.divergence_max = "off"` report zero divergence
-//! recomputes and reach the same optimum as the pre-flip carry (`dual_simplex.steepest_edge.divergence_max = 30`); a
+//! Two-arm gate: the shipped default and `lp.simplex.method.dual.pricing.steepest.divergence_max = "off"` report zero divergence
+//! recomputes and reach the same optimum as the pre-flip carry (`lp.simplex.method.dual.pricing.steepest.divergence_max = 30`); a
 //! malformed value is refused; the numeric form still parses.
 
 use std::path::PathBuf;
@@ -24,7 +24,7 @@ fn run_lp(fixture: &str, args: &[&str]) -> (String, String, bool) {
         .arg(fixture_path(fixture))
         .arg("--stats")
         .arg("--set")
-        .arg("presolve.mode=on");
+        .arg("lp.simplex.presolve.mode=on");
     for a in args {
         cmd.arg(a);
     }
@@ -64,7 +64,10 @@ fn off_disables_the_divergence_recompute_and_keeps_the_optimum() {
         // The pre-flip carry: the bar ADR 0029 (relax the DSE divergence trigger 9 → 30) set.
         let (carry, err, ok) = run_lp(
             fixture,
-            &["--set", "dual_simplex.steepest_edge.divergence_max=30"],
+            &[
+                "--set",
+                "lp.simplex.method.dual.pricing.steepest.divergence_max=30",
+            ],
         );
         assert!(
             ok,
@@ -80,7 +83,10 @@ fn off_disables_the_divergence_recompute_and_keeps_the_optimum() {
         );
         let (off, err, ok) = run_lp(
             fixture,
-            &["--set", "dual_simplex.steepest_edge.divergence_max=off"],
+            &[
+                "--set",
+                "lp.simplex.method.dual.pricing.steepest.divergence_max=off",
+            ],
         );
         assert!(ok, "{fixture}: the off arm must solve; stderr:\n{err}");
         assert!(off.contains("Model status: Optimal"), "{fixture}:\n{off}");
@@ -102,18 +108,27 @@ fn off_disables_the_divergence_recompute_and_keeps_the_optimum() {
 fn the_numeric_form_still_parses_and_a_malformed_value_is_refused() {
     let (out, err, ok) = run_lp(
         "greenbea.mps",
-        &["--set", "dual_simplex.steepest_edge.divergence_max=30"],
+        &[
+            "--set",
+            "lp.simplex.method.dual.pricing.steepest.divergence_max=30",
+        ],
     );
     assert!(ok, "the numeric form must parse; stderr:\n{err}");
     assert!(out.contains("Model status: Optimal"));
     let (_out, err, ok) = run_lp(
         "greenbea.mps",
-        &["--set", "dual_simplex.steepest_edge.divergence_max=bogus"],
+        &[
+            "--set",
+            "lp.simplex.method.dual.pricing.steepest.divergence_max=bogus",
+        ],
     );
     assert!(!ok, "a malformed value must be refused; stderr:\n{err}");
     let (_out, err, ok) = run_lp(
         "greenbea.mps",
-        &["--set", "dual_simplex.steepest_edge.divergence_max=0.5"],
+        &[
+            "--set",
+            "lp.simplex.method.dual.pricing.steepest.divergence_max=0.5",
+        ],
     );
     assert!(!ok, "a ratio below 1 must be refused; stderr:\n{err}");
 }

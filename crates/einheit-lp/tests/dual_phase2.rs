@@ -13,10 +13,10 @@ mod common;
 use common::{
     FEAS_TOL, OPT_TOL, assert_close, assert_close_rel, assert_feasible_and_consistent, fixture,
 };
-use einheit_lp::model::{Lp, Sense};
-use einheit_lp::mps::parse_mps;
 use einheit_lp::simplex::{Driver, Options, PresolveMode, farkas_ray_is_valid, solve};
 use einheit_lp::solution::Status;
+use einheit_model::mps::parse_mps;
+use einheit_model::{Lp, Sense};
 
 const INF: f64 = f64::INFINITY;
 const NINF: f64 = f64::NEG_INFINITY;
@@ -202,7 +202,7 @@ fn dual_detects_primal_infeasible_via_an_unbounded_dual_step() {
 // the solve continues. See `Dual infeasibility declaration — the safeguard against false Infeasible — design input from a source trace of HiGHS's dual infeasibility declaration path (ERGO-Code, read via gh api).`.
 //
 // COVERAGE BOUNDARY (honest, per the session's process lesson). The PROVEN end-to-end repro is
-// `greenbea --set simplex.driver=dual --set dual_simplex.pricing=steepest` declaring Infeasible@8311 on a bogus ray — but
+// `greenbea --set lp.simplex.method.use=dual --set lp.simplex.method.dual.pricing.use=steepest` declaring Infeasible@8311 on a bogus ray — but
 // `EdgeWeightMode::DualSteepestEdge` is NOT on main (it lands with DSE), so the bogus-ray
 // taboo→continue→Optimal *path* cannot be exercised end-to-end from this main-based branch. That
 // end-to-end gate lands with the DSE PR (and the tester's independent gate). What IS

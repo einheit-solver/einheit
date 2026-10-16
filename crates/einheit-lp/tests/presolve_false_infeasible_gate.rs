@@ -10,7 +10,7 @@
 //! **Where it came from.** The first presolve-on Marathon standing
 //! (2026-08-10-marathon-first-standing (Where does the carry stand on the full Marathon cross-section, and if it is worse, why?)) recorded five einheit FAILs, all on node LPs of
 //! `neos-4387871-tavua` at dive depths 8-10. Each reported `Infeasible` with **zero simplex
-//! iterations**; each solves to HiGHS's objective with `presolve.mode = "off"`. The instrumented cause:
+//! iterations**; each solves to HiGHS's objective with `lp.simplex.presolve.mode = "off"`. The instrumented cause:
 //! an equality row whose sides are exactly `13` carries a column bound of `12.999999987` — node
 //! bounds descend from a *fractional LP solution*, so the data itself carries ~1e-8 slop, orders
 //! larger than anything float accumulation would produce. Bound propagation derived a lower bound
@@ -27,10 +27,10 @@
 mod common;
 
 use common::{OPT_TOL, assert_close};
-use einheit_lp::model::{Lp, Sense};
 use einheit_lp::presolve::{DefaultPresolve, PresolveStatus, Presolver};
 use einheit_lp::simplex::{Options, PresolveMode, solve};
 use einheit_lp::solution::Status;
+use einheit_model::{Lp, Sense};
 
 const INF: f64 = f64::INFINITY;
 

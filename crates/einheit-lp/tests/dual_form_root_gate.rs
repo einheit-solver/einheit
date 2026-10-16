@@ -4,10 +4,10 @@
 //! model with every dual column kind, and a model whose cost-favoured bound is infinite (the
 //! `z` basis is then infeasible for the dual form and the loop's phase 1 repairs it).
 
-use einheit_lp::builder::LpBuilder;
-use einheit_lp::model::{Lp, Sense};
 use einheit_lp::simplex::{Driver, DualizeLoop, Options, PresolveMode, solve};
 use einheit_lp::solution::Status;
+use einheit_model::LpBuilder;
+use einheit_model::{Lp, Sense};
 
 fn shipped() -> Options {
     Options {

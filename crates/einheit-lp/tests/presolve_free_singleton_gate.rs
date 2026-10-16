@@ -1,5 +1,5 @@
 //! **The implied-free column singleton in an inequality row** (`DefaultPresolve::free_singleton`,
-//! `presolve.free_singleton = "on" | "off"`). A singleton column with a cost whose box the row implies
+//! `lp.simplex.presolve.free_singleton = "on" | "off"`). A singleton column with a cost whose box the row implies
 //! has an equation for its dual constraint, `y_r = c / a`, so the row's dual sign is known and the
 //! row binds at the side that sign picks; it becomes an equality there and the column is
 //! eliminated with no fill. The gate pins the four cases the rule must tell apart:
@@ -11,10 +11,10 @@
 //!   solver** (`free_singletons = 0`, the solve reports `Unbounded`).
 //! * a box the row does **not** imply is refused.
 
-use einheit_lp::model::{Lp, Sense};
 use einheit_lp::presolve::{DefaultPresolve, ImpliedLayer, PresolveStatus, Presolver};
 use einheit_lp::simplex::{Options, PresolveMode, solve};
 use einheit_lp::solution::Status;
+use einheit_model::{Lp, Sense};
 
 const INF: f64 = f64::INFINITY;
 const OPT_TOL: f64 = 1e-6;

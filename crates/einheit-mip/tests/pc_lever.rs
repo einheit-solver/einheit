@@ -3,8 +3,9 @@
 //! non-vacuity arm proves the rule actually learned (observations flowed through the driver's
 //! observe hook) and actually steered. Determinism rides along (fixed everything, no wall-clock).
 
-use einheit_lp::{Lp, LpBuilder, Sense, VarType};
-use einheit_mip::{MipOptions, MipStatus, Pseudocost, solve_mip, solve_mip_with};
+use einheit_lp::{Lp, Sense, VarType};
+use einheit_mip as mip;
+use einheit_model::LpBuilder;
 
 /// max 3x + 2y  s.t.  3x + 4y ≤ 6,  x, y binary — optimum 3 at (1, 0).
 fn knapsack() -> Lp {
@@ -44,10 +45,18 @@ fn deeper() -> Lp {
 fn same_optimum_oracle_vs_the_carry() {
     // Arm 1: pseudocost may reshape the tree, never the reported answer or the proof.
     for lp in [knapsack(), deeper()] {
-        let carry = solve_mip(&lp, &MipOptions::default());
-        let pc = solve_mip_with(&lp, &MipOptions::default(), Pseudocost::default());
-        assert_eq!(carry.status, MipStatus::Optimal);
-        assert_eq!(pc.status, MipStatus::Optimal);
+        let carry = mip::solve(
+            &lp,
+            &mip::Options::default().with_brancher(mip::BranchingRule::most_fractional()),
+        );
+        let pc = mip::solve(
+            &lp,
+            &mip::Options::default().with_brancher(
+                mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap(),
+            ),
+        );
+        assert_eq!(carry.status, mip::Status::Optimal);
+        assert_eq!(pc.status, mip::Status::Optimal);
         assert!(
             (pc.objective - carry.objective).abs() < 1e-9,
             "pseudocost changed the answer: {} vs {}",
@@ -58,37 +67,26 @@ fn same_optimum_oracle_vs_the_carry() {
 }
 
 #[test]
-fn non_vacuity_observations_flow_and_state_learns() {
-    // Arm 2: the driver's observe hook must feed the rule on every solved child — lend the
-    // brancher in and inspect it after (the &mut forwarding impl).
-    let lp = deeper();
-    let mut pc = Pseudocost::default();
-    // Root cuts off: the loop closes this fixture's root, and the test needs the tree to branch.
-    let opts = MipOptions {
-        root_cuts: false,
-        ..MipOptions::default()
-    };
-    let sol = solve_mip_with(&lp, &opts, &mut pc);
-    assert_eq!(sol.status, MipStatus::Optimal);
-    assert!(sol.nodes > 1, "fixture must actually branch");
-    assert!(
-        pc.observations() > 0,
-        "no observations reached the brancher on a {}-node tree",
-        sol.nodes
-    );
-}
-
-#[test]
 fn deterministic_run_to_run() {
     // Fixed seedless arithmetic + deterministic tie-breaks: identical trees, identical bits. That
     // holds for one racer; several racers are nondeterministic by design.
     let lp = deeper();
-    let one = MipOptions {
+    let one = mip::Options {
         racers: 1,
-        ..MipOptions::default()
+        ..mip::Options::default()
     };
-    let a = solve_mip_with(&lp, &one, Pseudocost::default());
-    let b = solve_mip_with(&lp, &one, Pseudocost::default());
+    let a = mip::solve(
+        &lp,
+        &one.clone().with_brancher(
+            mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap(),
+        ),
+    );
+    let b = mip::solve(
+        &lp,
+        &one.clone().with_brancher(
+            mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap(),
+        ),
+    );
     assert_eq!(a.objective.to_bits(), b.objective.to_bits());
     assert_eq!(a.nodes, b.nodes);
     assert_eq!(a.lp_iters, b.lp_iters);

@@ -1,5 +1,5 @@
 //! **The hyper-sparse cancel — correctness gate.** The lever (`SparseLu::set_hyper_cancel` /
-//! `solves.hyper_cancel = F | "off"`) lets every input-sparse FTRAN and BTRAN attempt the reachability pass
+//! `lp.simplex.solves.hyper_cancel = F | "off"`) lets every input-sparse FTRAN and BTRAN attempt the reachability pass
 //! under a budget of `F·m` marked steps and fall back to the dense sweep when the closure turns
 //! out dense, and drops the chain/class density estimates that gated the sparse path. Two
 //! properties must hold whatever the budget does:
@@ -17,10 +17,10 @@
 //! `solve_bench` uses, so the routing under test is the one the dual loop pays.
 
 use einheit_lp::basis::SparseLu;
-use einheit_lp::mps::parse_mps;
 use einheit_lp::pricing::Devex;
 use einheit_lp::simplex::{Options, PresolveMode, solve_with_pricing};
 use einheit_lp::solution::Status;
+use einheit_model::mps::parse_mps;
 
 mod common;
 use common::fixture;

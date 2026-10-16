@@ -77,7 +77,8 @@ pub fn verify(lp: &Lp, x: &[f64], int_tol: f64, feas_tol: f64) -> Option<Incumbe
 #[cfg(test)]
 mod tests {
     use super::*;
-    use einheit_lp::{LpBuilder, VarType};
+    use einheit_lp::VarType;
+    use einheit_model::LpBuilder;
 
     /// A slightly negative value on an integer column snaps to 0, not −0: `−1e-12` rounds to −0,
     /// which a postsolve leaves and the CLI would print as `-0`.

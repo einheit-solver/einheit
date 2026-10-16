@@ -5,16 +5,16 @@ sidebar:
   order: 1
 ---
 
-One binary drives the LP solver.
+One binary drives the LP solver and the MILP solver.
 
 ```console
-$ einheit model.mps                  # classify the model, then solve it as an LP
+$ einheit model.mps                  # classify the model, then solve it as an LP or a MIP
 $ einheit lp model.mps               # solve as an LP, even an integer model's relaxation
+$ einheit mip model.mps              # solve by branch and bound
 $ einheit lp model.mps --solution-file model.sol
 ```
 
-The MILP engine is an experimental work in progress. It is not part of a release and is not
-documented here — see [MILP support](/milp/).
+The MILP solver is a preview. Its subcommand is described in [`einheit mip`](/cli/mip/).
 
 ## Help
 
@@ -25,8 +25,8 @@ settings (presolve, pricing, factorization, …) are not options: they are set w
 
 ```console
 $ einheit -h
-einheit — a linear-programming solver. Solves an MPS or LP file; a model with integer variables is
-refused (`einheit lp` solves its relaxation).
+einheit — a linear and mixed-integer programming solver. Solves an MPS or LP file: a linear program
+with the simplex method, a model with integer variables by branch and bound (a preview).
 
 Usage: einheit [OPTIONS] <INSTANCE>
        einheit <COMMAND>
@@ -34,6 +34,7 @@ Usage: einheit [OPTIONS] <INSTANCE>
 Commands:
   lp      Solve the model as a linear program; on an integer model, solve its relaxation
   config  Print every solver setting with its default, as a TOML file --config can read
+  mip     Solve the model by branch and bound (a preview); `einheit mip --help` lists its options
   help    Print this message or the help of the given subcommand(s)
 
 Arguments:
@@ -46,7 +47,7 @@ Options:
 Solver settings:
   -c, --config <PATH>    Read solver settings from a TOML file; `einheit config` prints one with
                          every setting
-  -s, --set <KEY=VALUE>  Change one solver setting, e.g. `--set presolve.mode=off`; repeatable,
+  -s, --set <KEY=VALUE>  Change one solver setting, e.g. `--set lp.simplex.presolve.mode=off`; repeatable,
                          applied after the file
 
 Input:
@@ -76,25 +77,8 @@ which is generated from the same table as `--help`.
 ## Auto-detection
 
 With no subcommand, the model is read and classified **on the parsed model**, never by sniffing
-the file text. If any column is marked integer or binary, the solve is **refused**, with a message
-on stderr and a non-zero exit. Otherwise the model is solved as an LP.
-
-The classification exists because the alternative is worse. Solving an integer model's continuous
-relaxation without being asked returns a number that looks like an answer and is not one: the
-relaxation's optimum is a different number from the model's. So `einheit` declines and says how
-to ask for the relaxation on purpose.
-
-```console
-$ einheit air03.mps
-einheit: error: air03.mps is a mixed-integer model, and this binary solves linear programs.
-
-REFUSING to solve its continuous relaxation: the relaxation's optimum is a different number
-from this model's, and returning it here would look like an answer.
-
-Mixed-integer models are not supported in this release.
-
-  einheit lp air03.mps    solve the relaxation, if that is what you want
-```
+the file text. If any column is marked integer or binary, the model is solved by branch and bound,
+as by `einheit mip`. Otherwise it is solved as an LP, as by `einheit lp`.
 
 Two properties:
 
@@ -103,9 +87,15 @@ Two properties:
 - **It costs exactly one parse.** The model is read once and handed to the solver.
 
 An explicit subcommand always takes precedence. `einheit lp` on an integer model solves the
-**relaxation**, which is a well-defined solve of the same model.
+**relaxation**, which is a well-defined solve of the same model. `einheit mip` on a model without
+integer columns solves it by branch and bound, which ends at the root.
 
-`einheit` without a subcommand accepts the same options as `einheit lp`.
+`einheit` without a subcommand accepts the options of `einheit lp` for a linear program and the
+options of `einheit mip` for an integer model.
+
+A build of `einheit` without the [`mip` cargo feature](/install/features/#mip) has no MILP solver.
+It refuses an integer model with a message on stderr and a non-zero exit, and names `einheit lp`
+for the relaxation.
 
 ## Input format
 
@@ -120,7 +110,7 @@ everything downstream is format-agnostic.
 | The solve ran to a conclusion — optimal, infeasible, unbounded, or a resource cap | `0` |
 | `-h`, `--help`, `--version` | `0` |
 | An unknown option, a missing or invalid value, or no instance | `2`, with a message on **stderr** |
-| An unreadable or unparsable file, a refused integer model, or a rejected option combination | `1`, with a message on **stderr** |
+| An unreadable or unparsable file, an integer model in a build without the `mip` feature, or a rejected option combination | `1`, with a message on **stderr** |
 
 A non-optimal *solve* is not an error. A genuinely infeasible model exits `0` and reports
 `Infeasible`, because that is an answer. Only usage and input problems fail.
@@ -129,8 +119,8 @@ A non-optimal *solve* is not an error. A genuinely infeasible model exits `0` an
 $ einheit lp model.mps --typo
 error: unexpected argument '--typo' found
 
-$ einheit lp model.mps --set presolve.mode=maybe
-error: --set presolve.mode=maybe: wants one of: on, off, auto
+$ einheit lp model.mps --set lp.simplex.presolve.mode=maybe
+error: --set lp.simplex.presolve.mode=maybe: wants one of: on, off, auto
 
 $ einheit lp model.mps --max-iters 0
 error: invalid value '0' for '--max-iters <N>': wants a positive integer
@@ -151,4 +141,5 @@ parse errors are tagged with the line number of the offending record.
 | `-V` | Print `einheit <version>` and exit `0`. |
 | `--version` | The same first line, then `build: <git describe>` and `commit: <hash>` naming the source the binary was compiled from (`unknown` outside a git checkout), and exit `0`. The version is written once per release, so these two lines are what tell two builds of one release cycle apart. |
 
-The solver options are described on [`einheit lp`](/cli/lp/).
+The LP solver's options are described on [`einheit lp`](/cli/lp/), and the MILP solver's on
+[`einheit mip`](/cli/mip/), and every option of both is in the [option reference](/cli/reference/).

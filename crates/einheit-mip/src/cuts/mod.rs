@@ -9,12 +9,12 @@
 //! variable-bound substitution ([`aggregate`]), and Gomory mixed-integer cuts from the optimal
 //! tableau ([`gmi`]); a fourth beside it for models with indicator constraints, the hull
 //! inequalities of each indicator side ([`indicator`]), behind
-//! [`MipOptions::indicator_cuts`](crate::MipOptions::indicator_cuts); clique cuts over the clique
-//! table ([`clique`]), behind [`MipOptions::clique_cuts`](crate::MipOptions::clique_cuts); zero-half
+//! [`Options::indicator_cuts`](crate::Options::indicator_cuts); clique cuts over the clique
+//! table ([`clique`]), behind [`Options::clique_cuts`](crate::Options::clique_cuts); zero-half
 //! cuts from combinations of integer rows ([`zerohalf`]), behind
-//! [`MipOptions::zero_half_cuts`](crate::MipOptions::zero_half_cuts); selection ([`manager`]); the
+//! [`Options::zero_half_cuts`](crate::Options::zero_half_cuts); selection ([`manager`]); the
 //! frozen pool ([`pool`]); and the root separation loop ([`root`]), which the driver runs behind
-//! [`MipOptions::root_cuts`](crate::MipOptions::root_cuts), on by default. The loop's relaxation is
+//! [`Options::root_cuts`](crate::Options::root_cuts), on by default. The loop's relaxation is
 //! the original model with the pool's rows appended, built once and shared read-only by every
 //! racer ([`with_cuts`]).
 
@@ -212,7 +212,8 @@ pub fn with_cuts(lp: &Lp, cuts: &[Cut]) -> Lp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use einheit_lp::{LpBuilder, VarType};
+    use einheit_lp::VarType;
+    use einheit_model::LpBuilder;
 
     /// `with_cuts` appends each cut as a `≤` row and keeps every original entry in place.
     #[test]

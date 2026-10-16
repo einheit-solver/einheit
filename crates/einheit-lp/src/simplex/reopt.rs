@@ -57,7 +57,7 @@ pub fn reoptimize(lp: &Lp, warm: &WarmStart, opts: &Options) -> Solution {
     warm_dispatch(
         lp,
         opts,
-        SolverSeed::Fresh(fresh_lu(lp, opts)),
+        SolverSeed::Fresh(Box::new(fresh_lu(lp, opts))),
         warm,
         WarmEntry::default(),
     )
@@ -78,7 +78,7 @@ fn fresh_lu(lp: &Lp, opts: &Options) -> SparseLu {
 /// the solve begins; `None` (the default) leaves the basis untouched — byte-identical carry. NOT
 /// per-instance prediction (the entry stays prediction-free — is rung 2): the bar is a hand-picked
 /// constant, so this belongs to plain einheit.
-fn narrow_reopt_hint(basis: &SparseLu, lp: &Lp, opts: &Options) {
+fn narrow_reopt_hint(basis: &dyn Basis, lp: &Lp, opts: &Options) {
     if opts
         .dse_reopt_per_row_below
         .is_some_and(|bar| lp.num_rows() < bar)
@@ -102,7 +102,7 @@ fn narrow_reopt_hint(basis: &SparseLu, lp: &Lp, opts: &Options) {
 /// reports `refactorizes == 0` where the stateless entry reports at least one.
 #[derive(Default)]
 pub struct LpReopt {
-    persist: Option<Persist<SparseLu>>,
+    persist: Option<Persist>,
     /// The small-basis child's state (`Options::reopt_dual_form`): the model's dual form, the
     /// dual-form solver's persisted parts, and the fallback latch. Built on the first child that
     /// asks for it; dropped by `clear`.
@@ -471,10 +471,10 @@ impl LpReopt {
 
     /// The seed the next dispatch starts from: the persisted parts when they fit this model,
     /// a fresh factorization on the first call.
-    fn take_seed(&mut self, lp: &Lp, opts: &Options, ntot: usize) -> SolverSeed<SparseLu> {
+    fn take_seed(&mut self, lp: &Lp, opts: &Options, ntot: usize) -> SolverSeed {
         match self.persist.take() {
             Some(p) if p.parts.status.len() == ntot => {
-                narrow_reopt_hint(&p.basis_fact, lp, opts);
+                narrow_reopt_hint(&*p.basis_fact, lp, opts);
                 SolverSeed::Persisted(Box::new(p))
             }
             Some(p) => panic!(
@@ -482,7 +482,7 @@ impl LpReopt {
                  per model (or `clear()` it)",
                 p.parts.status.len()
             ),
-            None => SolverSeed::Fresh(fresh_lu(lp, opts)),
+            None => SolverSeed::Fresh(Box::new(fresh_lu(lp, opts))),
         }
     }
 }
@@ -526,93 +526,36 @@ pub(super) struct WarmEntry {
     tau_guard: bool,
 }
 
-/// The one warm dispatch both entries share: erase the three runtime dual selectors
-/// (edge_weight × ratio × dual_phase1) to their compile-time types, mirroring `run_dual_erased`,
-/// and run the warm path on `seed`. The ratio seat comes from the SAME resolution the cold path
-/// uses (`DualRatioConfig::pick`): the two tables once diverged on it — the warm one matched
-/// `bound_flip` alone and named the unscreened BFRT on every arm, so each branch-and-bound child
-/// solve ran a different ratio test than the root — and the shared three-valued pick is what keeps
-/// them from diverging again. Only the matched arm executes, so the single move of `seed` is
-/// well-formed in every arm.
+/// The one warm dispatch both entries share: resolve the dual seats from `opts` through the same
+/// [`DualCaps::resolve`] the cold entry uses, and run the warm path on `seed`. The two entries once
+/// resolved the ratio test through separate tables, and the warm one named the unscreened BFRT
+/// while the root ran the screened one; one resolution keeps them from diverging again.
 fn warm_dispatch(
     lp: &Lp,
     opts: &Options,
-    seed: SolverSeed<SparseLu>,
+    seed: SolverSeed,
     warm: &WarmStart,
     entry: WarmEntry,
-) -> (Solution, Persist<SparseLu>) {
+) -> (Solution, Persist) {
     assert_eq!(
         opts.driver,
         Driver::Dual,
         "reoptimize is the dual warm-start entry — the whole point is skipping phase 1 on a \
          dual-feasible parent basis (opts.driver must be Driver::Dual)"
     );
-    macro_rules! warm {
-        ($dp:expr, $dr:expr, $h:expr) => {
-            Solver::build(lp, opts, seed, Devex::new(), Standard, Serial, $dp, $dr, $h)
-                .warm_run_persist(warm, entry)
-        };
-    }
-    use DualPhase1Mode::{BoundFlip as PhBoundFlip, CostShift as PhCostShift};
-    use EdgeWeightMode::{
-        DualDantzig as EwDantzig, DualDevex as EwDevex, DualSteepestEdge as EwDse,
-    };
-    use RatioPick::{Bfrt as RBfrt, BfrtScreened as RScreened, Textbook as RTextbook};
-    match (opts.edge_weight, opts.dual.ratio.pick(), opts.dual_phase1) {
-        (EwDse, RScreened, PhBoundFlip) => {
-            warm!(DualSteepestEdge, DualBfrtScreenedRatio, BoundFlipPhase1)
-        }
-        (EwDse, RScreened, PhCostShift) => {
-            warm!(DualSteepestEdge, DualBfrtScreenedRatio, CostShiftPhase1)
-        }
-        (EwDse, RBfrt, PhBoundFlip) => warm!(DualSteepestEdge, DualBfrtRatio, BoundFlipPhase1),
-        (EwDse, RBfrt, PhCostShift) => warm!(DualSteepestEdge, DualBfrtRatio, CostShiftPhase1),
-        (EwDse, RTextbook, PhBoundFlip) => {
-            warm!(DualSteepestEdge, DualTextbookRatio, BoundFlipPhase1)
-        }
-        (EwDse, RTextbook, PhCostShift) => {
-            warm!(DualSteepestEdge, DualTextbookRatio, CostShiftPhase1)
-        }
-        (EwDantzig, RScreened, PhBoundFlip) => {
-            warm!(DualDantzig, DualBfrtScreenedRatio, BoundFlipPhase1)
-        }
-        (EwDantzig, RScreened, PhCostShift) => {
-            warm!(DualDantzig, DualBfrtScreenedRatio, CostShiftPhase1)
-        }
-        (EwDantzig, RBfrt, PhBoundFlip) => warm!(DualDantzig, DualBfrtRatio, BoundFlipPhase1),
-        (EwDantzig, RBfrt, PhCostShift) => warm!(DualDantzig, DualBfrtRatio, CostShiftPhase1),
-        (EwDantzig, RTextbook, PhBoundFlip) => {
-            warm!(DualDantzig, DualTextbookRatio, BoundFlipPhase1)
-        }
-        (EwDantzig, RTextbook, PhCostShift) => {
-            warm!(DualDantzig, DualTextbookRatio, CostShiftPhase1)
-        }
-        // the warm path erases the Devex pricer too, so a node relaxation reopt inherits
-        // whichever edge-weight mode the solve was configured with rather than silently reverting.
-        (EwDevex, RScreened, PhBoundFlip) => {
-            warm!(DualDevex, DualBfrtScreenedRatio, BoundFlipPhase1)
-        }
-        (EwDevex, RScreened, PhCostShift) => {
-            warm!(DualDevex, DualBfrtScreenedRatio, CostShiftPhase1)
-        }
-        (EwDevex, RBfrt, PhBoundFlip) => warm!(DualDevex, DualBfrtRatio, BoundFlipPhase1),
-        (EwDevex, RBfrt, PhCostShift) => warm!(DualDevex, DualBfrtRatio, CostShiftPhase1),
-        (EwDevex, RTextbook, PhBoundFlip) => warm!(DualDevex, DualTextbookRatio, BoundFlipPhase1),
-        (EwDevex, RTextbook, PhCostShift) => warm!(DualDevex, DualTextbookRatio, CostShiftPhase1),
-    }
+    Solver::build(
+        lp,
+        opts,
+        seed,
+        Box::new(Devex::new()),
+        Box::new(Standard),
+        Box::new(Serial),
+        DualCaps::resolve(opts),
+    )
+    .warm_run_persist(warm, entry)
 }
 
-impl<
-    'a,
-    B: Basis,
-    P: Pricing,
-    R: RatioTest,
-    O: SolveOrchestrator,
-    DP: DualPricer,
-    DR: DualRatioTest,
-    H: DualPhase1,
-> Solver<'a, B, P, R, O, DP, DR, H>
-{
+impl<'a> Solver<'a> {
     /// Drive a warm-started dual solve: restore `warm`'s statuses and node bounds over the cold
     /// constructor state, factorize the restored basis, and run the cost-shift dual path (phase 1
     /// a no-op when the parent basis is dual-feasible). See the module docs for the recipe.
@@ -627,7 +570,7 @@ impl<
         mut self,
         warm: &WarmStart,
         entry: WarmEntry,
-    ) -> (Solution, Persist<B>) {
+    ) -> (Solution, Persist) {
         assert_eq!(
             warm.basis.len(),
             self.core.ntot,
@@ -681,6 +624,12 @@ impl<
                         )
                 )
             });
+        if self.dual.pricer_resume_pending {
+            self.dual.pricer_resume_pending = false;
+            if let Some(pricer) = self.dual.pricer.as_mut() {
+                pricer.resume(self.core.m, same_basis);
+            }
+        }
         if !same_basis {
             self.core.basis.clear();
             for (k, &st) in warm.basis.iter().enumerate() {
@@ -736,7 +685,7 @@ impl<
         //     basis it handed over, and the dive's first child is the one that walks furthest on
         //     them.
         let exact_dse = entry.exact_dse_on_entry || (entry.exact_dse_on_restore && !same_basis);
-        if exact_dse && DP::USES_STEEPEST_EDGE && !self.dual.dse_weight.is_empty() {
+        if exact_dse && self.dual.caps.steepest_edge && !self.dual.dse_weight.is_empty() {
             self.dual.dse_weight.iter_mut().for_each(|w| *w = 1.0);
             self.dual.note_weights_rewritten();
             if self.recompute_dse_weights() {
@@ -747,7 +696,7 @@ impl<
         // 3c. The τ-cost guard (`Options::reopt_tau_guard`): armed only on a steepest-edge child
         //     the handle asked it for, before any pivot, so the sensor is live from the first.
         //     Under any other pricer the flag stays down and the sensor is never maintained.
-        self.dual.reopt_tau_guard_armed = entry.tau_guard && DP::USES_STEEPEST_EDGE;
+        self.dual.reopt_tau_guard_armed = entry.tau_guard && self.dual.caps.steepest_edge;
 
         // 4. Park every nonbasic on its *restored* side against the *node* bounds (never the
         //    lower-preferring cold parking — that would clobber the parent's vertex). A restored

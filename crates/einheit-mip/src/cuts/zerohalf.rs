@@ -565,7 +565,8 @@ pub fn separate_zero_half(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use einheit_lp::{LpBuilder, VarType};
+    use einheit_lp::VarType;
+    use einheit_model::LpBuilder;
 
     /// A row for [`binaries`]: its `(column, coefficient)` terms, then its lower and upper side.
     type RowSpec<'a> = (&'a [(usize, f64)], f64, f64);

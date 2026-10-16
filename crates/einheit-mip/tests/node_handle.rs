@@ -1,4 +1,4 @@
-//! The node handle's correctness gate ([`MipOptions::node_handle`], the persistent warm-start
+//! The node handle's correctness gate ([`mip::Options::node_handle`], the persistent warm-start
 //! handle of ADR 0079 (the persistent warm-start handle moves its parts through the solver, and
 //! keys the fast path on the basis statement)):
 //!
@@ -10,8 +10,9 @@
 //!    factorizes at least once.
 //! 3. **Reproducible.** At one racer the handle's search is the same run after run.
 
-use einheit_lp::{Lp, LpBuilder, Sense, VarType};
-use einheit_mip::{MipOptions, MipSolution, MipStatus, Pseudocost, solve_mip_with};
+use einheit_lp::{Lp, Sense, VarType};
+use einheit_mip as mip;
+use einheit_model::LpBuilder;
 
 /// Tiny deterministic LCG — the models are reproducible bit for bit.
 struct Lcg(u64);
@@ -108,10 +109,10 @@ fn models() -> Vec<Lp> {
     v
 }
 
-fn run(lp: &Lp, racers: usize, node_handle: bool, root_cuts: bool) -> MipSolution {
-    solve_mip_with(
+fn run(lp: &Lp, racers: usize, node_handle: bool, root_cuts: bool) -> mip::Solution {
+    mip::solve(
         lp,
-        &MipOptions {
+        &mip::Options {
             racers,
             node_handle,
             root_cuts,
@@ -119,9 +120,9 @@ fn run(lp: &Lp, racers: usize, node_handle: bool, root_cuts: bool) -> MipSolutio
             // loses a node's bounds makes the search run away, and this turns that into a failed
             // status instead of a hung test.
             node_limit: Some(50_000),
-            ..MipOptions::default()
-        },
-        Pseudocost::default(),
+            ..mip::Options::default()
+        }
+        .with_brancher(mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap()),
     )
 }
 
@@ -149,9 +150,9 @@ fn assert_verifies(lp: &Lp, x: &[f64], objective: f64) {
     );
 }
 
-fn same_answer(base: &MipSolution, got: &MipSolution, what: &str) {
+fn same_answer(base: &mip::Solution, got: &mip::Solution, what: &str) {
     assert_eq!(got.status, base.status, "{what}");
-    if base.status == MipStatus::Optimal {
+    if base.status == mip::Status::Optimal {
         assert!(
             (got.objective - base.objective).abs() <= 1e-9 * base.objective.abs().max(1.0),
             "{what}: {} against {}",
@@ -169,7 +170,7 @@ fn the_handle_proves_the_same_optimum() {
         for root_cuts in [false, true] {
             let base = run(lp, 1, false, root_cuts);
             assert!(
-                matches!(base.status, MipStatus::Optimal | MipStatus::Infeasible),
+                matches!(base.status, mip::Status::Optimal | mip::Status::Infeasible),
                 "model {k}: {:?}",
                 base.status
             );
@@ -180,7 +181,7 @@ fn the_handle_proves_the_same_optimum() {
                 &format!("model {k}, cuts {root_cuts}, 1 racer"),
             );
             assert!(one.node_handle && !base.node_handle);
-            if one.status == MipStatus::Optimal {
+            if one.status == mip::Status::Optimal {
                 assert_verifies(lp, &one.x, one.objective);
             }
             for rep in 0..3 {
@@ -190,7 +191,7 @@ fn the_handle_proves_the_same_optimum() {
                     &four,
                     &format!("model {k}, cuts {root_cuts}, 4 racers, run {rep}"),
                 );
-                if four.status == MipStatus::Optimal {
+                if four.status == mip::Status::Optimal {
                     assert_verifies(lp, &four.x, four.objective);
                 }
             }

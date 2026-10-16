@@ -13,7 +13,7 @@
 //! ```
 //!
 //! The documentation page that embeds this file is at
-//! <https://docs.einheit.tech/modeling/product-mix/>.
+//! <https://docs.einheit.tech/guides/modeling/product-mix/>.
 
 use einheit_good_lp::einheit;
 use good_lp::{Solution, SolverModel, constraint, variables};

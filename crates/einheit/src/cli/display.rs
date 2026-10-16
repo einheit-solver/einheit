@@ -23,9 +23,9 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use einheit_lp::VERSION;
-use einheit_lp::model::Lp;
 use einheit_lp::simplex::{Callbacks, Progress, ProgressEvent, ProgressPhase};
 use einheit_lp::solution::{Solution, Status};
+use einheit_model::Lp;
 
 /// `--display`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

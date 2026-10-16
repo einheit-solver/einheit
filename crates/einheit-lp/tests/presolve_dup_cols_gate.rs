@@ -1,5 +1,5 @@
 //! **Duplicate-column merge — correctness gate.** HiGHS rule 13's *column* half
-//! ([`DefaultPresolve::dup_cols`] / `presolve.dup_cols`): same-support proportional column pairs
+//! ([`DefaultPresolve::dup_cols`] / `lp.simplex.presolve.dup_cols`): same-support proportional column pairs
 //! whose objectives are proportional by the same scalar fold into one combined direction with
 //! Minkowski-summed bounds (greenbea carries ~160 such pairs;
 //! `greenbea-presolve-951-vs-1851-mining`). Same-optimum class, two-arm gate:
@@ -16,12 +16,12 @@
 //!   arm above the `DUP_COLS_MIN_ROWS` floor, equals the OFF arm bit-for-bit below it (the floor
 //!   is load-bearing), and `dup_cols(false)` stays reachable as the A arm of history.
 
-use einheit_lp::model::{Lp, Sense, VarType};
-use einheit_lp::mps::parse_mps;
 use einheit_lp::presolve::{DefaultPresolve, PresolveStatus, Presolver};
 use einheit_lp::simplex::{Options, PresolveMode};
 use einheit_lp::solution::Status;
 use einheit_lp::{Devex, SparseLu, simplex};
+use einheit_model::mps::parse_mps;
+use einheit_model::{Lp, Sense, VarType};
 
 mod common;
 use common::fixture;

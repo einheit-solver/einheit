@@ -870,7 +870,8 @@ fn substitute_logicals_dyadic(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use einheit_lp::{LpBuilder, VarType};
+    use einheit_lp::VarType;
+    use einheit_model::LpBuilder;
 
     /// A small LP whose first `n_int` columns are integer, boxed as given (the builder is
     /// continuous-only, — tests stamp `col_type` after `build`, like the driver fixtures).

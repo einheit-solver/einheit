@@ -1,0 +1,6 @@
+status=optimal
+objective=29
+stats.nodes=9
+stats.root_lp_bound=30.142857142857142
+stats.root_cut_bound=30.142857142857142
+stats.root_cuts_plugin=0

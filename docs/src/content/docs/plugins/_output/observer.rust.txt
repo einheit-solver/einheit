@@ -1,0 +1,8 @@
+Running einheit-lp 0.5.0
+[example]        0 pivots  dual phase 1  PhaseEnd
+[example]        1 pivots  dual phase 2  Refactorization
+[example]        2 pivots  dual phase 2  Refactorization
+[example]        2 pivots  dual phase 2  PhaseEnd
+Model status: Optimal
+Objective value: -12.000000000000
+Simplex iterations: 2

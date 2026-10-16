@@ -10,9 +10,9 @@ mod common;
 use common::{
     OPT_TOL, assert_close, assert_feasible_and_consistent, assert_feasible_and_consistent_rel,
 };
-use einheit_lp::model::{Lp, Sense};
 use einheit_lp::simplex::{Driver, Options, solve};
 use einheit_lp::solution::Status;
+use einheit_model::{Lp, Sense};
 
 const INF: f64 = f64::INFINITY;
 const NEG_INF: f64 = f64::NEG_INFINITY;

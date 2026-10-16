@@ -1,0 +1,4 @@
+round-down: offering a point with objective 21
+status=optimal
+objective=29
+plugins.contributed=c-mip.round-down@1.0.0

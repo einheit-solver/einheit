@@ -3,9 +3,9 @@
 //!
 //! The search pushes each event into a bounded channel with a non-blocking send and goes on. One
 //! drain thread, started per solve, receives the events and calls the observers and controllers in
-//! [`MipOptions::callbacks`](crate::MipOptions::callbacks). A slow observer delays the drain thread,
+//! [`Options::callbacks`](crate::Options::callbacks). A slow observer delays the drain thread,
 //! never the search. When a controller asks to stop, the drain thread sets a flag the search reads
-//! at its loop top; the search then ends with [`MipStatus::Stopped`](crate::MipStatus::Stopped).
+//! at its loop top; the search then ends with [`Status::Stopped`](crate::Status::Stopped).
 //!
 //! A periodic snapshot that finds the channel full is dropped (the next one carries the newer
 //! state); the root, incumbent and final events are never dropped, since the channel has room for

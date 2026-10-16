@@ -1,4 +1,4 @@
-//! Root restarts' correctness gate ([`einheit_mip::restart`], [`MipOptions::restart`]):
+//! Root restarts' correctness gate ([`einheit_mip::restart`], [`mip::Options::restart`]):
 //!
 //! 1. **The search proves the enumerated optimum with restarts on.** On small random pure-integer
 //!    models, with the restart share set so that any root fixing restarts, at one racer and at
@@ -11,11 +11,13 @@
 //! 3. **The mechanism runs.** On knapsacks the root fixing restarts the search, and the answer is
 //!    the one the search without restarts proves.
 
-use std::sync::Arc;
-
-use einheit_lp::{Lp, LpBuilder, Sense, VarType};
-use einheit_mip::plugin::PrimalHeuristic;
-use einheit_mip::{HeurTime, MipOptions, MipSolution, MipStatus, Pseudocost, solve_mip_with};
+use einheit_lp::{Lp, Sense, VarType};
+use einheit_mip as mip;
+use einheit_mip::HeurTime;
+use einheit_mip::plugin::{self, Heuristic};
+use einheit_mip_sdk::{AtRoot, Ctx, MipItems};
+use einheit_model::LpBuilder;
+use einheit_plugin_sdk::{Error, Plugin};
 
 /// Tiny deterministic LCG — the models are reproducible bit for bit.
 struct Lcg(u64);
@@ -185,10 +187,10 @@ fn enumerated_optimum(lp: &Lp) -> Option<f64> {
         .map(|k| dir(lp) * k)
 }
 
-fn run(lp: &Lp, racers: usize, presolve: bool, restart: bool) -> MipSolution {
-    solve_mip_with(
+fn run(lp: &Lp, racers: usize, presolve: bool, restart: bool) -> mip::Solution {
+    mip::solve(
         lp,
-        &MipOptions {
+        &mip::Options {
             racers,
             presolve,
             restart,
@@ -197,9 +199,9 @@ fn run(lp: &Lp, racers: usize, presolve: bool, restart: bool) -> MipSolution {
             // Far above any model here: a restart that loses a point makes the search run away,
             // and this turns that into a failed status instead of a hung test.
             node_limit: Some(50_000),
-            ..MipOptions::default()
-        },
-        Pseudocost::default(),
+            ..mip::Options::default()
+        }
+        .with_brancher(mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap()),
     )
 }
 
@@ -218,9 +220,9 @@ fn the_search_with_restarts_proves_the_enumerated_optimum() {
             let got = run(&lp, racers, presolve, true);
             let what = format!("model {model}, {racers} racers, presolve {presolve}");
             match want {
-                None => assert_eq!(got.status, MipStatus::Infeasible, "{what}"),
+                None => assert_eq!(got.status, mip::Status::Infeasible, "{what}"),
                 Some(z) => {
-                    assert_eq!(got.status, MipStatus::Optimal, "{what}");
+                    assert_eq!(got.status, mip::Status::Optimal, "{what}");
                     assert!(
                         (got.objective - z).abs() <= 1e-6 * z.abs().max(1.0),
                         "{what}: {} against the enumerated {z}",
@@ -237,7 +239,7 @@ fn the_search_with_restarts_proves_the_enumerated_optimum() {
     eprintln!("{restarts} restarts");
 }
 
-/// Probing that races the root ([`MipOptions::probing_race`]) proves the enumerated optimum (or
+/// Probing that races the root ([`mip::Options::probing_race`]) proves the enumerated optimum (or
 /// infeasibility) on 200 random pure-integer models, at three racers (a racer probes beside the
 /// root) and at one (probing before the search), with presolve on and off. The bounds it finds
 /// restart the search or reach every node as global bounds, and neither may change an answer.
@@ -250,9 +252,9 @@ fn the_search_with_probing_racing_the_root_proves_the_enumerated_optimum() {
         let lp = integer_mip(&mut rng, n, m);
         let want = enumerated_optimum(&lp);
         for (racers, presolve) in [(3, true), (3, false), (1, true)] {
-            let got = solve_mip_with(
+            let got = mip::solve(
                 &lp,
-                &MipOptions {
+                &mip::Options {
                     racers,
                     presolve,
                     probing_race: true,
@@ -260,15 +262,17 @@ fn the_search_with_probing_racing_the_root_proves_the_enumerated_optimum() {
                     // probing finishes in time.
                     restart_share: 1e-9,
                     node_limit: Some(50_000),
-                    ..MipOptions::default()
-                },
-                Pseudocost::default(),
+                    ..mip::Options::default()
+                }
+                .with_brancher(
+                    mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap(),
+                ),
             );
             let what = format!("model {model}, {racers} racers, presolve {presolve}");
             match want {
-                None => assert_eq!(got.status, MipStatus::Infeasible, "{what}"),
+                None => assert_eq!(got.status, mip::Status::Infeasible, "{what}"),
                 Some(z) => {
-                    assert_eq!(got.status, MipStatus::Optimal, "{what}");
+                    assert_eq!(got.status, mip::Status::Optimal, "{what}");
                     assert!(
                         (got.objective - z).abs() <= 1e-6 * z.abs().max(1.0),
                         "{what}: {} against the enumerated {z}",
@@ -280,7 +284,7 @@ fn the_search_with_probing_racing_the_root_proves_the_enumerated_optimum() {
     }
 }
 
-/// The heuristics queue ([`MipOptions::heur_queue`]) proves the enumerated optimum (or
+/// The heuristics queue ([`mip::Options::heur_queue`]) proves the enumerated optimum (or
 /// infeasibility) on 200 random pure-integer models, with two racers and four, with presolve and
 /// restarts on and off, on a worker's thread (with two racers, one searches and one works the
 /// queue) and on the racers' idle time ([`HeurTime::Idle`]): deferring the root heuristics and
@@ -302,9 +306,9 @@ fn the_queue_proves_the_enumerated_optimum(time: HeurTime) {
         let lp = integer_mip(&mut rng, n, m);
         let want = enumerated_optimum(&lp);
         for (racers, presolve, restart) in [(2, true, false), (4, true, true), (4, false, true)] {
-            let got = solve_mip_with(
+            let got = mip::solve(
                 &lp,
-                &MipOptions {
+                &mip::Options {
                     racers,
                     presolve,
                     restart,
@@ -312,17 +316,19 @@ fn the_queue_proves_the_enumerated_optimum(time: HeurTime) {
                     heur_time: time,
                     restart_share: 1e-9,
                     node_limit: Some(50_000),
-                    ..MipOptions::default()
-                },
-                Pseudocost::default(),
+                    ..mip::Options::default()
+                }
+                .with_brancher(
+                    mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap(),
+                ),
             );
             let what = format!(
                 "{time:?}: model {model}, {racers} racers, presolve {presolve}, restart {restart}"
             );
             match want {
-                None => assert_eq!(got.status, MipStatus::Infeasible, "{what}"),
+                None => assert_eq!(got.status, mip::Status::Infeasible, "{what}"),
                 Some(z) => {
-                    assert_eq!(got.status, MipStatus::Optimal, "{what}");
+                    assert_eq!(got.status, mip::Status::Optimal, "{what}");
                     assert!(
                         (got.objective - z).abs() <= 1e-6 * z.abs().max(1.0),
                         "{what}: {} against the enumerated {z}",
@@ -367,16 +373,30 @@ fn knapsack_optimum(lp: &Lp) -> (f64, Vec<f64>) {
     (best[n][cap], x)
 }
 
-/// Proposes one fixed point at the root.
+/// Proposes one fixed point at the root, while there is no incumbent.
 struct Propose(Vec<f64>);
 
-impl PrimalHeuristic for Propose {
-    fn name(&self) -> &str {
-        "propose"
+impl einheit_mip_sdk::Heuristic for Propose {
+    fn run(&self, ctx: &Ctx<'_>, _x: &[f64]) -> Result<(), Error> {
+        if ctx.incumbent().is_none() {
+            ctx.offer_point(&self.0)?;
+        }
+        Ok(())
     }
-    fn run(&self, _: &Lp, _: &[f64], _: Option<f64>) -> Option<Vec<f64>> {
-        Some(self.0.clone())
-    }
+}
+
+/// The heuristic offering `x`, from a plugin built here.
+fn propose(x: Vec<f64>) -> Heuristic {
+    let mut registry = plugin::registry();
+    registry
+        .add_plugin(Plugin::new("test", "0.1.0").mip_heuristic(
+            "propose",
+            AtRoot::Inline,
+            0,
+            move |_| Ok(Propose(x.clone())),
+        ))
+        .unwrap();
+    plugin::heuristic(&registry, "propose").unwrap()
 }
 
 /// Arm 2: on twenty 30-item knapsacks whose optimum is handed to the search at the root, the
@@ -389,9 +409,9 @@ fn a_restart_from_the_optimum_answers_with_the_optimum() {
     for model in 0..20 {
         let lp = knapsack(&mut rng, 30);
         let (z, x) = knapsack_optimum(&lp);
-        let sol = solve_mip_with(
+        let sol = mip::solve(
             &lp,
-            &MipOptions {
+            &mip::Options {
                 // One racer, the original model's space for the proposal, and the root's point
                 // left fractional: no presolve, no root cuts, no fix-and-propagate, so the
                 // proposal is the incumbent and the root bound stays above it.
@@ -399,14 +419,16 @@ fn a_restart_from_the_optimum_answers_with_the_optimum() {
                 presolve: false,
                 root_cuts: false,
                 fix_propagate: false,
-                heuristics: vec![Arc::new(Propose(x))],
+                heuristics: vec![propose(x)],
                 restart: true,
                 restart_share: 1e-9,
-                ..MipOptions::default()
-            },
-            Pseudocost::default(),
+                ..mip::Options::default()
+            }
+            .with_brancher(
+                mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap(),
+            ),
         );
-        assert_eq!(sol.status, MipStatus::Optimal, "model {model}");
+        assert_eq!(sol.status, mip::Status::Optimal, "model {model}");
         assert!(
             (sol.objective - z).abs() <= 1e-6 * z.abs().max(1.0),
             "model {model}: {} against the optimum {z}",
@@ -433,8 +455,8 @@ fn knapsacks_restart_and_keep_their_optimum() {
         // One racer: the comparison does not depend on a race's timing.
         let off = run(&lp, 1, true, false);
         let on = run(&lp, 1, true, true);
-        assert_eq!(off.status, MipStatus::Optimal, "model {model}");
-        assert_eq!(on.status, MipStatus::Optimal, "model {model}");
+        assert_eq!(off.status, mip::Status::Optimal, "model {model}");
+        assert_eq!(on.status, mip::Status::Optimal, "model {model}");
         assert!(
             (on.objective - off.objective).abs() <= 1e-6 * off.objective.abs().max(1.0),
             "model {model}: {} with restarts, {} without",

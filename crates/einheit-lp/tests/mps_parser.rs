@@ -1,4 +1,4 @@
-//! Parser fixtures for [`einheit_lp::mps::parse_mps`].
+//! Parser fixtures for [`einheit_model::mps::parse_mps`].
 //!
 //! `sections.mps` is a tiny hand-authored fixture (public domain, in this repo)
 //! whose parsed [`Lp`] is fully known by hand: it exercises every row sense
@@ -24,8 +24,8 @@
 mod common;
 
 use common::{assert_close, col_index, column, fixture, row_index};
-use einheit_lp::model::Lp;
-use einheit_lp::mps::parse_mps;
+use einheit_model::Lp;
+use einheit_model::mps::parse_mps;
 
 const INF: f64 = f64::INFINITY;
 

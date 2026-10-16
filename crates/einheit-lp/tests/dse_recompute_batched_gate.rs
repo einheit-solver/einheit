@@ -22,7 +22,7 @@
 //!    tile width (the ragged last tile). The armed kernel must also *fire* (`btran_row_norms`
 //!    returns `true`) where the disarmed carry declines it (`false`) — the routing is genuinely
 //!    engaged, not a silent no-op.
-//! 2. **Same-optimum integration** — solving through the production `solve_with` spine (default
+//! 2. **Same-optimum integration** — solving through the production `solve_with_basis` spine (default
 //!    dual / DSE steepest-edge, the carry) with the batch OFF vs ON lands the same optimum on the
 //!    Netlib roster: same `Optimal` status, same objective within `OPT_TOL`, feasible point.
 //!
@@ -33,8 +33,8 @@ mod common;
 
 use common::{FeasBand, assert_close_rel, assert_same_optimum, fixture};
 use einheit_lp::basis::{Basis, BasisColumns, SparseLu};
-use einheit_lp::mps::parse_mps;
-use einheit_lp::simplex::{Options, PresolveMode, solve_with};
+use einheit_lp::simplex::{Options, PresolveMode, solve_with_basis};
+use einheit_model::mps::parse_mps;
 
 /// Scale-relative tolerance for the batched-vs-dense-oracle row-norm match. Both paths are dense
 /// arithmetic over the same factor, differing only in traversal association, so agreement is far
@@ -225,14 +225,14 @@ fn kernel_oracle_active_ft_chain() {
 
 // --- Arm 2: same-optimum integration through the production spine (DSE steepest-edge). -----------
 
-/// Solve `lp` through `solve_with` (default dual / DSE steepest-edge — the carry, so the recompute
+/// Solve `lp` through `solve_with_basis` (default dual / DSE steepest-edge — the carry, so the recompute
 /// path is live) with the batched recompute set to `batched`. Presolve off so the comparison is
 /// purely the recompute-kernel flip.
-fn solve_with_batched(lp: &einheit_lp::model::Lp, batched: bool) -> einheit_lp::solution::Solution {
+fn solve_with_batched(lp: &einheit_model::Lp, batched: bool) -> einheit_lp::solution::Solution {
     let basis = SparseLu::new(lp.num_rows());
     basis.set_dse_recompute_batched(batched);
     debug_assert_eq!(basis.dse_recompute_batched_enabled(), batched);
-    solve_with(
+    solve_with_basis(
         lp,
         &Options {
             presolve: PresolveMode::Off,

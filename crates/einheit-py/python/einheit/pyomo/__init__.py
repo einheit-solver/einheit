@@ -1,7 +1,9 @@
 """Pyomo solver backend for Einheit.
 
 Registers ``einheit`` as a Pyomo solver (the modern ``pyomo.contrib.solver``
-interface) so a Pyomo model can be solved by the native einheit LP solver:
+interface) so a Pyomo model can be solved by the native einheit solver — the simplex method
+for a linear program, branch and bound (a preview) for a model with integer or binary
+variables:
 
 .. code:: python
 
@@ -22,16 +24,22 @@ How it works (thin, MPS-bridged): the model is written to a temporary MPS file w
 symbol map (the MPS column label, e.g. ``x(1)`` for ``x[1]``, is the bridge — not the
 raw Pyomo name). See ``crates/einheit-py`` and the einheit wiki.
 
-**Scope / gaps:** einheit solves **linear programs** today — no integer
-or SOS variables, no quadratic terms, and duals are not yet surfaced by the bindings.
-A model with integrality is rejected with a clear error rather than silently relaxed.
+**Integer variables:** a model with integer or binary variables is solved by branch and
+bound, which is a preview: the first such solve in a process issues
+:class:`einheit.PreviewWarning`. ``solve(m, relax=True)`` solves the continuous relaxation
+instead, and ``time_limit``, ``rel_gap``, ``node_limit`` and ``threads`` set the search's time
+limit, relative gap, node limit and racers. A limit stop with an incumbent loads it, with a
+``feasible`` solution status, and the search's bound is ``objective_bound``.
+
+**Scope / gaps:** no SOS variables, no quadratic terms, and duals are not yet surfaced by the
+bindings.
 """
 
 from __future__ import annotations
 
 import os
 import tempfile
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeVar
 
 import einheit
 
@@ -74,8 +82,9 @@ from pyomo.contrib.solver.common.results import (  # noqa: E402
 from pyomo.contrib.solver.common.solution_loader import SolutionLoader  # noqa: E402
 from pyomo.opt import WriterFactory  # noqa: E402
 
-# einheit's wire status -> Pyomo (termination_condition, solution_status). einheit
-# reports LP outcomes; the mapping is exact for the four it can return.
+# einheit's wire status -> Pyomo (termination_condition, solution_status), for an LP outcome or
+# a MIP proof. A MIP limit stop is mapped by `_LIMITS`, its solution status by whether it holds
+# an incumbent.
 _STATUS_MAP: dict[str, tuple[TerminationCondition, SolutionStatus]] = {
     "optimal": (
         TerminationCondition.convergenceCriteriaSatisfied,
@@ -85,6 +94,29 @@ _STATUS_MAP: dict[str, tuple[TerminationCondition, SolutionStatus]] = {
     "unbounded": (TerminationCondition.unbounded, SolutionStatus.noSolution),
     "iteration_limit": (TerminationCondition.iterationLimit, SolutionStatus.noSolution),
 }
+
+_LIMITS: dict[str, TerminationCondition] = {
+    "time_limit": TerminationCondition.maxTimeLimit,
+    "node_limit": TerminationCondition.iterationLimit,
+    "gap_limit": TerminationCondition.convergenceCriteriaSatisfied,
+    "memory_limit": TerminationCondition.unknown,
+    "stopped": TerminationCondition.interrupted,
+    "unknown": TerminationCondition.unknown,
+}
+
+_T = TypeVar("_T", bool, int, float)
+
+
+def _option(kwargs: dict[str, object], name: str, kind: type[_T]) -> _T | None:
+    """The solve option ``name``, checked to be a ``kind``; ``None`` when not given."""
+    value = kwargs.get(name)
+    if value is None:
+        return None
+    if kind is float and isinstance(value, int) and not isinstance(value, bool):
+        value = float(value)
+    if not isinstance(value, kind) or (kind is int and isinstance(value, bool)):
+        raise TypeError(f"the einheit option {name!r} must be {kind.__name__}, got {value!r}")
+    return value
 
 
 class _EinheitSolutionLoader(SolutionLoader):
@@ -108,10 +140,11 @@ class _EinheitSolutionLoader(SolutionLoader):
 
 
 class EinheitSolver(SolverBase):
-    """Pyomo solver backend that solves a model with the einheit LP solver.
+    """Pyomo solver backend that solves a model with einheit.
 
-    Registered as ``einheit`` on Pyomo's (modern) ``SolverFactory``. LP only — a model
-    with integer/binary variables is rejected (documents the gap).
+    Registered as ``einheit`` on Pyomo's (modern) ``SolverFactory``. A model with
+    integer/binary variables is solved by branch and bound; ``relax=True`` solves its
+    continuous relaxation.
     """
 
     CONFIG = ConfigDict()
@@ -131,8 +164,8 @@ class EinheitSolver(SolverBase):
         return tuple(parts)
 
     def solve(self, model: BlockData, **kwargs: object) -> Results:
-        # 1. Reject what einheit can't solve yet, loudly (no silent relaxation).
-        self._reject_unsupported(model)
+        # 1. The options einheit reads: `relax`, and for a MIP the search's limits.
+        relax = bool(_option(kwargs, "relax", bool))
 
         # 2. Write the model to MPS with symbolic labels and capture the symbol map —
         #    the bridge from MPS column label back to the Pyomo Var.
@@ -148,19 +181,35 @@ class EinheitSolver(SolverBase):
 
         with open(mps_path) as fh:
             lp = einheit.parse_mps(fh.read())
-        sol = einheit.solve(lp)
+        if lp.has_integer_vars and not relax:
+            sol = einheit.solve(
+                lp,
+                time_limit=_option(kwargs, "time_limit", float),
+                mip_gap=_option(kwargs, "rel_gap", float),
+                node_limit=_option(kwargs, "node_limit", int),
+                racers=_option(kwargs, "threads", int),
+            )
+        else:
+            sol = einheit.solve(lp, relax=lp.has_integer_vars)
 
-        # 3. Build the results object and (if optimal) the primal map by column NAME.
+        # 3. Build the results object and (if there is a point) the primal map by column NAME.
         results = Results()
         results.solver_name = "einheit"
         results.solver_version = self.version()
-        term, status = _STATUS_MAP.get(
-            sol.status, (TerminationCondition.unknown, SolutionStatus.noSolution)
-        )
+        has_point = sol.is_optimal or (sol.nodes is not None and bool(sol.x))
+        if sol.status in _LIMITS:
+            term = _LIMITS[sol.status]
+            status = SolutionStatus.feasible if has_point else SolutionStatus.noSolution
+        else:
+            term, status = _STATUS_MAP.get(
+                sol.status, (TerminationCondition.unknown, SolutionStatus.noSolution)
+            )
         results.termination_condition = term
         results.solution_status = status
+        if sol.dual_bound is not None:
+            results.objective_bound = sol.dual_bound
 
-        if sol.is_optimal:
+        if has_point:
             results.incumbent_objective = sol.objective
             primals = self._map_primals(lp, sol, symbol_map)
             # Results.solution_loader is a config-declared slot typed as ConfigValue in
@@ -168,18 +217,6 @@ class EinheitSolver(SolverBase):
             results.solution_loader = _EinheitSolutionLoader(primals)  # type: ignore[assignment]
 
         return results
-
-    @staticmethod
-    def _reject_unsupported(model: BlockData) -> None:
-        """Raise if the model has integer/binary variables — einheit is LP-only."""
-        from pyomo.core.base.var import Var
-
-        for var in model.component_data_objects(Var, active=True):
-            if var.is_integer() or var.is_binary():
-                raise ValueError(
-                    "einheit solves linear programs only: variable "
-                    f"{var.name!r} is integer/binary. Relax integrality to use einheit."
-                )
 
     @staticmethod
     def _map_primals(lp: einheit.Lp, sol: einheit.Solution, symbol_map: object) -> ComponentMap:
@@ -203,5 +240,6 @@ class EinheitSolver(SolverBase):
 
 # Register on Pyomo's modern SolverFactory under the name "einheit".
 SolverFactory.register(
-    name="einheit", doc="Einheit — a racing LP solver (native, via PyO3 bindings)."
+    name="einheit",
+    doc="Einheit — an LP and MILP (preview) solver (native, via PyO3 bindings).",
 )(EinheitSolver)

@@ -1,0 +1,3 @@
+# The example is its own workspace; its lockfile only pins path crates.
+Cargo.lock
+target/

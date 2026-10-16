@@ -1,0 +1,147 @@
+---
+title: Cutting planes
+description: The root cut loop — the separators it runs, how cuts are selected and kept, and the tail-off rule that ends it. A preview.
+sidebar:
+  order: 1
+---
+
+import B from '../../../../components/B.astro';
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+:::caution[Preview]
+The MILP solver is a preview. The separators, the loop's rules and their defaults may change in any
+release.
+:::
+
+A **cutting plane** is an inequality that every integer-feasible point satisfies and the current
+LP point violates. Adding it tightens the relaxation without removing an integer point. After the
+root LP is optimal and before branching, the **root cut loop** adds rounds of them: each round runs
+the separators at the current point, adds the selected cuts as rows, and re-solves the LP warm from
+the previous basis. The tree then solves the original model plus the cuts the loop kept.
+
+## When it matters
+
+A tighter root relaxation raises the bound every node starts from, so the tree prunes sooner. On
+models whose LP relaxation is weak (big-M rows, fixed charges, knapsack rows) the cut loop often
+closes most of the gap before the first branching. Its cost is the separation and the re-solves at
+the root, and a larger LP at every node. The loop stops when a round no longer moves the bound.
+
+## The separators
+
+Each round runs the selected separators in this order, then the [plugin separators](/plugins/kinds/separator/):
+
+| Separator | Field | Default | Cuts |
+| --- | --- | --- | --- |
+| [`cmir`](/milp/cuts/cmir/) | `cut_cmir` | <B k="carry">on</B> | c-MIR cuts from single rows. |
+| [`aggregation`](/milp/cuts/aggregation/) | `cut_aggregation` | <B k="carry">on</B> | c-MIR cuts from aggregations of rows. |
+| [`gmi`](/milp/cuts/gmi/) | `cut_gmi` | <B k="carry">on</B> | Gomory mixed-integer cuts from the optimal tableau. |
+| [`indicator`](/milp/cuts/indicator/) | `indicator_cuts` | <B k="off">off</B> | Hull cuts for indicator constraints. |
+| [`clique`](/milp/cuts/clique/) | `clique_cuts` | <B k="off">off</B> | Clique cuts over the model's clique table. |
+| [`zero-half`](/milp/cuts/zero-half/) | `zero_half_cuts` | <B k="off">off</B> | Zero-half cuts. |
+
+The command line selects them with `mip.cuts.separators.use`; a list there replaces the default
+list. `--cut-aggregation`, `--clique-cuts` and `--zero-half-cuts` switch one separator when the list
+is not set. See [MIP settings](/cli/config/#mip-settings).
+
+The separators work on the current relaxation, cuts included, so a cut from one round can feed a
+cut in a later round.
+
+## Options
+
+### `root_cuts` <B k="carry">true</B> · `--root-cuts [on|off]`
+
+Run the root cut loop. `--root-cuts` without a value means `on`.
+
+### Selection
+
+From all the candidates of a round, cuts are taken greedily by **efficacy**, the violation divided
+by the Euclidean norm of the coefficients. A cut needs an efficacy of at least `1e-4`, and a cut
+whose angle with an accepted cut has a cosine above `0.9` is skipped.
+
+#### `root_cut_per_round` <B k="carry">50</B> · `--root-cut-per-round N`
+
+The most cuts one round accepts, over every separator together. Provisional and not fitted.
+
+### What happens to the cuts
+
+After each round's re-solve, cuts whose row is not binding at the new point are removed from the
+relaxation. A removed cut competes again in a later round if the new point violates it. When the
+loop ends, the cuts binding at the final root are frozen into a pool. Every node LP solves the
+original model plus the pool's rows, shared read-only by all racers. Every integer point is still
+checked against the original model alone.
+
+einheit's own separators do not run in the tree. A [plugin separator](/plugins/kinds/separator/) can run at
+nodes.
+
+### When the loop stops
+
+The loop ends at the first of:
+
+| Reason | When |
+| --- | --- |
+| `tailoff` | A round raises the bound by less than `tailoff`, relative to `max(1, \|bound\|)`. |
+| `nocut` | A round accepts no cut. |
+| `rounds` | `max_rounds` rounds have added cuts. |
+| `time` | Another round would exceed the time budget. |
+| `poolfull` | The pool's nonzeros reach their budget. |
+| `resolve` | A re-solve did not end optimal; that round is dropped. |
+
+The **tail-off** rule is the one meant to end the loop; the others are safety bounds. The time
+budget is `effort_lps` root-LP solve times, at least `effort_floor_secs`, at most `time_share` of
+the time limit, and never more than the time left. The stop rules were fitted together.
+
+| Field | CLI | Default | What it does |
+| --- | --- | --- | --- |
+| `root_cut_stops.tailoff` | `--root-cut-tailoff F` | <B k="carry">1e-3</B> | The least relative bound gain per round. |
+| `root_cut_stops.max_rounds` | `--root-cut-rounds N` | <B k="carry">100</B> | The most rounds. |
+| `root_cut_stops.pool_nnz_share` | `--root-cut-pool-share S` | <B k="carry">inf</B> | The pool's nonzero budget as a share of the model's nonzeros. |
+| `root_cut_stops.effort_lps` | `--root-cut-effort LPS` | <B k="carry">1000.0</B> | The time budget in root-LP solve times. |
+| `root_cut_stops.effort_floor_secs` | `--root-cut-floor SECS` | <B k="carry">10.0</B> | The least time budget, in seconds. |
+| `root_cut_stops.time_share` | `--root-cut-time-share F` | <B k="carry">1.0</B> | The most of the time limit the loop may spend. |
+
+`stats.root_lp_bound` and `stats.root_cut_bound` report the bound before and after the loop, and
+`stats.root_cuts` the cuts kept.
+
+## Examples
+
+<Tabs>
+  <TabItem label="CLI">
+    ```console
+    # A shorter loop.
+    $ einheit mip model.mps --root-cut-rounds 10 --root-cut-tailoff 1e-2 --stats
+
+    # No cuts.
+    $ einheit mip model.mps --root-cuts off
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use einheit::mps;
+    use einheit::Options;
+
+    let lp = mps::parse_mps(&std::fs::read_to_string("model.mps")?)?;
+    let mut opts = Options::default();
+    opts.mip.root_cut_stops.max_rounds = 10;
+    opts.mip.root_cut_stops.tailoff = 1e-2;
+    let sol = einheit::solve_with(&lp, &opts);
+    ```
+  </TabItem>
+  <TabItem label="Python">
+    ```python
+    import einheit
+
+    lp = einheit.parse_mps(open("model.mps").read())
+    sol = einheit.solve(lp, separators=["cmir", "gmi"])
+    ```
+
+    Python selects the separators. The loop's stop rules are not available from Python.
+  </TabItem>
+</Tabs>
+
+## References
+
+- W. Cook, S. Dash, R. Fukasawa, M. Goycoolea, *Numerically safe Gomory mixed-integer cuts*,
+  INFORMS Journal on Computing 21 (2009), doi:10.1287/ijoc.1090.0324 — the outward rounding that
+  makes a cut derived in exact arithmetic valid in floating point.
+- T. Achterberg, *Constraint Integer Programming*, PhD thesis, TU Berlin (2007),
+  doi:10.14279/depositonce-1634 — cut selection by efficacy and parallelism.

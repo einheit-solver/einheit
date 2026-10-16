@@ -41,7 +41,7 @@ const MAX_EXACT: f64 = 9_007_199_254_740_992.0; // 2^53
 /// What the parity check concluded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ParityOutcome {
-    /// The check did not run ([`MipOptions::parity`](crate::MipOptions::parity) off).
+    /// The check did not run ([`Options::parity`](crate::Options::parity) off).
     Off,
     /// No equation qualifies, or none has an odd coefficient on a free column.
     NoRows,
@@ -271,7 +271,8 @@ pub fn check(lp: &Lp, feas_tol: f64) -> ParityReport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use einheit_lp::{LpBuilder, VarType};
+    use einheit_lp::VarType;
+    use einheit_model::LpBuilder;
 
     /// A model from equations over integer columns: `(coefficients by column, side)` per row,
     /// every column in `[lo, hi]`.

@@ -1,0 +1,99 @@
+---
+title: Branching
+description: How a node is split, the branching-rule selector, the pseudocost table the learning rules share, and which child a racer solves first. A preview.
+sidebar:
+  order: 1
+---
+
+import B from '../../../../components/B.astro';
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+:::caution[Preview]
+The MILP solver is a preview. The branching rules, their settings and their defaults may change in
+any release.
+:::
+
+When a node's LP point has an integer column `x_j` at a fractional value `v`, the node is split in
+two: a **down child** with `x_j ≤ ⌊v⌋` and an **up child** with `x_j ≥ ⌈v⌉`. Every integer point of
+the node lies in one of the two, and the LP point lies in neither. The **branching rule** chooses
+the column. A column counts as fractional when it is more than `int_tol` (`1e-6`) from an integer.
+
+## When it matters
+
+The choice of column decides the size of the tree. A rule that picks columns whose children raise
+the bound most closes the gap in fewer nodes; a cheap rule that picks badly can need many times as
+many. The cost of a better choice is the work spent deciding: pseudocosts cost almost nothing per
+node, strong branching costs LP solves.
+
+## The selector
+
+### The rule <B k="carry">reliability</B> · `--brancher NAME` · `mip.branching.use`
+
+| Rule | What it does |
+| --- | --- |
+| [`reliability`](/milp/branching/reliability/) <B k="carry">default</B> | Strong branching on columns whose pseudocosts are not yet reliable; pseudocosts after that. |
+| [`pseudocost`](/milp/branching/pseudocost/) | Pseudocosts only, with no strong branching. |
+| [`most-fractional`](/milp/branching/most-fractional/) | The column whose value is furthest from an integer. |
+
+The command line, the Python bindings, `einheit::solve` and `einheit::mip::solve` use
+`reliability` with the shared table. To choose the rule from Rust, set the field `brancher` of
+`einheit::mip::Options`, for example to `BranchingRule::builtin("most-fractional", &[])`. A
+[plugin](/plugins/kinds/brancher/) can provide another rule.
+
+### `table` <B k="carry">fleet</B> · `--pseudocost-table fleet|racer`
+
+The two learning rules keep their pseudocosts in a table:
+
+- **`fleet`** <B k="carry">default</B>: one table that every racer reads and writes. An
+  observation one racer makes is used by every racer at once. The table is updated without locks.
+- **`racer`**: one table per racer, copied when the racers start. Each racer then learns on its
+  own.
+
+The setting is `mip.branching.reliability.table` or `mip.branching.pseudocost.table`. In the Rust
+library, pass it to `BranchingRule::builtin` as `("table", "fleet")` or `("table", "racer")`.
+
+## Which child is solved first
+
+After branching, the racer continues into one child and stores the other as an open node: the down
+child when the fractional part is below 0.5, the up child otherwise. When strong branching proved
+one side empty, the racer continues into the other. See
+[Search & racing](/milp/search/#node-selection).
+
+## Examples
+
+<Tabs>
+  <TabItem label="CLI">
+    ```console
+    $ einheit mip model.mps --brancher pseudocost --pseudocost-table racer
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use einheit::mps;
+    use einheit::mip::{self, BranchingRule};
+
+    let lp = mps::parse_mps(&std::fs::read_to_string("model.mps")?)?;
+    // Pseudocost branching, one table per racer.
+    let rule = BranchingRule::builtin("pseudocost", &[("table", "racer")])?;
+    let sol = mip::solve(&lp, &mip::Options::default().with_brancher(rule));
+    ```
+  </TabItem>
+  <TabItem label="Python">
+    ```python
+    import einheit
+
+    lp = einheit.parse_mps(open("model.mps").read())
+    sol = einheit.solve(
+        lp, brancher="pseudocost", plugin_settings={"pseudocost": {"table": "racer"}}
+    )
+    ```
+  </TabItem>
+</Tabs>
+
+## References
+
+- A. H. Land, A. G. Doig, *An automatic method of solving discrete programming problems*,
+  Econometrica 28 (1960), doi:10.2307/1910129 — branch and bound.
+- T. Achterberg, T. Koch, A. Martin, *Branching rules revisited*, Operations Research Letters 33
+  (2005), doi:10.1016/j.orl.2004.04.002 — the comparison of branching rules the three built-in
+  rules follow.

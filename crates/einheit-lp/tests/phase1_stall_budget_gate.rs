@@ -25,7 +25,7 @@
 //!
 //! ## The arms
 //!
-//! 1. [`the_compiled_default_arms_the_budget`] — the default pin. `dual_simplex.phase1.stall_budget = false` is the
+//! 1. [`the_compiled_default_arms_the_budget`] — the default pin. `lp.simplex.method.dual.phase1.stall_budget = false` is the
 //!    A arm of any re-race of ADR 0044 (the phase-1 grind is escaped by abandoning early, not by fixing its cause), and it only reaches the pre-flip carry while the compiled
 //!    default is `true`.
 //! 2. [`abandoning_keeps_the_optimum`] — same-optimum + non-vacuity (`on > 0 && off == 0`) with the
@@ -50,10 +50,10 @@
 mod common;
 
 use common::{FeasBand, assert_lever_fired, assert_same_optimum, fixture};
-use einheit_lp::model::Lp;
-use einheit_lp::mps::parse_mps;
 use einheit_lp::simplex::{DebugSeams, Options, PresolveMode, solve};
 use einheit_lp::solution::{Solution, Status};
+use einheit_model::Lp;
+use einheit_model::mps::parse_mps;
 
 /// Load a committed fixture by stem.
 fn lp(stem: &str) -> Lp {
@@ -83,7 +83,7 @@ fn hard_roster() -> Vec<(&'static str, Lp, FeasBand)> {
 }
 
 /// `cap = None` runs the shipped bar; `Some(n)` forces the abandon at `n` consecutive commitless
-/// attempts. `budget = false` is the carry — the pre-flip behaviour `dual_simplex.phase1.stall_budget = false`
+/// attempts. `budget = false` is the carry — the pre-flip behaviour `lp.simplex.method.dual.phase1.stall_budget = false`
 /// reaches.
 fn solve_arm(lp: &Lp, budget: bool, cap: Option<u64>) -> Solution {
     let opts = Options {
@@ -99,7 +99,7 @@ fn solve_arm(lp: &Lp, budget: bool, cap: Option<u64>) -> Solution {
 }
 
 /// **The default pin.** ADR 0044 (the phase-1 grind is escaped by abandoning early, not by fixing its cause) promoted the budget; the assertion that it is still promoted is
-/// what keeps `dual_simplex.phase1.stall_budget = false` meaning "the pre-flip carry" rather than "the default,
+/// what keeps `lp.simplex.method.dual.phase1.stall_budget = false` meaning "the pre-flip carry" rather than "the default,
 /// spelled twice".
 #[test]
 fn the_compiled_default_arms_the_budget() {

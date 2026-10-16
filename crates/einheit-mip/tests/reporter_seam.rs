@@ -4,9 +4,10 @@
 //! itself is structural (`R::ACTIVE = false` makes the hook sites statically dead), so what's
 //! testable here is behavioral identity.
 
-use einheit_lp::{Lp, LpBuilder, Sense, VarType};
+use einheit_lp::{Lp, Sense, VarType};
+use einheit_mip as mip;
 use einheit_mip::reporter::{Reporter, SearchEvent};
-use einheit_mip::{MipOptions, MipStatus, MostFractional, solve_mip, solve_mip_reported};
+use einheit_model::LpBuilder;
 
 /// max 3x + 2y  s.t.  3x + 4y ≤ 6,  x, y binary — fractional root, optimum 3 at (1, 0): small,
 /// but it exercises root + branching + an incumbent install.
@@ -52,7 +53,7 @@ impl Reporter for Probe {
         self.progresses += 1;
     }
 
-    fn on_done(&mut self, _sol: &einheit_mip::MipSolution) {
+    fn on_done(&mut self, _sol: &einheit_mip::Solution) {
         self.dones += 1;
     }
 
@@ -67,18 +68,27 @@ fn hooks_fire_and_answer_is_unchanged() {
     // count is one per node, both of which hold for a single racer (with several, only the lead
     // reports and the tree varies run to run).
     let lp = knapsack();
-    let one = MipOptions {
+    let one = mip::Options {
         racers: 1,
-        ..MipOptions::default()
+        ..mip::Options::default()
     };
-    let plain = solve_mip(&lp, &one);
+    let plain = mip::solve(
+        &lp,
+        &one.clone()
+            .with_brancher(mip::BranchingRule::most_fractional()),
+    );
 
     let mut probe = Probe::default();
-    let reported = solve_mip_reported(&lp, &one, MostFractional, &mut probe);
+    let reported = mip::solve_reported(
+        &lp,
+        &one.clone()
+            .with_brancher(mip::BranchingRule::most_fractional()),
+        &mut probe,
+    );
     probe.on_done(&reported);
 
     // Behavioral identity: a reporter observes, never steers.
-    assert_eq!(reported.status, MipStatus::Optimal);
+    assert_eq!(reported.status, mip::Status::Optimal);
     assert_eq!(reported.objective.to_bits(), plain.objective.to_bits());
     assert_eq!(reported.nodes, plain.nodes);
     assert_eq!(reported.lp_iters, plain.lp_iters);
@@ -103,18 +113,29 @@ fn hooks_fire_and_answer_is_unchanged() {
 fn familiar_and_fancy_do_not_change_the_answer() {
     // The shipped human modes ride the same seam: same proven optimum, node-for-node.
     let lp = knapsack();
-    let plain = solve_mip(&lp, &MipOptions::default());
+    let plain = mip::solve(
+        &lp,
+        &mip::Options::default().with_brancher(mip::BranchingRule::most_fractional()),
+    );
 
     let mut fam = einheit_mip::Familiar::new(&lp, "knapsack");
-    let f = solve_mip_reported(&lp, &MipOptions::default(), MostFractional, &mut fam);
+    let f = mip::solve_reported(
+        &lp,
+        &mip::Options::default().with_brancher(mip::BranchingRule::most_fractional()),
+        &mut fam,
+    );
     fam.on_done(&f);
 
     let mut fx = einheit_mip::Fancy::new();
-    let x = solve_mip_reported(&lp, &MipOptions::default(), MostFractional, &mut fx);
+    let x = mip::solve_reported(
+        &lp,
+        &mip::Options::default().with_brancher(mip::BranchingRule::most_fractional()),
+        &mut fx,
+    );
     fx.on_done(&x);
 
     for sol in [f, x] {
-        assert_eq!(sol.status, MipStatus::Optimal);
+        assert_eq!(sol.status, mip::Status::Optimal);
         assert_eq!(sol.objective.to_bits(), plain.objective.to_bits());
         assert_eq!(sol.nodes, plain.nodes);
     }

@@ -16,7 +16,7 @@ Run it:
     uv run python examples/diet.py
 
 The documentation page that embeds this file is at
-https://docs.einheit.tech/modeling/diet/.
+https://docs.einheit.tech/guides/modeling/diet/.
 """
 
 from __future__ import annotations

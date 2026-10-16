@@ -1,27 +1,28 @@
 //! # einheit-mip — the branch-and-bound core
 //!
-//! The first working MILP solver: a racer walks the tree, and [`MipOptions::racers`] races several
+//! The first working MILP solver: a racer walks the tree, and [`Options::racers`] races several
 //! over one tree on the racing fabric's level 1 (one per physical core by default) (Branch-and-bound search — how Einheit walks the branch-and-bound tree on the racing fabric., `the bnb-search architecture page ("Branch-and-bound search")`). A node is a
 //! **bound-delta** from its parent, never a model copy; solving a node is the stateless
 //! [`reoptimize`](einheit_lp::reoptimize) dual warm-start on the shared root [`Lp`](einheit_lp::Lp)
 //! (the LP↔B&B contract, The LP<->B&B reoptimization contract — what einheit-lp exposes so the bnb-search core can warm-start each node off its parent's basis. /).
 //!
 //! v1 boundaries, deliberate (2026-07-10-bnb-core-build (Branch-and-bound search (successor of a retired planning page; see this manifest's dead-reference list).)):
-//! * **Presolve off by default.** With [`MipOptions::presolve`] the whole search runs on the
+//! * **Presolve off by default.** With [`Options::presolve`] the whole search runs on the
 //!   model einheit-lp's presolve reduces in its MIP mode, which keeps the integer solutions
 //!   (Achterberg, Bixby, Gu, Rothberg & Weninger 2020). Every incumbent is postsolved and
 //!   verified on the original model before it counts, and `x` is reported in original space.
-//! * **Most-fractional branching**, best-bound + local plunge node selection — both pluggable
-//!   seams (ADR 0002 (Pluggable strategies), static dispatch), carry defaults only.
+//! * **Branching** is a component of the plugin registry (ADR 0002 (Pluggable strategies)):
+//!   [`solve`] runs the rule [`Options::brancher`] names, and without one the command line's
+//!   default rule, reliability branching; `most-fractional` is the stateless baseline (the
+//!   lever-gate oracle arm). Best-bound + local plunge node selection.
 //! * **Never-over-prune** ([`prune`]): the one invariant. We may fail to prune (extra work) but
 //!   never cut the subtree holding the true optimum beyond the documented tolerance band.
-//! * Cuts only at the root, and only behind [`MipOptions::root_cuts`] (default off): no
+//! * Cuts only at the root, and only behind [`Options::root_cuts`] (default off): no
 //!   in-tree separation, no conflict analysis — each is a later, measurement-pulled ingredient
 //!   (2026-07-10-einheit-mip-build-plan (einheit-mip build plan)).
 
-/// The `einheit-mip` command line. A development entry point: this crate is `publish = false`
-/// while the MILP engine is early, and it owns its own binary rather than living in the `einheit`
-/// umbrella so that umbrella can be published without it.
+/// The MIP command line: what `einheit model.mps` runs on a model with integer columns and what
+/// `einheit mip` runs on any model, and the `einheit-mip` development binary.
 pub mod cli;
 
 pub mod brancher;
@@ -36,6 +37,7 @@ pub mod fp;
 pub mod incumbent;
 pub mod indicator;
 pub mod level2;
+mod live;
 mod memory;
 pub mod parity;
 pub mod plugin;
@@ -46,6 +48,7 @@ mod pump;
 pub mod redcost;
 pub mod reporter;
 pub mod restart;
+pub mod settings;
 pub mod submip;
 pub mod symmetry;
 pub mod tree;
@@ -55,11 +58,8 @@ pub use brancher::{
     ProbeOutcome, ProbeTask, Pseudocost, PseudocostTable, RacerTable, Reliability,
 };
 pub use cores::physical_cores;
-pub use driver::{
-    solve_mip, solve_mip_reported, solve_mip_with, solve_model, solve_model_with, solve_node,
-    solve_node_on,
-};
-pub use indicator::{Indicator, MipModel};
+pub use driver::{solve_model, solve_node, solve_node_on, solve_reported};
+pub use indicator::{Indicator, Model};
 
 /// The root cut loop of the last root a search solved: the root itself without a restart, the
 /// last restarted search's root after one.
@@ -75,16 +75,33 @@ pub struct LastRoot {
     /// What building its clique table did.
     pub clique_table: clique::CliqueStats,
 }
-pub use plugin::{BrancherFactory, HeurTime, PrimalHeuristic};
+/// The MILP plugin SDK — the [`einheit-mip-sdk`](einheit_mip_sdk) crate, re-exported as
+/// `einheit::mip::sdk`: the traits a plugin's branching rule, heuristic, separator and
+/// lazy-constraint check implement, and [`MipItems`](einheit_mip_sdk::MipItems), which adds them
+/// to a plugin.
+#[doc(inline)]
+pub use einheit_mip_sdk as sdk;
+pub use plugin::{BranchingRule, HeurTime, Heuristic, Lazy, Separator, TableBrancher};
 pub use prune::PruneRule;
 pub use reporter::{Familiar, Fancy, Reporter, ReporterObserver, SearchEvent, Silent};
 
-use einheit_lp::{Driver, Options, PresolveMode};
+/// Solve `lp` as a MIP with the components `opts` selects. Without a
+/// [`brancher`](Options::brancher) it branches with the default rule
+/// ([`settings::default_brancher`], reliability branching on one pseudocost table the racers
+/// share): on [`Options::default()`] it is the search `einheit mip` runs, and at the same
+/// [`racers`](Options::racers) it walks the same tree. `most-fractional`
+/// ([`BranchingRule::builtin`]) is the stateless baseline and the lever-gate oracle arm.
+#[must_use]
+pub fn solve(lp: &einheit_lp::Lp, opts: &Options) -> Solution {
+    solve_reported(lp, opts, &mut Silent)
+}
+
+use einheit_lp::{Driver, Options as LpOptions, PresolveMode};
 
 /// How a MIP solve ended. The CLI prints the lowercase token (`status=optimal`, ...), which is
 /// exactly what QA's independent gate (the benchmark harness's MIP gate) parses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MipStatus {
+pub enum Status {
     /// Solved to a **proven** optimum within tolerances — the incumbent is verified feasible on
     /// the original model and no open node can beat it (The MILP benchmarking methodology (the MILP counterpart of the LP benchmarking-methodology page; this specific page was never written) — covers never-over-prune correctness and racing to a proven optimum as the verdict.: we race to proven,
     /// gap = 0, never to a default residual gap).
@@ -93,7 +110,7 @@ pub enum MipStatus {
     Infeasible,
     /// **Proven** unbounded: the LP relaxation is unbounded AND an integer-feasible point exists
     /// (established by the zero-objective feasibility probe). An unbounded relaxation alone can
-    /// also mean an integer-infeasible model — that reports [`MipStatus::Infeasible`] (or an
+    /// also mean an integer-infeasible model — that reports [`Status::Infeasible`] (or an
     /// honest budget stop), never a guessed `Unbounded`; see [`driver`].
     Unbounded,
     /// The wall-time limit expired before the proof closed. Not a proof of anything; the best
@@ -101,7 +118,7 @@ pub enum MipStatus {
     TimeLimit,
     /// The node limit was hit before the proof closed.
     NodeLimit,
-    /// The relative gap closed to [`MipOptions::mip_gap`] before the exact proof did: the
+    /// The relative gap closed to [`Options::mip_gap`] before the exact proof did: the
     /// incumbent is verified feasible and proven within that gap of the optimum — and that is
     /// **all** we claim (soul: "when it cannot prove something, it says so plainly";). The
     /// field's solvers report a gap-limit stop as "optimal" under their own gap parameter — we
@@ -111,38 +128,38 @@ pub enum MipStatus {
     /// A node LP failed to conclude (iteration cap without a time limit) — no trustworthy bound,
     /// so the search stops rather than risk an unsound prune.
     Unknown,
-    /// A [`Controller`](einheit_lp::Controller) in [`MipOptions::callbacks`] asked the search to
+    /// A [`Controller`](einheit_lp::Controller) in [`Options::callbacks`] asked the search to
     /// stop. Not a proof of anything; the best verified incumbent and the remaining gap are
-    /// reported, and [`MipSolution::stopped_by`] names the controller.
+    /// reported, and [`Solution::stopped_by`] names the controller.
     Stopped,
-    /// The process reached its memory limit ([`MipOptions::memory_limit`]) before the proof
+    /// The process reached its memory limit ([`Options::memory_limit`]) before the proof
     /// closed. Not a proof of anything; like a time-limit stop, the best verified incumbent and
     /// the remaining gap are reported.
     MemLimit,
 }
 
-impl MipStatus {
+impl Status {
     /// The lowercase stdout token (`status=<this>`), the binding CLI contract with `mip_gate.py`.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
-            MipStatus::Optimal => "optimal",
-            MipStatus::Infeasible => "infeasible",
-            MipStatus::Unbounded => "unbounded",
-            MipStatus::TimeLimit => "timelimit",
-            MipStatus::NodeLimit => "nodelimit",
-            MipStatus::GapLimit => "gaplimit",
-            MipStatus::Unknown => "unknown",
-            MipStatus::Stopped => "stopped",
-            MipStatus::MemLimit => "memlimit",
+            Status::Optimal => "optimal",
+            Status::Infeasible => "infeasible",
+            Status::Unbounded => "unbounded",
+            Status::TimeLimit => "timelimit",
+            Status::NodeLimit => "nodelimit",
+            Status::GapLimit => "gaplimit",
+            Status::Unknown => "unknown",
+            Status::Stopped => "stopped",
+            Status::MemLimit => "memlimit",
         }
     }
 }
 
-/// Options for a MIP solve. LP-side knobs ride in [`MipOptions::lp`]; the driver forces the two
+/// Options for a MIP solve. LP-side knobs ride in [`Options::lp`]; the driver forces the two
 /// v1 invariants on it at entry (dual simplex, presolve off) rather than trusting the caller.
 #[derive(Clone)]
-pub struct MipOptions {
+pub struct Options {
     /// Wall-clock budget for the whole solve, seconds. `None` = run to the proof.
     pub time_limit: Option<f64>,
     /// Cap on branch-and-bound nodes solved. `None` = unlimited.
@@ -152,12 +169,12 @@ pub struct MipOptions {
     /// memory, each less an eighth in reserve — so this can lower the limit, never raise it.
     /// `None` (the default) is the system's limit alone. Read every 1024 nodes per racer: at 85 %
     /// of the limit newly stored children stop carrying a warm-start basis, and at the limit the
-    /// search stops with [`MipStatus::MemLimit`]. The limit it ran under is
-    /// [`MipSolution::memory_limit`]. Linux only; elsewhere no limit is known.
+    /// search stops with [`Status::MemLimit`]. The limit it ran under is
+    /// [`Solution::memory_limit`]. Linux only; elsewhere no limit is known.
     pub memory_limit: Option<u64>,
     /// Relative MIP gap limit: stop as soon as
     /// `(incumbent − best open bound) / max(1, |incumbent|) ≤ mip_gap`, reporting
-    /// [`MipStatus::GapLimit`] with the honest residual gap. `0.0` (the default) means
+    /// [`Status::GapLimit`] with the honest residual gap. `0.0` (the default) means
     /// solve to the **exact** proof — the search behaves exactly as without the parameter. A
     /// native solver config, mirroring the field's own relative-gap stop condition (HiGHS, SCIP,
     /// and CBC each expose one under their own name), never an external kill. The stop is a *global* check beside
@@ -184,8 +201,8 @@ pub struct MipOptions {
     /// incumbent exists: fix every integer column in turn, most-integral first, propagate the
     /// rows after each fixing, flip a fixing that propagation proves impossible, and solve one LP
     /// over the continuous columns at the end. Its candidate is verified on the original model
-    /// like any other. Default **on** (ADR 0138, the MILP ladder's Tempo gate); `false`
-    /// (`--fix-propagate off`) skips it.
+    /// like any other. Default **on** (ADR 0138, fix-and-propagate runs by
+    /// default); `false` (`--fix-propagate off`) skips it.
     pub fix_propagate: bool,
     /// Run a **sub-MIP at the root** ([`submip`]) after the root heuristics, over a neighbourhood
     /// of the root LP point: RINS around their incumbent when they found one (fix the integer
@@ -227,6 +244,12 @@ pub struct MipOptions {
     /// ([`cuts::ManagerParams::max_per_round`]). Default `50` ([`cuts::ManagerParams`]'s,
     /// provisional and not fitted); `--root-cut-per-round` sets it.
     pub root_cut_per_round: usize,
+    /// With [`root_cuts`](Self::root_cuts), separate single-row c-MIR cuts from the model's rows
+    /// (the separator `cmir`). Default **on**.
+    pub cut_cmir: bool,
+    /// With [`root_cuts`](Self::root_cuts), separate Gomory mixed-integer cuts from the optimal
+    /// tableau (the separator `gmi`). Default **on**.
+    pub cut_gmi: bool,
     /// With [`root_cuts`](Self::root_cuts), also separate c-MIR cuts from **aggregations** of
     /// the original rows, continuous variables complemented at their variable bounds where those
     /// are nearer ([`cuts::aggregate`]; Marchand & Wolsey 2001). Default **on** (ADR 0143, the
@@ -249,8 +272,8 @@ pub struct MipOptions {
     /// plunges into from the parent it just solved re-solves on the handle's own column store,
     /// factorization and edge weights, and every other node restores its basis on the handle's
     /// column store. Off, every node LP is the stateless [`reoptimize`](einheit_lp::reoptimize) —
-    /// a rebuilt column store and a cold factorization. Default **on** (ADR 0140, the MILP
-    /// ladder's Tempo gate); `false` is the control.
+    /// a rebuilt column store and a cold factorization. Default **on** (ADR 0140, the node
+    /// handle runs by default); `false` is the control.
     pub node_handle: bool,
     /// At the root, a branching rule that solves child LPs to decide (reliability branching)
     /// posts them to the racers waiting for the root's first nodes, which solve them on their own
@@ -262,8 +285,8 @@ pub struct MipOptions {
     /// activity-based propagation over all rows; before each node's LP, propagate from the rows
     /// of the node's own branching column over the node's box. A node whose box a row proves
     /// empty is pruned without an LP solve; the tightenings are the node's own bound changes, so
-    /// its LP and its children see them. Default **on** (ADR 0137, the MILP ladder's Tempo gate);
-    /// `false` (`--propagation off`) skips it.
+    /// its LP and its children see them. Default **on** (ADR 0137, domain propagation
+    /// runs by default); `false` (`--propagation off`) skips it.
     pub propagation: bool,
     /// **Reduced-cost fixing** ([`redcost`]): once an incumbent exists, the root LP's reduced
     /// costs bound every column for the whole search, re-derived each time the incumbent
@@ -286,13 +309,38 @@ pub struct MipOptions {
     /// Node-LP options. `driver` is forced to [`Driver::Dual`] and `presolve` to
     /// [`PresolveMode::Off`] by the driver (the v1 contract; see the crate docs). Its `callbacks`
     /// are cleared for node LPs: the search reports through [`callbacks`](Self::callbacks).
-    pub lp: Options,
+    pub lp: LpOptions,
     /// Observers and controllers of the search: `on_root`, `on_incumbent`, `on_nodes` (a periodic
     /// snapshot) and `on_search_end`, and `poll_search` on each snapshot. Called on a drain thread,
     /// never on the search's own; empty (the default) starts no thread.
     pub callbacks: einheit_lp::Callbacks,
-    /// Primal heuristics from plugins, run once after the root LP while no incumbent exists.
-    pub heuristics: Vec<std::sync::Arc<dyn PrimalHeuristic>>,
+    /// The branching rule, from the plugin registry ([`plugin::brancher`], or
+    /// [`BranchingRule::builtin`] for one of einheit's own). `None` (the default) branches with
+    /// the entry point's own rule: [`solve`] and [`solve_reported`] use reliability branching on
+    /// one pseudocost table the racers share, the rule `einheit mip` runs
+    /// ([`settings::default_brancher`]); [`solve_model`] uses most-fractional.
+    pub brancher: Option<BranchingRule>,
+    /// Primal heuristics from the plugin registry ([`plugin::heuristic`]), each run at the root
+    /// as its [`placement`](Heuristic::placement) says and at every
+    /// [`node_every`](Heuristic::node_every)-th node a racer solves, with the incumbent in view.
+    /// Every point one proposes is verified on the original model and against every lazy check
+    /// before it may become the incumbent.
+    pub heuristics: Vec<Heuristic>,
+    /// Cut separators from the plugin registry ([`plugin::separator`]), called after einheit's
+    /// own in every round of the root's cut loop ([`root_cuts`](Self::root_cuts)), and at every
+    /// [`node_every`](Separator::node_every)-th node a racer solves. Their rows go through the
+    /// same selection as einheit's own cuts; at a node the selected ones join every racer's
+    /// relaxation and the node is solved again. Their validity is trusted: a row a verified point
+    /// violates is refused and withdraws the search's claim of a proof, and the solution names
+    /// every separator whose rows the search used ([`Solution::trusted`]). A search with a
+    /// separator or a lazy check runs on the model as given: no presolve, no symmetry handling,
+    /// no restarts.
+    pub separators: Vec<Separator>,
+    /// Lazy-constraint checks from the plugin registry ([`plugin::lazy`]): constraints the model
+    /// leaves out. Every point the search would install as its incumbent is checked by each; the
+    /// rows a check adds join every racer's relaxation for the rest of the solve, and a node whose
+    /// point they cut off is solved again.
+    pub lazy: Vec<Lazy>,
     /// This search's endpoint on the level-2 boundary (searches of the same model on other
     /// machines): its incumbents are published there, and a better one found there is verified
     /// and installed. `None` (the default) is a search on its own.
@@ -302,8 +350,11 @@ pub struct MipOptions {
     /// keeps every integer solution. The root LP, cuts, heuristics, branching and every node LP
     /// work on the reduced model. A candidate incumbent is postsolved through the reduction log
     /// and verified on the original model; one that fails is rejected and counted
-    /// ([`MipSolution::postsolve_rejects`]), never installed, and a node whose point it was is
-    /// left unresolved, so no proof is claimed past it. Not applied to a model with indicators
+    /// ([`Solution::postsolve_rejects`]), never installed, and a node whose point it was is
+    /// left unresolved, so no proof is claimed past it. A search that ends without a proof after
+    /// such a reject searches the model as given again, without presolve, on the budget left; its
+    /// solution reports no presolve ([`Solution::presolved`] is `None`). Not applied to a model
+    /// with indicators
     /// ([`solve_model`]), whose slack columns the MIP mode could substitute away. Default **on**,
     /// together with [`fixprop_backtrack`](Self::fixprop_backtrack) (ADR 0142, presolve runs by
     /// default with fix-and-propagate backtracking).
@@ -319,13 +370,13 @@ pub struct MipOptions {
     /// contradict each other ([`parity`]): Gaussian elimination over GF(2) on the congruences of
     /// the equations whose columns and data are all integer. A proof ends the solve `infeasible`
     /// with no LP solved; anything else leaves the search unchanged. Default **on**; `false`
-    /// skips it. [`MipSolution::parity`] reports what it found.
+    /// skips it. [`Solution::parity`] reports what it found.
     pub parity: bool,
     /// Before the search, probe the binaries ([`probing`]): fix each to 0 and to 1 in turn,
     /// propagate the rows from each, fix a binary whose one side is impossible, and keep the union
     /// of the two sides' bounds on every other column. The search starts from the tightened
     /// bounds; incumbents are still verified on the model as given. Default **off** until the
-    /// MILP gate decides. [`MipSolution::probing`] reports what it found.
+    /// MILP gate decides. [`Solution::probing`] reports what it found.
     pub probing: bool,
     /// Probing's work budget ([`probing::ProbeBudget`]): the per-side and total passes, and the
     /// probes in a row that may find nothing before it stops. Provisional values, not fitted.
@@ -362,7 +413,7 @@ pub struct MipOptions {
     /// optimum value does not change; which optimal point is returned may. Incumbents are still
     /// verified on the model as given. Default **off**: its MILP gate read a cost, the generator
     /// search spending its whole time budget on models it does not speed up.
-    /// [`MipSolution::symmetry`] reports what it found.
+    /// [`Solution::symmetry`] reports what it found.
     pub symmetry: bool,
     /// On a model with indicators ([`solve_model`]), couple each indicator side's slack to its
     /// binary: the row `s ≤ M·(1 − z)` (or `s ≤ M·z` for a side active at 0), with `M` the side's
@@ -370,13 +421,13 @@ pub struct MipOptions {
     /// propagating every row once), where that is finite; and, at every node,
     /// `s ≤` the largest violation over the node's box. The relaxation then holds what big-M
     /// would, and tightens with the box. Default **off** until a gate with indicators decides.
-    /// [`MipSolution::indicator_couplings`] counts the rows.
+    /// [`Solution::indicator_couplings`] counts the rows.
     pub indicator_coupling: bool,
     /// With [`root_cuts`](Self::root_cuts), on a model with indicators ([`solve_model`]), also
     /// separate hull cuts for every indicator side in the root loop ([`cuts::indicator`]): the
     /// most violated member of the side's convex-hull family over the root model's bounds, which
     /// includes the tightest big-M row and is stronger wherever the side has more than one term.
-    /// Default **off** until a gate with indicators decides. [`MipSolution::root_cuts_indicator`]
+    /// Default **off** until a gate with indicators decides. [`Solution::root_cuts_indicator`]
     /// counts them.
     pub indicator_cuts: bool,
     /// With [`root_cuts`](Self::root_cuts), build the model's **clique table** ([`clique`]) —
@@ -384,27 +435,27 @@ pub struct MipOptions {
     /// implication rows, merged into larger ones — and separate clique cuts over it in the root
     /// loop ([`cuts::clique`]). With [`probing`](Self::probing), the pairs of literals probing
     /// proves conflicting join the table too ([`probing::probe_conflicts`]). Default **off** until the MILP gate decides (lever-promotion
-    /// protocol). [`MipSolution::root_cuts_clique`] counts the cuts, [`MipSolution::clique_table`]
+    /// protocol). [`Solution::root_cuts_clique`] counts the cuts, [`Solution::clique_table`]
     /// describes the table.
     pub clique_cuts: bool,
     /// With [`root_cuts`](Self::root_cuts), also separate **zero-half cuts** from combinations of
     /// the relaxation's rows ([`cuts::zerohalf`]; Caprara & Fischetti 1996). Default **off** until
-    /// the MILP gate decides (lever-promotion protocol). [`MipSolution::root_cuts_zerohalf`]
+    /// the MILP gate decides (lever-promotion protocol). [`Solution::root_cuts_zerohalf`]
     /// counts them.
     pub zero_half_cuts: bool,
     /// Racers in the search, each on its own thread: they share the incumbent, and a racer that
     /// runs out of nodes is fed nodes the others donate. The default is [`physical_cores`], one
     /// racer per physical core the process may run on; `1` is one racer on the calling thread.
-    /// More racers need a brancher that can [`fork`](Brancher::fork); one that
-    /// cannot runs alone. With more than one racer the search path, and which optimal point is
+    /// More racers need a branching rule that can be copied for each of them; one that cannot
+    /// runs alone. With more than one racer the search path, and which optimal point is
     /// returned, vary from run to run; the optimal value does not. [`physical_cores`] is the
     /// count `--racers auto` uses: one racer per physical core the process may run on.
     pub racers: usize,
 }
 
-impl Default for MipOptions {
+impl Default for Options {
     fn default() -> Self {
-        MipOptions {
+        Options {
             time_limit: None,
             node_limit: None,
             memory_limit: None,
@@ -421,6 +472,8 @@ impl Default for MipOptions {
             root_cuts: true,
             root_cut_stops: cuts::RootCutStops::default(),
             root_cut_per_round: cuts::ManagerParams::default().max_per_round,
+            cut_cmir: true,
+            cut_gmi: true,
             cut_aggregation: true,
             cut_aggregation_rules: cuts::AggregationRules::Nearest,
             cmir_f0_max: cuts::MirParams::default().cmir_f0_max,
@@ -431,13 +484,16 @@ impl Default for MipOptions {
             restart: false,
             restart_share: restart::SHARE,
             max_restarts: restart::MAX_RESTARTS,
-            lp: Options {
+            lp: LpOptions {
                 driver: Driver::Dual,
                 presolve: PresolveMode::Off,
-                ..Options::default()
+                ..LpOptions::default()
             },
             callbacks: einheit_lp::Callbacks::new(),
+            brancher: None,
             heuristics: Vec::new(),
+            separators: Vec::new(),
+            lazy: Vec::new(),
             level2: None,
             presolve: true,
             presolve_dominated_pairs: false,
@@ -457,10 +513,21 @@ impl Default for MipOptions {
     }
 }
 
-impl std::fmt::Debug for MipOptions {
+impl Options {
+    /// These options with `rule` as the branching rule ([`brancher`](Self::brancher)).
+    #[must_use]
+    pub fn with_brancher(mut self, rule: BranchingRule) -> Self {
+        self.brancher = Some(rule);
+        self
+    }
+}
+
+impl std::fmt::Debug for Options {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let heuristics: Vec<&str> = self.heuristics.iter().map(|h| h.name()).collect();
-        f.debug_struct("MipOptions")
+        let heuristics: Vec<&str> = self.heuristics.iter().map(Heuristic::name).collect();
+        let separators: Vec<&str> = self.separators.iter().map(Separator::name).collect();
+        let lazy: Vec<&str> = self.lazy.iter().map(Lazy::name).collect();
+        f.debug_struct("Options")
             .field("time_limit", &self.time_limit)
             .field("node_limit", &self.node_limit)
             .field("memory_limit", &self.memory_limit)
@@ -477,6 +544,8 @@ impl std::fmt::Debug for MipOptions {
             .field("root_cuts", &self.root_cuts)
             .field("root_cut_stops", &self.root_cut_stops)
             .field("root_cut_per_round", &self.root_cut_per_round)
+            .field("cut_cmir", &self.cut_cmir)
+            .field("cut_gmi", &self.cut_gmi)
             .field("cut_aggregation", &self.cut_aggregation)
             .field("cut_aggregation_rules", &self.cut_aggregation_rules)
             .field("cmir_f0_max", &self.cmir_f0_max)
@@ -489,7 +558,10 @@ impl std::fmt::Debug for MipOptions {
             .field("max_restarts", &self.max_restarts)
             .field("lp", &self.lp)
             .field("callbacks", &self.callbacks)
+            .field("brancher", &self.brancher.as_ref().map(BranchingRule::name))
             .field("heuristics", &heuristics)
+            .field("separators", &separators)
+            .field("lazy", &lazy)
             .field("level2", &self.level2.is_some())
             .field("presolve", &self.presolve)
             .field("parity", &self.parity)
@@ -507,21 +579,21 @@ impl std::fmt::Debug for MipOptions {
 }
 
 /// The result of a MIP solve. `objective`, `x`, `dual_bound` are in the model's **original sense
-/// and original space**, with or without [`MipOptions::presolve`].
+/// and original space**, with or without [`Options::presolve`].
 #[derive(Debug, Clone)]
-pub struct MipSolution {
+pub struct Solution {
     /// How the solve ended.
-    pub status: MipStatus,
+    pub status: Status,
     /// Objective of the best verified incumbent (model sense), recomputed on the ORIGINAL model
     /// from the snapped point — never the node LP's word for it. `NaN` when no incumbent exists.
     pub objective: f64,
     /// The best verified incumbent, integer values snapped exactly. Empty when none exists.
     pub x: Vec<f64>,
     /// The proven global bound (model sense): every integer-feasible point is at least this good.
-    /// Equals `objective` (within the prune band) on [`MipStatus::Optimal`].
+    /// Equals `objective` (within the prune band) on [`Status::Optimal`].
     pub dual_bound: f64,
     /// Relative remaining gap `|objective - dual_bound| / max(1, |objective|)`; `0.0` when
-    /// optimal, ≤ [`MipOptions::mip_gap`] on a gap-limit stop, `inf` when no incumbent bounds it.
+    /// optimal, ≤ [`Options::mip_gap`] on a gap-limit stop, `inf` when no incumbent bounds it.
     pub gap: f64,
     /// Branch-and-bound nodes processed (the root, every node LP, and every node propagation
     /// pruned without one) — the MIP analogue of iterations;
@@ -534,16 +606,16 @@ pub struct MipSolution {
     pub lp_dse_recomputes: u64,
     /// Of [`lp_dse_recomputes`](Self::lp_dse_recomputes), how many the batched kernel
     /// serviced. The public non-vacuity observable for the narrow-reopt DSE routing bar
-    /// (`Options::dse_reopt_per_row_below`): with the bar armed and the model below it, every
+    /// (`LpOptions::dse_reopt_per_row_below`): with the bar armed and the model below it, every
     /// re-solve recompute takes the per-row carry kernel, pinning this to the root solve's share.
     pub lp_dse_batched_recomputes: u64,
     /// From-scratch factorizations across the root and node LPs. With
-    /// [`MipOptions::node_handle`] a plunged child re-solves on its parent's factorization, so
+    /// [`Options::node_handle`] a plunged child re-solves on its parent's factorization, so
     /// this falls below the node count — the handle's observable.
     pub lp_refactorizes: u64,
-    /// Whether the node LPs ran on the persistent handle ([`MipOptions::node_handle`]).
+    /// Whether the node LPs ran on the persistent handle ([`Options::node_handle`]).
     pub node_handle: bool,
-    /// Whether domain propagation ran ([`MipOptions::propagation`]).
+    /// Whether domain propagation ran ([`Options::propagation`]).
     pub propagation: bool,
     /// Bounds the root propagation tightened before the root LP; `0` when it is off.
     pub prop_root_tightenings: u64,
@@ -551,7 +623,7 @@ pub struct MipSolution {
     pub prop_tightenings: u64,
     /// Nodes pruned by propagation without an LP solve (counted in [`nodes`](Self::nodes)).
     pub prop_prunes: u64,
-    /// Whether reduced-cost fixing ran ([`MipOptions::reduced_cost_fixing`]).
+    /// Whether reduced-cost fixing ran ([`Options::reduced_cost_fixing`]).
     pub reduced_cost_fixing: bool,
     /// Columns the root LP's reduced costs bound for the whole search, at the best incumbent a
     /// racer derived them from; `0` when it is off.
@@ -564,7 +636,7 @@ pub struct MipSolution {
     /// Node LPs whose duals could not bound the node's box (a dual on a side the box leaves
     /// unbounded), so no reduced-cost fixing ran there.
     pub rcf_refusals: u64,
-    /// Times the search restarted from its root ([`MipOptions::restart`]).
+    /// Times the search restarted from its root ([`Options::restart`]).
     pub restarts: u32,
     /// Integer columns the restarts' root fixings fixed, summed over the restarts.
     pub restart_fixed: u64,
@@ -576,7 +648,7 @@ pub struct MipSolution {
     /// node LP — the non-vacuity observable for; `0` on a heuristics-off run.
     pub heur_incumbents: u64,
     /// Points of the heuristics queue run, on its worker or on the racers' idle time
-    /// ([`MipOptions::heur_queue`]); `0` without the queue.
+    /// ([`Options::heur_queue`]); `0` without the queue.
     pub heur_jobs: u64,
     /// Pump LP re-solves the feasibility pump performed (diagnostic; `0` when off).
     pub fp_pumps: u64,
@@ -584,7 +656,7 @@ pub struct MipSolution {
     /// fired). The lever's public non-vacuity observable — kept out of `nodes`, which stays the
     /// tree-size diagnostic (a dive is a probe, not search).
     pub dive_solves: u64,
-    /// Fix-and-propagate walks run ([`MipOptions::fix_propagate`]); `0` when it is off or an
+    /// Fix-and-propagate walks run ([`Options::fix_propagate`]); `0` when it is off or an
     /// incumbent existed at the root.
     pub fixprop_walks: u64,
     /// Incumbents fix-and-propagate installed.
@@ -601,7 +673,7 @@ pub struct MipSolution {
     /// Why the walk along the rows' locks ended, the same tokens; `not-run` when the first walk
     /// found a point.
     pub fixprop_locks_stop: &'static str,
-    /// The root sub-MIP's neighbourhood ([`MipOptions::sub_mip`]): `rins`, `rens`, or `none`.
+    /// The root sub-MIP's neighbourhood ([`Options::sub_mip`]): `rins`, `rens`, or `none`.
     pub sub_mip_kind: &'static str,
     /// Why it ended (`not-run`, `few-fixings`, `time`, `no-point`, `verify-failed`, `found`).
     pub sub_mip_stop: &'static str,
@@ -616,14 +688,14 @@ pub struct MipSolution {
     /// Sub-MIPs that found a point.
     pub sub_mip_found: u64,
     /// The fixing rate the busiest racer's next sub-MIP would use
-    /// ([`MipOptions::sub_mip_adaptive`]); `0` when it never adapted.
+    /// ([`Options::sub_mip_adaptive`]); `0` when it never adapted.
     pub sub_mip_rate: f64,
     /// Node LPs re-solved cold because their warm start failed numerically (a singular basis, or
     /// a point the final audit rejected) — [`driver::solve_node`]. Zero on a healthy solve.
     pub node_retries: u64,
     /// Nodes left unresolved: their LP point failed the original-model check with every integer
     /// column fixed, again after a cold re-solve. Zero on a healthy solve; while one is
-    /// outstanding the status is never [`MipStatus::Optimal`] or [`MipStatus::Infeasible`] (their
+    /// outstanding the status is never [`Status::Optimal`] or [`Status::Infeasible`] (their
     /// subtrees were not searched), and their bound is in [`dual_bound`](Self::dual_bound).
     pub unresolved_nodes: u64,
     /// Nodes solved again over their own box because reduced-cost fixing, or what propagation
@@ -635,7 +707,7 @@ pub struct MipSolution {
     /// Simplex iterations of those child LPs, also counted in [`lp_iters`](Self::lp_iters).
     pub sb_iters: u64,
     /// Of [`sb_probes`](Self::sb_probes), the root child LPs racers waiting for work solved for
-    /// the root's branching ([`MipOptions::sb_parallel_root`]).
+    /// the root's branching ([`Options::sb_parallel_root`]).
     pub sb_helped_probes: u64,
     /// Unreliable candidates that [`Reliability`]'s strong-branching budget left unevaluated;
     /// `0` without a budget.
@@ -643,14 +715,14 @@ pub struct MipSolution {
     /// Solve wall time, seconds.
     pub wall_secs: f64,
     /// The controller that stopped the search when [`status`](Self::status) is
-    /// [`MipStatus::Stopped`]; `None` otherwise.
+    /// [`Status::Stopped`]; `None` otherwise.
     pub stopped_by: Option<String>,
     /// Incumbents taken from the level-2 boundary after verification.
     pub level2_imports: u64,
     /// Points from the level-2 boundary that failed verification on the original model and were
     /// dropped. Zero on a healthy boundary.
     pub level2_rejects: u64,
-    /// Racers that ran ([`MipOptions::racers`], or 1 when the brancher cannot fork).
+    /// Racers that ran ([`Options::racers`], or 1 when the brancher cannot fork).
     pub racers: usize,
     /// Open nodes one racer handed to another.
     pub donations: u64,
@@ -658,7 +730,7 @@ pub struct MipSolution {
     /// conclude optimal.
     pub root_lp_bound: f64,
     /// The root LP's objective on the relaxation the tree solved — after the root cut loop when
-    /// [`MipOptions::root_cuts`] is on, else equal to [`root_lp_bound`](Self::root_lp_bound).
+    /// [`Options::root_cuts`] is on, else equal to [`root_lp_bound`](Self::root_lp_bound).
     pub root_cut_bound: f64,
     /// Rounds of the root cut loop whose cuts were kept; `0` when it is off.
     pub root_cut_rounds: u32,
@@ -668,13 +740,13 @@ pub struct MipSolution {
     pub root_cuts_gmi: u64,
     /// Of [`root_cuts`](Self::root_cuts), how many are c-MIR cuts over aggregated rows.
     pub root_cuts_agg: u64,
-    /// Of [`root_cuts`](Self::root_cuts), indicator hull cuts ([`MipOptions::indicator_cuts`]).
+    /// Of [`root_cuts`](Self::root_cuts), indicator hull cuts ([`Options::indicator_cuts`]).
     pub root_cuts_indicator: u64,
-    /// Of [`root_cuts`](Self::root_cuts), clique cuts ([`MipOptions::clique_cuts`]).
+    /// Of [`root_cuts`](Self::root_cuts), clique cuts ([`Options::clique_cuts`]).
     pub root_cuts_clique: u64,
-    /// Of [`root_cuts`](Self::root_cuts), zero-half cuts ([`MipOptions::zero_half_cuts`]).
+    /// Of [`root_cuts`](Self::root_cuts), zero-half cuts ([`Options::zero_half_cuts`]).
     pub root_cuts_zerohalf: u64,
-    /// What building the clique table did ([`MipOptions::clique_cuts`]); all zero when it was
+    /// What building the clique table did ([`Options::clique_cuts`]); all zero when it was
     /// not built.
     pub clique_table: clique::CliqueStats,
     /// The root the search ended on: after restarts, the last restarted search's root, whose
@@ -690,30 +762,49 @@ pub struct MipSolution {
     /// `resolve`), or `off` when it did not run.
     pub root_cut_stop: &'static str,
     /// The memory limit the search ran under, in bytes: the smaller of its address-space and
-    /// resident budgets ([`MipOptions::memory_limit`]). `None` when no limit was known.
+    /// resident budgets ([`Options::memory_limit`]). `None` when no limit was known.
     pub memory_limit: Option<u64>,
     /// Rows and columns before and after presolve, `((rows, cols), (rows, cols))`, when
-    /// [`MipOptions::presolve`] ran; `None` otherwise.
+    /// [`Options::presolve`] ran; `None` otherwise.
     pub presolved: Option<((usize, usize), (usize, usize))>,
     /// Candidate incumbents that verified on the presolved model but whose postsolved point
     /// failed verification on the original model. Each was rejected, never installed. Zero on a
     /// healthy presolve, and always zero without one.
     pub postsolve_rejects: u64,
-    /// What the parity check ([`MipOptions::parity`]) found, and the size of the system it built;
+    /// What the parity check ([`Options::parity`]) found, and the size of the system it built;
     /// [`parity::ParityReport::OFF`] when it did not run.
     pub parity: parity::ParityReport,
-    /// What probing ([`MipOptions::probing`]) did; [`probing::ProbeReport::OFF`] when it did not
+    /// What probing ([`Options::probing`]) did; [`probing::ProbeReport::OFF`] when it did not
     /// run.
     pub probing: probing::ProbeReport,
-    /// What the symmetry handling ([`MipOptions::symmetry`]) found and added;
+    /// What the symmetry handling ([`Options::symmetry`]) found and added;
     /// [`symmetry::SymmetryReport::OFF`] when it did not run.
     pub symmetry: symmetry::SymmetryReport,
     /// Candidate incumbents that held on the searched model but broke an indicator
     /// ([`solve_model`]): proposed by a heuristic, which does not know the indicators, and never
     /// installed. Always zero on a model without indicators.
     pub indicator_rejects: u64,
-    /// Coupling rows `s ≤ M·(1 − z)` added for indicator sides ([`MipOptions::indicator_coupling`]):
+    /// Coupling rows `s ≤ M·(1 − z)` added for indicator sides ([`Options::indicator_coupling`]):
     /// the sides whose largest violation over the bounds the model's rows imply is finite and
     /// positive. Zero when coupling is off.
     pub indicator_couplings: u64,
+    /// Every plugin whose rows or points the search used, as `<plugin>.<item>@<version>`,
+    /// sorted: separators whose rows entered, lazy checks that added rows, heuristics and
+    /// components whose offered point became the incumbent, and the brancher when a plugin's.
+    pub contributors: Vec<String>,
+    /// The separators whose rows entered the search, as in [`contributors`](Self::contributors):
+    /// their validity cannot be checked, so a claim of a proof rests on it.
+    pub trusted: Vec<String>,
+    /// The separator one of whose rows a verified point violated: the row was wrong, so the
+    /// search claims no proof ([`Status::Unknown`] in place of optimal or infeasible).
+    pub proof_withdrawn: Option<String>,
+    /// Rows lazy checks added.
+    pub lazy_rows: u64,
+    /// Rows plugin separators added at nodes.
+    pub node_cuts: u64,
+    /// Cuts of plugin separators in the root's frozen pool.
+    pub root_cuts_plugin: u64,
+    /// The root relaxation was unbounded with indicators undecided: the search proved nothing,
+    /// and the model is split on an indicator.
+    pub(crate) root_unbounded: bool,
 }

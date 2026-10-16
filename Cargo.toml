@@ -31,15 +31,31 @@ license = "MIT"
 # crate itself builds the binary with its default features.
 einheit = { path = "crates/einheit", version = "0.5.0", default-features = false }
 einheit-lp = { path = "crates/einheit-lp", version = "0.5.0" }
+einheit-model = { path = "crates/einheit-model", version = "0.5.0" }
+einheit-mip = { path = "crates/einheit-mip", version = "0.5.0" }
+einheit-mip-abi = { path = "crates/einheit-mip-abi", version = "0.5.0" }
+einheit-form = { path = "crates/einheit-form", version = "0.5.0" }
+einheit-form-abi = { path = "crates/einheit-form-abi", version = "0.5.0" }
+einheit-form-sdk = { path = "crates/einheit-form-sdk", version = "0.5.0" }
+einheit-mip-sdk = { path = "crates/einheit-mip-sdk", version = "0.5.0" }
 einheit-plugin = { path = "crates/einheit-plugin", version = "0.5.0" }
+einheit-plugin-abi = { path = "crates/einheit-plugin-abi", version = "0.5.0" }
+einheit-plugin-discover = { path = "crates/einheit-plugin-discover", version = "0.5.0" }
+einheit-plugin-sdk = { path = "crates/einheit-plugin-sdk", version = "0.5.0" }
 
 # Lints applied to every workspace crate via `[lints] workspace = true`.
 # Kept at `warn` here; CI promotes them to errors with `clippy -- -D warnings`.
 [workspace.lints.rust]
 unreachable_pub = "warn"
+# `unsafe` is confined to an allowlist of modules: the plugin ABI's boundary (the host's loader and
+# the SDK's export glue) and the hot-path unchecked indexing of ADR 0004 (Hot-path zero-overhead
+# policy). Each carries `#[allow(unsafe_code)]`, and a CI check fails when one appears off the list.
+unsafe_code = "warn"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+# Every `unsafe` block states why it is sound, in a `// SAFETY:` comment above it.
+undocumented_unsafe_blocks = "warn"
 
 # Release profile is tuned for a racing solver: nps is our frame rate, so the
 # release build trades compile time for the fastest possible runtime.

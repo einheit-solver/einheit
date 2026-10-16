@@ -1,0 +1,105 @@
+---
+title: c-MIR cuts
+description: Complemented mixed-integer rounding cuts from single rows, derived in exact arithmetic and rounded outward. On by default. A preview.
+sidebar:
+  order: 2
+---
+
+import B from '../../../../components/B.astro';
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+:::caution[Preview]
+The MILP solver is a preview. The separator and its defaults may change in any release.
+:::
+
+**Mixed-integer rounding (MIR)** turns one valid inequality over integer and continuous columns
+into a stronger one: divide by a factor `δ`, round down the coefficients of the integer columns,
+and move the fractional part `f0` of the right-hand side onto the continuous part. The
+**complemented** form (c-MIR) first substitutes each column by its distance from one of its
+bounds, `x − l` or `u − x`, which changes which cut the rounding produces.
+
+From each finite side of each row, taken as a `≤` inequality:
+
+1. each column is complemented at the bound nearer the LP point, a tie going to the lower bound;
+2. the factors tried are `δ = 1` and each distinct coefficient of an integer column strictly inside
+   its bounds, up to 8, then the best one halved, quartered and eighthed;
+3. the side whose best cut reaches the minimum efficacy (`1e-4`) is derived exactly.
+
+A row with a free column gives no cut. An integer column whose complementing bound is fractional is
+treated as continuous.
+
+The cut is derived in **exact rational arithmetic** and rounded outward to floating point: a
+coefficient rounds toward the side that keeps the cut valid over the column's bounds, and the
+right-hand side absorbs the worst-case rounding error. Round-off cannot make the cut remove an
+integer point. A cut is refused, not repaired, when its coefficients span more than six orders of
+magnitude, when its right-hand side exceeds `1e8` in magnitude, or when a nonzero coefficient would
+round to zero.
+
+## When it matters
+
+c-MIR from single rows finds the cuts that knapsack rows, capacity rows and flow-cover-like
+structures imply on their own. It is cheap, one pass over the rows per round, and on by default.
+Rows that only give strong cuts in combination with others are the
+[aggregation](/milp/cuts/aggregation/) separator's.
+
+## Options
+
+### `cut_cmir` <B k="carry">true</B> · `mip.cuts.separators.use` (`cmir`)
+
+Run the single-row c-MIR separator. On the command line, leave `cmir` out of the separator list to
+turn it off.
+
+### `cmir_f0_max` <B k="carry">0.999</B> · `--cmir-f0-max F`
+
+The largest fractional part `f0` of the scaled right-hand side a c-MIR cut may have, single-row and
+aggregated, in `(0.5, 1)`. The least is `0.01`. A cut with `f0` near 1 is weak in general, but on a
+flow row divided by a capacity much larger than the demand, `f0 = 1 − d/u` is close to 1 and the cut
+is the one that matters. The value was fitted together with the aggregation separator. Gomory
+mixed-integer cuts keep their own window, `[0.01, 0.99]`.
+
+## Examples
+
+<Tabs>
+  <TabItem label="CLI">
+    ```console
+    # Single-row c-MIR and GMI only, without aggregation.
+    $ einheit mip model.mps --set mip.cuts.separators.use=cmir,gmi
+
+    # A tighter f0 window.
+    $ einheit mip model.mps --cmir-f0-max 0.95
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use einheit::mps;
+    use einheit::Options;
+
+    let lp = mps::parse_mps(&std::fs::read_to_string("model.mps")?)?;
+    let mut opts = Options::default();
+    opts.mip.cut_aggregation = false;
+    opts.mip.cmir_f0_max = 0.95;
+    let sol = einheit::solve_with(&lp, &opts);
+    ```
+  </TabItem>
+  <TabItem label="Python">
+    ```python
+    import einheit
+
+    lp = einheit.parse_mps(open("model.mps").read())
+    sol = einheit.solve(lp, separators=["cmir", "gmi"])
+    ```
+
+    `cmir_f0_max` is not available from Python.
+  </TabItem>
+</Tabs>
+
+## References
+
+- G. L. Nemhauser, L. A. Wolsey, *A recursive procedure to generate all cuts for 0–1 mixed integer
+  programs*, Mathematical Programming 46 (1990), doi:10.1007/BF01585752 — mixed-integer rounding.
+- H. Marchand, L. A. Wolsey, *Aggregation and mixed integer rounding to solve MIPs*, Operations
+  Research 49 (2001), doi:10.1287/opre.49.3.363.11211 — the complemented form, the choice of
+  complementing bound and the divisor search.
+- W. Cook, S. Dash, R. Fukasawa, M. Goycoolea, *Numerically safe Gomory mixed-integer cuts*,
+  INFORMS Journal on Computing 21 (2009), doi:10.1287/ijoc.1090.0324 — the outward rounding of an
+  exactly derived cut.

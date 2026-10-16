@@ -28,7 +28,7 @@
 
 use crate::incumbent::{self, Incumbent};
 use einheit_lp::solution::BasisStatus;
-use einheit_lp::{Lp, Options, Status, WarmStart, reoptimize};
+use einheit_lp::{Lp, Options as LpOptions, Status as LpStatus, WarmStart, reoptimize};
 use std::time::Instant;
 
 /// What a dive did: its LP-work accounting plus the verified candidate, if the walk reached one.
@@ -38,7 +38,7 @@ pub(crate) struct DiveOutcome {
     /// Simplex iterations across those solves.
     pub lp_iters: u64,
     /// DSE recomputes across those solves (either kernel) + the batched kernel's share — folded
-    /// into the search's node-stream totals ([`MipSolution::lp_dse_recomputes`](crate::MipSolution)).
+    /// into the search's node-stream totals ([`Solution::lp_dse_recomputes`](crate::Solution)).
     pub dse_recomputes: u64,
     pub dse_batched_recomputes: u64,
     /// The verified integer-feasible point, when the dive bottomed out integral.
@@ -125,7 +125,7 @@ pub(crate) fn variable_locks(lp: &Lp) -> (Vec<u32>, Vec<u32>) {
 pub(crate) fn rounding_dive(
     relax: &Lp,
     lp: &Lp,
-    lp_opts: &Options,
+    lp_opts: &LpOptions,
     base_trail: &[(usize, f64, f64)],
     basis: &[BasisStatus],
     start_x: &[f64],
@@ -205,7 +205,7 @@ pub(crate) fn rounding_dive(
             out.dse_recomputes += sol.dse_recomputes;
             out.dse_batched_recomputes += sol.dse_batched_recomputes;
             match sol.status {
-                Status::Optimal => {
+                LpStatus::Optimal => {
                     x = sol.x;
                     cur_basis = sol.var_status;
                     advanced = true;
@@ -213,7 +213,7 @@ pub(crate) fn rounding_dive(
                 }
                 // Infeasible fixing: undo it and let the flip-retry (attempt 1) try the other
                 // side once. Any OTHER stop (iteration/time, unbounded) aborts the whole dive.
-                Status::Infeasible => {
+                LpStatus::Infeasible => {
                     fixings.pop();
                 }
                 _ => return out,

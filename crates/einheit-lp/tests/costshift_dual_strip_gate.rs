@@ -1,7 +1,7 @@
 //! **The dual-side strip gate** — the cost-shift phase 1's fall-back path converges where
 //! the pre-one-shot strip grinds to the iteration cap.
 //!
-//! The incident: under `dual_simplex.phase1.method = "costshift"` mcsched's Cruise node LP (`s0_d10`, presolve ON)
+//! The incident: under `lp.simplex.method.dual.phase1.use = "costshift"` mcsched's Cruise node LP (`s0_d10`, presolve ON)
 //! ran 300 000 pivots to the cap and reported an objective the harness read as MISMATCH — while
 //! the *dual* loop converged fine (~3k pivots). The non-convergence is the **primal phase-2
 //! cleanup after the strip**: mcsched shifts only ONE phase-1 column (the census), but
@@ -21,7 +21,7 @@
 //! The fix (`Options::costshift_dual_strip`, default on): remove the shift AND the perturbation
 //! on the dual's own terms — bounded strip → repair (flip boxed wrong signs to their other bound,
 //! re-shift one-sided/free by `−d̄`) → re-solve rounds, so the primal cleanup inherits at most a
-//! small residual. `dual_simplex.phase1.cost_shift_strip = false` is the pre-one-shot strip, kept as the A arm.
+//! small residual. `lp.simplex.method.dual.phase1.cost_shift_strip = false` is the pre-one-shot strip, kept as the A arm.
 //!
 //! Arms (the `lever-gate` two-arm shape plus the mechanism witness):
 //!
@@ -46,8 +46,8 @@
 //! mcsched's reduced model moved by two rows and two columns (1588×1263 → 1586×1261). On the new
 //! model the cost-shift dual loop converges with no primal cleanup at all (2533 pivots, strip rounds
 //! 0), so strip ON and OFF solve it identically and neither mcsched arm exercises anything. With the
-//! pre-flip presolve (`presolve.fill_cap = 5`, `presolve.row_fill = 20`,
-//! `presolve.implied_lone_infinite = "off"`, every other rule the shipped one) the mechanism is intact
+//! pre-flip presolve (`lp.simplex.presolve.fill_cap = 5`, `lp.simplex.presolve.row_fill = 20`,
+//! `lp.simplex.presolve.implied_lone_infinite = "off"`, every other rule the shipped one) the mechanism is intact
 //! and unchanged: the strip converges in 4767 pivots over 6 rounds (257 flips, 430 re-shifts) and
 //! the pre-strip path grinds 26 894 primal-cleanup pivots into the 30k cap. The pin keeps the incident
 //! model; scaling and the dual carry stay the shipped ones.
@@ -70,9 +70,6 @@ mod common;
 
 use common::{OPT_TOL, assert_close_rel, assert_feasible_and_consistent_rel, fixture};
 use einheit_lp::basis::SparseLu;
-use einheit_lp::builder::LpBuilder;
-use einheit_lp::model::Lp;
-use einheit_lp::mps::parse_mps;
 use einheit_lp::presolve::{DefaultPresolve, PresolveStatus, Presolver};
 use einheit_lp::pricing::Devex;
 use einheit_lp::scaling::GeometricMean;
@@ -80,6 +77,9 @@ use einheit_lp::simplex::{
     DualPhase1Mode, Options, PresolveMode, solve, solve_scaled, solve_with_pricing,
 };
 use einheit_lp::solution::{Solution, Status};
+use einheit_model::Lp;
+use einheit_model::LpBuilder;
+use einheit_model::mps::parse_mps;
 
 /// The incident cell: mcsched's Cruise node LP (a benchmark-cache node LP, mcsched s0_d10),
 /// HiGHS's as a fixture. Presolve ON — the configuration the cell failed under.
@@ -200,7 +200,7 @@ fn costshift_dual_strip_reaches_mcsched_node_optimum() {
     );
 }
 
-/// The mechanism witness — the pre-one-shot strip (`dual_simplex.phase1.cost_shift_strip = false`) hands the
+/// The mechanism witness — the pre-one-shot strip (`lp.simplex.method.dual.phase1.cost_shift_strip = false`) hands the
 /// whole stripped basis to the primal cleanup, which grinds mcsched past the cap on the shipped
 /// (scaled) composition. This IS the red-without-the-fix run, permanently reachable through the
 /// off-switch, and it proves the same-optimum arm above cannot pass vacuously: the fixture
@@ -227,7 +227,7 @@ fn one_shot_strip_grinds_mcsched_to_the_cap() {
     );
     assert_eq!(
         sol.dual_strip_rounds, 0,
-        "--set dual_simplex.phase1.cost_shift_strip=false must keep the strip rounds off (the A arm is the pre-\
+        "--set lp.simplex.method.dual.phase1.cost_shift_strip=false must keep the strip rounds off (the A arm is the pre-\
          path) — nonzero means the off-switch no longer reaches it"
     );
 }

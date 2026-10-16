@@ -1,0 +1,5 @@
+objective  29
+pack       tent
+pack       lantern
+pack       rope
+pack       books

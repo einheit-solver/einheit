@@ -6,7 +6,7 @@ rust-version.workspace = true
 repository.workspace = true
 license.workspace = true
 publish = false
-description = "PyO3 bindings exposing Einheit's LP solver to Python as the `einheit` package."
+description = "PyO3 bindings exposing Einheit's LP and MILP solvers and the einheit_form modeling layer to Python as the `einheit` package."
 
 [lib]
 # The extension module Python imports. `cdylib` is the shared library maturin packs
@@ -15,9 +15,11 @@ name = "_einheit"
 crate-type = ["cdylib"]
 
 [dependencies]
-# The umbrella crate — we bind against its public `einheit::lp` surface, never
-# `einheit-lp` directly, so the Python API tracks the same root Rust users see.
-einheit.workspace = true
+# The umbrella crate — we bind against its public `einheit::lp` and `einheit::mip` surfaces,
+# never the engine crates directly, so the Python API tracks the same root Rust users see. `form`
+# (a preview) is the einheit_form modeling layer behind `einheit.form`, and pulls in `mip`, the
+# MILP engine (a preview), which `solve` runs on a model with integer columns.
+einheit = { workspace = true, features = ["form"] }
 
 # abi3-py311: build a single stable-ABI wheel that works on CPython 3.11+ (matches
 # the project's `requires-python = ">=3.11"`), so we don't ship one wheel per minor.

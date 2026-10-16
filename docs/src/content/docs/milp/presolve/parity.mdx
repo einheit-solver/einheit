@@ -1,0 +1,69 @@
+---
+title: Parity check
+description: Prove a model infeasible from its integer equations modulo 2, by Gaussian elimination over GF(2), before any LP is solved. On by default. A preview.
+sidebar:
+  order: 2
+---
+
+import B from '../../../../components/B.astro';
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+:::caution[Preview]
+The MILP solver is a preview. The check and its default may change in any release.
+:::
+
+An equation whose columns, coefficients and right-hand side are all integer holds modulo 2 at every
+integer point: the sum of the columns with an odd coefficient has the parity of the right-hand side.
+Fixed columns move into the right-hand side. Gaussian elimination over these congruences, in
+arithmetic modulo 2, finds a contradiction `0 ≡ 1` when one exists, and that proves the model has no
+integer point. The solve then ends `infeasible` without solving an LP.
+
+An equation with a continuous column, a fractional coefficient or side, or a right-hand side too
+large to read exactly takes no part, and neither do inequalities. The elimination's work is bounded
+by 64 word operations per nonzero, at least 2<sup>20</sup>. The check runs on the original model,
+before presolve.
+
+## When it matters
+
+Some infeasible models are infeasible only for a parity reason: every equation can be met by a
+fractional point, and the LP relaxation stays feasible at every node, so branch and bound has to
+enumerate the whole tree to prove infeasibility. The parity check proves it in one elimination. On
+any other model it finds nothing and costs one pass over the integer equations.
+
+## Options
+
+### `parity` <B k="carry">true</B> · `--parity on|off`
+
+Run the check. A result other than a contradiction leaves the search unchanged. `stats.parity`
+reports the outcome (`off`, `none`, `consistent`, `budget` or `infeasible`), and
+`stats.parity_rows`, `stats.parity_cols` and `stats.parity_rank` the system it eliminated.
+
+## Examples
+
+<Tabs>
+  <TabItem label="CLI">
+    ```console
+    $ einheit mip model.mps --parity off
+    $ einheit mip model.mps --stats | grep parity
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use einheit::mps;
+    use einheit::Options;
+
+    let lp = mps::parse_mps(&std::fs::read_to_string("model.mps")?)?;
+    let mut opts = Options::default();
+    opts.mip.parity = false;
+    let sol = einheit::solve_with(&lp, &opts);
+    ```
+  </TabItem>
+  <TabItem label="Python">
+    The Python bindings run the check with its default and cannot turn it off.
+  </TabItem>
+</Tabs>
+
+## References
+
+- Gaussian elimination over GF(2) is textbook linear algebra; the check applies it to the
+  congruences an integer equation implies modulo 2. No single paper is followed.

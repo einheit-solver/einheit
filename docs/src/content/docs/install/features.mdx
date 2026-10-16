@@ -1,15 +1,16 @@
 ---
 title: Cargo features
-description: Compile-time measurement gates — every one off by default, and every one compiles out completely.
+description: The mip feature that adds the MILP solver and the form feature that adds the einheit_form modeling layer, both on by default, and the compile-time measurement gates, each off by default and compiling out completely.
 sidebar:
   order: 3
 ---
 
 import { Aside } from '@astrojs/starlight/components';
 
-Every Cargo feature in the solver is **measurement-only**, except the two plugin features at the end
-of this page. None changes what the solver computes; each adds instrumentation that would otherwise
-cost cycles on the hot path.
+Every Cargo feature in the solver is **measurement-only**, except `mip`, which adds the MILP
+solver, `form`, which adds the modeling layer, and the plugin feature at the end of this page. The measurement features do not change
+what the solver computes; each adds instrumentation that would otherwise cost cycles on the hot
+path.
 
 <Aside type="tip" title="The rule they all follow">
 A feature that is off costs nothing at run time. The instrumentation is not reduced to a cheap
@@ -151,7 +152,9 @@ aggregates dumped in `Drop`.
 | Feature | Crate | What it is |
 | --- | --- | --- |
 | `good_lp` | `einheit-good-lp` | Activates the [good_lp](https://crates.io/crates/good_lp) integration — see [good_lp backend](/library/good-lp/). **On by default** on `einheit-good-lp`, since the crate exists for that integration; `--no-default-features` drops it and good_lp's transitive dependencies with it. |
-| `cli` | `einheit` | The `einheit` binary and its argument parsing (`clap`, `toml`). **On by default.** A library consumer that only wants the solver can `cargo add einheit --no-default-features` and drop both dependencies. |
+| `cli` | `einheit` | The `einheit` binary and its argument parsing (`clap`, `toml`). **On by default.** A library consumer that only wants the solver can drop it with `--no-default-features`, which also drops `mip` unless it is listed again. |
+| `mip` | `einheit` | The MILP solver. See [below](#mip). **On by default.** |
+| `form` | `einheit` | The einheit_form modeling layer. See [below](#form). **On by default.** |
 | `extension-module` | `einheit-py` | Tells PyO3 to leave the CPython symbols unresolved for the host interpreter to supply. Correct for a maturin wheel build; it makes a standalone `cargo build`/`test` **fail to link**. Off by default; maturin turns it on for the wheel. |
 
 <Aside type="caution" title="Why `--all-features` is not used here">
@@ -178,17 +181,41 @@ strings /tmp/ein-on/release/libeinheit_lp.rlib  | grep -c validation_btran   # e
 Use `strings`, not `nm`, on an rlib. A one-sided check proves nothing: a grep that finds nothing in
 *both* builds usually means the pattern is wrong, not that the code compiled out.
 
+## The MILP solver
+
+### `mip`
+
+Adds the MILP solver, a preview: `einheit::mip` (the `einheit-mip` crate), branch and bound in the
+`einheit` command, and `einheit mip`. **On by default.**
+
+Without it, `einheit` is the LP solver alone. The command refuses a model with integer columns and
+names `einheit lp`, which solves the relaxation, and `einheit --version` reports
+``milp: not in this build (no `mip` feature)``. In the library, `einheit::solve` returns
+`Status::Unsupported` for such a model; set `Options::relax` to solve its relaxation.
+
+```sh
+cargo add einheit                                        # with the MILP solver
+cargo add einheit --no-default-features --features cli   # the LP solver and the command, no MILP
+cargo install einheit --no-default-features --features cli
+```
+
+## The modeling layer
+
+### `form`
+
+Adds the einheit_form modeling layer, a preview: `einheit::form` (the `einheit-form` crate), a
+form problem as an input to `einheit::solve`, and `einheit form`. It turns on `mip`, which solves
+its models. **On by default.** See [Model with einheit.form](/guides/modeling/einheit-form/).
+
+Without it, `einheit form` refuses to run and says the build has no `form` feature.
+
 ## Plugin features
 
-These two add plugin capabilities. Neither changes what a solve computes unless a setting selects
-what it adds.
+This one adds a plugin capability. It does not change what a solve computes unless a setting
+selects what it adds.
 
 ### `tracing`
 
-Adds the built-in observer `einheit.tracing`, which re-emits every observer event as a `tracing`
-event. See [Observers and controllers](/plugins/callbacks/#tracing).
+Adds the built-in observer `tracing`, which re-emits every observer event as a `tracing`
+event. See [Callbacks in a Rust program](/plugins/callbacks/#tracing).
 
-### `unstable-seats`
-
-Lets a plugin register its own type in one seat of the built-in simplex. See
-[Replacing one seat](/plugins/seats/).

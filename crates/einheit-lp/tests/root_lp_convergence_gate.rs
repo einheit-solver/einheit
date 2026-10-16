@@ -45,9 +45,9 @@ use common::{
     OPT_TOL, assert_close, assert_close_rel, assert_feasible_and_consistent,
     assert_feasible_and_consistent_rel, fixture,
 };
-use einheit_lp::mps::parse_mps;
 use einheit_lp::simplex::{Options, PresolveMode, solve};
 use einheit_lp::solution::Status;
+use einheit_model::mps::parse_mps;
 
 /// The node-LP gate's solvability budget (the benchmark harness's cross-solver-suite
 /// `MAX_ITERS`): the very cap that produced the drops. A finite cap (not the
@@ -65,7 +65,7 @@ const GATE_MAX_ITERS: u64 = 200_000;
 const GREEN_TIME_LIMIT_S: f64 = 600.0;
 
 /// Solve a node-LP root fixture under the **shipped carry**, presolve pinned **off**
-/// (the node-LP engine measures the presolve-off relaxation; design §3 / `presolve.mode =
+/// (the node-LP engine measures the presolve-off relaxation; design §3 / `lp.simplex.presolve.mode =
 /// "off"` in the gate), under the given iteration + wall caps. Every other knob is the
 /// compiled default (`Options::default()` — dual + DSE + BFRT + positive-edge), i.e.
 /// exactly the arm the gate ran when it dropped these three.
@@ -73,7 +73,7 @@ fn solve_root_lp_carry(
     fixture_name: &str,
     max_iters: u64,
     time_limit_s: f64,
-) -> (einheit_lp::model::Lp, einheit_lp::solution::Solution) {
+) -> (einheit_model::Lp, einheit_lp::solution::Solution) {
     let lp = parse_mps(&fixture(fixture_name))
         .unwrap_or_else(|e| panic!("{fixture_name} must parse as a pure LP: {e:?}"));
     let opts = Options {

@@ -21,7 +21,7 @@
  * COLOUR: none. See Cited from docs/src/styles/custom.css as the source of the monochrome colour decision. Design-layer page. — einheit has no accent hue, so emphasis is weight, size
  * and rule. The electric-cyan/steel duotone this file was built around is gone.
  *
- * Dark is the default. Light is a full design, not an inversion.
+ * Light is the default, the landing's white ground. Dark is a full design, not an inversion.
  */
 
 /* Two faces, the same two the landing ships. Plex Sans and Plex Sans Condensed
@@ -60,8 +60,7 @@
   --ein-r: 0px;
 }
 
-/* Dark — the default. A blue-shifted near-black, not a neutral grey and not a warm cream. */
-:root,
+/* Dark. Pure black, not a neutral grey and not a warm cream. */
 :root[data-theme='dark'] {
   /*
    * MONOCHROME. The duotone this file was built around — electric cyan for "the
@@ -111,7 +110,9 @@
   --ein-grid: #1a1a1a;
 }
 
-/* Light — paper. Pure white, and the same monochrome ramp inverted. */
+/* Light — the default, and the landing's white ground. The same monochrome ramp inverted. Also on
+   bare `:root`, so a page rendered before the theme script runs is already white. */
+:root,
 :root[data-theme='light'] {
   --ein-signal: #000000;
   --ein-signal-dim: #767676;
@@ -136,15 +137,28 @@
   --sl-color-bg-nav: #ffffffee;
   --sl-color-bg-sidebar: #ffffff;
   --sl-color-bg-inline-code: #f0f0f0;
+  /* The landing's light block: on white a rule is full-strength ink, because a grey hairline on
+     paper reads as a mistake. `hairline` and `--ein-rule` are the rules — the
+     header, the sidebar and the table of contents, tables and figures. `hairline-light` outlines
+     inline code and stays grey: in ink, every code span in a paragraph became a black box. */
   --sl-color-hairline-light: #e0e0e0;
-  --sl-color-hairline: #e6e6e6;
+  --sl-color-hairline: #000000;
   --sl-color-hairline-shade: #f0f0f0;
 
   --ein-panel: #fafafa;
   --ein-panel-2: #f2f2f2;
-  --ein-rule: #e0e0e0;
+  --ein-rule: #000000;
   --ein-dim: #767676;
   --ein-grid: #ececec;
+}
+
+/* ------------------------------------------------------------ selection */
+
+/* Set explicitly, as the landing does: ink on ground, inverted. Starlight's default is the
+   accent at low opacity, which on a monochrome site is a grey wash nobody can read through. */
+::selection {
+  background: var(--sl-color-white);
+  color: var(--sl-color-black);
 }
 
 /* ------------------------------------------------------------ typography */
@@ -775,6 +789,12 @@ main:has(.spy) .content-panel:nth-of-type(2) {
   font-family: var(--ein-brand);
   font-weight: 900;
   letter-spacing: -0.02em;
+}
+
+/* The lockup is the landing's: the name in Satoshi 500 beside the polytope mark. */
+.site-title {
+  font-weight: 500;
+  letter-spacing: -0.01em;
 }
 
 /* --- Flow (components/Flow.astro) ---------------------------------------

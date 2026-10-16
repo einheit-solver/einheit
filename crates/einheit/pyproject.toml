@@ -1,0 +1,26 @@
+# The `einheit` command as a Python wheel, `einheit-cli`: maturin builds this crate's `einheit`
+# binary and installs it as the environment's `einheit` command. The `einheit` package depends on it
+# through its `cli` extra (`pip install "einheit[cli]"`, `uv tool install "einheit[cli]"`), so the
+# command installs with the package manager that installs the Python package. A cargo-installed
+# `einheit` lives in `~/.cargo/bin` and this one in the environment's `bin`, so neither overwrites
+# the other.
+[project]
+name = "einheit-cli"
+version = "0.5.0"
+description = "The einheit command line: a linear and mixed-integer programming solver written in Rust."
+requires-python = ">=3.11"
+readme = "README.md"
+license = "MIT"
+
+[project.urls]
+Homepage = "https://einheit.tech"
+Documentation = "https://docs.einheit.tech"
+
+[build-system]
+requires = ["maturin>=1.7,<2"]
+build-backend = "maturin"
+
+[tool.maturin]
+# The binary, not a Python extension: the wheel carries `einheit` as a script.
+bindings = "bin"
+manifest-path = "Cargo.toml"

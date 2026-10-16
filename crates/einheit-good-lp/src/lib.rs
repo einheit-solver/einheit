@@ -7,7 +7,7 @@
 //! them directly. We work around this by using `good_lp`'s `lp-solvers` feature:
 //! the [`good_lp::LpSolver`] adaptor serializes the model to LP-format text (via
 //! the `lp-solvers` crate's `LpProblem::to_lp_file_format`), and we capture that
-//! text, parse it with [`einheit::lp::lp_format::parse_lp`], and solve — the
+//! text, parse it with [`einheit::lp_format::parse_lp`], and solve — the
 //! same text-bridge pattern the Python backends (Pyomo, PuLP) use via MPS.
 //!
 //! # Scope
@@ -50,9 +50,9 @@
 
 #![cfg(feature = "good_lp")]
 
-use einheit::lp::lp_format::parse_lp;
 use einheit::lp::simplex::{Options, solve as lp_solve};
 use einheit::lp::solution::Status;
+use einheit::lp_format::parse_lp;
 use good_lp::solvers::SolverModel;
 use good_lp::solvers::lp_solvers::LpSolver;
 use good_lp::variable::UnsolvedProblem;

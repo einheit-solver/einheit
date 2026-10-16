@@ -1,0 +1,96 @@
+---
+title: Indicator cuts
+description: Convex-hull cuts for indicator constraints built in the Rust library, and the slack coupling rows that go with them. Off by default. A preview.
+sidebar:
+  order: 7
+---
+
+import B from '../../../../components/B.astro';
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+:::caution[Preview]
+The MILP solver is a preview. Indicator constraints, these cuts and their defaults may change in
+any release.
+:::
+
+An **indicator constraint** is a row that must hold only when a binary column takes a given value:
+`z = 1 ⇒ a·x ≤ b`. The Rust library builds them with `mip::Model` and `Indicator`; the MPS and LP
+readers do not read them. The search keeps each indicator side as a row with a slack column that the
+binary switches, rather than as a big-M row.
+
+**Hull cuts.** For each indicator side, the separator finds the most violated member of the side's
+convex-hull family over the root's bounds, in one pass over the side's columns. The family contains
+the tightest big-M row and is stronger wherever the side has more than one column. At most one cut
+per side per round is kept, when it reaches the minimum efficacy. A side with an unbounded column,
+a side whose row contains its own binary, or a side already implied by the bounds gives no cut. The
+cut is computed with compensated sums and a relative safety margin, not in exact arithmetic.
+
+**Coupling.** `indicator_coupling` adds, for each side, the row `s ≤ M·(1 − z)` (or `s ≤ M·z` for a
+side active at 0), with `M` the side's largest violation over the bounds the rows imply, where that
+is finite. At every node it also bounds `s` by the side's largest violation over the node's box.
+
+## When it matters
+
+Without either, the relaxation of an indicator model ignores the switch: the slack is free, and the
+LP bound is as weak as dropping the constraint. Coupling gives the relaxation what a big-M row would;
+hull cuts give more. Both are off by default until a measurement on indicator models decides.
+
+## Options
+
+### `indicator_cuts` <B k="off">false</B> · `mip.cuts.separators.use` (`indicator`)
+
+Separate hull cuts for every indicator side in the root cut loop. `mip::Solution::root_cuts_indicator`
+counts them.
+
+### `indicator_coupling` <B k="off">false</B>
+
+Add the coupling rows and the node bounds on each slack. A `mip::Options` field only;
+`mip::Solution::indicator_couplings` counts the rows.
+
+## Examples
+
+<Tabs>
+  <TabItem label="CLI">
+    The command line reads MPS and LP files, which hold no indicator constraints. Selecting
+    `indicator` in `mip.cuts.separators.use` is accepted and finds nothing to cut.
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use einheit::mps;
+    use einheit::mip::{self, Indicator};
+
+    let lp = mps::parse_mps(&std::fs::read_to_string("model.mps")?)?;
+    // Binary column 0 switches the row x1 + x2 <= 1 on.
+    let model = mip::Model {
+        lp,
+        indicators: vec![Indicator {
+            z: 0,
+            active: true,
+            cols: vec![1, 2],
+            vals: vec![1.0, 1.0],
+            lo: f64::NEG_INFINITY,
+            hi: 1.0,
+        }],
+    };
+    let opts = mip::Options {
+        indicator_cuts: true,
+        indicator_coupling: true,
+        ..mip::Options::default()
+    };
+    let sol = mip::solve_model(&model, &opts);
+    ```
+  </TabItem>
+  <TabItem label="Python">
+    The Python bindings cannot build indicator constraints.
+  </TabItem>
+</Tabs>
+
+## References
+
+- H. Hijazi, P. Bonami, A. Ouorou, *A note on linear on/off constraints*, Optimization Online 4309
+  (2014), no DOI — the convex hull of a linear on/off constraint and its separation.
+- P. Bonami, A. Lodi, A. Tramontani, S. Wiese, *On mathematical programming with indicator
+  constraints*, Mathematical Programming 151 (2015), doi:10.1007/s10107-015-0891-4 — indicator
+  constraints kept as switched rows rather than big-M rows.
+- E. Balas, *Disjunctive programming: properties of the convex hull of feasible points*, Discrete
+  Applied Mathematics 89 (1998), doi:10.1016/S0166-218X(98)00136-X — the hull of a disjunction.

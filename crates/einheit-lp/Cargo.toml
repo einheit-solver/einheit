@@ -123,6 +123,12 @@ solve-fma-count = []
 # out entirely, like `ftran-profile`).
 wide-bump-probe = []
 
+[dependencies]
+# The model the simplex solves: `Lp`, its `Sense` and `VarType`. Its parsers and builder live there
+# too, beside the model they produce, so einheit-mip reads a model without going through the LP
+# engine.
+einheit-model.workspace = true
+
 [lints]
 workspace = true
 

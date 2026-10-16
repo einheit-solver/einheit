@@ -1,5 +1,5 @@
 //! **Per-triangle routing — correctness gate.** `SparseLu::set_hyper_triangle(Some(f))`
-//! (`solves.hyper_triangle = F | "off"`) routes every input-sparse solve's first triangle sparse and decides
+//! (`lp.simplex.solves.hyper_triangle = F | "off"`) routes every input-sparse solve's first triangle sparse and decides
 //! the second on the first leg's count: the base-frame dense sweep past `f·m`, the reachability
 //! pass otherwise. Two properties, on the two Netlib fixtures that ship with the crate:
 //!
@@ -10,10 +10,10 @@
 //!   leg went dense), the carry exactly `0`.
 
 use einheit_lp::basis::SparseLu;
-use einheit_lp::mps::parse_mps;
 use einheit_lp::pricing::Devex;
 use einheit_lp::simplex::{Options, PresolveMode, solve_with_pricing};
 use einheit_lp::solution::Status;
+use einheit_model::mps::parse_mps;
 
 mod common;
 use common::fixture;

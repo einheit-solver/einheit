@@ -1,0 +1,93 @@
+---
+title: Sub-MIP (RINS and RENS)
+description: Solve a smaller MIP around the root LP point — RINS with a known point, RENS without — under a node and time budget. Off by default. A preview.
+sidebar:
+  order: 5
+---
+
+import B from '../../../../components/B.astro';
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+:::caution[Preview]
+The MILP solver is a preview. The heuristic, its budgets and its defaults may change in any release.
+:::
+
+A large neighbourhood search: fix part of the model around a reference point and solve what is left
+as a MIP, with einheit's own search.
+
+- **RINS**, when an earlier heuristic found a point: fix the integer columns where that point and the
+  root LP point agree, and require the sub-MIP to improve on the point.
+- **RENS**, otherwise: fix the integer columns whose LP value is integral, and bound the others to
+  the integers just below and above their LP value.
+
+The sub-MIP is skipped when it would fix less than 30 % of the integer columns, and fixes at most
+80 %. It is solved with presolve and every racer, with no nested sub-MIP and no plugins, under a
+budget of 1,000 nodes and the smaller of a tenth of the remaining time and 10 seconds. Its point is
+checked on the original model like any other.
+
+With the [heuristics queue](/milp/heuristics/#the-heuristics-queue), a sub-MIP runs from every point
+the racers post, not only from the root.
+
+## When it matters
+
+The sub-MIP turns the solver on itself: a neighbourhood with most columns fixed often solves in a few
+nodes and returns a much better point than rounding can. It matters on models where the root point
+is close to a good integer point in most coordinates. Its cost is bounded by the node and time
+budgets.
+
+## Options
+
+### `sub_mip` <B k="off">false</B> · `--sub-mip on|off` · `mip.heuristics.use` (`sub-mip`)
+
+Run the sub-MIP. `stats.sub_mip_kind`, `stats.sub_mip_fixed_share`, `stats.sub_mip_nodes` and
+`stats.sub_mip_found` report what it did.
+
+### `sub_mip_adaptive` <B k="off">false</B> · `--sub-mip-rate fixed|adaptive`
+
+Adapt the share of fixed columns from one sub-MIP to the next. A neighbourhood with no point makes
+the next sub-MIP fix 10 percentage points fewer, down to 30 %, and drops RENS's bounds; one whose
+budget runs out without a point makes the next fix 10 points more, up to 90 %. It matters when many
+sub-MIPs run, as with the heuristics queue. `stats.sub_mip_rate` reports the share reached.
+
+## Examples
+
+<Tabs>
+  <TabItem label="CLI">
+    ```console
+    $ einheit mip model.mps --sub-mip on --stats
+    $ einheit mip model.mps --sub-mip on --sub-mip-rate adaptive --heur-queue on
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use einheit::mps;
+    use einheit::Options;
+
+    let lp = mps::parse_mps(&std::fs::read_to_string("model.mps")?)?;
+    let mut opts = Options::default();
+    opts.mip.sub_mip = true;
+    opts.mip.sub_mip_adaptive = true;
+    let sol = einheit::solve_with(&lp, &opts);
+    ```
+  </TabItem>
+  <TabItem label="Python">
+    ```python
+    import einheit
+
+    lp = einheit.parse_mps(open("model.mps").read())
+    sol = einheit.solve(lp, heuristics=["fix-propagate", "sub-mip"])
+    ```
+
+    The adaptive rate is not available from Python.
+  </TabItem>
+</Tabs>
+
+## References
+
+- E. Danna, E. Rothberg, C. Le Pape, *Exploring relaxation induced neighborhoods to improve MIP
+  solutions*, Mathematical Programming 102 (2005), doi:10.1007/s10107-004-0518-7 — RINS.
+- T. Berthold, *RENS: the optimal rounding*, Mathematical Programming Computation 6 (2014),
+  doi:10.1007/s12532-013-0060-9 — RENS.
+- G. Hendel, *Adaptive large neighborhood search for mixed integer programming*, Mathematical
+  Programming Computation 14 (2022), doi:10.1007/s12532-021-00209-7 — adapting the fixing rate from
+  one neighbourhood to the next.

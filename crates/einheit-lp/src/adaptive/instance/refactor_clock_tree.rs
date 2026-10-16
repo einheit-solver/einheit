@@ -3,7 +3,7 @@
 //! - dataset: sha256:cfc118d15d593faa06ac8c280234e4bf5d33d29a25dde65ca47f050610bcefb6
 //!   (tuning stream, master=1336, bands cruise=100, sprint=120, stride=30, tempo=20)
 //! - measured on: solver e5b2652a7ec45ffc8fd9dfcd0dfee40bf00ee4e6 · darwin-arm64 · forge 0.1.0 ·
-//!   base args `presolve.mode = "on"` · clock: solver-reported solve wall
+//!   base args `lp.simplex.presolve.mode = "on"` · clock: solver-reported solve wall
 //! - fit: sklearn 1.9.0 · depth 6 · 290 labeled of
 //!   698 rows (off=99, alpha1=121, carry=70; the rest carry no admissible label) · training accuracy
 //!   0.634 · 2026-08-01

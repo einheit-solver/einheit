@@ -39,12 +39,12 @@ something else:
   [primal simplex](/lp/primal-simplex/) solves the same model with different code and must
   agree on the objective.
 
-Select the driver explicitly with `simplex.driver` (CLI) or `Options.driver` (library):
+Select the driver explicitly with `lp.simplex.method.use` (CLI) or `Options.driver` (library):
 
 | Variant | Setting | Notes |
 | --- | --- | --- |
-| `Driver::Dual` <B k="carry">default</B> | `simplex.driver = "dual"` | The default. Warm-start capable. |
-| `Driver::Primal` | `simplex.driver = "primal"` | The secondary driver. |
+| `Driver::Dual` <B k="carry">default</B> | `lp.simplex.method.use = "dual"` | The default. Warm-start capable. |
+| `Driver::Primal` | `lp.simplex.method.use = "primal"` | The secondary driver. |
 
 <Aside type="caution" title="`Driver::default()` is `Primal`">
 Every strategy enum derives `Default` to the historical baseline it was introduced against.
@@ -57,7 +57,7 @@ Every strategy enum derives `Default` to the historical baseline it was introduc
 <Tabs>
   <TabItem label="CLI">
     ```console
-    $ einheit lp afiro.mps --set simplex.driver=dual
+    $ einheit lp afiro.mps --set lp.simplex.method.use=dual
     Running einheit-lp 0.5.0
     Model status: Optimal
     Objective value: -464.753142857143
@@ -68,7 +68,8 @@ Every strategy enum derives `Default` to the historical baseline it was introduc
   </TabItem>
   <TabItem label="Rust">
     ```rust
-    use einheit::lp::{mps::parse_mps, Driver};
+    use einheit::lp::Driver;
+    use einheit::mps::parse_mps;
     use einheit::lp::simplex::{Options, solve};
 
     let lp = parse_mps(&std::fs::read_to_string("afiro.mps").unwrap()).unwrap();

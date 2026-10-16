@@ -19,8 +19,11 @@ That builds the `einheit` binary and puts it on your `PATH`. You need Rust 1.96 
 cargo add einheit
 ```
 
-`einheit` is the umbrella crate: the solver is `einheit::lp`, and this is what the command line is
-built on. See [Overview](/library/embedding/) for the API.
+`einheit` is the umbrella crate, and what the command line is built on. `einheit::solve` solves any
+model: by the simplex when it is an LP, by branch and bound when it has integer columns. The engines
+are `einheit::lp`, the LP solver, and `einheit::mip`, the MILP solver (a preview, behind the default
+[`mip` feature](/install/features/#mip)). See [Overview](/library/embedding/) and
+[MILP from Rust](/library/mip/) for the APIs.
 
 `cargo add einheit-lp` depends on the engine crate directly, without the command line. It is the
 same code under a different path — [Overview](/library/embedding/) explains when that

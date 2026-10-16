@@ -1,0 +1,135 @@
+---
+title: Feed the search your own solutions
+description: Give the MILP search integer-feasible points from your own code, written as a primal heuristic plugin, so it can prune earlier. A walkthrough with a rounding heuristic for a knapsack. A preview.
+sidebar:
+  badge:
+    text: preview
+    variant: caution
+---
+
+import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
+import rust from '../../../../../../crates/einheit-example-plugin/src/heuristic.rs?raw';
+import c from '../../../../../../crates/einheit-plugin-abi/examples/c-mip/heuristic.c?raw';
+import rustOut from '../../plugins/_output/heuristic.rust.txt?raw';
+import cOut from '../../plugins/_output/heuristic.c.txt?raw';
+
+:::caution[Preview]
+Primal heuristics are part of the [MILP solver](/milp/), which is a preview. Their Rust traits, C
+tables and settings may change in any release.
+:::
+
+The MILP search prunes every node whose bound is no better than its best point. A good point found
+early therefore shortens the search. When your problem has a fast way to build good solutions, such
+as a greedy rule or a repair step, write it as a **primal heuristic** plugin and let the search use
+its points.
+
+This guide uses the heuristic `round-down` from the example plugin `einheit-example-plugin`. It
+rounds the integer columns of an LP point down and offers the result.
+
+## Before you start
+
+A heuristic cannot make the search report a wrong answer. einheit checks every point a heuristic
+offers against the model's rows, bounds and integrality, and drops a point that fails. A heuristic
+that offers bad points wastes time, nothing more.
+
+You need the `einheit` command and a Rust toolchain. Set up the plugin crate as in
+[Add a lazy constraint](/guides/milp/lazy-constraints/#step-2-create-the-plugin-crate). The runs
+below use one racer, so the search takes the same path every time.
+
+## Step 1: Write the heuristic
+
+A heuristic implements `Heuristic`. einheit calls `run` with the context `ctx` and an LP point `x`,
+from the root or from a node. The heuristic builds points and offers each one with
+`ctx.offer_point`, as many as it likes, one finite value per column.
+
+<Tabs syncKey="plugin-language">
+<TabItem label="Rust">
+<Code code={rust} lang="rust" title="crates/einheit-example-plugin/src/heuristic.rs" />
+</TabItem>
+<TabItem label="C">
+<Code code={c} lang="c" title="crates/einheit-plugin-abi/examples/c-mip/heuristic.c" />
+
+The C heuristic is the item `round-down` of the plugin `c-mip`. See
+[Writing a plugin in C](/plugins/c/#mip-items).
+</TabItem>
+</Tabs>
+
+The heuristic copies the LP point, rounds each integer column down within its bounds, and offers
+the result. On a knapsack every coefficient of the row is nonnegative, so rounding down keeps the
+point within the capacity. On another model the point may be infeasible, and einheit drops it.
+
+einheit calls a heuristic from every racer, possibly at the same time. In Rust, `run` takes `&self`,
+and the type must be `Send + Sync`.
+
+## Step 2: Register it and choose when it runs
+
+Add the heuristic with `mip_heuristic`. Its second and third arguments say when it runs:
+
+```rust
+Plugin::new("einheit-example-plugin", env!("CARGO_PKG_VERSION"))
+    // At the root, after the cut loop; never at a node.
+    .mip_heuristic("round-down", AtRoot::Inline, 0, |_| Ok(RoundDown))
+```
+
+| Argument | Values |
+| --- | --- |
+| At the root | `AtRoot::Inline`: on the first racer, after the root cut loop and before the tree starts. `AtRoot::Defer`: on the heuristics queue beside the racers, when the queue is on. `AtRoot::Never`. |
+| In the tree | `n`: at every `n`-th node each racer solves, from the node's LP point. `0`: never. |
+
+A heuristic that is cheap and works from any LP point can run in the tree. One that is expensive
+belongs at the root only. Build the plugin with `cargo build --release`.
+
+## Step 3: Solve with it
+
+Select the heuristic with `mip.heuristics.use`. The runs solve the knapsack from
+[Plug in your own branching rule](/guides/milp/branching-rule/#step-3-solve-with-it):
+
+<Tabs syncKey="plugin-language">
+<TabItem label="Rust">
+<Code lang="console" code={`$ einheit mip knapsack.lp --racers 1 --set mip.preview_notice=false \\
+    --set plugins.path=target/release/libeinheit_example_plugin.so \\
+    --set mip.heuristics.use=einheit-example-plugin.round-down
+${rustOut}`} />
+</TabItem>
+<TabItem label="C">
+<Code lang="console" code={`$ einheit mip knapsack.lp --racers 1 --set mip.preview_notice=false \\
+    --set plugins.path=build/examples/c-mip/c-mip.so \\
+    --set mip.heuristics.use=c-mip.round-down
+${cOut}`} />
+</TabItem>
+</Tabs>
+
+The heuristic offered a point with objective 21. It became the search's first best point, so the
+result names the heuristic in `plugins.contributed=`, although the search found the optimum, 29,
+later.
+
+The list replaces einheit's own heuristic, `fix-propagate`. To keep it, list it beside yours:
+
+```console
+$ einheit mip model.lp --set mip.heuristics.use=fix-propagate,einheit-example-plugin.round-down
+```
+
+From Python, pass `heuristics=["einheit-example-plugin.round-down"]` to `einheit.solve`. From Rust,
+put `einheit::mip::plugin::heuristic(&registry, "einheit-example-plugin.round-down")?` in
+`mip::Options::heuristics`.
+
+## Offer points from other plugins
+
+Every MILP plugin call receives `ctx.offer_point`, not only a heuristic's. A
+[brancher](/guides/milp/branching-rule/), a [cut separator](/guides/milp/cutting-planes/) or a
+[lazy-constraint check](/guides/milp/lazy-constraints/) that comes across a feasible point can offer
+it the same way. einheit checks it after the call returns.
+
+## Common problems
+
+| You see | Cause | Fix |
+| --- | --- | --- |
+| No `plugins.contributed=` line | No offered point was ever the best point: each was infeasible, or worse than a point the search already had. | Check the point against the model's rows and bounds. Run the heuristic earlier, or at nodes. |
+| Points that do not fit the model's columns | With only branchers and heuristics selected, presolve stays on, and the heuristic sees the presolved model. | Read the model from `ctx.lp()`, not from your own copy, or run with `--presolve off`. |
+| `offer_point` returns an error | The point does not have one finite value per column. | Offer exactly `ctx.lp().n_cols` finite values. |
+
+## Related pages
+
+- [Primal heuristic](/plugins/kinds/heuristic/): the reference for the kind.
+- [Primal heuristics](/milp/heuristics/): einheit's own heuristics and their queue.
+- [MIP plugins](/plugins/mip/#what-einheit-checks): how einheit checks an offered point.

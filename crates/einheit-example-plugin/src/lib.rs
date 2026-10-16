@@ -1,96 +1,54 @@
-//! An example Einheit plugin: an LP backend, an observer, and a controller with a setting.
+//! An example Einheit plugin with an item of seven kinds: an LP backend, a dual pricer, an
+//! observer, a controller with a setting, and the MILP search's brancher, primal heuristic and cut
+//! separator.
 //!
-//! `einheit plugin add` expects a plugin crate to export `pub fn plugin() -> impl Plugin`; this
-//! crate's is [`plugin`].
+//! Built as a `cdylib`, this crate is a plugin library: `einheit` loads it from a plugin path and
+//! finds the plugin through the `einheit_plugin_entry` function [`export_plugin!`] defines.
+//!
+//! [`export_plugin!`]: einheit_plugin_sdk::export_plugin
 
-use std::sync::Arc;
+mod backend;
+mod brancher;
+mod controller;
+mod heuristic;
+mod observer;
+mod pricer;
+mod separator;
 
-use einheit::lp::simplex::{Carry, SeatFns, WithDualPricer, solve_as};
-use einheit::lp::{Control, Controller, DualDantzig, Lp, Progress, Solution};
-use einheit::plugin::{
-    LpBackend, Plugin, PluginConfig, Registrar, SettingKind, SettingSpec, SolveCtx, Value,
-};
+pub use backend::DantzigSimplex;
+pub use brancher::MaxCost;
+pub use controller::PivotBudget;
+pub use heuristic::RoundDown;
+pub use observer::Log;
+pub use pricer::SteepestEdge;
+pub use separator::Cover;
 
-/// The plugin value `einheit plugin add` registers.
+use einheit_mip_sdk::{AtRoot, MipItems};
+use einheit_plugin_sdk::{Plugin, Setting};
+
+/// The plugin: its name and its items. A setting belongs to the item added just before it.
 #[must_use]
-pub fn plugin() -> ExamplePlugin {
-    ExamplePlugin
-}
-
-/// The example plugin.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct ExamplePlugin;
-
-impl Plugin for ExamplePlugin {
-    fn name(&self) -> &'static str {
-        "einheit-example-plugin"
-    }
-
-    fn version(&self) -> &'static str {
-        env!("CARGO_PKG_VERSION")
-    }
-
-    fn register(&self, r: &mut Registrar<'_>) {
-        r.lp_backend("dantzig", |_config| Box::new(DantzigSimplex));
-        // The same rule as a seat: the built-in simplex with Dantzig's dual pricer, every other
-        // seat still chosen by the settings.
-        r.seat("dantzig-pricer", SeatFns::dual_pricer::<DualDantzig>());
-        r.observer("log", |_config| {
-            Arc::new(|p: &Progress| {
-                eprintln!(
-                    "[example] {:>8} pivots  {}  {:?}",
-                    p.iters, p.phase, p.event
-                );
-            })
-        });
-        r.controller("pivot-budget", |config| {
-            Arc::new(PivotBudget {
-                max_pivots: max_pivots(config),
-            })
-        });
-        r.setting(SettingSpec::new(
+pub fn plugin() -> Plugin {
+    Plugin::new("einheit-example-plugin", env!("CARGO_PKG_VERSION"))
+        .lp_backend("dantzig", &[], |_| Ok(DantzigSimplex))
+        .dual_pricer("steepest-edge", |_| Ok(SteepestEdge::default()))
+        .observer("log", |_| Ok(Log))
+        .controller("pivot-budget", |config| Ok(PivotBudget::new(config)))
+        .setting(Setting::int(
             "max_pivots",
-            SettingKind::Int,
-            Value::Int(10_000),
+            10_000,
             "The pivot count after which `pivot-budget` stops a solve.",
-        ));
-    }
+        ))
+        .mip_brancher("max-cost", |config| Ok(MaxCost::new(config)))
+        .setting(Setting::bool(
+            "log",
+            false,
+            "Print each branching decision to standard error.",
+        ))
+        // At the root, after the cut loop; never at a node.
+        .mip_heuristic("round-down", AtRoot::Inline, 0, |_| Ok(RoundDown))
+        // At the root only.
+        .mip_separator("cover", 0, |_| Ok(Cover))
 }
 
-/// The built-in simplex with Dantzig's rule for the dual pricer, as a whole backend.
-#[derive(Debug, Clone, Copy)]
-pub struct DantzigSimplex;
-
-impl LpBackend for DantzigSimplex {
-    fn solve(&mut self, lp: &Lp, ctx: &SolveCtx<'_>) -> Solution {
-        solve_as::<WithDualPricer<Carry, DualDantzig>>(lp, ctx.options)
-    }
-}
-
-/// Stops a solve once it has taken `max_pivots` pivots, checked at each progress report.
-#[derive(Debug, Clone, Copy)]
-pub struct PivotBudget {
-    max_pivots: u64,
-}
-
-impl Controller for PivotBudget {
-    fn name(&self) -> &str {
-        "einheit-example-plugin.pivot-budget"
-    }
-
-    fn poll(&self, progress: &Progress) -> Control {
-        if progress.iters >= self.max_pivots {
-            Control::Stop
-        } else {
-            Control::Continue
-        }
-    }
-}
-
-/// `max_pivots` from the plugin's settings; a negative value counts as zero.
-fn max_pivots(config: &PluginConfig) -> u64 {
-    match config.get("max_pivots") {
-        Some(Value::Int(n)) => u64::try_from(*n).unwrap_or(0),
-        _ => 10_000,
-    }
-}
+einheit_plugin_sdk::export_plugin!(plugin);

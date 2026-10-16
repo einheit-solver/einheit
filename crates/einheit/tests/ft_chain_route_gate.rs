@@ -1,7 +1,7 @@
-//! CLI gate for the instance-adaptive **FT-chain route** (`adaptive.ft_chain`): default-off and
+//! CLI gate for the instance-adaptive **FT-chain route** (`lp.simplex.adaptive.ft_chain`): default-off and
 //! silent, armed it records the class it chose and reaches the carry's optimum, an explicit
-//! `adaptive.ft_chain = false` disarms it, and an explicit pin on either routed knob
-//! (`factorization.refactor_clock`, `factorization.update_scheme`) stands it down. Where the recorded class deviates from the
+//! `lp.simplex.adaptive.ft_chain = false` disarms it, and an explicit pin on either routed knob
+//! (`lp.simplex.factorization.refactor_clock`, `lp.simplex.factorization.update_scheme`) stands it down. Where the recorded class deviates from the
 //! carry, the counter that class names must move — a route is a firing canary only.
 
 use std::path::PathBuf;
@@ -28,7 +28,7 @@ fn run_lp(fixture: &str, args: &[&str]) -> (String, bool) {
         .arg(fixture_path(fixture))
         .arg("--stats")
         .arg("--set")
-        .arg("presolve.mode=on");
+        .arg("lp.simplex.presolve.mode=on");
     for a in args {
         cmd.arg(a);
     }
@@ -83,7 +83,7 @@ fn the_route_is_off_by_default_and_records_nothing() {
 fn armed_it_records_a_class_reaches_the_same_optimum_and_a_deviation_moves_its_counter() {
     for fixture in POOL {
         let (carry, ok_a) = run_lp(fixture, &[]);
-        let (armed, ok_b) = run_lp(fixture, &["--set", "adaptive.ft_chain=true"]);
+        let (armed, ok_b) = run_lp(fixture, &["--set", "lp.simplex.adaptive.ft_chain=true"]);
         assert!(ok_a && ok_b, "{fixture}: a solve failed:\n{carry}\n{armed}");
         let class = stat_u64(&armed, ROUTE_KEY);
         assert!(class <= 2, "{fixture}: unknown class {class}");
@@ -121,28 +121,28 @@ fn the_route_can_be_disarmed_explicitly() {
         "greenbea.mps",
         &[
             "--set",
-            "adaptive.ft_chain=true",
+            "lp.simplex.adaptive.ft_chain=true",
             "--set",
-            "adaptive.ft_chain=false",
+            "lp.simplex.adaptive.ft_chain=false",
         ],
     );
     assert!(ok, "greenbea: solve failed:\n{out}");
     assert_eq!(
         stat_opt(&out, ROUTE_KEY),
         None,
-        "--set adaptive.ft_chain=false left the route armed"
+        "--set lp.simplex.adaptive.ft_chain=false left the route armed"
     );
 }
 
 #[test]
 fn an_explicit_pin_on_either_routed_knob_stands_the_route_down() {
     for pin in [
-        &["--set", "factorization.refactor_clock=off"][..],
-        &["--set", "factorization.refactor_clock=2.0"][..],
-        &["--set", "factorization.update_scheme=carry"][..],
-        &["--set", "factorization.update_scheme=append"][..],
+        &["--set", "lp.simplex.factorization.refactor_clock=off"][..],
+        &["--set", "lp.simplex.factorization.refactor_clock=2.0"][..],
+        &["--set", "lp.simplex.factorization.update_scheme=carry"][..],
+        &["--set", "lp.simplex.factorization.update_scheme=append"][..],
     ] {
-        let mut args = vec!["--set", "adaptive.ft_chain=true"];
+        let mut args = vec!["--set", "lp.simplex.adaptive.ft_chain=true"];
         args.extend_from_slice(pin);
         let (out, ok) = run_lp("adlittle.mps", &args);
         assert!(ok, "adlittle {pin:?}: solve failed:\n{out}");
@@ -158,9 +158,9 @@ fn an_explicit_pin_on_either_routed_knob_stands_the_route_down() {
         "adlittle.mps",
         &[
             "--set",
-            "adaptive.ft_chain=true",
+            "lp.simplex.adaptive.ft_chain=true",
             "--set",
-            "factorization.update_scheme=append",
+            "lp.simplex.factorization.update_scheme=append",
         ],
     );
     assert!(ok, "adlittle: solve failed:\n{out}");

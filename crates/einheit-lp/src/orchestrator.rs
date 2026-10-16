@@ -8,12 +8,11 @@
 //! [`Basis`] seam (Seam F); ***how* the per-pivot solves are dispatched** — serially, overlapped,
 //! or in parallel — is this seam, **Seam O**.
 //!
-//! The driver is generic over a [`SolveOrchestrator`] and **statically dispatches** through it on
-//! the hot path (ADR 0002 (Pluggable strategies): zero-cost), exactly as it already does over [`Pricing`] and
-//! [`RatioTest`]. The **shipped carry** is [`Serial`]: a zero-sized, pass-through orchestrator whose
-//! methods forward straight to the [`Basis`], so the default composition `{Serial + SparseLu}`
-//! monomorphizes to **byte-identical** code — the per-pivot path is the same calls in the same
-//! order it has always made (proven by the `refactor-gate` fingerprint). This module ships
+//! The driver holds its orchestrator as a component resolved once per solve and calls it once per
+//! solve operation, as it does its [`Pricing`] and [`RatioTest`] (ADR 0002 (Pluggable strategies)).
+//! The **shipped carry** is [`Serial`]: a zero-sized, pass-through orchestrator whose methods
+//! forward straight to the [`Basis`], so the per-pivot path makes the same solves in the same order
+//! it always has (proven by the `refactor-gate` fingerprint). This module ships
 //! **only** that serial carry: it is the seam the structural approaches (HYDRA, CLEAVER) build into,
 //! not an approach itself.
 //!
@@ -43,25 +42,30 @@ use crate::basis::{Basis, SparseVec};
 ///
 /// Each method performs one solve *through* the orchestrator instead of calling the [`Basis`]
 /// directly, so an approach can change the dispatch (overlap, parallelize) without the driver
-/// knowing. The methods are **generic over the concrete `B: Basis`** so the seam stays statically
-/// dispatched and fully decoupled from the factorization choice (Seam F) — the carry inlines away
-/// to nothing.
+/// knowing. The solver holds its orchestrator and its factorization as components resolved once
+/// per solve, so each method takes the factorization as `&dyn Basis` and stays decoupled from the
+/// factorization choice (Seam F).
 ///
 /// The default method bodies are the **serial pass-through**: they forward to the matching
 /// [`Basis`] solve. The carry [`Serial`] keeps every default, so it is a zero-cost indirection.
 /// A parallel orchestrator overrides the methods (and, for the FTRAN trio, will add a batched entry
 /// point alongside these once the scratch-hoist lands — see the module docs).
 pub trait SolveOrchestrator {
+    /// The component's name, as [`Solution::composition`](crate::Solution::composition) reports it.
+    fn name(&self) -> &'static str {
+        std::any::type_name::<Self>()
+    }
+
     /// Dense FTRAN: solve `B x = rhs`, writing `x` into `out`. Serial pass-through by default.
     #[inline]
-    fn ftran<B: Basis>(&self, basis: &B, rhs: &[f64], out: &mut [f64]) {
+    fn ftran(&self, basis: &dyn Basis, rhs: &[f64], out: &mut [f64]) {
         basis.ftran(rhs, out);
     }
 
     /// FTRAN from a sparse right-hand side — see [`Basis::ftran_seeded`].
-    fn ftran_seeded<B: Basis>(
+    fn ftran_seeded(
         &self,
-        basis: &B,
+        basis: &dyn Basis,
         seeds: &mut dyn Iterator<Item = (u32, f64)>,
         out: &mut [f64],
     ) {
@@ -70,33 +74,33 @@ pub trait SolveOrchestrator {
 
     /// Dense BTRAN: solve `Bᵀ y = rhs`, writing `y` into `out`. Serial pass-through by default.
     #[inline]
-    fn btran<B: Basis>(&self, basis: &B, rhs: &[f64], out: &mut [f64]) {
+    fn btran(&self, basis: &dyn Basis, rhs: &[f64], out: &mut [f64]) {
         basis.btran(rhs, out);
     }
 
     /// Hyper-sparse FTRAN (dual-form [`SparseVec`] in/out). Serial pass-through by default.
     #[inline]
-    fn ftran_sparse<B: Basis>(&self, basis: &B, rhs: &SparseVec, out: &mut SparseVec) {
+    fn ftran_sparse(&self, basis: &dyn Basis, rhs: &SparseVec, out: &mut SparseVec) {
         basis.ftran_sparse(rhs, out);
     }
 
     /// Hyper-sparse FTRAN whose consumer reads the result densely — see
     /// [`Basis::ftran_sparse_dense_ok`]. Serial pass-through by default.
     #[inline]
-    fn ftran_sparse_dense_ok<B: Basis>(&self, basis: &B, rhs: &SparseVec, out: &mut SparseVec) {
+    fn ftran_sparse_dense_ok(&self, basis: &dyn Basis, rhs: &SparseVec, out: &mut SparseVec) {
         basis.ftran_sparse_dense_ok(rhs, out);
     }
 
     /// Class-routed entering-column FTRAN — the `col_aq` solve class, routed on its own
     /// result-density estimate by a class-aware [`Basis`]. Serial pass-through by default.
     #[inline]
-    fn ftran_sparse_col<B: Basis>(&self, basis: &B, rhs: &SparseVec, out: &mut SparseVec) {
+    fn ftran_sparse_col(&self, basis: &dyn Basis, rhs: &SparseVec, out: &mut SparseVec) {
         basis.ftran_sparse_col(rhs, out);
     }
 
     /// Hyper-sparse BTRAN (dual-form [`SparseVec`] in/out). Serial pass-through by default.
     #[inline]
-    fn btran_sparse<B: Basis>(&self, basis: &B, rhs: &SparseVec, out: &mut SparseVec) {
+    fn btran_sparse(&self, basis: &dyn Basis, rhs: &SparseVec, out: &mut SparseVec) {
         basis.btran_sparse(rhs, out);
     }
 }

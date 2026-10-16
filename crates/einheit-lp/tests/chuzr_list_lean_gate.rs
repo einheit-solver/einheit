@@ -37,10 +37,10 @@
 mod common;
 
 use common::{find_in_cache, fixture};
-use einheit_lp::model::{Lp, Sense};
-use einheit_lp::mps::parse_mps;
 use einheit_lp::simplex::{ChuzrSweep, EdgeWeightMode, Options, PresolveMode, solve};
 use einheit_lp::solution::{Solution, Status};
+use einheit_model::mps::parse_mps;
+use einheit_model::{Lp, Sense};
 
 const FIXTURES: &[&str] = &[
     "afiro.mps",
@@ -98,7 +98,7 @@ fn the_lean_list_is_on_by_default_and_the_plain_list_never_refreshes() {
     assert!(
         Options::default().chuzr_list_lean,
         "the merit-cutoff list is kept lean by default (Tempo 0.9924, ADR 0097 (the merit-cutoff list refreshes at an epoch, keeps its ties by index and its band in a reserve)); \
-         `--set dual_simplex.row_choice.lean_list=false` is the off switch"
+         `--set lp.simplex.method.dual.row_choice.lean_list=false` is the off switch"
     );
     let sol = solve_arm(&load("25fv47.mps"), false, |_| {});
     assert_eq!(sol.status, Status::Optimal);

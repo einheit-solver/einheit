@@ -1,20 +1,22 @@
 ---
 title: Python bindings
-description: A PyO3 extension exposing the LP engine — native API, PuLP backend, Pyomo backend.
+description: A PyO3 extension exposing the LP engine and the MILP solver — native API, PuLP backend, Pyomo backend.
 sidebar:
   order: 1
 ---
 
-Einheit exposes its LP engine to Python through a thin [PyO3](https://pyo3.rs) extension module.
+Einheit exposes its LP engine and its MILP solver to Python through a thin
+[PyO3](https://pyo3.rs) extension module.
 The solver runs as compiled Rust with the GIL released; Python drives it.
 
-Three ways in:
+Four ways in:
 
 | Interface | Import | Use it when |
 | --- | --- | --- |
 | **Native API** | `import einheit` | You have an MPS/LP file, or you want to build a model with the fluent builder. |
 | **PuLP backend** | `from einheit.pulp import EinheitSolver` | You already model in PuLP. |
 | **Pyomo backend** | `import einheit.pyomo` | You already model in Pyomo. |
+| **einheit.form** (preview) | `import einheit.form` | You write the model once and bind it to many data sets. See [Model with einheit.form](/guides/modeling/einheit-form/). |
 
 ```python
 import einheit
@@ -26,22 +28,17 @@ print(sol.status, sol.objective)
 
 ## Scope
 
-The bindings cover the **LP engine**, and the two halves treat integrality differently.
+The bindings cover the LP engine and the MILP solver.
 
-**`einheit.solve` solves the relaxation.** Integer and binary columns are read faithfully and
-recorded on the model, and the native API then solves the continuous relaxation, exactly as
-`einheit lp` does. It does not reject the model and it does not warn. If you hand it a
-mixed-integer model, what comes back is an optimum of the relaxation, which is a bound on the
-integer optimum and not an integer solution.
+**`einheit.solve` solves a model with integer columns as a MIP.** Integer and binary columns are
+read from the model, and `solve` runs the [MILP solver](/python/mip/), a preview, on a model that
+has them. `solve(lp, relax=True)` solves the continuous relaxation instead, exactly as
+`einheit lp` does.
 
-**The PuLP and Pyomo backends reject integrality** with a `ValueError` naming the offending
-variable, because a modelling layer's user is asking for an answer to the model they wrote.
+**The PuLP and Pyomo backends** solve integer and binary variables with the MILP solver as well.
 
 SOS sets and quadratic objective sections are not read at all: the MPS reader fails on an
 unrecognised section header, so such a file is refused when it is parsed.
-
-Mixed-integer optimization is experimental and coming soon; the bindings will expose it when it
-ships. See [MILP support](/milp/).
 
 Dual variables and reduced costs are not surfaced by the bindings yet.
 
@@ -72,3 +69,4 @@ if you need one of them.
 - [Native API](/python/native-api/)
 - [PuLP backend](/python/pulp/)
 - [Pyomo backend](/python/pyomo/)
+- [Model with einheit.form](/guides/modeling/einheit-form/)

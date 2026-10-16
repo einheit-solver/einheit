@@ -91,6 +91,22 @@ fn version_names_the_binary() {
     );
 }
 
+/// `--version` names the plugin ABI version the binary loads, which `cargo einheit` reads.
+#[test]
+fn version_names_the_plugin_abi() {
+    let out = einheit(&["--version"]);
+    let stdout = text(&out.stdout);
+    let line = stdout
+        .lines()
+        .find_map(|l| l.strip_prefix("plugin ABI: "))
+        .unwrap_or_else(|| panic!("{stdout}"));
+    let (major, minor) = line.split_once('.').unwrap();
+    assert!(
+        major.parse::<u32>().is_ok() && minor.parse::<u32>().is_ok(),
+        "{line}"
+    );
+}
+
 /// A misspelt flag is refused with a suggestion, before the model is read.
 #[test]
 fn a_misspelt_flag_gets_a_suggestion() {
@@ -273,7 +289,7 @@ fn set_changes_a_setting() {
         afiro.to_str().unwrap(),
         "--stats",
         "--set",
-        "presolve.mode=off",
+        "lp.simplex.presolve.mode=off",
     ]);
     assert!(off.status.success(), "{}", text(&off.stderr));
     assert!(!presolve_ran(&text(&off.stdout)), "{}", text(&off.stdout));
@@ -284,7 +300,7 @@ fn set_changes_a_setting() {
 fn a_config_file_changes_settings_and_set_overrides_it() {
     let afiro = fixture("afiro.mps");
     let path = scratch("presolve-off.toml");
-    std::fs::write(&path, "[presolve]\nmode = \"off\"\n").unwrap();
+    std::fs::write(&path, "[lp.simplex.presolve]\nmode = \"off\"\n").unwrap();
     let off = einheit(&[
         "lp",
         afiro.to_str().unwrap(),
@@ -301,7 +317,7 @@ fn a_config_file_changes_settings_and_set_overrides_it() {
         "--config",
         path.to_str().unwrap(),
         "--set",
-        "presolve.mode=on",
+        "lp.simplex.presolve.mode=on",
     ]);
     assert!(presolve_ran(&text(&on.stdout)), "the later --set wins");
     let _ = std::fs::remove_file(&path);
@@ -314,11 +330,74 @@ fn an_unknown_setting_is_refused_before_the_model_is_read() {
         "lp",
         "/nonexistent/m.mps",
         "--set",
-        "dual_simplex.pricng=devex",
+        "lp.simplex.method.dual.pricng=devex",
     ]);
     assert_eq!(out.status.code(), Some(2));
     let err = text(&out.stderr);
-    assert!(err.contains("did you mean `dual_simplex.pricing`"), "{err}");
+    assert!(
+        err.contains("did you mean `lp.simplex.method.dual.pricing.use`"),
+        "{err}"
+    );
+    assert!(!err.contains("cannot read"), "the model was read: {err}");
+}
+
+/// A key the configuration tree replaced is refused with the key it is now, from `--set` and
+/// from a file alike, so an old settings file or benchmark arm stops instead of solving with the
+/// default.
+#[test]
+fn a_replaced_key_names_its_new_key() {
+    let out = einheit(&[
+        "lp",
+        "/nonexistent/m.mps",
+        "--set",
+        "dual_simplex.pricing=devex",
+    ]);
+    assert_eq!(out.status.code(), Some(2));
+    let err = text(&out.stderr);
+    assert!(
+        err.contains("`dual_simplex.pricing` is now `lp.simplex.method.dual.pricing.use`"),
+        "{err}"
+    );
+    assert!(!err.contains("cannot read"), "the model was read: {err}");
+
+    let path = std::env::temp_dir().join(format!("einheit-old-keys-{}.toml", std::process::id()));
+    std::fs::write(&path, "[simplex]\ndriver = \"primal\"\n").unwrap();
+    let out = einheit(&[
+        "lp",
+        "/nonexistent/m.mps",
+        "--config",
+        path.to_str().unwrap(),
+    ]);
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(out.status.code(), Some(2));
+    let err = text(&out.stderr);
+    assert!(
+        err.contains("`simplex.driver` is now `lp.simplex.method.use`"),
+        "{err}"
+    );
+}
+
+/// A setting of a component its slot does not select is refused before the model is read,
+/// naming the setting, the component and the selection.
+#[test]
+fn a_setting_of_an_unselected_component_is_refused() {
+    let out = einheit(&[
+        "lp",
+        "/nonexistent/m.mps",
+        "--set",
+        "lp.simplex.method.use=primal",
+        "--set",
+        "lp.simplex.method.dual.ratio_test.bound_flip=false",
+    ]);
+    assert_eq!(out.status.code(), Some(2));
+    let err = text(&out.stderr);
+    assert!(
+        err.contains(
+            "`lp.simplex.method.dual.ratio_test.bound_flip` is a setting of `dual`, and \
+             `lp.simplex.method.use` selects `primal`"
+        ),
+        "{err}"
+    );
     assert!(!err.contains("cannot read"), "the model was read: {err}");
 }
 
@@ -329,16 +408,24 @@ fn einheit_config_prints_the_settings() {
     assert!(out.status.success(), "{}", text(&out.stderr));
     let toml = text(&out.stdout);
     for table in [
-        "[simplex]",
-        "[presolve]",
-        "[dual_simplex.steepest_edge]",
-        "[factorization]",
+        "[lp.simplex]",
+        "[lp.simplex.method]",
+        "[lp.simplex.presolve]",
+        "[lp.simplex.method.dual.pricing.steepest]",
+        "[lp.simplex.factorization]",
     ] {
         assert!(toml.contains(table), "{table} missing:\n{toml}");
     }
-    assert!(toml.contains("# driver = \"dual\""), "{toml}");
-    let live = text(&einheit(&["config", "--set", "dual_simplex.pricing=devex"]).stdout);
-    assert!(live.lines().any(|l| l == "pricing = \"devex\""), "{live}");
+    assert!(toml.contains("# use = \"dual\""), "{toml}");
+    let live = text(
+        &einheit(&[
+            "config",
+            "--set",
+            "lp.simplex.method.dual.pricing.use=devex",
+        ])
+        .stdout,
+    );
+    assert!(live.lines().any(|l| l == "use = \"devex\""), "{live}");
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -433,12 +520,15 @@ fn a_former_flag_is_refused_with_its_setting() {
     for (argv, hint) in [
         (
             vec!["--presolve", "off"],
-            "`--presolve` is now the solver setting `presolve.mode`",
+            "`--presolve` is now the solver setting `lp.simplex.presolve.mode`",
         ),
-        (vec!["--no-scale"], "pass `--set scaling.enabled=false`"),
+        (
+            vec!["--no-scale"],
+            "pass `--set lp.simplex.scaling.enabled=false`",
+        ),
         (
             vec!["--dse-abandon"],
-            "pass `--set dual_simplex.steepest_edge.abandon=true`",
+            "pass `--set lp.simplex.method.dual.pricing.steepest.abandon=true`",
         ),
     ] {
         let mut args = vec!["lp", afiro.to_str().unwrap()];

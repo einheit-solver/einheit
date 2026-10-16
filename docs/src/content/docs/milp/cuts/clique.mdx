@@ -1,0 +1,89 @@
+---
+title: Clique cuts
+description: Clique cuts over a table of binary values that cannot hold together, built from the rows and from probing. Off by default. A preview.
+sidebar:
+  order: 5
+---
+
+import B from '../../../../components/B.astro';
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+:::caution[Preview]
+The MILP solver is a preview. The separator and its defaults may change in any release.
+:::
+
+Two binary values **conflict** when no feasible point holds both, for example `x = 1` and `y = 1`
+under the row `x + y ≤ 1`. A **clique** is a set of values that conflict pairwise; at most one of
+them can hold, which gives the cut `Σ x_j − Σ x_k ≤ 1 − |K|` over the plain values `x_j` and the
+complemented values `1 − x_k`, `k ∈ K`.
+
+**The clique table.** Each finite row side gives the binary values it cannot hold together: two
+values conflict when their coefficients together exceed the row's slack over the least activity.
+Set-packing and set-partitioning rows give whole cliques. Values that are equivalent are merged, and
+the row cliques are extended greedily into larger ones. With [probing](/milp/propagation/probing/),
+the conflicts probing proves are added. Building the table is bounded by a work budget proportional
+to the model's nonzeros.
+
+**Separation.** Each round looks for cliques whose values sum past 1 at the LP point, in three
+passes: the table's cliques; cliques grown greedily from the fractional values not yet covered; and
+an exact maximum-weight clique search, by branch and bound with a colouring bound, limited to 20,000
+nodes and 4,096 values. Violated cliques are extended by any common neighbour before they become
+cuts.
+
+## When it matters
+
+Set-packing, set-partitioning and assignment structure, which scheduling, timetabling and
+combinatorial-auction models are built of, imply many cliques that no single row states. Clique cuts
+state them, and their LP relaxation is much tighter than the rows'. On models without such structure
+the table is small and the separator costs little. It is off by default until a measurement decides
+otherwise.
+
+## Options
+
+### `clique_cuts` <B k="off">false</B> · `--clique-cuts on|off` · `mip.cuts.separators.use` (`clique`)
+
+Build the clique table and separate clique cuts in the root cut loop. With probing on, it also
+records probing's conflicts, and a probing race that publishes conflicts after the table was built
+restarts the search so the table includes them. `stats.root_cuts_clique` counts the cuts.
+
+## Examples
+
+<Tabs>
+  <TabItem label="CLI">
+    ```console
+    $ einheit mip model.mps --clique-cuts on --stats
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use einheit::mps;
+    use einheit::Options;
+
+    let lp = mps::parse_mps(&std::fs::read_to_string("model.mps")?)?;
+    let mut opts = Options::default();
+    opts.mip.clique_cuts = true;
+    let sol = einheit::solve_with(&lp, &opts);
+    ```
+  </TabItem>
+  <TabItem label="Python">
+    ```python
+    import einheit
+
+    lp = einheit.parse_mps(open("model.mps").read())
+    sol = einheit.solve(lp, separators=["cmir", "aggregation", "gmi", "clique"])
+    ```
+  </TabItem>
+</Tabs>
+
+## References
+
+- E. L. Johnson, M. W. Padberg, *Degree-two inequalities, clique facets, and biperfect graphs*,
+  North-Holland Mathematics Studies 66 (1982), doi:10.1016/s0304-0208(08)72450-2 — clique
+  inequalities over binary values and their complements.
+- A. Atamtürk, G. L. Nemhauser, M. W. P. Savelsbergh, *Conflict graphs in solving integer
+  programming problems*, European Journal of Operational Research 121 (2000),
+  doi:10.1016/S0377-2217(99)00015-6 — the conflict graph built from the rows and probing, and
+  clique separation over it.
+- E. Tomita, T. Seki, *An efficient branch-and-bound algorithm for finding a maximum clique*,
+  Lecture Notes in Computer Science 2731 (2003), doi:10.1007/3-540-45066-1_22 — the colouring bound
+  of the exact search.

@@ -6,9 +6,10 @@
 //! tests prove that on a model whose relaxation optimum is genuinely **fractional** (so a leak of
 //! integrality into the solve would be visible), and check the [`Lp`] integrality accessors.
 
-use einheit_lp::model::VarType;
 use einheit_lp::simplex::{Options, solve};
-use einheit_lp::{Lp, LpBuilder, Sense, Status};
+use einheit_lp::{Lp, Sense, Status};
+use einheit_model::LpBuilder;
+use einheit_model::VarType;
 
 /// `max x0 + x1` s.t. `2·x0 + 2·x1 ≤ 3`, both variables boxed in `[0, 1]`.
 ///

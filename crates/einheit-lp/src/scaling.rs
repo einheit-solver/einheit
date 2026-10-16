@@ -22,7 +22,7 @@
 //! - objective `cost_j` becomes `cost_j · s_j`, so `cost'·x' = Σ (cost_j s_j)(x_j/s_j) = cost·x`
 //!   **exactly** — the reported objective needs no unscaling, only `x_j = s_j · x'_j` does.
 
-use crate::model::Lp;
+use einheit_model::Lp;
 
 /// A no-scaling band: if every nonzero coefficient already lies in `[1/RANGE, RANGE]`, scaling is
 /// skipped (it would waste work and can only add round-off). Mirrors HiGHS's `[0.2, 5.0]` band.
@@ -164,7 +164,7 @@ impl GeometricMean {
     /// The **ungated** geometric-mean scaler: keep any strict spread narrowing, with no residual
     /// gate (`residual_bar = ∞`). This is the raw substrate; it fires on every non-balanced
     /// matrix (including the ones the gate declines as still-ill-conditioned). Kept for research
-    /// reproducibility and A/B characterization — the shipped `scaling.enabled` path uses the gated default.
+    /// reproducibility and A/B characterization — the shipped `lp.simplex.scaling.enabled` path uses the gated default.
     #[must_use]
     pub fn ungated() -> Self {
         Self {
@@ -292,7 +292,7 @@ impl Scaler for GeometricMean {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Sense, VarType};
+    use einheit_model::{Sense, VarType};
 
     /// A 2×2 LP with one tiny and one huge coefficient, built directly in CSC, for the apply/unscale
     /// algebra checks. `min x0 + x1` s.t. `[[1e6, 1], [1, 1e-3]] x ∈ [lo, hi]`, box `[0, 10]`.

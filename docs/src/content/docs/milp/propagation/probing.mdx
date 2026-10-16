@@ -1,0 +1,109 @@
+---
+title: Probing
+description: Fix each binary to 0 and to 1, propagate, and keep what both sides imply — on a racer of its own beside the root LP by default. A preview.
+sidebar:
+  order: 2
+---
+
+import B from '../../../../components/B.astro';
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+:::caution[Preview]
+The MILP solver is a preview. Probing, its budget and its options may change in any release.
+:::
+
+Probing fixes each binary column to 0 and to 1 in turn and [propagates](/milp/propagation/) the
+rows from each side:
+
+- a side that propagation proves empty fixes the binary to the other value;
+- both sides empty proves the model infeasible;
+- every other column keeps the union of the two sides' bounds, which can be tighter than its bounds
+  before.
+
+Binaries are probed in order of how many rows they appear in, most first. The search starts from the
+tightened bounds, and every point is still checked on the model as given. With
+[clique cuts](/milp/cuts/clique/) on, the pairs of binary values probing proves incompatible are
+added to the clique table.
+
+**In race mode**, the default, one racer probes every binary while the lead solves the root LP, and
+joins the search when it is done or when the search ends first. The lead reads probing's results
+after the root LP, before the tree, and at every node it takes:
+
+- a proof of infeasibility ends the search;
+- when the fixed binaries reach `restart_share` (`0.2` by default) of the free integer columns, the
+  search [restarts](/milp/search/restarts/) on the tightened model, even with `restart` off;
+- otherwise the bounds become global bounds every node applies.
+
+With one racer, race mode probes before the search. A restarted search does not probe again.
+
+## When it matters
+
+Probing finds implications no single row states: a binary that cannot be 1 because of a chain of
+rows, or a column whose bounds are tighter on both sides of a binary. On models with many binaries
+linked by logical rows it fixes columns and tightens big-M bounds before the tree starts. Its cost is
+two propagations per binary, which can be large on big models; in race mode that cost runs on one
+racer beside the root LP instead of before it, and a search that does not need it loses only that
+racer while it runs.
+
+## Options
+
+### `--probing on|off|race` <B k="carry">race</B>
+
+| Value | `probing` | `probing_race` | What runs |
+| --- | --- | --- | --- |
+| `race` <B k="carry">default</B> | `false` | `true` | One racer probes every binary while the lead solves the root LP. |
+| `on` | `true` | `false` | Probing runs before the search, within its budget. |
+| `off` | `false` | `false` | No probing. |
+
+### `probing_budget`
+
+The budget applies to `--probing on`. Race mode has no total budget and no stall stop; it reads only
+the per-side budget. These values are provisional and not fitted.
+
+| Field | CLI | Default | What it does |
+| --- | --- | --- | --- |
+| `total_passes` | `--probing-passes P` | <B k="carry">100.0</B> | All probes together, in passes over the model's nonzeros, at least 100,000 visits. |
+| `side_passes` | `--probing-side-passes S` | <B k="carry">1.0</B> | One side of one probe, in passes over the model's nonzeros. |
+| `stall` | `--probing-stall K` | <B k="off">None</B> | Stop after `K` probes in a row that fix and tighten nothing. `0` on the command line is `None`. |
+
+`stats.probing_probed`, `stats.probing_fixed` and `stats.probing_tightened` report what it found, and
+`stats.probing_budget_spent` the work.
+
+## Examples
+
+<Tabs>
+  <TabItem label="CLI">
+    ```console
+    # Probe before the search, within a smaller budget.
+    $ einheit mip model.mps --probing on --probing-passes 20 --stats
+
+    # No probing.
+    $ einheit mip model.mps --probing off
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use einheit::mps;
+    use einheit::Options;
+
+    let lp = mps::parse_mps(&std::fs::read_to_string("model.mps")?)?;
+    let mut opts = Options::default();
+    opts.mip.probing = true;
+    opts.mip.probing_race = false;
+    opts.mip.probing_budget.total_passes = 20.0;
+    let sol = einheit::solve_with(&lp, &opts);
+    ```
+  </TabItem>
+  <TabItem label="Python">
+    The Python bindings run probing with its default, in race mode, and cannot change it.
+  </TabItem>
+</Tabs>
+
+## References
+
+- M. W. P. Savelsbergh, *Preprocessing and probing techniques for mixed integer programming
+  problems*, ORSA Journal on Computing 6 (1994), doi:10.1287/ijoc.6.4.445 — probing on binary
+  columns: fixings, implied bounds and infeasibility proofs.
+- A. Atamtürk, G. L. Nemhauser, M. W. P. Savelsbergh, *Conflict graphs in solving integer
+  programming problems*, European Journal of Operational Research 121 (2000),
+  doi:10.1016/S0377-2217(99)00015-6 — conflicts found by probing as edges of the conflict graph.

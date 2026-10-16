@@ -34,13 +34,15 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use einheit_lp::solution::BasisStatus;
-use einheit_lp::{Lp, Options};
+use einheit_lp::{Lp, Options as LpOptions};
 
-use crate::MipOptions;
+use crate::Options;
 use crate::brancher::{ProbeHelpers, ProbeOutcome, ProbeTask};
+use crate::cuts::Cut;
 use crate::incumbent::{self, Incumbent};
 use crate::indicator::Sides;
 use crate::level2::SharedIncumbent;
+use crate::live::{LiveRows, Version};
 use crate::memory::{MemoryWatch, Pressure};
 use crate::plugin::HeurTime;
 use crate::probing::ProbeReport;
@@ -56,7 +58,7 @@ pub(crate) enum Halt {
     Proven = 1,
     Time,
     Nodes,
-    /// The global relative gap closed to [`MipOptions::mip_gap`].
+    /// The global relative gap closed to [`Options::mip_gap`].
     Gap,
     /// A node LP ended without a conclusion.
     Unknown,
@@ -117,7 +119,7 @@ pub(crate) struct Claimed {
     pub(crate) ticket: u64,
     pub(crate) index: usize,
     pub(crate) task: ProbeTask,
-    pub(crate) opts: Options,
+    pub(crate) opts: LpOptions,
 }
 
 /// The root branching's posted child LPs ([`ProbeHelpers`]): one batch at a time.
@@ -126,7 +128,7 @@ struct Board {
     ticket: u64,
     open: bool,
     tasks: Vec<ProbeTask>,
-    opts: Option<Options>,
+    opts: Option<LpOptions>,
     /// The next unclaimed task.
     next: usize,
     outcomes: Vec<Option<ProbeOutcome>>,
@@ -158,7 +160,7 @@ pub(crate) struct Shared<'a> {
     /// Candidates that held on the searched model and broke an indicator — expected from a
     /// heuristic, which does not know the indicators, and never installed.
     indicator_rejects: AtomicU64,
-    opts: &'a MipOptions,
+    opts: &'a Options,
     /// `+1.0` for Minimize, `-1.0` for Maximize — `key(v) = dir * v`.
     dir: f64,
     pub(crate) start: Instant,
@@ -170,7 +172,7 @@ pub(crate) struct Shared<'a> {
     nodes: AtomicU64,
     level2_imports: AtomicU64,
     level2_rejects: AtomicU64,
-    /// The event pump to [`MipOptions::callbacks`]; `None` when there are none.
+    /// The event pump to [`Options::callbacks`]; `None` when there are none.
     pub(crate) pump: Option<EventPump>,
 
     racers: usize,
@@ -204,7 +206,7 @@ pub(crate) struct Shared<'a> {
     /// The rows of the relaxation the nodes solve, transposed for propagation: built once, by
     /// the first racer that propagates a node, after the relaxation is final.
     row_view: OnceLock<RowView>,
-    /// The root LP's reduced-cost certificate over the root box ([`MipOptions::reduced_cost_fixing`]),
+    /// The root LP's reduced-cost certificate over the root box ([`Options::reduced_cost_fixing`]),
     /// published once by the lead: every racer re-derives the global bounds it implies whenever
     /// the incumbent improves.
     root_certificate: OnceLock<Certificate>,
@@ -212,10 +214,10 @@ pub(crate) struct Shared<'a> {
     /// Set once a reading reaches [`crate::memory::SOFT`] of the limit; never cleared. While set,
     /// newly stored children carry no basis.
     memory_tight: AtomicBool,
-    /// Whether the lead's root may ask for a restart ([`MipOptions::restart`]): the caller can
+    /// Whether the lead's root may ask for a restart ([`Options::restart`]): the caller can
     /// run the restarted search, and has restarts left.
     restart_allowed: bool,
-    /// Probing's result when it races the root ([`MipOptions::probing_race`]): published once
+    /// Probing's result when it races the root ([`Options::probing_race`]): published once
     /// by the racer that probed.
     probe: OnceLock<RacedProbe>,
     /// Set by the lead when it takes the probe's result.
@@ -223,13 +225,13 @@ pub(crate) struct Shared<'a> {
     /// The bounds probing established, once the lead has made them global: every node applies
     /// them to its box, as it does the root's reduced-cost bounds.
     probe_bounds: OnceLock<Vec<(usize, f64, f64)>>,
-    /// The heuristics queue ([`MipOptions::heur_queue`]): one point waiting to be run.
+    /// The heuristics queue ([`Options::heur_queue`]): one point waiting to be run.
     heur_job: Mutex<Option<HeurJob>>,
     /// Whether `heur_job` holds a point, read without the lock.
     heur_posted: AtomicBool,
     /// Wakes the heuristics worker when a point is posted.
     heur_ready: Condvar,
-    /// Whether the heuristics queue runs ([`MipOptions::heur_queue`]).
+    /// Whether the heuristics queue runs ([`Options::heur_queue`]).
     heur_queue: bool,
     /// Whether racers that would otherwise wait run the queue's points ([`HeurTime::Idle`]),
     /// rather than a worker of its own.
@@ -244,11 +246,28 @@ pub(crate) struct Shared<'a> {
     /// ([`crate::probing::probe_conflicts`]); empty unless clique cuts asked probing for them.
     conflicts: Vec<(u32, u32)>,
     /// The incumbent's point in the searched model's space, kept when a sub-MIP may centre a
-    /// neighbourhood on it ([`MipOptions::sub_mip`], [`MipOptions::heur_queue`]).
+    /// neighbourhood on it ([`Options::sub_mip`], [`Options::heur_queue`]) or a plugin
+    /// component sees it.
     search_point: Mutex<Option<Arc<Vec<f64>>>>,
+    /// Rows lazy checks and node separators added after the root ([`crate::live`]).
+    live: LiveRows,
+    /// The rows of plugin separators in the search, with the separator each came from: a verified
+    /// point that violates one shows the row wrong.
+    trusted_rows: Mutex<Vec<(Cut, String)>>,
+    /// What the solution names ([`crate::Solution::contributors`], `trusted`,
+    /// `proof_withdrawn`).
+    credits: Mutex<Credits>,
 }
 
-/// A point promoted for heuristics ([`MipOptions::heur_queue`]): a node LP's optimal point, and
+/// The plugins a search used, and the one whose row a verified point violated.
+#[derive(Default)]
+pub(crate) struct Credits {
+    pub(crate) contributors: std::collections::BTreeSet<String>,
+    pub(crate) trusted: std::collections::BTreeSet<String>,
+    pub(crate) withdrawn: Option<String>,
+}
+
+/// A point promoted for heuristics ([`Options::heur_queue`]): a node LP's optimal point, and
 /// for the root its basis too. The root's point runs the deferred root heuristics; any other runs
 /// the sub-MIP.
 pub(crate) struct HeurJob {
@@ -274,7 +293,7 @@ impl<'a> Shared<'a> {
     pub(crate) fn new(
         orig: &'a Lp,
         post: Option<Postsolve<'a>>,
-        opts: &'a MipOptions,
+        opts: &'a Options,
         dir: f64,
         racers: usize,
         memory: MemoryWatch,
@@ -287,7 +306,7 @@ impl<'a> Shared<'a> {
     pub(crate) fn new_at(
         orig: &'a Lp,
         post: Option<Postsolve<'a>>,
-        opts: &'a MipOptions,
+        opts: &'a Options,
         dir: f64,
         racers: usize,
         memory: MemoryWatch,
@@ -344,7 +363,105 @@ impl<'a> Shared<'a> {
             outer: None,
             conflicts: Vec::new(),
             search_point: Mutex::new(None),
+            live: LiveRows::default(),
+            trusted_rows: Mutex::new(Vec::new()),
+            credits: Mutex::new(Credits::default()),
         }
+    }
+
+    /// Whether the search keeps the incumbent's searched-space point: a sub-MIP centres on it, and
+    /// plugin components see it.
+    pub(crate) fn keeps_search_point(&self) -> bool {
+        self.opts.sub_mip
+            || self.heur_queue
+            || !self.opts.heuristics.is_empty()
+            || !self.opts.separators.is_empty()
+            || !self.opts.lazy.is_empty()
+    }
+
+    /// The newest version of the relaxation with the rows added after the root; `None` while none
+    /// has been added.
+    pub(crate) fn live(&self) -> Option<&Version> {
+        self.live.newest()
+    }
+
+    /// Add `cuts` to the relaxation every racer solves from its next node on; `base` is the root's
+    /// relaxation.
+    pub(crate) fn add_live_rows(&self, base: &Lp, cuts: &[Cut]) {
+        self.live.push(base, cuts);
+    }
+
+    /// How many rows joined after the root.
+    pub(crate) fn live_rows(&self) -> usize {
+        self.live.len()
+    }
+
+    /// Whether a row that joined after the first `from` cuts the searched-space point `x` off.
+    pub(crate) fn live_cuts_off(&self, from: usize, x: &[f64]) -> bool {
+        self.live.cuts_off_after(from, x, self.opts.feas_tol)
+    }
+
+    fn credits(&self) -> MutexGuard<'_, Credits> {
+        self.credits.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Name `who` among the plugins the search used.
+    pub(crate) fn credit(&self, who: &str) {
+        let mut c = self.credits();
+        if !c.contributors.contains(who) {
+            c.contributors.insert(who.to_owned());
+        }
+    }
+
+    /// Rows of the separator `who` entered the search: the claim of a proof now rests on them.
+    pub(crate) fn trust(&self, who: &str, rows: &[Cut]) {
+        if rows.is_empty() {
+            return;
+        }
+        {
+            let mut c = self.credits();
+            c.contributors.insert(who.to_owned());
+            c.trusted.insert(who.to_owned());
+        }
+        self.trusted_rows
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend(rows.iter().map(|r| (r.clone(), who.to_owned())));
+    }
+
+    /// The search used a row of `who` that a verified point violates: it claims no proof.
+    pub(crate) fn withdraw_proof(&self, who: &str) {
+        let mut c = self.credits();
+        if c.withdrawn.is_none() {
+            eprintln!(
+                "einheit-mip: a verified point violates a row of the separator `{who}`: the row \
+                 is not valid, and the search claims no proof"
+            );
+            c.withdrawn = Some(who.to_owned());
+        }
+    }
+
+    /// Check the verified searched-space point `x` against every trusted row in the search; a row
+    /// it violates withdraws the proof.
+    pub(crate) fn check_trusted(&self, x: &[f64]) {
+        let rows = self
+            .trusted_rows
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let tol = self.opts.feas_tol;
+        if let Some((_, who)) = rows
+            .iter()
+            .find(|(r, _)| r.violation(x) > tol * (1.0 + r.rhs.abs()))
+        {
+            let who = who.clone();
+            drop(rows);
+            self.withdraw_proof(&who);
+        }
+    }
+
+    /// What the solution names.
+    pub(crate) fn take_credits(&self) -> Credits {
+        std::mem::take(&mut *self.credits())
     }
 
     /// Keep the installed incumbent's point in the searched model's space.
@@ -669,12 +786,12 @@ impl<'a> Shared<'a> {
     /// Carry `inc`, verified on the model the racers search, to the original model: postsolved
     /// and verified again there when the racers search a presolved model, as it is otherwise.
     /// `None` when the postsolved point fails, which is counted
-    /// ([`MipSolution::postsolve_rejects`](crate::MipSolution::postsolve_rejects)) and reported:
+    /// ([`Solution::postsolve_rejects`](crate::Solution::postsolve_rejects)) and reported:
     /// the candidate is dropped and never reaches the incumbent.
     ///
     /// On a search with indicators the slacks are dropped instead, the point verified on the
     /// original, and every indicator checked; a candidate that breaks one is counted
-    /// ([`MipSolution::indicator_rejects`](crate::MipSolution::indicator_rejects)) and dropped
+    /// ([`Solution::indicator_rejects`](crate::Solution::indicator_rejects)) and dropped
     /// quietly — a heuristic proposes such points in the normal course.
     pub(crate) fn to_original(&self, inc: Incumbent) -> Option<Incumbent> {
         let x = match (self.post, self.sides) {
@@ -1028,7 +1145,7 @@ impl<'a> Shared<'a> {
 }
 
 impl ProbeHelpers for Shared<'_> {
-    fn post(&self, tasks: &[ProbeTask], opts: &Options) -> u64 {
+    fn post(&self, tasks: &[ProbeTask], opts: &LpOptions) -> u64 {
         let ticket = {
             let mut board = self.lock_board();
             board.ticket += 1;

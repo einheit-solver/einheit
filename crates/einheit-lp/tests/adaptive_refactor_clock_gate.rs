@@ -22,10 +22,10 @@ mod common;
 use common::{FeasBand, assert_same_optimum, fixture};
 use einheit_lp::adaptive::instance::{ModelDims, RefactorClockRoute, refactor_clock};
 use einheit_lp::basis::SparseLu;
-use einheit_lp::builder::LpBuilder;
-use einheit_lp::mps::parse_mps;
 use einheit_lp::pricing::Devex;
 use einheit_lp::{Lp, Status, simplex};
+use einheit_model::LpBuilder;
+use einheit_model::mps::parse_mps;
 
 /// A diagonal LP `min Σ x_i  s.t.  x_i ≥ 1` — `m` nonzeros, density `1/m`, one nonzero per row:
 /// the sparse, shallow-row end of the feature space.

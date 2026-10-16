@@ -202,7 +202,7 @@ impl Kind {
 }
 
 /// One component of a tuple attribute.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Atom {
     /// A text component.
     Text(String),
@@ -258,6 +258,11 @@ impl Node {
             Some(Attr::Float(f)) => Some(*f),
             _ => None,
         }
+    }
+    /// Every attribute, by name.
+    #[must_use]
+    pub fn attrs(&self) -> &[(String, Attr)] {
+        &self.attrs
     }
 }
 
@@ -413,7 +418,7 @@ impl Model {
             };
             if !spec.required.contains(&name) && !spec.optional.contains(&name) {
                 return bad(format!(
-                    "node {position}: {} has no attribute {name}",
+                    "node {position}: {} has unknown attribute(s): {name}",
                     kind.name()
                 ));
             }

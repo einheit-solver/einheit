@@ -5,26 +5,30 @@ edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 license.workspace = true
-description = "einheit-form — reads an einheit_form model file and its data, and flattens them into an einheit LP/MILP."
+description = "einheit-form — the einheit_form modeling layer: builds a model, binds it to data and flattens it into an einheit model; einheit solves it."
 readme = "README.md"
 keywords = ["modeling", "milp", "optimization", "solver"]
 categories = ["mathematics", "science"]
 
-# NOT PUBLISHED, and kept out of the public mirror (ADR 0118 — the einheit_form reader stays private
-# while its format and its frontend do). It solves through einheit-mip, which is private too.
-publish = false
-
-[[bin]]
-name = "einheit-form"
-path = "src/main.rs"
-
 [dependencies]
-# The flattened model is an einheit-lp `Lp`, built through its `LpBuilder`.
-einheit-lp.workspace = true
-# `einheit-form solve` runs branch and bound on the flattened model.
-einheit-mip = { path = "../einheit-mip" }
-# The model fingerprint is the SHA-256 of the canonical body; einheit-lp already carries sha2.
+# The flattened model is an einheit-model `Lp` (a `Model` when it states indicators), built
+# through its `LpBuilder`. The crate depends on no solver: `einheit::form` solves what it builds.
+einheit-model.workspace = true
+# einheit_form's algorithm kinds on the plugin C ABI, and the SDK its own algorithms are written
+# with: they enter the registry through the same tables as any plugin's.
+einheit-form-abi.workspace = true
+einheit-form-sdk.workspace = true
+# The plugin registry an algorithm is resolved in, by name.
+einheit-plugin.workspace = true
+einheit-plugin-abi.workspace = true
+einheit-plugin-sdk.workspace = true
+# The model fingerprint is the SHA-256 of the canonical body.
 sha2 = "0.10"
+
+[dev-dependencies]
+# The tests check that einheit solves a flat model to its independent optimum: einheit's branch
+# and bound, as a test dependency only, never the crate's.
+einheit-mip.workspace = true
 
 [lints]
 workspace = true

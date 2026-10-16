@@ -3,7 +3,7 @@
 //! fixpoint only changes the *order* in which individually-sound equality substitutions are
 //! applied, never the feasible set or the recession cone. So the end-to-end
 //! `presolve → solve(reduced) → postsolve` pipeline MUST return the *same* status under
-//! `presolve.multi_sub` as under the carry's one-per-pass fixpoint — it may never turn an
+//! `lp.simplex.presolve.multi_sub` as under the carry's one-per-pass fixpoint — it may never turn an
 //! infeasible model into a bogus "optimal", nor an unbounded one into a false proof (the soul's
 //! *honest and exact*). Modeled on the scaling status-preservation test, which exists for
 //! the same reason: the campaign gate only exercises `Optimal` instances.
@@ -14,10 +14,10 @@
 //! not a silently-inert flag. The presolver runs the aggregator + cap-5 fill rules (the/
 //! deployment arm the decisive ABBA measures).
 
-use einheit_lp::model::{Lp, Sense};
 use einheit_lp::presolve::{DefaultPresolve, PresolveStatus, Presolver};
 use einheit_lp::simplex::{Options, PresolveMode, solve};
 use einheit_lp::solution::{Solution, Status};
+use einheit_model::{Lp, Sense};
 
 const INF: f64 = f64::INFINITY;
 

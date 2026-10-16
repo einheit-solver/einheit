@@ -1,0 +1,146 @@
+---
+title: Limits, gap & tolerances
+description: The time, node, memory and gap limits, how the gap and the dual bound are computed, what each status claims, and the integrality and feasibility tolerances. A preview.
+sidebar:
+  order: 9
+---
+
+import B from '../../../components/B.astro';
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+:::caution[Preview]
+The MILP solver is a preview. The limits, the tolerances and their defaults may change in any
+release.
+:::
+
+Every limit has one contract: **a search stopped by a limit says so.** Its status names the limit,
+it returns the best point it found, if any, and the dual bound and gap it has proven. It never
+reports `optimal` or `infeasible` for a stop it did not prove.
+
+## Limits
+
+### `time_limit` <B k="off">None</B> · `--time-limit SECS`
+
+Wall-clock budget for the whole solve, in seconds, from before presolve to the end of the search.
+The status is `timelimit`.
+
+### `node_limit` <B k="off">None</B> · `--node-limit N`
+
+The most node LPs the search solves. The status is `nodelimit`.
+
+### `memory_limit` <B k="off">None</B> · `--memory-limit MIB`
+
+Resident memory the search may use, in bytes in the library and in MiB on the command line. The
+status is `memlimit`. See [Memory](#memory).
+
+### `mip_gap` <B k="carry">0.0</B> · `--mip-gap FRAC`
+
+Stop as soon as the relative gap is at most `FRAC`, in `[0, 1)`. The status is `gaplimit`: the
+point is within that gap of the optimum, and no more is claimed. `0.0` solves to a proven
+optimum. With more than one racer the gap is checked every 64 nodes, so the stop can come a few
+nodes late, never early.
+
+## The gap and the dual bound
+
+The **dual bound** is the least bound over every open node: those in each racer's tree, the one
+each racer is solving, and those being handed between racers. No integer point is better than it.
+
+The **gap** is
+
+```text
+gap = |objective − dual bound| / max(1, |objective|)
+```
+
+It is `0` at `optimal`, and infinite when no integer point or no finite bound is known. Both values
+are in the model's own sense, minimized or maximized.
+
+## What each status claims
+
+| Status | Claim |
+| --- | --- |
+| `optimal` | Every node was resolved and no integer point is better than the one returned. The dual bound equals the objective. |
+| `infeasible` | Every node was resolved and no integer point exists. |
+| `unbounded` | The root relaxation is unbounded and an integer point exists. |
+| `gaplimit` | The gap reached `mip_gap`. |
+| `timelimit`, `nodelimit`, `memlimit` | The search stopped at that limit. |
+| `stopped` | A [controller](/plugins/kinds/controller/) stopped the search. |
+| `unknown` | No claim: for example a node LP failed to conclude, a lazy-constraint check failed, or a point from presolve's reduced model failed its check on the original model. |
+
+When a gap stop is reached but every open bound has meanwhile closed on the incumbent, the status
+is `optimal`. When some node could not be resolved, `optimal` and `infeasible` are reported as
+`unknown`, and the dual bound includes that node's bound; `stats.unresolved_nodes` counts them.
+
+When the root relaxation is unbounded, the search looks for an integer point of the model with no
+objective. It reports `unbounded` only when it finds one, and `infeasible` when none exists.
+
+## Memory
+
+Every 1,024 nodes, each racer reads the process's memory use and compares it with its limit:
+
+- At **85 %** of the limit, newly stored nodes stop carrying a warm-start basis and start their LP
+  from the root's basis instead. The search continues.
+- At **100 %**, the search stops with `memlimit`.
+
+The limit is the smallest of the address-space and data limits, the cgroup's memory limit and
+physical memory, each less an eighth kept in reserve, and `memory_limit` when it is set.
+`memory_limit` can lower that limit, never raise it. A racer also keeps room for its tree to grow
+until the next reading. The readings come from `/proc` and the cgroup filesystem, so the limit
+applies on Linux; elsewhere no limit is known and memory is not checked.
+
+## Tolerances
+
+| Field | CLI | Default | What it does |
+| --- | --- | --- | --- |
+| `int_tol` | — | <B k="carry">1e-6</B> | A value within this of an integer counts as integral, for branching and for checking a point. |
+| `feas_tol` | — | <B k="carry">1e-6</B> | The tolerance a point's bounds and rows are checked with. |
+
+Every point, from the tree, a heuristic, presolve's reduced model or a plugin, is checked on the
+original model before it is reported: its integer columns are rounded to the nearest integer and
+must have been within `int_tol` of it; every column bound holds within `feas_tol · max(1, |value|)`;
+every row's activity, recomputed on the original model, holds within
+`feas_tol · max(1, |activity|)`; and the objective is recomputed from the original costs.
+
+Neither tolerance is a command-line option or a Python argument. Set them through the Rust
+library. The node LPs use
+the [LP solver's tolerances](/lp/limits/).
+
+## Examples
+
+<Tabs>
+  <TabItem label="CLI">
+    ```console
+    $ einheit mip model.mps --time-limit 60 --mip-gap 0.01 --stats
+    ```
+
+    A search stopped by a limit prints the best point it has. `--stats` adds `stats.dual_bound`
+    and `stats.gap`.
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use einheit::mps;
+    use einheit::Options;
+
+    let lp = mps::parse_mps(&std::fs::read_to_string("model.mps")?)?;
+    let mut opts = Options::default();
+    opts.time_limit = Some(60.0);
+    opts.mip.node_limit = Some(100_000);
+    opts.mip.memory_limit = Some(8 << 30); // 8 GiB, in bytes
+    opts.mip.mip_gap = 0.01;
+    let sol = einheit::solve_with(&lp, &opts);
+    let search = sol.mip().expect("the model has integer columns");
+    println!("{} {} {} {}", sol.status().as_str(), sol.objective(), search.dual_bound, search.gap);
+    ```
+
+    `einheit::Status::as_str` gives the Python bindings' tokens: `time_limit`, `node_limit`,
+    `memory_limit` and `gap_limit`.
+  </TabItem>
+  <TabItem label="Python">
+    ```python
+    import einheit
+
+    lp = einheit.parse_mps(open("model.mps").read())
+    sol = einheit.solve(lp, time_limit=60.0, node_limit=100_000, mip_gap=0.01)
+    print(sol.status, sol.objective, sol.dual_bound, sol.gap)
+    ```
+  </TabItem>
+</Tabs>

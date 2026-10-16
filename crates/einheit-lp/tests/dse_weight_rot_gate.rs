@@ -49,18 +49,18 @@
 mod common;
 
 use common::{OPT_TOL, assert_close, assert_feasible_and_consistent, fixture};
-use einheit_lp::model::{Lp, Sense};
-use einheit_lp::mps::parse_mps;
 use einheit_lp::simplex::{
     Driver, DseConfig, DualConfig, EdgeWeightMode, Options, PresolveMode, solve,
 };
 use einheit_lp::solution::{Solution, Status};
+use einheit_model::mps::parse_mps;
+use einheit_model::{Lp, Sense};
 
 // =================================================================================================
 // Construction + invocation helpers.
 // =================================================================================================
 
-/// The divergence bar the guard ran on before the reset was removed — `dual_simplex.steepest_edge.divergence_max = 30`, the
+/// The divergence bar the guard ran on before the reset was removed — `lp.simplex.method.dual.pricing.steepest.divergence_max = 30`, the
 /// pre-flip carry of ADR 0083 (the DSE divergence reset is removed: the field's weight schedule). See [`dual_dse`].
 const DIVERGENCE_MAX_PRE_FLIP: f64 = 30.0;
 

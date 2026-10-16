@@ -27,12 +27,12 @@
 mod common;
 
 use common::{assert_close_rel, find_in_cache};
-use einheit_lp::mps::parse_mps;
 use einheit_lp::simplex::PresolveMode;
 use einheit_lp::{
-    Driver, Lp, LpBuilder, LpReopt, Options, Sense, Status, StopReason, WarmStart, reoptimize,
-    solve,
+    Driver, Lp, LpReopt, Options, Sense, Status, StopReason, WarmStart, reoptimize, solve,
 };
+use einheit_model::LpBuilder;
+use einheit_model::mps::parse_mps;
 
 fn dual_opts() -> Options {
     Options {

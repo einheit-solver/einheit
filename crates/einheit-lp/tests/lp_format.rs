@@ -1,6 +1,6 @@
-//! Parser tests for [`einheit_lp::lp_format::parse_lp`] (CPLEX LP format).
+//! Parser tests for [`einheit_model::lp_format::parse_lp`] (CPLEX LP format).
 //!
-//! The reader produces the **same** canonical [`Lp`] as [`einheit_lp::mps::parse_mps`], so the
+//! The reader produces the **same** canonical [`Lp`] as [`einheit_model::mps::parse_mps`], so the
 //! tests check two things:
 //!
 //! * **Hand-known models** — tiny LP-format files whose parsed [`Lp`] is worked out by hand:
@@ -9,18 +9,18 @@
 //!   a structural misread surfaces as a wrong value.
 //! * **MPS ↔ LP round-trip** — the same model written in both formats parses to the same matrix,
 //!   objective, and bounds (the formats differ only in incidental names).
-//! * **Errors** — malformed input fails with a line-tagged [`einheit_lp::lp_format::LpError`],
+//! * **Errors** — malformed input fails with a line-tagged [`einheit_model::lp_format::LpError`],
 //!   never a silent misread.
 
 mod common;
 
 use common::{assert_close, column, fixture};
-use einheit_lp::lp_format::parse_lp;
-use einheit_lp::model::VarType;
-use einheit_lp::mps::parse_mps;
 use einheit_lp::simplex::{Options, solve};
 use einheit_lp::solution::Status;
 use einheit_lp::{Lp, Sense};
+use einheit_model::VarType;
+use einheit_model::lp_format::parse_lp;
+use einheit_model::mps::parse_mps;
 
 const INF: f64 = f64::INFINITY;
 const TOL: f64 = 1e-9;

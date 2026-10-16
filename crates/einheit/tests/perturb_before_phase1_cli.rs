@@ -1,4 +1,4 @@
-//! **flag-pinning — `dual_simplex.perturbation.before_phase1` is parsed, and demonstrably fires.** The
+//! **flag-pinning — `lp.simplex.method.dual.perturbation.before_phase1` is parsed, and demonstrably fires.** The
 //! trap for a race-arm flag is the usual one: a renamed or swallowed flag does not crash, it
 //! silently runs the carry in both arms and the ABBA reads a beautiful 1.00×. So this test pins,
 //! on the real binary: the no-flag solve is the carry (`stats.perturb_before_phase1_applied=0`,
@@ -27,7 +27,7 @@ fn run_lp(fixture: &str, args: &[&str]) -> (String, bool) {
         .arg(fixture_path(fixture))
         .arg("--stats")
         .arg("--set")
-        .arg("presolve.mode=off");
+        .arg("lp.simplex.presolve.mode=off");
     for a in args {
         cmd.arg(a);
     }
@@ -77,13 +77,16 @@ fn perturb_before_phase1_flag_is_parsed_and_fires() {
 
     let (armed, ok) = run_lp(
         "25fv47.mps",
-        &["--set", "dual_simplex.perturbation.before_phase1=true"],
+        &[
+            "--set",
+            "lp.simplex.method.dual.perturbation.before_phase1=true",
+        ],
     );
     assert!(ok, "the armed solve must succeed:\n{armed}");
     assert!(armed.contains("Model status: Optimal"), "{armed}");
     assert!(
         stat(&armed, "perturb_before_phase1_applied") > 0,
-        "--set dual_simplex.perturbation.before_phase1=true must move the guard-only counter:\n{armed}"
+        "--set lp.simplex.method.dual.perturbation.before_phase1=true must move the guard-only counter:\n{armed}"
     );
     assert_eq!(
         stat(&armed, "perturb_bound_flip_applied"),
@@ -93,7 +96,10 @@ fn perturb_before_phase1_flag_is_parsed_and_fires() {
 
     let (off, ok) = run_lp(
         "25fv47.mps",
-        &["--set", "dual_simplex.perturbation.before_phase1=false"],
+        &[
+            "--set",
+            "lp.simplex.method.dual.perturbation.before_phase1=false",
+        ],
     );
     assert!(ok, "the explicit off-switch must be accepted:\n{off}");
     assert_eq!(stat(&off, "perturb_before_phase1_applied"), 0);

@@ -3,7 +3,8 @@
 //! The acceptance surface, all on `CARGO_BIN_EXE_einheit`:
 //!
 //! * auto-detection **both ways** — a continuous model with no subcommand reaches the LP engine, an
-//!   integer model with no subcommand reaches the MIP engine;
+//!   integer model with no subcommand reaches the MIP engine (or, in a build without the `mip`
+//!   feature, is refused);
 //! * the **force override** — `einheit lp` on an integer model solves the relaxation (a fractional
 //!   optimum the MIP engine would have branched away), and `einheit mip` on a continuous model is
 //!   still a legal MIP solve;
@@ -84,10 +85,9 @@ fn stdout_of(args: &[&str]) -> String {
 #[derive(Debug, PartialEq, Eq)]
 enum Engine {
     Lp,
-    /// No test in this file expects it any more — `einheit` cannot produce MIP output. It stays
-    /// because [`engine_of`] must still be able to RECOGNIZE that contract: asserting output is
-    /// LP-shaped means nothing if the alternative is unrepresentable.
-    #[allow(dead_code)]
+    // Recognized in every build: asserting output is LP-shaped means nothing if the alternative
+    // is unrepresentable, and a build without `mip` never produces it.
+    #[cfg_attr(not(feature = "mip"), allow(dead_code))]
     Mip,
 }
 
@@ -113,9 +113,7 @@ fn lp_objective(stdout: &str) -> f64 {
         .expect("f64 objective")
 }
 
-/// Retained for the exclusivity check in [`engine_of`], which is the point of that helper: an
-/// LP-only assertion that cannot recognize MIP output proves nothing.
-#[allow(dead_code)]
+#[cfg_attr(not(feature = "mip"), allow(dead_code))]
 #[track_caller]
 fn mip_objective(stdout: &str) -> f64 {
     stdout
@@ -143,12 +141,25 @@ fn auto_routes_a_continuous_model_to_the_lp_engine() {
     assert!((lp_objective(&out) - (-4.5)).abs() < 1e-9, "{out}");
 }
 
-/// An integer model is CLASSIFIED and then reported — never silently relaxed.
+/// An integer model reaches branch and bound: the integer optimum −3, not the relaxation's −4.5.
+#[cfg(feature = "mip")]
+#[test]
+fn auto_solves_an_integer_model_by_branch_and_bound() {
+    let path = write_fixture("intg.mps", INTEGER_MPS);
+    let out = stdout_of(&[arg(&path)]);
+    assert_eq!(engine_of(&out), Engine::Mip);
+    assert!(out.contains("status=optimal"), "{out}");
+    assert!((mip_objective(&out) - (-3.0)).abs() < 1e-9, "{out}");
+}
+
+/// Without the `mip` feature an integer model is CLASSIFIED and then reported — never silently
+/// relaxed.
 ///
 /// The relaxation's optimum (-4.5) is not this model's optimum (-3), so a binary that quietly
 /// solved the relaxation here would print a number that looks like an answer and is not one.
 /// That is the failure this asserts against, which is why it checks stdout carries no objective
 /// at all rather than merely checking the exit code.
+#[cfg(not(feature = "mip"))]
 #[test]
 fn auto_reports_an_integer_model_rather_than_relaxing_it() {
     let path = write_fixture("intg.mps", INTEGER_MPS);
@@ -174,8 +185,8 @@ fn auto_reports_an_integer_model_rather_than_relaxing_it() {
         "and must say plainly that it declined rather than failed to manage it: {err}"
     );
     assert!(
-        err.contains("not supported in this release"),
-        "it must say integer models are unsupported: {err}"
+        err.contains("without the `mip` feature"),
+        "it must say this build has no MILP engine: {err}"
     );
     assert!(
         !err.contains("einheit-mip"),
@@ -217,18 +228,26 @@ fn explicit_lp_on_an_integer_model_solves_the_relaxation() {
 
 /// The mirror: `einheit mip` on a continuous model is a legal MIP solve — branch and bound with no
 /// integer column to branch on, which is the root LP and its answer.
+#[cfg(feature = "mip")]
 #[test]
-fn the_retired_mip_subcommand_says_where_the_engine_went() {
+fn explicit_mip_on_a_continuous_model_is_a_mip_solve() {
+    let path = write_fixture("cont.mps", CONTINUOUS_MPS);
+    let out = stdout_of(&["mip", arg(&path)]);
+    assert_eq!(engine_of(&out), Engine::Mip);
+    assert!((mip_objective(&out) - (-4.5)).abs() < 1e-9, "{out}");
+}
+
+/// Without the `mip` feature, `einheit mip` says why it does not work in this build rather than
+/// being an unknown argument.
+#[cfg(not(feature = "mip"))]
+#[test]
+fn the_mip_subcommand_says_this_build_has_no_mip_feature() {
     let path = write_fixture("cont.mps", CONTINUOUS_MPS);
     let out = einheit(&["mip", arg(&path)]);
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("error:"), "{err}");
-    assert!(
-        err.contains("not supported in this release"),
-        "anyone with the old invocation in a script must be told why it is gone, not handed \
-         an unknown-argument error: {err}"
-    );
+    assert!(err.contains("without the `mip` feature"), "{err}");
     assert!(!err.contains("einheit-mip"), "{err}");
 }
 
@@ -243,9 +262,9 @@ fn lp_flags_are_reachable_under_the_lp_subcommand() {
         "lp",
         arg(&path),
         "--set",
-        "simplex.driver=primal",
+        "lp.simplex.method.use=primal",
         "--set",
-        "presolve.mode=off",
+        "lp.simplex.presolve.mode=off",
         "--stats",
         "--fingerprint",
     ]);
@@ -259,7 +278,7 @@ fn lp_flags_are_reachable_under_the_lp_subcommand() {
 #[test]
 fn auto_mode_hands_the_flags_to_the_detected_namespace() {
     let lp = write_fixture("cont.mps", CONTINUOUS_MPS);
-    let out = stdout_of(&["--set", "presolve.mode=off", arg(&lp), "--stats"]);
+    let out = stdout_of(&["--set", "lp.simplex.presolve.mode=off", arg(&lp), "--stats"]);
     assert_eq!(engine_of(&out), Engine::Lp);
     assert!(out.contains("stats.wall_secs="), "{out}");
 }
@@ -281,15 +300,24 @@ fn no_arguments_prints_usage_and_fails() {
 }
 
 #[test]
-fn help_lists_the_lp_subcommand_and_says_integer_models_are_unsupported() {
+fn help_says_what_happens_to_integer_models() {
     let out = stdout_of(&["--help"]);
     assert!(out.contains("einheit lp"), "{out}");
     // clap wraps the long help to the terminal width, so a phrase can straddle a line break.
     let flat = out.split_whitespace().collect::<Vec<_>>().join(" ");
+    let says = if cfg!(feature = "mip") {
+        "solved by branch and bound"
+    } else {
+        "this build has no `mip` feature"
+    };
     assert!(
-        flat.contains("not supported in this release"),
-        "help must still say what happens to integer models: {out}"
+        flat.contains(says),
+        "help must say what happens to integer models: {out}"
     );
+    if cfg!(feature = "mip") {
+        assert!(flat.contains("MILP is a preview"), "{out}");
+        assert!(flat.contains("einheit mip --help"), "{out}");
+    }
     assert!(!out.contains("einheit-mip"), "{out}");
 }
 
@@ -303,10 +331,12 @@ fn auto_mode_without_an_instance_is_an_error() {
 
 /// A flag's VALUE is never taken for the instance, even when it names an existing model file.
 ///
-/// Auto mode used to find the instance by scanning the command line against a hand-kept list of
+/// Auto mode once found the instance by scanning the command line against a hand-kept list of
 /// value-taking flags, and `--presolve-dump` was missing from it. Its value — an existing
 /// continuous model here — was then classified in place of the real instance, and the integer
-/// model named after it had its relaxation solved instead of being refused.
+/// model named after it had its relaxation solved. The scan now reads the option table, so the
+/// integer model is classified: the MIP parser takes it (and refuses `--presolve-dump`, an LP
+/// option), or a build without `mip` refuses it.
 #[test]
 fn auto_mode_classifies_the_instance_not_a_flag_value() {
     let dump = write_fixture("dump-target.mps", CONTINUOUS_MPS);
@@ -316,9 +346,13 @@ fn auto_mode_classifies_the_instance_not_a_flag_value() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
         !out.status.success(),
-        "the integer model was solved:\n{stdout}"
+        "the integer model's relaxation was solved:\n{stdout}"
     );
-    assert!(err.contains("REFUSING"), "{err}");
+    if cfg!(feature = "mip") {
+        assert!(err.contains("unknown flag \"--presolve-dump\""), "{err}");
+    } else {
+        assert!(err.contains("REFUSING"), "{err}");
+    }
     assert!(!stdout.contains("Model status:"), "{stdout}");
 }
 

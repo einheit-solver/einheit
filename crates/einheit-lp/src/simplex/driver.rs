@@ -14,17 +14,7 @@
 use super::*;
 use crate::unchecked::IndexUnchecked;
 
-impl<
-    'a,
-    B: Basis,
-    P: Pricing,
-    R: RatioTest,
-    O: SolveOrchestrator,
-    DP: DualPricer,
-    DR: DualRatioTest,
-    H: DualPhase1,
-> Solver<'a, B, P, R, O, DP, DR, H>
-{
+impl<'a> Solver<'a> {
     /// Drive the solve and package the result in the model's original sense.
     pub(super) fn run(mut self) -> Solution {
         // Trivial model (no rows): the optimum is each variable pushed to its best finite bound.
@@ -107,10 +97,7 @@ impl<
             // subproblem with its own pivots — no cost shift, so no post-handoff primal cleanup. It
             // runs the phase-2 spine internally (on the synthetic problem) before restoring the true
             // bounds and returns the *true-problem* status directly.
-            // Phase 3: the phase-1 identity is the monomorphized `H::USES_BOUND_FLIP` const, not
-            // the runtime `dual_phase1` enum — same value, byte-identical decision. Kept a COLD branch
-            // (once per solve): `H` names the strategy but does not stamp out extra copies
-            // of the phase-2 hot loop.
+            // The phase-1 component's `bound_flip_phase1` capability decides, once per solve.
             // Cold-start census (always — one O(ntot) pass; the route reads it, the stats report it).
             self.phase1_coldstart_census();
             // `Options::phase1_route_shift_share`: send the solve to the cost-shift phase 1 when the
@@ -121,7 +108,7 @@ impl<
             // the carry (mcsched: the cost-shift primal cleanup grinds).
             let route_costshift = self.phase1_route_costshift();
             self.dual.phase1_routed_costshift = route_costshift;
-            if H::USES_BOUND_FLIP && !route_costshift {
+            if self.dual.caps.bound_flip_phase1 && !route_costshift {
                 self.progress_phase(Some(ProgressPhase::DualPhase1));
                 let snap = self.phase_snap();
                 let status = self.dual_phase1_bound_flip();
@@ -196,7 +183,7 @@ impl<
             // the PERTURBATION strip's tail, not the phase-1 shift's (the census: mcsched
             // shifts one column and ground 296 988 primal pivots to the cap). The rounds leave
             // `shift` all-zero and `perturb` empty, so the one-shot strips below are then no-ops;
-            // with the off-switch (`dual_simplex.phase1.cost_shift_strip = false`) they are the whole strip, unchanged.
+            // with the off-switch (`lp.simplex.method.dual.phase1.cost_shift_strip = false`) they are the whole strip, unchanged.
             if status == Status::Optimal
                 && (had_shift || !self.dual.perturb.is_empty())
                 && self.core.opts.costshift_dual_strip
@@ -501,7 +488,7 @@ impl<
             adaptive_compound: None,  // likewise
             adaptive_dualize: None,
             adaptive_ft_chain: None, // likewise
-            composition: Self::composition(),
+            composition: self.composition(),
         }
     }
 
@@ -701,7 +688,7 @@ impl<
             adaptive_compound: None,  // likewise
             adaptive_dualize: None,
             adaptive_ft_chain: None, // likewise
-            composition: Self::composition(),
+            composition: self.composition(),
         }
     }
     /// **abandon-to-all-slack.** Discard a singular donated basis — a crash's, or a warm
@@ -744,6 +731,9 @@ impl<
         let fac_t0 = std::time::Instant::now();
         let ok = self.core.basis_fact.refactorize(&view);
         self.core.lu_valid = ok;
+        if ok && let Some(pricer) = self.dual.pricer.as_mut() {
+            pricer.refactorized();
+        }
         #[cfg(any(feature = "ftran-profile", feature = "lane2-profile"))]
         {
             // LANE-2: direct per-rebuild wall of the from-scratch LU factorize. samply
@@ -828,7 +818,7 @@ impl<
         // `dse_abandoned` exits for the same reason the const does — after the switch the
         // vector holds Devex reference weights, and an exact `‖B⁻ᵀeᵢ‖²` pass over them would both
         // waste `m` BTRANs and quietly restore the pricer the switch just left.
-        if DP::USES_STEEPEST_EDGE
+        if self.dual.caps.steepest_edge
             && !self.dual.dse_abandoned
             && self.core.opts.dual.dse.smart_refresh
             && !self.dual.dse_sustain_active
@@ -1579,13 +1569,13 @@ impl<
     /// [`finish`](Self::finish), and hand back the parts the next warm solve of a persistent
     /// handle takes over (`Persist`): the internal form, the factorization, the basis it left on,
     /// the point, the edge weights. The solver is consumed either way.
-    pub(super) fn finish_persist(mut self, status: Status) -> (Solution, Persist<B>) {
+    pub(super) fn finish_persist(mut self, status: Status) -> (Solution, Persist) {
         let sol = self.finish_solution(status);
         (sol, self.into_persist())
     }
 
     /// Move the persistable parts out of a finished solver.
-    pub(super) fn into_persist(self) -> Persist<B> {
+    pub(super) fn into_persist(self) -> Persist {
         let lu_valid = self.core.lu_valid && !self.core.singular_basis;
         Persist {
             parts: Parts {
@@ -1606,6 +1596,7 @@ impl<
                     pricer.take_weights()
                 },
                 primal_pse_weight: self.primal.pse_weight,
+                pricer: self.dual.pricer,
             },
             basis_fact: self.core.basis_fact,
         }
@@ -2174,7 +2165,7 @@ impl<
                     adaptive_compound: None,  // likewise
                     adaptive_dualize: None,
                     adaptive_ft_chain: None, // likewise
-                    composition: Self::composition(),
+                    composition: self.composition(),
                 }
             }
             Status::Infeasible | Status::Unbounded | Status::IterationLimit => {
@@ -2372,7 +2363,7 @@ impl<
                     adaptive_compound: None,  // likewise
                     adaptive_dualize: None,
                     adaptive_ft_chain: None, // likewise
-                    composition: Self::composition(),
+                    composition: self.composition(),
                 }
             }
         }
@@ -2390,7 +2381,7 @@ impl<
         let mut y = vec![0.0; self.core.m];
         self.core
             .orchestrator
-            .btran(&self.core.basis_fact, &e, &mut y);
+            .btran(&*self.core.basis_fact, &e, &mut y);
         for yi in &mut y {
             *yi *= sign;
         }

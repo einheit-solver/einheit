@@ -1,12 +1,15 @@
-//! The `einheit` command line — the project's one shipped entrypoint, for linear programs.
+//! The `einheit` command line — the project's one shipped entrypoint, for linear and
+//! mixed-integer programs.
 //!
 //! ```text
 //! einheit afiro.mps                       # classify, then solve the LP
-//! einheit air03.mps                       # integer markers: refused, not relaxed
+//! einheit air03.mps --time-limit 60       # integer markers: branch and bound (`mip` feature)
 //! einheit lp air03.mps                    # force the LP engine: solve the relaxation
-//! einheit lp model.mps --set presolve.mode=off --solution-file model.sol
+//! einheit mip air03.mps --racers 1        # force branch and bound
+//! einheit lp model.mps --set lp.simplex.presolve.mode=off --solution-file model.sol
 //! einheit model.mps --config tuned.toml   # solver settings from a file
 //! einheit config                          # every setting with its default, as TOML
+//! einheit form solve flow.efm flow.efd    # an einheit_form model and its data (`form` feature)
 //! ```
 //!
 //! Parsing is [clap](https://docs.rs/clap)'s, driven by one table: `cli::flags` declares every
@@ -17,16 +20,21 @@
 //! `--set section.key=value` (`cli::config`). They apply left to right, so a later one overrides
 //! an earlier one.
 //!
-//! Mixed-integer models are not supported in this release: the MILP engine is in development and
-//! is not part of it. An integer model is refused rather than silently relaxed.
+//! Mixed-integer models are solved by einheit-mip's branch and bound, behind the default `mip`
+//! feature, and that path is a **preview**: a MIP solve prints one line on stderr saying so
+//! (`mip.preview_notice = false` turns it off). The MIP search keeps its own parser, options and
+//! `key=value` output contract (`cli::mip`). A build without the feature refuses an integer model
+//! rather than silently relaxing it.
 //!
 //! ## Auto-detection
 //!
 //! With no subcommand the mode is decided **on the parsed model**, never by sniffing the file text:
 //! [`Lp::has_integer_vars`] over the columns the reader marked integer/binary. An integer model is
-//! refused rather than relaxed, because the relaxation's optimum is a different number from the
-//! model's. One parse serves both the detection and the solve. An explicit `lp` subcommand always
-//! wins, and on an integer model it solves the relaxation on purpose.
+//! solved by branch and bound, or refused without the `mip` feature — never relaxed, because the
+//! relaxation's optimum is a different number from the model's. One parse serves both the
+//! detection and the solve: the instance is found and read before clap parses, so a MIP solve's
+//! own options reach its parser. An explicit `lp` subcommand always wins, and on an integer model
+//! it solves the relaxation on purpose; `mip` forces branch and bound.
 //!
 //! ## The output contract
 //!
@@ -36,15 +44,19 @@
 
 use std::process::ExitCode;
 
-use einheit_lp::model::Lp;
-use einheit_lp::{lp_format, mps};
+use einheit_model::Lp;
+use einheit_model::{lp_format, mps};
 
 mod config;
 mod display;
 mod flags;
+#[cfg(feature = "form")]
+mod form;
 pub mod lp;
-mod plugin_cmd;
+#[cfg(feature = "mip")]
+mod mip;
 mod plugins;
+mod renamed;
 mod solution_file;
 
 /// Which solver the invocation runs — chosen by an explicit subcommand or by [`detect`].
@@ -53,8 +65,8 @@ pub enum Mode {
     /// The LP engine (`einheit lp`): solve the continuous problem. On a model with integer
     /// variables this is the **relaxation**, which is a legitimate thing to ask for.
     Lp,
-    /// A model with integer or binary columns. This build has no MILP engine, so the bare
-    /// `einheit <file>` refuses such a model and points at `einheit lp <file>` for the relaxation.
+    /// A model with integer or binary columns: branch and bound (`einheit mip`). A build without
+    /// the `mip` feature refuses such a model and points at `einheit lp <file>` for the relaxation.
     Mip,
 }
 
@@ -72,8 +84,8 @@ pub fn detect(model: &Lp) -> Mode {
 }
 
 /// Read and parse an instance. The format is chosen by extension — `.lp` is
-/// [CPLEX LP format](einheit_lp::lp_format), anything else (incl. `.mps`) is
-/// [MPS](einheit_lp::mps) — and both readers produce the same [`Lp`], so everything downstream is
+/// [CPLEX LP format](einheit_model::lp_format), anything else (incl. `.mps`) is
+/// [MPS](einheit_model::mps) — and both readers produce the same [`Lp`], so everything downstream is
 /// format-agnostic.
 pub fn load(path: &str) -> Result<Lp, String> {
     load_with(path, mps::MpsFormat::default())
@@ -101,10 +113,15 @@ pub fn command() -> clap::Command {
     flags::command()
 }
 
-/// The `einheit lp` option reference as Markdown, one table per `--help` heading. The docs site's
-/// CLI reference page is generated from it, so it lists exactly the options the binary accepts.
+/// The option and setting reference as Markdown: `einheit lp`'s options and settings, then, with
+/// the `mip` feature, `einheit mip`'s options and the `mip.*` settings. The docs site's CLI
+/// reference page is generated from it, so it lists exactly the options the binary accepts.
 pub fn reference_markdown() -> String {
-    flags::reference_markdown()
+    #[cfg_attr(not(feature = "mip"), allow(unused_mut))]
+    let mut out = flags::reference_markdown();
+    #[cfg(feature = "mip")]
+    out.push_str(&mip::reference_markdown());
+    out
 }
 
 /// The `einheit` command for a binary with `registry`'s plugins: its version names the plugins
@@ -115,11 +132,14 @@ fn command_with(registry: &crate::plugin::Registry) -> clap::Command {
     if added.is_empty() {
         cmd
     } else {
-        cmd.version(format!(
-            "{} (plugins: {})",
-            crate::VERSION,
-            added.join(", ")
-        ))
+        let plugins = added.join(", ");
+        // `-V` prints the short version, `--version` the long one: both name the plugins.
+        let long = format!(
+            "{}\nplugins: {plugins}",
+            cmd.get_long_version().unwrap_or(crate::VERSION)
+        );
+        cmd.version(format!("{} (plugins: {plugins})", crate::VERSION))
+            .long_version(long)
     }
 }
 
@@ -130,14 +150,16 @@ pub fn run(args: &[String]) -> ExitCode {
 }
 
 /// Run the CLI over `args` (the process arguments **without** `argv[0]`) with `registry`'s
-/// plugins available. A binary that links plugins calls this from its `main`:
+/// plugins available, as well as the plugin libraries the run loads: those in
+/// `EINHEIT_PLUGIN_PATH`, then those in `plugins.path`. A program that adds plugins compiled into
+/// it calls this from its `main`:
 ///
 /// ```no_run
 /// use einheit::plugin::Registry;
 /// use std::process::ExitCode;
 ///
 /// fn main() -> ExitCode {
-///     let registry = Registry::builtin(); // .with(some_plugin::plugin()).unwrap()
+///     let registry = Registry::builtin(); // .with(my_plugin::entry()).unwrap()
 ///     let args: Vec<String> = std::env::args().skip(1).collect();
 ///     einheit::cli::main_with(registry, &args)
 /// }
@@ -145,6 +167,29 @@ pub fn run(args: &[String]) -> ExitCode {
 ///
 /// `einheit --version` lists the plugins other than einheit's own.
 pub fn main_with(mut registry: crate::plugin::Registry, args: &[String]) -> ExitCode {
+    if let Err(why) = plugins::load_env(&mut registry) {
+        eprintln!("einheit: {why}");
+        return ExitCode::FAILURE;
+    }
+    // With no subcommand, an integer model goes to the MIP search with its own options, which
+    // clap's `einheit lp` table would refuse: read the instance first. A continuous model read
+    // here is handed to the LP path, so it is still read once.
+    #[cfg(feature = "mip")]
+    let mut read: Option<Read> = None;
+    #[cfg(feature = "mip")]
+    if let Some(path) = mip::instance(args)
+        && let Some(format) = mip::mps_format(args)
+    {
+        let start = std::time::Instant::now();
+        if let Ok(model) = load_with(&path, format) {
+            if detect(&model) == Mode::Mip {
+                return mip::run(args, Some((&path, model)));
+            }
+            read = Some((path, model, start.elapsed()));
+        }
+    }
+    #[cfg(not(feature = "mip"))]
+    let read: Option<Read> = None;
     let mut cmd = command_with(&registry);
     let argv = std::iter::once("einheit").chain(args.iter().map(String::as_str));
     let matches = match cmd.try_get_matches_from_mut(argv) {
@@ -172,23 +217,79 @@ pub fn main_with(mut registry: crate::plugin::Registry, args: &[String]) -> Exit
                 .expect("`config` is a declared subcommand");
             match flags::resolve(cfg, sub) {
                 Ok((settings, applied)) => {
+                    if let Err(why) = plugins::load_settings(&mut registry, &settings) {
+                        eprintln!("einheit config: {why}");
+                        return ExitCode::FAILURE;
+                    }
+                    // A listing names every installed plugin's parts, so every one is loaded.
+                    plugins::offer_installed(&mut registry, &settings);
+                    plugins::load_all(&mut registry, "einheit config");
                     print!("{}", config::render(&settings, &applied));
                     print!("{}", config::render_plugins(&settings, &registry));
+                    #[cfg(feature = "mip")]
+                    {
+                        // The MIP search's slots offer its own components beside the plugins'.
+                        let mut mip_registry = einheit_mip::plugin::registry();
+                        if let Err(why) = plugins::load_env(&mut mip_registry)
+                            .and_then(|()| plugins::load_settings(&mut mip_registry, &settings))
+                        {
+                            eprintln!("einheit config: {why}");
+                            return ExitCode::FAILURE;
+                        }
+                        plugins::offer_installed(&mut mip_registry, &settings);
+                        plugins::load_all(&mut mip_registry, "einheit config");
+                        print!("{}", mip::render(&mip_registry));
+                    }
                     ExitCode::SUCCESS
                 }
                 Err(e) => exit_with(&e),
             }
         }
-        Some(("plugin", sub)) => plugin_cmd::run(sub, &registry),
-        // `mip` is still RECOGNIZED, and answered rather than reported as an unknown argument.
-        // It was a subcommand here until the MILP engine was taken out of the release, and a bare
-        // "unknown subcommand" would leave anyone with the old invocation in their fingers — or
-        // in a script — guessing at whether it moved.
+        // `plugin` built a binary with plugins compiled in until plugins became libraries that
+        // are loaded. It is still recognized so an old invocation gets the replacement named.
+        Some(("plugin", _)) => {
+            eprintln!(
+                "einheit: error: there is no `plugin` subcommand — plugins are libraries that are \
+                 loaded, not compiled in. Install one with `cargo einheit install <crate>`, or \
+                 name a library in `plugins.path` (a settings file or `--set \
+                 plugins.path=<file or directory>`) or in EINHEIT_PLUGIN_PATH."
+            );
+            ExitCode::FAILURE
+        }
+        #[cfg(feature = "mip")]
+        Some(("mip", sub)) => {
+            let rest: Vec<String> = sub
+                .get_many::<String>("args")
+                .map(|v| v.cloned().collect())
+                .unwrap_or_default();
+            mip::subcommand(&rest)
+        }
+        // Without the `mip` feature, `mip` is still RECOGNIZED and answered rather than reported
+        // as an unknown argument, so an invocation that works on the default build says why it
+        // does not work on this one.
+        #[cfg(not(feature = "mip"))]
         Some(("mip", _)) => {
             eprintln!(
-                "einheit: error: there is no `mip` subcommand — mixed-integer models are not \
-                 supported in this release. `einheit lp <file>` solves a model's continuous \
-                 relaxation."
+                "einheit: error: there is no `mip` subcommand — this einheit was built without \
+                 the `mip` feature, which solves mixed-integer models. `einheit lp <file>` \
+                 solves a model's continuous relaxation."
+            );
+            ExitCode::FAILURE
+        }
+        // `einheit form` reads an einheit_form model file and its data, with its own arguments.
+        #[cfg(feature = "form")]
+        Some(("form", sub)) => {
+            let rest: Vec<String> = sub
+                .get_many::<String>("args")
+                .map(|v| v.cloned().collect())
+                .unwrap_or_default();
+            form::subcommand(&rest)
+        }
+        #[cfg(not(feature = "form"))]
+        Some(("form", _)) => {
+            eprintln!(
+                "einheit: error: there is no `form` subcommand — this einheit was built without \
+                 the `form` feature, which reads einheit_form models."
             );
             ExitCode::FAILURE
         }
@@ -202,10 +303,13 @@ pub fn main_with(mut registry: crate::plugin::Registry, args: &[String]) -> Exit
                 Ok(selection) => selection,
                 Err(code) => return code,
             };
-            auto(settings, &path, &registry, selection)
+            auto(settings, &path, read, &registry, selection, args)
         }
     }
 }
+
+/// A model read before clap parsed the command line: its path, the model and the read time.
+type Read = (String, Lp, std::time::Duration);
 
 /// Apply the parsed flags and settle what they imply for each other. Everything here runs before
 /// the model is read, so a bad flag or a refused combination costs no parse.
@@ -225,15 +329,19 @@ fn resolve(
     Ok((settings, path))
 }
 
-/// Check the run's plugin selection against the registry before the model is read.
+/// Load the plugin libraries the settings name, then check the run's plugin selection against
+/// the registry, before the model is read.
 fn select(
     registry: &mut crate::plugin::Registry,
     settings: &flags::Settings,
 ) -> Result<plugins::Selection, ExitCode> {
-    plugins::select(registry, settings).map_err(|why| {
-        eprintln!("einheit lp: {why}");
-        ExitCode::FAILURE
-    })
+    plugins::load_settings(registry, settings)
+        .map(|()| plugins::offer_installed(registry, settings))
+        .and_then(|()| plugins::select(registry, settings))
+        .map_err(|why| {
+            eprintln!("einheit lp: {why}");
+            ExitCode::FAILURE
+        })
 }
 
 /// Print a clap outcome — help and `--version` on stdout with status 0, a usage error on stderr
@@ -253,41 +361,48 @@ fn exit_with(e: &clap::Error) -> ExitCode {
 fn auto(
     settings: flags::Settings,
     path: &str,
+    read: Option<Read>,
     registry: &crate::plugin::Registry,
     selection: plugins::Selection,
+    args: &[String],
 ) -> ExitCode {
-    let read_start = std::time::Instant::now();
-    let model = match load_with(path, settings.mps_format) {
-        Ok(m) => m,
-        Err(e) => {
-            eprintln!("einheit: {e}");
-            return ExitCode::FAILURE;
+    let (model, elapsed) = match read {
+        Some((read_path, model, elapsed)) if read_path == path => (model, elapsed),
+        _ => {
+            let read_start = std::time::Instant::now();
+            match load_with(path, settings.mps_format) {
+                Ok(m) => (m, read_start.elapsed()),
+                Err(e) => {
+                    eprintln!("einheit: {e}");
+                    return ExitCode::FAILURE;
+                }
+            }
         }
     };
     match detect(&model) {
-        Mode::Lp => lp::run(
-            settings,
-            path,
-            Some((model, read_start.elapsed())),
-            registry,
-            selection,
-        ),
-        // Detection still runs, and still classifies — it just cannot dispatch any more. Solving
-        // an integer model's relaxation WITHOUT being asked would be the wrong answer quietly, so
-        // this reports instead. `einheit lp <file>` remains the way to ask for the relaxation on
-        // purpose.
+        Mode::Lp => lp::run(settings, path, Some((model, elapsed)), registry, selection),
+        // Reached when the instance could not be found before clap parsed (an option the scan
+        // does not know): the command line passed `einheit lp`'s table, and the MIP parser reads
+        // it again.
+        #[cfg(feature = "mip")]
+        Mode::Mip => mip::run(args, Some((path, model))),
+        // Without the MILP engine, solving an integer model's relaxation WITHOUT being asked would
+        // be the wrong answer quietly, so this reports instead. `einheit lp <file>` remains the
+        // way to ask for the relaxation on purpose.
+        #[cfg(not(feature = "mip"))]
         Mode::Mip => {
+            let _ = args;
             eprintln!(
-                "einheit: error: {path} is a mixed-integer model, and this binary solves linear \
-                 programs.\n\
+                "einheit: error: {path} is a mixed-integer model, and this einheit was built \
+                 without the `mip` feature, so it solves linear programs only.\n\
                  \n\
                  REFUSING to solve its continuous relaxation: the relaxation's optimum is a \
                  different number from this model's, and returning it here would look like an \
                  answer.\n\
                  \n\
-                 Mixed-integer models are not supported in this release.\n\
-                 \n\
-                 \x20\x20einheit lp {path}    solve the relaxation, if that is what you want"
+                 \x20\x20einheit lp {path}    solve the relaxation, if that is what you want\n\
+                 \x20\x20cargo install einheit    a build with the `mip` feature (the default) \
+                 solves it by branch and bound"
             );
             ExitCode::FAILURE
         }
@@ -346,29 +461,30 @@ ENDATA
 #[cfg(test)]
 mod plugin_tests {
     use super::command_with;
-    use crate::plugin::{Plugin, Registrar, Registry};
+    use crate::plugin::Registry;
+    use crate::plugin::sdk::Plugin;
 
-    struct Extra;
-
-    impl Plugin for Extra {
-        fn name(&self) -> &'static str {
-            "extra"
-        }
-        fn version(&self) -> &'static str {
-            "2.0.0"
-        }
-        fn register(&self, _: &mut Registrar<'_>) {}
+    fn extra() -> Plugin {
+        Plugin::new("extra", "2.0.0")
     }
+
+    crate::plugin::sdk::plugin_entry!(fn extra_entry = extra);
 
     /// `--version` names the linked plugins, and only when there are any besides einheit's own.
     #[test]
     fn the_version_names_added_plugins() {
         let plain = command_with(&Registry::builtin());
         assert_eq!(plain.get_version(), Some(crate::VERSION));
-        let with = command_with(&Registry::builtin().with(Extra).unwrap());
+        let with = command_with(&Registry::builtin().with(extra_entry()).unwrap());
         assert_eq!(
             with.get_version().map(ToString::to_string),
             Some(format!("{} (plugins: extra@2.0.0)", crate::VERSION))
+        );
+        assert!(
+            with.get_long_version()
+                .is_some_and(|v| v.ends_with("\nplugins: extra@2.0.0")),
+            "{:?}",
+            with.get_long_version()
         );
     }
 }

@@ -8,7 +8,7 @@
 //! * at [`SOFT`] of the limit, newly stored children carry no warm-start basis — they warm-start
 //!   from the root's, as a node without one already does — and the search goes on;
 //! * at the limit, the search stops the way the time limit stops it and reports
-//!   [`MipStatus::MemLimit`](crate::MipStatus::MemLimit) with the incumbent, the dual bound and
+//!   [`Status::MemLimit`](crate::Status::MemLimit) with the incumbent, the dual bound and
 //!   the gap.
 //!
 //! **Two budgets, two readings.** The kernel enforces `RLIMIT_AS` and `RLIMIT_DATA` on the
@@ -23,7 +23,7 @@
 //! tree's next doubling when that doubling can come before its next check
 //! ([`Tree::growth_bytes`](crate::tree::Tree::growth_bytes)): a growing container requests its
 //! whole new size at once, the one request a fixed reserve cannot cover on a large tree. A limit
-//! the caller sets ([`MipOptions::memory_limit`](crate::MipOptions::memory_limit)) is a resident
+//! the caller sets ([`Options::memory_limit`](crate::Options::memory_limit)) is a resident
 //! budget taken as given; it can lower the system's budgets, never raise them.
 //!
 //! Every reading comes from Linux's `/proc`; elsewhere no limit is known and nothing is read.

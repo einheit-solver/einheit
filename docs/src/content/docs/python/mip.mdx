@@ -1,0 +1,158 @@
+---
+title: MILP from Python
+description: Solve a mixed-integer model from Python with einheit.solve, PuLP or Pyomo, set limits and plugins, and read nodes, dual bound and gap. A preview.
+sidebar:
+  order: 3
+---
+
+import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
+import native from '../../../../../crates/einheit-py/examples/mip_knapsack.py?raw';
+import nativeOut from './_output/mip-knapsack.python.txt?raw';
+import pulpSource from '../../../../../crates/einheit-py/examples/mip_knapsack_pulp.py?raw';
+import pyomoSource from '../../../../../crates/einheit-py/examples/mip_knapsack_pyomo.py?raw';
+import layerOut from './_output/mip-knapsack.layers.txt?raw';
+
+:::caution[Preview]
+The MILP arguments of `einheit.solve`, the MIP fields of `Solution` and the MIP statuses are part
+of the preview and may change in any release.
+:::
+
+`einheit.solve` solves a model with integer or binary columns with the [MILP solver](/milp/). The same model
+with `relax=True` solves its continuous relaxation. Install the bindings as described in
+[Install for Python](/install/python/).
+
+## Solve a model
+
+This example reads the knapsack model from
+[`einheit mip`](/cli/mip/#a-first-solve), solves it, and then solves its
+relaxation:
+
+<Code code={native} lang="python" title="crates/einheit-py/examples/mip_knapsack.py" />
+
+It prints:
+
+<Code code={nativeOut} lang="text" />
+
+`Lp.has_integer_vars` says whether a model has integer columns, and so which solver
+`einheit.solve` runs.
+
+To build a model in code, pass `integer=True` to `LpBuilder.add_var`. A column with
+`integer=True` and the bounds `[0, 1]` is binary:
+
+```python
+b = einheit.LpBuilder("demo")
+x = b.add_var("x", 1.0, 0.0, 10.0, integer=True)
+```
+
+## The preview warning
+
+The first MIP solve in a process issues `einheit.PreviewWarning`, a subclass of `UserWarning`. A
+solve with `relax=True` does not.
+To silence it:
+
+```python
+import warnings
+import einheit
+
+warnings.filterwarnings("ignore", category=einheit.PreviewWarning)
+```
+
+## Arguments
+
+These keyword arguments apply to a MIP solve:
+
+| Argument | Type | Default | What it does |
+| --- | --- | --- | --- |
+| `relax` | `bool` | `False` | Solve the continuous relaxation with the LP solver instead. |
+| `time_limit` | `float \| None` | none | Stop after this many seconds with status `"time_limit"`. |
+| `node_limit` | `int \| None` | none | Stop after this many nodes with status `"node_limit"`. |
+| `mip_gap` | `float \| None` | `0` | Stop with status `"gap_limit"` once the relative gap is at most this value, in `[0, 1)`. |
+| `racers` | `int \| None` | one per physical core | The number of racers. `1` is a deterministic search. |
+| `presolve` | `bool \| None` | `True` | Presolve the model before the search. |
+| `brancher` | `str \| None` | `"reliability"` | The branching rule, as `mip.branching.use`. |
+| `heuristics` | `list[str] \| None` | `["fix-propagate"]` | The primal heuristics, as `mip.heuristics.use`. |
+| `separators` | `list[str] \| None` | `["cmir", "aggregation", "gmi"]` | The cut separators, as `mip.cuts.separators.use`. |
+| `lazy` | `list[str] \| None` | `[]` | The lazy-constraint checks, as `mip.lazy.use`. |
+| `observers`, `controllers` | `list[str] \| None` | `[]` | Plugin observers and controllers by name. |
+| `plugin_settings` | `dict[str, dict]` | none | Settings by qualified item name. |
+
+`None` uses the default. A list replaces the default list, as in the
+[MIP settings](/cli/config/#mip-settings), which also list the [built-in names](/cli/config/#built-in-names).
+
+`plugin_settings` sets the settings of any selected item, einheit's own included, keyed by the
+name the item was selected by. Settings for an item no argument selects raise `ValueError`:
+
+```python
+sol = einheit.solve(
+    lp,
+    brancher="reliability",
+    plugin_settings={"reliability": {"table": "racer"}},
+)
+```
+
+Plugins come from the plugin libraries that installed packages name; see
+[Plugins from Python](/plugins/python/). `einheit.plugins()` lists their MIP items with the kinds
+`"mip-brancher"`, `"mip-heuristic"`, `"mip-separator"` and `"mip-lazy"`, and each `PluginInfo`
+has the attributes `branchers`, `heuristics`, `separators` and `lazy`.
+
+The arguments are checked before the solve starts, and a mismatch raises `ValueError`:
+
+- On a model with integer columns, the LP arguments `max_iters`, `driver`, `edge_weight`,
+  `dual_pricer` and `backend` are refused. Pass `relax=True` to solve the relaxation with them.
+- On a model without integer columns, or with `relax=True`, the MIP arguments `node_limit`,
+  `mip_gap`, `racers`, `brancher`, `heuristics`, `separators` and `lazy` are refused.
+
+## The solution
+
+A MIP solve returns a `Solution` with these values:
+
+| Attribute | Meaning |
+| --- | --- |
+| `status` | `"optimal"`, `"infeasible"`, `"unbounded"`, `"time_limit"`, `"node_limit"`, `"gap_limit"`, `"memory_limit"`, `"stopped"` or `"unknown"`. |
+| `objective` | The best integer-feasible point's objective. `nan` when no point was found. |
+| `x` | The best point, one value per column. Empty when no point was found. |
+| `dual_bound` | The proven bound on the optimal objective. |
+| `gap` | The relative gap. `0` at `"optimal"`. |
+| `nodes` | Node LPs solved, including the root. |
+| `iterations` | Simplex iterations over every node LP. |
+
+`nodes`, `dual_bound` and `gap` are `None` for an LP solve. For a MIP, `basis` is empty,
+`farkas_ray` is `None`, and `stop_reason` is `"concluded"` for a proof and the status otherwise.
+
+`"gap_limit"` means the point is within `mip_gap` of the optimum, not that it is optimal. On a
+limit stop, `objective` and `x` hold the best point found so far.
+
+## PuLP and Pyomo
+
+The [PuLP](/python/pulp/) and [Pyomo](/python/pyomo/) backends solve a model with integer or
+binary variables with the MILP solver. Both examples model the same knapsack:
+
+<Tabs syncKey="modeling-layer">
+  <TabItem label="PuLP">
+    <Code code={pulpSource} lang="python" title="crates/einheit-py/examples/mip_knapsack_pulp.py" />
+  </TabItem>
+  <TabItem label="Pyomo">
+    <Code code={pyomoSource} lang="python" title="crates/einheit-py/examples/mip_knapsack_pyomo.py" />
+  </TabItem>
+</Tabs>
+
+Both print:
+
+<Code code={layerOut} lang="text" />
+
+| | PuLP | Pyomo |
+| --- | --- | --- |
+| Solve the relaxation | `EinheitSolver(mip=False)` | `solve(m, relax=True)` |
+| Time limit | `EinheitSolver(timeLimit=…)` | `solve(m, time_limit=…)` |
+| Relative gap | `EinheitSolver(gapRel=…)` | `solve(m, rel_gap=…)` |
+| Node limit | `EinheitSolver(maxNodes=…)` | `solve(m, node_limit=…)` |
+| Racers | `EinheitSolver(threads=…)` | `solve(m, threads=…)` |
+
+A search stopped by a limit is reported in each layer's own terms:
+
+- **PuLP** reports `LpStatusOptimal` for a limit stop that has an integer-feasible point, with the
+  solution status *integer feasible*. Check `prob.sol_status` to tell a proven optimum from a
+  feasible point.
+- **Pyomo** reports the termination condition `maxTimeLimit` for a time limit and
+  `iterationLimit` for a node limit, and the solution status `feasible` when a point was found.
+  `objective_bound` is the search's dual bound.

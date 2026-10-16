@@ -17,8 +17,8 @@
 //! feasibility tolerance (a continuous bound is applied unwidened). Prints one `key=value` line
 //! per fact; `violations=0` is the verdict, and each violation is printed below it.
 
-use einheit_lp::mps;
 use einheit_mip::propagate::{Infeasible, Propagator, RowView, Tolerances};
+use einheit_model::mps;
 use std::collections::HashMap;
 use std::process::ExitCode;
 

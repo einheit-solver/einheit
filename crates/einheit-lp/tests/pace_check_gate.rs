@@ -25,11 +25,11 @@
 mod common;
 
 use common::{OPT_TOL, assert_close, assert_feasible_and_consistent};
-use einheit_lp::model::{Lp, Sense};
 use einheit_lp::simplex::{
     DebugSeams, Driver, DualConfig, DualPhase1Mode, EdgeWeightMode, Options, PresolveMode, solve,
 };
 use einheit_lp::solution::{Solution, Status};
+use einheit_model::{Lp, Sense};
 
 /// Tiny pace constants for the gate: sample every 2 committed pivots, judge from pivot 8 on with a
 /// 4-pivot trailing window. The fixture's post-handoff loop grinds ~55 degenerate pivots with a flat

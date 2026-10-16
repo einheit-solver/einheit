@@ -1,0 +1,98 @@
+---
+title: Fix-and-propagate
+description: Fix every integer column in turn, propagate after each fixing, backtrack on contradictions, and solve one LP at the end. On by default. A preview.
+sidebar:
+  order: 2
+---
+
+import B from '../../../../components/B.astro';
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+:::caution[Preview]
+The MILP solver is a preview. The heuristic, its budget and its defaults may change in any release.
+:::
+
+Fix-and-propagate fixes every integer column in turn and [propagates](/milp/propagation/) the rows
+after each fixing, with no LP solve until the walk is done. Every consequence of a fixing (a binary a
+packing row now forces to 0, a flow a capacity row now caps) is applied before the next choice, and a
+contradiction shows up at the fixing that caused it.
+
+Two walks run, the second only when the first found no point:
+
+1. **Along the LP point.** The integer columns are taken most nearly integral first, the values the
+   root LP is surest about. Each is fixed at its rounding, or, on a tie, in a direction no row locks.
+2. **Along the locks.** From the root box, without reading the LP: the most constrained columns
+   first, each moved in the direction fewer rows forbid.
+
+When propagation proves a fixing impossible, the box is rebuilt from the fixings kept so far and the
+column is tried at its other value. When that fails too, the walk backtracks: it undoes fixings,
+latest first, back to the last one with an untried value, takes that value and walks on. When every
+integer column is fixed, one warm-started LP over the remaining continuous columns sets their
+values, and its point is the candidate.
+
+It runs at the root when the root point is fractional and no point is known.
+
+## When it matters
+
+It costs milliseconds, because it propagates instead of solving LPs, and its point often closes the
+search on models with tight logical structure. It is the only heuristic on by default. A rounding
+dive, by contrast, re-solves the LP after each fixing and learns a fixing was impossible only from an
+infeasible LP.
+
+## Options
+
+### `fix_propagate` <B k="carry">true</B> · `--fix-propagate on|off` · `mip.heuristics.use` (`fix-propagate`)
+
+Run the heuristic.
+
+### `fixprop_flips` <B k="carry">64</B> · `--fixprop-flips N`
+
+The undone contradictions, retries and backtracks one walk may spend together. Provisional and not
+fitted.
+
+### `fixprop_backtrack` <B k="carry">true</B> · `--fixprop-backtrack on|off`
+
+Backtrack when a column contradicts at both values, instead of ending the walk.
+
+`stats.fixprop_walks`, `stats.fixprop_found`, `stats.fixprop_flips` and `stats.fixprop_backtracks`
+report what it did.
+
+## Examples
+
+<Tabs>
+  <TabItem label="CLI">
+    ```console
+    $ einheit mip model.mps --fixprop-flips 256 --stats
+    $ einheit mip model.mps --fix-propagate off
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use einheit::mps;
+    use einheit::Options;
+
+    let lp = mps::parse_mps(&std::fs::read_to_string("model.mps")?)?;
+    let mut opts = Options::default();
+    opts.mip.fixprop_flips = 256;
+    let sol = einheit::solve_with(&lp, &opts);
+    ```
+  </TabItem>
+  <TabItem label="Python">
+    ```python
+    import einheit
+
+    lp = einheit.parse_mps(open("model.mps").read())
+    # An empty list runs no heuristic.
+    sol = einheit.solve(lp, heuristics=[])
+    ```
+
+    Python can turn the heuristic off; its budget and backtracking are not available from Python.
+  </TabItem>
+</Tabs>
+
+## References
+
+- T. Berthold, G. Hendel, *Shift-and-propagate*, Journal of Heuristics 21 (2015),
+  doi:10.1007/s10732-014-9271-0 — the family of heuristics that fix and propagate without an LP.
+- T. Achterberg, *Constraint Integer Programming*, PhD thesis, TU Berlin (2007),
+  doi:10.14279/depositonce-1634 — §9 on diving, and rounding by variable locks.

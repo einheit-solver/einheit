@@ -1,9 +1,9 @@
 //! **Dual Devex reference-framework weights** — the leaving-row rule that scores like
 //! steepest-edge but pays for none of steepest-edge's exactness.
 //!
-//! Selected by [`EdgeWeightMode::DualDevex`], carried as the [`DualDevex`](crate::dual_pricing::DualDevex)
-//! type parameter, and **default-off**: everything here is behind the monomorphized
-//! [`DualPricer::USES_DEVEX`] const, so a Dantzig or steepest-edge build compiles it out entirely.
+//! Selected by [`EdgeWeightMode::DualDevex`], which resolves to the
+//! [`DualDevex`](crate::dual_pricing::DualDevex) component, and **default-off**: everything here is
+//! behind its `devex` capability, so a Dantzig or steepest-edge solve never runs it.
 //!
 //! ## What a Devex weight is
 //!
@@ -84,30 +84,20 @@ const DEVEX_MIN_FRAMEWORK_ITERS: u64 = 25;
 /// the two triggers stay in the same relation HiGHS holds them in.
 const DEVEX_RLV_FRAMEWORK_ITERS: f64 = 1e-2;
 
-impl<
-    'a,
-    B: Basis,
-    P: Pricing,
-    R: RatioTest,
-    O: SolveOrchestrator,
-    DP: DualPricer,
-    DR: DualRatioTest,
-    H: DualPhase1,
-> Solver<'a, B, P, R, O, DP, DR, H>
-{
+impl<'a> Solver<'a> {
     /// Whether *this* pivot is priced by the Devex reference framework.
     ///
     /// Two ways in, and the second is why this is a method rather than a bare const. The
     /// [`DualDevex`](crate::dual_pricing::DualDevex) pricer is Devex for the whole solve. A
     /// [`DualSteepestEdge`](crate::dual_pricing::DualSteepestEdge) solve becomes Devex the moment the
     /// affordability switch latches (`dse_abandon_check`), because the destination of that switch is
-    /// this recurrence — so the steepest-edge monomorphization carries the Devex arm too, reached
-    /// through a runtime flag that is `false` for every solve where the switch is not armed.
+    /// this recurrence — so a steepest-edge solve carries the Devex arm too, reached through a
+    /// runtime flag that is `false` for every solve where the switch is not armed.
     ///
-    /// The Dantzig arm folds both terms to `false` and compiles all of it out.
+    /// Under Dantzig both terms are `false`.
     #[inline]
     pub(super) fn devex_pricing_active(&self) -> bool {
-        DP::USES_DEVEX || (DP::USES_STEEPEST_EDGE && self.dual.dse_abandoned)
+        self.dual.caps.devex || (self.dual.caps.steepest_edge && self.dual.dse_abandoned)
     }
 
     /// Set up a fresh Devex framework: the reference set becomes the **current** basic variables and

@@ -1,4 +1,4 @@
-//! The root sub-MIP (`MipOptions::sub_mip`): RINS improves an incumbent the root heuristics
+//! The root sub-MIP (`mip::Options::sub_mip`): RINS improves an incumbent the root heuristics
 //! found, RENS finds one when they found none, both through the same verification as every
 //! candidate, and neither changes the optimum.
 //!
@@ -9,10 +9,12 @@
 //! neighbourhood RINS then searches. Without it, RENS fixes the twenty integral LP values and
 //! boxes the triangle to `{0, 1}`.
 
-use einheit_lp::{Lp, LpBuilder, VarType};
-use einheit_mip::plugin::PrimalHeuristic;
-use einheit_mip::{MipOptions, MipStatus, solve_mip};
-use std::sync::Arc;
+use einheit_lp::{Lp, VarType};
+use einheit_mip as mip;
+use einheit_mip::plugin::{self, Heuristic};
+use einheit_mip_sdk::{AtRoot, Ctx, MipItems};
+use einheit_model::LpBuilder;
+use einheit_plugin_sdk::{Error, Plugin};
 
 const PAIRS: usize = 10;
 
@@ -51,21 +53,31 @@ fn model() -> Lp {
 /// Every pair at its cheap column, every triangle column at 1: feasible, objective 13.
 struct Poor;
 
-impl PrimalHeuristic for Poor {
-    fn name(&self) -> &str {
-        "poor"
-    }
-
-    fn run(&self, lp: &Lp, _root_x: &[f64], _remaining: Option<f64>) -> Option<Vec<f64>> {
-        let mut x = vec![0.0; lp.num_cols()];
+impl einheit_mip_sdk::Heuristic for Poor {
+    fn run(&self, ctx: &Ctx<'_>, _root_x: &[f64]) -> Result<(), Error> {
+        if ctx.incumbent().is_some() {
+            return Ok(());
+        }
+        let mut x = vec![0.0; ctx.lp().n_cols];
         x[..PAIRS].fill(1.0);
         x[2 * PAIRS..].fill(1.0);
-        Some(x)
+        ctx.offer_point(&x)
     }
 }
 
-fn opts(sub_mip: bool, node_limit: Option<u64>) -> MipOptions {
-    MipOptions {
+/// [`Poor`] as a heuristic from a plugin built here.
+fn poor() -> Heuristic {
+    let mut registry = plugin::registry();
+    registry
+        .add_plugin(
+            Plugin::new("test", "0.1.0").mip_heuristic("poor", AtRoot::Inline, 0, |_| Ok(Poor)),
+        )
+        .unwrap();
+    plugin::heuristic(&registry, "poor").unwrap()
+}
+
+fn opts(sub_mip: bool, node_limit: Option<u64>) -> mip::Options {
+    mip::Options {
         racers: 1,
         node_limit,
         sub_mip,
@@ -74,8 +86,8 @@ fn opts(sub_mip: bool, node_limit: Option<u64>) -> MipOptions {
         fix_propagate: false,
         // Root cuts off for the same reason: the loop closes this model's root at its optimum.
         root_cuts: false,
-        heuristics: vec![Arc::new(Poor)],
-        ..MipOptions::default()
+        heuristics: vec![poor()],
+        ..mip::Options::default()
     }
 }
 
@@ -84,7 +96,10 @@ fn opts(sub_mip: bool, node_limit: Option<u64>) -> MipOptions {
 #[test]
 fn rins_improves_the_root_incumbent() {
     let lp = model();
-    let off = solve_mip(&lp, &opts(false, Some(1)));
+    let off = mip::solve(
+        &lp,
+        &opts(false, Some(1)).with_brancher(mip::BranchingRule::most_fractional()),
+    );
     assert!(
         (off.objective - 13.0).abs() < 1e-9,
         "off: {}",
@@ -92,7 +107,10 @@ fn rins_improves_the_root_incumbent() {
     );
     assert_eq!(off.sub_mip_stop, "not-run");
 
-    let on = solve_mip(&lp, &opts(true, Some(1)));
+    let on = mip::solve(
+        &lp,
+        &opts(true, Some(1)).with_brancher(mip::BranchingRule::most_fractional()),
+    );
     assert!((on.objective - 12.0).abs() < 1e-9, "on: {}", on.objective);
     assert_eq!((on.sub_mip_kind, on.sub_mip_stop), ("rins", "found"));
     let share = 2.0 * PAIRS as f64 / (2 * PAIRS + 3) as f64;
@@ -109,13 +127,19 @@ fn rins_improves_the_root_incumbent() {
 #[test]
 fn rens_finds_a_first_incumbent() {
     let lp = model();
-    let none = |sub_mip| MipOptions {
+    let none = |sub_mip| mip::Options {
         heuristics: Vec::new(),
         ..opts(sub_mip, Some(1))
     };
-    let off = solve_mip(&lp, &none(false));
+    let off = mip::solve(
+        &lp,
+        &none(false).with_brancher(mip::BranchingRule::most_fractional()),
+    );
     assert!(!off.objective.is_finite(), "off found {}", off.objective);
-    let on = solve_mip(&lp, &none(true));
+    let on = mip::solve(
+        &lp,
+        &none(true).with_brancher(mip::BranchingRule::most_fractional()),
+    );
     assert!((on.objective - 12.0).abs() < 1e-9, "on: {}", on.objective);
     assert_eq!((on.sub_mip_kind, on.sub_mip_stop), ("rens", "found"));
 }
@@ -125,22 +149,24 @@ fn rens_finds_a_first_incumbent() {
 fn the_sub_mip_never_changes_the_optimum() {
     let lp = model();
     for racers in [1, 3] {
-        let off = solve_mip(
+        let off = mip::solve(
             &lp,
-            &MipOptions {
+            &mip::Options {
                 racers,
                 ..opts(false, None)
-            },
+            }
+            .with_brancher(mip::BranchingRule::most_fractional()),
         );
-        let on = solve_mip(
+        let on = mip::solve(
             &lp,
-            &MipOptions {
+            &mip::Options {
                 racers,
                 ..opts(true, None)
-            },
+            }
+            .with_brancher(mip::BranchingRule::most_fractional()),
         );
-        assert_eq!(off.status, MipStatus::Optimal);
-        assert_eq!(on.status, MipStatus::Optimal);
+        assert_eq!(off.status, mip::Status::Optimal);
+        assert_eq!(on.status, mip::Status::Optimal);
         assert!((off.objective - 12.0).abs() < 1e-9 && (on.objective - 12.0).abs() < 1e-9);
     }
 }

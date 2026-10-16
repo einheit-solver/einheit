@@ -1,0 +1,242 @@
+---
+title: Add a lazy constraint
+description: Enforce constraints that are too many to write into a model by checking each solution the MILP search finds and adding the rows it violates. A walkthrough with subtour elimination for a traveling salesman problem. A preview.
+sidebar:
+  badge:
+    text: preview
+    variant: caution
+---
+
+import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
+import rustPlugin from '../../../../../../crates/einheit-mip/tests/tsp-plugin/src/lib.rs?raw';
+import rustCheck from '../../../../../../crates/einheit-mip/tests/tsp-plugin/src/subtours.rs?raw';
+import cCheck from '../../../../../../crates/einheit-plugin-abi/examples/c-mip/subtours.c?raw';
+import tsp6 from '../../../../../../crates/einheit-mip/tests/tsp-plugin/tsp6.lp?raw';
+import noneOut from '../../plugins/_output/lazy.none.txt?raw';
+import rustOut from '../../plugins/_output/lazy.rust.txt?raw';
+import cOut from '../../plugins/_output/lazy.c.txt?raw';
+
+:::caution[Preview]
+Lazy-constraint checks are part of the [MILP solver](/milp/), which is a preview. Their Rust traits,
+C tables and settings may change in any release.
+:::
+
+A lazy constraint is a constraint that the model leaves out and that einheit adds only when a
+solution breaks it. You supply the constraints as a **lazy-constraint check**: a plugin item that
+einheit calls with each solution the MILP search is about to accept. The check either accepts the
+solution or writes the rows it violates.
+
+This guide builds a check for the traveling salesman problem (TSP), loads it into a solve, and
+confirms that it worked. The finished check is the `tsp` plugin in the einheit repository, under
+`crates/einheit-mip/tests/tsp-plugin`.
+
+## When to use a lazy constraint
+
+Use a lazy-constraint check when a family of constraints is too large to write into the model, and
+only a few of its members are needed to reach the optimum. Subtour elimination for the TSP is the
+standard case: a TSP over $n$ cities has about $2^n$ of these constraints.
+
+If the constraints fit in the model, write them in the model instead. A solve with a
+lazy-constraint check turns off presolve, symmetry handling and restarts, because each of them
+assumes that the model holds every constraint.
+
+A lazy-constraint check differs from a [cut separator](/plugins/kinds/separator/). A separator's
+rows tighten the relaxation and must hold for every solution of the model. A check's rows are part
+of the model: they can cut off points that satisfy every row the model states.
+
+## Before you start
+
+You need:
+
+- the `einheit` command, from `cargo install einheit` (see [Rust](/install/rust/)). Its default
+  features include the MILP solver,
+- a Rust toolchain, to build the plugin.
+
+The examples use one racer (`--racers 1`), so the search takes the same path on every run.
+
+## Step 1: Solve the model without the check
+
+The model `tsp6.lp` is a TSP over six cities, in two groups of three. It has one binary column per
+edge and one row per city, which says that two of the city's edges are chosen:
+
+<Code code={tsp6} lang="text" title="tsp6.lp" />
+
+These rows allow **subtours**: several separate cycles instead of one tour. Solved as it is, the
+model's optimum is two triangles, each one cheap and neither connected to the other:
+
+<Code lang="console" code={`$ einheit mip tsp6.lp --racers 1 --set mip.preview_notice=false
+${noneOut}`} />
+
+The objective, 24, is the cost of the two triangles. A tour has to cross between the groups twice,
+so it costs more.
+
+## Step 2: Create the plugin crate
+
+A plugin is a library that einheit loads at run time. Create a library crate and add the two SDK
+crates:
+
+```sh
+cargo new --lib einheit-tsp-plugin
+cd einheit-tsp-plugin
+cargo add einheit-plugin-sdk einheit-mip-sdk
+```
+
+`einheit-plugin-sdk` describes a plugin and exports it. `einheit-mip-sdk` adds the MILP kinds, of
+which the lazy-constraint check is one. In `Cargo.toml`, build the crate as a `cdylib`, the kind of
+library einheit loads:
+
+```toml
+[lib]
+crate-type = ["cdylib"]
+```
+
+## Step 3: Register the check
+
+In `src/lib.rs`, describe the plugin and export it:
+
+<Code code={rustPlugin} lang="rust" title="src/lib.rs" />
+
+- `Plugin::new("tsp", "0.1.0")` names the plugin and its version. The name is the first half of
+  every item's qualified name.
+- `mip_lazy("subtours", …)` adds a lazy-constraint check named `subtours`, so its qualified name is
+  `tsp.subtours`. The closure creates the check from the item's settings. einheit calls it once per
+  solve.
+- `export_plugin!` defines the function einheit looks for when it loads the library.
+
+## Step 4: Write the check
+
+A check implements `LazyCheck`. einheit calls its `check` method with three arguments:
+
+- `ctx`, the context: the model the search runs on (`ctx.lp()`), the best solution so far, and the
+  time left.
+- `x`, the candidate solution, one value per column. It is integer-feasible for the model's rows.
+- `rows`, where the check writes rows.
+
+What the check does decides what happens to the candidate:
+
+| The check | The search |
+| --- | --- |
+| writes no rows and returns `Ok(())` | accepts the candidate. |
+| writes at least one row that the candidate violates | rejects the candidate, adds the rows to the model for the rest of the solve, and solves the node again. |
+| writes only rows the candidate satisfies, or returns an error | rejects the candidate without a cut. The search can then no longer prove optimality, and reports `unknown`. |
+
+Every row a check writes becomes part of the model, and einheit does not verify it. A row that cuts
+off a feasible tour makes the reported optimum wrong. Write only rows that every solution of your
+real problem satisfies.
+
+einheit calls the check from every racer, possibly at the same time. The method takes `&self`, and
+the type must be `Send + Sync`. A check that keeps state between calls keeps it behind a `Mutex` or
+an atomic.
+
+The subtour check, in `src/subtours.rs`:
+
+<Tabs syncKey="plugin-language">
+<TabItem label="Rust">
+<Code code={rustCheck} lang="rust" title="src/subtours.rs" />
+</TabItem>
+<TabItem label="C">
+<Code code={cCheck} lang="c" title="crates/einheit-plugin-abi/examples/c-mip/subtours.c" />
+
+The C check is the item `subtours` of the plugin `c-mip`. The plugin registers it in its item list
+as the kind `EH_KIND_MIP_LAZY`, and builds with the SDK's CMake package. See
+[Writing a plugin in C](/plugins/c/#mip-items) and
+[Building and packaging](/plugins/building/).
+</TabItem>
+</Tabs>
+
+The check works in three parts:
+
+1. **It reads the cities off the model.** `edges` finds each column's two endpoints: the two degree
+   rows in which the column has a coefficient of 1. `ctx.lp()` gives the model in compressed
+   sparse column form, so column `j`'s entries are `row_idx[col_ptr[j]..col_ptr[j + 1]]`.
+2. **It joins the chosen edges into components.** A column counts as chosen when its value is above
+   0.5. A candidate is integer-feasible within a tolerance, so compare against 0.5, not against 1.0.
+3. **It writes one row per component.** When there is more than one component, every component
+   $S$ gets the row that at most $|S| - 1$ of the edges inside $S$ are chosen. The candidate
+   chooses $|S|$ of them, so it violates every row written. `rows.at_most` writes a `<=` row;
+   `rows.at_least` writes a `>=` row, and `rows.add` a row with both sides.
+
+## Step 5: Build the plugin
+
+```sh
+cargo build --release
+```
+
+The library is in `target/release/`: `libeinheit_tsp_plugin.so` on Linux,
+`libeinheit_tsp_plugin.dylib` on macOS, and `einheit_tsp_plugin.dll` on Windows.
+
+## Step 6: Solve with the check
+
+Load the library with `plugins.path`, and select the check with `mip.lazy.use`:
+
+<Tabs syncKey="plugin-language">
+<TabItem label="Rust">
+<Code lang="console" code={`$ einheit mip tsp6.lp --racers 1 --set mip.preview_notice=false \\
+    --set plugins.path=target/release/libeinheit_tsp_plugin.so \\
+    --set mip.lazy.use=tsp.subtours
+${rustOut}`} />
+</TabItem>
+<TabItem label="C">
+<Code lang="console" code={`$ einheit mip tsp6.lp --racers 1 --set mip.preview_notice=false \\
+    --set plugins.path=build/examples/c-mip/c-mip.so \\
+    --set mip.lazy.use=c-mip.subtours
+${cOut}`} />
+</TabItem>
+</Tabs>
+
+The optimum is now 52, the cheapest single tour. Loading a plugin does not run any of its items:
+the check runs only because `mip.lazy.use` names it. In a settings file, the same selection is:
+
+```toml
+[plugins]
+path = ["target/release/libeinheit_tsp_plugin.so"]
+
+[mip.lazy]
+use = ["tsp.subtours"]
+```
+
+## Step 7: Use the check from a program
+
+From a **Rust program**, load the library into a registry, resolve the check by name, and put it in
+the MILP options:
+
+```rust
+use einheit::mip::{self, plugin};
+
+let mut registry = plugin::registry();
+registry.load("target/release/libeinheit_tsp_plugin.so")?;
+let opts = mip::Options {
+    lazy: vec![plugin::lazy(&registry, "tsp.subtours")?],
+    ..mip::Options::default()
+};
+```
+
+From **Python**, install the plugin into the user plugin folder (`cargo einheit install --path
+tsp-plugin`), then select the check by name:
+
+```python
+sol = einheit.solve(lp, lazy=["tsp.subtours"])
+```
+
+The check itself cannot be written in Python. See
+[Plugins in Python](/plugins/python/) and [Loading plugins](/plugins/loading/#install-a-plugin).
+
+## Check the result
+
+A solve that used the check names it on the line `plugins.contributed=`, as
+`tsp.subtours@0.1.0`. A Rust program reads the same list from `mip::Solution::contributors`. If the
+check never added a row, the solve does not name it.
+
+| You see | Cause | Fix |
+| --- | --- | --- |
+| `status=unknown` | The check rejected a candidate without writing a row that the candidate violates, or returned an error. | Make every rejection write a violated row. Compare values against a tolerance, not for equality. |
+| `objective=24` and no `plugins.contributed=` line | The check is loaded but not selected. | Set `mip.lazy.use=tsp.subtours`. |
+| An error naming `tsp.subtours` before the solve starts | The plugin is not loaded. | Set `plugins.path`. `einheit config` lists the items of every loaded plugin. |
+| A slower solve than expected | Presolve, symmetry handling and restarts are off with a check selected. | Write the constraints you know are needed into the model, and leave only the rest to the check. |
+
+## Related pages
+
+- [Lazy-constraint check](/plugins/kinds/lazy/): the reference for the kind.
+- [MIP plugins](/plugins/mip/): what every MILP plugin call receives, and what einheit checks.
+- [Writing a plugin in Rust](/plugins/writing/) and [in C](/plugins/c/).
+- [Loading plugins](/plugins/loading/) and [Plugin settings](/plugins/settings/).

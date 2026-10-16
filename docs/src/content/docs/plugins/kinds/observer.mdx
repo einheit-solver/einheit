@@ -1,0 +1,113 @@
+---
+title: Observer
+description: An observer watches a solve. The reports it receives from an LP solve and from a MILP search, what einheit guarantees, and an example in Rust, C and C++.
+sidebar:
+  order: 3
+---
+
+import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
+import rust from '../../../../../../crates/einheit-example-plugin/src/observer.rs?raw';
+import c from '../../../../../../crates/einheit-plugin-abi/examples/c-counter/counter.c?raw';
+import cpp from '../../../../../../crates/einheit-plugin-abi/examples/cpp-counter/counter.cpp?raw';
+import rustOut from '../_output/observer.rust.txt?raw';
+import rustMipOut from '../_output/observer.rust-mip.txt?raw';
+import cOut from '../_output/observer.c.txt?raw';
+import cppOut from '../_output/observer.cpp.txt?raw';
+
+An observer watches a solve. It receives reports and cannot change the solve: a solve takes the
+same path to the same answer with or without observers. The ABI kind name is `observer`.
+
+## When einheit calls it
+
+einheit creates an observer once per run that selects it, from the item's settings. Every event
+is optional; an observer implements the ones it needs.
+
+| Event | When |
+| --- | --- |
+| `on_solve_start` | An LP solve starts, through the command line or a registry. It names the backend and the model's size. |
+| `on_progress` | An LP solve made a progress report: at each refactorization of the basis from scratch, and at the end of each phase. A plugin backend reports when it chooses to. |
+| `on_solve_end` | An LP solve ended. It receives the status, the stop reason, the objective, the point and the iteration count. |
+| `on_root` | A MILP search finished its root. |
+| `on_incumbent` | A MILP search found a better integer-feasible point. |
+| `on_nodes` | A MILP search's periodic report, at most every 0.1 seconds. |
+| `on_search_end` | A MILP search ended. |
+
+In C++ the events are `solve_start`, `progress`, `solve_end`, `root`, `incumbent`, `nodes` and
+`search_end`.
+
+A progress report holds the phase, the event (`Refactorization`, `PhaseEnd` or `Periodic`), the
+iterations so far, the objective, the primal and dual infeasibilities, and the seconds since the
+solve started. [Callbacks in a Rust program](/plugins/callbacks/#when-reports-are-made) describes
+each field. A MILP search report holds the nodes solved, the open nodes, the best objective, the
+dual bound and the gap when the search has them, the LP iterations so far, and the seconds since
+the search started.
+
+Reports are never made per pivot. A warm re-solve makes no reports. The node LPs of a MILP search
+make no progress reports; the search reports for them.
+
+## What it receives and returns
+
+Each event receives a view of the report, valid for the call. An event returns nothing.
+
+## What einheit guarantees
+
+- An observer cannot change the solve.
+- einheit may call an observer from several threads at once, on the same state, so keep its state
+  behind a lock or an atomic. A MILP search calls its observers on a thread of their own, never on
+  the search's: a slow observer delays the reports, not the search.
+- A panic in a Rust event, or an exception in a C++ event, is caught at the boundary, printed to
+  standard error and dropped. Nothing unwinds into einheit.
+- A MILP search may drop a periodic report when its observers fall behind. It never drops the
+  root, incumbent or final report.
+
+## Select it
+
+| Where | How |
+| --- | --- |
+| Command line | `--set observers.use=<plugin>.<item>,<plugin>.<item>` |
+| Settings file | `[observers]` `use = ["<plugin>.<item>"]` |
+| Python | `einheit.solve(lp, observers=["<plugin>.<item>"])` |
+| Rust | `Registry::callbacks(&["<plugin>.<item>"], &[])` |
+
+Observers run in the order listed. The item's own settings sit under
+`observers.<plugin>.<item>.<key>`. einheit's own observer is `tracing`; see
+[Callbacks in a Rust program](/plugins/callbacks/#tracing).
+
+## Example
+
+The Rust example, `log`, prints a line for each LP progress report and for each better point a
+MILP search finds. The C and C++ examples, `c-counter.count` and `cpp-counter.count`, count the
+progress reports and print the count when the solve ends. The LP runs solve the two-row model on
+the [dual pricer](/plugins/kinds/dual-pricer/#example) page; the MILP run solves the knapsack on
+the [brancher](/plugins/kinds/brancher/#example) page.
+
+<Tabs syncKey="plugin-language">
+<TabItem label="Rust">
+<Code code={rust} lang="rust" title="crates/einheit-example-plugin/src/observer.rs" />
+<Code lang="console" code={`$ einheit lp two-rows.mps \\
+    --set plugins.path=target/debug/libeinheit_example_plugin.so \\
+    --set observers.use=einheit-example-plugin.log
+${rustOut}`} />
+<Code lang="console" code={`$ einheit mip knapsack.lp --racers 1 --set mip.preview_notice=false \\
+    --set plugins.path=target/debug/libeinheit_example_plugin.so \\
+    --set observers.use=einheit-example-plugin.log
+${rustMipOut}`} />
+</TabItem>
+<TabItem label="C">
+<Code code={c} lang="c" title="crates/einheit-plugin-abi/examples/c-counter/counter.c" />
+<Code lang="console" code={`$ einheit lp two-rows.mps \\
+    --set plugins.path=build/examples/c-counter/c-counter.so \\
+    --set observers.use=c-counter.count
+${cOut}`} />
+</TabItem>
+<TabItem label="C++">
+<Code code={cpp} lang="cpp" title="crates/einheit-plugin-abi/examples/cpp-counter/counter.cpp" />
+<Code lang="console" code={`$ einheit lp two-rows.mps \\
+    --set plugins.path=build/examples/cpp-counter/cpp-counter.so \\
+    --set observers.use=cpp-counter.count
+${cppOut}`} />
+</TabItem>
+</Tabs>
+
+The observer's lines go to standard error, the result to standard output; the transcripts show
+both.

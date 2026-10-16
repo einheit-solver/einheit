@@ -31,10 +31,10 @@
 mod common;
 
 use common::{find_in_cache, fixture};
-use einheit_lp::model::Lp;
-use einheit_lp::mps::parse_mps;
 use einheit_lp::simplex::{ChuzrSweep, EdgeWeightMode, Options, PresolveMode, solve};
 use einheit_lp::solution::{Solution, Status};
+use einheit_model::Lp;
+use einheit_model::mps::parse_mps;
 
 const FIXTURES: &[&str] = &[
     "afiro.mps",
@@ -90,14 +90,14 @@ fn load(name: &str) -> Lp {
 }
 
 /// **MCL-1.** Promoted 2026-09-13: the list is the DEFAULT, and the maintained sweep is what
-/// now needs a flag. The sweep is still reachable (`dual_simplex.row_choice.cutoff_list = false`) and is still what the
+/// now needs a flag. The sweep is still reachable (`lp.simplex.method.dual.row_choice.cutoff_list = false`) and is still what the
 /// list is measured against, so this case keeps both halves — it just swapped which is default.
 #[test]
 fn the_list_is_on_by_default_and_the_sweep_never_scans_it() {
     assert!(
         Options::default().chuzr_cutoff_list,
         "the dual leaving-row choice reads the merit-cutoff list by default (Tempo 0.9586, \
-         ADR 0094 (the dual leaving-row choice reads a merit-cutoff list)); `--set dual_simplex.row_choice.cutoff_list=false` is the off switch"
+         ADR 0094 (the dual leaving-row choice reads a merit-cutoff list)); `--set lp.simplex.method.dual.row_choice.cutoff_list=false` is the off switch"
     );
     let sol = solve_arm(&load("25fv47.mps"), false);
     assert_eq!(sol.status, Status::Optimal);

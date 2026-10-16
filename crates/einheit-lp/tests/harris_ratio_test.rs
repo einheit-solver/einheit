@@ -11,11 +11,11 @@ mod common;
 
 use common::{OPT_TOL, assert_close, assert_feasible_and_consistent};
 use einheit_lp::basis::SparseLu;
-use einheit_lp::model::{Lp, Sense};
 use einheit_lp::pricing::Devex;
 use einheit_lp::ratio_test::{Harris, Standard};
 use einheit_lp::simplex::{Options, solve_with_ratio_test};
 use einheit_lp::solution::{Solution, Status};
+use einheit_model::{Lp, Sense};
 
 const INF: f64 = f64::INFINITY;
 const NEG_INF: f64 = f64::NEG_INFINITY;

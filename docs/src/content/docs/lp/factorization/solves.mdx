@@ -10,7 +10,7 @@ import B from '../../../../components/B.astro';
 Each iteration solves with the factors twice: FTRAN for the entering column, BTRAN for the pricing
 row. These settings decide how those solves are routed and what is checked along the way.
 
-## `ftran_col_routing` <B k="carry">true</B> · `solves.ftran_col_routing = false` <B k="path">path change</B>
+## `ftran_col_routing` <B k="carry">true</B> · `lp.simplex.solves.ftran_col_routing = false` <B k="path">path change</B>
 
 Solve the entering column seeded **sparse** straight from its `(row, value)` pairs and route
 hyper-sparse vs dense on that class's *own* result-density estimate, rather than sweeping dense
@@ -19,7 +19,7 @@ every time. The estimator is never shared across solve classes.
 The reachability solve reorders the triangular arithmetic, so this is a path change.
 `stats.col_ftran_sparse_routes` counts how often the sparse route was taken.
 
-## `drift_check_alpha` <B k="carry">true</B> · `solves.drift_check_alpha = false` <B k="path">path change</B>
+## `drift_check_alpha` <B k="carry">true</B> · `lp.simplex.solves.drift_check_alpha = false` <B k="path">path change</B>
 
 Which per-pivot **drift signal** the dual loop uses:
 
@@ -31,14 +31,14 @@ Which per-pivot **drift signal** the dual loop uses:
 Dual-only. The primal loops FTRAN before the leaving row exists, so they keep the residual sweep
 either way. Recovery on a fired signal is the same rebuild in both cases.
 
-## BTRAN cost model <B k="off">off</B> · `solves.btran_cost_model` <B k="path">path change</B>
+## BTRAN cost model <B k="off">off</B> · `lp.simplex.solves.btran_cost_model` <B k="path">path change</B>
 
 Route each hyper-sparse BTRAN sparse-vs-dense by a per-call cost estimate instead of the fixed
 density threshold. Re-routing changes how `‖ρ‖²` is summed, which feeds the DSE accept/reject
 decision, which changes the pivot order — hence the path-change classification. It only bites under
-`dual_simplex.pricing = "steepest"`, where the validation-BTRAN traffic is heavy enough to matter.
+`lp.simplex.method.dual.pricing.use = "steepest"`, where the validation-BTRAN traffic is heavy enough to matter.
 
-## `chuzr_set` <B k="off">false</B> · `dual_simplex.slipstream.candidate_set` <B k="identical">byte-identical</B>
+## `chuzr_set` <B k="off">false</B> · `lp.simplex.method.dual.slipstream.candidate_set` <B k="identical">byte-identical</B>
 
 Scan a maintained candidate set of possibly-infeasible rows — membership fed by every `x_B` write's
 support, superset semantics, ascending scan with in-place compaction — instead of sweeping all `m`
@@ -48,22 +48,22 @@ Byte-identical to the sweep: same predicate, same floats, same ascending order a
 same strict-`>` argmax. The only question is whether `O(touched)` maintenance beats the
 `O(m − |set|)` scan saving. `stats.chuzr_set_scans` is the non-vacuity counter.
 
-## Batched DSE recompute <B k="carry">on</B> · `dual_simplex.steepest_edge.recompute_batched = false` <B k="path">path change</B>
+## Batched DSE recompute <B k="carry">on</B> · `lp.simplex.method.dual.pricing.steepest.recompute_batched = false` <B k="path">path change</B>
 
 Compute the whole edge-weight vector through a blocked `B⁻ᵀ` row-norms kernel (one factor stream per
 tile) instead of `m` separate per-row BTRANs. Both the library (`SparseLu`) and the CLI default this
 **on** — the flip shipped to both sides together, so an embedded solve and an `einheit lp` solve run
-the same kernel. `dual_simplex.steepest_edge.recompute_batched = false` (or `basis.set_dse_recompute_batched(false)`) restores
+the same kernel. `lp.simplex.method.dual.pricing.steepest.recompute_batched = false` (or `basis.set_dse_recompute_batched(false)`) restores
 the per-row recompute.
 
-## Instance-adaptive DSE recompute <B k="off">off</B> · `adaptive.dse_batch` <B k="path">path change</B>
+## Instance-adaptive DSE recompute <B k="off">off</B> · `lp.simplex.adaptive.dse_batch` <B k="path">path change</B>
 
 Choose the batched kernel or the per-row recompute **per instance**, from the solve-time model dimensions
 (rows, cols, nonzeros, density), using a decision tree fitted offline on a synthetic corpus and
 compiled in as generated Rust (zero dependencies, a handful of comparisons once per solve). Off by
 default; when armed, the decision surfaces as `stats.adaptive.dse_batch` (`1` = batched, `0` =
 per-row). Outside the training corpus's covered density range the route ships the static default
-rather than extrapolate. Only meaningful under `dual_simplex.pricing = "steepest"`, like the knob it decides.
+rather than extrapolate. Only meaningful under `lp.simplex.method.dual.pricing.use = "steepest"`, like the knob it decides.
 
 See [Adaptive routes](/lp/adaptive/). The precedence,
 strongest first:
@@ -79,7 +79,7 @@ takes the compiled default `adaptive::instance::DSE_BATCH_DEFAULT`; `Some(_)` pi
 with `Options::adaptive_dse_batch_enabled()` rather than reading the field, so the table above holds
 at every call site.
 
-## DSE batch tile <B k="carry">32</B> · `dual_simplex.steepest_edge.batch_tile = N`
+## DSE batch tile <B k="carry">32</B> · `lp.simplex.method.dual.pricing.steepest.batch_tile = N`
 
 Unit-RHS lanes per blocked pass, dispatched to a const-generic kernel over {4, 8, 16, 32, 64}. Any
 other value falls back to the compiled default. Pure performance — the answer is tile-width-invariant.

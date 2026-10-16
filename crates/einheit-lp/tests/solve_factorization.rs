@@ -31,10 +31,10 @@ mod common;
 
 use common::{OPT_TOL, assert_close, assert_close_rel, assert_feasible_and_consistent, fixture};
 use einheit_lp::basis::{DenseInverse, SparseLu};
-use einheit_lp::model::{Lp, Sense};
-use einheit_lp::mps::parse_mps;
-use einheit_lp::simplex::{Options, solve, solve_with};
+use einheit_lp::simplex::{Options, solve, solve_with_basis};
 use einheit_lp::solution::Status;
+use einheit_model::mps::parse_mps;
+use einheit_model::{Lp, Sense};
 
 const INF: f64 = f64::INFINITY;
 
@@ -354,7 +354,7 @@ fn hard_greenbea_known_optimum() {
 /// and refactorizes periodically; the dense inverse resyncs on the driver's own
 /// cadence. If the bounded-eta + refactorize path ever drifts, the two
 /// factorizations stop agreeing on a long solve. Solving the *same* hard instance
-/// with [`SparseLu`] and with [`DenseInverse`] via [`solve_with`] and requiring
+/// with [`SparseLu`] and with [`DenseInverse`] via [`solve_with_basis`] and requiring
 /// the **same optimum** is the behavioral guard — neither is allowed to be the
 /// wrong one. `#[ignore]` (slow): run with `--run-ignored all`.
 #[test]
@@ -363,8 +363,8 @@ fn hard_25fv47_sparse_lu_agrees_with_dense_inverse() {
     let lp = parse_mps(&fixture("25fv47.mps")).expect("25fv47.mps must parse");
 
     let m = lp.num_rows();
-    let sparse = solve_with(&lp, &Options::default(), SparseLu::new(m));
-    let dense = solve_with(&lp, &Options::default(), DenseInverse::neg_identity(m));
+    let sparse = solve_with_basis(&lp, &Options::default(), SparseLu::new(m));
+    let dense = solve_with_basis(&lp, &Options::default(), DenseInverse::neg_identity(m));
 
     assert_eq!(sparse.status, Status::Optimal, "25fv47 via sparse LU");
     assert_eq!(dense.status, Status::Optimal, "25fv47 via dense inverse");
@@ -487,7 +487,7 @@ fn eta_budget_does_not_change_the_optimum() {
     assert_eq!(reference.status, Status::Optimal, "reference solve");
 
     for &k in &[1usize, 2, 5, 50, 200, 1000] {
-        let sol = solve_with(&lp, &Options::default(), SparseLu::with_eta_budget(m, k));
+        let sol = solve_with_basis(&lp, &Options::default(), SparseLu::with_eta_budget(m, k));
         assert_eq!(
             sol.status,
             Status::Optimal,
@@ -547,7 +547,7 @@ fn greenbea_stays_optimal_across_eta_budgets_past_the_old_cliff() {
     // reported Unbounded before the residual trigger), and 100_000 (count cap
     // effectively off — the residual trigger alone must hold). All must stay Optimal.
     for &k in &[50usize, 150, 500, 100_000] {
-        let sol = solve_with(&lp, &Options::default(), SparseLu::with_eta_budget(m, k));
+        let sol = solve_with_basis(&lp, &Options::default(), SparseLu::with_eta_budget(m, k));
         assert_ne!(
             sol.status,
             Status::Unbounded,
@@ -581,7 +581,7 @@ fn greenbea_stays_optimal_across_eta_budgets_past_the_old_cliff() {
             // budget is approached. Re-solve with the clock disarmed so the residual trigger really
             // is the sole drift control — the condition this gate's docstring claims — and only
             // then assert it fired.
-            let isolated = solve_with(
+            let isolated = solve_with_basis(
                 &lp,
                 &Options::default(),
                 SparseLu::with_eta_budget(m, k).refactor_clock_off(),

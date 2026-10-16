@@ -27,7 +27,8 @@ use std::hint::black_box;
 use std::time::Instant;
 
 use einheit_lp::basis::{Basis, BasisColumns};
-use einheit_lp::{Devex, Lp, SparseLu, SparseVec, mps, simplex};
+use einheit_lp::{Devex, Lp, SparseLu, SparseVec, simplex};
+use einheit_model::mps;
 
 /// A [`BasisColumns`] over the raw `[A | −I]` column store and a chosen basic-variable list.
 struct ColStore {

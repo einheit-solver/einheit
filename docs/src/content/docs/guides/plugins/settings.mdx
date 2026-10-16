@@ -1,0 +1,121 @@
+---
+title: Give your plugin settings
+description: Let each run configure a plugin item — declare a setting with a type, a default and a help text, read it when the item is created, and set it from the command line, a settings file, Python or a Rust program.
+---
+
+import { Code } from '@astrojs/starlight/components';
+import controller from '../../../../../../crates/einheit-example-plugin/src/controller.rs?raw';
+import rustOut from '../../plugins/_output/controller.rust.txt?raw';
+
+A plugin item can declare **settings**: values a run chooses, such as a budget, a tolerance or a
+file path. einheit checks every value a run sets against the declaration before it reads the
+model, so a typo or a wrong type stops the run with an error instead of being ignored.
+
+This guide uses the controller `pivot-budget` from the example plugin `einheit-example-plugin`. Its
+setting `max_pivots` is the pivot count after which it stops a solve.
+
+## Step 1: Declare the setting
+
+Declare a setting right after the item it belongs to, with its key, its default and a one-sentence
+help text:
+
+```rust
+Plugin::new("einheit-example-plugin", env!("CARGO_PKG_VERSION"))
+    .controller("pivot-budget", |config| Ok(PivotBudget::new(config)))
+    .setting(Setting::int(
+        "max_pivots",
+        10_000,
+        "The pivot count after which `pivot-budget` stops a solve.",
+    ))
+```
+
+| Type | Rust | C | C++ |
+| --- | --- | --- | --- |
+| Boolean | `Setting::bool` | `EH_VALUE_BOOL` | `Setting::boolean` |
+| Integer | `Setting::int` | `EH_VALUE_INT` | `Setting::integer` |
+| Floating-point number | `Setting::float` | `EH_VALUE_FLOAT` | `Setting::number` |
+| String | `Setting::string` | `EH_VALUE_STR` | `Setting::string` |
+| One of a list of strings | `Setting::choice` | `EH_VALUE_CHOICE` | `Setting::choice` |
+
+Keys use lower-case ASCII letters, digits, `-` and `_`, and start with a letter. A C plugin lists
+its settings as `EhSettingSpec` values on the item; see [Plugin settings](/plugins/settings/#declare-a-setting).
+
+## Step 2: Read it when the item is created
+
+The function that creates the item receives its settings as a `Config`, with every declared
+setting present: at its default, unless the run set it. Read the value once, when the item is
+created, and keep it:
+
+<Code code={controller} lang="rust" title="crates/einheit-example-plugin/src/controller.rs" />
+
+`config.int("max_pivots")` returns an `Option<i64>`; `bool`, `float` and `str` read the other
+types. einheit creates an observer or a controller once per run, a backend and each MILP item once
+per solve, so the value cannot change while the item runs.
+
+## Step 3: Set it on the command line
+
+A setting sits under the slot its item fills and its qualified name,
+`<slot>.<plugin>.<item>.<key>`. For a controller, the slot is `controllers`:
+
+<Code lang="console" code={`$ einheit lp two-rows.mps \\
+    --set plugins.path=target/release/libeinheit_example_plugin.so \\
+    --set controllers.use=einheit-example-plugin.pivot-budget \\
+    --set controllers.einheit-example-plugin.pivot-budget.max_pivots=1
+${rustOut}`} />
+
+| Item kind | Its settings sit under |
+| --- | --- |
+| LP backend | `lp.<plugin>.<item>` |
+| Dual pricer | `lp.simplex.method.dual.pricing.<plugin>.<item>` |
+| Observer | `observers.<plugin>.<item>` |
+| Controller | `controllers.<plugin>.<item>` |
+| Brancher | `mip.branching.<plugin>.<item>` |
+| Primal heuristic | `mip.heuristics.<plugin>.<item>` |
+| Cut separator | `mip.cuts.separators.<plugin>.<item>` |
+| Lazy-constraint check | `mip.lazy.<plugin>.<item>` |
+
+`einheit config` prints the settings of every loaded item, with their help and defaults.
+
+## Step 4: Set it anywhere else
+
+In a **settings file**, quote the qualified name, because it contains a dot:
+
+```toml
+[controllers]
+use = ["einheit-example-plugin.pivot-budget"]
+
+[controllers."einheit-example-plugin.pivot-budget"]
+max_pivots = 500
+```
+
+From **Python**, `plugin_settings` sets an item's settings for one call:
+
+```python
+sol = einheit.solve(
+    lp,
+    controllers=["einheit-example-plugin.pivot-budget"],
+    plugin_settings={"einheit-example-plugin.pivot-budget": {"max_pivots": 500}},
+)
+```
+
+From a **Rust program**, `Registry::configure_text` sets an item's settings for the items the
+registry creates afterwards:
+
+```rust
+registry.configure_text("einheit-example-plugin.pivot-budget", [("max_pivots", "500")])?;
+```
+
+## Common errors
+
+Each of these stops the run before the model is read, and the message names the key.
+
+| Error | Cause |
+| --- | --- |
+| `` `my-plugin.fast` has no setting `width`; it has: depth, mode `` | The key is not declared. The message lists the declared keys. |
+| `` `lp.my-plugin.fast.depth` sets a setting of `my-plugin.fast`, which this run does not select in `lp.use` `` | The run sets a setting of an item it does not select. Select the item, or drop the setting. |
+| A value of the wrong type | The value does not parse as the declared type, such as `max_pivots=many`. |
+
+## Related pages
+
+- [Plugin settings](/plugins/settings/): the reference, with the C and C++ declarations.
+- [Writing a plugin in Rust](/plugins/writing/).

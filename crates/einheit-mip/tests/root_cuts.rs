@@ -19,12 +19,13 @@
 //! Each arm asserts its own non-vacuity (cuts really were produced, bounds really did move), so a
 //! separator that silently rejects everything cannot pass by testing nothing.
 
-use einheit_lp::{Driver, Lp, LpBuilder, Options, PresolveMode, Sense, Status, VarType, solve};
+use einheit_lp::{Driver, Lp, Options, PresolveMode, Sense, Status, VarType, solve};
+use einheit_mip as mip;
 use einheit_mip::cuts::gmi::{gmi_cut, integral_rows};
 use einheit_mip::cuts::{
     BaseRow, Derivation, LoopStop, MirParams, RootCutParams, RowView, root_cut_loop,
 };
-use einheit_mip::{MipOptions, MipStatus, Pseudocost, solve_mip, solve_mip_with};
+use einheit_model::LpBuilder;
 use num_rational::BigRational;
 use num_traits::Zero;
 
@@ -303,7 +304,7 @@ fn even_knapsack() -> Lp {
     lp
 }
 
-/// `MipOptions::cmir_f0_max` reaches the root loop. `max x` over integer `x ∈ [0, 5]` with
+/// `mip::Options::cmir_f0_max` reaches the root loop. `max x` over integer `x ∈ [0, 5]` with
 /// `x ≤ 3.995`: the root sits at 3.995, so every MIR base row on it has `f0 = 0.995`. At the
 /// shipped limit of 0.99 neither c-MIR nor GMI derives a cut and the root stays at 3.995; with the
 /// limit at 0.999 the c-MIR round-down `x ≤ 3` closes it.
@@ -315,7 +316,7 @@ fn the_cmir_f0_limit_reaches_the_root_loop() {
     b.add_constraint("r", &[(x, 1.0)], f64::NEG_INFINITY, 3.995);
     let mut lp = b.build().unwrap();
     lp.col_type = vec![VarType::Integer];
-    let opts = |cmir_f0_max: f64| MipOptions {
+    let opts = |cmir_f0_max: f64| mip::Options {
         racers: 1,
         root_cuts: true,
         cmir_f0_max,
@@ -324,12 +325,18 @@ fn the_cmir_f0_limit_reaches_the_root_loop() {
         propagation: false,
         presolve: false,
         probing_race: false,
-        ..MipOptions::default()
+        ..mip::Options::default()
     };
-    let shipped = solve_mip(&lp, &opts(0.99));
-    let raised = solve_mip(&lp, &opts(0.999));
+    let shipped = mip::solve(
+        &lp,
+        &opts(0.99).with_brancher(mip::BranchingRule::most_fractional()),
+    );
+    let raised = mip::solve(
+        &lp,
+        &opts(0.999).with_brancher(mip::BranchingRule::most_fractional()),
+    );
     for sol in [&shipped, &raised] {
-        assert_eq!(sol.status, MipStatus::Optimal);
+        assert_eq!(sol.status, mip::Status::Optimal);
         assert!((sol.objective - 3.0).abs() < 1e-9);
         assert!(
             (sol.root_lp_bound - 3.995).abs() < 1e-9,
@@ -352,28 +359,30 @@ fn the_cmir_f0_limit_reaches_the_root_loop() {
 #[test]
 fn cmir_closes_the_even_knapsack_at_the_root() {
     let lp = even_knapsack();
-    let off = solve_mip(
+    let off = mip::solve(
         &lp,
-        &MipOptions {
+        &mip::Options {
             racers: 1,
             // Presolve off: it tightens the knapsack's coefficients itself, and the test reads
             // what the cut loop does to the original row.
             presolve: false,
             root_cuts: false,
-            ..MipOptions::default()
-        },
+            ..mip::Options::default()
+        }
+        .with_brancher(mip::BranchingRule::most_fractional()),
     );
-    let on = solve_mip(
+    let on = mip::solve(
         &lp,
-        &MipOptions {
+        &mip::Options {
             racers: 1,
             root_cuts: true,
             presolve: false,
-            ..MipOptions::default()
-        },
+            ..mip::Options::default()
+        }
+        .with_brancher(mip::BranchingRule::most_fractional()),
     );
-    assert_eq!(off.status, MipStatus::Optimal);
-    assert_eq!(on.status, MipStatus::Optimal);
+    assert_eq!(off.status, mip::Status::Optimal);
+    assert_eq!(on.status, mip::Status::Optimal);
     assert!((off.objective - 1.0).abs() < 1e-9 && (on.objective - 1.0).abs() < 1e-9);
     assert!(
         (on.root_lp_bound - 1.5).abs() < 1e-9,
@@ -495,33 +504,37 @@ fn root_cuts_prove_the_same_optimum_at_one_and_four_racers() {
     let mut rng = Lcg(0x5a3e);
     models.extend((0..12).map(|k| random_mip(&mut rng, 4 + k % 3, k % 2)));
     for (k, lp) in models.iter().enumerate() {
-        let base = solve_mip_with(
+        let base = mip::solve(
             lp,
-            &MipOptions {
+            &mip::Options {
                 racers: 1,
-                ..MipOptions::default()
-            },
-            Pseudocost::default(),
+                ..mip::Options::default()
+            }
+            .with_brancher(
+                mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap(),
+            ),
         );
-        if base.status != MipStatus::Optimal {
-            assert_eq!(base.status, MipStatus::Infeasible, "model {k}");
+        if base.status != mip::Status::Optimal {
+            assert_eq!(base.status, mip::Status::Infeasible, "model {k}");
         }
         for (racers, repeats) in [(1, 1), (4, 3)] {
             for run in 0..repeats {
-                let on = solve_mip_with(
+                let on = mip::solve(
                     lp,
-                    &MipOptions {
+                    &mip::Options {
                         racers,
                         root_cuts: true,
-                        ..MipOptions::default()
-                    },
-                    Pseudocost::default(),
+                        ..mip::Options::default()
+                    }
+                    .with_brancher(
+                        mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap(),
+                    ),
                 );
                 assert_eq!(
                     on.status, base.status,
                     "model {k}, {racers} racers, run {run}"
                 );
-                if base.status != MipStatus::Optimal {
+                if base.status != mip::Status::Optimal {
                     continue;
                 }
                 assert!(

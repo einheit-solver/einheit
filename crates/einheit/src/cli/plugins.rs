@@ -1,14 +1,16 @@
-//! The plugin selection a run makes: which backend solves it, which observers and controllers
-//! watch it, and each plugin's settings — all checked against the registry before the model is
-//! read.
+//! The plugin selection a run makes: which plugin libraries it loads, which backend solves it,
+//! which observers and controllers watch it, and each plugin's settings — all checked against the
+//! registry before the model is read.
 
-use einheit_lp::simplex::{Callbacks, SeatFns, SeatKind};
+use std::path::PathBuf;
+
+use einheit_lp::simplex::Callbacks;
 use einheit_plugin::Registry;
 
 use super::flags::Settings;
 
 /// The backend einheit uses when a run names none.
-pub(crate) const BUILTIN_BACKEND: &str = "einheit.simplex";
+pub(crate) const BUILTIN_BACKEND: &str = "simplex";
 
 /// What a run selected from the registry.
 pub(crate) struct Selection {
@@ -16,38 +18,8 @@ pub(crate) struct Selection {
     pub(crate) backend: String,
     /// The observers and controllers `observers.enabled` and `controllers.enabled` named.
     pub(crate) callbacks: Callbacks,
-    /// `lp.seat`: the seat's qualified name and the functions that run it.
-    pub(crate) seat: Option<(String, SeatFns)>,
-}
-
-/// The settings that choose what a seat replaces: with that seat taken by a plugin type they
-/// would be ignored, so the run is refused instead. A key ending in `.` covers its whole table.
-fn seat_conflicts(kind: SeatKind) -> &'static [&'static str] {
-    match kind {
-        SeatKind::DualPricer => &["dual_simplex.pricing"],
-        SeatKind::DualRatioTest => &[
-            "dual_simplex.ratio_test.bound_flip",
-            "dual_simplex.ratio_test.movability_screen",
-        ],
-        SeatKind::DualPhase1 => &["dual_simplex.phase1.method"],
-        SeatKind::Pricing => &["primal_simplex.pricer"],
-        SeatKind::Basis => &["factorization."],
-        SeatKind::Presolver => &["presolve."],
-        _ => &[],
-    }
-}
-
-/// Whether `key` is one of `conflicts`. `presolve.mode` stays: it says whether the presolver
-/// runs, not which one.
-fn conflicts_with(conflicts: &[&str], key: &str) -> bool {
-    key != "presolve.mode"
-        && conflicts.iter().any(|c| {
-            if c.ends_with('.') {
-                key.starts_with(c)
-            } else {
-                key == *c
-            }
-        })
+    /// The plugin dual pricer `lp.simplex.method.dual.pricing.use` named, if it named one.
+    pub(crate) dual_pricer: Option<einheit_lp::DualPricerFactory>,
 }
 
 impl Selection {
@@ -58,13 +30,75 @@ impl Selection {
     }
 }
 
-/// Whether the backend reading `reads` reads the einheit setting `key`.
-fn reads_key(reads: &[&str], key: &str) -> bool {
+/// Load the plugin libraries `EINHEIT_PLUGIN_PATH` lists, in order. Refused with the path named
+/// when one cannot be loaded or is not a plugin.
+pub(crate) fn load_env(registry: &mut Registry) -> Result<(), String> {
+    load_paths(registry, &einheit_plugin::plugin_path_var())
+}
+
+/// Load the plugin libraries `plugins.path` lists, in order.
+pub(crate) fn load_settings(registry: &mut Registry, s: &Settings) -> Result<(), String> {
+    let paths: Vec<PathBuf> = s.plugin_paths.iter().map(PathBuf::from).collect();
+    load_paths(registry, &paths)
+}
+
+fn load_paths(registry: &mut Registry, paths: &[PathBuf]) -> Result<(), String> {
+    for path in paths {
+        for library in einheit_plugin::libraries(path) {
+            registry.load(&library).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// Offer the plugins installed in the user plugin folder, unless `plugins.discover` is off,
+/// leaving out those `plugins.disable` names. Call after the libraries named by path are loaded,
+/// so a path wins over the folder.
+pub(crate) fn offer_installed(registry: &mut Registry, s: &Settings) {
+    if !s.plugin_discover {
+        return;
+    }
+    if let Some(dir) = einheit_plugin::discover::plugin_dir() {
+        registry.offer_folder(&dir);
+    }
+    registry.withdraw(&s.plugin_disable);
+}
+
+/// Load the installed plugins `names` select, then check the project file's plugin list.
+/// Warnings about installed plugins that were left out go to standard error, prefixed `prefix`.
+pub(crate) fn load_selected<'n>(
+    registry: &mut Registry,
+    names: impl IntoIterator<Item = &'n str>,
+    project: Option<&einheit_plugin::discover::Project>,
+    prefix: &str,
+) -> Result<(), String> {
+    let loaded = registry.load_for(names).map_err(|e| e.to_string());
+    let checked = loaded.and_then(|()| project.map_or(Ok(()), |p| registry.check_required(p)));
+    for warning in registry.take_warnings() {
+        eprintln!("{prefix}: warning: {warning}");
+    }
+    checked
+}
+
+/// Load every installed plugin, for a listing. Warnings go to standard error.
+pub(crate) fn load_all(registry: &mut Registry, prefix: &str) {
+    registry.load_offered();
+    for warning in registry.take_warnings() {
+        eprintln!("{prefix}: warning: {warning}");
+    }
+}
+
+/// Whether the backend reading `reads` reads the einheit setting `key`. A backend names the
+/// built-in simplex's tables as they sit under `lp.simplex` (`presolve`, `method.dual`), or `*`.
+fn reads_key(reads: &[String], key: &str) -> bool {
+    let key = key
+        .strip_prefix(super::config::BUILTIN_PREFIX)
+        .unwrap_or(key);
     reads.iter().any(|table| {
-        *table == "*"
-            || key == *table
+        table == "*"
+            || key == table
             || key
-                .strip_prefix(*table)
+                .strip_prefix(table.as_str())
                 .is_some_and(|rest| rest.starts_with('.'))
     })
 }
@@ -72,30 +106,81 @@ fn reads_key(reads: &[&str], key: &str) -> bool {
 /// Configure every plugin the settings name and resolve the selection. Refused with a message
 /// naming the key when a plugin, a setting, a part or a combination is not valid.
 pub(crate) fn select(registry: &mut Registry, s: &Settings) -> Result<Selection, String> {
-    // Each plugin's values, grouped, in the order given (a later value for a key wins).
-    let mut plugins: Vec<&str> = Vec::new();
-    for (plugin, _, _) in &s.plugin_values {
-        if !plugins.contains(&plugin.as_str()) {
-            plugins.push(plugin);
+    use einheit_plugin::Kind;
+    let names = s
+        .backend
+        .iter()
+        .chain(&s.observers)
+        .chain(&s.controllers)
+        .chain(&s.dual_pricer)
+        .map(String::as_str);
+    load_selected(registry, names, s.project.as_ref(), "einheit lp")?;
+    // The items each slot selects, by qualified name: a setting may only be given for one of them.
+    let backend_named = s.backend.as_deref().unwrap_or(BUILTIN_BACKEND);
+    let backend_item = registry
+        .resolve(Kind::Backend, backend_named)
+        .map_err(|e| format!("`lp.use`: {e}"))?;
+    let resolve_all = |kind: Kind, names: &[String], key: &str| -> Result<Vec<String>, String> {
+        names
+            .iter()
+            .map(|n| {
+                registry
+                    .resolve(kind, n)
+                    .map_err(|e| format!("`{key}`: {e}"))
+            })
+            .collect()
+    };
+    let observer_items = resolve_all(Kind::Observer, &s.observers, "observers.use")?;
+    let controller_items = resolve_all(Kind::Controller, &s.controllers, "controllers.use")?;
+    let pricer_key = format!("{}.use", super::config::PRICER_SLOT);
+    let pricer_item = s
+        .dual_pricer
+        .as_deref()
+        .map(|n| {
+            registry
+                .resolve(Kind::DualPricer, n)
+                .map_err(|e| format!("`{pricer_key}`: {e}"))
+        })
+        .transpose()?;
+
+    // Each item's values, grouped, in the order given (a later value for a key wins).
+    let mut items: Vec<(&str, &str)> = Vec::new();
+    for v in &s.plugin_values {
+        let selected = match v.slot.as_str() {
+            "lp" => backend_item == v.item,
+            "observers" => observer_items.contains(&v.item),
+            "controllers" => controller_items.contains(&v.item),
+            _ => pricer_item.as_deref() == Some(v.item.as_str()),
+        };
+        if !selected {
+            return Err(format!(
+                "`{slot}.{item}.{key}` sets a setting of `{item}`, which this run does not \
+                 select in `{slot}.use`",
+                slot = v.slot,
+                item = v.item,
+                key = v.key
+            ));
+        }
+        if !items.contains(&(v.slot.as_str(), v.item.as_str())) {
+            items.push((&v.slot, &v.item));
         }
     }
-    for plugin in plugins {
+    for (slot, item) in items {
         let values = s
             .plugin_values
             .iter()
-            .filter(|(p, _, _)| p == plugin)
-            .map(|(_, k, v)| (k.as_str(), v.as_str()));
-        registry.configure_text(plugin, values)?;
+            .filter(|v| v.slot == slot && v.item == item)
+            .map(|v| (v.key.as_str(), v.text.as_str()));
+        registry
+            .configure_text(item, values)
+            .map_err(|why| format!("`{slot}.{item}`: {why}"))?;
     }
 
-    let asked = s.backend.as_deref().unwrap_or(BUILTIN_BACKEND);
-    let backend = registry
-        .resolve_backend(asked)
-        .map_err(|e| format!("`lp.backend`: {e}"))?;
+    let backend = backend_item;
     let reads = registry
         .backend_reads(&backend)
-        .map_err(|e| format!("`lp.backend`: {e}"))?;
-    if let Some(key) = s.keys_set.iter().find(|k| !reads_key(reads, k)) {
+        .map_err(|e| format!("`lp.use`: {e}"))?;
+    if let Some(key) = s.keys_set.iter().find(|k| !reads_key(&reads, k)) {
         return Err(format!(
             "`{key}` is a setting of the built-in simplex, and the selected backend \
              `{backend}` does not read it; remove it or select `{BUILTIN_BACKEND}`"
@@ -116,43 +201,22 @@ pub(crate) fn select(registry: &mut Registry, s: &Settings) -> Result<Selection,
         }
     }
 
-    let seat = match &s.seat {
-        None => None,
-        Some(name) => {
-            if backend != BUILTIN_BACKEND {
-                return Err(format!(
-                    "`lp.seat` replaces a seat of the built-in simplex; the selected backend is \
-                     `{backend}`"
-                ));
-            }
-            if s.dive.is_some() {
-                return Err(
-                    "`--dive` runs the built-in simplex's warm re-solves, which take \
-                            no plugin seat; remove `lp.seat`"
-                        .to_string(),
-                );
-            }
-            let (qualified, fns) = registry.seat(name).map_err(|e| format!("`lp.seat`: {e}"))?;
-            let conflicts = seat_conflicts(fns.kind);
-            if let Some(key) = s.keys_set.iter().find(|k| conflicts_with(conflicts, k)) {
-                return Err(format!(
-                    "`{key}` chooses the {} that `lp.seat = \"{qualified}\"` replaces; remove one",
-                    fns.kind.name().replace('_', " ")
-                ));
-            }
-            Some((qualified, fns))
-        }
-    };
-
     let observers: Vec<&str> = s.observers.iter().map(String::as_str).collect();
     let controllers: Vec<&str> = s.controllers.iter().map(String::as_str).collect();
     let callbacks = registry
         .callbacks(&observers, &controllers)
-        .map_err(|e| format!("`observers.enabled` / `controllers.enabled`: {e}"))?;
+        .map_err(|e| format!("`observers.use` / `controllers.use`: {e}"))?;
+    let dual_pricer = pricer_item
+        .map(|item| {
+            registry
+                .dual_pricer(&item, &std::collections::BTreeMap::new())
+                .map_err(|e| format!("`{pricer_key}`: {e}"))
+        })
+        .transpose()?;
     Ok(Selection {
         backend,
         callbacks,
-        seat,
+        dual_pricer,
     })
 }
 
@@ -161,60 +225,78 @@ mod tests {
     use super::{BUILTIN_BACKEND, reads_key, select};
     use crate::cli::config;
     use crate::cli::flags::Settings;
-    use einheit_lp::{Lp, Progress, Solution};
-    use einheit_plugin::{
-        LpBackend, Plugin, PluginConfig, Registrar, Registry, SettingKind, SettingSpec, SolveCtx,
-        Value,
+    use einheit_lp::{Options, Sense, Status};
+    use einheit_model::LpBuilder;
+    use einheit_plugin::Registry;
+    use einheit_plugin::sdk::{
+        Config, DualPricer, Error, LpBackend, LpView, Observer, Plugin, Setting, SolutionOut,
+        SolveCtx, Status as SdkStatus, StopReason, Value,
     };
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
 
-    /// A backend that solves with the built-in simplex and records the settings it was built with.
+    /// The settings the `fast` backend was last created with.
+    static SEEN: Mutex<Option<Config>> = Mutex::new(None);
+
+    /// A backend that reports the model infeasible without looking at it.
     struct Fast;
 
     impl LpBackend for Fast {
-        fn solve(&mut self, lp: &Lp, ctx: &SolveCtx<'_>) -> Solution {
-            einheit_lp::solve(lp, ctx.options)
+        fn solve(
+            &mut self,
+            _lp: &LpView<'_>,
+            _ctx: &SolveCtx<'_>,
+            out: &mut SolutionOut<'_>,
+        ) -> Result<(), Error> {
+            out.set_status(SdkStatus::Infeasible, StopReason::Concluded);
+            Ok(())
         }
     }
 
-    struct Test(Arc<Mutex<Option<PluginConfig>>>);
+    struct Quiet;
+    impl Observer for Quiet {}
 
-    impl Plugin for Test {
-        fn name(&self) -> &'static str {
-            "test"
+    /// The settings the `lowest` pricer was last created with.
+    static PRICER_SEEN: Mutex<Option<Config>> = Mutex::new(None);
+
+    /// A dual pricer that takes the lowest row that may leave.
+    struct Lowest;
+
+    impl DualPricer for Lowest {
+        fn choose_leaving(&mut self, infeasibility: &[f64]) -> Option<usize> {
+            infeasibility.iter().position(|&d| d > 0.0)
         }
-        fn version(&self) -> &'static str {
-            "0.1.0"
-        }
-        fn register(&self, r: &mut Registrar<'_>) {
-            let seen = Arc::clone(&self.0);
-            r.lp_backend("fast", move |config| {
-                *seen.lock().unwrap() = Some(config.clone());
-                Box::new(Fast)
-            });
-            r.lp_backend_reading(&["simplex"], "reads-simplex", |_| Box::new(Fast));
-            r.observer("log", |_| Arc::new(|_: &Progress| {}));
-            r.setting(SettingSpec::new(
-                "depth",
-                SettingKind::Int,
-                Value::Int(1),
-                "How deep to look.",
-            ));
-            r.setting(SettingSpec::new(
+    }
+
+    fn test_plugin() -> Plugin {
+        Plugin::new("test", "0.1.0")
+            .lp_backend("fast", &[], |config| {
+                *SEEN.lock().unwrap() = Some(config.clone());
+                Ok(Fast)
+            })
+            .setting(Setting::int("depth", 1, "How deep to look."))
+            .setting(Setting::choice(
                 "mode",
-                SettingKind::Choice(&["quick", "thorough"]),
-                Value::Str("quick".into()),
+                &["quick", "thorough"],
+                "quick",
                 "How to look.",
-            ));
-        }
+            ))
+            .lp_backend("reads-method", &["method"], |_| Ok(Fast))
+            .observer("log", |_| Ok(Quiet))
+            .dual_pricer("lowest", |config| {
+                *PRICER_SEEN.lock().unwrap() = Some(config.clone());
+                Ok(Lowest)
+            })
+            .setting(Setting::float(
+                "floor",
+                0.0,
+                "Ignore rows below this infeasibility.",
+            ))
     }
 
-    fn registry() -> (Registry, Arc<Mutex<Option<PluginConfig>>>) {
-        let seen = Arc::new(Mutex::new(None));
-        (
-            Registry::builtin().with(Test(Arc::clone(&seen))).unwrap(),
-            seen,
-        )
+    einheit_plugin::sdk::plugin_entry!(fn test_entry = test_plugin);
+
+    fn registry() -> Registry {
+        Registry::builtin().with(test_entry()).unwrap()
     }
 
     fn settings(file: &str) -> Settings {
@@ -227,7 +309,7 @@ mod tests {
 
     #[test]
     fn the_default_selection_is_the_builtin_simplex_with_no_callbacks() {
-        let (mut registry, _) = registry();
+        let mut registry = registry();
         let selection = select(&mut registry, &Settings::default()).unwrap();
         assert_eq!(selection.backend, BUILTIN_BACKEND);
         assert!(selection.is_builtin());
@@ -235,23 +317,30 @@ mod tests {
     }
 
     #[test]
-    fn a_file_selects_a_backend_observers_and_plugin_settings() {
-        let (mut registry, seen) = registry();
+    fn a_file_selects_a_backend_observers_and_item_settings() {
+        let mut registry = registry();
         let s = settings(
             r#"
             [lp]
-            backend = "fast"
-            [observers]
-            enabled = ["log"]
-            [plugins.test]
+            use = "fast"
+            [lp."test.fast"]
             depth = 3
+            [observers]
+            use = ["log"]
             "#,
         );
         let selection = select(&mut registry, &s).unwrap();
         assert_eq!(selection.backend, "test.fast");
         assert!(!selection.callbacks.is_empty());
-        registry.backend(&selection.backend).unwrap();
-        let config = seen.lock().unwrap().clone().unwrap();
+        let mut b = LpBuilder::new();
+        b.sense(Sense::Minimize);
+        b.add_var("x", 1.0, 0.0, 1.0);
+        let lp = b.build().unwrap();
+        let solved = registry
+            .solve(&selection.backend, &lp, &Options::default())
+            .unwrap();
+        assert_eq!(solved.solution.status, Status::Infeasible);
+        let config = SEEN.lock().unwrap().clone().unwrap();
         assert_eq!(config.get("depth"), Some(&Value::Int(3)));
         assert_eq!(config.get("mode"), Some(&Value::Str("quick".into())));
     }
@@ -261,71 +350,105 @@ mod tests {
         let mut s = Settings::default();
         let mut applied = Vec::new();
         for a in [
-            "lp.backend=test.fast",
-            "observers.enabled=log, test.log",
-            "plugins.test.mode=thorough",
+            "lp.use=test.fast",
+            "observers.use=log, test.log",
+            "lp.test.fast.mode=thorough",
+            "plugins.path=/opt/a.so, /opt/plugins",
         ] {
             config::apply_set(&mut s, a, &mut applied).unwrap();
         }
         assert_eq!(s.backend.as_deref(), Some("test.fast"));
         assert_eq!(s.observers, ["log", "test.log"]);
+        assert_eq!(s.plugin_paths, ["/opt/a.so", "/opt/plugins"]);
         assert_eq!(
             s.plugin_values,
-            [(
-                "test".to_string(),
-                "mode".to_string(),
-                "thorough".to_string()
-            )]
+            [crate::cli::flags::PluginValue {
+                slot: "lp".into(),
+                item: "test.fast".into(),
+                key: "mode".into(),
+                text: "thorough".into(),
+            }]
         );
     }
 
     #[test]
-    fn plugin_settings_are_checked_against_the_plugin() {
-        let (mut registry, _) = registry();
+    fn item_settings_are_checked_against_the_item() {
+        let mut registry = registry();
+        let fast = "[lp]\nuse = \"test.fast\"\n[lp.\"test.fast\"]\n";
         for (file, want) in [
             (
-                "[plugins.test]\ndepth = \"deep\"",
-                "`plugins.test.depth`: wants an integer",
+                format!("{fast}depth = \"deep\""),
+                "`depth` wants an integer",
             ),
             (
-                "[plugins.test]\nmode = \"fast\"",
+                format!("{fast}mode = \"fast\""),
                 "wants one of: quick, thorough",
             ),
             (
-                "[plugins.test]\nwidth = 2",
-                "unknown setting; `test` has: depth, mode",
+                format!("{fast}width = 2"),
+                "has no setting `width`; it has: depth, mode",
             ),
-            ("[plugins.nope]\nx = 1", "no plugin is named `nope`"),
-            ("[lp]\nbackend = \"slow\"", "no backend is named `slow`"),
             (
-                "[observers]\nenabled = [\"loud\"]",
+                "[lp.\"test.fast\"]\ndepth = 2".to_string(),
+                "which this run does not select in `lp.use`",
+            ),
+            (
+                "[observers.\"test.log\"]\nlevel = 2".to_string(),
+                "which this run does not select in `observers.use`",
+            ),
+            (
+                "[lp]\nuse = \"slow\"".to_string(),
+                "no backend is named `slow`",
+            ),
+            (
+                "[observers]\nuse = [\"loud\"]".to_string(),
                 "no observer is named `loud`",
             ),
         ] {
-            let err = select(&mut registry, &settings(file)).err().unwrap();
+            let err = select(&mut registry, &settings(&file)).err().unwrap();
+            assert!(err.contains(want), "{file}: {err}");
+        }
+    }
+
+    #[test]
+    fn keys_the_tree_replaced_are_refused_with_the_new_key() {
+        for (file, want) in [
+            (
+                "[lp]\nbackend = \"test.fast\"",
+                "`lp.backend` is now `lp.use`",
+            ),
+            (
+                "[observers]\nenabled = [\"log\"]",
+                "`observers.enabled` is now `observers.use`",
+            ),
+            ("[plugins.test]\ndepth = 3", "`lp.test.<item>.depth`"),
+        ] {
+            let mut s = Settings::default();
+            let mut applied = Vec::new();
+            let err = config::apply_toml(&mut s, file, &mut applied).unwrap_err();
             assert!(err.contains(want), "{file}: {err}");
         }
     }
 
     #[test]
     fn a_setting_the_backend_does_not_read_is_refused() {
-        let (mut registry, _) = registry();
-        let s = settings("[lp]\nbackend = \"test.fast\"\n[presolve]\nmode = \"off\"");
+        let mut registry = registry();
+        let s = settings("[lp]\nuse = \"test.fast\"\n[lp.simplex.presolve]\nmode = \"off\"");
         let err = select(&mut registry, &s).err().unwrap();
-        assert!(err.contains("`presolve.mode`"), "{err}");
+        assert!(err.contains("`lp.simplex.presolve.mode`"), "{err}");
         assert!(err.contains("`test.fast` does not read it"), "{err}");
 
         // The same setting is fine on the built-in simplex, and a backend that reads its table.
-        let s = settings("[presolve]\nmode = \"off\"");
+        let s = settings("[lp.simplex.presolve]\nmode = \"off\"");
         select(&mut registry, &s).unwrap();
-        let s = settings("[lp]\nbackend = \"reads-simplex\"\n[simplex]\ndriver = \"primal\"");
+        let s = settings("[lp]\nuse = \"reads-method\"\n[lp.simplex.method]\nuse = \"primal\"");
         select(&mut registry, &s).unwrap();
     }
 
     #[test]
     fn stats_and_dive_are_refused_on_a_plugin_backend() {
-        let (mut registry, _) = registry();
-        let mut s = settings("[lp]\nbackend = \"test.fast\"");
+        let mut registry = registry();
+        let mut s = settings("[lp]\nuse = \"test.fast\"");
         s.stats = true;
         assert!(select(&mut registry, &s).err().unwrap().contains("--stats"));
         s.stats = false;
@@ -333,161 +456,141 @@ mod tests {
         assert!(select(&mut registry, &s).err().unwrap().contains("--dive"));
     }
 
-    /// `einheit config` prints the selection and plugin settings as a file that loads back to them.
+    /// `einheit config` prints the selection and item settings as a file that loads back to them.
     #[test]
     fn printed_plugin_settings_load_to_the_same_selection() {
-        let (registry, _) = registry();
+        let registry = registry();
         let s = settings(
-            "[lp]\nbackend = \"test.fast\"\n[observers]\nenabled = [\"test.log\"]\n\
-             [plugins.test]\ndepth = 5",
+            "[lp]\nuse = \"test.fast\"\n[observers]\nuse = [\"test.log\"]\n\
+             [plugins]\npath = [\"/opt/plugins\"]\n[lp.\"test.fast\"]\ndepth = 5",
         );
         let printed = config::render_plugins(&s, &registry);
+        assert!(printed.contains("[lp.\"test.fast\"]"), "{printed}");
         assert!(printed.contains("# mode = \"quick\""), "{printed}");
         let back = settings(&printed);
         assert_eq!(back.backend, s.backend);
         assert_eq!(back.observers, s.observers);
+        assert_eq!(back.plugin_paths, s.plugin_paths);
+        assert_eq!(back.plugin_values, s.plugin_values);
+    }
+
+    #[test]
+    fn a_backend_reads_a_table_and_its_keys() {
+        let method = ["method".to_string()];
+        assert!(reads_key(&method, "lp.simplex.method.use"));
+        assert!(reads_key(&method, "lp.simplex.method.dual.pricing.use"));
+        assert!(!reads_key(&method, "lp.simplex.methods"));
+        assert!(!reads_key(&method, "lp.simplex.presolve.mode"));
+        assert!(reads_key(&["*".to_string()], "lp.simplex.presolve.mode"));
+    }
+
+    #[test]
+    fn a_directory_of_plugins_loads_its_libraries_in_name_order() {
+        let dir = std::env::temp_dir().join(format!("einheit-plugin-dir-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let suffix = std::env::consts::DLL_SUFFIX;
+        for name in [
+            format!("b{suffix}"),
+            format!("a{suffix}"),
+            "notes.txt".to_string(),
+        ] {
+            std::fs::write(dir.join(name), b"").unwrap();
+        }
+        let found = einheit_plugin::libraries(&dir);
+        let names: Vec<String> = found
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, [format!("a{suffix}"), format!("b{suffix}")]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A plugin's dual pricer selected in the tree, with its setting, runs inside the built-in
+    /// dual simplex: the solve reaches the optimum and names the pricer.
+    #[test]
+    fn a_plugin_dual_pricer_is_selected_in_the_tree_and_runs_in_the_dual_simplex() {
+        let mut registry = registry();
+        let s = settings(
+            r#"
+            [lp.simplex.method.dual.pricing]
+            use = "test.lowest"
+            [lp.simplex.method.dual.pricing."test.lowest"]
+            floor = 0.5
+            "#,
+        );
+        let selection = select(&mut registry, &s).unwrap();
+        let pricer = selection.dual_pricer.expect("the pricer is selected");
+        assert_eq!(pricer.name(), "test.lowest");
         assert_eq!(
-            back.plugin_values,
-            [("test".to_string(), "depth".to_string(), "5".to_string())]
+            PRICER_SEEN.lock().unwrap().clone().unwrap().get("floor"),
+            Some(&Value::Float(0.5))
+        );
+        // max 3x + 2y  s.t.  x + y <= 4,  x + 3y <= 6  →  12 at (4, 0).
+        let mut b = LpBuilder::new();
+        b.sense(Sense::Maximize);
+        let x = b.add_var("x", 3.0, 0.0, f64::INFINITY);
+        let y = b.add_var("y", 2.0, 0.0, f64::INFINITY);
+        b.add_constraint("c1", &[(x, 1.0), (y, 1.0)], f64::NEG_INFINITY, 4.0);
+        b.add_constraint("c2", &[(x, 1.0), (y, 3.0)], f64::NEG_INFINITY, 6.0);
+        let lp = b.build().unwrap();
+        let sol = einheit_lp::solve(
+            &lp,
+            &Options {
+                dual_pricer: Some(pricer),
+                ..Options::default()
+            },
+        );
+        assert_eq!(sol.status, Status::Optimal);
+        assert!((sol.objective - 12.0).abs() < 1e-9);
+        assert!(
+            sol.composition.contains("test.lowest"),
+            "{}",
+            sol.composition
         );
     }
 
-    /// A registry whose plugin puts Dantzig's rule in the dual pricer seat.
-    #[cfg(feature = "unstable-seats")]
-    fn seat_registry() -> Registry {
-        struct Seats;
-        impl Plugin for Seats {
-            fn name(&self) -> &'static str {
-                "seats"
-            }
-            fn version(&self) -> &'static str {
-                "0.1.0"
-            }
-            fn register(&self, r: &mut Registrar<'_>) {
-                r.seat(
-                    "dantzig",
-                    einheit_lp::simplex::SeatFns::dual_pricer::<einheit_lp::DualDantzig>(),
-                );
-                r.seat(
-                    "gm",
-                    einheit_lp::simplex::SeatFns::scaler::<einheit_lp::GeometricMean>(),
-                );
-            }
-        }
-        Registry::builtin().with(Seats).unwrap()
-    }
-
-    #[cfg(feature = "unstable-seats")]
+    /// `--set` takes the same keys; a built-in pricer's name selects no plugin, and a plugin
+    /// pricer's setting is refused unless that pricer is selected.
     #[test]
-    fn a_seat_is_selected_and_its_conflicts_refused() {
-        let mut registry = seat_registry();
-        let selection = select(&mut registry, &settings("[lp]\nseat = \"dantzig\"")).unwrap();
-        let (name, fns) = selection.seat.unwrap();
-        assert_eq!(name, "seats.dantzig");
-        assert_eq!(fns.kind, einheit_lp::simplex::SeatKind::DualPricer);
-
-        for (file, want) in [
-            (
-                "[lp]\nseat = \"dantzig\"\n[dual_simplex]\npricing = \"devex\"",
-                "`dual_simplex.pricing` chooses the dual pricer",
-            ),
-            (
-                "[lp]\nseat = \"dantzig\"\nbackend = \"test.fast\"",
-                "no backend is named",
-            ),
-            ("[lp]\nseat = \"nope\"", "no seat is named `nope`"),
+    fn the_pricer_slot_takes_set_and_refuses_an_unselected_pricers_setting() {
+        let mut registry = registry();
+        let mut s = Settings::default();
+        let mut applied = Vec::new();
+        for a in [
+            "lp.simplex.method.dual.pricing.use=test.lowest",
+            "lp.simplex.method.dual.pricing.test.lowest.floor=1",
         ] {
-            let err = select(&mut registry, &settings(file)).err().unwrap();
-            assert!(err.contains(want), "{file}: {err}");
+            config::apply_set(&mut s, a, &mut applied).unwrap();
         }
-        // A setting outside the seat's reach is fine beside it; so is presolve.mode.
-        select(
-            &mut registry,
-            &settings("[lp]\nseat = \"dantzig\"\n[presolve]\nmode = \"off\""),
+        assert_eq!(s.dual_pricer.as_deref(), Some("test.lowest"));
+        assert!(select(&mut registry, &s).unwrap().dual_pricer.is_some());
+
+        let mut s = Settings::default();
+        config::apply_set(
+            &mut s,
+            "lp.simplex.method.dual.pricing.use=dantzig",
+            &mut applied,
         )
         .unwrap();
-        let mut s = settings("[lp]\nseat = \"dantzig\"");
-        s.dive = Some("nodes.txt".into());
-        assert!(select(&mut registry, &s).err().unwrap().contains("--dive"));
-    }
+        assert!(s.dual_pricer.is_none());
+        assert_eq!(s.opts.edge_weight, einheit_lp::EdgeWeightMode::DualDantzig);
+        config::apply_set(
+            &mut s,
+            "lp.simplex.method.dual.pricing.test.lowest.floor=1",
+            &mut applied,
+        )
+        .unwrap();
+        let why = select(&mut registry, &s).err().unwrap();
+        assert!(why.contains("does not select"), "{why}");
 
-    /// The command line end to end with a seat: the solve runs with the seat's type.
-    #[cfg(feature = "unstable-seats")]
-    #[test]
-    fn main_with_runs_a_seat() {
-        let model = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../einheit-lp/tests/fixtures/afiro.mps"
-        );
-        for seat in ["seats.dantzig", "seats.gm"] {
-            let args: Vec<String> = ["lp", model, "--set", &format!("lp.seat={seat}")]
-                .iter()
-                .map(|a| (*a).to_string())
-                .collect();
-            let code = crate::cli::main_with(seat_registry(), &args);
-            assert_eq!(
-                format!("{code:?}"),
-                format!("{:?}", std::process::ExitCode::SUCCESS),
-                "{seat}"
-            );
-        }
-    }
-
-    #[test]
-    fn reads_key_matches_a_table_and_its_subtables() {
-        assert!(reads_key(&["simplex"], "simplex.driver"));
-        assert!(!reads_key(&["simplex"], "simplex_x.driver"));
-    }
-
-    /// The command line end to end: a plugin backend solves a model; refusals exit non-zero before
-    /// the model is read.
-    #[test]
-    fn main_with_runs_a_plugin_backend() {
-        let (reg, seen) = registry();
-        let model = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../einheit-lp/tests/fixtures/afiro.mps"
-        );
-        let args: Vec<String> = [
-            "lp",
-            model,
-            "--set",
-            "lp.backend=test.fast",
-            "--set",
-            "plugins.test.depth=7",
-        ]
-        .iter()
-        .map(|a| (*a).to_string())
-        .collect();
-        let code = crate::cli::main_with(reg, &args);
-        assert_eq!(
-            format!("{code:?}"),
-            format!("{:?}", std::process::ExitCode::SUCCESS)
-        );
-        let config = seen.lock().unwrap().clone().unwrap();
-        assert_eq!(config.get("depth"), Some(&Value::Int(7)));
-
-        let (reg, _) = registry();
-        let args: Vec<String> = ["lp", "/does/not/exist.mps", "--set", "lp.backend=nope"]
-            .iter()
-            .map(|a| (*a).to_string())
-            .collect();
-        let code = crate::cli::main_with(reg, &args);
-        assert_eq!(
-            format!("{code:?}"),
-            format!("{:?}", std::process::ExitCode::FAILURE)
-        );
-    }
-
-    #[test]
-    fn a_table_covers_its_keys_and_subtables_only() {
-        assert!(reads_key(&["*"], "dual_simplex.pricing"));
-        assert!(reads_key(&["presolve"], "presolve.mode"));
-        assert!(reads_key(
-            &["dual_simplex"],
-            "dual_simplex.ratio_test.bound_flip"
-        ));
-        assert!(!reads_key(&["dual"], "dual_simplex.pricing"));
-        assert!(!reads_key(&[], "presolve.mode"));
+        let mut s = Settings::default();
+        config::apply_set(
+            &mut s,
+            "lp.simplex.method.dual.pricing.use=test.nope",
+            &mut applied,
+        )
+        .unwrap();
+        let why = select(&mut registry, &s).err().unwrap();
+        assert!(why.contains("lp.simplex.method.dual.pricing.use"), "{why}");
     }
 }

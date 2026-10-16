@@ -22,11 +22,11 @@
 //! Where it sits: inside presolve (the dual form is built from the reduced primal — the dual's own
 //! presolve is weaker on the same information) and outside scaling (the inner solve scales
 //! whichever form it is handed). Default-off, a rung-1 static variant: `Options::dualize`,
-//! `simplex.dualize = "on"`. Measured per cell, never by shape — the offline reads of 2026-09-04 (the
+//! `lp.simplex.dualize = "on"`. Measured per cell, never by shape — the offline reads of 2026-09-04 (the
 //! support10 per-pivot experiment) put four of seven tall Tempo cells ahead and three behind.
 
-use crate::model::{Lp, Sense, VarType};
 use crate::solution::{Solution, Status};
+use einheit_model::{Lp, Sense, VarType};
 
 /// What each dual column is in the primal's terms: which row's or column's bound it prices.
 /// The map back reads the row kinds; the small-basis child (`small_basis`) reads every kind to

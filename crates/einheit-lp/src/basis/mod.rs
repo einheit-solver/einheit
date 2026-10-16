@@ -267,6 +267,11 @@ pub trait BasisColumns {
 /// sweep. The driver owns the working buffers and passes them in, so a solve never allocates on the
 /// hot path once warmed.
 pub trait Basis {
+    /// The component's name, as [`Solution::composition`](crate::Solution::composition) reports it.
+    fn name(&self) -> &'static str {
+        std::any::type_name::<Self>()
+    }
+
     /// Rebuild the factorization from scratch for the given basis columns. Returns `false` if the
     /// basis is numerically singular (no usable pivot) — the driver must not let that happen, but
     /// we report it rather than panic.
@@ -707,7 +712,7 @@ pub trait Basis {
     /// `0` (any factorization without the store) — the guard-only counter shape the gate's
     /// non-vacuity arm asserts on. Surfaced on
     /// [`Solution::anchor_updates`](crate::solution::Solution). Since the ADR 0036 (the maintained column store is labelled by anchor, not by U-position) flip the store is
-    /// the DEFAULT, so the polarity inverts: the assertion is `default > 0`, and `== 0` under `factorization.u_anchor = false`.
+    /// the DEFAULT, so the polarity inverts: the assertion is `default > 0`, and `== 0` under `lp.simplex.factorization.u_anchor = false`.
     fn anchor_update_count(&self) -> u64 {
         0
     }

@@ -1,4 +1,4 @@
-//! **flag-pinning — `dual_simplex.perturbation.scope` is parsed, and the published scope demonstrably
+//! **flag-pinning — `lp.simplex.method.dual.perturbation.scope` is parsed, and the published scope demonstrably
 //! fires.** The trap for a scope selector is the usual one: a renamed or swallowed flag does not
 //! crash, it silently runs the carry in both arms and the ABBA reads a beautiful 1.00×. So this
 //! test pins, on the real binary: both values are accepted, an invalid value is **rejected** (the
@@ -27,7 +27,7 @@ fn run_lp(fixture: &str, args: &[&str]) -> (String, String, bool) {
         .arg(fixture_path(fixture))
         .arg("--stats")
         .arg("--set")
-        .arg("presolve.mode=off");
+        .arg("lp.simplex.presolve.mode=off");
     for a in args {
         cmd.arg(a);
     }
@@ -76,11 +76,11 @@ fn published_scope_fires_and_the_default_is_the_carry() {
 
     let (all, err, ok) = run_lp(
         "25fv47.mps",
-        &["--set", "dual_simplex.perturbation.scope=all"],
+        &["--set", "lp.simplex.method.dual.perturbation.scope=all"],
     );
     assert!(
         ok,
-        "--set dual_simplex.perturbation.scope=all must solve; stderr:\n{err}"
+        "--set lp.simplex.method.dual.perturbation.scope=all must solve; stderr:\n{err}"
     );
     assert!(all.contains("Model status: Optimal"), "stdout:\n{all}");
     assert!(
@@ -100,11 +100,14 @@ fn published_scope_fires_and_the_default_is_the_carry() {
 fn nonbasic_is_accepted_and_is_the_carry() {
     let (out, err, ok) = run_lp(
         "25fv47.mps",
-        &["--set", "dual_simplex.perturbation.scope=nonbasic"],
+        &[
+            "--set",
+            "lp.simplex.method.dual.perturbation.scope=nonbasic",
+        ],
     );
     assert!(
         ok,
-        "--set dual_simplex.perturbation.scope=nonbasic must solve; stderr:\n{err}"
+        "--set lp.simplex.method.dual.perturbation.scope=nonbasic must solve; stderr:\n{err}"
     );
     assert_eq!(stat(&out, "perturb_basic_applied"), 0);
     let (carry, _, _) = run_lp("25fv47.mps", &[]);
@@ -120,14 +123,20 @@ fn nonbasic_is_accepted_and_is_the_carry() {
 fn an_invalid_scope_is_rejected() {
     let (_, err, ok) = run_lp(
         "afiro.mps",
-        &["--set", "dual_simplex.perturbation.scope=published"],
+        &[
+            "--set",
+            "lp.simplex.method.dual.perturbation.scope=published",
+        ],
     );
     assert!(!ok, "an unknown scope must fail the run");
     assert!(
-        err.contains("--set dual_simplex.perturbation.scope=published")
+        err.contains("--set lp.simplex.method.dual.perturbation.scope=published")
             && err.contains("wants one of: nonbasic, all"),
         "the rejection must name the setting; stderr:\n{err}"
     );
-    let (_, err, ok) = run_lp("afiro.mps", &["--set", "dual_simplex.perturbation.scope="]);
+    let (_, err, ok) = run_lp(
+        "afiro.mps",
+        &["--set", "lp.simplex.method.dual.perturbation.scope="],
+    );
     assert!(!ok, "a missing value must fail the run; stderr:\n{err}");
 }

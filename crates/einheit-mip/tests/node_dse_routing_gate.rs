@@ -2,19 +2,20 @@
 //! `--dse-reopt-per-row-below` armed, every node **re-solve** below the bar recomputes DSE
 //! weights through the per-row carry kernel while the cold root keeps the batched default — the
 //! answer (status + objective) must not move, and the public node-stream counters
-//! (`MipSolution::lp_dse_recomputes` / `lp_dse_batched_recomputes`) must prove the routing
+//! (`mip::Solution::lp_dse_recomputes` / `lp_dse_batched_recomputes`) must prove the routing
 //! actually engaged (non-vacuity) and stop exactly at the root's share.
 //!
 //! Recomputes are forced with the shipped `dual.dse.recompute_interval = Some(1)` probe seam in
 //! BOTH arms (the fixtures are tiny; without it a node re-solve may run zero recomputes and the
 //! same-optimum arm would be vacuous). The arms differ only in the routing bar.
 
-use einheit_lp::{Lp, LpBuilder, Sense, VarType};
-use einheit_mip::{MipOptions, MipSolution, MipStatus, solve_mip};
+use einheit_lp::{Lp, Sense, VarType};
+use einheit_mip as mip;
+use einheit_model::LpBuilder;
 
 /// Both-arms base: the MIP carry with the recompute probe forced. `bar` is the lever under test.
-fn opts(bar: Option<usize>) -> MipOptions {
-    let mut o = MipOptions::default();
+fn opts(bar: Option<usize>) -> mip::Options {
+    let mut o = mip::Options::default();
     // Pinned to the carry FT scheme: this gate is about the node stream's DSE-recompute
     // ROUTING, and the batched recompute walks the carry's U frames, which the packed sequence
     // leaves after the first update — under the shipped packed default the interval-1 probe's
@@ -26,7 +27,7 @@ fn opts(bar: Option<usize>) -> MipOptions {
     // a single racer reproduces run to run.
     o.racers = 1;
     // The stateless node re-solve: the routing bar is read by `einheit_lp::reoptimize`, which
-    // the node LPs take only with the node handle off (ADR 0140 turned it on by default).
+    // the node LPs take only with the node handle off (ADR 0140: the node handle runs by default).
     o.node_handle = false;
     o
 }
@@ -74,8 +75,11 @@ fn root_share(lp: &Lp, bar: Option<usize>) -> u64 {
     einheit_lp::solve(lp, &o).dse_batched_recomputes
 }
 
-fn solve_arm(lp: &Lp, bar: Option<usize>) -> MipSolution {
-    solve_mip(lp, &opts(bar))
+fn solve_arm(lp: &Lp, bar: Option<usize>) -> mip::Solution {
+    mip::solve(
+        lp,
+        &opts(bar).with_brancher(mip::BranchingRule::most_fractional()),
+    )
 }
 
 /// Arm 1 — same optimum: the routing bar may reshape per-node linear algebra, never the answer.
@@ -84,8 +88,8 @@ fn same_optimum_vs_the_carry() {
     for lp in [knapsack(), deeper()] {
         let carry = solve_arm(&lp, None);
         let routed = solve_arm(&lp, Some(600));
-        assert_eq!(carry.status, MipStatus::Optimal);
-        assert_eq!(routed.status, MipStatus::Optimal);
+        assert_eq!(carry.status, mip::Status::Optimal);
+        assert_eq!(routed.status, mip::Status::Optimal);
         assert!(
             (routed.objective - carry.objective).abs() < 1e-9,
             "the routing bar changed the answer: {} vs {}",

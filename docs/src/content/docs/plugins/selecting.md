@@ -1,26 +1,26 @@
 ---
 title: Selecting plugins
-description: Choose the LP backend, the observers and the controllers of a run, and set a plugin's own settings, from a settings file or --set.
+description: Choose the LP backend, the dual pricer, the observers, the controllers and the MILP search's parts of a run from a settings file or --set.
 sidebar:
-  order: 4
+  order: 7
 ---
 
 The `einheit` command selects plugin parts through [solver settings](/cli/config/), in a
-`--config` file or with `--set`. A plugin must be linked into the binary first; see
-[Plugins](/plugins/).
+`--config` file or with `--set`. A plugin must be loaded first; see
+[Loading plugins](/plugins/loading/).
 
 ## Choose the backend
 
-`lp.backend` names the backend that solves the model. The default is the built-in simplex,
-`einheit.simplex`.
+`lp.use` names the backend that solves the model. The default is the built-in simplex,
+`simplex`.
 
 ```toml
 [lp]
-backend = "my-plugin.fast"
+use = "my-plugin.fast"
 ```
 
 ```console
-$ einheit lp model.mps --set lp.backend=my-plugin.fast
+$ einheit lp model.mps --set lp.use=my-plugin.fast
 ```
 
 A plugin backend solves the model it is given. The built-in simplex's presolve, scaling and dual
@@ -35,64 +35,76 @@ report the built-in simplex's internals and are refused with a plugin backend.
 
 ## Settings a backend does not read
 
-Every setting in `einheit config` other than the four plugin keys belongs to the built-in
-simplex. A plugin backend declares which of those tables it reads, and most read none. A run
-that sets a setting the selected backend does not read is refused before the model is read:
+The built-in simplex's settings sit under `lp.simplex`. A plugin backend declares which of its
+tables it reads, named as they sit under `lp.simplex` (`presolve` for `lp.simplex.presolve.*`), and
+most read none. A run that sets a setting the selected backend does not read is refused before the
+model is read:
 
 ```console
-$ einheit lp model.mps --set lp.backend=my-plugin.fast --set presolve.mode=off
-einheit lp: `presolve.mode` is a setting of the built-in simplex, and the selected backend `my-plugin.fast` does not read it; remove it or select `einheit.simplex`
+$ einheit lp model.mps --set lp.use=my-plugin.fast --set lp.simplex.presolve.mode=off
+einheit lp: `lp.simplex.presolve.mode` is a setting of the built-in simplex, and the selected backend `my-plugin.fast` does not read it; remove it or select `simplex`
 ```
 
 This keeps a run from setting something that would be ignored.
 
+## Choose the dual pricer
+
+`lp.simplex.method.dual.pricing.use` names the leaving-row rule of the built-in dual simplex. It
+takes one of the built-in pricers (`steepest`, the default, `devex` or `dantzig`) or a plugin's
+dual pricer by its qualified name:
+
+```toml
+[lp.simplex.method.dual.pricing]
+use = "my-plugin.relative"
+```
+
+```console
+$ einheit lp model.mps --set lp.simplex.method.dual.pricing.use=my-plugin.relative
+```
+
+The pricer replaces only the choice of the leaving row: presolve, scaling, the ratio test and the
+rest of the built-in simplex run as before. It is used for every solve of the run, including the
+warm re-solves of `--dive`. The pricer owns the whole choice of the leaving row; the built-in pricers'
+positive-edge preference does not apply to it. `--stats` names it in `stats.composition`.
+
 ## Add observers and controllers
 
-`observers.enabled` and `controllers.enabled` list parts by name. They run in the order listed.
+`observers.use` and `controllers.use` list parts by name. They run in the order listed.
 
 ```toml
 [observers]
-enabled = ["my-plugin.log"]
+use = ["my-plugin.log"]
 
 [controllers]
-enabled = ["my-plugin.budget"]
+use = ["my-plugin.budget"]
 ```
 
 With `--set`, separate the names with commas:
 
 ```console
-$ einheit lp model.mps --set observers.enabled=my-plugin.log,other.trace
+$ einheit lp model.mps --set observers.use=my-plugin.log,other.trace
 ```
 
 The live status line on a terminal is shown as before; the listed observers run beside it.
 
-## Set a plugin's settings
+## Choose the MILP search's parts
 
-A plugin declares its settings, each with a type and a default. Set them under
-`[plugins.<plugin>]`:
-
-```toml
-[plugins.my-plugin]
-depth = 3
-mode = "thorough"
-```
+The MILP search selects its brancher, heuristics, separators and lazy-constraint checks the same
+way, under `mip`:
 
 ```console
-$ einheit lp model.mps --set plugins.my-plugin.depth=3
+$ einheit mip model.mps --set mip.lazy.use=tsp.subtours
 ```
 
-An unknown setting, a value of the wrong type, or a plugin that is not linked stops the run
-before the model is read, and the error names the key:
+The four settings and their defaults are listed in [MIP plugins](/plugins/mip/#select-a-mip-plugin).
 
-```text
-einheit lp: `plugins.my-plugin.width`: unknown setting; `my-plugin` has: depth, mode
-```
+## Set a part's settings
 
-`einheit config` prints every linked plugin's settings with their help and defaults, commented
-out, after the solver settings.
+Each part's settings sit under the slot it fills and its qualified name, such as
+`controllers.my-plugin.budget.max_iterations`. See [Plugin settings](/plugins/settings/).
 
 ## Short names
 
-A name without a plugin, such as `fast`, is accepted when exactly one linked plugin has a part of
-that kind with that name. Use the qualified name in files you keep, so that linking another plugin
+A name without a plugin, such as `fast`, is accepted when exactly one loaded plugin has a part of
+that kind with that name. Use the qualified name in files you keep, so that loading another plugin
 later cannot make the name ambiguous.

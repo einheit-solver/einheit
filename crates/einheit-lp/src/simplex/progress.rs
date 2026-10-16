@@ -42,6 +42,8 @@ pub enum ProgressPhase {
     /// The primal pass that follows the dual phase 2 when the costs it optimized were shifted or
     /// perturbed, or a reduced cost is wrong-signed at the true costs.
     Cleanup,
+    /// A plugin backend's own phase: a backend that is not a simplex reports progress in it.
+    Backend,
 }
 
 impl ProgressPhase {
@@ -55,6 +57,7 @@ impl ProgressPhase {
             Self::DualPhase2 => "dual phase 2",
             Self::PrimalPhase2 => "primal phase 2",
             Self::Cleanup => "cleanup",
+            Self::Backend => "backend",
         }
     }
 }
@@ -76,6 +79,8 @@ pub enum ProgressEvent {
     /// [`Progress::phase`] has just ended; the report carries its final state. Exactly one per
     /// phase that ran.
     PhaseEnd,
+    /// A plugin backend's own periodic report.
+    Periodic,
 }
 
 /// One progress report, handed to the [`Callbacks`](super::Callbacks) on
@@ -139,20 +144,24 @@ impl ProgressState {
     }
 }
 
-impl<
-    'a,
-    B: Basis,
-    P: Pricing,
-    R: RatioTest,
-    O: SolveOrchestrator,
-    DP: DualPricer,
-    DR: DualRatioTest,
-    H: DualPhase1,
-> Solver<'a, B, P, R, O, DP, DR, H>
-{
+impl<'a> Solver<'a> {
     /// A phase boundary: report the end of the running phase, if one is running, and make `next`
-    /// the running phase (`None`: no phase runs until the next boundary). Nothing without callbacks.
+    /// the running phase (`None`: no phase runs until the next boundary). Nothing else without
+    /// callbacks, except that a dual pricer called through its interface is told a dual phase
+    /// starts.
     pub(super) fn progress_phase(&mut self, next: Option<ProgressPhase>) {
+        // A pricer called through its interface is told a dual phase starts, callbacks or not.
+        if let Some(pricer) = self.dual.pricer.as_mut() {
+            match next {
+                Some(ProgressPhase::DualPhase1) => {
+                    pricer.phase_start(crate::dual_pricing::DualPricerPhase::Phase1);
+                }
+                Some(ProgressPhase::DualPhase2) => {
+                    pricer.phase_start(crate::dual_pricing::DualPricerPhase::Phase2);
+                }
+                _ => {}
+            }
+        }
         let Some(state) = self.progress.as_ref() else {
             return;
         };
@@ -210,7 +219,8 @@ impl<
             ProgressPhase::DualPhase1 | ProgressPhase::DualPhase2 => {
                 self.progress_dual_infeas_dual()
             }
-            ProgressPhase::PrimalPhase1 => f64::NAN,
+            // The simplex never reports a plugin backend's phase.
+            ProgressPhase::PrimalPhase1 | ProgressPhase::Backend => f64::NAN,
             ProgressPhase::PrimalPhase2 | ProgressPhase::Cleanup => {
                 if self.progress_iters() > state.phase_start_iters {
                     self.progress_dual_infeas_primal()

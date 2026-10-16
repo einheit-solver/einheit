@@ -166,7 +166,7 @@ fn the_armed_route_is_recorded_and_reaches_the_carry_optimum_on_qap10() {
 fn armed_route_reaches_the_carry_over(pool: &[&str]) {
     for fixture in pool {
         let (carry, ok_a) = run_lp(fixture, &[]);
-        let (armed, ok_b) = run_lp(fixture, &["--set", "adaptive.compound=true"]);
+        let (armed, ok_b) = run_lp(fixture, &["--set", "lp.simplex.adaptive.compound=true"]);
         assert!(ok_a && ok_b, "{fixture}: a solve failed:\n{carry}\n{armed}");
 
         let route = stat_opt(&armed, ROUTE_KEY)
@@ -213,27 +213,27 @@ fn armed_route_reaches_the_carry_over(pool: &[&str]) {
     }
 }
 
-/// `adaptive.compound = false` disarms the unit even where it would otherwise be armed.
+/// `lp.simplex.adaptive.compound = false` disarms the unit even where it would otherwise be armed.
 #[test]
 fn the_route_can_be_disarmed_explicitly() {
     let (out, ok) = run_lp(
         "greenbea.mps",
         &[
             "--set",
-            "adaptive.compound=true",
+            "lp.simplex.adaptive.compound=true",
             "--set",
-            "adaptive.compound=false",
+            "lp.simplex.adaptive.compound=false",
         ],
     );
     assert!(ok, "greenbea: solve failed:\n{out}");
     assert_eq!(
         stat_opt(&out, ROUTE_KEY),
         None,
-        "--set adaptive.compound=false left the route armed"
+        "--set lp.simplex.adaptive.compound=false left the route armed"
     );
 }
 
-/// **Explicit-knob-wins.** A user who pins `dual_simplex.pricing` has decided the thing the route decides,
+/// **Explicit-knob-wins.** A user who pins `lp.simplex.method.dual.pricing.use` has decided the thing the route decides,
 /// so the route stands down — and it stands down *explicitly*, recording nothing rather than
 /// handing the choice back to the compiled default.
 ///
@@ -246,32 +246,32 @@ fn an_explicit_edge_weight_stands_the_route_down() {
             "greenbea.mps",
             &[
                 "--set",
-                "adaptive.compound=true",
+                "lp.simplex.adaptive.compound=true",
                 "--set",
-                &format!("dual_simplex.pricing={mode}"),
+                &format!("lp.simplex.method.dual.pricing.use={mode}"),
             ],
         );
         assert!(
             ok,
-            "greenbea --set dual_simplex.pricing={mode}: solve failed:\n{out}"
+            "greenbea --set lp.simplex.method.dual.pricing.use={mode}: solve failed:\n{out}"
         );
         assert_eq!(
             stat_opt(&out, ROUTE_KEY),
             None,
-            "--set dual_simplex.pricing={mode} did not stand the route down — an explicit pin on the routed \
+            "--set lp.simplex.method.dual.pricing.use={mode} did not stand the route down — an explicit pin on the routed \
              knob must outrank the unit"
         );
         // Non-vacuity for the pin itself: the flag the user gave actually took effect, so this
-        // test cannot be passed by a binary that ignores `dual_simplex.pricing` altogether.
+        // test cannot be passed by a binary that ignores `lp.simplex.method.dual.pricing.use` altogether.
         let devex_iters: u64 = stat(&out, "stats.devex_iters").parse().unwrap_or_else(|e| {
             panic!(
-                "greenbea --set dual_simplex.pricing={mode}: could not parse stats.devex_iters: {e}"
+                "greenbea --set lp.simplex.method.dual.pricing.use={mode}: could not parse stats.devex_iters: {e}"
             )
         });
         assert_eq!(
             devex_iters > 0,
             want_devex,
-            "--set dual_simplex.pricing={mode}: devex_iters={devex_iters} contradicts the pricer asked for"
+            "--set lp.simplex.method.dual.pricing.use={mode}: devex_iters={devex_iters} contradicts the pricer asked for"
         );
     }
 }
@@ -295,7 +295,7 @@ fn the_pool_exercises_both_compounds() {
     let mut seen_hard = false;
     let mut seen_soft = false;
     for fixture in POOL {
-        let (out, ok) = run_lp(fixture, &["--set", "adaptive.compound=true"]);
+        let (out, ok) = run_lp(fixture, &["--set", "lp.simplex.adaptive.compound=true"]);
         assert!(ok, "{fixture}: solve failed:\n{out}");
         match stat_opt(&out, ROUTE_KEY).as_deref() {
             Some("hard") => seen_hard = true,
@@ -408,9 +408,9 @@ fn the_five_increment_5_cells_route_as_measured() {
             &model,
             &[
                 "--set",
-                "adaptive.compound=true",
+                "lp.simplex.adaptive.compound=true",
                 "--set",
-                "presolve.mode=on",
+                "lp.simplex.presolve.mode=on",
             ],
         );
         assert!(ok, "{label}: solve failed:\n{out}");

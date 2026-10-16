@@ -85,7 +85,7 @@ fn replays_the_chain_under_cumulative_bounds_and_stops_at_the_infeasible_child()
     let dive = write("chain", "dive", DIVE);
     let (ok, out, err) = run(&[
         "--set",
-        "presolve.mode=off",
+        "lp.simplex.presolve.mode=off",
         "--dive",
         dive.to_str().unwrap(),
     ]);
@@ -159,7 +159,7 @@ fn a_full_chain_reports_no_stop() {
     let dive = write("full", "dive", "0 0 0\n0 0 0 1 0 0.5\n");
     let (ok, out, err) = run(&[
         "--set",
-        "presolve.mode=off",
+        "lp.simplex.presolve.mode=off",
         "--dive",
         dive.to_str().unwrap(),
     ]);
@@ -173,12 +173,15 @@ fn presolve_on_is_refused() {
     let dive = write("pre", "dive", DIVE);
     let (ok, _out, err) = run(&[
         "--set",
-        "presolve.mode=on",
+        "lp.simplex.presolve.mode=on",
         "--dive",
         dive.to_str().unwrap(),
     ]);
     assert!(!ok);
-    assert!(err.contains("--dive requires presolve.mode = off"), "{err}");
+    assert!(
+        err.contains("--dive requires lp.simplex.presolve.mode = off"),
+        "{err}"
+    );
 }
 
 #[test]
@@ -186,15 +189,15 @@ fn a_primal_driver_is_refused() {
     let dive = write("primal", "dive", DIVE);
     let (ok, _out, err) = run(&[
         "--set",
-        "presolve.mode=off",
+        "lp.simplex.presolve.mode=off",
         "--set",
-        "simplex.driver=primal",
+        "lp.simplex.method.use=primal",
         "--dive",
         dive.to_str().unwrap(),
     ]);
     assert!(!ok);
     assert!(
-        err.contains("--dive requires simplex.driver = dual"),
+        err.contains("--dive requires lp.simplex.method.use = dual"),
         "{err}"
     );
 }
@@ -204,7 +207,7 @@ fn a_malformed_or_missing_dive_file_exits_non_zero() {
     let bad = write("bad", "dive", "0 0\n");
     let (ok, _out, err) = run(&[
         "--set",
-        "presolve.mode=off",
+        "lp.simplex.presolve.mode=off",
         "--dive",
         bad.to_str().unwrap(),
     ]);
@@ -214,7 +217,7 @@ fn a_malformed_or_missing_dive_file_exits_non_zero() {
     let oob = write("oob", "dive", "7 0 0\n");
     let (ok, _out, err) = run(&[
         "--set",
-        "presolve.mode=off",
+        "lp.simplex.presolve.mode=off",
         "--dive",
         oob.to_str().unwrap(),
     ]);
@@ -223,7 +226,7 @@ fn a_malformed_or_missing_dive_file_exits_non_zero() {
 
     let (ok, _out, err) = run(&[
         "--set",
-        "presolve.mode=off",
+        "lp.simplex.presolve.mode=off",
         "--dive",
         "/nonexistent/x.dive",
     ]);
@@ -235,21 +238,21 @@ fn a_malformed_or_missing_dive_file_exits_non_zero() {
 fn the_persistent_handle_is_the_default_and_replays_the_chain_without_a_factorize_per_node() {
     // The dive replays through the persistent handle by default (the carry since 2026-09-02):
     // every child is warm-started from the basis the handle already holds, so no re-solve
-    // factorizes at entry. `warm_start.handle = false` is the stateless control. Same statuses and
+    // factorizes at entry. `lp.simplex.warm_start.handle = false` is the stateless control. Same statuses and
     // objectives on both, and the observable that separates them — the second node's
     // `refactorizes` — reads 0 on the handle against the stateless entry's one.
     let dive = write("chain-handle", "dive", DIVE);
     let path = dive.to_str().unwrap();
     let (ok, plain, err) = run(&[
         "--set",
-        "presolve.mode=off",
+        "lp.simplex.presolve.mode=off",
         "--dive",
         path,
         "--set",
-        "warm_start.handle=false",
+        "lp.simplex.warm_start.handle=false",
     ]);
     assert!(ok, "stateless replay failed:\n{plain}\n{err}");
-    let (ok, warm, err) = run(&["--set", "presolve.mode=off", "--dive", path]);
+    let (ok, warm, err) = run(&["--set", "lp.simplex.presolve.mode=off", "--dive", path]);
     assert!(ok, "handle replay failed:\n{warm}\n{err}");
 
     assert_eq!(value(&plain, "dive.reopt_handle").as_deref(), Some("0"));
@@ -292,7 +295,7 @@ fn the_child_pricer_option_is_honoured_and_reported_per_node() {
     let path = dive.to_str().unwrap();
     // The default is the field's rule (ADR 0093 (a warm child inherits its parent's steepest-edge weights)): every warm child on its parent's
     // steepest-edge weights.
-    let (ok, inherit, err) = run(&["--set", "presolve.mode=off", "--dive", path]);
+    let (ok, inherit, err) = run(&["--set", "lp.simplex.presolve.mode=off", "--dive", path]);
     assert!(ok, "replay failed:\n{inherit}\n{err}");
     assert_eq!(
         value(&inherit, "dive.node.1.pricer").as_deref(),
@@ -301,11 +304,11 @@ fn the_child_pricer_option_is_honoured_and_reported_per_node() {
     // `devex` is the off-switch: a fresh Devex framework on every child (ADR 0081 (a warm child re-solved on the handle prices on a fresh Devex framework)'s arm).
     let (ok, devex, err) = run(&[
         "--set",
-        "presolve.mode=off",
+        "lp.simplex.presolve.mode=off",
         "--dive",
         path,
         "--set",
-        "warm_start.edge_weight=devex",
+        "lp.simplex.warm_start.edge_weight=devex",
     ]);
     assert!(ok, "devex replay failed:\n{devex}\n{err}");
     assert_eq!(
@@ -321,11 +324,11 @@ fn the_child_pricer_option_is_honoured_and_reported_per_node() {
     }
     let (ok, _out, err) = run(&[
         "--set",
-        "presolve.mode=off",
+        "lp.simplex.presolve.mode=off",
         "--dive",
         path,
         "--set",
-        "warm_start.edge_weight=bogus",
+        "lp.simplex.warm_start.edge_weight=bogus",
     ]);
     assert!(!ok, "an unknown pricer must be refused; stderr:\n{err}");
 }

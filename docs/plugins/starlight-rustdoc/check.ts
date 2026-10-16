@@ -23,6 +23,7 @@ const json = (name: string) =>
 
 const MOUNTS = [
 	{ name: "lp", json: json("einheit_lp") },
+	{ name: "model", json: json("einheit_model") },
 ];
 
 /** The base the site mounts the reference at — see `astro.config.mjs`. */
@@ -30,12 +31,13 @@ const BASE = "api/rust";
 
 /** Items that must be on a page, with the module that must hold them. */
 const EXPECTED: [string, string][] = [
-	["Lp", `${BASE}/lp/model`],
+	// einheit-model declares it in a private module and publishes it at its root.
+	["Lp", `${BASE}/model`],
 	["solve", `${BASE}/lp/simplex`],
 	["Options", `${BASE}/lp/simplex`],
 	// Declared in a private module and published by `pub use` — the case that
 	// made the first version of the walk miss most of the crate.
-	["Carry", `${BASE}/lp/simplex`],
+	["LpReopt", `${BASE}/lp/simplex`],
 ];
 
 function main(): void {
@@ -88,9 +90,9 @@ function main(): void {
 		);
 	}
 	for (const [name, slug] of EXPECTED) {
-		// `some`, not `find`: two modules can publish the same short name — `Carry`
-		// is both a simplex type and an adaptive one — and asserting on the first
-		// match tests which one sorts first, not whether the index reaches the item.
+		// `some`, not `find`: two modules can publish the same short name, and
+		// asserting on the first match tests which one sorts first, not whether the
+		// index reaches the item.
 		if (!symbols.some((s) => s.path.endsWith(`::${name}`) && s.page === slug)) {
 			problems.push(`\`${name}\` is in no symbol entry on ${slug}`);
 		}

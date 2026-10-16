@@ -1,0 +1,127 @@
+---
+title: LP backend
+description: An LP backend solves a whole linear program in place of the built-in simplex. What einheit passes it, what it may return, what einheit checks, and an example in Rust, C and C++.
+sidebar:
+  order: 1
+---
+
+import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
+import rust from '../../../../../../crates/einheit-example-plugin/src/backend.rs?raw';
+import c from '../../../../../../crates/einheit-plugin-abi/examples/c-box/box.c?raw';
+import cpp from '../../../../../../crates/einheit-plugin-abi/examples/cpp-box/box.cpp?raw';
+import twoRows from '../../../../../../crates/einheit-plugin-abi/examples/models/two-rows.mps?raw';
+import box from '../../../../../../crates/einheit-plugin-abi/examples/models/box.mps?raw';
+import rustOut from '../_output/lp-backend.rust.txt?raw';
+import cOut from '../_output/lp-backend.c.txt?raw';
+import cppOut from '../_output/lp-backend.cpp.txt?raw';
+
+An LP backend solves a whole linear program. A run that selects one uses it instead of the
+built-in simplex. The ABI kind name is `lp-backend`.
+
+## When einheit calls it
+
+einheit creates a backend for each solve, from the item's settings, and calls its `solve` once,
+from one thread. The built-in simplex's presolve, scaling and dual form do not run in front of a
+plugin backend: it receives the model as the run read it.
+
+## What it receives
+
+- **The model.** Minimize or maximize `obj · x + obj_offset` subject to
+  `row_lower <= A x <= row_upper` and `col_lower <= x <= col_upper`. `A` is stored by column
+  (`col_ptr`, `row_idx`, `val`). Infinite bounds are IEEE infinities. Each column's type is
+  continuous, integer or binary; a backend may ignore the types, as the built-in simplex does.
+  The arrays are valid for the call; copy what you keep.
+- **The run's limits.** The time limit and the iteration limit, each absent when the run sets
+  none, and the number of threads the backend may use, its own included.
+- **A way to report progress.** `report` passes a progress report to the run's
+  [observers](/plugins/kinds/observer/) and asks its [controllers](/plugins/kinds/controller/).
+  When a controller asks to stop, `report` says so; end the solve and report the status
+  `stopped` with the stop reason `controller`.
+
+## What it may return
+
+The backend writes its result through a solution sink:
+
+| Setter | What it sets |
+| --- | --- |
+| `set_status` | The status (`optimal`, `infeasible`, `unbounded` or `stopped`; `EH_STATUS_*` in C) and the stop reason (`concluded`, `iteration_limit`, `time_limit`, `controller`, `numerical` or `other`; `EH_STOP_*` in C). Required. |
+| `set_objective` | The objective, in the model's sense, `obj_offset` included. |
+| `set_x` | The primal point, one value per column. |
+| `set_row_duals` | The row duals, one value per row. |
+| `set_iterations` | The iteration count the run reports. |
+
+Each setter copies what it is given before it returns. A backend can also fail: it returns an
+error with a message, and the run stops with that message and the item's name.
+
+## What einheit guarantees
+
+einheit checks the form of the answer, not its correctness:
+
+- A vector of the wrong length, or with a value that is not finite, is refused and not kept.
+- A result without a status, with an unknown status or stop reason, or an `optimal` status
+  without a finite objective and a value for every column is refused. The run reports the
+  backend's failure instead of the answer.
+- Every result names the backend that produced it and its plugin as `name@version`: the Solve row
+  on a terminal, `Solution.backend` and `Solution.plugin` in Python, and `Solved::backend` and
+  `Solved::plugin` in Rust.
+
+einheit does not check that an `optimal` point is feasible or optimal. Load only backends you
+trust.
+
+## Select it
+
+| Where | How |
+| --- | --- |
+| Command line | `--set lp.use=<plugin>.<item>` |
+| Settings file | `[lp]` `use = "<plugin>.<item>"` |
+| Python | `einheit.solve(lp, backend="<plugin>.<item>")` |
+| Rust | `Registry::solve("<plugin>.<item>", &lp, &options)` |
+
+The item's own settings sit under `lp.<plugin>.<item>.<key>`. The built-in simplex's settings sit
+under `lp.simplex`, and a backend declares which of those tables it reads, if any. A run that sets
+a built-in setting the selected backend does not read is refused before the model is read. See
+[Selecting plugins](/plugins/selecting/#settings-a-backend-does-not-read).
+
+## Example
+
+The Rust example, `dantzig`, solves the model with einheit's own simplex under different settings:
+Dantzig's rule for the dual pricer. The C and C++ examples, `c-box.box` and `cpp-box.box`, solve a
+model without rows: each column goes to the bound its cost favours. A model with rows is refused
+with an error. Their setting `tie` says where a column without cost goes.
+
+The Rust example runs on this model:
+
+<Code code={twoRows} lang="text" title="two-rows.mps" />
+
+and the C and C++ examples on this one:
+
+<Code code={box} lang="text" title="box.mps" />
+
+How to build the examples is described in [Examples](/plugins/examples/).
+
+<Tabs syncKey="plugin-language">
+<TabItem label="Rust">
+<Code code={rust} lang="rust" title="crates/einheit-example-plugin/src/backend.rs" />
+<Code lang="console" code={`$ einheit lp two-rows.mps --solution \\
+    --set plugins.path=target/debug/libeinheit_example_plugin.so \\
+    --set lp.use=einheit-example-plugin.dantzig
+${rustOut}`} />
+</TabItem>
+<TabItem label="C">
+<Code code={c} lang="c" title="crates/einheit-plugin-abi/examples/c-box/box.c" />
+<Code lang="console" code={`$ einheit lp box.mps --solution \\
+    --set plugins.path=build/examples/c-box/c-box.so \\
+    --set lp.use=c-box.box --set lp.c-box.box.tie=upper
+${cOut}`} />
+</TabItem>
+<TabItem label="C++">
+<Code code={cpp} lang="cpp" title="crates/einheit-plugin-abi/examples/cpp-box/box.cpp" />
+<Code lang="console" code={`$ einheit lp box.mps --solution \\
+    --set plugins.path=build/examples/cpp-box/cpp-box.so \\
+    --set lp.use=cpp-box.box --set lp.cpp-box.box.tie=upper
+${cppOut}`} />
+</TabItem>
+</Tabs>
+
+`X3` has no cost, so `tie=upper` puts it at its upper bound, 5. With the default, `lower`, it is 2.
+The box backend reports one iteration per column.

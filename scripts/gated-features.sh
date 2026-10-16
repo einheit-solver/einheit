@@ -72,15 +72,17 @@ FEATURES=(
 
 # Features the manifests declare that are NOT measurement gates, so phase 0 does not ask for them
 # in FEATURES. `cli` builds the `einheit` binary and its argument parser (on by default, off for a
-# library user); `default` is the list that turns it on; `unstable-seats` lets plugins register a
-# strategy type in one seat of the built-in simplex; `tracing` adds the built-in `einheit.tracing`
-# observer. Named one by one: a new feature still has to be classified here or in FEATURES, or
+# library user); `default` is the list that turns it on; `mip` adds the MILP engine (einheit-mip,
+# `einheit::mip` and the CLI's branch and bound, on by default); `form` adds the einheit_form
+# modeling layer (`einheit::form` and `einheit form`, on by default); `tracing` adds the built-in
+# `einheit.tracing` observer. Named one by one: a new feature still has to be classified here or in FEATURES, or
 # phase 0 fails.
 NOT_GATES=(
   cli
   default
+  form
+  mip
   tracing
-  unstable-seats
 )
 
 # `feature=marker` — a string the feature's output contains, present in the binary ONLY when the

@@ -20,7 +20,8 @@
 mod common;
 
 use common::find_in_cache;
-use einheit_lp::{BasisStatus, Driver, Options, PresolveMode, Status, WarmStart, mps, reoptimize};
+use einheit_lp::{BasisStatus, Driver, Options, PresolveMode, Status, WarmStart, reoptimize};
+use einheit_model::mps;
 
 const REFERENCE: f64 = -30.0;
 

@@ -1,6 +1,6 @@
 //! **The dual pin — correctness gate.**
 //!
-//! [`DefaultPresolve::dual_pin`] / `presolve.dual_pin = "on" | "off"` maintains the implied
+//! [`DefaultPresolve::dual_pin`] / `lp.simplex.presolve.dual_pin = "on" | "off"` maintains the implied
 //! **row-dual** bound layer (the same layered structure HiGHS keeps) and rewrites a row whose
 //! dual is provably one-signed into an equation **in place**: if the implied lower bound on a row's
 //! dual is strictly positive then complementary slackness makes that row tight at its lower bound
@@ -37,12 +37,12 @@
 //!   converted (the strict test is what separates "provably tight" from "tight by round-off"),
 //!   and an unbounded model must not be turned into an infeasible one.
 
-use einheit_lp::model::{Lp, Sense, VarType};
-use einheit_lp::mps::parse_mps;
 use einheit_lp::presolve::{DefaultPresolve, ImpliedLayer, PresolveStatus, Presolver};
 use einheit_lp::simplex::{Options, PresolveMode, solve};
 use einheit_lp::solution::Status;
 use einheit_lp::{Devex, SparseLu, simplex};
+use einheit_model::mps::parse_mps;
+use einheit_model::{Lp, Sense, VarType};
 
 mod common;
 use common::fixture;
@@ -351,7 +351,7 @@ fn fires_on_80bau3b_which_has_no_equality_rows() {
 #[test]
 fn the_shipped_default_pins_and_the_off_arm_is_the_carry() {
     // ADR 0072 (the certified implied-bound layer and the layer-fed dual pin are the shipped presolve default):
-    // the pin ships ON, so a no-flag run pins the crafted row and `presolve.dual_pin = "off"` is
+    // the pin ships ON, so a no-flag run pins the crafted row and `lp.simplex.presolve.dual_pin = "off"` is
     // the pre-flip carry. Every other arm in this gate builds on `carry_base()` (layer off, pin
     // off) so it measures the pin's own mechanism, not the layer's reading.
     let crafted = dual_pin_lp();

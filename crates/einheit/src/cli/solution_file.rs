@@ -31,7 +31,7 @@
 use std::fmt::Write as _;
 
 use einheit_lp::VERSION;
-use einheit_lp::model::Lp;
+use einheit_model::Lp;
 
 use super::flags::SolutionFormat;
 
@@ -179,7 +179,7 @@ fn string(out: &mut String, s: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use einheit_lp::mps;
+    use einheit_model::mps;
 
     /// min x + 2y  s.t.  c1: x + y <= 4,  c2: x - y >= -2,  0 <= x, y <= 3.
     const MPS: &str = "\

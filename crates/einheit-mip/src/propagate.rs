@@ -1030,7 +1030,8 @@ fn residual(act: Compensated, inf: u32, a: f64, b: f64) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::{Infeasible, Propagate, Propagator, RowView, Tolerances};
-    use einheit_lp::{Lp, LpBuilder, VarType};
+    use einheit_lp::{Lp, VarType};
+    use einheit_model::LpBuilder;
 
     const TOL: Tolerances = Tolerances {
         feas: 1e-6,

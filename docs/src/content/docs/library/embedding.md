@@ -1,17 +1,20 @@
 ---
 title: Overview
-description: Add the crate, parse a model, solve it, and read the result.
+description: Add the crate, parse a model, solve it with einheit::solve, and read the result.
 sidebar:
   order: 1
 ---
 
-The LP engine is a plain Rust library with no required dependencies.
+Einheit is a Rust library with no required dependencies.
 
 ```sh
 cargo add einheit
 ```
 
-The solver is `einheit::lp`, which is what every example on this site uses.
+`einheit::solve` solves any model. A model without integer columns is solved by the simplex
+(`einheit::lp`). A model with integer columns is solved by branch and bound (`einheit::mip`, a
+preview). Each engine also has its own `solve`, for when you need that engine's options, variants
+or result in full.
 
 :::note[If you see `einheit_lp::` instead]
 `einheit::lp` is a re-export of the `einheit-lp` crate, so the two are the same code under two
@@ -34,33 +37,31 @@ Four pieces cover the whole flow:
 
 | Item | What it is |
 | --- | --- |
-| `model::Lp` | A linear program in sparse column-major (CSC) form. The model everything shares. |
-| `mps::parse_mps` / `lp_format::parse_lp` | Readers. Both produce the same `Lp`. |
-| `simplex::solve` | Solve an `Lp` under an `Options`. |
-| `solution::Solution` | A `Status` plus the objective, primal point, counters, and diagnostics. |
+| `einheit::Lp` | A model in sparse column-major (CSC) form. `col_type` marks the integer columns. |
+| `einheit::parse_mps` / `einheit::parse_lp` | Readers, also as `einheit::mps` and `einheit::lp_format`. Both produce the same `Lp`. |
+| `einheit::solve` / `einheit::solve_with` | Solve an `Lp` by the simplex or by branch and bound, with the default options or under an `einheit::Options`. |
+| `einheit::Solution` | A `Status`, the objective and the point, plus the engine's own solution. |
 
 ## Parse and solve
 
 ```rust
-use einheit::lp::mps::parse_mps;
-use einheit::lp::simplex::{Options, solve};
-use einheit::lp::solution::Status;
+use einheit::mps::parse_mps;
+use einheit::Status;
 
 fn run(path: &str) -> std::io::Result<()> {
     let text = std::fs::read_to_string(path)?;
     let lp = parse_mps(&text).expect("valid MPS");
 
-    let sol = solve(&lp, &Options::default());
+    let sol = einheit::solve(&lp);
 
-    match sol.status {
+    match sol.status() {
         Status::Optimal => {
-            println!("optimum   = {:.6}", sol.objective);
-            println!("x         = {:?}", sol.x);      // length lp.num_cols()
-            println!("iterations = {}", sol.iters);
+            println!("optimum = {:.6}", sol.objective());
+            println!("x       = {:?}", sol.x());      // length lp.num_cols()
         }
         Status::Infeasible => println!("infeasible"),
         Status::Unbounded => println!("unbounded"),
-        Status::IterationLimit => println!("no answer within the resource caps"),
+        other => println!("no answer: {}", other.as_str()),
     }
     Ok(())
 }
@@ -73,12 +74,50 @@ Two properties to rely on:
 - **Results are in the original space and sense.** The solver minimises internally and converts
   back; presolve and scaling are undone before you see anything.
 
-`sol.x` has length `lp.num_cols()` and is meaningful when the status is `Optimal`.
+`sol.x()` has length `lp.num_cols()`. It is empty when there is no point.
+
+### The engine's result
+
+`Solution::lp()` returns the simplex's `einheit::lp::Solution` when the model was solved as an LP:
+iterations, the basis, the Farkas ray. `Solution::mip()` returns branch and bound's
+`einheit::mip::Solution` when the model has integer columns: nodes, the dual bound, the gap. The
+other returns `None`. [Reading a Solution](/library/solution/) and
+[MILP from Rust](/library/mip/#read-the-solution) describe their fields.
+
+### Integer models
+
+A model with integer columns is solved by branch and bound with the components the `einheit`
+command runs by default. Set `Options::relax` to solve its continuous relaxation instead. A build
+without the `mip` feature has no branch and bound, and `einheit::solve` returns
+`Status::Unsupported` for such a model.
 
 ## Configuring the solve
 
-`Options::default()` **is** the shipped configuration — the same one `einheit lp` runs with no
-flags. Override from it rather than constructing an `Options` field by field:
+`einheit::Options` holds the settings both engines share and a section for each engine:
+
+| Field | What it sets |
+| --- | --- |
+| `time_limit: Option<f64>` | The wall-clock budget in seconds, for whichever engine runs. Replaces the section's own `time_limit` when set. |
+| `relax: bool` | Solve a model with integer columns as an LP. |
+| `lp: einheit::lp::Options` | The simplex's options. |
+| `mip: einheit::mip::Options` | Branch and bound's options. See [Every option at a glance](/milp/options/). |
+
+`einheit::lp::Options::default()` **is** the shipped configuration — the same one `einheit lp`
+runs with no flags. Change the fields you need and leave the rest at their defaults:
+
+```rust
+use einheit::lp::simplex::PresolveMode;
+
+let mut opts = einheit::Options {
+    time_limit: Some(30.0),
+    ..einheit::Options::default()
+};
+opts.lp.presolve = PresolveMode::Off;
+opts.lp.max_iters = 250_000;
+```
+
+To call the simplex directly, pass the same section to `einheit::lp::solve`. Build it from its
+default:
 
 ```rust
 use einheit::lp::simplex::{Options, PresolveMode};
@@ -89,6 +128,7 @@ let opts = Options {
     max_iters: 250_000,
     ..Options::default()   // ← not optional style; see below
 };
+let sol = einheit::lp::solve(&lp, &opts);
 ```
 
 :::danger[Always spread `..Options::default()`]
@@ -110,7 +150,7 @@ Both readers return a `Result`, and the error carries a human-readable message p
 1-based source line:
 
 ```rust
-use einheit::lp::mps::parse_mps;
+use einheit::mps::parse_mps;
 
 let bad = "NAME demo\nROWS\n X bad\nENDATA\n";
 match parse_mps(bad) {
@@ -119,22 +159,19 @@ match parse_mps(bad) {
 }
 ```
 
-## Integer models
-
-`solve` reads integrality markers but does not enforce them: on a model carrying them it solves the
-**relaxation**, and the objective it returns is the relaxation's, not the integer optimum.
-
 ## Where to go next
 
-- [Entry points](/library/entry-points/) — `solve` is one of nine; the others let you swap a
-  strategy or warm-start.
+- [Entry points](/library/entry-points/) — the simplex's own `einheit::lp::solve` and the entry
+  points that swap a strategy or warm-start.
+- [MILP from Rust](/library/mip/) — `einheit::mip::solve` and its variants, a preview.
 - [Building a model](/library/model/) — construct an `Lp` directly, without a file.
 - [Reading a Solution](/library/solution/) — every field, including the diagnostics.
 - [Rust API reference](/api/rust/lp/) — the full type-level reference.
 
 ## Interface stability
 
-The public surface — `einheit::lp::{model, mps, lp_format, simplex, solution}` — is stable as new
+The public surface — `einheit::{solve, Options, Solution, Status}`, the model and its readers, and
+`einheit::lp::{simplex, solution}` — is stable as new
 strategies land. They arrive as new selector variants and new `Options` fields, not as signature
 changes, and `Options::default()` composes them, so an existing caller keeps tracking the shipped
 configuration without changing any code.

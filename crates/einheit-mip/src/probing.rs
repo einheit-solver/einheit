@@ -76,7 +76,7 @@ impl Default for ProbeBudget {
 /// What probing did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProbeReport {
-    /// Whether probing ran ([`MipOptions::probing`](crate::MipOptions::probing)).
+    /// Whether probing ran ([`Options::probing`](crate::Options::probing)).
     pub ran: bool,
     /// Binaries probed on both sides.
     pub probed: usize,
@@ -391,7 +391,8 @@ fn side(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use einheit_lp::{LpBuilder, VarType};
+    use einheit_lp::VarType;
+    use einheit_model::LpBuilder;
 
     const TOL: Tolerances = Tolerances {
         feas: 1e-6,

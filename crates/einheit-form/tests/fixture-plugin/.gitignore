@@ -1,0 +1,2 @@
+# The fixture is its own workspace; the load tests build it, and its lockfile only pins path crates.
+Cargo.lock

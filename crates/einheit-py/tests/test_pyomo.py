@@ -96,15 +96,44 @@ def test_infeasible_model_reports_proven_infeasible() -> None:
     assert res.termination_condition == TerminationCondition.provenInfeasible
 
 
-def test_integer_variable_is_rejected() -> None:
-    # einheit is LP-only  — integrality must error, never be silently relaxed.
+def _integer_model():
+    # min x + 2y  s.t.  2x + 2y >= 3.5,  x integer >= 0,  y binary.
+    # Relaxation 1.75 (x = 1.75); integer optimum 2: x = 2, y = 0 (x = 1, y = 1 costs 3).
     m = pyo.ConcreteModel()
     m.x = pyo.Var(domain=pyo.NonNegativeIntegers)
-    m.obj = pyo.Objective(expr=m.x, sense=pyo.minimize)
-    m.c = pyo.Constraint(expr=m.x >= 3)
+    m.y = pyo.Var(domain=pyo.Binary)
+    m.obj = pyo.Objective(expr=m.x + 2 * m.y, sense=pyo.minimize)
+    m.c = pyo.Constraint(expr=2 * m.x + 2 * m.y >= 3.5)
+    return m
 
-    with pytest.raises(ValueError, match="linear programs only"):
-        _solver().solve(m)
+
+@pytest.mark.filterwarnings("ignore::einheit.PreviewWarning")
+def test_integer_and_binary_variables_are_solved_by_branch_and_bound() -> None:
+    m = _integer_model()
+
+    res = _solver().solve(m, threads=1, time_limit=30)
+
+    assert res.termination_condition == TerminationCondition.convergenceCriteriaSatisfied
+    assert res.solution_status == SolutionStatus.optimal
+    assert res.incumbent_objective == pytest.approx(2.0, abs=OPT_TOL)
+    assert res.objective_bound == pytest.approx(2.0, abs=OPT_TOL)
+    _load_vars(res)
+    assert pyo.value(m.x) == pytest.approx(2.0, abs=OPT_TOL)
+    assert pyo.value(m.y) == pytest.approx(0.0, abs=OPT_TOL)
+
+
+def test_relax_solves_the_continuous_relaxation() -> None:
+    m = _integer_model()
+
+    res = _solver().solve(m, relax=True)
+
+    assert res.solution_status == SolutionStatus.optimal
+    assert res.incumbent_objective == pytest.approx(1.75, abs=OPT_TOL)
+
+
+def test_a_mistyped_option_is_refused() -> None:
+    with pytest.raises(TypeError, match="threads"):
+        _solver().solve(_integer_model(), threads="one")
 
 
 def test_version_is_a_tuple() -> None:

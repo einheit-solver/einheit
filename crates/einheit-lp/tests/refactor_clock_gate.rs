@@ -1,6 +1,6 @@
 //! **synthetic-clock refactorize trigger — correctness gate.** The clock (eta-nnz vs
 //! base-fill rebuild condition beside the eta-count budget) is **the compiled default at α = 2**
-//! since ADR 0017 (The refactorize trigger is the synthetic clock (α = 2) by default); [`SparseLu::refactor_clock_off`] / `factorization.refactor_clock = "off"` reach the disarmed
+//! since ADR 0017 (The refactorize trigger is the synthetic clock (α = 2) by default); [`SparseLu::refactor_clock_off`] / `lp.simplex.factorization.refactor_clock = "off"` reach the disarmed
 //! pre-carry (the A arm of history). More/earlier rebuilds change the FT-update chains → a
 //! different (legitimately moving) pivot path, so the flip earned the two-arm same-optimum +
 //! non-vacuity gate + the Sprint ABBA (B/A 0.9362); the wall verdict lives in the experiment,
@@ -10,10 +10,10 @@ mod common;
 
 use common::{FeasBand, assert_same_optimum, fixture};
 use einheit_lp::basis::SparseLu;
-use einheit_lp::model::{Lp, Sense};
-use einheit_lp::mps::parse_mps;
-use einheit_lp::simplex::{Options, PresolveMode, solve_with};
+use einheit_lp::simplex::{Options, PresolveMode, solve_with_basis};
 use einheit_lp::solution::{Solution, Status};
+use einheit_model::mps::parse_mps;
+use einheit_model::{Lp, Sense};
 
 /// The three arms: `None` = the no-flag default (clocked at α=2 since ADR 0017 (The refactorize trigger is the synthetic clock (α = 2) by default)),
 /// `Some(Some(a))` = an explicit ratio, `Some(None)` = disarmed (the pre-carry).
@@ -27,7 +27,7 @@ fn solve_arm(lp: &Lp, clock: Option<Option<f64>>) -> Solution {
         Some(None) => SparseLu::new(lp.num_rows()).refactor_clock_off(),
         None => SparseLu::new(lp.num_rows()),
     };
-    solve_with(lp, &opts, basis)
+    solve_with_basis(lp, &opts, basis)
 }
 
 /// A banded LP big enough to run a real eta chain between rebuilds.

@@ -14,8 +14,8 @@
 
 use std::time::Instant;
 
-use einheit_lp::mps;
 use einheit_lp::presolve::{DefaultPresolve, PresolveStatus, Presolver};
+use einheit_model::mps;
 
 fn main() {
     let mut args = std::env::args().skip(1);

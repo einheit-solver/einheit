@@ -28,9 +28,9 @@
 mod common;
 
 use common::fixture;
-use einheit_lp::mps::parse_mps;
 use einheit_lp::simplex::PresolveMode;
 use einheit_lp::{Driver, Lp, LpReopt, Options, Status, WarmStart, solve};
+use einheit_model::mps::parse_mps;
 
 /// Presolve off: the warm path never presolves, so the root must not either — otherwise the
 /// parent basis is stated in a different model's space than the children are re-solved in.

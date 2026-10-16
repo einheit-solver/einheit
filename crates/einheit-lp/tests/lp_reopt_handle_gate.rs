@@ -9,9 +9,10 @@
 
 use einheit_lp::simplex::{EdgeWeightMode, PresolveMode, ReoptEdgeWeight};
 use einheit_lp::{
-    BasisStatus, Driver, Lp, LpBuilder, LpReopt, Options, Sense, Solution, Status, WarmStart,
-    reoptimize, solve,
+    BasisStatus, Driver, Lp, LpReopt, Options, Sense, Solution, Status, WarmStart, reoptimize,
+    solve,
 };
+use einheit_model::LpBuilder;
 
 fn dual_opts() -> Options {
     Options {

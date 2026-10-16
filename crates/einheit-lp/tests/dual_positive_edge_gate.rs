@@ -9,7 +9,7 @@
 //! (~every 100 pivots), after which basic row `i` is **compatible** iff `|wDual[i]| < 1e-5` — a single
 //! `O(1)` flag read per leaving candidate, no per-candidate solve. It does **not** replace the DSE
 //! ranking — it breaks DSE's near-ties toward a productive step via a `psi ∈ (0, 1]` gated preference —
-//! and is an opt-in lever behind [`Options::dual_positive_edge`] / `dual_simplex.ratio_test.positive_edge`, default
+//! and is an opt-in lever behind [`Options::dual_positive_edge`] / `lp.simplex.method.dual.ratio_test.positive_edge`, default
 //! **off** (`positive-edge-design`).
 //!
 //! Turning it on **changes the pivot sequence** (which leaving row CHUZR picks) — so this is an
@@ -58,12 +58,12 @@ use common::{
     FeasBand, OPT_TOL, assert_close, assert_close_rel, assert_feasible_and_consistent,
     assert_feasible_and_consistent_rel, assert_lever_fired, assert_same_optimum, fixture,
 };
-use einheit_lp::model::Lp;
-use einheit_lp::mps::parse_mps;
 use einheit_lp::simplex::{
     Driver, DualConfig, EdgeWeightMode, Options, PositiveEdgeConfig, PresolveMode, solve,
 };
 use einheit_lp::solution::{Solution, Status};
+use einheit_model::Lp;
+use einheit_model::mps::parse_mps;
 
 // NOTE: the non-vacuity arm (PE-4) reads `Solution::positive_edge_overrides` — the public override
 // counter the design surfaces (the dual leaving-row filter's "how often it overrode the DSE pick").

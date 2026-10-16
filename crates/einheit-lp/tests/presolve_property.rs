@@ -23,10 +23,10 @@
 mod common;
 
 use common::{OPT_TOL, assert_close, assert_feasible_and_consistent};
-use einheit_lp::model::{Lp, Sense};
 use einheit_lp::presolve::{DefaultPresolve, PresolveStatus, Presolver};
 use einheit_lp::simplex::{Options, solve};
 use einheit_lp::solution::{Solution, Status};
+use einheit_model::{Lp, Sense};
 
 /// Tiny deterministic LCG (mirrors the other einheit-lp test binaries).
 struct Rng(u64);

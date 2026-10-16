@@ -1,0 +1,8 @@
+lp   PhaseEnd         dual phase 1 iters=0
+lp   Refactorization  dual phase 2 iters=1
+lp   PhaseEnd         dual phase 2 iters=1
+mip  root             lp_iters=11
+mip  incumbent        objective=27 nodes=1
+mip  incumbent        objective=28 nodes=9
+mip  incumbent        objective=29 nodes=10
+mip  end              objective=29 bound=29 nodes=10

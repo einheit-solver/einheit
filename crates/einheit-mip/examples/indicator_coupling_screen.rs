@@ -1,5 +1,5 @@
-//! Screen indicator coupling ([`MipOptions::indicator_coupling`]) and indicator hull cuts
-//! ([`MipOptions::indicator_cuts`]) on seeded indicator models.
+//! Screen indicator coupling ([`mip::Options::indicator_coupling`]) and indicator hull cuts
+//! ([`mip::Options::indicator_cuts`]) on seeded indicator models.
 //!
 //! Three families, each drawn from a seed:
 //!
@@ -28,8 +28,10 @@
 //!
 //! Prints one `key=value` line per solve.
 
-use einheit_lp::{Lp, LpBuilder, VarType};
-use einheit_mip::{Indicator, MipModel, MipOptions, MipSolution, solve_mip, solve_model};
+use einheit_lp::{Lp, VarType};
+use einheit_mip as mip;
+use einheit_mip::Indicator;
+use einheit_model::LpBuilder;
 use std::time::Instant;
 
 const INF: f64 = f64::INFINITY;
@@ -63,7 +65,7 @@ impl Lcg {
 /// Fixed-charge facility location: `f` facilities, `c` customers. `bounded`: `x_ij ≤ d_j`;
 /// otherwise `x_ij` is unbounded above. `native`: the links as indicators; otherwise as big-M rows
 /// `Σ_j x_ij ≤ (Σ_j d_j)·y_i`.
-fn facility(seed: u64, f: usize, c: usize, bounded: bool, native: bool) -> MipModel {
+fn facility(seed: u64, f: usize, c: usize, bounded: bool, native: bool) -> mip::Model {
     let mut rng = Lcg::new(seed);
     let fixed: Vec<f64> = (0..f).map(|_| rng.int(20, 60)).collect();
     let demand: Vec<f64> = (0..c).map(|_| rng.int(1, 10)).collect();
@@ -112,7 +114,7 @@ fn facility(seed: u64, f: usize, c: usize, bounded: bool, native: bool) -> MipMo
     } else {
         Vec::new()
     };
-    MipModel { lp, indicators }
+    mip::Model { lp, indicators }
 }
 
 /// The `subset` family's shape.
@@ -135,7 +137,7 @@ struct SubsetShape {
 /// Least-absolute-deviation regression over `p` features and `m` samples, at most `k` nonzero
 /// coefficients, each in `[-U, U]`. `native`: `chosen_j = 0 ⇒ β_j = 0`; otherwise
 /// `−U·chosen_j ≤ β_j ≤ U·chosen_j`.
-fn subset(seed: u64, shape: SubsetShape, native: bool) -> MipModel {
+fn subset(seed: u64, shape: SubsetShape, native: bool) -> mip::Model {
     let SubsetShape {
         p,
         m,
@@ -225,7 +227,7 @@ fn subset(seed: u64, shape: SubsetShape, native: bool) -> MipModel {
     } else {
         Vec::new()
     };
-    MipModel { lp, indicators }
+    mip::Model { lp, indicators }
 }
 
 fn arg(args: &[String], name: &str, default: f64) -> f64 {
@@ -246,7 +248,7 @@ fn list(args: &[String], name: &str, default: &[f64]) -> Vec<f64> {
         )
 }
 
-fn report(family: &str, seed: u64, arm: &str, propagation: bool, sol: &MipSolution, secs: f64) {
+fn report(family: &str, seed: u64, arm: &str, propagation: bool, sol: &mip::Solution, secs: f64) {
     println!(
         "family={family} seed={seed} arm={arm} propagation={propagation} status={} objective={:.9} \
          root_lp_bound={:.9} nodes={} lp_iters={} secs={secs:.3} couplings={} \
@@ -280,27 +282,32 @@ fn main() {
         u: sv[4],
         shuffle: args.iter().any(|a| a == "--shuffle-support"),
     };
-    let options = |propagation: bool, indicator_coupling: bool, indicator_cuts: bool| MipOptions {
-        racers: 1,
-        time_limit: Some(time_limit),
-        node_limit: Some(node_limit),
-        propagation,
-        indicator_coupling,
-        indicator_cuts,
-        ..MipOptions::default()
-    };
+    let options =
+        |propagation: bool, indicator_coupling: bool, indicator_cuts: bool| mip::Options {
+            racers: 1,
+            time_limit: Some(time_limit),
+            node_limit: Some(node_limit),
+            propagation,
+            indicator_coupling,
+            indicator_cuts,
+            ..mip::Options::default()
+        };
     let solve_lp = |lp: &Lp, propagation: bool| {
         let start = Instant::now();
-        let sol = solve_mip(lp, &options(propagation, false, false));
+        let sol = mip::solve(
+            lp,
+            &options(propagation, false, false)
+                .with_brancher(mip::BranchingRule::most_fractional()),
+        );
         (sol, start.elapsed().as_secs_f64())
     };
-    let solve_native = |model: &MipModel, propagation: bool, coupling: bool, cuts: bool| {
+    let solve_native = |model: &mip::Model, propagation: bool, coupling: bool, cuts: bool| {
         let start = Instant::now();
-        let sol = solve_model(model, &options(propagation, coupling, cuts));
+        let sol = mip::solve_model(model, &options(propagation, coupling, cuts));
         (sol, start.elapsed().as_secs_f64())
     };
     for seed in 1..=seeds {
-        let families: [(&str, MipModel, Option<Lp>); 3] = [
+        let families: [(&str, mip::Model, Option<Lp>); 3] = [
             (
                 "facility",
                 facility(seed, f, c, true, true),

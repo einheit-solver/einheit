@@ -18,7 +18,7 @@
 //! * **EOA-1 — the compiled default** ([`exact_on_accept_default_is_pinned`]): pins
 //!   `Options::default().dual.dse.exact_on_accept == true` (ADR 0052 (the accepted leaving row's exact DSE weight feeds the recurrence) — promoted on the Cruise
 //!   ship-gate 0.8670), loudly, so a careless flip back fails here rather than silently changing
-//!   what the carry does. `dual_simplex.steepest_edge.exact_on_accept = false` stays selectable as the pre-flip carry.
+//!   what the carry does. `lp.simplex.method.dual.pricing.steepest.exact_on_accept = false` stays selectable as the pre-flip carry.
 //! * **EOA-2 — same optimum + fires** ([`exact_on_accept_fires_and_reaches_same_optimum`]): on
 //!   25fv47 (`m = 821`, a storm instance) the lever engages — `dse_exact_writes > 0` with it
 //!   on, `== 0` under the carry (guard-only, the strongest non-vacuity proof) — and reaches the same
@@ -35,12 +35,12 @@
 mod common;
 
 use common::{FeasBand, assert_lever_fired, assert_same_optimum, fixture};
-use einheit_lp::model::Lp;
-use einheit_lp::mps::parse_mps;
 use einheit_lp::simplex::{
     Driver, DseConfig, DualConfig, EdgeWeightMode, Options, PresolveMode, solve,
 };
 use einheit_lp::solution::Solution;
+use einheit_model::Lp;
+use einheit_model::mps::parse_mps;
 
 /// Solve `lp` with the dual + DSE carry, presolve pinned off, toggling only
 /// `exact_on_accept`. Everything else is `Options::default()`, so the pair isolates the one write.
@@ -97,7 +97,7 @@ fn gate(name: &str, band: FeasBand) {
 
 /// **EOA-1.** The shipped default is `true` (ADR 0052 (the accepted leaving row's exact DSE weight feeds the recurrence) — the Cruise ship-gate 0.8670, Sprint
 /// 0.8095, 22/22 same optimum). A flip back lands here deliberately, with the ABBA that justifies
-/// it, never by accident; the pre-flip carry stays selectable as `dual_simplex.steepest_edge.exact_on_accept = false`.
+/// it, never by accident; the pre-flip carry stays selectable as `lp.simplex.method.dual.pricing.steepest.exact_on_accept = false`.
 #[test]
 fn exact_on_accept_default_is_pinned() {
     assert!(

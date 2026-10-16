@@ -6,12 +6,14 @@ sidebar:
 ---
 
 Every choice about how the solver works — the simplex method, presolve, pricing, the ratio test,
-factorization — is a **setting**. Settings are not command-line flags. Put them in a TOML file and
-pass it with `--config`, or change one with `--set`.
+factorization, and for a MIP solve the branching rule, the heuristics and the cut separators — is a
+**setting**. Settings are not command-line flags. Put them in a TOML file and
+pass it with `--config`, or change one with `--set`. (A MIP solve also takes command-line options
+for its limits and techniques; see the [option reference](/cli/reference/#mip-command-line-options).)
 
 ```console
 $ einheit model.mps --config tuned.toml
-$ einheit model.mps --set presolve.mode=off --set dual_simplex.pricing=devex
+$ einheit model.mps --set lp.simplex.presolve.mode=off --set lp.simplex.method.dual.pricing.use=devex
 ```
 
 A run with no settings uses the shipped configuration, which is the configuration the benchmarks
@@ -19,30 +21,50 @@ measure.
 
 ## The file
 
-A config file is TOML. Each part of the solver is a table, and each setting is a key in it:
+A config file is TOML. Settings form a tree: a **slot** chooses one component with `use`, and
+the settings of the chosen component sit below it. Each part of the tree is a table, and each
+setting is a key in it:
 
 ```toml
-[presolve]
+[lp.simplex.presolve]
 mode = "off"
 
-[dual_simplex]
-pricing = "devex"
+[lp.simplex.method.dual.pricing]
+use = "devex"
 
-[dual_simplex.ratio_test]
+[lp.simplex.method.dual.ratio_test]
 bound_flip = false
 
-[factorization]
+[lp.simplex.factorization]
 eta_budget = 50
 ```
 
-The tables are `simplex`, `presolve`, `scaling`, `primal_simplex`, `dual_simplex` (with
-`phase1`, `steepest_edge`, `ratio_test`, `perturbation`, `slipstream` and `row_choice` inside
-it), `factorization`, `solves`, `resync`, `adaptive` and `warm_start`. The
-[option reference](/cli/reference/#solver-settings) lists every setting with its values and
-default.
+The tree of the built-in simplex:
 
-A dotted key means the same as the table form, so `dual_simplex.phase1.method = "costshift"` at
-the top of a file is the same setting as `method = "costshift"` under `[dual_simplex.phase1]`.
+| Key | What it holds |
+| --- | --- |
+| `lp.use` | the component that solves the LP: `simplex`, the built-in simplex, or a [plugin](/plugins/selecting/) backend |
+| `lp.simplex` | the built-in simplex's settings, with the tables `presolve`, `scaling`, `factorization`, `solves`, `resync`, `adaptive` and `warm_start` |
+| `lp.simplex.method.use` | the simplex method: `dual` or `primal` |
+| `lp.simplex.method.dual` | the dual simplex's settings, with the tables `phase1`, `ratio_test`, `perturbation`, `slipstream` and `row_choice` |
+| `lp.simplex.method.dual.pricing.use` | the dual pricing rule: `steepest`, `devex` or `dantzig` |
+| `lp.simplex.method.dual.pricing.steepest` | the steepest-edge settings |
+| `lp.simplex.method.dual.phase1.use` | the dual phase 1: `boundflip` or `costshift` |
+| `lp.simplex.method.primal` | the primal simplex's settings |
+| `lp.simplex.method.primal.pricing.use` | the primal pricing rule: `devex` or `dantzig` |
+| `lp.simplex.factorization.use` | the factorization kernel: `bump`, `markowitz` or `flat_csc` |
+
+The [option reference](/cli/reference/#solver-settings) lists every setting with its values and
+default. The MIP solver's settings are the `mip.*` tree, described in [MIP settings](#mip-settings).
+
+A dotted key means the same as the table form, so `lp.simplex.method.dual.phase1.use =
+"costshift"` at the top of a file is the same setting as `use = "costshift"` under
+`[lp.simplex.method.dual.phase1]`.
+
+A setting of a component that its slot does not choose is refused when the slot is set. With
+`lp.simplex.method.use = "primal"`, any `lp.simplex.method.dual` setting stops the run, because it
+would never be read. A slot left unset may be decided while the model is solved (the dual pricing
+rule is), so the settings of each of its components are accepted.
 
 ## Worked examples
 
@@ -60,19 +82,19 @@ tolerances; and the drift check on every pivot.
 
 ```toml
 # numerics.toml — reproducible and conservative, not fast.
-[simplex]
-driver = "dual"
+[lp.simplex.method]
+use = "dual"
 
-[presolve]
+[lp.simplex.presolve]
 mode = "off"
 
-[scaling]
+[lp.simplex.scaling]
 enabled = false
 
-[solves]
+[lp.simplex.solves]
 drift_check_alpha = true
 
-[factorization]
+[lp.simplex.factorization]
 markowitz_limit = "exact"  # the exhaustive pivot search, not the capped one
 refactor_clock = 1.0       # rebuild sooner than the shipped 2.0
 eta_budget = 50            # and never accumulate a long eta file
@@ -90,29 +112,29 @@ record of what ran; nothing is left to `Options::default()`.
 
 ```toml
 # arm-a.toml — name every knob the comparison depends on.
-[simplex]
-driver = "dual"
+[lp.simplex.method]
+use = "dual"
 
-[dual_simplex]
-pricing = "steepest"
+[lp.simplex.method.dual.pricing]
+use = "steepest"
 
-[dual_simplex.steepest_edge]
+[lp.simplex.method.dual.pricing.steepest]
 smart_refresh = true
 sustain = true
 exact_on_accept = true
 
-[dual_simplex.ratio_test]
+[lp.simplex.method.dual.ratio_test]
 bound_flip = true
 movability_screen = true
 
-[dual_simplex.phase1]
-method = "boundflip"
+[lp.simplex.method.dual.phase1]
+use = "boundflip"
 strategy = "adaptive"
 
-[presolve]
+[lp.simplex.presolve]
 mode = "on"
 
-[scaling]
+[lp.simplex.scaling]
 enabled = true
 ```
 
@@ -129,7 +151,7 @@ worth it once you want the choice recorded.
 
 ```toml
 # no-presolve.toml
-[presolve]
+[lp.simplex.presolve]
 mode = "off"
 ```
 
@@ -139,11 +161,11 @@ mode = "off"
 by dots. Repeat `--set` to change several:
 
 ```console
-$ einheit lp model.mps --set simplex.driver=primal --set primal_simplex.pricer=dantzig
+$ einheit lp model.mps --set lp.simplex.method.use=primal --set lp.simplex.method.primal.pricing.use=dantzig
 ```
 
 Switches take `true` or `false` (`on` and `off` are accepted too). A value in quotes has the
-quotes removed, so `--set 'factorization.backend="bump"'` works.
+quotes removed, so `--set 'lp.simplex.factorization.use="bump"'` works.
 
 ## Print every setting: `einheit config`
 
@@ -159,10 +181,10 @@ $ einheit config > einheit.toml
 # Load a file like this one with `einheit model.mps --config FILE`, or change one setting with
 # `--set section.key=value`.
 
-[simplex]
+[lp.simplex.method]
 
 # Which simplex algorithm solves the LP; `primal` is the cross-check (primal | dual)
-# driver = "dual"
+# use = "dual"
 …
 ```
 
@@ -174,7 +196,7 @@ it commented keeps that default.
 lines, so the output is a file that reproduces them:
 
 ```console
-$ einheit config --config base.toml --set presolve.mode=off > run.toml
+$ einheit config --config base.toml --set lp.simplex.presolve.mode=off > run.toml
 ```
 
 ## Order
@@ -183,11 +205,11 @@ $ einheit config --config base.toml --set presolve.mode=off > run.toml
 first and the overrides after it:
 
 ```console
-$ einheit model.mps --config tuned.toml --set presolve.mode=on
+$ einheit model.mps --config tuned.toml --set lp.simplex.presolve.mode=on
 ```
 
 Inside one file, a setting that configures several others applies first, so a more specific
-setting beside it takes effect. `dual_simplex.slipstream.enabled = true` with
+setting beside it takes effect. `lp.simplex.method.dual.slipstream.enabled = true` with
 `candidate_set = false` enables the slipstream configuration without its candidate set.
 
 ## Errors
@@ -196,28 +218,112 @@ A file or `--set` that names an unknown setting, or gives a value a setting does
 the run before the model is read. The error names the setting and says what it accepts:
 
 ```console
-$ einheit model.mps --set dual_simplex.pricng=devex
-error: --set dual_simplex.pricng=devex: unknown setting `dual_simplex.pricng` (did you mean `dual_simplex.pricing`?)
+$ einheit model.mps --set lp.simplex.method.dual.pricng=devex
+error: --set lp.simplex.method.dual.pricng=devex: unknown setting `lp.simplex.method.dual.pricng` (did you mean `lp.simplex.method.dual.pricing.use`?)
 
-$ einheit model.mps --set dual_simplex.pricing=dvex
-error: --set dual_simplex.pricing=dvex: wants one of: dantzig, steepest, devex
+$ einheit model.mps --set lp.simplex.method.dual.pricing.use=dvex
+error: --set lp.simplex.method.dual.pricing.use=dvex: wants one of: dantzig, steepest, devex
+```
+
+A key from before the settings became a tree is refused with the key it is now:
+
+```console
+$ einheit model.mps --set dual_simplex.pricing=devex
+error: --set dual_simplex.pricing=devex: `dual_simplex.pricing` is now `lp.simplex.method.dual.pricing.use`
 ```
 
 Some switches only turn a behaviour on, and have no off state of their own. Setting one of them to
 `false` is refused rather than ignored, because a setting that silently does nothing would make a
 benchmark compare the default against itself.
 
+## MIP settings
+
+:::caution[Preview]
+The MIP settings are part of the MILP preview. Names, values and defaults may change in any
+release.
+:::
+
+A MIP solve, by [`einheit mip`](/cli/mip/) or by `einheit` on a model with integer columns, reads
+the `mip.*` tree. It selects the search's components by name: the branching rule, the primal
+heuristics, the cut separators and the lazy-constraint checks, and holds their settings. The
+limits and the on/off switches and budgets of the other techniques are
+[command-line options](/cli/reference/#mip-command-line-options).
+
+A settings file serves one solver. A MIP solve refuses an `lp.*` setting, and an LP solve refuses
+a `mip.*` setting. `einheit config` prints the `mip.*` settings after the LP settings, commented
+out with their defaults, together with the names each slot accepts.
+
+### The tree
+
+The tree's keys are `mip.branching.use`, `mip.heuristics.use`, `mip.cuts.separators.use`,
+`mip.lazy.use` and `mip.preview_notice`. The [option reference](/cli/reference/#mip-settings) lists
+each one with the names it accepts and its default. `mip.preview_notice` is described in
+[The preview notice](/cli/mip/#the-preview-notice).
+
+The search's observers and controllers, and the plugin libraries to load, are the keys in
+[Plugins](#plugins), which a MIP solve reads too.
+
+A list replaces the default list. Setting `mip.heuristics.use = ["pump"]` runs the feasibility
+pump and turns fix-and-propagate off. With `--set`, separate the names of a list with commas:
+
+```console
+$ einheit mip model.mps --set mip.cuts.separators.use=cmir,gmi,clique
+```
+
+A setting in the tree overrides the command-line option that switches the same component. For
+example, `--clique-cuts on` has no effect when `mip.cuts.separators.use` is set and does not list
+`clique`.
+
+### Built-in names
+
+The [option reference](/cli/reference/#mip-settings) lists the built-in names each slot accepts.
+They are described on [Branching](/milp/branching/), [Primal heuristics](/milp/heuristics/) and
+[Cutting planes](/milp/cuts/). `indicator` applies to indicator constraints, which only the Rust
+library can build.
+
+A plugin's item is named `<plugin>.<item>`, or by its item name alone when exactly one loaded
+plugin has an item of that kind and name. See [MIP plugins](/plugins/mip/).
+
+### Component settings
+
+A component's settings sit under its slot and its name. For a plugin item, the name is qualified,
+and in a TOML file it is quoted.
+
+```toml
+[mip.branching]
+use = "reliability"
+
+[mip.branching.reliability]
+table = "racer"
+sb_budget = "0.5"
+```
+
+```console
+$ einheit mip model.mps --set mip.branching.reliability.table=racer
+```
+
+The [option reference](/cli/reference/#component-settings) lists the settings of einheit's own
+components with their values and defaults.
+
+[Branching](/milp/branching/) describes what each one changes. The built-in heuristics and
+separators have no settings in the tree; their budgets are
+[command-line options](/cli/reference/#mip-command-line-options).
+
+A MIP setting is refused, before the model is read, when its key is unknown, its value does not
+parse, or it belongs to a component that its slot does not select.
+
 ## Plugins
 
-Four more keys select [plugins](/plugins/) and set their settings. They are listed at the end of
-`einheit config`'s output, with the names the binary offers:
+These keys load [plugins](/plugins/), select their parts and set the parts' settings. They are
+listed at the end of `einheit config`'s output, with the names the loaded plugins offer:
 
 | Key | Takes | Default |
 | --- | --- | --- |
-| `lp.backend` | the backend that solves the model | `"einheit.simplex"` |
-| `observers.enabled` | a list of observers | `[]` |
-| `controllers.enabled` | a list of controllers | `[]` |
-| `plugins.<plugin>.<setting>` | one setting a plugin declares | the plugin's default |
+| `lp.use` | the backend that solves the model | `"simplex"` |
+| `observers.use` | a list of observers | `[]` |
+| `controllers.use` | a list of controllers | `[]` |
+| `plugins.path` | a list of plugin libraries or directories to load | `[]` |
+| `<slot>.<plugin>.<item>.<setting>` | one setting the selected item declares, where `<slot>` is `lp`, `observers` or `controllers` | the item's default |
 
 See [Selecting plugins](/plugins/selecting/).
 
@@ -228,7 +334,7 @@ the error names the setting that replaced it, so an old script stops on its firs
 solving with the default:
 
 ```text
-note: `--edge-weight` is now the solver setting `dual_simplex.pricing`: pass `--set dual_simplex.pricing=VALUE`, or put it in a --config file (`einheit config` lists every setting)
+note: `--edge-weight` is now the solver setting `lp.simplex.method.dual.pricing.use`: pass `--set lp.simplex.method.dual.pricing.use=VALUE`, or put it in a --config file (`einheit config` lists every setting)
 ```
 
 The [option reference](/cli/reference/#solver-settings) shows the former flag beside each setting,

@@ -15,7 +15,7 @@
 //!     consume its value as a path. Only rejecting a bad value proves the parser saw the flag at
 //!     all. And this arm is unwritable in `einheit-lp` — not merely unwritten: the library never
 //!     receives an argv, so no amount of diligence at that level can catch it;
-//!   * `presolve.dual_pin = "on"` moves `stats.presolve.pinned_rows` off zero on an instance that
+//!   * `lp.simplex.presolve.dual_pin = "on"` moves `stats.presolve.pinned_rows` off zero on an instance that
 //!     pins, so the flag is wired to the rule and not merely accepted;
 //!   * the no-flag default leaves it at zero (the lever ships OFF), and `pin_fallback` is `false`.
 
@@ -37,7 +37,7 @@ fn run_lp(instance: &str, extra: &[&str]) -> std::process::Output {
         .arg("lp")
         .arg(fixture_path(instance))
         .arg("--set")
-        .arg("presolve.mode=on")
+        .arg("lp.simplex.presolve.mode=on")
         .arg("--stats")
         .args(extra)
         .output()
@@ -52,7 +52,10 @@ fn stat(stdout: &str, key: &str) -> Option<String> {
 
 #[test]
 fn both_flags_are_parsed_and_reject_an_invalid_value() {
-    for key in ["presolve.dual_pin", "presolve.dual_pin_all_passes"] {
+    for key in [
+        "lp.simplex.presolve.dual_pin",
+        "lp.simplex.presolve.dual_pin_all_passes",
+    ] {
         for value in ["on", "off"] {
             let out = run_lp("afiro.mps", &["--set", &format!("{key}={value}")]);
             assert!(
@@ -91,7 +94,10 @@ fn the_shipped_default_pins_and_the_off_switch_reaches_the_rule() {
         Some("false")
     );
 
-    let off = run_lp("80bau3b.mps", &["--set", "presolve.dual_pin=off"]);
+    let off = run_lp(
+        "80bau3b.mps",
+        &["--set", "lp.simplex.presolve.dual_pin=off"],
+    );
     assert!(off.status.success());
     let off_out = String::from_utf8(off.stdout).expect("utf-8");
     assert_eq!(

@@ -12,15 +12,14 @@ are defined here, followed by the standard solver terms the reference uses.
 
 **Carry**
 : The shipped configuration: the composition `Options::default()` selects. The name appears in the
-API as the `Carry` composition type and `carry_composition()`, and in
-`stats.node_shape_route=carry`. One setting uses it differently: `factorization.update_scheme =
+API as `carry_composition()`, and in
+`stats.node_shape_route=carry`. One setting uses it differently: `lp.simplex.factorization.update_scheme =
 "carry"` selects bump retriangularization, the update scheme that was the default before the packed
 scheme replaced it.
 
 **Approach**
 : A whole alternative configuration that sits beside the shipped one, rather than a single strategy
-swapped into it. It is run with `solve_as` as a composition, or registered as a
-[backend](/plugins/) and selected by name. See also [Start bases & method routing](/lp/routing/).
+swapped into it. It is registered as a [backend](/plugins/) and selected by name. See also [Start bases & method routing](/lp/routing/).
 
 ## Correctness vocabulary
 

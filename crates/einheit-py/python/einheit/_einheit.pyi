@@ -49,59 +49,56 @@ class Lp:
     def row_names(self) -> list[str]:
         """Constraint (row) names, index-aligned with the rows of ``A``."""
 
+    @property
+    def has_integer_vars(self) -> bool:
+        """``True`` when any column is integer or binary: :func:`solve` then runs branch and
+        bound, unless it is asked to ``relax``."""
+
     def __repr__(self) -> str: ...
-
-@final
-class Progress:
-    """One progress report, made at every refactorization of a running phase and each phase end."""
-
-    @property
-    def phase(self) -> str:
-        """``"primal phase 1"``, ``"dual phase 1"``, ``"dual phase 2"``, ``"primal phase 2"``
-        or ``"cleanup"``."""
-
-    @property
-    def event(self) -> str:
-        """``"refactorization"`` or ``"phase_end"``."""
-
-    @property
-    def iters(self) -> int:
-        """Simplex pivots so far."""
-
-    @property
-    def objective(self) -> float:
-        """The current point's objective; ``nan`` in the dual phase 1."""
-
-    @property
-    def primal_infeasibility(self) -> float:
-        """The sum of basic bound violations."""
-
-    @property
-    def dual_infeasibility(self) -> float:
-        """The sum of wrong-signed reduced costs; ``nan`` where the loop keeps none."""
-
-    @property
-    def elapsed(self) -> float:
-        """Seconds since the solver was built for the model."""
 
 class Solution:
     """The result of a :func:`solve`: a status plus, when optimal, the primal solution."""
 
     @property
     def status(self) -> str:
-        """Wire status: "optimal" | "infeasible" | "unbounded" | "iteration_limit"."""
+        """Wire status.
+
+        An LP solve: ``"optimal"``, ``"infeasible"``, ``"unbounded"`` or ``"iteration_limit"``.
+        A MIP solve: ``"optimal"``, ``"infeasible"``, ``"unbounded"``, ``"time_limit"``,
+        ``"node_limit"``, ``"gap_limit"`` (proven within ``mip_gap``, never called optimal),
+        ``"memory_limit"``, ``"stopped"`` (a controller stopped it) or ``"unknown"``.
+        """
 
     @property
     def objective(self) -> float:
-        """Optimal objective value in the model's original sense (``NaN`` unless optimal)."""
+        """Objective value in the model's original sense.
+
+        An LP solve: the optimum, ``NaN`` unless optimal. A MIP solve: the best verified
+        incumbent, also on a limit stop; ``NaN`` when there is none.
+        """
 
     @property
     def x(self) -> list[float]:
-        """Primal values, length ``n`` (empty unless optimal)."""
+        """Primal values, length ``n``: the optimum of an LP, or a MIP's best verified
+        incumbent; empty when there is none."""
 
     @property
     def iterations(self) -> int:
-        """Simplex iterations performed."""
+        """Simplex iterations performed (over every node LP, for a MIP solve)."""
+
+    @property
+    def nodes(self) -> int | None:
+        """Branch-and-bound nodes processed; ``None`` for an LP solve."""
+
+    @property
+    def dual_bound(self) -> float | None:
+        """The proven bound on the optimum (model sense) a MIP solve reached; ``None`` for an
+        LP solve."""
+
+    @property
+    def gap(self) -> float | None:
+        """The relative gap between :attr:`objective` and :attr:`dual_bound`: ``0.0`` when
+        optimal, ``inf`` with no incumbent; ``None`` for an LP solve."""
 
     @property
     def basis(self) -> list[str]:
@@ -125,7 +122,8 @@ class Solution:
 
         One of ``"concluded"``, ``"iteration_cap"``, ``"time_limit"``, ``"singular_basis"``,
         ``"early_abandon"``, ``"infeasible_point"``, ``"stopped"`` (a controller ended the
-        solve), ``"unattributed"``.
+        solve), ``"unattributed"``. A MIP solve reports ``"concluded"`` for a proof and its
+        :attr:`status` otherwise.
 
         :attr:`status` alone cannot say: a solve that exhausts ``time_limit`` and one that
         exhausts ``max_iters`` both report ``"iteration_limit"``, and a caller measuring node
@@ -137,6 +135,15 @@ class Solution:
     @property
     def stopped_by(self) -> str | None:
         """The controller that stopped the solve when :attr:`stop_reason` is ``"stopped"``."""
+
+    @property
+    def backend(self) -> str:
+        """The backend that solved, by qualified name: ``"simplex"`` unless
+        :func:`solve` named a plugin's backend."""
+
+    @property
+    def plugin(self) -> str:
+        """The backend's plugin as ``"name@version"``."""
 
     @property
     def pricer(self) -> str | None:
@@ -218,7 +225,9 @@ class LpBuilder:
     def objective_offset(self, offset: float) -> None:
         """Set the constant objective term ``c₀`` added to ``cᵀx`` (default ``0``)."""
 
-    def add_var(self, name: str, obj: float, lower: float, upper: float) -> VarRef:
+    def add_var(
+        self, name: str, obj: float, lower: float, upper: float, *, integer: bool = False
+    ) -> VarRef:
         """Add a variable and return its opaque :class:`VarRef`.
 
         Parameters:
@@ -226,6 +235,8 @@ class LpBuilder:
             obj: Objective coefficient.
             lower: Lower bound; use ``-math.inf`` for no lower bound.
             upper: Upper bound; use ``math.inf`` for no upper bound.
+            integer: Restrict the variable to integer values (binary when its bounds are
+                ``[0, 1]``). A model with an integer variable is solved by branch and bound.
 
         Variables are numbered ``0, 1, …`` in the order they are added.
         """
@@ -278,9 +289,28 @@ def solve(
     driver: str | None = None,
     presolve: bool | None = None,
     edge_weight: str | None = None,
-    callbacks: object | None = None,
+    backend: str | None = None,
+    observers: list[str] | None = None,
+    controllers: list[str] | None = None,
+    plugin_settings: dict[str, dict[str, bool | int | float | str]] | None = None,
+    dual_pricer: str | None = None,
+    relax: bool = False,
+    node_limit: int | None = None,
+    mip_gap: float | None = None,
+    racers: int | None = None,
+    brancher: str | None = None,
+    heuristics: list[str] | None = None,
+    separators: list[str] | None = None,
+    lazy: list[str] | None = None,
 ) -> Solution:
     """Solve ``lp`` and return its :class:`Solution`.
+
+    A model with integer or binary columns (:attr:`Lp.has_integer_vars`) is solved by **branch
+    and bound** — a preview whose interfaces and defaults may change — unless ``relax`` is true,
+    which solves its continuous relaxation. A MIP solve reads ``time_limit``, ``presolve`` (the
+    MIP search's presolve), ``observers``, ``controllers``, ``plugin_settings`` and the MIP-only
+    arguments below; the LP-only ``max_iters``, ``driver``, ``edge_weight``, ``backend`` and
+    ``dual_pricer`` raise ``ValueError`` on it, as the MIP-only arguments do on an LP solve.
 
     All keyword arguments default to ``None``, which defers to the Rust
     ``Options::default()`` — no Python-side values are hardcoded, so the Python
@@ -295,15 +325,39 @@ def solve(
         presolve: ``True`` / ``False``. ``None`` uses the Rust default.
         edge_weight: ``"dantzig"`` or ``"steepest"`` (dual steepest-edge pricing).
             ``None`` uses the Rust default.
-        callbacks: An object with optional ``on_progress(progress)`` and ``poll(progress)``
-            methods, called with a :class:`Progress` at each refactorization and phase end. A
-            truthy ``poll`` result stops the solve (a string names the controller in
-            :attr:`Solution.stopped_by`, ``True`` reports ``"python"``). The first exception a
-            method raises stops the solve and is raised from ``solve``. See
-            :mod:`einheit.plugins` for plugins discovered through entry points.
+        backend: A plugin's LP backend by name, such as ``"my-plugin.fast"``. ``None`` is the
+            built-in simplex. A plugin backend solves the model as given: the options above
+            belong to the built-in simplex, and only the limits reach it.
+        observers: Plugin observers by name, in order.
+        controllers: Plugin controllers by name, in order.
+        plugin_settings: ``{item: {key: value}}`` by qualified item name, each item's settings
+            for this call, starting from its defaults. On a MIP solve, the item is a selected
+            component named as it was selected (``{"reliability": {"chain": False}}``).
+        dual_pricer: The dual simplex's leaving-row rule by name: einheit's own
+            (``"steepest"``, ``"devex"``, ``"dantzig"``) or a plugin's (``"my-plugin.rule"``).
+            Naming it together with ``edge_weight`` is refused, since both choose the rule.
+        relax: Solve a model with integer columns as its continuous relaxation.
+        node_limit: MIP: stop after this many branch-and-bound nodes (``"node_limit"``).
+        mip_gap: MIP: stop once the relative gap is at most this, in ``[0, 1)``
+            (``"gap_limit"``).
+        racers: MIP: searchers racing over one tree; one per physical core by default. With
+            one, the search is the same run to run.
+        brancher: MIP: the branching rule by name, einheit's own (``"reliability"``, the
+            default, ``"pseudocost"``, ``"most-fractional"``) or a plugin's.
+        heuristics: MIP: the primal heuristics by name (``"fix-propagate"``, ``"pump"``,
+            ``"dive"``, ``"sub-mip"``, or a plugin's).
+        separators: MIP: the root cut loop's separators by name (``"cmir"``,
+            ``"aggregation"``, ``"gmi"``, ``"indicator"``, ``"clique"``, ``"zero-half"``, or a
+            plugin's).
+        lazy: MIP: lazy-constraint checks by name, a plugin's.
 
-    Raises ``ValueError`` on an unrecognised ``driver`` or ``edge_weight`` string.
-    Releases the GIL while the CPU-bound simplex runs; callbacks take it back for each call.
+    The plugin names come from the plugins installed in the user plugin folder; the ``einheit``
+    package loads the ones a solve names before it runs (see :func:`einheit.plugins`).
+
+    Raises ``ValueError`` on an unrecognised ``driver`` or ``edge_weight`` string, an unknown
+    plugin part, or a setting a plugin does not declare or of the wrong type, before the solve
+    starts.
+    Releases the GIL while the CPU-bound simplex runs.
     """
 
 def reoptimize(
@@ -380,3 +434,17 @@ class LpReopt:
         :attr:`Solution.pricer` say what happened. Releases the GIL while the CPU-bound
         simplex runs.
         """
+
+def _load_plugin(path: str) -> tuple[str, str]:
+    """Load the plugin library at ``path`` once; returns its name and version. Internal:
+    :func:`einheit.load_plugin` wraps it."""
+
+def _installed_plugins() -> tuple[list[tuple[str | None, str, str | None]], list[str]]:
+    """The user plugin folder's plugins as ``(name, library, version)``, without loading any, and
+    the warnings for what it holds but cannot offer. Internal: the ``einheit`` package reads it."""
+
+def _check_project() -> str | None:
+    """Why the project file's plugin list refuses what is installed, or ``None``. Internal."""
+
+def _plugins() -> list[dict[str, object]]:
+    """Every loaded plugin as a dict. Internal: :func:`einheit.plugins` wraps it."""

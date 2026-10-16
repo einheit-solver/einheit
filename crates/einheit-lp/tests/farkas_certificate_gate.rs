@@ -11,7 +11,7 @@
 //! the same (compensated sums).
 //!
 //! **What this gate does NOT cover — pilot87.** The rewrite was prompted by pilot87 returning
-//! `Infeasible` under `dual_simplex.perturbation.bound_flip`; that status was **not** a certificate error.
+//! `Infeasible` under `lp.simplex.method.dual.perturbation.bound_flip`; that status was **not** a certificate error.
 //! The rewritten proof still certified — with a gap of `12.68`, exact — because presolve had
 //! reduced the feasible pilot87 to a genuinely infeasible model (catastrophic cancellation in the
 //! propagation activity,, gated in `presolve_activity_cancellation_gate.rs`). The solver
@@ -25,17 +25,17 @@
 //! * **FC-3** ([`sub_noise_dust_does_not_forbid_a_proof`]): infinite-side dust *below* the bar
 //!   (1e-12) is round-off, and a genuine proof still goes through — the bar is a floor, not a wall.
 //! * **FC-4** ([`pilot87_is_never_declared_infeasible`], slow, `#[ignore]`): pilot87 presolve ON
-//!   under `dual_simplex.perturbation.bound_flip` — the reproducer — must not return `Infeasible`
+//!   under `lp.simplex.method.dual.perturbation.bound_flip` — the reproducer — must not return `Infeasible`
 //!   (`Optimal`, or an honest `IterationLimit`).
 
 mod common;
 
 use common::{OPT_TOL, cache_dirs};
 use einheit_lp::farkas_ray_is_valid;
-use einheit_lp::model::{Lp, Sense};
-use einheit_lp::mps::parse_mps;
 use einheit_lp::simplex::{DualConfig, Options, PresolveMode, solve};
 use einheit_lp::solution::Status;
+use einheit_model::mps::parse_mps;
+use einheit_model::{Lp, Sense};
 
 /// A one-column, one-row LP: `c · x0 ≥ 1`, `0 ≤ x0 ≤ ub`.
 fn one_by_one(c: f64, ub: f64) -> Lp {
@@ -162,7 +162,7 @@ fn sub_noise_dust_does_not_forbid_a_proof() {
 }
 
 /// **FC-4.** The reproducer: pilot87 (Netlib, presolve ON, the tier's cached copy) under
-/// `dual_simplex.perturbation.bound_flip` was declared `Infeasible` after 3975 pivots. It must not be — pilot87
+/// `lp.simplex.method.dual.perturbation.bound_flip` was declared `Infeasible` after 3975 pivots. It must not be — pilot87
 /// is feasible (published optimum 301.7103473). `Optimal` or an honest resource/numerical stop are
 /// both acceptable; a false status is not. Slow (a large ill-conditioned LP), `--run-ignored`.
 #[test]

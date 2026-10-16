@@ -1,18 +1,18 @@
 ---
 /**
- * Starlight's theme picker, overridden to offer **Dark and Light only — no "Auto".**
+ * Starlight's theme picker, overridden to offer **Light and Dark only — no "Auto".**
  *
  * Two reasons, and the second is the one that actually bit:
  *
- * 1. This site has an opinionated dark identity, and it hands off to a rustdoc reference built
- *    `--default-theme dark`. A mode that silently follows the OS makes the two halves disagree.
+ * 1. The site opens on the landing's white ground, whatever the OS prefers, so a reader arriving
+ *    from the landing stays on one page colour. A mode that silently follows the OS undoes that.
  *
  * 2. Upstream, "Auto" is stored as an EMPTY STRING, which is indistinguishable from "never chose".
  *    Its `loadTheme()` therefore coerces no-preference to `'auto'` and re-resolves it against
  *    `prefers-color-scheme` *after* hydration — overriding whatever `ThemeProvider` set. Making
- *    dark the default in the provider alone does nothing; the picker undoes it a moment later.
+ *    light the default in the provider alone does nothing; the picker undoes it a moment later.
  *    Dropping "Auto" removes the ambiguity: every stored value is a real theme, and nothing stored
- *    means dark.
+ *    means light.
  *
  * Derived from `@astrojs/starlight/components/ThemeSelect.astro` and its internal `Select.astro`
  * (inlined here — `Select` is not part of Starlight's public surface). Re-check on upgrade.
@@ -23,10 +23,10 @@ import { Icon } from '@astrojs/starlight/components';
 <starlight-theme-select>
   <label style="--sl-select-width: 5.5em">
     <span class="sr-only">Select theme</span>
-    <Icon name="moon" class="icon label-icon" />
+    <Icon name="sun" class="icon label-icon" />
     <select autocomplete="off">
-      <option value="dark" selected>Dark</option>
-      <option value="light">Light</option>
+      <option value="light" selected>Light</option>
+      <option value="dark">Dark</option>
     </select>
     <Icon name="down-caret" class="icon caret" />
   </label>
@@ -46,8 +46,8 @@ import { Icon } from '@astrojs/starlight/components';
 
   const storageKey = 'starlight-theme';
 
-  /** Anything that is not an explicit 'light' is dark — including no stored preference at all. */
-  const parseTheme = (theme: unknown): Theme => (theme === 'light' ? 'light' : 'dark');
+  /** Anything that is not an explicit 'dark' is light — including no stored preference at all. */
+  const parseTheme = (theme: unknown): Theme => (theme === 'dark' ? 'dark' : 'light');
 
   const loadTheme = (): Theme =>
     parseTheme(typeof localStorage !== 'undefined' && localStorage.getItem(storageKey));

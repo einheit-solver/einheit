@@ -1,11 +1,16 @@
 ---
-title: Observers and controllers
-description: Watch a solve's progress with an observer, and stop a solve early with a controller.
+title: Callbacks in a Rust program
+description: Watch a solve's progress with an observer, and stop a solve early with a controller, from a Rust program that uses einheit as a library.
 sidebar:
   order: 2
 ---
 
-A solve reports its progress to the callbacks set on `Options::callbacks`. There are two kinds:
+A solve reports its progress to the callbacks set on `Options::callbacks`. This page describes
+them for a Rust program that uses einheit as a library, with closures and types compiled into the
+program. A plugin supplies the same two kinds; see [Observer](/plugins/kinds/observer/) and
+[Controller](/plugins/kinds/controller/). The reports and their timing are the same either way.
+
+There are two kinds:
 
 - An **observer** reads each report. A solve takes the same pivots to the same answer with or
   without observers.
@@ -118,7 +123,7 @@ A controller can only end a solve early. It cannot change the path the solve tak
 
 ## Tracing
 
-With the `tracing` Cargo feature, einheit has a built-in observer, `einheit.tracing`, that
+With the `tracing` Cargo feature, einheit has a built-in observer, `tracing`, that
 re-emits every event as a [`tracing`](https://docs.rs/tracing) event under the target `einheit`:
 
 | Event | Level | Fields |
@@ -130,11 +135,11 @@ re-emits every event as a [`tracing`](https://docs.rs/tracing) event under the t
 Select it by name, from a program through the registry or on the command line:
 
 ```rust
-let callbacks = einheit::plugin::Registry::builtin().callbacks(&["einheit.tracing"], &[])?;
+let callbacks = einheit::plugin::Registry::builtin().callbacks(&["tracing"], &[])?;
 ```
 
 ```console
-$ einheit lp model.mps --set observers.enabled=einheit.tracing
+$ einheit lp model.mps --set observers.use=tracing
 ```
 
 Install a `tracing` subscriber, for example `tracing-subscriber` with JSON output, to receive the

@@ -12,7 +12,7 @@
 //! * **propagation** ([`IndicatorKind`]) fixes `s = 0` once a node fixes `z` at its active value —
 //!   the side is then an ordinary row — and fixes `z` at its other value where the side cannot
 //!   hold with `s = 0` over the node's box. It runs whenever a model has indicators, with or
-//!   without [`MipOptions::propagation`](crate::MipOptions::propagation), which governs the
+//!   without [`Options::propagation`](crate::Options::propagation), which governs the
 //!   linear rows only;
 //! * **branching**: an integral LP point that puts `z` at its active value, in a node that has not
 //!   fixed `z`, and breaks the side is split on `z` ([`Branching::Indicator`](crate::Branching)):
@@ -20,7 +20,7 @@
 //! * **verification**: an incumbent is carried back to the model's own columns (the slacks
 //!   dropped) and checked against every indicator its `z` switches on.
 //!
-//! **Coupling** ([`MipOptions::indicator_coupling`](crate::MipOptions::indicator_coupling)): the
+//! **Coupling** ([`Options::indicator_coupling`](crate::Options::indicator_coupling)): the
 //! slack alone lets the relaxation ignore an undecided implication. With coupling on, a side
 //! whose largest violation `M` over the bounds the model's rows imply is finite gets the row
 //! `s ≤ M·(1 − z)` (`s ≤ M·z` for a side active at 0) — the big-M row, written on the slack so
@@ -40,77 +40,7 @@ use einheit_lp::{Lp, VarType};
 
 use crate::propagate::{BIG, Infeasible, NodeBox, Propagate, ROUNDING_REL, Tolerances, activity};
 
-/// `x[z] = active ⇒ lo ≤ Σ vals·x[cols] ≤ hi`: a row that must hold only where the binary column
-/// `z` takes its active value (`1` when `active`, `0` otherwise).
-#[derive(Debug, Clone, PartialEq)]
-pub struct Indicator {
-    /// The binary column that switches the row.
-    pub z: usize,
-    /// `true`: the row holds where `z = 1`; `false`: where `z = 0`.
-    pub active: bool,
-    /// The row's columns.
-    pub cols: Vec<usize>,
-    /// The row's coefficients, one per column.
-    pub vals: Vec<f64>,
-    /// The row's lower side (may be `-inf`).
-    pub lo: f64,
-    /// The row's upper side (may be `inf`).
-    pub hi: f64,
-}
-
-/// A MIP with indicator constraints: the linear model and its indicators.
-#[derive(Debug, Clone, Default)]
-pub struct MipModel {
-    /// The linear model: columns, rows, objective and integrality.
-    pub lp: Lp,
-    /// The indicators, each over `lp`'s columns.
-    pub indicators: Vec<Indicator>,
-}
-
-impl MipModel {
-    /// A model with no indicators.
-    #[must_use]
-    pub fn new(lp: Lp) -> Self {
-        MipModel {
-            lp,
-            indicators: Vec::new(),
-        }
-    }
-
-    /// Check every indicator against the model.
-    ///
-    /// # Errors
-    /// Why an indicator is malformed: its `z` is not a binary column (integer, bounds within
-    /// `[0, 1]`), a column is out of range, its columns and coefficients differ in length, or its
-    /// sides cross.
-    pub fn check(&self) -> Result<(), String> {
-        let n = self.lp.num_cols();
-        for (k, ind) in self.indicators.iter().enumerate() {
-            if ind.z >= n {
-                return Err(format!("indicator {k}: z = {} is not a column", ind.z));
-            }
-            let (lo, hi) = (self.lp.col_lower[ind.z], self.lp.col_upper[ind.z]);
-            if !self.lp.is_integer(ind.z) || lo < 0.0 || hi > 1.0 {
-                return Err(format!(
-                    "indicator {k}: z = {} is not binary (an integer column within [0, 1])",
-                    ind.z
-                ));
-            }
-            if ind.cols.len() != ind.vals.len() {
-                return Err(format!(
-                    "indicator {k}: columns and coefficients differ in length"
-                ));
-            }
-            if let Some(&j) = ind.cols.iter().find(|&&j| j >= n) {
-                return Err(format!("indicator {k}: column {j} is out of range"));
-            }
-            if ind.lo.is_nan() || ind.hi.is_nan() || ind.lo > ind.hi {
-                return Err(format!("indicator {k}: its sides cross"));
-            }
-        }
-        Ok(())
-    }
-}
+pub use einheit_model::{Indicator, Model};
 
 /// The indicators as the search reads them: one **side** per finite side of an indicator's row,
 /// in flat arrays, each with the slack column and the row it was lowered to.
@@ -318,7 +248,7 @@ impl UpperSide<'_> {
 /// # Panics
 /// When `coupling`'s bounds do not have one entry per model column.
 #[must_use]
-pub fn lower(model: &MipModel, coupling: Option<(&[f64], &[f64])>) -> (Lp, Sides) {
+pub fn lower(model: &Model, coupling: Option<(&[f64], &[f64])>) -> (Lp, Sides) {
     let lp = &model.lp;
     let (n, m) = (lp.num_cols(), lp.num_rows());
     if let Some((lower, upper)) = coupling {
@@ -676,15 +606,16 @@ impl Propagate for IndicatorKind<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use einheit_lp::{LpBuilder, Sense};
+    use einheit_lp::Sense;
+    use einheit_model::LpBuilder;
 
     /// Coupling read from the model's own bounds.
-    fn own(m: &MipModel) -> Option<(&[f64], &[f64])> {
+    fn own(m: &Model) -> Option<(&[f64], &[f64])> {
         Some((&m.lp.col_lower, &m.lp.col_upper))
     }
 
     /// `b` binary, `x ≥ 0` free above, one row `x ≤ 10`, and `b = 1 ⇒ 2 ≤ x ≤ 5`.
-    fn model() -> MipModel {
+    fn model() -> Model {
         let mut builder = LpBuilder::new();
         builder.sense(Sense::Maximize);
         let b = builder.add_var("b", 1.0, 0.0, 1.0);
@@ -693,7 +624,7 @@ mod tests {
         let _ = b;
         let mut lp = builder.build().unwrap();
         lp.col_type = vec![VarType::Binary, VarType::Continuous];
-        MipModel {
+        Model {
             lp,
             indicators: vec![Indicator {
                 z: 0,

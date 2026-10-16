@@ -21,7 +21,7 @@ not intend.
 
 ```console
 $ einheit lp model.mps      # explicitly MPS
-$ einheit model.mps         # also MPS; refuses a model with integer columns
+$ einheit model.mps         # also MPS; an integer model is solved as a MIP
 ```
 
 ## Sections
@@ -133,7 +133,7 @@ einheit lp: MPS parse error (line 3): unknown row sense `X` (expected N/L/G/E)
 From the library, the error type carries a message and, when known, the 1-based source line:
 
 ```rust
-use einheit::lp::mps::{MpsError, parse_mps};
+use einheit::mps::{MpsError, parse_mps};
 
 match parse_mps(text) {
     Ok(lp) => { /* … */ }

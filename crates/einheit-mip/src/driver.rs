@@ -16,16 +16,19 @@ use crate::brancher::{
     Pseudocost,
 };
 use crate::clique::CliqueTable;
+use crate::cuts::root::{Round, Separation};
 use crate::cuts::{self, RootCutParams, RootCutStops};
+use crate::cuts::{Cut, Family};
 use crate::dive;
 use crate::fabric::{Claimed, Donated, Halt, HeurJob, Postsolve, RacedProbe, Shared, Work};
 use crate::fixprop;
 use crate::fp;
 use crate::incumbent::{self, Incumbent};
-use crate::indicator::{self, MipModel, Sides};
+use crate::indicator::{self, Model, Sides};
+use crate::live::Version;
 use crate::memory::{MemoryWatch, Pressure};
 use crate::parity::{self, ParityOutcome, ParityReport};
-use crate::plugin::{HeurTime, Placement};
+use crate::plugin::{self, Call, HeurTime, Heuristic, Placement, Separator};
 use crate::probing::{self, ProbeBudget, ProbeReport};
 use crate::propagate::{Infeasible, NodeBox, Propagator, RowView, Tolerances};
 use crate::prune::PruneRule;
@@ -36,33 +39,26 @@ use crate::restart;
 use crate::submip;
 use crate::symmetry::{self, SymmetryReport};
 use crate::tree::{Basis, BranchStep, NodeId, PackedBasis, Tree};
-use crate::{MipOptions, MipSolution, MipStatus};
+use crate::{Options, Solution, Status};
 use einheit_lp::presolve::{DefaultPresolve, PresolveStatus, Presolver};
 use einheit_lp::simplex::ReoptDualForm;
 use einheit_lp::solution::BasisStatus;
 use einheit_lp::{
-    Driver, Lp, LpReopt, Options, PresolveMode, Sense, Solution, Status, StopReason, WarmStart,
-    reoptimize, solve,
+    Driver, Lp, LpReopt, Options as LpOptions, PresolveMode, Sense, Solution as LpSolution,
+    Status as LpStatus, StopReason, WarmStart, reoptimize, solve as lp_solve,
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
-/// Solve `lp` as a MIP with most-fractional branching — the stateless baseline (and the
-/// lever-gate oracle arm). The shipped CLI default is reliability branching (ADR 0141).
-#[must_use]
-pub fn solve_mip(lp: &Lp, opts: &MipOptions) -> MipSolution {
-    solve_mip_with(lp, opts, MostFractional)
-}
-
-/// [`solve_mip_with`] for a search run as a heuristic inside another: it stops, as a
+/// [`search_with`] for a search run as a heuristic inside another: it stops, as a
 /// controller would stop it, once the search whose halt code is `outer` halts.
-pub(crate) fn solve_mip_within<Br: Brancher>(
+pub(crate) fn solve_within<Br: Brancher>(
     lp: &Lp,
-    opts: &MipOptions,
+    opts: &Options,
     brancher: Br,
     outer: &AtomicU8,
-) -> MipSolution {
+) -> Solution {
     let start = Instant::now();
     race(
         lp,
@@ -75,24 +71,25 @@ pub(crate) fn solve_mip_within<Br: Brancher>(
     )
 }
 
-/// Solve `lp` as a MIP with a caller-chosen [`Brancher`] (ADR 0002 (Pluggable strategies) —
-/// static dispatch; the racing seam for whole search shapes is ADR 0007 (Structural-approach seam (the swap framework that gates parallel structural builds)), not this hook).
+/// Solve `lp` as a MIP with the rule `brancher`: the search [`solve`](crate::solve) runs once it
+/// has created the rule [`Options::brancher`] names, and what einheit-mip's own searches (the
+/// command line, the feasibility probe) call with a rule they hold.
 #[must_use]
-pub fn solve_mip_with<Br: Brancher>(lp: &Lp, opts: &MipOptions, brancher: Br) -> MipSolution {
-    solve_mip_reported(lp, opts, brancher, &mut Silent)
+pub(crate) fn search_with<Br: Brancher>(lp: &Lp, opts: &Options, brancher: Br) -> Solution {
+    search_reported(lp, opts, brancher, &mut Silent)
 }
 
-/// Solve with a caller-chosen [`Brancher`] AND [`Reporter`]. Both are monomorphized in;
-/// [`Silent`] (`ACTIVE = false`) makes every reporting site statically dead — `solve_mip` /
-/// `solve_mip_with` ARE this function under `Silent`, cycle-identical to a build without the
-/// seam. The caller owns the reporter and calls [`Reporter::on_done`] itself after the solve.
+/// [`search_with`] with a [`Reporter`]. Both are monomorphized in; [`Silent`]
+/// (`ACTIVE = false`) makes every reporting site statically dead — [`search_with`] IS this
+/// function under `Silent`, cycle-identical to a build without the seam. The caller owns the
+/// reporter and calls [`Reporter::on_done`] itself after the solve.
 #[must_use]
-pub fn solve_mip_reported<Br: Brancher, R: Reporter>(
+pub(crate) fn search_reported<Br: Brancher, R: Reporter>(
     lp: &Lp,
-    opts: &MipOptions,
+    opts: &Options,
     brancher: Br,
     rep: &mut R,
-) -> MipSolution {
+) -> Solution {
     // The solve clock starts here, before the MIP-mode presolve, so `wall_secs` and the time
     // limit cover every stage of the solve, as the field's own clocks do.
     let start = Instant::now();
@@ -107,36 +104,75 @@ pub fn solve_mip_reported<Br: Brancher, R: Reporter>(
     )
 }
 
-/// Solve `model` — a MIP with indicator constraints ([`crate::indicator`]) — with most-fractional
-/// branching. Without indicators it is [`solve_mip`] on `model.lp`, the same search.
-///
-/// # Panics
-/// When an indicator is malformed ([`MipModel::check`]).
+/// Solve `lp` as a MIP with the rule [`Options::brancher`] names (the default rule without one,
+/// as [`solve`](crate::solve)), reporting the search to `rep`. The reporter is monomorphized in;
+/// [`Silent`] makes every reporting site statically dead, and `solve` is this function under
+/// `Silent`. The caller owns the reporter and calls [`Reporter::on_done`] itself after the solve.
 #[must_use]
-pub fn solve_model(model: &MipModel, opts: &MipOptions) -> MipSolution {
-    solve_model_with(model, opts, MostFractional)
+pub fn solve_reported<R: Reporter>(lp: &Lp, opts: &Options, rep: &mut R) -> Solution {
+    let rule = opts
+        .brancher
+        .clone()
+        .unwrap_or_else(crate::settings::default_brancher);
+    match rule.create() {
+        Ok(brancher) => search_reported(lp, opts, brancher, rep),
+        Err(error) => refused(lp, opts, &rule, &error),
+    }
 }
 
-/// [`solve_model`] with a caller-chosen [`Brancher`].
+/// A solve that did not start because its branching rule could not be created: status
+/// [`Status::Unknown`], no point and no bound. [`plugin::brancher`] creates the rule once when it
+/// resolves it, so this is a plugin whose `create` failed on a later solve.
+fn refused(
+    lp: &Lp,
+    opts: &Options,
+    rule: &plugin::BranchingRule,
+    error: &impl std::fmt::Display,
+) -> Solution {
+    eprintln!(
+        "einheit-mip: the branching rule `{}` could not be created: {error}",
+        rule.name()
+    );
+    let memory = MemoryWatch::for_process(opts.memory_limit);
+    let shared = Shared::new_at(lp, None, opts, 1.0, 1, memory, Instant::now());
+    finish(shared, Outcome::at_root(Status::Unknown, f64::NEG_INFINITY))
+}
+
+/// Solve `model` — a MIP with indicator constraints ([`crate::indicator`]) — with the rule
+/// [`Options::brancher`] names, most-fractional without one. Without indicators it is
+/// [`solve`](crate::solve) on `model.lp` with that rule, the same search.
 ///
 /// The racers search `model.lp` with a slack column and a row appended per indicator side
 /// ([`indicator::lower`]); every incumbent is carried back to `model.lp`'s columns and checked
-/// against the indicators before it counts. The parity check ([`MipOptions::parity`]) reads the
+/// against the indicators before it counts. The parity check ([`Options::parity`]) reads the
 /// model the racers search, where every indicator row carries a continuous slack and so takes no
-/// part. Neither [`MipOptions::presolve`] nor [`MipOptions::probing`] is applied. An unbounded root
-/// relaxation proves nothing here — the indicators it leaves out can bound every point — so that
-/// search reports [`MipStatus::Unknown`].
+/// part. Neither [`Options::presolve`] nor [`Options::probing`] is applied.
+///
+/// An unbounded root relaxation proves nothing here — the indicators it leaves out can bound
+/// every point — so the model is split on an indicator instead: searched once with its row an
+/// ordinary row and once without it, its binary fixed in each, and the two answers combined.
 ///
 /// # Panics
-/// When an indicator is malformed ([`MipModel::check`]).
+/// When an indicator is malformed ([`Model::check`]).
 #[must_use]
-pub fn solve_model_with<Br: Brancher>(
-    model: &MipModel,
-    opts: &MipOptions,
-    brancher: Br,
-) -> MipSolution {
+pub fn solve_model(model: &Model, opts: &Options) -> Solution {
+    let Some(rule) = &opts.brancher else {
+        return solve_model_deciding(model, opts, &mut MostFractional);
+    };
+    match rule.create() {
+        Ok(mut brancher) => solve_model_deciding(model, opts, &mut brancher),
+        Err(error) => refused(&model.lp, opts, rule, &error),
+    }
+}
+
+/// [`solve_model`], one level of [`split_on_indicator`]'s recursion.
+fn solve_model_deciding<Br: Brancher>(
+    model: &Model,
+    opts: &Options,
+    brancher: &mut Br,
+) -> Solution {
     if model.indicators.is_empty() {
-        return solve_mip_with(&model.lp, opts, brancher);
+        return search_with(&model.lp, opts, &mut *brancher);
     }
     if let Err(why) = model.check() {
         panic!("a malformed indicator: {why}");
@@ -160,17 +196,14 @@ pub fn solve_model_with<Br: Brancher>(
     let mut sol = if parity.outcome == ParityOutcome::Infeasible {
         // The unconditional equations contradict each other modulo 2: no integer point exists.
         let shared = Shared::new_at(&model.lp, None, opts, 1.0, 1, memory, start);
-        finish(
-            shared,
-            Outcome::at_root(MipStatus::Infeasible, f64::INFINITY),
-        )
+        finish(shared, Outcome::at_root(Status::Infeasible, f64::INFINITY))
     } else {
         race_on_indicators(
             &searched,
             &model.lp,
             &sides,
             opts,
-            brancher,
+            &mut *brancher,
             &mut Silent,
             memory,
             start,
@@ -178,14 +211,119 @@ pub fn solve_model_with<Br: Brancher>(
     };
     sol.parity = parity;
     sol.indicator_couplings = sides.couplings() as u64;
+    if sol.status == Status::Unknown && sol.root_unbounded {
+        return split_on_indicator(model, opts, brancher, start, sol);
+    }
     sol
+}
+
+/// Search `model` with its first indicator decided both ways, and combine: the model's points
+/// are the union of the two children's, so it is unbounded when a child is, infeasible when both
+/// are, and otherwise its optimum is the better child's. A child with one indicator fewer can
+/// split again while its relaxation stays unbounded; every split removes an indicator, so the
+/// recursion ends. Each child runs on the budget the earlier ones left. `undecided` is the search
+/// that asked for the split, returned when `z`'s bounds admit neither value.
+fn split_on_indicator<Br: Brancher>(
+    model: &Model,
+    opts: &Options,
+    brancher: &mut Br,
+    start: Instant,
+    undecided: Solution,
+) -> Solution {
+    let mut children: Vec<Solution> = Vec::with_capacity(2);
+    for on in [true, false] {
+        let Some(child) = model.decide(0, on) else {
+            continue;
+        };
+        let nodes: u64 = children.iter().map(|c| c.nodes).sum();
+        let child_opts = Options {
+            time_limit: opts
+                .time_limit
+                .map(|limit| (limit - start.elapsed().as_secs_f64()).max(0.0)),
+            node_limit: opts.node_limit.map(|cap| cap.saturating_sub(nodes)),
+            ..opts.clone()
+        };
+        children.push(solve_model_deciding(&child, &child_opts, brancher));
+    }
+    combine_split(model.lp.sense, children).unwrap_or(undecided)
+}
+
+/// The answer for a model whose points are the union of `children`'s, `None` without a child.
+fn combine_split(sense: Sense, children: Vec<Solution>) -> Option<Solution> {
+    let better = |a: f64, b: f64| match sense {
+        Sense::Minimize => a < b,
+        Sense::Maximize => a > b,
+    };
+    let nodes = children.iter().map(|c| c.nodes).sum();
+    let lp_iters = children.iter().map(|c| c.lp_iters).sum();
+    let proven = |s: Status| matches!(s, Status::Optimal | Status::Infeasible);
+    // The status of the union: unbounded wins outright; otherwise a proof needs both children's.
+    let status = if children.iter().any(|c| c.status == Status::Unbounded) {
+        Status::Unbounded
+    } else if let Some(open) = children.iter().find(|c| !proven(c.status)) {
+        open.status
+    } else if children.iter().all(|c| c.status == Status::Infeasible) {
+        Status::Infeasible
+    } else {
+        Status::Optimal
+    };
+    // The point reported: the unbounded child's, or the better incumbent.
+    let mut chosen: Option<Solution> = None;
+    let mut dual_bound: Option<f64> = None;
+    for child in children {
+        if child.status != Status::Infeasible {
+            dual_bound = Some(match dual_bound {
+                None => child.dual_bound,
+                Some(d) if child.dual_bound.is_nan() || d.is_nan() => f64::NAN,
+                Some(d) if better(child.dual_bound, d) => child.dual_bound,
+                Some(d) => d,
+            });
+        }
+        let replace = match &chosen {
+            None => true,
+            Some(c) if status == Status::Unbounded => {
+                child.status == Status::Unbounded && c.status != Status::Unbounded
+            }
+            Some(c) => {
+                !child.x.is_empty() && (c.x.is_empty() || better(child.objective, c.objective))
+            }
+        };
+        if replace {
+            chosen = Some(child);
+        }
+    }
+    let mut sol = chosen?;
+    sol.status = status;
+    sol.nodes = nodes;
+    sol.lp_iters = lp_iters;
+    sol.root_unbounded = false;
+    (sol.dual_bound, sol.gap) = match status {
+        Status::Optimal => (sol.objective, 0.0),
+        Status::Infeasible => (
+            match sense {
+                Sense::Minimize => f64::INFINITY,
+                Sense::Maximize => f64::NEG_INFINITY,
+            },
+            f64::INFINITY,
+        ),
+        _ => {
+            let db = dual_bound.unwrap_or(f64::NAN);
+            let gap = if sol.objective.is_nan() || !db.is_finite() {
+                f64::INFINITY
+            } else {
+                (sol.objective - db).abs() / sol.objective.abs().max(1.0)
+            };
+            (db, gap)
+        }
+    };
+    Some(sol)
 }
 
 /// The bounds `lp`'s rows imply on its columns, for an indicator's coupling to read its `M` from:
 /// the model's bounds tightened by propagating every row, within [`ROOT_PROP_PASSES`]. Every
 /// feasible point lies in them. A model whose rows propagation proves infeasible gets its own
 /// bounds back, and the search finds the infeasibility.
-fn implied_bounds(lp: &Lp, opts: &MipOptions) -> (Vec<f64>, Vec<f64>) {
+fn implied_bounds(lp: &Lp, opts: &Options) -> (Vec<f64>, Vec<f64>) {
     let rows = RowView::new(lp);
     let mut prop = Propagator::new(lp, &rows);
     prop.load(&[]);
@@ -202,18 +340,26 @@ fn implied_bounds(lp: &Lp, opts: &MipOptions) -> (Vec<f64>, Vec<f64>) {
 
 /// The search behind every entry point, with its memory watch passed in (tests pass one with a
 /// gauge they control) and the instant the solve started, which its clock and time limit count
-/// from. With [`MipOptions::presolve`] the racers search the model einheit-lp's presolve reduces
+/// from. With [`Options::presolve`] the racers search the model einheit-lp's presolve reduces
 /// in its MIP mode, and every incumbent is carried back to `lp` through the reduction log
 /// ([`Shared::to_original`]).
 fn race<Br: Brancher, R: Reporter>(
     lp: &Lp,
-    opts: &MipOptions,
+    opts: &Options,
     brancher: Br,
     rep: &mut R,
     memory: MemoryWatch,
     start: Instant,
     outer: Option<&AtomicU8>,
-) -> MipSolution {
+) -> Solution {
+    let as_given;
+    let opts = match on_model_as_given(opts) {
+        Some(o) => {
+            as_given = o;
+            &as_given
+        }
+        None => opts,
+    };
     let parity = if opts.parity {
         parity::check(lp, opts.feas_tol)
     } else {
@@ -222,10 +368,7 @@ fn race<Br: Brancher, R: Reporter>(
     let mut sol = if parity.outcome == ParityOutcome::Infeasible {
         // The equations contradict each other modulo 2: no integer point exists.
         let shared = Shared::new_at(lp, None, opts, 1.0, 1, memory, start);
-        finish(
-            shared,
-            Outcome::at_root(MipStatus::Infeasible, f64::INFINITY),
-        )
+        finish(shared, Outcome::at_root(Status::Infeasible, f64::INFINITY))
     } else {
         race_model(lp, opts, brancher, rep, memory, start, outer)
     };
@@ -233,17 +376,31 @@ fn race<Br: Brancher, R: Reporter>(
     sol
 }
 
+/// The options a search with a plugin's separator or lazy-constraint check runs under, when it
+/// has one: the model as given, so the rows they write are over the columns the user wrote and a
+/// constraint the model leaves out cannot be presolved, symmetry-reduced or restarted past. The
+/// presolve's dual reductions, the symmetry handling and a restart's presolve all assume the
+/// model holds every constraint. `None` without one.
+fn on_model_as_given(opts: &Options) -> Option<Options> {
+    (!opts.separators.is_empty() || !opts.lazy.is_empty()).then(|| Options {
+        presolve: false,
+        symmetry: false,
+        restart: false,
+        ..opts.clone()
+    })
+}
+
 /// [`race`] past the parity check: the search of `lp`, on the presolved model when
-/// [`MipOptions::presolve`] asks for it.
+/// [`Options::presolve`] asks for it.
 fn race_model<Br: Brancher, R: Reporter>(
     lp: &Lp,
-    opts: &MipOptions,
-    brancher: Br,
+    opts: &Options,
+    mut brancher: Br,
     rep: &mut R,
     memory: MemoryWatch,
     start: Instant,
     outer: Option<&AtomicU8>,
-) -> MipSolution {
+) -> Solution {
     if !opts.presolve {
         return race_restarting(
             lp,
@@ -272,10 +429,7 @@ fn race_model<Br: Brancher, R: Reporter>(
     let mut sol = if presolved.status == PresolveStatus::Infeasible {
         // The presolve's MIP mode proved that no integer point exists.
         let shared = Shared::new_at(lp, None, opts, 1.0, 1, memory, start);
-        finish(
-            shared,
-            Outcome::at_root(MipStatus::Infeasible, f64::INFINITY),
-        )
+        finish(shared, Outcome::at_root(Status::Infeasible, f64::INFINITY))
     } else if outer_halted(outer) {
         // The search this one runs inside halted while it presolved: it stops here, proving
         // nothing.
@@ -284,37 +438,95 @@ fn race_model<Br: Brancher, R: Reporter>(
             Sense::Maximize => -1.0,
         };
         let shared = Shared::new_at(lp, None, opts, dir, 1, memory, start);
-        finish(
-            shared,
-            Outcome::at_root(MipStatus::Stopped, f64::NEG_INFINITY),
-        )
+        finish(shared, Outcome::at_root(Status::Stopped, f64::NEG_INFINITY))
     } else {
         let post = |x: &[f64]| presolved.reductions.postsolve(x);
-        race_restarting(
+        let (mut sol, as_given) = race_presolved(
             &presolved.model,
             lp,
-            Some(&post),
-            None,
-            Vec::new(),
-            opts.probing_race,
+            &post,
             opts,
-            brancher,
+            &mut brancher,
             rep,
             memory,
             start,
             outer,
-            opts.max_restarts,
-        )
+        );
+        if !as_given {
+            sol.presolved = Some(sizes);
+        }
+        return sol;
     };
     sol.presolved = Some(sizes);
     sol
 }
 
+/// The search of `presolved`, its points carried to `lp` through `post`. When `lp` rejected a
+/// point the presolved model accepted and the search ended `unknown`, the reduction does not hold
+/// for `lp` within the tolerances and the search proved nothing: `lp` is then searched as given,
+/// without presolve, on the budget left. Returns the solution and whether it is that search's.
+#[allow(clippy::too_many_arguments)]
+fn race_presolved<Br: Brancher, R: Reporter>(
+    presolved: &Lp,
+    lp: &Lp,
+    post: Postsolve<'_>,
+    opts: &Options,
+    brancher: &mut Br,
+    rep: &mut R,
+    memory: MemoryWatch,
+    start: Instant,
+    outer: Option<&AtomicU8>,
+) -> (Solution, bool) {
+    let on_presolved = race_restarting(
+        presolved,
+        lp,
+        Some(post),
+        None,
+        Vec::new(),
+        opts.probing_race,
+        opts,
+        &mut *brancher,
+        rep,
+        memory.clone(),
+        start,
+        outer,
+        opts.max_restarts,
+    );
+    if on_presolved.status != Status::Unknown || on_presolved.postsolve_rejects == 0 {
+        return (on_presolved, false);
+    }
+    let as_given = Options {
+        node_limit: opts
+            .node_limit
+            .map(|cap| cap.saturating_sub(on_presolved.nodes)),
+        ..opts.clone()
+    };
+    let mut sol = race_restarting(
+        lp,
+        lp,
+        None,
+        None,
+        Vec::new(),
+        opts.probing_race,
+        &as_given,
+        &mut *brancher,
+        rep,
+        memory,
+        start,
+        outer,
+        opts.max_restarts,
+    );
+    sol.nodes += on_presolved.nodes;
+    sol.lp_iters += on_presolved.lp_iters;
+    sol.postsolve_rejects += on_presolved.postsolve_rejects;
+    (sol, true)
+}
+
 /// [`race_on`], started over from its root each time the root asks for a restart while restarts
-/// are left ([`MipOptions::restart`]). The restarted model is presolved again when
-/// [`MipOptions::presolve`] is on, mapped back through both presolves, and its search starts
+/// are left ([`Options::restart`]). The restarted model is presolved again when
+/// [`Options::presolve`] is on, mapped back through both presolves, and its search starts
 /// from `seed`: the incumbent found so far, in `orig`'s space. With `probe_race`, probing races
-/// this search's root ([`MipOptions::probing_race`]); a restarted search does not probe again.
+/// this search's root ([`Options::probing_race`]); a restarted search does not probe again.
 /// The conflicts probing found carry to the restarted search through its presolve
 /// ([`carry_conflicts`]); `carried` are those this search starts with.
 #[allow(clippy::too_many_arguments)]
@@ -325,14 +537,14 @@ fn race_restarting<Br: Brancher, R: Reporter>(
     seed: Option<Incumbent>,
     carried: Vec<(u32, u32)>,
     probe_race: bool,
-    opts: &MipOptions,
+    opts: &Options,
     brancher: Br,
     rep: &mut R,
     memory: MemoryWatch,
     start: Instant,
     outer: Option<&AtomicU8>,
     restarts_left: u32,
-) -> MipSolution {
+) -> Solution {
     // The restarted search's rule, taken before this search spends the brancher; a rule that
     // cannot start over never restarts.
     let next = if (opts.restart || probe_race) && restarts_left > 0 {
@@ -423,7 +635,7 @@ fn race_restarting<Br: Brancher, R: Reporter>(
     later
 }
 
-/// Whether the search a search runs inside has halted ([`solve_mip_within`]); `false` for a
+/// Whether the search a search runs inside has halted ([`solve_within`]); `false` for a
 /// search that runs inside none.
 fn outer_halted(outer: Option<&AtomicU8>) -> bool {
     outer.is_some_and(|h| h.load(Ordering::Relaxed) != 0)
@@ -457,8 +669,8 @@ fn restarts_on_probe(fixed: usize, free: usize, share: f64, missed: bool) -> boo
 
 /// A restarted search started from an incumbent and its model holds no better point: the
 /// search ends `Infeasible`, and the incumbent is the optimum.
-fn proven_by_seed(sol: &mut MipSolution) {
-    if sol.status == MipStatus::Infeasible && !sol.objective.is_nan() {
+fn proven_by_seed(sol: &mut Solution) {
+    if sol.status == Status::Infeasible && !sol.objective.is_nan() {
         proven_by_seed_at(sol);
     }
 }
@@ -466,9 +678,9 @@ fn proven_by_seed(sol: &mut MipSolution) {
 /// A restarted model holds no point at all. It holds every point better than the incumbent, so
 /// with an incumbent that incumbent is optimal. Without one, the restart came from probing, whose
 /// bounds hold for every integer point, so the model has none: `Infeasible`.
-fn restarted_model_is_empty(sol: &mut MipSolution, sense: Sense) {
+fn restarted_model_is_empty(sol: &mut Solution, sense: Sense) {
     if sol.objective.is_nan() {
-        sol.status = MipStatus::Infeasible;
+        sol.status = Status::Infeasible;
         sol.dual_bound = match sense {
             Sense::Minimize => f64::INFINITY,
             Sense::Maximize => f64::NEG_INFINITY,
@@ -480,8 +692,8 @@ fn restarted_model_is_empty(sol: &mut MipSolution, sense: Sense) {
 }
 
 /// Report the incumbent of `sol` as the optimum.
-fn proven_by_seed_at(sol: &mut MipSolution) {
-    sol.status = MipStatus::Optimal;
+fn proven_by_seed_at(sol: &mut Solution) {
+    sol.status = Status::Optimal;
     sol.dual_bound = sol.objective;
     sol.gap = 0.0;
 }
@@ -490,8 +702,8 @@ fn proven_by_seed_at(sol: &mut MipSolution) {
 /// started from: the original model's root bounds and cut loop, and the probing and symmetry
 /// passes run on that model. The restarted model already carries their fixings and cuts, so its
 /// own symmetry pass finds nothing left to break. Its own root stays in
-/// [`MipSolution::last_root`].
-fn carry_first_race(later: &mut MipSolution, first: &MipSolution) {
+/// [`Solution::last_root`].
+fn carry_first_race(later: &mut Solution, first: &Solution) {
     later.nodes += first.nodes;
     later.lp_iters += first.lp_iters;
     later.lp_dse_recomputes += first.lp_dse_recomputes;
@@ -528,12 +740,12 @@ fn race_on_indicators<Br: Brancher, R: Reporter>(
     searched: &Lp,
     orig: &Lp,
     sides: &Sides,
-    opts: &MipOptions,
+    opts: &Options,
     brancher: Br,
     rep: &mut R,
     memory: MemoryWatch,
     start: Instant,
-) -> MipSolution {
+) -> Solution {
     race_shared(
         searched,
         orig,
@@ -569,13 +781,13 @@ fn race_on<Br: Brancher, R: Reporter>(
     carried: Vec<(u32, u32)>,
     allow_restart: bool,
     probe_race: bool,
-    opts: &MipOptions,
+    opts: &Options,
     brancher: Br,
     rep: &mut R,
     memory: MemoryWatch,
     start: Instant,
     outer: Option<&AtomicU8>,
-) -> (MipSolution, Option<Restarting>) {
+) -> (Solution, Option<Restarting>) {
     // Probing before the racers start: they all search the model with its bounds, and incumbents
     // are still verified on `orig`.
     let mut probe = ProbeReport::OFF;
@@ -612,10 +824,7 @@ fn race_on<Br: Brancher, R: Reporter>(
                 if let Some(inc) = seed {
                     shared.offer(inc, false);
                 }
-                let mut sol = finish(
-                    shared,
-                    Outcome::at_root(MipStatus::Infeasible, f64::INFINITY),
-                );
+                let mut sol = finish(shared, Outcome::at_root(Status::Infeasible, f64::INFINITY));
                 sol.probing = probe;
                 return (sol, None);
             }
@@ -670,9 +879,9 @@ fn race_on<Br: Brancher, R: Reporter>(
     (sol, restart)
 }
 
-/// Probing's budget when it races the root ([`MipOptions::probing_race`]): every binary, since
+/// Probing's budget when it races the root ([`Options::probing_race`]): every binary, since
 /// the search does not wait for it, and stopped when the search ends.
-fn race_budget(opts: &MipOptions) -> ProbeBudget {
+fn race_budget(opts: &Options) -> ProbeBudget {
     ProbeBudget {
         total_passes: f64::INFINITY,
         stall: None,
@@ -684,7 +893,7 @@ fn race_budget(opts: &MipOptions) -> ProbeBudget {
 /// what probing found: the bounds it established, or a proof that `lp` holds no integer point. It
 /// stops when the search ends, and the search never waits for it: while it probes, the racer
 /// counts as holding no node.
-fn race_probe(lp: &Lp, opts: &MipOptions, shared: &Shared<'_>, me: usize) {
+fn race_probe(lp: &Lp, opts: &Options, shared: &Shared<'_>, me: usize) {
     shared.begin_side_work(me);
     let tol = Tolerances {
         feas: opts.feas_tol,
@@ -733,13 +942,13 @@ fn race_shared<Br: Brancher, R: Reporter>(
     seed: Option<Incumbent>,
     allow_restart: bool,
     probe_race: bool,
-    opts: &MipOptions,
+    opts: &Options,
     brancher: Br,
     rep: &mut R,
     memory: MemoryWatch,
     start: Instant,
     outer: Option<&AtomicU8>,
-) -> (MipSolution, Option<Restarting>) {
+) -> (Solution, Option<Restarting>) {
     let dir = match lp.sense {
         Sense::Minimize => 1.0,
         Sense::Maximize => -1.0,
@@ -843,12 +1052,12 @@ fn race_shared<Br: Brancher, R: Reporter>(
 ///
 /// A warm start can end on an unrepairable singular basis, or conclude on a point the final
 /// feasibility audit rejects; einheit-lp reports both as `IterationLimit` with the reason in
-/// [`Solution::stop_reason`]. The node itself is not the problem — the basis it was started from
+/// [`LpSolution::stop_reason`]. The node itself is not the problem — the basis it was started from
 /// is — so a cold solve usually concludes. A cap or the clock is returned as it stands: it is the
 /// caller's budget, and a retry would spend past it. The cold solve's iterations and DSE
 /// recomputes are added to the returned solution's.
 #[must_use]
-pub fn solve_node(lp: &Lp, warm: &WarmStart, opts: &Options) -> (Solution, bool) {
+pub fn solve_node(lp: &Lp, warm: &WarmStart, opts: &LpOptions) -> (LpSolution, bool) {
     let sol = reoptimize(lp, warm, opts);
     if !failed_numerically(&sol) {
         return (sol, false);
@@ -869,8 +1078,8 @@ pub fn solve_node_on(
     handle: &mut LpReopt,
     lp: &Lp,
     warm: &WarmStart,
-    opts: &Options,
-) -> (Solution, bool) {
+    opts: &LpOptions,
+) -> (LpSolution, bool) {
     let sol = handle.reoptimize(lp, warm, opts);
     if !failed_numerically(&sol) {
         return (sol, false);
@@ -881,8 +1090,8 @@ pub fn solve_node_on(
 
 /// Whether a warm start ended on a numerical failure rather than a budget: an unrepairable
 /// singular basis, or a concluded point the final audit rejected.
-fn failed_numerically(sol: &Solution) -> bool {
-    sol.status == Status::IterationLimit
+fn failed_numerically(sol: &LpSolution) -> bool {
+    sol.status == LpStatus::IterationLimit
         && matches!(
             sol.stop_reason,
             StopReason::SingularBasis | StopReason::InfeasiblePoint
@@ -891,18 +1100,87 @@ fn failed_numerically(sol: &Solution) -> bool {
 
 /// The node solved cold — the model with the node's bounds applied — after the warm start `sol`
 /// failed numerically; `sol`'s work is added to the cold solve's.
-fn solve_cold(lp: &Lp, warm: &WarmStart, opts: &Options, sol: &Solution) -> Solution {
+fn solve_cold(lp: &Lp, warm: &WarmStart, opts: &LpOptions, sol: &LpSolution) -> LpSolution {
     let mut node = lp.clone();
     for &(col, lo, hi) in warm.bound_changes {
         node.col_lower[col] = lo;
         node.col_upper[col] = hi;
     }
-    let mut cold = solve(&node, opts);
+    let mut cold = lp_solve(&node, opts);
     cold.iters += sol.iters;
     cold.dse_recomputes += sol.dse_recomputes;
     cold.dse_batched_recomputes += sol.dse_batched_recomputes;
     cold.refactorizes += sol.refactorizes;
     cold
+}
+
+/// A search's root cut loop separation: each round calls einheit's own separators the options
+/// turn on and then the plugins', all through the plugin registry. A plugin's row the incumbent
+/// violates is refused.
+struct SearchSeparation {
+    separators: Vec<(Separator, Family)>,
+    /// The incumbent in the searched space when the loop started, and its objective.
+    incumbent: Option<(Arc<Vec<f64>>, f64)>,
+    remaining: Option<f64>,
+    racer: usize,
+    nodes: u64,
+    feas_tol: f64,
+    /// Points the separators offered, with the separator to credit.
+    offered: Vec<(Vec<f64>, Option<String>)>,
+    /// Separators a row of which the incumbent violated.
+    refused: Vec<String>,
+    /// Separators whose call failed, reported once each.
+    failed: Vec<String>,
+}
+
+impl Separation for SearchSeparation {
+    fn separate(&mut self, round: &mut Round<'_>, out: &mut Vec<Cut>, families: &mut Vec<Family>) {
+        let (model, x) = (round.model, round.x);
+        for (sep, family) in &self.separators {
+            let start = out.len();
+            let mut points = Vec::new();
+            let mut call = Call {
+                lp: model,
+                incumbent: self.incumbent.as_ref().map(|(x, o)| (x.as_slice(), *o)),
+                remaining: self.remaining,
+                racer: self.racer,
+                nodes: self.nodes,
+                points: &mut points,
+            };
+            if let Err(why) = sep.separate(&mut call, x, out, Some(&mut *round))
+                && !self.failed.iter().any(|f| f == sep.name())
+            {
+                eprintln!("einheit-mip: {why}");
+                self.failed.push(sep.name().to_owned());
+            }
+            let who = sep.credit();
+            self.offered
+                .extend(points.into_iter().map(|p| (p, who.clone())));
+            if matches!(family, Family::Plugin(_))
+                && let Some((inc, _)) = &self.incumbent
+                && refuse_violated(out, start, inc, self.feas_tol)
+                && let Some(who) = who
+            {
+                self.refused.push(who);
+            }
+            families.resize(out.len(), *family);
+        }
+    }
+}
+
+/// Drop the rows of `cuts` from `start` on that the verified point `x` violates; `true` when one
+/// was dropped. A separator's row a verified point violates is not valid.
+fn refuse_violated(cuts: &mut Vec<Cut>, start: usize, x: &[f64], tol: f64) -> bool {
+    let before = cuts.len();
+    let mut k = start;
+    while k < cuts.len() {
+        if cuts[k].violation(x) > tol * (1.0 + cuts[k].rhs.abs()) {
+            cuts.remove(k);
+        } else {
+            k += 1;
+        }
+    }
+    cuts.len() < before
 }
 
 /// A split for a node whose LP point is integral within the tolerance but fails the
@@ -943,17 +1221,17 @@ enum Stop {
     Proven,
     Time,
     Nodes,
-    /// The global relative gap closed to [`MipOptions::mip_gap`] — proven within-gap.
+    /// The global relative gap closed to [`Options::mip_gap`] — proven within-gap.
     Gap,
     /// A node LP ended without a conclusion (iteration cap) — no trustworthy bound.
     Unknown,
-    /// A controller in [`MipOptions::callbacks`] asked to stop.
+    /// A controller in [`Options::callbacks`] asked to stop.
     Stopped,
     /// The process reached its memory limit.
     Memory,
     /// Another racer halted the search.
     Halted,
-    /// The lead restarts the search on what probing found ([`MipOptions::probing_race`]); the
+    /// The lead restarts the search on what probing found ([`Options::probing_race`]); the
     /// model waits in [`Racer::pending_restart`].
     Restart,
 }
@@ -971,7 +1249,7 @@ enum Restart {
 struct RacerStats {
     lp_iters: u64,
     /// DSE recompute totals across every LP the racer runs (root + nodes + dives + probes) —
-    /// the [`MipSolution::lp_dse_recomputes`] / [`MipSolution::lp_dse_batched_recomputes`] pair.
+    /// the [`Solution::lp_dse_recomputes`] / [`Solution::lp_dse_batched_recomputes`] pair.
     lp_dse_recomputes: u64,
     lp_dse_batched_recomputes: u64,
     /// From-scratch factorizations across the root and node LPs — what the node handle saves.
@@ -992,7 +1270,7 @@ struct RacerStats {
     sub_mip_fixed_share: f64,
     sub_mip_nodes: u64,
     /// Sub-MIPs run, those whose neighbourhood held no point, those that found one, and the
-    /// fixing rate the next would use ([`MipOptions::sub_mip_adaptive`]).
+    /// fixing rate the next would use ([`Options::sub_mip_adaptive`]).
     sub_mip_runs: u64,
     sub_mip_empty: u64,
     sub_mip_found: u64,
@@ -1041,10 +1319,14 @@ struct RacerStats {
     /// Candidates the brancher's strong-branching budget left unevaluated, read from the brancher
     /// once, when the racer finishes.
     sb_budget_skips: u64,
+    /// Rows the lazy checks added at this racer's candidates.
+    lazy_rows: u64,
+    /// Rows the plugins' separators added at this racer's nodes.
+    node_cuts: u64,
 }
 
 impl RacerStats {
-    fn add_lp(&mut self, sol: &Solution) {
+    fn add_lp(&mut self, sol: &LpSolution) {
         self.lp_iters += sol.iters;
         self.lp_dse_recomputes += sol.dse_recomputes;
         self.lp_dse_batched_recomputes += sol.dse_batched_recomputes;
@@ -1068,6 +1350,8 @@ struct RootStats {
     cuts_indicator: u64,
     cuts_clique: u64,
     cuts_zero_half: u64,
+    /// Plugin separators' cuts in the frozen pool.
+    cuts_plugin: u64,
     /// What building the clique table did, when the loop separated clique cuts.
     clique_table: crate::clique::CliqueStats,
     /// Nonzeros of the frozen pool's cuts.
@@ -1079,6 +1363,9 @@ struct RootStats {
     cut_stop: Option<cuts::LoopStop>,
     /// Columns root propagation tightened before the root LP.
     prop_tightenings: u64,
+    /// The root relaxation was unbounded with indicators undecided, so the search proved
+    /// nothing ([`resolve_unbounded_root`](Racer::resolve_unbounded_root)).
+    unbounded: bool,
 }
 
 impl Default for RootStats {
@@ -1093,12 +1380,14 @@ impl Default for RootStats {
             cuts_indicator: 0,
             cuts_clique: 0,
             cuts_zero_half: 0,
+            cuts_plugin: 0,
             clique_table: crate::clique::CliqueStats::default(),
             cut_nnz: 0,
             cut_secs: 0.0,
             lp_secs: 0.0,
             cut_stop: None,
             prop_tightenings: 0,
+            unbounded: false,
         }
     }
 }
@@ -1144,8 +1433,8 @@ fn root_cut_budget(
 
 /// How a search ended, before the result is assembled from it and the shared state.
 struct Outcome {
-    status: MipStatus,
-    /// The proven global bound in key space; `NaN` on [`MipStatus::Optimal`] (the incumbent is
+    status: Status,
+    /// The proven global bound in key space; `NaN` on [`Status::Optimal`] (the incumbent is
     /// the bound).
     dual_key: f64,
     stats: RacerStats,
@@ -1165,7 +1454,7 @@ struct Outcome {
     /// included.
     open_key: f64,
     /// The model the search restarts on, and the integer columns the root fixing fixed
-    /// ([`MipOptions::restart`]): the lead's root asked for a restart.
+    /// ([`Options::restart`]): the lead's root asked for a restart.
     restart: Option<(Lp, usize)>,
     /// Arena nodes still holding a basis, and the distinct allocations among them (test builds
     /// only: the node-memory invariant's readout).
@@ -1181,7 +1470,7 @@ struct Outcome {
 
 impl Outcome {
     /// A search that ended before any racer ran: presolve decided it.
-    fn at_root(status: MipStatus, dual_key: f64) -> Self {
+    fn at_root(status: Status, dual_key: f64) -> Self {
         Outcome {
             status,
             dual_key,
@@ -1263,6 +1552,8 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
         o.stats.sb_iters += h.stats.sb_iters;
         o.stats.sb_helped_probes += h.stats.sb_helped_probes;
         o.stats.sb_budget_skips += h.stats.sb_budget_skips;
+        o.stats.lazy_rows += h.stats.lazy_rows;
+        o.stats.node_cuts += h.stats.node_cuts;
         o.frontier += h.frontier;
         o.open_key = o.open_key.min(h.open_key);
     }
@@ -1272,36 +1563,42 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
     let has_incumbent = shared.incumbent_key().is_finite();
     (o.status, o.dual_key) = match shared.halt_reason() {
         // No open node anywhere: the incumbent is THE optimum (or none exists).
-        Some(Halt::Proven) if has_incumbent => (MipStatus::Optimal, f64::NAN),
-        Some(Halt::Proven) => (MipStatus::Infeasible, f64::INFINITY),
-        Some(Halt::Time) => (MipStatus::TimeLimit, open_key.min(shared.incumbent_key())),
-        Some(Halt::Nodes) => (MipStatus::NodeLimit, open_key.min(shared.incumbent_key())),
+        Some(Halt::Proven) if has_incumbent => (Status::Optimal, f64::NAN),
+        Some(Halt::Proven) => (Status::Infeasible, f64::INFINITY),
+        Some(Halt::Time) => (Status::TimeLimit, open_key.min(shared.incumbent_key())),
+        Some(Halt::Nodes) => (Status::NodeLimit, open_key.min(shared.incumbent_key())),
         // A racer stops on the gap it reads from the other racers' published bounds, which can
         // lag: by the time the outcomes are merged every open bound may already meet the
         // incumbent. That is a finished proof, not a gap-limited one.
         Some(Halt::Gap) if has_incumbent && open_key >= shared.incumbent_key() => {
-            (MipStatus::Optimal, f64::NAN)
+            (Status::Optimal, f64::NAN)
         }
-        Some(Halt::Gap) => (MipStatus::GapLimit, open_key.min(shared.incumbent_key())),
-        Some(Halt::Stopped) => (MipStatus::Stopped, open_key.min(shared.incumbent_key())),
-        Some(Halt::Memory) => (MipStatus::MemLimit, open_key.min(shared.incumbent_key())),
+        Some(Halt::Gap) => (Status::GapLimit, open_key.min(shared.incumbent_key())),
+        Some(Halt::Stopped) => (Status::Stopped, open_key.min(shared.incumbent_key())),
+        Some(Halt::Memory) => (Status::MemLimit, open_key.min(shared.incumbent_key())),
         // A raced search always records its reason; anything else claims nothing.
         Some(Halt::Unknown | Halt::Root) | None => {
-            (MipStatus::Unknown, open_key.min(shared.incumbent_key()))
+            (Status::Unknown, open_key.min(shared.incumbent_key()))
         }
     };
     o
 }
 
 /// Assemble the result from a search's outcome and its shared state.
-fn finish(mut shared: Shared<'_>, mut o: Outcome) -> MipSolution {
+fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
     let pump = shared.pump.take();
+    let credits = shared.take_credits();
+    // A verified point violated a separator's row: the row was wrong, so the bound it gave is
+    // not a bound, and nothing the search closed with it is proven.
+    if credits.withdrawn.is_some() {
+        o.stats.unresolved_key = Some(f64::NEG_INFINITY);
+    }
     // An unresolved node's subtree was never searched: no proof holds while one is outstanding,
     // and its bound belongs in the dual bound.
     if let Some(key) = o.stats.unresolved_key {
         match o.status {
-            MipStatus::Optimal | MipStatus::Infeasible => {
-                o.status = MipStatus::Unknown;
+            Status::Optimal | Status::Infeasible => {
+                o.status = Status::Unknown;
                 o.dual_key = key.min(shared.incumbent_key());
             }
             _ if o.dual_key.is_nan() => {}
@@ -1322,7 +1619,7 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> MipSolution {
         },
     };
     let (dual_bound, gap) = match o.status {
-        MipStatus::Optimal => (objective, 0.0),
+        Status::Optimal => (objective, 0.0),
         _ if o.dual_key.is_nan() => (objective, f64::INFINITY),
         _ => {
             let db = shared.dir() * o.dual_key; // back to model sense
@@ -1335,7 +1632,7 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> MipSolution {
         }
     };
     let (level2_imports, level2_rejects) = shared.level2_counts();
-    let mut sol = MipSolution {
+    let mut sol = Solution {
         status: o.status,
         objective,
         x,
@@ -1420,9 +1717,16 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> MipSolution {
         symmetry: SymmetryReport::OFF,
         indicator_rejects: shared.indicator_rejects(),
         indicator_couplings: 0,
+        contributors: credits.contributors.into_iter().collect(),
+        trusted: credits.trusted.into_iter().collect(),
+        proof_withdrawn: credits.withdrawn,
+        lazy_rows: o.stats.lazy_rows,
+        node_cuts: o.stats.node_cuts,
+        root_cuts_plugin: o.root.cuts_plugin,
+        root_unbounded: o.root.unbounded,
     }
     .reported(pump, o.frontier);
-    if o.status == MipStatus::Stopped && o.stopped_by.is_some() {
+    if o.status == Status::Stopped && o.stopped_by.is_some() {
         sol.stopped_by = o.stopped_by;
     }
     sol
@@ -1432,7 +1736,7 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> MipSolution {
 /// counters. What it shares with other racers goes through [`Shared`].
 struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
     lp: &'a Lp,
-    opts: &'a MipOptions,
+    opts: &'a Options,
     shared: &'s Shared<'a>,
     /// This racer's index; racer 0 is the lead, which solves the root on the calling thread,
     /// reports, and talks to the observers' snapshot cadence and level 2.
@@ -1441,23 +1745,23 @@ struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
     /// [`Silent`].
     rep: &'s mut R,
     brancher: Br,
-    /// Node-LP options: the caller's [`MipOptions::lp`] with the v1 invariants forced.
-    lp_opts: Options,
+    /// Node-LP options: the caller's [`Options::lp`] with the v1 invariants forced.
+    lp_opts: LpOptions,
     /// `+1.0` for Minimize, `-1.0` for Maximize — `key(v) = dir * v`.
     dir: f64,
     rule: PruneRule,
 
     /// The node LPs' options: [`Racer::lp_opts`] with the time limit rewritten per node, kept so a
     /// node does not clone the options.
-    node_opts: Options,
-    /// The persistent warm-start handle the node LPs are solved on ([`MipOptions::node_handle`]);
+    node_opts: LpOptions,
+    /// The persistent warm-start handle the node LPs are solved on ([`Options::node_handle`]);
     /// `None` solves every node through the stateless entry.
     handle: Option<LpReopt>,
-    /// The node's box and its constraint kinds ([`MipOptions::propagation`]), made at this
+    /// The node's box and its constraint kinds ([`Options::propagation`]), made at this
     /// racer's first node over the relaxation the nodes solve; `None` until then, and whenever
     /// neither propagation nor reduced-cost fixing is on.
     prop: Option<Propagator<'s>>,
-    /// The node LP's reduced-cost certificate ([`MipOptions::reduced_cost_fixing`]), one buffer
+    /// The node LP's reduced-cost certificate ([`Options::reduced_cost_fixing`]), one buffer
     /// the racer reuses.
     cert: Certificate,
     /// The global bounds the root certificate implies at cutoff `root_fix_key`, as absolute
@@ -1467,7 +1771,7 @@ struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
     /// stops for a restart ([`Stop::Restart`]).
     pending_restart: Option<(Lp, usize)>,
     /// The share of the integer columns the racer's next sub-MIP may fix
-    /// ([`MipOptions::sub_mip_adaptive`]).
+    /// ([`Options::sub_mip_adaptive`]).
     fixing_rate: submip::FixingRate,
     /// Whether the racer runs a point of the heuristics queue: the queue's worker always, a
     /// racer on the queue's idle time while it does.
@@ -1508,9 +1812,55 @@ struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
     root: RootStats,
     /// When the last periodic snapshot went to the pump, seconds into the solve.
     last_snapshot: f64,
+    /// The version of the relaxation with the rows added after the root this racer solves on
+    /// ([`crate::live`]); `None` while no row has been added. Moved to the newest at each node.
+    live: Option<&'s Version>,
+    /// Points plugin components offered during their calls, with the component to credit when
+    /// one becomes the incumbent; checked and offered once per node ([`Racer::drain_offers`]).
+    offered: Vec<(Vec<f64>, Option<String>)>,
+    /// The node a plugin separator's rows sent back to be solved again, and how many times in a
+    /// row: a node is separated at most [`NODE_CUT_ROUNDS`] times.
+    cut_again: Option<(NodeId, u32)>,
     /// Children stored below a tightening chain (test builds only).
     #[cfg(test)]
     chained_children: u64,
+}
+
+/// How many times in a row a node is separated by the plugin separators and solved again. A
+/// bound on the work one node takes, provisional and not fitted: node separation runs only for a
+/// plugin's separator.
+const NODE_CUT_ROUNDS: u32 = 3;
+
+/// How a candidate incumbent ended ([`Racer::offer_incumbent`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Offer {
+    /// It passed every check and was offered to the shared incumbent, which kept it when
+    /// `installed`.
+    Taken { installed: bool },
+    /// It could not be carried to the original model, or a lazy check rejected it without a row
+    /// that cuts it off: it was never installed, and the node it came from has no proof.
+    Unverifiable,
+    /// A lazy check rejected it and added rows that cut it off: the node it came from is solved
+    /// again over them.
+    Cut,
+}
+
+impl Offer {
+    /// Whether it reached the shared incumbent.
+    fn carried(self) -> bool {
+        matches!(self, Offer::Taken { .. })
+    }
+}
+
+/// What the lazy checks made of a candidate ([`Racer::lazy_check`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    /// Every check accepted it.
+    Accept,
+    /// Rows that cut it off joined the relaxation.
+    Cut,
+    /// It was rejected without a row that cuts it off, or a check failed.
+    Reject,
 }
 
 /// Nodes between two checks of the clock for a periodic snapshot to the callbacks.
@@ -1528,7 +1878,7 @@ const DIVE_RETRY_NODES: u64 = 5_000;
 impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     fn new(
         lp: &'a Lp,
-        opts: &'a MipOptions,
+        opts: &'a Options,
         shared: &'s Shared<'a>,
         me: usize,
         brancher: Br,
@@ -1539,9 +1889,9 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         // presolve is not MIP-sound — it substitutes away integer columns; The LP<->B&B
         // reoptimization contract — what einheit-lp exposes so the bnb-search core can warm-start
         // each node off its parent's basis.). A MIP-sound presolve runs once, before the search
-        // ([`MipOptions::presolve`]).
+        // ([`Options::presolve`]).
         // The node LPs report nothing: the search reports through its own callbacks.
-        let lp_opts = Options {
+        let lp_opts = LpOptions {
             driver: Driver::Dual,
             presolve: PresolveMode::Off,
             callbacks: einheit_lp::Callbacks::new(),
@@ -1550,7 +1900,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         // On the handle, node LPs stay on the model as given: the route onto the LP dual (ADR
         // 0105 (a warm child on a tall model is raced onto the dual form)) was fitted on dives,
         // and the handle's first measurement isolates its persistent parts.
-        let node_opts = Options {
+        let node_opts = LpOptions {
             reopt_dual_form: ReoptDualForm::Off,
             ..lp_opts.clone()
         };
@@ -1589,18 +1939,63 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             stats: RacerStats::default(),
             root: RootStats::default(),
             last_snapshot: 0.0,
+            live: None,
+            offered: Vec::new(),
+            cut_again: None,
             #[cfg(test)]
             chained_children: 0,
         }
     }
 
     /// The relaxation a node solves: the original model plus the frozen root cut pool once the
-    /// lead has published it, else the original model. One atomic load; the reference outlives
-    /// the borrow of `self`, so a caller can hold it across mutations of the racer.
+    /// lead has published it, else the original model, with the rows added after the root
+    /// appended in the version this racer is on. The reference outlives the borrow of `self`, so
+    /// a caller can hold it across mutations of the racer.
     #[inline]
     fn relax(&self) -> &'s Lp {
+        match self.live {
+            Some(v) => &v.lp,
+            None => self.base(),
+        }
+    }
+
+    /// The root's relaxation, without the rows added after the root: what propagation and the
+    /// rows' transposed view are built over. One atomic load.
+    #[inline]
+    fn base(&self) -> &'s Lp {
         let shared: &'s Shared<'a> = self.shared;
         shared.relaxation().unwrap_or(self.lp)
+    }
+
+    /// Move to the newest version of the relaxation, between nodes. Each racer's persistent
+    /// handles were built over the version it left, so they start over.
+    fn adopt_live_rows(&mut self) {
+        let shared: &'s Shared<'a> = self.shared;
+        let newest = match self.live {
+            Some(v) => v.newest(),
+            None => match shared.live() {
+                Some(v) => v,
+                None => return,
+            },
+        };
+        if self.live.is_some_and(|v| std::ptr::eq(v, newest)) {
+            return;
+        }
+        self.live = Some(newest);
+        if let Some(handle) = &mut self.handle {
+            handle.clear();
+        }
+        self.sb_handle.clear();
+    }
+
+    /// Extend the warm start in `self.warm` to the relaxation this racer is on: a basis stored
+    /// over an older version gets the newer rows' logicals basic, which keeps it dual feasible.
+    fn pad_warm(&mut self) {
+        let relax = self.relax();
+        let want = relax.num_cols() + relax.num_rows();
+        if self.warm.len() < want {
+            self.warm.resize(want, BasisStatus::Basic);
+        }
     }
 
     fn key(&self, v: f64) -> f64 {
@@ -1622,7 +2017,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         self.shared.add_nodes(1);
     }
 
-    fn outcome(&self, status: MipStatus, dual_key: f64) -> Outcome {
+    fn outcome(&self, status: Status, dual_key: f64) -> Outcome {
         Outcome {
             status,
             dual_key,
@@ -1656,8 +2051,9 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             let stop = self.main_loop();
             return self.end_race(stop);
         }
-        // A model with no integer columns IS its relaxation — solve once, report as-is.
-        if !self.lp.has_integer_vars() {
+        // A model with no integer columns IS its relaxation — solve once, report as-is. Not with
+        // a lazy check, whose constraints the relaxation leaves out.
+        if !self.lp.has_integer_vars() && self.opts.lazy.is_empty() {
             return self.solve_as_pure_lp();
         }
 
@@ -1671,7 +2067,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         let tightened = if self.propagates() {
             match self.propagate_root() {
                 Ok(t) => t,
-                Err(Infeasible) => return self.outcome(MipStatus::Infeasible, f64::INFINITY),
+                Err(Infeasible) => return self.outcome(Status::Infeasible, f64::INFINITY),
             }
         } else {
             None
@@ -1688,7 +2084,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         self.count_node();
         self.stats.add_lp(&root);
         let stop = match root.status {
-            Status::Optimal => {
+            LpStatus::Optimal => {
                 self.in_flight = f64::INFINITY;
                 assert_eq!(
                     root.var_status.len(),
@@ -1759,14 +2155,14 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                     }
                 }
             }
-            Status::Infeasible => return self.outcome(MipStatus::Infeasible, f64::INFINITY),
-            Status::Unbounded => return self.resolve_unbounded_root(),
-            Status::IterationLimit => Stop::from_inconclusive(self.remaining()),
+            LpStatus::Infeasible => return self.outcome(Status::Infeasible, f64::INFINITY),
+            LpStatus::Unbounded => return self.resolve_unbounded_root(),
+            LpStatus::IterationLimit => Stop::from_inconclusive(self.remaining()),
         };
         if let (Stop::Restart, Some((model, fixed))) = (&stop, self.pending_restart.take()) {
             return Outcome {
                 restart: Some((model, fixed)),
-                ..self.outcome(MipStatus::Unknown, f64::NAN)
+                ..self.outcome(Status::Unknown, f64::NAN)
             };
         }
         self.end_race(stop)
@@ -1778,13 +2174,13 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         match r {
             Restart::On(model, fixed) => Outcome {
                 restart: Some((*model, fixed)),
-                ..self.outcome(MipStatus::Unknown, f64::NAN)
+                ..self.outcome(Status::Unknown, f64::NAN)
             },
             Restart::NothingBetter => self.end_race(Stop::Proven),
         }
     }
 
-    /// Whether the heuristics queue runs ([`MipOptions::heur_queue`]): a worker beside the racers.
+    /// Whether the heuristics queue runs ([`Options::heur_queue`]): a worker beside the racers.
     fn queues_heuristics(&self) -> bool {
         self.shared.heur_queue()
     }
@@ -1795,7 +2191,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         while let Some(job) = self.shared.wait_job() {
             self.run_job(&job);
         }
-        self.outcome(MipStatus::Unknown, f64::NAN)
+        self.outcome(Status::Unknown, f64::NAN)
     }
 
     /// The root heuristics, from the root's basis and point: fix-and-propagate, the pump, the
@@ -1833,7 +2229,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         self.on_job = false;
     }
 
-    /// The lead's checkpoint for probing that races the root ([`MipOptions::probing_race`]):
+    /// The lead's checkpoint for probing that races the root ([`Options::probing_race`]):
     /// once probing has published, take its result once. A proof that the model has no integer
     /// point ends the search ([`Restart::NothingBetter`]: proven, with or without an incumbent).
     /// Bounds that fix at least the restart share of the relaxation's free integer columns
@@ -1884,7 +2280,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         None
     }
 
-    /// Root propagation ([`MipOptions::propagation`]): the model's bounds tightened from every
+    /// Root propagation ([`Options::propagation`]): the model's bounds tightened from every
     /// row, within [`ROOT_PROP_PASSES`]. `Ok(Some(model))` is the model with the tightened bounds
     /// — what the root LP, the cut loop and the tree then solve; `Ok(None)` when nothing
     /// tightened.
@@ -1945,9 +2341,9 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     fn root_cut_loop(
         &mut self,
         model: &Lp,
-        root: Solution,
+        root: LpSolution,
         root_lp_secs: f64,
-    ) -> (Solution, Option<Lp>) {
+    ) -> (LpSolution, Option<Lp>) {
         let stops = &self.opts.root_cut_stops;
         let budget = root_cut_budget(stops, root_lp_secs, self.opts.time_limit, self.remaining());
         let deadline = Some(Instant::now() + Duration::from_secs_f64(budget));
@@ -1961,36 +2357,81 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         if let Some(t) = &table {
             self.root.clique_table = t.stats();
         }
-        let run = cuts::root_cut_loop(
+        let params = RootCutParams {
+            max_rounds: stops.max_rounds,
+            tailoff: stops.tailoff,
+            pool_nnz_share: stops.pool_nnz_share,
+            aggregation: self.opts.cut_aggregation,
+            aggregation_rules: self.opts.cut_aggregation_rules,
+            indicators: if self.opts.indicator_cuts {
+                self.shared.sides()
+            } else {
+                None
+            },
+            cliques: table.as_ref(),
+            zero_half: self.opts.zero_half_cuts,
+            manager: cuts::ManagerParams {
+                max_per_round: self.opts.root_cut_per_round,
+                ..cuts::ManagerParams::default()
+            },
+            mir: cuts::MirParams {
+                cmir_f0_max: self.opts.cmir_f0_max,
+                ..cuts::MirParams::default()
+            },
+            cmir: self.opts.cut_cmir,
+            gmi: self.opts.cut_gmi,
+            ..RootCutParams::default()
+        };
+        // einheit's own separators the options turn on, then the plugins', each called through
+        // the registry.
+        let opts: &'a Options = self.opts;
+        let mut separators: Vec<(Separator, Family)> = params
+            .families()
+            .map(|f| (plugin::builtin_separator(f), f))
+            .collect();
+        separators.extend(opts.separators.iter().enumerate().map(|(i, s)| {
+            let i = u16::try_from(i).expect("fewer than 65536 separators");
+            (s.clone(), Family::Plugin(i))
+        }));
+        let mut separation = SearchSeparation {
+            separators,
+            incumbent: self.incumbent_point(),
+            remaining: self.remaining(),
+            racer: self.me,
+            nodes: self.shared.nodes(),
+            feas_tol: self.opts.feas_tol,
+            offered: Vec::new(),
+            refused: Vec::new(),
+            failed: Vec::new(),
+        };
+        let run = cuts::root::root_cut_loop_with(
             model,
             &root,
             &self.lp_opts,
-            &RootCutParams {
-                max_rounds: stops.max_rounds,
-                tailoff: stops.tailoff,
-                pool_nnz_share: stops.pool_nnz_share,
-                aggregation: self.opts.cut_aggregation,
-                aggregation_rules: self.opts.cut_aggregation_rules,
-                indicators: if self.opts.indicator_cuts {
-                    self.shared.sides()
-                } else {
-                    None
-                },
-                cliques: table.as_ref(),
-                zero_half: self.opts.zero_half_cuts,
-                manager: cuts::ManagerParams {
-                    max_per_round: self.opts.root_cut_per_round,
-                    ..cuts::ManagerParams::default()
-                },
-                mir: cuts::MirParams {
-                    cmir_f0_max: self.opts.cmir_f0_max,
-                    ..cuts::MirParams::default()
-                },
-                ..RootCutParams::default()
-            },
+            &params,
             deadline,
             root_lp_secs,
+            &mut separation,
         );
+        for who in &separation.refused {
+            self.shared.withdraw_proof(who);
+        }
+        self.offered.append(&mut separation.offered);
+        // The plugins' rows in the frozen pool enter the search on trust.
+        for (i, sep) in opts.separators.iter().enumerate() {
+            let theirs: Vec<Cut> = run
+                .pool
+                .cuts()
+                .iter()
+                .zip(&run.pool_families)
+                .filter(|(_, f)| **f == Family::Plugin(i as u16))
+                .map(|(c, _)| c.clone())
+                .collect();
+            self.root.cuts_plugin += theirs.len() as u64;
+            if let Some(who) = sep.credit() {
+                self.shared.trust(&who, &theirs);
+            }
+        }
         self.root.cut_stop = Some(run.stop);
         self.stats.lp_iters += run.lp_iters;
         self.stats.lp_dse_recomputes += run.lp_dse_recomputes;
@@ -2016,7 +2457,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
 
     /// Record why this racer stopped (the first reason any racer reaches ends them all) and hand
     /// back what it holds; [`merge`] decides the search's status.
-    /// Whether the root restarts ([`MipOptions::restart`]): with an incumbent, the root LP's
+    /// Whether the root restarts ([`Options::restart`]): with an incumbent, the root LP's
     /// reduced costs and the rows' propagation bound the relaxation's columns for every point
     /// better than the incumbent. `Some(Restart::On)` carries the relaxation with those bounds
     /// when they fix at least the option's share of the free integer columns;
@@ -2094,7 +2535,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         Outcome {
             raced: true,
             open_key: self.open_bound_key(),
-            ..self.outcome(MipStatus::Unknown, f64::NAN)
+            ..self.outcome(Status::Unknown, f64::NAN)
         }
     }
 
@@ -2124,34 +2565,57 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         }
     }
 
-    /// The plugin heuristics of [`MipOptions::heuristics`], once, while no incumbent exists. Each
-    /// proposal is verified on the original model before it is offered, as a leaf's is.
+    /// The plugin heuristics of [`Options::heuristics`] that run at the root with
+    /// `placement`, from the root's point `root_x`, with the incumbent in view. Each point one
+    /// offers is verified on the original model and by the lazy checks before it is offered, as a
+    /// leaf's is.
     fn run_plugin_heuristics(&mut self, root_x: &[f64], placement: Placement) {
-        for h in &self.opts.heuristics {
-            if h.placement() != placement {
-                continue;
-            }
-            if self.has_incumbent() {
-                return;
-            }
-            let Some(x) = h.run(self.lp, root_x, self.remaining()) else {
-                continue;
-            };
-            match incumbent::verify(self.lp, &x, self.opts.int_tol, self.opts.feas_tol) {
-                Some(inc) => {
-                    self.offer_incumbent(inc);
-                    self.stats.heur_incumbents += 1;
-                }
-                None => eprintln!(
-                    "einheit-mip: heuristic `{}` proposed a point that failed original-model \
-                     verification; ignored",
-                    h.name()
-                ),
-            }
+        let opts: &'a Options = self.opts;
+        for h in opts
+            .heuristics
+            .iter()
+            .filter(|h| h.placement() == placement)
+        {
+            self.run_heuristic(h, root_x);
+        }
+        self.drain_offers();
+    }
+
+    /// The plugin heuristics due at this racer's node: those that run at every `node_every`-th
+    /// node it solves, from the node's point `x`.
+    fn node_heuristics(&mut self, x: &[f64]) {
+        let opts: &'a Options = self.opts;
+        let nodes = self.nodes;
+        for h in opts
+            .heuristics
+            .iter()
+            .filter(|h| h.node_every() > 0 && nodes.is_multiple_of(h.node_every()))
+        {
+            self.run_heuristic(h, x);
         }
     }
 
-    /// Root fix-and-propagate ([`MipOptions::fix_propagate`]): fires only when enabled and no
+    /// One call of the heuristic `h` from the point `x`; its points wait for the next drain.
+    fn run_heuristic(&mut self, h: &Heuristic, x: &[f64]) {
+        let incumbent = self.incumbent_point();
+        let mut points = Vec::new();
+        let mut call = Call {
+            lp: self.relax(),
+            incumbent: incumbent.as_ref().map(|(x, o)| (x.as_slice(), *o)),
+            remaining: self.remaining(),
+            racer: self.me,
+            nodes: self.shared.nodes(),
+            points: &mut points,
+        };
+        if let Err(why) = h.run(&mut call, x) {
+            eprintln!("einheit-mip: {why}");
+        }
+        let who = h.credit();
+        self.offered
+            .extend(points.into_iter().map(|p| (p, who.clone())));
+    }
+
+    /// Root fix-and-propagate ([`Options::fix_propagate`]): fires only when enabled and no
     /// incumbent exists yet. The walk proposes; verification on the original model disposes.
     fn maybe_fix_propagate(&mut self, basis: &[BasisStatus], root_x: &[f64]) {
         if !self.opts.fix_propagate || self.has_incumbent() {
@@ -2178,18 +2642,18 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         self.stats.fixprop_stops = out.stops;
         self.stats.lp_iters += out.lp_iters;
         if let Some(inc) = out.incumbent
-            && self.offer_incumbent(inc)
+            && self.offer_incumbent(inc).carried()
         {
             self.stats.heur_incumbents += 1;
             self.stats.fixprop_found += 1;
         }
     }
 
-    /// The root sub-MIP ([`MipOptions::sub_mip`]): over the RINS neighbourhood of the incumbent
+    /// The root sub-MIP ([`Options::sub_mip`]): over the RINS neighbourhood of the incumbent
     /// the root heuristics installed, or over the RENS neighbourhood of the root LP point when they
     /// found none, solved under a node and time budget. The helpers wait for the root's first
     /// donation, so the sub-MIP races every racer. Its point is verified on the searched model and
-    /// offered like any leaf's. With [`MipOptions::sub_mip_adaptive`] the neighbourhood fixes at
+    /// offered like any leaf's. With [`Options::sub_mip_adaptive`] the neighbourhood fixes at
     /// most the racer's fixing rate ([`submip::FixingRate`]), and what the sub-MIP met adapts it.
     fn maybe_sub_mip(&mut self, root_x: &[f64]) {
         // The heuristics queue runs the sub-MIP from every point it holds.
@@ -2254,7 +2718,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         // the parent's probing and root cut loop as the parent has them set: a neighbourhood is a
         // smaller MIP, and the same machinery that tightens the parent's root tightens its root.
         // It does not nest: the sub-MIP runs no sub-MIP of its own.
-        let sub_opts = MipOptions {
+        let sub_opts = Options {
             time_limit: Some(budget),
             node_limit: Some(submip::NODE_BUDGET),
             // On the queue's time the sub-MIP runs on this racer's thread alone.
@@ -2263,12 +2727,14 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             heur_queue: false,
             presolve: true,
             heuristics: Vec::new(),
+            separators: Vec::new(),
+            lazy: Vec::new(),
             level2: None,
             callbacks: einheit_lp::Callbacks::new(),
             ..self.opts.clone()
         };
         // It stops when this search halts: a point found after the proof closed is not needed.
-        let sol = solve_mip_within(
+        let sol = solve_within(
             &nb.sub,
             &sub_opts,
             Pseudocost::default(),
@@ -2279,7 +2745,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         Some(
             if !sol.objective.is_finite() || sol.x.len() != self.lp.num_cols() {
                 self.stats.sub_mip_stop = submip::Stop::NoPoint;
-                if sol.status == MipStatus::Infeasible {
+                if sol.status == Status::Infeasible {
                     self.stats.sub_mip_empty += 1;
                     submip::Outcome::Empty
                 } else {
@@ -2289,7 +2755,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 self.stats.sub_mip_found += 1;
                 match incumbent::verify(self.lp, &sol.x, int_tol, self.opts.feas_tol) {
                     Some(inc) => {
-                        if self.offer_incumbent(inc) {
+                        if self.offer_incumbent(inc).carried() {
                             self.stats.heur_incumbents += 1;
                         }
                         self.stats.sub_mip_stop = submip::Stop::Found;
@@ -2412,6 +2878,9 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             }
             self.in_flight = self.tree.node(id).bound_key;
 
+            if self.live.is_some() || self.shared.live().is_some() {
+                self.adopt_live_rows();
+            }
             let mut trail = std::mem::take(&mut self.trail);
             self.tree.trail_into(id, &mut trail);
             let own_from = trail.len();
@@ -2436,6 +2905,9 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 }
             }
             drop(basis);
+            if self.live.is_some() {
+                self.pad_warm();
+            }
             let sol = {
                 let relax = self.relax();
                 let warm = WarmStart {
@@ -2483,7 +2955,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             }
 
             match sol.status {
-                Status::Optimal => {
+                LpStatus::Optimal => {
                     let (depth, ncol, nstep, nbound) = {
                         let n = self.tree.node(id);
                         (n.depth, n.col, n.step, n.bound_key)
@@ -2527,11 +2999,15 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                     {
                         self.try_dive(&trail, &sol.var_status, &sol.x);
                     }
+                    if !self.opts.heuristics.is_empty() {
+                        self.node_heuristics(&sol.x);
+                    }
+                    self.drain_offers();
                 }
                 // Node LP infeasible: prune. (The Farkas ray is conflict-analysis fuel — a later
                 // ingredient, deliberately unused in v1.)
-                Status::Infeasible => {}
-                Status::Unbounded => {
+                LpStatus::Infeasible => {}
+                LpStatus::Unbounded => {
                     // Tightening bounds cannot unbound a bounded root relaxation; reaching this
                     // means something is deeply wrong — stop without a claim rather than guess.
                     eprintln!(
@@ -2539,7 +3015,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                     );
                     return Stop::Unknown;
                 }
-                Status::IterationLimit => return Stop::from_inconclusive(self.remaining()),
+                LpStatus::IterationLimit => return Stop::from_inconclusive(self.remaining()),
             }
             // Solved (its children, if any, are stored) or infeasible: the racer is done with it.
             self.tree.close(id);
@@ -2549,8 +3025,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
 
     /// Load node `id`'s box — the relaxation's bounds with `trail` applied — and tighten it
     /// before its LP: by the global bounds of the root certificate
-    /// ([`MipOptions::reduced_cost_fixing`]), then by propagation from the rows of the node's own
-    /// branching column within [`NODE_PROP_PASSES`] ([`MipOptions::propagation`]). The node's own
+    /// ([`Options::reduced_cost_fixing`]), then by propagation from the rows of the node's own
+    /// branching column within [`NODE_PROP_PASSES`] ([`Options::propagation`]). The node's own
     /// tightenings are appended to `trail`; its ancestors' are already in it (each node's are
     /// recorded above its children).
     ///
@@ -2561,7 +3037,9 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         id: NodeId,
         trail: &mut Vec<(usize, f64, f64)>,
     ) -> Result<(), Infeasible> {
-        let relax = self.relax();
+        // Propagation reads the root's relaxation: rows added after the root only cut points
+        // off, so a box it proves empty is empty over every version.
+        let relax = self.base();
         let shared: &'s Shared<'a> = self.shared;
         let rows = shared.row_view(relax);
         let tol = self.tolerances();
@@ -2602,7 +3080,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         Ok(())
     }
 
-    /// Reduced-cost fixing at a solved node ([`MipOptions::reduced_cost_fixing`]): once an
+    /// Reduced-cost fixing at a solved node ([`Options::reduced_cost_fixing`]): once an
     /// incumbent exists, the node LP's duals are certified over the node's box — the box its LP
     /// solved, loaded by [`prepare_node`](Self::prepare_node) — and the columns they bound are
     /// tightened in it, then propagated from. The node's own tightenings in `trail` are rewritten
@@ -2615,7 +3093,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         &mut self,
         trail: &mut Vec<(usize, f64, f64)>,
         own_from: usize,
-        sol: &Solution,
+        sol: &LpSolution,
     ) -> Result<(), Infeasible> {
         if !self.cutoff_key.is_finite() || self.key(sol.objective) >= self.cutoff_key {
             return Ok(());
@@ -2649,8 +3127,10 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         self.stats.rcf_tightenings += moved;
         if propagates {
             let before = prop.nb.tightenings;
-            let rows = self.shared.row_view(relax);
-            prop.propagate(relax, tol, prop_work(NODE_PROP_PASSES, rows.nnz()))?;
+            let shared: &'s Shared<'a> = self.shared;
+            let base = shared.relaxation().unwrap_or(self.lp);
+            let rows = shared.row_view(base);
+            prop.propagate(base, tol, prop_work(NODE_PROP_PASSES, rows.nnz()))?;
             self.stats.prop_tightenings += prop.nb.tightenings - before;
         }
         trail.truncate(own_from);
@@ -2660,7 +3140,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
 
     /// Certify the root LP's duals over the root box and publish the certificate: every racer
     /// derives the global bounds it implies from it ([`refresh_root_fixes`](Self::refresh_root_fixes)).
-    fn certify_root(&mut self, root: &Solution) {
+    fn certify_root(&mut self, root: &LpSolution) {
         let relax = self.relax();
         let mut cert = Certificate::new();
         if cert.certify(
@@ -2756,7 +3236,12 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                     basis,
                     bound_changes: &change,
                 };
-                let child = self.sb_handle.reoptimize(self.relax(), &warm, &opts);
+                // The root's basis is over the root's relaxation, so the child is too; a handle
+                // that held a later version starts over.
+                if self.live.is_some() {
+                    self.sb_handle.clear();
+                }
+                let child = self.sb_handle.reoptimize(self.base(), &warm, &opts);
                 let outcome = ProbeOutcome::of(&child);
                 if outcome.failed() {
                     self.sb_handle.clear();
@@ -2770,7 +3255,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             }
             // No root basis to start from: an outcome the brancher reads as no answer.
             None => ProbeOutcome {
-                status: Status::IterationLimit,
+                status: LpStatus::IterationLimit,
                 stop_reason: StopReason::SingularBasis,
                 ..ProbeOutcome::empty()
             },
@@ -2816,7 +3301,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         id: Option<NodeId>,
         depth: u32,
         trail: &[(usize, f64, f64)],
-        sol: &Solution,
+        sol: &LpSolution,
         own: &[(usize, f64, f64)],
     ) -> Option<Stop> {
         let bound_key = self.key(sol.objective);
@@ -2835,7 +3320,25 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             self.resolve_as_child(id, depth, sol, own, bound_key, col, lo, hi);
             return None;
         }
+        // The plugins' separators, at the nodes they asked for, before branching spends its
+        // effort: rows they write that cut the point off join every racer's relaxation, and the
+        // node is solved again over them.
+        if !self.opts.separators.is_empty() && self.separate_node(id, sol) {
+            let rounds = self
+                .cut_again
+                .filter(|c| Some(c.0) == id)
+                .map_or(0, |c| c.1);
+            let again = self.solve_again(id, depth, sol, own, bound_key);
+            self.cut_again = Some((again, rounds + 1));
+            return None;
+        }
 
+        let incumbent = if self.shared.keeps_search_point() {
+            self.incumbent_point()
+        } else {
+            None
+        };
+        let mut points = Vec::new();
         let branching = {
             self.node_opts.time_limit = self.remaining().map(|r| r.max(0.0));
             let solved = self.nodes.max(1) as f64;
@@ -2872,6 +3375,9 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 } else {
                     None
                 },
+                depth,
+                incumbent: incumbent.as_ref().map(|(x, o)| (x.as_slice(), *o)),
+                points: Some(&mut points),
             };
             let branching = self.brancher.branch(&mut node);
             self.stats.sb_probes += node.probes;
@@ -2880,6 +3386,11 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             self.stats.lp_refactorizes += node.probe_refactorizes;
             branching
         };
+        if !points.is_empty() {
+            let who = self.brancher.credit();
+            self.offered
+                .extend(points.into_iter().map(|p| (p, who.clone())));
+        }
         // An integral point that switches on an indicator whose row it breaks is split on that
         // indicator's column while the node leaves it open; one it cannot split falls to the
         // verification below, which carries the point to the original model and leaves the node
@@ -2926,8 +3437,13 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                         // The point is this node's optimum on the searched model. When it cannot
                         // be carried to the original, the node closes without it and is left
                         // unresolved: no proof is claimed past a point that was never verified.
-                        if !self.offer_incumbent(inc) {
-                            self.leave_unresolved(bound_key);
+                        match self.offer_incumbent(inc) {
+                            Offer::Taken { .. } => {}
+                            Offer::Unverifiable => self.leave_unresolved(bound_key),
+                            // Lazy rows cut the point off: the node is solved again over them.
+                            Offer::Cut => {
+                                self.solve_again(id, depth, sol, own, bound_key);
+                            }
                         }
                         return None;
                     }
@@ -2939,7 +3455,9 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                         match unverified_split(self.relax(), trail, &sol.x) {
                             Some((col, val)) => (col, val, None),
                             None => {
-                                self.resolve_fixed(trail, sol);
+                                if self.resolve_fixed(trail, sol) {
+                                    let _ = self.solve_again(id, depth, sol, own, bound_key);
+                                }
                                 return None;
                             }
                         }
@@ -3039,7 +3557,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         &mut self,
         id: Option<NodeId>,
         depth: u32,
-        sol: &Solution,
+        sol: &LpSolution,
         own: &[(usize, f64, f64)],
         bound_key: f64,
         col: usize,
@@ -3075,14 +3593,142 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         }
     }
 
+    /// Call the plugins' separators due at this node on its point: those whose `node_every`
+    /// divides the racer's node count, while the node has been separated fewer than
+    /// [`NODE_CUT_ROUNDS`] times in a row. The rows go through the cut manager's selection, as
+    /// the root's do; a row the incumbent violates is refused and withdraws the claim of a proof.
+    /// `true` when rows joined the relaxation.
+    fn separate_node(&mut self, id: Option<NodeId>, sol: &LpSolution) -> bool {
+        let rounds = self
+            .cut_again
+            .filter(|c| Some(c.0) == id)
+            .map_or(0, |c| c.1);
+        if rounds >= NODE_CUT_ROUNDS {
+            return false;
+        }
+        let opts: &'a Options = self.opts;
+        let nodes = self.nodes;
+        let due = |s: &&Separator| s.node_every() > 0 && nodes.is_multiple_of(s.node_every());
+        if !opts.separators.iter().any(|s| due(&s)) {
+            return false;
+        }
+        // Only a fractional point is separated: an integral one goes to the incumbent's checks.
+        if MostFractional
+            .select(self.relax(), &sol.x, self.opts.int_tol)
+            .is_none()
+        {
+            return false;
+        }
+        let incumbent = self.incumbent_point();
+        let mut rows: Vec<Cut> = Vec::new();
+        let mut source: Vec<usize> = Vec::new();
+        for (i, sep) in opts.separators.iter().enumerate().filter(|(_, s)| due(s)) {
+            let start = rows.len();
+            let mut points = Vec::new();
+            let mut call = Call {
+                lp: self.relax(),
+                incumbent: incumbent.as_ref().map(|(x, o)| (x.as_slice(), *o)),
+                remaining: self.remaining(),
+                racer: self.me,
+                nodes: self.shared.nodes(),
+                points: &mut points,
+            };
+            if let Err(why) = sep.separate(&mut call, &sol.x, &mut rows, None) {
+                eprintln!("einheit-mip: {why}");
+            }
+            let who = sep.credit();
+            self.offered
+                .extend(points.into_iter().map(|p| (p, who.clone())));
+            if let Some((x, _)) = &incumbent
+                && refuse_violated(&mut rows, start, x, self.opts.feas_tol)
+                && let Some(who) = &who
+            {
+                self.shared.withdraw_proof(who);
+            }
+            source.resize(rows.len(), i);
+        }
+        let manager = cuts::ManagerParams {
+            max_per_round: self.opts.root_cut_per_round,
+            ..cuts::ManagerParams::default()
+        };
+        let accepted = cuts::select_indices(&rows, &sol.x, &manager);
+        if accepted.is_empty() {
+            return false;
+        }
+        let chosen: Vec<Cut> = accepted.iter().map(|&k| rows[k].clone()).collect();
+        for (i, sep) in opts.separators.iter().enumerate() {
+            let theirs: Vec<Cut> = accepted
+                .iter()
+                .filter(|&&k| source[k] == i)
+                .map(|&k| rows[k].clone())
+                .collect();
+            if let Some(who) = sep.credit() {
+                self.shared.trust(&who, &theirs);
+            }
+        }
+        self.stats.node_cuts += chosen.len() as u64;
+        self.shared.add_live_rows(self.base(), &chosen);
+        true
+    }
+
+    /// A node whose point rows added after it solved cut off — a lazy check's, or a plugin
+    /// separator's — solved again over them: one child over the same box, stored as
+    /// [`resolve_as_child`](Self::resolve_as_child) stores one, and plunged into, so the racer
+    /// takes it next and moves to the newest relaxation first. Its basis is the node's, which the
+    /// new rows' logicals extend dual feasibly. Returns the child.
+    fn solve_again(
+        &mut self,
+        id: Option<NodeId>,
+        depth: u32,
+        sol: &LpSolution,
+        own: &[(usize, f64, f64)],
+        bound_key: f64,
+    ) -> NodeId {
+        let chain = match id {
+            Some(id) if !own.is_empty() => {
+                self.stats.chain_entries += own.len() as u64;
+                Some(self.tree.store_chain(id, own, bound_key, depth))
+            }
+            _ => None,
+        };
+        let parent = chain.or(id);
+        // The child restates column 0's bounds at the node: a bound change that changes nothing.
+        let relax = self.relax();
+        let (lo, hi) = match parent {
+            Some(p) => self
+                .tree
+                .effective_bounds(p, 0, relax.col_lower[0], relax.col_upper[0]),
+            None => (relax.col_lower[0], relax.col_upper[0]),
+        };
+        let basis: Basis = if self.shared.memory_tight() {
+            None
+        } else {
+            Some(Arc::new(PackedBasis::pack(&sol.var_status)))
+        };
+        let step = BranchStep {
+            up: false,
+            frac_dist: 0.0,
+        };
+        let nid = self
+            .tree
+            .store(parent, 0, lo, hi, step, bound_key, depth + 1, basis);
+        self.plunge = Some(nid);
+        self.stats.node_resolves += 1;
+        if let Some(last) = chain {
+            self.tree.close_chain(last, own.len());
+        }
+        nid
+    }
+
     /// A node whose LP point fails the original-model check with every integer column fixed in
     /// its box (`trail`): nothing is left to split, so the LP answer itself is inaccurate. The node
     /// is re-solved cold — a fresh factorization with its bounds applied, the numerical-retry path
     /// — and that point verified; with every integer column fixed it is the subtree's optimum, so
     /// a verified point closes the node soundly, as an infeasible cold LP or a bound past the
     /// cutoff does. A point that still fails leaves the node **unresolved**: counted, its bound
-    /// kept, and the search no longer able to claim a proof ([`finish`]).
-    fn resolve_fixed(&mut self, trail: &[(usize, f64, f64)], sol: &Solution) {
+    /// kept, and the search no longer able to claim a proof ([`finish`]). `true` when lazy rows
+    /// cut the cold point off and the node must be solved again over them.
+    fn resolve_fixed(&mut self, trail: &[(usize, f64, f64)], sol: &LpSolution) -> bool {
         let mut node = self.relax().clone();
         for &(col, lo, hi) in trail {
             node.col_lower[col] = lo;
@@ -3090,24 +3736,27 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         }
         let mut opts = self.lp_opts.clone();
         opts.time_limit = self.remaining().map(|r| r.max(0.0));
-        let cold = solve(&node, &opts);
+        let cold = lp_solve(&node, &opts);
         self.stats.add_lp(&cold);
         self.stats.node_retries += 1;
         let key = match cold.status {
-            Status::Infeasible => return,
-            Status::Optimal => {
+            LpStatus::Infeasible => return false,
+            LpStatus::Optimal => {
                 if let Some(inc) =
                     incumbent::verify(self.lp, &cold.x, self.opts.int_tol, self.opts.feas_tol)
-                    && self.offer_incumbent(inc)
                 {
-                    return;
+                    match self.offer_incumbent(inc) {
+                        Offer::Taken { .. } => return false,
+                        Offer::Cut => return true,
+                        Offer::Unverifiable => {}
+                    }
                 }
                 self.key(cold.objective)
             }
             _ => self.key(sol.objective),
         };
         if key >= self.cutoff_key {
-            return;
+            return false;
         }
         self.leave_unresolved(key);
         eprintln!(
@@ -3115,25 +3764,125 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
              column fixed, again after a cold re-solve (correctness alarm) — the node is \
              unresolved and the search will not claim a proof"
         );
+        false
     }
 
     /// Offer a candidate VERIFIED on the searched model to the shared incumbent; if it wins,
     /// tighten this racer's cutoff and report it. The single incumbent gate — leaves, dives and
     /// heuristics all land here, so a heuristic can never install anything a leaf couldn't. On a
     /// presolved search the candidate is first carried to the original model
-    /// ([`Shared::to_original`]); `false` when that fails and the candidate was rejected.
-    fn offer_incumbent(&mut self, inc: Incumbent) -> bool {
-        let point = (self.opts.sub_mip || self.queues_heuristics()).then(|| inc.x.clone());
+    /// ([`Shared::to_original`]). Every lazy check sees the candidate first ([`lazy_check`]), and
+    /// a verified candidate is checked against the separators' trusted rows
+    /// ([`Shared::check_trusted`]).
+    ///
+    /// [`lazy_check`]: Self::lazy_check
+    fn offer_incumbent(&mut self, inc: Incumbent) -> Offer {
+        match self.lazy_check(&inc.x) {
+            Verdict::Accept => {}
+            Verdict::Cut => return Offer::Cut,
+            Verdict::Reject => return Offer::Unverifiable,
+        }
+        self.shared.check_trusted(&inc.x);
+        let point = self.shared.keeps_search_point().then(|| inc.x.clone());
         let Some(inc) = self.shared.to_original(inc) else {
-            return false;
+            return Offer::Unverifiable;
         };
-        if self.shared.offer(inc, true) {
+        let installed = self.shared.offer(inc, true);
+        if installed {
             if let Some(point) = point {
                 self.shared.set_search_point(point);
             }
             self.on_installed();
         }
-        true
+        Offer::Taken { installed }
+    }
+
+    /// Run every lazy check on the searched-space candidate `x`. Rows a check adds join every
+    /// racer's relaxation; a candidate they cut off is [`Verdict::Cut`]. A row that joined since
+    /// this racer's version and cuts `x` off is the same verdict without a call: the node's point
+    /// predates the row.
+    fn lazy_check(&mut self, x: &[f64]) -> Verdict {
+        if self.opts.lazy.is_empty() {
+            return Verdict::Accept;
+        }
+        let seen = self.live.map_or(0, |v| v.rows);
+        if self.shared.live_rows() > seen && self.shared.live_cuts_off(seen, x) {
+            return Verdict::Cut;
+        }
+        let (incumbent, remaining) = (self.incumbent_point(), self.remaining());
+        let mut rows: Vec<Cut> = Vec::new();
+        let mut points = Vec::new();
+        let mut failed = false;
+        let opts: &'a Options = self.opts;
+        for lazy in &opts.lazy {
+            let start = rows.len();
+            let mut call = Call {
+                lp: self.relax(),
+                incumbent: incumbent.as_ref().map(|(x, o)| (x.as_slice(), *o)),
+                remaining,
+                racer: self.me,
+                nodes: self.shared.nodes(),
+                points: &mut points,
+            };
+            if let Err(why) = lazy.check(&mut call, x, &mut rows) {
+                eprintln!("einheit-mip: {why}; the point is rejected");
+                failed = true;
+            }
+            let who = lazy.credit();
+            if rows.len() > start
+                && let Some(who) = &who
+            {
+                self.shared.credit(who);
+            }
+            self.offered
+                .extend(points.drain(..).map(|x| (x, who.clone())));
+        }
+        if !rows.is_empty() {
+            self.stats.lazy_rows += rows.len() as u64;
+            self.shared.add_live_rows(self.base(), &rows);
+        }
+        let tol = self.opts.feas_tol;
+        if rows
+            .iter()
+            .any(|r| r.violation(x) > tol * (1.0 + r.rhs.abs()))
+        {
+            Verdict::Cut
+        } else if failed || !rows.is_empty() {
+            Verdict::Reject
+        } else {
+            Verdict::Accept
+        }
+    }
+
+    /// The incumbent in the searched model's space and its objective, when the search keeps it.
+    fn incumbent_point(&self) -> Option<(Arc<Vec<f64>>, f64)> {
+        let objective = self.shared.incumbent_objective()?;
+        self.shared.search_point().map(|x| (x, objective))
+    }
+
+    /// Verify and offer the points plugin components offered since the last drain, crediting the
+    /// component each came from when it becomes the incumbent. A point a check offers while
+    /// these are offered waits for the next drain, so a component cannot keep one drain going.
+    fn drain_offers(&mut self) {
+        if self.offered.is_empty() {
+            return;
+        }
+        for (x, who) in std::mem::take(&mut self.offered) {
+            if x.len() != self.lp.num_cols() {
+                continue;
+            }
+            match incumbent::verify(self.lp, &x, self.opts.int_tol, self.opts.feas_tol) {
+                Some(inc) => {
+                    if let Offer::Taken { installed: true } = self.offer_incumbent(inc) {
+                        self.stats.heur_incumbents += 1;
+                        if let Some(who) = &who {
+                            self.shared.credit(who);
+                        }
+                    }
+                }
+                None => self.stats.failed_verifications += 1,
+            }
+        }
     }
 
     /// Leave a node with bound key `key` unresolved: its subtree was not searched, so the search
@@ -3244,13 +3993,14 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         if self.shared.sides().is_some() {
             // The relaxation leaves out every undecided indicator, and deciding them can bound
             // every point: an unbounded relaxation proves nothing, and the probe below would
-            // claim it did.
-            return self.outcome(MipStatus::Unknown, f64::NEG_INFINITY);
+            // claim it did. `solve_model` decides an indicator and searches again.
+            self.root.unbounded = true;
+            return self.outcome(Status::Unknown, f64::NEG_INFINITY);
         }
         let mut feas = self.lp.clone();
         feas.obj.iter_mut().for_each(|c| *c = 0.0);
         feas.obj_offset = 0.0;
-        let probe_opts = MipOptions {
+        let probe_opts = Options {
             time_limit: self.remaining().map(|r| r.max(0.0)),
             node_limit: self
                 .opts
@@ -3264,7 +4014,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             presolve: false,
             ..self.opts.clone()
         };
-        let probe = solve_mip(&feas, &probe_opts);
+        let probe = search_with(&feas, &probe_opts, MostFractional);
         self.shared.add_nodes(probe.nodes);
         self.stats.lp_iters += probe.lp_iters;
         self.stats.lp_dse_recomputes += probe.lp_dse_recomputes;
@@ -3272,24 +4022,24 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         let status = match probe.status {
             // An integer-feasible point exists and the relaxation is unbounded ⇒ proven unbounded.
             // A gap-limit stop carries a verified incumbent too — feasibility is all we need here.
-            MipStatus::Optimal | MipStatus::GapLimit => MipStatus::Unbounded,
+            Status::Optimal | Status::GapLimit => Status::Unbounded,
             // No integer point anywhere ⇒ the MIP is infeasible; the unbounded ray is irrelevant.
-            MipStatus::Infeasible => MipStatus::Infeasible,
+            Status::Infeasible => Status::Infeasible,
             // Budget stops pass through honestly — unbounded-or-infeasible stays UNPROVEN.
-            MipStatus::TimeLimit => MipStatus::TimeLimit,
-            MipStatus::NodeLimit => MipStatus::NodeLimit,
+            Status::TimeLimit => Status::TimeLimit,
+            Status::NodeLimit => Status::NodeLimit,
             // A zero objective cannot be unbounded; treat any residual oddity as inconclusive.
-            MipStatus::Unbounded | MipStatus::Unknown => MipStatus::Unknown,
+            Status::Unbounded | Status::Unknown => Status::Unknown,
             // A controller stopped the probe (it runs with the caller's callbacks): pass it on.
-            MipStatus::Stopped => MipStatus::Stopped,
-            MipStatus::MemLimit => MipStatus::MemLimit,
+            Status::Stopped => Status::Stopped,
+            Status::MemLimit => Status::MemLimit,
         };
         let dual_key = match status {
-            MipStatus::Infeasible => f64::INFINITY,
+            Status::Infeasible => f64::INFINITY,
             _ => f64::NEG_INFINITY, // unbounded / unresolved: the relaxation's vacuous bound
         };
         let mut out = self.outcome(status, dual_key);
-        if status == MipStatus::Stopped {
+        if status == Status::Stopped {
             out.stopped_by = probe.stopped_by;
         }
         out
@@ -3301,7 +4051,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     fn solve_as_pure_lp(mut self) -> Outcome {
         // Presolve can remove every column: the point is then empty and the objective the offset.
         let (lp_status, objective, point) = if self.lp.num_cols() == 0 {
-            (Status::Optimal, self.lp.obj_offset, Vec::new())
+            (LpStatus::Optimal, self.lp.obj_offset, Vec::new())
         } else {
             let sol = self.solve_lp(self.lp);
             self.stats.add_lp(&sol);
@@ -3309,21 +4059,21 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         };
         self.count_node();
         let (status, obj, x) = match lp_status {
-            Status::Optimal if self.shared.presolved() => {
+            LpStatus::Optimal if self.shared.presolved() => {
                 let carried =
                     incumbent::verify(self.lp, &point, self.opts.int_tol, self.opts.feas_tol)
                         .and_then(|inc| self.shared.to_original(inc));
                 match carried {
-                    Some(inc) => (MipStatus::Optimal, inc.objective, inc.x),
-                    None => (MipStatus::Unknown, f64::NAN, Vec::new()),
+                    Some(inc) => (Status::Optimal, inc.objective, inc.x),
+                    None => (Status::Unknown, f64::NAN, Vec::new()),
                 }
             }
-            Status::Optimal => (MipStatus::Optimal, objective, point),
-            Status::Infeasible => (MipStatus::Infeasible, f64::NAN, Vec::new()),
-            Status::Unbounded => (MipStatus::Unbounded, f64::NAN, Vec::new()),
-            Status::IterationLimit => match Stop::from_inconclusive(self.remaining()) {
-                Stop::Time => (MipStatus::TimeLimit, f64::NAN, Vec::new()),
-                _ => (MipStatus::Unknown, f64::NAN, Vec::new()),
+            LpStatus::Optimal => (Status::Optimal, objective, point),
+            LpStatus::Infeasible => (Status::Infeasible, f64::NAN, Vec::new()),
+            LpStatus::Unbounded => (Status::Unbounded, f64::NAN, Vec::new()),
+            LpStatus::IterationLimit => match Stop::from_inconclusive(self.remaining()) {
+                Stop::Time => (Status::TimeLimit, f64::NAN, Vec::new()),
+                _ => (Status::Unknown, f64::NAN, Vec::new()),
             },
         };
         Outcome {
@@ -3334,16 +4084,16 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     }
 
     /// A cold LP solve of `model` (root / pure-LP path) under the remaining global budget.
-    fn solve_lp(&self, model: &Lp) -> Solution {
+    fn solve_lp(&self, model: &Lp) -> LpSolution {
         let mut o = self.lp_opts.clone();
         // Clamp at 0 — see the node loop: a negative budget must reach einheit-lp as "no time",
         // never as a negative `Duration`.
         o.time_limit = self.remaining().map(|r| r.max(0.0)).or(o.time_limit);
-        solve(model, &o)
+        lp_solve(model, &o)
     }
 }
 
-impl MipSolution {
+impl Solution {
     /// Hand the final snapshot to the callbacks, wait for them, and name the controller on a
     /// stopped search.
     fn reported(mut self, pump: Option<EventPump>, frontier: usize) -> Self {
@@ -3358,7 +4108,7 @@ impl MipSolution {
                 lp_iters: self.lp_iters,
                 elapsed: self.wall_secs,
             });
-            if self.status == MipStatus::Stopped {
+            if self.status == Status::Stopped {
                 self.stopped_by = stopped_by;
             }
         }
@@ -3367,7 +4117,7 @@ impl MipSolution {
 }
 
 impl Stop {
-    /// Classify an inconclusive node LP (`Status::IterationLimit`): the wall budget expiring is a
+    /// Classify an inconclusive node LP (`LpStatus::IterationLimit`): the wall budget expiring is a
     /// timeout; a genuine iteration-cap exit is `Unknown` (no trustworthy bound — stop honestly).
     fn from_inconclusive(remaining: Option<f64>) -> Stop {
         match remaining {
@@ -3380,13 +4130,14 @@ impl Stop {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use einheit_lp::{LpBuilder, VarType};
+    use einheit_lp::VarType;
+    use einheit_model::LpBuilder;
 
     /// Minimize `−x` over a flow `x ∈ [0, 10]` and its indicator `y` binary, `x − 35y ≤ 0` — and
     /// the node LP point the seam is driven with: `x = 1.02e-6`, `y = 2.9e-8`. The row holds as
     /// the LP left it, `y` is integral within `int_tol`, and with `y` snapped to 0 the row fails by
     /// `1.02e-6`, past the check's `1e-6`: an integral-looking point the incumbent check rejects.
-    fn linked_with_an_unverifiable_point() -> (Lp, Solution) {
+    fn linked_with_an_unverifiable_point() -> (Lp, LpSolution) {
         let mut b = LpBuilder::new();
         let x = b.add_var("x", -1.0, 0.0, 10.0);
         let y = b.add_var("y", 0.0, 0.0, 1.0);
@@ -3394,7 +4145,7 @@ mod tests {
         let mut lp = b.build().unwrap();
         lp.col_type = vec![VarType::Continuous, VarType::Binary];
         // A real solve for a complete basis statement; its point is replaced.
-        let mut sol = solve(&lp, &MipOptions::default().lp);
+        let mut sol = lp_solve(&lp, &Options::default().lp);
         sol.x = vec![1.02e-6, 2.9e-8];
         sol.objective = -1.02e-6;
         assert!(incumbent::verify(&lp, &sol.x, 1e-6, 1e-6).is_none());
@@ -3437,12 +4188,12 @@ mod tests {
     #[test]
     fn carried_conflicts_reach_the_clique_table() {
         let lp = binary_knapsack();
-        let opts = MipOptions {
+        let opts = Options {
             racers: 1,
             clique_cuts: true,
             // No probing: the table's conflicts are the carried ones alone.
             probing_race: false,
-            ..MipOptions::default()
+            ..Options::default()
         };
         for (carried, want) in [(Vec::new(), 0), (vec![(0u32, 2u32)], 1)] {
             let sol = race_restarting(
@@ -3460,7 +4211,7 @@ mod tests {
                 None,
                 0,
             );
-            assert_eq!(sol.status, MipStatus::Optimal);
+            assert_eq!(sol.status, Status::Optimal);
             assert_eq!(sol.clique_table.conflicts, want);
         }
     }
@@ -3470,7 +4221,7 @@ mod tests {
     #[test]
     fn the_table_takes_the_racing_probes_conflicts_once_published() {
         let lp = binary_knapsack();
-        let opts = MipOptions::default();
+        let opts = Options::default();
         let raced = |conflicts| RacedProbe {
             bounds: Ok(Vec::new()),
             report: ProbeReport::OFF,
@@ -3492,7 +4243,7 @@ mod tests {
     fn the_board_hands_each_task_out_once() {
         use crate::brancher::{ProbeHelpers, ProbeOutcome, ProbeTask};
         let lp = binary_knapsack();
-        let opts = MipOptions::default();
+        let opts = Options::default();
         let shared = Shared::new(&lp, None, &opts, 1.0, 3, MemoryWatch::none());
         let tasks = [
             ProbeTask {
@@ -3511,7 +4262,7 @@ mod tests {
                 hi: 0.0,
             },
         ];
-        let ticket = shared.post(&tasks, &Options::default());
+        let ticket = shared.post(&tasks, &LpOptions::default());
         // A racer waiting for work gets the first task.
         match shared.wait_for_work(1) {
             Some(Work::Probe(c)) => assert_eq!((c.ticket, c.index, c.task), (ticket, 0, tasks[0])),
@@ -3527,7 +4278,7 @@ mod tests {
         assert_eq!(shared.claim(ticket), None);
         assert!(shared.claim_posted().is_none());
         // A new batch replaces the old one, whose ticket then reads nothing.
-        let next = shared.post(&tasks[..1], &Options::default());
+        let next = shared.post(&tasks[..1], &LpOptions::default());
         assert!(next > ticket);
         assert_eq!(shared.outcome(ticket, 0), None);
         assert_eq!(shared.claim(next), Some((0, tasks[0])));
@@ -3539,9 +4290,9 @@ mod tests {
         // waits for work. No open node is left anywhere, so racer 0 closes the proof at once
         // instead of waiting for racer 1's probing to end.
         let lp = binary_knapsack();
-        let opts = MipOptions {
+        let opts = Options {
             racers: 2,
-            ..MipOptions::default()
+            ..Options::default()
         };
         let shared = Shared::new(&lp, None, &opts, 1.0, 2, MemoryWatch::none());
         shared.begin_side_work(1);
@@ -3595,7 +4346,7 @@ mod tests {
     #[test]
     fn a_waiting_racer_runs_a_queued_point_only_when_no_node_is_coming() {
         let lp = binary_knapsack();
-        let opts = MipOptions::default();
+        let opts = Options::default();
         let shared = Shared::new(&lp, None, &opts, 1.0, 2, MemoryWatch::none())
             .with_heur_queue(true, HeurTime::Idle);
         // Racer 1 holds two open nodes: one it works on next, one it can spare.
@@ -3650,7 +4401,7 @@ mod tests {
     #[test]
     fn the_roots_point_goes_to_the_first_racer_that_waits() {
         let lp = binary_knapsack();
-        let opts = MipOptions::default();
+        let opts = Options::default();
         let idle = Shared::new(&lp, None, &opts, 1.0, 2, MemoryWatch::none())
             .with_heur_queue(true, HeurTime::Idle);
         idle.publish_open(1, 0.0, 5);
@@ -3669,15 +4420,15 @@ mod tests {
         assert!(thread.wait_job().is_some_and(|j| j.root));
     }
 
-    /// A search run inside another ([`solve_mip_within`]) stops once that search halts.
+    /// A search run inside another ([`solve_within`]) stops once that search halts.
     #[test]
     fn a_search_run_inside_another_stops_when_it_halts() {
         let lp = binary_knapsack();
-        let opts = MipOptions {
+        let opts = Options {
             racers: 1,
             presolve: false,
             root_cuts: false,
-            ..MipOptions::default()
+            ..Options::default()
         };
         let outer = Shared::new(&lp, None, &opts, 1.0, 1, MemoryWatch::none());
         let inner = Shared::new(&lp, None, &opts, 1.0, 1, MemoryWatch::none())
@@ -3687,12 +4438,12 @@ mod tests {
         assert!(inner.stop_requested());
         // The search itself stops between its stages: after presolve, or before its root LP.
         for presolve in [true, false] {
-            let opts = MipOptions {
+            let opts = Options {
                 presolve,
                 ..opts.clone()
             };
-            let sol = solve_mip_within(&lp, &opts, Pseudocost::default(), outer.halt_code());
-            assert_eq!(sol.status, MipStatus::Stopped, "presolve {presolve}");
+            let sol = solve_within(&lp, &opts, Pseudocost::default(), outer.halt_code());
+            assert_eq!(sol.status, Status::Stopped, "presolve {presolve}");
             assert_eq!(sol.nodes, 0, "presolve {presolve}: no LP solved");
         }
     }
@@ -3704,25 +4455,18 @@ mod tests {
         // `Infeasible`, never an `Optimal` with no point behind it.
         let lp = binary_knapsack();
         let mut none = finish(
-            Shared::new(
-                &lp,
-                None,
-                &MipOptions::default(),
-                -1.0,
-                1,
-                MemoryWatch::none(),
-            ),
-            Outcome::at_root(MipStatus::Unknown, f64::NAN),
+            Shared::new(&lp, None, &Options::default(), -1.0, 1, MemoryWatch::none()),
+            Outcome::at_root(Status::Unknown, f64::NAN),
         );
         assert!(none.objective.is_nan());
         restarted_model_is_empty(&mut none, lp.sense);
-        assert_eq!(none.status, MipStatus::Infeasible);
+        assert_eq!(none.status, Status::Infeasible);
         // With an incumbent, that incumbent is the optimum.
         let mut some = none.clone();
         some.objective = 3.0;
         some.x = vec![1.0, 0.0];
         restarted_model_is_empty(&mut some, lp.sense);
-        assert_eq!(some.status, MipStatus::Optimal);
+        assert_eq!(some.status, Status::Optimal);
         assert!((some.dual_bound - 3.0).abs() < 1e-12);
     }
 
@@ -3734,15 +4478,8 @@ mod tests {
         let lp = binary_knapsack();
         let solution = || {
             finish(
-                Shared::new(
-                    &lp,
-                    None,
-                    &MipOptions::default(),
-                    -1.0,
-                    1,
-                    MemoryWatch::none(),
-                ),
-                Outcome::at_root(MipStatus::Unknown, f64::NAN),
+                Shared::new(&lp, None, &Options::default(), -1.0, 1, MemoryWatch::none()),
+                Outcome::at_root(Status::Unknown, f64::NAN),
             )
         };
         let mut first = solution();
@@ -3776,9 +4513,9 @@ mod tests {
             x: vec![1.0, 0.0],
             objective: 3.0,
         };
-        let opts = MipOptions {
+        let opts = Options {
             racers: 1,
-            ..MipOptions::default()
+            ..Options::default()
         };
         let sol = race_restarting(
             &empty,
@@ -3795,7 +4532,7 @@ mod tests {
             None,
             0,
         );
-        assert_eq!(sol.status, MipStatus::Optimal);
+        assert_eq!(sol.status, Status::Optimal);
         assert!((sol.objective - 3.0).abs() < 1e-9);
         assert_eq!(sol.x, vec![1.0, 0.0]);
     }
@@ -3810,9 +4547,9 @@ mod tests {
             out[0] += 1.0;
             out
         };
-        let opts = MipOptions {
+        let opts = Options {
             racers: 1, // one racer: the rejected leaves and the node count are then exact
-            ..MipOptions::default()
+            ..Options::default()
         };
         let (sol, _) = race_on(
             &lp,
@@ -3834,7 +4571,7 @@ mod tests {
         assert!(sol.objective.is_nan());
         assert_ne!(
             sol.status,
-            MipStatus::Optimal,
+            Status::Optimal,
             "a leaf whose point was rejected leaves its node unresolved"
         );
         assert!(sol.unresolved_nodes > 0);
@@ -3855,17 +4592,64 @@ mod tests {
             Instant::now(),
             None,
         );
-        assert_eq!(sol.status, MipStatus::Optimal);
+        assert_eq!(sol.status, Status::Optimal);
         assert_eq!(sol.postsolve_rejects, 0);
         assert!((sol.objective - 3.0).abs() < 1e-9);
     }
 
     #[test]
+    fn a_presolved_search_a_reject_leaves_unproven_searches_the_model_as_given() {
+        // The postsolve moves x past its upper bound, so the original model rejects every
+        // candidate and the presolved search proves nothing; the search of the model as given
+        // then proves the optimum, 3.
+        let lp = binary_knapsack();
+        let corrupt = |x: &[f64]| {
+            let mut out = x.to_vec();
+            out[0] += 1.0;
+            out
+        };
+        let opts = Options {
+            racers: 1,
+            ..Options::default()
+        };
+        let (sol, as_given) = race_presolved(
+            &lp,
+            &lp,
+            &corrupt,
+            &opts,
+            &mut MostFractional,
+            &mut Silent,
+            MemoryWatch::none(),
+            Instant::now(),
+            None,
+        );
+        assert!(as_given);
+        assert!(sol.postsolve_rejects > 0);
+        assert_eq!(sol.status, Status::Optimal);
+        assert!((sol.objective - 3.0).abs() < 1e-9);
+        // Through the identity postsolve nothing is rejected and the presolved search stands.
+        let identity = |x: &[f64]| x.to_vec();
+        let (sol, as_given) = race_presolved(
+            &lp,
+            &lp,
+            &identity,
+            &opts,
+            &mut MostFractional,
+            &mut Silent,
+            MemoryWatch::none(),
+            Instant::now(),
+            None,
+        );
+        assert!(!as_given);
+        assert_eq!(sol.status, Status::Optimal);
+    }
+
+    #[test]
     fn a_node_whose_integral_looking_point_fails_verification_is_split_not_closed() {
         let (lp, sol) = linked_with_an_unverifiable_point();
-        let opts = MipOptions {
+        let opts = Options {
             racers: 1,
-            ..MipOptions::default()
+            ..Options::default()
         };
         let shared = Shared::new(&lp, None, &opts, 1.0, 1, MemoryWatch::none());
         let mut quiet = Silent;
@@ -3880,9 +4664,9 @@ mod tests {
     #[test]
     fn a_fixed_node_whose_point_fails_verification_is_re_solved_cold() {
         let (lp, sol) = linked_with_an_unverifiable_point();
-        let opts = MipOptions {
+        let opts = Options {
             racers: 1,
-            ..MipOptions::default()
+            ..Options::default()
         };
         let shared = Shared::new(&lp, None, &opts, 1.0, 1, MemoryWatch::none());
         let mut quiet = Silent;
@@ -3921,14 +4705,14 @@ mod tests {
         // An exact check: the premise needs it (the default tolerance accepts the point). Presolve
         // off: the premise is the check on the searched model, which presolve would move to the
         // postsolve's check on the original.
-        let opts = MipOptions {
+        let opts = Options {
             racers: 1,
             feas_tol: 0.0,
             presolve: false,
-            ..MipOptions::default()
+            ..Options::default()
         };
-        let got = crate::solve_mip_with(&lp, &opts, MostFractional);
-        assert_eq!(got.status, MipStatus::Unknown);
+        let got = search_with(&lp, &opts, MostFractional);
+        assert_eq!(got.status, Status::Unknown);
         assert_eq!(got.unresolved_nodes, 1);
         assert_eq!(got.objective, 1.0);
         assert_eq!(got.dual_bound, 2.0);
@@ -3943,14 +4727,14 @@ mod tests {
         b.add_constraint("r", &[(x, 1.0)], f64::NEG_INFINITY, 1.0);
         let mut lp = b.build().unwrap();
         lp.col_type = vec![VarType::Binary];
-        let opts = MipOptions {
+        let opts = Options {
             racers: 1,
-            ..MipOptions::default()
+            ..Options::default()
         };
         for (open, want) in [
-            (f64::INFINITY, MipStatus::Optimal),
-            (0.0, MipStatus::Optimal),
-            (-0.5, MipStatus::GapLimit),
+            (f64::INFINITY, Status::Optimal),
+            (0.0, Status::Optimal),
+            (-0.5, Status::GapLimit),
         ] {
             let shared = Shared::new(&lp, None, &opts, 1.0, 1, MemoryWatch::none());
             let mut quiet = Silent;
@@ -4020,13 +4804,13 @@ mod tests {
     fn only_open_nodes_hold_a_basis_and_siblings_share_one() {
         let lp = multi_knapsack();
         // One racer and a node limit: the search stops mid-tree, deterministically.
-        let opts = MipOptions {
+        let opts = Options {
             racers: 1,
             node_limit: Some(300),
             // Reduced-cost fixing off: it proves this tree inside the node limit, and the test
             // needs nodes left open there.
             reduced_cost_fixing: false,
-            ..MipOptions::default()
+            ..Options::default()
         };
         let shared = Shared::new(&lp, None, &opts, -1.0, 1, MemoryWatch::none());
         let mut quiet = Silent;
@@ -4053,11 +4837,11 @@ mod tests {
     fn a_nodes_propagated_tightenings_are_recorded_above_its_children() {
         let lp = multi_knapsack();
         // One racer and a node limit: the search stops mid-tree, deterministically.
-        let opts = MipOptions {
+        let opts = Options {
             racers: 1,
             node_limit: Some(300),
             propagation: true,
-            ..MipOptions::default()
+            ..Options::default()
         };
         let shared = Shared::new(&lp, None, &opts, -1.0, 1, MemoryWatch::none());
         let mut quiet = Silent;
@@ -4092,10 +4876,10 @@ mod tests {
         );
         let mut lp = b.build().unwrap();
         lp.col_type = vec![VarType::Binary; 3];
-        let opts = MipOptions {
+        let opts = Options {
             racers: 1,
             reduced_cost_fixing: true,
-            ..MipOptions::default()
+            ..Options::default()
         };
         let shared = Shared::new(&lp, None, &opts, 1.0, 1, MemoryWatch::none());
         let mut quiet = Silent;
@@ -4108,8 +4892,8 @@ mod tests {
             true,
         ));
         assert!(racer.sync_cutoff());
-        let sol = solve(&lp, &opts.lp);
-        assert_eq!(sol.status, Status::Optimal);
+        let sol = lp_solve(&lp, &opts.lp);
+        assert_eq!(sol.status, LpStatus::Optimal);
         let rows = shared.row_view(&lp);
         let mut prop = Propagator::new(&lp, rows);
         prop.load(&[]);
@@ -4154,13 +4938,13 @@ mod tests {
     fn tight_memory_stops_new_children_carrying_a_basis_and_the_search_goes_on() {
         let lp = multi_knapsack();
         // One racer and a node limit: both runs stop at the same point of a deterministic search.
-        let capped = MipOptions {
+        let capped = Options {
             racers: 1,
             node_limit: Some(300),
             // Reduced-cost fixing off: it proves this tree inside the node limit, and the test
             // needs nodes left open there.
             reduced_cost_fixing: false,
-            ..MipOptions::default()
+            ..Options::default()
         };
         let bases = |memory| {
             let shared = Shared::new(&lp, None, &capped, -1.0, 1, memory);
@@ -4183,9 +4967,9 @@ mod tests {
         );
 
         // To the end: the same optimum, proven.
-        let opts = MipOptions {
+        let opts = Options {
             racers: 1,
-            ..MipOptions::default()
+            ..Options::default()
         };
         let free = race(
             &lp,
@@ -4205,8 +4989,8 @@ mod tests {
             Instant::now(),
             None,
         );
-        assert_eq!(free.status, MipStatus::Optimal);
-        assert_eq!(tight.status, MipStatus::Optimal);
+        assert_eq!(free.status, Status::Optimal);
+        assert_eq!(tight.status, Status::Optimal);
         assert!(
             (free.objective - tight.objective).abs() < 1e-6,
             "{} under pressure, {} without",
@@ -4224,10 +5008,10 @@ mod tests {
     fn the_solve_clock_counts_from_the_start_of_the_solve_presolve_included() {
         let lp = binary_knapsack();
         for presolve in [false, true] {
-            let opts = MipOptions {
+            let opts = Options {
                 presolve,
                 racers: 1,
-                ..MipOptions::default()
+                ..Options::default()
             };
             let start = Instant::now() - Duration::from_millis(400);
             let sol = race(
@@ -4239,7 +5023,7 @@ mod tests {
                 start,
                 None,
             );
-            assert_eq!(sol.status, MipStatus::Optimal, "presolve {presolve}");
+            assert_eq!(sol.status, Status::Optimal, "presolve {presolve}");
             assert!(
                 sol.wall_secs >= 0.4,
                 "presolve {presolve}: the clock read {} s of a solve begun 0.4 s ago",
@@ -4251,9 +5035,9 @@ mod tests {
     #[test]
     fn full_memory_stops_the_search_with_memlimit_and_a_sound_bound() {
         let lp = multi_knapsack();
-        let one = MipOptions {
+        let one = Options {
             racers: 1,
-            ..MipOptions::default()
+            ..Options::default()
         };
         let free = race(
             &lp,
@@ -4266,9 +5050,9 @@ mod tests {
         );
         let optimum = free.objective;
         for racers in [1, 4] {
-            let opts = MipOptions {
+            let opts = Options {
                 racers,
-                ..MipOptions::default()
+                ..Options::default()
             };
             // Half the budget for eight readings, then all of it.
             let full = watch(16, |k| if k < 8 { GIB / 2 } else { GIB });
@@ -4281,7 +5065,7 @@ mod tests {
                 Instant::now(),
                 None,
             );
-            assert_eq!(sol.status, MipStatus::MemLimit, "{racers} racers");
+            assert_eq!(sol.status, Status::MemLimit, "{racers} racers");
             assert!(
                 sol.nodes < free.nodes,
                 "{racers} racers: stopped mid-search"
@@ -4306,5 +5090,214 @@ mod tests {
                 assert!(sol.gap.is_finite() && sol.gap >= 0.0);
             }
         }
+    }
+
+    /// A 0-1 knapsack of eight items whose proof needs a tree: maximize value under one capacity
+    /// row at about half the total weight.
+    fn knapsack() -> Lp {
+        let items = [
+            (9.0, 6.0),
+            (7.0, 5.0),
+            (8.0, 7.0),
+            (5.0, 4.0),
+            (6.0, 5.0),
+            (4.0, 3.0),
+            (7.0, 6.0),
+            (3.0, 2.0),
+        ];
+        let mut b = LpBuilder::new();
+        b.sense(Sense::Maximize);
+        let cols: Vec<_> = items
+            .iter()
+            .enumerate()
+            .map(|(i, &(value, _))| b.add_var(format!("x{i}"), value, 0.0, 1.0))
+            .collect();
+        let row: Vec<_> = cols
+            .iter()
+            .zip(&items)
+            .map(|(&c, &(_, w))| (c, w))
+            .collect();
+        b.add_constraint("cap", &row, f64::NEG_INFINITY, 19.0);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; items.len()];
+        lp
+    }
+
+    /// The lever gates' oracle arm is `most-fractional` named on the options: it must walk the
+    /// tree the rule's own type walks, node for node, or every gate would be judged against a
+    /// different search than the one it names.
+    #[test]
+    fn most_fractional_by_name_walks_the_tree_its_type_walks() {
+        let lp = knapsack();
+        // One racer: a race's node count varies run to run.
+        let opts = Options {
+            racers: 1,
+            ..Options::default()
+        };
+        let by_type = search_with(&lp, &opts, MostFractional);
+        let by_name = crate::solve(
+            &lp,
+            &opts
+                .clone()
+                .with_brancher(plugin::BranchingRule::most_fractional()),
+        );
+        assert_eq!(by_type.status, Status::Optimal);
+        assert!(by_type.nodes > 1, "the knapsack must need a tree");
+        assert_eq!(
+            (
+                by_name.status,
+                by_name.nodes,
+                by_name.lp_iters,
+                by_name.objective.to_bits()
+            ),
+            (
+                by_type.status,
+                by_type.nodes,
+                by_type.lp_iters,
+                by_type.objective.to_bits()
+            )
+        );
+    }
+
+    /// The options' rule is the one the search runs: naming a rule other than the default changes
+    /// the walk, so a rule left unread would show.
+    #[test]
+    fn the_options_rule_is_the_rule_the_search_runs() {
+        let lp = knapsack();
+        let opts = Options {
+            racers: 1,
+            ..Options::default()
+        };
+        let default = crate::solve(&lp, &opts);
+        let named = crate::solve(
+            &lp,
+            &opts
+                .clone()
+                .with_brancher(plugin::BranchingRule::most_fractional()),
+        );
+        let by_type = search_with(&lp, &opts, MostFractional);
+        assert_eq!(named.nodes, by_type.nodes);
+        assert_eq!(default.objective, named.objective);
+        assert_ne!(
+            (default.nodes, default.lp_iters),
+            (named.nodes, named.lp_iters),
+            "reliability and most-fractional walked the same tree; the test cannot tell them apart"
+        );
+    }
+
+    /// A rule with no `fork`: the search must run it alone rather than race copies it cannot make.
+    struct Unforkable;
+
+    impl Brancher for Unforkable {
+        fn select(&mut self, lp: &Lp, x: &[f64], int_tol: f64) -> Option<(usize, f64)> {
+            MostFractional.select(lp, x, int_tol)
+        }
+    }
+
+    #[test]
+    fn a_brancher_that_cannot_fork_runs_one_racer() {
+        let lp = knapsack();
+        let opts = Options {
+            racers: 4,
+            ..Options::default()
+        };
+        let sol = search_with(&lp, &opts, Unforkable);
+        assert_eq!(sol.status, Status::Optimal);
+        assert_eq!(sol.racers, 1);
+        assert_eq!(sol.donations, 0);
+    }
+
+    /// A 6-var general-integer model whose proof needs several levels of branching:
+    /// min −(5a+4b+3c+7d+2e+6f) s.t. two overlapping capacity rows, vars in [0, 3].
+    fn deeper() -> Lp {
+        let mut b = LpBuilder::new();
+        let obj = [5.0, 4.0, 3.0, 7.0, 2.0, 6.0];
+        let w1 = [3.0, 2.0, 4.0, 5.0, 1.0, 3.0];
+        let w2 = [1.0, 3.0, 2.0, 4.0, 2.0, 5.0];
+        let cols: Vec<_> = obj
+            .iter()
+            .enumerate()
+            .map(|(i, &c)| b.add_var(format!("v{i}"), -c, 0.0, 3.0))
+            .collect();
+        let r1: Vec<_> = (0..6).map(|i| (cols[i], w1[i])).collect();
+        let r2: Vec<_> = (0..6).map(|i| (cols[i], w2[i])).collect();
+        b.add_constraint("c1", &r1, f64::NEG_INFINITY, 11.5);
+        b.add_constraint("c2", &r2, f64::NEG_INFINITY, 9.5);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Integer; 6];
+        lp
+    }
+
+    /// The pseudocost lever's non-vacuity arm: the search's observe hook must feed the rule on
+    /// every solved child. The rule is lent to the search and read after it.
+    #[test]
+    fn observations_flow_and_the_pseudocosts_learn() {
+        let lp = deeper();
+        let mut pc = Pseudocost::default();
+        // Root cuts off: the loop closes this fixture's root, and the test needs the tree to branch.
+        let opts = Options {
+            root_cuts: false,
+            ..Options::default()
+        };
+        let sol = search_with(&lp, &opts, &mut pc);
+        assert_eq!(sol.status, Status::Optimal);
+        assert!(sol.nodes > 1, "fixture must actually branch");
+        assert!(
+            pc.observations() > 0,
+            "no observations reached the brancher on a {}-node tree",
+            sol.nodes
+        );
+    }
+
+    /// The reliability lever gate's 40-item, 4-row 0/1 multi-knapsack (seed `0x1052`): a tree of
+    /// hundreds of nodes.
+    fn reliability_knapsack() -> Lp {
+        let mut b = LpBuilder::new();
+        b.sense(Sense::Maximize);
+        let mut seed: u64 = 0x1052;
+        let mut next = |lo: u64, span: u64| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (lo + (seed >> 33) % span) as f64
+        };
+        let n = 40;
+        let vars: Vec<_> = (0..n)
+            .map(|j| b.add_var(format!("x{j}"), next(10, 90), 0.0, 1.0))
+            .collect();
+        for i in 0..4 {
+            let row: Vec<_> = vars.iter().map(|&v| (v, next(5, 60))).collect();
+            let cap = 0.4 * row.iter().map(|&(_, w)| w).sum::<f64>();
+            b.add_constraint(format!("c{i}"), &row, f64::NEG_INFINITY, cap);
+        }
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; n];
+        lp
+    }
+
+    /// The reliability lever's non-vacuity arm: strong branching solves child LPs, the search
+    /// counts the ones the rule counts, and they seed the pseudocosts.
+    #[test]
+    fn strong_branching_fires_and_seeds_the_pseudocosts() {
+        let lp = reliability_knapsack();
+        let mut rel = crate::brancher::Reliability::default();
+        // One racer, so the lent rule's own count is the search's; the root's own fixing and
+        // cuts off, so the tree branches.
+        let opts = Options {
+            racers: 1,
+            fix_propagate: false,
+            propagation: false,
+            presolve: false,
+            root_cuts: false,
+            probing_race: false,
+            ..Options::default()
+        };
+        let sol = search_with(&lp, &opts, &mut rel);
+        assert_eq!(sol.status, Status::Optimal);
+        assert!(sol.sb_probes > 0, "no child LP was solved to branch");
+        assert_eq!(sol.sb_probes, rel.probes());
+        assert!(sol.sb_iters <= sol.lp_iters);
+        // Every probe pair seeds two observations; the nodes' own children add theirs.
+        assert!(rel.pseudocost().observations() >= sol.sb_probes / 2);
     }
 }

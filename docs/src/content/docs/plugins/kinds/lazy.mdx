@@ -1,0 +1,119 @@
+---
+title: Lazy-constraint check
+description: A lazy-constraint check holds constraints the model leaves out, and rejects the MILP search's candidate points that break them. When einheit calls it, what it may return, what each answer means for the search, and an example in Rust and C. A preview.
+sidebar:
+  order: 8
+  badge:
+    text: preview
+    variant: caution
+---
+
+import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
+import rustPlugin from '../../../../../../crates/einheit-mip/tests/tsp-plugin/src/lib.rs?raw';
+import rust from '../../../../../../crates/einheit-mip/tests/tsp-plugin/src/subtours.rs?raw';
+import c from '../../../../../../crates/einheit-plugin-abi/examples/c-mip/subtours.c?raw';
+import tsp6 from '../../../../../../crates/einheit-mip/tests/tsp-plugin/tsp6.lp?raw';
+import noneOut from '../_output/lazy.none.txt?raw';
+import rustOut from '../_output/lazy.rust.txt?raw';
+import cOut from '../_output/lazy.c.txt?raw';
+
+:::caution[Preview]
+The MIP plugin kinds are part of the MILP preview. Their Rust traits, C tables and settings may
+change in any release, and a plugin built for one preview release may be refused by the next.
+:::
+
+A lazy-constraint check holds constraints that the model leaves out but that a solution must
+satisfy. Use one when the constraints are too many to write down, and only a few of them are
+needed to reach the optimum. The ABI kind name is `mip-lazy`.
+
+## When einheit calls it
+
+At every integer-feasible point the [MILP search](/milp/) would accept as its new best point, from
+any source: the tree, einheit's heuristics, and a plugin's offered points. Every point passes every
+lazy-constraint check before it is accepted.
+
+einheit creates one check per solve, from the item's settings, and calls it from every racer. In
+Rust it takes `&self` and must be `Send + Sync`. In C, its table's `calls` is `EH_CALLS_SERIAL`
+(einheit holds a lock around every call) or `EH_CALLS_CONCURRENT` (the check protects its own
+state).
+
+## What it receives
+
+- **The context**: the model the search runs on, the racer, the nodes solved so far, the best point
+  and its objective when there is one, the seconds left, and `offer_point`. See
+  [MIP plugins](/plugins/mip/#what-every-call-receives).
+- **The candidate point**, integer-feasible for the model's rows.
+- **A row sink**, as a [cut separator](/plugins/kinds/separator/#what-it-receives) has.
+
+## What it may return
+
+| The check writes | The search |
+| --- | --- |
+| no rows | accepts the point. |
+| rows the point violates | rejects the point. The rows join every racer's relaxation and stay for the rest of the solve, and the node is solved again with them. |
+| rows the point does not violate, or returns an error | rejects the point without a cut. The node it came from is left unresolved, so the search can no longer claim a proof of optimality or infeasibility, and reports `unknown`. |
+
+## What einheit guarantees
+
+- No point that a check rejects becomes the search's best point.
+- Rows from a lazy-constraint check define the model; they are not taken on trust as a
+  separator's are, and the result does not list the check under `plugins.trusted=`.
+- With a lazy-constraint check selected, the search runs on the model as given: presolve, symmetry
+  handling and restarts are off, because each assumes the model holds every constraint. See
+  [MIP plugins](/plugins/mip/#the-model-a-plugin-sees).
+- When a check added rows, the result names it in `plugins.contributed=`.
+
+## Select it
+
+| Where | How |
+| --- | --- |
+| Command line | `--set mip.lazy.use=<plugin>.<item>,<plugin>.<item>` |
+| Settings file | `[mip.lazy]` `use = ["<plugin>.<item>"]` |
+| Python | `einheit.solve(lp, lazy=["<plugin>.<item>"])` |
+| Rust | `mip::Options::lazy`, from `einheit::mip::plugin::lazy(&registry, "<plugin>.<item>")` |
+
+The default is no check. The item's own settings sit under `mip.lazy.<plugin>.<item>.<key>`.
+
+## Example: subtour elimination for a TSP
+
+The traveling salesman problem can be written with one binary column per edge and one row per city
+saying that two of its edges are chosen. Those rows allow **subtours**: several separate cycles
+instead of one tour. There are exponentially many subtour elimination constraints (Dantzig,
+Fulkerson and Johnson, 1954), so they are added only when a point violates one.
+
+The check reads the cities off the model: an edge's column has a coefficient of 1 in the degree
+rows of its two endpoints. It joins the chosen edges into components. When there is more than one
+component, it adds, for each component $S$, the row that at most $|S| - 1$ of the edges inside $S$
+are chosen.
+
+This model has six cities in two groups of three. Without the check, the cheapest solution is two
+triangles:
+
+<Code code={tsp6} lang="text" title="tsp6.lp" />
+
+<Code lang="console" code={`$ einheit mip tsp6.lp --racers 1 --set mip.preview_notice=false
+${noneOut}`} />
+
+The Rust example is the plugin `tsp`, a crate of its own with the check `subtours`. The C example
+is the item `subtours` of the plugin `c-mip`. There is no C++ example: `einheit/plugin.hpp` covers
+the four LP kinds only.
+
+<Tabs syncKey="plugin-language">
+<TabItem label="Rust">
+<Code code={rustPlugin} lang="rust" title="crates/einheit-mip/tests/tsp-plugin/src/lib.rs" />
+<Code code={rust} lang="rust" title="crates/einheit-mip/tests/tsp-plugin/src/subtours.rs" />
+<Code lang="console" code={`$ einheit mip tsp6.lp --racers 1 --set mip.preview_notice=false \\
+    --set plugins.path=target/debug/libeinheit_tsp_plugin.so \\
+    --set mip.lazy.use=tsp.subtours
+${rustOut}`} />
+</TabItem>
+<TabItem label="C">
+<Code code={c} lang="c" title="crates/einheit-plugin-abi/examples/c-mip/subtours.c" />
+<Code lang="console" code={`$ einheit mip tsp6.lp --racers 1 --set mip.preview_notice=false \\
+    --set plugins.path=build/examples/c-mip/c-mip.so \\
+    --set mip.lazy.use=c-mip.subtours
+${cOut}`} />
+</TabItem>
+</Tabs>
+
+With the check, the optimum is the cheapest single tour, 52.

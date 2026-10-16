@@ -1,0 +1,6 @@
+Running einheit-lp 0.5.0
+Model status: Optimal
+Objective value: -12.000000000000
+Simplex iterations: 2
+sol.X=4
+sol.Y=0

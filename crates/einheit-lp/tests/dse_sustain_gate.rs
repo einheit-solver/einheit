@@ -33,12 +33,12 @@
 mod common;
 
 use common::{OPT_TOL, assert_close, assert_feasible_and_consistent, fixture};
-use einheit_lp::model::Lp;
-use einheit_lp::mps::parse_mps;
 use einheit_lp::simplex::{
     Driver, DseConfig, DualConfig, EdgeWeightMode, Options, PresolveMode, solve,
 };
 use einheit_lp::solution::{Solution, Status};
+use einheit_model::Lp;
+use einheit_model::mps::parse_mps;
 
 /// Solve `lp` with the dual + DSE carry, presolve pinned off, toggling only `dual_dse_sustain`.
 /// Everything else is `Options::default()`, so the pair isolates the schedule change.
@@ -69,7 +69,7 @@ fn dual_dse(lp: &Lp, sustain: bool) -> Solution {
 /// the verified Sprint ABBA (v2 bar-600, ON B/A 0.9202, all same-optimum, tester-certified) promoted the
 /// trusted-recurrence schedule to the compiled carry. The guard now pins the *intended* default
 /// loudly — a careless flip back to the recompute schedule fails here. The choice stays pluggable
-/// (`dual_simplex.steepest_edge.sustain = false` selects the pre-schedule).
+/// (`lp.simplex.method.dual.pricing.steepest.sustain = false` selects the pre-schedule).
 #[test]
 fn sustain_is_on_by_default() {
     assert!(

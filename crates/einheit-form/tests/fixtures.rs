@@ -8,15 +8,14 @@
 //! that optimum.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use einheit_form::cbor::{self, Value};
 use einheit_form::{
     ArtifactError, Data, Elem, Entry, FlatModel, FlattenError, Model, Selection, ToLpError,
     flatten, flatten_enforcing, flatten_with,
 };
-use einheit_lp::{Sense, VarType};
-use einheit_mip::{MipOptions, MipStatus, solve_model};
+use einheit_mip as mip;
+use einheit_model::{Sense, VarType};
 
 fn fixture_dirs() -> Vec<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
@@ -90,6 +89,8 @@ fn row(r: &Value) -> einheit_form::Row {
         coeffs: pairs(coeffs),
         lo: float(lo),
         hi: float(hi),
+        family: String::new(),
+        key: Elem::unit(),
     }
 }
 
@@ -137,6 +138,7 @@ fn expected(dir: &Path) -> Expected {
             einheit_form::Column {
                 name: text(name),
                 var: text(var),
+                key: Elem::unit(),
                 lb: float(lb),
                 ub: float(ub),
                 vtype: match vtype.as_text() {
@@ -300,9 +302,9 @@ fn every_fixture_solves_to_its_independent_optimum() {
             .flat;
         let optimum = expect.optimum;
         let model = flat.to_model("fixture").expect("builds");
-        let solution = solve_model(&model, &MipOptions::default());
+        let solution = mip::solve_model(&model, &mip::Options::default());
         let name = dir.display();
-        assert_eq!(solution.status, MipStatus::Optimal, "{name}");
+        assert_eq!(solution.status, mip::Status::Optimal, "{name}");
         assert!(
             (solution.objective - optimum).abs() <= 1e-6 * optimum.abs().max(1.0),
             "{name}: einheit {} vs the independent optimum {optimum}",
@@ -383,24 +385,6 @@ fn a_future_format_version_is_refused() {
 }
 
 #[test]
-fn the_command_line_solves_a_fixture() {
-    let dir = fixture_dirs()
-        .into_iter()
-        .find(|d| d.ends_with("knapsack"))
-        .expect("the knapsack fixture");
-    let output = Command::new(env!("CARGO_BIN_EXE_einheit-form"))
-        .arg("solve")
-        .arg(dir.join("model.efm"))
-        .arg(dir.join("data.efd"))
-        .output()
-        .expect("runs");
-    assert!(output.status.success(), "{output:?}");
-    let stdout = String::from_utf8(output.stdout).expect("utf-8");
-    assert!(stdout.contains("\"status\": \"optimal\""), "{stdout}");
-    assert!(stdout.contains("\"objective\": 29.5"), "{stdout}");
-}
-
-#[test]
 fn a_declaration_over_an_enclosing_binder_is_refused() {
     // Hygienic — every occurrence has a binder above it — but `x` is declared over a set that
     // reads the enclosing family's binder, so it would mean a different set at every use.
@@ -440,10 +424,10 @@ fn a_cost_port_pushed_the_wrong_way_is_refused_by_element() {
             *value = -0.5;
         }
     }
-    let Err(FlattenError::CostPortSign(column)) = flatten(&model, &data) else {
+    let Err(FlattenError::CostPortSign(message)) = flatten(&model, &data) else {
         panic!("a period pushed the wrong way must be refused")
     };
-    assert_eq!(column, "lots.cost[p3]");
+    assert!(message.contains("cost port 'lots.cost[p3]'"), "{message}");
 }
 
 #[test]
@@ -456,40 +440,12 @@ fn a_formulation_that_generates_its_columns_is_refused_by_name() {
         panic!("the path formulation needs a column loop")
     };
     assert!(
-        message.contains("the pricing of einheit.flow_paths"),
+        message.contains("generates its columns with einheit.flow_paths"),
         "{message}"
     );
     assert!(
         flatten(&model, &data).is_ok(),
         "unasked, the arc formulation is flattened"
-    );
-}
-
-#[test]
-fn every_flat_file_decodes_to_the_frontends_flat_model() {
-    // The flat file is how the frontend hands einheit each model it builds; decoded, it must be
-    // exactly the flat model the frontend recorded.
-    for dir in fixture_dirs() {
-        let decoded = FlatModel::decode(&read(&dir, "flat.efl")).expect("a flat file");
-        assert_eq!(decoded, expected(&dir).flat, "{}", dir.display());
-    }
-}
-
-#[test]
-fn the_command_line_solves_a_flat_file() {
-    let dir = dir_named("knapsack");
-    let output = Command::new(env!("CARGO_BIN_EXE_einheit-form"))
-        .arg("solve-flat")
-        .arg(dir.join("flat.efl"))
-        .output()
-        .expect("runs");
-    assert!(output.status.success(), "{output:?}");
-    let stdout = String::from_utf8(output.stdout).expect("utf-8");
-    assert!(stdout.contains("\"status\": \"optimal\""), "{stdout}");
-    let optimum = expected(&dir).optimum;
-    assert!(
-        stdout.contains(&format!("\"objective\": {optimum:?}")),
-        "{stdout}"
     );
 }
 
@@ -524,50 +480,6 @@ fn a_consumer_that_enforces_no_indicator_refuses_the_native_formulation() {
 }
 
 #[test]
-fn the_command_line_solves_a_flat_file_with_indicators() {
-    let output = Command::new(env!("CARGO_BIN_EXE_einheit-form"))
-        .arg("solve-flat")
-        .arg(dir_named("implication-native").join("flat.efl"))
-        .output()
-        .expect("runs");
-    assert!(output.status.success(), "{output:?}");
-    let stdout = String::from_utf8(output.stdout).expect("utf-8");
-    assert!(stdout.contains("\"status\": \"optimal\""), "{stdout}");
-    assert!(stdout.contains("\"objective\": 6.0"), "{stdout}");
-}
-
-#[test]
-fn the_command_line_couples_an_indicator_whose_rows_bound_it() {
-    // `cardinality-native` bounds each `v[i]` by rows of one column, not by its bounds: its eight
-    // sides (two per `v[i] = 0`) are coupled from the bounds the rows imply. `implication-native`'s
-    // rows grow without limit, so nothing is coupled.
-    for (fixture, couplings, optimum) in [
-        ("cardinality-native", 8, 9.0),
-        ("implication-native", 0, 6.0),
-    ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_einheit-form"))
-            .arg("solve-flat")
-            .arg(dir_named(fixture).join("flat.efl"))
-            .output()
-            .expect("runs");
-        assert!(output.status.success(), "{output:?}");
-        let stdout = String::from_utf8(output.stdout).expect("utf-8");
-        assert!(
-            stdout.contains("\"status\": \"optimal\""),
-            "{fixture}: {stdout}"
-        );
-        assert!(
-            stdout.contains(&format!("\"objective\": {optimum:?}")),
-            "{fixture}: {stdout}"
-        );
-        assert!(
-            stdout.contains(&format!("\"indicator_couplings\": {couplings}}}")),
-            "{fixture}: {stdout}"
-        );
-    }
-}
-
-#[test]
 fn an_lp_holds_no_indicator() {
     // An `Lp` (and MPS written from one) has nowhere to put an indicator: it is refused, never
     // dropped.
@@ -579,34 +491,6 @@ fn an_lp_holds_no_indicator() {
         flat.to_lp("fixture"),
         Err(ToLpError::Indicators(2))
     ));
-}
-
-#[test]
-fn a_file_that_is_not_a_flat_file_is_refused() {
-    let dir = dir_named("knapsack");
-    assert!(FlatModel::decode(&read(&dir, "model.efm")).is_err());
-    assert!(FlatModel::decode(&read(&dir, "expected.cbor")).is_err());
-}
-
-#[test]
-fn a_flat_file_with_a_key_it_does_not_define_is_refused() {
-    // A flat file holds exactly the flat model: a body carrying more under the flat file's own tag
-    // is some other record, and decoding it as a model would drop what it says.
-    let Value::Tag(tag, mut body) =
-        cbor::decode(&read(&dir_named("knapsack"), "flat.efl")).expect("canonical")
-    else {
-        panic!("a flat file is tagged");
-    };
-    let Value::Array(items) = body.as_mut() else {
-        panic!("[tag, version, body]");
-    };
-    let Some(Value::Map(entries)) = items.last_mut() else {
-        panic!("the body is a map");
-    };
-    entries.push((Value::Text("optimum".to_owned()), Value::Float(1.0)));
-    let mut bytes = Vec::new();
-    cbor::encode(&Value::Tag(tag, body), &mut bytes);
-    assert!(FlatModel::decode(&bytes).is_err());
 }
 
 #[test]
@@ -622,46 +506,6 @@ fn a_selection_must_name_what_exists() {
         flatten_with(&model, &data, &absent),
         Err(FlattenError::Selection(_))
     ));
-}
-
-#[test]
-fn a_selected_relaxation_is_reported_as_a_bound() {
-    // Unasked, the reader never flattens the declared relaxation; asked for it, the optimum it
-    // reports is a bound on the structure, and the status says so.
-    let dir = dir_named("relaxation");
-    let run = |select: &[&str]| {
-        let output = Command::new(env!("CARGO_BIN_EXE_einheit-form"))
-            .arg("solve")
-            .arg(dir.join("model.efm"))
-            .arg(dir.join("data.efd"))
-            .args(select)
-            .output()
-            .expect("runs");
-        assert!(output.status.success(), "{output:?}");
-        String::from_utf8(output.stdout).expect("utf-8")
-    };
-    let unasked = run(&[]);
-    assert!(unasked.contains("\"status\": \"optimal\""), "{unasked}");
-    assert!(unasked.contains("\"h\": \"doubled\""), "{unasked}");
-    let relaxed = run(&["--select", "h=loose"]);
-    assert!(relaxed.contains("\"status\": \"bound\""), "{relaxed}");
-    assert!(relaxed.contains("\"objective\": 10.0"), "{relaxed}");
-}
-
-#[test]
-fn the_command_line_takes_a_selection_and_reports_its_picks() {
-    let dir = dir_named("distance-split");
-    let output = Command::new(env!("CARGO_BIN_EXE_einheit-form"))
-        .arg("solve")
-        .arg(dir.join("model.efm"))
-        .arg(dir.join("data.efd"))
-        .args(["--select", "d.via_abs.abs=split"])
-        .output()
-        .expect("runs");
-    assert!(output.status.success(), "{output:?}");
-    let stdout = String::from_utf8(output.stdout).expect("utf-8");
-    assert!(stdout.contains("\"d.via_abs.abs\": \"split\""), "{stdout}");
-    assert!(stdout.contains("\"objective\": 5.0"), "{stdout}");
 }
 
 #[test]

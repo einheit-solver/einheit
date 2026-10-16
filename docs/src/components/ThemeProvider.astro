@@ -1,14 +1,13 @@
 ---
 /**
- * Starlight's ThemeProvider, overridden so **dark is the default**.
+ * Starlight's ThemeProvider, overridden so **light is the default**.
  *
- * Upstream falls back to `prefers-color-scheme`, which lands a first-time visitor on a light OS in
- * light mode. This site is designed dark-first — it is a solver's console, and the rustdoc reference
- * it hands off to at `/api/` is built `--default-theme dark`, so following the OS makes the two
- * halves flash at each other. A visitor with no stored preference gets dark; the picker still offers
- * light and auto, and an explicit choice is remembered as before.
+ * Upstream falls back to `prefers-color-scheme`, which lands a first-time visitor on a dark OS in
+ * dark mode. This site opens on the landing's white ground (USER, 2026-10-15), so a reader arriving
+ * from einheit.tech stays on one page colour. A visitor with no stored preference gets light; the
+ * picker offers dark and light, and an explicit choice is remembered as before.
  *
- * Kept in sync with `@astrojs/starlight/components/ThemeProvider.astro` — the only change is the
+ * Kept in sync with `@astrojs/starlight/components/ThemeProvider.astro`; the only change is the
  * fallback expression. Re-check on a Starlight upgrade.
  */
 import { Icon } from '@astrojs/starlight/components';
@@ -20,11 +19,11 @@ import { Icon } from '@astrojs/starlight/components';
     const storedTheme =
       typeof localStorage !== 'undefined' && localStorage.getItem('starlight-theme');
     // Upstream: `matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'`.
-    // Here: no stored preference means dark, whatever the OS says.
-    const theme = storedTheme || 'dark';
-    document.documentElement.dataset.theme = theme === 'light' ? 'light' : 'dark';
+    // Here: no stored preference means light, whatever the OS says.
+    const theme = storedTheme || 'light';
+    document.documentElement.dataset.theme = theme === 'dark' ? 'dark' : 'light';
     return {
-      updatePickers(theme = storedTheme || 'dark') {
+      updatePickers(theme = storedTheme || 'light') {
         document.querySelectorAll('starlight-theme-select').forEach((picker) => {
           const select = picker.querySelector('select');
           if (select) select.value = theme;

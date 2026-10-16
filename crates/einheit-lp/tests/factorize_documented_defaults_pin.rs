@@ -8,18 +8,18 @@
 //!
 //! ## What went wrong, and what each test prevents
 //!
-//! **`factorization.backend`** had no doc bullet at all — only a usage line listing
+//! **`lp.simplex.factorization.use`** had no doc bullet at all — only a usage line listing
 //! `markowitz|flat_csc|bump`, `markowitz` first, saying nothing about which ships. Passing the flag
 //! "to select the default" therefore selected a superseded lineage measured **6–8× slower** on a
 //! large forge instance. [`default_backend_is_bump`] pins the shipped resolution.
 //!
-//! **`factorization.markowitz_limit`** was documented as defaulting to "the math-signed cap-8, matching the
+//! **`lp.simplex.factorization.markowitz_limit`** was documented as defaulting to "the math-signed cap-8, matching the
 //! HiGHS default" while the code shipped `search_limit: None` (the exact bucketed search) — the
 //! help text had promoted an aspirational constant into a claimed default, and this pin held the
 //! line at no-flag ≡ `exact`. Since the 2026-08-20 promotion (Cruise 0.9401 same-binary ABBA;
 //! the exact search is fill-adverse on dense bumps — maros-r7 fill 219,810 exact vs 139,581
 //! capped) the compiled default IS `DEFAULT_SEARCH_LIMIT = 8`, and
-//! [`default_markowitz_search_is_cap8`] pins that no-flag ≡ `factorization.markowitz_limit = 8`, with `exact`
+//! [`default_markowitz_search_is_cap8`] pins that no-flag ≡ `lp.simplex.factorization.markowitz_limit = 8`, with `exact`
 //! remaining the reachable oracle arm.
 //!
 //! ## And the knob is NOT inert, contrary to an earlier verdict
@@ -41,16 +41,16 @@ mod common;
 
 use common::fixture;
 use einheit_lp::basis::SparseLu;
-use einheit_lp::model::Lp;
-use einheit_lp::mps::parse_mps;
-use einheit_lp::simplex::{Options, PresolveMode, solve_with};
+use einheit_lp::simplex::{Options, PresolveMode, solve_with_basis};
 use einheit_lp::solution::{Solution, Status};
+use einheit_model::Lp;
+use einheit_model::mps::parse_mps;
 
 /// `adlittle` — the smallest committed fixture whose basis leaves the peel a **real Markowitz bump**,
 /// so the candidate cap has something to act on.
 ///
 /// The instance is chosen by measurement, not taste. Sweeping the fixture set under
-/// `factorization.markowitz_limit = 2` vs the default, **9 of 11 respond** (`adlittle`, `25fv47`, `degen3`,
+/// `lp.simplex.factorization.markowitz_limit = 2` vs the default, **9 of 11 respond** (`adlittle`, `25fv47`, `degen3`,
 /// `80bau3b`, `greenbea`, `ran14x18-disj-8`, `midband-probe`, `node-lp-root-qap10`,
 /// `node-lp-root-sct2`) and **two do not** (`afiro` and `node-lp-root-neos-5107597-kakapo`, whose
 /// bases peel completely — the arithmetic-free peel handles every step, so no pivot search runs and
@@ -64,8 +64,8 @@ fn bumpy_lp() -> Lp {
 }
 
 /// Solve with the search limit the CLI would have produced for each arm: `None` is the no-flag
-/// path (`SparseLu::new`), `Some(None)` is `factorization.markowitz_limit = "exact"`, `Some(Some(n))` is
-/// `factorization.markowitz_limit = "n"`. Mirrors `cli/lp.rs`'s `inner_solve` exactly.
+/// path (`SparseLu::new`), `Some(None)` is `lp.simplex.factorization.markowitz_limit = "exact"`, `Some(Some(n))` is
+/// `lp.simplex.factorization.markowitz_limit = "n"`. Mirrors `cli/lp.rs`'s `inner_solve` exactly.
 fn solve_at(lp: &Lp, limit: Option<Option<usize>>) -> Solution {
     let opts = Options {
         presolve: PresolveMode::Off,
@@ -77,7 +77,7 @@ fn solve_at(lp: &Lp, limit: Option<Option<usize>>) -> Solution {
         Some(None) => SparseLu::with_exact_search(m),
         None => SparseLu::new(m),
     };
-    solve_with(lp, &opts, basis)
+    solve_with_basis(lp, &opts, basis)
 }
 
 /// The shipped INVERT backend is `bump`, which is what the help text now says. The second half is
@@ -87,13 +87,13 @@ fn default_backend_is_bump() {
     assert_eq!(
         SparseLu::new(8).invert_backend_name(),
         "bump",
-        "the shipped INVERT backend moved; update the factorization.backend help text in the same PR"
+        "the shipped INVERT backend moved; update the lp.simplex.factorization.use help text in the same PR"
     );
 
     for name in ["markowitz", "flat_csc", "bump"] {
-        let lu = SparseLu::new(8)
-            .invert_backend(name)
-            .unwrap_or_else(|| panic!("--set factorization.backend={name} must stay selectable"));
+        let lu = SparseLu::new(8).invert_backend(name).unwrap_or_else(|| {
+            panic!("--set lp.simplex.factorization.use={name} must stay selectable")
+        });
         assert_eq!(
             lu.invert_backend_name(),
             name,
@@ -103,13 +103,13 @@ fn default_backend_is_bump() {
 }
 
 /// **The default Markowitz search is the cap-8, not `exact`** (the 2026-08-20 promotion). No-flag
-/// and `factorization.markowitz_limit = 8` must be indistinguishable, because both resolve to
+/// and `lp.simplex.factorization.markowitz_limit = 8` must be indistinguishable, because both resolve to
 /// `search_limit = Some(8)`.
 ///
 /// The non-vacuity arm asserts the default genuinely differs from the `exact` oracle arm on a
 /// fixture whose bump responds to the cap (25fv47: the promotion ABBA moved its path 1188 → 769
 /// iterations presolve-on), which is what stops the equality above from being green for the wrong
-/// reason — a build where `factorization.markowitz_limit` stopped reaching the kernel would make every arm
+/// reason — a build where `lp.simplex.factorization.markowitz_limit` stopped reaching the kernel would make every arm
 /// identical and fail HERE rather than passing the pin vacuously.
 #[test]
 fn default_markowitz_search_is_cap8() {
@@ -132,8 +132,8 @@ fn default_markowitz_search_is_cap8() {
     assert_eq!(
         (no_flag.iters, no_flag.lu_fill_peak, no_flag.lu_fill_sum),
         (cap8.iters, cap8.lu_fill_peak, cap8.lu_fill_sum),
-        "the default must be identical to factorization.markowitz_limit = 8; if the compiled default moved again, \
-         say so in the factorization.markowitz_limit help text in the same PR"
+        "the default must be identical to lp.simplex.factorization.markowitz_limit = 8; if the compiled default moved again, \
+         say so in the lp.simplex.factorization.markowitz_limit help text in the same PR"
     );
 
     // Non-vacuity: the cap reaches the shipped kernel and steers its pivot search (adlittle's
@@ -143,7 +143,7 @@ fn default_markowitz_search_is_cap8() {
         (exact.iters, exact.lu_fill_peak, exact.lu_fill_sum),
         (capped2.iters, capped2.lu_fill_peak, capped2.lu_fill_sum),
         "a cap of 2 moved no observable on adlittle — either this basis now peels completely (pick \
-         another of the nine responders named on `bumpy_lp`) or factorization.markowitz_limit has stopped \
+         another of the nine responders named on `bumpy_lp`) or lp.simplex.factorization.markowitz_limit has stopped \
          reaching the shipped kernel, which would make the pin above vacuous"
     );
 

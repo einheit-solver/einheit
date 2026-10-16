@@ -18,7 +18,8 @@ use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use einheit_lp::{
-    BasisStatus, EdgeWeightMode, Lp, LpReopt, Options, Solution, Status, StopReason, WarmStart,
+    BasisStatus, EdgeWeightMode, Lp, LpReopt, Options as LpOptions, Solution as LpSolution,
+    Status as LpStatus, StopReason, WarmStart,
 };
 
 /// Which side of a branch a child node took (— the pseudocost learning signal).
@@ -52,7 +53,7 @@ pub trait Brancher {
         None
     }
 
-    /// A brancher for a restarted search ([`MipOptions::restart`](crate::MipOptions::restart)):
+    /// A brancher for a restarted search ([`Options::restart`](crate::Options::restart)):
     /// the same rule and settings with nothing learned, since presolve numbers the restarted
     /// model's columns afresh. `None` (the default) means the rule cannot start over, and a
     /// search with it does not restart.
@@ -77,6 +78,12 @@ pub trait Brancher {
     fn budget_skips(&self) -> u64 {
         0
     }
+
+    /// The plugin to name when a point the rule offered becomes the incumbent, as
+    /// `<plugin>.<item>@<version>`; `None` (the default) for einheit's own rules.
+    fn credit(&self) -> Option<String> {
+        None
+    }
 }
 
 /// A fractional node as the brancher sees it when it must choose.
@@ -87,7 +94,7 @@ pub struct NodeView<'a> {
     /// column wins.
     pub bounds: &'a [(usize, f64, f64)],
     /// The node LP's optimal solution: its point, basis statement and objective.
-    pub sol: &'a Solution,
+    pub sol: &'a LpSolution,
     /// `+1.0` for a minimization, `-1.0` for a maximization: a child's LP bound `v` compares with
     /// [`cutoff_key`](Self::cutoff_key) as `dir · v`.
     pub dir: f64,
@@ -97,7 +104,7 @@ pub struct NodeView<'a> {
     /// A value within this distance of an integer counts as integral.
     pub int_tol: f64,
     /// The options the node LP was solved with, its time limit included.
-    pub opts: &'a Options,
+    pub opts: &'a LpOptions,
     /// When the solve's time runs out. Each child LP a brancher solves gets only what is left
     /// before it, so a node with many candidates cannot spend its time limit once per child.
     pub deadline: Option<Instant>,
@@ -120,6 +127,14 @@ pub struct NodeView<'a> {
     /// root's basis on their own handles while this one decides ([`ProbeHelpers`]); `None`
     /// below the root, with one racer, or when the search does not offer them.
     pub helpers: Option<&'a dyn ProbeHelpers>,
+    /// The node's depth; the root is 0.
+    pub depth: u32,
+    /// The incumbent over the relaxation's columns and its objective (model sense), when the
+    /// search keeps it for its components.
+    pub incumbent: Option<(&'a [f64], f64)>,
+    /// Where a brancher may put points it offers as incumbents; the search verifies each before
+    /// it may be installed. `None` when the caller takes none.
+    pub points: Option<&'a mut Vec<Vec<f64>>>,
 }
 
 /// One child LP of a root branching: column `col` restricted to `[lo, hi]`, every other bound
@@ -138,7 +153,7 @@ pub struct ProbeTask {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ProbeOutcome {
     /// The solve's status.
-    pub status: Status,
+    pub status: LpStatus,
     /// Why an `IterationLimit` stopped (its iteration cap, the time limit, or a failure).
     pub stop_reason: StopReason,
     /// The child's objective (model sense).
@@ -154,7 +169,7 @@ impl ProbeOutcome {
     #[must_use]
     pub fn empty() -> Self {
         ProbeOutcome {
-            status: Status::Infeasible,
+            status: LpStatus::Infeasible,
             stop_reason: StopReason::Concluded,
             objective: f64::INFINITY,
             iters: 0,
@@ -164,7 +179,7 @@ impl ProbeOutcome {
 
     /// What `child` ended with.
     #[must_use]
-    pub fn of(child: &Solution) -> Self {
+    pub fn of(child: &LpSolution) -> Self {
         ProbeOutcome {
             status: child.status,
             stop_reason: child.stop_reason,
@@ -177,7 +192,7 @@ impl ProbeOutcome {
     /// A numerical failure: the solve gave no usable answer.
     #[must_use]
     pub fn failed(&self) -> bool {
-        self.status == Status::IterationLimit
+        self.status == LpStatus::IterationLimit
             && !matches!(
                 self.stop_reason,
                 StopReason::TimeLimit | StopReason::IterationCap
@@ -193,7 +208,7 @@ impl ProbeOutcome {
 pub trait ProbeHelpers: Sync {
     /// Post a batch of tasks, to be solved with `opts`; returns its ticket. A new batch closes the
     /// previous one.
-    fn post(&self, tasks: &[ProbeTask], opts: &Options) -> u64;
+    fn post(&self, tasks: &[ProbeTask], opts: &LpOptions) -> u64;
     /// Claim the next unclaimed task of batch `ticket`, if one is left.
     fn claim(&self, ticket: u64) -> Option<(usize, ProbeTask)>;
     /// Record how task `i` of batch `ticket` ended.
@@ -206,7 +221,7 @@ pub trait ProbeHelpers: Sync {
 }
 
 /// Set `opts`' time limit to what is left before `deadline`; `false` when nothing is.
-fn time_left(deadline: Option<Instant>, opts: &mut Options) -> bool {
+fn time_left(deadline: Option<Instant>, opts: &mut LpOptions) -> bool {
     match deadline {
         None => true,
         Some(d) => {
@@ -255,7 +270,7 @@ pub enum Branching {
 }
 
 /// Forwarding impl so a caller can lend its brancher to the solve and inspect the learned state
-/// afterwards (`solve_mip_with(lp, opts, &mut pc)`).
+/// afterwards (`search_with(lp, opts, &mut pc)`).
 impl<B: Brancher> Brancher for &mut B {
     fn select(&mut self, lp: &Lp, x: &[f64], int_tol: f64) -> Option<(usize, f64)> {
         (**self).select(lp, x, int_tol)
@@ -279,6 +294,10 @@ impl<B: Brancher> Brancher for &mut B {
 
     fn budget_skips(&self) -> u64 {
         (**self).budget_skips()
+    }
+
+    fn credit(&self) -> Option<String> {
+        (**self).credit()
     }
 }
 
@@ -815,7 +834,7 @@ impl<T: PseudocostTable> Reliability<T> {
     fn probe(
         &mut self,
         node: &mut NodeView<'_>,
-        opts: &Options,
+        opts: &LpOptions,
         col: usize,
         lo: f64,
         hi: f64,
@@ -840,8 +859,8 @@ impl<T: PseudocostTable> Reliability<T> {
         if self.chain {
             // The child's final basis is dual feasible for every other child of this node when
             // its solve ended in phase 2: optimal, infeasible, or at its iteration cap.
-            let phase2 = matches!(child.status, Status::Optimal | Status::Infeasible)
-                || (child.status == Status::IterationLimit
+            let phase2 = matches!(child.status, LpStatus::Optimal | LpStatus::Infeasible)
+                || (child.status == LpStatus::IterationLimit
                     && child.stop_reason == StopReason::IterationCap);
             self.chain_live = phase2 && child.var_status.len() == node.sol.var_status.len();
             if self.chain_live {
@@ -867,7 +886,7 @@ impl<T: PseudocostTable> Reliability<T> {
     fn solve_task(
         &mut self,
         node: &mut NodeView<'_>,
-        opts: &Options,
+        opts: &LpOptions,
         task: ProbeTask,
     ) -> ProbeOutcome {
         if task.lo > task.hi {
@@ -900,7 +919,7 @@ impl<T: PseudocostTable> Reliability<T> {
         helpers: &dyn ProbeHelpers,
         ticket: u64,
         i: usize,
-        opts: &Options,
+        opts: &LpOptions,
     ) -> Probe {
         loop {
             if let Some(outcome) = helpers.outcome(ticket, i) {
@@ -934,15 +953,15 @@ fn read(outcome: &ProbeOutcome, node: &NodeView<'_>) -> Probe {
     let node_key = node.dir * node.sol.objective;
     let key = node.dir * outcome.objective;
     match outcome.status {
-        Status::Infeasible => Probe::Empty,
-        Status::Optimal if key >= node.cutoff_key => Probe::Empty,
-        Status::Optimal => Probe::Gain((key - node_key).max(0.0)),
-        Status::IterationLimit => match outcome.stop_reason {
+        LpStatus::Infeasible => Probe::Empty,
+        LpStatus::Optimal if key >= node.cutoff_key => Probe::Empty,
+        LpStatus::Optimal => Probe::Gain((key - node_key).max(0.0)),
+        LpStatus::IterationLimit => match outcome.stop_reason {
             StopReason::TimeLimit => Probe::Timeout,
             StopReason::IterationCap if key.is_finite() => Probe::Gain((key - node_key).max(0.0)),
             _ => Probe::Unknown,
         },
-        Status::Unbounded => Probe::Unknown,
+        LpStatus::Unbounded => Probe::Unknown,
     }
 }
 
@@ -1015,7 +1034,7 @@ impl<T: PseudocostTable> Brancher for Reliability<T> {
                 val: top.val,
             };
         }
-        let mut opts = Options {
+        let mut opts = LpOptions {
             edge_weight: EdgeWeightMode::DualDevex,
             max_iters: ((2.0 * node.mean_lp_iters).ceil() as u64).max(1),
             ..node.opts.clone()
@@ -1167,7 +1186,8 @@ impl<T: PseudocostTable> Brancher for Reliability<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use einheit_lp::{Driver, LpBuilder, PresolveMode, VarRef, VarType};
+    use einheit_lp::{Driver, PresolveMode, VarType};
+    use einheit_model::{LpBuilder, VarRef};
 
     fn three_int_lp() -> Lp {
         let mut b = LpBuilder::new();
@@ -1277,11 +1297,11 @@ mod tests {
         lp
     }
 
-    fn lp_opts() -> Options {
-        Options {
+    fn lp_opts() -> LpOptions {
+        LpOptions {
             driver: Driver::Dual,
             presolve: PresolveMode::Off,
-            ..Options::default()
+            ..LpOptions::default()
         }
     }
 
@@ -1314,7 +1334,7 @@ mod tests {
     ) -> (Branching, u64) {
         let opts = lp_opts();
         let sol = einheit_lp::solve(lp, &opts);
-        assert_eq!(sol.status, Status::Optimal);
+        assert_eq!(sol.status, LpStatus::Optimal);
         let mut handle = LpReopt::new();
         let mut node = NodeView {
             lp,
@@ -1332,6 +1352,9 @@ mod tests {
             probe_iters: 0,
             probe_refactorizes: 0,
             helpers: None,
+            depth: 0,
+            incumbent: None,
+            points: None,
         };
         let b = rule.branch(&mut node);
         (b, node.probes)
@@ -1398,7 +1421,7 @@ mod tests {
         let lp = parts(&[(2.0, 0.5, 0.01), (10.0, 0.3, 10.0)]);
         let opts = lp_opts();
         let root = einheit_lp::solve(&lp, &opts);
-        assert_eq!(root.status, Status::Optimal);
+        assert_eq!(root.status, LpStatus::Optimal);
         let (lo, hi) = (lp.col_lower[3], lp.col_upper[3]);
         let down_bounds = [(3, lo, 0.0)];
         let up_bounds = [(3, 1.0, hi)];
@@ -1411,7 +1434,7 @@ mod tests {
             },
             &opts,
         );
-        assert_eq!(down.status, Status::Optimal);
+        assert_eq!(down.status, LpStatus::Optimal);
         let chained = handle.reoptimize(
             &lp,
             &WarmStart {
@@ -1574,7 +1597,7 @@ mod tests {
     }
 
     impl ProbeHelpers for Eager {
-        fn post(&self, tasks: &[ProbeTask], opts: &Options) -> u64 {
+        fn post(&self, tasks: &[ProbeTask], opts: &LpOptions) -> u64 {
             let mut handle = LpReopt::new();
             let outcomes = tasks
                 .iter()
@@ -1614,7 +1637,7 @@ mod tests {
     ) -> (Branching, u64) {
         let opts = lp_opts();
         let sol = einheit_lp::solve(lp, &opts);
-        assert_eq!(sol.status, Status::Optimal);
+        assert_eq!(sol.status, LpStatus::Optimal);
         let mut handle = LpReopt::new();
         let mut node = NodeView {
             lp,
@@ -1632,6 +1655,9 @@ mod tests {
             probe_iters: 0,
             probe_refactorizes: 0,
             helpers: Some(helpers),
+            depth: 0,
+            incumbent: None,
+            points: None,
         };
         let b = rule.branch(&mut node);
         (b, node.probes)

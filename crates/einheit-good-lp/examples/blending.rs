@@ -23,7 +23,7 @@
 //! ```
 //!
 //! The documentation page that embeds this file is at
-//! <https://docs.einheit.tech/modeling/blending/>.
+//! <https://docs.einheit.tech/guides/modeling/blending/>.
 
 use einheit_good_lp::einheit;
 use good_lp::{Expression, Solution, SolverModel, Variable, constraint, variable, variables};

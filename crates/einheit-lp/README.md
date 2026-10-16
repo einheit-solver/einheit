@@ -3,7 +3,9 @@
 The linear programming engine of [Einheit](https://crates.io/crates/einheit): a primal and dual
 simplex over a sparse LU factorization, with presolve, warm start, and steepest-edge pricing.
 
-This crate is the engine on its own, with no dependencies. The
+This crate is the engine on its own. Its one dependency is
+[`einheit-model`](https://crates.io/crates/einheit-model), which holds the model it solves and the
+readers that produce one. The
 [`einheit`](https://crates.io/crates/einheit) crate re-exports it as `einheit::lp` and adds the
 command-line tool. Both paths name the same types: `einheit::lp::simplex::Options` and
 `einheit_lp::simplex::Options` are one type. The documentation is written against `einheit::lp`.
@@ -20,7 +22,9 @@ Requires Rust 1.96 or newer.
 
 ## Getting a model in
 
-Three interchangeable paths, all producing the same `Lp`:
+The model and its readers live in [`einheit-model`](https://crates.io/crates/einheit-model);
+`einheit-lp` re-exports `Lp`, `Sense` and `VarType`. Three interchangeable paths, all producing the
+same `Lp`:
 
 | | |
 |---|---|
@@ -29,7 +33,8 @@ Three interchangeable paths, all producing the same `Lp`:
 | `LpBuilder` | built in code, no file needed |
 
 ```rust
-use einheit_lp::{LpBuilder, Sense, Status, simplex};
+use einheit_lp::{Sense, Status, simplex};
+use einheit_model::LpBuilder;
 
 let mut b = LpBuilder::new();
 b.sense(Sense::Maximize);
@@ -45,9 +50,8 @@ assert_eq!(solution.status, Status::Optimal);
 assert!((solution.objective - 12.0).abs() < 1e-6);
 ```
 
-`simplex::Options` controls tolerances, the iteration cap, the driver (primal or dual), and
-presolve. `simplex::solve_as` goes further: it names a strategy composition as a type, so a
-pricing rule or ratio test of your own can take one of its seats without forking the crate.
+`simplex::Options` controls tolerances, the iteration cap, the driver (primal or dual), presolve,
+and which component fills each of the simplex's seats.
 
 ## Links
 

@@ -56,7 +56,7 @@ impl SearchEvent {
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SolveInfo<'a> {
-    /// The qualified name of the backend running the solve, `einheit.simplex` for the built-in one.
+    /// The qualified name of the backend running the solve, `simplex` for the built-in one.
     pub backend: &'a str,
     /// Rows of the model as the caller handed it, before presolve.
     pub rows: usize,
@@ -240,6 +240,14 @@ impl Callbacks {
     /// Hand `progress` to every observer, then poll every controller. Returns the name of the
     /// first controller that asked to stop; every controller is polled either way, so each sees
     /// every report.
+    /// Tell every observer about `progress` and poll every controller: the name of the first
+    /// controller that asks to stop, if any. The built-in simplex calls this at its report points;
+    /// a plugin backend reaches it through the registry.
+    #[must_use]
+    pub fn report_progress(&self, progress: &Progress) -> Option<String> {
+        self.report(progress)
+    }
+
     pub(super) fn report(&self, progress: &Progress) -> Option<String> {
         for observer in &self.observers {
             observer.on_progress(progress);

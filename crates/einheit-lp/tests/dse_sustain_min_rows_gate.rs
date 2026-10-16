@@ -1,12 +1,12 @@
 //! **sustain size-gate override — correctness gate.** The `sustain_min_rows` Option seam
-//! (`dual_simplex.steepest_edge.sustain_min_rows = N`) overrides `DSE_SUSTAIN_MIN_ROWS` (600). Two arms: default pinning
+//! (`lp.simplex.method.dual.pricing.steepest.sustain_min_rows = N`) overrides `DSE_SUSTAIN_MIN_ROWS` (600). Two arms: default pinning
 //! (`None` is the byte-identical carry) + non-vacuity (bar=0 activates sustain on a sub-600 solve —
 //! the public `dse_recomputes` counter drops) + same-optimum. The lever's verdict is DEAD
 //! (`sustain-min-rows-1122`); the seam ships default-`None` as a constructible axis.
 
-use einheit_lp::model::{Lp, Sense};
 use einheit_lp::simplex::{Options, PresolveMode, solve};
 use einheit_lp::solution::Status;
+use einheit_model::{Lp, Sense};
 
 const OPT_TOL: f64 = 1e-6;
 

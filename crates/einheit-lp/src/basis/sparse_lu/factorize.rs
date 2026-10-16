@@ -1138,6 +1138,7 @@ impl Default for ColMirror {
     }
 }
 
+#[allow(unsafe_code)] // unchecked indexing on a hot path: ADR 0004 (Hot-path zero-overhead policy)
 impl ColMirror {
     /// `lens.len()` empty lists, list `k` reserving `lens[k] + slack` slots contiguously (the
     /// count-then-scatter build fills them at zero relocation).
@@ -1392,6 +1393,7 @@ mod live_arm_fired {
 /// unmarked by the fill loop, which walks every touched column, so the marks leave clear with no
 /// pass of their own.
 #[allow(clippy::too_many_arguments)]
+#[allow(unsafe_code)] // unchecked indexing on a hot path: ADR 0004 (Hot-path zero-overhead policy)
 fn rewrite_row_tomb(
     rows: &mut FlatRows,
     i: usize,
@@ -1413,7 +1415,7 @@ fn rewrite_row_tomb(
         "position sidecar not enabled"
     );
     debug_assert!(dense.len() > tomb as usize && dense[tomb as usize] == 0.0);
-    // SAFETY (the whole function): `i` asserted above; `off + cap <= idx.len() == val.len() ==
+    // SAFETY: for the whole function, `i` asserted above; `off + cap <= idx.len() == val.len() ==
     // pos.len()` by the arena invariant and the sidecar's parallel sizing; `pc_slot` and the scan
     // cursor `s` stay below `len <= cap`; a column id read from the slot is `< m` or the tombstone
     // `m`, and `dense` has `m + 1` slots; a fill append happens only after the capacity check (or
@@ -1583,6 +1585,7 @@ struct SlotMaps {
     price: usize,
 }
 
+#[allow(unsafe_code)] // unchecked indexing on a hot path: ADR 0004 (Hot-path zero-overhead policy)
 impl SlotMaps {
     /// Ready the maps for an inversion of order `m` priced at `price` reads. Under the persist seam
     /// the per-row arrays the last inversion left zero are taken as they are; otherwise, or when
@@ -1801,6 +1804,7 @@ fn assert_maps_consistent(rows: &FlatRows, row_live: &[bool], maps: &SlotMaps) {
 /// The map is kept exact: a tombstoned column's entry is cleared, a fill's set to its slot, and a
 /// relocation re-points every survivor.
 #[allow(clippy::too_many_arguments)]
+#[allow(unsafe_code)] // unchecked indexing on a hot path: ADR 0004 (Hot-path zero-overhead policy)
 fn rewrite_row_mapped(
     rows: &mut FlatRows,
     i: usize,
@@ -1826,7 +1830,7 @@ fn rewrite_row_mapped(
         pc_slot as u32,
         "row {i}: map vs the pivot slot"
     );
-    // SAFETY (the whole function): as `rewrite_row_tomb`; a slot read from the map is `< len` by
+    // SAFETY: for the whole function, as `rewrite_row_tomb`; a slot read from the map is `< len` by
     // the map's exactness, every column id indexed into `dense` and `cid` is `< m`, and every
     // compact id indexed into `map` is `< size`.
     unsafe {

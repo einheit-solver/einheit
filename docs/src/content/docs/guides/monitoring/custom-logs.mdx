@@ -1,0 +1,199 @@
+---
+title: Produce custom logs
+description: Write a solve's progress in a format of your own with an observer — a type in a Rust program, or a plugin for the einheit command and Python — or send it to tracing.
+---
+
+import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
+import program from '../../../../../../crates/einheit/examples/custom_log.rs?raw';
+import programOut from './_output/custom-log.rust.txt?raw';
+import pluginRust from '../../../../../../crates/einheit-example-plugin/src/observer.rs?raw';
+import pluginC from '../../../../../../crates/einheit-plugin-abi/examples/c-counter/counter.c?raw';
+import pluginCpp from '../../../../../../crates/einheit-plugin-abi/examples/cpp-counter/counter.cpp?raw';
+import rustOut from '../../plugins/_output/observer.rust.txt?raw';
+import rustMipOut from '../../plugins/_output/observer.rust-mip.txt?raw';
+import cOut from '../../plugins/_output/observer.c.txt?raw';
+import cppOut from '../../plugins/_output/observer.cpp.txt?raw';
+
+einheit reports a solve's progress to **observers**. An observer receives each report and can
+write it in any format, to any destination: a file, a database, or a metrics system. An observer
+cannot change the solve: a solve takes the same path to the same answer with or without one.
+
+This guide writes a log observer and attaches it to a solve from a Rust program, from the `einheit`
+command, and from Python.
+
+## Choose where the observer lives
+
+| You run einheit from | Write the observer as | See |
+| --- | --- | --- |
+| A Rust program | A type in your program. | [Step 1](#step-1-log-from-a-rust-program) |
+| The `einheit` command | A plugin: a library einheit loads at run time. | [Step 2](#step-2-log-from-the-command-line) |
+| Python | A plugin, installed as a Python package. Python code cannot be an observer. | [Step 3](#step-3-log-from-python) |
+
+If a [`tracing`](https://docs.rs/tracing) subscriber already handles your logs, you do not need to
+write an observer. See [Send progress to tracing](#send-progress-to-tracing).
+
+## What an observer receives
+
+An observer implements the events it needs. Every event has a default that does nothing.
+
+| Event | When einheit calls it |
+| --- | --- |
+| `on_solve_start` | An LP solve starts. |
+| `on_progress` | An LP solve refactorized its basis from scratch, or ended a phase. |
+| `on_solve_end` | An LP solve ended. |
+| `on_root` | A MILP search finished its root. |
+| `on_incumbent` | A MILP search found a better integer-feasible point. |
+| `on_nodes` | A MILP search's periodic report, at most every 0.1 seconds. |
+| `on_search_end` | A MILP search ended. |
+
+Reports are never made per pivot, and the node LPs of a MILP search make no progress reports of
+their own. [Observer](/plugins/kinds/observer/#when-einheit-calls-it) lists every field of each
+report.
+
+## Step 1: Log from a Rust program
+
+In a Rust program, an observer is a type that implements `einheit::lp::simplex::Observer`. This
+example writes one line per report to standard output. It solves the knapsack's LP relaxation and
+then the knapsack itself, so the log shows both kinds of report:
+
+<Code code={program} lang="rust" title="crates/einheit/examples/custom_log.rs" />
+
+<Code lang="console" code={`$ cargo run -p einheit --example custom_log
+${programOut}`} />
+
+The parts that matter:
+
+- **The writer sits behind a `Mutex`.** einheit may call an observer from several threads at once,
+  so every event takes `&self`, and the type must be `Send + Sync`.
+- **`Callbacks::new().observe(…)` attaches the observer.** The simplex reads `opts.lp.callbacks`,
+  and the MILP search reads `opts.mip.callbacks`. A `Callbacks` value is cheap to clone, and its
+  clones share the same observer.
+- **Fields the report does not have yet are `None`.** A MILP report's `incumbent` is `None` before
+  the first integer-feasible point, and its `dual_bound` is `None` while the bound is infinite.
+
+To write to a file, give the observer a `File` instead of standard output:
+
+```rust
+let log = Log(Mutex::new(std::fs::File::create("solve.log")?));
+```
+
+For LP progress reports alone, a closure is enough:
+
+```rust
+let callbacks = Callbacks::new().observe(|p: &Progress| {
+    eprintln!("{:>8} pivots  {}  objective {:.6}", p.iters, p.phase, p.objective);
+});
+```
+
+To read the observer's state after the solve, keep an `Arc` to it and attach it with
+`Callbacks::add_observer`. See [Callbacks in a Rust program](/plugins/callbacks/).
+
+## Step 2: Log from the command line
+
+The `einheit` command runs observers from plugins. A plugin observer implements
+`einheit_plugin_sdk::Observer`, which has the same events. The Rust example below is the observer
+`log` of the plugin `einheit-example-plugin`. It writes a line to standard error per LP progress
+report and per better MILP point.
+
+The plugin registers the observer by name:
+
+```rust
+Plugin::new("einheit-example-plugin", env!("CARGO_PKG_VERSION"))
+    .observer("log", |_config| Ok(Log))
+```
+
+Build the plugin, load it with `plugins.path`, and select the observer with `observers.use`:
+
+<Tabs syncKey="plugin-language">
+<TabItem label="Rust">
+<Code code={pluginRust} lang="rust" title="crates/einheit-example-plugin/src/observer.rs" />
+<Code lang="console" code={`$ einheit lp two-rows.mps \\
+    --set plugins.path=target/debug/libeinheit_example_plugin.so \\
+    --set observers.use=einheit-example-plugin.log
+${rustOut}`} />
+<Code lang="console" code={`$ einheit mip knapsack.lp --racers 1 --set mip.preview_notice=false \\
+    --set plugins.path=target/debug/libeinheit_example_plugin.so \\
+    --set observers.use=einheit-example-plugin.log
+${rustMipOut}`} />
+</TabItem>
+<TabItem label="C">
+<Code code={pluginC} lang="c" title="crates/einheit-plugin-abi/examples/c-counter/counter.c" />
+<Code lang="console" code={`$ einheit lp two-rows.mps \\
+    --set plugins.path=build/examples/c-counter/c-counter.so \\
+    --set observers.use=c-counter.count
+${cOut}`} />
+</TabItem>
+<TabItem label="C++">
+<Code code={pluginCpp} lang="cpp" title="crates/einheit-plugin-abi/examples/cpp-counter/counter.cpp" />
+<Code lang="console" code={`$ einheit lp two-rows.mps \\
+    --set plugins.path=build/examples/cpp-counter/cpp-counter.so \\
+    --set observers.use=cpp-counter.count
+${cppOut}`} />
+</TabItem>
+</Tabs>
+
+The C and C++ examples count the progress reports and print the count when the solve ends.
+
+To make the observer the default for every run, put the same settings in a settings file:
+
+```toml
+[plugins]
+path = ["target/release/libeinheit_example_plugin.so"]
+
+[observers]
+use = ["einheit-example-plugin.log"]
+```
+
+To let each run choose where the log goes, declare a string setting such as `path` on the observer
+and set it as `observers.einheit-example-plugin.log.path`. See
+[Plugin settings](/plugins/settings/). [Writing a plugin in Rust](/plugins/writing/) covers the
+crate setup and the build.
+
+## Step 3: Log from Python
+
+From Python, an observer comes from an installed plugin package. Select it by its qualified name:
+
+```python
+import einheit
+
+sol = einheit.solve(lp, observers=["einheit-example-plugin.log"])
+```
+
+`plugin_settings` sets the observer's settings for one call, and `einheit.plugins()` lists the
+observers of every installed plugin. See [Plugins in Python](/plugins/python/) for both, and
+[Loading plugins](/plugins/loading/#install-a-plugin) for installing one.
+
+## Send progress to tracing
+
+einheit has a built-in observer, `tracing`, that re-emits an LP solve's events as
+[`tracing`](https://docs.rs/tracing) events under the target `einheit`. It needs the `tracing`
+Cargo feature. Select it by name:
+
+```rust
+let callbacks = einheit::plugin::Registry::builtin().callbacks(&["tracing"], &[])?;
+```
+
+```console
+$ einheit lp model.mps --set observers.use=tracing
+```
+
+Install a `tracing` subscriber, such as `tracing-subscriber`, to receive the events.
+[Callbacks in a Rust program](/plugins/callbacks/#tracing) lists the events, their levels and
+their fields.
+
+## What einheit guarantees
+
+- An observer cannot change the solve.
+- A MILP search calls its observers on a thread of its own. A slow observer delays the reports, not
+  the search. When observers fall behind, the search may drop a periodic report, but never the
+  root, incumbent or final report.
+- A panic in a Rust observer, or an exception in a C++ observer, is caught, printed to standard
+  error and dropped.
+- A solve without observers makes no reports.
+
+## Related pages
+
+- [Observer](/plugins/kinds/observer/): the reference for the kind.
+- [Controller](/plugins/kinds/controller/): an observer that can also stop a solve.
+- [Callbacks in a Rust program](/plugins/callbacks/).
+- [Output & statistics](/cli/output/): what the `einheit` command prints without an observer.

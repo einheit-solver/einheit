@@ -1,0 +1,85 @@
+---
+title: Domain propagation
+description: Activity-based bound propagation at the root and at every node, which tightens column bounds from the rows without solving an LP. On by default. A preview.
+sidebar:
+  order: 1
+---
+
+import B from '../../../../components/B.astro';
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+:::caution[Preview]
+The MILP solver is a preview. Propagation, its budgets and its options may change in any release.
+:::
+
+For each row, the least and the largest activity over the columns' current bounds imply a bound on
+each column of the row. If `a·x ≤ b` and the other columns contribute at least `L`, then
+`a_j·x_j ≤ b − L`. A column whose bound tightens puts its other rows back in the queue, until nothing
+changes or the work budget is spent. A row whose least activity already exceeds its side proves the
+box empty.
+
+- **Integer bounds are rounded inward**, after a small widening by the feasibility tolerance, a
+  relative allowance of `1e-12` and the integrality tolerance, so round-off never cuts off an integer
+  point.
+- **Continuous bounds are applied as derived**, and only when they tighten the column's domain by at
+  least 5 %. A bound whose rounding allowance exceeds the feasibility tolerance is not applied.
+- No bound larger than `1e9` in magnitude is derived.
+- Activities are summed with compensated summation, and exactly on short integral rows.
+
+**At the root**, every row is propagated before the root LP, with a budget of 10 passes over the
+model's nonzeros. The tightened bounds are the model that the root LP, the cut loop and the tree
+solve.
+
+**At a node**, propagation starts from the rows of the node's branching column, with a budget of one
+pass over the nonzeros. The node's box already carries its ancestors' tightenings, the global
+fixings of [reduced-cost fixing](/milp/search/reduced-cost-fixing/) and the bounds
+[probing](/milp/propagation/probing/) found. A node whose box a row proves empty is pruned without
+solving its LP. The tightenings become the node's own bound changes, so its LP and its children see
+them. Reduced-cost fixings at a node are propagated the same way.
+
+## When it matters
+
+Branching changes one bound; propagation carries the change through the rows. On models with
+logical structure (assignment, precedence, big-M and set rows), one branching decision fixes many
+columns, and some nodes are proven infeasible without an LP. The cost is bounded by the pass budgets
+and is usually small next to a node LP.
+
+## Options
+
+### `propagation` <B k="carry">true</B> · `--propagation on|off`
+
+Propagate at the root and at every node. The pass budgets (10 at the root, 1 at a node) are
+provisional and not options. `stats.prop_root_tightenings`, `stats.prop_tightenings` and
+`stats.prop_prunes` count the tightenings and the nodes pruned.
+
+## Examples
+
+<Tabs>
+  <TabItem label="CLI">
+    ```console
+    $ einheit mip model.mps --propagation off --stats
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use einheit::mps;
+    use einheit::Options;
+
+    let lp = mps::parse_mps(&std::fs::read_to_string("model.mps")?)?;
+    let mut opts = Options::default();
+    opts.mip.propagation = false;
+    let sol = einheit::solve_with(&lp, &opts);
+    ```
+  </TabItem>
+  <TabItem label="Python">
+    The Python bindings run propagation with its default and cannot turn it off.
+  </TabItem>
+</Tabs>
+
+## References
+
+- M. W. P. Savelsbergh, *Preprocessing and probing techniques for mixed integer programming
+  problems*, ORSA Journal on Computing 6 (1994), doi:10.1287/ijoc.6.4.445 — bound tightening from
+  row activities.
+- T. Achterberg, *Constraint Integer Programming*, PhD thesis, TU Berlin (2007),
+  doi:10.14279/depositonce-1634 — domain propagation at every node of the search.

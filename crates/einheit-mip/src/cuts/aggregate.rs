@@ -477,7 +477,8 @@ pub fn separate_aggregated(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use einheit_lp::{LpBuilder, VarType};
+    use einheit_lp::VarType;
+    use einheit_model::LpBuilder;
 
     /// A single-node fixed-charge flow set: two arcs into a node with demand 3, each arc's flow
     /// `x_k ≤ 2·y_k` with `y_k` binary. At `x* = (1.5, 1.5)`, `y* = (0.75, 0.75)` no single row

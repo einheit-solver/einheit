@@ -165,11 +165,13 @@ code-hygiene: rust-formatting rust-linting rust-testing gated-features rust-depe
 #   just docs-install   install the site's npm dependencies (once per clone)
 #   just docs-api-json  emit rustdoc JSON for the engine crates
 #   just docs-cli-reference  generate the CLI option reference page from the binary's option table
+#   just docs-check-mip-options  check the MILP options page's defaults against the MIP option table
 #   just docs-dev       start the dev server with hot reload   → http://localhost:4321/
 #   just docs           build the full site into docs/dist/
 #   just docs-preview   serve the built site                    → http://localhost:4321/
 #   just docs-check     type-check the site (astro check)
 #   just docs-examples  run the Modeling examples and check their published output
+#   just docs-plugin-examples  run the plugin examples and check their published output
 
 # Install the docs site's npm dependencies. Run once per clone (and after a package.json change).
 docs-install:
@@ -187,7 +189,7 @@ docs-api-json:
     toolchain=$(cat {{justfile_directory()}}/docs/rustdoc-toolchain)
     out={{justfile_directory()}}/target/rustdoc-json
     mkdir -p "$out"
-    for crate in einheit-lp einheit-plugin; do
+    for crate in einheit-lp einheit-model einheit-plugin einheit-mip; do
         cargo "+$toolchain" rustdoc -p "$crate" --lib -- \
             -Z unstable-options --output-format json
     done
@@ -196,17 +198,25 @@ docs-api-json:
     # means an ordinary lint deletes the docs site's input, and the site then fails at startup with
     # an ENOENT that reads like a docs error. The site reads it from `target/rustdoc-json/`.
     mv {{justfile_directory()}}/target/doc/einheit_lp.json \
-       {{justfile_directory()}}/target/doc/einheit_plugin.json "$out/"
+       {{justfile_directory()}}/target/doc/einheit_model.json \
+       {{justfile_directory()}}/target/doc/einheit_plugin.json \
+       {{justfile_directory()}}/target/doc/einheit_mip.json "$out/"
 
-# Generate the CLI option reference page from the option table `einheit` parses with, so the
-# published page lists exactly the options the binary accepts. Build output like the rustdoc JSON:
-# gitignored, regenerated on every docs build.
+# Generate the CLI option reference page from the option tables `einheit lp` and `einheit mip`
+# parse with, so the published page lists exactly the options the binary accepts. Build output
+# like the rustdoc JSON: gitignored, regenerated on every docs build.
 docs-cli-reference:
     cargo run -q -p einheit --example cli_reference > {{justfile_directory()}}/docs/src/content/docs/cli/reference.md
 
+# Check the hand-written MILP options page (milp/options.mdx) against the `einheit mip` option
+# table: every field an option sets has a row, and the row shows `MipOptions::default()`'s value.
+# The page is curated prose, so it is checked rather than generated.
+docs-check-mip-options:
+    cargo run -q -p einheit --example cli_reference -- --check-options {{justfile_directory()}}/docs/src/content/docs/milp/options.mdx
+
 # Run every Modeling-section example in both languages and check the output the site publishes.
 #
-# WHY THIS EXISTS. The pages under docs/src/content/docs/modeling/ do not contain code -- they
+# WHY THIS EXISTS. The pages under docs/src/content/docs/guides/modeling/ do not contain code -- they
 # render the example FILES verbatim (`?raw` imports of crates/einheit-py/examples/ and
 # crates/einheit-good-lp/examples/) next to a transcript of what those files printed. That keeps
 # the snippet and the file from drifting, but nothing stops the OUTPUT going stale when a default
@@ -218,11 +228,11 @@ docs-cli-reference:
 # not evidence about this tree. Needs a Rust toolchain and uv.
 #
 # Run the Modeling examples in both languages and check their published output.
-docs-examples:
+docs-examples: docs-plugin-examples
     #!/usr/bin/env bash
     set -euo pipefail
     root="{{justfile_directory()}}"
-    out="$root/docs/src/content/docs/modeling/_output"
+    out="$root/docs/src/content/docs/guides/modeling/_output"
     tmp="$(mktemp -d)"
     trap 'rm -rf "$tmp"' EXIT
 
@@ -252,6 +262,150 @@ docs-examples:
 
     echo "modeling examples: 8 runs, output matches the published transcripts"
 
+    # The MILP pages: the command line on the knapsack model (the preview notice included, so
+    # stderr is captured too), and the Rust example. The knapsack's optimum is unique, so the
+    # command line prints the same point whatever the racers do; the Rust example runs one racer,
+    # so the node count it prints is the same on every run.
+    cd "$root"
+    docs="$root/docs/src/content/docs"
+    knapsack="$root/crates/einheit/examples/knapsack.lp"
+    cargo run -q -p einheit -- "$knapsack" > "$tmp/knapsack.cli.txt" 2>&1
+    cargo run -q -p einheit -- "$knapsack" --solution \
+        --set mip.preview_notice=false > "$tmp/knapsack.cli-solution.txt"
+    cargo run -q -p einheit --example mip_knapsack > "$tmp/mip-knapsack.rust.txt"
+    # The custom-logs guide's observer: one racer, so its log is the same on every run.
+    cargo run -q -p einheit --example custom_log > "$tmp/custom-log.rust.txt"
+    # The limits guide: the example, and the command line with a node limit. One racer, so each
+    # search stops at the same node every time.
+    cargo run -q -p einheit --example mip_limits > "$tmp/mip-limits.rust.txt"
+    cargo run -q -p einheit -- mip "$knapsack" --racers 1 --node-limit 3 \
+        --set mip.preview_notice=false --stats \
+        | grep -E '^(status|objective|stats\.(dual_bound|gap|nodes))=' > "$tmp/mip-limits.cli.txt"
+    # The stop-a-solve guide's controller.
+    cargo run -q -p einheit --example stop_solve > "$tmp/stop-solve.rust.txt"
+    cd "$root/crates/einheit-py"
+    uv run python examples/mip_knapsack.py > "$tmp/mip-knapsack.python.txt"
+    uv run python examples/mip_knapsack_pulp.py > "$tmp/mip-knapsack.pulp.txt"
+    uv run python examples/mip_knapsack_pyomo.py > "$tmp/mip-knapsack.pyomo.txt"
+    # The MILP Python page says the two modelling layers print the same thing.
+    diff -u "$tmp/mip-knapsack.pulp.txt" "$tmp/mip-knapsack.pyomo.txt"
+    cp "$tmp/mip-knapsack.pulp.txt" "$tmp/mip-knapsack.layers.txt"
+    # Each transcript sits beside the page that renders it: the command line's under cli/, the
+    # Rust example's under library/, the Python examples' under python/.
+    for t in cli/knapsack.cli cli/knapsack.cli-solution library/mip-knapsack.rust \
+        python/mip-knapsack.python python/mip-knapsack.layers; do
+        diff -u "$docs/${t%%/*}/_output/${t#*/}.txt" "$tmp/${t#*/}.txt"
+    done
+    for t in monitoring/custom-log.rust monitoring/stop-solve.rust solving/mip-limits.rust \
+        solving/mip-limits.cli; do
+        diff -u "$docs/guides/${t%%/*}/_output/${t#*/}.txt" "$tmp/${t#*/}.txt"
+    done
+    echo "milp examples: 10 runs, output matches the published transcripts"
+
+    # The einheit.form guide: the Python example, then `einheit form solve` on the model file and
+    # the data file it writes. The knapsack's optimum is unique, so both print the same point.
+    cd "$root/crates/einheit-py"
+    uv run python -W ignore::UserWarning examples/form_knapsack.py "$tmp" \
+        > "$tmp/form-knapsack.python.txt"
+    cd "$root"
+    cargo run -q -p einheit -- form solve "$tmp/pack.efm" "$tmp/pack.efd" \
+        > "$tmp/form-knapsack.cli.txt"
+    for t in form-knapsack.python form-knapsack.cli; do
+        diff -u "$docs/guides/modeling/_output/$t.txt" "$tmp/$t.txt"
+    done
+    echo "einheit.form examples: 2 runs, output matches the published transcripts"
+
+# The pages under docs/src/content/docs/plugins/ render the example FILES and, beside each, the transcript of a run; this is what keeps
+# the transcript the output of the code next to it. The Rust plugins build with cargo; the C and
+# C++ plugins build with the SDK's CMake project into target/plugin-examples. Needs a Rust
+# toolchain, CMake 3.25 or newer, a C11 and a C++20 compiler.
+#
+# Every MILP run uses one racer, so the search takes one path and prints the same lines each time.
+#
+# Run every plugin example and check the output the Plugins pages publish (`write`: rewrite it).
+docs-plugin-examples mode="check":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    root="{{justfile_directory()}}"
+    out="$root/docs/src/content/docs/plugins/_output"
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"' EXIT
+    case "$(uname -s)" in Darwin) so=dylib ;; *) so=so ;; esac
+
+    cd "$root"
+    cargo build -q -p einheit -p einheit-example-plugin
+    cargo build -q --manifest-path crates/einheit-mip/tests/tsp-plugin/Cargo.toml \
+        --target-dir target/tsp-plugin
+    cmake -S crates/einheit-plugin-abi -B target/plugin-examples -DCMAKE_BUILD_TYPE=Debug >/dev/null
+    cmake --build target/plugin-examples >/dev/null
+
+    einheit="$root/target/debug/einheit"
+    models="$root/crates/einheit-plugin-abi/examples/models"
+    knapsack="$root/crates/einheit/examples/knapsack.lp"
+    tsp6="$root/crates/einheit-mip/tests/tsp-plugin/tsp6.lp"
+    rust="plugins.path=$root/target/debug/libeinheit_example_plugin.$so"
+    tsp="plugins.path=$root/target/tsp-plugin/debug/libeinheit_tsp_plugin.$so"
+    ex="$root/target/plugin-examples/examples"
+    c_counter="plugins.path=$ex/c-counter/c-counter.$so"
+    cpp_counter="plugins.path=$ex/cpp-counter/cpp-counter.$so"
+    c_box="plugins.path=$ex/c-box/c-box.$so"
+    cpp_box="plugins.path=$ex/cpp-box/cpp-box.$so"
+    c_mip="plugins.path=$ex/c-mip/c-mip.$so"
+    mip=(--racers 1 --set mip.preview_notice=false)
+    # The lines of `--stats` a page discusses; the rest are the solver's diagnostics.
+    lp_stats='^(Model status|Objective value|stats\.(composition|iters)=)'
+    cut_stats='^(status|objective|plugins\.|stats\.(nodes|root_lp_bound|root_cut_bound|root_cuts_plugin)=)'
+    run() { local name="$1"; shift; "$@" > "$tmp/$name.txt" 2>&1; }
+
+    # The four LP kinds: the backend and the pricer on the two-row model and the box, the
+    # observers and controllers on the two-row model.
+    x=einheit-example-plugin
+    run lp-backend.rust "$einheit" lp "$models/two-rows.mps" --solution --set "$rust" --set lp.use=$x.dantzig
+    run lp-backend.c "$einheit" lp "$models/box.mps" --solution --set "$c_box" --set lp.use=c-box.box --set lp.c-box.box.tie=upper
+    run lp-backend.cpp "$einheit" lp "$models/box.mps" --solution --set "$cpp_box" --set lp.use=cpp-box.box --set lp.cpp-box.box.tie=upper
+    run dual-pricer.rust sh -c "'$einheit' lp '$models/two-rows.mps' --stats --set '$rust' --set lp.simplex.method.dual.pricing.use=$x.steepest-edge | grep -E '$lp_stats'"
+    run dual-pricer.c sh -c "'$einheit' lp '$models/two-rows.mps' --stats --set '$c_box' --set lp.simplex.method.dual.pricing.use=c-box.largest | grep -E '$lp_stats'"
+    run dual-pricer.cpp sh -c "'$einheit' lp '$models/two-rows.mps' --stats --set '$cpp_box' --set lp.simplex.method.dual.pricing.use=cpp-box.largest | grep -E '$lp_stats'"
+    run observer.rust "$einheit" lp "$models/two-rows.mps" --set "$rust" --set observers.use=$x.log
+    run observer.rust-mip "$einheit" mip "$knapsack" "${mip[@]}" --set "$rust" --set observers.use=$x.log
+    run observer.c "$einheit" lp "$models/two-rows.mps" --set "$c_counter" --set observers.use=c-counter.count
+    run observer.cpp "$einheit" lp "$models/two-rows.mps" --set "$cpp_counter" --set observers.use=cpp-counter.count
+    run controller.rust "$einheit" lp "$models/two-rows.mps" --set "$rust" --set controllers.use=$x.pivot-budget --set controllers.$x.pivot-budget.max_pivots=1
+    run controller.c "$einheit" lp "$models/two-rows.mps" --set "$c_counter" --set controllers.use=c-counter.stop --set controllers.c-counter.stop.after=1
+    run controller.cpp "$einheit" lp "$models/two-rows.mps" --set "$cpp_counter" --set controllers.use=cpp-counter.stop --set controllers.cpp-counter.stop.after=1
+
+    # The four MILP kinds: the knapsack, and the six-city TSP for the lazy-constraint check.
+    run brancher.rust "$einheit" mip "$knapsack" "${mip[@]}" --set "$rust" --set mip.branching.use=$x.max-cost --set mip.branching.$x.max-cost.log=true
+    run brancher.c "$einheit" mip "$knapsack" "${mip[@]}" --set "$c_mip" --set mip.branching.use=c-mip.max-cost --set mip.branching.c-mip.max-cost.log=true
+    run heuristic.rust "$einheit" mip "$knapsack" "${mip[@]}" --set "$rust" --set mip.heuristics.use=$x.round-down
+    run heuristic.c "$einheit" mip "$knapsack" "${mip[@]}" --set "$c_mip" --set mip.heuristics.use=c-mip.round-down
+    run separator.none sh -c "'$einheit' mip '$knapsack' --racers 1 --set mip.preview_notice=false --stats --set mip.cuts.separators.use= | grep -E '$cut_stats'"
+    run separator.rust sh -c "'$einheit' mip '$knapsack' --racers 1 --set mip.preview_notice=false --stats --set '$rust' --set mip.cuts.separators.use=$x.cover | grep -E '$cut_stats'"
+    run separator.c sh -c "'$einheit' mip '$knapsack' --racers 1 --set mip.preview_notice=false --stats --set '$c_mip' --set mip.cuts.separators.use=c-mip.cover | grep -E '$cut_stats'"
+    run lazy.none "$einheit" mip "$tsp6" "${mip[@]}"
+    run lazy.rust "$einheit" mip "$tsp6" "${mip[@]}" --set "$tsp" --set mip.lazy.use=tsp.subtours
+    run lazy.c "$einheit" mip "$tsp6" "${mip[@]}" --set "$c_mip" --set mip.lazy.use=c-mip.subtours
+
+    # The brancher prints no plugin name, so the Rust and the C brancher, which make the same
+    # decisions, print the same lines.
+    diff -u "$tmp/brancher.rust.txt" "$tmp/brancher.c.txt"
+
+    n=$(ls "$tmp" | wc -l | tr -d ' ')
+    if [ "{{mode}}" = write ]; then
+        mkdir -p "$out"
+        cp "$tmp"/*.txt "$out/"
+        echo "plugin examples: $n transcripts written to $out"
+        exit 0
+    fi
+    for t in "$tmp"/*.txt; do
+        diff -u "$out/$(basename "$t")" "$t"
+    done
+    # A transcript no run produces is a page showing output nothing checks.
+    for t in "$out"/*.txt; do
+        [ -e "$tmp/$(basename "$t")" ] || { echo "$t: no run produces it"; exit 1; }
+    done
+    echo "plugin examples: $n runs, output matches the published transcripts"
+
 # Build the full published site into docs/dist/.
 docs: docs-api-json docs-cli-reference
     pnpm --dir docs run build
@@ -269,7 +423,7 @@ docs-preview:
     pnpm --dir docs run preview
 
 # Type-check the docs site (astro check): frontmatter schema, component props, broken slugs.
-docs-check: docs-api-json docs-cli-reference
+docs-check: docs-api-json docs-cli-reference docs-check-mip-options
     node --experimental-strip-types docs/plugins/starlight-rustdoc/check.ts
     pnpm --dir docs run check
 

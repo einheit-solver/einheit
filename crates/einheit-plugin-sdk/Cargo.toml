@@ -1,0 +1,19 @@
+[package]
+name = "einheit-plugin-sdk"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+description = "einheit-plugin-sdk — write Einheit plugins in Rust: safe traits over the plugin C ABI."
+readme = "README.md"
+keywords = ["linear-programming", "solver", "plugin", "ffi"]
+categories = ["mathematics", "science"]
+
+[dependencies]
+einheit-plugin-abi.workspace = true
+# Collects the plugins of the plugin crates a program links, for `linked` and the library entry.
+inventory = "0.3"
+
+[lints]
+workspace = true

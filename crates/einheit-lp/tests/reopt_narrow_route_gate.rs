@@ -22,9 +22,8 @@
 mod common;
 
 use common::{FeasBand, assert_same_optimum};
-use einheit_lp::{
-    Driver, Lp, LpBuilder, Options, Sense, Solution, Status, WarmStart, reoptimize, solve,
-};
+use einheit_lp::{Driver, Lp, Options, Sense, Solution, Status, WarmStart, reoptimize, solve};
+use einheit_model::LpBuilder;
 
 /// Dual carry + the fixed-interval recompute probe (fire on every pivot) — both arms share it, so
 /// the only difference between them is the routing bar under test.

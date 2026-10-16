@@ -10,10 +10,10 @@
 mod common;
 
 use common::{OPT_TOL, assert_close, assert_feasible_and_consistent, row_activities};
-use einheit_lp::model::{Lp, Sense};
 use einheit_lp::scaling::{GeometricMean, Scaler};
 use einheit_lp::simplex::{Options, solve_with_scaler};
 use einheit_lp::solution::Status;
+use einheit_model::{Lp, Sense};
 
 const INF: f64 = f64::INFINITY;
 

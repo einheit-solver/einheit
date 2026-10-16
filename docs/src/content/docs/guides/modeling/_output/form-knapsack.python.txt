@@ -1,0 +1,4 @@
+data does not bind (demand mode) — missing weight: [tent], [stove]; missing capacity: []; missing value: [tent], [stove]
+Problem(solver='einheit.mip', picks=0)
+optimal 22.0
+packed: ['take[book]', 'take[camera]', 'take[food]', 'take[stove]']

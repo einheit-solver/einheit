@@ -18,12 +18,12 @@
 
 use std::path::PathBuf;
 
-use einheit_lp::mps::parse_mps;
 use einheit_lp::solution::BasisStatus;
 use einheit_lp::{
     Driver, LpReopt, Options, PresolveMode, Status, StopReason, WarmStart, reoptimize,
 };
 use einheit_mip::{solve_node, solve_node_on};
+use einheit_model::mps::parse_mps;
 
 /// The node's bound changes, root first: `(column, lower, upper)`.
 const TRAIL: &[(usize, f64, f64)] = &[
@@ -171,7 +171,7 @@ fn the_noswot_node_concludes_warm_and_is_not_retried() {
 #[test]
 fn a_budget_stop_is_not_retried() {
     // A cap is the caller's budget: `solve_node` returns it as it stands.
-    let mut b = einheit_lp::LpBuilder::new();
+    let mut b = einheit_model::LpBuilder::new();
     let x = b.add_var("x", -1.0, 0.0, 4.0);
     let y = b.add_var("y", -1.0, 0.0, 4.0);
     b.add_constraint("r", &[(x, 2.0), (y, 3.0)], f64::NEG_INFINITY, 7.5);

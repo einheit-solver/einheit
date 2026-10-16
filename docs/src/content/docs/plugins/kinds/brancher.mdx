@@ -1,0 +1,113 @@
+---
+title: Brancher
+description: A brancher chooses the column the MILP search branches on at a node. What einheit passes it, what it may return, what einheit does with any answer, and an example in Rust and C. A preview.
+sidebar:
+  order: 5
+  badge:
+    text: preview
+    variant: caution
+---
+
+import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
+import rust from '../../../../../../crates/einheit-example-plugin/src/brancher.rs?raw';
+import c from '../../../../../../crates/einheit-plugin-abi/examples/c-mip/brancher.c?raw';
+import knapsack from '../../../../../../crates/einheit/examples/knapsack.lp?raw';
+import rustOut from '../_output/brancher.rust.txt?raw';
+import cOut from '../_output/brancher.c.txt?raw';
+
+:::caution[Preview]
+The MIP plugin kinds are part of the MILP preview. Their Rust traits, C tables and settings may
+change in any release, and a plugin built for one preview release may be refused by the next.
+:::
+
+A brancher chooses the column the [MILP search](/milp/) branches on at a node. It replaces the
+branching rule: a run selects one brancher. The ABI kind name is `mip-brancher`.
+
+## When einheit calls it
+
+- **`branch`** once per node whose LP point is fractional.
+- **`observe`**, optional, after each child LP solves: its parent branched a column in a
+  direction, down or up, across a rounding distance, and the LP bound rose by a gain of zero or
+  more in the minimization sense. This is the information a pseudocost rule learns from.
+- **`fork`**, optional, when a racer starts: it returns a state for the new racer, starting from
+  this one's. Without `fork`, each racer's state is created from the settings.
+
+Each racer has its own brancher state and calls it from that racer's thread only. A brancher
+therefore takes `&mut self` in Rust and needs no lock.
+
+## What it receives
+
+- **The context**, as every MIP call does: the model the search runs on, the racer, the nodes
+  solved so far, the best point and its objective when there is one, the seconds left, and
+  `offer_point`. See [MIP plugins](/plugins/mip/#what-every-call-receives).
+- **The node**: its depth (the root is 0), its LP point and objective, its bound changes from the
+  model's bounds, root first (a later entry for the same column wins), and the integrality
+  tolerance.
+
+## What it may return
+
+- **Default**: einheit branches on the most fractional integer column.
+- **Branch on `col` at `value`**: einheit creates the children `x[col] <= floor(value)` and
+  `x[col] >= ceil(value)`.
+
+In C, einheit sets the `EhBranch` to `EH_BRANCH_DEFAULT` before the call; set `kind` to
+`EH_BRANCH_ON`, `col` and `value` to branch on a column.
+
+## What einheit guarantees
+
+- einheit takes a decision only when `col` is an integer column and `value` is fractional and
+  strictly inside the column's bounds at the node. Otherwise it branches as for the default.
+- An error is reported, and the node branches as for the default.
+- A brancher changes the search's path and its time, never what the search can prove: every
+  child is solved and bounded the same way.
+
+## Select it
+
+| Where | How |
+| --- | --- |
+| Command line | `--set mip.branching.use=<plugin>.<item>` |
+| Settings file | `[mip.branching]` `use = "<plugin>.<item>"` |
+| Python | `einheit.solve(lp, brancher="<plugin>.<item>")` |
+| Rust | `einheit::mip::plugin::brancher(&registry, "<plugin>.<item>")`, set as `mip::Options::brancher` |
+
+The built-in rules are `reliability`, the default, `pseudocost` and `most-fractional`. The item's
+own settings sit under `mip.branching.<plugin>.<item>.<key>`. With only branchers and heuristics
+selected, presolve stays on, and the brancher sees the presolved model; see
+[MIP plugins](/plugins/mip/#the-model-a-plugin-sees).
+
+## Example
+
+The example `max-cost` branches on the fractional column with the largest objective coefficient.
+Its setting `log` prints each decision. The Rust and C examples make the same decisions, so their
+runs print the same lines. Both solve this knapsack with one racer, so the search takes one path:
+
+<Code code={knapsack} lang="text" title="knapsack.lp" />
+
+Columns are numbered from 0 in the order the model declares them, so column 4 is `camera`, the item worth 15. Presolve leaves this model's columns in place, and a run with `--presolve off` prints the same lines.
+
+There is no C++ example: `einheit/plugin.hpp` covers the four LP kinds only. A C++ plugin can
+implement a MIP kind against the C header `einheit_mip_plugin.h`.
+
+<Tabs syncKey="plugin-language">
+<TabItem label="Rust">
+<Code code={rust} lang="rust" title="crates/einheit-example-plugin/src/brancher.rs" />
+<Code lang="console" code={`$ einheit mip knapsack.lp --racers 1 --set mip.preview_notice=false \\
+    --set plugins.path=target/debug/libeinheit_example_plugin.so \\
+    --set mip.branching.use=einheit-example-plugin.max-cost \\
+    --set mip.branching.einheit-example-plugin.max-cost.log=true
+${rustOut}`} />
+</TabItem>
+<TabItem label="C">
+<Code code={c} lang="c" title="crates/einheit-plugin-abi/examples/c-mip/brancher.c" />
+<Code lang="console" code={`$ einheit mip knapsack.lp --racers 1 --set mip.preview_notice=false \\
+    --set plugins.path=build/examples/c-mip/c-mip.so \\
+    --set mip.branching.use=c-mip.max-cost --set mip.branching.c-mip.max-cost.log=true
+${cOut}`} />
+</TabItem>
+</Tabs>
+
+The descriptor that lists the C plugin's four items is in
+[`c-mip/plugin.c`](https://github.com/einheit-solver/einheit/tree/main/crates/einheit-plugin-abi/examples/c-mip/plugin.c);
+the Rust plugin's is in
+[`src/lib.rs`](https://github.com/einheit-solver/einheit/tree/main/crates/einheit-example-plugin/src/lib.rs).
+See [Examples](/plugins/examples/) for both.

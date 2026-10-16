@@ -1,0 +1,127 @@
+---
+title: Presolve
+description: Presolve's MIP mode — the reductions that keep every integer solution, how a reduced model's points are checked, and the steps that run before the search. A preview.
+sidebar:
+  order: 1
+---
+
+import B from '../../../../components/B.astro';
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+:::caution[Preview]
+The MILP solver is a preview. The reductions, their defaults and their options may change in any
+release.
+:::
+
+Three steps run before the root LP, in this order: the [parity check](/milp/presolve/parity/),
+presolve, and, when it is on, [symmetry handling](/milp/presolve/symmetry/). Each can only shrink the
+set of points the search has to look at; none removes the best integer point.
+
+The search runs on the model reduced by einheit-lp's [presolve](/lp/presolve/) in its **MIP mode**:
+the shipped LP rule set, changed so that every integer solution of the original model survives,
+plus rules that only apply to integer columns. A model with no integer column is reduced exactly as
+in LP mode.
+
+What the MIP mode changes:
+
+- **Integer bounds are rounded inward.** An integer column's bounds become
+  `[ceil(lo − int_tol), floor(hi + int_tol)]`, on the input and on every bound presolve derives. A
+  box with no integer in it proves the model infeasible.
+- **Derived integer bounds are widened before rounding**, by the feasibility tolerance and a
+  relative allowance of `1e-12`, so a bound that floating-point arithmetic puts just past an integer
+  is not rounded the wrong way.
+- **Substitution keeps integrality.** An integer column is substituted out of an equation only when
+  every other column of the row is integer and every coefficient and the right-hand side are
+  integral multiples of its own.
+- **Duplicate columns merge only when the merged column splits back into integer parts.**
+- **Integer columns are never treated as free slacks or as implied-free singletons.**
+- **Duality reductions read only the continuous columns**, so a dual argument never fixes an integer
+  column on the strength of its LP relaxation.
+
+Rules that run only on a model with integer columns:
+
+| Rule | What it does |
+| --- | --- |
+| Lock pin | Turns an inequality into an equation when it is a continuous column's only lock in the direction its cost does not oppose. |
+| Simple probing | On an equation in which one binary splits the activity range in half, substitutes every other column onto that binary. |
+| Equation singletons | Substitutes out a column whose only row is an equation. An integer column qualifies only when the row implies its integrality. |
+| Non-zero cancellation | Subtracts a multiple of an equation from a row that contains its columns with proportional coefficients, removing those nonzeros. |
+| Row dominance | Drops a `≤` row that another row over a superset of its columns implies. |
+| Dominated integer twins | Of two integer columns with the same coefficient in every row, fixes the costlier one at its lower bound when the cheaper one cannot sit at its upper bound while the costlier one is above its lower bound. |
+
+**Every point is checked on the original model.** A point found on the reduced model, by a
+heuristic, the tree or a plugin, is mapped back through the reductions and checked on the original
+model before it is reported. A point that fails the check is rejected and counted, and the node it
+came from is left unresolved, so no proof is claimed past it. If the search then ends without a
+proof, it runs again on the original model, without presolve, on the node and time budget left,
+and reports that no presolve was applied.
+
+Presolve is skipped on a model with indicator constraints and on any search with a plugin separator
+or lazy-constraint check, which see the model as given.
+
+## When it matters
+
+A smaller model makes every node LP cheaper, and the integer-specific rules tighten the formulation
+itself: bounds rounded to integers, rows the others imply removed, equations substituted. On models
+written for readability, with many fixed or implied columns, presolve can remove a large share of
+the model. Turn it off to search the model exactly as written, for example to compare a node count
+with another solver's.
+
+## Options
+
+### `presolve` <B k="carry">true</B> · `--presolve on|off|default`
+
+Search on the reduced model. `default` is the shipped value. `stats.presolve_rows` and
+`stats.presolve_cols` report the size before and after, as `before>after`.
+
+### `presolve_dominated_pairs` <B k="off">false</B> · `--presolve-pairs on|off`
+
+Also run the pairwise dominated-column rule: a column that another column dominates is fixed where
+the dominating column's bound in the moving direction is infinite or implied by one row. It is read
+only with presolve on. It is off because its measured effect was within noise across the test set,
+with large gains and large losses on individual models. <B k="path">path change</B>.
+
+## Examples
+
+<Tabs>
+  <TabItem label="CLI">
+    ```console
+    # The model as given.
+    $ einheit mip model.mps --presolve off --stats
+
+    # With the pairwise dominated-column rule.
+    $ einheit mip model.mps --presolve-pairs on
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use einheit::mps;
+    use einheit::Options;
+
+    let lp = mps::parse_mps(&std::fs::read_to_string("model.mps")?)?;
+    let mut opts = Options::default();
+    opts.mip.presolve = false;
+    let sol = einheit::solve_with(&lp, &opts);
+    ```
+  </TabItem>
+  <TabItem label="Python">
+    ```python
+    import einheit
+
+    lp = einheit.parse_mps(open("model.mps").read())
+    sol = einheit.solve(lp, presolve=False)
+    ```
+
+    `presolve_dominated_pairs` is not available from Python.
+  </TabItem>
+</Tabs>
+
+## References
+
+- T. Achterberg, R. E. Bixby, Z. Gu, E. Rothberg, D. Weninger, *Presolve reductions in mixed
+  integer programming*, INFORMS Journal on Computing 32 (2020), doi:10.1287/ijoc.2018.0857 — the
+  integer-preserving reductions, dominated columns, non-zero cancellation and the lock arguments
+  implemented here.
+- M. W. P. Savelsbergh, *Preprocessing and probing techniques for mixed integer programming
+  problems*, ORSA Journal on Computing 6 (1994), doi:10.1287/ijoc.6.4.445 — bound tightening and
+  coefficient-level preprocessing for integer programs.

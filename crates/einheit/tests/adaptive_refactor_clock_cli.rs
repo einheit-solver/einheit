@@ -3,12 +3,12 @@
 //! the optimum in-process; this test proves the flags reach the **binary** and the routed α
 //! surfaces on `stats.adaptive.refactor_clock`:
 //!
-//!   * `adaptive.refactor_clock --stats` → the key is present (the α itself, or `0` for
+//!   * `lp.simplex.adaptive.refactor_clock --stats` → the key is present (the α itself, or `0` for
 //!     disarmed — which α is the fitted tree's business, not this test's);
 //!   * default (no flag) → absent (the router is default-off, so plain einheit is unchanged);
-//!   * `--set adaptive.refactor_clock=true --set adaptive.refactor_clock=false` → absent (last flag wins, and the
+//!   * `--set lp.simplex.adaptive.refactor_clock=true --set lp.simplex.adaptive.refactor_clock=false` → absent (last flag wins, and the
 //!     off-switch really switches off);
-//!   * `--set adaptive.refactor_clock=true --set factorization.refactor_clock=1.5` → absent — an explicit pin on the routed
+//!   * `--set lp.simplex.adaptive.refactor_clock=true --set lp.simplex.factorization.refactor_clock=1.5` → absent — an explicit pin on the routed
 //!     knob itself always wins over the router (the precedence contract in the CLI docs).
 
 use std::path::PathBuf;
@@ -45,7 +45,7 @@ const KEY: &str = "stats.adaptive.refactor_clock=";
 
 #[test]
 fn the_flag_surfaces_the_routed_alpha_on_stats() {
-    let stdout = run_lp(&["--set", "adaptive.refactor_clock=true"]);
+    let stdout = run_lp(&["--set", "lp.simplex.adaptive.refactor_clock=true"]);
     let line = stdout
         .lines()
         .find(|l| l.starts_with(KEY))
@@ -73,25 +73,30 @@ fn the_router_is_off_by_default() {
 fn the_off_switch_switches_it_off() {
     let stdout = run_lp(&[
         "--set",
-        "adaptive.refactor_clock=true",
+        "lp.simplex.adaptive.refactor_clock=true",
         "--set",
-        "adaptive.refactor_clock=false",
+        "lp.simplex.adaptive.refactor_clock=false",
     ]);
     assert!(!stdout.contains(KEY), "--no- must win as the later flag");
 }
 
 #[test]
 fn an_explicit_knob_pin_outranks_the_router() {
-    // A user who pinned `factorization.refactor_clock` pinned the knob: the router stands down entirely
+    // A user who pinned `lp.simplex.factorization.refactor_clock` pinned the knob: the router stands down entirely
     // rather than fighting the pin, and records nothing.
     for pin in [
-        ["--set", "factorization.refactor_clock=1.5"],
-        ["--set", "factorization.refactor_clock=off"],
+        ["--set", "lp.simplex.factorization.refactor_clock=1.5"],
+        ["--set", "lp.simplex.factorization.refactor_clock=off"],
     ] {
-        let stdout = run_lp(&["--set", "adaptive.refactor_clock=true", pin[0], pin[1]]);
+        let stdout = run_lp(&[
+            "--set",
+            "lp.simplex.adaptive.refactor_clock=true",
+            pin[0],
+            pin[1],
+        ]);
         assert!(
             !stdout.contains(KEY),
-            "{pin:?} must outrank --set adaptive.refactor_clock=true, got:\n{stdout}"
+            "{pin:?} must outrank --set lp.simplex.adaptive.refactor_clock=true, got:\n{stdout}"
         );
     }
 }

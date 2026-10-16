@@ -30,7 +30,7 @@ const K_BFRT_G1_ABSORB_MARGIN: f64 = 1e-8;
 const K_BFRT_FRAC_DECAY: f64 = 0.8;
 use crate::unchecked::IndexUnchecked;
 
-/// The tie width from which the crossing cap applies (`dual_simplex.ratio_test.crossing_cap`): the number of
+/// The tie width from which the crossing cap applies (`lp.simplex.method.dual.ratio_test.crossing_cap`): the number of
 /// breakpoints inside the carry's tie band at the smallest ratio. Sixteen is a mechanism
 /// constant — the tied-candidate storm is ~100-way, a generic degenerate vertex two- or
 /// four-way — chosen before any suite cell was read and not tuned on one.
@@ -41,17 +41,7 @@ pub(super) const CROSSING_CAP_TIE_WIDTH: usize = 16;
 /// `small_pivot_bar`.
 pub(crate) const SMALL_PIVOT_SCAN_BAR: f64 = 1e-2;
 
-impl<
-    'a,
-    B: Basis,
-    P: Pricing,
-    R: RatioTest,
-    O: SolveOrchestrator,
-    DP: DualPricer,
-    DR: DualRatioTest,
-    H: DualPhase1,
-> Solver<'a, B, P, R, O, DP, DR, H>
-{
+impl<'a> Solver<'a> {
     /// **— the dual ratio test's pivot tolerance** (HiGHS its candidate-admission step's
     /// `Ta`): a candidate's `|α_pj|` must exceed it to bound the step. Escalates with the number
     /// of updates since the last refactorize — `1e-9` under 10, `3e-8` under 20, `1e-6` beyond —
@@ -258,6 +248,7 @@ impl<
         // The crossing cap is a BFRT-collect form (it needs the breakpoint list to read the tie's
         // width); the standard test runs the carry's full-tolerance windows whatever the flag.
         let crossing_cap = false;
+        let screens_fixed = self.dual.caps.screens_fixed;
         let mut clamps = 0u64;
         // when the sparse scatter filled `alpha`, its live support is exactly
         // `alpha_touched` — off-support entries are exactly `0.0` (the invariant the
@@ -290,7 +281,7 @@ impl<
                     bland,
                     j,
                     alpha.iget(j),
-                    DR::SCREENS_FIXED,
+                    screens_fixed,
                     crossing_cap,
                     &mut clamps,
                     &mut best,
@@ -311,7 +302,7 @@ impl<
                     bland,
                     j,
                     a,
-                    DR::SCREENS_FIXED,
+                    screens_fixed,
                     crossing_cap,
                     &mut clamps,
                     &mut best,
@@ -490,6 +481,8 @@ impl<
         // tracked here so the pre-walk band check below needs no sort. Same bits as the sorted
         // head (ratios are `.abs()`-nonnegative, so `<` and `total_cmp` agree).
         let mut t_min = f64::INFINITY;
+        // fixed for the solve; read once here rather than through `self` per candidate.
+        let screens_fixed = self.dual.caps.screens_fixed;
         let mut collect = |j: usize, a: f64| {
             let VarStatus::Nonbasic(at) = self.core.status.iget(j) else {
                 return;
@@ -517,10 +510,9 @@ impl<
             }
             // movability screen: a FIXED nonbasic (`lo == hi`) cannot move, so it imposes no
             // dual sign condition — its reduced cost may take any sign at optimality — and the ratio
-            // it would contribute bounds the step against a wall that is not there. `SCREENS_FIXED`
-            // is monomorphized, so the carry (`DualBfrtRatio`) compiles this away entirely and pays
-            // no branch on a loop that runs hundreds of thousands of times per solve.
-            if DR::SCREENS_FIXED && self.core.lo.iget(j) == self.core.hi.iget(j) {
+            // it would contribute bounds the step against a wall that is not there. The flag is
+            // fixed for the solve, so the branch is perfectly predicted.
+            if screens_fixed && self.core.lo.iget(j) == self.core.hi.iget(j) {
                 return;
             }
             let sa = s * a;
@@ -1321,7 +1313,7 @@ impl<
             }
             self.core
                 .orchestrator
-                .ftran_sparse(&self.core.basis_fact, &rhs_sp, &mut out_sp);
+                .ftran_sparse(&*self.core.basis_fact, &rhs_sp, &mut out_sp);
             for &i in &out_sp.index {
                 let i = i as usize;
                 let c = out_sp.values.iget(i);
@@ -1337,7 +1329,7 @@ impl<
         } else {
             self.core
                 .orchestrator
-                .ftran(&self.core.basis_fact, &rhs, &mut col_bfrt);
+                .ftran(&*self.core.basis_fact, &rhs, &mut col_bfrt);
             if self.dual.chuzr_gap_fused {
                 // the maintained sweep's fused fold — the same update with each row's
                 // signed gap re-derived in the same pass (see `apply_step`).

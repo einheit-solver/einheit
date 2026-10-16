@@ -1,6 +1,6 @@
 //! **Phase 1 recomputes its reduced costs after it strips — correctness gate.**
 //!
-//! [`Options::phase1_strip_recompute`] (setting `dual_simplex.phase1.strip_recompute`) marks the
+//! [`Options::phase1_strip_recompute`] (setting `lp.simplex.method.dual.phase1.strip_recompute`) marks the
 //! maintained reduced costs stale when the bound-flip phase 1 strips a cost shift while they are
 //! marked valid, so the loop that re-enters next (the following round, or the true-bounds phase 2
 //! after an unperturbed handoff) recomputes them from scratch instead of pricing on the reduced
@@ -24,10 +24,10 @@
 mod common;
 
 use common::{FeasBand, assert_same_optimum, find_in_cache, fixture};
-use einheit_lp::model::Lp;
-use einheit_lp::mps::parse_mps;
 use einheit_lp::simplex::{Options, PresolveMode, solve};
 use einheit_lp::solution::{Solution, Status};
+use einheit_model::Lp;
+use einheit_model::mps::parse_mps;
 
 fn load(name: &str) -> Lp {
     parse_mps(&fixture(name)).unwrap_or_else(|e| panic!("{name} must parse: {e:?}"))

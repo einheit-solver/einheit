@@ -1,4 +1,4 @@
-//! **The presolved search — correctness gate** (`MipOptions::presolve`). The whole search runs on
+//! **The presolved search — correctness gate** (`mip::Options::presolve`). The whole search runs on
 //! the model einheit-lp's presolve reduces in its MIP mode, and every incumbent is postsolved and
 //! verified on the original model. A presolve changes the tree, never the answer.
 //!
@@ -13,21 +13,22 @@
 
 use std::sync::Arc;
 
-use einheit_lp::{Lp, LpBuilder, Sense, VarType};
+use einheit_lp::{Lp, Sense, VarType};
+use einheit_mip as mip;
 use einheit_mip::incumbent;
 use einheit_mip::level2::{Level2, Loopback, SharedIncumbent};
-use einheit_mip::{MipOptions, MipStatus, solve_mip};
+use einheit_model::LpBuilder;
 
 const INF: f64 = f64::INFINITY;
 
-fn opts(presolve: bool, racers: usize) -> MipOptions {
-    MipOptions {
+fn opts(presolve: bool, racers: usize) -> mip::Options {
+    mip::Options {
         presolve,
         racers,
         // Fix-and-propagate off: it finds these small models' optima at the root, and the tests
         // count what the search and the level-2 import do.
         fix_propagate: false,
-        ..MipOptions::default()
+        ..mip::Options::default()
     }
 }
 
@@ -89,14 +90,20 @@ fn multi_knapsack() -> Lp {
 #[test]
 fn the_same_optimum_with_presolve_on_and_off() {
     for lp in [reducible(), multi_knapsack()] {
-        let off = solve_mip(&lp, &opts(false, 1));
-        assert_eq!(off.status, MipStatus::Optimal);
+        let off = mip::solve(
+            &lp,
+            &opts(false, 1).with_brancher(mip::BranchingRule::most_fractional()),
+        );
+        assert_eq!(off.status, mip::Status::Optimal);
         assert!(off.presolved.is_none());
         for racers in [1, 4] {
-            let on = solve_mip(&lp, &opts(true, racers));
+            let on = mip::solve(
+                &lp,
+                &opts(true, racers).with_brancher(mip::BranchingRule::most_fractional()),
+            );
             assert_eq!(
                 on.status,
-                MipStatus::Optimal,
+                mip::Status::Optimal,
                 "{}, {racers} racers",
                 lp.name
             );
@@ -116,7 +123,10 @@ fn the_same_optimum_with_presolve_on_and_off() {
 
 #[test]
 fn the_presolve_reduces_what_it_can_and_nothing_is_rejected() {
-    let on = solve_mip(&reducible(), &opts(true, 1));
+    let on = mip::solve(
+        &reducible(),
+        &opts(true, 1).with_brancher(mip::BranchingRule::most_fractional()),
+    );
     let ((r0, c0), (r1, c1)) = on.presolved.expect("the presolve ran");
     assert_eq!((r0, c0), (3, 5));
     assert!(r1 < r0 && c1 < c0, "rows {r0}>{r1}, columns {c0}>{c1}");
@@ -135,8 +145,11 @@ fn a_model_the_presolve_leaves_without_integers_reports_the_postsolved_point() {
     b.add_constraint("spread", &[(z1, 1.0), (z2, -1.0)], -INF, 1.0);
     let mut lp = b.build().unwrap();
     lp.col_type = vec![VarType::Integer, VarType::Continuous, VarType::Continuous];
-    let on = solve_mip(&lp, &opts(true, 1));
-    assert_eq!(on.status, MipStatus::Optimal);
+    let on = mip::solve(
+        &lp,
+        &opts(true, 1).with_brancher(mip::BranchingRule::most_fractional()),
+    );
+    assert_eq!(on.status, mip::Status::Optimal);
     assert!((on.objective - 2.75).abs() < 1e-9, "{}", on.objective);
     let want = [1.0, 1.25, 0.25];
     assert!(
@@ -156,10 +169,13 @@ fn a_model_the_presolve_removes_entirely_reports_the_postsolved_point() {
     b.add_constraint("cap", &[(x, 1.0), (y, 1.0)], -INF, 4.0);
     let mut lp = b.build().unwrap();
     lp.col_type = vec![VarType::Integer; 2];
-    let on = solve_mip(&lp, &opts(true, 1));
+    let on = mip::solve(
+        &lp,
+        &opts(true, 1).with_brancher(mip::BranchingRule::most_fractional()),
+    );
     let ((_, _), (r1, c1)) = on.presolved.expect("the presolve ran");
     assert_eq!((r1, c1), (0, 0), "the presolve removed the whole model");
-    assert_eq!(on.status, MipStatus::Optimal);
+    assert_eq!(on.status, mip::Status::Optimal);
     assert_eq!(on.x, vec![2.0, 1.0]);
     assert!((on.objective - 3.0).abs() < 1e-9);
 }
@@ -173,12 +189,19 @@ fn a_model_whose_integer_box_holds_no_integer_is_infeasible() {
     b.add_constraint("row", &[(x, 1.0), (y, 1.0)], 0.5, INF);
     let mut lp = b.build().unwrap();
     lp.col_type = vec![VarType::Integer, VarType::Continuous];
-    let on = solve_mip(&lp, &opts(true, 1));
-    assert_eq!(on.status, MipStatus::Infeasible);
+    let on = mip::solve(
+        &lp,
+        &opts(true, 1).with_brancher(mip::BranchingRule::most_fractional()),
+    );
+    assert_eq!(on.status, mip::Status::Infeasible);
     assert!(on.presolved.is_some());
     assert_eq!(
-        solve_mip(&lp, &opts(false, 1)).status,
-        MipStatus::Infeasible
+        mip::solve(
+            &lp,
+            &opts(false, 1).with_brancher(mip::BranchingRule::most_fractional())
+        )
+        .status,
+        mip::Status::Infeasible
     );
 }
 
@@ -187,22 +210,26 @@ fn a_level2_point_in_original_space_is_imported_on_a_presolved_search() {
     // The presolved model has fewer columns than the original; the hub's point is the
     // original's, so it is verified and installed on the original, not the searched model.
     let lp = reducible();
-    let plain = solve_mip(&lp, &opts(false, 1));
+    let plain = mip::solve(
+        &lp,
+        &opts(false, 1).with_brancher(mip::BranchingRule::most_fractional()),
+    );
     let hub = Loopback::new(false);
     hub.publish(&SharedIncumbent {
         objective: plain.objective,
         x: plain.x.clone(),
     });
     // Root cuts off: the loop closes this model's root before the search reads the hub.
-    let on = solve_mip(
+    let on = mip::solve(
         &lp,
-        &MipOptions {
+        &mip::Options {
             level2: Some(Arc::new(hub.endpoint())),
             root_cuts: false,
             ..opts(true, 1)
-        },
+        }
+        .with_brancher(mip::BranchingRule::most_fractional()),
     );
-    assert_eq!(on.status, MipStatus::Optimal);
+    assert_eq!(on.status, mip::Status::Optimal);
     assert_eq!(on.level2_imports, 1);
     assert_eq!(on.level2_rejects, 0);
     assert!((on.objective - plain.objective).abs() < 1e-9);

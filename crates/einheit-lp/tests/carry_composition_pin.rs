@@ -1,22 +1,21 @@
-//! **The carry-identity pin — strategy half** (Phase 5).
+//! **The carry-identity pin — component half** (Phase 5).
 //!
-//! The shipped carry is a *composition*: seven ADR-0002 (Pluggable strategies) strategy choices (`Basis`, `Pricing`,
-//! `RatioTest`, `SolveOrchestrator`, `DualPricer`, `DualRatioTest`, `DualPhase1`) that
-//! `Options::default()` erases to at the `run_dual_erased` boundary. Nothing in the type system
-//! forces those runtime selectors and the compiled default composition to agree — the
-//! `EdgeWeightMode` *selector* and the `DualPricer` *type* it erases to are different things — so a
-//! flipped selector, a re-pointed erase arm, or a moved `#[default]` variant could silently change
-//! what ships.
+//! The shipped carry is a *composition*: seven per-pivot components (basis, primal pricing, primal
+//! ratio test, orchestrator, dual pricer, dual ratio test, dual phase 1) that `Options::default()`
+//! resolves to when the solve is configured. Nothing forces those run-time selectors and the
+//! written-down carry to agree — the `EdgeWeightMode` *selector* and the dual pricer it resolves to
+//! are different things — so a flipped selector, a re-pointed resolution, or a moved `#[default]`
+//! variant could silently change what ships.
 //!
-//! This is the guardrail for that. `Solution::composition` reports the composition **that actually
-//! ran**, read straight off the executed monomorphization rather than from a table describing it, so
-//! it cannot drift from the truth. [`carry_composition`] names the composition we *intend* to ship.
+//! This is the guardrail for that. `Solution::composition` reports the components **that actually
+//! ran**, built from the solver's own components rather than from a table describing them, so it
+//! cannot drift from the truth. [`carry_composition`] names the composition we *intend* to ship.
 //! The pin is that the two agree under `Options::default()`.
 //!
 //! ## The two halves of the guardrail
 //!
 //! Paired with the `carry_identity_is_pinned` golden, which pins the default `Options`
-//! **values** (a moved tolerance, a flipped bool). This one pins the default **strategy identity**.
+//! **values** (a moved tolerance, a flipped bool). This one pins the default **component identity**.
 //! Either can move without the other noticing, so both exist. Changing the carry stays allowed — it
 //! just cannot happen silently: a deliberate promotion updates the pin in the same PR as the default
 //! it promotes, exactly as it re-captures the fingerprint.
@@ -29,9 +28,10 @@
 //!
 //! ## On `type_name` not being a stable format
 //!
-//! `std::any::type_name` makes no stability guarantee about its output, which is fine here and worth
-//! saying so nobody "fixes" it. Both sides of the equality go through it in the **same compilation**,
-//! so a rustc rendering change moves them together. And the one thing a rendering change could
+//! A built-in component's name is its `std::any::type_name`, which makes no stability guarantee
+//! about its output; that is fine here and worth saying so nobody "fixes" it. Both sides of the
+//! equality go through it in the **same compilation**, so a rustc rendering change moves them
+//! together. And the one thing a rendering change could
 //! plausibly break — two distinct compositions collapsing to the same string — is caught by the
 //! `assert_ne!` arms below, which is the failure we would want: loud, and pointing at the reporter
 //! having stopped discriminating rather than at a carry that moved.
@@ -39,13 +39,13 @@
 mod common;
 
 use common::fixture;
-use einheit_lp::mps::parse_mps;
 use einheit_lp::simplex::{DualPhase1Mode, EdgeWeightMode, Options, carry_composition, solve};
 use einheit_lp::solution::Status;
+use einheit_model::mps::parse_mps;
 
-/// The smallest real Netlib LP — enough to drive a full solve through the erase boundary without
+/// The smallest real Netlib LP — enough to drive a full solve through component resolution without
 /// spending wall on a gate that is about *identity*, not numbers.
-fn afiro() -> einheit_lp::model::Lp {
+fn afiro() -> einheit_model::Lp {
     parse_mps(&fixture("afiro.mps")).expect("afiro.mps must parse")
 }
 
@@ -67,7 +67,7 @@ fn default_options_run_the_pinned_carry_composition() {
         carry_composition(),
         "the compiled default composition has diverged from the pinned carry.\n  \
          ran:    {}\n  pinned: {}\n\
-         If this is a deliberate promotion, update `CarryStrategies` in the same PR as the default \
+         If this is a deliberate promotion, update `carry_composition` in the same PR as the default \
          it promotes.",
         sol.composition,
         carry_composition(),
@@ -90,7 +90,7 @@ fn a_non_carry_pricer_reports_a_different_composition() {
         sol.composition,
         carry_composition(),
         "swapping the dual pricer left the reported composition unchanged — the reporter is not \
-         reading the executed monomorphization"
+         reading the executed components"
     );
 }
 

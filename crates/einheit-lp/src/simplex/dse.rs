@@ -63,33 +63,26 @@ const DSE_ABANDON_COSTLY_FRACTION: f64 = 0.05;
 /// **Provisional**, HiGHS's value.
 const DSE_ABANDON_MIN_ITER_FRACTION: f64 = 0.1;
 
-impl<
-    'a,
-    B: Basis,
-    P: Pricing,
-    R: RatioTest,
-    O: SolveOrchestrator,
-    DP: DualPricer,
-    DR: DualRatioTest,
-    H: DualPhase1,
-> Solver<'a, B, P, R, O, DP, DR, H>
-{
+impl<'a> Solver<'a> {
     /// DSE step 1: form the **DSE column** `τ = B⁻¹ρ` (cached in `dse_tau`) from the `ρ = B⁻ᵀe_p` left
     /// in `rho_buf` by the accepting [`btran_leaving_row`](SimplexCore::btran_leaving_row) — one extra FTRAN,
     /// DSE's whole marginal cost over Dantzig. Hyper-sparse when `ρ` is sparse. The exact pivotal weight
     /// `ρᵀρ` is **not** formed here — it was already returned by `btran_leaving_row` for the CHUZR
     /// validation. No-op under Dantzig (`dse_weight` empty). `dual-driver-design`, the DSE recurrence.
     pub(super) fn dse_form_tau(&mut self) {
-        // the `τ` solve belongs to steepest-edge alone. The const is tested first so a
+        // the `τ` solve belongs to steepest-edge alone. The capability is tested first so a
         // non-DSE pricer — Dantzig, or the Devex arm that owns a non-empty `dse_weight` of its own —
-        // folds the whole body away at monomorphization rather than reaching the runtime test.
+        // leaves on the first, perfectly predicted test.
         // `dse_abandoned` is the third exit and the point of the whole switch: after it latches this
         // FTRAN — DSE's entire marginal cost over Dantzig — is simply not performed again.
-        if !DP::USES_STEEPEST_EDGE || self.dual.dse_weight.is_empty() || self.dual.dse_abandoned {
+        if !self.dual.caps.steepest_edge
+            || self.dual.dse_weight.is_empty()
+            || self.dual.dse_abandoned
+        {
             return;
         }
         self.core.orchestrator.ftran_sparse_dense_ok(
-            &self.core.basis_fact,
+            &*self.core.basis_fact,
             &self.core.rho_buf,
             &mut self.dual.dse_tau,
         );
@@ -285,7 +278,7 @@ impl<
     /// row's `w[p]` with the exact norm from its own BTRAN before returning — on accept and reject
     /// alike, the same write HiGHS makes in its own row-choice step — so `γ_new = w[p]/α_p²` is formed from the exact value every
     /// pivot and the recurrence's only error input is the round-off in `τ` and `α`. (Under
-    /// `dual_simplex.steepest_edge.exact_on_accept = false` the pre-flip behaviour returns: the value is written back only on
+    /// `lp.simplex.method.dual.pricing.steepest.exact_on_accept = false` the pre-flip behaviour returns: the value is written back only on
     /// a reject, and an accepted approximation — bounded from below by the 0.25 test, unbounded
     /// above — is consumed as-is and propagated to every touched row.) Either way there is no
     /// post-pivot honest check and no failure counting here: the only weight validation is at
@@ -422,7 +415,7 @@ impl<
     /// stop storming (perf/). **Expensive (m BTRANs) — fire rarely**, on a divergence trigger, so
     /// the amortized cost is well below the storm it removes. No-op under Dantzig (`dse_weight` empty).
     ///
-    /// Returns `true` iff the blocked B⁻ᵀ kernel serviced the refresh (`dual_simplex.steepest_edge.recompute_batched`);
+    /// Returns `true` iff the blocked B⁻ᵀ kernel serviced the refresh (`lp.simplex.method.dual.pricing.steepest.recompute_batched`);
     /// the per-row carry path (and the Dantzig no-op) return `false`. This is the discriminating firing
     /// observable the caller folds into [`dse_batched_recomputes`](DualSimplex::dse_batched_recomputes) — the
     /// event counter [`dse_recomputes`](DualSimplex::dse_recomputes) bumps for either kernel, so it cannot tell
@@ -432,9 +425,12 @@ impl<
         // Devex weights are reference-framework bounds, so overwriting them with edge norms would not
         // repair them — it would silently switch pricers mid-solve. That applies to an ABANDONED
         // steepest-edge arm exactly as it does to the Devex pricer proper: after the latch the vector
-        // holds Devex weights whatever the type parameter says. Const-first, so the pass compiles out
-        // of every non-DSE arm.
-        if !DP::USES_STEEPEST_EDGE || self.dual.dse_weight.is_empty() || self.dual.dse_abandoned {
+        // holds Devex weights whatever the pricer's capabilities say. Capability first, so every
+        // non-DSE pricer leaves on the first test.
+        if !self.dual.caps.steepest_edge
+            || self.dual.dse_weight.is_empty()
+            || self.dual.dse_abandoned
+        {
             return false;
         }
         // Every weight is about to be rewritten: the merit-cutoff CHUZR list, if armed, rebuilds
@@ -559,7 +555,7 @@ impl<
         let mut wdual = std::mem::take(&mut self.dual.positive_edge_w);
         self.core
             .orchestrator
-            .ftran(&self.core.basis_fact, &agg, &mut wdual);
+            .ftran(&*self.core.basis_fact, &agg, &mut wdual);
         // 4. Per-row compatibility flag from the FTRAN image.
         for (i, flag) in self.dual.positive_edge_compatible.iter_mut().enumerate() {
             *flag = wdual[i].abs() < POSITIVE_EDGE_EPS_COMPAT;

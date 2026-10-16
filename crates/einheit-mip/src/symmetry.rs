@@ -927,7 +927,8 @@ pub fn handle(lp: &Lp, time: f64, report: &mut SymmetryReport) -> Option<Lp> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use einheit_lp::{LpBuilder, VarType};
+    use einheit_lp::VarType;
+    use einheit_model::LpBuilder;
 
     /// Three identical machines, two jobs: `x[j][k] = 1` puts job `j` on machine `k`, each job on
     /// one machine, each machine at most one job, opening machine `k` costs `y[k]`.

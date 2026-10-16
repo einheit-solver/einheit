@@ -3,8 +3,9 @@
 //! change the search path, never the answer) and a **non-vacuity arm** (a public observable —
 //! `heur_incumbents` / `fp_pumps` — proves the pump actually fired and installed).
 
-use einheit_lp::{Lp, LpBuilder, Sense, VarType};
-use einheit_mip::{MipOptions, MipStatus, solve_mip};
+use einheit_lp::{Lp, Sense, VarType};
+use einheit_mip as mip;
+use einheit_model::LpBuilder;
 
 /// max 3x + 2y  s.t.  3x + 4y ≤ 6,  x, y binary — fractional root (x=1, y=3/4), optimum 3 at
 /// (1, 0). The pump's trajectory on it: round → (1,1) infeasible → distance-LP reproduces the
@@ -32,15 +33,15 @@ fn general_integer() -> Lp {
     lp
 }
 
-fn on() -> MipOptions {
-    MipOptions {
+fn on() -> mip::Options {
+    mip::Options {
         heur_fp: true,
         // Fix-and-propagate off: it runs first at the root and would install the knapsack's
         // incumbent before the pump, and these tests count what the pump does.
         fix_propagate: false,
         // Root cuts off: the loop closes the knapsack's root, and the pump needs a fractional one.
         root_cuts: false,
-        ..MipOptions::default()
+        ..mip::Options::default()
     }
 }
 
@@ -50,16 +51,20 @@ fn same_optimum_oracle_pump_never_changes_the_answer() {
     // reshape the path (pruning earlier), never the reported answer.
     for lp in [knapsack(), general_integer()] {
         // Root cuts off in both arms, as `on` has them.
-        let off = solve_mip(
+        let off = mip::solve(
             &lp,
-            &MipOptions {
+            &mip::Options {
                 root_cuts: false,
-                ..MipOptions::default()
-            },
+                ..mip::Options::default()
+            }
+            .with_brancher(mip::BranchingRule::most_fractional()),
         );
-        let on = solve_mip(&lp, &on());
-        assert_eq!(off.status, MipStatus::Optimal);
-        assert_eq!(on.status, MipStatus::Optimal);
+        let on = mip::solve(
+            &lp,
+            &on().with_brancher(mip::BranchingRule::most_fractional()),
+        );
+        assert_eq!(off.status, mip::Status::Optimal);
+        assert_eq!(on.status, mip::Status::Optimal);
         assert!(
             (on.objective - off.objective).abs() < 1e-9,
             "pump changed the answer: ON {} vs OFF {}",
@@ -82,8 +87,11 @@ fn non_vacuity_pump_fires_and_installs_on_the_knapsack() {
     // Arm 2: the public observables prove the lever actually ran. On the knapsack the root is
     // fractional with no incumbent, so the pump MUST fire; its trajectory (see `knapsack` docs)
     // reaches the true optimum (1, 0), so it must also install.
-    let sol = solve_mip(&knapsack(), &on());
-    assert_eq!(sol.status, MipStatus::Optimal);
+    let sol = mip::solve(
+        &knapsack(),
+        &on().with_brancher(mip::BranchingRule::most_fractional()),
+    );
+    assert_eq!(sol.status, mip::Status::Optimal);
     assert!(sol.fp_pumps >= 1, "pump never re-solved a distance LP");
     assert_eq!(
         sol.heur_incumbents, 1,
@@ -97,12 +105,13 @@ fn non_vacuity_pump_fires_and_installs_on_the_knapsack() {
 fn default_off_is_inert() {
     // Default (heur_fp = false): the observables are hard zero — the lever costs nothing off.
     // Fix-and-propagate off: on by default, it installs an incumbent `heur_incumbents` counts.
-    let sol = solve_mip(
+    let sol = mip::solve(
         &knapsack(),
-        &MipOptions {
+        &mip::Options {
             fix_propagate: false,
-            ..MipOptions::default()
-        },
+            ..mip::Options::default()
+        }
+        .with_brancher(mip::BranchingRule::most_fractional()),
     );
     assert_eq!(sol.heur_incumbents, 0);
     assert_eq!(sol.fp_pumps, 0);
@@ -112,13 +121,18 @@ fn default_off_is_inert() {
 fn pump_respects_an_expired_time_budget() {
     // A pump under an already-expired budget must return without claiming anything; the solve
     // exits as the honest TimeLimit it is.
-    let opts = MipOptions {
+    let opts = mip::Options {
         heur_fp: true,
         time_limit: Some(1e-9),
-        ..MipOptions::default()
+        ..mip::Options::default()
     };
-    let sol = solve_mip(&knapsack(), &opts);
-    assert_eq!(sol.status, MipStatus::TimeLimit);
+    let sol = mip::solve(
+        &knapsack(),
+        &opts
+            .clone()
+            .with_brancher(mip::BranchingRule::most_fractional()),
+    );
+    assert_eq!(sol.status, mip::Status::TimeLimit);
 }
 
 #[test]
@@ -131,7 +145,10 @@ fn integer_infeasible_model_yields_no_pump_incumbent() {
     let mut lp = b.build().unwrap();
     lp.col_type = vec![VarType::Binary];
 
-    let sol = solve_mip(&lp, &on());
-    assert_eq!(sol.status, MipStatus::Infeasible);
+    let sol = mip::solve(
+        &lp,
+        &on().with_brancher(mip::BranchingRule::most_fractional()),
+    );
+    assert_eq!(sol.status, mip::Status::Infeasible);
     assert_eq!(sol.heur_incumbents, 0);
 }

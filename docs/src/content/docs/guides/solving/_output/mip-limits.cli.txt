@@ -1,0 +1,5 @@
+status=nodelimit
+objective=27
+stats.nodes=3
+stats.gap=0.08333333333333347
+stats.dual_bound=29.250000000000004

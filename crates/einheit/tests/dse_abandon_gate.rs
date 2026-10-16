@@ -69,7 +69,10 @@ const FIRING_FIXTURE: &str = "node-lp-root-neos-5107597-kakapo.mps";
 fn the_switch_fires_and_devex_takes_over() {
     let (stdout, ok) = run_lp(
         FIRING_FIXTURE,
-        &["--set", "dual_simplex.steepest_edge.abandon=true"],
+        &[
+            "--set",
+            "lp.simplex.method.dual.pricing.steepest.abandon=true",
+        ],
     );
     assert!(ok, "the arm must solve; stdout:\n{stdout}");
     assert_eq!(stat(&stdout, "stats.dse_abandoned"), "1");
@@ -100,7 +103,10 @@ fn the_fired_arm_reaches_the_carry_optimum() {
     assert!(ok_a);
     let (arm, ok_b) = run_lp(
         FIRING_FIXTURE,
-        &["--set", "dual_simplex.steepest_edge.abandon=true"],
+        &[
+            "--set",
+            "lp.simplex.method.dual.pricing.steepest.abandon=true",
+        ],
     );
     assert!(ok_b);
     assert_eq!(stat(&carry, "fp.status"), "Optimal");
@@ -128,7 +134,10 @@ fn a_non_firing_instance_is_untouched_by_the_arm() {
         assert!(ok_a, "{fixture} carry must solve");
         let (arm, ok_b) = run_lp(
             fixture,
-            &["--set", "dual_simplex.steepest_edge.abandon=true"],
+            &[
+                "--set",
+                "lp.simplex.method.dual.pricing.steepest.abandon=true",
+            ],
         );
         assert!(ok_b, "{fixture} arm must solve");
         assert_eq!(
@@ -150,31 +159,30 @@ fn a_non_firing_instance_is_untouched_by_the_arm() {
     }
 }
 
-/// **The switch is a no-op under every pricer but steepest-edge.** Devex has no `τ` solve to
-/// abandon and Dantzig has no edge weights at all, so arming the flag there must leave the latch
-/// down rather than, say, re-initialising a framework mid-solve for no reason.
+/// **The switch is refused under every pricer but steepest-edge.** Devex has no `τ` solve to
+/// abandon and Dantzig has no edge weights at all, so the switch is a setting of the `steepest`
+/// component: with the pricing slot set to another rule it would never be read, and the run stops
+/// before solving rather than run a configuration that differs from the one asked for.
 #[test]
-fn the_switch_is_inert_under_the_other_pricers() {
+fn the_switch_is_refused_under_the_other_pricers() {
     for mode in ["dantzig", "devex"] {
-        let (stdout, ok) = run_lp(
+        let (_stdout, ok) = run_lp(
             FIRING_FIXTURE,
             &[
                 "--set",
-                "dual_simplex.steepest_edge.abandon=true",
+                "lp.simplex.method.dual.pricing.steepest.abandon=true",
                 "--set",
-                &format!("dual_simplex.pricing={mode}"),
+                &format!("lp.simplex.method.dual.pricing.use={mode}"),
             ],
         );
-        assert!(ok, "--set dual_simplex.pricing={mode} must solve");
-        assert_eq!(
-            stat(&stdout, "stats.dse_abandoned"),
-            "0",
-            "--set dual_simplex.pricing={mode} has no steepest-edge to abandon"
+        assert!(
+            !ok,
+            "the steepest-edge switch must be refused under `pricing.use={mode}`"
         );
     }
 }
 
-/// **`dual_simplex.steepest_edge.abandon = false` reaches the carry, and the flag is not a `dual_simplex.slipstream.enabled` member.** The
+/// **`lp.simplex.method.dual.pricing.steepest.abandon = false` reaches the carry, and the flag is not a `lp.simplex.method.dual.slipstream.enabled` member.** The
 /// second half is a deliberate pin, not an omission: the switch was built as a candidate member and
 /// excluded on measurement (entering Devex mid-solve costs 11.2× on fastxgemm-n2r6s0t2 while
 /// entering it from pivot 0 wins at 0.80×). If a later change adds it to the set, this fails and
@@ -185,19 +193,19 @@ fn the_switch_is_off_by_default_and_out_of_the_slipstream_set() {
         FIRING_FIXTURE,
         &[
             "--set",
-            "dual_simplex.steepest_edge.abandon=true",
+            "lp.simplex.method.dual.pricing.steepest.abandon=true",
             "--set",
-            "dual_simplex.steepest_edge.abandon=false",
+            "lp.simplex.method.dual.pricing.steepest.abandon=false",
         ],
     );
     assert!(ok);
     assert_eq!(stat(&stdout, "stats.dse_abandoned"), "0");
 
-    // `dual_simplex.slipstream.force`, not `dual_simplex.slipstream.enabled`: what is being pinned is the member SET, and the
+    // `lp.simplex.method.dual.slipstream.force`, not `lp.simplex.method.dual.slipstream.enabled`: what is being pinned is the member SET, and the
     // routed flag would let a size decision — not the set's composition — decide the assertion.
     let (stdout, ok) = run_lp(
         FIRING_FIXTURE,
-        &["--set", "dual_simplex.slipstream.force=true"],
+        &["--set", "lp.simplex.method.dual.slipstream.force=true"],
     );
     assert!(ok);
     assert_eq!(stat(&stdout, "stats.slipstream"), "1");

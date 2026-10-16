@@ -13,10 +13,10 @@ mod common;
 
 use common::{FeasBand, assert_lever_fired, assert_same_optimum, fixture};
 use einheit_lp::basis::{Basis, BasisColumns, SparseLu};
-use einheit_lp::model::Lp;
-use einheit_lp::mps::parse_mps;
 use einheit_lp::simplex::{Options, PresolveMode, solve};
 use einheit_lp::solution::{Solution, Status};
+use einheit_model::Lp;
+use einheit_model::mps::parse_mps;
 
 /// Solve with the paired lever on/off (presolve off so the roster models are solved as-is). The paired
 /// arm turns on BOTH the column-driven delete and the consumption-aware guard — the race configuration.
@@ -29,13 +29,13 @@ fn solve_arm(lp: &Lp, paired: bool) -> Solution {
         // `patch_adj` never evaluates the width guard at all — it has no width term to trade. So an
         // unpinned arm would run a configuration in which THIS gate's subject does not exist, and
         // the ON counter would read 0 by construction. ADR 0023 (promote the column-driven FT-update delete + consumption-aware guard as one default)'s guard is live only under
-        // `factorization.u_anchor = false`, which is the configuration this gate is about.
+        // `lp.simplex.factorization.u_anchor = false`, which is the configuration this gate is about.
         u_anchor: false,
         // PIN THE SCHEME TOO. Since ADR 0074 (the packed FT-update scheme is the shipped default)
         // the default FT update is the packed scheme, which has its own column-wise U and runs
         // neither the column-driven delete nor this guard. Unpinned, both arms would solve under
         // the packed scheme and the comparison would be packed against packed. The guard lives in
-        // the carry scheme (`factorization.update_scheme = "carry"`), so that is where this gate runs.
+        // the carry scheme (`lp.simplex.factorization.update_scheme = "carry"`), so that is where this gate runs.
         ft_scheme_packed: false,
         ..Options::default()
     };
@@ -185,8 +185,8 @@ fn paired_fires_and_is_bit_identical_on_hard_instances() {
         //
         // ADR 0074 (the packed FT-update scheme is the shipped default) moves the same trap one
         // level up: the default FT update is now the packed scheme, which runs none of the carry
-        // scheme's column-store machinery, so this guard is live only under `factorization.update_scheme = "carry"`
-        // with `factorization.u_anchor = false`. Unpinned, the ON counter reads 0 by construction (the nightly failure
+        // scheme's column-store machinery, so this guard is live only under `lp.simplex.factorization.update_scheme = "carry"`
+        // with `lp.simplex.factorization.u_anchor = false`. Unpinned, the ON counter reads 0 by construction (the nightly failure
         // that re-grounded this arm). Both arms pin the carry scheme.
         let opts_off = Options {
             presolve: PresolveMode::On,

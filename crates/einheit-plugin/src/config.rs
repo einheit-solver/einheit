@@ -62,7 +62,7 @@ impl PluginConfig {
 
 /// The type of values a plugin setting takes.
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SettingKind {
     /// `true` or `false`.
     Bool,
@@ -73,12 +73,12 @@ pub enum SettingKind {
     /// Any string.
     Str,
     /// One of the listed strings.
-    Choice(&'static [&'static str]),
+    Choice(Vec<String>),
 }
 
 impl SettingKind {
     /// Read `text` as a value of this kind. `text` is what a settings file or `--set` gave.
-    pub fn parse(self, text: &str) -> Result<Value, String> {
+    pub fn parse(&self, text: &str) -> Result<Value, String> {
         match self {
             SettingKind::Bool => match text.to_ascii_lowercase().as_str() {
                 "true" | "on" | "yes" => Ok(Value::Bool(true)),
@@ -97,7 +97,7 @@ impl SettingKind {
                 .ok_or_else(|| "wants a finite number".to_owned()),
             SettingKind::Str => Ok(Value::Str(text.to_owned())),
             SettingKind::Choice(choices) => {
-                if choices.contains(&text) {
+                if choices.iter().any(|c| c == text) {
                     Ok(Value::Str(text.to_owned()))
                 } else {
                     Err(format!("wants one of: {}", choices.join(", ")))
@@ -113,9 +113,9 @@ impl SettingKind {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SettingSpec {
     /// The key, e.g. `depth`. Lower-case letters, digits, `-` and `_`, starting with a letter.
-    pub key: &'static str,
+    pub key: String,
     /// One sentence on what the setting does, shown by `einheit config`.
-    pub help: &'static str,
+    pub help: String,
     /// The type of values it takes.
     pub kind: SettingKind,
     /// The value when nothing sets it.
@@ -125,10 +125,10 @@ pub struct SettingSpec {
 impl SettingSpec {
     /// A setting `key` of `kind` with `default`, described by `help`.
     #[must_use]
-    pub fn new(key: &'static str, kind: SettingKind, default: Value, help: &'static str) -> Self {
+    pub fn new(key: &str, kind: SettingKind, default: Value, help: &str) -> Self {
         Self {
-            key,
-            help,
+            key: key.to_owned(),
+            help: help.to_owned(),
             kind,
             default,
         }

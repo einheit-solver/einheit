@@ -25,10 +25,10 @@ mod common;
 
 use common::fixture;
 use einheit_lp::SparseLu;
-use einheit_lp::model::Lp;
-use einheit_lp::mps::parse_mps;
-use einheit_lp::simplex::{Options, PresolveMode, solve, solve_with};
+use einheit_lp::simplex::{Options, PresolveMode, solve, solve_with_basis};
 use einheit_lp::solution::{Solution, Status};
+use einheit_model::Lp;
+use einheit_model::mps::parse_mps;
 
 const FIXTURES: &[&str] = &[
     "afiro.mps",
@@ -54,7 +54,7 @@ fn solve_arm(lp: &Lp, single_pass: bool, persist: bool) -> Solution {
     let basis = SparseLu::new(lp.num_rows());
     basis.set_invert_single_pass(single_pass);
     basis.set_invert_persist(persist);
-    solve_with(lp, &base(), basis)
+    solve_with_basis(lp, &base(), basis)
 }
 
 #[track_caller]

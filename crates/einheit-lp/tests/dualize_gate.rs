@@ -2,15 +2,15 @@
 //! as the direct solve, at a primal-feasible point, on every fixture — and the row duals a direct
 //! `Optimal` solve now reports are the length of the model.
 //!
-//! `simplex.dualize = "on"` is a default-off rung-1 variant; this gate is what lets it be raced. A wrong
+//! `lp.simplex.dualize = "on"` is a default-off rung-1 variant; this gate is what lets it be raced. A wrong
 //! optimum here is a wrong answer, never a slower one.
 
 mod common;
 
 use common::{assert_close_rel, assert_feasible_and_consistent_rel, fixture};
-use einheit_lp::mps::parse_mps;
 use einheit_lp::simplex::{Options, solve};
 use einheit_lp::solution::Status;
+use einheit_model::mps::parse_mps;
 
 const FIXTURES: &[&str] = &[
     "afiro.mps",

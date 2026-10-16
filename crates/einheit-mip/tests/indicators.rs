@@ -1,22 +1,21 @@
-//! Indicator constraints end to end: `solve_model` on small models with hand-proven optima. The
+//! Indicator constraints end to end: `mip::solve_model` on small models with hand-proven optima. The
 //! relaxation leaves an undecided indicator out, so each model's relaxation optimum breaks one, and
 //! only the search — propagation fixing a slack, a split on an indicator's column — reaches the
-//! optimum. A model without indicators is the same search as `solve_mip`.
+//! optimum; where that relaxation is unbounded, a split of the model on an indicator does. A model
+//! without indicators is the same search as `mip::solve` with the rule `most-fractional`.
 
-use std::sync::Arc;
-
-use einheit_lp::{Lp, LpBuilder, Sense, VarType};
-use einheit_mip::{
-    Indicator, MipModel, MipOptions, MipStatus, PrimalHeuristic, solve_mip, solve_model,
-};
+use einheit_lp::{Lp, Sense, VarType};
+use einheit_mip as mip;
+use einheit_mip::Indicator;
+use einheit_model::LpBuilder;
 
 const INF: f64 = f64::INFINITY;
 
-fn one_racer() -> MipOptions {
+fn one_racer() -> mip::Options {
     // One racer: a search that is deterministic run to run, so node counts can be compared.
-    MipOptions {
+    mip::Options {
         racers: 1,
-        ..MipOptions::default()
+        ..mip::Options::default()
     }
 }
 
@@ -25,7 +24,7 @@ fn one_racer() -> MipOptions {
 /// for it. The two cannot hold together (`x ≥ 4 + y` and `x ≤ 3 − y`), so the optimum is 6, at
 /// `b = 1, c = 0, x = 4, y = 0`; `b = 0` gives at most 2. The relaxation, which leaves both rows
 /// out, puts `b = c = 1, x = y = 0` at 12: integral, and breaking the first.
-fn two_implications() -> MipModel {
+fn two_implications() -> mip::Model {
     let mut builder = LpBuilder::new();
     builder.sense(Sense::Maximize);
     let b = builder.add_var("b", 10.0, 0.0, 1.0);
@@ -40,7 +39,7 @@ fn two_implications() -> MipModel {
         VarType::Continuous,
         VarType::Continuous,
     ];
-    MipModel {
+    mip::Model {
         lp,
         indicators: vec![
             Indicator {
@@ -66,7 +65,7 @@ fn two_implications() -> MipModel {
 /// At most two of four free variables nonzero: `chosen[i] = 0 ⇒ v[i] = 0` (active at 0, an
 /// equality row), `Σ chosen ≤ 2`, `−w ≤ v ≤ w` with `w = (3, 5, 4, 1)`, `max Σ v`. The optimum
 /// takes the two largest bounds: 9.
-fn cardinality() -> MipModel {
+fn cardinality() -> mip::Model {
     let w = [3.0, 5.0, 4.0, 1.0];
     let mut builder = LpBuilder::new();
     builder.sense(Sense::Maximize);
@@ -93,13 +92,13 @@ fn cardinality() -> MipModel {
             hi: 0.0,
         })
         .collect();
-    MipModel { lp, indicators }
+    mip::Model { lp, indicators }
 }
 
 #[test]
 fn an_implication_whose_row_has_no_bound_solves_to_its_optimum() {
-    let sol = solve_model(&two_implications(), &one_racer());
-    assert_eq!(sol.status, MipStatus::Optimal);
+    let sol = mip::solve_model(&two_implications(), &one_racer());
+    assert_eq!(sol.status, mip::Status::Optimal);
     assert!((sol.objective - 6.0).abs() < 1e-9, "got {}", sol.objective);
     assert_eq!(sol.x.len(), 4, "the slacks are not part of the answer");
     assert_eq!(&sol.x[..2], &[1.0, 0.0]);
@@ -110,8 +109,8 @@ fn an_implication_whose_row_has_no_bound_solves_to_its_optimum() {
 
 #[test]
 fn an_indicator_active_at_zero_over_an_equality_row_solves() {
-    let sol = solve_model(&cardinality(), &one_racer());
-    assert_eq!(sol.status, MipStatus::Optimal);
+    let sol = mip::solve_model(&cardinality(), &one_racer());
+    assert_eq!(sol.status, mip::Status::Optimal);
     assert!((sol.objective - 9.0).abs() < 1e-9, "got {}", sol.objective);
     let nonzero = sol.x[..4].iter().filter(|v| v.abs() > 1e-9).count();
     assert_eq!(nonzero, 2);
@@ -120,14 +119,14 @@ fn an_indicator_active_at_zero_over_an_equality_row_solves() {
 #[test]
 fn node_propagation_on_or_off_reaches_the_same_optimum() {
     for model in [two_implications(), cardinality()] {
-        let want = solve_model(&model, &one_racer()).objective;
+        let want = mip::solve_model(&model, &one_racer()).objective;
         for propagation in [false, true] {
-            let opts = MipOptions {
+            let opts = mip::Options {
                 propagation,
                 ..one_racer()
             };
-            let sol = solve_model(&model, &opts);
-            assert_eq!(sol.status, MipStatus::Optimal);
+            let sol = mip::solve_model(&model, &opts);
+            assert_eq!(sol.status, mip::Status::Optimal);
             assert!(
                 (sol.objective - want).abs() < 1e-9,
                 "propagation {propagation}"
@@ -143,14 +142,18 @@ fn node_propagation_on_or_off_reaches_the_same_optimum() {
 #[test]
 fn reduced_cost_fixing_on_a_switch_reaches_the_optimum() {
     for propagation in [true, false] {
-        let opts = MipOptions {
+        let opts = mip::Options {
             // The defect needs the fixings to happen at a node, after its LP solved.
             reduced_cost_fixing: true,
             propagation,
             ..one_racer()
         };
-        let sol = solve_model(&cardinality(), &opts);
-        assert_eq!(sol.status, MipStatus::Optimal, "propagation {propagation}");
+        let sol = mip::solve_model(&cardinality(), &opts);
+        assert_eq!(
+            sol.status,
+            mip::Status::Optimal,
+            "propagation {propagation}"
+        );
         assert!(
             (sol.objective - 9.0).abs() < 1e-9,
             "propagation {propagation}: got {}",
@@ -163,41 +166,69 @@ fn reduced_cost_fixing_on_a_switch_reaches_the_optimum() {
 #[test]
 fn several_racers_reach_the_same_optimum() {
     for (model, want) in [(two_implications(), 6.0), (cardinality(), 9.0)] {
-        let opts = MipOptions {
+        let opts = mip::Options {
             racers: 4,
-            ..MipOptions::default()
+            ..mip::Options::default()
         };
-        let sol = solve_model(&model, &opts);
-        assert_eq!(sol.status, MipStatus::Optimal);
+        let sol = mip::solve_model(&model, &opts);
+        assert_eq!(sol.status, mip::Status::Optimal);
         assert!((sol.objective - want).abs() < 1e-9, "got {}", sol.objective);
     }
 }
 
-#[test]
-fn an_unbounded_relaxation_is_not_claimed_unbounded() {
-    // max y over y ≥ 0 with z = 1 ⇒ y ≤ 5 and z = 0 ⇒ y ≤ 3: every point is bounded (the optimum
-    // is 5), but the relaxation, which leaves both rows out, is unbounded. It proves nothing.
+/// `max y` over `y ≥ lower` and a binary `z`, with one indicator per `(active, hi)`: `z` at its
+/// active value ⇒ `y ≤ hi`. The relaxation leaves every row out, so it is unbounded.
+fn bounded_by_indicators(lower: f64, sides: &[(bool, f64)]) -> mip::Model {
     let mut builder = LpBuilder::new();
     builder.sense(Sense::Maximize);
     let _z = builder.add_var("z", 0.0, 0.0, 1.0);
-    let _y = builder.add_var("y", 1.0, 0.0, INF);
+    let _y = builder.add_var("y", 1.0, lower, INF);
     let mut lp = builder.build().unwrap();
     lp.col_type = vec![VarType::Binary, VarType::Continuous];
-    let side = |active: bool, hi: f64| Indicator {
-        z: 0,
-        active,
-        cols: vec![1],
-        vals: vec![1.0],
-        lo: -INF,
-        hi,
-    };
-    let model = MipModel {
-        lp,
-        indicators: vec![side(true, 5.0), side(false, 3.0)],
-    };
-    let sol = solve_model(&model, &one_racer());
-    assert_ne!(sol.status, MipStatus::Unbounded);
-    assert_ne!(sol.status, MipStatus::Optimal);
+    let indicators = sides
+        .iter()
+        .map(|&(active, hi)| Indicator {
+            z: 0,
+            active,
+            cols: vec![1],
+            vals: vec![1.0],
+            lo: -INF,
+            hi,
+        })
+        .collect();
+    mip::Model { lp, indicators }
+}
+
+#[test]
+fn an_unbounded_relaxation_is_split_until_the_optimum_is_proven() {
+    // z = 1 ⇒ y ≤ 5 and z = 0 ⇒ y ≤ 3: every point is bounded and the optimum is 5, though the
+    // relaxation, which leaves both rows out, is unbounded.
+    let model = bounded_by_indicators(0.0, &[(true, 5.0), (false, 3.0)]);
+    let sol = mip::solve_model(&model, &one_racer());
+    assert_eq!(sol.status, mip::Status::Optimal);
+    assert!((sol.objective - 5.0).abs() < 1e-9, "got {}", sol.objective);
+    assert_eq!((sol.x[0], sol.x[1]), (1.0, 5.0));
+}
+
+#[test]
+fn a_model_unbounded_where_an_indicator_is_off_is_unbounded() {
+    // z = 1 ⇒ y ≤ 5 alone: z = 0 leaves y free.
+    let model = bounded_by_indicators(0.0, &[(true, 5.0)]);
+    assert_eq!(
+        mip::solve_model(&model, &one_racer()).status,
+        mip::Status::Unbounded
+    );
+}
+
+#[test]
+fn a_model_whose_every_decision_is_infeasible_is_infeasible() {
+    // y ≥ 6, with z = 1 ⇒ y ≤ 5 and z = 0 ⇒ y ≤ 3: the relaxation is unbounded, and no value of
+    // z leaves a point.
+    let model = bounded_by_indicators(6.0, &[(true, 5.0), (false, 3.0)]);
+    assert_eq!(
+        mip::solve_model(&model, &one_racer()).status,
+        mip::Status::Infeasible
+    );
 }
 
 /// `max 3x + 2y s.t. 3x + 4y ≤ 6` over binaries: optimum 3.
@@ -215,8 +246,11 @@ fn knapsack() -> Lp {
 #[test]
 fn a_model_without_indicators_is_the_same_search() {
     let lp = knapsack();
-    let plain = solve_mip(&lp, &one_racer());
-    let model = solve_model(&MipModel::new(lp), &one_racer());
+    let plain = mip::solve(
+        &lp,
+        &one_racer().with_brancher(mip::BranchingRule::most_fractional()),
+    );
+    let model = mip::solve_model(&mip::Model::new(lp), &one_racer());
     assert_eq!(model.status, plain.status);
     assert_eq!(model.objective.to_bits(), plain.objective.to_bits());
     assert_eq!((model.nodes, model.lp_iters), (plain.nodes, plain.lp_iters));
@@ -238,14 +272,34 @@ fn a_malformed_indicator_is_named() {
 /// Proposes the root LP point as it stands: over the searched model, slacks included.
 struct RootPoint;
 
-impl PrimalHeuristic for RootPoint {
-    fn name(&self) -> &str {
-        "root-point"
+impl einheit_mip_sdk::Heuristic for RootPoint {
+    fn run(
+        &self,
+        ctx: &einheit_mip_sdk::Ctx<'_>,
+        root_x: &[f64],
+    ) -> Result<(), einheit_plugin_sdk::Error> {
+        if ctx.incumbent().is_some() {
+            return Ok(());
+        }
+        ctx.offer_point(root_x)
     }
+}
 
-    fn run(&self, _lp: &Lp, root_x: &[f64], _remaining: Option<f64>) -> Option<Vec<f64>> {
-        Some(root_x.to_vec())
-    }
+/// [`RootPoint`] as a heuristic from a plugin built here.
+fn root_point() -> einheit_mip::Heuristic {
+    use einheit_mip_sdk::MipItems;
+    let mut registry = einheit_mip::plugin::registry();
+    registry
+        .add_plugin(
+            einheit_plugin_sdk::Plugin::new("test", "0.1.0").mip_heuristic(
+                "root-point",
+                einheit_mip_sdk::AtRoot::Inline,
+                0,
+                |_| Ok(RootPoint),
+            ),
+        )
+        .unwrap();
+    einheit_mip::plugin::heuristic(&registry, "root-point").unwrap()
 }
 
 #[test]
@@ -253,12 +307,12 @@ fn a_heuristic_point_that_breaks_an_indicator_is_never_installed() {
     // The root LP point is integral and holds on the searched model — the slack absorbs the
     // broken row — so it passes that model's check. It is worth 12, above the optimum 6: were it
     // installed, the search would prune everything below it and report 12.
-    let opts = MipOptions {
-        heuristics: vec![Arc::new(RootPoint)],
+    let opts = mip::Options {
+        heuristics: vec![root_point()],
         ..one_racer()
     };
-    let sol = solve_model(&two_implications(), &opts);
-    assert_eq!(sol.status, MipStatus::Optimal);
+    let sol = mip::solve_model(&two_implications(), &opts);
+    assert_eq!(sol.status, mip::Status::Optimal);
     assert!((sol.objective - 6.0).abs() < 1e-9, "got {}", sol.objective);
     assert!(sol.indicator_rejects >= 1);
 }
@@ -274,7 +328,7 @@ fn a_parity_contradiction_under_an_indicator_is_not_one_of_the_model() {
     let _z = builder.add_var("z", 1.0, 0.0, 1.0);
     let mut lp = builder.build().unwrap();
     lp.col_type = vec![VarType::Integer, VarType::Binary];
-    let model = MipModel {
+    let model = mip::Model {
         lp,
         indicators: vec![Indicator {
             z: 1,
@@ -285,12 +339,12 @@ fn a_parity_contradiction_under_an_indicator_is_not_one_of_the_model() {
             hi: 1.0,
         }],
     };
-    let opts = MipOptions {
+    let opts = mip::Options {
         parity: true,
         ..one_racer()
     };
-    let sol = solve_model(&model, &opts);
-    assert_eq!(sol.status, MipStatus::Optimal);
+    let sol = mip::solve_model(&model, &opts);
+    assert_eq!(sol.status, mip::Status::Optimal);
     assert!((sol.objective - 3.0).abs() < 1e-9, "got {}", sol.objective);
     assert_eq!(&sol.x, &[3.0, 0.0]);
 }
@@ -298,7 +352,7 @@ fn a_parity_contradiction_under_an_indicator_is_not_one_of_the_model() {
 /// A fixed-charge facility model: open `y_i` at cost `f_i`, ship `x_ij ∈ [0, d_j]` at cost `c_ij`,
 /// meet every demand `Σ_i x_ij = d_j`. Native: `y_i = 0 ⇒ Σ_j x_ij ≤ 0`. Big-M: `Σ_j x_ij ≤
 /// (Σ_j d_j)·y_i`, the same `M` the coupling derives from the bounds.
-fn fixed_charge(native: bool) -> MipModel {
+fn fixed_charge(native: bool) -> mip::Model {
     let f = [8.0, 6.0];
     let d = [2.0, 3.0, 1.0];
     let c = [[1.0, 3.0, 2.0], [2.0, 1.0, 4.0]];
@@ -347,20 +401,23 @@ fn fixed_charge(native: bool) -> MipModel {
     } else {
         Vec::new()
     };
-    MipModel { lp, indicators }
+    mip::Model { lp, indicators }
 }
 
 #[test]
 fn coupling_gives_the_relaxation_the_big_m_bound() {
     // Uncoupled, the relaxation opens nothing: its slacks absorb every link. Coupled, it is the
     // big-M relaxation, whatever branching does after.
-    let opts = |indicator_coupling| MipOptions {
+    let opts = |indicator_coupling| mip::Options {
         indicator_coupling,
         ..one_racer()
     };
-    let big_m = solve_mip(&fixed_charge(false).lp, &one_racer());
-    let coupled = solve_model(&fixed_charge(true), &opts(true));
-    let plain = solve_model(&fixed_charge(true), &opts(false));
+    let big_m = mip::solve(
+        &fixed_charge(false).lp,
+        &one_racer().with_brancher(mip::BranchingRule::most_fractional()),
+    );
+    let coupled = mip::solve_model(&fixed_charge(true), &opts(true));
+    let plain = mip::solve_model(&fixed_charge(true), &opts(false));
     assert!(
         (coupled.root_lp_bound - big_m.root_lp_bound).abs() < 1e-9,
         "coupled {} big-M {}",
@@ -375,7 +432,7 @@ fn coupling_gives_the_relaxation_the_big_m_bound() {
     assert_eq!(coupled.indicator_couplings, 2);
     assert_eq!(plain.indicator_couplings, 0);
     for sol in [&coupled, &plain] {
-        assert_eq!(sol.status, MipStatus::Optimal);
+        assert_eq!(sol.status, mip::Status::Optimal);
         assert!(
             (sol.objective - big_m.objective).abs() < 1e-9,
             "{}",
@@ -390,13 +447,13 @@ fn coupling_on_or_off_reaches_the_same_optimum() {
     for (model, want) in [(two_implications(), 6.0), (cardinality(), 9.0)] {
         for indicator_coupling in [false, true] {
             for propagation in [false, true] {
-                let opts = MipOptions {
+                let opts = mip::Options {
                     indicator_coupling,
                     propagation,
                     ..one_racer()
                 };
-                let sol = solve_model(&model, &opts);
-                assert_eq!(sol.status, MipStatus::Optimal);
+                let sol = mip::solve_model(&model, &opts);
+                assert_eq!(sol.status, mip::Status::Optimal);
                 assert!(
                     (sol.objective - want).abs() < 1e-9,
                     "coupling {indicator_coupling} propagation {propagation}: {}",
@@ -409,7 +466,7 @@ fn coupling_on_or_off_reaches_the_same_optimum() {
 
 /// [`cardinality`] as a modeling layer writes it: the `v[i]` are free columns, and `−w ≤ v ≤ w` are
 /// rows of one column each, not bounds.
-fn cardinality_bounded_by_rows() -> MipModel {
+fn cardinality_bounded_by_rows() -> mip::Model {
     let w = [3.0, 5.0, 4.0, 1.0];
     let mut model = cardinality();
     let lp = &model.lp;
@@ -438,12 +495,12 @@ fn coupling_reads_the_bounds_the_rows_imply() {
     // Each `v[i]` is bounded only by its rows: its sides' `M` comes from the propagated box, so
     // all eight sides (two per equality `v[i] = 0`) are coupled, and the root bound is the one
     // the same model gives with the bounds on the columns.
-    let opts = MipOptions {
+    let opts = mip::Options {
         indicator_coupling: true,
         ..one_racer()
     };
-    let by_rows = solve_model(&cardinality_bounded_by_rows(), &opts);
-    let by_columns = solve_model(&cardinality(), &opts);
+    let by_rows = mip::solve_model(&cardinality_bounded_by_rows(), &opts);
+    let by_columns = mip::solve_model(&cardinality(), &opts);
     assert_eq!(by_rows.indicator_couplings, 8);
     assert_eq!(by_columns.indicator_couplings, 8);
     assert!(
@@ -452,7 +509,7 @@ fn coupling_reads_the_bounds_the_rows_imply() {
         by_rows.root_lp_bound,
         by_columns.root_lp_bound
     );
-    assert_eq!(by_rows.status, MipStatus::Optimal);
+    assert_eq!(by_rows.status, mip::Status::Optimal);
     assert!(
         (by_rows.objective - 9.0).abs() < 1e-9,
         "{}",
@@ -465,12 +522,15 @@ fn hull_cuts_lift_the_fixed_charge_root_above_big_m() {
     // `y_i = 0 ⇒ Σ_j x_ij ≤ 0` over `x_ij ∈ [0, d_j]`: big-M is the aggregated row (root 14), the
     // hull adds `x_ij ≤ d_j·y_i`. Uncoupled, the root LP ignores the implications (7); the hull
     // cuts alone take the root past big-M, here to the optimum 17.
-    let big_m = solve_mip(&fixed_charge(false).lp, &one_racer());
-    let cuts = MipOptions {
+    let big_m = mip::solve(
+        &fixed_charge(false).lp,
+        &one_racer().with_brancher(mip::BranchingRule::most_fractional()),
+    );
+    let cuts = mip::Options {
         indicator_cuts: true,
         ..one_racer()
     };
-    let sol = solve_model(&fixed_charge(true), &cuts);
+    let sol = mip::solve_model(&fixed_charge(true), &cuts);
     assert!(sol.root_cuts_indicator > 0);
     assert!(
         sol.root_lp_bound < big_m.root_lp_bound - 1.0,
@@ -483,16 +543,16 @@ fn hull_cuts_lift_the_fixed_charge_root_above_big_m() {
         sol.root_cut_bound,
         big_m.root_lp_bound
     );
-    assert_eq!(sol.status, MipStatus::Optimal);
+    assert_eq!(sol.status, mip::Status::Optimal);
     assert!(
         (sol.objective - big_m.objective).abs() < 1e-9,
         "{}",
         sol.objective
     );
     // Coupled as well, the root starts at big-M's and the optimum is unchanged.
-    let both = solve_model(
+    let both = mip::solve_model(
         &fixed_charge(true),
-        &MipOptions {
+        &mip::Options {
             indicator_coupling: true,
             ..cuts
         },
@@ -513,13 +573,13 @@ fn hull_cuts_reach_the_same_optimum_and_none_where_rows_are_unbounded() {
         (cardinality_bounded_by_rows(), 9.0),
     ] {
         for indicator_coupling in [false, true] {
-            let opts = MipOptions {
+            let opts = mip::Options {
                 indicator_coupling,
                 indicator_cuts: true,
                 ..one_racer()
             };
-            let sol = solve_model(&model, &opts);
-            assert_eq!(sol.status, MipStatus::Optimal);
+            let sol = mip::solve_model(&model, &opts);
+            assert_eq!(sol.status, mip::Status::Optimal);
             assert!(
                 (sol.objective - want).abs() < 1e-9,
                 "coupling {indicator_coupling}: {}",
@@ -528,12 +588,12 @@ fn hull_cuts_reach_the_same_optimum_and_none_where_rows_are_unbounded() {
         }
     }
     // Both of `two_implications`' rows grow without limit: no side has a hull to separate.
-    let opts = MipOptions {
+    let opts = mip::Options {
         indicator_cuts: true,
         ..one_racer()
     };
     assert_eq!(
-        solve_model(&two_implications(), &opts).root_cuts_indicator,
+        mip::solve_model(&two_implications(), &opts).root_cuts_indicator,
         0
     );
 }

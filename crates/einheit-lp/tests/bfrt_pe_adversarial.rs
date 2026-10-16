@@ -38,13 +38,13 @@ use common::{
     FeasBand, OPT_TOL, assert_close, assert_close_rel, assert_feasible_and_consistent,
     assert_feasible_and_consistent_rel, assert_lever_fired, assert_same_optimum, fixture,
 };
-use einheit_lp::model::{Lp, Sense};
-use einheit_lp::mps::parse_mps;
 use einheit_lp::simplex::{
     Driver, DualConfig, DualPhase1Mode, DualRatioConfig, Options, PositiveEdgeConfig, PresolveMode,
     solve,
 };
 use einheit_lp::solution::{Solution, Status};
+use einheit_model::mps::parse_mps;
+use einheit_model::{Lp, Sense};
 
 // =================================================================================================
 // Construction helper (same dense-rows → CSC shape as bfrt_boxed_gate.rs / dual_driver_gate.rs).

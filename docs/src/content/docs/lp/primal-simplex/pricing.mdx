@@ -20,12 +20,12 @@ not an `Options` field: the CLI dispatches to `solve_with_pricing(…, Devex::ne
 | `Devex` <B k="carry">default</B> | Approximate steepest-edge reference weights, updated per pivot. Fewer iterations than Dantzig for a small per-pivot cost. |
 | `Dantzig` | Most-negative reduced cost. Cheap per step, more steps. The oracle Devex is measured against. |
 
-### `primal_simplex.pricer = "devex" | "dantzig"` <B k="carry">devex</B>
+### `lp.simplex.method.primal.pricing.use = "devex" | "dantzig"` <B k="carry">devex</B>
 
 <Aside type="note">
-`primal_simplex.pricer` has no effect under the dual driver, which prices on
+`lp.simplex.method.primal.pricing.use` has no effect under the dual driver, which prices on
 [`edge_weight`](/lp/dual-simplex/dse/#the-selector). Since the dual is the default,
-`primal_simplex.pricer` only matters when you also pass `simplex.driver = "primal"`.
+`lp.simplex.method.primal.pricing.use` only matters when you also pass `lp.simplex.method.use = "primal"`.
 </Aside>
 
 ## When it matters
@@ -39,8 +39,8 @@ Dantzig shows how much of the gap is pricing at all.
 <Tabs>
   <TabItem label="CLI">
     ```console
-    $ einheit lp model.mps --set simplex.driver=primal --set primal_simplex.pricer=devex --stats
-    $ einheit lp model.mps --set simplex.driver=primal --set primal_simplex.pricer=dantzig --stats | grep '^Simplex'
+    $ einheit lp model.mps --set lp.simplex.method.use=primal --set lp.simplex.method.primal.pricing.use=devex --stats
+    $ einheit lp model.mps --set lp.simplex.method.use=primal --set lp.simplex.method.primal.pricing.use=dantzig --stats | grep '^Simplex'
     ```
   </TabItem>
   <TabItem label="Rust">

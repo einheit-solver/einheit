@@ -18,7 +18,7 @@
 //!
 //! Two arms:
 //!
-//! 1. **Same-optimum integration gate** — for every fixture, solve through the production `solve_with`
+//! 1. **Same-optimum integration gate** — for every fixture, solve through the production `solve_with_basis`
 //!    spine (default dual driver / Devex / Standard ratio test, the carry path) **twice**: with the
 //!    BTRAN cost model OFF (the shipped carry, the oracle) and ON (the STEP-2 challenger). Both must be
 //!    `Optimal` with the **same objective** and a feasible, objective-consistent point in the original
@@ -41,10 +41,10 @@ use common::{
     FeasBand, OPT_TOL, assert_close_rel, assert_same_optimum as assert_same_optimum_core, fixture,
 };
 use einheit_lp::basis::{Basis, BasisColumns, SparseLu};
-use einheit_lp::model::{Lp, Sense};
-use einheit_lp::mps::parse_mps;
-use einheit_lp::simplex::{Options, PresolveMode, solve_with};
+use einheit_lp::simplex::{Options, PresolveMode, solve_with_basis};
 use einheit_lp::solution::{Solution, Status};
+use einheit_model::mps::parse_mps;
+use einheit_model::{Lp, Sense};
 
 const INF: f64 = f64::INFINITY;
 const NEG_INF: f64 = f64::NEG_INFINITY;
@@ -90,15 +90,15 @@ fn build(
     }
 }
 
-/// Solve `lp` through the production `solve_with` spine (the carry's dual driver / Devex / Standard),
+/// Solve `lp` through the production `solve_with_basis` spine (the carry's dual driver / Devex / Standard),
 /// with the BTRAN cost model set to `cost_model`. Presolve is pinned **off** so the comparison is
 /// purely the routing flip — never a presolve difference (the cost model lives on the basis the
-/// driver factorizes, so `solve_with` carries the toggle straight through).
+/// driver factorizes, so `solve_with_basis` carries the toggle straight through).
 fn solve_with_cost_model(lp: &Lp, cost_model: bool) -> Solution {
     let basis = SparseLu::new(lp.num_rows());
     basis.set_btran_cost_model(cost_model);
     debug_assert_eq!(basis.btran_cost_model_enabled(), cost_model);
-    solve_with(
+    solve_with_basis(
         lp,
         &Options {
             presolve: PresolveMode::Off,
@@ -108,7 +108,7 @@ fn solve_with_cost_model(lp: &Lp, cost_model: bool) -> Solution {
     )
 }
 
-/// **The same-optimum gate.** Produce the two arms through the production `solve_with` spine —
+/// **The same-optimum gate.** Produce the two arms through the production `solve_with_basis` spine —
 /// the carry (cost model OFF, the oracle) and the STEP-2 challenger (ON) — then hand both to the shared
 /// [`common::assert_same_optimum`] core, which pins the correctness property: both `Optimal`, the same
 /// objective within `OPT_TOL`, and a feasible, objective-consistent point in the original space — never

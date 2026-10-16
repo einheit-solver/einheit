@@ -8,14 +8,15 @@ proves it infeasible or unbounded — a sparse dual simplex with steepest-edge p
 presolve, a Markowitz-pivoting sparse LU with Forrest–Tomlin-style updates, and residual-gated
 scaling. A primal simplex is available as a second driver.
 
-Mixed-integer support is in development and is not part of a release or of this repository. The
-design is a branch-and-bound search over the LP engine that races its work across cores.
+einheit also solves mixed-integer models, as a **preview**: a branch-and-bound search over the LP
+engine that races its work across cores, with presolve, propagation, root cuts and primal
+heuristics. Its interfaces and defaults may change between releases.
 
 ## Installation
 
 ```sh
 cargo install einheit                    # the command-line solver
-cargo add einheit                        # the Rust library, as einheit::lp
+cargo add einheit                        # the Rust library, as einheit::lp and einheit::mip
 pip install einheit                      # the Python bindings
 ```
 
@@ -27,15 +28,16 @@ published for Linux x86_64, macOS arm64 and Windows x86_64; on other platforms, 
 ## Quick start
 
 ```sh
-einheit model.mps          # solve an LP; a model with integer variables is refused
+einheit model.mps          # solve an LP, or a MILP if the model has integer variables
 einheit lp model.mps       # force the LP engine, which solves an integer model's relaxation
+einheit mip model.mps      # force the MILP engine (preview)
 einheit lp --help          # every option, grouped, with its default
 ```
 
 The format is chosen by file extension: `.lp` is read as CPLEX LP format, anything else as MPS.
 
 ```rust
-use einheit::lp::mps::parse_mps;
+use einheit::parse_mps;
 use einheit::lp::simplex::{Options, solve};
 
 let lp = parse_mps(&std::fs::read_to_string("model.mps")?).expect("valid MPS");

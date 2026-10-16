@@ -24,7 +24,7 @@
 //! * **Default pin** — the no-flag default is the packed scheme —
 //!   ADR 0074 (the packed FT-update scheme is the shipped default) —
 //!   bit-identical to an explicit `packed` arm and firing;
-//!   `ft_scheme_packed: false` (`factorization.update_scheme = "carry"`) is the off-switch and reaches the carry;
+//!   `ft_scheme_packed: false` (`lp.simplex.factorization.update_scheme = "carry"`) is the off-switch and reaches the carry;
 //!   an unknown scheme name fails loudly; an explicit `append` keeps precedence over the
 //!   packed default.
 //!
@@ -37,10 +37,10 @@ mod common;
 
 use common::{FeasBand, assert_lever_fired, assert_same_optimum, fixture};
 use einheit_lp::basis::{Basis, BasisColumns, DenseInverse, SparseLu, SparseVec};
-use einheit_lp::model::Lp;
-use einheit_lp::mps::parse_mps;
 use einheit_lp::simplex::{Options, PresolveMode, solve};
 use einheit_lp::solution::{Solution, Status};
+use einheit_model::Lp;
+use einheit_model::mps::parse_mps;
 
 /// A genuine nonzero in the dense reference (the `sparse_equivalence` support threshold).
 const DENSE_NONZERO: f64 = 1e-10;

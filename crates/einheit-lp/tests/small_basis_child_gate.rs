@@ -14,8 +14,9 @@
 use einheit_lp::simplex::{PresolveMode, ReoptDualForm};
 use einheit_lp::solution::ReoptForm;
 use einheit_lp::{
-    BasisStatus, Driver, Lp, LpBuilder, LpReopt, Options, Sense, Solution, Status, WarmStart, solve,
+    BasisStatus, Driver, Lp, LpReopt, Options, Sense, Solution, Status, WarmStart, solve,
 };
+use einheit_model::LpBuilder;
 
 fn dual_opts() -> Options {
     Options {
