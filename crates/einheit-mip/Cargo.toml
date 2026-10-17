@@ -49,5 +49,13 @@ num-traits = "0.2"
 # m·2^e), so they accumulate as shifted integers with no gcd per operation (`cuts::mir::Dyadic`).
 num-bigint = "0.4"
 
+[features]
+# Measurement-only: counters and timers that do no functional work, printed by `--stats` —
+# fix-and-propagate's final LPs (`stats.fixprop_lp_solves`, `fixprop_lp_iters`, `fixprop_lp_secs`)
+# and the walks' wall (`stats.fixprop_secs`). Off in a default release build, where the timers and
+# the fields compile out. It switches nothing in einheit-lp: an LP measurement is that crate's own
+# `stats` feature.
+stats = []
+
 [lints]
 workspace = true

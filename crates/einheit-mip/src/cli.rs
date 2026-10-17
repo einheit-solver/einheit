@@ -64,6 +64,8 @@
 //! stats.root_cut_stop=tailoff # --stats: why the loop ended (nocut|tailoff|rounds|time|poolfull|
 //!                           #          resolve), off when it did not run
 //! stats.root_lp_secs=0.0002 # --stats: wall seconds of the root LP (the loop's effort unit)
+//! stats.root_lp_iters=3     # --stats: its simplex iterations (a fix-and-propagate walk's
+//!                           #          final LP may take at most as many)
 //! stats.memory_limit_mib=7168 # --stats: the memory limit the search ran under (0 = none known)
 //! stats.presolve=on         # --stats: whether the search ran on the presolved model
 //! stats.presolve_rows=233>210 # --stats: rows before>after presolve (only with --presolve on)
@@ -129,7 +131,8 @@
 //!   each fixing, flipping a fixing propagation proves impossible, then solve one LP over the
 //!   continuous columns ([`crate::fixprop`]); when that finds no point, walk again with the most
 //!   locked columns first, each fixed the way fewer rows forbid. Default `on` (ADR 0138,
-//!   fix-and-propagate runs by default). `stats.fixprop_*` report it.
+//!   fix-and-propagate runs by default). `stats.fixprop_*` report it; a build with the `stats`
+//!   feature also prints what the walks cost (`stats.fixprop_secs`, `stats.fixprop_lp_*`).
 //! - `--sub-mip on|off`: after the root heuristics, solve a sub-MIP under a node and time budget
 //!   over a neighbourhood of the root LP point ([`crate::submip`]): RINS around their incumbent
 //!   (Danna, Rothberg & Le Pape 2005), RENS when there is none (Berthold 2014). Default `off`.
@@ -533,6 +536,14 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         println!("stats.fixprop_backtracks={}", sol.fixprop_backtracks);
         println!("stats.fixprop_stop={}", sol.fixprop_stop);
         println!("stats.fixprop_locks_stop={}", sol.fixprop_locks_stop);
+        #[cfg(feature = "stats")]
+        {
+            let work = sol.fixprop_work;
+            println!("stats.fixprop_secs={}", work.secs);
+            println!("stats.fixprop_lp_solves={}", work.lp_solves);
+            println!("stats.fixprop_lp_iters={}", work.lp_iters);
+            println!("stats.fixprop_lp_secs={}", work.lp_secs);
+        }
         println!("stats.sub_mip_kind={}", sol.sub_mip_kind);
         println!("stats.sub_mip_stop={}", sol.sub_mip_stop);
         println!("stats.sub_mip_fixed_share={}", sol.sub_mip_fixed_share);
@@ -617,6 +628,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         println!("stats.root_cut_secs={}", sol.root_cut_secs);
         println!("stats.root_cut_stop={}", sol.root_cut_stop);
         println!("stats.root_lp_secs={}", sol.root_lp_secs);
+        println!("stats.root_lp_iters={}", sol.root_lp_iters);
         println!(
             "stats.memory_limit_mib={}",
             sol.memory_limit.map_or(0, |b| b >> 20)

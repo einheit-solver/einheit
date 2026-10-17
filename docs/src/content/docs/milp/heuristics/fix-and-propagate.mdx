@@ -28,7 +28,9 @@ When propagation proves a fixing impossible, the box is rebuilt from the fixings
 column is tried at its other value. When that fails too, the walk backtracks: it undoes fixings,
 latest first, back to the last one with an untried value, takes that value and walks on. When every
 integer column is fixed, one warm-started LP over the remaining continuous columns sets their
-values, and its point is the candidate.
+values, and its point is the candidate. That LP solves a restriction of the root LP from the root's
+basis, so it may take at most as many simplex iterations as the root LP took from a slack basis; a
+walk whose LP reaches that bound ends without a point.
 
 It runs at the root when the root point is fractional and no point is known.
 
@@ -55,7 +57,10 @@ fitted.
 Backtrack when a column contradicts at both values, instead of ending the walk.
 
 `stats.fixprop_walks`, `stats.fixprop_found`, `stats.fixprop_flips` and `stats.fixprop_backtracks`
-report what it did.
+report what it did, and `stats.fixprop_stop` and `stats.fixprop_locks_stop` why each walk ended:
+`lp-infeasible` when the final LP proved that no continuous point completes the fixings,
+`lp-unfinished` when it stopped at its bound or the time limit. A build with the `stats` feature also
+prints what the walks cost (`stats.fixprop_secs`, `stats.fixprop_lp_iters`).
 
 ## Examples
 

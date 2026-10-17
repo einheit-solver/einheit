@@ -22,9 +22,11 @@
 //! LP's rounding steers away from.
 //!
 //! When every integer column is fixed, one warm-started LP over the model with those bounds sets
-//! the continuous columns. Its point is a candidate incumbent: the caller verifies it on the
-//! original model, as it verifies every candidate, so the heuristic can only offer a point and
-//! never admit one.
+//! the continuous columns. It solves a restriction of the root LP from the root's basis, so it may
+//! take at most as many simplex iterations as the root LP took from a slack basis
+//! ([`FixPropParams::max_lp_iters`]): a restriction that needs more costs more than the root LP
+//! itself. Its point is a candidate incumbent: the caller verifies it on the original model, as it
+//! verifies every candidate, so the heuristic can only offer a point and never admit one.
 //!
 //! This is the difference from the rounding dive (the crate's `dive` module), which re-solves the
 //! LP after every fixing and does not propagate. It learns a fixing was impossible only from an
@@ -65,8 +67,13 @@ pub enum FixPropStop {
     BothRoundings,
     /// The budget of undone contradictions was spent and another came.
     FlipCap,
-    /// Every integer column was fixed, but the LP over the continuous ones did not end optimal.
-    LpNotOptimal,
+    /// Every integer column was fixed, and the LP over the continuous ones proved that no
+    /// continuous point completes the fixings.
+    LpInfeasible,
+    /// Every integer column was fixed, and the LP over the continuous ones ended without a point:
+    /// at its iteration bound or the time limit, or unbounded, which a restriction of the root's
+    /// bounded LP is only through numerical trouble.
+    LpUnfinished,
     /// The point failed verification on the model.
     VerifyFailed,
     /// The point verified: a candidate incumbent.
@@ -83,7 +90,8 @@ impl FixPropStop {
             FixPropStop::RootEmpty => "root-empty",
             FixPropStop::BothRoundings => "both-roundings",
             FixPropStop::FlipCap => "flip-cap",
-            FixPropStop::LpNotOptimal => "lp-not-optimal",
+            FixPropStop::LpInfeasible => "lp-infeasible",
+            FixPropStop::LpUnfinished => "lp-unfinished",
             FixPropStop::VerifyFailed => "verify-failed",
             FixPropStop::Found => "found",
         }
@@ -110,9 +118,39 @@ pub struct FixPropOutcome {
     pub lp_iters: u64,
     /// The candidate, verified on the model the walk searched.
     pub incumbent: Option<Incumbent>,
+    /// What the walks cost (measurement only, the `stats` feature): the final LPs' wall here,
+    /// the walks' whole wall filled in by the caller that timed them.
+    #[cfg(feature = "stats")]
+    pub work: FixPropWork,
 }
 
-/// How far a walk may go to undo contradictions.
+/// What fix-and-propagate's walks cost, for `--stats`: measurement only, compiled in by the
+/// `stats` feature and absent from a default build.
+#[cfg(feature = "stats")]
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct FixPropWork {
+    /// The walks' wall seconds, propagation and final LPs together.
+    pub secs: f64,
+    /// The final LPs over the continuous columns: solves, simplex iterations and wall seconds.
+    pub lp_solves: u64,
+    /// Simplex iterations in those solves.
+    pub lp_iters: u64,
+    /// Wall seconds in those solves.
+    pub lp_secs: f64,
+}
+
+#[cfg(feature = "stats")]
+impl FixPropWork {
+    /// Add `other`'s work to this one.
+    pub fn add(&mut self, other: &FixPropWork) {
+        self.secs += other.secs;
+        self.lp_solves += other.lp_solves;
+        self.lp_iters += other.lp_iters;
+        self.lp_secs += other.lp_secs;
+    }
+}
+
+/// How far a walk may go: to undo contradictions, and in its final LP.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FixPropParams {
     /// Undone contradictions per walk, retries and backtracks together.
@@ -120,6 +158,12 @@ pub struct FixPropParams {
     /// Whether a column whose both values contradict sends the walk back to an earlier fixing,
     /// instead of ending it.
     pub backtrack: bool,
+    /// The most simplex iterations a walk's final LP may take: the search passes the root LP's
+    /// own count from a slack basis. That LP solves a restriction of the root LP, warm from the
+    /// root's basis, and one that needs more pivots than the root LP took cold costs more than
+    /// the root LP itself. A walk whose LP reaches it ends [`FixPropStop::LpUnfinished`].
+    /// `u64::MAX` bounds nothing.
+    pub max_lp_iters: u64,
 }
 
 impl Default for FixPropParams {
@@ -127,6 +171,7 @@ impl Default for FixPropParams {
         FixPropParams {
             max_flips: MAX_FLIPS,
             backtrack: false,
+            max_lp_iters: u64::MAX,
         }
     }
 }
@@ -193,7 +238,16 @@ pub fn fix_and_propagate(
         ) {
             Some(stop) => stop,
             None => finish(
-                &prop, model, orig_check, lp_opts, basis, int_tol, feas_tol, deadline, &mut out,
+                &prop,
+                model,
+                orig_check,
+                lp_opts,
+                basis,
+                int_tol,
+                feas_tol,
+                deadline,
+                params.max_lp_iters,
+                &mut out,
             ),
         };
         out.stops[w] = stop;
@@ -418,7 +472,7 @@ fn live_locks(
 }
 
 /// Every integer column is fixed in `prop`'s box: the LP over the continuous columns sets the
-/// rest, and the point is verified on `orig_check`.
+/// rest, in at most `max_lp_iters` simplex iterations, and the point is verified on `orig_check`.
 #[allow(clippy::too_many_arguments)]
 fn finish(
     prop: &Propagator<'_>,
@@ -429,6 +483,7 @@ fn finish(
     int_tol: f64,
     feas_tol: f64,
     deadline: Option<Instant>,
+    max_lp_iters: u64,
     out: &mut FixPropOutcome,
 ) -> FixPropStop {
     let n = orig_check.num_cols();
@@ -444,11 +499,22 @@ fn finish(
         };
         let mut o = lp_opts.clone();
         o.time_limit = deadline.map(|d| d.saturating_duration_since(Instant::now()).as_secs_f64());
+        o.max_iters = o.max_iters.min(max_lp_iters);
+        #[cfg(feature = "stats")]
+        let started = Instant::now();
         let sol = reoptimize(model, &warm, &o);
         out.lp_solves += 1;
         out.lp_iters += sol.iters;
-        if sol.status != LpStatus::Optimal {
-            return FixPropStop::LpNotOptimal;
+        #[cfg(feature = "stats")]
+        {
+            out.work.lp_solves += 1;
+            out.work.lp_iters += sol.iters;
+            out.work.lp_secs += started.elapsed().as_secs_f64();
+        }
+        match sol.status {
+            LpStatus::Optimal => {}
+            LpStatus::Infeasible => return FixPropStop::LpInfeasible,
+            LpStatus::Unbounded | LpStatus::IterationLimit => return FixPropStop::LpUnfinished,
         }
         sol.x[..n].to_vec()
     } else {
@@ -655,6 +721,64 @@ mod tests {
             inc.x[1]
         );
         assert_eq!(out.lp_solves, 1);
+    }
+
+    /// min −10y + 100z + Σ x_j  s.t.  2y − z ≤ 1,  x_j + y ≥ ½ (j < 20), y, z binary, x_j ≥ 0.
+    /// The LP sits at y = ½, z = 0, every x_j = 0. The LP walk fixes z = 0 (its LP value is
+    /// integral), and propagation then fixes y = 0, so the final LP must lift every x_j to ½: a
+    /// pivot each, from the root's basis.
+    fn lifts() -> Lp {
+        let mut b = LpBuilder::new();
+        let y = b.add_var("y", -10.0, 0.0, 1.0);
+        let z = b.add_var("z", 100.0, 0.0, 1.0);
+        b.add_constraint("r", &[(y, 2.0), (z, -1.0)], f64::NEG_INFINITY, 1.0);
+        for j in 0..20 {
+            let x = b.add_var(format!("x{j}"), 1.0, 0.0, f64::INFINITY);
+            b.add_constraint(
+                format!("lift{j}"),
+                &[(x, 1.0), (y, 1.0)],
+                0.5,
+                f64::INFINITY,
+            );
+        }
+        let mut lp = b.build().unwrap();
+        lp.col_type = [vec![VarType::Binary; 2], vec![VarType::Continuous; 20]].concat();
+        lp
+    }
+
+    /// The final LP stops at its iteration bound, and the walk ends `lp-unfinished` rather than
+    /// paying for a re-solve past it.
+    #[test]
+    fn a_final_lp_past_its_iteration_bound_ends_the_walk_unfinished() {
+        let lp = lifts();
+        let (basis, x) = root(&lp);
+        assert_eq!(
+            (x[0], x[1]),
+            (0.5, 0.0),
+            "the LP point the walk starts from"
+        );
+        let opts = crate::Options::default().lp;
+        let walk = |max_lp_iters| {
+            let params = FixPropParams {
+                max_lp_iters,
+                ..FixPropParams::default()
+            };
+            fix_and_propagate(&lp, &lp, &opts, &basis, &x, 1e-6, 1e-6, None, params)
+        };
+        let free = walk(u64::MAX);
+        assert_eq!(free.stops[0], FixPropStop::Found, "{:?}", free.stops);
+        assert!(
+            free.lp_iters >= 20,
+            "the final LP lifts every x_j: {} iterations",
+            free.lp_iters
+        );
+        let bounded = walk(free.lp_iters - 1);
+        assert_eq!(
+            bounded.stops[0],
+            FixPropStop::LpUnfinished,
+            "{:?}",
+            bounded.stops
+        );
     }
 
     /// x + 2y ≥ 1, x + 2z ≥ 1, y + z ≤ 1.5 over binaries, min 10x + y + z. Root propagation fixes

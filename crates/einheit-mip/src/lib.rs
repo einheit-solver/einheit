@@ -670,11 +670,15 @@ pub struct Solution {
     /// Of those, the backtracks: fixings undone to change an earlier column's value.
     pub fixprop_backtracks: u64,
     /// Why the walk along the root LP's point ended (`not-run`, `time`, `root-empty`,
-    /// `both-roundings`, `flip-cap`, `lp-not-optimal`, `verify-failed`, `found`).
+    /// `both-roundings`, `flip-cap`, `lp-infeasible`, `lp-unfinished`, `verify-failed`, `found`).
     pub fixprop_stop: &'static str,
     /// Why the walk along the rows' locks ended, the same tokens; `not-run` when the first walk
     /// found a point.
     pub fixprop_locks_stop: &'static str,
+    /// What fix-and-propagate's walks cost: their wall, and their final LPs' solves, iterations
+    /// and wall. Measurement only, present with the `stats` feature.
+    #[cfg(feature = "stats")]
+    pub fixprop_work: fixprop::FixPropWork,
     /// The root sub-MIP's neighbourhood ([`Options::sub_mip`]): `rins`, `rens`, or `none`.
     pub sub_mip_kind: &'static str,
     /// Why it ended (`not-run`, `few-fixings`, `time`, `no-point`, `verify-failed`, `found`).
@@ -760,6 +764,9 @@ pub struct Solution {
     pub root_cut_secs: f64,
     /// Wall seconds of the root LP's cold solve — the unit of the cut loop's effort budget.
     pub root_lp_secs: f64,
+    /// Simplex iterations of the root LP's cold solve — the most a fix-and-propagate walk's final
+    /// LP may take.
+    pub root_lp_iters: u64,
     /// Why the root cut loop ended (`nocut`, `tailoff`, `rounds`, `time`, `poolfull`,
     /// `resolve`), or `off` when it did not run.
     pub root_cut_stop: &'static str,

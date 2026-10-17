@@ -728,6 +728,7 @@ fn carry_first_race(later: &mut Solution, first: &Solution) {
     later.root_cut_nnz = first.root_cut_nnz;
     later.root_cut_secs = first.root_cut_secs;
     later.root_lp_secs = first.root_lp_secs;
+    later.root_lp_iters = first.root_lp_iters;
     later.root_cut_stop = first.root_cut_stop;
     later.probing = first.probing;
     later.symmetry = first.symmetry;
@@ -1264,6 +1265,9 @@ struct RacerStats {
     fixprop_flips: u64,
     fixprop_backtracks: u64,
     fixprop_stops: [fixprop::FixPropStop; fixprop::GUIDES.len()],
+    /// What the walks cost (measurement only, the `stats` feature).
+    #[cfg(feature = "stats")]
+    fixprop_work: fixprop::FixPropWork,
     /// The root sub-MIP: its neighbourhood, why it ended, the share it fixed, its nodes.
     sub_mip_kind: submip::Kind,
     sub_mip_stop: submip::Stop,
@@ -1359,6 +1363,9 @@ struct RootStats {
     cut_secs: f64,
     /// The root LP's cold solve time, seconds.
     lp_secs: f64,
+    /// The root LP's simplex iterations from a slack basis: the most a fix-and-propagate walk's
+    /// final LP, a restriction of it, may take ([`fixprop::FixPropParams::max_lp_iters`]).
+    lp_iters: u64,
     /// Why the cut loop ended; `None` when it did not run.
     cut_stop: Option<cuts::LoopStop>,
     /// Columns root propagation tightened before the root LP.
@@ -1385,6 +1392,7 @@ impl Default for RootStats {
             cut_nnz: 0,
             cut_secs: 0.0,
             lp_secs: 0.0,
+            lp_iters: 0,
             cut_stop: None,
             prop_tightenings: 0,
             unbounded: false,
@@ -1510,6 +1518,8 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
         o.stats.fixprop_decisions += h.stats.fixprop_decisions;
         o.stats.fixprop_flips += h.stats.fixprop_flips;
         o.stats.fixprop_backtracks += h.stats.fixprop_backtracks;
+        #[cfg(feature = "stats")]
+        o.stats.fixprop_work.add(&h.stats.fixprop_work);
         if o.stats.fixprop_stops[0] == fixprop::FixPropStop::NotRun {
             o.stats.fixprop_stops = h.stats.fixprop_stops;
         }
@@ -1667,6 +1677,8 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         fixprop_backtracks: o.stats.fixprop_backtracks,
         fixprop_stop: o.stats.fixprop_stops[0].as_str(),
         fixprop_locks_stop: o.stats.fixprop_stops[1].as_str(),
+        #[cfg(feature = "stats")]
+        fixprop_work: o.stats.fixprop_work,
         sub_mip_kind: o.stats.sub_mip_kind.as_str(),
         sub_mip_stop: o.stats.sub_mip_stop.as_str(),
         sub_mip_fixed_share: o.stats.sub_mip_fixed_share,
@@ -1708,6 +1720,7 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         root_cut_nnz: o.root.cut_nnz,
         root_cut_secs: o.root.cut_secs,
         root_lp_secs: o.root.lp_secs,
+        root_lp_iters: o.root.lp_iters,
         root_cut_stop: o.root.cut_stop.map_or("off", cuts::LoopStop::as_str),
         memory_limit: shared.memory_limit(),
         presolved: None,
@@ -2081,6 +2094,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         let root = self.solve_lp(root_model);
         let root_lp_secs = root_started.elapsed().as_secs_f64();
         self.root.lp_secs = root_lp_secs;
+        self.root.lp_iters = root.iters;
         self.count_node();
         self.stats.add_lp(&root);
         let stop = match root.status {
@@ -2621,6 +2635,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         if !self.opts.fix_propagate || self.has_incumbent() {
             return;
         }
+        #[cfg(feature = "stats")]
+        let started = Instant::now();
         let out = fixprop::fix_and_propagate(
             self.relax(),
             self.lp,
@@ -2633,6 +2649,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             fixprop::FixPropParams {
                 max_flips: self.opts.fixprop_flips,
                 backtrack: self.opts.fixprop_backtrack,
+                max_lp_iters: self.root.lp_iters,
             },
         );
         self.stats.fixprop_walks += out.walks;
@@ -2640,6 +2657,11 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         self.stats.fixprop_flips += out.flips;
         self.stats.fixprop_backtracks += out.backtracks;
         self.stats.fixprop_stops = out.stops;
+        #[cfg(feature = "stats")]
+        self.stats.fixprop_work.add(&fixprop::FixPropWork {
+            secs: started.elapsed().as_secs_f64(),
+            ..out.work
+        });
         self.stats.lp_iters += out.lp_iters;
         if let Some(inc) = out.incumbent
             && self.offer_incumbent(inc).carried()

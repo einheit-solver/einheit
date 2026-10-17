@@ -61,6 +61,16 @@ stats.chuzr_sweep_calls=…        # CHUZR sweeps run (× m = total row visits)
 stats.chuzr_sweep_nanos=…        # and their wall share
 ```
 
+On a model with integer columns it also switches on `einheit-mip`'s own `stats` feature, which
+adds what the root fix-and-propagate walks cost:
+
+```text
+stats.fixprop_secs=…             # the walks' wall, their final LPs included
+stats.fixprop_lp_solves=…        # the final LPs over the continuous columns
+stats.fixprop_lp_iters=…         # …their simplex iterations
+stats.fixprop_lp_secs=…          # …and their wall
+```
+
 New pure-measurement instrumentation goes behind this gate rather than becoming always-on.
 
 <Aside type="caution" title="Beware of default flips">

@@ -52,8 +52,9 @@ set -uo pipefail
 cd "$(dirname "$0")/.." || exit 64
 
 # Every gated measurement feature the `einheit` crate forwards. Keep in sync with the `[features]`
-# tables in `crates/einheit/Cargo.toml` and `crates/einheit-lp/Cargo.toml`; phase 0 below fails if
-# they drift apart or if this list falls behind.
+# tables in `crates/einheit/Cargo.toml`, `crates/einheit-lp/Cargo.toml` and
+# `crates/einheit-mip/Cargo.toml` (whose `stats` the umbrella's `stats` forwards beside
+# einheit-lp's); phase 0 below fails if they drift apart or if this list falls behind.
 FEATURES=(
   btran-profile
   dse-trip-probe
@@ -97,6 +98,7 @@ MARKERS=(
   "phase1-probe=phase1-probe entry: fixed "
   "presolve-profile=presolve-profile: runs="
   "stats=stats.validation_btran_count="
+  "stats=stats.fixprop_lp_iters="
   "ustruct-probe=ustruct-probe: leg="
   "wide-bump-probe=wide-bump-probe: guard_mult="
 )
@@ -122,6 +124,7 @@ manifest_features() {
 MANIFEST_FEATURES=$(
   { manifest_features crates/einheit/Cargo.toml
     manifest_features crates/einheit-lp/Cargo.toml
+    manifest_features crates/einheit-mip/Cargo.toml
   } | sort -u | grep -vxF -f <(printf '%s\n' "${NOT_GATES[@]}")
 )
 if [ -z "$MANIFEST_FEATURES" ]; then

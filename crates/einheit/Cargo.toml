@@ -90,7 +90,8 @@ einheit-plugin-sdk.workspace = true
 # The CLI lives here, so einheit-lp's build-time gates must be reachable through the umbrella:
 # `cargo build -p einheit --features stats` has to switch the SAME `cfg(feature = "stats")` the
 # `--stats` prints in `cli::lp` are gated on. Every measurement feature is a pure forward to
-# einheit-lp; `cli` and `mip` are the features this crate defines for itself.
+# einheit-lp, and `stats` to einheit-mip's own `stats` too (its prints run in `einheit_mip::cli`);
+# `cli` and `mip` are the features this crate defines for itself.
 [features]
 default = ["cli", "mip", "form"]
 cli = ["dep:clap", "dep:toml"]
@@ -113,7 +114,7 @@ lane2-profile = ["einheit-lp/lane2-profile"]
 phase1-probe = ["einheit-lp/phase1-probe"]
 presolve-profile = ["einheit-lp/presolve-profile"]
 solve-fma-count = ["einheit-lp/solve-fma-count"]
-stats = ["einheit-lp/stats"]
+stats = ["einheit-lp/stats", "einheit-mip?/stats"]
 ustruct-probe = ["einheit-lp/ustruct-probe"]
 wide-bump-probe = ["einheit-lp/wide-bump-probe"]
 
