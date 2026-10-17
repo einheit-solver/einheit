@@ -224,6 +224,9 @@ pub(super) struct ScreenTerm {
     /// The complemented variable's upper bound (`u − l`, possibly `+∞`).
     pub(super) y_ub: f64,
     pub(super) integral: bool,
+    /// The variable is complemented at its upper bound (`y = u − v`); otherwise at its lower
+    /// (`y = v − l`).
+    pub(super) upper: bool,
 }
 
 /// Efficacy of the MIR cut of `Σ a·y ≤ b`, scaled by `1/delta`, at the screen point — `f64`, a
@@ -276,7 +279,25 @@ pub fn screen_cmir(
     band: F0Band,
     min_efficacy: f64,
 ) -> Option<(f64, f64)> {
-    let mut terms: Vec<ScreenTerm> = Vec::with_capacity(cols.len());
+    let mut terms = Vec::with_capacity(cols.len());
+    screen_cmir_terms(lp, cols, coefs, rhs, x_star, band, min_efficacy, &mut terms)
+        .map(|(delta, efficacy, _)| (delta, efficacy))
+}
+
+/// [`screen_cmir`], leaving the complemented row in `terms` and returning its right-hand side
+/// beside the divisor and the efficacy, for the cut's estimate ([`Estimator::estimate`]).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn screen_cmir_terms(
+    lp: &Lp,
+    cols: &[usize],
+    coefs: &[f64],
+    rhs: f64,
+    x_star: &[f64],
+    band: F0Band,
+    min_efficacy: f64,
+    terms: &mut Vec<ScreenTerm>,
+) -> Option<(f64, f64, f64)> {
+    terms.clear();
     let mut b = rhs;
     let mut any_integral = false;
     for (&j, &a) in cols.iter().zip(coefs) {
@@ -284,14 +305,14 @@ pub fn screen_cmir(
             continue;
         }
         let (lo, hi) = (lp.col_lower[j], lp.col_upper[j]);
-        let (coef, y, bound) = match choose_complement(lo, hi, x_star[j])? {
+        let (coef, y, bound, upper) = match choose_complement(lo, hi, x_star[j])? {
             Complement::AtLower(l) => {
                 b -= a * l;
-                (a, x_star[j] - l, l)
+                (a, x_star[j] - l, l, false)
             }
             Complement::AtUpper(u) => {
                 b -= a * u;
-                (-a, u - x_star[j], u)
+                (-a, u - x_star[j], u, true)
             }
         };
         let integral = lp.is_integer(j) && bound.fract() == 0.0;
@@ -302,12 +323,13 @@ pub fn screen_cmir(
             y: y.max(0.0),
             y_ub: hi - lo,
             integral,
+            upper,
         });
     }
     if !any_integral || !b.is_finite() {
         return None; // no integrality to exploit: the MIR cut is no stronger than the row
     }
-    best_divisor(&terms, b, band, min_efficacy)
+    best_divisor(terms, b, band, min_efficacy).map(|(delta, efficacy)| (delta, efficacy, b))
 }
 
 /// The c-MIR divisor search (Marchand & Wolsey 2001) over a complemented base row
@@ -381,6 +403,7 @@ pub(super) fn complement_step(
         terms[k] = ScreenTerm {
             a: -t.a,
             y: t.y_ub - t.y,
+            upper: !t.upper,
             ..t
         };
         let b_new = b - t.a * t.y_ub;
@@ -394,6 +417,115 @@ pub(super) fn complement_step(
         }
     }
     (b, best, flipped)
+}
+
+/// The `f64` estimate of a screened MIR cut in the structural columns: the vector the manager's
+/// efficacy and parallelism read before the round derives a cut exactly
+/// ([`super::manager::Screened`]). Each term's MIR coefficient is un-complemented, and a row
+/// logical's (`n + i`) is substituted through its row. Dense scratch over the columns, reused
+/// from candidate to candidate.
+pub(super) struct Estimator {
+    acc: Vec<f64>,
+    seen: Vec<bool>,
+    touched: Vec<usize>,
+    /// The last estimate's nonzero coefficients, columns ascending.
+    pub(super) cols: Vec<usize>,
+    pub(super) coefs: Vec<f64>,
+}
+
+impl Estimator {
+    /// Scratch for cuts over `n` structural columns.
+    pub(super) fn new(n: usize) -> Self {
+        Estimator {
+            acc: vec![0.0; n],
+            seen: vec![false; n],
+            touched: Vec::new(),
+            cols: Vec::new(),
+            coefs: Vec::new(),
+        }
+    }
+
+    fn add(&mut self, j: usize, v: f64) {
+        if !self.seen[j] {
+            self.seen[j] = true;
+            self.touched.push(j);
+        }
+        self.acc[j] += v;
+    }
+
+    /// Estimate the MIR cut of `Σ terms ≤ b` divided by `delta`, in [`screen_efficacy`]'s
+    /// arithmetic: fills [`cols`](Self::cols) and [`coefs`](Self::coefs) with its structural
+    /// coefficients and returns its efficacy at the screen point, `violation / ‖a‖₂` over the
+    /// structural columns — the manager's measure ([`Cut::efficacy`]). A row logical's term needs
+    /// `rows`, the rows the logicals belong to. `None` when `f0` is out of `band`, the cut has no
+    /// structural coefficient, or a logical has no row. A ranking estimate only: the cut the round
+    /// keeps is derived exactly.
+    pub(super) fn estimate(
+        &mut self,
+        terms: &[ScreenTerm],
+        b: f64,
+        delta: f64,
+        band: F0Band,
+        rows: Option<&RowView>,
+    ) -> Option<f64> {
+        let n = self.acc.len();
+        let beta = b / delta;
+        let f0 = beta - beta.floor();
+        if !band.contains(f0) {
+            return None;
+        }
+        let one_minus_f0 = 1.0 - f0;
+        let mut activity = 0.0f64;
+        let mut ok = true;
+        for t in terms {
+            let a = t.a / delta;
+            let c = if t.integral {
+                let fl = a.floor();
+                fl + ((a - fl) - f0).max(0.0) / one_minus_f0
+            } else if a < 0.0 {
+                a / one_minus_f0
+            } else {
+                0.0
+            };
+            if c == 0.0 {
+                continue;
+            }
+            activity += c * t.y;
+            // y = v − l carries c onto v; y = u − v carries −c.
+            let signed = if t.upper { -c } else { c };
+            if t.col < n {
+                self.add(t.col, signed);
+            } else if let Some(rows) = rows {
+                let (cols, vals) = rows.row(t.col - n);
+                for (&j, &v) in cols.iter().zip(vals) {
+                    self.add(j, signed * v);
+                }
+            } else {
+                ok = false;
+                break;
+            }
+        }
+        self.touched.sort_unstable();
+        self.cols.clear();
+        self.coefs.clear();
+        let mut norm2 = 0.0f64;
+        for &j in &self.touched {
+            let v = self.acc[j];
+            if v != 0.0 {
+                self.cols.push(j);
+                self.coefs.push(v);
+                norm2 += v * v;
+            }
+            self.acc[j] = 0.0;
+            self.seen[j] = false;
+        }
+        self.touched.clear();
+        if !ok || norm2 == 0.0 {
+            return None;
+        }
+        let efficacy = (activity - beta.floor()) / norm2.sqrt();
+        efficacy.is_finite().then_some(efficacy)
+    }
 }
 
 /// One term of the complemented base row (exact).
@@ -1056,6 +1188,7 @@ mod tests {
             y,
             y_ub: 1.0,
             integral: true,
+            upper: false,
         };
         let mut terms = vec![t(0, 2.5, 0.5), t(1, -2.0, 0.25), t(2, 2.0, 0.25)];
         let band = MirParams::default().cmir_band();
@@ -1084,5 +1217,94 @@ mod tests {
                 assert!(cut.violation(&x) <= 1e-12, "{cut:?} removes {x:?}");
             }
         }
+    }
+
+    /// The cosine of an estimate's `(columns, coefficients)` and a cut's.
+    fn cosine_with(cols: &[usize], coefs: &[f64], cut: &Cut) -> f64 {
+        let dot: f64 = cols
+            .iter()
+            .zip(coefs)
+            .filter_map(|(j, v)| {
+                cut.cols
+                    .iter()
+                    .position(|k| k == j)
+                    .map(|p| v * cut.coefs[p])
+            })
+            .sum();
+        let n1 = coefs.iter().map(|v| v * v).sum::<f64>().sqrt();
+        let n2 = cut.coefs.iter().map(|v| v * v).sum::<f64>().sqrt();
+        dot / (n1 * n2)
+    }
+
+    /// The estimate the selection reads is the cut the exact derivation gives: on random rows
+    /// screened as single-row c-MIR, complemented at the nearer bound and taken through the
+    /// complementation step, the estimate's coefficients point the exact cut's way and its
+    /// efficacy is the exact cut's. Flipped terms, upper complements and continuous terms all
+    /// occur.
+    #[test]
+    fn the_estimate_is_the_exact_cut_of_a_screened_row() {
+        let mut seed = 0x2853_u64;
+        let mut next = |k: u64| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % k
+        };
+        let params = MirParams::default();
+        let band = params.cmir_band();
+        let (mut compared, mut with_flips, mut with_upper) = (0u32, 0u32, 0u32);
+        for case in 0..3000 {
+            let n = 2 + next(5) as usize;
+            let bounds: Vec<(f64, f64)> = (0..n).map(|_| (0.0, (1 + next(4)) as f64)).collect();
+            let lp = boxed_lp(&bounds, 1 + next(n as u64) as usize);
+            let cols: Vec<usize> = (0..n).collect();
+            let coefs: Vec<f64> = (0..n).map(|_| (next(41) as f64 - 20.0) / 4.0).collect();
+            let x: Vec<f64> = bounds
+                .iter()
+                .map(|&(_, u)| u * next(17) as f64 / 16.0)
+                .collect();
+            let rhs = (next(81) as f64 - 20.0) / 8.0;
+            let mut terms = Vec::new();
+            let Some((delta, eff, b)) =
+                screen_cmir_terms(&lp, &cols, &coefs, rhs, &x, band, 1e-6, &mut terms)
+            else {
+                continue;
+            };
+            let (b, _, flips) = complement_step(&mut terms, b, delta, band, eff);
+            let mut est = Estimator::new(n);
+            let Some(efficacy) = est.estimate(&terms, b, delta, band, None) else {
+                continue;
+            };
+            let Some(mut base) = BaseRow::from_le_row(&lp, &cols, &coefs, rhs, &x) else {
+                continue;
+            };
+            for &col in &flips {
+                assert!(base.flip(&lp, col));
+            }
+            let Some(cut) = base.mir_cut_scaled(&lp, &params, delta) else {
+                continue;
+            };
+            let cos = cosine_with(&est.cols, &est.coefs, &cut);
+            assert!(
+                cos > 1.0 - 1e-9,
+                "case {case}: estimate {:?} {:?} against {cut:?}",
+                est.cols,
+                est.coefs
+            );
+            let exact = cut.efficacy(&x);
+            assert!(
+                (efficacy - exact).abs() <= 1e-6 * exact.abs().max(1.0),
+                "case {case}: estimated efficacy {efficacy} against {exact}"
+            );
+            compared += 1;
+            with_flips += u32::from(!flips.is_empty());
+            with_upper += u32::from(terms.iter().any(|t| t.upper));
+        }
+        assert!(compared >= 300, "only {compared} cuts compared");
+        assert!(with_flips >= 30, "only {with_flips} with a flipped term");
+        assert!(
+            with_upper >= 100,
+            "only {with_upper} with an upper complement"
+        );
     }
 }

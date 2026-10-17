@@ -23,7 +23,10 @@ From each finite side of each row, taken as a `≤` inequality:
 1. each column is complemented at the bound nearer the LP point, a tie going to the lower bound;
 2. the factors tried are `δ = 1` and each distinct coefficient of an integer column strictly inside
    its bounds, up to 8, then the best one halved, quartered and eighthed;
-3. the side whose best cut reaches the minimum efficacy (`1e-4`) is derived exactly.
+3. the cut of each side whose best factor reaches the minimum efficacy (`1e-4`) is estimated in
+   floating point;
+4. the round's [selection rules](/milp/cuts/#selection) run on the estimates, and only the cuts
+   they keep are derived exactly, at most `root_cut_per_round` a round.
 
 A row with a free column gives no cut. An integer column whose complementing bound is fractional is
 treated as continuous.

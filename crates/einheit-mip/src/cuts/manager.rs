@@ -2,6 +2,14 @@
 //! separator's job ends at "here is a valid, violated inequality"; whether it earns a row is this
 //! module's call. Selection per round: rank by efficacy, drop near-parallel candidates, cap the
 //! intake (ADR 0002 (Pluggable strategies) — the policy is a value, swappable).
+//!
+//! **The selection runs twice, once before the exact derivation.** A separator that derives its
+//! cuts exactly (single-row c-MIR, aggregated c-MIR, GMI) first screens each candidate in `f64`
+//! and estimates its cut in the structural columns; the same rules then run on those estimates
+//! (`Screened::derive`), and only the survivors are derived exactly, at most one round's intake
+//! per separator. The exact derivation is the expensive part of a round, so a wide per-round cap
+//! costs a round only the cuts it can keep. [`select`] then picks the round's cuts from every
+//! separator's derived ones.
 
 use super::mir::Cut;
 
@@ -13,7 +21,8 @@ pub struct ManagerParams {
     /// Reject a candidate whose |cosine| against an already-accepted cut exceeds this — two
     /// near-parallel cuts buy one cut's bound movement for two rows of LP.
     pub max_parallelism: f64,
-    /// Hard cap on cuts accepted per round.
+    /// Hard cap on cuts accepted per round, and on the cuts each separator that derives its cuts
+    /// exactly derives per round (the module docs).
     pub max_per_round: usize,
 }
 
@@ -69,6 +78,112 @@ pub fn select_indices(candidates: &[Cut], x_star: &[f64], params: &ManagerParams
     accepted
 }
 
+/// A separator's screened candidates before any is derived exactly: per candidate, the `f64`
+/// estimate of its cut in the structural columns (columns ascending), the estimate's efficacy,
+/// and what the separator derives the exact cut from. One flat arena per separator call.
+#[derive(Debug)]
+pub(crate) struct Screened<T> {
+    efficacy: Vec<f64>,
+    /// Candidate `k`'s entries are `cols[start[k]..start[k + 1]]` and the same range of `coefs`.
+    start: Vec<usize>,
+    cols: Vec<usize>,
+    coefs: Vec<f64>,
+    source: Vec<T>,
+}
+
+impl<T> Screened<T> {
+    pub(crate) fn new() -> Self {
+        Screened {
+            efficacy: Vec::new(),
+            start: vec![0],
+            cols: Vec::new(),
+            coefs: Vec::new(),
+            source: Vec::new(),
+        }
+    }
+
+    /// Add a candidate: its estimate's efficacy and coefficients, and its source.
+    pub(crate) fn push(&mut self, efficacy: f64, cols: &[usize], coefs: &[f64], source: T) {
+        debug_assert_eq!(cols.len(), coefs.len());
+        debug_assert!(cols.windows(2).all(|w| w[0] < w[1]));
+        self.efficacy.push(efficacy);
+        self.cols.extend_from_slice(cols);
+        self.coefs.extend_from_slice(coefs);
+        self.start.push(self.cols.len());
+        self.source.push(source);
+    }
+
+    /// The manager's selection on the estimates, deriving its survivors: candidates whose
+    /// estimate reaches the efficacy floor, highest estimated efficacy first (ties in the order
+    /// they were pushed); one whose estimate is near-parallel (`|cos| > max_parallelism`) to a
+    /// cut already derived here is passed over, and `derive` runs on the others until
+    /// `max_per_round` cuts are derived or `stop` says to stop. A derivation that gives no cut
+    /// costs the candidate only. `n` bounds every column index. Returns the derived cuts in
+    /// derivation order.
+    pub(crate) fn derive(
+        self,
+        params: &ManagerParams,
+        n: usize,
+        mut stop: impl FnMut() -> bool,
+        mut derive: impl FnMut(T) -> Option<Cut>,
+    ) -> Vec<Cut> {
+        let Screened {
+            efficacy,
+            start,
+            cols,
+            coefs,
+            source,
+        } = self;
+        let mut order: Vec<usize> = (0..efficacy.len())
+            .filter(|&k| efficacy[k] >= params.min_efficacy)
+            .collect();
+        // Highest first; equal efficacies keep push order (stable sort).
+        order.sort_by(|&a, &b| efficacy[b].total_cmp(&efficacy[a]));
+        let mut source: Vec<Option<T>> = source.into_iter().map(Some).collect();
+        let mut out: Vec<Cut> = Vec::new();
+        let mut norms: Vec<f64> = Vec::new();
+        // The candidate's estimate scattered over the columns, cleared after each.
+        let mut dense = vec![0.0f64; n];
+        for k in order {
+            if out.len() >= params.max_per_round || stop() {
+                break;
+            }
+            let (kc, kv) = (
+                &cols[start[k]..start[k + 1]],
+                &coefs[start[k]..start[k + 1]],
+            );
+            let norm = kv.iter().map(|v| v * v).sum::<f64>().sqrt();
+            for (&j, &v) in kc.iter().zip(kv) {
+                dense[j] = v;
+            }
+            let parallel = norm > 0.0
+                && out.iter().zip(&norms).any(|(cut, &cut_norm)| {
+                    let dot: f64 = cut
+                        .cols
+                        .iter()
+                        .zip(&cut.coefs)
+                        .map(|(&j, &c)| c * dense[j])
+                        .sum();
+                    dot.abs() > params.max_parallelism * norm * cut_norm
+                });
+            for &j in kc {
+                dense[j] = 0.0;
+            }
+            if parallel {
+                continue;
+            }
+            let Some(src) = source[k].take() else {
+                continue;
+            };
+            if let Some(cut) = derive(src) {
+                norms.push(cut.coefs.iter().map(|v| v * v).sum::<f64>().sqrt());
+                out.push(cut);
+            }
+        }
+        out
+    }
+}
+
 /// Cosine of the angle between two sparse cut vectors (0 when either is zero).
 fn cosine(a: &Cut, b: &Cut) -> f64 {
     let mut dot = 0.0;
@@ -121,6 +236,70 @@ mod tests {
         let x = vec![0.0];
         let weak = cut(vec![0], vec![1.0], 1e-6); // barely violated? activity 0 ≤ rhs → not at all
         assert!(select(vec![weak], &x, &ManagerParams::default()).is_empty());
+    }
+
+    /// The selection on the screen derives only its survivors: highest estimated efficacy first,
+    /// nothing near-parallel to a cut already derived, nothing under the floor, and no more than
+    /// the cap. A derivation that gives no cut does not count against the cap, and a candidate is
+    /// tested against the cuts derived, so one parallel only to a failed derivation is derived.
+    #[test]
+    fn the_screen_selection_derives_only_its_survivors() {
+        // (efficacy, columns, coefficients): 0 and 1 are near-parallel, 4 is under the floor.
+        let candidates: [(f64, &[usize], &[f64]); 5] = [
+            (0.5, &[0, 1], &[1.0, 1.0]),
+            (0.9, &[0, 1], &[2.0, 2.1]),
+            (0.7, &[2], &[1.0]),
+            (0.6, &[3], &[1.0]),
+            (1e-6, &[4], &[1.0]),
+        ];
+        let screened = || {
+            let mut s = Screened::new();
+            for (k, &(e, cols, coefs)) in candidates.iter().enumerate() {
+                s.push(e, cols, coefs, k);
+            }
+            s
+        };
+        let cut_of = |k: usize| Cut {
+            cols: candidates[k].1.to_vec(),
+            coefs: candidates[k].2.to_vec(),
+            rhs: 0.0,
+        };
+        let run = |cap: usize, fails: &[usize]| {
+            let params = ManagerParams {
+                max_per_round: cap,
+                ..ManagerParams::default()
+            };
+            let mut called = Vec::new();
+            let out = screened().derive(
+                &params,
+                5,
+                || false,
+                |k| {
+                    called.push(k);
+                    (!fails.contains(&k)).then(|| cut_of(k))
+                },
+            );
+            (called, out)
+        };
+        // Candidate 1 ranks first; 0 is parallel to it and never derived; the cap stops at two.
+        let (called, out) = run(2, &[]);
+        assert_eq!(called, vec![1, 2]);
+        assert_eq!(out, vec![cut_of(1), cut_of(2)]);
+        // A wide cap derives every survivor once, and never the one under the floor.
+        let (called, _) = run(10, &[]);
+        assert_eq!(called, vec![1, 2, 3]);
+        // A failed derivation costs its candidate only: it does not count against the cap, and 0,
+        // parallel only to it, is derived.
+        let (called, out) = run(2, &[1]);
+        assert_eq!(called, vec![1, 2, 3]);
+        assert_eq!(out, vec![cut_of(2), cut_of(3)]);
+        let (called, out) = run(10, &[1]);
+        assert_eq!(called, vec![1, 2, 3, 0]);
+        assert_eq!(out, vec![cut_of(2), cut_of(3), cut_of(0)]);
+        // `stop` ends the derivations.
+        let params = ManagerParams::default();
+        let out = screened().derive(&params, 5, || true, |k| Some(cut_of(k)));
+        assert!(out.is_empty());
     }
 
     #[test]

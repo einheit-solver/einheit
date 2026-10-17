@@ -15,6 +15,11 @@
 //! cuts from combinations of the current relaxation's rows ([`separate_zero_half`]), the kept
 //! cuts among them, so a zero-half cut can combine earlier rounds' clique cuts.
 //!
+//! **Selection, twice.** The three separators that derive exactly (c-MIR, aggregation, GMI) run
+//! the manager's rules on their `f64` screen first and derive only the survivors, at most the
+//! round's cap each ([`manager`](super::manager)); the manager then selects the round's cuts from
+//! every family's candidates and the inactive cuts the point violates.
+//!
 //! **Warm re-solve.** A round's cuts enter as new rows with their logicals basic. The previous
 //! optimal basis plus those logicals is a basis of the extended model: the new rows' duals are
 //! zero, so every reduced cost is unchanged and the basis stays **dual feasible**; only the new
@@ -378,12 +383,10 @@ impl Round<'_> {
         let p = self.params;
         let (min_efficacy, max_per_round) = (p.manager.min_efficacy, p.manager.max_per_round);
         match family {
+            // The three exact derivations run the manager's selection on their screened
+            // estimates first, and derive only its survivors.
             Family::Cmir => out.extend(separate_cmir(
-                self.rows,
-                self.lp,
-                self.x,
-                &p.mir,
-                min_efficacy,
+                self.rows, self.lp, self.x, &p.mir, &p.manager,
             )),
             Family::Aggregated => {
                 // Aggregation combines the current relaxation's rows, the loop's kept cuts among
@@ -398,8 +401,7 @@ impl Round<'_> {
                     self.x,
                     &p.mir,
                     p.aggregation_rules,
-                    min_efficacy,
-                    max_per_round,
+                    &p.manager,
                     self.deadline,
                 ));
             }
@@ -409,8 +411,7 @@ impl Round<'_> {
                 self.x,
                 self.basis,
                 &p.mir,
-                min_efficacy,
-                max_per_round,
+                &p.manager,
                 self.deadline,
                 p.derivation,
             )),

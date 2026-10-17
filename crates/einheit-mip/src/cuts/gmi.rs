@@ -22,14 +22,13 @@
 //! a gcd anywhere. The rational derivation stays as its reference ([`Derivation::Rational`]).
 //!
 //! Each round tries the most fractional basic integer columns, screens every tableau row in
-//! `f64` first, and derives exactly only the best-screened rows — the exact aggregation is the
-//! expensive part.
+//! `f64` first and estimates its cut in the structural columns, and derives exactly only the rows
+//! the manager's selection keeps on those estimates — the exact aggregation is the expensive part.
 
 use super::RowView;
 use super::dyadic::Dyadic;
-use super::mir::{
-    BaseRow, Complement, Cut, F0Band, MirParams, ScreenTerm, choose_complement, screen_efficacy,
-};
+use super::manager::{ManagerParams, Screened};
+use super::mir::{BaseRow, Complement, Cut, Estimator, MirParams, ScreenTerm, choose_complement};
 use einheit_lp::basis::BasisColumns;
 use einheit_lp::solution::BasisStatus;
 use einheit_lp::{Basis, Lp, SparseLu};
@@ -127,24 +126,6 @@ impl Scratch {
     }
 }
 
-/// The `f64` mirror of [`BaseRow::from_combination`] followed by the MIR screen (`δ = 1`).
-/// Returns the screened efficacy — in the combination's own space (logicals included), so it
-/// ranks rather than decides; the violation equals the substituted cut's.
-#[allow(clippy::too_many_arguments)]
-fn screen_combination(
-    lp: &Lp,
-    rows: &RowView,
-    lambda: &[(usize, f64)],
-    x_star: &[f64],
-    s_star: &[f64],
-    row_integral: &[bool],
-    band: F0Band,
-    sc: &mut Scratch,
-) -> Option<f64> {
-    let b = combination_terms(lp, rows, lambda, x_star, s_star, row_integral, sc)?;
-    screen_efficacy(&sc.terms, b, 1.0, band)
-}
-
 /// The `f64` mirror of [`BaseRow::from_combination`]: the same complementation, fixed-term
 /// constants and tiny-term relaxation, in plain floating point. Fills `sc.terms` with the
 /// complemented terms and returns the complemented right-hand side; `None` when a free variable
@@ -209,14 +190,14 @@ pub(super) fn combination_terms(
             ok = false;
             break;
         };
-        let (coef, y, bound) = match c {
+        let (coef, y, bound, upper) = match c {
             Complement::AtLower(l) => {
                 b -= a * l;
-                (a, v - l, l)
+                (a, v - l, l, false)
             }
             Complement::AtUpper(u) => {
                 b -= a * u;
-                (-a, u - v, u)
+                (-a, u - v, u, true)
             }
         };
         sc.terms.push(ScreenTerm {
@@ -225,6 +206,7 @@ pub(super) fn combination_terms(
             y: y.max(0.0),
             y_ub: hi - lo,
             integral: is_int && bound.fract() == 0.0,
+            upper,
         });
     }
     for &j in &sc.touched {
@@ -239,10 +221,11 @@ pub(super) fn combination_terms(
 }
 
 /// Separate GMI cuts at the optimal point `x_star` of `lp` with basis statement `var_status`
-/// (`n + m` long). `rows` are `lp`'s rows. At most `max_cuts` cuts are derived exactly, the
-/// best-screened first, and none whose screened efficacy is below `min_efficacy`; work stops at
-/// `deadline`. Returns raw candidates for the manager; empty when the basis statement is not
-/// square or does not factorize.
+/// (`n + m` long). `rows` are `lp`'s rows. Each source row is screened in `f64` and its cut
+/// estimated in the structural columns; the manager's selection under `select` runs on the
+/// estimates (the [`manager`](super::manager) module docs), and only its survivors are derived
+/// exactly, at most `select.max_per_round`. Work stops at `deadline`. Returns raw candidates for
+/// the manager; empty when the basis statement is not square or does not factorize.
 #[must_use]
 #[allow(clippy::too_many_arguments)]
 pub fn separate_gmi(
@@ -251,8 +234,7 @@ pub fn separate_gmi(
     x_star: &[f64],
     var_status: &[BasisStatus],
     params: &MirParams,
-    min_efficacy: f64,
-    max_cuts: usize,
+    select: &ManagerParams,
     deadline: Option<Instant>,
     derivation: Derivation,
 ) -> Vec<Cut> {
@@ -296,11 +278,12 @@ pub fn separate_gmi(
     }
     let row_integral = integral_rows(lp, rows);
 
-    // Screen every source row; keep (screened efficacy, multipliers) of the promising ones.
+    // Screen every source row, and estimate the cut of each that screens.
     let mut unit = vec![0.0f64; m];
     let mut rho = vec![0.0f64; m];
     let mut sc = Scratch::new(n);
-    let mut screened: Vec<(f64, Vec<(usize, f64)>)> = Vec::new();
+    let mut est = Estimator::new(n);
+    let mut screened: Screened<Vec<(usize, f64)>> = Screened::new();
     for &(_, p) in &sources {
         if deadline.is_some_and(|d| Instant::now() >= d) {
             break;
@@ -323,51 +306,37 @@ pub fn separate_gmi(
         if work > MAX_AGGREGATION_NNZ {
             continue;
         }
-        if let Some(e) = screen_combination(
+        let Some(b) = combination_terms(lp, rows, &lambda, x_star, &s_star, &row_integral, &mut sc)
+        else {
+            continue;
+        };
+        if let Some(e) = est.estimate(&sc.terms, b, 1.0, params.gmi_band(), Some(rows))
+            && e >= select.min_efficacy
+        {
+            screened.push(e, &est.cols, &est.coefs, lambda);
+        }
+    }
+
+    // The manager's selection on the estimates; only its survivors are derived exactly.
+    let past = || deadline.is_some_and(|d| Instant::now() >= d);
+    screened.derive(select, n, past, |lambda| match derivation {
+        Derivation::Dyadic => gmi_cut(
             lp,
             rows,
             &lambda,
             x_star,
             &s_star,
             &row_integral,
-            params.gmi_band(),
-            &mut sc,
-        ) && e >= min_efficacy
-        {
-            screened.push((e, lambda));
+            TINY,
+            params,
+        ),
+        Derivation::Rational => {
+            BaseRow::from_combination(lp, rows, &lambda, x_star, &s_star, &row_integral, TINY)
+                .and_then(|base| {
+                    base.mir_cut_with_rows(lp, Some(rows), params, params.gmi_band(), 1.0)
+                })
         }
-    }
-    screened.sort_by(|a, b| b.0.total_cmp(&a.0));
-
-    // Exact derivation, best-screened first.
-    let mut out = Vec::new();
-    for (_, lambda) in screened {
-        if out.len() >= max_cuts || deadline.is_some_and(|d| Instant::now() >= d) {
-            break;
-        }
-        let cut = match derivation {
-            Derivation::Dyadic => gmi_cut(
-                lp,
-                rows,
-                &lambda,
-                x_star,
-                &s_star,
-                &row_integral,
-                TINY,
-                params,
-            ),
-            Derivation::Rational => {
-                BaseRow::from_combination(lp, rows, &lambda, x_star, &s_star, &row_integral, TINY)
-                    .and_then(|base| {
-                        base.mir_cut_with_rows(lp, Some(rows), params, params.gmi_band(), 1.0)
-                    })
-            }
-        };
-        if let Some(cut) = cut {
-            out.push(cut);
-        }
-    }
-    out
+    })
 }
 
 /// One term of a dyadic GMI base row: the variable (a column `j < n`, or row `i`'s logical as
@@ -648,6 +617,130 @@ mod tests {
         solve as lp_solve,
     };
     use einheit_model::LpBuilder;
+
+    /// The estimate the selection reads is the cut the exact derivation gives, for row
+    /// combinations: on random models with integer and continuous columns, one-sided, ranged and
+    /// equality rows, at a point inside them, and arbitrary multipliers, the estimate of the
+    /// combination's GMI cut — its row logicals substituted through their rows in `f64` — points
+    /// the dyadic cut's way and has its efficacy.
+    #[test]
+    fn the_estimate_is_the_exact_cut_of_a_combination() {
+        let mut seed = 0x0004_2853_u64;
+        let mut next = |k: u64| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) % k
+        };
+        let params = MirParams::default();
+        let (mut compared, mut with_logicals) = (0u32, 0u32);
+        for case in 0..2000 {
+            let (n, m) = (2 + next(4) as usize, 1 + next(3) as usize);
+            // A point inside the box, and rows whose sides hold it, as an LP point's do: the
+            // screen reads each logical's complemented value, which the point keeps nonnegative.
+            let upper: Vec<f64> = (0..n).map(|_| (1 + next(4)) as f64).collect();
+            let x: Vec<f64> = upper.iter().map(|u| u * next(17) as f64 / 16.0).collect();
+            let mut b = LpBuilder::new();
+            let cols: Vec<_> = (0..n)
+                .map(|j| b.add_var(format!("x{j}"), 0.0, 0.0, upper[j]))
+                .collect();
+            for i in 0..m {
+                let terms: Vec<_> = (0..n)
+                    .map(|j| (j, next(9) as f64 - 4.0))
+                    .filter(|&(_, a)| a != 0.0)
+                    .collect();
+                if terms.is_empty() {
+                    continue;
+                }
+                let at: f64 = terms.iter().map(|&(j, a)| a * x[j]).sum();
+                let (lo, hi) = match next(3) {
+                    0 => (at, at),
+                    1 => (f64::NEG_INFINITY, at + next(4) as f64 / 4.0),
+                    _ => (at - 0.25 - next(4) as f64 / 4.0, at + next(4) as f64 / 4.0),
+                };
+                let terms: Vec<_> = terms.iter().map(|&(j, a)| (cols[j], a)).collect();
+                b.add_constraint(format!("r{i}"), &terms, lo, hi);
+            }
+            let mut lp = b.build().unwrap();
+            if lp.num_rows() == 0 {
+                continue;
+            }
+            for j in 0..n {
+                if next(4) != 0 {
+                    lp.col_type[j] = VarType::Integer;
+                }
+            }
+            let rows = RowView::new(&lp);
+            let row_integral = integral_rows(&lp, &rows);
+            let s_star: Vec<f64> = (0..rows.len())
+                .map(|i| {
+                    let (c, v) = rows.row(i);
+                    c.iter().zip(v).map(|(&j, &a)| a * x[j]).sum()
+                })
+                .collect();
+            let mut lambda: Vec<(usize, f64)> = Vec::new();
+            for i in 0..rows.len() {
+                let l = (next(25) as f64 - 12.0) / 6.0;
+                if next(4) != 0 && l != 0.0 {
+                    lambda.push((i, l));
+                }
+            }
+            let mut sc = Scratch::new(n);
+            let Some(rhs) =
+                combination_terms(&lp, &rows, &lambda, &x, &s_star, &row_integral, &mut sc)
+            else {
+                continue;
+            };
+            let mut est = Estimator::new(n);
+            let Some(efficacy) = est.estimate(&sc.terms, rhs, 1.0, params.gmi_band(), Some(&rows))
+            else {
+                continue;
+            };
+            let Some(cut) = gmi_cut(
+                &lp,
+                &rows,
+                &lambda,
+                &x,
+                &s_star,
+                &row_integral,
+                TINY,
+                &params,
+            ) else {
+                continue;
+            };
+            let dot: f64 = est
+                .cols
+                .iter()
+                .zip(&est.coefs)
+                .filter_map(|(j, v)| {
+                    cut.cols
+                        .iter()
+                        .position(|k| k == j)
+                        .map(|p| v * cut.coefs[p])
+                })
+                .sum();
+            let norm = |c: &[f64]| c.iter().map(|v| v * v).sum::<f64>().sqrt();
+            let cos = dot / (norm(&est.coefs) * norm(&cut.coefs));
+            assert!(
+                cos > 1.0 - 1e-9,
+                "case {case}: estimate {:?} {:?} against {cut:?}",
+                est.cols,
+                est.coefs
+            );
+            let exact = cut.efficacy(&x);
+            assert!(
+                (efficacy - exact).abs() <= 1e-6 * exact.abs().max(1.0),
+                "case {case}: estimated efficacy {efficacy} against {exact}"
+            );
+            compared += 1;
+            with_logicals += u32::from(sc.terms.iter().any(|t| t.col >= n));
+        }
+        assert!(compared >= 200, "only {compared} cuts compared");
+        assert!(
+            with_logicals >= 100,
+            "only {with_logicals} with a row logical"
+        );
+    }
 
     /// `B⁻ᵀe_p` from the factorization of the solver's final basis is row `p` of `B⁻¹`: the
     /// tableau row it produces has coefficient 1 on its own basic variable and 0 on every other.

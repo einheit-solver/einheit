@@ -43,6 +43,8 @@ pub use root::{
 pub use zerohalf::separate_zero_half;
 
 use einheit_lp::Lp;
+use manager::Screened;
+use mir::{Estimator, screen_cmir_terms};
 
 /// The original model's rows in compressed-row form — built once per separation loop, so every
 /// round walks rows without re-gathering the column-major matrix.
@@ -108,49 +110,75 @@ impl RowView {
 
 /// Separate single-row c-MIR candidates from the **original rows** at the point `x_star` — one
 /// base inequality per finite row side (`Σ a x ≤ u`; `Σ a x ≥ l` enters as `Σ −a x ≤ −l`). Each
-/// side is screened in `f64` for its best c-MIR divisor ([`screen_cmir`]); only a side whose
-/// screened efficacy reaches `min_efficacy` is derived exactly ([`BaseRow::mir_cut_scaled`]).
-/// Returns raw candidates; the [`manager`] decides which enter the LP. Deterministic row order.
+/// side is screened in `f64` for its best c-MIR divisor ([`screen_cmir`]) and the cut of each
+/// side whose screened efficacy reaches `select.min_efficacy` is estimated; the manager's
+/// selection under `select` runs on the estimates (the [`manager`] module docs), and only its
+/// survivors are derived exactly ([`BaseRow::mir_cut_scaled`]), at most `select.max_per_round`.
+/// Returns raw candidates; the [`manager`] decides which enter the LP. Deterministic.
 #[must_use]
 pub fn separate_cmir(
     rows: &mut RowView,
     lp: &Lp,
     x_star: &[f64],
     params: &MirParams,
-    min_efficacy: f64,
+    select: &ManagerParams,
 ) -> Vec<Cut> {
-    let mut out = Vec::new();
+    let n = lp.num_cols();
+    let band = params.cmir_band();
     let mut neg = std::mem::take(&mut rows.neg);
+    let mut terms = Vec::new();
+    let mut est = Estimator::new(n);
+    // Per screened side: its row, whether it is the `≥` side, and its divisor.
+    let mut screened: Screened<(usize, bool, f64)> = Screened::new();
     for i in 0..rows.len() {
         let (cols, vals) = rows.row(i);
         if cols.is_empty() {
             continue;
         }
-        let side = |coefs: &[f64], rhs: f64| {
-            let (delta, _) = screen_cmir(
+        let mut side = |coefs: &[f64], rhs: f64, lower: bool| {
+            if let Some((delta, _, b)) = screen_cmir_terms(
                 lp,
                 cols,
                 coefs,
                 rhs,
                 x_star,
-                params.cmir_band(),
-                min_efficacy,
-            )?;
-            BaseRow::from_le_row(lp, cols, coefs, rhs, x_star)?.mir_cut_scaled(lp, params, delta)
+                band,
+                select.min_efficacy,
+                &mut terms,
+            ) && let Some(e) = est.estimate(&terms, b, delta, band, None)
+                && e >= select.min_efficacy
+            {
+                screened.push(e, &est.cols, &est.coefs, (i, lower, delta));
+            }
         };
-        if lp.row_upper[i].is_finite()
-            && let Some(cut) = side(vals, lp.row_upper[i])
-        {
-            out.push(cut);
+        if lp.row_upper[i].is_finite() {
+            side(vals, lp.row_upper[i], false);
         }
         if lp.row_lower[i].is_finite() {
             neg.clear();
             neg.extend(vals.iter().map(|v| -v));
-            if let Some(cut) = side(&neg, -lp.row_lower[i]) {
-                out.push(cut);
-            }
+            side(&neg, -lp.row_lower[i], true);
         }
     }
+    let out = {
+        let view: &RowView = rows;
+        screened.derive(
+            select,
+            n,
+            || false,
+            |(i, lower, delta)| {
+                let (cols, vals) = view.row(i);
+                let base = if lower {
+                    neg.clear();
+                    neg.extend(vals.iter().map(|v| -v));
+                    BaseRow::from_le_row(lp, cols, &neg, -lp.row_lower[i], x_star)
+                } else {
+                    BaseRow::from_le_row(lp, cols, vals, lp.row_upper[i], x_star)
+                };
+                base?.mir_cut_scaled(lp, params, delta)
+            },
+        )
+    };
     rows.neg = neg;
     out
 }
@@ -215,6 +243,18 @@ mod tests {
     use einheit_lp::VarType;
     use einheit_model::LpBuilder;
 
+    /// The cosine of two cuts' coefficient vectors.
+    pub(super) fn cosine(a: &Cut, b: &Cut) -> f64 {
+        let dot: f64 = a
+            .cols
+            .iter()
+            .zip(&a.coefs)
+            .filter_map(|(j, v)| b.cols.iter().position(|k| k == j).map(|p| v * b.coefs[p]))
+            .sum();
+        let norm = |c: &Cut| c.coefs.iter().map(|v| v * v).sum::<f64>().sqrt();
+        dot / (norm(a) * norm(b))
+    }
+
     /// `with_cuts` appends each cut as a `≤` row and keeps every original entry in place.
     #[test]
     fn with_cuts_appends_rows_in_order() {
@@ -247,5 +287,68 @@ mod tests {
         assert_eq!(aug.val, vec![2.0, 1.0, 1.0, 1.0, 1.0]);
         let rows = RowView::new(&aug);
         assert_eq!(rows.row(2), (&[0usize, 1][..], &[1.0, 1.0][..]));
+    }
+
+    /// Single-row c-MIR derives only what the round can keep. Five copies of `2·x0 + 2·x1 ≤ 3`
+    /// each give the cut `x0 + x1 ≤ 1`, the most efficacious at the point; three other knapsacks
+    /// each give one less efficacious cut of their own. With room for three cuts the separator
+    /// returns the copies' cut once and two of the others, the best first; with room for ten, each
+    /// of the four distinct cuts once.
+    #[test]
+    fn cmir_derives_one_cut_of_parallel_rows_and_stops_at_the_cap() {
+        let mut b = LpBuilder::new();
+        let x: Vec<_> = (0..11)
+            .map(|j| b.add_var(format!("x{j}"), 0.0, 0.0, 1.0))
+            .collect();
+        for k in 0..5 {
+            b.add_constraint(
+                format!("copy{k}"),
+                &[(x[0], 2.0), (x[1], 2.0)],
+                f64::NEG_INFINITY,
+                3.0,
+            );
+        }
+        for k in 0..3 {
+            let terms: Vec<_> = (0..3).map(|t| (x[2 + 3 * k + t], 2.0)).collect();
+            b.add_constraint(format!("other{k}"), &terms, f64::NEG_INFINITY, 3.0);
+        }
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 11];
+        // The copies' cut is violated by 0.5 over a norm of √2; each other one by 0.5 over √3.
+        let mut point = vec![0.5; 11];
+        point[0] = 0.75;
+        point[1] = 0.75;
+        let separate = |cap: usize| {
+            let select = ManagerParams {
+                max_per_round: cap,
+                ..ManagerParams::default()
+            };
+            separate_cmir(
+                &mut RowView::new(&lp),
+                &lp,
+                &point,
+                &MirParams::default(),
+                &select,
+            )
+        };
+        let distinct = |cuts: &[Cut]| {
+            cuts.iter()
+                .enumerate()
+                .all(|(i, a)| cuts[i + 1..].iter().all(|c| cosine(a, c).abs() <= 0.9))
+        };
+        let three = separate(3);
+        assert_eq!(three.len(), 3, "{three:?}");
+        assert!(distinct(&three), "parallel cuts derived: {three:?}");
+        assert_eq!(
+            three[0].cols,
+            [0, 1],
+            "the copies' cut ranks first: {three:?}"
+        );
+        let ten = separate(10);
+        assert_eq!(ten.len(), 4, "{ten:?}");
+        assert!(distinct(&ten), "parallel cuts derived: {ten:?}");
+        for cut in three.iter().chain(&ten) {
+            assert!(cut.violation(&point) > 0.4, "{cut:?}");
+        }
     }
 }

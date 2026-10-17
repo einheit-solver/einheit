@@ -19,8 +19,8 @@
 
 use einheit_lp::{Lp, Options, PresolveMode, Sense, Status, VarType, solve};
 use einheit_mip::cuts::{
-    AggregationRules, Aggregator, Cut, MirParams, RootCutParams, RowView, root_cut_loop,
-    separate_aggregated,
+    AggregationRules, Aggregator, Cut, ManagerParams, MirParams, RootCutParams, RowView,
+    root_cut_loop, separate_aggregated,
 };
 use einheit_model::LpBuilder;
 
@@ -243,6 +243,13 @@ fn max_activity(lp: &Lp, k: usize, ys: u32, cut: &Cut) -> Option<f64> {
 fn aggregated_cuts_never_remove_a_feasible_point() {
     let mut rng = Lcg(2001);
     let params = MirParams::default();
+    // Validity is the arm under test: derive every candidate up to the cap, parallel ones
+    // too, so the battery checks as many cuts as the screen finds.
+    let select = ManagerParams {
+        min_efficacy: 1e-6,
+        max_parallelism: 1.0,
+        max_per_round: 50,
+    };
     let (mut produced, mut separating) = ([0u32; 2], [0u32; 2]);
     for model in 0..300 {
         let (lp, k) = flow_model(&mut rng);
@@ -266,7 +273,7 @@ fn aggregated_cuts_never_remove_a_feasible_point() {
             .iter()
             .flat_map(|&r| points.iter().map(move |x| (r, x)))
         {
-            let cuts = separate_aggregated(&lp, &rows, &agg, x, &params, r, 1e-6, 50, None);
+            let cuts = separate_aggregated(&lp, &rows, &agg, x, &params, r, &select, None);
             let arm = usize::from(r == AggregationRules::Signed);
             for cut in &cuts {
                 produced[arm] += 1;

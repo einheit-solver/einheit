@@ -58,9 +58,16 @@ From all the candidates of a round, cuts are taken greedily by **efficacy**, the
 by the Euclidean norm of the coefficients. A cut needs an efficacy of at least `1e-4`, and a cut
 whose angle with an accepted cut has a cosine above `0.9` is skipped.
 
+The separators that derive their cuts in exact arithmetic (`cmir`, `aggregation` and `gmi`) apply
+the same rules to a floating-point estimate of each candidate first, and derive only the cuts that
+pass them: the most efficacious first, none nearly parallel to a cut the separator already derived
+that round, and at most `root_cut_per_round`. The exact derivation is the expensive part of a
+round, so a larger `root_cut_per_round` costs only the cuts a round can use.
+
 #### `root_cut_per_round` <B k="carry">50</B> · `--root-cut-per-round N`
 
-The most cuts one round accepts, over every separator together. Provisional and not fitted.
+The most cuts one round accepts, over every separator together, and the most cuts each of `cmir`,
+`aggregation` and `gmi` derives in a round. Provisional and not fitted.
 
 ### What happens to the cuts
 

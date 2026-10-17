@@ -29,7 +29,9 @@ builds that combination and applies [c-MIR](/milp/cuts/cmir/) to it:
    holds it, the tightest first, is added with the factor that cancels it. At most 5 eliminations
    are made per start row.
 
-The cuts that pass the screen are derived in exact arithmetic, as single-row c-MIR cuts are.
+The cut of each start row that passes the screen is estimated in floating point. The round's
+[selection rules](/milp/cuts/#selection) run on the estimates, and only the cuts they keep are
+derived in exact arithmetic, as single-row c-MIR cuts are, at most `root_cut_per_round` a round.
 Aggregation works on the current relaxation, so cuts kept from earlier rounds can be combined too.
 
 ## When it matters

@@ -17,7 +17,9 @@
 //! 2. **c-MIR.** The combination is complemented and screened for its best divisor in `f64`
 //!    (`best_divisor`), then each integer variable inside its box is tried at its other bound,
 //!    kept there when that raises the efficacy (`complement_step`). A screen that reaches the
-//!    efficacy floor ends the start row's search and the cut is derived exactly.
+//!    efficacy floor ends the start row's search, and its cut is estimated in the structural
+//!    columns. Once every start row is screened, the manager's selection runs on the estimates
+//!    and only its survivors are derived exactly (the [`manager`](super::manager) module docs).
 //! 3. **Aggregation.** Otherwise the continuous variable farthest from all its bounds is
 //!    eliminated by adding the tightest other row that contains it, with the multiplier that
 //!    cancels it, and the search repeats — at most [`MAX_AGGREGATIONS`] times.
@@ -42,7 +44,8 @@
 
 use super::RowView;
 use super::gmi::{Scratch, TINY, combination_terms, integral_rows};
-use super::mir::{BaseRow, Cut, MirParams, best_divisor, complement_step};
+use super::manager::{ManagerParams, Screened};
+use super::mir::{BaseRow, Cut, Estimator, MirParams, best_divisor, complement_step};
 use einheit_lp::Lp;
 use std::time::Instant;
 
@@ -270,9 +273,9 @@ fn choose_elimination(
         .find_map(|&(_, j)| elimination_row(lp, rows, j, full, s_star).map(|(i, a)| (j, i, a)))
 }
 
-/// A start row's screened cut: its efficacy, the multipliers over the rows, the divisor, and the
-/// variables the complementation step moved to their other bound.
-type Screened = (f64, Vec<(usize, f64)>, f64, Vec<usize>);
+/// What a start row's screened cut is derived from: the multipliers over the rows, the divisor,
+/// and the variables the complementation step moved to their other bound.
+type Source = (Vec<(usize, f64)>, f64, Vec<usize>);
 
 /// The dense `f64` coefficients of a combination of `lp`'s rows, reused across start rows.
 struct Combo {
@@ -309,9 +312,12 @@ impl Combo {
 }
 
 /// Separate aggregated c-MIR cuts at the point `x_star` of `lp` (whose rows are `rows`, and
-/// whose model `agg` was read from), under `rules`. At most `max_cuts` cuts are derived exactly,
-/// the best-screened first, and none whose screened efficacy is below `min_efficacy`; work stops
-/// at `deadline`. Returns raw candidates for the manager. Deterministic.
+/// whose model `agg` was read from), under `rules`. A start row's search ends at the first
+/// combination whose screened efficacy reaches `select.min_efficacy`; that cut is estimated in the
+/// structural columns, the manager's selection under `select` runs on the estimates (the
+/// [`manager`](super::manager) module docs), and only its survivors are derived exactly, at most
+/// `select.max_per_round`. Work stops at `deadline`. Returns raw candidates for the manager.
+/// Deterministic.
 #[must_use]
 #[allow(clippy::too_many_arguments)]
 pub fn separate_aggregated(
@@ -321,10 +327,10 @@ pub fn separate_aggregated(
     x_star: &[f64],
     params: &MirParams,
     rules: AggregationRules,
-    min_efficacy: f64,
-    max_cuts: usize,
+    select: &ManagerParams,
     deadline: Option<Instant>,
 ) -> Vec<Cut> {
+    let min_efficacy = select.min_efficacy;
     let (n, m) = (lp.num_cols(), lp.num_rows());
     let past = || deadline.is_some_and(|d| Instant::now() >= d);
     let mut s_star = vec![0.0f64; m];
@@ -372,13 +378,14 @@ pub fn separate_aggregated(
         touched: Vec::new(),
     };
     let mut sc = Scratch::new(n);
+    let mut est = Estimator::new(n);
     let mut lambda: Vec<(usize, f64)> = Vec::with_capacity(MAX_AGGREGATIONS + 1);
     let mut full: Vec<(usize, f64)> = Vec::new();
     // (distance, column) of the continuous columns that may be eliminated next.
     let mut elim: Vec<(f64, usize)> = Vec::new();
     let signed = rules == AggregationRules::Signed;
-    // (screened efficacy, multipliers, divisor) of every start row that screened a cut.
-    let mut screened: Vec<Screened> = Vec::new();
+    // The estimate of every start row's screened cut, and what it is derived from.
+    let mut screened: Screened<Source> = Screened::new();
     for &(_, start, sign) in &starts {
         if past() {
             break;
@@ -430,10 +437,16 @@ pub fn separate_aggregated(
                 && let Some((delta, eff)) =
                     best_divisor(&sc.terms, b, params.cmir_band(), f64::NEG_INFINITY)
             {
-                let (_, eff, flips) =
+                let (b, eff, flips) =
                     complement_step(&mut sc.terms, b, delta, params.cmir_band(), eff);
                 if eff >= min_efficacy {
-                    screened.push((eff, full.clone(), delta, flips));
+                    // The selection reads the cut's estimate in the structural columns.
+                    if let Some(e) =
+                        est.estimate(&sc.terms, b, delta, params.cmir_band(), Some(rows))
+                        && e >= min_efficacy
+                    {
+                        screened.push(e, &est.cols, &est.coefs, (full.clone(), delta, flips));
+                    }
                     break;
                 }
             }
@@ -450,28 +463,16 @@ pub fn separate_aggregated(
         }
     }
 
-    // Exact derivation, best-screened first.
-    screened.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let mut out = Vec::new();
-    for (_, lam, delta, flips) in screened {
-        if out.len() >= max_cuts || past() {
-            break;
-        }
-        let Some(mut base) =
-            BaseRow::from_combination(lp, rows, &lam, x_star, &s_star, &agg.row_integral, TINY)
-        else {
-            continue;
-        };
+    // The manager's selection on the estimates; only its survivors are derived exactly.
+    screened.derive(select, n, past, |(lam, delta, flips)| {
+        let mut base =
+            BaseRow::from_combination(lp, rows, &lam, x_star, &s_star, &agg.row_integral, TINY)?;
         for col in flips {
             base.flip(lp, col);
         }
-        if let Some(cut) = base.mir_cut_with_rows(lp, Some(rows), params, params.cmir_band(), delta)
-            && cut.violation(x_star) > 0.0
-        {
-            out.push(cut);
-        }
-    }
-    out
+        base.mir_cut_with_rows(lp, Some(rows), params, params.cmir_band(), delta)
+            .filter(|cut| cut.violation(x_star) > 0.0)
+    })
 }
 
 #[cfg(test)]
@@ -479,6 +480,15 @@ mod tests {
     use super::*;
     use einheit_lp::VarType;
     use einheit_model::LpBuilder;
+
+    /// The selection these tests separate under: efficacy floor 1e-4, at most ten cuts.
+    fn select() -> ManagerParams {
+        ManagerParams {
+            min_efficacy: 1e-4,
+            max_per_round: 10,
+            ..ManagerParams::default()
+        }
+    }
 
     /// A single-node fixed-charge flow set: two arcs into a node with demand 3, each arc's flow
     /// `x_k ≤ 2·y_k` with `y_k` binary. At `x* = (1.5, 1.5)`, `y* = (0.75, 0.75)` no single row
@@ -575,8 +585,7 @@ mod tests {
             &x,
             &MirParams::default(),
             AggregationRules::Nearest,
-            1e-4,
-            10,
+            &select(),
             None,
         );
         assert!(
@@ -629,8 +638,7 @@ mod tests {
             &x,
             &MirParams::default(),
             AggregationRules::Nearest,
-            1e-4,
-            10,
+            &select(),
             None,
         );
         let sep: Vec<&Cut> = cuts.iter().filter(|c| c.violation(&x) > 0.1).collect();
@@ -679,8 +687,7 @@ mod tests {
             &x,
             &MirParams::default(),
             AggregationRules::Nearest,
-            1e-4,
-            10,
+            &select(),
             None,
         );
         assert!(
@@ -715,8 +722,7 @@ mod tests {
             &x,
             &MirParams::default(),
             AggregationRules::Nearest,
-            1e-4,
-            10,
+            &select(),
             None,
         );
         assert!(
@@ -777,8 +783,7 @@ mod tests {
             &point,
             &MirParams::default(),
             AggregationRules::Nearest,
-            1e-4,
-            10,
+            &select(),
             None,
         );
         let sep: Vec<&Cut> = cuts.iter().filter(|c| c.violation(&point) > 0.1).collect();
@@ -869,8 +874,7 @@ mod tests {
                 &x,
                 &MirParams::default(),
                 rules,
-                1e-4,
-                10,
+                &select(),
                 None,
             )
         };
@@ -930,8 +934,7 @@ mod tests {
                 &x,
                 &MirParams::default(),
                 rules,
-                1e-4,
-                10,
+                &select(),
                 None,
             )
         };
@@ -977,5 +980,103 @@ mod tests {
             choose_elimination(&lp, &rows, &elim[..1], &full, &s_star),
             None
         );
+    }
+
+    /// The cosine of two cuts' coefficient vectors.
+    fn cosine(a: &Cut, b: &Cut) -> f64 {
+        let dot: f64 = a
+            .cols
+            .iter()
+            .zip(&a.coefs)
+            .filter_map(|(j, v)| b.cols.iter().position(|k| k == j).map(|p| v * b.coefs[p]))
+            .sum();
+        let norm = |c: &Cut| c.coefs.iter().map(|v| v * v).sum::<f64>().sqrt();
+        dot / (norm(a) * norm(b))
+    }
+
+    /// Aggregation derives only what the round can keep. Four nodes, each two arcs of capacity 2
+    /// into a demand of 3, on columns of their own; the first node's demand row comes four times.
+    /// Every copy screens the same cut, `y_0 + y_1 ≥ 2` at the point where node 0's binaries are
+    /// 0.75, the most efficacious of the round; the other nodes' binaries are 0.8, so their cuts
+    /// rank below. With room for three cuts the separator derives the copies' cut once and goes
+    /// on to the other nodes; the copies never fill the round.
+    #[test]
+    fn a_round_derives_parallel_aggregations_once() {
+        let mut b = LpBuilder::new();
+        let mut point = Vec::new();
+        for k in 0..4 {
+            let xs = [
+                b.add_var(format!("x{k}a"), 0.0, 0.0, 10.0),
+                b.add_var(format!("x{k}b"), 0.0, 0.0, 10.0),
+            ];
+            let ys = [
+                b.add_var(format!("y{k}a"), 0.0, 0.0, 1.0),
+                b.add_var(format!("y{k}b"), 0.0, 0.0, 1.0),
+            ];
+            let copies = if k == 0 { 4 } else { 1 };
+            for c in 0..copies {
+                b.add_constraint(
+                    format!("demand{k}.{c}"),
+                    &[(xs[0], 1.0), (xs[1], 1.0)],
+                    3.0,
+                    3.0,
+                );
+            }
+            for (x, y) in xs.iter().zip(&ys) {
+                b.add_constraint(
+                    format!("cap{k}"),
+                    &[(*x, 1.0), (*y, -2.0)],
+                    f64::NEG_INFINITY,
+                    0.0,
+                );
+            }
+            let y = if k == 0 { 0.75 } else { 0.8 };
+            point.extend([1.5, 1.5, y, y]);
+        }
+        let mut lp = b.build().unwrap();
+        lp.col_type = (0..16)
+            .map(|j| {
+                if j % 4 < 2 {
+                    VarType::Continuous
+                } else {
+                    VarType::Binary
+                }
+            })
+            .collect();
+        let rows = RowView::new(&lp);
+        let agg = Aggregator::new(&lp, &rows);
+        let separate = |cap: usize| {
+            let select = ManagerParams {
+                max_per_round: cap,
+                ..select()
+            };
+            separate_aggregated(
+                &lp,
+                &rows,
+                &agg,
+                &point,
+                &MirParams::default(),
+                AggregationRules::Nearest,
+                &select,
+                None,
+            )
+        };
+        let cuts = separate(3);
+        assert_eq!(cuts.len(), 3, "{cuts:?}");
+        for (i, a) in cuts.iter().enumerate() {
+            for c in &cuts[i + 1..] {
+                assert!(cosine(a, c).abs() <= 0.9, "parallel cuts derived: {cuts:?}");
+            }
+        }
+        // The copies' cut ranks first, and the round reaches past it to the other nodes.
+        assert!(cuts[0].cols.iter().all(|&j| j < 4), "{cuts:?}");
+        assert!(
+            cuts.iter()
+                .any(|c| c.cols.iter().any(|j| *j >= 4) && c.violation(&point) > 0.1),
+            "no other node's cut: {cuts:?}"
+        );
+        for cut in &cuts {
+            assert!(cut.violation(&point) > 0.0, "{cut:?}");
+        }
     }
 }

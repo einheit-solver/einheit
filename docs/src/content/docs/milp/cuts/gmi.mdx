@@ -26,8 +26,9 @@ point violates.
   used, in exact arithmetic, and rounded outward. An inexact tableau row costs strength, not
   validity.
 
-Each source row is screened in floating point; those that reach the minimum efficacy are derived,
-best first, up to the round's cut limit.
+Each source row is screened in floating point and its cut estimated. The round's
+[selection rules](/milp/cuts/#selection) run on the estimates, and only the cuts they keep are
+derived, at most `root_cut_per_round` a round.
 
 ## When it matters
 
