@@ -932,6 +932,20 @@ fn race_probe(lp: &Lp, opts: &Options, shared: &Shared<'_>, me: usize) {
     shared.end_side_work();
 }
 
+/// Held by each racer of a race on more than one thread: when the racer unwinds from a panic, the
+/// race halts ([`Halt::Panicked`]). The racers waiting for work are released, so the scope that
+/// runs them can join them and propagate the panic. Without it a panicking racer leaves the others
+/// waiting for its nodes, and the race never returns.
+struct HaltOnUnwind<'s, 'a>(&'s Shared<'a>);
+
+impl Drop for HaltOnUnwind<'_, '_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.halt(Halt::Panicked);
+        }
+    }
+}
+
 /// [`race_on`], with the indicators when the model has any.
 #[allow(clippy::too_many_arguments)]
 fn race_shared<Br: Brancher, R: Reporter>(
@@ -1005,6 +1019,7 @@ fn race_shared<Br: Brancher, R: Reporter>(
                     std::thread::Builder::new()
                         .name(format!("einheit-mip-racer-{}", i + 1))
                         .spawn_scoped(s, move || {
+                            let _halt = HaltOnUnwind(shared);
                             // The first helper probes while the lead solves the root, then joins.
                             if i == 0 && probe_race {
                                 race_probe(lp, opts, shared, i + 1);
@@ -1020,12 +1035,16 @@ fn race_shared<Br: Brancher, R: Reporter>(
                 std::thread::Builder::new()
                     .name("einheit-mip-heuristics".into())
                     .spawn_scoped(s, move || {
+                        let _halt = HaltOnUnwind(shared);
                         let mut quiet = Silent;
                         Racer::new(lp, opts, shared, racers, b, &mut quiet).serve_heuristics()
                     })
                     .expect("spawn the heuristics worker")
             });
-            let lead = Racer::new(lp, opts, &shared, 0, brancher, rep).run();
+            let lead = {
+                let _halt = HaltOnUnwind(&shared);
+                Racer::new(lp, opts, &shared, 0, brancher, rep).run()
+            };
             // A lead that ended the search at the root releases the waiting helpers; after a race
             // the halt is already recorded and this changes nothing.
             shared.halt(Halt::Root);
@@ -1592,7 +1611,7 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
         Some(Halt::Stopped) => (Status::Stopped, open_key.min(shared.incumbent_key())),
         Some(Halt::Memory) => (Status::MemLimit, open_key.min(shared.incumbent_key())),
         // A raced search always records its reason; anything else claims nothing.
-        Some(Halt::Unknown | Halt::Root) | None => {
+        Some(Halt::Unknown | Halt::Root | Halt::Panicked) | None => {
             (Status::Unknown, open_key.min(shared.incumbent_key()))
         }
     };
@@ -5369,5 +5388,73 @@ mod tests {
         assert!(sol.sb_iters <= sol.lp_iters);
         // Every probe pair seeds two observations; the nodes' own children add theirs.
         assert!(rel.pseudocost().observations() >= sol.sb_probes / 2);
+    }
+
+    /// Branches on the most fractional column, and panics instead when it is the copy chosen to
+    /// fail: the lead's own rule (`lead`), or the copies the helpers branch with.
+    struct PanicsWhenItBranches {
+        lead: bool,
+        fails: bool,
+    }
+
+    impl Brancher for PanicsWhenItBranches {
+        fn select(&mut self, lp: &Lp, x: &[f64], int_tol: f64) -> Option<(usize, f64)> {
+            assert!(!self.fails, "this racer's rule fails on purpose");
+            MostFractional.select(lp, x, int_tol)
+        }
+
+        fn fork(&self) -> Option<Box<dyn Brancher + Send>> {
+            Some(Box::new(PanicsWhenItBranches {
+                lead: self.lead,
+                fails: !self.lead,
+            }))
+        }
+    }
+
+    /// Run `solve` on a thread of its own: `Some` with how the thread ended when it ends within
+    /// `secs`, `None` when it is still running then.
+    fn ends_within(
+        secs: u64,
+        solve: impl FnOnce() + Send + 'static,
+    ) -> Option<std::thread::Result<()>> {
+        let (done, ended) = std::sync::mpsc::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            // Dropped when `solve` returns or unwinds: either disconnects the channel.
+            let _done = done;
+            solve();
+        });
+        match ended.recv_timeout(std::time::Duration::from_secs(secs)) {
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
+            Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Some(thread.join()),
+        }
+    }
+
+    /// A racer that panics ends the race with its panic, whether it is the lead or a helper: the
+    /// race halts as the racer unwinds, so the racers waiting for work are released and the solve
+    /// returns the panic instead of waiting forever for the failed racer's nodes.
+    #[test]
+    fn a_panicking_racer_ends_the_race_with_its_panic() {
+        for lead in [true, false] {
+            // Four racers on a tree large enough that the lead branches at the root and donates
+            // nodes; the root's cuts and fixing off, so the root does not close the knapsack.
+            let lp = multi_knapsack();
+            let opts = Options {
+                racers: 4,
+                root_cuts: false,
+                fix_propagate: false,
+                ..Options::default()
+            };
+            let rule = PanicsWhenItBranches { lead, fails: lead };
+            let ended = ends_within(60, move || {
+                let _ = search_with(&lp, &opts, rule);
+            });
+            let Some(joined) = ended else {
+                panic!("the race did not end within 60 s (the failing racer is the lead: {lead})");
+            };
+            assert!(
+                joined.is_err(),
+                "the racer's panic propagates (lead: {lead})"
+            );
+        }
     }
 }

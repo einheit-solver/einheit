@@ -68,6 +68,8 @@ pub(crate) enum Halt {
     Root,
     /// The process reached its memory limit.
     Memory,
+    /// A racer panicked. The others stop, and the panic propagates from the race.
+    Panicked,
 }
 
 impl Halt {
@@ -81,6 +83,7 @@ impl Halt {
             6 => Halt::Stopped,
             7 => Halt::Root,
             8 => Halt::Memory,
+            9 => Halt::Panicked,
             _ => return None,
         })
     }
