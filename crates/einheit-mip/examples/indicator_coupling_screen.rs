@@ -1,4 +1,5 @@
-//! Screen indicator coupling ([`mip::Options::indicator_coupling`]) and indicator hull cuts
+//! Screen indicator coupling ([`mip::Options::indicator_coupling`]), its big-M rows
+//! ([`mip::Options::indicator_big_m_rows`]) and indicator hull cuts
 //! ([`mip::Options::indicator_cuts`]) on seeded indicator models.
 //!
 //! Three families, each drawn from a seed:
@@ -8,12 +9,13 @@
 //!   side is coupled.
 //! * `subset` — least-absolute-deviation regression with at most `k` nonzero coefficients:
 //!   `β_j ∈ [−U, U]`, `chosen_j = 0 ⇒ β_j = 0`, `Σ chosen ≤ k`. Every side is coupled.
-//! * `control` — `facility` with `x_ij` unbounded above: no side has a finite largest violation,
-//!   so coupling adds nothing and the search must not change.
+//! * `control` — `facility` with `x_ij` unbounded above in its bounds. The demand rows still
+//!   bound every flow, and coupling reads the bounds the rows imply, so every side is coupled.
 //!
-//! Each instance is solved native in four arms — coupling off and on, each with hull cuts off and
-//! on — and, for `facility` and `subset`, as the big-M formulation the coupling rows reproduce;
-//! each with node propagation off and on, one racer, so a node count is the same run to run.
+//! Each instance is solved native in five arms — coupling off and on, each with hull cuts off and
+//! on, and coupling with big-M rows — and, for `facility` and `subset`, as the big-M formulation
+//! the coupling reproduces; each with node propagation off and on, one racer, so a node count is
+//! the same run to run.
 //!
 //! ```text
 //! cargo run --release -p einheit-mip --example indicator_coupling_screen -- \
@@ -301,11 +303,16 @@ fn main() {
         );
         (sol, start.elapsed().as_secs_f64())
     };
-    let solve_native = |model: &mip::Model, propagation: bool, coupling: bool, cuts: bool| {
-        let start = Instant::now();
-        let sol = mip::solve_model(model, &options(propagation, coupling, cuts));
-        (sol, start.elapsed().as_secs_f64())
-    };
+    let solve_native =
+        |model: &mip::Model, propagation: bool, coupling: bool, cuts: bool, big_m_rows: bool| {
+            let opts = mip::Options {
+                indicator_big_m_rows: big_m_rows,
+                ..options(propagation, coupling, cuts)
+            };
+            let start = Instant::now();
+            let sol = mip::solve_model(model, &opts);
+            (sol, start.elapsed().as_secs_f64())
+        };
     for seed in 1..=seeds {
         let families: [(&str, mip::Model, Option<Lp>); 3] = [
             (
@@ -326,13 +333,14 @@ fn main() {
                     let (sol, secs) = solve_lp(lp, propagation);
                     report(family, seed, "big_m", propagation, &sol, secs);
                 }
-                for (arm, coupling, cuts) in [
-                    ("native", false, false),
-                    ("coupled", true, false),
-                    ("cuts", false, true),
-                    ("coupled_cuts", true, true),
+                for (arm, coupling, cuts, big_m_rows) in [
+                    ("native", false, false, false),
+                    ("coupled", true, false, false),
+                    ("cuts", false, true, false),
+                    ("coupled_cuts", true, true, false),
+                    ("coupled_big_m", true, false, true),
                 ] {
-                    let (sol, secs) = solve_native(native, propagation, coupling, cuts);
+                    let (sol, secs) = solve_native(native, propagation, coupling, cuts, big_m_rows);
                     report(family, seed, arm, propagation, &sol, secs);
                 }
             }

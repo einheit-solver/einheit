@@ -430,8 +430,16 @@ pub struct Options {
     /// propagating every row once), where that is finite; and, at every node,
     /// `s ≤` the largest violation over the node's box. The relaxation then holds what big-M
     /// would, and tightens with the box. Default **off** until a gate with indicators decides.
-    /// [`Solution::indicator_couplings`] counts the rows.
+    /// [`Solution::indicator_couplings`] counts the coupled sides.
     pub indicator_coupling: bool,
+    /// With [`indicator_coupling`](Self::indicator_coupling), write a side whose largest
+    /// violation `M` is finite as its big-M row over the model's columns and `z`,
+    /// `a·x ≤ hi + M·(1 − z)` or its mirror, with no slack and no coupling row; and a side no
+    /// point of the bounds violates as nothing. Only a side with an unbounded `M` keeps its slack
+    /// and its node bound. Default **off**: where an indicator's row has one column, its big-M
+    /// row is a variable bound, and the root cut loop's aggregated c-MIR spends far longer on
+    /// such rows than on the slack form.
+    pub indicator_big_m_rows: bool,
     /// With [`root_cuts`](Self::root_cuts), on a model with indicators ([`solve_model`]), also
     /// separate hull cuts for every indicator side in the root loop ([`cuts::indicator`]): the
     /// most violated member of the side's convex-hull family over the root model's bounds, which
@@ -515,6 +523,7 @@ impl Default for Options {
             heur_time: HeurTime::Thread,
             symmetry: false,
             indicator_coupling: false,
+            indicator_big_m_rows: false,
             indicator_cuts: false,
             clique_cuts: false,
             zero_half_cuts: false,
@@ -802,9 +811,10 @@ pub struct Solution {
     /// ([`solve_model`]): proposed by a heuristic, which does not know the indicators, and never
     /// installed. Always zero on a model without indicators.
     pub indicator_rejects: u64,
-    /// Coupling rows `s ≤ M·(1 − z)` added for indicator sides ([`Options::indicator_coupling`]):
-    /// the sides whose largest violation over the bounds the model's rows imply is finite and
-    /// positive. Zero when coupling is off.
+    /// Indicator sides coupled to their binary by a row ([`Options::indicator_coupling`]): a
+    /// coupling row `s ≤ M·(1 − z)` on the slack, or with [`Options::indicator_big_m_rows`] the
+    /// side's big-M row. They are the sides whose largest violation over the bounds the model's
+    /// rows imply is finite and positive. Zero when coupling is off.
     pub indicator_couplings: u64,
     /// Every plugin whose rows or points the search used, as `<plugin>.<item>@<version>`,
     /// sorted: separators whose rows entered, lazy checks that added rows, heuristics and

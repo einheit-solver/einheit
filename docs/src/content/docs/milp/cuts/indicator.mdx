@@ -28,6 +28,9 @@ cut is computed with compensated sums and a relative safety margin, not in exact
 **Coupling.** `indicator_coupling` adds, for each side, the row `s ≤ M·(1 − z)` (or `s ≤ M·z` for a
 side active at 0), with `M` the side's largest violation over the bounds the rows imply, where that
 is finite. At every node it also bounds `s` by the side's largest violation over the node's box.
+With `indicator_big_m_rows`, a side whose `M` is finite is written as its big-M row instead,
+`a·x ≤ b + M·(1 − z)` or its mirror, with no slack column and no coupling row; a side the bounds
+never violate adds nothing. Every candidate solution is still checked against every indicator.
 
 ## When it matters
 
@@ -46,6 +49,13 @@ counts them.
 
 Add the coupling rows and the node bounds on each slack. A `mip::Options` field only;
 `mip::Solution::indicator_couplings` counts the rows.
+
+### `indicator_big_m_rows` <B k="off">false</B>
+
+With coupling, write each side whose `M` is finite as its big-M row instead of a slack and a
+coupling row. A `mip::Options` field only. Off by default: where an indicator's row has one
+column, its big-M row is a variable bound, and the root cut loop's aggregated c-MIR spends far
+longer on such rows than on the slack form.
 
 ## Examples
 

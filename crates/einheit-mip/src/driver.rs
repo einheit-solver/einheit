@@ -142,11 +142,13 @@ fn refused(
 /// [`Options::brancher`] names, most-fractional without one. Without indicators it is
 /// [`solve`](crate::solve) on `model.lp` with that rule, the same search.
 ///
-/// The racers search `model.lp` with a slack column and a row appended per indicator side
-/// ([`indicator::lower`]); every incumbent is carried back to `model.lp`'s columns and checked
-/// against the indicators before it counts. The parity check ([`Options::parity`]) reads the
-/// model the racers search, where every indicator row carries a continuous slack and so takes no
-/// part. Neither [`Options::presolve`] nor [`Options::probing`] is applied.
+/// The racers search `model.lp` with a row appended per indicator side ([`indicator::lower`]):
+/// with a slack column of its own, or with [`Options::indicator_big_m_rows`] the side's big-M row
+/// where coupling bounds it. Every incumbent is carried back to `model.lp`'s columns and checked
+/// against every indicator before it counts. The parity check ([`Options::parity`]) reads the
+/// model the racers search, where every indicator row carries a continuous slack or is an
+/// inequality, and so takes no part. Neither [`Options::presolve`] nor [`Options::probing`] is
+/// applied.
 ///
 /// An unbounded root relaxation proves nothing here — the indicators it leaves out can bound
 /// every point — so the model is split on an indicator instead: searched once with its row an
@@ -183,9 +185,11 @@ fn solve_model_deciding<Br: Brancher>(
         .then(|| implied_bounds(&model.lp, opts));
     let (searched, sides) = indicator::lower(
         model,
-        implied
-            .as_ref()
-            .map(|(lower, upper)| (lower.as_slice(), upper.as_slice())),
+        implied.as_ref().map(|(lower, upper)| indicator::Coupling {
+            lower,
+            upper,
+            big_m_rows: opts.indicator_big_m_rows,
+        }),
     );
     let memory = MemoryWatch::for_process(opts.memory_limit);
     let parity = if opts.parity {
@@ -735,7 +739,7 @@ fn carry_first_race(later: &mut Solution, first: &Solution) {
 }
 
 /// A search of `orig` with indicators `sides`, whose racers search `searched`: `orig` with the
-/// indicators' slacks and rows appended.
+/// indicators' rows appended, and the slacks of the sides lowered with one.
 #[allow(clippy::too_many_arguments)]
 fn race_on_indicators<Br: Brancher, R: Reporter>(
     searched: &Lp,
@@ -2367,21 +2371,27 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         Ok(Some(model))
     }
 
-    /// Whether nodes are propagated: node propagation is on, or the model has indicators, whose
-    /// slacks only propagation fixes ([`crate::indicator`]).
+    /// Whether nodes are propagated: node propagation is on, or an indicator side was lowered
+    /// with a slack, which only propagation fixes ([`crate::indicator`]).
     #[inline]
     fn propagates(&self) -> bool {
-        self.opts.propagation || self.shared.sides().is_some()
+        self.opts.propagation || self.slack_sides().is_some()
     }
 
-    /// A propagator over `model`'s rows `rows`, with the model's indicators when it has any; the
-    /// linear rows propagate only when node propagation is on.
+    /// The model's indicators when a side was lowered with a slack: the sides the indicator kind
+    /// propagates. A big-M row is a linear row of the searched model.
+    fn slack_sides(&self) -> Option<&'a Sides> {
+        self.shared.sides().filter(|sides| sides.slacks() > 0)
+    }
+
+    /// A propagator over `model`'s rows `rows`, with the model's indicators when a side has a
+    /// slack; the linear rows propagate only when node propagation is on.
     fn propagator<'r>(&self, model: &Lp, rows: &'r RowView) -> Propagator<'r>
     where
         'a: 'r,
     {
         let prop = Propagator::new(model, rows);
-        match self.shared.sides() {
+        match self.slack_sides() {
             Some(sides) => prop.with_indicators(sides, self.opts.propagation),
             None => prop,
         }
@@ -3192,8 +3202,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         let tol = self.tolerances();
         let opt_tol = self.lp_opts.optimality_tol;
         // Propagate from the fixings whenever the search propagates: an indicator's slack is
-        // fixed only by propagation, so a model with indicators propagates with node propagation
-        // off too.
+        // fixed only by propagation, so a model with an indicator side lowered with a slack
+        // propagates with node propagation off too.
         let propagates = self.propagates();
         let Some(prop) = self.prop.as_mut() else {
             return Ok(());

@@ -442,6 +442,103 @@ fn coupling_gives_the_relaxation_the_big_m_bound() {
 }
 
 #[test]
+fn big_m_rows_search_the_big_m_formulation() {
+    // Every side of the fixed-charge model is bounded, so with big-M rows it lowers to the big-M
+    // formulation's rows and nothing more: the same search, node for node and pivot for pivot.
+    // Presolve is off for big-M, since a model with indicators is never presolved.
+    for propagation in [false, true] {
+        let opts = mip::Options {
+            propagation,
+            presolve: false,
+            ..one_racer()
+        };
+        let big_m = mip::solve(
+            &fixed_charge(false).lp,
+            &opts
+                .clone()
+                .with_brancher(mip::BranchingRule::most_fractional()),
+        );
+        let coupled = mip::solve_model(
+            &fixed_charge(true),
+            &mip::Options {
+                indicator_coupling: true,
+                indicator_big_m_rows: true,
+                ..opts
+            },
+        );
+        assert_eq!(
+            (coupled.nodes, coupled.lp_iters),
+            (big_m.nodes, big_m.lp_iters),
+            "propagation {propagation}"
+        );
+        assert_eq!(coupled.status, mip::Status::Optimal);
+        assert!((coupled.objective - big_m.objective).abs() < 1e-9);
+    }
+}
+
+/// `max Σ v` over `v[i] ∈ [−w_i, w_i]`, `w = (3, 5, 4)`, with `chosen[i] = 0 ⇒ v[i] = 0` and
+/// the budget `2·chosen[0] + 3·chosen[1] + 2·chosen[2] ≤ 4`. The relaxation takes
+/// `chosen = (0, 2/3, 1)` at 22/3, so the search branches; the optimum is 7 at `chosen = (1, 0, 1)`.
+fn budgeted() -> mip::Model {
+    let w = [3.0, 5.0, 4.0];
+    let mut builder = LpBuilder::new();
+    builder.sense(Sense::Maximize);
+    for (i, &wi) in w.iter().enumerate() {
+        builder.add_var(format!("v{i}"), 1.0, -wi, wi);
+    }
+    let chosen: Vec<_> = (0..w.len())
+        .map(|i| builder.add_var(format!("chosen{i}"), 0.0, 0.0, 1.0))
+        .collect();
+    builder.add_constraint(
+        "budget",
+        &[(chosen[0], 2.0), (chosen[1], 3.0), (chosen[2], 2.0)],
+        -INF,
+        4.0,
+    );
+    let mut lp = builder.build().unwrap();
+    lp.col_type = [vec![VarType::Continuous; 3], vec![VarType::Binary; 3]].concat();
+    let indicators = (0..w.len())
+        .map(|i| Indicator {
+            z: 3 + i,
+            active: false,
+            cols: vec![i],
+            vals: vec![1.0],
+            lo: 0.0,
+            hi: 0.0,
+        })
+        .collect();
+    mip::Model { lp, indicators }
+}
+
+#[test]
+fn with_every_side_a_big_m_row_propagation_off_propagates_nothing() {
+    // With big-M rows every side of `budgeted` is a linear row of the searched model: with
+    // propagation off nothing propagates, as on the big-M formulation. With it on, the rows fix
+    // `v[i]` at 0 under a branch `chosen[i] = 0`, so the zero is not for want of tightenings.
+    // No root cuts, so that the search branches.
+    let opts = |propagation| mip::Options {
+        indicator_coupling: true,
+        indicator_big_m_rows: true,
+        propagation,
+        root_cuts: false,
+        ..one_racer()
+    };
+    let off = mip::solve_model(&budgeted(), &opts(false));
+    let on = mip::solve_model(&budgeted(), &opts(true));
+    assert_eq!(off.indicator_couplings, 6);
+    assert_eq!((off.prop_root_tightenings, off.prop_tightenings), (0, 0));
+    assert!(
+        on.prop_root_tightenings + on.prop_tightenings > 0,
+        "{} nodes",
+        on.nodes
+    );
+    for sol in [&off, &on] {
+        assert_eq!(sol.status, mip::Status::Optimal);
+        assert!((sol.objective - 7.0).abs() < 1e-9, "{}", sol.objective);
+    }
+}
+
+#[test]
 fn coupling_on_or_off_reaches_the_same_optimum() {
     // An unbounded row gets no coupling row and the same search; a bounded one is coupled.
     for (model, want) in [(two_implications(), 6.0), (cardinality(), 9.0)] {

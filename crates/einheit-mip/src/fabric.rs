@@ -663,7 +663,7 @@ impl<'a> Shared<'a> {
     }
 
     /// The same state for a search of a model with indicators `sides`, whose racers search `orig`
-    /// with the slacks appended.
+    /// with the indicators' rows and slacks appended.
     pub(crate) fn with_indicators(mut self, sides: &'a Sides) -> Self {
         self.sides = Some(sides);
         self
