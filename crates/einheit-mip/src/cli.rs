@@ -148,6 +148,9 @@
 //!   values backtracks to the latest fixing with a value untried, instead of ending. Default
 //!   `on` with presolve (ADR 0142, presolve runs by default with fix-and-propagate
 //!   backtracking); `stats.fixprop_backtracks` counts them.
+//! - `--fixprop-before-cuts on|off`: walk fix-and-propagate from the root LP's own point, before the
+//!   root cut loop and before the root is branched, instead of from the cut loop's point after the
+//!   root is processed. Default `off`.
 //! - `--fixprop-flips N`: each fix-and-propagate walk's budget of undone contradictions, retries
 //!   and backtracks together (default 64, provisional).
 //! - `--root-cuts [on|off]`: run the root separation loop before branching — single-row c-MIR

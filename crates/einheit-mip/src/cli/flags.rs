@@ -509,6 +509,20 @@ pub static FLAGS: &[Flag] = &[
         },
     },
     Flag {
+        name: "--fixprop-before-cuts",
+        value: ON_OFF,
+        group: Group::Heuristics,
+        help: "Walk fix-and-propagate from the root LP's point, before the root cut loop, instead \
+               of from the cut loop's point after it.",
+        default: Some(|o| on_off(o.fixprop_before_cuts)),
+        setting: None,
+        fields: &[field!(fixprop_before_cuts)],
+        apply: |p, v| {
+            p.opts.fixprop_before_cuts = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
         name: "--root-cuts",
         value: Value::Optional(&["on", "off"]),
         group: Group::Cuts,
@@ -1241,7 +1255,7 @@ mod tests {
     const USAGE_BEFORE_THE_TABLE: &str = "usage: einheit-mip <instance.mps|instance.lp> \
 [--mps-format free|fixed|auto] \
 [--time-limit SECS] [--node-limit N] [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--fix-propagate on|off] [--sub-mip on|off] [--sub-mip-rate fixed|adaptive] [--fixprop-flips N] [--fixprop-backtrack on|off] \
-[--root-cuts [on|off]] [--root-cut-rounds N] [--root-cut-per-round N] [--root-cut-tailoff F] [--root-cut-pool-share S] \
+[--fixprop-before-cuts on|off] [--root-cuts [on|off]] [--root-cut-rounds N] [--root-cut-per-round N] [--root-cut-tailoff F] [--root-cut-pool-share S] \
 [--root-cut-effort LPS] [--root-cut-floor SECS] [--root-cut-time-share F] \
 [--cut-aggregation on|off] [--cut-aggregation-rules nearest|signed] [--clique-cuts on|off] [--zero-half-cuts on|off] [--cmir-f0-max F] [--node-handle on|off] [--propagation on|off] [--reduced-cost-fixing on|off] [--restart on|off] [--restart-share F] [--heur-queue on|off] [--heur-time thread|idle] \
 [--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet] [--sb-budget QUOT] [--sb-chain on|off] [--sb-parallel-root on|off] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] \

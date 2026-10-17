@@ -1420,6 +1420,11 @@ fn prop_work(passes: f64, nnz: usize) -> u64 {
     ((passes * nnz as f64).ceil() as u64).max(PROP_WORK_FLOOR)
 }
 
+/// Whether some integer column of `lp` sits more than `int_tol` from an integer at `x`.
+fn fractional(lp: &Lp, x: &[f64], int_tol: f64) -> bool {
+    (0..lp.num_cols()).any(|j| lp.is_integer(j) && (x[j] - x[j].round()).abs() > int_tol)
+}
+
 /// The root cut loop's wall budget: [`RootCutStops::effort_lps`] root-LP solve times, at least
 /// [`RootCutStops::effort_floor_secs`], and never more than [`RootCutStops::time_share`] of the
 /// time limit or what is left of it.
@@ -2110,7 +2115,24 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 if let Some(r) = self.probe_checkpoint() {
                     return self.restart_outcome(r);
                 }
-                let (root, cut_relax) = if self.opts.root_cuts {
+                // With [`Options::fixprop_before_cuts`], fix-and-propagate walks from the root LP's
+                // own point and basis, before the cut loop: the loop can spend the time the walks
+                // need, the cut point can send both walks into contradictions that the root LP's
+                // point does not, and the root is branched with the point in place. An integral
+                // point without indicators is left to the root's processing, which makes it the
+                // incumbent. The walks' point waits for the root event (the hook order is root,
+                // then incumbents).
+                let walked = if self.opts.fixprop_before_cuts
+                    && (self.shared.sides().is_some()
+                        || fractional(root_model, &root.x, self.opts.int_tol))
+                {
+                    self.walk_root(root_model, &root.var_status, &root.x)
+                } else {
+                    None
+                };
+                // A point that prunes the root ends the search there, so no cut can matter.
+                let proved = walked.as_ref().is_some_and(|w| self.prunes_root(w, &root));
+                let (root, cut_relax) = if self.opts.root_cuts && !proved {
                     self.root_cut_loop(root_model, root, root_lp_secs)
                 } else {
                     (root, None)
@@ -2133,6 +2155,9 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 }
                 if let Some(pump) = &self.shared.pump {
                     pump.root(self.event());
+                }
+                if let Some(point) = walked {
+                    self.offer_walk(point);
                 }
                 match self.process_solved(None, 0, &[], &root, &[]) {
                     Some(stop) => stop,
@@ -2208,11 +2233,15 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         self.outcome(Status::Unknown, f64::NAN)
     }
 
-    /// The root heuristics, from the root's basis and point: fix-and-propagate, the pump, the
-    /// dive and the plugin heuristics, each behind its own flag, while no incumbent exists.
+    /// The root heuristics after the cut loop, from the root's basis and point: fix-and-propagate
+    /// when it walks from the cut point ([`Options::fixprop_before_cuts`] off), the pump, the dive
+    /// and the plugin heuristics, each behind its own flag, while no incumbent exists.
     fn root_heuristics(&mut self, basis: &[BasisStatus], x: &[f64], worker: bool) {
-        // Inline: fix-and-propagate costs milliseconds and its point often closes the search.
-        self.maybe_fix_propagate(basis, x);
+        if !self.opts.fixprop_before_cuts
+            && let Some(point) = self.walk_root(self.relax(), basis, x)
+        {
+            self.offer_walk(point);
+        }
         self.run_plugin_heuristics(x, Placement::Inline);
         if !worker {
             self.deferred_heuristics(basis, x);
@@ -2629,16 +2658,25 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             .extend(points.into_iter().map(|p| (p, who.clone())));
     }
 
-    /// Root fix-and-propagate ([`Options::fix_propagate`]): fires only when enabled and no
-    /// incumbent exists yet. The walk proposes; verification on the original model disposes.
-    fn maybe_fix_propagate(&mut self, basis: &[BasisStatus], root_x: &[f64]) {
+    /// Root fix-and-propagate ([`Options::fix_propagate`]) on `model` from its optimal basis and
+    /// point `root_x`: the model the root LP solved, before the cut loop, or the cut loop's
+    /// relaxation after it ([`Options::fixprop_before_cuts`]). It fires only when enabled and no
+    /// incumbent exists yet. It returns the walks' point, verified on the search's model, for
+    /// [`offer_walk`](Self::offer_walk): the walk proposes, verification on the original model
+    /// disposes.
+    fn walk_root(
+        &mut self,
+        model: &Lp,
+        basis: &[BasisStatus],
+        root_x: &[f64],
+    ) -> Option<Incumbent> {
         if !self.opts.fix_propagate || self.has_incumbent() {
-            return;
+            return None;
         }
         #[cfg(feature = "stats")]
         let started = Instant::now();
         let out = fixprop::fix_and_propagate(
-            self.relax(),
+            model,
             self.lp,
             &self.lp_opts,
             basis,
@@ -2663,9 +2701,19 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             ..out.work
         });
         self.stats.lp_iters += out.lp_iters;
-        if let Some(inc) = out.incumbent
-            && self.offer_incumbent(inc).carried()
-        {
+        out.incumbent
+    }
+
+    /// Whether the root walks' point `walked` prunes the root LP `root` by the search's own rule.
+    /// Not with lazy checks, which can still refuse the point when it is offered.
+    fn prunes_root(&self, walked: &Incumbent, root: &LpSolution) -> bool {
+        self.opts.lazy.is_empty()
+            && self.key(root.objective) >= self.rule.cutoff(self.key(walked.objective))
+    }
+
+    /// Offer the root walks' point; it counts as theirs when it reaches the shared incumbent.
+    fn offer_walk(&mut self, point: Incumbent) {
+        if self.offer_incumbent(point).carried() {
             self.stats.heur_incumbents += 1;
             self.stats.fixprop_found += 1;
         }

@@ -32,7 +32,9 @@ values, and its point is the candidate. That LP solves a restriction of the root
 basis, so it may take at most as many simplex iterations as the root LP took from a slack basis; a
 walk whose LP reaches that bound ends without a point.
 
-It runs at the root when the root point is fractional and no point is known.
+It runs at the root when the root point is fractional and no point is known, after the root cut
+loop and after the root is branched, from the cut loop's point. `fixprop_before_cuts` moves it before
+the cut loop.
 
 ## When it matters
 
@@ -55,6 +57,12 @@ fitted.
 ### `fixprop_backtrack` <B k="carry">true</B> · `--fixprop-backtrack on|off`
 
 Backtrack when a column contradicts at both values, instead of ending the walk.
+
+### `fixprop_before_cuts` <B k="off">false</B> · `--fixprop-before-cuts on|off`
+
+Walk from the root LP's own point, right after the root LP and before the root cut loop, so the root
+is branched with the walk's point in place. When that point already proves the root optimal, the cut
+loop does not run.
 
 `stats.fixprop_walks`, `stats.fixprop_found`, `stats.fixprop_flips` and `stats.fixprop_backtracks`
 report what it did, and `stats.fixprop_stop` and `stats.fixprop_locks_stop` why each walk ended:

@@ -227,6 +227,13 @@ pub struct Options {
     /// **on**, together with [`presolve`](Self::presolve) (ADR 0142, presolve runs by default with
     /// fix-and-propagate backtracking).
     pub fixprop_backtrack: bool,
+    /// Where root fix-and-propagate ([`fix_propagate`](Self::fix_propagate)) walks from: the root
+    /// LP's own point and basis, before the root cut loop and before the root is branched
+    /// (`true`, `--fixprop-before-cuts on`), or the cut loop's point, after the root is processed
+    /// (`false`). Before the loop, a point that prunes the root ends the search there without the
+    /// loop. Default **off**: on the MILP ladder's Tempo gate the earlier walk was slower overall
+    /// (B/A 1.0346), where a root that the cut loop makes integral now pays for a walk.
+    pub fixprop_before_cuts: bool,
     /// Run the **root separation loop** ([`cuts::root`]) after the root LP is optimal and before
     /// branching: separate globally valid cuts at the root point, append the selected ones, and
     /// re-solve warm, until a round adds nothing, the bound stops moving, or the round cap binds.
@@ -471,6 +478,7 @@ impl Default for Options {
             sub_mip_adaptive: false,
             fixprop_flips: fixprop::MAX_FLIPS,
             fixprop_backtrack: true,
+            fixprop_before_cuts: false,
             root_cuts: true,
             root_cut_stops: cuts::RootCutStops::default(),
             root_cut_per_round: cuts::ManagerParams::default().max_per_round,
@@ -543,6 +551,7 @@ impl std::fmt::Debug for Options {
             .field("sub_mip_adaptive", &self.sub_mip_adaptive)
             .field("fixprop_flips", &self.fixprop_flips)
             .field("fixprop_backtrack", &self.fixprop_backtrack)
+            .field("fixprop_before_cuts", &self.fixprop_before_cuts)
             .field("root_cuts", &self.root_cuts)
             .field("root_cut_stops", &self.root_cut_stops)
             .field("root_cut_per_round", &self.root_cut_per_round)
