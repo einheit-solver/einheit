@@ -304,24 +304,28 @@ fn even_knapsack() -> Lp {
     lp
 }
 
-/// `mip::Options::cmir_f0_max` reaches the root loop. `max x` over integer `x ∈ [0, 5]` with
-/// `x ≤ 3.995`: the root sits at 3.995, so every MIR base row on it has `f0 = 0.995`. At the
-/// shipped limit of 0.99 neither c-MIR nor GMI derives a cut and the root stays at 3.995; with the
-/// limit at 0.999 the c-MIR round-down `x ≤ 3` closes it.
+/// `mip::Options::cmir_f0_max` reaches the root loop. `max x − 1000·s` over integer
+/// `x ∈ [0, 5]` and continuous `s ∈ [0, 10]` with `x − s ≤ 3.99609375`: the root sits at
+/// `x = 3.99609375`, so every MIR base row on it has `f0 = 1 − 2⁻⁸ ≈ 0.9961`. The continuous `s`
+/// takes the `1/(1 − f0)` factor, so the limit binds (without it the cut is the plain rounding,
+/// derived past any limit). At a limit of 0.99 neither c-MIR nor GMI derives a cut and the root
+/// stays put; with the limit at 0.999 the c-MIR cut `x − 256·s ≤ 3` closes it.
 #[test]
 fn the_cmir_f0_limit_reaches_the_root_loop() {
+    const RHS: f64 = 3.99609375;
     let mut b = LpBuilder::new();
     b.sense(Sense::Maximize);
     let x = b.add_var("x", 1.0, 0.0, 5.0);
-    b.add_constraint("r", &[(x, 1.0)], f64::NEG_INFINITY, 3.995);
+    let s = b.add_var("s", -1000.0, 0.0, 10.0);
+    b.add_constraint("r", &[(x, 1.0), (s, -1.0)], f64::NEG_INFINITY, RHS);
     let mut lp = b.build().unwrap();
-    lp.col_type = vec![VarType::Integer];
+    lp.col_type = vec![VarType::Integer, VarType::Continuous];
     let opts = |cmir_f0_max: f64| mip::Options {
         racers: 1,
         root_cuts: true,
         cmir_f0_max,
         // Propagation, presolve and probing would round the row to the bound `x ≤ 3` before the
-        // root LP, and the test reads what the cut loop does with `f0 = 0.995`.
+        // root LP, and the test reads what the cut loop does with `f0 ≈ 0.9961`.
         propagation: false,
         presolve: false,
         probing_race: false,
@@ -339,13 +343,13 @@ fn the_cmir_f0_limit_reaches_the_root_loop() {
         assert_eq!(sol.status, mip::Status::Optimal);
         assert!((sol.objective - 3.0).abs() < 1e-9);
         assert!(
-            (sol.root_lp_bound - 3.995).abs() < 1e-9,
+            (sol.root_lp_bound - RHS).abs() < 1e-9,
             "{}",
             sol.root_lp_bound
         );
     }
-    assert_eq!(shipped.root_cuts, 0, "f0 = 0.995 is past the shipped limit");
-    assert!((shipped.root_cut_bound - 3.995).abs() < 1e-9);
+    assert_eq!(shipped.root_cuts, 0, "f0 ≈ 0.9961 is past the limit");
+    assert!((shipped.root_cut_bound - RHS).abs() < 1e-9);
     assert!(raised.root_cuts >= 1);
     assert!(
         (raised.root_cut_bound - 3.0).abs() < 1e-9,

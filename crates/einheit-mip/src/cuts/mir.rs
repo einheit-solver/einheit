@@ -74,8 +74,19 @@ pub struct MirParams {
     /// gives `f0 = 1 − d/u`, so small demands under a large capacity sit close to 1; the dynamism
     /// cap still bounds the cut's coefficients. `0.999`, fitted on a synthetic fixed-charge
     /// network corpus (the 2026-10-02 c-MIR f0-limit fit) together with cut aggregation; GMI
-    /// keeps its symmetric window.
+    /// keeps its symmetric window. Past it a c-MIR cut in which no term takes the `1/(1 − f0)`
+    /// factor is the Chvátal–Gomory rounding and is still derived, when the slack the rounding
+    /// removes clears [`rounding_min_slack`](Self::rounding_min_slack) (see
+    /// [`F0Band::rounding_min_slack`]).
     pub cmir_f0_max: f64,
+    /// The least slack, `(1 − f0)·δ` in the unscaled row, that a rounding cut past
+    /// [`cmir_f0_max`](Self::cmir_f0_max) may remove, relative to `max(1, |b|)`: the MIP's
+    /// feasibility tolerance. Rounding `β` down to `⌊β⌋` cuts off every point whose integral
+    /// activity lies in `(⌊β⌋, β]`, and a point that violates the base row by no more than the
+    /// tolerance is feasible to the search. With the slack below it, a right-hand side a
+    /// rounding error under an integer would turn such points into cut-off ones. `1e-6`, the
+    /// default of `mip::Options::feas_tol`, which the root loop passes in.
+    pub rounding_min_slack: f64,
     /// Reject a derived cut whose `max|coef| / min-nonzero|coef|` exceeds this dynamism cap.
     pub max_dynamism: f64,
     /// Reject a derived cut carrying any nonzero coefficient with magnitude below this — we do
@@ -93,6 +104,7 @@ impl Default for MirParams {
             max_dynamism: 1e6,
             min_coef: 1e-9,
             max_rhs: 1e8,
+            rounding_min_slack: 1e-6,
         }
     }
 }
@@ -104,15 +116,18 @@ impl MirParams {
         F0Band {
             lo: self.f0_tau,
             hi: 1.0 - self.f0_tau,
+            rounding_min_slack: None,
         }
     }
 
-    /// The `f0` band of a c-MIR cut, single-row or aggregated: `[f0_tau, cmir_f0_max]`.
+    /// The `f0` band of a c-MIR cut, single-row or aggregated: `[f0_tau, cmir_f0_max]`, and
+    /// past `cmir_f0_max` the rounding cut alone.
     #[must_use]
     pub fn cmir_band(&self) -> F0Band {
         F0Band {
             lo: self.f0_tau,
             hi: self.cmir_f0_max,
+            rounding_min_slack: Some(self.rounding_min_slack),
         }
     }
 }
@@ -123,12 +138,37 @@ impl MirParams {
 pub struct F0Band {
     pub lo: f64,
     pub hi: f64,
+    /// Whether an `f0` in `(hi, 1)` still yields a cut when no term takes the `1/(1 − f0)`
+    /// factor — every integer term has `f_j ≤ f0` and no continuous term is negative — and with
+    /// what least slack. That cut is the Chvátal–Gomory rounding `Σ ⌊a_j⌋·y_j ≤ ⌊β⌋`, whose
+    /// coefficients do not grow as `f0 → 1`; what remains to guard is the slack it removes,
+    /// `(1 − f0)·δ`, which must be at least this times `max(1, |b|)`
+    /// ([`MirParams::rounding_min_slack`]). `Some` for c-MIR, `None` for GMI.
+    pub rounding_min_slack: Option<f64>,
 }
 
 impl F0Band {
-    #[must_use]
-    pub fn contains(&self, f0: f64) -> bool {
-        (self.lo..=self.hi).contains(&f0)
+    /// Whether the MIR cut of `Σ terms ≤ b` divided by `delta`, whose scaled right-hand side has
+    /// fractional part `f0`, is in the band — in `f64`, for the screen and the estimate; the exact
+    /// derivation applies the same rule in rational arithmetic. Past [`hi`](Self::hi) only the
+    /// rounding cut qualifies (see [`rounding_min_slack`](Self::rounding_min_slack)).
+    pub(super) fn admits(&self, terms: &[ScreenTerm], b: f64, delta: f64, f0: f64) -> bool {
+        if f0 < self.lo {
+            return false;
+        }
+        if f0 <= self.hi {
+            return true;
+        }
+        self.rounding_min_slack
+            .is_some_and(|slack| (1.0 - f0) * delta >= slack * b.abs().max(1.0))
+            && terms.iter().all(|t| {
+                let a = t.a / delta;
+                if t.integral {
+                    a - a.floor() <= f0
+                } else {
+                    a >= 0.0
+                }
+            })
     }
 }
 
@@ -241,7 +281,7 @@ pub(super) fn screen_efficacy(
 ) -> Option<f64> {
     let beta = b / delta;
     let f0 = beta - beta.floor();
-    if !band.contains(f0) {
+    if !band.admits(terms, b, delta, f0) {
         return None;
     }
     let one_minus_f0 = 1.0 - f0;
@@ -471,7 +511,7 @@ impl Estimator {
         let n = self.acc.len();
         let beta = b / delta;
         let f0 = beta - beta.floor();
-        if !band.contains(f0) {
+        if !band.admits(terms, b, delta, f0) {
             return None;
         }
         let one_minus_f0 = 1.0 - f0;
@@ -769,10 +809,18 @@ impl BaseRow {
         };
         let beta = scaled(&self.rhs);
         let f0 = &beta - beta.floor();
-        if f0 < rat(band.lo) || f0 > rat(band.hi) {
+        let past_hi = f0 > rat(band.hi);
+        if f0 < rat(band.lo) {
             return None;
         }
         let one_minus_f0 = BigRational::from_integer(1.into()) - &f0;
+        if past_hi {
+            let slack = band.rounding_min_slack?;
+            let scale = self.rhs.abs().max(BigRational::from_integer(1.into()));
+            if &one_minus_f0 * rat(delta) < rat(slack) * scale {
+                return None;
+            }
+        }
 
         // MIR coefficients in complemented space — exact.
         let mut c_terms: Vec<(usize, BigRational, Complement)> =
@@ -783,11 +831,17 @@ impl BaseRow {
                 let fl = a.floor();
                 let f_j = &a - &fl;
                 if f_j > f0 {
+                    if past_hi {
+                        return None; // past the limit only the rounding cut is derived
+                    }
                     fl + (f_j - &f0) / &one_minus_f0
                 } else {
                     fl
                 }
             } else if a.is_negative() {
+                if past_hi {
+                    return None;
+                }
                 &a / &one_minus_f0
             } else {
                 BigRational::zero() // positive continuous part relaxed away
@@ -1097,12 +1151,15 @@ mod tests {
 
     /// c-MIR's `f0` upper limit is its own: a base row at `f0 = 0.995` yields no c-MIR cut under
     /// a limit below it, yields one under a limit past it, and the GMI band does not move with
-    /// it. The cut is the round-down `x ≤ 3`, valid on the integer points.
+    /// it. The row `x − s ≤ 3.99609375` (`f0 = 1 − 2⁻⁸`, so `1/(1 − f0) = 256` is exact) carries
+    /// a continuous `s ≥ 0` with a negative coefficient, so its cut takes the `1/(1 − f0)` factor
+    /// and the limit binds: `x − 256·s ≤ 3`.
     #[test]
     fn cmir_f0_limit_is_separate_from_the_gmi_band() {
-        let lp = boxed_lp(&[(0.0, 5.0)], 1);
-        let base = BaseRow::from_le_row(&lp, &[0], &[1.0], 3.995, &[3.995]).unwrap();
-        // A limit below the row's f0 = 0.995, set here: the default (0.999) is past it.
+        let lp = boxed_lp(&[(0.0, 5.0), (0.0, 10.0)], 1);
+        let base = BaseRow::from_le_row(&lp, &[0, 1], &[1.0, -1.0], 3.99609375, &[3.99609375, 0.0])
+            .unwrap();
+        // A limit below the row's f0 ≈ 0.9961, set here: the default (0.999) is past it.
         let shipped = MirParams {
             cmir_f0_max: 0.99,
             ..MirParams::default()
@@ -1114,17 +1171,78 @@ mod tests {
         };
         let cut = base
             .mir_cut_scaled(&lp, &raised, 1.0)
-            .expect("f0 = 0.995 inside 0.999");
-        assert_eq!((cut.coefs.as_slice(), cut.rhs), (&[1.0][..], 3.0));
+            .expect("f0 ≈ 0.9961 inside 0.999");
+        assert_eq!((cut.coefs.as_slice(), cut.rhs), (&[1.0, -256.0][..], 3.0));
         assert_eq!(raised.gmi_band(), shipped.gmi_band());
         assert!(
             base.mir_cut_with_rows(&lp, None, &raised, raised.gmi_band(), 1.0)
                 .is_none()
         );
         // The screen agrees with the derivation on both sides of the limit.
-        let x = [3.995];
-        assert!(screen_cmir(&lp, &[0], &[1.0], 3.995, &x, shipped.cmir_band(), 0.0).is_none());
-        assert!(screen_cmir(&lp, &[0], &[1.0], 3.995, &x, raised.cmir_band(), 0.0).is_some());
+        let x = [3.99609375, 0.0];
+        let (cols, coefs) = ([0, 1], [1.0, -1.0]);
+        assert!(
+            screen_cmir(&lp, &cols, &coefs, 3.99609375, &x, shipped.cmir_band(), 0.0).is_none()
+        );
+        assert!(screen_cmir(&lp, &cols, &coefs, 3.99609375, &x, raised.cmir_band(), 0.0).is_some());
+    }
+
+    /// Past the c-MIR `f0` limit the rounding cut is still derived when no term takes the
+    /// `1/(1 − f0)` factor. A sink of demand 2 under arc capacity 3950,
+    /// `−3950·y0 − 3950·y1 ≤ −2` on binaries, divided by 3950 has `f0 = 1 − 2/3950 ≈ 0.99949`,
+    /// above the default 0.999, and every coefficient is integral: the cut is `y0 + y1 ≥ 1`,
+    /// which holds at every integer point of the row. GMI's band admits no such exception.
+    #[test]
+    fn rounding_cut_past_the_cmir_f0_limit() {
+        let lp = boxed_lp(&[(0.0, 1.0), (0.0, 1.0)], 2);
+        let params = MirParams::default();
+        let (cols, coefs, rhs) = ([0, 1], [-3950.0, -3950.0], -2.0);
+        let x = [0.0003, 0.0002];
+        let base = BaseRow::from_le_row(&lp, &cols, &coefs, rhs, &x).unwrap();
+        let cut = base
+            .mir_cut_scaled(&lp, &params, 3950.0)
+            .expect("no term takes 1/(1 − f0), so the limit does not apply");
+        assert_eq!((cut.coefs.as_slice(), cut.rhs), (&[-1.0, -1.0][..], -1.0));
+        for y0 in [0.0, 1.0] {
+            for y1 in [0.0, 1.0] {
+                let p = [y0, y1];
+                if -3950.0 * (y0 + y1) <= rhs {
+                    assert!(
+                        cut.violation(&p) <= 0.0,
+                        "cut excludes the integer point {p:?}"
+                    );
+                }
+            }
+        }
+        assert!(cut.violation(&x) > 0.0);
+        assert!(
+            base.mir_cut_with_rows(&lp, None, &params, params.gmi_band(), 3950.0)
+                .is_none()
+        );
+        let (delta, _) = screen_cmir(&lp, &cols, &coefs, rhs, &x, params.cmir_band(), 0.0)
+            .expect("the screen admits the rounding cut too");
+        assert_eq!(delta, 3950.0);
+    }
+
+    /// The rounding past the limit never removes less than the feasibility tolerance. On
+    /// integer `x ∈ [0, 5]`, `x ≤ 3 − 2⁻⁴⁰` has `f0 = 1 − 2⁻⁴⁰`: rounding it to `x ≤ 2` would cut
+    /// off `x = 3`, which violates the row by `2⁻⁴⁰` and is feasible to the search, so neither
+    /// the screen nor the derivation admits it. `x ≤ 3 − 5·10⁻⁴` removes a slack far above the
+    /// tolerance, and `x = 3` is infeasible there: the cut `x ≤ 2` is derived.
+    #[test]
+    fn rounding_past_the_limit_never_removes_less_than_the_tolerance() {
+        let lp = boxed_lp(&[(0.0, 5.0)], 1);
+        let params = MirParams::default();
+        let near = 3.0 - 2f64.powi(-40);
+        let base = BaseRow::from_le_row(&lp, &[0], &[1.0], near, &[near]).unwrap();
+        assert!(base.mir_cut_scaled(&lp, &params, 1.0).is_none());
+        assert!(screen_cmir(&lp, &[0], &[1.0], near, &[near], params.cmir_band(), 0.0).is_none());
+        let far = 3.0 - 5e-4;
+        let base = BaseRow::from_le_row(&lp, &[0], &[1.0], far, &[far]).unwrap();
+        let cut = base
+            .mir_cut_scaled(&lp, &params, 1.0)
+            .expect("a slack of 5e-4 clears the tolerance");
+        assert_eq!((cut.coefs.as_slice(), cut.rhs), (&[1.0][..], 2.0));
     }
 
     /// A row touching a free variable is rejected whole — no big-M synthesis.
