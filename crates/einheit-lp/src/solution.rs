@@ -224,6 +224,14 @@ pub struct Solution {
     pub x: Vec<f64>,
     /// Simplex iterations performed.
     pub iters: u64,
+    /// **The work the solve did, in deterministic units**: one per element each of its passes
+    /// reads — a pass over a vector counts its length (its support when it walks only that), a
+    /// PRICE the matrix entries it reads, a candidate scan the candidates — plus the
+    /// factorization's own count (each solve leg's visited nodes, a dense solve its rows; each
+    /// update's eta and spike; each rebuild's factor nonzeros and rows). The same solve reads the
+    /// same count on every run, so it stands in for the clock where a decision must not depend on
+    /// one: the small-basis route's race (`Options::reopt_dual_form`) prices its rounds by it.
+    pub work: u64,
     /// How many **residual-triggered** refactorizes fired during the solve — the conditioning-adaptive
     /// drift trigger (`‖B·col − a_q‖∞ > 1e-7`) rebuilding the factorization, as distinct from
     /// eta-budget / singular-update / startup refactorizes. Diagnostics only (the solve is identical
@@ -539,6 +547,11 @@ pub struct Solution {
     /// form won and is this solution; the dual form's, or 0 when it never seated, when the
     /// shipped child won). `None` on every other solve.
     pub reopt_race: Option<u64>,
+    /// **The route's race, in work** ([`work`](Self::work)): `Some(w)` beside
+    /// [`reopt_race`](Self::reopt_race) — `w` the work the *other* arm spent. The race gives
+    /// both arms the same work each round, so this and this solution's own `work` differ by at
+    /// most a round. `None` on every other solve.
+    pub reopt_race_work: Option<u64>,
     /// **The warm child's pivot-budget abort** (`Options::reopt_pivot_budget`): `Some(k)` when
     /// this child first ran on Devex, spent its budget of `k` pivots (the root's own count)
     /// without concluding, and was re-entered on the same node from the parent's basis on exact
@@ -1080,6 +1093,7 @@ impl Solution {
             objective: f64::NAN,
             x: Vec::new(),
             iters: 0,
+            work: 0,
             residual_refactorizes: 0,
             drift_refactorizes: 0,
             work_clock_refactorizes: 0,
@@ -1145,6 +1159,7 @@ impl Solution {
             primal_pair_flips: 0,
             primal_rhs_perturbed: 0,
             reopt_race: None,
+            reopt_race_work: None,
             reopt_budget_abort: None,
             reopt_tau_abort: None,
             dual_entering_cost_shifts: 0,

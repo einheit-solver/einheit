@@ -1733,6 +1733,10 @@ impl<'a> Solver<'a> {
         lo[n..].copy_from_slice(&lp.row_lower);
         hi[n..].copy_from_slice(&lp.row_upper);
 
+        // A fresh solver builds its column store (and its row view) here; a persisted one takes
+        // them over. The build is work the solve pays, counted below.
+        let fresh_build = kept.is_none();
+
         // Column store for `[A | −I]`.
         let (
             dual_tol,
@@ -1821,6 +1825,16 @@ impl<'a> Solver<'a> {
             }
         };
 
+        // The work count starts with what the build walked — the column store's entries and its
+        // row view's, written once on a fresh solver — and reads the factorization's own count
+        // as differences from where this solve found it.
+        let build_work = if fresh_build {
+            (col_csc.idx.len() + ntot + row_view.as_ref().map_or(0, |v| v.col.len())) as u64
+        } else {
+            0
+        };
+        let lu_work_base = basis_fact.work();
+
         Self {
             // The shared per-pivot machinery (Phase 4). Same initial values, same order —
             // only their home moved, so the constructed state is byte-identical.
@@ -1900,6 +1914,9 @@ impl<'a> Solver<'a> {
                 #[cfg(feature = "iter-profile")]
                 xb_nnz_touched: 0,
                 iters: 0,
+                work: build_work,
+                lu_work_base,
+                work_cap: u64::MAX,
                 stall_since_commit: 0,
                 max_stall_since_commit: 0,
                 deadline: opts.time_limit.map(|secs| {
@@ -2385,6 +2402,7 @@ impl<'a> Solver<'a> {
     /// on every non-fallback path (the entire broad-9), so it costs one extra branch there.
     fn hit_resource_limit(&self) -> bool {
         self.core.iters >= self.core.opts.max_iters
+            || (self.core.work_cap != u64::MAX && self.core.work_done() >= self.core.work_cap)
             || self
                 .dual
                 .bound_flip_handoff_cap

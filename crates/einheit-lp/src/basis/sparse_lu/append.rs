@@ -347,6 +347,8 @@ impl SparseLu {
             return;
         }
         debug_assert!(self.u_col_adj_valid.get());
+        // a dense solve walks every row: `m` units of the factorization's work count.
+        self.work_tick(m);
         #[cfg(feature = "ftran-profile")]
         let solve_t0 = std::time::Instant::now();
         // Permutation seed (the carry's exact shape).
@@ -448,6 +450,8 @@ impl SparseLu {
             out[..m].iter_mut().for_each(|o| *o = 0.0);
             return;
         }
+        // a dense solve walks every row: `m` units of the factorization's work count.
+        self.work_tick(m);
         #[cfg(feature = "ftran-profile")]
         let solve_t0 = std::time::Instant::now();
         // Column-space permutation seed (the carry's exact shape).

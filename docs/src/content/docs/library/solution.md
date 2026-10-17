@@ -97,6 +97,7 @@ treating an `IterationLimit` as a timeout.
 | `objective` | `f64` | The optimum in the model's **original** sense. `NaN` unless `Optimal`. |
 | `x` | `Vec<f64>` | Primal values, length `n`. Populated when `Optimal`. |
 | `iters` | `u64` | Simplex iterations performed. |
+| `work` | `u64` | The work the solve did, in deterministic units: one per element each pass over a vector, the matrix or a candidate list reads, plus the factorization's own count. The same solve reports the same count on every run. |
 | `farkas_ray` | `Option<Vec<f64>>` | An infeasibility certificate, length `m`: a `y` with `yᵀA ≤ 0 < yᵀb`. `Some` only when the **dual** driver concludes `Infeasible`. |
 | `row_duals` | `Vec<f64>` | The row duals `y` at the final basis, `Bᵀy = c_B`. Empty on every outcome but `Optimal`. |
 | `stop_reason` | `StopReason` | Why the loop stopped. See [the verdict](#the-verdict). |

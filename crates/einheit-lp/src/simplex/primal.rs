@@ -43,6 +43,9 @@ impl<'a> Solver<'a> {
             if self.hit_resource_limit() {
                 return Some(Status::IterationLimit);
             }
+            // the iteration's own passes: the infeasibility read, the phase-1 cost vector and
+            // the gather of its basic costs (the pricing and the solves count themselves).
+            self.core.charge(self.core.ntot + 3 * self.core.m);
 
             // Phase-1 cost: +1 for each basic var above its upper bound, −1 for each below its
             // lower bound, 0 otherwise. Duals price the entering variable against this objective.
@@ -188,6 +191,8 @@ impl<'a> Solver<'a> {
     /// Returns false if the step is unbounded (should not occur — phase 1 is bounded below by 0).
     fn phase1_step(&mut self, q: usize, dir: f64, col: &[f64]) -> bool {
         let feas = self.core.opts.feasibility_tol;
+        // the walk reads every row of the column.
+        self.core.charge(col.len());
 
         // The entering variable's own opposite-bound flip caps the step.
         let mut t_max = self.entering_bound_flip(q, dir);
@@ -278,6 +283,8 @@ impl<'a> Solver<'a> {
             // doesn't alias it, then restore. Zero-copy (a Vec move each way).
             let cost = std::mem::take(&mut self.core.cost);
             let y = self.core.btran(&cost);
+            // the gather of the basic costs (the solve and the pricing count themselves).
+            self.core.charge(self.core.m);
             let entering = self.price(&cost, &y);
             self.core.cost = cost;
 
@@ -375,6 +382,9 @@ impl<'a> Solver<'a> {
     pub(super) fn price(&mut self, cost: &[f64], y: &[f64]) -> Option<(usize, f64)> {
         let tol = self.core.opts.optimality_tol;
         let use_bland = self.core.iters > (self.core.ntot as u64) * 8 + 200;
+        // the pricing pass: every nonbasic column priced against `y`, then the rule's scan.
+        self.core
+            .charge(2 * self.core.ntot + self.core.col_csc.idx.len());
         // the movability screen: a fixed nonbasic cannot move and carries no sign
         // condition, so it is never a candidate (`Options::primal_fixed_screen`).
         let screen_fixed = self.core.opts.primal_fixed_screen;
@@ -553,6 +563,8 @@ impl<'a> Solver<'a> {
                         // below is applied at a zero step on it.
                         self.primal_apply_flip_costs();
                         self.core.x[q] += dir * t;
+                        // the step's fold walks every row of the column.
+                        self.core.charge(col.len());
                         for (i, &ci) in col.iter().enumerate() {
                             let b = self.core.basis[i];
                             self.core.x[b] -= dir * ci * t;
@@ -583,6 +595,8 @@ impl<'a> Solver<'a> {
                     if pse {
                         let mut w = std::mem::take(&mut self.primal.pse_w);
                         let mut v = std::mem::take(&mut self.primal.pse_v);
+                        // the restriction walks every row of the column.
+                        self.core.charge(col.len());
                         self.primal_pse_restrict(&col, &mut v);
                         self.core.btran_dense(&v, &mut w);
                         self.primal.pse_v = v;
@@ -604,6 +618,13 @@ impl<'a> Solver<'a> {
                             let mut alpha = std::mem::take(&mut self.core.alpha_buf);
                             self.core.compute_pivot_row(row, &mut alpha);
                             self.primal_update_reduced_costs(q, leaving_var, d_q, pivot, &alpha);
+                            // the weights' update walks the same row again.
+                            let row = if self.core.alpha_dense {
+                                alpha.len()
+                            } else {
+                                self.core.alpha_touched.len()
+                            };
+                            self.core.charge(row);
                             if pse {
                                 self.primal_pse_update(q, leaving_var, pivot, &alpha);
                             } else {
@@ -647,6 +668,9 @@ impl<'a> Solver<'a> {
         let screen_fixed = self.core.opts.primal_fixed_screen;
         let cost = std::mem::take(&mut self.core.cost);
         let y = self.core.btran(&cost);
+        // the refresh's work: the basic costs gathered, the vectors cleared, every column priced.
+        self.core
+            .charge(self.core.m + 3 * ntot + self.core.col_csc.idx.len());
         self.primal.d.clear();
         self.primal.d.resize(ntot, 0.0);
         self.primal.infeas.clear();
@@ -685,6 +709,8 @@ impl<'a> Solver<'a> {
         // the candidates wherever a dual-form row column carries coefficients below one.
         let mirror = !self.primal.pse_y.is_empty();
         let mut list = std::mem::take(&mut self.primal.infeas);
+        // the scan reads every member of the list.
+        self.core.charge(list.len());
         let mut best: Option<(usize, f64)> = None;
         let mut best_score = 0.0_f64;
         let mut best_index = usize::MAX;
@@ -741,6 +767,13 @@ impl<'a> Solver<'a> {
         alpha: &[f64],
     ) {
         let tol = self.core.opts.optimality_tol;
+        // the fold walks the post-pivot row: all of it when dense, its support otherwise.
+        let row = if self.core.alpha_dense {
+            alpha.len()
+        } else {
+            self.core.alpha_touched.len()
+        };
+        self.core.charge(row);
         if d_q != 0.0 {
             if self.core.alpha_dense {
                 for (j, &aj) in alpha.iter().enumerate() {
@@ -822,6 +855,8 @@ impl<'a> Solver<'a> {
         let opt = self.core.opts.optimality_tol;
         let mut bps = std::mem::take(&mut self.primal.breakpoints);
         bps.clear();
+        // the collection reads every row of the column.
+        self.core.charge(self.core.m);
         // indexes the basis, the bounds and the point beside `col` by row.
         #[allow(clippy::needless_range_loop)]
         for i in 0..self.core.m {
@@ -842,6 +877,8 @@ impl<'a> Solver<'a> {
             bps.push((t, i as u32));
         }
         bps.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        // the sort and the walk over the breakpoints.
+        self.core.charge(2 * bps.len());
         let t_flip = self.entering_bound_flip(q, dir);
         let mut flips = std::mem::take(&mut self.primal.flipped_rows);
         flips.clear();
@@ -964,6 +1001,13 @@ impl<'a> Solver<'a> {
         self.core.btran_weighted_rows(&rows);
         let mut alpha = std::mem::take(&mut self.core.alpha_buf);
         self.core.project_pivot_row(&mut alpha);
+        // the fold over the projected row: all of it when dense, its support otherwise.
+        let row = if self.core.alpha_dense {
+            alpha.len()
+        } else {
+            self.core.alpha_touched.len()
+        };
+        self.core.charge(row + rows.len());
         if self.core.alpha_dense {
             for (k, &ak) in alpha.iter().enumerate() {
                 if ak != 0.0 && self.primal.status_view[k].is_some() {
@@ -1052,6 +1096,8 @@ impl<'a> Solver<'a> {
             return false;
         }
         let tol = self.core.opts.optimality_tol;
+        // the gate reads the infeasibility list.
+        self.core.charge(self.primal.infeas.len());
         let mut num_inf = 0usize;
         let mut max_inf = 0.0f64;
         for &ku in &self.primal.infeas {
@@ -1077,6 +1123,8 @@ impl<'a> Solver<'a> {
         let n = self.core.n;
         self.primal.rhs_perturb.clear();
         self.primal.rhs_perturb.resize(self.core.m, 0.0);
+        // the application's passes over the rows.
+        self.core.charge(2 * self.core.m);
         let mut applied = 0u64;
         for i in 0..self.core.m {
             let b = self.core.basis[i];
@@ -1257,6 +1305,8 @@ impl<'a> Solver<'a> {
     /// leave, correctness REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)). The driver then snaps the leaving variable exactly onto
     /// its bound in [`apply_step`](Self::apply_step).
     fn primal_ratio_test(&mut self, q: usize, dir: f64, col: &[f64]) -> RatioOutcome {
+        // the test's work: the projection below and the strategy's walk over the rows.
+        self.core.charge(2 * self.core.m);
         // Project the basic variables' values and boxes onto per-row scratch slices the strategy
         // indexes by basis row (the driver's `x`/`lo`/`hi` are per variable).
         for i in 0..self.core.m {

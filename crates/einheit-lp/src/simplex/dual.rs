@@ -178,6 +178,9 @@ impl<'a> Solver<'a> {
         let opt = self.core.opts.optimality_tol;
         let y = self.core.btran(&self.core.cost.clone());
         let mut shift = vec![0.0; self.core.ntot];
+        // the pass's work: the basic costs gathered, every column priced against `y`.
+        self.core
+            .charge(self.core.m + self.core.ntot + self.core.col_csc.idx.len());
 
         // Indexes several parallel per-variable arrays (`status`, `cost`, `x`, `lo`/`hi`) plus
         // `shift` by `k` — the loop is over variables, not over one collection.
@@ -423,6 +426,7 @@ impl<'a> Solver<'a> {
         }
         if gated {
             // The near-optimal gate: count primal infeasibilities and the worst violation.
+            self.core.charge(self.core.m);
             let mut num_inf = 0usize;
             let mut max_inf = 0.0f64;
             for i in 0..self.core.m {
@@ -450,6 +454,8 @@ impl<'a> Solver<'a> {
             }
         }
         self.dual.perturb_declined = false;
+        // the application's passes: the cost scan, the box count and the perturbation itself.
+        self.core.charge(3 * self.core.ntot);
 
         // Magnitude base, as in HiGHS. `boxed_rate` = fraction of variables with a finite box.
         let max_abs_cost = self.core.cost.iter().fold(0.0f64, |m, &c| m.max(c.abs()));
@@ -659,6 +665,8 @@ impl<'a> Solver<'a> {
         }
         let mut moved = false;
         let mut flips_here = 0u64;
+        // the correction reads every column once.
+        self.core.charge(self.core.ntot);
         for k in 0..self.core.ntot {
             let VarStatus::Nonbasic(at) = self.core.status[k] else {
                 continue;
@@ -763,6 +771,7 @@ impl<'a> Solver<'a> {
         if self.dual.perturb.is_empty() {
             return;
         }
+        self.core.charge(self.core.ntot);
         for (c, p) in self.core.cost.iter_mut().zip(&self.dual.perturb) {
             *c -= *p;
         }
@@ -1676,6 +1685,14 @@ impl<'a> Solver<'a> {
             // **residual** leaving-row motion (the flips have already absorbed part of `infeas`). With
             // BFRT off, or when the flip set is empty (no boxed breakpoints — `degen3`/`25fv47`), this is
             // bit-identical to the standard smallest-ratio test.
+            // the ratio test walks the pivot row: all of it when it is dense, its support
+            // otherwise (a retry walks it again).
+            let ratio_row = if self.core.alpha_dense {
+                alpha.len()
+            } else {
+                self.core.alpha_touched.len()
+            };
+            self.core.charge(ratio_row);
             let entering = if self.dual.caps.bound_flip_ratio {
                 let pick = self.dual_ratio_test_bfrt(leave_at, infeas, &alpha, &self.dual.dual_d);
                 // the relative small-pivot floor: a chosen pivot that is numerically zero
@@ -2464,6 +2481,8 @@ impl<'a> Solver<'a> {
         // A pricer that is not one of the loop's own chooses through its interface; under dual
         // Bland the loop's lowest-index rule below owns the choice.
         if self.dual.pricer.is_some() && !self.dual_bland_active() {
+            // an interface pricer's choice is counted as the sweep it replaces.
+            self.core.charge(self.core.m);
             return self.interface_choose_leaving();
         }
         // the index-driven arm (HiGHS its maintained candidate set shape) — scan the maintained
@@ -2569,6 +2588,8 @@ impl<'a> Solver<'a> {
             }
             // Dense for this rebuild, or Bland: the maintained sweep (the epoch it shares with
             // the list is stamped by the rebuild above, and its Bland case is the gather sweep).
+            // Either reads every row.
+            self.core.charge(self.core.m);
             if self.dual.chuzr_sweep_maintained {
                 self.dual.chuzr_maintained_scans += 1;
                 #[cfg(feature = "iter-profile")]
@@ -2584,6 +2605,8 @@ impl<'a> Solver<'a> {
         }
         if self.dual.chuzr_set_enabled {
             if self.dual.chuzr_set_epoch != self.core.xb_epoch {
+                // the rebuild notes every row.
+                self.core.charge(self.core.m);
                 self.chuzr_set_rebuild();
             }
             self.dual.chuzr_set_scans += 1;
@@ -2614,9 +2637,12 @@ impl<'a> Solver<'a> {
         // by the set arm's argument (one cached signed gap reproduces the sweep's exact triple).
         if self.dual.chuzr_sweep_maintained {
             if self.dual.chuzr_set_epoch != self.core.xb_epoch {
+                self.core.charge(self.core.m);
                 self.chuzr_set_rebuild();
             }
             self.dual.chuzr_maintained_scans += 1;
+            // the scan reads every row.
+            self.core.charge(self.core.m);
             // Differential net (debug builds, suite-wide): every row's cached gap must equal
             // the fresh derivation to the bit — a missed `x_B`/frame touch site fails here, at
             // the step it happens, not as a silent wrong pick. Stronger than the set arm's
@@ -2653,6 +2679,8 @@ impl<'a> Solver<'a> {
                 .set(self.dual.ip_chuzr_maint_nanos.get() + ipm_t0.elapsed().as_nanos() as u64);
             return picked;
         }
+        // the gather sweep reads every row.
+        self.core.charge(self.core.m);
         self.dual_choose_leaving_sweep()
     }
 
@@ -2899,6 +2927,8 @@ impl<'a> Solver<'a> {
             }
         }
         let n_inf = list.len();
+        // the rebuild's work: the mark fill, the gap sweep and the selection over the merits.
+        self.core.charge(2 * m + 2 * n_inf);
         let mut cutoff = 0.0_f64;
         let sparse_columns = self.dual.chuzr_col_density < CHUZR_LIST_MAX_COL_DENSITY;
         if sparse_columns && n_inf > CHUZR_LIST_MIN_INFEAS.max(m / 100) {
@@ -3048,6 +3078,8 @@ impl<'a> Solver<'a> {
             }
         }
         let n_inf = order.len();
+        // the refresh's work: the mark fill, the gap sweep and the refill over the merits.
+        self.core.charge(2 * m + 2 * n_inf);
         let cutoff = self.dual.chuzr_cutoff;
         let band = pe_psi.map_or(cutoff, |psi| psi * cutoff);
         let keep = CHUZR_LIST_MIN_KEEP.max(n_inf / 1000).min(n_inf);
@@ -3082,6 +3114,8 @@ impl<'a> Solver<'a> {
             #[cfg(feature = "iter-profile")]
             let ipd_t0 = std::time::Instant::now();
             let mut dirty = std::mem::take(&mut self.dual.chuzr_dirty);
+            // the scan's work: the touched rows drained and the members scored.
+            self.core.charge(dirty.len() + self.dual.chuzr_list.len());
             #[cfg(feature = "iter-profile")]
             self.dual
                 .ip_chuzr_dirty_drained
@@ -3258,12 +3292,15 @@ impl<'a> Solver<'a> {
         // Word-walk the bitset: members ascend for free via `trailing_zeros`; a healed member is
         // cleared in place (one AND on the stored word — the compaction). The snapshot copy `word`
         // drives the iteration while `chuzr_bits[w]` takes the clears, so both stay consistent.
+        // the scan's work: the bitset's words and the members it reads.
+        let mut members = self.dual.chuzr_bits.len();
         for w in 0..self.dual.chuzr_bits.len() {
             let mut word = self.dual.chuzr_bits[w];
             while word != 0 {
                 let bit = word.trailing_zeros() as usize;
                 word &= word - 1;
                 let i = (w << 6) | bit;
+                members += 1;
                 if self.dual.dual_taboo_rows[i] || self.dual_cycle_tabooed(i) {
                     continue; // masked this pass — feasibility unknown, membership kept
                 }
@@ -3325,6 +3362,7 @@ impl<'a> Solver<'a> {
                 }
             }
         }
+        self.core.charge(members);
         if bland {
             return bland_pick.map(|(i, at, delta)| (i, at, delta, false));
         }
@@ -3688,6 +3726,9 @@ impl<'a> Solver<'a> {
         // alias the `&mut self.dual.dual_d` writes, then restore (a Vec move each way, zero-copy).
         let cost = std::mem::take(&mut self.core.cost);
         let y = self.core.btran(&cost);
+        // the recompute's work: the basic costs gathered, every column priced against `y`.
+        self.core
+            .charge(self.core.m + self.core.ntot + self.core.col_csc.idx.len());
         let mut d = std::mem::take(&mut self.dual.dual_d);
         if self.absorb_standing_active() {
             // `absorb_collect_sparse`: the from-scratch reduced costs may leave crossings inside
@@ -4097,6 +4138,13 @@ impl<'a> Solver<'a> {
     fn dual_update_reduced_costs(&mut self, q: usize, leaving_var: usize, collect_crossings: bool) {
         let alpha = std::mem::take(&mut self.core.alpha_buf);
         let delta = self.dual.dual_d[q] / alpha[q];
+        // the fold walks the pivot row: all of it when it is dense, its support otherwise.
+        let row = if self.core.alpha_dense {
+            alpha.len()
+        } else {
+            self.core.alpha_touched.len()
+        };
+        self.core.charge(row);
         let mut candidates = std::mem::take(&mut self.dual.absorb_candidates);
         candidates.clear();
         self.dual.absorb_candidates_valid = false;

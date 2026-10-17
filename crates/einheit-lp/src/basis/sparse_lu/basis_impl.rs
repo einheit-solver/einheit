@@ -374,14 +374,22 @@ impl Basis for SparseLu {
         }
         let mut step_support = self.step_support_buf.borrow_mut();
         let completed = match self.ft_scheme {
-            FtScheme::Carry => self.lu_btran_sparse(
-                &mut out.values,
-                &step_seeds,
-                &mut step_support,
-                self.cancel_budget(),
-            ),
+            FtScheme::Carry => {
+                let done = self.lu_btran_sparse(
+                    &mut out.values,
+                    &step_seeds,
+                    &mut step_support,
+                    self.cancel_budget(),
+                );
+                // the packed scheme ticks each leg's reach itself; these two count the closure.
+                if done {
+                    self.work_tick(step_support.len());
+                }
+                done
+            }
             FtScheme::Append => {
                 self.ap_lu_btran_sparse(&mut out.values, &step_seeds, &mut step_support);
+                self.work_tick(step_support.len());
                 true
             }
             FtScheme::Packed => self.pk_lu_btran_sparse(
@@ -588,6 +596,10 @@ impl Basis for SparseLu {
 
     fn work_clock_refactorizes(&self) -> u64 {
         self.work_clock_trips.get()
+    }
+
+    fn work(&self) -> u64 {
+        self.work_done.get()
     }
 
     fn base_lu_nnz(&self) -> usize {
@@ -820,14 +832,22 @@ impl SparseLu {
             .set(self.tau_share_nanos.get() + seed_t0.elapsed().as_nanos() as u64);
         let mut step_support = self.step_support_buf.borrow_mut();
         let completed = match self.ft_scheme {
-            FtScheme::Carry => self.lu_ftran_sparse(
-                &mut out.values,
-                &step_seeds,
-                &mut step_support,
-                self.cancel_budget(),
-            ),
+            FtScheme::Carry => {
+                let done = self.lu_ftran_sparse(
+                    &mut out.values,
+                    &step_seeds,
+                    &mut step_support,
+                    self.cancel_budget(),
+                );
+                // the packed scheme ticks each leg's reach itself; these two count the closure.
+                if done {
+                    self.work_tick(step_support.len());
+                }
+                done
+            }
             FtScheme::Append => {
                 self.ap_lu_ftran_sparse(&mut out.values, &step_seeds, &mut step_support);
+                self.work_tick(step_support.len());
                 true
             }
             FtScheme::Packed => self.pk_lu_ftran_sparse(
@@ -936,8 +956,16 @@ impl SparseLu {
         #[cfg(feature = "ftran-profile")]
         let u_t0 = std::time::Instant::now();
         let ok = match self.ft_scheme {
-            FtScheme::Carry => self.ft_update(leaving, aq_rows, aq_vals),
-            FtScheme::Append => self.ap_update(leaving, ftran_col, aq_rows, aq_vals),
+            // the packed update counts its own eta and spike; the other two schemes count the
+            // entering column they consume.
+            FtScheme::Carry => {
+                self.work_tick(aq_rows.len());
+                self.ft_update(leaving, aq_rows, aq_vals)
+            }
+            FtScheme::Append => {
+                self.work_tick(aq_rows.len());
+                self.ap_update(leaving, ftran_col, aq_rows, aq_vals)
+            }
             FtScheme::Packed => self.pk_update(leaving, ftran_col, aq_rows, aq_vals),
         };
         #[cfg(feature = "ftran-profile")]

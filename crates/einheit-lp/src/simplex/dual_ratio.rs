@@ -1271,6 +1271,8 @@ impl<'a> Solver<'a> {
             self.core.bfrt_touched = touched;
             return true;
         }
+        // the aggregate's work: the flipped columns' entries it summed.
+        self.core.charge(touched.len() + deltas.len());
         // The aggregated RHS's nonzero count and the FTRAN call count — the fold's own size, so a
         // flip-step count difference can be separated from a per-step cost difference.
         #[cfg(feature = "iter-profile")]
@@ -1314,6 +1316,8 @@ impl<'a> Solver<'a> {
             self.core
                 .orchestrator
                 .ftran_sparse(&*self.core.basis_fact, &rhs_sp, &mut out_sp);
+            // the fold walks the solve's support.
+            self.core.charge(out_sp.index.len());
             for &i in &out_sp.index {
                 let i = i as usize;
                 let c = out_sp.values.iget(i);
@@ -1330,6 +1334,13 @@ impl<'a> Solver<'a> {
             self.core
                 .orchestrator
                 .ftran(&*self.core.basis_fact, &rhs, &mut col_bfrt);
+            // the dense fold walks every row (a separate candidate pass walks them again).
+            let passes = if !self.dual.chuzr_gap_fused && self.dual.chuzr_viol_enabled {
+                2
+            } else {
+                1
+            };
+            self.core.charge(passes * col_bfrt.len());
             if self.dual.chuzr_gap_fused {
                 // the maintained sweep's fused fold — the same update with each row's
                 // signed gap re-derived in the same pass (see `apply_step`).

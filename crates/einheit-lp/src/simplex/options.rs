@@ -106,13 +106,15 @@ pub enum ReoptDualForm {
     /// the shipped child for that node, observably (`Solution::reopt_form`).
     On,
     /// **The route**: on a model whose LP dual has the smaller basis — more rows than columns —
-    /// the dive's first child is **raced** on both forms, interleaved in rounds (the shipped child
-    /// `c` pivots, the dual form `ceil(c · m / n)` — the same spend under the law that a pivot costs
-    /// its basis's row count — `c` doubling each round, each arm re-entering on the basis its
-    /// round left it at), and the form that concludes first takes the dive; a wider model takes
-    /// the shipped child. Neither the boundary nor the exchange rate is a fitted constant: both
-    /// are the basis-size law, and the decision reads pivot counts, so the same dive takes the
-    /// same form every run.
+    /// the dive's first child is **raced** on both forms, interleaved in rounds of equal work
+    /// (`Solution::work`, a deterministic count of the elements each arm's solves, PRICE passes
+    /// and scans touch: the shipped child's first pivots set the first round's work, each arm then
+    /// runs until its own work reaches the round's, the target doubling each round, each arm
+    /// re-entering on the basis its round left it at), and the form that concludes first takes
+    /// the dive; a wider model takes the shipped child. Neither the boundary nor the exchange rate
+    /// is a fitted constant: the boundary is the basis-size law and the exchange rate is each
+    /// arm's measured work, and the decision reads counts, never a clock, so the same dive takes
+    /// the same form every run.
     Auto,
 }
 

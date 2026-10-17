@@ -529,6 +529,8 @@ impl SparseLu {
         let mut i0 = 0usize;
         while i0 < m {
             let lanes = B.min(m - i0);
+            // a dense tile walks every row, as a dense solve does: `m` units of work.
+            self.work_tick(m);
             // Clear the tile (the previous tile left the block dirty), then seed lane `l` with the
             // unit `e_{i0+l}` in step space: `Qᵀ e_i` puts 1.0 at step `col_step[i0+l]`.
             block[..m * B].fill(0.0);
@@ -676,6 +678,8 @@ impl SparseLu {
                 },
             );
             reach.topo.sort_unstable();
+            // the tile's union reach, as one solve leg's visited nodes.
+            self.work_tick(reach.topo.len());
             u_support.clear();
             for idx in 0..reach.topo.len() {
                 let i = reach.topo[idx];
@@ -716,6 +720,7 @@ impl SparseLu {
                 }
             });
             reach.topo.sort_unstable();
+            self.work_tick(reach.topo.len());
             for idx in (0..reach.topo.len()).rev() {
                 let k = reach.topo[idx];
                 let base = k * B;

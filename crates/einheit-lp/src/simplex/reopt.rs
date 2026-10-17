@@ -37,9 +37,9 @@ pub struct WarmStart<'a> {
     pub bound_changes: &'a [(usize, f64, f64)],
 }
 
-/// The route's race (`ReoptDualForm::Auto`): the shipped arm's pivots in the first round, doubled
-/// each round; the dual arm gets `ceil(chunk · m / n)`. A granularity — the outcome is all but
-/// independent of it — not a fitted value.
+/// The route's race (`ReoptDualForm::Auto`): the shipped arm's pivots in the first round. The
+/// work they take ([`Solution::work`]) is the first round's target, which every later round
+/// doubles. A granularity — the outcome is all but independent of it — not a fitted value.
 const RACE_FIRST_CHUNK: u64 = 32;
 
 /// Solve `lp` under `warm`'s node bounds by dual warm-start from `warm.basis` (surfaces 1+2).
@@ -241,89 +241,115 @@ impl LpReopt {
             let dive = self
                 .dual_dive
                 .get_or_insert_with(|| super::small_basis::DualDive::new(lp));
-            let out = dive.reoptimize(lp, warm, opts, &root_edge_weight);
+            let out = dive.reoptimize(lp, warm, opts, &root_edge_weight, None);
             self.root_edge_weight = root_edge_weight;
             if let Some(sol) = out {
                 return sol;
             }
         }
-        let mut sol = self.reoptimize_primal_form(lp, warm, opts);
+        let mut sol = self.reoptimize_primal_form(lp, warm, opts, None);
         sol.reopt_form = Some(crate::solution::ReoptForm::Primal);
         sol
     }
 
-    /// The route's race on a dive's first child, both forms interleaved in rounds: the shipped
-    /// child runs `c` pivots, the dual form `ceil(c · m / n)` — the same spend under the law that a
-    /// pivot costs its basis's row count — and `c` doubles each round until one arm concludes.
-    /// Each arm re-enters on the basis its iteration limit left it at (the persisted parts carry
-    /// it), so the loser's spend is at most one round more than the winner's, whichever wins:
-    /// the race costs about the winner's child twice, never the loser's child in full. A dual
-    /// form that concludes takes the dive (its solution, the same optimum, is returned and the
-    /// handle continues on the dual form); a shipped child that concludes first, or a dual form
-    /// that cannot carry the node, drops the dual form and the dive continues on the shipped
-    /// path. Both counts are spent and both are reported (`Solution::reopt_race`); the decision
-    /// reads pivot counts, never a clock, so the same dive takes the same form every run.
-    /// `RACE_FIRST_CHUNK` is the first round's shipped pivots — a granularity, not a fitted bar:
-    /// the doubling makes the outcome all but independent of it.
+    /// The route's race on a dive's first child, both forms interleaved in rounds **of equal
+    /// work** ([`Solution::work`] — the elements the solves, the PRICE passes and the scans touch,
+    /// a deterministic count): the shipped child runs [`RACE_FIRST_CHUNK`] pivots and the work they
+    /// take is the first round's target; each arm then runs until its own work reaches the
+    /// round's target, the shipped child first, and the target doubles each round until one arm
+    /// concludes. Each arm re-enters on the basis its round left it at (the persisted parts carry
+    /// it), so the loser's spend is at most one round more than the winner's, whichever wins: the
+    /// race costs about the winner's child twice, never the loser's child in full, and a form
+    /// whose pivots cost more than the other's is given fewer of them — the exchange rate is what
+    /// each arm's pivots are measured to cost, not the row counts. A dual form that concludes
+    /// takes the dive (its solution, the same optimum, is returned and the handle continues on the
+    /// dual form); a shipped child that concludes first, or a dual form that cannot carry the
+    /// node, drops the dual form and the dive continues on the shipped path. Both arms' pivots and
+    /// work are spent and both are reported (`Solution::reopt_race`,
+    /// `Solution::reopt_race_work`); the decision reads counts, never a clock, so the same dive
+    /// takes the same form every run.
     fn race_forms(&mut self, lp: &Lp, warm: &WarmStart, opts: &Options) -> Solution {
-        let (m, n) = (lp.num_rows() as f64, lp.num_cols() as f64);
-        let ratio = m / n;
-        let mut chunk = RACE_FIRST_CHUNK.min(opts.max_iters).max(1);
-        let (mut shipped_total, mut dual_total) = (0u64, 0u64);
+        let (mut shipped_iters, mut dual_iters) = (0u64, 0u64);
+        let (mut shipped_work, mut dual_work) = (0u64, 0u64);
+        // the round's work target: unset until the shipped arm's first round measures it.
+        let mut target: Option<u64> = None;
         // the shipped arm's own statement after its last round, for the re-entry.
         let mut shipped_basis: Option<Vec<BasisStatus>> = None;
         let mut dual_live = true;
+        let mut dual_entered = false;
         loop {
-            let shipped_left = opts.max_iters.saturating_sub(shipped_total).max(1);
-            let round = Options {
-                max_iters: chunk.min(shipped_left),
-                ..opts.clone()
+            let shipped_left = opts.max_iters.saturating_sub(shipped_iters).max(1);
+            // the first round is pivots, every later one the work its target leaves this arm.
+            let (round_iters, round_cap) = match target {
+                None => (RACE_FIRST_CHUNK.min(shipped_left), None),
+                Some(w) => (shipped_left, Some(w.saturating_sub(shipped_work))),
             };
-            let entry = WarmStart {
-                basis: shipped_basis.as_deref().unwrap_or(warm.basis),
-                bound_changes: warm.bound_changes,
-            };
-            let mut shipped = self.reoptimize_primal_form(lp, &entry, &round);
-            shipped_total += shipped.iters;
-            if shipped.status != Status::IterationLimit || shipped_total >= opts.max_iters {
-                // the shipped child concluded (or the caller's cap is spent): the dive stays on
-                // the shipped path.
-                self.route_latch = Some(false);
-                self.dual_dive = None;
-                shipped.iters = shipped_total;
-                shipped.reopt_form = Some(crate::solution::ReoptForm::Primal);
-                shipped.reopt_race = Some(dual_total);
-                return shipped;
+            if round_cap != Some(0) {
+                let round = Options {
+                    max_iters: round_iters,
+                    ..opts.clone()
+                };
+                let entry = WarmStart {
+                    basis: shipped_basis.as_deref().unwrap_or(warm.basis),
+                    bound_changes: warm.bound_changes,
+                };
+                let mut shipped = self.reoptimize_primal_form(lp, &entry, &round, round_cap);
+                shipped_iters += shipped.iters;
+                shipped_work += shipped.work;
+                if shipped.status != Status::IterationLimit || shipped_iters >= opts.max_iters {
+                    // the shipped child concluded (or the caller's cap is spent): the dive stays
+                    // on the shipped path.
+                    self.route_latch = Some(false);
+                    self.dual_dive = None;
+                    shipped.iters = shipped_iters;
+                    shipped.work = shipped_work;
+                    shipped.reopt_form = Some(crate::solution::ReoptForm::Primal);
+                    shipped.reopt_race = Some(dual_iters);
+                    shipped.reopt_race_work = Some(dual_work);
+                    return shipped;
+                }
+                shipped_basis = Some(std::mem::take(&mut shipped.var_status));
             }
-            shipped_basis = Some(std::mem::take(&mut shipped.var_status));
-            if dual_live {
-                let dual_chunk = ((chunk as f64 * ratio).ceil() as u64).max(1);
-                let dual_left = opts.max_iters.saturating_sub(dual_total).max(1);
+            // never a zero target: a round with nothing to spend could not move either arm.
+            let w = *target.get_or_insert(shipped_work.max(1));
+            if dual_live && dual_work < w {
+                let dual_left = opts.max_iters.saturating_sub(dual_iters).max(1);
                 let dual_round = Options {
-                    max_iters: dual_chunk.min(dual_left),
+                    max_iters: dual_left,
                     ..opts.clone()
                 };
                 let root_edge_weight = std::mem::take(&mut self.root_edge_weight);
+                let built = self.dual_dive.is_none();
                 let dive = self
                     .dual_dive
                     .get_or_insert_with(|| super::small_basis::DualDive::new(lp));
-                let out = if dual_total == 0 {
-                    dive.reoptimize(lp, warm, &dual_round, &root_edge_weight)
+                if built {
+                    // building the dual form is the dual arm's work too.
+                    dual_work += dive.build_work();
+                }
+                let cap = Some(w.saturating_sub(dual_work).max(1));
+                let out = if dual_entered {
+                    dive.resume(lp, warm, &dual_round, cap)
                 } else {
-                    dive.resume(lp, warm, &dual_round)
+                    dive.reoptimize(lp, warm, &dual_round, &root_edge_weight, cap)
                 };
+                dual_entered = true;
                 self.root_edge_weight = root_edge_weight;
                 match out {
                     Some(mut dual) if dual.status == Status::Optimal => {
-                        dual_total += dual.iters;
+                        dual_iters += dual.iters;
+                        dual_work += dual.work;
                         self.route_latch = Some(true);
-                        dual.iters = dual_total;
-                        dual.reopt_race = Some(shipped_total);
+                        dual.iters = dual_iters;
+                        dual.work = dual_work;
+                        dual.reopt_race = Some(shipped_iters);
+                        dual.reopt_race_work = Some(shipped_work);
                         return dual;
                     }
                     Some(dual) if dual.status == Status::IterationLimit => {
-                        dual_total += dual.iters;
-                        if dual_total >= opts.max_iters {
+                        dual_iters += dual.iters;
+                        dual_work += dual.work;
+                        if dual_iters >= opts.max_iters {
                             dual_live = false;
                             self.dual_dive = None;
                         }
@@ -336,12 +362,21 @@ impl LpReopt {
                     }
                 }
             }
-            chunk = chunk.saturating_mul(2);
+            target = Some(w.saturating_mul(2));
         }
     }
 
-    /// The shipped child: the dual simplex on the model as given, from the parent's basis.
-    fn reoptimize_primal_form(&mut self, lp: &Lp, warm: &WarmStart, opts: &Options) -> Solution {
+    /// The shipped child: the dual simplex on the model as given, from the parent's basis. A
+    /// `work_cap` (the race's round) stops the child at the first loop top past that much work
+    /// ([`Solution::work`]); a re-entry below spends what the aborted dispatch left of it, and the
+    /// returned `work` counts both.
+    fn reoptimize_primal_form(
+        &mut self,
+        lp: &Lp,
+        warm: &WarmStart,
+        opts: &Options,
+        work_cap: Option<u64>,
+    ) -> Solution {
         let ntot = lp.num_cols() + lp.num_rows();
         // The child's pricer (`ReoptEdgeWeight`): decided from the parent's persisted τ regime
         // before the seed is consumed, and applied by dispatching this call with `edge_weight`
@@ -403,6 +438,7 @@ impl LpReopt {
             // a child on the handle's own basis skips this and keeps the weights it holds.
             exact_dse_on_restore: steepest_child,
             tau_guard,
+            work_cap,
         };
         let (mut sol, persist) = warm_dispatch(lp, child, seed, warm, entry);
         self.persist = Some(persist);
@@ -414,6 +450,7 @@ impl LpReopt {
         // switch — and latch the handle onto Devex for the rest of the dive.
         if tau_guard && sol.stop_reason == StopReason::TauCostAbort {
             let wasted = sol.iters;
+            let wasted_work = sol.work;
             self.devex_latched = true;
             self.tau_guard_aborts += 1;
             let devex_opts = Options {
@@ -421,11 +458,15 @@ impl LpReopt {
                 ..opts.clone()
             };
             let seed = self.take_seed(lp, &devex_opts, ntot);
-            let (mut sol, persist) =
-                warm_dispatch(lp, &devex_opts, seed, warm, WarmEntry::default());
+            let entry = WarmEntry {
+                work_cap: work_cap.map(|c| c.saturating_sub(wasted_work).max(1)),
+                ..WarmEntry::default()
+            };
+            let (mut sol, persist) = warm_dispatch(lp, &devex_opts, seed, warm, entry);
             self.persist = Some(persist);
             sol.reopt_pricer = Some(EdgeWeightMode::DualDevex);
             sol.reopt_tau_abort = Some(wasted);
+            sol.work += wasted_work;
             return sol;
         }
 
@@ -444,6 +485,7 @@ impl LpReopt {
             return sol;
         }
         let wasted = sol.iters;
+        let wasted_work = sol.work;
         self.steepest_latched = true;
         self.budget_aborts += 1;
         let steep_opts;
@@ -461,11 +503,13 @@ impl LpReopt {
             exact_dse_on_entry: true,
             exact_dse_on_restore: false,
             tau_guard: false,
+            work_cap: work_cap.map(|c| c.saturating_sub(wasted_work).max(1)),
         };
         let (mut sol, persist) = warm_dispatch(lp, steep, seed, warm, entry);
         self.persist = Some(persist);
         sol.reopt_pricer = Some(steep.edge_weight);
         sol.reopt_budget_abort = Some(wasted);
+        sol.work += wasted_work;
         sol
     }
 
@@ -524,6 +568,9 @@ pub(super) struct WarmEntry {
     exact_dse_on_restore: bool,
     /// Arm the τ-cost guard (`Options::reopt_tau_guard`) on this child.
     tau_guard: bool,
+    /// Stop the child at the first loop top past this much work ([`Solution::work`]) — the
+    /// route's race round; `None`, every other entry, never stops on work.
+    work_cap: Option<u64>,
 }
 
 /// The one warm dispatch both entries share: resolve the dual seats from `opts` through the same
@@ -577,6 +624,7 @@ impl<'a> Solver<'a> {
             "warm basis statement must cover every variable (n + m = {})",
             self.core.ntot
         );
+        self.core.work_cap = entry.work_cap.unwrap_or(u64::MAX);
 
         // 1. The node's bounds — surface 1. Absolute overrides on top of the model's bounds
         //    (structural columns only; logical boxes are the row activities, owned by the model).
@@ -627,6 +675,10 @@ impl<'a> Solver<'a> {
                     ) => lo[k] == hi[k],
                     _ => false,
                 });
+        // the entry's own passes over the variables: the statement compared above, the restore
+        // below when it differs, and the parking of the nonbasics.
+        self.core
+            .charge(self.core.ntot * if same_basis { 2 } else { 3 });
         if self.dual.pricer_resume_pending {
             self.dual.pricer_resume_pending = false;
             if let Some(pricer) = self.dual.pricer.as_mut() {

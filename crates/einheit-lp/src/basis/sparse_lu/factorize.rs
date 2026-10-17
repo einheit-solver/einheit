@@ -4192,6 +4192,8 @@ impl SparseLu {
         // cache the fresh fill for the synthetic clock's denominator (base_lu_nnz is an
         // O(m) sum — computed once per cold rebuild here, never per pivot).
         self.base_fill = self.base_lu_nnz();
+        // the rebuild's work: the factor it wrote and the rows it ordered.
+        self.work_tick(self.base_fill + m);
         // the eta-walk work clock starts over on the fresh factor.
         self.walk_work.set(0);
         #[cfg(feature = "ftran-profile")]

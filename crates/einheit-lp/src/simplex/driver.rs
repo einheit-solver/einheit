@@ -303,6 +303,7 @@ impl<'a> Solver<'a> {
             objective,
             x,
             iters: 0,
+            work: self.core.work_done(),
             residual_refactorizes: 0,
             drift_refactorizes: 0,
             work_clock_refactorizes: 0,
@@ -368,6 +369,7 @@ impl<'a> Solver<'a> {
             primal_pair_flips: self.primal.pair_flips,
             primal_rhs_perturbed: self.primal.rhs_perturbed,
             reopt_race: None,
+            reopt_race_work: None,
             reopt_budget_abort: None,
             reopt_tau_abort: None,
             dual_entering_cost_shifts: 0,
@@ -500,6 +502,7 @@ impl<'a> Solver<'a> {
             objective: f64::NAN,
             x,
             iters: self.core.iters,
+            work: self.core.work_done(),
             residual_refactorizes: self.core.residual_refactorizes,
             drift_refactorizes: self.core.drift_refactorizes,
             work_clock_refactorizes: self.core.basis_fact.work_clock_refactorizes(),
@@ -565,6 +568,7 @@ impl<'a> Solver<'a> {
             primal_pair_flips: self.primal.pair_flips,
             primal_rhs_perturbed: self.primal.rhs_perturbed,
             reopt_race: None,
+            reopt_race_work: None,
             reopt_budget_abort: None,
             reopt_tau_abort: None,
             dual_entering_cost_shifts: self.dual.entering_cost_shifts,
@@ -994,6 +998,8 @@ impl<'a> Solver<'a> {
             // `on_pivot` call doesn't alias it, then restore (a Vec move each way, zero-copy).
             let mut alpha = std::mem::take(&mut self.core.alpha_buf);
             self.core.compute_pivot_row(row, &mut alpha);
+            // the pricer's update walks the whole row.
+            self.core.charge(alpha.len());
             let info = PivotInfo {
                 entering,
                 leaving: Some(leaving_var),
@@ -1040,6 +1046,7 @@ impl<'a> Solver<'a> {
             // to the dense fold whenever no support is armed (the dense FTRAN route).
             if self.core.opts.xfold_sparse && self.core.col_support_valid {
                 let support = std::mem::take(&mut self.core.col_support);
+                self.core.charge(support.len());
                 for &iu in &support {
                     let i = iu as usize;
                     self.core.x[self.core.basis[i]] -= dir * col[i] * t;
@@ -1072,6 +1079,7 @@ impl<'a> Solver<'a> {
                 // nothing is queued, so the fold costs exactly the carry's.
                 let queue = self.dual.chuzr_list_enabled && !self.dual.chuzr_list_dense;
                 let mut touched = 0usize;
+                self.core.charge(col.len());
                 for (i, &ci) in col.iter().enumerate() {
                     let b = self.core.basis.iget(i);
                     let xv = self.core.x.iget(b) - dir * ci * t;
@@ -1099,6 +1107,7 @@ impl<'a> Solver<'a> {
                 }
                 gaps_fused = true;
             } else {
+                self.core.charge(col.len());
                 for (i, &ci) in col.iter().enumerate() {
                     self.core.x[self.core.basis[i]] -= dir * ci * t;
                 }
@@ -1118,6 +1127,7 @@ impl<'a> Solver<'a> {
         // gated pass so the disabled carry pays zero cycles in the loop above (and the fused
         // fold above has already written every gap).
         if self.dual.chuzr_viol_enabled && t != 0.0 && !gaps_fused {
+            self.core.charge(col.len());
             for (i, &ci) in col.iter().enumerate() {
                 if ci != 0.0 {
                     self.chuzr_note_row(i);
@@ -1315,6 +1325,8 @@ impl<'a> Solver<'a> {
         {
             return col;
         }
+        // the residual: an `m`-length product over the column and a max over it.
+        self.core.charge(2 * self.core.m);
         if self.core.ftran_residual(q, &col) <= REFACTOR_RESIDUAL_TOL {
             return col;
         }
@@ -1981,6 +1993,7 @@ impl<'a> Solver<'a> {
                     objective,
                     x,
                     iters: self.core.iters,
+                    work: self.core.work_done(),
                     residual_refactorizes: self.core.residual_refactorizes,
                     drift_refactorizes: self.core.drift_refactorizes,
                     work_clock_refactorizes: self.core.basis_fact.work_clock_refactorizes(),
@@ -2046,6 +2059,7 @@ impl<'a> Solver<'a> {
                     primal_pair_flips: self.primal.pair_flips,
                     primal_rhs_perturbed: self.primal.rhs_perturbed,
                     reopt_race: None,
+                    reopt_race_work: None,
                     reopt_budget_abort: None,
                     reopt_tau_abort: None,
                     dual_entering_cost_shifts: self.dual.entering_cost_shifts,
@@ -2179,6 +2193,7 @@ impl<'a> Solver<'a> {
                     objective: f64::NAN,
                     x: self.core.x[..self.core.n].to_vec(),
                     iters: self.core.iters,
+                    work: self.core.work_done(),
                     residual_refactorizes: self.core.residual_refactorizes,
                     drift_refactorizes: self.core.drift_refactorizes,
                     work_clock_refactorizes: self.core.basis_fact.work_clock_refactorizes(),
@@ -2244,6 +2259,7 @@ impl<'a> Solver<'a> {
                     primal_pair_flips: self.primal.pair_flips,
                     primal_rhs_perturbed: self.primal.rhs_perturbed,
                     reopt_race: None,
+                    reopt_race_work: None,
                     reopt_budget_abort: None,
                     reopt_tau_abort: None,
                     dual_entering_cost_shifts: self.dual.entering_cost_shifts,

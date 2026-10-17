@@ -272,6 +272,22 @@ pub(super) struct SimplexCore<'a> {
     pub(super) xb_nnz_touched: u64,
 
     pub(super) iters: u64,
+    /// **The work this solve's own passes have done**, in deterministic units — one an element:
+    /// a pass over an `m`- or `ntot`-length vector counts its length (its support when it walks
+    /// only that), a PRICE counts the matrix entries it reads, a candidate scan the candidates
+    /// it reads, a rebuild of the reduced costs the matrix and the columns. The factorization
+    /// counts its own solves, updates and rebuilds ([`Basis::work`]); [`work_done`](Self::work_done)
+    /// adds the two. Algorithm-essential state, not instrumentation: the small-basis route's race
+    /// prices its rounds by it, so it is never gated (`instrumentation-gating` §3), and every
+    /// charge is one add per pass, never one per element.
+    pub(super) work: u64,
+    /// The factorization's own count ([`Basis::work`]) when this solver was built — the solve's
+    /// share is the difference (a persisted factorization carries its count across solves).
+    pub(super) lu_work_base: u64,
+    /// The work at which the solve stops with [`Status::IterationLimit`], read beside
+    /// `max_iters` at the top of every simplex loop. `u64::MAX` — the default, and every solve
+    /// but a round of the small-basis route's race — never stops and skips the read.
+    pub(super) work_cap: u64,
     /// **stall budget.** Consecutive dual pivot ATTEMPTS that committed nothing — incremented
     /// once per attempt, reset to 0 on every commit. A healthy loop resets it constantly; a stalling
     /// one grows it monotonically, which is the discriminator every commit-keyed sensor is blind to
@@ -498,6 +514,19 @@ pub(super) struct SimplexCore<'a> {
 }
 
 impl SimplexCore<'_> {
+    /// The work this solve has done: its own passes ([`work`](Self::work)) and the
+    /// factorization's solves, updates and rebuilds since the solver was built.
+    #[inline]
+    pub(super) fn work_done(&self) -> u64 {
+        self.work + self.basis_fact.work().saturating_sub(self.lu_work_base)
+    }
+
+    /// Count a pass over `units` elements into [`work`](Self::work).
+    #[inline]
+    pub(super) fn charge(&mut self, units: usize) {
+        self.work += units as u64;
+    }
+
     pub(super) fn nonbasic_value(&self, k: usize, at: NonbasicAt) -> f64 {
         match at {
             NonbasicAt::Lower => self.lo[k],
@@ -516,6 +545,8 @@ impl SimplexCore<'_> {
         #[cfg(feature = "iter-profile")]
         let xb_t = std::time::Instant::now();
         self.rhs_buf.iter_mut().for_each(|r| *r = 0.0);
+        // the work: the clear, the `0..ntot` scan, the entries walked and the scatter back.
+        let mut walked = 0usize;
         for k in 0..self.ntot {
             if let VarStatus::Nonbasic(_) = self.status[k] {
                 let xk = self.x[k];
@@ -527,6 +558,7 @@ impl SimplexCore<'_> {
                         self.col_csc.ptr[k] as usize,
                         self.col_csc.ptr[k + 1] as usize,
                     );
+                    walked += e - s;
                     #[cfg(feature = "iter-profile")]
                     {
                         self.xb_cols_deref += 1;
@@ -570,6 +602,7 @@ impl SimplexCore<'_> {
         for i in 0..self.m {
             self.x[self.basis[i]] = self.out_buf[i];
         }
+        self.charge(2 * self.m + self.ntot + walked);
         #[cfg(feature = "iter-profile")]
         {
             self.xb_scatter_nanos += xb_s.elapsed().as_nanos() as u64;
@@ -660,16 +693,20 @@ impl SimplexCore<'_> {
     /// max-norm of the residual it removed.
     pub(super) fn refine_basic_values(&mut self) -> f64 {
         self.rhs_buf.iter_mut().for_each(|r| *r = 0.0);
+        let mut walked = 0usize;
         for k in 0..self.ntot {
             let xk = self.x[k];
             if xk != 0.0 {
                 let (rows, vals) = self.col_csc.col(k);
+                walked += rows.len();
                 for (&row, &val) in rows.iter().zip(vals) {
                     self.rhs_buf[row as usize] += val * xk;
                 }
             }
         }
         let max_res = self.rhs_buf.iter().fold(0.0f64, |m, r| m.max(r.abs()));
+        // the clear, the scan, the entries, the max and the correction below.
+        self.charge(3 * self.m + self.ntot + walked);
         if max_res == 0.0 {
             return 0.0;
         }
@@ -741,6 +778,8 @@ impl SimplexCore<'_> {
             let r = rho[i as usize];
             rho_sq += r * r;
         }
+        let support = self.rho_buf.index.len();
+        self.charge(support);
         rho_sq
     }
 
@@ -753,6 +792,9 @@ impl SimplexCore<'_> {
         // from reporting an arm the solver did not take.
         #[cfg(feature = "iter-profile")]
         let (mut took_sparse, mut dense_visited, mut dense_multiplied) = (false, 0u64, 0u64);
+        // the projection's work, charged after the match: the matrix entries read, the α
+        // entries cleared, written and listed.
+        let mut price_work = 0usize;
         let rho = &self.rho_buf.values;
         let sparse_rho = self.rho_buf.index.len() * DENSITY_DEN <= self.m;
         // `Options::price_accumulate`: row-wise until ρ is denser than PRICE_COL_DENSITY (HiGHS's
@@ -775,10 +817,12 @@ impl SimplexCore<'_> {
                 if self.alpha_dense {
                     alpha.fill(0.0);
                     self.alpha_dense = false;
+                    price_work += self.ntot;
                 } else {
                     for &j in &self.alpha_touched {
                         alpha[j as usize] = 0.0;
                     }
+                    price_work += self.alpha_touched.len();
                 }
                 self.alpha_touched.clear();
                 self.price_accumulate_projections += 1;
@@ -788,6 +832,7 @@ impl SimplexCore<'_> {
                     if rr == 0.0 {
                         continue;
                     }
+                    price_work += view.ptr[r as usize + 1] - view.ptr[r as usize];
                     for k in view.ptr[r as usize]..view.ptr[r as usize + 1] {
                         let j = view.col[k] as usize;
                         if matches!(self.status[j], VarStatus::Basic) {
@@ -800,6 +845,7 @@ impl SimplexCore<'_> {
                 // Emit the touched columns ascending by walking the bitset, clearing as we go
                 // (`alpha_touched` MUST ascend in `j`: the dual ratio test's breakpoint selection
                 // is order-sensitive). O(ntot/64) words plus one push per touched column.
+                price_work += bits.len();
                 for (w, word) in bits.iter_mut().enumerate() {
                     let mut x = *word;
                     if x == 0 {
@@ -823,11 +869,13 @@ impl SimplexCore<'_> {
                 // The inner loop is one FMA into α per entry and nothing else.
                 self.price_accumulate_projections += 1;
                 alpha.fill(0.0);
+                price_work += self.ntot;
                 for &r in &self.rho_buf.index {
                     let rr = rho[r as usize];
                     if rr == 0.0 {
                         continue;
                     }
+                    price_work += view.ptr[r as usize + 1] - view.ptr[r as usize];
                     for k in view.ptr[r as usize]..view.ptr[r as usize + 1] {
                         alpha[view.col[k] as usize] += rr * view.val[k];
                     }
@@ -845,10 +893,12 @@ impl SimplexCore<'_> {
                 if self.alpha_dense {
                     alpha.fill(0.0);
                     self.alpha_dense = false;
+                    price_work += self.ntot;
                 } else {
                     for &j in &self.alpha_touched {
                         alpha[j as usize] = 0.0;
                     }
+                    price_work += self.alpha_touched.len();
                 }
                 self.alpha_touched.clear();
                 // bucket the products by column instead of sorting all of them.
@@ -871,6 +921,7 @@ impl SimplexCore<'_> {
                     if rr == 0.0 {
                         continue; // same skip as the dense sweep's guard (explicit-zero support)
                     }
+                    price_work += view.ptr[r as usize + 1] - view.ptr[r as usize];
                     for k in view.ptr[r as usize]..view.ptr[r as usize + 1] {
                         let j = view.col[k] as usize;
                         // a BASIC column's pivot-row entry is analytically known — `α_p` is the
@@ -908,6 +959,8 @@ impl SimplexCore<'_> {
                 // This is still the cheap side of the trade: `t` u32 column ids rather than `n`
                 // 16-byte `(key, value)` pairs, and `t <= n` always.
                 self.alpha_touched.sort_unstable();
+                // the regroup: the touched columns sorted, each product laid down and summed.
+                price_work += self.alpha_touched.len() + 2 * self.scatter_buf.len();
                 // Bucket starts, assigned in ascending column order.
                 let mut off: u32 = 0;
                 for &jj in &self.alpha_touched {
@@ -956,6 +1009,7 @@ impl SimplexCore<'_> {
                 // is dense (O(1) read) and zero off its support, so the guard drops the dead
                 // multiplies. Every entry is overwritten, so the touched record is irrelevant —
                 // flag the full write for the next scatter's clear instead.
+                price_work += self.ntot + self.col_csc.idx.len();
                 for (j, aj) in alpha.iter_mut().enumerate() {
                     let mut s = 0.0;
                     #[cfg(feature = "iter-profile")]
@@ -979,6 +1033,9 @@ impl SimplexCore<'_> {
                 self.alpha_dense = true;
             }
         }
+
+        // a field write, not `charge`: the debug gate below still reads `rho`.
+        self.work += price_work as u64;
 
         // probe: fold the arm's locals back now that `rho`'s borrow has ended.
         #[cfg(feature = "iter-profile")]

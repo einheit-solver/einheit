@@ -159,6 +159,15 @@ impl SparseLu {
     #[inline]
     pub(super) fn walk_tick(&self, nodes: usize) {
         self.walk_work.set(self.walk_work.get() + nodes as u64);
+        self.work_tick(nodes);
+    }
+
+    /// Add `units` to the factorization's work count ([`Basis::work`]): one add, never reset.
+    ///
+    /// [`Basis::work`]: crate::basis::Basis::work
+    #[inline]
+    pub(super) fn work_tick(&self, units: usize) {
+        self.work_done.set(self.work_done.get() + units as u64);
     }
 
     /// Measurement (the work clock's fill read): one solve walked the eta file and `U` with the
@@ -1053,6 +1062,12 @@ pub struct SparseLu {
     walk_work: std::cell::Cell<u64>,
     /// Rebuilds the work clock ordered (diagnostics; `stats.work_clock_refactorizes`).
     work_clock_trips: std::cell::Cell<u64>,
+    /// **The work this factorization has done since it was built**, in deterministic units
+    /// ([`Basis::work`](crate::basis::Basis::work)): every solve leg's visited nodes (a dense
+    /// solve counts `m`), every update's eta and spike entries, every rebuild's factor nonzeros
+    /// plus `m`. Never reset — a reader takes differences. Algorithm-essential state, not
+    /// instrumentation: the small-basis route's race prices its rounds by it.
+    work_done: std::cell::Cell<u64>,
     /// **Hyper-sparse routing thresholds** — the result-density above which a solve takes the dense
     /// `0..m` sweep instead of the reachability path. Compiled defaults are `K_HYPER_FTRAN` /
     /// `K_HYPER_BTRAN`, mirrored from HiGHS's own FTRAN/BTRAN switch points.
@@ -2770,6 +2785,7 @@ impl SparseLu {
             work_clock_rho: std::cell::Cell::new(None),
             walk_work: std::cell::Cell::new(0),
             work_clock_trips: std::cell::Cell::new(0),
+            work_done: std::cell::Cell::new(0),
             hyper_ftran: K_HYPER_FTRAN,
             ft_spike_reuse: true,
             spike_stash: std::cell::RefCell::new(Vec::new()),

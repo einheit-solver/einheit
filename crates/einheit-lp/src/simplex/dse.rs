@@ -335,6 +335,13 @@ impl<'a> Solver<'a> {
         // 2.8-40x gap against HiGHS's own per-pivot weight update. Measured: 80bau3b touches
         // 2021 entries for 33 updates. Falls back to the scan whenever no support is armed.
         let use_support = self.core.opts.dse_sweep_sparse && self.core.col_support_valid;
+        // the sweep walks the entering column: its support when one is armed, every row else.
+        let swept = if use_support {
+            self.core.col_support.len()
+        } else {
+            col.len()
+        };
+        self.core.charge(swept);
         if use_support {
             let support = std::mem::take(&mut self.core.col_support);
             #[cfg(feature = "iter-profile")]

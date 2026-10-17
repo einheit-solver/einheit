@@ -430,12 +430,13 @@
 //!   `auto` (the route, ADR 0105 (a warm child on a tall model is raced onto the dual form); `off`
 //!   is the off-switch). `auto` is
 //!   the route: on a model with more rows than columns (the dual form's basis is the smaller one)
-//!   the first child is **raced** — the two forms interleaved in rounds, the shipped child `c`
-//!   pivots and the dual form `ceil(c · m / n)` (the same spend under the law that a pivot costs
-//!   its basis's row count), `c` doubling each round, each arm re-entering on the basis its round
-//!   left it at — and the dive continues on the form that concluded first (the node prints
-//!   `race_other_iters`, the losing arm's pivots, which are pooled into the totals); a wider model
-//!   takes the shipped child without asking. Each node prints
+//!   the first child is **raced** — the two forms interleaved in rounds of equal work (the
+//!   deterministic count `stats.work` reports): the shipped child's first 32 pivots set the first
+//!   round's work, each arm then runs until its work reaches the round's, the target doubling each
+//!   round, each arm re-entering on the basis its round left it at — and the dive continues on
+//!   the form that concluded first (the node prints `race_other_iters` and `race_other_work`, the
+//!   losing arm's pivots and work; the pivots are pooled into the totals); a wider model takes the
+//!   shipped child without asking. Each node prints its `work`, and
 //!   `dive.node.N.form=dual|primal`; a node the dual form cannot carry (a bound that turns finite,
 //!   a statement the map cannot seat) falls back to the shipped child and reads `primal`.
 //! - `--stats`: after the solve, append a `stats.*=value` block to **stdout** (one key per line).
@@ -450,6 +451,7 @@
 //! ```text
 //! stats.composition=(einheit_lp::basis::sparse_lu::SparseLu, einheit_lp::pricing::Devex, …)
 //! stats.iters=417
+//! stats.work=1834220
 //! stats.wall_secs=0.042
 //! stats.adaptive.refactor_clock=1
 //! stats.adaptive.compound=hard
@@ -1130,6 +1132,9 @@ pub(crate) fn run(
         // it never enters an aggregate. Printed first so it heads the block it describes.
         println!("stats.composition={}", sol.composition);
         println!("stats.iters={}", sol.iters);
+        // the solve's deterministic work count — what the small-basis route's race prices its
+        // rounds by; read beside the wall it stands in for.
+        println!("stats.work={}", sol.work);
         // primal start-construction (crash) non-vacuity signal: how many structural columns
         // the crash seated into the starting basis. `0` unless `--set lp.simplex.method.use=primal --set lp.simplex.method.primal.start_crash=true` ran
         // and the construction fired — the guard-only observable the correctness gate + the
@@ -1906,6 +1911,7 @@ fn run_dive(
                 println!("dive.node.{id}.objective={:.12}", sol.objective);
             }
             println!("dive.node.{id}.iters={}", sol.iters);
+            println!("dive.node.{id}.work={}", sol.work);
             #[cfg(feature = "stats")]
             {
                 // The CHILD's own degeneracy, not the root's. `stats.degenerate_dual_pivots` above
@@ -1937,6 +1943,10 @@ fn run_dive(
                 // the route's race on the first child: the other arm's pivots were spent too.
                 println!("dive.node.{id}.race_other_iters={other}");
                 iters += other;
+            }
+            if let Some(other) = sol.reopt_race_work {
+                // ...and its work: the race gives both arms the same work a round.
+                println!("dive.node.{id}.race_other_work={other}");
             }
             if let Some(pricer) = sol.reopt_pricer {
                 let name = match pricer {

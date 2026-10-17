@@ -290,6 +290,8 @@ impl SparseLu {
             #[cfg(feature = "iter-profile")]
             self.pk_spike_misses.set(self.pk_spike_misses.get() + 1);
             let mut spike = std::mem::take(&mut self.ft_spike);
+            // the recompute walks every row, as a dense solve does.
+            self.work_tick(m);
             spike.clear();
             spike.resize(m, 0.0);
             for (&row, &v) in aq_rows.iter().zip(aq_vals) {
@@ -322,6 +324,8 @@ impl SparseLu {
         }
         self.spike_stash_valid.set(false);
         self.spike_stash_armed.set(false);
+        // the update's work: the row eta and the spike column it writes.
+        self.work_tick(mults.len() + col.len());
 
         // --- COMMIT (all mutation from here) ---
 
@@ -409,6 +413,8 @@ impl SparseLu {
             self.pk_lu_ftran_lean(rhs, out);
             return;
         }
+        // a dense solve walks every row: `m` units of the factorization's work count.
+        self.work_tick(m);
         #[cfg(feature = "ftran-profile")]
         let solve_t0 = std::time::Instant::now();
         #[cfg(feature = "ftran-profile")]
@@ -537,6 +543,8 @@ impl SparseLu {
         }
         self.dense_solve_lean_solves
             .set(self.dense_solve_lean_solves.get() + 1);
+        // a dense solve walks every row: `m` units of the factorization's work count.
+        self.work_tick(m);
         #[cfg(feature = "ftran-profile")]
         let solve_t0 = std::time::Instant::now();
         #[cfg(feature = "ftran-profile")]
@@ -660,6 +668,8 @@ impl SparseLu {
             out[..m].iter_mut().for_each(|o| *o = 0.0);
             return;
         }
+        // a dense solve walks every row: `m` units of the factorization's work count.
+        self.work_tick(m);
         #[cfg(feature = "ftran-profile")]
         let solve_t0 = std::time::Instant::now();
         #[cfg(feature = "ftran-profile")]

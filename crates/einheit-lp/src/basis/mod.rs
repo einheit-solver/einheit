@@ -514,6 +514,17 @@ pub trait Basis {
         0
     }
 
+    /// The work the factorization has done since it was built, in deterministic units: each
+    /// solve leg's visited nodes (a dense solve counts its `m` rows), each update's eta and spike
+    /// entries, each rebuild's factor nonzeros plus `m`. Monotone and never reset, so a caller
+    /// reads differences; the same solve sequence reads the same count on every run. The
+    /// simplex adds its own passes over vectors and the matrix to it
+    /// ([`Solution::work`](crate::Solution::work)). A factorization that does not count reports
+    /// `0`, and then only those passes are counted.
+    fn work(&self) -> u64 {
+        0
+    }
+
     /// Number of product-form updates accumulated since the last refactorize. The driver uses it to
     /// skip its residual check while the chain is too short to have drifted. Defaults to `0` for
     /// factorizations without an eta chain (e.g. the dense inverse).

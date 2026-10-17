@@ -248,6 +248,17 @@ pub(crate) const INSTANCES: &[InstanceSpec] = &[
         transform: Transform::Gunzip,
         used_by: "crash_safety_gate.rs (crash_path_holds_the_optimum_on_the_large_node_lps)",
     },
+    // A tall root (57,791 rows by 5,100 columns) whose first branch-and-bound child the shipped
+    // child solves in about 3,000 pivots while the small-basis form needs tens of thousands: the
+    // route's race must give the losing form no more work than the winner's.
+    InstanceSpec {
+        name: "neos-1122047",
+        dest: "node-lp-work/neos-1122047.mps",
+        url: "https://miplib.zib.de/WebData/instances/neos-1122047.mps.gz",
+        sha256: "c11a94d419ca24d5ae42c43c01d6a950211faa90cb1582996a3b4db6ecc5a1d8",
+        transform: Transform::Gunzip,
+        used_by: "race_by_work_gate.rs (the_losing_form_spends_no_more_than_the_winner_on_a_tall_root)",
+    },
     InstanceSpec {
         name: "csched007",
         dest: "thicket-stripped/csched007.mps",
