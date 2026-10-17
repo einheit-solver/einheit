@@ -603,27 +603,30 @@ impl<'a> Solver<'a> {
         //    handle's prize; a fresh solver, or a statement that differs anywhere, restores.
         //    Row assignment is free on a restore (any order of the same basic set spans the same
         //    B; Markowitz reorders inside the LU anyway), so basics take rows in ascending
-        //    variable order.
+        //    variable order. A nonbasic whose node bounds are equal matches either side label:
+        //    `x` is the same on both sides, and dual phase 1 relabels such a variable to its
+        //    reduced cost's sign without moving it, so the statement the handle holds and one
+        //    another LP path produced at the same vertex can differ only there. Step 4 then keeps
+        //    the held label.
+        let (lo, hi) = (&self.core.lo, &self.core.hi);
         let same_basis = self.core.lu_valid
             && !self.core.singular_basis
-            && warm.basis.iter().zip(&self.core.status).all(|(w, s)| {
-                matches!(
-                    (w, s),
+            && warm
+                .basis
+                .iter()
+                .zip(&self.core.status)
+                .enumerate()
+                .all(|(k, (w, s))| match (w, s) {
                     (BasisStatus::Basic, VarStatus::Basic)
-                        | (
-                            BasisStatus::NonbasicLower,
-                            VarStatus::Nonbasic(NonbasicAt::Lower)
-                        )
-                        | (
-                            BasisStatus::NonbasicUpper,
-                            VarStatus::Nonbasic(NonbasicAt::Upper)
-                        )
-                        | (
-                            BasisStatus::NonbasicFree,
-                            VarStatus::Nonbasic(NonbasicAt::Zero)
-                        )
-                )
-            });
+                    | (BasisStatus::NonbasicLower, VarStatus::Nonbasic(NonbasicAt::Lower))
+                    | (BasisStatus::NonbasicUpper, VarStatus::Nonbasic(NonbasicAt::Upper))
+                    | (BasisStatus::NonbasicFree, VarStatus::Nonbasic(NonbasicAt::Zero)) => true,
+                    (
+                        BasisStatus::NonbasicLower | BasisStatus::NonbasicUpper,
+                        VarStatus::Nonbasic(NonbasicAt::Lower | NonbasicAt::Upper),
+                    ) => lo[k] == hi[k],
+                    _ => false,
+                });
         if self.dual.pricer_resume_pending {
             self.dual.pricer_resume_pending = false;
             if let Some(pricer) = self.dual.pricer.as_mut() {

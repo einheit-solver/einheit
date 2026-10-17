@@ -104,6 +104,91 @@ fn a_plunge_on_the_handle_matches_the_stateless_entry_and_skips_the_factorize() 
     assert_eq!(h2.phases.primal2.iters, 0);
 }
 
+/// A statement that differs from the held one only in the side label of a fixed nonbasic is the
+/// handle's own basis: the variable sits at the same value on either side, and dual phase 1
+/// relabels it to its reduced cost's sign without moving it, so two LP paths can hand over such
+/// statements at one vertex. Both a column the model fixes (`z ∈ [2, 2]`) and one the node's
+/// bounds fix (`y ∈ [0, 0]`, basic at the root and driven out by the node) count; the call keeps the fast path and the same optimum.
+#[test]
+fn a_fixed_nonbasics_side_label_does_not_miss_the_fast_path() {
+    let mut b = LpBuilder::new().named("REOPT_HANDLE_FIXED_LABEL");
+    b.sense(Sense::Maximize);
+    let x = b.add_var("x", 5.0, 0.0, 10.0);
+    let y = b.add_var("y", 4.0, 0.0, 10.0);
+    let z = b.add_var("z", 1.0, 2.0, 2.0);
+    b.add_constraint(
+        "c1",
+        &[(x, 6.0), (y, 4.0), (z, 1.0)],
+        f64::NEG_INFINITY,
+        26.0,
+    );
+    b.add_constraint("c2", &[(x, 1.0), (y, 2.0)], f64::NEG_INFINITY, 6.0);
+    let lp = b.build().expect("model is valid");
+    let opts = dual_opts();
+    let root = solve(&lp, &opts);
+    let mut handle = LpReopt::new();
+    let flip = |st: &[BasisStatus], k: usize| {
+        let mut st = st.to_vec();
+        st[k] = match st[k] {
+            BasisStatus::NonbasicLower => BasisStatus::NonbasicUpper,
+            BasisStatus::NonbasicUpper => BasisStatus::NonbasicLower,
+            other => panic!("column {k} is {other:?}, not a nonbasic on a side"),
+        };
+        st
+    };
+
+    // The model's fixed column: the root's statement with z's label flipped.
+    let h1 = handle.reoptimize(
+        &lp,
+        &WarmStart {
+            basis: &root.var_status,
+            bound_changes: &[],
+        },
+        &opts,
+    );
+    same_point(&h1, &root);
+    let relabelled = flip(&h1.var_status, 2);
+    let h2 = handle.reoptimize(
+        &lp,
+        &WarmStart {
+            basis: &relabelled,
+            bound_changes: &[],
+        },
+        &opts,
+    );
+    same_point(&h2, &root);
+    assert_eq!(
+        h2.refactorizes, 0,
+        "z's side label alone is not another basis"
+    );
+
+    // A column the node's bounds fix: y ∈ [0, 0] drives y out of the basis; its label flipped.
+    let fix_y = [(1usize, 0.0, 0.0)];
+    let h3 = handle.reoptimize(
+        &lp,
+        &WarmStart {
+            basis: &h2.var_status,
+            bound_changes: &fix_y,
+        },
+        &opts,
+    );
+    same_point(&h3, &cold_with_bounds(&lp, &fix_y, &opts));
+    let relabelled = flip(&h3.var_status, 1);
+    let h4 = handle.reoptimize(
+        &lp,
+        &WarmStart {
+            basis: &relabelled,
+            bound_changes: &fix_y,
+        },
+        &opts,
+    );
+    same_point(&h4, &h3);
+    assert_eq!(
+        h4.refactorizes, 0,
+        "y's side label alone is not another basis"
+    );
+}
+
 #[test]
 fn a_nodes_bounds_never_leak_into_the_next_call() {
     let lp = branching_lp();
