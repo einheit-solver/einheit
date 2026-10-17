@@ -958,10 +958,11 @@ pub struct Options {
     /// frame was refused at rung 0 on the three tall dives (10% fewer pivots on sorrell3, 30–60%
     /// more on istanbul-no-cutoff and rahue, a costlier pivot everywhere; the 2026-09-18
     /// small-basis-child experiment); the restricted frame, its re-race, halves sorrell3 (0.3 s
-    /// against Devex's 0.6) and loses istanbul-no-cutoff and rahue on wall, so it stays a race arm
-    /// until the ratio-test tolerance read lands. The child otherwise prices on the inherited
-    /// Devex frame. Inert unless
-    /// [`reopt_dual_form`](Self::reopt_dual_form) is on.
+    /// against Devex's 0.6) and loses istanbul-no-cutoff and rahue on wall, so it stays a race
+    /// arm; reading its ratio test under the shipped dual ratio test's own rules does not bring
+    /// its pivots to the shipped child's (the loops part on the leaving choice, where the two keep
+    /// their weights differently). The child otherwise prices on the inherited Devex frame. Inert
+    /// unless [`reopt_dual_form`](Self::reopt_dual_form) is on.
     pub reopt_dual_steepest_edge: bool,
     /// **Whether the mirror's frame starts from unit weights** instead of the root's dual
     /// steepest-edge weights — the projected steepest edge of Forrest and Goldfarb (1992), whose

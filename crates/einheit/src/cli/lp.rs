@@ -412,8 +412,8 @@
 //!   counterpart is basic in), seeded from the root's dual steepest-edge weights — or on the Devex
 //!   frame. Default `off`: the full-norm frame was refused at rung 0 on the three tall dives
 //!   (fewer pivots on one, 30–60% more on two, a costlier pivot on all); the restricted frame
-//!   halves sorrell3 and loses istanbul-no-cutoff and rahue on wall, a race arm until the
-//!   ratio-test tolerance read. Inert without `lp.simplex.warm_start.dual_form = "on"`.
+//!   halves sorrell3 and loses istanbul-no-cutoff and rahue on wall, a race arm. Inert without
+//!   `lp.simplex.warm_start.dual_form = "on"`.
 //! - `lp.simplex.warm_start.dual_steepest_unit_seed = "on" | "off"`: with `lp.simplex.warm_start.dual_steepest_edge = "on"`, start the
 //!   mirror's frame from unit weights (projected steepest edge, the first child's basis as the
 //!   reference frame) instead of the root's dual steepest-edge weights — the honest seed where the
