@@ -43,6 +43,22 @@ TOML file you can load.
 
 [Full detail →](/lp/dual-simplex/) · [Primal simplex](/lp/primal-simplex/)
 
+## Interior-point method
+
+→ [Interior-point method](/lp/interior-point/)
+
+<div class="ein-tablewrap">
+
+| Option | CLI | Default | What it does |
+| --- | --- | --- | --- |
+| *(driver)* | `lp.ipm.enabled = true` | <B k="off">false</B> | Solve with the interior-point method and its crossover instead of the simplex. |
+| `IpmOptions::system` | `lp.ipm.system = "auto" \| "normal" \| "augmented"` | <B k="carry">auto</B> | The linear system each iteration solves. `auto` takes the cheaper by symbolic factorization cost. |
+| `IpmOptions::crossover` | `lp.ipm.crossover = false` | <B k="carry">true</B> | Turn the interior solution into an optimal basic solution. Off, the interior iterate is returned with no basis. |
+| `IpmOptions::crossover_push` | `lp.ipm.crossover_push = false` | <B k="carry">true</B> | Race a cleanup from the pushed basis beside the one from the guessed basis. |
+| `IpmOptions::crossover_dual_push` | `lp.ipm.crossover_dual_push = true` | <B k="off">false</B> | Also push basic variables at a bound out of the basis after the primal push. |
+
+</div>
+
 ## Primal pricing
 
 | Option | CLI | Default | What it does |

@@ -1,0 +1,126 @@
+---
+title: Interior-point method
+description: The interior-point driver and its crossover — how to turn it on, how it solves, and the settings it reads.
+sidebar:
+  order: 1
+---
+
+import { Aside } from '@astrojs/starlight/components';
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+The interior-point method (IPM) solves an LP by moving through the interior of the feasible region
+toward the optimum, instead of walking from vertex to vertex like the simplex. A **crossover** then
+turns its interior solution into an optimal basic solution, so the result has a basis and can
+warm-start a later simplex solve, the same as a [dual simplex](/lp/dual-simplex/) solve.
+
+The IPM is **off** by default. The dual simplex stays the default driver.
+
+## Turn it on
+
+Set `lp.ipm.enabled = true`. Presolve and scaling run first, as for the simplex.
+
+<Tabs>
+  <TabItem label="CLI">
+    ```console
+    $ einheit lp afiro.mps --set lp.ipm.enabled=true
+    Running einheit-lp 0.5.0
+    Model status: Optimal
+    Objective value: -464.753142857143
+    Simplex iterations: 0
+    ```
+    The simplex iteration count is the crossover's cleanup. Add `--stats` for the IPM's own
+    counters (`stats.ipm.*`).
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use einheit::lp::ipm::{IpmOptions, solve};
+    use einheit::lp::simplex::Options;
+    use einheit::mps::parse_mps;
+
+    let lp = parse_mps(&std::fs::read_to_string("afiro.mps").unwrap()).unwrap();
+    let sol = solve(&lp, &Options::default(), &IpmOptions::default());
+    assert_eq!(sol.objective, -464.753142857143);
+    let report = sol.ipm.as_ref().unwrap();
+    println!("{} interior-point iterations", report.iters);
+    ```
+  </TabItem>
+</Tabs>
+
+The Python bindings do not expose the IPM yet.
+
+## How it solves
+
+1. **Interior-point iterations.** A primal-dual path-following method with Mehrotra's
+   predictor-corrector and up to four Gondzio centrality correctors per iteration. It stops when
+   the relative primal infeasibility, dual infeasibility and duality gap are all below `1e-8`.
+2. **The linear system.** Each iteration solves one symmetric system, either the **normal
+   equations** `A Θ Aᵀ` or the larger, sparser **augmented system**. By default the solver compares
+   the two systems' symbolic factorization cost before the first iteration and takes the cheaper one.
+   On the normal equations, a few very long columns can make `A Θ Aᵀ` dense; those columns are split
+   off and handled by a low-rank correction. Both systems are factorized by a supernodal
+   multifrontal Cholesky (`LLᵀ`) or `LDLᵀ` factorization over an approximate minimum degree
+   ordering.
+3. **Crossover.** A starting basis is chosen from the interior point's primal values and reduced
+   costs. Optionally, every variable strictly between its bounds is pushed to a bound first. Two
+   dual simplex cleanups then race: one from the guessed basis, one from the pushed basis. They take
+   turns under a wall-clock budget that doubles each round, and the first to finish returns its
+   optimal basis.
+
+### When it hands over to the simplex
+
+The IPM does not report a status it cannot prove. The dual simplex solves the model from scratch
+when:
+
+- the iterations stop making progress and the best iterate is not close enough to start a
+  crossover,
+- the model is infeasible or unbounded, so the dual simplex certifies that status,
+- or the crossover ends without an optimal basis for a reason other than the time limit.
+
+`stats.ipm.fell_back=1` reports that this happened.
+
+<Aside type="caution" title="Crossover off">
+With `lp.ipm.crossover = false` the solve returns the interior iterate itself. Its `Optimal` status
+means the `1e-8` relative tolerances were met, not that a basis was proven optimal, and the
+solution carries no basis to warm-start from. Leave the crossover on unless you only need the
+objective value.
+</Aside>
+
+## Settings
+
+| Setting | Values | Default | What it does |
+| --- | --- | --- | --- |
+| `lp.ipm.enabled` | `true`, `false` | `false` | Solve with the interior-point method instead of the simplex. |
+| `lp.ipm.system` | `auto`, `normal`, `augmented` | `auto` | Which linear system the iterations solve. `auto` takes the cheaper by symbolic factorization cost. |
+| `lp.ipm.crossover` | `true`, `false` | `true` | Turn the interior solution into an optimal basic solution. |
+| `lp.ipm.crossover_push` | `true`, `false` | `true` | Push variables to their bounds and race a cleanup from the pushed basis beside the one from the guessed basis. Off, only the guessed basis is cleaned up. |
+| `lp.ipm.crossover_dual_push` | `true`, `false` | `false` | After the push, also move basic variables that sit at a bound out of the basis. It can take many exchanges on degenerate models, so it is off. |
+
+The library sets the same values on `IpmOptions`: `system`, `crossover`, `crossover_push` and
+`crossover_dual_push`, plus `tolerance` (`1e-8`), `max_iters` (`200`) and `max_correctors` (`4`).
+The time limit is shared with the simplex and covers the whole solve, crossover included.
+
+## Statistics
+
+`--stats` prints one `stats.ipm.*` line per counter. The most useful are:
+
+| Line | Meaning |
+| --- | --- |
+| `stats.ipm.iters` | Interior-point iterations. |
+| `stats.ipm.system` | `normal` or `augmented`, the system the iterations solved. |
+| `stats.ipm.dense_columns` | Columns split off the normal equations. |
+| `stats.ipm.converged` | `1` when the iterations met the tolerances. |
+| `stats.ipm.fell_back` | `1` when the dual simplex solved the model from scratch instead. |
+| `stats.ipm.crossover_iters` | Simplex iterations the crossover's cleanup took. |
+| `stats.ipm.analyze_secs`, `iterate_secs`, `crossover_secs` | Wall time of the symbolic analysis, the iterations and the crossover. |
+
+## References
+
+- S. Mehrotra, "On the implementation of a primal-dual interior point method", *SIAM Journal on
+  Optimization* 2(4), 1992 — the predictor-corrector.
+- J. Gondzio, "Multiple centrality corrections in a primal-dual method for linear programming",
+  *Computational Optimization and Applications* 6, 1996 — the correctors.
+- P. R. Amestoy, T. A. Davis and I. S. Duff, "An approximate minimum degree ordering algorithm",
+  *SIAM Journal on Matrix Analysis and Applications* 17(4), 1996 — the fill-reducing ordering.
+- N. Megiddo, "On finding primal- and dual-optimal bases", *ORSA Journal on Computing* 3(1), 1991,
+  and R. E. Bixby and M. J. Saltzman, "Recovering an optimal LP basis from an interior point
+  solution", *Operations Research Letters* 15(4), 1994 — the crossover's push.

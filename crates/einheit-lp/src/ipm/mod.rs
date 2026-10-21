@@ -2,13 +2,16 @@
 //!
 //! A primal-dual path-following interior-point solver for linear programs, standing beside the
 //! simplex as a second LP engine: Mehrotra's predictor-corrector (Mehrotra 1992) with Gondzio's
-//! multiple centrality correctors (Gondzio 1996), each step solved through the normal equations
-//! `A Θ Aᵀ Δy = r` by a supernodal multifrontal Cholesky factorization over an approximate
-//! minimum degree ordering.
+//! multiple centrality correctors (Gondzio 1996). Each step is solved through the normal equations
+//! `A Θ Aᵀ Δy = r` or the quasi-definite augmented system, whichever a symbolic cost comparison
+//! makes cheaper, by a supernodal multifrontal factorization over an approximate minimum degree
+//! ordering.
 //!
 //! The interior solution has no basis, so a **crossover** (on by default) turns it into an optimal
-//! basic solution: a basis is guessed from the interior point's primal and dual values and the
-//! dual simplex finishes from it, which makes the result interchangeable with a simplex solve's.
+//! basic solution: a basis is guessed from the interior point's primal and dual values, a second
+//! one is reached by pushing the variables strictly inside their bounds to a bound (Megiddo 1991;
+//! Bixby & Saltzman 1994), and the dual simplex races from both, which makes the result
+//! interchangeable with a simplex solve's.
 //!
 //! The method never answers wrongly: an iterate that stops converging, or a model that turns out
 //! infeasible or unbounded, falls back to the dual simplex, which certifies the status.
@@ -43,9 +46,9 @@ use kkt::KktSolver;
 pub struct IpmOptions {
     /// Turn the interior solution into an optimal basic one (see the module docs).
     pub crossover: bool,
-    /// Race a primal cleanup from the pushed basis beside the dual cleanup from the ranked guess
-    /// (the push moves every superbasic variable to a bound first); off, only the dual cleanup
-    /// runs.
+    /// Race the dual simplex from the pushed basis beside the dual simplex from the ranked guess
+    /// (the push moves the superbasic variables to bounds first); off, only the guess is cleaned
+    /// up.
     pub crossover_push: bool,
     /// After the primal push, also push basic variables that sit at a bound out of the basis
     /// (the dual push).

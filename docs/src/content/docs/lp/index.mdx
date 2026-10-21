@@ -93,6 +93,10 @@ factorization and pivot machinery; only the per-iteration choice of leaving and 
 differs. An optional selector can route network-like models to the primal with a crash basis — off
 by default ([Start bases & method routing](/lp/routing/)).
 
+The [interior-point method](/lp/interior-point/) can replace this step: it runs after presolve and
+scaling, and its crossover finishes with the dual simplex, so the result is a basic solution like a
+simplex solve's. It is off by default.
+
 ### 6. Postsolve
 
 The reduced solution is mapped back through the presolve reductions and unscaled, so `x`, the
@@ -115,6 +119,7 @@ See [Limits & tolerances](/lp/limits/) for the caps and tolerances.
 | Resource caps, tolerances | [Limits & tolerances](/lp/limits/) |
 | Dual driver and its approaches | [Dual simplex](/lp/dual-simplex/) |
 | Primal driver and its approaches | [Primal simplex](/lp/primal-simplex/) |
+| Interior-point driver and its crossover | [Interior-point method](/lp/interior-point/) |
 | LU kernel, updates, refactorize triggers, solve routing | [Factorization](/lp/factorization/) |
 | Reductions, fill discipline, the per-instance gate | [Presolve](/lp/presolve/) |
 | Geometric-mean scaling and its conditioning gate | [Scaling](/lp/scaling/) |

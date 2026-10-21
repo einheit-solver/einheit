@@ -372,6 +372,7 @@ export default defineConfig({
                 { label: 'Ratio test', slug: 'lp/primal-simplex/ratio-test' },
               ],
             },
+            { label: 'Interior-point method', slug: 'lp/interior-point' },
             {
               label: 'Factorization',
               items: [
