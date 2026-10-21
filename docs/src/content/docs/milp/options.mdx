@@ -110,8 +110,8 @@ default rule.
 | `dive` | `--dive`, `mip.heuristics.use` (`dive`) | <B k="off">false</B> | A rounding dive. |
 | `sub_mip` | `--sub-mip`, `mip.heuristics.use` (`sub-mip`) | <B k="off">false</B> | A sub-MIP (RINS or RENS) around the root LP point. |
 | `sub_mip_adaptive` | `--sub-mip-rate adaptive` | <B k="off">false</B> | Adapt the sub-MIP's fixing rate. |
-| `heur_queue` | `--heur-queue on\|off` | <B k="off">false</B> | Run the costly heuristics beside the racers. |
-| `heur_time` | `--heur-time thread\|idle` | <B k="carry">Thread</B> | Where the queue's work gets its time. |
+| `heur_queue` | `--heur-queue on\|off` | <B k="carry">true</B> | Run the costly heuristics beside the racers. |
+| `heur_time` | `--heur-time thread\|idle` | <B k="carry">Idle</B> | Where the queue's work gets its time. |
 | `heuristics` | `mip.heuristics.use` (plugin names) | <B k="off">[]</B> | Plugin heuristics. |
 
 [Full detail →](/milp/heuristics/)

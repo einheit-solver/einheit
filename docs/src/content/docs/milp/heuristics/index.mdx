@@ -48,23 +48,23 @@ least on models where the root LP or the first dive is already integral.
 
 ## The heuristics queue
 
-### `heur_queue` <B k="off">false</B> · `--heur-queue on|off`
+### `heur_queue` <B k="carry">true</B> · `--heur-queue on|off`
 
-Without the queue, every root heuristic runs before the tree starts. With it, fix-and-propagate and
+The queue is on by default. Without it, every root heuristic runs before the tree starts. With it, fix-and-propagate and
 inline plugin heuristics still run on the lead, but the pump, the dive, deferred plugin heuristics
 and the sub-MIP run **beside the racers**: the lead posts the root's point and starts the tree at
 once. While the queue is empty, a racer posts the point of the node it just solved, and a sub-MIP
 runs from each posted point. Points found reach the racers as incumbents. With one racer there is no
 queue.
 
-### `heur_time` <B k="carry">thread</B> · `--heur-time thread|idle`
+### `heur_time` <B k="carry">idle</B> · `--heur-time thread|idle`
 
 Where the queue's work gets its time:
 
-- **`thread`** <B k="carry">default</B>: a worker on a thread of its own, taken from the racers. The
-  search runs one racer fewer.
-- **`idle`**: every racer searches, and a racer waiting for a node runs a queued point instead. The
-  root's point is run by the first racer that waits.
+- **`idle`** <B k="carry">default</B>: every racer searches, and a racer waiting for a node runs a
+  queued point instead. The root's point is run by the first racer that waits.
+- **`thread`**: a worker on a thread of its own, taken from the racers. The search runs one racer
+  fewer.
 
 `stats.heur_jobs` counts the queue's work and `stats.heur_incumbents` the points it found.
 
@@ -76,8 +76,8 @@ Where the queue's work gets its time:
     # Every built-in heuristic.
     $ einheit mip model.mps --set mip.heuristics.use=fix-propagate,pump,dive,sub-mip
 
-    # The sub-MIP beside the racers, on their idle time.
-    $ einheit mip model.mps --sub-mip on --heur-queue on --heur-time idle
+    # The sub-MIP beside the racers, on a thread of its own.
+    $ einheit mip model.mps --sub-mip on --heur-time thread
     ```
   </TabItem>
   <TabItem label="Rust">
@@ -89,8 +89,7 @@ Where the queue's work gets its time:
     let lp = mps::parse_mps(&std::fs::read_to_string("model.mps")?)?;
     let mut opts = Options::default();
     opts.mip.sub_mip = true;
-    opts.mip.heur_queue = true;
-    opts.mip.heur_time = HeurTime::Idle;
+    opts.mip.heur_time = HeurTime::Thread;
     let sol = einheit::solve_with(&lp, &opts);
     ```
   </TabItem>
@@ -102,7 +101,7 @@ Where the queue's work gets its time:
     sol = einheit.solve(lp, heuristics=["fix-propagate", "pump", "dive", "sub-mip"])
     ```
 
-    Python selects the heuristics. The queue is not available from Python.
+    Python selects the heuristics and runs the queue at its defaults.
   </TabItem>
 </Tabs>
 

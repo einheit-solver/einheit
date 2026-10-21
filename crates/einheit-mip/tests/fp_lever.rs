@@ -41,6 +41,9 @@ fn on() -> mip::Options {
         fix_propagate: false,
         // Root cuts off: the loop closes the knapsack's root, and the pump needs a fractional one.
         root_cuts: false,
+        // The heuristics queue off: on it the pump runs beside the racers, and the tree closes
+        // the knapsack before a racer takes the root's point; these tests count the pump's work.
+        heur_queue: false,
         ..mip::Options::default()
     }
 }

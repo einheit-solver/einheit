@@ -409,11 +409,12 @@ pub struct Options {
     /// tree. Racers promote the node they just solved when the queue is empty, so promotion never
     /// waits and whoever takes the points paces it, and the sub-MIP runs from each such point.
     /// Points found reach the racers as incumbents, which they pull. With one racer there is no
-    /// queue, and every heuristic runs inline. Default **off** until the MILP gate decides.
+    /// queue, and every heuristic runs inline. Default **on** (ADR 0173, the heuristics queue
+    /// runs on the racers' idle time by default); `false` runs every heuristic inline.
     pub heur_queue: bool,
-    /// Where the heuristics queue's work gets its time ([`HeurTime`]): a worker thread taken
-    /// from the racers ([`HeurTime::Thread`], the default), or the racers' idle time
-    /// ([`HeurTime::Idle`]). Read only with [`heur_queue`](Self::heur_queue).
+    /// Where the heuristics queue's work gets its time ([`HeurTime`]): the racers' idle time
+    /// ([`HeurTime::Idle`], the default), or a worker thread taken from the racers
+    /// ([`HeurTime::Thread`]). Read only with [`heur_queue`](Self::heur_queue).
     pub heur_time: HeurTime,
     /// Before the search, find the model's symmetries and add Schreier–Sims cuts ([`symmetry`]):
     /// for a leader column and its orbit, `x_leader ≥ x_j` on every other member, down a chain of
@@ -519,8 +520,8 @@ impl Default for Options {
             probing: false,
             probing_budget: probing::ProbeBudget::default(),
             probing_race: true,
-            heur_queue: false,
-            heur_time: HeurTime::Thread,
+            heur_queue: true,
+            heur_time: HeurTime::Idle,
             symmetry: false,
             indicator_coupling: false,
             indicator_big_m_rows: false,

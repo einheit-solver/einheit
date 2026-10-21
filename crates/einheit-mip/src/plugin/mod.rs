@@ -63,11 +63,11 @@ pub enum Placement {
 pub enum HeurTime {
     /// A worker on a thread of its own, taken from the racers: the search races on one racer
     /// fewer, and the worker runs every point it takes as soon as it is posted.
-    #[default]
     Thread,
     /// The racers' idle time: every racer searches, and one that waits for a node no other
     /// racer can spare runs the queued point instead, one point at a time. The root's point is
-    /// run by the first racer that waits, whatever the tree holds.
+    /// run by the first racer that waits, whatever the tree holds. The default.
+    #[default]
     Idle,
 }
 

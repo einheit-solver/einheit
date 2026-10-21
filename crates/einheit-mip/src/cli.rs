@@ -214,12 +214,12 @@
 //!   (fix-and-propagate) still run on the lead after the root's cut loop; the deferred ones (the
 //!   pump, the dive, the sub-MIP) move to a worker on one racer's thread, which runs them from the
 //!   root's point and runs the sub-MIP from each node point the racers promote while the queue is
-//!   empty. Default `off` until the MILP gate decides; `stats.heur_jobs` counts the points the
-//!   worker took.
+//!   empty. Default `on` (ADR 0173, the heuristics queue runs on the racers' idle time by default);
+//!   `stats.heur_jobs` counts the points the worker took.
 //! - `--heur-time thread|idle`: with `--heur-queue on`, where the queue's work gets its time.
-//!   `thread` (the default) gives the worker one racer's thread; `idle` keeps every racer
-//!   searching, and a racer that waits for a node no other racer can spare runs the queued point
-//!   instead, one point at a time (the root's point always).
+//!   `idle` (the default) keeps every racer searching, and a racer that waits for a node no other
+//!   racer can spare runs the queued point instead, one point at a time (the root's point always);
+//!   `thread` gives the worker one racer's thread.
 //! - `--restart-share F`: with `--restart on`, the share of the root's free integer columns the
 //!   fixings must fix, in `(0, 1]`. Default `0.2`, provisional until its forge fit.
 //! - `--dse-reopt-per-row-below M`: route the DSE recompute of node **re-solves** to the

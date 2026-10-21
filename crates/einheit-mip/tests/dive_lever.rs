@@ -104,10 +104,13 @@ fn dive_delivers_the_first_incumbent_where_the_tree_alone_has_none() {
     // Fix-and-propagate off: on by default, it finds the cover's incumbent at the root, and this
     // test needs a root with none.
     // Root cuts off too: the loop closes the cover's root to an integral point.
+    // The heuristics queue off: on it the dive runs beside the racers, and a one-node search ends
+    // before any racer takes the root's point; this test needs the dive before the tree.
     let cap = mip::Options {
         node_limit: Some(1),
         fix_propagate: false,
         root_cuts: false,
+        heur_queue: false,
         ..mip::Options::default()
     };
     let bare = mip::solve(
@@ -128,6 +131,7 @@ fn dive_delivers_the_first_incumbent_where_the_tree_alone_has_none() {
             node_limit: Some(1),
             fix_propagate: false,
             root_cuts: false,
+            heur_queue: false,
             ..mip::Options::default()
         }
         .with_brancher(mip::BranchingRule::most_fractional()),
