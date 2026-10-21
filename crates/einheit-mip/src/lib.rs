@@ -276,8 +276,8 @@ pub struct Options {
     /// eliminates continuous columns ([`cuts::AggregationRules`]): `Nearest` lets a variable bound
     /// win every tie and eliminates only the farthest column complemented at a simple bound;
     /// `Signed` breaks a tie toward the side that keeps the column's coefficient nonnegative and
-    /// eliminates any column off all its bounds, the farthest with a row first. Default `Nearest`;
-    /// `Signed` is raced default off.
+    /// eliminates any column off all its bounds, the farthest with a row first. Default `Signed`
+    /// (ADR 0177, aggregated c-MIR uses the signed rules by default); `Nearest` stays selectable.
     pub cut_aggregation_rules: cuts::AggregationRules,
     /// With [`root_cuts`](Self::root_cuts), the largest `f0` a c-MIR cut may have, single-row
     /// and aggregated ([`cuts::MirParams::cmir_f0_max`]); GMI keeps its own symmetric window.
@@ -503,7 +503,7 @@ impl Default for Options {
             cut_cmir: true,
             cut_gmi: true,
             cut_aggregation: true,
-            cut_aggregation_rules: cuts::AggregationRules::Nearest,
+            cut_aggregation_rules: cuts::AggregationRules::Signed,
             cmir_f0_max: cuts::MirParams::default().cmir_f0_max,
             node_handle: true,
             sb_parallel_root: false,

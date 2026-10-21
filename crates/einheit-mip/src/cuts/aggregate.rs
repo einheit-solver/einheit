@@ -69,11 +69,11 @@ const AT_BOUND: f64 = 1e-6;
 pub enum AggregationRules {
     /// The nearest bound, a variable bound winning a tie; only a variable complemented at a
     /// simple bound is eliminated, and the farthest one only.
-    #[default]
     Nearest,
     /// The nearest bound, a tie going to the side that keeps the complemented coefficient
     /// nonnegative; every variable off all its bounds may be eliminated, the farthest with a row
-    /// first.
+    /// first. The default.
+    #[default]
     Signed,
 }
 

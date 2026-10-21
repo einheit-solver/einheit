@@ -60,7 +60,7 @@
 //! stats.last_clique_table=0/0/0/0/0/0/0 # --stats: its clique table's cliques/row cliques/
 //!                           #          conflicts/equivalent literals/extended/dominated/largest
 //! stats.cmir_f0_max=0.999   # --stats: the largest f0 a c-MIR cut may have (--cmir-f0-max)
-//! stats.cut_aggregation_rules=nearest # --stats: the aggregation's rules (--cut-aggregation-rules)
+//! stats.cut_aggregation_rules=signed # --stats: the aggregation's rules (--cut-aggregation-rules)
 //! stats.root_cut_freeze=dual # --stats: which binding cuts the pool kept (--root-cut-freeze)
 //! stats.root_cut_nnz=2      # --stats: nonzeros of those cuts
 //! stats.root_cut_secs=0.001 # --stats: wall seconds of the root cut loop
@@ -183,10 +183,11 @@
 //!   are nearer (Marchand & Wolsey 2001). Default `on` (ADR 0143, the root cut loop runs by
 //!   default); `stats.root_cuts_agg` counts them.
 //! - `--cut-aggregation-rules nearest|signed`: how that aggregation complements and eliminates
-//!   continuous variables. `nearest` (default) lets a variable bound win every tie with a simple
-//!   bound and eliminates only the farthest variable complemented at a simple bound; `signed`
-//!   breaks a tie toward the side that keeps the variable's coefficient nonnegative and
-//!   eliminates any variable off all its bounds, the farthest with another row first.
+//!   continuous variables. `signed` (default, ADR 0177, aggregated c-MIR uses the signed rules by
+//!   default) breaks a tie toward the side that keeps the variable's coefficient nonnegative and
+//!   eliminates any variable off all its bounds, the farthest with another row first; `nearest`
+//!   lets a variable bound win every tie with a simple bound and eliminates only the farthest
+//!   variable complemented at a simple bound.
 //!   `stats.cut_aggregation_rules` reports it.
 //! - `--clique-cuts on|off`: with `--root-cuts`, build the model's clique table — cliques of
 //!   binary literals from its set-packing, set-partitioning, two-literal and implication rows,

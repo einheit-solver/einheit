@@ -257,7 +257,7 @@ impl Default for RootCutParams<'_> {
             manager: ManagerParams::default(),
             cmir: true,
             aggregation: false,
-            aggregation_rules: AggregationRules::Nearest,
+            aggregation_rules: AggregationRules::Signed,
             gmi: true,
             derivation: Derivation::Dyadic,
             pool_nnz_share: POOL_NNZ_SHARE,

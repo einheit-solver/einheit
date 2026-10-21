@@ -48,12 +48,12 @@ row and length limits.
 
 Run the aggregation separator.
 
-### `cut_aggregation_rules` <B k="carry">Nearest</B> · `--cut-aggregation-rules nearest|signed`
+### `cut_aggregation_rules` <B k="carry">Signed</B> · `--cut-aggregation-rules nearest|signed`
 
 | Value | Complementing | Elimination |
 | --- | --- | --- |
-| `nearest` <B k="carry">default</B> | The nearer bound; a variable bound wins a tie. | Only the farthest column complemented at a simple bound; none when that column has no other row. |
-| `signed` | The nearer bound; a tie goes to the side that keeps the coefficient nonnegative. | Any column off all its bounds, the farthest with another row first. |
+| `nearest` | The nearer bound; a variable bound wins a tie. | Only the farthest column complemented at a simple bound; none when that column has no other row. |
+| `signed` <B k="carry">default</B> | The nearer bound; a tie goes to the side that keeps the coefficient nonnegative. | Any column off all its bounds, the farthest with another row first. |
 
 <B k="path">path change</B>: the rules produce different cuts, so the search can take a different
 path. The fixed-limit constants (5 eliminations, 2,000 start rows, rows of at most 500 nonzeros) are
@@ -68,7 +68,7 @@ Shared with single-row c-MIR; see [c-MIR cuts](/milp/cuts/cmir/#options).
 <Tabs>
   <TabItem label="CLI">
     ```console
-    $ einheit mip model.mps --cut-aggregation-rules signed
+    $ einheit mip model.mps --cut-aggregation-rules nearest
     $ einheit mip model.mps --cut-aggregation off
     ```
   </TabItem>
@@ -80,7 +80,7 @@ Shared with single-row c-MIR; see [c-MIR cuts](/milp/cuts/cmir/#options).
 
     let lp = mps::parse_mps(&std::fs::read_to_string("model.mps")?)?;
     let mut opts = Options::default();
-    opts.mip.cut_aggregation_rules = AggregationRules::Signed;
+    opts.mip.cut_aggregation_rules = AggregationRules::Nearest;
     let sol = einheit::solve_with(&lp, &opts);
     ```
   </TabItem>
@@ -93,7 +93,7 @@ Shared with single-row c-MIR; see [c-MIR cuts](/milp/cuts/cmir/#options).
     sol = einheit.solve(lp, separators=["cmir", "gmi"])
     ```
 
-    `cut_aggregation_rules` is not available from Python.
+    `cut_aggregation_rules` is not available from Python; it runs the default.
   </TabItem>
 </Tabs>
 
