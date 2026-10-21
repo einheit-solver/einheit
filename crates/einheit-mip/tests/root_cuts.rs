@@ -15,6 +15,9 @@
 //! 6. **The dyadic GMI derivation is the rational one.** For arbitrary row combinations — any
 //!    multipliers give a valid identity — both derivations return the same cut, bit for bit, and
 //!    the loop's pool is the same under either.
+//! 7. **The dual freeze keeps the bound.** Under `Freeze::Dual` the root bound is the one the
+//!    binding freeze reaches, the pool is part of the binding freeze's, and the search proves the
+//!    same optimum at one racer and at several.
 //!
 //! Each arm asserts its own non-vacuity (cuts really were produced, bounds really did move), so a
 //! separator that silently rejects everything cannot pass by testing nothing.
@@ -23,7 +26,7 @@ use einheit_lp::{Driver, Lp, Options, PresolveMode, Sense, Status, VarType, solv
 use einheit_mip as mip;
 use einheit_mip::cuts::gmi::{gmi_cut, integral_rows};
 use einheit_mip::cuts::{
-    BaseRow, Derivation, LoopStop, MirParams, RootCutParams, RowView, root_cut_loop,
+    BaseRow, Derivation, Freeze, LoopStop, MirParams, RootCutParams, RowView, root_cut_loop,
 };
 use einheit_model::LpBuilder;
 use num_rational::BigRational;
@@ -790,5 +793,145 @@ fn the_pool_holds_only_cuts_binding_at_the_final_root() {
     assert!(
         retired >= 20,
         "only {retired} cuts retired over the battery"
+    );
+}
+
+/// Arm 7a: across a battery of random models, the dual freeze keeps the root bound the binding
+/// freeze reaches, and keeps only cuts of the binding freeze's pool. The two loops run the same
+/// rounds; only the freeze differs. Non-vacuity: some models retire a cut, and some retire every
+/// cut, which leaves the tree the model as it was.
+#[test]
+fn the_dual_freeze_keeps_the_root_bound() {
+    let dual = RootCutParams {
+        freeze: Freeze::Dual,
+        ..unbudgeted()
+    };
+    let mut models: Vec<Lp> = (1..=6).map(|s| correlated_knapsack(16, 2, s)).collect();
+    let mut rng = Lcg(0x2794);
+    models.extend((0..400).map(|k| random_mip(&mut rng, 2 + k % 4, k % 2)));
+    let (mut with_cuts, mut retired_some, mut retired_all) = (0u32, 0u32, 0u32);
+    for (k, lp) in models.iter().enumerate() {
+        let root = solve(lp, &lp_opts());
+        if root.status != Status::Optimal {
+            continue;
+        }
+        let binding = root_cut_loop(lp, &root, &lp_opts(), &unbudgeted(), None, 0.0);
+        let thinned = root_cut_loop(lp, &root, &lp_opts(), &dual, None, 0.0);
+        assert_eq!(binding.retired_dual_free, 0, "model {k}");
+        if binding.pool.is_empty() {
+            assert_eq!(thinned.retired_dual_free, 0, "model {k}");
+            continue;
+        }
+        with_cuts += 1;
+        let slack = 1e-7 * binding.bound_after.abs().max(1.0);
+        assert!(
+            (thinned.bound_after - binding.bound_after).abs() <= slack,
+            "model {k}: the dual freeze's bound {} against the binding freeze's {}",
+            thinned.bound_after,
+            binding.bound_after
+        );
+        for cut in thinned.pool.cuts() {
+            assert!(
+                binding.pool.cuts().contains(cut),
+                "model {k}: the dual freeze kept {cut:?}, which the binding freeze did not"
+            );
+        }
+        assert!(
+            thinned.pool.len() + thinned.retired_dual_free as usize <= binding.pool.len(),
+            "model {k}"
+        );
+        match &thinned.relaxation {
+            Some((relax, sol)) => {
+                assert_eq!(relax.num_rows(), lp.num_rows() + thinned.pool.len());
+                assert_eq!(sol.status, Status::Optimal);
+            }
+            None => assert!(thinned.pool.is_empty(), "model {k}"),
+        }
+        if thinned.retired_dual_free > 0 {
+            retired_some += 1;
+            if thinned.pool.is_empty() {
+                retired_all += 1;
+            }
+        }
+    }
+    assert!(with_cuts >= 30, "only {with_cuts} models kept a cut");
+    assert!(
+        retired_some >= 5,
+        "the dual freeze retired a cut on only {retired_some} models"
+    );
+    assert!(
+        retired_all >= 1,
+        "the dual freeze never retired a whole pool ({retired_some} models retired some)"
+    );
+}
+
+/// Arm 7b: the same proven optimum under the dual freeze as under the binding freeze, at one racer
+/// and repeatedly at four, on models whose root cut loop retires cuts under it. The search runs
+/// with presolve, root propagation, probing and aggregation off, so its root cut loop runs on the
+/// model as generated with the loop's own defaults, and arm 7a's battery picks the models.
+#[test]
+fn the_dual_freeze_proves_the_same_optimum_at_one_and_four_racers() {
+    let rule = || mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap();
+    let opts = |racers, freeze| mip::Options {
+        racers,
+        presolve: false,
+        propagation: false,
+        probing_race: false,
+        cut_aggregation: false,
+        root_cut_freeze: freeze,
+        ..mip::Options::default()
+    };
+    let dual = RootCutParams {
+        freeze: Freeze::Dual,
+        ..unbudgeted()
+    };
+    let mut rng = Lcg(0x2794);
+    let battery: Vec<Lp> = (1..=6)
+        .map(|s| correlated_knapsack(16, 2, s))
+        .chain((0..400).map(|k| random_mip(&mut rng, 2 + k % 4, k % 2)))
+        .collect();
+    let (mut models, mut retired) = (0u32, 0u32);
+    for (k, lp) in battery.into_iter().enumerate() {
+        let root = solve(&lp, &lp_opts());
+        if root.status != Status::Optimal
+            || root_cut_loop(&lp, &root, &lp_opts(), &dual, None, 0.0).retired_dual_free == 0
+        {
+            continue;
+        }
+        models += 1;
+        let base = mip::solve(&lp, &opts(1, Freeze::Binding).with_brancher(rule()));
+        if base.status != mip::Status::Optimal {
+            assert_eq!(base.status, mip::Status::Infeasible, "model {k}");
+        }
+        for (racers, repeats) in [(1, 1), (4, 3)] {
+            for run in 0..repeats {
+                let got = mip::solve(&lp, &opts(racers, Freeze::Dual).with_brancher(rule()));
+                assert_eq!(
+                    got.status, base.status,
+                    "model {k}, {racers} racers, run {run}"
+                );
+                if base.status != mip::Status::Optimal {
+                    continue;
+                }
+                assert!(
+                    (got.objective - base.objective).abs() <= 1e-9 * base.objective.abs().max(1.0),
+                    "model {k}, {racers} racers, run {run}: {} under the dual freeze against {}",
+                    got.objective,
+                    base.objective
+                );
+                assert_verifies(&lp, &got.x, got.objective);
+                if got.root_cuts_dual_free > 0 {
+                    retired += 1;
+                }
+            }
+        }
+    }
+    assert!(
+        models >= 4,
+        "the dual freeze retired cuts on only {models} models"
+    );
+    assert!(
+        retired >= 10,
+        "the search retired cuts on only {retired} solves of {models} models"
     );
 }

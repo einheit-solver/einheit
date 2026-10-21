@@ -11,7 +11,7 @@ use std::slice::Iter;
 
 use einheit_model::mps::MpsFormat;
 
-use crate::cuts::AggregationRules;
+use crate::cuts::{AggregationRules, Freeze};
 use crate::settings::{BranchingFlags, DEFAULT_BRANCHING, Tree};
 use crate::{HeurTime, Options};
 
@@ -601,6 +601,24 @@ pub static FLAGS: &[Flag] = &[
         fields: &[field!(root_cut_stops.pool_nnz_share)],
         apply: |p, v| {
             p.opts.root_cut_stops.pool_nnz_share = stop_rule("--root-cut-pool-share", v, true)?;
+            Ok(())
+        },
+    },
+    Flag {
+        name: "--root-cut-freeze",
+        value: Value::Choice(&["binding", "dual"]),
+        group: Group::Cuts,
+        help: "Which binding cuts the pool keeps when the loop ends: all of them, or those with a \
+               nonzero row dual.",
+        default: Some(|o| o.root_cut_freeze.as_str().to_owned()),
+        setting: None,
+        fields: &[field!(root_cut_freeze)],
+        apply: |p, v| {
+            p.opts.root_cut_freeze = if v == "dual" {
+                Freeze::Dual
+            } else {
+                Freeze::Binding
+            };
             Ok(())
         },
     },
@@ -1256,7 +1274,7 @@ mod tests {
 [--mps-format free|fixed|auto] \
 [--time-limit SECS] [--node-limit N] [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--fix-propagate on|off] [--sub-mip on|off] [--sub-mip-rate fixed|adaptive] [--fixprop-flips N] [--fixprop-backtrack on|off] \
 [--fixprop-before-cuts on|off] [--root-cuts [on|off]] [--root-cut-rounds N] [--root-cut-per-round N] [--root-cut-tailoff F] [--root-cut-pool-share S] \
-[--root-cut-effort LPS] [--root-cut-floor SECS] [--root-cut-time-share F] \
+[--root-cut-freeze binding|dual] [--root-cut-effort LPS] [--root-cut-floor SECS] [--root-cut-time-share F] \
 [--cut-aggregation on|off] [--cut-aggregation-rules nearest|signed] [--clique-cuts on|off] [--zero-half-cuts on|off] [--cmir-f0-max F] [--node-handle on|off] [--propagation on|off] [--reduced-cost-fixing on|off] [--restart on|off] [--restart-share F] [--heur-queue on|off] [--heur-time thread|idle] \
 [--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet] [--sb-budget QUOT] [--sb-chain on|off] [--sb-parallel-root on|off] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] \
 [--presolve on|off|default] [--presolve-pairs on|off] [--parity on|off] [--probing on|off|race] [--probing-passes P] [--probing-side-passes S] [--probing-stall K] [--symmetry on|off] [--output silent|familiar|fancy] \

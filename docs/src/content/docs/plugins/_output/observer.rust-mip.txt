@@ -1,5 +1,5 @@
 [example] incumbent 27 after 1 nodes
-[example] incumbent 28 after 9 nodes
-[example] incumbent 29 after 10 nodes
+[example] incumbent 28 after 10 nodes
+[example] incumbent 29 after 12 nodes
 status=optimal
 objective=29

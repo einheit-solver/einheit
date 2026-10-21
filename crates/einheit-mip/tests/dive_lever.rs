@@ -16,6 +16,10 @@ fn dive_on() -> mip::Options {
         fix_propagate: false,
         // Root cuts off: the loop closes the cover's root, leaving no fractional root to dive from.
         root_cuts: false,
+        // The heuristics queue off: on it the dive runs beside the racers, and whether a racer
+        // takes the root's point before the tree closes the cover is a race; these tests are
+        // about the dive itself.
+        heur_queue: false,
         ..mip::Options::default()
     }
 }

@@ -247,6 +247,14 @@ pub struct Options {
     /// together (ADR 0144, the root cut loop ends on its tail-off): the loop ends on a tail-off of
     /// 1e-3, and the budgets are safety bounds.
     pub root_cut_stops: cuts::RootCutStops,
+    /// Which of the cuts binding at the final root the root cut loop's freeze keeps
+    /// ([`cuts::Freeze`]): `Binding` keeps all of them; `Dual` keeps those whose row dual at the
+    /// final root is not zero, the cuts that carry the root bound, and the tree's relaxation
+    /// leaves out the others. The root bound is the same under both. Default `Dual` (ADR 0175, the
+    /// root cut loop's freeze keeps only the cuts that carry the root bound by default);
+    /// `--root-cut-freeze` sets it, and [`Solution::root_cuts_dual_free`] counts the cuts `Dual`
+    /// retires.
+    pub root_cut_freeze: cuts::Freeze,
     /// The most cuts one round of the root cut loop adds, over every family together
     /// ([`cuts::ManagerParams::max_per_round`]), and the most cuts each of the separators that
     /// derive exactly (`cmir`, `aggregation`, `gmi`) derives in a round, after the round's
@@ -490,6 +498,7 @@ impl Default for Options {
             fixprop_before_cuts: false,
             root_cuts: true,
             root_cut_stops: cuts::RootCutStops::default(),
+            root_cut_freeze: cuts::Freeze::Dual,
             root_cut_per_round: cuts::ManagerParams::default().max_per_round,
             cut_cmir: true,
             cut_gmi: true,
@@ -564,6 +573,7 @@ impl std::fmt::Debug for Options {
             .field("fixprop_before_cuts", &self.fixprop_before_cuts)
             .field("root_cuts", &self.root_cuts)
             .field("root_cut_stops", &self.root_cut_stops)
+            .field("root_cut_freeze", &self.root_cut_freeze)
             .field("root_cut_per_round", &self.root_cut_per_round)
             .field("cut_cmir", &self.cut_cmir)
             .field("cut_gmi", &self.cut_gmi)
@@ -771,6 +781,9 @@ pub struct Solution {
     pub root_cuts_clique: u64,
     /// Of [`root_cuts`](Self::root_cuts), zero-half cuts ([`Options::zero_half_cuts`]).
     pub root_cuts_zerohalf: u64,
+    /// Cuts binding at the final root that the freeze left out of the pool because their row
+    /// dual was zero ([`Options::root_cut_freeze`]); `0` under `Binding`.
+    pub root_cuts_dual_free: u64,
     /// What building the clique table did ([`Options::clique_cuts`]); all zero when it was
     /// not built.
     pub clique_table: clique::CliqueStats,

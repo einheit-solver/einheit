@@ -52,6 +52,12 @@
 //! binding deeper in the tree; without in-tree separation it is not re-added (provisional
 //! policy).
 //!
+//! **The freeze can keep only the cuts that carry the bound** ([`Freeze::Dual`]). A cut can bind
+//! at the final root with a row dual of zero: the root LP is degenerate there, and the cut holds
+//! none of the bound. Such a cut costs every node LP its row and gives the root bound nothing.
+//! Under [`Freeze::Dual`] it leaves the relaxation when the loop ends. The root point and duals
+//! stay optimal without it, so the bound does not move.
+//!
 //! [`mir`]: super::mir
 
 use super::gmi::Derivation;
@@ -162,6 +168,28 @@ impl LoopStop {
     }
 }
 
+/// Which of the cuts binding at the final root the freeze keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Freeze {
+    /// Every cut binding at the final root.
+    Binding,
+    /// The binding cuts whose row dual at the final root is not zero within the LP's optimality
+    /// tolerance: those that carry the root bound. The default.
+    #[default]
+    Dual,
+}
+
+impl Freeze {
+    /// The lowercase token the command line takes and `--stats` prints.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Freeze::Binding => "binding",
+            Freeze::Dual => "dual",
+        }
+    }
+}
+
 /// Which separator derived a cut.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Family {
@@ -216,6 +244,8 @@ pub struct RootCutParams<'a> {
     /// Separate zero-half cuts from combinations of the current relaxation's rows
     /// ([`separate_zero_half`]).
     pub zero_half: bool,
+    /// Which binding cuts the freeze keeps ([`Freeze`]).
+    pub freeze: Freeze,
 }
 
 impl Default for RootCutParams<'_> {
@@ -234,6 +264,7 @@ impl Default for RootCutParams<'_> {
             indicators: None,
             cliques: None,
             zero_half: false,
+            freeze: Freeze::Binding,
         }
     }
 }
@@ -263,6 +294,8 @@ pub struct RootCutRun {
     pub rounds: u32,
     /// Cuts accepted over all kept rounds, before the freeze dropped the non-binding ones.
     pub separated: u64,
+    /// Binding cuts the freeze retired because their row dual was zero ([`Freeze::Dual`]).
+    pub retired_dual_free: u64,
     /// LP work of the re-solves (kept and dropped rounds alike).
     pub lp_iters: u64,
     pub lp_dse_recomputes: u64,
@@ -350,6 +383,100 @@ fn retire_slack_cuts(
     *cuts = kept;
     *family = kept_family;
     (smaller, resolved)
+}
+
+/// The freeze under [`Freeze::Dual`]: retire every cut whose row dual at `sol` is zero within the
+/// LP's optimality tolerance. Such a cut binds at the root point but carries none of the bound:
+/// `sol`'s point satisfies the other rows, and its duals, zero on the rows removed, stay dual
+/// feasible, so the same pair is optimal without them and the bound does not move.
+///
+/// When no cut carries a dual, every cut is retired and `None` comes back: the tree solves the
+/// model from the root LP's own solution. Otherwise the smaller relaxation is re-solved from the
+/// root LP's basis with the kept cuts' logicals basic, the start every round takes, within what is
+/// left of `deadline`. It replaces the relaxation only if it ends optimal at the same bound within
+/// the tolerance, and the cuts it leaves slack retire as a round's do. In every other case the
+/// inputs come back unchanged.
+#[allow(clippy::too_many_arguments)]
+fn retire_dual_free_cuts(
+    lp: &Lp,
+    root: &LpSolution,
+    relax: Lp,
+    sol: LpSolution,
+    cuts: &mut Vec<Cut>,
+    family: &mut Vec<Family>,
+    lp_opts: &LpOptions,
+    deadline: Option<Instant>,
+    warm: &mut Vec<BasisStatus>,
+    run: &mut RootCutRun,
+) -> Option<(Lp, LpSolution)> {
+    let m = lp.num_rows();
+    let tol = lp_opts.optimality_tol;
+    if sol.row_duals.len() != m + cuts.len() {
+        return Some((relax, sol));
+    }
+    let carrying: Vec<bool> = sol.row_duals[m..].iter().map(|y| y.abs() > tol).collect();
+    let retired = carrying.iter().filter(|&&c| !c).count();
+    if retired == 0 {
+        return Some((relax, sol));
+    }
+    let keep = |cuts: &mut Vec<Cut>, family: &mut Vec<Family>| {
+        let mut k = 0;
+        cuts.retain(|_| {
+            k += 1;
+            carrying[k - 1]
+        });
+        let mut k = 0;
+        family.retain(|_| {
+            k += 1;
+            carrying[k - 1]
+        });
+    };
+    if retired == carrying.len() {
+        keep(cuts, family);
+        run.retired_dual_free = retired as u64;
+        return None;
+    }
+    let kept: Vec<Cut> = cuts
+        .iter()
+        .zip(&carrying)
+        .filter(|(_, c)| **c)
+        .map(|(cut, _)| cut.clone())
+        .collect();
+    warm.clear();
+    warm.extend_from_slice(&root.var_status);
+    warm.extend(std::iter::repeat_n(BasisStatus::Basic, kept.len()));
+    let smaller = with_cuts(lp, &kept);
+    let mut o = lp_opts.clone();
+    o.time_limit = left(deadline).or(lp_opts.time_limit);
+    let resolved = reoptimize(
+        &smaller,
+        &WarmStart {
+            basis: warm,
+            bound_changes: &[],
+        },
+        &o,
+    );
+    run.add_lp(&resolved);
+    let same_bound =
+        (resolved.objective - sol.objective).abs() <= tol * sol.objective.abs().max(1.0);
+    if resolved.status != LpStatus::Optimal || !same_bound {
+        return Some((relax, sol));
+    }
+    keep(cuts, family);
+    run.retired_dual_free = retired as u64;
+    let mut inactive = Vec::new();
+    let (relax, sol) = retire_slack_cuts(
+        lp,
+        smaller,
+        resolved,
+        cuts,
+        family,
+        &mut inactive,
+        lp_opts,
+        warm,
+        run,
+    );
+    Some((relax, sol))
 }
 
 /// Seconds left before `deadline`; `None` = no deadline, `Some(0.0)` = expired.
@@ -544,6 +671,7 @@ pub(crate) fn root_cut_loop_with(
         pool_families: Vec::new(),
         rounds: 0,
         separated: 0,
+        retired_dual_free: 0,
         lp_iters: 0,
         lp_dse_recomputes: 0,
         lp_dse_batched_recomputes: 0,
@@ -698,6 +826,22 @@ pub(crate) fn root_cut_loop_with(
     }
 
     // The freeze: the last round already retired its slack cuts; the pool is what stays active.
+    if params.freeze == Freeze::Dual
+        && let Some((relax, sol)) = cur.take()
+    {
+        cur = retire_dual_free_cuts(
+            lp,
+            root,
+            relax,
+            sol,
+            &mut cuts,
+            &mut family,
+            lp_opts,
+            deadline,
+            &mut warm,
+            &mut run,
+        );
+    }
     if cuts.is_empty() {
         cur = None; // no cut binds at the final root: the original model's optimum is optimal
     }

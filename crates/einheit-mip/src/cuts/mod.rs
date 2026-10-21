@@ -38,7 +38,8 @@ pub use manager::{ManagerParams, select, select_indices};
 pub use mir::{BaseRow, Cut, F0Band, MirParams, screen_cmir};
 pub use pool::CutPool;
 pub use root::{
-    Family, LoopStop, POOL_NNZ_SHARE, RootCutParams, RootCutRun, RootCutStops, root_cut_loop,
+    Family, Freeze, LoopStop, POOL_NNZ_SHARE, RootCutParams, RootCutRun, RootCutStops,
+    root_cut_loop,
 };
 pub use zerohalf::separate_zero_half;
 

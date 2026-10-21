@@ -77,6 +77,14 @@ loop ends, the cuts binding at the final root are frozen into a pool. Every node
 original model plus the pool's rows, shared read-only by all racers. Every integer point is still
 checked against the original model alone.
 
+#### `root_cut_freeze` <B k="carry">Dual</B> · `--root-cut-freeze binding|dual`
+
+Which of the cuts binding at the final root the pool keeps. `dual`, the default, keeps only the
+cuts whose row dual at the final root is not zero, the cuts that carry the root bound. `binding`
+keeps all of them. A cut can bind with a zero dual where the root LP is degenerate; it adds a row to every node
+LP and nothing to the bound. The root bound is the same under both. `stats.root_cuts_dual_free`
+counts the cuts `dual` leaves out.
+
 einheit's own separators do not run in the tree. A [plugin separator](/plugins/kinds/separator/) can run at
 nodes.
 

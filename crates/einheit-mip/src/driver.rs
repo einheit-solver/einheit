@@ -728,6 +728,7 @@ fn carry_first_race(later: &mut Solution, first: &Solution) {
     later.root_cuts_indicator = first.root_cuts_indicator;
     later.root_cuts_clique = first.root_cuts_clique;
     later.root_cuts_zerohalf = first.root_cuts_zerohalf;
+    later.root_cuts_dual_free = first.root_cuts_dual_free;
     later.clique_table = first.clique_table;
     later.root_cut_nnz = first.root_cut_nnz;
     later.root_cut_secs = first.root_cut_secs;
@@ -1377,6 +1378,8 @@ struct RootStats {
     cuts_indicator: u64,
     cuts_clique: u64,
     cuts_zero_half: u64,
+    /// Binding cuts the freeze retired because their row dual was zero.
+    cuts_dual_free: u64,
     /// Plugin separators' cuts in the frozen pool.
     cuts_plugin: u64,
     /// What building the clique table did, when the loop separated clique cuts.
@@ -1410,6 +1413,7 @@ impl Default for RootStats {
             cuts_indicator: 0,
             cuts_clique: 0,
             cuts_zero_half: 0,
+            cuts_dual_free: 0,
             cuts_plugin: 0,
             clique_table: crate::clique::CliqueStats::default(),
             cut_nnz: 0,
@@ -1737,6 +1741,7 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         root_cuts_indicator: o.root.cuts_indicator,
         root_cuts_clique: o.root.cuts_clique,
         root_cuts_zerohalf: o.root.cuts_zero_half,
+        root_cuts_dual_free: o.root.cuts_dual_free,
         clique_table: o.root.clique_table,
         last_root: crate::LastRoot {
             cut_bound: o.root.cut_bound,
@@ -2442,6 +2447,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             },
             cliques: table.as_ref(),
             zero_half: self.opts.zero_half_cuts,
+            freeze: self.opts.root_cut_freeze,
             manager: cuts::ManagerParams {
                 max_per_round: self.opts.root_cut_per_round,
                 ..cuts::ManagerParams::default()
@@ -2516,6 +2522,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         self.root.cuts_indicator = run.pool_indicator;
         self.root.cuts_clique = run.pool_clique;
         self.root.cuts_zero_half = run.pool_zero_half;
+        self.root.cuts_dual_free = run.retired_dual_free;
         self.root.cut_nnz = run.pool.cuts().iter().map(|c| c.cols.len() as u64).sum();
         self.root.cut_bound = run.bound_after;
         self.root.cut_secs = run.secs;

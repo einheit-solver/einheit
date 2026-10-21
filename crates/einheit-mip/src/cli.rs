@@ -47,6 +47,8 @@
 //! stats.root_cuts_agg=0     # --stats: of those, c-MIR cuts over aggregated rows
 //! stats.root_cuts_clique=0  # --stats: of those, clique cuts (--clique-cuts)
 //! stats.root_cuts_zerohalf=0 # --stats: of those, zero-half cuts (--zero-half-cuts)
+//! stats.root_cuts_dual_free=0 # --stats: binding cuts the freeze left out, row dual zero
+//!                           #          (--root-cut-freeze dual, the default)
 //! stats.clique_table=0/0/0/0/0 # --stats: the clique table's cliques/row cliques/extended/
 //!                           #          dominated/largest clique (all 0 without --clique-cuts)
 //! stats.clique_table_secs=0 # --stats: wall seconds building it took
@@ -59,6 +61,7 @@
 //!                           #          conflicts/equivalent literals/extended/dominated/largest
 //! stats.cmir_f0_max=0.999   # --stats: the largest f0 a c-MIR cut may have (--cmir-f0-max)
 //! stats.cut_aggregation_rules=nearest # --stats: the aggregation's rules (--cut-aggregation-rules)
+//! stats.root_cut_freeze=dual # --stats: which binding cuts the pool kept (--root-cut-freeze)
 //! stats.root_cut_nnz=2      # --stats: nonzeros of those cuts
 //! stats.root_cut_secs=0.001 # --stats: wall seconds of the root cut loop
 //! stats.root_cut_stop=tailoff # --stats: why the loop ended (nocut|tailoff|rounds|time|poolfull|
@@ -168,6 +171,11 @@
 //!   ends on its tail-off): a tail-off of 1e-3 ends the loop, and the round, pool and wall
 //!   budgets (100 rounds, no pool budget, 1000 root-LP times with a 10 s floor, the whole time
 //!   limit) are safety bounds.
+//! - `--root-cut-freeze binding|dual`: which of the cuts binding at the root cut loop's final
+//!   root the pool keeps. `dual` (default, ADR 0175, the root cut loop's freeze keeps only the cuts that carry the root bound by default) keeps those whose row dual there is not zero,
+//!   the cuts that carry the root bound, and leaves the others out of the relaxation every node
+//!   solves; `binding` keeps all of them. The root bound is the same under both.
+//!   `stats.root_cuts_dual_free` counts the cuts `dual` leaves out.
 //! - `--root-cut-per-round N`: the most cuts one round of the root cut loop adds, over every
 //!   family together. Default `50`, provisional and not fitted.
 //! - `--cut-aggregation on|off`: with `--root-cuts`, also separate c-MIR cuts from aggregations
@@ -600,6 +608,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         println!("stats.root_cuts_agg={}", sol.root_cuts_agg);
         println!("stats.root_cuts_clique={}", sol.root_cuts_clique);
         println!("stats.root_cuts_zerohalf={}", sol.root_cuts_zerohalf);
+        println!("stats.root_cuts_dual_free={}", sol.root_cuts_dual_free);
         println!("stats.root_cuts_plugin={}", sol.root_cuts_plugin);
         println!("stats.node_cuts={}", sol.node_cuts);
         println!("stats.lazy_rows={}", sol.lazy_rows);
@@ -627,6 +636,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
                 AggregationRules::Signed => "signed",
             }
         );
+        println!("stats.root_cut_freeze={}", opts.root_cut_freeze.as_str());
         println!("stats.root_cut_nnz={}", sol.root_cut_nnz);
         println!("stats.root_cut_secs={}", sol.root_cut_secs);
         println!("stats.root_cut_stop={}", sol.root_cut_stop);

@@ -1,9 +1,7 @@
 max-cost: depth 0, branch on column 4 at 0.2500
 max-cost: depth 1, branch on column 2 at 0.2000
 max-cost: depth 2, branch on column 3 at 0.5000
-max-cost: depth 3, branch on column 5 at 0.6667
-max-cost: depth 1, branch on column 0 at 0.4000
-max-cost: depth 2, branch on column 1 at 0.3333
-max-cost: depth 3, branch on column 5 at 0.3333
+max-cost: depth 1, branch on column 1 at 0.2500
+max-cost: depth 2, branch on column 2 at 0.2222
 status=optimal
 objective=29
