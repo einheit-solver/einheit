@@ -248,6 +248,37 @@ fn a_gap_stop_under_racing_is_within_the_gap() {
 }
 
 #[test]
+fn a_racing_gap_stop_reads_the_gap_when_the_incumbent_moves() {
+    // A gap limit wide enough that the first incumbent closes it, and no heuristic to find one
+    // before the tree: the stop must fire at the first loop top after the tree's first incumbent.
+    // Reading the gap only every 64 of a racer's own nodes, it waited until one racer had solved
+    // 64, however early the incumbent arrived; on a model whose nodes are slow that is never.
+    let lp = knapsack(35, 1, 1);
+    for run in 0..5 {
+        let sol = mip::solve(
+            &lp,
+            &mip::Options {
+                mip_gap: 0.5,
+                // No point before the tree: the first incumbent is a leaf the racers reach.
+                fix_propagate: false,
+                heur_queue: false,
+                root_cuts: false,
+                ..opts(2)
+            }
+            .with_brancher(mip::BranchingRule::most_fractional()),
+        );
+        assert_eq!(sol.status, mip::Status::GapLimit, "run {run}");
+        assert!(sol.gap <= 0.5 + 1e-12);
+        assert_verifies(&lp, &sol.x, sol.objective);
+        assert!(
+            sol.nodes < 64,
+            "run {run}: the gap closed with the first incumbent but the race solved {} nodes",
+            sol.nodes
+        );
+    }
+}
+
+#[test]
 fn a_time_limit_under_racing_never_claims_more_than_it_proved() {
     // 77 321 nodes for one racer: a 50 ms budget stops the race mid-search, with nodes in the
     // pool and in flight. The bound must still cover the optimum.

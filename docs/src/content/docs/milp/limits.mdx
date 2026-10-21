@@ -37,8 +37,8 @@ status is `memlimit`. See [Memory](#memory).
 
 Stop as soon as the relative gap is at most `FRAC`, in `[0, 1)`. The status is `gaplimit`: the
 point is within that gap of the optimum, and no more is claimed. `0.0` solves to a proven
-optimum. With more than one racer the gap is checked every 64 nodes, so the stop can come a few
-nodes late, never early.
+optimum. With more than one racer each racer checks the gap every 64 of its nodes and whenever a
+better incumbent has arrived, so the stop can come a few nodes late, never early.
 
 ## The gap and the dual bound
 

@@ -1854,6 +1854,9 @@ struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
     nodes: u64,
     /// The node count at which this racer next reads the process's memory.
     next_memory_check: u64,
+    /// The shared incumbent's key when this racer last read the gap: a racing search reads the
+    /// gap again as soon as the incumbent moves, not only at the snapshot cadence.
+    gap_read_at: f64,
     stats: RacerStats,
     root: RootStats,
     /// When the last periodic snapshot went to the pump, seconds into the solve.
@@ -1982,6 +1985,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             in_flight: f64::INFINITY,
             nodes: 0,
             next_memory_check: 0,
+            gap_read_at: f64::NAN,
             stats: RacerStats::default(),
             root: RootStats::default(),
             last_snapshot: 0.0,
@@ -2960,12 +2964,20 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             // (SCIP `limits/gap` et al.). Checked at the loop top so it fires as soon as an
             // improved incumbent or a drained frontier brings the proof within `mip_gap`. With
             // several racers the global bound takes the pool lock, so it is read at the snapshot
-            // cadence: the stop may fire a few nodes late, never early.
-            if self.opts.mip_gap > 0.0
-                && (!racing || self.nodes.is_multiple_of(SNAPSHOT_CHECK_NODES))
-                && self.global_gap().is_some_and(|g| g <= self.opts.mip_gap)
-            {
-                return Stop::Gap;
+            // cadence, and again whenever the shared incumbent has moved since the last read: a
+            // tree whose nodes are slow may never reach its next cadence, and an incumbent is
+            // what closes a gap there. The stop may fire a few nodes late, never early.
+            if self.opts.mip_gap > 0.0 {
+                let inc = self.shared.incumbent_key();
+                let read = !racing
+                    || self.nodes.is_multiple_of(SNAPSHOT_CHECK_NODES)
+                    || inc.to_bits() != self.gap_read_at.to_bits();
+                if read {
+                    self.gap_read_at = inc;
+                    if self.global_gap().is_some_and(|g| g <= self.opts.mip_gap) {
+                        return Stop::Gap;
+                    }
+                }
             }
             let id = match self.plunge.take().or_else(|| self.tree.pop_best()) {
                 Some(id) => id,
