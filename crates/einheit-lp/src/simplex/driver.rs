@@ -490,6 +490,7 @@ impl<'a> Solver<'a> {
             adaptive_compound: None,  // likewise
             adaptive_dualize: None,
             adaptive_ft_chain: None, // likewise
+            ipm: None,
             composition: self.composition(),
         }
     }
@@ -692,6 +693,7 @@ impl<'a> Solver<'a> {
             adaptive_compound: None,  // likewise
             adaptive_dualize: None,
             adaptive_ft_chain: None, // likewise
+            ipm: None,
             composition: self.composition(),
         }
     }
@@ -2179,6 +2181,7 @@ impl<'a> Solver<'a> {
                     adaptive_compound: None,  // likewise
                     adaptive_dualize: None,
                     adaptive_ft_chain: None, // likewise
+                    ipm: None,
                     composition: self.composition(),
                 }
             }
@@ -2379,6 +2382,7 @@ impl<'a> Solver<'a> {
                     adaptive_compound: None,  // likewise
                     adaptive_dualize: None,
                     adaptive_ft_chain: None, // likewise
+                    ipm: None,
                     composition: self.composition(),
                 }
             }

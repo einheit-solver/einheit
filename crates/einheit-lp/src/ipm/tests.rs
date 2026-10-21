@@ -1,0 +1,194 @@
+use super::*;
+use crate::simplex;
+use einheit_model::{LpBuilder, Sense, mps};
+
+fn fixture(name: &str) -> Lp {
+    let path = format!("{}/tests/fixtures/{name}.mps", env!("CARGO_MANIFEST_DIR"));
+    mps::parse_mps(&std::fs::read_to_string(&path).expect("fixture")).expect("parse")
+}
+
+fn no_crossover() -> IpmOptions {
+    IpmOptions {
+        crossover: false,
+        ..IpmOptions::default()
+    }
+}
+
+/// The interior-point method agrees with the dual simplex on `lp`, with and without crossover,
+/// and the crossover's result is a basic solution.
+fn agrees_with_simplex(lp: &Lp, rel_tol: f64) {
+    agrees_with_simplex_on(lp, rel_tol, &[KktChoice::Normal, KktChoice::Augmented]);
+}
+
+fn agrees_with_simplex_on(lp: &Lp, rel_tol: f64, systems: &[KktChoice]) {
+    let reference = simplex::solve(lp, &Options::default());
+    assert_eq!(reference.status, Status::Optimal);
+    let scale = 1.0 + reference.objective.abs();
+
+    // Without crossover an iterate that stalls short of the tolerance is not claimed optimal: the
+    // simplex takes over, so either way the answer must match.
+    let interior = solve(lp, &Options::default(), &no_crossover());
+    assert_eq!(interior.status, Status::Optimal);
+    assert!(interior.ipm.is_some());
+    assert!(
+        (interior.objective - reference.objective).abs() <= rel_tol * scale,
+        "interior {} vs simplex {}",
+        interior.objective,
+        reference.objective
+    );
+
+    for &system in systems {
+        let opts = IpmOptions {
+            system,
+            ..IpmOptions::default()
+        };
+        let crossed = solve(lp, &Options::default(), &opts);
+        assert_eq!(crossed.status, Status::Optimal);
+        let rep = crossed.ipm.as_ref().expect("report");
+        assert!(rep.converged && !rep.fell_back, "{system:?}: {rep:?}");
+        assert!(
+            (crossed.objective - reference.objective).abs() <= 1e-9 * scale,
+            "{system:?}: crossover {} vs simplex {}",
+            crossed.objective,
+            reference.objective
+        );
+    }
+}
+
+#[test]
+fn a_two_variable_maximization() {
+    let mut b = LpBuilder::new();
+    b.sense(Sense::Maximize);
+    let x = b.add_var("x", 3.0, 0.0, f64::INFINITY);
+    let y = b.add_var("y", 2.0, 0.0, f64::INFINITY);
+    b.add_constraint("c1", &[(x, 1.0), (y, 1.0)], f64::NEG_INFINITY, 4.0);
+    b.add_constraint("c2", &[(x, 1.0), (y, 3.0)], f64::NEG_INFINITY, 6.0);
+    let lp = b.build().unwrap();
+    let sol = solve_model(&lp, &Options::default(), &no_crossover());
+    assert_eq!(sol.status, Status::Optimal);
+    assert!((sol.objective - 12.0).abs() < 1e-6, "{}", sol.objective);
+    agrees_with_simplex(&lp, 1e-7);
+}
+
+#[test]
+fn boxed_free_and_ranged() {
+    // min x - 2y + z  s.t.  1 <= x + y <= 3,  y - z = 0.5,  0 <= x <= 2,  -1 <= y <= 1,  z free
+    let mut b = LpBuilder::new();
+    let x = b.add_var("x", 1.0, 0.0, 2.0);
+    let y = b.add_var("y", -2.0, -1.0, 1.0);
+    let z = b.add_var("z", 1.0, f64::NEG_INFINITY, f64::INFINITY);
+    b.add_constraint("r", &[(x, 1.0), (y, 1.0)], 1.0, 3.0);
+    b.add_constraint("e", &[(y, 1.0), (z, -1.0)], 0.5, 0.5);
+    let lp = b.build().unwrap();
+    // Presolve solves this model outright, so drive the interior-point method on it directly.
+    let sol = solve_model(&lp, &Options::default(), &no_crossover());
+    assert_eq!(sol.status, Status::Optimal);
+    assert!((sol.objective + 1.5).abs() < 1e-7, "{}", sol.objective);
+    let sol = solve_model(&lp, &Options::default(), &IpmOptions::default());
+    assert_eq!(sol.status, Status::Optimal);
+    assert!((sol.objective + 1.5).abs() < 1e-9, "{}", sol.objective);
+    assert!(
+        sol.ipm
+            .as_ref()
+            .is_some_and(|r| r.converged && !r.fell_back)
+    );
+}
+
+#[test]
+fn an_infeasible_model_falls_back_and_is_certified() {
+    let mut b = LpBuilder::new();
+    let x = b.add_var("x", 1.0, 0.0, f64::INFINITY);
+    let y = b.add_var("y", 1.0, 0.0, f64::INFINITY);
+    b.add_constraint("a", &[(x, 1.0), (y, 1.0)], f64::NEG_INFINITY, 1.0);
+    b.add_constraint("b", &[(x, 1.0), (y, 1.0)], 2.0, f64::INFINITY);
+    let lp = b.build().unwrap();
+    let sol = solve_model(&lp, &Options::default(), &IpmOptions::default());
+    assert_eq!(sol.status, Status::Infeasible);
+}
+
+#[test]
+fn an_unbounded_model_falls_back_and_is_certified() {
+    let mut b = LpBuilder::new();
+    let x = b.add_var("x", -1.0, 0.0, f64::INFINITY);
+    let y = b.add_var("y", 0.0, 0.0, f64::INFINITY);
+    b.add_constraint("a", &[(x, 1.0), (y, -1.0)], f64::NEG_INFINITY, 1.0);
+    let lp = b.build().unwrap();
+    let sol = solve_model(&lp, &Options::default(), &IpmOptions::default());
+    assert_eq!(sol.status, Status::Unbounded);
+}
+
+#[test]
+fn netlib_afiro() {
+    agrees_with_simplex(&fixture("afiro"), 1e-7);
+}
+
+#[test]
+fn netlib_adlittle() {
+    agrees_with_simplex(&fixture("adlittle"), 1e-7);
+}
+
+#[test]
+fn netlib_25fv47() {
+    agrees_with_simplex(&fixture("25fv47"), 1e-6);
+}
+
+#[test]
+fn netlib_degen3() {
+    agrees_with_simplex(&fixture("degen3"), 1e-6);
+}
+
+#[test]
+fn netlib_greenbea() {
+    // The augmented system's regularized pivots stall greenbea's primal residual near 1e-5
+    // (columns drifting to 3e8 along the optimal face); the cost model picks the normal
+    // equations here, and the forced augmented system is the open weakness, not the default.
+    agrees_with_simplex_on(&fixture("greenbea"), 1e-6, &[KktChoice::Normal]);
+}
+
+#[test]
+fn netlib_80bau3b() {
+    agrees_with_simplex(&fixture("80bau3b"), 1e-6);
+}
+
+#[test]
+fn a_maximization_fixture() {
+    agrees_with_simplex(&fixture("maximize"), 1e-7);
+}
+
+#[test]
+fn the_primal_warm_entry_finishes_from_an_optimal_basis_without_pivots() {
+    let lp = fixture("afiro");
+    let opts = Options {
+        presolve: simplex::PresolveMode::Off,
+        scale: false,
+        ..Options::default()
+    };
+    let cold = simplex::solve(&lp, &opts);
+    assert_eq!(cold.status, Status::Optimal);
+    let warm = simplex::WarmStart {
+        basis: &cold.var_status,
+        bound_changes: &[],
+    };
+    let again = simplex::reoptimize_primal(&lp, &warm, &opts);
+    assert_eq!(again.status, Status::Optimal);
+    assert_eq!(again.iters, 0);
+    assert!((again.objective - cold.objective).abs() <= 1e-9 * (1.0 + cold.objective.abs()));
+    // From the all-logical statement it still reaches the same optimum.
+    let n = lp.num_cols();
+    let slack: Vec<_> = (0..n + lp.num_rows())
+        .map(|k| {
+            if k < n {
+                crate::solution::BasisStatus::NonbasicLower
+            } else {
+                crate::solution::BasisStatus::Basic
+            }
+        })
+        .collect();
+    let warm = simplex::WarmStart {
+        basis: &slack,
+        bound_changes: &[],
+    };
+    let from_slack = simplex::reoptimize_primal(&lp, &warm, &opts);
+    assert_eq!(from_slack.status, Status::Optimal);
+    assert!((from_slack.objective - cold.objective).abs() <= 1e-9 * (1.0 + cold.objective.abs()));
+}

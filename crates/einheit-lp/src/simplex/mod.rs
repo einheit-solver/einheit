@@ -503,7 +503,7 @@ mod dualize;
 /// The LP<->B&B reoptimization entry (surfaces 1+2): dual warm-start a node relaxation
 /// from a parent's basis statement + node bound overrides.
 mod reopt;
-pub use reopt::{LpReopt, WarmStart, reoptimize};
+pub use reopt::{LpReopt, WarmStart, reoptimize, reoptimize_primal};
 /// The small-basis child: a warm re-solve carried onto the model's LP dual
 /// (`Options::reopt_dual_form`).
 mod small_basis;
@@ -537,7 +537,11 @@ pub fn solve(lp: &Lp, opts: &Options) -> Solution {
 
 /// The pipeline [`solve`] runs — the node-shape route, presolve and scaling per `opts`, around an
 /// `inner` solve of the model the pipeline hands it.
-fn solve_pipeline(lp: &Lp, opts: &Options, inner: impl Fn(&Lp, &Options) -> Solution) -> Solution {
+pub(crate) fn solve_pipeline(
+    lp: &Lp,
+    opts: &Options,
+    inner: impl Fn(&Lp, &Options) -> Solution,
+) -> Solution {
     let enabled = match opts.presolve {
         PresolveMode::Off => false,
         PresolveMode::On => true,

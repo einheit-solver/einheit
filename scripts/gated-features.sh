@@ -61,6 +61,7 @@ FEATURES=(
   dual-residual-probe
   ftran-profile
   hoist-probe
+  ipm-trace
   iter-profile
   lane2-profile
   phase1-probe
@@ -94,6 +95,7 @@ MARKERS=(
   "dse-trip-probe=dse-trip-probe trip"
   "dual-residual-probe=dual.residual iter="
   "ftran-profile=ftran-profile: dse_recompute_nanos="
+  "ipm-trace=ipm-trace: iterate "
   "iter-profile=iter-profile: "
   "phase1-probe=phase1-probe entry: fixed "
   "presolve-profile=presolve-profile: runs="

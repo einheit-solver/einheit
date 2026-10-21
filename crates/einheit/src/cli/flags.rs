@@ -74,6 +74,10 @@ pub(crate) struct Settings {
     pub(crate) presolve_flags: PresolveFlags,
     pub(crate) presolve_dump: Option<String>,
     pub(crate) dualize: bool,
+    /// `lp.ipm.enabled`: the interior-point method solves the model instead of the simplex.
+    pub(crate) ipm: bool,
+    /// The interior-point method's settings (`lp.ipm.*`).
+    pub(crate) ipm_opts: einheit_lp::ipm::IpmOptions,
 
     // An explicit pin on a knob an instance-adaptive route would decide makes that route stand
     // down (see `finish`). These record that the knob was named, whatever value it was given.
@@ -161,6 +165,8 @@ impl Default for Settings {
             presolve_flags: PresolveFlags::default(),
             presolve_dump: None,
             dualize: false,
+            ipm: false,
+            ipm_opts: einheit_lp::ipm::IpmOptions::default(),
             edge_weight_explicit: false,
             dse_explicit: false,
             dualize_explicit: false,
@@ -310,6 +316,7 @@ mod group {
     pub(super) const RESYNC: &str = "Basic-solution resync";
     pub(super) const ADAPTIVE: &str = "Instance-adaptive routes";
     pub(super) const DIVE: &str = "Warm-start dives";
+    pub(super) const IPM: &str = "Interior-point method";
 }
 
 /// A value-taking option's parser: apply `value` to the settings, or say why it is invalid.
@@ -659,6 +666,50 @@ pub(crate) static FLAGS: &[Flag] = &[
         },
     },
     // ---------------------------------------------------------------------------------- Method
+    Flag {
+        common: true,
+        ..toggle!(
+            "ipm",
+            Some("lp.ipm.enabled"),
+            group::METHOD,
+            "Solve the LP by the interior-point method instead of the simplex method",
+            ipm
+        )
+    },
+    choice!(
+        "ipm-system",
+        Some("lp.ipm.system"),
+        group::IPM,
+        "The linear system each interior-point step is solved through: the cheaper by their \
+         factorizations, the normal equations, or the augmented system",
+        ipm_opts.system,
+        [
+            "auto" => einheit_lp::ipm::KktChoice::Auto,
+            "normal" => einheit_lp::ipm::KktChoice::Normal,
+            "augmented" => einheit_lp::ipm::KktChoice::Augmented,
+        ]
+    ),
+    toggle!(
+        "ipm-crossover-dual-push",
+        Some("lp.ipm.crossover_dual_push"),
+        group::IPM,
+        "After the crossover's primal push, push basic variables at a bound out of the basis",
+        ipm_opts.crossover_dual_push
+    ),
+    toggle!(
+        "ipm-crossover-push",
+        Some("lp.ipm.crossover_push"),
+        group::IPM,
+        "Push superbasic variables to their bounds before the crossover's simplex cleanup",
+        ipm_opts.crossover_push
+    ),
+    toggle!(
+        "ipm-crossover",
+        Some("lp.ipm.crossover"),
+        group::IPM,
+        "Turn the interior-point solution into an optimal basic solution",
+        ipm_opts.crossover
+    ),
     Flag {
         common: true,
         ..choice!(

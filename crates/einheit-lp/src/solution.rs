@@ -1073,6 +1073,9 @@ pub struct Solution {
     /// that any work changed: pair a `ClockOff` route with [`refactorizes`](Self::refactorizes)
     /// and an `Append` route with [`append_updates`](Self::append_updates) to claim the knob moved.
     pub adaptive_ft_chain: Option<crate::adaptive::instance::FtChainRoute>,
+    /// **What the interior-point method did**, when it solved this model
+    /// ([`crate::ipm::solve`]); `None` for a simplex solve.
+    pub ipm: Option<crate::ipm::IpmReport>,
 }
 
 impl Solution {
@@ -1285,6 +1288,7 @@ impl Solution {
             adaptive_compound: None,
             adaptive_dualize: None,
             adaptive_ft_chain: None,
+            ipm: None,
         }
     }
 }

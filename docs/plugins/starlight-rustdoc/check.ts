@@ -48,11 +48,14 @@ function main(): void {
 	if (pages.length < 20) problems.push(`only ${pages.length} pages — the walk stopped early`);
 	if (entries.length < 100) problems.push(`only ${entries.length} items — re-exports are being dropped`);
 
+	// Several modules may hold an item of the same name (`lp::ipm::solve` and
+	// `lp::simplex::solve`), so look for it on the expected page.
 	for (const [name, slug] of EXPECTED) {
-		const found = entries.find(([, e]) => e.name === name);
-		if (!found) problems.push(`\`${name}\` is on no page`);
-		else if (found[0].slug !== slug) {
-			problems.push(`\`${name}\` is on ${found[0].slug}, expected ${slug}`);
+		const named = entries.filter(([, e]) => e.name === name);
+		if (named.length === 0) problems.push(`\`${name}\` is on no page`);
+		else if (!named.some(([p]) => p.slug === slug)) {
+			const on = named.map(([p]) => p.slug).join(", ");
+			problems.push(`\`${name}\` is on ${on}, expected ${slug}`);
 		}
 	}
 

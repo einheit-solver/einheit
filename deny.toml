@@ -41,6 +41,7 @@ version = 2
 ignore = [
   { id = "RUSTSEC-2026-0194", reason = "quick-xml quadratic start-tag parse; reachable only via lp-solvers' CPLEX solution reader, which this workspace never invokes" },
   { id = "RUSTSEC-2026-0195", reason = "quick-xml NsReader unbounded namespace allocation; same unreachable path, and cplex.rs uses plain Reader rather than NsReader" },
+  { id = "RUSTSEC-2026-0381", reason = "webpki-roots below 1.0.10 bundles a distrusted emSign root. The lock holds 1.0.10, the fix; the advisory still matches 0.26.11, a shim with no roots of its own that re-exports 1.x, pulled only by ureq 2 in the dev-only test-instance fetcher" },
 ]
 # RustSec security advisories. With version = 2, vulnerabilities fail by default.
 

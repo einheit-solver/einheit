@@ -714,6 +714,8 @@ pub(crate) fn run(
         presolve_flags,
         presolve_dump,
         dualize,
+        ipm,
+        ipm_opts,
         slipstream,
         markowitz_limit,
         eta_budget,
@@ -754,7 +756,14 @@ pub(crate) fn run(
     } = settings;
     let scale = opts.scale;
     let node_shape_select = opts.node_shape_select;
-    let adaptive_dualize = opts.adaptive_dualize;
+    // The interior-point method solves the model as presolve hands it over; the dual form is a
+    // simplex route, so neither the pin nor the instance-adaptive route applies to it.
+    let dualize = dualize && !ipm;
+    let adaptive_dualize = if ipm {
+        Some(false)
+    } else {
+        opts.adaptive_dualize
+    };
 
     // setup attribution (feature `iter-profile`): the parse's own wall, printed once —
     // beside the construct/first-factorize timers in einheit-lp. Compiles out of default release.
@@ -826,6 +835,9 @@ pub(crate) fn run(
     // The pricer-dispatched inner solve for one (already presolved, maybe scaled) model. Sizes its
     // own basis from the model it is handed (presolve choke-point contract).
     let inner_solve = |model: &Lp| -> Solution {
+        if ipm {
+            return einheit_lp::ipm::solve_model(model, &eff_opts, &ipm_opts);
+        }
         // the basis honors lp.simplex.factorization.markowitz_limit (exact bucketed default, cap opt-in; ADR 0002 (Pluggable strategies)).
         let basis = match markowitz_limit {
             Some(Some(n)) => SparseLu::with_search_limit(model.num_rows(), n),
@@ -1099,6 +1111,12 @@ pub(crate) fn run(
         (simplex::Driver::Dual, true) => "dual simplex on the LP dual",
         (simplex::Driver::Primal, true) => "primal simplex on the LP dual",
     };
+    let method = match &sol.ipm {
+        Some(r) if r.fell_back => "dual simplex (the interior-point method gave up)",
+        Some(_) if ipm_opts.crossover => "interior point with crossover",
+        Some(_) => "interior point",
+        None => method,
+    };
     let total = Duration::from_secs_f64(wall_secs);
     eff_opts.callbacks.solve_ended(&sol);
     reporter.solved(&sol, method, total.saturating_sub(presolve_time), total);
@@ -1213,6 +1231,34 @@ pub(crate) fn run(
             println!("stats.adaptive.ft_chain={}", route.class_id());
         }
         println!("stats.wall_secs={wall_secs:.6}");
+        if let Some(r) = &sol.ipm {
+            println!("stats.ipm.iters={}", r.iters);
+            println!("stats.ipm.correctors={}", r.correctors);
+            println!("stats.ipm.converged={}", u8::from(r.converged));
+            println!("stats.ipm.fell_back={}", u8::from(r.fell_back));
+            println!("stats.ipm.crossover_iters={}", r.crossover_iters);
+            println!(
+                "stats.ipm.crossover_superbasics={}",
+                r.crossover_superbasics
+            );
+            println!("stats.ipm.crossover_pushes={}", r.crossover_pushes);
+            println!(
+                "stats.ipm.crossover_dual_pushes={}",
+                r.crossover_dual_pushes
+            );
+            println!("stats.ipm.system={}", r.system);
+            println!("stats.ipm.normal_rows={}", r.normal_rows);
+            println!("stats.ipm.normal_nnz={}", r.normal_nnz);
+            println!("stats.ipm.factor_nnz={}", r.factor_nnz);
+            println!("stats.ipm.factor_flops={:.3e}", r.factor_flops);
+            println!("stats.ipm.dense_columns={}", r.dense_columns);
+            println!("stats.ipm.analyze_secs={:.6}", r.analyze_secs);
+            println!("stats.ipm.iterate_secs={:.6}", r.iterate_secs);
+            println!("stats.ipm.crossover_secs={:.6}", r.crossover_secs);
+            println!("stats.ipm.primal_infeas={:.3e}", r.primal_infeas);
+            println!("stats.ipm.dual_infeas={:.3e}", r.dual_infeas);
+            println!("stats.ipm.gap={:.3e}", r.gap);
+        }
         println!("stats.refactorizes={}", sol.refactorizes);
         println!("stats.residual_refactorizes={}", sol.residual_refactorizes);
         println!("stats.drift_refactorizes={}", sol.drift_refactorizes);

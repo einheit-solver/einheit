@@ -74,6 +74,14 @@ const MIP_TABLES: [&str; 1] = ["mip"];
 /// the slot `lp`. No plugin may be named `simplex`, so no plugin item's settings sit here.
 pub(crate) const BUILTIN_PREFIX: &str = "lp.simplex.";
 
+/// The built-in interior-point method's settings sit under this prefix, beside the simplex's.
+pub(crate) const BUILTIN_IPM_PREFIX: &str = "lp.ipm.";
+
+/// Whether `key` is a built-in solver setting rather than a plugin item's.
+pub(crate) fn is_builtin_key(key: &str) -> bool {
+    key.starts_with(BUILTIN_PREFIX) || key.starts_with(BUILTIN_IPM_PREFIX)
+}
+
 /// The slots whose plugin items take settings under them, `<slot>.<plugin>.<item>.<key>`.
 pub(crate) const ITEM_SLOTS: [&str; 3] = ["lp", "observers", "controllers"];
 
@@ -178,8 +186,8 @@ fn apply_plugin_key(s: &mut Settings, key: &str, value: Value) -> Option<Result<
             });
         }));
     }
-    // The built-in simplex's settings, known or not, are the option table's to judge.
-    if key.starts_with(BUILTIN_PREFIX) {
+    // The built-in solver's settings, known or not, are the option table's to judge.
+    if is_builtin_key(key) {
         return None;
     }
     // `<slot>.<plugin>.<item>.<key>`: a plugin item's setting. Plugin, item and setting names
@@ -435,7 +443,7 @@ fn apply_table(
                     && values
                         .get(*k)
                         .is_some_and(|v| matches!(v, Value::Text(t) if t.contains('.'))))
-                || !k.starts_with(BUILTIN_PREFIX)
+                || !is_builtin_key(k)
         })
         .filter(|k| {
             k.starts_with("plugins.")

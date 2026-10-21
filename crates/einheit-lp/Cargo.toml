@@ -122,6 +122,9 @@ solve-fma-count = []
 # default release build is byte-for-byte clean (the field, the guard override, and every scan compile
 # out entirely, like `ftran-profile`).
 wide-bump-probe = []
+# Measurement-only: one line per interior-point iteration on stderr (objectives, residuals, μ,
+# σ, step lengths, replaced pivots). Compiles out of a default release build.
+ipm-trace = []
 
 [dependencies]
 # The model the simplex solves: `Lp`, its `Sense` and `VarType`. Its parsers and builder live there

@@ -37,6 +37,37 @@ pub struct WarmStart<'a> {
     pub bound_changes: &'a [(usize, f64, f64)],
 }
 
+/// Solve `lp` by the **primal** simplex from the basis statement `warm.basis` (`warm`'s node
+/// bounds applied first).
+///
+/// The counterpart of [`reoptimize`] for a starting basis that is primal feasible or nearly so but
+/// not dual feasible — the basis a crossover hands over after pushing an interior solution to a
+/// vertex. Primal phase 1 removes whatever bound violations remain, then primal phase 2 drives
+/// out the dual infeasibilities from there; the dual entry would instead shift costs to reach
+/// dual feasibility and lose the primal feasibility the starting basis already has.
+///
+/// Runs the shipped primal composition on the model as given (no presolve, no scaling). A
+/// statement that factorizes singular is abandoned to the all-logical start, as in
+/// [`reoptimize`].
+#[must_use]
+pub fn reoptimize_primal(lp: &Lp, warm: &WarmStart, opts: &Options) -> Solution {
+    let opts = Options {
+        driver: Driver::Primal,
+        start_crash: false,
+        ..opts.clone()
+    };
+    Solver::build(
+        lp,
+        &opts,
+        SolverSeed::Fresh(Box::new(fresh_lu(lp, &opts))),
+        Box::new(Devex::new()),
+        Box::new(Standard),
+        Box::new(Serial),
+        DualCaps::resolve(&opts),
+    )
+    .warm_run_primal(warm)
+}
+
 /// The route's race (`ReoptDualForm::Auto`): the shipped arm's pivots in the first round. The
 /// work they take ([`Solution::work`]) is the first round's target, which every later round
 /// doubles. A granularity — the outcome is all but independent of it — not a fitted value.
@@ -600,6 +631,83 @@ fn warm_dispatch(
         DualCaps::resolve(opts),
     )
     .warm_run_persist(warm, entry)
+}
+
+impl Solver<'_> {
+    /// Drive [`reoptimize_primal`]: restore `warm`'s bounds and statuses, factorize the restored
+    /// basis (abandoning a singular one to the all-logical start), park the nonbasics on their
+    /// restored sides, and run primal phase 1 and phase 2.
+    fn warm_run_primal(mut self, warm: &WarmStart) -> Solution {
+        assert_eq!(
+            warm.basis.len(),
+            self.core.ntot,
+            "warm basis statement must cover every variable (n + m = {})",
+            self.core.ntot
+        );
+        for &(j, lo, hi) in warm.bound_changes {
+            assert!(j < self.core.n, "bound change on column {j} out of range");
+            self.core.lo[j] = lo;
+            self.core.hi[j] = hi;
+        }
+        if self.core.m == 0 {
+            return self.solve_no_rows();
+        }
+        self.core.basis.clear();
+        for (k, &st) in warm.basis.iter().enumerate() {
+            self.core.status[k] = match st {
+                BasisStatus::Basic => {
+                    self.core.basis.push(k);
+                    VarStatus::Basic
+                }
+                BasisStatus::NonbasicLower => VarStatus::Nonbasic(NonbasicAt::Lower),
+                BasisStatus::NonbasicUpper => VarStatus::Nonbasic(NonbasicAt::Upper),
+                BasisStatus::NonbasicFree => VarStatus::Nonbasic(NonbasicAt::Zero),
+            };
+        }
+        assert_eq!(
+            self.core.basis.len(),
+            self.core.m,
+            "a warm basis must have exactly m = {} basic variables",
+            self.core.m
+        );
+        self.core.startup_no_repair = true;
+        self.refactorize_basis();
+        self.core.startup_no_repair = false;
+        if self.core.singular_basis {
+            self.core.singular_basis = false;
+            self.core.warm_restart_abandoned = true;
+            self.abandon_to_all_logical();
+        }
+        for k in 0..self.core.ntot {
+            let VarStatus::Nonbasic(at) = self.core.status[k] else {
+                continue;
+            };
+            let (lo, hi) = (self.core.lo[k], self.core.hi[k]);
+            let (at, xk) = match at {
+                NonbasicAt::Lower if lo.is_finite() => (NonbasicAt::Lower, lo),
+                NonbasicAt::Upper if hi.is_finite() => (NonbasicAt::Upper, hi),
+                _ if lo.is_finite() => (NonbasicAt::Lower, lo),
+                _ if hi.is_finite() => (NonbasicAt::Upper, hi),
+                _ => (NonbasicAt::Zero, 0.0),
+            };
+            self.core.status[k] = VarStatus::Nonbasic(at);
+            self.core.x[k] = xk;
+        }
+        self.core.recompute_basic_values();
+        if self.hit_resource_limit() {
+            return self.finish(Status::IterationLimit);
+        }
+        let snap = self.phase_snap();
+        let early = self.phase1();
+        self.core.phases.phase1 = self.phase_delta(snap);
+        if let Some(status) = early {
+            return self.finish(status);
+        }
+        let snap = self.phase_snap();
+        let status = self.phase2();
+        self.core.phases.primal2 = self.phase_delta(snap);
+        self.finish(status)
+    }
 }
 
 impl<'a> Solver<'a> {
