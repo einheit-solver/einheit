@@ -257,7 +257,7 @@ pub(crate) const INSTANCES: &[InstanceSpec] = &[
         url: "https://miplib.zib.de/WebData/instances/neos-1122047.mps.gz",
         sha256: "c11a94d419ca24d5ae42c43c01d6a950211faa90cb1582996a3b4db6ecc5a1d8",
         transform: Transform::Gunzip,
-        used_by: "race_by_work_gate.rs (the_losing_form_spends_no_more_than_the_winner_on_a_tall_root)",
+        used_by: "race_by_work_gate.rs (the_losing_form_spends_no_more_than_the_winner_on_a_tall_root), dual_form_rebuild_gate.rs",
     },
     InstanceSpec {
         name: "csched007",

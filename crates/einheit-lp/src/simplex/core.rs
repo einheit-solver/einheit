@@ -1221,20 +1221,39 @@ impl SimplexCore<'_> {
         }
     }
 
-    /// The FTRAN residual `‖B·col − a_q‖∞` for the entering column `q` and its FTRAN image `col`.
-    /// Zero in exact arithmetic; it grows as the product-form eta chain accumulates round-off, so it
-    /// is the drift signal for a refactorize (lp-numerics, numerical-stability).
+    /// How far the entering column `q`'s FTRAN image `col` misses `a_q` **beyond the rounding the
+    /// residual's own arithmetic can carry**: over the rows, `max_i (|(B·col − a_q)_i| − γ_k·S_i)`,
+    /// floored at zero, where `S_i = |a_qi| + Σ_j |b_ij·col_j|` is the size of row `i`'s terms and
+    /// `γ_k = k·u / (1 − k·u)` the standard bound on the rounding of a `k`-term sum of products
+    /// (Higham, *Accuracy and Stability of Numerical Algorithms*, §3.1), `k` the column's nonzeros
+    /// plus one and `u` the unit roundoff. Zero in exact arithmetic; it grows as the product-form
+    /// eta chain accumulates round-off, so it is the drift signal for a refactorize (lp-numerics,
+    /// numerical-stability).
     ///
-    /// `B·col = Σ_i col[i]·(column of the variable basic in row i)`; subtract `a_q` and take the max
-    /// magnitude. Sparse in both the basis columns and `a_q`.
-    pub(super) fn ftran_residual(&self, q: usize, col: &[f64]) -> f64 {
-        // Accumulate B·col over the basic columns.
-        let mut bx = vec![0.0; self.m];
+    /// The floor is what the computed residual can read when nothing has drifted at all: on a row
+    /// whose terms reach `1e12` it is `~1e-4`, so an absolute bar there reads rounding as drift —
+    /// and a rebuild cannot lower it, because the fresh factors leave the same rounding. On terms of
+    /// order one the floor is `~1e-15` and the reading is the absolute one. Dividing by the terms
+    /// instead is not the same thing: it also scales away a real miss on a column whose terms are
+    /// tens, where drift that cancels into a residual of `1e-6` would go unrebuilt.
+    ///
+    /// `B·col = Σ_i col[i]·(column of the variable basic in row i)`; subtract `a_q`. Sparse in both
+    /// the basis columns and `a_q`; the two accumulators are the FTRAN scratch, free between solves.
+    pub(super) fn ftran_residual(&mut self, q: usize, col: &[f64]) -> f64 {
+        let bx = &mut self.rhs_buf;
+        let size = &mut self.out_buf;
+        bx.iter_mut().for_each(|v| *v = 0.0);
+        size.iter_mut().for_each(|v| *v = 0.0);
+        // Accumulate B·col over the basic columns, and the size of each row's terms beside it.
+        let mut terms = 1usize;
         for (i, &ci) in col.iter().enumerate() {
             if ci != 0.0 {
+                terms += 1;
                 let (rows, vals) = self.col_csc.col(self.basis[i]);
                 for (&row, &val) in rows.iter().zip(vals) {
-                    bx[row as usize] += val * ci;
+                    let t = val * ci;
+                    bx[row as usize] += t;
+                    size[row as usize] += t.abs();
                 }
             }
         }
@@ -1242,8 +1261,14 @@ impl SimplexCore<'_> {
         let (rows, vals) = self.col_csc.col(q);
         for (&row, &val) in rows.iter().zip(vals) {
             bx[row as usize] -= val;
+            size[row as usize] += val.abs();
         }
-        bx.iter().fold(0.0_f64, |acc, &v| acc.max(v.abs()))
+        // γ_k: no row sums more than `terms` products, so it bounds every row's rounding.
+        let ku = terms as f64 * (f64::EPSILON / 2.0);
+        let gamma = ku / (1.0 - ku);
+        bx.iter()
+            .zip(size.iter())
+            .fold(0.0_f64, |acc, (&r, &t)| acc.max(r.abs() - gamma * t))
     }
 
     /// The row duals at the current basis in the model's own objective sense: `Bᵀy = c_B` on the

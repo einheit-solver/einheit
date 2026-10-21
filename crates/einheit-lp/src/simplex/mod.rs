@@ -43,11 +43,16 @@ use einheit_model::{Lp, Sense};
 
 /// FTRAN-residual tolerance that triggers an early refactorize (lp-numerics: "refactorize when
 /// `‖Bx − a‖` grows past a tolerance"). When the entering column's recovered residual
-/// `‖B·(B⁻¹a_q) − a_q‖∞` exceeds this, the product-form eta chain has drifted enough to risk
-/// misleading the ratio-test (a long chain can otherwise drift into a *false* unbounded
+/// `B·(B⁻¹a_q) − a_q`, row by row past the rounding its own arithmetic can carry
+/// ([`SimplexCore::ftran_residual`]), exceeds this, the product-form eta chain has drifted enough
+/// to risk misleading the ratio-test (a long chain can otherwise drift into a *false* unbounded
 /// declaration on ill-conditioned bases), so we rebuild the factorization. This is the
 /// conditioning-adaptive replacement for a fixed eta-count cap: well-conditioned instances run a
 /// long, cheap chain; ill-conditioned ones refactorize early. `1e-7` matches the feasibility scale.
+/// The rounding floor matters only where a row's terms are large: a column whose products reach
+/// `1e10` carries rounding past an absolute `1e-7` that no rebuild removes — on the dual form of
+/// a tall node LP that read was a rebuild every four pivots, nearly all of them leaving the
+/// residual where it was.
 const REFACTOR_RESIDUAL_TOL: f64 = 1e-7;
 
 /// How often (in pivots) to measure the FTRAN residual. **Every pivot** — on ill-conditioned bases
@@ -3141,5 +3146,188 @@ mod recompute_perturbation_tests {
             "the decline stands until the duals say otherwise"
         );
         assert!(s.dual.perturb.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod ftran_residual_scale_tests {
+    //! **The drift check reads the FTRAN residual past its rounding floor.** An exact solve leaves
+    //! row `i` of `B·col − a_q` a residual of the order of machine epsilon times that row's terms;
+    //! read absolutely against `1e-7`, a row whose products reach `1e12` passes the bar on rounding
+    //! alone, and the rebuild it triggers leaves the same rounding behind. Read past `γ_k` times the
+    //! row's terms, the same exact solve reads nothing, while a column that has really drifted still
+    //! passes the bar — on large terms, and on terms of order ten, where dividing the residual by
+    //! its terms would have scaled a real miss below the bar.
+
+    use super::*;
+    use crate::dual_phase1::CostShiftPhase1;
+    use crate::dual_ratio_test::DualTextbookRatio;
+
+    /// `M` rows and `M + 1` structurals, dense, with coefficients in `[0.5, 5)` drawn from a fixed
+    /// seed and row `i` multiplied by `10^(i mod 13)`: the first `M` structurals are the basis, the
+    /// last enters. Rows of order `1e12` round their products at about `1e-4`.
+    const M: usize = 20;
+
+    fn large_row_lp() -> Lp {
+        let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let n = M + 1;
+        let (mut col_ptr, mut row_idx, mut val) = (vec![0], Vec::new(), Vec::new());
+        for _ in 0..n {
+            for i in 0..M {
+                row_idx.push(i);
+                val.push((0.5 + 4.5 * next()) * 10f64.powi((i % 13) as i32));
+            }
+            col_ptr.push(row_idx.len());
+        }
+        Lp {
+            name: "ftran-residual-scale".into(),
+            sense: Sense::Minimize,
+            obj: vec![1.0; n],
+            obj_offset: 0.0,
+            col_ptr,
+            row_idx,
+            val,
+            col_lower: vec![0.0; n],
+            col_upper: vec![f64::INFINITY; n],
+            row_lower: vec![f64::NEG_INFINITY; M],
+            row_upper: vec![1.0; M],
+            col_type: Vec::new(),
+            col_names: (0..n).map(|j| format!("x{j}")).collect(),
+            row_names: (0..M).map(|i| format!("r{i}")).collect(),
+        }
+    }
+
+    /// A solver on `large_row_lp` with the first `M` structurals basic and factorized.
+    fn structural_basis(lp: &Lp) -> Solver<'_> {
+        let opts = Box::leak(Box::new(Options {
+            driver: Driver::Primal,
+            presolve: PresolveMode::Off,
+            scale: false,
+            ..Options::default()
+        }));
+        let mut s = Solver::new(
+            lp,
+            opts,
+            Box::new(SparseLu::new(lp.num_rows())),
+            Box::new(Devex::new()),
+            Box::new(Standard),
+            Box::new(Serial),
+            DualCaps::of::<DualTextbookRatio, CostShiftPhase1>(NativePricer::Dantzig).into(),
+        );
+        s.core.basis = (0..M).collect();
+        for k in 0..s.core.ntot {
+            s.core.status[k] = if k < M {
+                VarStatus::Basic
+            } else {
+                VarStatus::Nonbasic(NonbasicAt::Lower)
+            };
+        }
+        s.refactorize_basis();
+        assert!(
+            !s.core.singular_basis,
+            "the first M structurals form a basis"
+        );
+        s
+    }
+
+    /// `max_i |(B·col − a_q)_i|` — the residual the check read before.
+    fn absolute_residual(s: &Solver<'_>, q: usize, col: &[f64]) -> f64 {
+        let mut bx = vec![0.0; s.core.m];
+        for (i, &ci) in col.iter().enumerate() {
+            let (rows, vals) = s.core.col_csc.col(s.core.basis[i]);
+            for (&row, &val) in rows.iter().zip(vals) {
+                bx[row as usize] += val * ci;
+            }
+        }
+        let (rows, vals) = s.core.col_csc.col(q);
+        for (&row, &val) in rows.iter().zip(vals) {
+            bx[row as usize] -= val;
+        }
+        bx.iter().fold(0.0_f64, |a, &v| a.max(v.abs()))
+    }
+
+    #[test]
+    fn an_exact_solve_on_large_terms_reads_below_the_bar() {
+        let lp = large_row_lp();
+        let mut s = structural_basis(&lp);
+        let col = s.core.ftran_col(M);
+        // non-vacuity: the absolute residual of this exact solve is past the bar, so a check that
+        // read it absolutely would rebuild here.
+        let absolute = absolute_residual(&s, M, &col);
+        assert!(
+            absolute > REFACTOR_RESIDUAL_TOL,
+            "the fixture's exact solve must round past 1e-7 absolutely (read {absolute:e}); the \
+             terms are not large enough to show the case"
+        );
+        let past_floor = s.core.ftran_residual(M, &col);
+        assert!(
+            past_floor <= 1e-14,
+            "an exact solve reads {past_floor:e} past its rounding floor — rounding, not drift"
+        );
+    }
+
+    #[test]
+    fn a_drifted_column_still_reads_past_the_bar() {
+        let lp = large_row_lp();
+        let mut s = structural_basis(&lp);
+        let mut col = s.core.ftran_col(M);
+        // a relative error of 1e-5 in one entry: drift a stale eta chain can carry.
+        col[1] *= 1.0 + 1e-5;
+        let past_floor = s.core.ftran_residual(M, &col);
+        assert!(
+            past_floor > REFACTOR_RESIDUAL_TOL,
+            "a column off by 1e-5 relative reads {past_floor:e} — the check would miss real drift"
+        );
+    }
+
+    /// The same fixture without the row scaling: every coefficient in `[0.5, 5)`.
+    fn unit_row_lp() -> Lp {
+        let mut lp = large_row_lp();
+        for (k, v) in lp.val.iter_mut().enumerate() {
+            *v /= 10f64.powi((lp.row_idx[k] % 13) as i32);
+        }
+        lp
+    }
+
+    #[test]
+    fn a_small_miss_on_terms_of_order_ten_reads_past_the_bar() {
+        let lp = unit_row_lp();
+        let mut s = structural_basis(&lp);
+        let mut col = s.core.ftran_col(M);
+        // an absolute error of 5e-7 in one entry: about the size of the miss a drifted chain left on a
+        // dense 0/1 node LP, where the carry's absolute read rebuilt and a read divided by the
+        // row's terms did not.
+        col[1] += 5e-7;
+        let absolute = absolute_residual(&s, M, &col);
+        // non-vacuity: divided by `1 +` its terms, this miss reads under the bar — the case the
+        // floor exists to keep.
+        let mut divided = 0.0_f64;
+        for i in 0..M {
+            let mut r = -lp.val[M * M + i];
+            let mut t = lp.val[M * M + i].abs();
+            for (j, &cj) in col.iter().enumerate() {
+                let p = lp.val[j * M + i] * cj;
+                r += p;
+                t += p.abs();
+            }
+            divided = divided.max(r.abs() / (1.0 + t));
+        }
+        assert!(
+            absolute > REFACTOR_RESIDUAL_TOL && divided <= REFACTOR_RESIDUAL_TOL,
+            "the fixture must miss by more than 1e-7 absolutely (read {absolute:e}) and by less \
+             relative to its terms (read {divided:e})"
+        );
+        let past_floor = s.core.ftran_residual(M, &col);
+        assert!(
+            past_floor > REFACTOR_RESIDUAL_TOL,
+            "a miss of {absolute:e} on terms of order ten reads {past_floor:e} past the floor — \
+             the check would leave a drifted column unrebuilt"
+        );
     }
 }

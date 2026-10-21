@@ -345,6 +345,9 @@
 //!   dive.node.1.iters=17
 //!   dive.node.1.degenerate_dual_pivots=4   feature `stats`: the CHILD's own zero-dual-step pivots
 //!   dive.node.1.refactorizes=1
+//!   dive.node.1.residual_refactorizes=0   feature `stats`: the child's rebuilds by trigger —
+//!   dive.node.1.eta_budget_refactorizes=0   `refactorizes` is one startup plus these three,
+//!   dive.node.1.other_refactorizes=0        and a singular repair overlays any of them
 //!   dive.node.1.wall_secs=0.000412     the re-solve alone, on the solver's own clock
 //!   dive.resolves=10                   nodes actually re-solved
 //!   dive.resolve_iters=131             sums over the re-solves — the root is NOT pooled in
@@ -2017,6 +2020,32 @@ fn run_dive(
                 iters += wasted;
             }
             println!("dive.node.{id}.refactorizes={}", sol.refactorizes);
+            #[cfg(feature = "stats")]
+            {
+                // The child's rebuilds by trigger — `refactorizes` is one startup plus the
+                // residual, eta-budget and other triggers; a singular repair overlays any of them.
+                println!(
+                    "dive.node.{id}.residual_refactorizes={}",
+                    sol.residual_refactorizes
+                );
+                println!(
+                    "dive.node.{id}.eta_budget_refactorizes={}",
+                    sol.eta_budget_refactorizes
+                );
+                println!(
+                    "dive.node.{id}.other_refactorizes={}",
+                    sol.other_refactorizes
+                );
+                println!("dive.node.{id}.singular_repairs={}", sol.singular_repairs);
+                println!(
+                    "dive.node.{id}.drift_refactorizes={}",
+                    sol.drift_refactorizes
+                );
+                println!(
+                    "dive.node.{id}.pivot_threshold_escalations={}",
+                    sol.pivot_threshold_escalations
+                );
+            }
             println!("dive.node.{id}.wall_secs={secs:.6}");
             resolves += 1;
             iters += sol.iters;
