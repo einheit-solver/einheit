@@ -713,7 +713,7 @@ fn the_dyadic_gmi_derivation_is_the_rational_one() {
         let rational =
             BaseRow::from_combination(&lp, &rows, &lambda, &x, &s_star, &row_integral, 1e-9)
                 .and_then(|b| {
-                    b.mir_cut_with_rows(&lp, Some(&rows), &params, params.gmi_band(), 1.0)
+                    b.mir_cut_with_rows_rational(&lp, Some(&rows), &params, params.gmi_band(), 1.0)
                 });
         assert_eq!(dyadic, rational, "case {case}: λ {lambda:?}");
         if dyadic.is_some() {
@@ -727,6 +727,97 @@ fn the_dyadic_gmi_derivation_is_the_rational_one() {
         agreed_none >= 20,
         "only {agreed_none} combinations produced none"
     );
+}
+
+/// Arm 6c: the c-MIR derivation on shifted integers returns exactly what the rational reference
+/// returns — the same cut bit for bit, or no cut from both — for row combinations (with logicals)
+/// and single rows, at divisors that are integers, fractions, coefficients of the row and their
+/// halvings, inside the band and past its upper limit.
+#[test]
+fn the_dyadic_cmir_derivation_is_the_rational_one() {
+    let mut rng = Lcg(0xc31a_2999);
+    let params = MirParams::default();
+    let mut past = params.cmir_band();
+    past.hi = 0.6; // more f0 past the upper limit, where only the rounding cut is derived
+    let (mut cuts, mut agreed_none, mut with_logicals) = (0u32, 0u32, 0u32);
+    for case in 0..600 {
+        let lp = random_mip(&mut rng, 2 + (case % 4), case % 3 % 2);
+        let (n, m) = (lp.num_cols(), lp.num_rows());
+        if m == 0 {
+            continue;
+        }
+        let rows = RowView::new(&lp);
+        let row_integral = integral_rows(&lp, &rows);
+        let x: Vec<f64> = (0..n)
+            .map(|j| {
+                let (lo, hi) = (lp.col_lower[j], lp.col_upper[j]);
+                (lo + (hi - lo) * rng.int(0, 16) as f64 / 16.0 + 0.03).min(hi)
+            })
+            .collect();
+        let s_star: Vec<f64> = (0..m)
+            .map(|i| {
+                let (cols, vals) = rows.row(i);
+                cols.iter().zip(vals).map(|(&j, &a)| a * x[j]).sum()
+            })
+            .collect();
+        let mut lambda: Vec<(usize, f64)> = Vec::new();
+        for i in 0..m {
+            if rng.int(0, 3) == 0 {
+                continue;
+            }
+            let v = match rng.int(0, 3) {
+                0 => rng.int(-9, 9) as f64 / 3.0,
+                1 => rng.int(-99, 99) as f64 / 10.0,
+                2 => 1.0,
+                _ => 1.0 / (1.0 + rng.int(1, 7) as f64),
+            };
+            lambda.push((i, v));
+        }
+        let Some(base) =
+            BaseRow::from_combination(&lp, &rows, &lambda, &x, &s_star, &row_integral, 1e-9)
+        else {
+            continue;
+        };
+        // A single row too, through the original-row constructor.
+        let (cols, vals) = rows.row(case % m);
+        let single = lp.row_upper[case % m]
+            .is_finite()
+            .then(|| BaseRow::from_le_row(&lp, cols, vals, lp.row_upper[case % m], &x))
+            .flatten();
+        let deltas = [
+            1.0,
+            2.0,
+            0.5,
+            3.0,
+            1.0 / 3.0,
+            0.75,
+            rng.int(1, 9) as f64 / 4.0,
+            (rng.int(1, 99) as f64) * 0.1,
+            3950.0,
+        ];
+        for delta in deltas {
+            for band in [params.cmir_band(), past] {
+                for (b, r) in [(Some(&base), Some(&rows)), (single.as_ref(), None)] {
+                    let Some(b) = b else { continue };
+                    let dyadic = b.mir_cut_with_rows(&lp, r, &params, band, delta);
+                    let rational = b.mir_cut_with_rows_rational(&lp, r, &params, band, delta);
+                    assert_eq!(dyadic, rational, "case {case}: δ {delta}, λ {lambda:?}");
+                    if dyadic.is_some() {
+                        cuts += 1;
+                        with_logicals += u32::from(r.is_some());
+                    } else {
+                        agreed_none += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(cuts >= 300, "only {cuts} derivations produced a cut");
+    assert!(
+        with_logicals >= 100,
+        "only {with_logicals} from a combination"
+    );
+    assert!(agreed_none >= 100, "only {agreed_none} produced none");
 }
 
 /// Arm 6b: the loop's pool is the same, cut for cut and bit for bit, under either derivation.

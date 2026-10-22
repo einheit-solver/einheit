@@ -18,7 +18,7 @@
 //! leaves it the same inequality. [`gmi_cut`] derives that scaled cut on shifted integers
 //! (`Dyadic`) and divides by `1 − f0` only in the correctly rounded conversion of each
 //! coefficient to `f64`, so it returns the cut the rational derivation
-//! ([`BaseRow::from_combination`] + [`BaseRow::mir_cut_with_rows`]) returns, bit for bit, without
+//! ([`BaseRow::from_combination`] + [`BaseRow::mir_cut_with_rows_rational`]) returns, bit for bit, without
 //! a gcd anywhere. The rational derivation stays as its reference ([`Derivation::Rational`]).
 //!
 //! Each round tries the most fractional basic integer columns, screens every tableau row in
@@ -28,7 +28,9 @@
 use super::RowView;
 use super::dyadic::Dyadic;
 use super::manager::{ManagerParams, Screened};
-use super::mir::{BaseRow, Complement, Cut, Estimator, MirParams, ScreenTerm, choose_complement};
+use super::mir::{
+    BaseRow, Complement, Cut, Estimator, MirParams, ScreenTerm, choose_complement, round_outward,
+};
 use einheit_lp::basis::BasisColumns;
 use einheit_lp::solution::BasisStatus;
 use einheit_lp::{Basis, Lp, SparseLu};
@@ -333,7 +335,7 @@ pub fn separate_gmi(
         Derivation::Rational => {
             BaseRow::from_combination(lp, rows, &lambda, x_star, &s_star, &row_integral, TINY)
                 .and_then(|base| {
-                    base.mir_cut_with_rows(lp, Some(rows), params, params.gmi_band(), 1.0)
+                    base.mir_cut_with_rows_rational(lp, Some(rows), params, params.gmi_band(), 1.0)
                 })
         }
     })
@@ -351,7 +353,7 @@ struct DyadicTerm {
 
 /// The GMI cut of the row combination `Σ_i λ_i·(A_i·x − s_i) = 0` at divisor 1, derived exactly on
 /// dyadic integers and rounded outward — the same steps, the same rejection rules and the same
-/// `f64` result as [`BaseRow::from_combination`] followed by [`BaseRow::mir_cut_with_rows`] (see
+/// `f64` result as [`BaseRow::from_combination`] followed by [`BaseRow::mir_cut_with_rows_rational`] (see
 /// the module docs), with the cut carried multiplied by `1 − f0` until each coefficient's final
 /// correctly rounded division. `None` exactly when the rational derivation yields no cut.
 #[must_use]
@@ -528,85 +530,8 @@ pub fn gmi_cut(
         return None;
     }
 
-    // 6. Outward rounding: each coefficient c = c_d / D to the nearest f64 — directed where the
-    //    box is open on the unsafe side — and the right-hand side absorbing the exact error.
-    let mut cols = Vec::with_capacity(exact.len());
-    let mut coefs = Vec::with_capacity(exact.len());
-    let mut margin_d = Dyadic::zero(); // D · max over the box of Σ (c_f64 − c)·x_j
-    for (col, c_d) in &exact {
-        let (lo, hi) = (lp.col_lower[*col], lp.col_upper[*col]);
-        let mut c_f64 = c_d.div_to_f64(&d);
-        if !c_f64.is_finite() {
-            return None;
-        }
-        let scaled_f64 = |v: f64| Dyadic::from_f64(v).mul(&d);
-        if !hi.is_finite() {
-            let mut steps = 0;
-            while scaled_f64(c_f64).compare(c_d) == Ordering::Greater {
-                c_f64 = c_f64.next_down();
-                steps += 1;
-                if steps > 4 {
-                    return None;
-                }
-            }
-        } else if !lo.is_finite() {
-            let mut steps = 0;
-            while scaled_f64(c_f64).compare(c_d) == Ordering::Less {
-                c_f64 = c_f64.next_up();
-                steps += 1;
-                if steps > 4 {
-                    return None;
-                }
-            }
-        }
-        let err_d = scaled_f64(c_f64).minus(c_d);
-        if err_d.is_positive() {
-            if !hi.is_finite() {
-                return None;
-            }
-            margin_d.add(&err_d.mul_f64(hi));
-        } else if err_d.is_negative() {
-            if !lo.is_finite() {
-                return None;
-            }
-            margin_d.add(&err_d.mul_f64(lo));
-        }
-        if c_f64 != 0.0 {
-            cols.push(*col);
-            coefs.push(c_f64);
-        } else if !c_d.is_zero() {
-            return None; // a nonzero exact coefficient rounded to zero: refuse, don't drop
-        }
-    }
-    rhs_d.add(&margin_d);
-    let mut rhs = rhs_d.div_to_f64(&d);
-    if !rhs.is_finite() {
-        return None;
-    }
-    let mut steps = 0;
-    while Dyadic::from_f64(rhs).mul(&d).compare(&rhs_d) == Ordering::Less {
-        rhs = rhs.next_up();
-        steps += 1;
-        if steps > 8 {
-            return None;
-        }
-    }
-
-    // 7. Rejection rules — refuse, never repair.
-    let mut max_a = 0.0f64;
-    let mut min_a = f64::INFINITY;
-    for &c in &coefs {
-        let a = c.abs();
-        if a < params.min_coef {
-            return None;
-        }
-        max_a = max_a.max(a);
-        min_a = min_a.min(a);
-    }
-    if max_a == 0.0 || max_a / min_a > params.max_dynamism || rhs.abs() > params.max_rhs {
-        return None;
-    }
-    Some(Cut { cols, coefs, rhs })
+    // 6. Outward rounding, and 7. the rejection rules.
+    round_outward(lp, params, &exact, rhs_d, &d)
 }
 
 #[cfg(test)]

@@ -12,8 +12,11 @@
 //! A floating-point Gomory/MIR derivation is the classic way a solver silently cuts off the true
 //! optimum — the very first exact-oracle battery caught a `1/(1−f0)` coefficient whose f64
 //! rounding made the cut rationally invalid at a tight feasible point. So this module derives the
-//! cut **exactly**: every f64 in the model is a dyadic rational, the whole derivation runs in
-//! `BigRational` (root-only work — never on the per-node hot path), and the final cut is rounded
+//! cut **exactly**: every f64 in the model is a dyadic rational, the base row is held in dyadic
+//! rationals (sums and products of f64s stay dyadic) and the MIR function runs on shifted integers
+//! (the cut multiplied by
+//! `δ·(1 − f0)`, which keeps every quantity dyadic; root-only work, never on the per-node hot
+//! path), and the final cut is rounded
 //! **outward** into f64 (the numerically-safe-cuts construction, Cook–Dash–Fukasawa–Goycoolea):
 //! coefficients round to nearest — with *directed* rounding where a variable's box is open on the
 //! unsafe side — and the RHS absorbs the exact worst-case rounding error over the box, rounded
@@ -59,6 +62,7 @@ use super::dyadic::Dyadic;
 use einheit_lp::Lp;
 use num_rational::BigRational;
 use num_traits::{Signed, ToPrimitive, Zero};
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
 /// Generation-side rejection thresholds (scoping §3). All carry-defaulted; tunable when the
@@ -575,7 +579,7 @@ struct Term {
     /// `n + i` (a row combination's base row carries logicals; a single row's never does).
     col: usize,
     /// Coefficient of the nonnegative variable in the complemented row — exact.
-    coef: BigRational,
+    coef: Dyadic,
     complement: Complement,
     /// Whether integrality may be EXPLOITED for this term. An integer variable whose chosen
     /// bound is non-integral is treated as continuous — exploiting less integrality than exists
@@ -588,7 +592,7 @@ struct Term {
 #[derive(Debug, Clone)]
 pub struct BaseRow {
     terms: Vec<Term>,
-    rhs: BigRational,
+    rhs: Dyadic,
 }
 
 impl BaseRow {
@@ -607,7 +611,7 @@ impl BaseRow {
     ) -> Option<Self> {
         debug_assert_eq!(cols.len(), coefs.len());
         let mut terms = Vec::with_capacity(cols.len());
-        let mut b = rat(rhs);
+        let mut b = Dyadic::from_f64(rhs);
         for (&j, &a) in cols.iter().zip(coefs) {
             if a == 0.0 {
                 continue;
@@ -615,15 +619,15 @@ impl BaseRow {
             let (lo, hi) = (lp.col_lower[j], lp.col_upper[j]);
             // a free variable rejects the row (no big-M synthesis in v1)
             let complement = choose_complement(lo, hi, x_star[j])?;
-            let a_r = rat(a);
+            let a_d = Dyadic::from_f64(a);
             let (coef, bound) = match complement {
                 Complement::AtLower(l) => {
-                    b -= &a_r * rat(l);
-                    (a_r, l)
+                    b.add_product(-a, l);
+                    (a_d, l)
                 }
                 Complement::AtUpper(u) => {
-                    b -= &a_r * rat(u);
-                    (-a_r, u)
+                    b.add_product(-a, u);
+                    (a_d.neg(), u)
                 }
             };
             // integrality survives complementation only across an integral bound
@@ -655,8 +659,9 @@ impl BaseRow {
         if !(lo.is_finite() && hi.is_finite()) {
             return false;
         }
-        self.rhs -= &t.coef * (rat(hi) - rat(lo));
-        t.coef = -t.coef.clone();
+        let range = Dyadic::from_f64(hi).minus(&Dyadic::from_f64(lo));
+        self.rhs.sub(&t.coef.mul(&range));
+        t.coef = t.coef.neg();
         let (complement, bound) = match t.complement {
             Complement::AtLower(_) => (Complement::AtUpper(hi), hi),
             Complement::AtUpper(_) => (Complement::AtLower(lo), lo),
@@ -714,10 +719,9 @@ impl BaseRow {
             }
         }
         // (col, coef, lo, hi, value, integral) of every candidate term, extended index space.
-        let mut raw: Vec<(usize, BigRational, f64, f64, f64, bool)> =
+        let mut raw: Vec<(usize, Dyadic, f64, f64, f64, bool)> =
             Vec::with_capacity(alpha.len() + lambda.len());
         for (j, a) in alpha {
-            let a = a.to_rational();
             if !a.is_zero() {
                 let (lo, hi) = (lp.col_lower[j], lp.col_upper[j]);
                 raw.push((j, a, lo, hi, x_star[j], lp.is_integer(j)));
@@ -726,43 +730,50 @@ impl BaseRow {
         for &(i, l) in lambda {
             if l != 0.0 {
                 let (lo, hi) = (lp.row_lower[i], lp.row_upper[i]);
-                raw.push((n + i, -rat(l), lo, hi, s_star[i], row_integral[i]));
+                raw.push((
+                    n + i,
+                    Dyadic::from_f64(-l),
+                    lo,
+                    hi,
+                    s_star[i],
+                    row_integral[i],
+                ));
             }
         }
         let max_abs = raw
             .iter()
-            .map(|t| t.1.to_f64().unwrap_or(f64::INFINITY).abs())
+            .map(|t| t.1.to_f64().abs())
             .fold(0.0f64, f64::max);
         let mut terms = Vec::with_capacity(raw.len());
-        let mut b = BigRational::zero();
+        let mut b = Dyadic::zero();
         for (col, a, lo, hi, value, is_int) in raw {
             if lo == hi {
                 // Fixed: the term is the constant a·lo — it moves to the right-hand side (its
                 // complemented variable is identically 0, the term itself is not).
-                b -= &a * rat(lo);
+                b.sub(&a.mul_f64(lo));
                 continue;
             }
-            let tiny_term = a.to_f64().unwrap_or(f64::INFINITY).abs() <= tiny * max_abs;
+            let tiny_term = a.to_f64().abs() <= tiny * max_abs;
             if tiny_term {
                 // Σ rest + a·v ≤ b with v ∈ [lo, hi] ⇒ Σ rest ≤ b − min(a·v): exact relaxation.
                 if a.is_positive() && lo.is_finite() {
-                    b -= &a * rat(lo);
+                    b.sub(&a.mul_f64(lo));
                     continue;
                 }
                 if a.is_negative() && hi.is_finite() {
-                    b -= &a * rat(hi);
+                    b.sub(&a.mul_f64(hi));
                     continue;
                 }
             }
             let complement = choose_complement(lo, hi, value)?;
             let (coef, bound) = match complement {
                 Complement::AtLower(l) => {
-                    b -= &a * rat(l);
+                    b.sub(&a.mul_f64(l));
                     (a, l)
                 }
                 Complement::AtUpper(u) => {
-                    b -= &a * rat(u);
-                    (-a, u)
+                    b.sub(&a.mul_f64(u));
+                    (a.neg(), u)
                 }
             };
             terms.push(Term {
@@ -788,8 +799,140 @@ impl BaseRow {
     /// ([`from_combination`](Self::from_combination)): each logical's cut coefficient is
     /// substituted back through its row (`s_i = A_i·x`, exact) using `rows`, `lp`'s rows. A base
     /// row with logicals and no `rows` yields no cut.
+    ///
+    /// The base row is held in dyadic rationals (every `f64`, and every sum, difference and
+    /// product of them, is one), and the derivation runs on them, the cut carried multiplied by
+    /// `D = δ·(1 − f0)` until each coefficient's correctly rounded division: no gcd is taken. With
+    /// `β = rhs/δ`, `q_b = ⌊β⌋` and `r_b = rhs − δ·q_b`, `D = δ − r_b`: an integer term `a` with
+    /// `q = ⌊a/δ⌋` and `r = a − δ·q` gets `q·D + max(r − r_b, 0)`, a negative continuous term gets
+    /// `a` itself, and the right-hand side `q_b·D`. The steps, the rejection rules and the
+    /// rounding are those of the `BigRational` reference,
+    /// [`mir_cut_with_rows_rational`](Self::mir_cut_with_rows_rational), whose cut it returns bit
+    /// for bit.
     #[must_use]
     pub fn mir_cut_with_rows(
+        &self,
+        lp: &Lp,
+        rows: Option<&RowView>,
+        params: &MirParams,
+        band: F0Band,
+        delta: f64,
+    ) -> Option<Cut> {
+        if !(delta.is_finite() && delta > 0.0) {
+            return None;
+        }
+        let (rhs, delta_d) = (&self.rhs, Dyadic::from_f64(delta));
+        // f0 = r_b/δ: the band compares r_b with δ·lo and δ·hi.
+        let q_b = rhs.floor_div(&delta_d);
+        let r_b = rhs.minus(&q_b.mul(&delta_d));
+        if r_b.compare(&delta_d.mul_f64(band.lo)) == Ordering::Less {
+            return None;
+        }
+        let past_hi = r_b.compare(&delta_d.mul_f64(band.hi)) == Ordering::Greater;
+        let d = delta_d.minus(&r_b);
+        if past_hi {
+            // (1 − f0)·δ = D against the slack times max(|rhs|, 1).
+            let slack = band.rounding_min_slack?;
+            let mut scale = rhs.abs();
+            if scale.compare(&Dyadic::from_f64(1.0)) == Ordering::Less {
+                scale = Dyadic::from_f64(1.0);
+            }
+            if d.compare(&scale.mul_f64(slack)) == Ordering::Less {
+                return None;
+            }
+        }
+
+        // MIR coefficients in complemented space, times D.
+        let mut c_terms: Vec<(usize, Dyadic, Complement)> = Vec::with_capacity(self.terms.len());
+        for t in &self.terms {
+            let a = &t.coef;
+            let c = if t.integral {
+                let q = a.floor_div(&delta_d);
+                let r = a.minus(&q.mul(&delta_d));
+                let mut c = q.mul(&d);
+                if r.compare(&r_b) == Ordering::Greater {
+                    if past_hi {
+                        return None; // past the limit only the rounding cut is derived
+                    }
+                    c.add(&r.minus(&r_b));
+                }
+                c
+            } else if a.is_negative() {
+                if past_hi {
+                    return None;
+                }
+                a.clone()
+            } else {
+                Dyadic::zero() // positive continuous part relaxed away
+            };
+            if !c.is_zero() {
+                c_terms.push((t.col, c, t.complement));
+            }
+        }
+        if c_terms.is_empty() {
+            return None;
+        }
+
+        // Un-complement into original space and substitute each logical through its row, still
+        // times D.
+        let n = lp.num_cols();
+        if rows.is_none() && c_terms.iter().any(|(col, _, _)| *col >= n) {
+            return None;
+        }
+        let mut rhs_d = q_b.mul(&d);
+        let mut acc: BTreeMap<usize, Dyadic> = BTreeMap::new();
+        for (col, c, complement) in c_terms {
+            let signed = match complement {
+                Complement::AtLower(l) => {
+                    rhs_d.add(&c.mul_f64(l));
+                    c
+                }
+                Complement::AtUpper(u) => {
+                    rhs_d.sub(&c.mul_f64(u));
+                    c.neg()
+                }
+            };
+            if col < n {
+                acc.entry(col).or_insert_with(Dyadic::zero).add(&signed);
+            } else if let Some(rows) = rows {
+                let (cols, vals) = rows.row(col - n);
+                for (&j, &a) in cols.iter().zip(vals) {
+                    acc.entry(j)
+                        .or_insert_with(Dyadic::zero)
+                        .add_scaled(&signed, a);
+                }
+            }
+        }
+
+        // Coefficients below min_coef (|c| < min_coef ⇔ |c·D| < min_coef·D) relax through their
+        // bound; one whose needed bound is infinite refuses the cut.
+        let min_coef_d = d.mul_f64(params.min_coef);
+        let mut exact: Vec<(usize, Dyadic)> = Vec::with_capacity(acc.len());
+        for (col, c) in acc {
+            if c.is_zero() {
+                continue;
+            }
+            if c.abs().compare(&min_coef_d) == Ordering::Less {
+                let (lo, hi) = (lp.col_lower[col], lp.col_upper[col]);
+                let bound = if c.is_positive() { lo } else { hi };
+                if !bound.is_finite() {
+                    return None;
+                }
+                rhs_d.sub(&c.mul_f64(bound));
+                continue;
+            }
+            exact.push((col, c));
+        }
+        if exact.is_empty() {
+            return None;
+        }
+        round_outward(lp, params, &exact, rhs_d, &d)
+    }
+
+    /// [`mir_cut_with_rows`](Self::mir_cut_with_rows) derived in [`BigRational`]: the reference
+    /// the dyadic derivation is checked against.
+    #[must_use]
+    pub fn mir_cut_with_rows_rational(
         &self,
         lp: &Lp,
         rows: Option<&RowView>,
@@ -807,7 +950,8 @@ impl BaseRow {
                 v / rat(delta)
             }
         };
-        let beta = scaled(&self.rhs);
+        let rhs = self.rhs.to_rational();
+        let beta = scaled(&rhs);
         let f0 = &beta - beta.floor();
         let past_hi = f0 > rat(band.hi);
         if f0 < rat(band.lo) {
@@ -816,7 +960,7 @@ impl BaseRow {
         let one_minus_f0 = BigRational::from_integer(1.into()) - &f0;
         if past_hi {
             let slack = band.rounding_min_slack?;
-            let scale = self.rhs.abs().max(BigRational::from_integer(1.into()));
+            let scale = rhs.abs().max(BigRational::from_integer(1.into()));
             if &one_minus_f0 * rat(delta) < rat(slack) * scale {
                 return None;
             }
@@ -826,7 +970,7 @@ impl BaseRow {
         let mut c_terms: Vec<(usize, BigRational, Complement)> =
             Vec::with_capacity(self.terms.len());
         for t in &self.terms {
-            let a = scaled(&t.coef);
+            let a = scaled(&t.coef.to_rational());
             let c = if t.integral {
                 let fl = a.floor();
                 let f_j = &a - &fl;
@@ -984,6 +1128,96 @@ impl BaseRow {
         }
         Some(Cut { cols, coefs, rhs })
     }
+}
+
+/// The outward rounding of a cut carried exactly as `Σ c_d·x ≤ rhs_d`, both multiplied by `d > 0`:
+/// each coefficient `c_d / d` to the nearest `f64`, directed where the variable's box is open on
+/// the unsafe side, the right-hand side absorbing the exact worst-case rounding error over the box
+/// and rounded up, then the rejection rules (module docs). The GMI and c-MIR derivations share it.
+pub(super) fn round_outward(
+    lp: &Lp,
+    params: &MirParams,
+    exact: &[(usize, Dyadic)],
+    mut rhs_d: Dyadic,
+    d: &Dyadic,
+) -> Option<Cut> {
+    let mut cols = Vec::with_capacity(exact.len());
+    let mut coefs = Vec::with_capacity(exact.len());
+    let mut margin_d = Dyadic::zero(); // D · max over the box of Σ (c_f64 − c)·x_j
+    for (col, c_d) in exact {
+        let (lo, hi) = (lp.col_lower[*col], lp.col_upper[*col]);
+        let mut c_f64 = c_d.div_to_f64(d);
+        if !c_f64.is_finite() {
+            return None;
+        }
+        let scaled_f64 = |v: f64| Dyadic::from_f64(v).mul(d);
+        if !hi.is_finite() {
+            let mut steps = 0;
+            while scaled_f64(c_f64).compare(c_d) == Ordering::Greater {
+                c_f64 = c_f64.next_down();
+                steps += 1;
+                if steps > 4 {
+                    return None;
+                }
+            }
+        } else if !lo.is_finite() {
+            let mut steps = 0;
+            while scaled_f64(c_f64).compare(c_d) == Ordering::Less {
+                c_f64 = c_f64.next_up();
+                steps += 1;
+                if steps > 4 {
+                    return None;
+                }
+            }
+        }
+        let err_d = scaled_f64(c_f64).minus(c_d);
+        if err_d.is_positive() {
+            if !hi.is_finite() {
+                return None;
+            }
+            margin_d.add(&err_d.mul_f64(hi));
+        } else if err_d.is_negative() {
+            if !lo.is_finite() {
+                return None;
+            }
+            margin_d.add(&err_d.mul_f64(lo));
+        }
+        if c_f64 != 0.0 {
+            cols.push(*col);
+            coefs.push(c_f64);
+        } else if !c_d.is_zero() {
+            return None; // a nonzero exact coefficient rounded to zero: refuse, don't drop
+        }
+    }
+    rhs_d.add(&margin_d);
+    let mut rhs = rhs_d.div_to_f64(d);
+    if !rhs.is_finite() {
+        return None;
+    }
+    let mut steps = 0;
+    while Dyadic::from_f64(rhs).mul(d).compare(&rhs_d) == Ordering::Less {
+        rhs = rhs.next_up();
+        steps += 1;
+        if steps > 8 {
+            return None;
+        }
+    }
+
+    // 7. Rejection rules — refuse, never repair.
+    let mut max_a = 0.0f64;
+    let mut min_a = f64::INFINITY;
+    for &c in &coefs {
+        let a = c.abs();
+        if a < params.min_coef {
+            return None;
+        }
+        max_a = max_a.max(a);
+        min_a = min_a.min(a);
+    }
+    if max_a == 0.0 || max_a / min_a > params.max_dynamism || rhs.abs() > params.max_rhs {
+        return None;
+    }
+    Some(Cut { cols, coefs, rhs })
 }
 
 /// The structural coefficients of a cut that carries row logicals (`col ≥ n`): each logical's

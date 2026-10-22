@@ -168,6 +168,17 @@ impl Dyadic {
         }
     }
 
+    /// `⌊self / d⌋`, an integer, for `d > 0`.
+    pub(crate) fn floor_div(&self, d: &Dyadic) -> Dyadic {
+        debug_assert!(d.is_positive());
+        let (n, q) = self.quotient_parts(d);
+        let mut m = &n / &q;
+        if n.is_negative() && !(&n % &q).is_zero() {
+            m -= 1;
+        }
+        Dyadic { m, e: 0 }
+    }
+
     /// Integers `(p, q)` with `p / q = self / other`, `other > 0`, unreduced.
     fn quotient_parts(&self, other: &Dyadic) -> (BigInt, BigInt) {
         let k = self.e - other.e;
