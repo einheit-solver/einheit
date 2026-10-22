@@ -87,7 +87,7 @@ default rule.
 | `indicator_big_m_rows` | — | <B k="off">false</B> | With coupling, write each bounded indicator side as its big-M row. |
 | `cut_aggregation_rules` | `--cut-aggregation-rules` | <B k="carry">Signed</B> | How aggregation complements and eliminates continuous columns. |
 | `cmir_f0_max` | `--cmir-f0-max F` | <B k="carry">0.999</B> | The largest fractional right-hand side a c-MIR cut may have. |
-| `root_cut_per_round` | `--root-cut-per-round N` | <B k="carry">50</B> | The most cuts one round adds, and the most each exact separator derives. |
+| `root_cut_per_round` | `--root-cut-per-round N` | <B k="carry">1000</B> | The most cuts one round adds, and the most each exact separator derives. |
 | `root_cut_freeze` | `--root-cut-freeze binding\|dual` | <B k="carry">Dual</B> | Which binding cuts the pool keeps: all of them, or those with a nonzero row dual at the final root. |
 | `root_cut_stops.max_rounds` | `--root-cut-rounds N` | <B k="carry">100</B> | The most rounds. |
 | `root_cut_stops.tailoff` | `--root-cut-tailoff F` | <B k="carry">1e-3</B> | End when a round raises the bound by less than this, relatively. |

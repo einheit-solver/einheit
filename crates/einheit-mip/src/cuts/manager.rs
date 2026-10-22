@@ -22,7 +22,8 @@ pub struct ManagerParams {
     /// near-parallel cuts buy one cut's bound movement for two rows of LP.
     pub max_parallelism: f64,
     /// Hard cap on cuts accepted per round, and on the cuts each separator that derives its cuts
-    /// exactly derives per round (the module docs).
+    /// exactly derives per round (the module docs). Default `1000`, fitted on synthetic instances
+    /// with the shipped separators (ADR 0179, the root cut loop takes up to 1,000 cuts a round).
     pub max_per_round: usize,
 }
 
@@ -31,7 +32,7 @@ impl Default for ManagerParams {
         Self {
             min_efficacy: 1e-4,
             max_parallelism: 0.9,
-            max_per_round: 50,
+            max_per_round: 1000,
         }
     }
 }

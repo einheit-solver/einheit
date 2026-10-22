@@ -258,8 +258,10 @@ pub struct Options {
     /// The most cuts one round of the root cut loop adds, over every family together
     /// ([`cuts::ManagerParams::max_per_round`]), and the most cuts each of the separators that
     /// derive exactly (`cmir`, `aggregation`, `gmi`) derives in a round, after the round's
-    /// selection ran on their screened estimates ([`cuts::manager`]). Default `50`
-    /// ([`cuts::ManagerParams`]'s, provisional and not fitted); `--root-cut-per-round` sets it.
+    /// selection ran on their screened estimates ([`cuts::manager`]). Default `1000`
+    /// ([`cuts::ManagerParams`]'s, fitted on synthetic instances with the shipped separators;
+    /// ADR 0179, the root cut loop takes up to 1,000 cuts a round); `--root-cut-per-round` sets
+    /// it.
     pub root_cut_per_round: usize,
     /// With [`root_cuts`](Self::root_cuts), separate single-row c-MIR cuts from the model's rows
     /// (the separator `cmir`). Default **on**.
