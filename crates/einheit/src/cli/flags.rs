@@ -697,6 +697,14 @@ pub(crate) static FLAGS: &[Flag] = &[
         ipm_opts.crossover_dual_push
     ),
     toggle!(
+        "ipm-crossover-complementary",
+        Some("lp.ipm.crossover_complementary"),
+        group::IPM,
+        "Clean up from the complementary push's basis (the interior point made complementary, \
+         then dual and primal pushes) in place of the primal push's",
+        ipm_opts.crossover_complementary
+    ),
+    toggle!(
         "ipm-crossover-push",
         Some("lp.ipm.crossover_push"),
         group::IPM,

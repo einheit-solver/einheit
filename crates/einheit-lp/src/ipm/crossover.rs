@@ -2,7 +2,10 @@
 //!
 //! An interior-point method converges to the analytic center of the optimal face, where the
 //! variables basic in some optimal basis sit away from their bounds with near-zero reduced costs,
-//! and the others sit at a bound. The crossover works in three steps:
+//! and the others sit at a bound. By default the crossover first makes the interior point
+//! complementary and pushes it to a basis consistent with it (`super::complementary`), and races
+//! the dual simplex from that basis against the ranked guess below. With that start off, it works
+//! in three steps:
 //!
 //! 1. **A starting basis.** Every variable (structurals and row logicals) is ranked by its
 //!    distance to its nearest bound over its reduced cost, and the `m` best form the basis; a
@@ -54,6 +57,14 @@ const PIVOT_THRESHOLD: f64 = 0.1;
 /// currency their very different pivots share.
 const RACE_FIRST_SHARE: f64 = 0.25;
 const RACE_FIRST_FLOOR_SECS: f64 = 0.02;
+/// The floor of the complementary pushes' first slice of the race (see `run`).
+const PUSH_FIRST_FLOOR_SECS: f64 = 2.0;
+/// The floor of the complementary arm's first cleanup: the simplex's setup on a dense basis is
+/// not interruptible, and a slot shorter than it ends at zero pivots and pays it again next round
+/// (cod105: 0.25 s).
+const CLEANUP_FIRST_FLOOR_SECS: f64 = 0.5;
+/// The complementary arm's seconds per round, as a multiple of the guess's.
+const COMPLEMENTARY_SHARE: f64 = 2.0;
 /// Rounds of the race before the cleanup still standing runs unbudgeted.
 const RACE_ROUNDS: u32 = 12;
 
@@ -76,6 +87,7 @@ pub(crate) fn run(
     opts: &Options,
     push: bool,
     dual_push: bool,
+    complementary: bool,
     deadline: Option<std::time::Instant>,
     ipm_secs: f64,
     report: &mut IpmReport,
@@ -92,7 +104,22 @@ pub(crate) fn run(
         Arm::new(Some(guess_basis(lp, form, pt)), false),
         Arm::new(None, false),
     ];
-    if !push {
+    // The complementary arm (see the module docs): its pushes run in the race's slices like a
+    // cleanup, then its basis is cleaned up by the dual simplex. It goes first and takes
+    // `COMPLEMENTARY_SHARE` times the guess's seconds per round, being the arm that usually wins;
+    // its first cleanup is budgeted by a share of what the interior point and the pushes cost,
+    // since the simplex's own setup on a dense basis can outlast a slot (cod105's takes 0.25 s).
+    let mut pusher: Option<super::complementary::Pusher> = None;
+    let mut push_secs = 0.0;
+    if complementary {
+        match super::complementary::Pusher::new(lp, form, pt, opts) {
+            Some(p) => {
+                pusher = Some(p);
+                arms.swap(0, 1);
+            }
+            None => arms[1].alive = false,
+        }
+    } else if !push {
         arms[1].alive = false;
     }
     let mut pushed: Option<Vec<BasisStatus>> = None;
@@ -106,6 +133,50 @@ pub(crate) fn run(
                 continue;
             }
             let last = round == RACE_ROUNDS;
+            let share = if pusher.is_some() && arm == 0 {
+                COMPLEMENTARY_SHARE
+            } else {
+                1.0
+            };
+            let mut budget = share * secs;
+            if arm == 0
+                && arms[0].basis.is_none()
+                && let Some(p) = pusher.as_mut()
+            {
+                let t = std::time::Instant::now();
+                let slice = if last {
+                    deadline
+                } else {
+                    // The first slice has a floor: the guess's first round can outlast its budget
+                    // by seconds (the simplex's setup on a dense basis is not interruptible:
+                    // cod105's took 2.5 s against 0.02 s), and pushes that finish inside the
+                    // floor never meet it.
+                    let first = if round == 0 {
+                        PUSH_FIRST_FLOOR_SECS
+                    } else {
+                        0.0
+                    };
+                    let end = t + std::time::Duration::from_secs_f64(budget.max(first));
+                    Some(deadline.map_or(end, |d| d.min(end)))
+                };
+                let done = p.advance(slice);
+                push_secs += t.elapsed().as_secs_f64();
+                if !done && deadline.is_none_or(|d| std::time::Instant::now() < d) {
+                    continue;
+                }
+                report.crossover_superbasics = p.counts.primal_pushes;
+                report.crossover_pushes = p.counts.primal_pivots + p.counts.dual_pivots;
+                report.crossover_dual_pushes = p.counts.dual_pivots;
+                arms[0].basis = Some(p.statuses(form));
+                budget = budget
+                    .max(RACE_FIRST_SHARE * (ipm_secs + push_secs))
+                    .max(CLEANUP_FIRST_FLOOR_SECS);
+                #[cfg(feature = "ipm-trace")]
+                eprintln!(
+                    "ipm-trace: complementary push done {:.3}s ({push_secs:.3}s pushing)",
+                    t0.elapsed().as_secs_f64()
+                );
+            }
             if arms[arm].basis.is_none() {
                 if pushed.is_none() {
                     match Push::new(lp, form, pt) {
@@ -152,7 +223,7 @@ pub(crate) fn run(
             o.time_limit = if last {
                 remaining
             } else {
-                Some(remaining.map_or(secs, |r| r.min(secs)))
+                Some(remaining.map_or(budget, |r| r.min(budget)))
             };
             let warm = WarmStart {
                 basis: arms[arm].basis.as_deref().expect("set above"),
@@ -166,12 +237,16 @@ pub(crate) fn run(
             spent += sol.iters;
             #[cfg(feature = "ipm-trace")]
             eprintln!(
-                "ipm-trace: crossover round {round} arm {arm} ({}) {:?}/{:?} after {} iters ({:.3}s)",
+                "ipm-trace: crossover round {round} arm {arm} ({}) {:?}/{:?} after {} iters ({:.3}s): \
+                 phase 1 {}, dual {}, primal {}",
                 if primal { "primal" } else { "dual" },
                 sol.status,
                 sol.stop_reason,
                 sol.iters,
-                t0.elapsed().as_secs_f64()
+                t0.elapsed().as_secs_f64(),
+                sol.phases.phase1.iters,
+                sol.phases.dual_loop.iters,
+                sol.phases.primal2.iters,
             );
             let out_of_time = deadline.is_some_and(|d| std::time::Instant::now() >= d);
             match (sol.status, sol.stop_reason) {
@@ -226,9 +301,9 @@ impl Arm {
 }
 
 /// The columns of `[A | −I]` a basis is built from.
-struct Columns<'a> {
-    lp: &'a Lp,
-    basis: &'a [usize],
+pub(super) struct Columns<'a> {
+    pub(super) lp: &'a Lp,
+    pub(super) basis: &'a [usize],
 }
 
 impl BasisColumns for Columns<'_> {
@@ -999,7 +1074,7 @@ impl<'a> Push<'a> {
 /// logicals. Among the rows whose entry passes the threshold, the pivot is the row with the fewest
 /// nonzeros in `A`, which keeps the factor sparse. The rows left unpivoted get their logicals,
 /// independent by construction.
-fn select_basis(lp: &Lp, order: &[usize]) -> Vec<usize> {
+pub(super) fn select_basis(lp: &Lp, order: &[usize]) -> Vec<usize> {
     let n = lp.num_cols();
     let m = lp.num_rows();
     let mut row_len = vec![0usize; m];

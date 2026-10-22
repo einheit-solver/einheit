@@ -8,9 +8,9 @@
 //! ordering.
 //!
 //! The interior solution has no basis, so a **crossover** (on by default) turns it into an optimal
-//! basic solution: a basis is guessed from the interior point's primal and dual values, a second
-//! one is reached by pushing the variables strictly inside their bounds to a bound (Megiddo 1991;
-//! Bixby & Saltzman 1994), and the dual simplex races from both, which makes the result
+//! basic solution: the interior point is made complementary and pushed to a basis consistent with
+//! it (Megiddo 1991; Bixby & Saltzman 1994), a second basis is guessed from the interior point's
+//! primal and dual values, and the dual simplex races from both, which makes the result
 //! interchangeable with a simplex solve's.
 //!
 //! The method never answers wrongly: an iterate that stops converging, or a model that turns out
@@ -25,6 +25,8 @@
 mod amd;
 mod augmented;
 mod cholesky;
+mod complementary;
+mod crash;
 mod crossover;
 mod dense;
 mod form;
@@ -53,6 +55,11 @@ pub struct IpmOptions {
     /// After the primal push, also push basic variables that sit at a bound out of the basis
     /// (the dual push).
     pub crossover_dual_push: bool,
+    /// Race the dual simplex from the complementary push's basis (the interior point made
+    /// complementary, then dual and primal pushes to a basis consistent with it) in place of the
+    /// primal push's. On by default; off, `crossover_push` and `crossover_dual_push` decide the
+    /// second arm.
+    pub crossover_complementary: bool,
     /// Relative primal infeasibility, dual infeasibility and duality gap at which the iterate is
     /// optimal.
     pub tolerance: f64,
@@ -70,6 +77,7 @@ impl Default for IpmOptions {
             crossover: true,
             crossover_push: true,
             crossover_dual_push: false,
+            crossover_complementary: true,
             tolerance: 1e-8,
             max_iters: 200,
             max_correctors: 4,
@@ -181,6 +189,7 @@ pub fn solve_model(lp: &Lp, opts: &Options, ipm: &IpmOptions) -> Solution {
                     opts,
                     ipm.crossover_push,
                     ipm.crossover_dual_push,
+                    ipm.crossover_complementary,
                     deadline,
                     report.iterate_secs,
                     &mut report,

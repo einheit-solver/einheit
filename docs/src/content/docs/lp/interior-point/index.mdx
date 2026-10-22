@@ -60,11 +60,15 @@ The Python bindings do not expose the IPM yet.
    off and handled by a low-rank correction. Both systems are factorized by a supernodal
    multifrontal Cholesky (`LLᵀ`) or `LDLᵀ` factorization over an approximate minimum degree
    ordering.
-3. **Crossover.** A starting basis is chosen from the interior point's primal values and reduced
-   costs. Optionally, every variable strictly between its bounds is pushed to a bound first. Two
-   dual simplex cleanups then race: one from the guessed basis, one from the pushed basis. They take
-   turns under a wall-clock budget that doubles each round, and the first to finish returns its
-   optimal basis.
+3. **Crossover.** The interior point is first made complementary: each variable is moved to a bound
+   or has its reduced cost set to zero, whichever of the two values is smaller. A basis is chosen
+   from the variables farthest from their bounds relative to their reduced costs. Basic variables
+   with a nonzero reduced cost are then pushed out of the basis, and nonbasic variables off their
+   bounds are pushed to a bound, which leaves a basis that is optimal up to the interior point's
+   own tolerance. Two dual simplex cleanups race to certify it: one from this pushed basis, one
+   from a basis guessed from the interior point directly. They take turns under a wall-clock budget
+   that doubles each round, the pushed basis getting twice the guess's time, and the first to
+   finish returns its optimal basis.
 
 ### When it hands over to the simplex
 
@@ -92,11 +96,12 @@ objective value.
 | `lp.ipm.enabled` | `true`, `false` | `false` | Solve with the interior-point method instead of the simplex. |
 | `lp.ipm.system` | `auto`, `normal`, `augmented` | `auto` | Which linear system the iterations solve. `auto` takes the cheaper by symbolic factorization cost. |
 | `lp.ipm.crossover` | `true`, `false` | `true` | Turn the interior solution into an optimal basic solution. |
-| `lp.ipm.crossover_push` | `true`, `false` | `true` | Push variables to their bounds and race a cleanup from the pushed basis beside the one from the guessed basis. Off, only the guessed basis is cleaned up. |
-| `lp.ipm.crossover_dual_push` | `true`, `false` | `false` | After the push, also move basic variables that sit at a bound out of the basis. It can take many exchanges on degenerate models, so it is off. |
+| `lp.ipm.crossover_push` | `true`, `false` | `true` | Push variables to their bounds and race a cleanup from the pushed basis beside the one from the guessed basis. Off, only the guessed basis is cleaned up. Applies only when `lp.ipm.crossover_complementary` is off. |
+| `lp.ipm.crossover_dual_push` | `true`, `false` | `false` | After the push, also move basic variables that sit at a bound out of the basis. It can take many exchanges on degenerate models, so it is off. Applies only when `lp.ipm.crossover_complementary` is off. |
+| `lp.ipm.crossover_complementary` | `true`, `false` | `true` | Make the interior point complementary and push it to a consistent basis before the cleanup. Off, the crossover races the guessed basis against a basis from the primal push alone, as `lp.ipm.crossover_push` and `lp.ipm.crossover_dual_push` describe. |
 
-The library sets the same values on `IpmOptions`: `system`, `crossover`, `crossover_push` and
-`crossover_dual_push`, plus `tolerance` (`1e-8`), `max_iters` (`200`) and `max_correctors` (`4`).
+The library sets the same values on `IpmOptions`: `system`, `crossover`, `crossover_push`,
+`crossover_dual_push` and `crossover_complementary`, plus `tolerance` (`1e-8`), `max_iters` (`200`) and `max_correctors` (`4`).
 The time limit is shared with the simplex and covers the whole solve, crossover included.
 
 ## Statistics

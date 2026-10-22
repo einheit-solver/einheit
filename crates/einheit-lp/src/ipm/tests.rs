@@ -192,3 +192,58 @@ fn the_primal_warm_entry_finishes_from_an_optimal_basis_without_pivots() {
     assert_eq!(from_slack.status, Status::Optimal);
     assert!((from_slack.objective - cold.objective).abs() <= 1e-9 * (1.0 + cold.objective.abs()));
 }
+
+#[test]
+fn the_raced_primal_push_agrees_with_simplex() {
+    // The crossover before the complementary start, still selectable: the guess against the
+    // primal push alone.
+    let opts = IpmOptions {
+        crossover_complementary: false,
+        ..IpmOptions::default()
+    };
+    for name in [
+        "afiro", "adlittle", "25fv47", "degen3", "80bau3b", "maximize",
+    ] {
+        let lp = fixture(name);
+        let reference = simplex::solve(&lp, &Options::default());
+        let sol = solve(&lp, &Options::default(), &opts);
+        assert_eq!(sol.status, Status::Optimal, "{name}");
+        let scale = 1.0 + reference.objective.abs();
+        assert!(
+            (sol.objective - reference.objective).abs() <= 1e-9 * scale,
+            "{name}: raced push {} vs simplex {}",
+            sol.objective,
+            reference.objective
+        );
+    }
+}
+
+#[test]
+fn the_complementary_crossover_agrees_with_simplex() {
+    let opts = IpmOptions {
+        crossover_complementary: true,
+        ..IpmOptions::default()
+    };
+    let mut pushed = 0;
+    for name in [
+        "afiro", "adlittle", "25fv47", "degen3", "greenbea", "80bau3b", "maximize",
+    ] {
+        let lp = fixture(name);
+        let reference = simplex::solve(&lp, &Options::default());
+        assert_eq!(reference.status, Status::Optimal);
+        let scale = 1.0 + reference.objective.abs();
+        let sol = solve(&lp, &Options::default(), &opts);
+        assert_eq!(sol.status, Status::Optimal, "{name}");
+        let rep = sol.ipm.as_ref().expect("report");
+        assert!(rep.converged && !rep.fell_back, "{name}: {rep:?}");
+        assert!(
+            (sol.objective - reference.objective).abs() <= 1e-9 * scale,
+            "{name}: complementary crossover {} vs simplex {}",
+            sol.objective,
+            reference.objective
+        );
+        pushed += rep.crossover_superbasics + rep.crossover_pushes as usize;
+    }
+    // The pushes ran: some fixture started with variables off their bounds or exchanged.
+    assert!(pushed > 0);
+}
