@@ -172,6 +172,10 @@ pub struct NodeBox {
     /// `track_dirty` is on; a column may appear more than once.
     dirty: Vec<u32>,
     track_dirty: bool,
+    /// The bounds each tightening replaced, `(col, lo, hi)` in write order, when `keep_undo` is
+    /// on: [`undo_to`](Self::undo_to) pops back to an earlier box without a load.
+    undo: Vec<(u32, f64, f64)>,
+    keep_undo: bool,
 }
 
 impl NodeBox {
@@ -194,6 +198,8 @@ impl NodeBox {
             tightenings: 0,
             dirty: Vec::new(),
             track_dirty: false,
+            undo: Vec::new(),
+            keep_undo: false,
         }
     }
 
@@ -245,6 +251,7 @@ impl NodeBox {
         }
         self.own.clear();
         self.changed.clear();
+        self.undo.clear();
         self.generation += 1;
         for &(j, l, h) in trail {
             self.lo[j] = l;
@@ -339,6 +346,7 @@ impl NodeBox {
         if !self.improves_upper(j, new) {
             return Ok(false);
         }
+        self.save(j);
         let lo = self.lo[j];
         if new < lo {
             if self.is_int[j] || hi + u.slack < lo - tol.feas * lo.abs().max(1.0) {
@@ -377,6 +385,7 @@ impl NodeBox {
         if !self.improves_lower(j, new) {
             return Ok(false);
         }
+        self.save(j);
         let hi = self.hi[j];
         if new > hi {
             if self.is_int[j] || lo - u.slack > hi + tol.feas * hi.abs().max(1.0) {
@@ -428,6 +437,47 @@ impl NodeBox {
         let h = self.hi[j];
         let scale = if h.is_finite() { h - l } else { l.abs() };
         new > l + CONTINUOUS_STEP * scale.max(1.0)
+    }
+
+    /// Keep the bounds every tightening replaces from here on, so [`undo_to`](Self::undo_to) can
+    /// restore an earlier box of the same load: a constraint solver's trail, for a caller that
+    /// steps back one decision at a time instead of reloading the box.
+    pub fn keep_undo(&mut self) {
+        self.keep_undo = true;
+        self.undo.clear();
+    }
+
+    /// The box as it stands, as a position on the undo trail for [`undo_to`](Self::undo_to).
+    #[must_use]
+    pub fn undo_mark(&self) -> usize {
+        self.undo.len()
+    }
+
+    /// Restore the box to what it was at `mark` (an [`undo_mark`](Self::undo_mark) taken under
+    /// the same load, with [`keep_undo`](Self::keep_undo) on), every tightening since undone,
+    /// latest first. The restored columns stay logged as moved, so the next load still resets
+    /// them, and as the node's own.
+    pub fn undo_to(&mut self, mark: usize) {
+        while self.undo.len() > mark {
+            let Some((j, l, h)) = self.undo.pop() else {
+                break;
+            };
+            let j = j as usize;
+            self.lo[j] = l;
+            self.hi[j] = h;
+            self.dirty(j);
+        }
+    }
+
+    /// Keep column `j`'s bounds on the undo trail before a tightening writes them, when it is on.
+    fn save(&mut self, j: usize) {
+        if self.keep_undo {
+            self.undo.push((
+                u32::try_from(j).expect("column index outgrew u32"),
+                self.lo[j],
+                self.hi[j],
+            ));
+        }
     }
 
     /// Log a write to column `j`'s bounds for `ExactActivities`, when it is on.
@@ -640,6 +690,9 @@ pub struct LinearRows<'r> {
     generation: u64,
     /// Row visits, over the kind's life.
     pub row_visits: u64,
+    /// Propagations that stopped on their work budget with rows still queued, over the kind's
+    /// life: the box they left is not a fixed point, and the dropped rows are not revisited.
+    pub budget_stops: u64,
     /// Running exact activities, when on ([`LinearRows::exact_activities`]): a row they prove
     /// idle is not scanned.
     exact: Option<ExactActivities>,
@@ -658,6 +711,7 @@ impl<'r> LinearRows<'r> {
             seen: 0,
             generation: u64::MAX,
             row_visits: 0,
+            budget_stops: 0,
             exact: None,
         }
     }
@@ -702,6 +756,14 @@ impl<'r> LinearRows<'r> {
         }
     }
 
+    /// Take every change the box logged as read and drop the queue: the box was restored to one
+    /// this kind had already propagated ([`NodeBox::undo_to`]).
+    pub(crate) fn skip_changes(&mut self, nb: &NodeBox) {
+        self.generation = nb.generation;
+        self.seen = nb.changed.len();
+        self.clear_queue();
+    }
+
     fn clear_queue(&mut self) {
         for &i in &self.queue[self.head..] {
             self.queued[i as usize] = false;
@@ -722,6 +784,7 @@ impl Propagate for LinearRows<'_> {
         self.take_changes(lp, nb);
         while self.head < self.queue.len() {
             if *work == 0 {
+                self.budget_stops += 1;
                 break;
             }
             let i = self.queue[self.head] as usize;
@@ -930,6 +993,34 @@ impl<'r> Propagator<'r> {
     /// Make `[l, h]` column `j`'s model bound for every later load ([`NodeBox::set_base`]).
     pub fn set_base(&mut self, j: usize, l: f64, h: f64) {
         self.nb.set_base(j, l, h);
+    }
+
+    /// Keep an undo trail ([`NodeBox::keep_undo`]).
+    pub fn keep_undo(&mut self) {
+        self.nb.keep_undo();
+    }
+
+    /// Propagations of the linear rows that stopped on their work budget
+    /// ([`LinearRows::budget_stops`]).
+    #[must_use]
+    pub fn budget_stops(&self) -> u64 {
+        self.linear.budget_stops
+    }
+
+    /// [`NodeBox::undo_mark`].
+    #[must_use]
+    pub fn undo_mark(&self) -> usize {
+        self.nb.undo_mark()
+    }
+
+    /// Restore the box to `mark` ([`NodeBox::undo_to`]), a box every kind had propagated, so the
+    /// changes logged since are taken as read and nothing stays queued.
+    pub fn undo_to(&mut self, mark: usize) {
+        self.nb.undo_to(mark);
+        self.linear.skip_changes(&self.nb);
+        if let Some(ind) = &mut self.indicators {
+            ind.skip_changes(&self.nb);
+        }
     }
 
     /// Propagate from column `j`'s rows ([`NodeBox::touch`]).
@@ -1205,5 +1296,53 @@ mod tests {
         assert_eq!(p.lower(), &[0.0, 0.0, 0.0]);
         assert_eq!(p.upper(), &[1.0, 1.0, 0.0]);
         assert!(!p.has_own());
+    }
+
+    /// The undo trail restores each earlier box exactly, including one a contradiction left half
+    /// tightened, and the kinds propagate the next fixing from the restored box. Over binaries,
+    /// x0 + x1 + x2 ≤ 1, x1 + x3 ≥ 1 and x2 + x3 ≤ 1: x2 = 1 zeroes x0, x1 and x3 before the
+    /// cover row finds the box empty, and x0 = 1 fixes x1 = x2 = 0 and then x3 = 1.
+    #[test]
+    fn an_undo_restores_the_box_a_fixing_was_made_in() {
+        let lp = binaries(
+            4,
+            &[
+                (&[(0, 1.0), (1, 1.0), (2, 1.0)], f64::NEG_INFINITY, 1.0),
+                (&[(1, 1.0), (3, 1.0)], 1.0, f64::INFINITY),
+                (&[(2, 1.0), (3, 1.0)], f64::NEG_INFINITY, 1.0),
+            ],
+        );
+        let rows = RowView::new(&lp);
+        let mut p = Propagator::new(&lp, &rows);
+        p.keep_undo();
+        p.load(&[]);
+        p.seed_all_rows();
+        p.propagate(&lp, TOL, u64::MAX).unwrap();
+        let free = (&[0.0; 4][..], &[1.0; 4][..]);
+        assert_eq!((p.lower(), p.upper()), free, "the root propagates nothing");
+        let root = p.undo_mark();
+        p.nb.tighten(2, 1.0, 1.0, TOL).unwrap();
+        assert_eq!(p.propagate(&lp, TOL, u64::MAX), Err(Infeasible));
+        assert_ne!(
+            p.upper(),
+            free.1,
+            "the contradiction left the box tightened"
+        );
+        p.undo_to(root);
+        assert_eq!((p.lower(), p.upper()), free);
+        p.nb.tighten(0, 1.0, 1.0, TOL).unwrap();
+        p.propagate(&lp, TOL, u64::MAX).unwrap();
+        let fixed = [1.0, 0.0, 0.0, 1.0];
+        assert_eq!((p.lower(), p.upper()), (&fixed[..], &fixed[..]));
+        p.undo_to(root);
+        assert_eq!((p.lower(), p.upper()), free);
+        // The next fixing propagates from the restored box, with nothing left queued from the
+        // ones undone: x1 = 1 fixes x0 = x2 = 0 and leaves x3 free.
+        p.nb.tighten(1, 1.0, 1.0, TOL).unwrap();
+        p.propagate(&lp, TOL, u64::MAX).unwrap();
+        assert_eq!(
+            (p.lower(), p.upper()),
+            (&[0.0, 1.0, 0.0, 0.0][..], &[0.0, 1.0, 0.0, 1.0][..])
+        );
     }
 }

@@ -7,8 +7,9 @@
 //! the rounding is a tie. After each fixing the node propagator ([`crate::propagate`]) runs, so
 //! every consequence (a binary a packing row now forces to 0, a flow bound a capacity row now
 //! caps) is applied before the next choice, and a contradiction surfaces at the fixing that caused
-//! it. A contradiction is undone: the box is rebuilt from the fixings kept so far, and the column is
-//! tried at its other rounding (at the neighbouring value in its box when its LP value was
+//! it. A contradiction is undone: the box is restored from the walk's undo trail to what it was
+//! before the fixing (the bounds every tightening replaced, popped latest first, as a constraint
+//! solver's trail does), and the column is tried at its other rounding (at the neighbouring value in its box when its LP value was
 //! integral, for a binary the other value). When that fails too, the walk gives up, or, with
 //! backtracking on ([`FixPropParams::backtrack`]), it undoes fixings, latest first, back to the last
 //! one whose other value it has not tried, takes that value and walks on from there (chronological
@@ -42,8 +43,8 @@ use crate::propagate::{NodeBox, Propagator, RowView, Tolerances, activity};
 
 /// Contradictions one walk may undo, by trying a column's other value or by backtracking, before it
 /// gives up: the default of [`Options::fixprop_flips`](crate::Options::fixprop_flips).
-/// Provisional, not fitted: each undo rebuilds the box from the fixings kept, a pass over them
-/// plus a propagation, so the cap bounds that cost.
+/// Provisional, not fitted: each undo restores the box from the trail and propagates the other
+/// value, so the cap bounds that cost.
 pub const MAX_FLIPS: usize = 64;
 
 /// Propagation work per fixing, in passes over the model's nonzeros, at least
@@ -216,9 +217,11 @@ pub fn fix_and_propagate(
     let rows = RowView::new(model);
     let work_per_fix = ((PASSES_PER_FIX * rows.nnz() as f64).ceil() as u64).max(WORK_FLOOR);
     let mut prop = Propagator::new(model, &rows);
+    prop.keep_undo();
     let locks = variable_locks(model);
     for (w, guide) in GUIDES.into_iter().enumerate() {
-        if !rebuild(&mut prop, model, &[], tol, work_per_fix) {
+        let clean = prop.budget_stops();
+        if !root_box(&mut prop, model, tol, work_per_fix) {
             out.stops[w] = FixPropStop::RootEmpty;
             return out;
         }
@@ -232,6 +235,7 @@ pub fn fix_and_propagate(
             &locks,
             tol,
             work_per_fix,
+            clean,
             deadline,
             params,
             &mut out,
@@ -259,8 +263,8 @@ pub fn fix_and_propagate(
 }
 
 /// One walk from the root box in `prop`: every integer column fixed in `guide`'s order and value,
-/// with a propagation after each. `None` when every integer column ends fixed; otherwise why the
-/// walk stopped.
+/// with a propagation after each. `clean` is the propagator's budget stops before the root box was
+/// loaded ([`undo`]). `None` when every integer column ends fixed; otherwise why the walk stopped.
 #[allow(clippy::too_many_arguments)]
 fn walk(
     prop: &mut Propagator<'_>,
@@ -271,6 +275,7 @@ fn walk(
     (down_locks, up_locks): &(Vec<u32>, Vec<u32>),
     tol: Tolerances,
     work_per_fix: u64,
+    clean: u64,
     deadline: Option<Instant>,
     params: FixPropParams,
     out: &mut FixPropOutcome,
@@ -294,10 +299,9 @@ fn walk(
         -1.0
     };
 
-    // The fixings made, in order: a column's position in `order`, its value, and the value not yet
-    // tried. A rebuild replays the values; a backtrack pops back to an untried value.
+    // The fixings made, in order: a column's position in `order`, the value not yet
+    // tried, and the box before it on the undo trail. A backtrack pops back to an untried value.
     let mut stack: Vec<Decision> = Vec::new();
-    let mut kept: Vec<(usize, f64)> = Vec::new();
     let mut flips = 0;
     let mut at = 0;
     while at < order.len() {
@@ -345,12 +349,13 @@ fn walk(
                 (first, neighbour(first, lo, hi, !go_up))
             }
         };
+        let mark = prop.undo_mark();
         if fix(prop, model, j, first, tol, work_per_fix) {
             stack.push(Decision {
                 at,
                 col: j,
-                value: first,
                 other: Some(second),
+                mark,
             });
             out.decisions += 1;
             at += 1;
@@ -361,15 +366,14 @@ fn walk(
         }
         flips += 1;
         out.flips += 1;
-        replay(&stack, &mut kept);
-        if rebuild(prop, model, &kept, tol, work_per_fix)
+        if undo(prop, model, mark, stack.len(), tol, work_per_fix, clean)
             && fix(prop, model, j, second, tol, work_per_fix)
         {
             stack.push(Decision {
                 at,
                 col: j,
-                value: second,
                 other: None,
+                mark,
             });
             out.decisions += 1;
             at += 1;
@@ -390,15 +394,14 @@ fn walk(
             flips += 1;
             out.flips += 1;
             out.backtracks += 1;
-            replay(&stack, &mut kept);
-            if rebuild(prop, model, &kept, tol, work_per_fix)
+            if undo(prop, model, d.mark, stack.len(), tol, work_per_fix, clean)
                 && fix(prop, model, d.col, other, tol, work_per_fix)
             {
                 stack.push(Decision {
                     at: d.at,
                     col: d.col,
-                    value: other,
                     other: None,
+                    mark: d.mark,
                 });
                 at = d.at + 1;
                 break;
@@ -408,20 +411,15 @@ fn walk(
     None
 }
 
-/// One fixing a walk made: the column's position in the walk's order, the column, its value, and
-/// the other value still to try on a backtrack (`None` once both are tried).
+/// One fixing a walk made: the column's position in the walk's order, the column, the
+/// other value still to try on a backtrack (`None` once both are tried), and the undo trail's mark
+/// before the fixing, which restores the box it was made in.
 #[derive(Debug, Clone, Copy)]
 struct Decision {
     at: usize,
     col: usize,
-    value: f64,
     other: Option<f64>,
-}
-
-/// The fixings of `stack` as absolute bounds, into `kept`.
-fn replay(stack: &[Decision], kept: &mut Vec<(usize, f64)>) {
-    kept.clear();
-    kept.extend(stack.iter().map(|d| (d.col, d.value)));
+    mark: usize,
 }
 
 /// The value next to `v` in the box `[lo, hi]` (`lo < hi`): one up when `up` is preferred or `v`
@@ -529,7 +527,7 @@ fn finish(
 }
 
 /// Fix column `j` at `v` and propagate. `false` when the fixing or its propagation proves the box
-/// empty; the box is then left as the contradiction found it, and the caller rebuilds it.
+/// empty; the box is then left as the contradiction found it, and the caller undoes it.
 fn fix(
     prop: &mut Propagator<'_>,
     model: &Lp,
@@ -544,26 +542,36 @@ fn fix(
     prop.propagate(model, tol, work).is_ok()
 }
 
-/// Rebuild the box from the model's bounds and the fixings kept, and propagate. `false` when that
-/// box is empty, which a rebuild of fixings that each propagated cleanly should not produce.
-fn rebuild(
+/// Restore the box a fixing was made in, at the undo trail's `mark`, below `depth` fixings kept.
+/// When a propagation of this walk, its root box's included, has stopped on its work budget (the
+/// propagator's budget stops are past `clean`), the rows it dropped were never revisited, so every
+/// box on the trail can miss consequences of its fixings, a contradiction included, that a pass
+/// over every row finds. The restored box is then propagated again from every row under the budget
+/// a rebuild of `depth` fixings has. `false` when that proves the box empty.
+fn undo(
     prop: &mut Propagator<'_>,
     model: &Lp,
-    kept: &[(usize, f64)],
+    mark: usize,
+    depth: usize,
     tol: Tolerances,
     work: u64,
+    clean: u64,
 ) -> bool {
+    prop.undo_to(mark);
+    if prop.budget_stops() == clean {
+        return true;
+    }
+    prop.seed_all_rows();
+    let w = work.saturating_mul(4).saturating_add(depth as u64 * work);
+    prop.propagate(model, tol, w).is_ok()
+}
+
+/// Load the root box, the model's bounds, and propagate it from every row. `false` when that box
+/// is empty.
+fn root_box(prop: &mut Propagator<'_>, model: &Lp, tol: Tolerances, work: u64) -> bool {
     prop.load(&[]);
     prop.seed_all_rows();
-    for &(j, v) in kept {
-        if prop.nb.tighten(j, v, v, tol).is_err() {
-            return false;
-        }
-    }
-    let w = work
-        .saturating_mul(4)
-        .saturating_add(kept.len() as u64 * work);
-    prop.propagate(model, tol, w).is_ok()
+    prop.propagate(model, tol, work.saturating_mul(4)).is_ok()
 }
 
 #[cfg(test)]
@@ -910,5 +918,57 @@ mod tests {
         assert_eq!(inc.x[0], inc.x[2]);
         assert_eq!(out.decisions, 1, "one choice, the rest propagated");
         assert_eq!(out.flips, 0);
+    }
+
+    /// A propagation cut short by its budget drops the rows still queued, and nothing revisits
+    /// them, so a box restored from the trail can miss what a pass over every row finds (on
+    /// decomp2 a dead end the walk then spent its flips in). Over binaries with x0 fixed at 1,
+    /// x0 ≤ x1 ≤ x2 ≤ x3: a budget of one row reaches x1 only. Once a walk has stopped on its
+    /// budget, every undo propagates the restored box from every row and reaches x3, the second
+    /// as much as the first, since popping back below a full pass undoes it too; before any
+    /// budget stop an undo only restores.
+    #[test]
+    fn an_undo_after_a_budget_stop_propagates_every_row() {
+        let mut b = LpBuilder::new();
+        let x: Vec<_> = (0..4)
+            .map(|i| b.add_var(format!("x{i}"), 0.0, if i == 0 { 1.0 } else { 0.0 }, 1.0))
+            .collect();
+        for w in x.windows(2) {
+            b.add_constraint(
+                "chain",
+                &[(w[0], 1.0), (w[1], -1.0)],
+                f64::NEG_INFINITY,
+                0.0,
+            );
+        }
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 4];
+        let rows = RowView::new(&lp);
+        let tol = Tolerances {
+            feas: 1e-6,
+            int: 1e-6,
+        };
+        for stopped in [false, true] {
+            let mut prop = Propagator::new(&lp, &rows);
+            prop.keep_undo();
+            prop.load(&[]);
+            let clean = prop.budget_stops();
+            let start = prop.undo_mark();
+            prop.seed_all_rows();
+            // One row's two nonzeros: x1 is raised, x2 and x3 wait in the queue.
+            prop.propagate(&lp, tol, 2).unwrap();
+            assert_eq!(prop.budget_stops(), clean + 1);
+            assert_eq!(prop.lower(), &[1.0, 1.0, 0.0, 0.0]);
+            let clean = if stopped { clean } else { prop.budget_stops() };
+            let want: &[f64] = if stopped {
+                &[1.0; 4]
+            } else {
+                &[1.0, 0.0, 0.0, 0.0]
+            };
+            for undo_no in 0..2 {
+                assert!(undo(&mut prop, &lp, start, 0, tol, 2, clean));
+                assert_eq!(prop.lower(), want, "stopped {stopped}, undo {undo_no}");
+            }
+        }
     }
 }

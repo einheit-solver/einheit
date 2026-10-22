@@ -24,8 +24,8 @@ Two walks run, the second only when the first found no point:
 2. **Along the locks.** From the root box, without reading the LP: the most constrained columns
    first, each moved in the direction fewer rows forbid.
 
-When propagation proves a fixing impossible, the box is rebuilt from the fixings kept so far and the
-column is tried at its other value. When that fails too, the walk backtracks: it undoes fixings,
+When propagation proves a fixing impossible, the box is restored to what it was before that fixing,
+from a trail of the bounds each tightening replaced, and the column is tried at its other value. When that fails too, the walk backtracks: it undoes fixings,
 latest first, back to the last one with an untried value, takes that value and walks on. When every
 integer column is fixed, one warm-started LP over the remaining continuous columns sets their
 values, and its point is the candidate. That LP solves a restriction of the root LP from the root's

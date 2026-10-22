@@ -669,6 +669,14 @@ impl<'r> IndicatorKind<'r> {
         self.head = 0;
     }
 
+    /// Take every change the box logged as read and drop the queue: the box was restored to one
+    /// this kind had already propagated ([`NodeBox::undo_to`]).
+    pub(crate) fn skip_changes(&mut self, nb: &NodeBox) {
+        self.generation = nb.generation();
+        self.seen = nb.changed().len();
+        self.clear_queue();
+    }
+
     fn side(
         &mut self,
         k: usize,
