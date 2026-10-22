@@ -665,6 +665,12 @@ fn carry_conflicts(conflicts: &[(u32, u32)], map: &[Option<usize>]) -> Vec<(u32,
         .collect()
 }
 
+/// Whether `table` lacks one of probing's `conflicts` (pairs of literals, `2j` for `x_j = 1` and
+/// `2j + 1` for `x_j = 0`): a conflict it holds adds nothing a restarted root's table would.
+fn lacks_a_conflict(table: &CliqueTable, conflicts: &[(u32, u32)]) -> bool {
+    conflicts.iter().any(|&(u, v)| !table.adjacent(u, v))
+}
+
 /// Whether a racing probe's result restarts the search: its bounds fix at least `share` of the
 /// `free` free integer columns, or it brings conflicts the root's clique table `missed`.
 fn restarts_on_probe(fixed: usize, free: usize, share: f64, missed: bool) -> bool {
@@ -1835,6 +1841,9 @@ struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
     /// The handle a brancher solves its child LPs on ([`NodeView::handle`]); empty, and free,
     /// until a brancher uses it.
     sb_handle: LpReopt,
+    /// The clique table the root cut loop separated from, kept on the lead so a probe that
+    /// publishes later restarts the search only for conflicts it lacks ([`Self::probe_checkpoint`]).
+    root_cliques: Option<CliqueTable>,
 
     tree: Tree,
     /// The picked-up node's warm start, unpacked into one buffer the racer reuses.
@@ -1975,6 +1984,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             root_box: None,
             trail: Vec::new(),
             sb_handle: LpReopt::new(),
+            root_cliques: None,
             dir: shared.dir(),
             rule: PruneRule::for_model(lp),
             tree: Tree::new(),
@@ -2309,8 +2319,9 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     /// point ends the search ([`Restart::NothingBetter`]: proven, with or without an incumbent).
     /// Bounds that fix at least the restart share of the relaxation's free integer columns
     /// restart the search on them, when restarts are allowed; otherwise they become global bounds
-    /// every node applies. So do conflicts the root's clique table missed, because it was built
-    /// before the probe published them: the restarted root's table takes them. `None` searches on.
+    /// every node applies. So do conflicts the root's clique table lacks, because it was built
+    /// before the probe published them: the restarted root's table takes them. A conflict the
+    /// table already holds, one the rows imply, restarts nothing. `None` searches on.
     fn probe_checkpoint(&mut self) -> Option<Restart> {
         if !self.lead() {
             return None;
@@ -2318,9 +2329,11 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         let shared: &'s Shared<'a> = self.shared;
         let probe = shared.take_probe()?;
         let missed = self.opts.clique_cuts
-            && !probe.conflicts.is_empty()
             && self.root.cut_stop.is_some()
-            && self.root.clique_table.conflicts == 0;
+            && self
+                .root_cliques
+                .as_ref()
+                .is_some_and(|table| lacks_a_conflict(table, &probe.conflicts));
         let bounds = match &probe.bounds {
             Err(Infeasible) => return Some(Restart::NothingBetter),
             Ok(bounds) if bounds.is_empty() && !missed => return None,
@@ -2516,6 +2529,9 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             }
         }
         self.root.cut_stop = Some(run.stop);
+        if self.lead() {
+            self.root_cliques = table;
+        }
         self.stats.lp_iters += run.lp_iters;
         self.stats.lp_dse_recomputes += run.lp_dse_recomputes;
         self.stats.lp_dse_batched_recomputes += run.lp_dse_batched_recomputes;
@@ -4291,6 +4307,20 @@ mod tests {
         assert!(!restarts_on_probe(19, 100, 0.2, false));
         assert!(restarts_on_probe(19, 100, 0.2, true));
         assert!(restarts_on_probe(0, 100, 0.2, true));
+    }
+
+    /// A probe's conflict the root's clique table already holds restarts nothing; one it lacks
+    /// does. In the knapsack `3x + 4y ≤ 6`, x = 1 and y = 1 conflict through the row itself, so
+    /// the table holds the pair; x = 0 with y = 0 is no conflict of the table.
+    #[test]
+    fn only_a_conflict_the_table_lacks_counts_as_missed() {
+        let lp = binary_knapsack();
+        let table = CliqueTable::with_conflicts(&lp, true, &[]);
+        let (x1, y1, x0, y0) = (0, 2, 1, 3);
+        assert!(!lacks_a_conflict(&table, &[]));
+        assert!(!lacks_a_conflict(&table, &[(x1, y1)]));
+        assert!(!lacks_a_conflict(&table, &[(y1, x1)]));
+        assert!(lacks_a_conflict(&table, &[(x1, y1), (x0, y0)]));
     }
 
     /// Probing's conflicts map through a presolve: a literal keeps its polarity on its column's
