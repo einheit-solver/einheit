@@ -759,35 +759,39 @@ impl<'a> Solver<'a> {
             .iter()
             .filter(|&&(_, r, _)| r <= g1_band)
             .fold(g1_band, |m, &(_, r, ap)| m.min(r + feas / ap));
+        // The same pass sums the first group's `|α|·width` in array order for the absorption
+        // stop below while every member seen is boxed: once a non-boxed member is seen the stop
+        // is not asked, so the sum is only ever read over an all-boxed group, member for member
+        // the sum a second pass would take.
+        let absorb_on = self.core.opts.dual.ratio.g1_absorb_skip;
         let mut g1_end = 0usize;
         let mut g1_nonboxed = false;
-        for &(j, r, _) in &breakpoints {
+        let mut g1_absorb = 0.0_f64;
+        for &(j, r, ap) in &breakpoints {
             if r <= g1_bound {
                 g1_end += 1;
-                if !g1_nonboxed && self.boxed_flip_side(j).is_none() {
-                    g1_nonboxed = true;
+                if !g1_nonboxed {
+                    if self.boxed_flip_side(j).is_none() {
+                        g1_nonboxed = true;
+                    } else if absorb_on {
+                        g1_absorb += ap * self.box_width(j);
+                    }
                 }
             }
         }
         let g1_skip = !cfg!(debug_assertions) && g1_nonboxed;
         // **The first group's absorption stop, before the heap** (`g1_absorb_skip`, default
-        // off): with every member boxed, the walk stops at this group iff the group's
+        // on): with every member boxed, the walk stops at this group iff the group's
         // `Σ |α|·width` (summed in sorted order, from zero absorbed) covers `total_delta`; the
-        // same sum in array order decides it whenever it covers by the margin, since the two
-        // differ by at most the reordering error. A decided stop takes no flips and its
-        // entering is discarded for the deferred standard pick, exactly as the non-boxed skip —
-        // so the heapify and the walk are skipped the same way, `consumed` the same band count.
+        // same sum in array order (taken in the pass above) decides it whenever it covers by the
+        // margin, since the two differ by at most the reordering error. A decided stop takes no
+        // flips and its entering is discarded for the deferred standard pick, exactly as the
+        // non-boxed skip — so the heapify and the walk are skipped the same way, `consumed` the
+        // same band count.
         // Predicted in every build (the observable); skipped in release only, so debug builds
         // run the walk and assert the prediction below.
-        let g1_absorb_pred = self.core.opts.dual.ratio.g1_absorb_skip && !g1_nonboxed && {
-            let mut absorb = 0.0_f64;
-            for &(j, r, ap) in &breakpoints {
-                if r <= g1_bound {
-                    absorb += ap * self.box_width(j);
-                }
-            }
-            absorb >= total_delta * (1.0 + K_BFRT_G1_ABSORB_MARGIN)
-        };
+        let g1_absorb_pred =
+            absorb_on && !g1_nonboxed && g1_absorb >= total_delta * (1.0 + K_BFRT_G1_ABSORB_MARGIN);
         if g1_absorb_pred {
             self.dual
                 .bfrt_g1_absorb_skips
