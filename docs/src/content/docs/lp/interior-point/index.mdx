@@ -53,11 +53,13 @@ The Python bindings do not expose the IPM yet.
 1. **Interior-point iterations.** A primal-dual path-following method with Mehrotra's
    predictor-corrector and up to four Gondzio centrality correctors per iteration. It stops when
    the relative primal infeasibility, dual infeasibility and duality gap are all below `1e-8`.
-2. **The linear system.** Each iteration solves one symmetric system, either the **normal
-   equations** `A Θ Aᵀ` or the larger, sparser **augmented system**. By default the solver compares
-   the two systems' symbolic factorization cost before the first iteration and takes the cheaper one.
+2. **The linear system.** Each iteration solves one symmetric system: the **normal equations**
+   `A Θ Aᵀ`, the larger, sparser **augmented system**, or, for a model whose rows are all
+   inequalities and that has fewer columns than rows, the **column-space normal equations**
+   `Θ_S⁻¹ + Aᵀ Θ_L⁻¹ A`, the normal equations of the dual problem. By default the solver compares
+   the systems' symbolic factorization cost before the first iteration and takes the cheapest.
    On the normal equations, a few very long columns can make `A Θ Aᵀ` dense; those columns are split
-   off and handled by a low-rank correction. Both systems are factorized by a supernodal
+   off and handled by a low-rank correction. All three systems are factorized by a supernodal
    multifrontal Cholesky (`LLᵀ`) or `LDLᵀ` factorization over an approximate minimum degree
    ordering.
 3. **Crossover.** The interior point is first made complementary: each variable is moved to a bound
@@ -94,7 +96,7 @@ objective value.
 | Setting | Values | Default | What it does |
 | --- | --- | --- | --- |
 | `lp.ipm.enabled` | `true`, `false` | `false` | Solve with the interior-point method instead of the simplex. |
-| `lp.ipm.system` | `auto`, `normal`, `augmented` | `auto` | Which linear system the iterations solve. `auto` takes the cheaper by symbolic factorization cost. |
+| `lp.ipm.system` | `auto`, `normal`, `augmented`, `column` | `auto` | Which linear system the iterations solve. `auto` takes the cheapest by symbolic factorization cost. `column` applies to a model whose rows are all inequalities and that has fewer columns than rows; otherwise it is `normal`. |
 | `lp.ipm.crossover` | `true`, `false` | `true` | Turn the interior solution into an optimal basic solution. |
 | `lp.ipm.crossover_push` | `true`, `false` | `true` | Push variables to their bounds and race a cleanup from the pushed basis beside the one from the guessed basis. Off, only the guessed basis is cleaned up. Applies only when `lp.ipm.crossover_complementary` is off. |
 | `lp.ipm.crossover_dual_push` | `true`, `false` | `false` | After the push, also move basic variables that sit at a bound out of the basis. It can take many exchanges on degenerate models, so it is off. Applies only when `lp.ipm.crossover_complementary` is off. |
@@ -111,7 +113,7 @@ The time limit is shared with the simplex and covers the whole solve, crossover 
 | Line | Meaning |
 | --- | --- |
 | `stats.ipm.iters` | Interior-point iterations. |
-| `stats.ipm.system` | `normal` or `augmented`, the system the iterations solved. |
+| `stats.ipm.system` | `normal`, `augmented` or `column`, the system the iterations solved. |
 | `stats.ipm.dense_columns` | Columns split off the normal equations. |
 | `stats.ipm.converged` | `1` when the iterations met the tolerances. |
 | `stats.ipm.fell_back` | `1` when the dual simplex solved the model from scratch instead. |

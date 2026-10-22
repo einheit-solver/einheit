@@ -25,6 +25,7 @@
 mod amd;
 mod augmented;
 mod cholesky;
+mod column;
 mod complementary;
 mod crash;
 mod crossover;

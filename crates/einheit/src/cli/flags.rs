@@ -680,13 +680,15 @@ pub(crate) static FLAGS: &[Flag] = &[
         "ipm-system",
         Some("lp.ipm.system"),
         group::IPM,
-        "The linear system each interior-point step is solved through: the cheaper by their \
-         factorizations, the normal equations, or the augmented system",
+        "The linear system each interior-point step is solved through: the cheapest by their \
+         factorizations, the normal equations, the augmented system, or the column-space normal \
+         equations (a model whose rows are all inequalities)",
         ipm_opts.system,
         [
             "auto" => einheit_lp::ipm::KktChoice::Auto,
             "normal" => einheit_lp::ipm::KktChoice::Normal,
             "augmented" => einheit_lp::ipm::KktChoice::Augmented,
+            "column" => einheit_lp::ipm::KktChoice::Column,
         ]
     ),
     toggle!(

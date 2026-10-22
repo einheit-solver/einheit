@@ -12,6 +12,7 @@
 //! beat it. Every solve is iteratively refined (see [`KktSolver::solve`] for what against).
 
 use super::augmented::AugmentedSystem;
+use super::column::ColumnEquations;
 use super::form::IpmForm;
 use super::normal::NormalEquations;
 
@@ -48,11 +49,15 @@ pub enum KktChoice {
     Normal,
     /// The quasi-definite augmented system.
     Augmented,
+    /// The column-space normal equations `Θ_S⁻¹ + A_Sᵀ Θ_L⁻¹ A_S`, for a form whose rows are all
+    /// inequalities (otherwise the normal equations).
+    Column,
 }
 
 enum System {
     Normal(Box<NormalEquations>),
     Augmented(Box<AugmentedSystem>),
+    Column(Box<ColumnEquations>),
 }
 
 /// The Newton-step solver: the chosen system, the current `Θ`, and the solve workspace.
@@ -87,6 +92,10 @@ impl KktSolver {
                 None => System::Augmented(Box::new(AugmentedSystem::new(form))),
             },
             KktChoice::Augmented => System::Augmented(Box::new(AugmentedSystem::new(form))),
+            KktChoice::Column => match ColumnEquations::plan(form, f64::INFINITY) {
+                Some(plan) => System::Column(Box::new(ColumnEquations::from_plan(form, plan))),
+                None => Self::new(form, KktChoice::Normal).system,
+            },
             KktChoice::Auto => {
                 #[cfg(feature = "ipm-trace")]
                 let t0 = std::time::Instant::now();
@@ -106,9 +115,26 @@ impl KktSolver {
                 // can still be cheaper (a fiftieth of its operations bounds the pattern then).
                 #[allow(clippy::cast_precision_loss)]
                 let pattern_budget = (2.0 * aug.factor_nnz() as f64).max(aug.factor_flops() / 50.0);
-                match NormalEquations::new(form, pattern_budget, NORMAL_PREFERENCE * aug_cost) {
-                    Some(normal) => System::Normal(Box::new(normal)),
-                    None => System::Augmented(Box::new(aug)),
+                // The two normal-equations systems are analyzed under the same budget and the
+                // cheaper is taken when it is within the preference of the augmented system's
+                // cost; only the system taken allocates its factor.
+                let normal = NormalEquations::plan(form, pattern_budget);
+                let column = ColumnEquations::plan(form, pattern_budget);
+                #[cfg(feature = "ipm-trace")]
+                if let Some(c) = &column {
+                    eprintln!("ipm-trace: column-space system cost={:.3e}", c.cost());
+                }
+                let cap = NORMAL_PREFERENCE * aug_cost;
+                let normal_cost = normal.as_ref().map_or(f64::INFINITY, |p| p.cost());
+                let column_cost = column.as_ref().map_or(f64::INFINITY, |p| p.cost());
+                match (normal, column) {
+                    (_, Some(c)) if column_cost <= cap && column_cost < normal_cost => {
+                        System::Column(Box::new(ColumnEquations::from_plan(form, c)))
+                    }
+                    (Some(p), _) if normal_cost <= cap => {
+                        System::Normal(Box::new(NormalEquations::from_plan(form, p)))
+                    }
+                    _ => System::Augmented(Box::new(aug)),
                 }
             }
         };
@@ -140,6 +166,7 @@ impl KktSolver {
         match self.system {
             System::Normal(_) => "normal",
             System::Augmented(_) => "augmented",
+            System::Column(_) => "column",
         }
     }
 
@@ -147,6 +174,7 @@ impl KktSolver {
         match &self.system {
             System::Normal(s) => s.factor_nnz(),
             System::Augmented(s) => s.factor_nnz(),
+            System::Column(s) => s.factor_nnz(),
         }
     }
 
@@ -154,6 +182,7 @@ impl KktSolver {
         match &self.system {
             System::Normal(s) => s.factor_flops(),
             System::Augmented(s) => s.factor_flops(),
+            System::Column(s) => s.factor_flops(),
         }
     }
 
@@ -161,6 +190,7 @@ impl KktSolver {
         match &self.system {
             System::Normal(s) => s.matrix_nnz(),
             System::Augmented(s) => s.matrix_nnz(),
+            System::Column(s) => s.matrix_nnz(),
         }
     }
 
@@ -168,6 +198,7 @@ impl KktSolver {
         match &self.system {
             System::Normal(s) => s.dense_columns(),
             System::Augmented(_) => 0,
+            System::Column(s) => s.dense_columns(),
         }
     }
 
@@ -175,6 +206,7 @@ impl KktSolver {
         match &self.system {
             System::Normal(s) => s.replaced_pivots(),
             System::Augmented(s) => s.replaced_pivots(),
+            System::Column(s) => s.replaced_pivots(),
         }
     }
 
@@ -194,6 +226,7 @@ impl KktSolver {
         self.theta.copy_from_slice(theta);
         match &mut self.system {
             System::Normal(s) => s.factorize(form, theta, DUAL_REG, PIVOT_TOL),
+            System::Column(s) => s.factorize(theta, DUAL_REG, PIVOT_TOL),
             System::Augmented(s) => {
                 for j in 0..self.n {
                     self.preg[j] = AUG_PRIMAL_REG / (1.0 + x[j].abs());
@@ -279,6 +312,7 @@ impl KktSolver {
         let n = self.n;
         match &mut self.system {
             System::Augmented(s) => s.solve(&mut self.sol),
+            System::Column(s) => s.solve(form, &self.theta, &mut self.sol),
             System::Normal(s) => {
                 // dy = (A Θ Aᵀ)⁻¹ (r_p + A Θ r_d), dx = Θ (Aᵀ dy − r_d).
                 for j in 0..n {
@@ -306,7 +340,7 @@ impl KktSolver {
     fn residual_of_sol(&mut self, form: &IpmForm) -> f64 {
         let n = self.n;
         let (aug, dr) = match self.system {
-            System::Normal(_) => (false, 0.0),
+            System::Normal(_) | System::Column(_) => (false, 0.0),
             System::Augmented(_) => (true, AUG_DUAL_REG),
         };
         let (dx, dy) = self.sol.split_at(n);

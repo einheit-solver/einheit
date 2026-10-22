@@ -54,6 +54,18 @@ pub(crate) struct NormalEquations {
     tk: Vec<f64>,
 }
 
+/// The analysis of the best split, before its factor is allocated.
+pub(crate) struct NormalPlan {
+    split: Split,
+}
+
+impl NormalPlan {
+    /// The modeled per-iteration cost of the split.
+    pub(crate) fn cost(&self) -> f64 {
+        self.split.cost
+    }
+}
+
 /// One candidate split: the dense columns and the sparse part's analysis.
 struct Split {
     dense: Vec<usize>,
@@ -65,13 +77,21 @@ struct Split {
 }
 
 impl NormalEquations {
-    /// Analyze the normal equations of `form`, splitting off dense columns where that pays.
-    /// A split whose pattern bound (`½ Σ nnz_j²` over its sparse columns) exceeds `budget` is not
-    /// analyzed; `None` when no split fits, or when the best split's modeled cost exceeds
-    /// `cost_cap`. Only a split that is kept allocates its factor: a losing split's factor can be
-    /// far larger than the system that wins (support10: 1.6·10⁹ entries, where the augmented
-    /// system's factor has 1.6·10⁷).
+    /// Analyze the normal equations of `form` (see [`NormalEquations::plan`]) and build them, or
+    /// `None` when no split fits `budget` or the best one's modeled cost exceeds `cost_cap`. Only
+    /// a split that is kept allocates its factor: a losing split's factor can be far larger than
+    /// the system that wins (support10: 1.6·10⁹ entries, where the augmented system's factor has
+    /// 1.6·10⁷).
     pub(crate) fn new(form: &IpmForm, budget: f64, cost_cap: f64) -> Option<Self> {
+        let plan = Self::plan(form, budget)?;
+        (plan.cost() <= cost_cap).then(|| Self::from_plan(form, plan))
+    }
+
+    /// Analyze the normal equations of `form`, splitting off dense columns where that pays, and
+    /// keep the best split's analysis without allocating its factor. A split whose pattern bound
+    /// (`½ Σ nnz_j²` over its sparse columns) exceeds `budget` is not analyzed; `None` when no
+    /// split fits.
+    pub(crate) fn plan(form: &IpmForm, budget: f64) -> Option<NormalPlan> {
         let m = form.m;
         let n = form.n;
         let len: Vec<usize> = (0..n).map(|j| form.a_ptr[j + 1] - form.a_ptr[j]).collect();
@@ -148,11 +168,17 @@ impl NormalEquations {
                 best = Some(split);
             }
         }
-        let split = best.filter(|b| b.cost <= cost_cap)?;
+        best.map(|split| NormalPlan { split })
+    }
+
+    /// The system `plan` describes, its factor allocated.
+    pub(crate) fn from_plan(form: &IpmForm, plan: NormalPlan) -> Self {
+        let split = plan.split;
+        let m = form.m;
         let (csr_ptr, csr_col, csr_val, csr_pos) = row_wise(form, &split.is_dense);
         let kd = split.dense.len();
         let num = Numeric::new(&split.sym);
-        Some(Self {
+        Self {
             m,
             csr_ptr,
             csr_col,
@@ -169,7 +195,7 @@ impl NormalEquations {
             schur: vec![0.0; kd * kd],
             tk: vec![0.0; kd],
             dense: split.dense,
-        })
+        }
     }
 
     /// Nonzeros of the Cholesky factor.

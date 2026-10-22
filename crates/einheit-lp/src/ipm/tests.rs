@@ -261,3 +261,39 @@ fn a_losing_normal_equations_split_allocates_no_factor() {
     assert_eq!(kkt.kind(), "augmented");
     assert_eq!(built, 1, "factors allocated: {built}");
 }
+
+/// A model whose rows are all inequalities, far more rows than columns: the shape the
+/// column-space normal equations are for.
+fn tall_inequalities() -> Lp {
+    let mut b = LpBuilder::new();
+    let n = 12;
+    let vars: Vec<_> = (0..n)
+        .map(|j| b.add_var(format!("x{j}"), 1.0 + (j % 3) as f64, 0.0, 10.0))
+        .collect();
+    for i in 0..200 {
+        let row: Vec<_> = (0..4)
+            .map(|t| (vars[(i * 7 + t * 5) % n], 1.0 + ((i + t) % 4) as f64))
+            .collect();
+        b.add_constraint(format!("r{i}"), &row, 1.0 + (i % 5) as f64, f64::INFINITY);
+    }
+    b.build().unwrap()
+}
+
+#[test]
+fn the_column_space_system_solves_an_all_inequality_model() {
+    let lp = tall_inequalities();
+    let form = IpmForm::of(&lp);
+    assert_eq!(KktSolver::new(&form, KktChoice::Column).kind(), "column");
+    // The automatic choice takes it: its matrix is 12 x 12 against 200 x 200.
+    assert_eq!(KktSolver::new(&form, KktChoice::Auto).kind(), "column");
+    agrees_with_simplex_on(&lp, 1e-7, &[KktChoice::Column, KktChoice::Normal]);
+}
+
+#[test]
+fn the_column_space_system_falls_back_on_an_equality_row() {
+    // 25fv47 has equality rows, so the forced column-space system is the normal equations.
+    let lp = fixture("25fv47");
+    let form = IpmForm::of(&lp);
+    assert_eq!(KktSolver::new(&form, KktChoice::Column).kind(), "normal");
+    agrees_with_simplex_on(&lp, 1e-6, &[KktChoice::Column]);
+}
