@@ -82,7 +82,7 @@ impl KktSolver {
     /// [`KktChoice::Auto`], or the one it names.
     pub(crate) fn new(form: &IpmForm, choice: KktChoice) -> Self {
         let system = match choice {
-            KktChoice::Normal => match NormalEquations::new(form, f64::INFINITY) {
+            KktChoice::Normal => match NormalEquations::new(form, f64::INFINITY, f64::INFINITY) {
                 Some(normal) => System::Normal(Box::new(normal)),
                 None => System::Augmented(Box::new(AugmentedSystem::new(form))),
             },
@@ -106,11 +106,9 @@ impl KktSolver {
                 // can still be cheaper (a fiftieth of its operations bounds the pattern then).
                 #[allow(clippy::cast_precision_loss)]
                 let pattern_budget = (2.0 * aug.factor_nnz() as f64).max(aug.factor_flops() / 50.0);
-                match NormalEquations::new(form, pattern_budget) {
-                    Some(normal) if normal.cost() <= NORMAL_PREFERENCE * aug_cost => {
-                        System::Normal(Box::new(normal))
-                    }
-                    _ => System::Augmented(Box::new(aug)),
+                match NormalEquations::new(form, pattern_budget, NORMAL_PREFERENCE * aug_cost) {
+                    Some(normal) => System::Normal(Box::new(normal)),
+                    None => System::Augmented(Box::new(aug)),
                 }
             }
         };

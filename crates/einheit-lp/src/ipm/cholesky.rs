@@ -339,9 +339,17 @@ pub(crate) struct Numeric {
     dblock: Vec<f64>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Factors allocated on this thread, for the tests that check which systems allocate one.
+    pub(crate) static NUMERIC_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Numeric {
     /// Allocate the factor and its workspace for `sym`.
     pub(crate) fn new(sym: &Symbolic) -> Self {
+        #[cfg(test)]
+        NUMERIC_BUILDS.with(|c| c.set(c.get() + 1));
         Self {
             l: vec![0.0; sym.l_nnz],
             stack: vec![0.0; sym.max_stack],

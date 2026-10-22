@@ -29,7 +29,6 @@ const DENSE_ROW_REG: f64 = 1e-8;
 #[derive(Debug, Clone)]
 pub(crate) struct NormalEquations {
     m: usize,
-    cost: f64,
     /// `A` row-wise over the sparse columns: for row `i`, the columns
     /// `csr_col[csr_ptr[i]..csr_ptr[i + 1]]`, with `csr_val` the entry and `csr_pos` the entry's
     /// position in the column's CSC storage.
@@ -68,8 +67,11 @@ struct Split {
 impl NormalEquations {
     /// Analyze the normal equations of `form`, splitting off dense columns where that pays.
     /// A split whose pattern bound (`½ Σ nnz_j²` over its sparse columns) exceeds `budget` is not
-    /// analyzed; `None` when no split fits.
-    pub(crate) fn new(form: &IpmForm, budget: f64) -> Option<Self> {
+    /// analyzed; `None` when no split fits, or when the best split's modeled cost exceeds
+    /// `cost_cap`. Only a split that is kept allocates its factor: a losing split's factor can be
+    /// far larger than the system that wins (support10: 1.6·10⁹ entries, where the augmented
+    /// system's factor has 1.6·10⁷).
+    pub(crate) fn new(form: &IpmForm, budget: f64, cost_cap: f64) -> Option<Self> {
         let m = form.m;
         let n = form.n;
         let len: Vec<usize> = (0..n).map(|j| form.a_ptr[j + 1] - form.a_ptr[j]).collect();
@@ -146,12 +148,11 @@ impl NormalEquations {
                 best = Some(split);
             }
         }
-        let split = best?;
+        let split = best.filter(|b| b.cost <= cost_cap)?;
         let (csr_ptr, csr_col, csr_val, csr_pos) = row_wise(form, &split.is_dense);
         let kd = split.dense.len();
         let num = Numeric::new(&split.sym);
         Some(Self {
-            cost: split.cost,
             m,
             csr_ptr,
             csr_col,
@@ -169,11 +170,6 @@ impl NormalEquations {
             tk: vec![0.0; kd],
             dense: split.dense,
         })
-    }
-
-    /// The modeled per-iteration cost of the chosen split.
-    pub(crate) fn cost(&self) -> f64 {
-        self.cost
     }
 
     /// Nonzeros of the Cholesky factor.
@@ -458,7 +454,8 @@ mod tests {
             b.add_constraint(format!("r{i}"), &[(dense, 1.0), (cols[i], 1.0)], 1.0, 1.0);
         }
         let lp = b.build().unwrap();
-        let ne = NormalEquations::new(&form_of(&lp), f64::INFINITY).expect("a split fits");
+        let ne = NormalEquations::new(&form_of(&lp), f64::INFINITY, f64::INFINITY)
+            .expect("a split fits");
         assert_eq!(ne.dense_columns(), 1);
     }
 
@@ -482,6 +479,6 @@ mod tests {
             b.add_constraint(format!("r{i}"), &row, 5.0, 5.0);
         }
         let lp = b.build().unwrap();
-        assert!(NormalEquations::new(&form_of(&lp), 1.0).is_none());
+        assert!(NormalEquations::new(&form_of(&lp), 1.0, f64::INFINITY).is_none());
     }
 }

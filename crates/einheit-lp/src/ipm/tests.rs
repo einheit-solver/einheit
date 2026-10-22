@@ -247,3 +247,17 @@ fn the_complementary_crossover_agrees_with_simplex() {
     // The pushes ran: some fixture started with variables off their bounds or exchanged.
     assert!(pushed > 0);
 }
+
+#[test]
+fn a_losing_normal_equations_split_allocates_no_factor() {
+    // chain-probe-append: the normal equations are analyzed (their pattern is within budget) and
+    // lose to the augmented system. Only the winner may allocate its factor; the loser's can be
+    // far larger than anything the solve uses (support10's: 12.6 GB, past an 8 GiB cap).
+    let lp = fixture("chain-probe-append");
+    let form = IpmForm::of(&lp);
+    let before = super::cholesky::NUMERIC_BUILDS.with(std::cell::Cell::get);
+    let kkt = KktSolver::new(&form, KktChoice::Auto);
+    let built = super::cholesky::NUMERIC_BUILDS.with(std::cell::Cell::get) - before;
+    assert_eq!(kkt.kind(), "augmented");
+    assert_eq!(built, 1, "factors allocated: {built}");
+}
