@@ -435,6 +435,8 @@ impl<'a> State<'a> {
             .index
             .push(u32::try_from(p).expect("rows fit u32"));
         self.rho.clear();
+        // This BTRAN's partial is the packed update's row eta when `p` leaves next.
+        self.lu.arm_pivot_row_stash(p);
         self.lu.btran_sparse(&self.unit, &mut self.rho);
         if k < self.n {
             (self.lp.col_ptr[k]..self.lp.col_ptr[k + 1])
@@ -520,6 +522,7 @@ impl<'a> State<'a> {
             unit.values[p] = 1.0;
             unit.index.push(u32::try_from(p).expect("rows fit u32"));
             rho.clear();
+            self.lu.arm_pivot_row_stash(p);
             self.lu.btran_sparse(&unit, &mut rho);
             let support: Vec<usize> = if rho.is_dense() {
                 (0..m).filter(|&r| rho.values[r] != 0.0).collect()
@@ -585,6 +588,8 @@ impl<'a> State<'a> {
             }
             let mut exchanged = false;
             if jn != NONE {
+                // The update reuses this FTRAN's intermediate, as the simplex's does.
+                self.lu.arm_spike_stash();
                 self.ftran_column(jn);
                 // The pivot read from the column and from the row must agree, or the
                 // factorization has lost accuracy: refactor and push this variable again.
@@ -725,6 +730,10 @@ impl<'a> State<'a> {
                 if !self.stable(self.alpha.values[pblock], row_entry) {
                     continue;
                 }
+                // The cross-check's BTRAN retired the FTRAN's intermediate; solve the column
+                // again for the update to reuse rather than rebuild it densely.
+                self.lu.arm_spike_stash();
+                self.ftran_column(jn);
                 jb = self.basis[pblock];
                 let a = self.alpha.values[pblock];
                 // The column image is overwritten by a refactorization; keep the step first.
