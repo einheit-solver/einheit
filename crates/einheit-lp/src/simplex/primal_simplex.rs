@@ -99,4 +99,19 @@ pub(super) struct PrimalSimplex {
     /// Scratch for `v` — the entering column `B⁻¹a_q` restricted to the `Y` positions (a copy
     /// under the full norm), length `m`.
     pub(super) pse_v: Vec<f64>,
+    /// **Visited-basis taboo**, the primal mirror of the dual's: an order-independent hash of the
+    /// basic column set, kept current per pivot by XOR (`column_hash`), and the hashes phase 2 has
+    /// visited since its entry or the last refactorization. A basis change that would revisit a
+    /// basis on the iteration right after another revisit is a live cycle (the discriminator HiGHS
+    /// uses, Gill, Murray, Saunders & Wright 1989): its entering variable is masked from pricing
+    /// until the next pivot.
+    pub(super) cycle_hash: u64,
+    pub(super) cycle_visited: std::collections::HashSet<u64>,
+    /// The iteration of the last revisit, `None` before the first.
+    pub(super) cycle_last: Option<u64>,
+    /// The pricing mask, length `ntot` once phase 2 has run, and the variables it holds.
+    pub(super) cycle_taboo: Vec<bool>,
+    pub(super) cycle_masked: Vec<usize>,
+    /// Cycles broken (`Solution::primal_cycle_breaks`).
+    pub(super) cycle_breaks: u64,
 }

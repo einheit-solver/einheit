@@ -248,6 +248,17 @@ pub(crate) const INSTANCES: &[InstanceSpec] = &[
         transform: Transform::Gunzip,
         used_by: "crash_safety_gate.rs (crash_path_holds_the_optimum_on_the_large_node_lps)",
     },
+    // A root with duplicate columns: a warm child's primal cleanup, started from a stored parent
+    // basis, alternated two identical columns on round-off reduced costs until the visited-basis
+    // taboo broke the cycle.
+    InstanceSpec {
+        name: "neos-2987310-joes",
+        dest: "node-lp-work/neos-2987310-joes_root.mps",
+        url: "https://miplib.zib.de/WebData/instances/neos-2987310-joes.mps.gz",
+        sha256: "2fad28c321635f9160677f7d094ede1c8a30808b61f798c8b236417e6a9b1036",
+        transform: Transform::Gunzip,
+        used_by: "primal_cleanup_cycle_gate.rs (a_cycling_primal_cleanup_concludes_at_the_node_optimum)",
+    },
     // A tall root (57,791 rows by 5,100 columns) whose first branch-and-bound child the shipped
     // child solves in about 3,000 pivots while the small-basis form needs tens of thousands: the
     // route's race must give the losing form no more work than the winner's.

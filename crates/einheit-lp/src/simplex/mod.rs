@@ -2016,6 +2016,12 @@ impl<'a> Solver<'a> {
                 pse_y: Vec::new(),
                 pse_w: Vec::new(),
                 pse_v: Vec::new(),
+                cycle_hash: 0,
+                cycle_visited: std::collections::HashSet::new(),
+                cycle_last: None,
+                cycle_taboo: Vec::new(),
+                cycle_masked: Vec::new(),
+                cycle_breaks: 0,
             },
             // The dual backend's strategies + the state they maintain (Phase 4), likewise.
             dual: DualSimplex {

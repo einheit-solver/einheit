@@ -797,6 +797,10 @@ pub struct Solution {
     /// `degen3`/`greenbea` under DSE); a gate asserts it stays `0` on a non-degenerate solve and fires
     /// there. Diagnostics only — it never changes the optimum, only whether the loop escapes the cycle.
     pub dual_cycle_breaks: u64,
+    /// How many times the primal phase 2's visited-basis detector tripped: a basis change that
+    /// would revisit a basis on the iteration right after another revisit, whose entering variable
+    /// is then masked from pricing until the next pivot. Zero on a solve that does not cycle.
+    pub primal_cycle_breaks: u64,
     /// **degeneracy characterization** — committed dual phase-2 pivots that made **no dual
     /// objective progress because the entering column's reduced cost was already zero** (`|d̄_q| ≤
     /// feasibility_tol`). A pivot's progress is `|d̄_q| · t`, so this counts the dual-degenerate half:
@@ -1240,6 +1244,7 @@ impl Solution {
             #[cfg(feature = "stats")]
             chuzr_sweep_nanos: 0,
             dual_cycle_breaks: 0,
+            primal_cycle_breaks: 0,
             #[cfg(feature = "stats")]
             degenerate_dual_pivots: 0,
             #[cfg(feature = "stats")]

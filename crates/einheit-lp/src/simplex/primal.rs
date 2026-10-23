@@ -28,6 +28,8 @@ impl<'a> Solver<'a> {
     /// Drive the basis to primal feasibility. Returns `Some(status)` if the problem is proven
     /// infeasible or hits the iteration cap; `None` once a feasible basis is reached.
     pub(super) fn phase1(&mut self) -> Option<Status> {
+        // phase 2's cycle mask is about its own objective; phase 1 prices every variable.
+        self.cycle_unmask();
         loop {
             // `primal_infeasibility` already measures each violation against the relative bar
             // (`bound_violation_tol`); a strictly-positive sum means some variable is still violating
@@ -262,6 +264,7 @@ impl<'a> Solver<'a> {
         // 691 pivots into a vertex the audit then rejected).
         let mut refactorizes_seen = self.core.refactorizes;
         let mut optimal_rounds = 0u32;
+        self.cycle_reset();
         loop {
             if self.core.singular_basis {
                 return Status::IterationLimit; // mid-solve singular refactorize
@@ -271,6 +274,8 @@ impl<'a> Solver<'a> {
             }
             if self.core.refactorizes != refactorizes_seen {
                 refactorizes_seen = self.core.refactorizes;
+                // a refactorization may have repaired the basis; the visited set restarts from it.
+                self.cycle_reset();
                 if self.primal_infeasibility() > 0.0 {
                     if let Some(status) = self.phase1() {
                         return status;
@@ -289,6 +294,7 @@ impl<'a> Solver<'a> {
             self.core.cost = cost;
 
             let Some((q, dir)) = entering else {
+                self.cycle_unmask();
                 // price says optimal — but the maintained `x_B` may have drifted from the
                 // vertex the factors describe. Resync and read feasibility once; a drifted-out
                 // vertex goes back through phase 1 (bounded rounds, so two tolerances cannot make
@@ -333,6 +339,12 @@ impl<'a> Solver<'a> {
                     // the pricer's weight update sees the correct pivot. On a bound flip (leave is
                     // None) there is no basis change.
                     let leaving = leave.map(|(row, _, _)| (row, self.core.basis[row]));
+                    if let Some((_, out)) = leaving
+                        && self.cycle_detected(out, q)
+                    {
+                        self.core.recycle_col(col);
+                        continue;
+                    }
                     if !self.apply_step(q, dir, t, &col, leave) {
                         return Status::Optimal; // degenerate stall handled by Bland inside price
                     }
@@ -341,6 +353,9 @@ impl<'a> Solver<'a> {
                         // the dual loop — `notify_pricer`'s pivot-row BTRAN would walk the dead
                         // factorization; exit before it exactly as the loop top would.
                         return Status::IterationLimit;
+                    }
+                    if let Some((_, out)) = leaving {
+                        self.cycle_commit(out, q);
                     }
                     // Update the pricing rule's per-pivot state (no-op for Dantzig).
                     self.notify_pricer(q, leaving, &col);
@@ -398,6 +413,9 @@ impl<'a> Solver<'a> {
                 if screen_fixed && self.core.lo[k] == self.core.hi[k] {
                     continue;
                 }
+                if self.primal.cycle_taboo.get(k).copied().unwrap_or(false) {
+                    continue;
+                }
                 // judged at the per-variable tolerance (`dual_tol`), expressed by scaling
                 // the reduced cost up by `tol / dual_tol[k]` — the same read the final check takes.
                 let d = self.reduced_cost(k, cost, y) * (tol / self.core.dual_tol[k]);
@@ -424,6 +442,12 @@ impl<'a> Solver<'a> {
                 VarStatus::Nonbasic(_) if screen_fixed && self.core.lo[k] == self.core.hi[k] => {
                     self.primal.status_view[k] = None;
                 }
+                // A variable the cycle detector masked is shown as if basic, likewise.
+                VarStatus::Nonbasic(_)
+                    if self.primal.cycle_taboo.get(k).copied().unwrap_or(false) =>
+                {
+                    self.primal.status_view[k] = None;
+                }
                 VarStatus::Nonbasic(at) => {
                     self.primal.reduced_buf[k] =
                         self.reduced_cost(k, cost, y) * (tol / self.core.dual_tol[k]);
@@ -438,6 +462,58 @@ impl<'a> Solver<'a> {
             tol,
         };
         self.primal.pricer.select(&view)
+    }
+
+    /// Restart the visited-basis taboo from the current basis: phase 2's entry, and every
+    /// refactorization inside it.
+    fn cycle_reset(&mut self) {
+        let mut h = 0u64;
+        for &b in &self.core.basis {
+            h ^= super::column_hash(b);
+        }
+        let p = &mut self.primal;
+        p.cycle_hash = h;
+        p.cycle_visited.clear();
+        p.cycle_visited.insert(h);
+        p.cycle_last = None;
+        p.cycle_taboo.clear();
+        p.cycle_taboo.resize(self.core.ntot, false);
+        p.cycle_masked.clear();
+    }
+
+    /// Whether exchanging `out` for `q` would revisit a basis on the iteration right after another
+    /// revisit; if so `q` is masked from pricing until the next pivot and `true` returned.
+    fn cycle_detected(&mut self, out: usize, q: usize) -> bool {
+        let p = &mut self.primal;
+        let next = p.cycle_hash ^ super::column_hash(out) ^ super::column_hash(q);
+        if !p.cycle_visited.contains(&next) {
+            return false;
+        }
+        let it = self.core.iters;
+        if p.cycle_last.is_some_and(|last| it == last + 1) {
+            p.cycle_taboo[q] = true;
+            p.cycle_masked.push(q);
+            p.cycle_breaks += 1;
+            return true;
+        }
+        p.cycle_last = Some(it);
+        false
+    }
+
+    /// Record the committed exchange of `out` for `q` and lift the pricing mask.
+    fn cycle_commit(&mut self, out: usize, q: usize) {
+        let p = &mut self.primal;
+        p.cycle_hash ^= super::column_hash(out) ^ super::column_hash(q);
+        p.cycle_visited.insert(p.cycle_hash);
+        self.cycle_unmask();
+    }
+
+    /// Lift the pricing mask.
+    fn cycle_unmask(&mut self) {
+        let p = &mut self.primal;
+        for k in p.cycle_masked.drain(..) {
+            p.cycle_taboo[k] = false;
+        }
     }
 
     /// Reduced cost `d_k = cost_k − yᵀ a_k`.
