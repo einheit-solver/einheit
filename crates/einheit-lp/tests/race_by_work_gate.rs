@@ -26,7 +26,9 @@ mod common;
 use common::find_in_cache;
 use einheit_lp::simplex::{PresolveMode, ReoptDualForm};
 use einheit_lp::solution::ReoptForm;
-use einheit_lp::{Driver, Lp, LpReopt, Options, Sense, Solution, Status, WarmStart, solve};
+use einheit_lp::{
+    BasisStatus, Driver, Lp, LpReopt, Options, Sense, Solution, Status, WarmStart, solve,
+};
 use einheit_model::LpBuilder;
 use einheit_model::mps::parse_mps;
 
@@ -363,4 +365,83 @@ fn the_losing_form_spends_no_more_than_the_winner_on_a_tall_root() {
             first.iters
         );
     }
+}
+
+fn basis_from_text(t: &str) -> Vec<BasisStatus> {
+    t.trim()
+        .chars()
+        .map(|c| match c {
+            'B' => BasisStatus::Basic,
+            'L' => BasisStatus::NonbasicLower,
+            'U' => BasisStatus::NonbasicUpper,
+            'F' => BasisStatus::NonbasicFree,
+            other => panic!("bad basis char {other:?}"),
+        })
+        .collect()
+}
+
+/// **A dive the race latched onto the dual form leaves it on a child that outspends the race.**
+/// From the root basis an interior-point crossover left on `neos-1122047` (stored as a fixture),
+/// the dual form wins the race on the seed-0 dive's first child (column 5,099 fixed at 1); the
+/// second child (column 5,048 fixed at 1 too) is infeasible, and the dual form ground tens of
+/// thousands of pivots on it to the time limit where the shipped form proves it infeasible in
+/// under a thousand. The race measured the dual form on the first child only, so a latched child
+/// gets the race's whole spend and is then decided by the shipped child.
+#[test]
+#[ignore = "a 57,791-row MIPLIB root and two children — nightly --run-ignored all"]
+fn a_latched_dual_form_hands_a_child_that_outspends_the_race_to_the_shipped_child() {
+    let Some(path) = find_in_cache("node-lp-work", "neos-1122047.mps") else {
+        let note = "node-lp-work/neos-1122047.mps not found in the test instance cache — run \
+                    `cargo run -p einheit-lp --example fetch_test_instances` (or set \
+                    EINHEIT_TEST_CACHE)";
+        assert!(
+            std::env::var_os("EINHEIT_GATE_ALLOW_MISSING_INSTANCES").is_some(),
+            "{note}"
+        );
+        eprintln!("SKIPPED: {note}");
+        return;
+    };
+    let lp = parse_mps(&std::fs::read_to_string(&path).expect("read")).expect("parse");
+    let root = basis_from_text(include_str!("fixtures/neos-1122047-ipm-root.basis"));
+    assert_eq!(root.len(), lp.num_cols() + lp.num_rows());
+    let opts = Options {
+        // Far above the shipped child's pivots, far below what the dual form ground: an
+        // iteration-limit exit is the stall.
+        max_iters: 20_000,
+        ..route_opts()
+    };
+    let mut handle = LpReopt::new();
+    let first_changes = [(5099usize, 1.0, 1.0)];
+    let first = handle.reoptimize(
+        &lp,
+        &WarmStart {
+            basis: &root,
+            bound_changes: &first_changes,
+        },
+        &opts,
+    );
+    assert_eq!(first.status, Status::Optimal, "the first child");
+    assert_eq!(
+        first.reopt_form,
+        Some(ReoptForm::Dual),
+        "the race no longer gives this dive to the dual form, so nothing here is latched"
+    );
+    let second_changes = [(5099usize, 1.0, 1.0), (5048, 1.0, 1.0)];
+    let second = handle.reoptimize(
+        &lp,
+        &WarmStart {
+            basis: &first.var_status,
+            bound_changes: &second_changes,
+        },
+        &opts,
+    );
+    assert_eq!(
+        second.status,
+        Status::Infeasible,
+        "the second child: {:?} after {} pivots",
+        second.stop_reason,
+        second.iters
+    );
+    assert_eq!(handle.latched_fallbacks(), 1, "the fallback never fired");
+    assert_eq!(second.reopt_form, Some(ReoptForm::Primal));
 }

@@ -150,11 +150,17 @@ pub struct LpReopt {
     /// The route's decision for this dive (`ReoptDualForm::Auto`): `Some(true)` the dual form,
     /// `Some(false)` the shipped child, `None` not yet raced.
     route_latch: Option<bool>,
+    /// The work the race spent, both arms together, when the dual form won it: a later child the
+    /// dual form has not concluded within that much work leaves the dual form to the shipped
+    /// child, for the rest of the dive.
+    race_work: Option<u64>,
     /// Latched by the first budget abort: every later child prices on steepest-edge, the
     /// inherited weights, for the rest of the dive.
     steepest_latched: bool,
     /// How many children this handle aborted on their budget and re-entered on steepest-edge.
     budget_aborts: u64,
+    /// How many children of a dive latched onto the dual form left it for the shipped child.
+    latched_fallbacks: u64,
     /// Latched by the first τ-cost abort (`Options::reopt_tau_guard`): every later child prices
     /// on a fresh Devex framework for the rest of the dive — the dive's children have shown
     /// steepest-edge's extra solve is dense on the bases they inherit.
@@ -183,6 +189,7 @@ impl LpReopt {
         self.dual_dive = None;
         self.root_edge_weight.clear();
         self.route_latch = None;
+        self.race_work = None;
         self.root_pivots = None;
         self.steepest_latched = false;
         self.devex_latched = false;
@@ -223,6 +230,13 @@ impl LpReopt {
     #[must_use]
     pub fn steepest_latched(&self) -> bool {
         self.steepest_latched
+    }
+
+    /// How many children of a dive the race latched onto the dual form left it, past the race's
+    /// spend or short of the optimum, for the shipped child.
+    #[must_use]
+    pub fn latched_fallbacks(&self) -> u64 {
+        self.latched_fallbacks
     }
 
     /// How many children this handle aborted on their pivot budget and re-entered on
@@ -267,18 +281,43 @@ impl LpReopt {
                 }
             },
         };
+        let mut spent = (0u64, 0u64);
         if dual_form {
+            // A dive the race latched onto the dual form gives each later child the race's
+            // whole spend: the race measured the dual form on the first child only.
+            let cap = if self.route_latch == Some(true) {
+                self.race_work
+            } else {
+                None
+            };
             let root_edge_weight = std::mem::take(&mut self.root_edge_weight);
             let dive = self
                 .dual_dive
                 .get_or_insert_with(|| super::small_basis::DualDive::new(lp));
-            let out = dive.reoptimize(lp, warm, opts, &root_edge_weight, None);
+            let out = dive.reoptimize(lp, warm, opts, &root_edge_weight, cap);
             self.root_edge_weight = root_edge_weight;
-            if let Some(sol) = out {
-                return sol;
+            match out {
+                // Past its cap, or ending anywhere but the optimum, a latched child is decided by
+                // the shipped child, which the dive keeps from here, as when the shipped child
+                // wins the race.
+                Some(sol)
+                    if cap.is_some()
+                        && sol.status != Status::Optimal
+                        && sol.iters < opts.max_iters =>
+                {
+                    spent = (sol.iters, sol.work);
+                    self.route_latch = Some(false);
+                    self.dual_dive = None;
+                    self.race_work = None;
+                    self.latched_fallbacks += 1;
+                }
+                Some(sol) => return sol,
+                None => {}
             }
         }
         let mut sol = self.reoptimize_primal_form(lp, warm, opts, None);
+        sol.iters += spent.0;
+        sol.work += spent.1;
         sol.reopt_form = Some(crate::solution::ReoptForm::Primal);
         sol
     }
@@ -371,6 +410,7 @@ impl LpReopt {
                         dual_iters += dual.iters;
                         dual_work += dual.work;
                         self.route_latch = Some(true);
+                        self.race_work = Some(shipped_work + dual_work);
                         dual.iters = dual_iters;
                         dual.work = dual_work;
                         dual.reopt_race = Some(shipped_iters);

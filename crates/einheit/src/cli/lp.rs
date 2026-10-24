@@ -2066,6 +2066,7 @@ fn run_dive(
     println!("dive.resolve_iters={iters}");
     println!("dive.budget_aborts={budget_aborts}");
     println!("dive.tau_aborts={tau_aborts}");
+    println!("dive.latched_fallbacks={}", handle.latched_fallbacks());
     println!("dive.perturb_warm_entry_applied={warm_entry_perturbed}");
     println!("dive.perturb_warm_entry_declined={warm_entry_declined}");
     println!("dive.resolve_refactorizes={refactorizes}");
