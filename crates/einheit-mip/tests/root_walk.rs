@@ -6,7 +6,9 @@
 //!   runs; on the same model the loop runs and adds cuts without the walk, and with the walk after
 //!   it (non-vacuity: the loop has work here, and the placement is what skips it);
 //! * the walk's point reaches observers after the root event: the hook order stays root, then
-//!   incumbents, then the end.
+//!   incumbents, then the end;
+//! * a walk before the loop that finds no point walks again from the cut loop's point after it,
+//!   as the walk does with the option off.
 
 use std::sync::{Arc, Mutex};
 
@@ -100,4 +102,49 @@ fn the_walks_point_reaches_observers_after_the_root() {
     assert_eq!(got.fixprop_found, 1, "the walk found the incumbent");
     let events = journal.0.lock().unwrap().clone();
     assert_eq!(events, ["root", "incumbent", "end"], "{events:?}");
+}
+
+/// max 5x + y + z  s.t.  2x + 9y + 8z = 9,  x, y, z integer in [0, 2]. The only integer point is
+/// y = 1 (objective 1); the root LP's point is fractional, and both walks, along the LP's point and
+/// along the locks, end without a point.
+fn walks_find_nothing() -> Lp {
+    let mut b = LpBuilder::new();
+    b.sense(Sense::Maximize);
+    let x = b.add_var("x", 5.0, 0.0, 2.0);
+    let y = b.add_var("y", 1.0, 0.0, 2.0);
+    let z = b.add_var("z", 1.0, 0.0, 2.0);
+    b.add_constraint("eq", &[(x, 2.0), (y, 9.0), (z, 8.0)], 9.0, 9.0);
+    let mut lp = b.build().unwrap();
+    lp.col_type = vec![VarType::Integer; 3];
+    lp
+}
+
+#[test]
+fn a_walk_before_the_loop_that_finds_nothing_walks_again_after_it() {
+    let lp = walks_find_nothing();
+    let arm = |before| mip::Options {
+        // No cuts: the cut loop's point is the root LP's, so the walk after the loop repeats the
+        // walk before it, step for step.
+        root_cuts: false,
+        ..opts(true, before)
+    };
+    let after = mip::solve(&lp, &arm(false));
+    assert_eq!(after.status, mip::Status::Optimal);
+    assert_eq!(after.objective, 1.0);
+    assert_eq!(
+        after.fixprop_found, 0,
+        "the walks find no point on this model"
+    );
+    assert!(after.fixprop_walks >= 1, "the walk after the loop ran");
+    assert!(after.nodes > 1, "the root is branched");
+
+    let both = mip::solve(&lp, &arm(true));
+    assert_eq!(both.status, mip::Status::Optimal);
+    assert_eq!(both.objective, 1.0);
+    assert_eq!(both.fixprop_found, 0);
+    assert_eq!(
+        both.fixprop_walks,
+        2 * after.fixprop_walks,
+        "the walk before the loop found nothing, so the walk after it ran too"
+    );
 }

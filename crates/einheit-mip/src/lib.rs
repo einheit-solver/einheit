@@ -231,7 +231,7 @@ pub struct Options {
     /// LP's own point and basis, before the root cut loop and before the root is branched
     /// (`true`, `--fixprop-before-cuts on`), or the cut loop's point, after the root is processed
     /// (`false`). Before the loop, a point that prunes the root ends the search there without the
-    /// loop. Default **off**: on the MILP ladder's Tempo gate the earlier walk was slower overall
+    /// loop, and a walk that finds no point walks again from the cut loop's point. Default **off**: on the MILP ladder's Tempo gate the earlier walk was slower overall
     /// (B/A 1.0346), where a root that the cut loop makes integral now pays for a walk.
     pub fixprop_before_cuts: bool,
     /// Run the **root separation loop** ([`cuts::root`]) after the root LP is optimal and before

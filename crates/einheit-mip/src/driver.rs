@@ -2276,12 +2276,11 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     }
 
     /// The root heuristics after the cut loop, from the root's basis and point: fix-and-propagate
-    /// when it walks from the cut point ([`Options::fixprop_before_cuts`] off), the pump, the dive
-    /// and the plugin heuristics, each behind its own flag, while no incumbent exists.
+    /// from the cut point, the pump, the dive and the plugin heuristics, each behind its own flag,
+    /// while no incumbent exists. With [`Options::fixprop_before_cuts`] the walk from the cut
+    /// point runs only when the walk before the loop left no incumbent.
     fn root_heuristics(&mut self, basis: &[BasisStatus], x: &[f64], worker: bool) {
-        if !self.opts.fixprop_before_cuts
-            && let Some(point) = self.walk_root(self.relax(), basis, x)
-        {
+        if let Some(point) = self.walk_root(self.relax(), basis, x) {
             self.offer_walk(point);
         }
         self.run_plugin_heuristics(x, Placement::Inline);
