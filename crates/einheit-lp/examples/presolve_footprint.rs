@@ -3,7 +3,9 @@
 //! the per-rule counts, the fixpoint passes and the presolve wall.
 //!
 //! Usage: `cargo run --release --example presolve_footprint -- <instance.mps> [--mip INT_TOL]
-//! [--feas FEAS_TOL]`
+//! [--feas FEAS_TOL] [--no-absorb] [--write OUT.mps]`
+//!
+//! `--no-absorb` turns the zero-cost slack absorption off; `--write` writes the reduced model.
 //!
 //! `--mip INT_TOL` runs the MIP mode (`DefaultPresolve::mip_mode`): the reduction that preserves
 //! the integer solutions, with `INT_TOL` the integrality tolerance and `FEAS_TOL` (default `1e-6`)
@@ -24,6 +26,8 @@ fn main() {
         .expect("usage: presolve_footprint <instance.mps> [--mip INT_TOL]");
     let mut mip: Option<f64> = None;
     let mut feas = 1e-6;
+    let mut absorb = true;
+    let mut write: Option<String> = None;
     while let Some(a) = args.next() {
         match a.as_str() {
             "--mip" => {
@@ -34,6 +38,8 @@ fn main() {
                 let v = args.next().expect("--feas needs a feasibility tolerance");
                 feas = v.parse().expect("--feas takes a number");
             }
+            "--no-absorb" => absorb = false,
+            "--write" => write = Some(args.next().expect("--write needs a path")),
             other => panic!("unknown argument {other:?}"),
         }
     }
@@ -42,7 +48,8 @@ fn main() {
     let presolver = match mip {
         Some(tol) => DefaultPresolve::shipped().mip_mode(tol, feas),
         None => DefaultPresolve::shipped(),
-    };
+    }
+    .absorb_slack_cols(absorb);
     let ints = |m: &einheit_lp::Lp| (0..m.num_cols()).filter(|&j| m.is_integer(j)).count();
     let start = Instant::now();
     let res = presolver.presolve(&lp);
@@ -51,6 +58,9 @@ fn main() {
     if res.status == PresolveStatus::Infeasible {
         println!("instance={path} mode={mode} status=infeasible secs={secs:.4}");
         return;
+    }
+    if let Some(out) = &write {
+        std::fs::write(out, mps::write_mps(&res.model)).expect("write the reduced model");
     }
     let s = res.stats(&lp);
     println!(
