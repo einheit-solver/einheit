@@ -312,3 +312,17 @@ fn the_column_space_system_falls_back_on_an_equality_row() {
     assert_eq!(KktSolver::new(&form, KktChoice::Column).kind(), "normal");
     agrees_with_simplex_on(&lp, 1e-6, &[KktChoice::Column]);
 }
+
+#[test]
+fn a_normal_equations_system_switches_to_the_augmented_system_once() {
+    let form = IpmForm::of(&fixture("25fv47"));
+    let mut kkt = KktSolver::new(&form, KktChoice::Normal);
+    let mut switched = false;
+    assert!(switch_to_augmented(&form, &mut kkt, &mut switched));
+    assert_eq!(kkt.kind(), "augmented");
+    // Once only, and never away from the augmented system.
+    assert!(!switch_to_augmented(&form, &mut kkt, &mut switched));
+    let mut aug = KktSolver::new(&form, KktChoice::Augmented);
+    let mut fresh = false;
+    assert!(!switch_to_augmented(&form, &mut aug, &mut fresh));
+}

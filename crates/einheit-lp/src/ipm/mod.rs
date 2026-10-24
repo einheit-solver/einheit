@@ -177,6 +177,7 @@ pub fn solve_model(lp: &Lp, opts: &Options, ipm: &IpmOptions) -> Solution {
         outcome = iterate(&form, &mut kkt, ipm, deadline, &mut report);
     }
     report.iterate_secs = t_it.elapsed().as_secs_f64();
+    report.system = kkt.kind();
     #[cfg(feature = "ipm-trace")]
     {
         let (f, s, k) = kkt.trace_totals();
@@ -278,6 +279,9 @@ const GONDZIO_ACCEPT: f64 = 1.01;
 /// the iterations stall or break down (the simplex cleanup absorbs the rest, far cheaper than a
 /// solve from scratch).
 const HANDOFF_TOL: f64 = 1e-3;
+/// A primal residual this many times what the last step should have left marks a solve that lost
+/// its accuracy (see `iterate`).
+const ACCURACY_LOSS: f64 = 100.0;
 /// Iterates whose norm exceeds this are taken as divergence (an infeasible or unbounded model).
 const DIVERGENCE: f64 = 1e30;
 
@@ -469,6 +473,10 @@ fn iterate(
     // The best iterate so far, by its worst relative residual: a crossover can finish from it
     // when the iterations stall short of the tolerance.
     let mut best: Option<(f64, Point)> = None;
+    // Whether the iterations have moved to the augmented system (see `switch_to_augmented`).
+    let mut switched = false;
+    // The primal residual the last step should have left, and the point before it.
+    let mut last_step: Option<(f64, Point)> = None;
 
     for iter in 0..ipm.max_iters {
         if deadline.is_some_and(|d| Instant::now() >= d) {
@@ -514,6 +522,18 @@ fn iterate(
         }
         let pinf = inf_norm(&rp) / (1.0 + b_norm);
         let dinf = inf_norm(&rd) / (1.0 + c_norm);
+        // A step scales the primal residual by `1 − α_p` when its direction solves `A Δx = r_p`;
+        // one that grew it by orders of magnitude past that came from a solve that lost its
+        // accuracy (the normal equations near the optimum, where Θ spans many orders: dano3_3's
+        // residual went from 4e-10 to 5e-6 on a 0.53 step). The step is taken back and the
+        // iterations go on in the augmented system.
+        if let Some((expected, back)) = last_step.take()
+            && pinf > ACCURACY_LOSS * expected.max(ipm.tolerance)
+            && switch_to_augmented(form, kkt, &mut switched)
+        {
+            pt = back;
+            continue;
+        }
         let gap = (pobj - dobj).abs() / (1.0 + pobj.abs());
         report.iters = iter;
         report.primal_infeas = pinf;
@@ -549,7 +569,21 @@ fn iterate(
             stalls += 1;
             let patience = if best_merit <= HANDOFF_TOL { 5 } else { 30 };
             if stalls > patience {
-                return give_up(best, ipm);
+                // The normal equations lose accuracy near the optimum on some models (their
+                // pivots cancel as Θ spreads), where the augmented system's regularized `LDLᵀ`
+                // does not: on dano3_3 the normal equations stall at a primal residual of 2e-4,
+                // and the augmented system converges to 3e-14. The iterations go on from the
+                // current point once in the augmented system before they give up.
+                // Only a stall on a feasible iterate (the gap alone stuck) is the accuracy loss
+                // the switch repairs; an iterate still far from feasible crawls in both systems
+                // (proteindesign121hz512p9: primal infeasibility 15 at the stall) and goes to
+                // the fallback as before.
+                if pinf.max(dinf) <= HANDOFF_TOL && switch_to_augmented(form, kkt, &mut switched) {
+                    stalls = 0;
+                    best_merit = merit;
+                } else {
+                    return give_up(best, ipm);
+                }
             }
         }
 
@@ -590,6 +624,9 @@ fn iterate(
         // A factorization that broke down (a NaN in the direction) ends the iterations here,
         // before a step can carry the breakdown into the iterate.
         if !(inf_norm(&aff.dx).is_finite() && inf_norm(&aff.dy).is_finite()) {
+            if switch_to_augmented(form, kkt, &mut switched) {
+                continue;
+            }
             return broke_down(best, ipm);
         }
         let (ap_aff, ad_aff) = max_steps(&bounds, &xl, &xu, &pt, &aff);
@@ -692,6 +729,9 @@ fn iterate(
         );
         let ap = (STEP_FRACTION * ap).min(1.0);
         let ad = (STEP_FRACTION * ad).min(1.0);
+        if !switched {
+            last_step = Some(((1.0 - ap) * pinf, pt.clone()));
+        }
         for j in 0..n {
             pt.x[j] += ap * dir.dx[j];
             // Rounding can land a large coordinate exactly on its bound; keep it strictly inside.
@@ -713,6 +753,22 @@ fn iterate(
         }
     }
     give_up(best, ipm)
+}
+
+/// Replace a normal-equations system (either kind) by the augmented system for the rest of the
+/// iterations, once; returns whether it did.
+fn switch_to_augmented(form: &IpmForm, kkt: &mut KktSolver, switched: &mut bool) -> bool {
+    if *switched || kkt.kind() == "augmented" {
+        return false;
+    }
+    #[cfg(feature = "ipm-trace")]
+    eprintln!(
+        "ipm-trace: the {} system stalled; switching to the augmented system",
+        kkt.kind()
+    );
+    *kkt = KktSolver::new(form, KktChoice::Augmented);
+    *switched = true;
+    true
 }
 
 /// The outcome when the iterations stop short of the tolerance: a crossover finishes from the
