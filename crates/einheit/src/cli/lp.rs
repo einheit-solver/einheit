@@ -1239,6 +1239,10 @@ pub(crate) fn run(
             println!("stats.ipm.correctors={}", r.correctors);
             println!("stats.ipm.converged={}", u8::from(r.converged));
             println!("stats.ipm.fell_back={}", u8::from(r.fell_back));
+            println!(
+                "stats.ipm.regularization_escalated={}",
+                u8::from(r.regularization_escalated)
+            );
             println!("stats.ipm.crossover_iters={}", r.crossover_iters);
             println!(
                 "stats.ipm.crossover_superbasics={}",

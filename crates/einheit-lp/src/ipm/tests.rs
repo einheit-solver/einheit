@@ -150,6 +150,21 @@ fn netlib_80bau3b() {
     agrees_with_simplex(&fixture("80bau3b"), 1e-6);
 }
 
+/// Under its small static regularization the augmented system's factorization breaks down near
+/// the optimum on the `qap10` root: its pivots cancel and lose their sign, and the iterations end
+/// in a NaN. A run that breaks down is run again under the raised regularization.
+#[test]
+fn a_broken_down_augmented_run_converges_under_the_raised_regularization() {
+    let opts = IpmOptions {
+        system: KktChoice::Augmented,
+        ..no_crossover()
+    };
+    let sol = solve(&fixture("node-lp-root-qap10"), &Options::default(), &opts);
+    let rep = sol.ipm.as_ref().expect("report");
+    assert!(rep.converged && !rep.fell_back, "{rep:?}");
+    assert!(rep.regularization_escalated, "never escalated");
+}
+
 #[test]
 fn a_maximization_fixture() {
     agrees_with_simplex(&fixture("maximize"), 1e-7);

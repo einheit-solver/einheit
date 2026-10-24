@@ -25,6 +25,12 @@ const DUAL_REG: f64 = 1e-12;
 const AUG_PRIMAL_REG: f64 = 1e-10;
 /// Dual regularization of the augmented system.
 const AUG_DUAL_REG: f64 = 1e-10;
+/// The primal and dual regularization of an augmented system whose iterations failed under the
+/// static ones ([`KktSolver::escalate_regularization`]). Fitted on a forge LP corpus as a static
+/// value (flat from `1e-10` to `1e-6`, slower from `1e-5`, failing from `1e-4`); as a static value
+/// it held some suite models' primal residual above the tolerance, so it is taken only by a run
+/// that has already failed.
+const AUG_ESCALATED_REG: f64 = 1e-6;
 /// An augmented pivot cancelled below this fraction of its diagonal entry is regularized ...
 const AUG_PIVOT_REL: f64 = 1e-6;
 /// ... to this magnitude.
@@ -68,6 +74,10 @@ pub(crate) struct KktSolver {
     n: usize,
     /// The augmented system's primal regularization per column.
     preg: Vec<f64>,
+    /// The augmented system's primal and dual regularization scale: [`AUG_PRIMAL_REG`] and
+    /// [`AUG_DUAL_REG`], or [`AUG_ESCALATED_REG`] for both once escalated.
+    aug_primal_reg: f64,
+    aug_dual_reg: f64,
     rhs: Vec<f64>,
     sol: Vec<f64>,
     res: Vec<f64>,
@@ -146,6 +156,8 @@ impl KktSolver {
             m,
             n,
             preg: vec![0.0; n],
+            aug_primal_reg: AUG_PRIMAL_REG,
+            aug_dual_reg: AUG_DUAL_REG,
             rhs: vec![0.0; len],
             sol: vec![0.0; len],
             res: vec![0.0; len],
@@ -229,10 +241,10 @@ impl KktSolver {
             System::Column(s) => s.factorize(theta, DUAL_REG, PIVOT_TOL),
             System::Augmented(s) => {
                 for j in 0..self.n {
-                    self.preg[j] = AUG_PRIMAL_REG / (1.0 + x[j].abs());
+                    self.preg[j] = self.aug_primal_reg / (1.0 + x[j].abs());
                     self.tn[j] = 1.0 / theta[j] + self.preg[j];
                 }
-                s.factorize(&self.tn, AUG_DUAL_REG, AUG_PIVOT_REL, AUG_PIVOT_REG);
+                s.factorize(&self.tn, self.aug_dual_reg, AUG_PIVOT_REL, AUG_PIVOT_REG);
             }
         }
     }
@@ -295,6 +307,17 @@ impl KktSolver {
         dy.copy_from_slice(&self.sol[n..]);
     }
 
+    /// Raise the augmented system's regularization to [`AUG_ESCALATED_REG`], once; `false` when
+    /// the system is not the augmented one or was already escalated. The caller refactors.
+    pub(crate) fn escalate_regularization(&mut self) -> bool {
+        if !matches!(self.system, System::Augmented(_)) || self.aug_dual_reg >= AUG_ESCALATED_REG {
+            return false;
+        }
+        self.aug_primal_reg = AUG_ESCALATED_REG;
+        self.aug_dual_reg = AUG_ESCALATED_REG;
+        true
+    }
+
     /// Replace `sol` (holding a right-hand side `[r_d; r_p]`) by the regularized system's
     /// solution `[dx; dy]`.
     fn solve_regularized_in_sol(&mut self, form: &IpmForm) {
@@ -341,7 +364,7 @@ impl KktSolver {
         let n = self.n;
         let (aug, dr) = match self.system {
             System::Normal(_) | System::Column(_) => (false, 0.0),
-            System::Augmented(_) => (true, AUG_DUAL_REG),
+            System::Augmented(_) => (true, self.aug_dual_reg),
         };
         let (dx, dy) = self.sol.split_at(n);
         form.mul_t(dy, &mut self.tn);

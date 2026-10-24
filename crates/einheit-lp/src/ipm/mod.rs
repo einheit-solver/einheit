@@ -123,6 +123,9 @@ pub struct IpmReport {
     pub crossover_secs: f64,
     /// The most pivots one factorization had to replace or regularize.
     pub regularized_pivots: usize,
+    /// Whether the augmented system's iterations failed and were run again under the raised
+    /// regularization.
+    pub regularization_escalated: bool,
     /// Final relative primal infeasibility, dual infeasibility and gap of the interior iterate.
     pub primal_infeas: f64,
     pub dual_infeas: f64,
@@ -166,7 +169,13 @@ pub fn solve_model(lp: &Lp, opts: &Options, ipm: &IpmOptions) -> Solution {
     report.dense_columns = kkt.dense_columns();
 
     let t_it = Instant::now();
-    let outcome = iterate(&form, &mut kkt, ipm, deadline, &mut report);
+    let mut outcome = iterate(&form, &mut kkt, ipm, deadline, &mut report);
+    // An augmented run whose factorization broke down is run once more from the start under the
+    // raised regularization.
+    if matches!(outcome, Iterate::BrokeDown) && kkt.escalate_regularization() {
+        report.regularization_escalated = true;
+        outcome = iterate(&form, &mut kkt, ipm, deadline, &mut report);
+    }
     report.iterate_secs = t_it.elapsed().as_secs_f64();
     #[cfg(feature = "ipm-trace")]
     {
@@ -214,7 +223,7 @@ pub fn solve_model(lp: &Lp, opts: &Options, ipm: &IpmOptions) -> Solution {
             sol.stop_reason = StopReason::TimeLimit;
             sol
         }
-        Iterate::Failed => {
+        Iterate::Failed | Iterate::BrokeDown => {
             report.fell_back = true;
             let mut o = plain(opts);
             if let Some(t) = opts.time_limit {
@@ -251,6 +260,9 @@ enum Iterate {
     Converged(Point),
     TimeLimit,
     Failed,
+    /// Failed on a factorization that broke down: a NaN in the iterate or the direction, or an
+    /// iterate that diverged.
+    BrokeDown,
 }
 
 /// The step-to-boundary fraction.
@@ -514,7 +526,7 @@ fn iterate(
             || inf_norm(&pt.x) > DIVERGENCE
             || inf_norm(&pt.y) > DIVERGENCE
         {
-            return give_up(best, ipm);
+            return broke_down(best, ipm);
         }
         #[cfg(feature = "ipm-trace")]
         eprintln!(
@@ -578,7 +590,7 @@ fn iterate(
         // A factorization that broke down (a NaN in the direction) ends the iterations here,
         // before a step can carry the breakdown into the iterate.
         if !(inf_norm(&aff.dx).is_finite() && inf_norm(&aff.dy).is_finite()) {
-            return give_up(best, ipm);
+            return broke_down(best, ipm);
         }
         let (ap_aff, ad_aff) = max_steps(&bounds, &xl, &xu, &pt, &aff);
         let mut compl_aff = 0.0;
@@ -710,6 +722,14 @@ fn give_up(best: Option<(f64, Point)>, ipm: &IpmOptions) -> Iterate {
     match best {
         Some((merit, pt)) if ipm.crossover && merit <= HANDOFF_TOL => Iterate::Converged(pt),
         _ => Iterate::Failed,
+    }
+}
+
+/// [`give_up`] on a factorization that broke down.
+fn broke_down(best: Option<(f64, Point)>, ipm: &IpmOptions) -> Iterate {
+    match give_up(best, ipm) {
+        Iterate::Failed => Iterate::BrokeDown,
+        other => other,
     }
 }
 
