@@ -808,7 +808,34 @@ impl SparseLu {
         #[cfg(feature = "ftran-profile")]
         let mut pk_t = std::time::Instant::now();
         let mut reach = self.reach.borrow_mut();
-        let l_ok = if self.solve_reach_in_place.get() {
+        // Under the key-ordered solve the L leg is solved as it is reached, ascending step order.
+        let key_order = self.solve_key_order.get();
+        let l_cols = &self.l_cols;
+        let l_ok = if key_order {
+            Self::solve_in_key_order(
+                &mut reach,
+                self.m,
+                false,
+                rhs_steps.iter().copied(),
+                |k| k,
+                |k| k,
+                budget,
+                |k, q| {
+                    let yk = out[k];
+                    let (ix, vx) = l_cols.row(k);
+                    if yk != 0.0 {
+                        for (&step, &mult) in ix.iter().zip(vx) {
+                            *out.iget_mut(step as usize) -= mult * yk;
+                            q.push(step as usize);
+                        }
+                    } else {
+                        for &step in ix {
+                            q.push(step as usize);
+                        }
+                    }
+                },
+            )
+        } else if self.solve_reach_in_place.get() {
             Self::reach_dfs_slices(
                 &mut reach,
                 rhs_steps.iter().copied(),
@@ -828,6 +855,10 @@ impl SparseLu {
             )
         };
         if !l_ok {
+            // The key-ordered solve has written to what it reached; the reachability pass has not.
+            for &k in &reach.topo {
+                out[k] = 0.0;
+            }
             for &k in rhs_steps {
                 out[k] = 0.0;
             }
@@ -843,20 +874,22 @@ impl SparseLu {
             self.pk_f_l_reach.set(self.pk_f_l_reach.get() + dt);
             pk_t = std::time::Instant::now();
         }
-        self.pk_order_steps(&mut reach);
-        #[cfg(feature = "ftran-profile")]
-        {
-            let dt = pk_t.elapsed().as_nanos() as u64;
-            self.pk_f_l_sort.set(self.pk_f_l_sort.get() + dt);
-            pk_t = std::time::Instant::now();
-        }
-        for idx in 0..reach.topo.len() {
-            let k = reach.topo[idx];
-            let yk = out[k];
-            if yk != 0.0 {
-                let (ix, vx) = self.l_cols.row(k);
-                for (&step, &mult) in ix.iter().zip(vx) {
-                    *out.iget_mut(step as usize) -= mult * yk;
+        if !key_order {
+            self.pk_order_steps(&mut reach);
+            #[cfg(feature = "ftran-profile")]
+            {
+                let dt = pk_t.elapsed().as_nanos() as u64;
+                self.pk_f_l_sort.set(self.pk_f_l_sort.get() + dt);
+                pk_t = std::time::Instant::now();
+            }
+            for idx in 0..reach.topo.len() {
+                let k = reach.topo[idx];
+                let yk = out[k];
+                if yk != 0.0 {
+                    let (ix, vx) = self.l_cols.row(k);
+                    for (&step, &mult) in ix.iter().zip(vx) {
+                        *out.iget_mut(step as usize) -= mult * yk;
+                    }
                 }
             }
         }
@@ -956,7 +989,36 @@ impl SparseLu {
         // column (pivot row → the column's off-pivot rows), so row `r`'s children are its live
         // column's entries.
         let cols = &self.pk_cols;
-        let u_ok = if self.solve_reach_in_place.get() {
+        // Under the key-ordered solve the U leg is solved as it is reached, descending position.
+        let u_ok = if key_order {
+            let (row_pos, seq_rows, pivots) =
+                (&self.ap_row_pos, &self.ap_seq_rows, &self.ap_seq_pivots);
+            Self::solve_in_key_order(
+                &mut reach,
+                seq_rows.len(),
+                true,
+                l_support.iter().copied(),
+                |r| row_pos[r] as usize,
+                |pos| seq_rows[pos] as usize,
+                budget,
+                |r, q| {
+                    let pos = row_pos[r] as usize;
+                    let x = out[r] / pivots[pos];
+                    out[r] = x;
+                    let (ix, vx) = cols.col(pos);
+                    if x != 0.0 {
+                        for (&j, &v) in ix.iter().zip(vx) {
+                            *out.iget_mut(j as usize) -= v * x;
+                            q.push(j as usize);
+                        }
+                    } else {
+                        for &j in ix {
+                            q.push(j as usize);
+                        }
+                    }
+                },
+            )
+        } else if self.solve_reach_in_place.get() {
             Self::reach_dfs_slices(
                 &mut reach,
                 l_support.iter().copied(),
@@ -979,6 +1041,11 @@ impl SparseLu {
             for &k in l_support.iter() {
                 out[k] = 0.0;
             }
+            if key_order {
+                for &k in &reach.topo {
+                    out[k] = 0.0;
+                }
+            }
             return false;
         }
         self.walk_tick(reach.topo.len());
@@ -991,22 +1058,27 @@ impl SparseLu {
             self.pk_f_u_reach.set(self.pk_f_u_reach.get() + dt);
             pk_t = std::time::Instant::now();
         }
-        self.pk_order_positions(&mut reach);
-        #[cfg(feature = "ftran-profile")]
-        {
-            let dt = pk_t.elapsed().as_nanos() as u64;
-            self.pk_f_u_sort.set(self.pk_f_u_sort.get() + dt);
-            pk_t = std::time::Instant::now();
-        }
-        for idx in (0..reach.topo.len()).rev() {
-            let r = reach.topo[idx];
-            let pos = self.ap_row_pos[r] as usize;
-            let x = out[r] / self.ap_seq_pivots[pos];
-            out[r] = x;
-            if x != 0.0 {
-                let (ix, vx) = cols.col(pos);
-                for (&j, &v) in ix.iter().zip(vx) {
-                    *out.iget_mut(j as usize) -= v * x;
+        if key_order {
+            // Solved in descending position; the support is listed ascending, as the sort leaves it.
+            reach.topo.reverse();
+        } else {
+            self.pk_order_positions(&mut reach);
+            #[cfg(feature = "ftran-profile")]
+            {
+                let dt = pk_t.elapsed().as_nanos() as u64;
+                self.pk_f_u_sort.set(self.pk_f_u_sort.get() + dt);
+                pk_t = std::time::Instant::now();
+            }
+            for idx in (0..reach.topo.len()).rev() {
+                let r = reach.topo[idx];
+                let pos = self.ap_row_pos[r] as usize;
+                let x = out[r] / self.ap_seq_pivots[pos];
+                out[r] = x;
+                if x != 0.0 {
+                    let (ix, vx) = cols.col(pos);
+                    for (&j, &v) in ix.iter().zip(vx) {
+                        *out.iget_mut(j as usize) -= v * x;
+                    }
                 }
             }
         }

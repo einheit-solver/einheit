@@ -17,6 +17,31 @@ pub(super) trait RunIdx: Copy {
     fn idx(self) -> usize;
 }
 
+/// The pending set of [`SparseLu::solve_in_key_order`]: a node's key in the two-level bitset.
+pub(super) struct KeyQueue<'r, K> {
+    bits: &'r mut Vec<u64>,
+    top: &'r mut Vec<u64>,
+    key: &'r K,
+    /// Nodes ever pushed: the reached set's size so far, the budget's count.
+    marked: usize,
+}
+
+impl<K: Fn(usize) -> usize> KeyQueue<'_, K> {
+    /// Add `node` to the pending set unless it is already in it.
+    #[inline]
+    pub(super) fn push(&mut self, node: usize) {
+        let k = (self.key)(node);
+        let w = k >> 6;
+        let bit = 1u64 << (k & 63);
+        let x = self.bits.iget(w);
+        if x & bit == 0 {
+            self.bits.iset(w, x | bit);
+            *self.top.iget_mut(w >> 6) |= 1u64 << (w & 63);
+            self.marked += 1;
+        }
+    }
+}
+
 impl RunIdx for u32 {
     #[inline]
     fn idx(self) -> usize {
@@ -930,6 +955,129 @@ impl SparseLu {
         true
     }
 
+    /// A triangular leg solved in the order its nodes are reached, with no depth-first pass:
+    /// the seeds' keys go into the two-level bitset ([`Reach::bits`] / [`Reach::top`]), the
+    /// least key (or, `descending`, the greatest) is taken next, and `visit` solves that node and
+    /// pushes each child through the [`KeyQueue`]. Every edge of a triangular factor goes one way
+    /// in key order, so a child's key is always past the node's and the walk finishes each node
+    /// after every node that feeds it: the reached set and the order its nodes are solved in are
+    /// those of the reachability pass followed by the sort, and so is every value. `reach.topo`
+    /// holds the reached nodes in the order solved.
+    ///
+    /// Same budget contract as [`reach_dfs_budget`](Self::reach_dfs_budget): more than `budget`
+    /// reached nodes returns `false`, with `reach.topo` holding every node reached so far (solved
+    /// or pending) for the caller to zero, and the bitset zero again.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn solve_in_key_order<K, U, V>(
+        reach: &mut Reach,
+        keys: usize,
+        descending: bool,
+        seeds: impl Iterator<Item = usize>,
+        key: K,
+        unkey: U,
+        budget: usize,
+        mut visit: V,
+    ) -> bool
+    where
+        K: Fn(usize) -> usize,
+        U: Fn(usize) -> usize,
+        V: FnMut(usize, &mut KeyQueue<'_, K>),
+    {
+        let words = keys.div_ceil(64);
+        let tops = words.div_ceil(64);
+        if reach.bits.len() < words {
+            reach.bits.resize(words, 0);
+        }
+        if reach.top.len() < tops {
+            reach.top.resize(tops, 0);
+        }
+        let Reach {
+            bits, top, topo, ..
+        } = reach;
+        topo.clear();
+        let mut q = KeyQueue {
+            bits,
+            top,
+            key: &key,
+            marked: 0,
+        };
+        for s in seeds {
+            q.push(s);
+        }
+        let mut ok = q.marked <= budget;
+        let mut t = if descending { tops } else { 0 };
+        while ok {
+            // The next nonempty top word in walk order.
+            let tw = if descending {
+                if t == 0 {
+                    break;
+                }
+                let tw = q.top.iget(t - 1);
+                if tw == 0 {
+                    t -= 1;
+                    continue;
+                }
+                tw
+            } else {
+                if t == tops {
+                    break;
+                }
+                let tw = q.top.iget(t);
+                if tw == 0 {
+                    t += 1;
+                    continue;
+                }
+                tw
+            };
+            let ti = if descending { t - 1 } else { t };
+            let wb = if descending {
+                63 - tw.leading_zeros() as usize
+            } else {
+                tw.trailing_zeros() as usize
+            };
+            let w = (ti << 6) | wb;
+            let x = q.bits.iget(w);
+            debug_assert_ne!(x, 0, "a set top bit marks a nonzero word");
+            let b = if descending {
+                63 - x.leading_zeros() as usize
+            } else {
+                x.trailing_zeros() as usize
+            };
+            let rest = x & !(1u64 << b);
+            q.bits.iset(w, rest);
+            if rest == 0 {
+                q.top.iset(ti, tw & !(1u64 << wb));
+            }
+            let node = unkey((w << 6) | b);
+            topo.push(node);
+            visit(node, &mut q);
+            ok = q.marked <= budget;
+        }
+        if ok {
+            return true;
+        }
+        // The cancel: hand every pending node to the caller and leave the bitset zero.
+        for ti in 0..tops {
+            let mut tw = q.top.iget(ti);
+            if tw == 0 {
+                continue;
+            }
+            q.top.iset(ti, 0);
+            while tw != 0 {
+                let w = (ti << 6) + tw.trailing_zeros() as usize;
+                tw &= tw - 1;
+                let mut x = q.bits.iget(w);
+                q.bits.iset(w, 0);
+                while x != 0 {
+                    let b = x.trailing_zeros() as usize;
+                    x &= x - 1;
+                    topo.push(unkey((w << 6) | b));
+                }
+            }
+        }
+        false
+    }
+
     /// Rewrites `reach.topo` — the DFS's finish order — into ascending `key` order, the sequence
     /// `sort_unstable_by_key(key)` produces. Every reached node's key is marked in the two-level
     /// bitset ([`Reach::bits`] / [`Reach::top`]) and the set words are walked upward, the walk
@@ -1527,6 +1675,126 @@ mod seam_tests {
                 v.swap(i, j);
             }
             v
+        }
+    }
+
+    #[test]
+    fn the_key_ordered_solve_matches_reach_then_order() {
+        // A random triangular graph over `n` nodes whose edges all run up the key order (or,
+        // descending, down it), keys a permutation of the nodes. The key-ordered solve must reach
+        // the set the depth-first pass reaches, solve it in the order the sort gives, and compute
+        // the same forward substitution bit for bit; past the budget both refuse.
+        let n = 3000;
+        let mut rng = Lcg(11);
+        let perm = rng.shuffled(n);
+        let mut inv = vec![0usize; n];
+        for (node, &k) in perm.iter().enumerate() {
+            inv[k] = node;
+        }
+        for descending in [false, true] {
+            // children[node]: (child, multiplier), every child's key past the node's in walk order.
+            let mut children: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n];
+            for node in 0..n {
+                for _ in 0..(rng.next() % 4) {
+                    let k = perm[node];
+                    let span = if descending { k } else { n - 1 - k };
+                    if span == 0 {
+                        continue;
+                    }
+                    let step = 1 + (rng.next() as usize % span.min(40));
+                    let ck = if descending { k - step } else { k + step };
+                    let mult = (rng.next() % 1000) as f64 / 997.0 - 0.5;
+                    children[node].push((inv[ck], mult));
+                }
+            }
+            let mut reach = Reach::new(n);
+            for trial in 0..40 {
+                let seeds: Vec<usize> = (0..1 + trial % 7)
+                    .map(|_| rng.next() as usize % n)
+                    .collect();
+                let mut y0 = vec![0.0f64; n];
+                for (i, &s) in seeds.iter().enumerate() {
+                    y0[s] = 1.0 + i as f64;
+                }
+                // Reference: reach, order by key, substitute.
+                let idx: Vec<Vec<usize>> = children
+                    .iter()
+                    .map(|c| c.iter().map(|&(j, _)| j).collect())
+                    .collect();
+                assert!(SparseLu::reach_dfs_slices(
+                    &mut reach,
+                    seeds.iter().copied(),
+                    |k| idx[k].as_slice(),
+                    usize::MAX
+                ));
+                let mut expect = reach.topo.clone();
+                expect.sort_unstable_by_key(|&node| perm[node]);
+                if descending {
+                    expect.reverse();
+                }
+                let mut y_ref = y0.clone();
+                for &node in &expect {
+                    let v = y_ref[node];
+                    for &(j, m) in &children[node] {
+                        y_ref[j] -= m * v;
+                    }
+                }
+                // Key-ordered.
+                let mut y = y0.clone();
+                let ok = SparseLu::solve_in_key_order(
+                    &mut reach,
+                    n,
+                    descending,
+                    seeds.iter().copied(),
+                    |node| perm[node],
+                    |k| inv[k],
+                    usize::MAX,
+                    |node, q| {
+                        let v = y[node];
+                        for &(j, m) in &children[node] {
+                            y[j] -= m * v;
+                            q.push(j);
+                        }
+                    },
+                );
+                assert!(ok);
+                assert_eq!(reach.topo, expect, "descending={descending} trial={trial}");
+                assert!(
+                    y.iter()
+                        .zip(&y_ref)
+                        .all(|(a, b)| a.to_bits() == b.to_bits()),
+                    "values differ, descending={descending} trial={trial}"
+                );
+                // The budget: both refuse exactly when the reached set is larger than it.
+                let size = expect.len();
+                for budget in [size.saturating_sub(1), size] {
+                    let dfs = SparseLu::reach_dfs_slices(
+                        &mut reach,
+                        seeds.iter().copied(),
+                        |k| idx[k].as_slice(),
+                        budget,
+                    );
+                    let keyed = SparseLu::solve_in_key_order(
+                        &mut reach,
+                        n,
+                        descending,
+                        seeds.iter().copied(),
+                        |node| perm[node],
+                        |k| inv[k],
+                        budget,
+                        |node, q| {
+                            for &(j, _) in &children[node] {
+                                q.push(j);
+                            }
+                        },
+                    );
+                    assert_eq!(dfs, keyed, "budget {budget} of {size}");
+                    assert!(
+                        reach.bits.iter().all(|&w| w == 0) && reach.top.iter().all(|&w| w == 0),
+                        "the solve left its scratch dirty"
+                    );
+                }
+            }
         }
     }
 

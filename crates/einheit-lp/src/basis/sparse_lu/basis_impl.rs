@@ -746,6 +746,26 @@ impl Basis for SparseLu {
 /// class-routed [`Basis::ftran_sparse_col`]) — the routing predicates and class estimators differ
 /// per entry point; the dense fallback and the reachability solve are identical.
 impl SparseLu {
+    /// The entering-column FTRAN on a chosen route, for timing the reachability path against the
+    /// dense sweep on the same right-hand side: `sparse` runs the reachability solve (falling back
+    /// to the dense sweep only when it cancels), otherwise the dense sweep. Returns whether the
+    /// reachability solve produced the result. Measurement only.
+    #[cfg(feature = "solve-bench")]
+    pub fn ftran_col_forced(
+        &self,
+        rhs: &super::SparseVec,
+        out: &mut super::SparseVec,
+        sparse: bool,
+    ) -> bool {
+        out.clear();
+        if sparse && self.ftran_sparse_core(rhs, out).is_some() {
+            return true;
+        }
+        out.clear();
+        self.ftran_dense_fallback(rhs, out, &self.col_density);
+        false
+    }
+
     /// Dense fallback for a routed sparse-entry FTRAN: run the dense solve into the independent
     /// `sparse_work` scratch (`self.ftran` borrows `self.work` internally), read the support out
     /// into `out`, and feed the given **class** result-density estimator.

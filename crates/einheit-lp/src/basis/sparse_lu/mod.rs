@@ -1676,6 +1676,13 @@ pub struct SparseLu {
     /// `lp.simplex.solves.reach_in_place = false` / [`set_solve_reach_in_place`](Self::set_solve_reach_in_place)
     /// reaches the copying pass.
     solve_reach_in_place: std::cell::Cell<bool>,
+    /// **seam — the packed sparse FTRAN solves each leg in the order it is reached**
+    /// ([`solve_in_key_order`](Self::solve_in_key_order)): the reached nodes wait in a key-ordered
+    /// bitset and are solved least step first (L) or greatest position first (U), with no
+    /// depth-first pass and no ordering pass. Same reached set, same order, same values as the
+    /// reach-then-order solve. **Default `true`**. `lp.simplex.solves.key_order = false` /
+    /// [`set_solve_key_order`](Self::set_solve_key_order) restores the reachability pass.
+    solve_key_order: std::cell::Cell<bool>,
     /// Legs the mark-walk ordered (a reached set of at least `MARK_WALK_MIN_NODES` under
     /// [`solve_mark_walk`](Self::solve_mark_walk)) — the seam's firing observable, `0` disarmed.
     solve_mark_walk_emits: std::cell::Cell<u64>,
@@ -3065,6 +3072,7 @@ impl SparseLu {
             // pivot paths on 39/39 cells.
             solve_mark_walk: std::cell::Cell::new(true),
             solve_reach_in_place: std::cell::Cell::new(true),
+            solve_key_order: std::cell::Cell::new(true),
             solve_mark_walk_emits: std::cell::Cell::new(0),
             // ADR 0096 (the inversion builds its working set in one pass and keeps it across
             // inverts): promoted 2026-09-14 on a Tempo cross-section of 0.9964 at identical pivot
@@ -3188,6 +3196,11 @@ impl SparseLu {
     /// Arm or disarm the in-place reach DFS of the packed sparse solves — see the field's doc.
     pub fn set_solve_reach_in_place(&self, on: bool) {
         self.solve_reach_in_place.set(on);
+    }
+
+    /// Arm or disarm the key-ordered solve of the packed sparse FTRAN — see the field's doc.
+    pub fn set_solve_key_order(&self, on: bool) {
+        self.solve_key_order.set(on);
     }
 
     /// Arm or disarm the inversion's single-pass build — see the field's doc.

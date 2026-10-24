@@ -741,6 +741,7 @@ pub(crate) fn run(
         hyper_triangle,
         solve_mark_walk,
         solve_reach_in_place,
+        solve_key_order,
         invert_single_pass,
         invert_persist,
         dense_solve_lean,
@@ -915,6 +916,9 @@ pub(crate) fn run(
         }
         if let Some(on) = solve_reach_in_place {
             basis.set_solve_reach_in_place(on);
+        }
+        if let Some(on) = solve_key_order {
+            basis.set_solve_key_order(on);
         }
         if let Some(on) = invert_single_pass {
             basis.set_invert_single_pass(on);

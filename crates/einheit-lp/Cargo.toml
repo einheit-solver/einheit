@@ -55,6 +55,10 @@ iter-profile = []
 # perf-blocked aggregator can be sped toward HiGHS parity. Presolve runs once (off the simplex hot
 # path), so the timers are negligible; still gated so the default release build is byte-for-byte clean.
 presolve-profile = []
+# Measurement-only: `SparseLu::ftran_col_forced`, the entering-column FTRAN on a chosen route
+# (reachability or dense sweep) for `examples/solve_bench.rs` to time both on the same seeds. Adds
+# a function and nothing on any solve path.
+solve-bench = []
 # Measurement-only: lever-sizing counters that do *no functional work* but would otherwise run a
 # scan/branch on the hot path. Currently the per-role validation-BTRAN density
 # instrumentation, which flipped from cold to always-on once made dual+DSE the compiled default

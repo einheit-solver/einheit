@@ -30,9 +30,11 @@
 #             for these features — the bar is zero cycles when off, and a string that is not in the
 #             binary cannot cost cycles.
 #
-# Two features are compile-checked only, and cannot be covered by phase 2:
+# Some features are compile-checked only, and cannot be covered by phase 2:
 #   * `solve-fma-count` — exposes an API (`SparseLu::fma_count`), printing nothing, so there is no
 #     string to look for.
+#   * `solve-bench`     — exposes an API (`SparseLu::ftran_col_forced`) for `solve_bench`, printing
+#     nothing, so there is no string to look for.
 #   * `lane2-profile`   — shares its output line with `ftran-profile`
 #     (`#[cfg(any(feature = "ftran-profile", feature = "lane2-profile"))]`), so a marker found in the
 #     all-features binary does not attribute to it. Its compile is checked; its wiring is not.
@@ -66,6 +68,7 @@ FEATURES=(
   lane2-profile
   phase1-probe
   presolve-profile
+  solve-bench
   solve-fma-count
   stats
   ustruct-probe

@@ -113,6 +113,7 @@ pub(crate) struct Settings {
     pub(crate) hyper_triangle: Option<Option<f64>>,
     pub(crate) solve_mark_walk: Option<bool>,
     pub(crate) solve_reach_in_place: Option<bool>,
+    pub(crate) solve_key_order: Option<bool>,
     pub(crate) invert_single_pass: Option<bool>,
     pub(crate) invert_persist: Option<bool>,
     pub(crate) dense_solve_lean: Option<bool>,
@@ -194,6 +195,7 @@ impl Default for Settings {
             hyper_triangle: None,
             solve_mark_walk: None,
             solve_reach_in_place: None,
+            solve_key_order: None,
             invert_single_pass: None,
             invert_persist: None,
             dense_solve_lean: None,
@@ -2088,6 +2090,13 @@ pub(crate) static FLAGS: &[Flag] = &[
         group::SOLVES,
         "Run a sparse solve's reachability search in place",
         solve_reach_in_place
+    ),
+    tristate!(
+        "solve-key-order",
+        Some("lp.simplex.solves.key_order"),
+        group::SOLVES,
+        "Solve a sparse FTRAN's legs in the order their nodes are reached, without a reachability pass",
+        solve_key_order
     ),
     tristate!(
         "dense-solve-lean",

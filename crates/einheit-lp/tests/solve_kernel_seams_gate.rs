@@ -1,18 +1,21 @@
-//! **The packed sparse solves' two seams — correctness gate.** The hyper-sparse FTRAN and BTRAN
+//! **The packed sparse solves' three seams — correctness gate.** The hyper-sparse FTRAN and BTRAN
 //! of the packed Forrest–Tomlin scheme reach their support by a depth-first pass, order the
 //! reached set (ascending step for a forward leg, ascending sequence position for a back leg)
 //! and run the numeric pass in that order, which is what makes them bit-identical to the dense
-//! sweeps. Two seams take the per-call constant out of that path without touching the order:
+//! sweeps. Three seams take the per-call constant out of that path without touching the order:
 //!
 //! * `SparseLu::set_solve_mark_walk` — the reached set is ordered by marking each key in a
 //!   two-level bitset and walking the set words upward, in place of a sort. Keys are unique, so
 //!   the walk emits exactly the sorted sequence.
 //! * `SparseLu::set_solve_reach_in_place` — the reach pass walks each node's packed run through
 //!   a cursor instead of copying it per frame; the same children in the same order.
+//! * `SparseLu::set_solve_key_order` — the FTRAN's legs take no reach pass and no ordering pass:
+//!   each node is solved as it is taken, least key first (or greatest), from a key-ordered
+//!   bitset, which is the sorted order of the same reached set.
 //!
 //! The lever's whole claim is **byte-identity**, so the gate asserts bit-equality — objective
 //! bits, iteration counts, refactorize counts — against the seam-off path, for each seam alone
-//! and for both together, and that the mark-walk's own debug assertions (the emitted order is
+//! and for all together, and that the mark-walk's own debug assertions (the emitted order is
 //! strictly ascending, no node lost) hold on every fixture.
 //!
 //! * **SKS-2** ([`each_seam_is_bit_identical_to_the_carry`]): on every fixture each seam, and
@@ -52,10 +55,17 @@ fn base() -> Options {
     }
 }
 
-fn solve_arm(lp: &Lp, mark_walk: bool, in_place: bool, cancel: Option<f64>) -> Solution {
+fn solve_arm(
+    lp: &Lp,
+    mark_walk: bool,
+    in_place: bool,
+    key_order: bool,
+    cancel: Option<f64>,
+) -> Solution {
     let basis = SparseLu::new(lp.num_rows());
     basis.set_solve_mark_walk(mark_walk);
     basis.set_solve_reach_in_place(in_place);
+    basis.set_solve_key_order(key_order);
     if cancel.is_some() {
         basis.set_hyper_cancel(cancel);
     }
@@ -88,7 +98,7 @@ fn each_seam_is_bit_identical_to_the_carry() {
     let mut engaged = 0usize;
     for name in FIXTURES {
         let lp = load(name);
-        let carry = solve_arm(&lp, false, false, None);
+        let carry = solve_arm(&lp, false, false, false, None);
         assert_eq!(
             carry.status,
             Status::Optimal,
@@ -98,16 +108,20 @@ fn each_seam_is_bit_identical_to_the_carry() {
             carry.solve_mark_walk_emits, 0,
             "{name}: the carry never walks"
         );
-        let walk = solve_arm(&lp, true, false, None);
+        let walk = solve_arm(&lp, true, false, false, None);
         assert_bit_identical(&format!("{name} mark-walk"), &carry, &walk);
-        let in_place = solve_arm(&lp, false, true, None);
+        let in_place = solve_arm(&lp, false, true, false, None);
         assert_bit_identical(&format!("{name} in-place reach"), &carry, &in_place);
         assert_eq!(
             in_place.solve_mark_walk_emits, 0,
             "{name}: the reach seam never walks"
         );
-        let both = solve_arm(&lp, true, true, None);
+        let both = solve_arm(&lp, true, true, false, None);
         assert_bit_identical(&format!("{name} both seams"), &carry, &both);
+        let keyed = solve_arm(&lp, false, false, true, None);
+        assert_bit_identical(&format!("{name} key order"), &carry, &keyed);
+        let all = solve_arm(&lp, true, true, true, None);
+        assert_bit_identical(&format!("{name} all seams"), &carry, &all);
         assert_eq!(
             walk.solve_mark_walk_emits, both.solve_mark_walk_emits,
             "{name}: the reach seam must not change which legs the walk orders"
@@ -123,16 +137,16 @@ fn each_seam_is_bit_identical_to_the_carry() {
     );
 }
 
-/// **SKS-3.** The in-place reach gives up exactly where the copying reach does under the
-/// hyper-sparse cancel: the same cancel count and the same bits, on a fixture where the cancel
+/// **SKS-3.** The in-place reach and the key-ordered solve give up exactly where the copying
+/// reach does under the hyper-sparse cancel: the same cancel count and the same bits, on a fixture where the cancel
 /// fires.
 #[test]
 fn the_in_place_reach_honours_the_cancel_budget() {
     let mut fired = 0usize;
     for name in ["80bau3b.mps", "greenbea.mps", "degen3.mps"] {
         let lp = load(name);
-        let carry = solve_arm(&lp, false, false, Some(0.02));
-        let both = solve_arm(&lp, true, true, Some(0.02));
+        let carry = solve_arm(&lp, false, false, false, Some(0.02));
+        let both = solve_arm(&lp, true, true, true, Some(0.02));
         assert_eq!(
             carry.status,
             Status::Optimal,
@@ -141,7 +155,7 @@ fn the_in_place_reach_honours_the_cancel_budget() {
         assert_bit_identical(&format!("{name} under the cancel"), &carry, &both);
         assert_eq!(
             carry.hyper_cancels, both.hyper_cancels,
-            "{name}: the in-place reach cancelled a different number of solves"
+            "{name}: the in-place reach or the key order cancelled a different number of solves"
         );
         if carry.hyper_cancels > 0 {
             fired += 1;

@@ -211,6 +211,14 @@ fn main() {
             .unwrap_or_else(|| panic!("unknown backend {b:?} (markowitz|flat_csc|bump)")),
         None => SparseLu::new(m),
     };
+    // The update scheme and the column store the solver ships with: the sparse solves take a
+    // different code path under each scheme, so the bench times the one the solver runs.
+    let shipped = simplex::Options::default();
+    lu.set_ft_scheme_append(shipped.ft_scheme_append);
+    lu.set_ft_scheme_packed(shipped.ft_scheme_packed);
+    lu.set_ft_update_column_u(shipped.ft_update_column_u);
+    lu.set_adj_guard_consumption(shipped.adj_guard_consumption);
+    lu.set_u_anchor(shipped.u_anchor);
     if !lu.refactorize(&store) {
         eprintln!("solve_bench: SINGULAR under our factorization (m={m})");
         std::process::exit(1);
@@ -272,6 +280,34 @@ fn main() {
         }
     }) / qs.len().max(1) as f64;
 
+    // ---- FTRAN on each route, the same seeds: the reachability path's per-call price ----------
+    #[cfg(feature = "solve-bench")]
+    let routes = {
+        let mut arm = |sparse: bool| {
+            let mut took = 0usize;
+            let ns = timed(BATCHES, REPS, || {
+                for &q in &qs {
+                    seed.clear();
+                    for &(row, val) in &cols[q] {
+                        seed.values[row] = val;
+                        seed.index.push(row as u32);
+                    }
+                    took += usize::from(lu.ftran_col_forced(black_box(&seed), &mut out, sparse));
+                }
+            }) / qs.len().max(1) as f64;
+            (ns, took)
+        };
+        let (sparse_ns, sparse_took) = arm(true);
+        let (dense_ns, _) = arm(false);
+        let calls = (BATCHES + 1) * REPS * qs.len().max(1);
+        format!(
+            " ftran_sparse_ns={sparse_ns:.0} ftran_dense_ns={dense_ns:.0} sparse_share={:.3}",
+            sparse_took as f64 / calls as f64
+        )
+    };
+    #[cfg(not(feature = "solve-bench"))]
+    let routes = String::new();
+
     // Result densities, averaged over the sample — the number that decides which routing path the
     // solver actually takes, and the one a dual-store rewrite must not silently change.
     let warm = (BATCHES + 1) * REPS;
@@ -287,7 +323,7 @@ fn main() {
         "=== {name} === m={m} ntot={ntot} backend={backend} basis={basis_label} l_depth={depth} m_over_depth={:.1} fill={fill} \
          btran_ns={btran_ns:.0} ftran_ns={ftran_ns:.0} \
          btran_density={btran_density:.4} ftran_density={ftran_density:.4} \
-         rows_sampled={} cols_sampled={}",
+         rows_sampled={} cols_sampled={}{routes}",
         m as f64 / depth as f64,
         rows.len(),
         qs.len()
