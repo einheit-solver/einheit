@@ -112,6 +112,11 @@ pub(super) struct PrimalSimplex {
     /// The pricing mask, length `ntot` once phase 2 has run, and the variables it holds.
     pub(super) cycle_taboo: Vec<bool>,
     pub(super) cycle_masked: Vec<usize>,
+    /// The exchanges `(leaving, entering)` a detected cycle took, refused again whenever they
+    /// come up until the next refactorization (HiGHS keeps the same list of bad basis changes):
+    /// a cycle through several pairs of identical columns otherwise moves on to the next pair
+    /// each time one is masked.
+    pub(super) cycle_bad: Vec<(usize, usize)>,
     /// Cycles broken (`Solution::primal_cycle_breaks`).
     pub(super) cycle_breaks: u64,
 }

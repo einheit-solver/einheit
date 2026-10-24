@@ -18,7 +18,9 @@
 mod common;
 
 use common::find_in_cache;
-use einheit_lp::{BasisStatus, Driver, Options, PresolveMode, Status, WarmStart, reoptimize};
+use einheit_lp::{
+    BasisStatus, Driver, LpReopt, Options, PresolveMode, Status, WarmStart, reoptimize,
+};
 use einheit_model::mps;
 
 /// The third child's optimum (the dive's own reference, solved cold).
@@ -88,4 +90,62 @@ fn a_cycling_primal_cleanup_concludes_at_the_node_optimum() {
         sol.primal_cycle_breaks >= 1,
         "the visited-basis taboo never fired"
     );
+}
+
+/// **A cycle through several pairs of identical columns is broken too.** From the root basis an
+/// interior-point crossover leaves on `neos-2987310-joes` (stored as a fixture), the seed-0 dive
+/// replayed on one warm-start handle reaches its fourth child (column 25677 fixed at zero), whose
+/// primal cleanup cycled through four pairs of identical columns (`C8925`/`C8926`, `C8913`/`C8914`,
+/// …): masking the entering variable for one pivot moved the cycle on to the next pair, and the
+/// node ran to the time limit (9,509 cleanup pivots in 10 s). An exchange a detected cycle took is
+/// refused again until the next refactorization.
+#[test]
+#[ignore = "cache-resident MIPLIB root (neos-2987310-joes, 17 MB); nightly --run-ignored all"]
+fn a_cycle_through_several_pairs_of_identical_columns_concludes() {
+    let Some(path) = find_in_cache("node-lp-work", "neos-2987310-joes_root.mps") else {
+        panic!(
+            "neos-2987310-joes_root.mps not found in the test instance cache — run `cargo run -p \
+             einheit-lp --example fetch_test_instances` (or set EINHEIT_TEST_CACHE)"
+        );
+    };
+    let lp = mps::parse_mps(&std::fs::read_to_string(&path).expect("read neos-2987310-joes"))
+        .expect("parse neos-2987310-joes");
+    let root = basis_from_text(include_str!("fixtures/neos-2987310-joes-ipm-root.basis"));
+    assert_eq!(root.len(), lp.num_cols() + lp.num_rows());
+    let steps = [
+        (25056, 1.0, 1.0),
+        (25083, 1.0, 1.0),
+        (26460, 0.0, 0.0),
+        (25677, 0.0, 0.0),
+    ];
+    let opts = Options {
+        driver: Driver::Dual,
+        presolve: PresolveMode::Off,
+        // Far above the node's few hundred pivots: an iteration-limit exit is the cycle.
+        max_iters: 20_000,
+        ..Options::default()
+    };
+    let mut handle = LpReopt::new();
+    let mut parent = root;
+    let mut breaks = 0;
+    for k in 1..=steps.len() {
+        let sol = handle.reoptimize(
+            &lp,
+            &WarmStart {
+                basis: &parent,
+                bound_changes: &steps[..k],
+            },
+            &opts,
+        );
+        assert_eq!(
+            sol.status,
+            Status::Optimal,
+            "child {k}: {:?} after {} pivots",
+            sol.stop_reason,
+            sol.iters
+        );
+        breaks += sol.primal_cycle_breaks;
+        parent = sol.var_status;
+    }
+    assert!(breaks >= 1, "the visited-basis taboo never fired");
 }

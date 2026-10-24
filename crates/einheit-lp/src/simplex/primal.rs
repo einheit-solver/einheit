@@ -479,12 +479,19 @@ impl<'a> Solver<'a> {
         p.cycle_taboo.clear();
         p.cycle_taboo.resize(self.core.ntot, false);
         p.cycle_masked.clear();
+        p.cycle_bad.clear();
     }
 
     /// Whether exchanging `out` for `q` would revisit a basis on the iteration right after another
-    /// revisit; if so `q` is masked from pricing until the next pivot and `true` returned.
+    /// revisit, or is an exchange a detected cycle already took since the last refactorization;
+    /// if so `q` is masked from pricing until the next pivot and `true` returned.
     fn cycle_detected(&mut self, out: usize, q: usize) -> bool {
         let p = &mut self.primal;
+        if p.cycle_bad.contains(&(out, q)) {
+            p.cycle_taboo[q] = true;
+            p.cycle_masked.push(q);
+            return true;
+        }
         let next = p.cycle_hash ^ super::column_hash(out) ^ super::column_hash(q);
         if !p.cycle_visited.contains(&next) {
             return false;
@@ -493,6 +500,7 @@ impl<'a> Solver<'a> {
         if p.cycle_last.is_some_and(|last| it == last + 1) {
             p.cycle_taboo[q] = true;
             p.cycle_masked.push(q);
+            p.cycle_bad.push((out, q));
             p.cycle_breaks += 1;
             return true;
         }
