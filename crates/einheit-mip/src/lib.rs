@@ -382,8 +382,7 @@ pub struct Options {
     /// ([`DefaultPresolve::dominated_pairs`](einheit_lp::presolve::DefaultPresolve::dominated_pairs)):
     /// a column another column dominates is fixed where the dominator's bound in the moving
     /// direction is infinite or implied by one row. Read only with [`presolve`](Self::presolve)
-    /// on. Default **off**: its gate read the twenty-member cross-section inside its null, with
-    /// one member three times as fast and another three times as slow.
+    /// on. Default **on** (ADR 0184, the pairwise dominated-column rule runs by default).
     pub presolve_dominated_pairs: bool,
     /// Before the search, prove the model infeasible from its equations modulo 2 when they
     /// contradict each other ([`parity`]): Gaussian elimination over GF(2) on the congruences of
@@ -526,7 +525,7 @@ impl Default for Options {
             lazy: Vec::new(),
             level2: None,
             presolve: true,
-            presolve_dominated_pairs: false,
+            presolve_dominated_pairs: true,
             parity: true,
             probing: false,
             probing_budget: probing::ProbeBudget::default(),

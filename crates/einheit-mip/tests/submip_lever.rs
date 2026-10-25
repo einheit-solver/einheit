@@ -86,6 +86,9 @@ fn opts(sub_mip: bool, node_limit: Option<u64>) -> mip::Options {
         fix_propagate: false,
         // Root cuts off for the same reason: the loop closes this model's root at its optimum.
         root_cuts: false,
+        // The pairwise rule fixes every z_i, which x_i dominates, and [`Poor`] writes its point
+        // into the model's own column layout.
+        presolve_dominated_pairs: false,
         heuristics: vec![poor()],
         ..mip::Options::default()
     }

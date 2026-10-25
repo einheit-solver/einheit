@@ -254,7 +254,7 @@
 //!   default with fix-and-propagate backtracking). `stats.presolve_rows` / `stats.presolve_cols` report the reduction and
 //!   `stats.postsolve_rejects` the candidates the original model rejected.
 //! - `--presolve-pairs on|off`: with `--presolve on`, also run the presolve's pairwise
-//!   dominated-column rule ([`Options::presolve_dominated_pairs`]). Default `off`.
+//!   dominated-column rule ([`Options::presolve_dominated_pairs`]). Default `on`.
 //! - `--parity on|off`: before the search, prove the model infeasible when its equations
 //!   contradict each other modulo 2 ([`crate::parity`]): an equation whose columns, coefficients
 //!   and side are all integer implies a congruence over GF(2), and Gaussian elimination on those
