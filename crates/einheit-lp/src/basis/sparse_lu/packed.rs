@@ -1118,8 +1118,41 @@ impl SparseLu {
         let mut pk_t = std::time::Instant::now();
         let mut reach = self.reach.borrow_mut();
         // `Uᵀ` forward solve over the reached set, ascending sequence order: fill propagates
-        // along a row view (pivot row → the later columns containing it).
-        let u_ok = if self.solve_reach_in_place.get() {
+        // along a row view (pivot row → the later columns containing it). Under the key-ordered
+        // solve each row is solved as it is reached.
+        let key_order = self.solve_key_order.get();
+        let (row_pos, seq_rows, pivots, u_rows) = (
+            &self.ap_row_pos,
+            &self.ap_seq_rows,
+            &self.ap_seq_pivots,
+            &self.u_rows,
+        );
+        let u_ok = if key_order {
+            Self::solve_in_key_order(
+                &mut reach,
+                seq_rows.len(),
+                false,
+                rhs_steps.iter().copied(),
+                |r| row_pos[r] as usize,
+                |pos| seq_rows[pos] as usize,
+                budget,
+                |r, q| {
+                    let sk = out[r] / pivots[row_pos[r] as usize];
+                    out[r] = sk;
+                    let (ix, vx) = u_rows.row(r);
+                    if sk != 0.0 {
+                        for (&c, &v) in ix.iter().zip(vx) {
+                            *out.iget_mut(c as usize) -= v * sk;
+                            q.push(c as usize);
+                        }
+                    } else {
+                        for &c in ix {
+                            q.push(c as usize);
+                        }
+                    }
+                },
+            )
+        } else if self.solve_reach_in_place.get() {
             Self::reach_dfs_slices(
                 &mut reach,
                 rhs_steps.iter().copied(),
@@ -1140,6 +1173,10 @@ impl SparseLu {
         };
         if !u_ok {
             // The arm survives a cancel: the dense fallback the caller runs captures instead.
+            // The key-ordered solve has written to what it reached; the reach pass has not.
+            for &b in &reach.topo {
+                out[b] = 0.0;
+            }
             for &b in rhs_steps {
                 out[b] = 0.0;
             }
@@ -1155,22 +1192,24 @@ impl SparseLu {
             self.pk_b_u_reach.set(self.pk_b_u_reach.get() + dt);
             pk_t = std::time::Instant::now();
         }
-        self.pk_order_positions(&mut reach);
-        #[cfg(feature = "ftran-profile")]
-        {
-            let dt = pk_t.elapsed().as_nanos() as u64;
-            self.pk_b_u_sort.set(self.pk_b_u_sort.get() + dt);
-            pk_t = std::time::Instant::now();
-        }
-        for idx in 0..reach.topo.len() {
-            let r = reach.topo[idx];
-            let pos = self.ap_row_pos[r] as usize;
-            let sk = out[r] / self.ap_seq_pivots[pos];
-            out[r] = sk;
-            if sk != 0.0 {
-                let (ix, vx) = self.u_rows.row(r);
-                for (&c, &v) in ix.iter().zip(vx) {
-                    *out.iget_mut(c as usize) -= v * sk;
+        if !key_order {
+            self.pk_order_positions(&mut reach);
+            #[cfg(feature = "ftran-profile")]
+            {
+                let dt = pk_t.elapsed().as_nanos() as u64;
+                self.pk_b_u_sort.set(self.pk_b_u_sort.get() + dt);
+                pk_t = std::time::Instant::now();
+            }
+            for idx in 0..reach.topo.len() {
+                let r = reach.topo[idx];
+                let pos = self.ap_row_pos[r] as usize;
+                let sk = out[r] / self.ap_seq_pivots[pos];
+                out[r] = sk;
+                if sk != 0.0 {
+                    let (ix, vx) = self.u_rows.row(r);
+                    for (&c, &v) in ix.iter().zip(vx) {
+                        *out.iget_mut(c as usize) -= v * sk;
+                    }
                 }
             }
         }
@@ -1244,7 +1283,31 @@ impl SparseLu {
             support.extend((0..self.m).filter(|&k| out[k] != 0.0));
             return true;
         }
-        let l_ok = if self.solve_reach_in_place.get() {
+        // Under the key-ordered solve each step is solved as it is reached, greatest first: a
+        // step's value pulls from later steps only, all solved before it.
+        let (l_cols, l_col_adj) = (&self.l_cols, &self.l_col_adj);
+        let l_ok = if key_order {
+            Self::solve_in_key_order(
+                &mut reach,
+                self.m,
+                true,
+                u_support.iter().copied(),
+                |k| k,
+                |k| k,
+                budget,
+                |k, q| {
+                    let mut acc = out[k];
+                    let (ix, vx) = l_cols.row(k);
+                    for (&step, &mult) in ix.iter().zip(vx) {
+                        acc -= mult * out.iget(step as usize);
+                    }
+                    out[k] = acc;
+                    for &j in &l_col_adj[k] {
+                        q.push(j);
+                    }
+                },
+            )
+        } else if self.solve_reach_in_place.get() {
             Self::reach_dfs_slices(
                 &mut reach,
                 u_support.iter().copied(),
@@ -1267,6 +1330,11 @@ impl SparseLu {
             for &b in u_support.iter() {
                 out[b] = 0.0;
             }
+            if key_order {
+                for &b in &reach.topo {
+                    out[b] = 0.0;
+                }
+            }
             return false;
         }
         self.walk_tick(reach.topo.len());
@@ -1279,21 +1347,26 @@ impl SparseLu {
             self.pk_b_l_reach.set(self.pk_b_l_reach.get() + dt);
             pk_t = std::time::Instant::now();
         }
-        self.pk_order_steps(&mut reach);
-        #[cfg(feature = "ftran-profile")]
-        {
-            let dt = pk_t.elapsed().as_nanos() as u64;
-            self.pk_b_l_sort.set(self.pk_b_l_sort.get() + dt);
-            pk_t = std::time::Instant::now();
-        }
-        for idx in (0..reach.topo.len()).rev() {
-            let k = reach.topo[idx];
-            let mut acc = out[k];
-            let (ix, vx) = self.l_cols.row(k);
-            for (&step, &mult) in ix.iter().zip(vx) {
-                acc -= mult * out.iget(step as usize);
+        if key_order {
+            // Solved greatest step first; the support is listed ascending, as the sort leaves it.
+            reach.topo.reverse();
+        } else {
+            self.pk_order_steps(&mut reach);
+            #[cfg(feature = "ftran-profile")]
+            {
+                let dt = pk_t.elapsed().as_nanos() as u64;
+                self.pk_b_l_sort.set(self.pk_b_l_sort.get() + dt);
+                pk_t = std::time::Instant::now();
             }
-            out[k] = acc;
+            for idx in (0..reach.topo.len()).rev() {
+                let k = reach.topo[idx];
+                let mut acc = out[k];
+                let (ix, vx) = self.l_cols.row(k);
+                for (&step, &mult) in ix.iter().zip(vx) {
+                    acc -= mult * out.iget(step as usize);
+                }
+                out[k] = acc;
+            }
         }
         #[cfg(feature = "ftran-profile")]
         {

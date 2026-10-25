@@ -2095,7 +2095,7 @@ pub(crate) static FLAGS: &[Flag] = &[
         "solve-key-order",
         Some("lp.simplex.solves.key_order"),
         group::SOLVES,
-        "Solve a sparse FTRAN's legs in the order their nodes are reached, without a reachability pass",
+        "Solve a sparse solve's legs in the order their nodes are reached, without a reachability pass",
         solve_key_order
     ),
     tristate!(

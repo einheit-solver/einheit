@@ -1676,10 +1676,11 @@ pub struct SparseLu {
     /// `lp.simplex.solves.reach_in_place = false` / [`set_solve_reach_in_place`](Self::set_solve_reach_in_place)
     /// reaches the copying pass.
     solve_reach_in_place: std::cell::Cell<bool>,
-    /// **seam — the packed sparse FTRAN solves each leg in the order it is reached**
+    /// **seam — the packed sparse FTRAN and BTRAN solve each leg in the order it is reached**
     /// ([`solve_in_key_order`](Self::solve_in_key_order)): the reached nodes wait in a key-ordered
-    /// bitset and are solved least step first (L) or greatest position first (U), with no
-    /// depth-first pass and no ordering pass. Same reached set, same order, same values as the
+    /// bitset and are solved in the leg's own order (least step first for the FTRAN's L, greatest
+    /// position first for its U, least position first for the BTRAN's Uᵀ, greatest step first for
+    /// its Lᵀ), with no depth-first pass and no ordering pass. Same reached set, same order, same values as the
     /// reach-then-order solve. **Default `true`**. `lp.simplex.solves.key_order = false` /
     /// [`set_solve_key_order`](Self::set_solve_key_order) restores the reachability pass.
     solve_key_order: std::cell::Cell<bool>,
@@ -3198,7 +3199,8 @@ impl SparseLu {
         self.solve_reach_in_place.set(on);
     }
 
-    /// Arm or disarm the key-ordered solve of the packed sparse FTRAN — see the field's doc.
+    /// Arm or disarm the key-ordered solve of the packed sparse FTRAN and BTRAN — see the field's
+    /// doc.
     pub fn set_solve_key_order(&self, on: bool) {
         self.solve_key_order.set(on);
     }
