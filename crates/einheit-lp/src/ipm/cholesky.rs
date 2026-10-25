@@ -68,9 +68,9 @@ pub(crate) struct Symbolic {
     l_ptr: Vec<usize>,
     /// For each entry of the input pattern (in its order), its offset in `L`'s storage.
     entry_to_l: Vec<usize>,
-    /// The largest update matrix (rows below × rows below), for the scratch buffer.
+    /// The largest update matrix (rows below × rows below).
     max_update: usize,
-    /// The peak size of the update-matrix stack.
+    /// The peak total size of the update matrices awaiting their parents.
     max_stack: usize,
     /// Nonzeros of `L` as stored (explicit zeros of amalgamated supernodes included).
     l_nnz: usize,
@@ -243,8 +243,8 @@ impl Symbolic {
                 flops += h * h;
             }
         }
-        // The stack holds, at any time, the update matrices of the processed children of the
-        // supernodes on the current root path; replay the traversal to find its peak.
+        // The update matrices awaiting their parents are those of the processed children of the
+        // supernodes on the current root path; replay the traversal to find their peak.
         let mut stack_sizes: Vec<usize> = Vec::new();
         let mut stack_top = 0usize;
         let mut max_stack = 0usize;
@@ -283,6 +283,8 @@ impl Symbolic {
         Self {
             n,
             perm,
+            max_update,
+            max_stack,
             l_nnz: l_ptr[ns],
             sn_start,
             sn_rows_ptr,
@@ -292,8 +294,6 @@ impl Symbolic {
             sn_rel,
             l_ptr,
             entry_to_l,
-            max_update,
-            max_stack,
             flops,
         }
     }
@@ -318,8 +318,19 @@ impl Symbolic {
 #[derive(Debug, Clone)]
 pub(crate) struct Numeric {
     l: Vec<f64>,
-    stack: Vec<f64>,
-    update: Vec<f64>,
+    /// The update matrices of the supernodes whose parent is not yet factored, in the order they
+    /// were made (a child's parent comes after it in the postorder, so a supernode's children are
+    /// the last of them), and the buffers of consumed ones, kept for reuse.
+    live: Vec<Vec<f64>>,
+    /// Spare buffers by size class: class `k` holds buffers of capacity in `[2^k, 2^(k+1))`, and
+    /// bit `k` of `spare_classes` says it is not empty.
+    spare: Vec<Vec<Vec<f64>>>,
+    spare_classes: u64,
+    /// Capacities (in entries) held by `live` and `spare`, kept within `budget`: the storage the
+    /// update-matrix stack and the scratch matrix of a copying multifrontal loop would take.
+    live_cap: usize,
+    spare_cap: usize,
+    budget: usize,
     /// Permuted right-hand side workspace for [`Numeric::solve`].
     work: Vec<f64>,
     /// The least acceptable pivot of each (permuted) column, from the matrix's own diagonal.
@@ -352,8 +363,12 @@ impl Numeric {
         NUMERIC_BUILDS.with(|c| c.set(c.get() + 1));
         Self {
             l: vec![0.0; sym.l_nnz],
-            stack: vec![0.0; sym.max_stack],
-            update: vec![0.0; sym.max_update],
+            live: Vec::new(),
+            spare: vec![Vec::new(); 64],
+            spare_classes: 0,
+            live_cap: 0,
+            spare_cap: 0,
+            budget: sym.max_stack + sym.max_update,
             work: vec![0.0; sym.n],
             pivot_floor: vec![0.0; sym.n],
             replaced: 0,
@@ -425,39 +440,30 @@ impl Numeric {
         }
         self.replaced = 0;
 
-        let mut top = 0usize; // stack top, in f64 slots
-        let mut sizes: Vec<usize> = Vec::with_capacity(64);
         for s in 0..sym.supernodes() {
             let width = sym.sn_start[s + 1] - sym.sn_start[s];
             let below = sym.sn_rows_ptr[s + 1] - sym.sn_rows_ptr[s];
             let height = width + below;
             let base = sym.l_ptr[s];
-            let upd = &mut self.update[..below * below];
-            upd.fill(0.0);
+            let children = &sym.sn_child[sym.sn_child_ptr[s]..sym.sn_child_ptr[s + 1]];
+            let first_kid = self.live.len() - children.len();
 
-            // Extend-add the children's update matrices: they are the top of the stack, pushed in
-            // ascending order, so the last child is topmost.
-            for &child in sym.sn_child[sym.sn_child_ptr[s]..sym.sn_child_ptr[s + 1]]
-                .iter()
-                .rev()
-            {
-                let csize = sizes.pop().expect("child update on the stack");
-                top -= csize;
+            // The children's entries in the front's own columns go in before the panel is
+            // factored; their entries in the update part wait for the update matrix.
+            for (k, &child) in children.iter().enumerate() {
                 let cbelow = sym.sn_rows_ptr[child + 1] - sym.sn_rows_ptr[child];
-                debug_assert_eq!(cbelow * cbelow, csize);
                 let rel = &sym.sn_rel[sym.sn_rows_ptr[child]..sym.sn_rows_ptr[child + 1]];
-                let cmat = &self.stack[top..top + csize];
-                extend_add(
-                    cmat,
+                extend_add_panel(
+                    &self.live[first_kid + k],
                     cbelow,
                     rel,
                     width,
                     height,
                     &mut self.l[base..],
-                    upd,
-                    below,
                 );
             }
+
+            let mut upd = self.take_buffer(below * below);
 
             // Dense partial factorization of the front's first `width` columns.
             let block = &mut self.l[base..base + height * width];
@@ -484,9 +490,13 @@ impl Numeric {
                 self.replaced += factor_panel(block, height, width, floor, &mut self.pack);
                 None
             };
+
+            // The update matrix `−L21 S L21ᵀ`, written over a reused buffer (no zeroing: every
+            // entry of its lower triangle is assigned), then the children's remaining entries.
             if below > 0 {
-                super::dense::syrk_trap_sub(
-                    upd,
+                upd.resize(below * below, 0.0);
+                super::dense::syrk_trap_set(
+                    &mut upd,
                     below,
                     below,
                     below,
@@ -496,15 +506,97 @@ impl Numeric {
                     scale,
                     &mut self.pack,
                 );
-                // Push the update matrix for the parent.
-                if top + below * below > self.stack.len() {
-                    self.stack.resize(top + below * below, 0.0);
-                }
-                self.stack[top..top + below * below].copy_from_slice(upd);
-                top += below * below;
-                sizes.push(below * below);
+            }
+            for (k, &child) in children.iter().enumerate() {
+                let cbelow = sym.sn_rows_ptr[child + 1] - sym.sn_rows_ptr[child];
+                let rel = &sym.sn_rel[sym.sn_rows_ptr[child]..sym.sn_rows_ptr[child + 1]];
+                extend_add_update(
+                    &self.live[first_kid + k],
+                    cbelow,
+                    rel,
+                    width,
+                    &mut upd,
+                    below,
+                );
+            }
+            while self.live.len() > first_kid {
+                let kid = self.live.pop().expect("a child's update matrix");
+                self.live_cap -= kid.capacity();
+                self.give_back(kid);
+            }
+            if below > 0 {
+                self.live_cap += upd.capacity();
+                self.live.push(upd);
+            } else {
+                self.give_back(upd);
             }
         }
+        debug_assert!(
+            self.live.is_empty(),
+            "every update matrix reached its parent"
+        );
+    }
+
+    /// A buffer of capacity at least `n` for an update matrix: a spare from the smallest size
+    /// class that fits, or a new one, spares dropped (smallest class first) while the new one
+    /// would take the held storage past the budget. Constant time per call: a pool searched
+    /// linearly made a model with many small fronts quadratic in them (rail507's augmented
+    /// system, 4.6× slower).
+    fn take_buffer(&mut self, n: usize) -> Vec<f64> {
+        if n == 0 {
+            return Vec::new();
+        }
+        // The smallest class whose every buffer fits, or the top of the class `n` falls in.
+        let floor = n.ilog2() as usize;
+        let top_fits = self.spare[floor].last().is_some_and(|b| b.capacity() >= n);
+        let ceil = if n.is_power_of_two() {
+            floor
+        } else {
+            floor + 1
+        };
+        let above = self.spare_classes & (u64::MAX << ceil.min(63));
+        let class = if top_fits {
+            Some(floor)
+        } else if ceil < 64 && above != 0 {
+            Some(above.trailing_zeros() as usize)
+        } else {
+            None
+        };
+        if let Some(k) = class {
+            let b = self.spare_pop(k);
+            return b;
+        }
+        while self.live_cap + self.spare_cap + n > self.budget && self.spare_classes != 0 {
+            let k = self.spare_classes.trailing_zeros() as usize;
+            drop(self.spare_pop(k));
+        }
+        Vec::with_capacity(n)
+    }
+
+    /// Keep a consumed buffer for reuse, dropping spares (smallest first) past the budget.
+    fn give_back(&mut self, b: Vec<f64>) {
+        let cap = b.capacity();
+        if cap == 0 {
+            return;
+        }
+        let k = cap.ilog2() as usize;
+        self.spare_cap += cap;
+        self.spare[k].push(b);
+        self.spare_classes |= 1 << k;
+        while self.live_cap + self.spare_cap > self.budget && self.spare_classes != 0 {
+            let k = self.spare_classes.trailing_zeros() as usize;
+            drop(self.spare_pop(k));
+        }
+    }
+
+    /// Take the last spare of class `k`, which must not be empty.
+    fn spare_pop(&mut self, k: usize) -> Vec<f64> {
+        let b = self.spare[k].pop().expect("a spare in a nonempty class");
+        if self.spare[k].is_empty() {
+            self.spare_classes &= !(1 << k);
+        }
+        self.spare_cap -= b.capacity();
+        b
     }
 
     /// Solve `L Lᵀ x = rhs` (or `L D Lᵀ x = rhs`) in place (`rhs` in the original index space).
@@ -575,34 +667,49 @@ impl Numeric {
     }
 }
 
-/// Add the child's update matrix `cmat` (`cb × cb`, column-major, lower part meaningful) into the
-/// parent's front: rows/columns land at `rel` positions; front columns below `width` are the
-/// parent's block of `L` (leading dimension `height`), the rest its update matrix `upd`
-/// (leading dimension `below`).
-#[allow(clippy::too_many_arguments)]
-fn extend_add(
+/// Add the columns of the child's update matrix `cmat` (`cb × cb`, column-major, lower part
+/// meaningful) that land in the parent's own columns into its block of `L` (leading dimension
+/// `height`); `rel` maps the child's rows to positions in the parent's front.
+fn extend_add_panel(
     cmat: &[f64],
     cb: usize,
     rel: &[u32],
     width: usize,
     height: usize,
     lblock: &mut [f64],
+) {
+    for j in 0..cb {
+        let rj = rel.iget(j) as usize;
+        if rj >= width {
+            continue;
+        }
+        let ccol = &cmat[j * cb..(j + 1) * cb];
+        let dst = rj * height;
+        for i in j..cb {
+            *lblock.iget_mut(dst + rel.iget(i) as usize) += ccol.iget(i);
+        }
+    }
+}
+
+/// Add the columns of the child's update matrix that land past the parent's own columns into
+/// the parent's update matrix `upd` (leading dimension `below`).
+fn extend_add_update(
+    cmat: &[f64],
+    cb: usize,
+    rel: &[u32],
+    width: usize,
     upd: &mut [f64],
     below: usize,
 ) {
     for j in 0..cb {
         let rj = rel.iget(j) as usize;
-        let ccol = &cmat[j * cb..(j + 1) * cb];
         if rj < width {
-            let dst = rj * height;
-            for i in j..cb {
-                *lblock.iget_mut(dst + rel.iget(i) as usize) += ccol.iget(i);
-            }
-        } else {
-            let dst = (rj - width) * below;
-            for i in j..cb {
-                *upd.iget_mut(dst + rel.iget(i) as usize - width) += ccol.iget(i);
-            }
+            continue;
+        }
+        let ccol = &cmat[j * cb..(j + 1) * cb];
+        let dst = (rj - width) * below;
+        for i in j..cb {
+            *upd.iget_mut(dst + rel.iget(i) as usize - width) += ccol.iget(i);
         }
     }
 }

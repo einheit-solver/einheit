@@ -55,26 +55,13 @@ pub(crate) fn syrk_trap_sub(
     scale: Option<&[f64]>,
     pack: &mut Vec<f64>,
 ) {
-    if m == 0 || n == 0 || k == 0 {
-        return;
-    }
-    debug_assert!(n <= m);
-    debug_assert!(c.len() >= (n - 1) * ldc + m);
-    debug_assert!(a.len() >= (k - 1) * lda + m);
-    #[cfg(target_arch = "x86_64")]
-    if has_fma() {
-        // SAFETY: `has_fma` confirmed the processor supports AVX2 and FMA, the only requirement of
-        // the target-feature function; its body is the same safe code as the baseline instance.
-        unsafe { syrk_fma(c, ldc, m, n, a, lda, k, scale, pack) };
-        return;
-    }
-    syrk_kernel::<false>(c, ldc, m, n, a, lda, k, scale, pack);
+    syrk_trap::<false>(c, ldc, m, n, a, lda, k, scale, pack);
 }
 
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2,fma")]
+/// [`syrk_trap_sub`] that assigns instead of subtracting: `C[i, j] = −Σ_p A[i, p] · s_p · A[j, p]`
+/// on the same lower trapezoid, whatever `C` held there (the rest of `C` is not touched).
 #[allow(clippy::too_many_arguments)]
-fn syrk_fma(
+pub(crate) fn syrk_trap_set(
     c: &mut [f64],
     ldc: usize,
     m: usize,
@@ -85,7 +72,58 @@ fn syrk_fma(
     scale: Option<&[f64]>,
     pack: &mut Vec<f64>,
 ) {
-    syrk_kernel::<true>(c, ldc, m, n, a, lda, k, scale, pack);
+    if k == 0 {
+        for j in 0..n {
+            c[j * ldc + j..j * ldc + m].fill(0.0);
+        }
+        return;
+    }
+    syrk_trap::<true>(c, ldc, m, n, a, lda, k, scale, pack);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn syrk_trap<const SET: bool>(
+    c: &mut [f64],
+    ldc: usize,
+    m: usize,
+    n: usize,
+    a: &[f64],
+    lda: usize,
+    k: usize,
+    scale: Option<&[f64]>,
+    pack: &mut Vec<f64>,
+) {
+    if m == 0 || n == 0 || k == 0 {
+        return;
+    }
+    debug_assert!(n <= m);
+    debug_assert!(c.len() >= (n - 1) * ldc + m);
+    debug_assert!(a.len() >= (k - 1) * lda + m);
+    #[cfg(target_arch = "x86_64")]
+    if has_fma() {
+        // SAFETY: `has_fma` confirmed the processor supports AVX2 and FMA, the only requirement of
+        // the target-feature function; its body is the same safe code as the baseline instance.
+        unsafe { syrk_fma::<SET>(c, ldc, m, n, a, lda, k, scale, pack) };
+        return;
+    }
+    syrk_kernel::<false, SET>(c, ldc, m, n, a, lda, k, scale, pack);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+#[allow(clippy::too_many_arguments)]
+fn syrk_fma<const SET: bool>(
+    c: &mut [f64],
+    ldc: usize,
+    m: usize,
+    n: usize,
+    a: &[f64],
+    lda: usize,
+    k: usize,
+    scale: Option<&[f64]>,
+    pack: &mut Vec<f64>,
+) {
+    syrk_kernel::<true, SET>(c, ldc, m, n, a, lda, k, scale, pack);
 }
 
 /// `x · y + z`, fused where the instance has FMA.
@@ -96,7 +134,7 @@ fn madd<const FMA: bool>(x: f64, y: f64, z: f64) -> f64 {
 
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
-fn syrk_kernel<const FMA: bool>(
+fn syrk_kernel<const FMA: bool, const SET: bool>(
     c: &mut [f64],
     ldc: usize,
     m: usize,
@@ -158,7 +196,11 @@ fn syrk_kernel<const FMA: bool>(
                     // Only the lower triangle: row i + r ≥ column j + q.
                     let r0 = (j + q).saturating_sub(i);
                     for r in r0..mr {
-                        *c.iget_mut(col + i + r) -= acc[q][r];
+                        if SET {
+                            c.iset(col + i + r, -acc[q][r]);
+                        } else {
+                            *c.iget_mut(col + i + r) -= acc[q][r];
+                        }
                     }
                 }
                 i += MR;
@@ -222,6 +264,20 @@ mod tests {
             for scale in [None, Some(&s[..])] {
                 let mut want = c0.clone();
                 reference(&mut want, ldc, m, n, &a, lda, k, scale);
+                // The assigning form, over garbage, is the subtracting one from zero.
+                let mut zero = vec![0.0; c0.len()];
+                reference(&mut zero, ldc, m, n, &a, lda, k, scale);
+                let mut set = c0.clone();
+                syrk_trap_set(&mut set, ldc, m, n, &a, lda, k, scale, &mut Vec::new());
+                for j in 0..n {
+                    for i in j..m {
+                        let idx = j * ldc + i;
+                        assert!(
+                            (zero[idx] - set[idx]).abs() < 1e-12,
+                            "set ({m},{n},{k}) at {idx}"
+                        );
+                    }
+                }
                 let mut got = c0.clone();
                 syrk_trap_sub(&mut got, ldc, m, n, &a, lda, k, scale, &mut Vec::new());
                 for idx in 0..want.len() {
