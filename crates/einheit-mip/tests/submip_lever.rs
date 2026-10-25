@@ -89,6 +89,9 @@ fn opts(sub_mip: bool, node_limit: Option<u64>) -> mip::Options {
         // The pairwise rule fixes every z_i, which x_i dominates, and [`Poor`] writes its point
         // into the model's own column layout.
         presolve_dominated_pairs: false,
+        // The closed-root phase off: with no point from the heuristics it would find one before
+        // the sub-MIP these tests measure.
+        closed_root: false,
         heuristics: vec![poor()],
         ..mip::Options::default()
     }

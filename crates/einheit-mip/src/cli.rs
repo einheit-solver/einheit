@@ -151,6 +151,11 @@
 //!   adaptive large neighbourhood search). It matters on the heuristics queue, which runs
 //!   many. Default `fixed`. `stats.sub_mip_runs`, `stats.sub_mip_empty`, `stats.sub_mip_found` and
 //!   `stats.sub_mip_rate` report it.
+//! - `--closed-root on|off`: when the root heuristics leave no incumbent and the root cut loop
+//!   left the bound where the root LP had it, the lead cuts on from
+//!   the root's relaxation with clique and zero-half cuts, no bound tail-off and the binding
+//!   freeze, then solves RENS around that loop's point ([`Options::closed_root`]). Default `on`.
+//!   `stats.closed_root` reports the rounds its loop kept and whether RENS found a point.
 //! - `--fixprop-backtrack on|off`: a fix-and-propagate walk whose column contradicts at both
 //!   values backtracks to the latest fixing with a value untried, instead of ending. Default
 //!   `on` with presolve (ADR 0142, presolve runs by default with fix-and-propagate
@@ -566,6 +571,11 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         println!("stats.sub_mip_nodes={}", sol.sub_mip_nodes);
         println!("stats.sub_mip_runs={}", sol.sub_mip_runs);
         println!("stats.sub_mip_empty={}", sol.sub_mip_empty);
+        println!(
+            "stats.closed_root={}/{}",
+            sol.closed_root_rounds,
+            u8::from(sol.closed_root_found)
+        );
         println!("stats.sub_mip_found={}", sol.sub_mip_found);
         println!("stats.sub_mip_rate={}", sol.sub_mip_rate);
         println!("stats.dual_bound={}", sol.dual_bound);

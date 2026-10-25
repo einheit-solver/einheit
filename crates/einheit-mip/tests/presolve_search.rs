@@ -28,6 +28,8 @@ fn opts(presolve: bool, racers: usize) -> mip::Options {
         // Fix-and-propagate off: it finds these small models' optima at the root, and the tests
         // count what the search and the level-2 import do.
         fix_propagate: false,
+        // The closed-root phase off, for the same reason: with no root point it finds them.
+        closed_root: false,
         ..mip::Options::default()
     }
 }

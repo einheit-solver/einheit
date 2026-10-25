@@ -219,6 +219,17 @@ pub struct Options {
     /// queue's worker. `false` fixes at most [`submip::MAX_FIXED_SHARE`] every time.
     /// Default **off** until the MILP gate decides (lever-promotion protocol).
     pub sub_mip_adaptive: bool,
+    /// The **closed-root phase**: when the root heuristics leave no incumbent and the root cut
+    /// loop left the bound where the root LP had it, the lead separates again from the root's
+    /// relaxation with clique and zero-half cuts as well as the shipped families, with no bound
+    /// tail-off (the bound may already be closed) and the binding freeze (the loop's own point,
+    /// not a re-solve with fewer cuts), for at most
+    /// [`submip::CLOSED_ROOT_TIME_SHARE`] of the time left and
+    /// [`submip::CLOSED_ROOT_EFFORT_LPS`] root-LP solve times; then RENS fixes at most
+    /// [`submip::CLOSED_ROOT_FIXED_SHARE`] of the integer columns around that loop's point. A
+    /// point it finds is verified and offered like any other. The tree keeps the root's own
+    /// relaxation. Default **on** (ADR 0185, the closed-root phase runs by default).
+    pub closed_root: bool,
     /// Fix-and-propagate's budget per walk of undone contradictions, retries and backtracks
     /// together ([`fixprop::MAX_FLIPS`] by default, provisional and not fitted).
     pub fixprop_flips: usize,
@@ -545,6 +556,7 @@ impl Default for Options {
             fix_propagate: true,
             sub_mip: false,
             sub_mip_adaptive: false,
+            closed_root: true,
             fixprop_flips: fixprop::MAX_FLIPS,
             fixprop_backtrack: true,
             fixprop_before_cuts: false,
@@ -621,6 +633,7 @@ impl std::fmt::Debug for Options {
             .field("fix_propagate", &self.fix_propagate)
             .field("sub_mip", &self.sub_mip)
             .field("sub_mip_adaptive", &self.sub_mip_adaptive)
+            .field("closed_root", &self.closed_root)
             .field("fixprop_flips", &self.fixprop_flips)
             .field("fixprop_backtrack", &self.fixprop_backtrack)
             .field("fixprop_before_cuts", &self.fixprop_before_cuts)
@@ -776,6 +789,10 @@ pub struct Solution {
     pub sub_mip_empty: u64,
     /// Sub-MIPs that found a point.
     pub sub_mip_found: u64,
+    /// What the closed-root phase did ([`Options::closed_root`]): rounds its loop kept, and
+    /// whether its RENS found a point. `(0, false)` when it did not run.
+    pub closed_root_rounds: u32,
+    pub closed_root_found: bool,
     /// The fixing rate the busiest racer's next sub-MIP would use
     /// ([`Options::sub_mip_adaptive`]); `0` when it never adapted.
     pub sub_mip_rate: f64,

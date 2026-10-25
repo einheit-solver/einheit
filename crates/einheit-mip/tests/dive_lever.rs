@@ -20,6 +20,9 @@ fn dive_on() -> mip::Options {
         // takes the root's point before the tree closes the cover is a race; these tests are
         // about the dive itself.
         heur_queue: false,
+        // The closed-root phase off: with no root point it would find the incumbent the dive is
+        // measured on.
+        closed_root: false,
         ..mip::Options::default()
     }
 }
@@ -115,6 +118,8 @@ fn dive_delivers_the_first_incumbent_where_the_tree_alone_has_none() {
         fix_propagate: false,
         root_cuts: false,
         heur_queue: false,
+        // The closed-root phase off: this arm is the tree alone.
+        closed_root: false,
         ..mip::Options::default()
     };
     let bare = mip::solve(

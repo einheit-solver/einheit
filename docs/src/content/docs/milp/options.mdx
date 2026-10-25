@@ -112,6 +112,7 @@ default rule.
 | `dive` | `--dive`, `mip.heuristics.use` (`dive`) | <B k="off">false</B> | A rounding dive. |
 | `sub_mip` | `--sub-mip`, `mip.heuristics.use` (`sub-mip`) | <B k="off">false</B> | A sub-MIP (RINS or RENS) around the root LP point. |
 | `sub_mip_adaptive` | `--sub-mip-rate adaptive` | <B k="off">false</B> | Adapt the sub-MIP's fixing rate. |
+| `closed_root` | `--closed-root on\|off` | <B k="carry">true</B> | When the root heuristics find no point, cut on past the closed root bound and solve RENS around that point. |
 | `heur_queue` | `--heur-queue on\|off` | <B k="carry">true</B> | Run the costly heuristics beside the racers. |
 | `heur_time` | `--heur-time thread\|idle` | <B k="carry">Idle</B> | Where the queue's work gets its time. |
 | `heuristics` | `mip.heuristics.use` (plugin names) | <B k="off">[]</B> | Plugin heuristics. |

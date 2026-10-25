@@ -91,6 +91,9 @@ fn opts(racers: usize) -> mip::Options {
         root_cuts: false,
         // Probing off: it fixes these one-column models before any branching, for the same reason.
         probing_race: false,
+        // The closed-root phase off: with no root point it finds these models' optima, and its
+        // loop runs to a deadline, so node and iteration counts would vary run to run.
+        closed_root: false,
         ..mip::Options::default()
     }
 }

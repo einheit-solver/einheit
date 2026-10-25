@@ -740,6 +740,10 @@ fn carry_first_race(later: &mut Solution, first: &Solution) {
     later.root_cut_secs = first.root_cut_secs;
     later.root_lp_secs = first.root_lp_secs;
     later.root_lp_iters = first.root_lp_iters;
+    if later.closed_root_rounds == 0 {
+        later.closed_root_rounds = first.closed_root_rounds;
+    }
+    later.closed_root_found |= first.closed_root_found;
     later.root_ipm = first.root_ipm;
     later.root_cut_stop = first.root_cut_stop;
     later.probing = first.probing;
@@ -1401,6 +1405,10 @@ struct RootStats {
     lp_iters: u64,
     /// What the interior-point method did on the root LP ([`Options::root_lp`]).
     ipm: crate::RootIpm,
+    /// Rounds the closed-root phase's loop kept, and whether its RENS found a point
+    /// ([`Options::closed_root`]).
+    closed_rounds: u32,
+    closed_found: bool,
     /// Why the cut loop ended; `None` when it did not run.
     cut_stop: Option<cuts::LoopStop>,
     /// Columns root propagation tightened before the root LP.
@@ -1430,6 +1438,8 @@ impl Default for RootStats {
             lp_secs: 0.0,
             lp_iters: 0,
             ipm: crate::RootIpm::default(),
+            closed_rounds: 0,
+            closed_found: false,
             cut_stop: None,
             prop_tightenings: 0,
             unbounded: false,
@@ -1728,6 +1738,8 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         sub_mip_runs: o.stats.sub_mip_runs,
         sub_mip_empty: o.stats.sub_mip_empty,
         sub_mip_found: o.stats.sub_mip_found,
+        closed_root_rounds: o.root.closed_rounds,
+        closed_root_found: o.root.closed_found,
         sub_mip_rate: o.stats.sub_mip_rate,
         node_retries: o.stats.node_retries,
         unresolved_nodes: o.stats.unresolved_nodes,
@@ -2223,6 +2235,13 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                         // cutoff.
                         let worker = self.queues_heuristics();
                         self.root_heuristics(&root.var_status, &root.x, worker);
+                        if self.opts.closed_root
+                            && self.lead()
+                            && !self.has_incumbent()
+                            && self.root_loop_stalled()
+                        {
+                            self.closed_root_phase(&root);
+                        }
                         if worker {
                             // The deferred heuristics run from the root's point on the queue's
                             // time, and the tree starts at once.
@@ -2561,6 +2580,143 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 (sol, Some(relax))
             }
             None => (root, None),
+        }
+    }
+
+    /// Whether the root cut loop left the bound where the root LP had it: the loop's tail-off
+    /// ended it at a bound no round raised, which is where the closed-root phase applies
+    /// ([`Options::closed_root`]). A loop that moved the bound is still closing its gap the
+    /// shipped way, and the phase stays out.
+    fn root_loop_stalled(&self) -> bool {
+        let (lp, cut) = (self.root.lp_bound, self.root.cut_bound);
+        (cut - lp).abs() <= 1e-9 * lp.abs().max(1.0)
+    }
+
+    /// The closed-root phase ([`Options::closed_root`]): from the root's relaxation and its optimal
+    /// solution `root`, separate again with clique and zero-half cuts beside the shipped families,
+    /// with no bound tail-off and the binding freeze, within [`submip::CLOSED_ROOT_TIME_SHARE`] of
+    /// the time left and [`submip::CLOSED_ROOT_EFFORT_LPS`] root-LP solve times; then solve RENS around the loop's own point, fixing at most
+    /// [`submip::CLOSED_ROOT_FIXED_SHARE`] of the integer columns, and offer its point. The search
+    /// goes on over the root's relaxation as published.
+    ///
+    /// A root the cut loop has closed has no round left that can raise its bound, so the shipped
+    /// tail-off ends the loop at once, at a vertex that can be far from any integer point; RENS
+    /// around such a vertex can hold no point at any share. Rounds past the closed bound move the
+    /// point towards the integer hull, and the binding freeze keeps that point instead of
+    /// re-solving with only the cuts that carry a dual.
+    fn closed_root_phase(&mut self, root: &LpSolution) {
+        let model = self.relax();
+        let Some(left) = self
+            .remaining()
+            .map_or(Some(f64::INFINITY), |r| (r > 0.0).then_some(r))
+        else {
+            return;
+        };
+        let share = if left.is_finite() {
+            left * submip::CLOSED_ROOT_TIME_SHARE
+        } else {
+            submip::TIME_CAP
+        };
+        let secs = share.min(submip::CLOSED_ROOT_EFFORT_LPS * self.root.lp_secs);
+        let deadline = Some(Instant::now() + Duration::from_secs_f64(secs));
+        let table = CliqueTable::with_conflicts(model, true, self.shared.conflicts());
+        let stops = &self.opts.root_cut_stops;
+        let params = RootCutParams {
+            max_rounds: stops.max_rounds,
+            // No bound tail-off: the phase is for a root whose bound may no longer move.
+            tailoff: f64::NEG_INFINITY,
+            pool_nnz_share: stops.pool_nnz_share,
+            aggregation: self.opts.cut_aggregation,
+            aggregation_rules: self.opts.cut_aggregation_rules,
+            indicators: None,
+            cliques: Some(&table),
+            zero_half: true,
+            freeze: cuts::Freeze::Binding,
+            manager: cuts::ManagerParams {
+                max_per_round: self.opts.root_cut_per_round,
+                ..cuts::ManagerParams::default()
+            },
+            mir: cuts::MirParams {
+                cmir_f0_max: self.opts.cmir_f0_max,
+                rounding_min_slack: self.opts.feas_tol,
+                ..cuts::MirParams::default()
+            },
+            cmir: self.opts.cut_cmir,
+            gmi: self.opts.cut_gmi,
+            ..RootCutParams::default()
+        };
+        let separators: Vec<(Separator, Family)> = params
+            .families()
+            .map(|f| (plugin::builtin_separator(f), f))
+            .collect();
+        let mut separation = SearchSeparation {
+            separators,
+            incumbent: None,
+            remaining: self.remaining(),
+            racer: self.me,
+            nodes: self.shared.nodes(),
+            feas_tol: self.opts.feas_tol,
+            offered: Vec::new(),
+            refused: Vec::new(),
+            failed: Vec::new(),
+        };
+        let run = cuts::root::root_cut_loop_with(
+            model,
+            root,
+            &self.lp_opts,
+            &params,
+            deadline,
+            self.root.lp_secs,
+            &mut separation,
+        );
+        self.stats.lp_iters += run.lp_iters;
+        self.root.closed_rounds = run.rounds;
+        // A loop that kept no round leaves the root's own point, which the root sub-MIP already
+        // has.
+        let Some((relax, sol)) = run.relaxation.filter(|_| run.rounds > 0) else {
+            return;
+        };
+        let int_tol = self.opts.int_tol;
+        let nb = submip::rens_with(
+            &relax,
+            &sol.x,
+            int_tol,
+            submip::CLOSED_ROOT_FIXED_SHARE,
+            true,
+        );
+        let budget = submip::time_budget(self.remaining());
+        if budget < submip::MIN_TIME {
+            return;
+        }
+        let sub_opts = Options {
+            time_limit: Some(budget),
+            node_limit: Some(submip::NODE_BUDGET),
+            racers: self.shared.racers(),
+            sub_mip: false,
+            closed_root: false,
+            heur_queue: false,
+            presolve: true,
+            heuristics: Vec::new(),
+            separators: Vec::new(),
+            lazy: Vec::new(),
+            level2: None,
+            callbacks: einheit_lp::Callbacks::new(),
+            ..self.opts.clone()
+        };
+        let sol = solve_within(
+            &nb.sub,
+            &sub_opts,
+            Pseudocost::default(),
+            self.shared.halt_code(),
+        );
+        if !sol.objective.is_finite() || sol.x.len() != self.lp.num_cols() {
+            return;
+        }
+        if let Some(inc) = incumbent::verify(self.lp, &sol.x, int_tol, self.opts.feas_tol) {
+            self.root.closed_found = true;
+            if self.offer_incumbent(inc).carried() {
+                self.stats.heur_incumbents += 1;
+            }
         }
     }
 
