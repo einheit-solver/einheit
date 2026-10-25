@@ -234,6 +234,11 @@ pub struct Options {
     /// loop, and a walk that finds no point walks again from the cut loop's point. Default **off**: on the MILP ladder's Tempo gate the earlier walk was slower overall
     /// (B/A 1.0346), where a root that the cut loop makes integral now pays for a walk.
     pub fixprop_before_cuts: bool,
+    /// The method the root LP is solved by: the dual simplex ([`RootLp::Dual`]), or the
+    /// interior-point method with crossover to an optimal basis ([`RootLp::Ipm`]), whose basis the
+    /// cut loop and the tree then warm-start from with the dual simplex as before. Default
+    /// [`RootLp::Dual`] until the MILP gate decides (lever-promotion protocol).
+    pub root_lp: RootLp,
     /// Run the **root separation loop** ([`cuts::root`]) after the root LP is optimal and before
     /// branching: separate globally valid cuts at the root point, append the selected ones, and
     /// re-solve warm, until a round adds nothing, the bound stops moving, or the round cap binds.
@@ -480,6 +485,52 @@ pub struct Options {
     pub racers: usize,
 }
 
+/// The method the root LP is solved by ([`Options::root_lp`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RootLp {
+    /// The dual simplex from a cold start, the method every node LP runs.
+    #[default]
+    Dual,
+    /// The interior-point method, crossed over to an optimal basis
+    /// ([`einheit_lp::ipm`]); the dual simplex takes over wherever the interior phase fails.
+    Ipm,
+}
+
+/// What the interior-point method did on the root LP ([`RootLp::Ipm`]).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct RootIpm {
+    /// Interior-point iterations.
+    pub iters: u32,
+    /// Whether the interior phase reached its tolerance.
+    pub converged: bool,
+    /// Whether the dual simplex took over from scratch.
+    pub fell_back: bool,
+    /// The linear system the steps were solved through, `normal`, `augmented` or `column` (empty
+    /// when the method did not run).
+    pub system: &'static str,
+    /// Wall seconds of the analysis, the iterations, and the crossover.
+    pub analyze_secs: f64,
+    pub iterate_secs: f64,
+    pub crossover_secs: f64,
+    /// Simplex iterations of the crossover's cleanup.
+    pub crossover_iters: u64,
+}
+
+impl RootIpm {
+    fn of(r: &einheit_lp::ipm::IpmReport) -> Self {
+        RootIpm {
+            iters: r.iters,
+            converged: r.converged,
+            fell_back: r.fell_back,
+            system: r.system,
+            analyze_secs: r.analyze_secs,
+            iterate_secs: r.iterate_secs,
+            crossover_secs: r.crossover_secs,
+            crossover_iters: r.crossover_iters,
+        }
+    }
+}
+
 impl Default for Options {
     fn default() -> Self {
         Options {
@@ -497,6 +548,7 @@ impl Default for Options {
             fixprop_flips: fixprop::MAX_FLIPS,
             fixprop_backtrack: true,
             fixprop_before_cuts: false,
+            root_lp: RootLp::Dual,
             root_cuts: true,
             root_cut_stops: cuts::RootCutStops::default(),
             root_cut_freeze: cuts::Freeze::Dual,
@@ -572,6 +624,7 @@ impl std::fmt::Debug for Options {
             .field("fixprop_flips", &self.fixprop_flips)
             .field("fixprop_backtrack", &self.fixprop_backtrack)
             .field("fixprop_before_cuts", &self.fixprop_before_cuts)
+            .field("root_lp", &self.root_lp)
             .field("root_cuts", &self.root_cuts)
             .field("root_cut_stops", &self.root_cut_stops)
             .field("root_cut_freeze", &self.root_cut_freeze)
@@ -800,6 +853,9 @@ pub struct Solution {
     /// Simplex iterations of the root LP's cold solve — the most a fix-and-propagate walk's final
     /// LP may take.
     pub root_lp_iters: u64,
+    /// What the interior-point method did at the root when [`Options::root_lp`] is
+    /// [`RootLp::Ipm`]; all zero on the dual simplex.
+    pub root_ipm: RootIpm,
     /// Why the root cut loop ended (`nocut`, `tailoff`, `rounds`, `time`, `poolfull`,
     /// `resolve`), or `off` when it did not run.
     pub root_cut_stop: &'static str,

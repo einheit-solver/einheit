@@ -69,6 +69,10 @@
 //! stats.root_lp_secs=0.0002 # --stats: wall seconds of the root LP (the loop's effort unit)
 //! stats.root_lp_iters=3     # --stats: its simplex iterations (a fix-and-propagate walk's
 //!                           #          final LP may take at most as many)
+//! stats.root_lp=dual        # --stats: the root LP's method (--root-lp)
+//! stats.root_ipm_iters=0    # --stats: its interior-point iterations (0 on the dual simplex)
+//! stats.root_ipm=/0/0/0.000/0.000/0.000/0 # --stats: system/converged/fell back/analyze s/
+//!                           #          iterate s/crossover s/crossover iterations
 //! stats.memory_limit_mib=7168 # --stats: the memory limit the search ran under (0 = none known)
 //! stats.presolve=on         # --stats: whether the search ran on the presolved model
 //! stats.presolve_rows=233>210 # --stats: rows before>after presolve (only with --presolve on)
@@ -643,6 +647,25 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         println!("stats.root_cut_stop={}", sol.root_cut_stop);
         println!("stats.root_lp_secs={}", sol.root_lp_secs);
         println!("stats.root_lp_iters={}", sol.root_lp_iters);
+        println!(
+            "stats.root_lp={}",
+            match opts.root_lp {
+                crate::RootLp::Dual => "dual",
+                crate::RootLp::Ipm => "ipm",
+            }
+        );
+        let ipm = &sol.root_ipm;
+        println!("stats.root_ipm_iters={}", ipm.iters);
+        println!(
+            "stats.root_ipm={}/{}/{}/{:.3}/{:.3}/{:.3}/{}",
+            ipm.system,
+            u8::from(ipm.converged),
+            u8::from(ipm.fell_back),
+            ipm.analyze_secs,
+            ipm.iterate_secs,
+            ipm.crossover_secs,
+            ipm.crossover_iters
+        );
         println!(
             "stats.memory_limit_mib={}",
             sol.memory_limit.map_or(0, |b| b >> 20)

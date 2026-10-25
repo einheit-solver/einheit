@@ -39,7 +39,7 @@ use crate::restart;
 use crate::submip;
 use crate::symmetry::{self, SymmetryReport};
 use crate::tree::{Basis, BranchStep, NodeId, PackedBasis, Tree};
-use crate::{Options, Solution, Status};
+use crate::{Options, RootLp, Solution, Status};
 use einheit_lp::presolve::{DefaultPresolve, PresolveStatus, Presolver};
 use einheit_lp::simplex::ReoptDualForm;
 use einheit_lp::solution::BasisStatus;
@@ -740,6 +740,7 @@ fn carry_first_race(later: &mut Solution, first: &Solution) {
     later.root_cut_secs = first.root_cut_secs;
     later.root_lp_secs = first.root_lp_secs;
     later.root_lp_iters = first.root_lp_iters;
+    later.root_ipm = first.root_ipm;
     later.root_cut_stop = first.root_cut_stop;
     later.probing = first.probing;
     later.symmetry = first.symmetry;
@@ -1398,6 +1399,8 @@ struct RootStats {
     /// The root LP's simplex iterations from a slack basis: the most a fix-and-propagate walk's
     /// final LP, a restriction of it, may take ([`fixprop::FixPropParams::max_lp_iters`]).
     lp_iters: u64,
+    /// What the interior-point method did on the root LP ([`Options::root_lp`]).
+    ipm: crate::RootIpm,
     /// Why the cut loop ended; `None` when it did not run.
     cut_stop: Option<cuts::LoopStop>,
     /// Columns root propagation tightened before the root LP.
@@ -1426,6 +1429,7 @@ impl Default for RootStats {
             cut_secs: 0.0,
             lp_secs: 0.0,
             lp_iters: 0,
+            ipm: crate::RootIpm::default(),
             cut_stop: None,
             prop_tightenings: 0,
             unbounded: false,
@@ -1760,6 +1764,7 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         root_cut_secs: o.root.cut_secs,
         root_lp_secs: o.root.lp_secs,
         root_lp_iters: o.root.lp_iters,
+        root_ipm: o.root.ipm,
         root_cut_stop: o.root.cut_stop.map_or("off", cuts::LoopStop::as_str),
         memory_limit: shared.memory_limit(),
         presolved: None,
@@ -2138,10 +2143,15 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             return self.end_race(Stop::Stopped);
         }
         let root_started = Instant::now();
-        let root = self.solve_lp(root_model);
+        let root = self.solve_root_lp(root_model);
         let root_lp_secs = root_started.elapsed().as_secs_f64();
         self.root.lp_secs = root_lp_secs;
         self.root.lp_iters = root.iters;
+        self.root.ipm = root
+            .ipm
+            .as_ref()
+            .map(crate::RootIpm::of)
+            .unwrap_or_default();
         self.count_node();
         self.stats.add_lp(&root);
         let stop = match root.status {
@@ -2743,7 +2753,12 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             fixprop::FixPropParams {
                 max_flips: self.opts.fixprop_flips,
                 backtrack: self.opts.fixprop_backtrack,
-                max_lp_iters: self.root.lp_iters,
+                // The cap is the root LP's iterations from a slack basis; an interior-point root
+                // took none, and its crossover's few would starve the walk's LP, so it runs uncapped.
+                max_lp_iters: match self.opts.root_lp {
+                    RootLp::Dual => self.root.lp_iters,
+                    RootLp::Ipm => u64::MAX,
+                },
             },
         );
         self.stats.fixprop_walks += out.walks;
@@ -4224,6 +4239,20 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         // never as a negative `Duration`.
         o.time_limit = self.remaining().map(|r| r.max(0.0)).or(o.time_limit);
         lp_solve(model, &o)
+    }
+
+    /// The root LP, by the method [`Options::root_lp`] names. The interior-point route crosses
+    /// over to an optimal basis, so the cut loop and the tree warm-start from it exactly as they do
+    /// from the dual simplex's.
+    fn solve_root_lp(&self, model: &Lp) -> LpSolution {
+        match self.opts.root_lp {
+            RootLp::Dual => self.solve_lp(model),
+            RootLp::Ipm => {
+                let mut o = self.lp_opts.clone();
+                o.time_limit = self.remaining().map(|r| r.max(0.0)).or(o.time_limit);
+                einheit_lp::ipm::solve(model, &o, &einheit_lp::ipm::IpmOptions::default())
+            }
+        }
     }
 }
 

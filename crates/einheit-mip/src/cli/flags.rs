@@ -13,7 +13,7 @@ use einheit_model::mps::MpsFormat;
 
 use crate::cuts::{AggregationRules, Freeze};
 use crate::settings::{BranchingFlags, DEFAULT_BRANCHING, Tree};
-use crate::{HeurTime, Options};
+use crate::{HeurTime, Options, RootLp};
 
 /// One command-line option.
 pub struct Flag {
@@ -519,6 +519,30 @@ pub static FLAGS: &[Flag] = &[
         fields: &[field!(fixprop_before_cuts)],
         apply: |p, v| {
             p.opts.fixprop_before_cuts = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
+        name: "--root-lp",
+        value: Value::Choice(&["dual", "ipm"]),
+        group: Group::Cuts,
+        help: "Solve the root LP by the dual simplex, or by the interior-point method crossed \
+               over to a basis.",
+        default: Some(|o| {
+            match o.root_lp {
+                RootLp::Dual => "dual",
+                RootLp::Ipm => "ipm",
+            }
+            .to_owned()
+        }),
+        setting: None,
+        fields: &[field!(root_lp)],
+        apply: |p, v| {
+            p.opts.root_lp = if v == "ipm" {
+                RootLp::Ipm
+            } else {
+                RootLp::Dual
+            };
             Ok(())
         },
     },
@@ -1273,7 +1297,7 @@ mod tests {
     const USAGE_BEFORE_THE_TABLE: &str = "usage: einheit-mip <instance.mps|instance.lp> \
 [--mps-format free|fixed|auto] \
 [--time-limit SECS] [--node-limit N] [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--fix-propagate on|off] [--sub-mip on|off] [--sub-mip-rate fixed|adaptive] [--fixprop-flips N] [--fixprop-backtrack on|off] \
-[--fixprop-before-cuts on|off] [--root-cuts [on|off]] [--root-cut-rounds N] [--root-cut-per-round N] [--root-cut-tailoff F] [--root-cut-pool-share S] \
+[--fixprop-before-cuts on|off] [--root-lp dual|ipm] [--root-cuts [on|off]] [--root-cut-rounds N] [--root-cut-per-round N] [--root-cut-tailoff F] [--root-cut-pool-share S] \
 [--root-cut-freeze binding|dual] [--root-cut-effort LPS] [--root-cut-floor SECS] [--root-cut-time-share F] \
 [--cut-aggregation on|off] [--cut-aggregation-rules nearest|signed] [--clique-cuts on|off] [--zero-half-cuts on|off] [--cmir-f0-max F] [--node-handle on|off] [--propagation on|off] [--reduced-cost-fixing on|off] [--restart on|off] [--restart-share F] [--heur-queue on|off] [--heur-time thread|idle] \
 [--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet] [--sb-budget QUOT] [--sb-chain on|off] [--sb-parallel-root on|off] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] \
