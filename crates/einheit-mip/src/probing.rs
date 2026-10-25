@@ -61,6 +61,8 @@ pub struct ProbeBudget {
     pub total_passes: f64,
     /// Stop after this many probes in a row fix and tighten nothing; `None` never stops on that.
     pub stall: Option<usize>,
+    /// Probe the binaries in fewer rows first, instead of more rows first.
+    pub fewest_rows_first: bool,
 }
 
 impl Default for ProbeBudget {
@@ -69,6 +71,7 @@ impl Default for ProbeBudget {
             side_passes: SIDE_PASSES,
             total_passes: TOTAL_PASSES,
             stall: None,
+            fewest_rows_first: false,
         }
     }
 }
@@ -218,6 +221,7 @@ fn probe_with(
     let conflict_cap = ((CONFLICT_SHARE * nnz) as usize).max(CONFLICT_FLOOR);
     let side_work = (budget.side_passes * nnz).ceil() as u64;
     let stall_limit = budget.stall;
+    let fewest_rows_first = budget.fewest_rows_first;
     let mut budget = ((budget.total_passes * nnz).ceil() as u64).max(WORK_FLOOR);
     let mut prop = Propagator::new(lp, &rows);
 
@@ -250,7 +254,11 @@ fn probe_with(
     let mut candidates: Vec<usize> = (0..lp.num_cols())
         .filter(|&j| lp.is_integer(j) && lo[j] == 0.0 && hi[j] == 1.0)
         .collect();
-    candidates.sort_by_key(|&j| std::cmp::Reverse(lp.col_ptr[j + 1] - lp.col_ptr[j]));
+    if fewest_rows_first {
+        candidates.sort_by_key(|&j| lp.col_ptr[j + 1] - lp.col_ptr[j]);
+    } else {
+        candidates.sort_by_key(|&j| std::cmp::Reverse(lp.col_ptr[j + 1] - lp.col_ptr[j]));
+    }
     let mut stall = 0usize;
     for j in candidates {
         if budget == 0 {

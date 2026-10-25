@@ -263,6 +263,20 @@ pub struct Options {
     /// loop, and a walk that finds no point walks again from the cut loop's point. Default **off**: on the MILP ladder's Tempo gate the earlier walk was slower overall
     /// (B/A 1.0346), where a root that the cut loop makes integral now pays for a walk.
     pub fixprop_before_cuts: bool,
+    /// Whether the lead's root LP stops once probing that races it
+    /// ([`probing_race`](Self::probing_race)) has a result that restarts the search, so the
+    /// restart takes effect at once instead of after the root LP. The racing probe raises a flag
+    /// when its fixings pass the restart test the lead's checkpoint applies; a controller on the
+    /// root LP reads it at the LP's report points. Default **on** (ADR 0188, probing races in
+    /// both orders and the root LP yields to it).
+    pub root_lp_yields: bool,
+    /// When probing races the root, a second helper probes too, in the other order
+    /// ([`probing::ProbeBudget::fewest_rows_first`]), and publishes only a result the lead will
+    /// restart on: whichever probe finds such a result first decides the restart. Models whose
+    /// fixings the shipped order reaches late (the binaries in the fewest rows decide them) get
+    /// them from the second. Default **on** (ADR 0188, probing races in both orders and the root
+    /// LP yields to it).
+    pub probing_both_orders: bool,
     /// The method the root LP is solved by: the dual simplex ([`RootLp::Dual`]), or the
     /// interior-point method with crossover to an optimal basis ([`RootLp::Ipm`]), whose basis the
     /// cut loop and the tree then warm-start from with the dual simplex as before. Default
@@ -581,6 +595,8 @@ impl Default for Options {
             fixprop_backtrack: true,
             fixprop_before_cuts: false,
             root_lp: RootLp::Dual,
+            root_lp_yields: true,
+            probing_both_orders: true,
             root_cuts: true,
             root_cut_stops: cuts::RootCutStops::default(),
             root_cut_freeze: cuts::Freeze::Dual,
@@ -660,6 +676,8 @@ impl std::fmt::Debug for Options {
             .field("fixprop_backtrack", &self.fixprop_backtrack)
             .field("fixprop_before_cuts", &self.fixprop_before_cuts)
             .field("root_lp", &self.root_lp)
+            .field("root_lp_yields", &self.root_lp_yields)
+            .field("probing_both_orders", &self.probing_both_orders)
             .field("root_cuts", &self.root_cuts)
             .field("root_cut_stops", &self.root_cut_stops)
             .field("root_cut_freeze", &self.root_cut_freeze)

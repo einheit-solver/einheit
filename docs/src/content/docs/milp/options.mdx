@@ -70,6 +70,9 @@ default rule.
 | `probing_budget.total_passes` | `--probing-passes P` | <B k="carry">100.0</B> | Probing's work budget, in passes over the nonzeros. Not read in race mode. |
 | `probing_budget.side_passes` | `--probing-side-passes S` | <B k="carry">1.0</B> | The budget of one side of one probe, in passes over the nonzeros. |
 | `probing_budget.stall` | `--probing-stall K` | <B k="off">None</B> | Stop after this many probes in a row that find nothing. Not read in race mode. |
+| `probing_budget.fewest_rows_first` | `--probing-order most-rows\|fewest-rows` | <B k="off">false</B> | Probe the binaries in fewer rows first. |
+| `probing_both_orders` | `--probing-both-orders on\|off` | <B k="carry">true</B> | When probing races the root, probe in both orders; the first result that restarts the search decides it. |
+| `root_lp_yields` | `--root-lp-yields on\|off` | <B k="carry">true</B> | Stop the root LP once racing probing has a result that restarts the search. |
 
 [Domain propagation →](/milp/propagation/) · [Probing →](/milp/propagation/probing/)
 

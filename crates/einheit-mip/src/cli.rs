@@ -294,6 +294,13 @@
 //!   probe the binaries with the objective cutoff as a row; probes that leave no better point
 //!   prove the incumbent optimal ([`Options::cutoff_probing`]). Default `on`.
 //!   `stats.cutoff_probes` counts the probe sets run.
+//! - `--probing-order most-rows|fewest-rows`: probe the binaries in more rows first (the
+//!   default) or in fewer rows first ([`crate::probing::ProbeBudget::fewest_rows_first`]).
+//! - `--probing-both-orders on|off`: when probing races the root, a second helper probes in the
+//!   other order and publishes only a result that restarts the search
+//!   ([`Options::probing_both_orders`]). Default `on`.
+//! - `--root-lp-yields on|off`: stop the lead's root LP once probing that races it has a result
+//!   that restarts the search ([`Options::root_lp_yields`]). Default `on`.
 //! - `--symmetry on|off`: before the search, find the model's symmetries and add Schreier–Sims
 //!   cuts ([`crate::symmetry`]; Liberti & Ostrowski 2014, Salvagnin 2018), fixing to 0 a member a
 //!   row forbids at 1 together with its leader. The optimum value does not change; which optimal

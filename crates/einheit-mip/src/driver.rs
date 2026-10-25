@@ -1017,7 +1017,7 @@ fn race_budget(opts: &Options) -> ProbeBudget {
 /// what probing found: the bounds it established, or a proof that `lp` holds no integer point. It
 /// stops when the search ends, and the search never waits for it: while it probes, the racer
 /// counts as holding no node.
-fn race_probe(lp: &Lp, opts: &Options, shared: &Shared<'_>, me: usize) {
+fn race_probe(lp: &Lp, opts: &Options, shared: &Shared<'_>, me: usize, second: bool) {
     shared.begin_side_work(me);
     let tol = Tolerances {
         feas: opts.feas_tol,
@@ -1027,17 +1027,15 @@ fn race_probe(lp: &Lp, opts: &Options, shared: &Shared<'_>, me: usize) {
     // Clique cuts take probing's conflicts into the clique table.
     let mut conflicts = Vec::new();
     let stop = || shared.halted();
+    let mut budget = race_budget(opts);
+    // The second probe ([`Options::probing_both_orders`]) takes the other order.
+    if second {
+        budget.fewest_rows_first = !budget.fewest_rows_first;
+    }
     let probed = if (opts.clique_cuts || opts.closed_root_loop) && opts.root_cuts {
-        probing::probe_conflicts_until(
-            lp,
-            tol,
-            &race_budget(opts),
-            &mut report,
-            &stop,
-            &mut conflicts,
-        )
+        probing::probe_conflicts_until(lp, tol, &budget, &mut report, &stop, &mut conflicts)
     } else {
-        probing::probe_until(lp, tol, &race_budget(opts), &mut report, &stop)
+        probing::probe_until(lp, tol, &budget, &mut report, &stop)
     };
     let bounds = probed.map(|probed| {
         probed.map_or_else(Vec::new, |m| {
@@ -1047,11 +1045,30 @@ fn race_probe(lp: &Lp, opts: &Options, shared: &Shared<'_>, me: usize) {
                 .collect()
         })
     });
-    shared.publish_probe(RacedProbe {
-        bounds,
-        report,
-        conflicts,
-    });
+    // Whether the lead will restart on this result: the same test as its checkpoint's, on the
+    // model probing ran on. The lead's root LP stops on it ([`Options::root_lp_yields`]).
+    let restarts = match &bounds {
+        Err(Infeasible) => true,
+        Ok(bounds) => {
+            let free = |j: usize| lp.is_integer(j) && lp.col_lower[j] < lp.col_upper[j];
+            let n_free = (0..lp.num_cols()).filter(|&j| free(j)).count();
+            let fixed = bounds
+                .iter()
+                .filter(|&&(j, lo, hi)| free(j) && lo == hi)
+                .count();
+            restarts_on_probe(fixed, n_free, opts.restart_share, false)
+        }
+    };
+    // The second probe publishes only a result the lead will restart on.
+    let published = (!second || restarts)
+        && shared.publish_probe(RacedProbe {
+            bounds,
+            report,
+            conflicts,
+        });
+    if published && restarts {
+        shared.probe_restarts().store(true, Ordering::Release);
+    }
     shared.end_side_work();
 }
 
@@ -1134,6 +1151,9 @@ fn race_shared<Br: Brancher, R: Reporter>(
     } else {
         // The lead racer solves the root on this thread and keeps the reporter; the helpers wait
         // in the pool for the nodes it donates.
+        if probe_race {
+            shared.set_probe_racing();
+        }
         std::thread::scope(|s| {
             let helpers: Vec<_> = forks
                 .into_iter()
@@ -1146,7 +1166,11 @@ fn race_shared<Br: Brancher, R: Reporter>(
                             let _halt = HaltOnUnwind(shared);
                             // The first helper probes while the lead solves the root, then joins.
                             if i == 0 && probe_race {
-                                race_probe(lp, opts, shared, i + 1);
+                                race_probe(lp, opts, shared, i + 1, false);
+                            }
+                            // The second helper probes in the other order, when asked.
+                            if i == 1 && probe_race && opts.probing_both_orders {
+                                race_probe(lp, opts, shared, i + 1, true);
                             }
                             let mut quiet = Silent;
                             Racer::new(lp, opts, shared, i + 1, b, &mut quiet).run()
@@ -2296,7 +2320,19 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             return self.end_race(Stop::Stopped);
         }
         let root_started = Instant::now();
-        let root = self.solve_root_lp(root_model);
+        let mut root = self.solve_root_lp(root_model);
+        // The root LP stopped because racing probing has a result that restarts the search: take
+        // it now ([`Options::root_lp_yields`]). Should the checkpoint not restart after all, the
+        // root LP is solved again without the stop.
+        if root.status != LpStatus::Optimal
+            && root.stopped_by.as_deref() == Some(ProbeRestarts::NAME)
+        {
+            if let Some(r) = self.probe_checkpoint() {
+                self.stats.add_lp(&root);
+                return self.restart_outcome(r);
+            }
+            root = self.solve_lp(root_model);
+        }
         let root_lp_secs = root_started.elapsed().as_secs_f64();
         self.root.lp_secs = root_lp_secs;
         self.root.lp_iters = root.iters;
@@ -4609,14 +4645,50 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     /// The root LP, by the method [`Options::root_lp`] names. The interior-point route crosses
     /// over to an optimal basis, so the cut loop and the tree warm-start from it exactly as they do
     /// from the dual simplex's.
+    /// Whether the lead's root LP stops for racing probing's restart
+    /// ([`Options::root_lp_yields`]).
+    fn yields_to_probe(&self) -> bool {
+        self.opts.root_lp_yields && self.lead() && self.shared.probe_racing()
+    }
+
     fn solve_root_lp(&self, model: &Lp) -> LpSolution {
         match self.opts.root_lp {
+            RootLp::Dual if self.yields_to_probe() => {
+                let mut o = self.lp_opts.clone();
+                o.time_limit = self.remaining().map(|r| r.max(0.0)).or(o.time_limit);
+                o.callbacks
+                    .add_controller(Arc::new(ProbeRestarts(self.shared.probe_restarts())));
+                lp_solve(model, &o)
+            }
             RootLp::Dual => self.solve_lp(model),
             RootLp::Ipm => {
                 let mut o = self.lp_opts.clone();
                 o.time_limit = self.remaining().map(|r| r.max(0.0)).or(o.time_limit);
                 einheit_lp::ipm::solve(model, &o, &einheit_lp::ipm::IpmOptions::default())
             }
+        }
+    }
+}
+
+/// The controller that stops the lead's root LP once racing probing has a result that will
+/// restart the search ([`Options::root_lp_yields`]).
+struct ProbeRestarts(Arc<std::sync::atomic::AtomicBool>);
+
+impl ProbeRestarts {
+    /// The name a root LP it stopped reports in `stopped_by`.
+    const NAME: &'static str = "probe-restart";
+}
+
+impl einheit_lp::Controller for ProbeRestarts {
+    fn name(&self) -> &str {
+        Self::NAME
+    }
+
+    fn poll(&self, _progress: &einheit_lp::Progress) -> einheit_lp::Control {
+        if self.0.load(Ordering::Acquire) {
+            einheit_lp::Control::Stop
+        } else {
+            einheit_lp::Control::Continue
         }
     }
 }

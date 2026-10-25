@@ -1242,6 +1242,53 @@ pub static FLAGS: &[Flag] = &[
         },
     },
     Flag {
+        name: "--probing-order",
+        value: Value::Choice(&["most-rows", "fewest-rows"]),
+        group: Group::Presolve,
+        help: "Probe the binaries in more rows first, or in fewer rows first.",
+        default: Some(|o| {
+            if o.probing_budget.fewest_rows_first {
+                "fewest-rows"
+            } else {
+                "most-rows"
+            }
+            .to_owned()
+        }),
+        setting: None,
+        fields: &[field!(probing_budget.fewest_rows_first)],
+        apply: |p, v| {
+            p.opts.probing_budget.fewest_rows_first = v == "fewest-rows";
+            Ok(())
+        },
+    },
+    Flag {
+        name: "--probing-both-orders",
+        value: ON_OFF,
+        group: Group::Presolve,
+        help: "When probing races the root, probe in both orders on two helpers; the first \
+               result that restarts the search decides it.",
+        default: Some(|o| on_off(o.probing_both_orders)),
+        setting: None,
+        fields: &[field!(probing_both_orders)],
+        apply: |p, v| {
+            p.opts.probing_both_orders = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
+        name: "--root-lp-yields",
+        value: ON_OFF,
+        group: Group::Presolve,
+        help: "Stop the root LP once probing that races it has a result that restarts the search.",
+        default: Some(|o| on_off(o.root_lp_yields)),
+        setting: None,
+        fields: &[field!(root_lp_yields)],
+        apply: |p, v| {
+            p.opts.root_lp_yields = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
         name: "--symmetry",
         value: ON_OFF,
         group: Group::Presolve,
@@ -1343,7 +1390,7 @@ mod tests {
 [--root-cut-freeze binding|dual] [--root-cut-effort LPS] [--root-cut-floor SECS] [--root-cut-time-share F] \
 [--cut-aggregation on|off] [--cut-aggregation-rules nearest|signed] [--clique-cuts on|off] [--zero-half-cuts on|off] [--cmir-f0-max F] [--node-handle on|off] [--propagation on|off] [--reduced-cost-fixing on|off] [--restart on|off] [--restart-share F] [--heur-queue on|off] [--heur-time thread|idle] \
 [--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet] [--sb-budget QUOT] [--sb-chain on|off] [--sb-parallel-root on|off] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] \
-[--presolve on|off|default] [--presolve-pairs on|off] [--parity on|off] [--probing on|off|race] [--probing-passes P] [--probing-side-passes S] [--probing-stall K] [--cutoff-probing on|off] [--symmetry on|off] [--output silent|familiar|fancy] \
+[--presolve on|off|default] [--presolve-pairs on|off] [--parity on|off] [--probing on|off|race] [--probing-passes P] [--probing-side-passes S] [--probing-stall K] [--cutoff-probing on|off] [--probing-order most-rows|fewest-rows] [--probing-both-orders on|off] [--root-lp-yields on|off] [--symmetry on|off] [--output silent|familiar|fancy] \
 [--set KEY=VALUE] [--config FILE.toml] [--plugin PATH]";
 
     #[test]

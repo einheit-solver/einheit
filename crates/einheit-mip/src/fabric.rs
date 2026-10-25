@@ -233,6 +233,11 @@ pub(crate) struct Shared<'a> {
     /// ([`Options::closed_root_loop`](crate::Options::closed_root_loop)): a restart searches in
     /// that shape.
     closed_shape: AtomicBool,
+    /// Whether probing races this search's root, and, set by the racer that probes, whether its
+    /// result will restart the search: the lead's root LP stops on it
+    /// ([`Options::root_lp_yields`](crate::Options::root_lp_yields)).
+    probe_racing: AtomicBool,
+    probe_restarts: Arc<AtomicBool>,
     /// The bounds probing established, once the lead has made them global: every node applies
     /// them to its box, as it does the root's reduced-cost bounds.
     probe_bounds: OnceLock<Vec<(usize, f64, f64)>>,
@@ -366,6 +371,8 @@ impl<'a> Shared<'a> {
             probe: OnceLock::new(),
             probe_taken: AtomicBool::new(false),
             closed_shape: AtomicBool::new(false),
+            probe_racing: AtomicBool::new(false),
+            probe_restarts: Arc::new(AtomicBool::new(false)),
             probe_bounds: OnceLock::new(),
             heur_job: Mutex::new(None),
             heur_posted: AtomicBool::new(false),
@@ -548,9 +555,9 @@ impl<'a> Shared<'a> {
         self.restart_allowed
     }
 
-    /// Publish what probing that raced the root left.
-    pub(crate) fn publish_probe(&self, probe: RacedProbe) {
-        let _ = self.probe.set(probe);
+    /// Publish what probing that raced the root left; `false` when another probe published first.
+    pub(crate) fn publish_probe(&self, probe: RacedProbe) -> bool {
+        self.probe.set(probe).is_ok()
     }
 
     /// The raced probe's result, to the first caller after it is published; `None` before, and
@@ -569,6 +576,22 @@ impl<'a> Shared<'a> {
     /// Whether the lead's root adopted the closed-root loop.
     pub(crate) fn closed_shape(&self) -> bool {
         self.closed_shape.load(Ordering::Acquire)
+    }
+
+    /// Say probing races this search's root.
+    pub(crate) fn set_probe_racing(&self) {
+        self.probe_racing.store(true, Ordering::Release);
+    }
+
+    /// Whether probing races this search's root.
+    pub(crate) fn probe_racing(&self) -> bool {
+        self.probe_racing.load(Ordering::Acquire)
+    }
+
+    /// The flag the racing probe raises when its result will restart the search, shared with the
+    /// controller that stops the lead's root LP on it.
+    pub(crate) fn probe_restarts(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.probe_restarts)
     }
 
     /// The raced probe's report, when probing raced the root and finished.
