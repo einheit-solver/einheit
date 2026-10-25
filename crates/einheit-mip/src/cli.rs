@@ -290,6 +290,10 @@
 //!   row that may find nothing before it stops (`0`, the default, never stops on that). The
 //!   defaults are provisional; the flags exist to fit them. `stats.probing_stalled` reports a
 //!   stall stop.
+//! - `--cutoff-probing on|off`: on a thread beside the racers, each time the incumbent improves,
+//!   probe the binaries with the objective cutoff as a row; probes that leave no better point
+//!   prove the incumbent optimal ([`Options::cutoff_probing`]). Default `on`.
+//!   `stats.cutoff_probes` counts the probe sets run.
 //! - `--symmetry on|off`: before the search, find the model's symmetries and add Schreier–Sims
 //!   cuts ([`crate::symmetry`]; Liberti & Ostrowski 2014, Salvagnin 2018), fixing to 0 a member a
 //!   row forbids at 1 together with its leader. The optimum value does not change; which optimal
@@ -618,6 +622,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         println!("stats.rcf_prunes={}", sol.rcf_prunes);
         println!("stats.rcf_refusals={}", sol.rcf_refusals);
         println!("stats.heur_jobs={}", sol.heur_jobs);
+        println!("stats.cutoff_probes={}", sol.cutoff_probes);
         println!("stats.restarts={}", sol.restarts);
         println!("stats.restart_fixed={}", sol.restart_fixed);
         println!("stats.root_lp_bound={}", sol.root_lp_bound);

@@ -124,8 +124,10 @@ fn a_walk_before_the_loop_that_finds_nothing_walks_again_after_it() {
     let lp = walks_find_nothing();
     let arm = |before| mip::Options {
         // No cuts: the cut loop's point is the root LP's, so the walk after the loop repeats the
-        // walk before it, step for step.
+        // walk before it, step for step. No cutoff probing: its probes prove the first incumbent
+        // at the root, and the test needs the root branched.
         root_cuts: false,
+        cutoff_probing: false,
         ..opts(true, before)
     };
     let after = mip::solve(&lp, &arm(false));

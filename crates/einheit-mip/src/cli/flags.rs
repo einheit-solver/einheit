@@ -1228,6 +1228,20 @@ pub static FLAGS: &[Flag] = &[
         },
     },
     Flag {
+        name: "--cutoff-probing",
+        value: ON_OFF,
+        group: Group::Presolve,
+        help: "Each time the incumbent improves, probe the binaries with the objective cutoff as \
+               a row; probes that leave no better point prove the incumbent optimal.",
+        default: Some(|o| on_off(o.cutoff_probing)),
+        setting: None,
+        fields: &[field!(cutoff_probing)],
+        apply: |p, v| {
+            p.opts.cutoff_probing = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
         name: "--symmetry",
         value: ON_OFF,
         group: Group::Presolve,
@@ -1329,7 +1343,7 @@ mod tests {
 [--root-cut-freeze binding|dual] [--root-cut-effort LPS] [--root-cut-floor SECS] [--root-cut-time-share F] \
 [--cut-aggregation on|off] [--cut-aggregation-rules nearest|signed] [--clique-cuts on|off] [--zero-half-cuts on|off] [--cmir-f0-max F] [--node-handle on|off] [--propagation on|off] [--reduced-cost-fixing on|off] [--restart on|off] [--restart-share F] [--heur-queue on|off] [--heur-time thread|idle] \
 [--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet] [--sb-budget QUOT] [--sb-chain on|off] [--sb-parallel-root on|off] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] \
-[--presolve on|off|default] [--presolve-pairs on|off] [--parity on|off] [--probing on|off|race] [--probing-passes P] [--probing-side-passes S] [--probing-stall K] [--symmetry on|off] [--output silent|familiar|fancy] \
+[--presolve on|off|default] [--presolve-pairs on|off] [--parity on|off] [--probing on|off|race] [--probing-passes P] [--probing-side-passes S] [--probing-stall K] [--cutoff-probing on|off] [--symmetry on|off] [--output silent|familiar|fancy] \
 [--set KEY=VALUE] [--config FILE.toml] [--plugin PATH]";
 
     #[test]

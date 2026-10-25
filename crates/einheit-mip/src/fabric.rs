@@ -220,6 +220,10 @@ pub(crate) struct Shared<'a> {
     /// Whether the lead's root may ask for a restart ([`Options::restart`]): the caller can
     /// run the restarted search, and has restarts left.
     restart_allowed: bool,
+    /// Probe sets the cutoff prober ran ([`Options::cutoff_probing`]).
+    ///
+    /// [`Options::cutoff_probing`]: crate::Options::cutoff_probing
+    cutoff_probes: AtomicU64,
     /// Probing's result when it races the root ([`Options::probing_race`]): published once
     /// by the racer that probed.
     probe: OnceLock<RacedProbe>,
@@ -358,6 +362,7 @@ impl<'a> Shared<'a> {
             memory,
             memory_tight: AtomicBool::new(false),
             restart_allowed: false,
+            cutoff_probes: AtomicU64::new(0),
             probe: OnceLock::new(),
             probe_taken: AtomicBool::new(false),
             closed_shape: AtomicBool::new(false),
@@ -669,6 +674,18 @@ impl<'a> Shared<'a> {
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
         }
+    }
+
+    /// Count one probe set of the cutoff prober ([`Options::cutoff_probing`]).
+    ///
+    /// [`Options::cutoff_probing`]: crate::Options::cutoff_probing
+    pub(crate) fn count_cutoff_probe(&self) {
+        self.cutoff_probes.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Probe sets the cutoff prober ran.
+    pub(crate) fn cutoff_probes(&self) -> u64 {
+        self.cutoff_probes.load(Ordering::Relaxed)
     }
 
     /// The global bounds probing established, once the lead made them so.

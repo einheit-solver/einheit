@@ -734,6 +734,7 @@ fn carry_first_race(later: &mut Solution, first: &Solution) {
     later.lp_dse_batched_recomputes += first.lp_dse_batched_recomputes;
     later.lp_refactorizes += first.lp_refactorizes;
     later.heur_incumbents += first.heur_incumbents;
+    later.cutoff_probes += first.cutoff_probes;
     later.sb_probes += first.sb_probes;
     later.sb_iters += first.sb_iters;
     later.prop_tightenings += first.prop_tightenings;
@@ -913,6 +914,97 @@ fn race_on<Br: Brancher, R: Reporter>(
 
 /// Probing's budget when it races the root ([`Options::probing_race`]): every binary, since
 /// the search does not wait for it, and stopped when the search ends.
+/// Whether probing `relax`'s binaries with the row `dir · cᵀx ≤ cutoff − dir · c₀` beside its
+/// own rows proves that no point has a key below `cutoff` ([`Options::cutoff_probing`]): the
+/// probes empty the box, or the relaxation under their fixings, that row included, is infeasible
+/// or reaches the cutoff. The probes stop once the search halts. Also returns the LP iterations
+/// spent. Fixings that leave points hold only for points that beat the incumbent; they are not
+/// kept.
+fn cutoff_proves(
+    relax: &Lp,
+    dir: f64,
+    cutoff: f64,
+    opts: &Options,
+    shared: &Shared<'_>,
+) -> (bool, u64) {
+    let (cols, coefs): (Vec<usize>, Vec<f64>) = relax
+        .obj
+        .iter()
+        .enumerate()
+        .filter(|&(_, &c)| c != 0.0)
+        .map(|(j, &c)| (j, dir * c))
+        .unzip();
+    let rhs = cutoff - dir * relax.obj_offset;
+    let model = cuts::with_cuts(relax, &[Cut { cols, coefs, rhs }]);
+    let tol = Tolerances {
+        feas: opts.feas_tol,
+        int: opts.int_tol,
+    };
+    let mut report = ProbeReport::OFF;
+    let fixed = match probing::probe_until(&model, tol, &opts.probing_budget, &mut report, &|| {
+        shared.halted()
+    }) {
+        Err(Infeasible) => return (true, 0),
+        Ok(Some(fixed)) if !report.stopped && !shared.halted() => fixed,
+        Ok(_) => return (false, 0),
+    };
+    let mut lp_opts = LpOptions {
+        driver: Driver::Dual,
+        presolve: PresolveMode::Off,
+        callbacks: einheit_lp::Callbacks::new(),
+        ..opts.lp.clone()
+    };
+    if let Some(limit) = opts.time_limit {
+        lp_opts.time_limit = Some((limit - shared.elapsed()).max(0.0));
+    }
+    let lp = lp_solve(&fixed, &lp_opts);
+    let proves = match lp.status {
+        LpStatus::Infeasible => true,
+        LpStatus::Optimal => dir * lp.objective >= cutoff,
+        _ => false,
+    };
+    (proves, lp.iters)
+}
+
+/// How long the cutoff prober ([`serve_cutoff_probes`]) sleeps between reads of the incumbent.
+/// Provisional, not fitted: the heuristics queue's idle poll.
+const CUTOFF_POLL: Duration = Duration::from_millis(5);
+
+/// The share of the search's wall the cutoff prober ([`serve_cutoff_probes`]) may spend probing:
+/// a better cutoff waits until the probes so far are within it. Provisional, not fitted: it keeps
+/// the prober's thread, which runs beside the racers rather than in place of one, from taking more
+/// than a small part of their cores on a search whose incumbent improves often.
+const CUTOFF_SHARE: f64 = 0.1;
+
+/// The cutoff prober of a search with several racers ([`Options::cutoff_probing`]): a thread
+/// beside them that, each time the shared incumbent improves, probes under its cutoff
+/// ([`cutoff_proves`]) and halts the search as proven when the probes leave no better point. The
+/// racers never wait for it. It sleeps between incumbents, spends at most [`CUTOFF_SHARE`] of the
+/// wall, and ends when the search halts.
+fn serve_cutoff_probes(lp: &Lp, opts: &Options, shared: &Shared<'_>) {
+    let rule = PruneRule::for_model(lp);
+    let mut probed = f64::INFINITY;
+    let mut spent = 0.0;
+    while !shared.halted() {
+        let key = shared.incumbent_key();
+        let cutoff = rule.cutoff(key);
+        // A better cutoff waits while the probes have had their share of the wall.
+        if !key.is_finite() || cutoff >= probed || spent > CUTOFF_SHARE * shared.elapsed() {
+            std::thread::sleep(CUTOFF_POLL);
+            continue;
+        }
+        probed = cutoff;
+        let relax = shared.relaxation().unwrap_or(lp);
+        let started = Instant::now();
+        let (proves, _) = cutoff_proves(relax, shared.dir(), cutoff, opts, shared);
+        spent += started.elapsed().as_secs_f64();
+        shared.count_cutoff_probe();
+        if proves {
+            shared.halt(Halt::Proven);
+        }
+    }
+}
+
 fn race_budget(opts: &Options) -> ProbeBudget {
     ProbeBudget {
         total_passes: f64::INFINITY,
@@ -1036,6 +1128,7 @@ fn race_shared<Br: Brancher, R: Reporter>(
     if let Some(inc) = seed {
         shared.offer(inc, false);
     }
+    let probes_cutoff = opts.cutoff_probing && racers > 1;
     let outcomes = if forks.is_empty() && worker.is_none() {
         vec![Racer::new(lp, opts, &shared, 0, brancher, rep).run()]
     } else {
@@ -1072,6 +1165,17 @@ fn race_shared<Br: Brancher, R: Reporter>(
                     })
                     .expect("spawn the heuristics worker")
             });
+            // The cutoff prober races beside the racers ([`Options::cutoff_probing`]).
+            let prober = probes_cutoff.then(|| {
+                let shared = &shared;
+                std::thread::Builder::new()
+                    .name("einheit-mip-cutoff".into())
+                    .spawn_scoped(s, move || {
+                        let _halt = HaltOnUnwind(shared);
+                        serve_cutoff_probes(lp, opts, shared);
+                    })
+                    .expect("spawn the cutoff prober")
+            });
             let lead = {
                 let _halt = HaltOnUnwind(&shared);
                 Racer::new(lp, opts, &shared, 0, brancher, rep).run()
@@ -1079,6 +1183,10 @@ fn race_shared<Br: Brancher, R: Reporter>(
             // A lead that ended the search at the root releases the waiting helpers; after a race
             // the halt is already recorded and this changes nothing.
             shared.halt(Halt::Root);
+            if let Some(p) = prober {
+                p.join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            }
             let mut all = vec![lead];
             all.extend(helpers.into_iter().chain(worker).map(|h| {
                 h.join()
@@ -1348,6 +1456,8 @@ struct RacerStats {
     heur_incumbents: u64,
     /// Points this racer took from the heuristics queue and ran heuristics from.
     heur_jobs: u64,
+    /// Probe sets run with the objective cutoff as a row ([`Racer::cutoff_probe`]).
+    cutoff_probes: u64,
     /// Feasibility-pump LP re-solves.
     fp_pumps: u64,
     /// Node LPs re-solved cold after their warm start failed numerically ([`solve_node`]).
@@ -1619,6 +1729,7 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
         };
         o.stats.heur_incumbents += h.stats.heur_incumbents;
         o.stats.heur_jobs += h.stats.heur_jobs;
+        o.stats.cutoff_probes += h.stats.cutoff_probes;
         o.stats.fp_pumps += h.stats.fp_pumps;
         o.stats.node_retries += h.stats.node_retries;
         o.stats.prop_tightenings += h.stats.prop_tightenings;
@@ -1742,6 +1853,7 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         indicator_branches: o.stats.indicator_branches,
         heur_incumbents: o.stats.heur_incumbents,
         heur_jobs: o.stats.heur_jobs,
+        cutoff_probes: o.stats.cutoff_probes + shared.cutoff_probes(),
         fp_pumps: o.stats.fp_pumps,
         dive_solves: o.stats.dive_solves,
         fixprop_walks: o.stats.fixprop_walks,
@@ -1897,6 +2009,8 @@ struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
     cutoff_key: f64,
     /// The shared incumbent key `cutoff_key` was derived from.
     seen_key: f64,
+    /// The cutoff key [`Racer::cutoff_probe`] last probed under; `+inf` before it ran.
+    cutoff_probed: f64,
     /// The bound key of the node being solved; `+inf` between nodes. Part of what this racer
     /// holds open, so a stop in the middle of a node still reports a sound dual bound.
     in_flight: f64,
@@ -2035,6 +2149,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             plunge: None,
             cutoff_key: f64::INFINITY,
             seen_key: f64::INFINITY,
+            cutoff_probed: f64::INFINITY,
             in_flight: f64::INFINITY,
             nodes: 0,
             next_memory_check: 0,
@@ -2314,6 +2429,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                         match self
                             .restart_decision(&root.row_duals, &root.x)
                             .or_else(|| self.probe_checkpoint())
+                            .or_else(|| self.cutoff_probe())
                         {
                             Some(r) => return self.restart_outcome(r),
                             None => self.main_loop(),
@@ -2450,6 +2566,25 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         }
         shared.set_probe_bounds(bounds.clone());
         None
+    }
+
+    /// Cutoff probing ([`Options::cutoff_probing`]) in a search with one racer, between nodes,
+    /// once per cutoff ([`cutoff_proves`]); with more racers its own thread does it
+    /// ([`serve_cutoff_probes`]).
+    fn cutoff_probe(&mut self) -> Option<Restart> {
+        if !self.opts.cutoff_probing || self.shared.racers() > 1 || self.shared.halted() {
+            return None;
+        }
+        self.sync_cutoff();
+        let cutoff = self.cutoff_key;
+        if !cutoff.is_finite() || cutoff >= self.cutoff_probed {
+            return None;
+        }
+        self.cutoff_probed = cutoff;
+        self.stats.cutoff_probes += 1;
+        let (proves, iters) = cutoff_proves(self.relax(), self.dir, cutoff, self.opts, self.shared);
+        self.stats.lp_iters += iters;
+        proves.then_some(Restart::NothingBetter)
     }
 
     /// Root propagation ([`Options::propagation`]): the model's bounds tightened from every
@@ -2761,6 +2896,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             racers: self.shared.racers(),
             sub_mip: false,
             closed_root: false,
+            // A neighbourhood is searched for a point, not a proof.
+            cutoff_probing: false,
             heur_queue: false,
             presolve: true,
             heuristics: Vec::new(),
@@ -3088,6 +3225,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             // On the queue's time the sub-MIP runs on this racer's thread alone.
             racers: if on_worker { 1 } else { self.shared.racers() },
             sub_mip: false,
+            // A neighbourhood is searched for a point, not a proof.
+            cutoff_probing: false,
             heur_queue: false,
             presolve: true,
             heuristics: Vec::new(),
@@ -3194,6 +3333,9 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             if improved && R::ACTIVE {
                 let e = self.event();
                 self.rep.on_incumbent(&e);
+            }
+            if let Some(Restart::NothingBetter) = self.cutoff_probe() {
+                return Stop::Proven;
             }
             // With the root heuristics deferred, the restart is decided at each better incumbent.
             if improved && let Some((duals, x)) = self.root_sol.take() {

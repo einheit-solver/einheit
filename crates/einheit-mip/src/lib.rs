@@ -239,6 +239,15 @@ pub struct Options {
     /// records its conflicts for the loop's clique table, and a restart searches in the same shape.
     /// Default **on** (ADR 0186, the closed-root loop runs by default).
     pub closed_root_loop: bool,
+    /// **Cutoff probing**: on a thread beside the racers (between nodes with one racer), each
+    /// time the incumbent improves, probe the binaries of the relaxation with the objective cutoff
+    /// added as a row (`key(cᵀx) ≤ cutoff`), within [`Options::probing_budget`]. A probe set that
+    /// leaves no point below the cutoff, or a relaxation under its fixings that reaches the
+    /// cutoff, proves the incumbent optimal. Sub-MIPs search without it. Probing alone reasons only from the rows; with the cutoff row a fixing
+    /// whose propagation drives the objective past the incumbent's value is refused, which is how a
+    /// root whose LP bound sits far from the optimum can still be closed at once. Default **on**
+    /// (ADR 0187, cutoff probing runs by default).
+    pub cutoff_probing: bool,
     /// Fix-and-propagate's budget per walk of undone contradictions, retries and backtracks
     /// together ([`fixprop::MAX_FLIPS`] by default, provisional and not fitted).
     pub fixprop_flips: usize,
@@ -567,6 +576,7 @@ impl Default for Options {
             sub_mip_adaptive: false,
             closed_root: true,
             closed_root_loop: true,
+            cutoff_probing: true,
             fixprop_flips: fixprop::MAX_FLIPS,
             fixprop_backtrack: true,
             fixprop_before_cuts: false,
@@ -645,6 +655,7 @@ impl std::fmt::Debug for Options {
             .field("sub_mip_adaptive", &self.sub_mip_adaptive)
             .field("closed_root", &self.closed_root)
             .field("closed_root_loop", &self.closed_root_loop)
+            .field("cutoff_probing", &self.cutoff_probing)
             .field("fixprop_flips", &self.fixprop_flips)
             .field("fixprop_backtrack", &self.fixprop_backtrack)
             .field("fixprop_before_cuts", &self.fixprop_before_cuts)
@@ -759,6 +770,9 @@ pub struct Solution {
     /// Points of the heuristics queue run, on its worker or on the racers' idle time
     /// ([`Options::heur_queue`]); `0` without the queue.
     pub heur_jobs: u64,
+    /// Probe sets run with the objective cutoff as a row ([`Options::cutoff_probing`]); `0` when
+    /// off.
+    pub cutoff_probes: u64,
     /// Pump LP re-solves the feasibility pump performed (diagnostic; `0` when off).
     pub fp_pumps: u64,
     /// LP reoptimizations spent by the rounding dive; `0` when the dive is off (or never

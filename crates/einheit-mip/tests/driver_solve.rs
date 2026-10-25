@@ -259,12 +259,14 @@ fn gap_limit_stops_early_with_honest_status_and_within_gap_incumbent() {
     // Propagation off: with it the knapsack's proof closes before a 40% gap stop can fire, and
     // this test is about the gap stop (the next test covers the gap limit with propagation on).
     // Root cuts off for the same reason: the loop closes the knapsack's root. Reduced-cost
-    // fixing off for the same reason too: its bounds close the proof first.
+    // fixing off for the same reason too: its bounds close the proof first. Cutoff probing off
+    // likewise: its probes prove the first incumbent optimal.
     let one = mip::Options {
         racers: 1,
         propagation: false,
         root_cuts: false,
         reduced_cost_fixing: false,
+        cutoff_probing: false,
         ..mip::Options::default()
     };
     let exact = mip::solve(
