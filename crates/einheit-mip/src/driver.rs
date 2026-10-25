@@ -575,8 +575,22 @@ fn race_restarting<Br: Brancher, R: Reporter>(
     if seeded {
         proven_by_seed(&mut sol);
     }
-    let (Some((model, fixed, conflicts)), Some(next)) = (restart, next) else {
+    let (Some((model, fixed, conflicts, closed)), Some(next)) = (restart, next) else {
         return sol;
+    };
+    // A search whose root adopted the closed-root loop ([`Options::closed_root_loop`]) restarts
+    // in its shape: clique and zero-half cuts, no bound tail-off, the binding freeze.
+    let closed_opts;
+    let opts = if closed {
+        let mut o = opts.clone();
+        o.clique_cuts = true;
+        o.zero_half_cuts = true;
+        o.root_cut_freeze = cuts::Freeze::Binding;
+        o.root_cut_stops.tailoff = 0.0;
+        closed_opts = o;
+        &closed_opts
+    } else {
+        opts
     };
     let seed = (!sol.objective.is_nan()).then(|| Incumbent {
         x: sol.x.clone(),
@@ -648,7 +662,7 @@ fn outer_halted(outer: Option<&AtomicU8>) -> bool {
 /// A search's request to restart: the model to restart on, the integer columns the root fixing
 /// fixed, and the pairs of literals probing proved conflicting, for the restarted search's clique
 /// table.
-type Restarting = (Lp, usize, Vec<(u32, u32)>);
+type Restarting = (Lp, usize, Vec<(u32, u32)>, bool);
 
 /// Probing's conflicts carried to a presolved model: each literal's column mapped through `map`
 /// ([`einheit_lp::presolve::Reductions::reduced_columns`]), a pair dropped when either column has
@@ -744,6 +758,7 @@ fn carry_first_race(later: &mut Solution, first: &Solution) {
         later.closed_root_rounds = first.closed_root_rounds;
     }
     later.closed_root_found |= first.closed_root_found;
+    later.closed_root_loop |= first.closed_root_loop;
     later.root_ipm = first.root_ipm;
     later.root_cut_stop = first.root_cut_stop;
     later.probing = first.probing;
@@ -920,7 +935,7 @@ fn race_probe(lp: &Lp, opts: &Options, shared: &Shared<'_>, me: usize) {
     // Clique cuts take probing's conflicts into the clique table.
     let mut conflicts = Vec::new();
     let stop = || shared.halted();
-    let probed = if opts.clique_cuts && opts.root_cuts {
+    let probed = if (opts.clique_cuts || opts.closed_root_loop) && opts.root_cuts {
         probing::probe_conflicts_until(
             lp,
             tol,
@@ -1075,10 +1090,14 @@ fn race_shared<Br: Brancher, R: Reporter>(
     let mut outcome = merge(&shared, outcomes);
     // A restart carries probing's conflicts: they hold for the restarted model, whose points are
     // points of this one.
-    let restart = outcome
-        .restart
-        .take()
-        .map(|(model, fixed)| (model, fixed, shared.conflicts().to_vec()));
+    let restart = outcome.restart.take().map(|(model, fixed)| {
+        (
+            model,
+            fixed,
+            shared.conflicts().to_vec(),
+            shared.closed_shape(),
+        )
+    });
     (finish(shared, outcome), restart)
 }
 
@@ -1408,6 +1427,8 @@ struct RootStats {
     /// Rounds the closed-root phase's loop kept, and whether its RENS found a point
     /// ([`Options::closed_root`]).
     closed_rounds: u32,
+    /// Whether the root adopted the closed-root loop ([`Options::closed_root_loop`]).
+    closed_loop: bool,
     closed_found: bool,
     /// Why the cut loop ended; `None` when it did not run.
     cut_stop: Option<cuts::LoopStop>,
@@ -1440,6 +1461,7 @@ impl Default for RootStats {
             ipm: crate::RootIpm::default(),
             closed_rounds: 0,
             closed_found: false,
+            closed_loop: false,
             cut_stop: None,
             prop_tightenings: 0,
             unbounded: false,
@@ -1740,6 +1762,7 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         sub_mip_found: o.stats.sub_mip_found,
         closed_root_rounds: o.root.closed_rounds,
         closed_root_found: o.root.closed_found,
+        closed_root_loop: o.root.closed_loop,
         sub_mip_rate: o.stats.sub_mip_rate,
         node_retries: o.stats.node_retries,
         unresolved_nodes: o.stats.unresolved_nodes,
@@ -1842,6 +1865,8 @@ struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
     /// The share of the integer columns the racer's next sub-MIP may fix
     /// ([`Options::sub_mip_adaptive`]).
     fixing_rate: submip::FixingRate,
+    /// Whether this search's root adopted the closed-root loop ([`Options::closed_root_loop`]).
+    closed_loop_ran: bool,
     /// Whether the racer runs a point of the heuristics queue: the queue's worker always, a
     /// racer on the queue's idle time while it does.
     on_job: bool,
@@ -1995,6 +2020,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             root_fixes: Vec::new(),
             pending_restart: None,
             fixing_rate: submip::FixingRate::default(),
+            closed_loop_ran: false,
             on_job: false,
             root_sol: None,
             root_fix_key: f64::INFINITY,
@@ -2197,9 +2223,39 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 // A point that prunes the root ends the search there, so no cut can matter.
                 let proved = walked.as_ref().is_some_and(|w| self.prunes_root(w, &root));
                 let (root, cut_relax) = if self.opts.root_cuts && !proved {
-                    self.root_cut_loop(root_model, root, root_lp_secs)
+                    self.root_cut_loop(root_model, root, root_lp_secs, false)
                 } else {
                     (root, None)
+                };
+                // The closed-root loop ([`Options::closed_root_loop`]): a shipped loop that left
+                // the bound where the root LP had it runs again with clique and zero-half cuts and
+                // the binding freeze, and its relaxation replaces the shipped one when it moved
+                // the bound.
+                // A search with every shipped separator off asked for no cuts; it gets none here.
+                let separates =
+                    self.opts.cut_cmir || self.opts.cut_gmi || self.opts.cut_aggregation;
+                let (root, cut_relax) = if self.opts.closed_root_loop
+                    && self.opts.root_cuts
+                    && separates
+                    && !proved
+                    && self.root_loop_stalled()
+                {
+                    let base = cut_relax.clone().unwrap_or_else(|| root_model.clone());
+                    let lo = root.objective;
+                    let (closed, relax) =
+                        self.root_cut_loop(&base, root.clone(), root_lp_secs, true);
+                    let moved = (closed.objective - lo).abs() > 1e-6 * lo.abs().max(1.0);
+                    match relax.filter(|_| moved) {
+                        Some(relax) => {
+                            self.closed_loop_ran = true;
+                            self.root.closed_loop = true;
+                            self.shared.set_closed_shape();
+                            (closed, Some(relax))
+                        }
+                        None => (root, cut_relax),
+                    }
+                } else {
+                    (root, cut_relax)
                 };
                 if let Some(relax) = cut_relax.or(tightened) {
                     debug_assert_eq!(root.var_status.len(), relax.num_cols() + relax.num_rows());
@@ -2238,7 +2294,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                         if self.opts.closed_root
                             && self.lead()
                             && !self.has_incumbent()
-                            && self.root_loop_stalled()
+                            && (self.closed_loop_ran || self.root_loop_stalled())
                         {
                             self.closed_root_phase(&root);
                         }
@@ -2356,7 +2412,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         }
         let shared: &'s Shared<'a> = self.shared;
         let probe = shared.take_probe()?;
-        let missed = self.opts.clique_cuts
+        let missed = (self.opts.clique_cuts || self.closed_loop_ran)
             && self.root.cut_stop.is_some()
             && self
                 .root_cliques
@@ -2465,16 +2521,22 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         model: &Lp,
         root: LpSolution,
         root_lp_secs: f64,
+        closed: bool,
     ) -> (LpSolution, Option<Lp>) {
         let stops = &self.opts.root_cut_stops;
-        let budget = root_cut_budget(stops, root_lp_secs, self.opts.time_limit, self.remaining());
+        let mut budget =
+            root_cut_budget(stops, root_lp_secs, self.opts.time_limit, self.remaining());
+        if closed {
+            let share = self
+                .remaining()
+                .map_or(submip::TIME_CAP, |r| r * submip::CLOSED_ROOT_TIME_SHARE);
+            budget = share.min(submip::CLOSED_ROOT_EFFORT_LPS * root_lp_secs);
+        }
         let deadline = Some(Instant::now() + Duration::from_secs_f64(budget));
         // The clique table of the model the root LP solved, with probing's conflicts when it
         // probed: its bounds and those conflicts hold at every integer-feasible point, so its
         // cliques do.
-        let table = self
-            .opts
-            .clique_cuts
+        let table = (self.opts.clique_cuts || closed)
             .then(|| CliqueTable::with_conflicts(model, true, self.shared.conflicts()));
         if let Some(t) = &table {
             self.root.clique_table = t.stats();
@@ -2491,8 +2553,12 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 None
             },
             cliques: table.as_ref(),
-            zero_half: self.opts.zero_half_cuts,
-            freeze: self.opts.root_cut_freeze,
+            zero_half: self.opts.zero_half_cuts || closed,
+            freeze: if closed {
+                cuts::Freeze::Binding
+            } else {
+                self.opts.root_cut_freeze
+            },
             manager: cuts::ManagerParams {
                 max_per_round: self.opts.root_cut_per_round,
                 ..cuts::ManagerParams::default()
@@ -2606,6 +2672,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     /// re-solving with only the cuts that carry a dual.
     fn closed_root_phase(&mut self, root: &LpSolution) {
         let model = self.relax();
+
         let Some(left) = self
             .remaining()
             .map_or(Some(f64::INFINITY), |r| (r > 0.0).then_some(r))
@@ -2676,14 +2743,14 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         let Some((relax, sol)) = run.relaxation.filter(|_| run.rounds > 0) else {
             return;
         };
+        self.closed_rens(&relax, &sol.x);
+    }
+
+    /// RENS at [`submip::CLOSED_ROOT_FIXED_SHARE`] around `x` in `relax`, its point verified and
+    /// offered ([`Options::closed_root`]).
+    fn closed_rens(&mut self, relax: &Lp, x: &[f64]) {
         let int_tol = self.opts.int_tol;
-        let nb = submip::rens_with(
-            &relax,
-            &sol.x,
-            int_tol,
-            submip::CLOSED_ROOT_FIXED_SHARE,
-            true,
-        );
+        let nb = submip::rens_with(relax, x, int_tol, submip::CLOSED_ROOT_FIXED_SHARE, true);
         let budget = submip::time_budget(self.remaining());
         if budget < submip::MIN_TIME {
             return;

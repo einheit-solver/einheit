@@ -225,6 +225,10 @@ pub(crate) struct Shared<'a> {
     probe: OnceLock<RacedProbe>,
     /// Set by the lead when it takes the probe's result.
     probe_taken: AtomicBool,
+    /// Set by the lead when its root adopted the closed-root loop
+    /// ([`Options::closed_root_loop`](crate::Options::closed_root_loop)): a restart searches in
+    /// that shape.
+    closed_shape: AtomicBool,
     /// The bounds probing established, once the lead has made them global: every node applies
     /// them to its box, as it does the root's reduced-cost bounds.
     probe_bounds: OnceLock<Vec<(usize, f64, f64)>>,
@@ -356,6 +360,7 @@ impl<'a> Shared<'a> {
             restart_allowed: false,
             probe: OnceLock::new(),
             probe_taken: AtomicBool::new(false),
+            closed_shape: AtomicBool::new(false),
             probe_bounds: OnceLock::new(),
             heur_job: Mutex::new(None),
             heur_posted: AtomicBool::new(false),
@@ -549,6 +554,16 @@ impl<'a> Shared<'a> {
     pub(crate) fn take_probe(&self) -> Option<&RacedProbe> {
         let probe = self.probe.get()?;
         (!self.probe_taken.swap(true, Ordering::AcqRel)).then_some(probe)
+    }
+
+    /// Say the lead's root adopted the closed-root loop.
+    pub(crate) fn set_closed_shape(&self) {
+        self.closed_shape.store(true, Ordering::Release);
+    }
+
+    /// Whether the lead's root adopted the closed-root loop.
+    pub(crate) fn closed_shape(&self) -> bool {
+        self.closed_shape.load(Ordering::Acquire)
     }
 
     /// The raced probe's report, when probing raced the root and finished.

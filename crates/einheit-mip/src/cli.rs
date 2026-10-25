@@ -156,6 +156,10 @@
 //!   the root's relaxation with clique and zero-half cuts, no bound tail-off and the binding
 //!   freeze, then solves RENS around that loop's point ([`Options::closed_root`]). Default `on`.
 //!   `stats.closed_root` reports the rounds its loop kept and whether RENS found a point.
+//! - `--closed-root-loop on|off`: when the root cut loop left the bound unmoved, run it again with
+//!   clique and zero-half cuts and the binding freeze, and keep that relaxation for the tree when
+//!   it moved the bound; a restart searches in the same shape ([`Options::closed_root_loop`]).
+//!   Default `on`. `stats.closed_root_loop` reports whether a root adopted it.
 //! - `--fixprop-backtrack on|off`: a fix-and-propagate walk whose column contradicts at both
 //!   values backtracks to the latest fixing with a value untried, instead of ending. Default
 //!   `on` with presolve (ADR 0142, presolve runs by default with fix-and-propagate
@@ -576,6 +580,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
             sol.closed_root_rounds,
             u8::from(sol.closed_root_found)
         );
+        println!("stats.closed_root_loop={}", u8::from(sol.closed_root_loop));
         println!("stats.sub_mip_found={}", sol.sub_mip_found);
         println!("stats.sub_mip_rate={}", sol.sub_mip_rate);
         println!("stats.dual_bound={}", sol.dual_bound);
