@@ -156,6 +156,9 @@
 //!   the root's relaxation with clique and zero-half cuts, no bound tail-off and the binding
 //!   freeze, then solves RENS around that loop's point ([`Options::closed_root`]). Default `on`.
 //!   `stats.closed_root` reports the rounds its loop kept and whether RENS found a point.
+//! - `--closed-root-ladder on|off`: the closed-root phase cuts 1, 2, 4, ... rounds at a time and
+//!   solves RENS after each stretch until it finds a point ([`Options::closed_root_ladder`]).
+//!   Default `on`.
 //! - `--closed-root-loop on|off`: when the root cut loop left the bound unmoved, run it again with
 //!   clique and zero-half cuts and the binding freeze, and keep that relaxation for the tree when
 //!   it moved the bound; a restart searches in the same shape ([`Options::closed_root_loop`]).

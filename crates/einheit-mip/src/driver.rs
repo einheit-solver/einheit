@@ -2898,33 +2898,54 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             refused: Vec::new(),
             failed: Vec::new(),
         };
-        let run = cuts::root::root_cut_loop_with(
-            model,
-            root,
-            &self.lp_opts,
-            &params,
-            deadline,
-            self.root.lp_secs,
-            &mut separation,
-        );
-        self.stats.lp_iters += run.lp_iters;
-        self.root.closed_rounds = run.rounds;
-        // A loop that kept no round leaves the root's own point, which the root sub-MIP already
-        // has.
-        let Some((relax, sol)) = run.relaxation.filter(|_| run.rounds > 0) else {
-            return;
-        };
-        self.closed_rens(&relax, &sol.x);
+        // With the ladder ([`Options::closed_root_ladder`]) the loop runs 1, 2, 4, ... rounds at a
+        // time, each stretch resuming from the last one's relaxation and point, and RENS runs after
+        // each until it finds a point; without it, one stretch to the deadline and one RENS.
+        let ladder = self.opts.closed_root_ladder;
+        let mut rounds = if ladder { 1 } else { params.max_rounds };
+        let mut from: Option<(Lp, LpSolution)> = None;
+        loop {
+            let (m, r) = match &from {
+                Some((m, r)) => (m, r),
+                None => (model, root),
+            };
+            let stretch = RootCutParams {
+                max_rounds: rounds,
+                ..params
+            };
+            let run = cuts::root::root_cut_loop_with(
+                m,
+                r,
+                &self.lp_opts,
+                &stretch,
+                deadline,
+                self.root.lp_secs,
+                &mut separation,
+            );
+            self.stats.lp_iters += run.lp_iters;
+            self.root.closed_rounds += run.rounds;
+            // A stretch that kept no round leaves the point it started from: the root's own, which
+            // the root sub-MIP already has, or the last stretch's, which RENS already tried.
+            let Some((relax, sol)) = run.relaxation.filter(|_| run.rounds > 0) else {
+                return;
+            };
+            let found = self.closed_rens(&relax, &sol.x);
+            if found || run.stop != cuts::LoopStop::Rounds || rounds >= params.max_rounds {
+                return;
+            }
+            rounds = rounds.saturating_mul(2).min(params.max_rounds);
+            from = Some((relax, sol));
+        }
     }
 
     /// RENS at [`submip::CLOSED_ROOT_FIXED_SHARE`] around `x` in `relax`, its point verified and
-    /// offered ([`Options::closed_root`]).
-    fn closed_rens(&mut self, relax: &Lp, x: &[f64]) {
+    /// offered ([`Options::closed_root`]); `true` when it found one.
+    fn closed_rens(&mut self, relax: &Lp, x: &[f64]) -> bool {
         let int_tol = self.opts.int_tol;
         let nb = submip::rens_with(relax, x, int_tol, submip::CLOSED_ROOT_FIXED_SHARE, true);
         let budget = submip::time_budget(self.remaining());
         if budget < submip::MIN_TIME {
-            return;
+            return false;
         }
         let sub_opts = Options {
             time_limit: Some(budget),
@@ -2950,14 +2971,16 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             self.shared.halt_code(),
         );
         if !sol.objective.is_finite() || sol.x.len() != self.lp.num_cols() {
-            return;
+            return false;
         }
-        if let Some(inc) = incumbent::verify(self.lp, &sol.x, int_tol, self.opts.feas_tol) {
-            self.root.closed_found = true;
-            if self.offer_incumbent(inc).carried() {
-                self.stats.heur_incumbents += 1;
-            }
+        let Some(inc) = incumbent::verify(self.lp, &sol.x, int_tol, self.opts.feas_tol) else {
+            return false;
+        };
+        self.root.closed_found = true;
+        if self.offer_incumbent(inc).carried() {
+            self.stats.heur_incumbents += 1;
         }
+        true
     }
 
     /// Record why this racer stopped (the first reason any racer reaches ends them all) and hand
@@ -3261,6 +3284,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             // On the queue's time the sub-MIP runs on this racer's thread alone.
             racers: if on_worker { 1 } else { self.shared.racers() },
             sub_mip: false,
+            // The ladder is for the search's own root; a neighbourhood keeps the shipped phase.
+            closed_root_ladder: false,
             // A neighbourhood is searched for a point, not a proof.
             cutoff_probing: false,
             heur_queue: false,

@@ -492,6 +492,20 @@ pub static FLAGS: &[Flag] = &[
         },
     },
     Flag {
+        name: "--closed-root-ladder",
+        value: ON_OFF,
+        group: Group::Heuristics,
+        help: "In the closed-root phase, cut 1, 2, 4, ... rounds at a time and solve RENS after \
+               each stretch until it finds a point.",
+        default: Some(|o| on_off(o.closed_root_ladder)),
+        setting: None,
+        fields: &[field!(closed_root_ladder)],
+        apply: |p, v| {
+            p.opts.closed_root_ladder = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
         name: "--closed-root-loop",
         value: ON_OFF,
         group: Group::Cuts,
@@ -1385,7 +1399,7 @@ mod tests {
     /// benchmark harness matches this text, so the table's order and spellings must reproduce it.
     const USAGE_BEFORE_THE_TABLE: &str = "usage: einheit-mip <instance.mps|instance.lp> \
 [--mps-format free|fixed|auto] \
-[--time-limit SECS] [--node-limit N] [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--fix-propagate on|off] [--sub-mip on|off] [--sub-mip-rate fixed|adaptive] [--closed-root on|off] [--closed-root-loop on|off] [--fixprop-flips N] [--fixprop-backtrack on|off] \
+[--time-limit SECS] [--node-limit N] [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--fix-propagate on|off] [--sub-mip on|off] [--sub-mip-rate fixed|adaptive] [--closed-root on|off] [--closed-root-ladder on|off] [--closed-root-loop on|off] [--fixprop-flips N] [--fixprop-backtrack on|off] \
 [--fixprop-before-cuts on|off] [--root-lp dual|ipm] [--root-cuts [on|off]] [--root-cut-rounds N] [--root-cut-per-round N] [--root-cut-tailoff F] [--root-cut-pool-share S] \
 [--root-cut-freeze binding|dual] [--root-cut-effort LPS] [--root-cut-floor SECS] [--root-cut-time-share F] \
 [--cut-aggregation on|off] [--cut-aggregation-rules nearest|signed] [--clique-cuts on|off] [--zero-half-cuts on|off] [--cmir-f0-max F] [--node-handle on|off] [--propagation on|off] [--reduced-cost-fixing on|off] [--restart on|off] [--restart-share F] [--heur-queue on|off] [--heur-time thread|idle] \

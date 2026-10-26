@@ -230,6 +230,14 @@ pub struct Options {
     /// point it finds is verified and offered like any other. The tree keeps the root's own
     /// relaxation. Default **on** (ADR 0185, the closed-root phase runs by default).
     pub closed_root: bool,
+    /// The closed-root phase's **ladder**: the phase's loop runs 1, 2, 4, ... rounds at a time,
+    /// each stretch resuming from the last one's relaxation and point, and RENS runs after each
+    /// stretch until it finds a point, within the phase's budget. Without it the loop runs to the
+    /// budget and RENS runs once, from the last round's point. A root whose point first holds a
+    /// RENS point after a few rounds gets it then rather than after the whole budget. Sub-MIPs
+    /// run the phase without it. Default **on** (ADR 0190, the closed-root phase solves RENS after
+    /// each stretch).
+    pub closed_root_ladder: bool,
     /// The **closed-root loop**: when the root cut loop, with some shipped separator on, left the
     /// bound where the root LP had it,
     /// it runs again from its relaxation with clique and zero-half cuts as well as the shipped
@@ -589,6 +597,7 @@ impl Default for Options {
             sub_mip: false,
             sub_mip_adaptive: false,
             closed_root: true,
+            closed_root_ladder: true,
             closed_root_loop: true,
             cutoff_probing: true,
             fixprop_flips: fixprop::MAX_FLIPS,
@@ -670,6 +679,7 @@ impl std::fmt::Debug for Options {
             .field("sub_mip", &self.sub_mip)
             .field("sub_mip_adaptive", &self.sub_mip_adaptive)
             .field("closed_root", &self.closed_root)
+            .field("closed_root_ladder", &self.closed_root_ladder)
             .field("closed_root_loop", &self.closed_root_loop)
             .field("cutoff_probing", &self.cutoff_probing)
             .field("fixprop_flips", &self.fixprop_flips)

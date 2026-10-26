@@ -4,7 +4,8 @@
 //! Arms:
 //! * with the root heuristics and the shipped cut loop off, the phase runs, its RENS finds a
 //!   point, and the search proves the same optimum as without it;
-//! * with an incumbent from the root heuristics, the phase does not run.
+//! * with an incumbent from the root heuristics, the phase does not run;
+//! * with the ladder, the phase still finds a point and keeps the optimum.
 
 use einheit_lp::{Lp, Sense, VarType};
 use einheit_mip as mip;
@@ -86,4 +87,28 @@ fn the_phase_stays_out_when_the_root_has_a_point() {
         "fix-and-propagate finds a point at the root here"
     );
     assert_eq!((on.closed_root_rounds, on.closed_root_found), (0, false));
+}
+
+#[test]
+fn the_ladder_finds_a_point_and_keeps_the_optimum() {
+    // The ladder (`closed_root_ladder`) runs the phase's loop in stretches of 1, 2, 4, ... rounds
+    // with RENS after each; it must still find a point and prove the same optimum.
+    let lp = knapsack();
+    let off = mip::solve(&lp, &opts(true, false));
+    let ladder = mip::solve(
+        &lp,
+        &mip::Options {
+            closed_root_ladder: true,
+            ..opts(true, false)
+        },
+    );
+    assert_eq!(ladder.status, mip::Status::Optimal);
+    assert!(
+        (off.objective - ladder.objective).abs() <= 1e-9,
+        "off {} vs ladder {}",
+        off.objective,
+        ladder.objective
+    );
+    assert!(ladder.closed_root_found, "the ladder's RENS found a point");
+    assert!(ladder.closed_root_rounds >= 1, "the ladder ran a stretch");
 }
