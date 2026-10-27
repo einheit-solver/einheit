@@ -156,6 +156,86 @@ fn an_lp_setting_on_a_mip_solve_is_refused() {
     );
 }
 
+/// A continuous model: min −x  s.t.  x ≤ 4.
+const CONTINUOUS_MPS: &str =
+    "NAME c\nROWS\n N COST\n L CAP\nCOLUMNS\n X COST -1.0 CAP 1.0\nRHS\n R CAP 4.0\nENDATA\n";
+
+/// `-c`/`--config` and `-s`/`--set` reach the MIP search in every spelling, through `einheit mip`
+/// and through `einheit` on an integer model, and a search option's `mip.*` setting takes effect:
+/// the racers `--stats` counts are the ones the setting asked for.
+#[test]
+fn config_and_set_reach_the_mip_search() {
+    let path = fixture("settings.mps", INTEGER_MPS);
+    let config = fixture("racers.toml", "[mip]\nracers = 3\n");
+    let (p, c) = (arg(&path), arg(&config));
+    let glued_config = format!("--config={c}");
+    for argv in [
+        vec!["mip", p, "-c", c, "--stats"],
+        vec!["mip", p, &glued_config, "--stats"],
+        vec![p, "-c", c, "--stats"],
+        vec![p, "-s", "mip.racers=3", "--stats"],
+        vec!["mip", p, "-smip.racers=3", "--stats"],
+        vec![p, "--set=mip.racers=3", "--stats"],
+        // An option and its setting apply left to right.
+        vec![p, "--racers", "1", "-s", "mip.racers=3", "--stats"],
+        vec![p, "-s", "mip.racers=1", "--racers", "3", "--stats"],
+    ] {
+        let (stdout, _) = ok(&einheit(&argv));
+        assert_eq!(value(&stdout, "status"), "optimal", "{argv:?}");
+        assert_eq!(value(&stdout, "stats.racers"), "3", "{argv:?}");
+    }
+    let out = einheit(&[p, "-s", "mip.racers=0"]);
+    assert!(!out.status.success());
+    assert!(
+        text(&out.stderr).contains("`mip.racers`"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
+/// One settings file holds both engines' settings: `einheit lp` reads its `lp.*` keys and leaves
+/// the `[mip]` table alone, and a MIP solve reads its `mip.*` keys and leaves the `[lp]` table
+/// alone.
+#[test]
+fn one_file_serves_both_engines() {
+    let int = fixture("both.mps", INTEGER_MPS);
+    let cont = fixture("both-cont.mps", CONTINUOUS_MPS);
+    let both = fixture(
+        "both.toml",
+        "[lp.simplex.presolve]\nmode = \"off\"\n\n[mip]\nracers = 3\n",
+    );
+    let (stdout, _) = ok(&einheit(&["mip", arg(&int), "-c", arg(&both), "--stats"]));
+    assert_eq!(value(&stdout, "stats.racers"), "3");
+    let (stdout, _) = ok(&einheit(&[arg(&int), "-c", arg(&both), "--stats"]));
+    assert_eq!(value(&stdout, "stats.racers"), "3");
+    ok(&einheit(&["lp", arg(&cont), "-c", arg(&both)]));
+    ok(&einheit(&[arg(&cont), "-c", arg(&both)]));
+    // `einheit lp` read its key: `einheit config` prints it live, and a bad value is refused.
+    let (stdout, _) = ok(&einheit(&["config", "-c", arg(&both)]));
+    assert!(stdout.lines().any(|l| l == "mode = \"off\""), "{stdout}");
+    let bad = fixture(
+        "both-bad.toml",
+        "[lp.simplex.presolve]\nmode = \"nonsense\"\n\n[mip]\nracers = 3\n",
+    );
+    let out = einheit(&["lp", arg(&cont), "-c", arg(&bad)]);
+    assert!(!out.status.success());
+    assert!(
+        text(&out.stderr).contains("lp.simplex.presolve.mode"),
+        "{}",
+        text(&out.stderr)
+    );
+    // The MIP solve leaves the `[lp]` table, a bad value included, to `einheit lp`.
+    ok(&einheit(&["mip", arg(&int), "-c", arg(&bad)]));
+    // An `mip.*` `--set` on an LP solve is refused, naming the engine that reads it.
+    let out = einheit(&["lp", arg(&cont), "-s", "mip.racers=3"]);
+    assert!(!out.status.success());
+    assert!(
+        text(&out.stderr).contains("setting of the MIP search"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
 /// `einheit mip --help` and `-h` print the search's options under their headings; no arguments
 /// print the help on stderr and fail.
 #[test]
@@ -213,11 +293,14 @@ fn config_prints_the_mip_keys_commented() {
         tail.lines().all(|l| l.is_empty() || l.starts_with('#')),
         "a live mip line would not load into `einheit lp --config`:\n{tail}"
     );
+    for line in ["# [mip.probing]", "# racers = \"auto\"", "# rounds = "] {
+        assert!(
+            stdout.lines().any(|l| l.starts_with(line)),
+            "no `{line}`:\n{stdout}"
+        );
+    }
     let file = fixture("printed.toml", &stdout);
-    let cont = fixture(
-        "cont.mps",
-        "NAME c\nROWS\n N COST\n L CAP\nCOLUMNS\n X COST -1.0 CAP 1.0\nRHS\n R CAP 4.0\nENDATA\n",
-    );
+    let cont = fixture("cont.mps", CONTINUOUS_MPS);
     ok(&einheit(&["lp", arg(&cont), "--config", arg(&file)]));
 }
 

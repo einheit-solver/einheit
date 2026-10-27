@@ -7,9 +7,10 @@ sidebar:
 
 Every choice about how the solver works — the simplex method, presolve, pricing, the ratio test,
 factorization, and for a MIP solve the branching rule, the heuristics and the cut separators — is a
-**setting**. Settings are not command-line flags. Put them in a TOML file and
-pass it with `--config`, or change one with `--set`. (A MIP solve also takes command-line options
-for its limits and techniques; see the [option reference](/cli/reference/#mip-command-line-options).)
+**setting**. Put settings in a TOML file and pass it with `-c`/`--config`, or change one with
+`-s`/`--set`. `einheit lp` takes no command-line flags for settings. A MIP solve also takes
+command-line options for its techniques, and each one has a `mip.*` setting; see
+[MIP settings](#mip-settings).
 
 ```console
 $ einheit model.mps --config tuned.toml
@@ -244,14 +245,43 @@ release.
 :::
 
 A MIP solve, by [`einheit mip`](/cli/mip/) or by `einheit` on a model with integer columns, reads
-the `mip.*` tree. It selects the search's components by name: the branching rule, the primal
-heuristics, the cut separators and the lazy-constraint checks, and holds their settings. The
-limits and the on/off switches and budgets of the other techniques are
-[command-line options](/cli/reference/#mip-command-line-options).
+the `mip.*` tree. Its slots select the search's components by name: the branching rule, the primal
+heuristics, the cut separators and the lazy-constraint checks. Its other keys hold the values of
+the search's [command-line options](/cli/reference/#mip-command-line-options), such as
+`mip.racers` for `--racers`. The limits and the output options are command-line options only.
 
-A settings file serves one solver. A MIP solve refuses an `lp.*` setting, and an LP solve refuses
-a `mip.*` setting. `einheit config` prints the `mip.*` settings after the LP settings, commented
-out with their defaults, together with the names each slot accepts.
+One settings file can hold both solvers' settings. A MIP solve ignores the file's `[lp]` table, and
+an LP solve ignores its `[mip]` table. A single `--set` for the other solver is refused: a MIP solve
+refuses `--set lp.…`, and an LP solve refuses `--set mip.…`. The LP problems a MIP solve
+solves at its nodes do not read the `lp.*` settings. `einheit config` prints the `mip.*` settings
+after the LP settings, commented out with their defaults, together with the names each slot
+accepts.
+
+### Option settings
+
+Each search option's setting takes the values the option takes. A setting for an `on|off` option
+also takes `true` and `false`. The [option reference](/cli/reference/#mip-command-line-options)
+names each option's setting in its **Setting** column.
+
+```toml
+[mip]
+racers = 1
+
+[mip.cuts.root]
+rounds = 10
+freeze = "dual"
+
+[mip.probing]
+mode = "race"
+cutoff = false
+```
+
+```console
+$ einheit mip model.mps --set mip.cuts.root.rounds=10
+```
+
+Options, `--config` files and `--set` settings apply from left to right, so the later one wins.
+`--racers 4 --set mip.racers=1` runs one racer, and `--set mip.racers=1 --racers 4` runs four.
 
 ### The tree
 
@@ -306,8 +336,9 @@ The [option reference](/cli/reference/#component-settings) lists the settings of
 components with their values and defaults.
 
 [Branching](/milp/branching/) describes what each one changes. The built-in heuristics and
-separators have no settings in the tree; their budgets are
-[command-line options](/cli/reference/#mip-command-line-options).
+separators have no settings under their slots. Their budgets are
+[option settings](#option-settings), such as `mip.fix_propagate.flips` and
+`mip.cuts.cmir.f0_max`.
 
 A MIP setting is refused, before the model is read, when its key is unknown, its value does not
 parse, or it belongs to a component that its slot does not select.

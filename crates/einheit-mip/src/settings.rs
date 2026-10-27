@@ -68,8 +68,8 @@ pub(crate) const PATH_KEY: &str = "plugins.path";
 pub(crate) const DISABLE_KEY: &str = "plugins.disable";
 /// Whether a run reads the user plugin folder.
 pub(crate) const DISCOVER_KEY: &str = "plugins.discover";
-/// The project file's top-level tables that belong to the LP engine, which a MIP solve leaves to
-/// `einheit lp`.
+/// The top-level tables of a settings file or the project file that belong to the LP engine, which
+/// a MIP solve leaves to `einheit lp`.
 const LP_TABLES: [&str; 1] = ["lp"];
 
 /// Every slot, longest first, so a key matches the most specific one.
@@ -129,6 +129,9 @@ pub(crate) struct Tree {
     pub(crate) settings: Vec<ItemSetting>,
     /// `mip.preview_notice`, when it was set.
     pub(crate) preview_notice: Option<bool>,
+    /// The settings that hold an option's value ([`Flag::key`](crate::cli::flags::Flag::key)),
+    /// in the order they were given, not yet applied.
+    pub(crate) values: Vec<(&'static str, String)>,
 }
 
 impl Tree {
@@ -156,6 +159,11 @@ impl Tree {
                 "false" => false,
                 other => return Err(format!("`{key}` takes true or false, got `{other}`")),
             });
+            return Ok(());
+        }
+        if let Some(flag) = crate::cli::flags::by_key(key) {
+            let key = flag.key.expect("found by its key");
+            self.values.push((key, single(key, value)?));
             return Ok(());
         }
         let Some((slot, rest)) = SLOTS.iter().find_map(|&slot| {
@@ -215,9 +223,14 @@ impl Tree {
         self.set(key, value)
     }
 
-    /// Record every setting of the TOML document `text`. A refused document records nothing.
+    /// Record every setting of the TOML document `text`: its tables for the LP engine are
+    /// `einheit lp`'s, so one file can hold both engines' settings. A refused document records
+    /// nothing.
     pub(crate) fn read_toml(&mut self, text: &str) -> Result<(), String> {
-        let table: toml::Table = text.parse().map_err(|e| format!("{e}"))?;
+        let mut table: toml::Table = text.parse().map_err(|e| format!("{e}"))?;
+        for lp in LP_TABLES {
+            table.remove(lp);
+        }
         self.read_table(table)
     }
 
@@ -257,7 +270,8 @@ fn unknown(key: &str) -> String {
     if key.starts_with("lp.") {
         return format!(
             "`{key}` is a setting of the LP engine, and a MIP solve does not read the `lp.*` \
-             settings; `einheit lp` solves the model's continuous relaxation with them"
+             settings: its node LPs keep the search's own options. A settings file's `[lp]` \
+             table is left to `einheit lp`, which solves the model's continuous relaxation"
         );
     }
     format!(
@@ -849,14 +863,29 @@ pub fn render(registry: &Registry) -> String {
     );
     let _ = writeln!(
         out,
-        "# `einheit mip`). A settings file serves one engine: `einheit lp` refuses these keys."
+        "# `einheit mip`). A settings file may hold both engines' settings: `einheit lp` leaves"
     );
+    let _ = writeln!(
+        out,
+        "# the [mip] table alone, and a MIP solve the [lp] table."
+    );
+    let values = value_keys();
+    let mut printed: Vec<&str> = Vec::new();
     for key in keys(registry) {
         let Some(slot) = key.key.strip_suffix(".use") else {
             let (table, name) = key.key.rsplit_once('.').unwrap_or(("", &key.key));
             let _ = writeln!(out, "\n# [{table}]");
             let _ = writeln!(out, "# {}", key.help);
             let _ = writeln!(out, "# {name} = {}", key.default);
+            // A TOML table is declared once, so the table's other settings follow here.
+            let in_table = values
+                .iter()
+                .filter(|(key, ..)| key.rsplit_once('.').is_some_and(|(t, _)| t == table));
+            for (key, default, help) in in_table {
+                let _ = writeln!(out, "# {help}");
+                let _ = writeln!(out, "# {} = {default}", &key[table.len() + 1..]);
+                printed.push(key);
+            }
             continue;
         };
         let _ = writeln!(out, "\n# [{slot}]");
@@ -867,7 +896,48 @@ pub fn render(registry: &Registry) -> String {
         }
         let _ = writeln!(out, "# use = {}", key.default);
     }
+    let mut table = "";
+    for (key, default, help) in values.iter().filter(|(key, ..)| !printed.contains(key)) {
+        let (this, name) = key.rsplit_once('.').unwrap_or(("", key));
+        if this != table {
+            let _ = writeln!(out, "\n# [{this}]");
+            table = this;
+        }
+        let _ = writeln!(out, "# {help}");
+        let _ = writeln!(out, "# {name} = {default}");
+    }
     out
+}
+
+/// The settings that hold an option's value ([`Flag::key`](crate::cli::flags::Flag::key)),
+/// sorted by key so each table's settings sit together: the key, its default as a settings-file
+/// literal, and the option's help.
+#[must_use]
+pub fn value_keys() -> Vec<(&'static str, String, &'static str)> {
+    let opts = Options::default();
+    let mut keys: Vec<_> = crate::cli::flags::FLAGS
+        .iter()
+        .filter_map(|flag| {
+            let key = flag.key?;
+            let text = flag.default.map_or_else(String::new, |d| d(&opts));
+            let on_off = matches!(
+                flag.value,
+                crate::cli::flags::Value::Choice(w) | crate::cli::flags::Value::Optional(w)
+                    if w.contains(&"on") && w.contains(&"off")
+            );
+            let literal = match text.as_str() {
+                "on" if on_off => "true".to_owned(),
+                "off" if on_off => "false".to_owned(),
+                t if t.parse::<f64>().is_ok() => t.to_owned(),
+                t => format!("\"{t}\""),
+            };
+            Some((key, literal, flag.help))
+        })
+        .collect();
+    // By table, then by name, so a table's settings are not split by a subtable's
+    // (`mip.search.node_lp` sorts between `mip.search.node_handle` and its other keys).
+    keys.sort_by_key(|(key, ..)| key.rsplit_once('.').unwrap_or(("", key)));
+    keys
 }
 
 #[cfg(test)]
@@ -920,6 +990,85 @@ mod tests {
         let mut t = Tree::default();
         assert!(t.read_toml("[mip.branching]\nuse = [\"a\"]\n").is_err());
         assert_eq!(t, Tree::default());
+    }
+
+    /// A setting that holds an option's value is recorded by its key, in order, from a file and
+    /// from `--set` alike; a file's `[lp]` table is `einheit lp`'s, and an `lp.*` `--set` is
+    /// refused.
+    #[test]
+    fn option_values_are_recorded_in_order_and_the_lp_table_is_left_alone() {
+        let mut file = Tree::default();
+        file.read_toml(
+            "[lp.simplex.presolve]\nmode = \"off\"\n[mip]\nracers = 2\n\
+             [mip.cuts.root]\nenabled = false\nrounds = 7\n",
+        )
+        .unwrap();
+        let mut set = Tree::default();
+        for s in [
+            "mip.racers=2",
+            "mip.cuts.root.enabled=false",
+            "mip.cuts.root.rounds=7",
+        ] {
+            set.set_text(s).unwrap();
+        }
+        assert_eq!(
+            set.values,
+            [
+                ("mip.racers", "2".to_owned()),
+                ("mip.cuts.root.enabled", "false".to_owned()),
+                ("mip.cuts.root.rounds", "7".to_owned()),
+            ]
+        );
+        let sorted = |v: &[(&'static str, String)]| {
+            let mut v = v.to_vec();
+            v.sort();
+            v
+        };
+        assert_eq!(sorted(&file.values), sorted(&set.values));
+        let err = set.set_text("lp.simplex.presolve.mode=off").unwrap_err();
+        assert!(err.contains("does not read the `lp.*`"), "{err}");
+        let err = set.read_toml("[mip]\nracers = [\"2\"]\n").unwrap_err();
+        assert!(err.contains("one value"), "{err}");
+    }
+
+    /// `einheit config`'s MIP text, uncommented, is a settings file that loads to the defaults.
+    #[test]
+    fn the_printed_mip_settings_load_to_the_defaults() {
+        let text = render(&plugin::registry());
+        let live: String = text
+            .lines()
+            .filter_map(|l| l.strip_prefix("# "))
+            .filter(|l| l.starts_with('[') || l.contains(" = "))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        let mut tree = Tree::default();
+        tree.read_toml(&live)
+            .unwrap_or_else(|e| panic!("{e}:\n{live}"));
+        assert_eq!(tree.values.len(), value_keys().len(), "{live}");
+        let mut parsed = crate::cli::flags::Parsed {
+            tree,
+            ..Default::default()
+        };
+        parsed.apply_settings().unwrap();
+        let mut registry = plugin::registry();
+        resolve(
+            &mut registry,
+            &parsed.tree,
+            &BranchingFlags::default(),
+            &mut parsed.opts,
+        )
+        .unwrap();
+        let defaults = Options::default();
+        for flag in crate::cli::flags::FLAGS.iter().filter(|f| f.key.is_some()) {
+            for field in flag.fields {
+                assert_eq!(
+                    (field.value)(&parsed.opts),
+                    (field.value)(&defaults),
+                    "`{}` moved",
+                    field.path
+                );
+            }
+        }
     }
 
     #[test]

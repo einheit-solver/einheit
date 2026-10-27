@@ -314,8 +314,13 @@
 //!   the generators found, the columns they move, the leaders, cuts and fixings, and the seconds
 //!   spent.
 //!
-//! - `--set KEY=VALUE`, `--config FILE.toml`, `--plugin PATH`: the settings tree (see
-//!   `settings.rs`). Its slots select the search's components by name from the plugin
+//! - `-s`/`--set KEY=VALUE`, `-c`/`--config FILE.toml`, `--plugin PATH`: the settings tree (see
+//!   `settings.rs`). Every option above but the run-level ones (`--mps-format`, the limits,
+//!   `--stats`, `--solution`, `--output`) holds a `mip.*` setting
+//!   ([`Flag::key`](crate::cli::flags::Flag::key), `mip.racers`, `mip.cuts.root.rounds`), applied through the
+//!   option's own setter where its `--set` or `--config` stands, so options and these settings
+//!   apply left to right. A settings file's `[lp]` table is `einheit lp`'s and is left alone.
+//!   Its slots select the search's components by name from the plugin
 //!   registry — `mip.branching.use`, `mip.heuristics.use`, `mip.cuts.separators.use`,
 //!   `mip.lazy.use`, `observers.use`, `controllers.use` — and a component's settings sit under
 //!   its slot at its name (`mip.branching.reliability.chain=true`,
@@ -413,10 +418,12 @@ fn load_with(path: &str, format: mps::MpsFormat) -> Result<Lp, String> {
 fn mps_format_from_args(args: &[String]) -> Result<mps::MpsFormat, String> {
     let mut it = args.iter();
     while let Some(a) = it.next() {
-        if a != "--mps-format" {
-            continue;
-        }
-        return match it.next().map(String::as_str) {
+        let value = match a.strip_prefix("--mps-format") {
+            Some("") => it.next().map(String::as_str),
+            Some(glued) if glued.starts_with('=') => Some(&glued[1..]),
+            _ => continue,
+        };
+        return match value {
             Some("free") => Ok(mps::MpsFormat::Free),
             Some("fixed") => Ok(mps::MpsFormat::Fixed),
             Some("auto") => Ok(mps::MpsFormat::Auto),
@@ -457,11 +464,13 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         .map_err(|why| format!("the project file {why}"))?;
     if let Some(project) = &project {
         parsed.tree.read_project(project)?;
+        parsed.apply_settings()?;
     }
     let mut it = args.iter().peekable();
     while let Some(a) = it.next() {
-        match flags::flag(a) {
-            Some(flag) => flag.parse(&mut it, &mut parsed)?,
+        match flags::split(a) {
+            Some((flag, None)) => flag.parse(&mut it, &mut parsed)?,
+            Some((flag, Some(value))) => flag.parse_glued(value, &mut parsed)?,
             None if a.starts_with('-') => return Err(format!("unknown flag {a:?}")),
             None => {
                 if path.replace(a).is_some() {

@@ -29,6 +29,10 @@ pub struct Flag {
     pub default: Option<fn(&Options) -> String>,
     /// The `mip.*` setting that selects the same component, where one does.
     pub setting: Option<Setting>,
+    /// The `mip.*` setting that holds the option's value, where one does: a settings file or
+    /// `--set` gives it the value the option takes, and it is applied through the same setter as
+    /// the option. An `on|off` option's setting also takes `true` and `false`.
+    pub key: Option<&'static str>,
     /// The [`Options`] fields it sets.
     pub fields: &'static [Field],
     /// Record the option, given its checked value (the first choice for a bare
@@ -159,7 +163,7 @@ macro_rules! field {
 
 /// The `--output` mode: which reporter the solve is monomorphized with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(super) enum Output {
+pub(crate) enum Output {
     /// `fancy` when stderr is a terminal, `silent` otherwise ([`Output::on`]).
     #[default]
     Auto,
@@ -183,13 +187,13 @@ impl Output {
 
 /// What the options on a command line said.
 #[derive(Default)]
-pub(super) struct Parsed {
-    pub(super) opts: Options,
-    pub(super) flags: BranchingFlags,
-    pub(super) tree: Tree,
-    pub(super) output: Output,
-    pub(super) stats: bool,
-    pub(super) solution: bool,
+pub(crate) struct Parsed {
+    pub(crate) opts: Options,
+    pub(crate) flags: BranchingFlags,
+    pub(crate) tree: Tree,
+    pub(crate) output: Output,
+    pub(crate) stats: bool,
+    pub(crate) solution: bool,
 }
 
 /// The option named `name`, as typed (`--time-limit`).
@@ -250,6 +254,90 @@ impl Flag {
         };
         (self.apply)(parsed, value)
     }
+
+    /// Check `value`, given glued to the option (`--racers=2`, `-sKEY=VALUE`), and record it in
+    /// `parsed`.
+    pub(super) fn parse_glued(&self, value: &str, parsed: &mut Parsed) -> Result<(), String> {
+        let name = self.name;
+        match self.value {
+            Value::None => return Err(format!("{name} takes no value, got {value:?}")),
+            Value::Optional(words) | Value::Choice(words) if !words.contains(&value) => {
+                return Err(format!(
+                    "bad {name} {value:?} (expected {})",
+                    words.join("|")
+                ));
+            }
+            _ => {}
+        }
+        (self.apply)(parsed, value)
+    }
+
+    /// Check `text`, the value a settings file or `--set` gave the option's [`key`](Flag::key),
+    /// and record it in `parsed`. An `on|off` option's setting takes `true` and `false` as well.
+    pub(super) fn set(&self, text: &str, parsed: &mut Parsed) -> Result<(), String> {
+        let key = self.key.unwrap_or(self.name);
+        let words = match self.value {
+            Value::Optional(words) | Value::Choice(words) => words,
+            _ => &[],
+        };
+        let text = match text {
+            "true" if words.contains(&"on") => "on",
+            "false" if words.contains(&"off") => "off",
+            text => text,
+        };
+        if !words.is_empty() && !words.contains(&text) {
+            let mut takes: Vec<&str> = words.to_vec();
+            if words.contains(&"on") && words.contains(&"off") {
+                takes.extend(["true", "false"]);
+            }
+            return Err(format!("`{key}` takes {}, got `{text}`", takes.join(" | ")));
+        }
+        (self.apply)(parsed, text).map_err(|why| format!("`{key}`: {why}"))
+    }
+}
+
+impl Parsed {
+    /// Apply the option values the settings tree recorded since the last call, in the order they
+    /// were given: a settings file's and a `--set`'s take effect where they stand on the command
+    /// line, as a flag's does.
+    pub(crate) fn apply_settings(&mut self) -> Result<(), String> {
+        for (key, text) in std::mem::take(&mut self.tree.values) {
+            let flag = by_key(key).expect("the tree records only keys of the table");
+            flag.set(&text, self)?;
+        }
+        Ok(())
+    }
+}
+
+/// The option whose value the `mip.*` setting `key` holds.
+#[must_use]
+pub fn by_key(key: &str) -> Option<&'static Flag> {
+    FLAGS.iter().find(|f| f.key == Some(key))
+}
+
+/// The option an argument names and the value glued to it: `--racers=2` and `-s KEY=VALUE`'s short
+/// forms `-c` and `-s`, with their value glued on or not (`-sKEY=VALUE`). `None` for an argument
+/// that names no option.
+#[must_use]
+pub fn split(arg: &str) -> Option<(&'static Flag, Option<&str>)> {
+    if let Some(long) = arg.strip_prefix("--") {
+        let (name, value) = match long.split_once('=') {
+            Some((name, value)) => (name, Some(value)),
+            None => (long, None),
+        };
+        return FLAGS
+            .iter()
+            .find(|f| f.name.strip_prefix("--") == Some(name))
+            .map(|f| (f, value));
+    }
+    let rest = arg.strip_prefix('-')?;
+    let long = match rest.chars().next()? {
+        'c' => "--config",
+        's' => "--set",
+        _ => return None,
+    };
+    let value = (rest.len() > 1).then(|| &rest[1..]);
+    flag(long).map(|f| (f, value))
 }
 
 const ON_OFF: Value = Value::Choice(&["on", "off"]);
@@ -313,6 +401,7 @@ pub static FLAGS: &[Flag] = &[
             .to_owned()
         }),
         setting: None,
+        key: None,
         fields: &[],
         // Checked here; the loader reads the format from the arguments itself.
         apply: |_, _| Ok(()),
@@ -330,6 +419,7 @@ pub static FLAGS: &[Flag] = &[
                 .map_or_else(|| "none".to_owned(), |s| s.to_string())
         }),
         setting: None,
+        key: None,
         fields: &[field!(time_limit)],
         apply: |p, v| {
             let secs: f64 = count("--time-limit", v)?;
@@ -353,6 +443,7 @@ pub static FLAGS: &[Flag] = &[
                 .map_or_else(|| "none".to_owned(), |n| n.to_string())
         }),
         setting: None,
+        key: None,
         fields: &[field!(node_limit)],
         apply: |p, v| {
             p.opts.node_limit = Some(count("--node-limit", v)?);
@@ -373,6 +464,7 @@ pub static FLAGS: &[Flag] = &[
                 .map_or_else(|| "none".to_owned(), |b| (b >> 20).to_string())
         }),
         setting: None,
+        key: None,
         fields: &[field!(memory_limit)],
         apply: |p, v| {
             let mib: u64 = v
@@ -396,6 +488,7 @@ pub static FLAGS: &[Flag] = &[
                `0` solves to a proven optimum.",
         default: Some(|o| o.mip_gap.to_string()),
         setting: None,
+        key: None,
         fields: &[field!(mip_gap)],
         apply: |p, v| {
             let g: f64 = count("--mip-gap", v)?;
@@ -416,6 +509,7 @@ pub static FLAGS: &[Flag] = &[
             key: "mip.heuristics.use",
             item: Some("pump"),
         }),
+        key: None,
         fields: &[field!(heur_fp)],
         apply: |p, _| {
             p.opts.heur_fp = true;
@@ -432,6 +526,7 @@ pub static FLAGS: &[Flag] = &[
             key: "mip.heuristics.use",
             item: Some("dive"),
         }),
+        key: None,
         fields: &[field!(dive)],
         apply: |p, _| {
             p.opts.dive = true;
@@ -449,6 +544,7 @@ pub static FLAGS: &[Flag] = &[
             key: "mip.heuristics.use",
             item: Some("fix-propagate"),
         }),
+        key: None,
         fields: &[field!(fix_propagate)],
         apply: |p, v| {
             p.opts.fix_propagate = v == "on";
@@ -465,6 +561,7 @@ pub static FLAGS: &[Flag] = &[
             key: "mip.heuristics.use",
             item: Some("sub-mip"),
         }),
+        key: None,
         fields: &[field!(sub_mip)],
         apply: |p, v| {
             p.opts.sub_mip = v == "on";
@@ -486,6 +583,7 @@ pub static FLAGS: &[Flag] = &[
             .to_owned()
         }),
         setting: None,
+        key: Some("mip.sub_mip.rate"),
         fields: &[field!(sub_mip_adaptive)],
         apply: |p, v| {
             p.opts.sub_mip_adaptive = v == "adaptive";
@@ -500,6 +598,7 @@ pub static FLAGS: &[Flag] = &[
                solve RENS around that point.",
         default: Some(|o| on_off(o.closed_root)),
         setting: None,
+        key: Some("mip.closed_root.enabled"),
         fields: &[field!(closed_root)],
         apply: |p, v| {
             p.opts.closed_root = v == "on";
@@ -514,6 +613,7 @@ pub static FLAGS: &[Flag] = &[
                each stretch until it finds a point.",
         default: Some(|o| on_off(o.closed_root_ladder)),
         setting: None,
+        key: Some("mip.closed_root.ladder"),
         fields: &[field!(closed_root_ladder)],
         apply: |p, v| {
             p.opts.closed_root_ladder = v == "on";
@@ -528,6 +628,7 @@ pub static FLAGS: &[Flag] = &[
                zero-half cuts and keep that relaxation if it moves the bound.",
         default: Some(|o| on_off(o.closed_root_loop)),
         setting: None,
+        key: Some("mip.closed_root.loop"),
         fields: &[field!(closed_root_loop)],
         apply: |p, v| {
             p.opts.closed_root_loop = v == "on";
@@ -545,6 +646,7 @@ pub static FLAGS: &[Flag] = &[
                may spend.",
         default: Some(|o| o.fixprop_flips.to_string()),
         setting: None,
+        key: Some("mip.fix_propagate.flips"),
         fields: &[field!(fixprop_flips)],
         apply: |p, v| {
             p.opts.fixprop_flips = count("--fixprop-flips", v)?;
@@ -559,6 +661,7 @@ pub static FLAGS: &[Flag] = &[
                at both values.",
         default: Some(|o| on_off(o.fixprop_backtrack)),
         setting: None,
+        key: Some("mip.fix_propagate.backtrack"),
         fields: &[field!(fixprop_backtrack)],
         apply: |p, v| {
             p.opts.fixprop_backtrack = v == "on";
@@ -573,6 +676,7 @@ pub static FLAGS: &[Flag] = &[
                of from the cut loop's point after it.",
         default: Some(|o| on_off(o.fixprop_before_cuts)),
         setting: None,
+        key: Some("mip.fix_propagate.before_cuts"),
         fields: &[field!(fixprop_before_cuts)],
         apply: |p, v| {
             p.opts.fixprop_before_cuts = v == "on";
@@ -593,6 +697,7 @@ pub static FLAGS: &[Flag] = &[
             .to_owned()
         }),
         setting: None,
+        key: Some("mip.root_lp"),
         fields: &[field!(root_lp)],
         apply: |p, v| {
             p.opts.root_lp = if v == "ipm" {
@@ -610,6 +715,7 @@ pub static FLAGS: &[Flag] = &[
         help: "Run the root cut loop. The option without a value means `on`.",
         default: Some(|o| on_off(o.root_cuts)),
         setting: None,
+        key: Some("mip.cuts.root.enabled"),
         fields: &[field!(root_cuts)],
         apply: |p, v| {
             p.opts.root_cuts = v == "on";
@@ -626,6 +732,7 @@ pub static FLAGS: &[Flag] = &[
         help: "The most rounds of the root cut loop.",
         default: Some(|o| o.root_cut_stops.max_rounds.to_string()),
         setting: None,
+        key: Some("mip.cuts.root.rounds"),
         fields: &[field!(root_cut_stops.max_rounds)],
         apply: |p, v| {
             p.opts.root_cut_stops.max_rounds = count("--root-cut-rounds", v)?;
@@ -642,6 +749,7 @@ pub static FLAGS: &[Flag] = &[
         help: "The most cuts one round adds.",
         default: Some(|o| o.root_cut_per_round.to_string()),
         setting: None,
+        key: Some("mip.cuts.root.per_round"),
         fields: &[field!(root_cut_per_round)],
         apply: |p, v| {
             let k: usize = count("--root-cut-per-round", v)?;
@@ -662,6 +770,7 @@ pub static FLAGS: &[Flag] = &[
         help: "End the loop when a round improves the bound by less than this relative amount.",
         default: Some(|o| o.root_cut_stops.tailoff.to_string()),
         setting: None,
+        key: Some("mip.cuts.root.tailoff"),
         fields: &[field!(root_cut_stops.tailoff)],
         apply: |p, v| {
             p.opts.root_cut_stops.tailoff = stop_rule("--root-cut-tailoff", v, false)?;
@@ -679,6 +788,7 @@ pub static FLAGS: &[Flag] = &[
                budget.",
         default: Some(|o| o.root_cut_stops.pool_nnz_share.to_string()),
         setting: None,
+        key: Some("mip.cuts.root.pool_share"),
         fields: &[field!(root_cut_stops.pool_nnz_share)],
         apply: |p, v| {
             p.opts.root_cut_stops.pool_nnz_share = stop_rule("--root-cut-pool-share", v, true)?;
@@ -693,6 +803,7 @@ pub static FLAGS: &[Flag] = &[
                nonzero row dual.",
         default: Some(|o| o.root_cut_freeze.as_str().to_owned()),
         setting: None,
+        key: Some("mip.cuts.root.freeze"),
         fields: &[field!(root_cut_freeze)],
         apply: |p, v| {
             p.opts.root_cut_freeze = if v == "dual" {
@@ -713,6 +824,7 @@ pub static FLAGS: &[Flag] = &[
         help: "The loop's time budget, in multiples of the root LP's solve time.",
         default: Some(|o| o.root_cut_stops.effort_lps.to_string()),
         setting: None,
+        key: Some("mip.cuts.root.effort"),
         fields: &[field!(root_cut_stops.effort_lps)],
         apply: |p, v| {
             p.opts.root_cut_stops.effort_lps = stop_rule("--root-cut-effort", v, false)?;
@@ -729,6 +841,7 @@ pub static FLAGS: &[Flag] = &[
         help: "The loop's time budget is at least this many seconds.",
         default: Some(|o| o.root_cut_stops.effort_floor_secs.to_string()),
         setting: None,
+        key: Some("mip.cuts.root.floor"),
         fields: &[field!(root_cut_stops.effort_floor_secs)],
         apply: |p, v| {
             p.opts.root_cut_stops.effort_floor_secs = stop_rule("--root-cut-floor", v, false)?;
@@ -745,6 +858,7 @@ pub static FLAGS: &[Flag] = &[
         help: "The loop's time budget is at most this share of the time limit.",
         default: Some(|o| o.root_cut_stops.time_share.to_string()),
         setting: None,
+        key: Some("mip.cuts.root.time_share"),
         fields: &[field!(root_cut_stops.time_share)],
         apply: |p, v| {
             p.opts.root_cut_stops.time_share = stop_rule("--root-cut-time-share", v, false)?;
@@ -761,6 +875,7 @@ pub static FLAGS: &[Flag] = &[
             key: "mip.cuts.separators.use",
             item: Some("aggregation"),
         }),
+        key: None,
         fields: &[field!(cut_aggregation)],
         apply: |p, v| {
             p.opts.cut_aggregation = v == "on";
@@ -780,6 +895,7 @@ pub static FLAGS: &[Flag] = &[
             .to_owned()
         }),
         setting: None,
+        key: Some("mip.cuts.aggregation.rules"),
         fields: &[field!(cut_aggregation_rules)],
         apply: |p, v| {
             p.opts.cut_aggregation_rules = if v == "signed" {
@@ -800,6 +916,7 @@ pub static FLAGS: &[Flag] = &[
             key: "mip.cuts.separators.use",
             item: Some("clique"),
         }),
+        key: None,
         fields: &[field!(clique_cuts)],
         apply: |p, v| {
             p.opts.clique_cuts = v == "on";
@@ -816,6 +933,7 @@ pub static FLAGS: &[Flag] = &[
             key: "mip.cuts.separators.use",
             item: Some("zero-half"),
         }),
+        key: None,
         fields: &[field!(zero_half_cuts)],
         apply: |p, v| {
             p.opts.zero_half_cuts = v == "on";
@@ -833,6 +951,7 @@ pub static FLAGS: &[Flag] = &[
                `(0.5, 1)`.",
         default: Some(|o| o.cmir_f0_max.to_string()),
         setting: None,
+        key: Some("mip.cuts.cmir.f0_max"),
         fields: &[field!(cmir_f0_max)],
         apply: |p, v| {
             let f: f64 = count("--cmir-f0-max", v)?;
@@ -851,6 +970,7 @@ pub static FLAGS: &[Flag] = &[
                right after its parent reuses the parent's factorization.",
         default: Some(|o| on_off(o.node_handle)),
         setting: None,
+        key: Some("mip.search.node_handle"),
         fields: &[field!(node_handle)],
         apply: |p, v| {
             p.opts.node_handle = v == "on";
@@ -864,6 +984,7 @@ pub static FLAGS: &[Flag] = &[
         help: "Domain propagation before the root LP and at every node.",
         default: Some(|o| on_off(o.propagation)),
         setting: None,
+        key: Some("mip.presolve.propagation"),
         fields: &[field!(propagation)],
         apply: |p, v| {
             p.opts.propagation = v == "on";
@@ -878,6 +999,7 @@ pub static FLAGS: &[Flag] = &[
                and at nodes.",
         default: Some(|o| on_off(o.reduced_cost_fixing)),
         setting: None,
+        key: Some("mip.search.reduced_cost_fixing"),
         fields: &[field!(reduced_cost_fixing)],
         apply: |p, v| {
             p.opts.reduced_cost_fixing = v == "on";
@@ -892,6 +1014,7 @@ pub static FLAGS: &[Flag] = &[
                enough integer columns.",
         default: Some(|o| on_off(o.restart)),
         setting: None,
+        key: Some("mip.search.restart.enabled"),
         fields: &[field!(restart)],
         apply: |p, v| {
             p.opts.restart = v == "on";
@@ -908,6 +1031,7 @@ pub static FLAGS: &[Flag] = &[
         help: "The share of free integer columns the fixings must fix for a restart, in `(0, 1]`.",
         default: Some(|o| o.restart_share.to_string()),
         setting: None,
+        key: Some("mip.search.restart.share"),
         fields: &[field!(restart_share)],
         apply: |p, v| {
             let f: f64 = count("--restart-share", v)?;
@@ -926,6 +1050,7 @@ pub static FLAGS: &[Flag] = &[
                tree.",
         default: Some(|o| on_off(o.heur_queue)),
         setting: None,
+        key: Some("mip.heuristic_queue.enabled"),
         fields: &[field!(heur_queue)],
         apply: |p, v| {
             p.opts.heur_queue = v == "on";
@@ -946,6 +1071,7 @@ pub static FLAGS: &[Flag] = &[
             .to_owned()
         }),
         setting: None,
+        key: Some("mip.heuristic_queue.time"),
         fields: &[field!(heur_time)],
         apply: |p, v| {
             p.opts.heur_time = if v == "idle" {
@@ -969,6 +1095,7 @@ pub static FLAGS: &[Flag] = &[
             key: "mip.branching.use",
             item: None,
         }),
+        key: None,
         fields: &[],
         apply: |p, v| {
             p.flags.rule = Some(v.to_owned());
@@ -986,6 +1113,7 @@ pub static FLAGS: &[Flag] = &[
             key: "mip.branching.<rule>.table",
             item: None,
         }),
+        key: None,
         fields: &[],
         apply: |p, v| {
             p.flags.table = Some(if v == "racer" { "racer" } else { "fleet" });
@@ -1006,6 +1134,7 @@ pub static FLAGS: &[Flag] = &[
             key: "mip.branching.reliability.sb_budget",
             item: None,
         }),
+        key: None,
         fields: &[],
         apply: |p, v| {
             let q: f64 = count("--sb-budget", v)?;
@@ -1027,6 +1156,7 @@ pub static FLAGS: &[Flag] = &[
             key: "mip.branching.reliability.chain",
             item: None,
         }),
+        key: None,
         fields: &[],
         apply: |p, v| {
             p.flags.sb_chain = Some(v == "on");
@@ -1040,6 +1170,7 @@ pub static FLAGS: &[Flag] = &[
         help: "At the root, solve strong branching's LPs on racers that are waiting for work.",
         default: Some(|o| on_off(o.sb_parallel_root)),
         setting: None,
+        key: Some("mip.strong_branching.parallel_root"),
         fields: &[field!(sb_parallel_root)],
         apply: |p, v| {
             p.opts.sb_parallel_root = v == "on";
@@ -1054,14 +1185,19 @@ pub static FLAGS: &[Flag] = &[
         },
         group: Group::Search,
         help: "For node re-solves of models with fewer than `M` rows, recompute dual \
-               steepest-edge weights row by row.",
+               steepest-edge weights row by row. `off` never does.",
         default: Some(|o| {
             o.lp.dse_reopt_per_row_below
                 .map_or_else(|| "off".to_owned(), |m| m.to_string())
         }),
         setting: None,
+        key: Some("mip.search.node_lp.dse_reopt_per_row_below"),
         fields: &[field!(lp.dse_reopt_per_row_below)],
         apply: |p, v| {
+            if v == "off" {
+                p.opts.lp.dse_reopt_per_row_below = None;
+                return Ok(());
+            }
             let m: usize = count("--dse-reopt-per-row-below", v)?;
             if m == 0 {
                 return Err("--dse-reopt-per-row-below must be positive".into());
@@ -1087,6 +1223,7 @@ pub static FLAGS: &[Flag] = &[
             }
         }),
         setting: None,
+        key: Some("mip.racers"),
         fields: &[Field {
             path: "racers",
             value: |o| {
@@ -1119,6 +1256,7 @@ pub static FLAGS: &[Flag] = &[
         help: "Print `stats.*` lines after the result.",
         default: Some(|_| on_off(Parsed::default().stats)),
         setting: None,
+        key: None,
         fields: &[],
         apply: |p, _| {
             p.stats = true;
@@ -1132,6 +1270,7 @@ pub static FLAGS: &[Flag] = &[
         help: "Print the best point as `sol.<name>=<value>` lines.",
         default: Some(|_| on_off(Parsed::default().solution)),
         setting: None,
+        key: None,
         fields: &[],
         apply: |p, _| {
             p.solution = true;
@@ -1146,6 +1285,7 @@ pub static FLAGS: &[Flag] = &[
                `default` is the default.",
         default: Some(|o| on_off(o.presolve)),
         setting: None,
+        key: Some("mip.presolve.enabled"),
         fields: &[field!(presolve)],
         apply: |p, v| {
             p.opts.presolve = match v {
@@ -1162,6 +1302,7 @@ pub static FLAGS: &[Flag] = &[
         help: "Also run presolve's pairwise dominated-column rule.",
         default: Some(|o| on_off(o.presolve_dominated_pairs)),
         setting: None,
+        key: Some("mip.presolve.dominated_pairs"),
         fields: &[field!(presolve_dominated_pairs)],
         apply: |p, v| {
             p.opts.presolve_dominated_pairs = v == "on";
@@ -1175,6 +1316,7 @@ pub static FLAGS: &[Flag] = &[
         help: "Check integer equations for a contradiction modulo 2 before the search.",
         default: Some(|o| on_off(o.parity)),
         setting: None,
+        key: Some("mip.presolve.parity"),
         fields: &[field!(parity)],
         apply: |p, v| {
             p.opts.parity = v == "on";
@@ -1196,6 +1338,7 @@ pub static FLAGS: &[Flag] = &[
             .to_owned()
         }),
         setting: None,
+        key: Some("mip.probing.mode"),
         fields: &[field!(probing), field!(probing_race)],
         apply: |p, v| {
             (p.opts.probing, p.opts.probing_race) = match v {
@@ -1216,6 +1359,7 @@ pub static FLAGS: &[Flag] = &[
         help: "Probing's work budget, in passes over the model's nonzeros.",
         default: Some(|o| o.probing_budget.total_passes.to_string()),
         setting: None,
+        key: Some("mip.probing.passes"),
         fields: &[field!(probing_budget.total_passes)],
         apply: |p, v| {
             p.opts.probing_budget.total_passes = passes("--probing-passes", v)?;
@@ -1232,6 +1376,7 @@ pub static FLAGS: &[Flag] = &[
         help: "The budget of one side of one probe, in passes over the model's nonzeros.",
         default: Some(|o| o.probing_budget.side_passes.to_string()),
         setting: None,
+        key: Some("mip.probing.side_passes"),
         fields: &[field!(probing_budget.side_passes)],
         apply: |p, v| {
             p.opts.probing_budget.side_passes = passes("--probing-side-passes", v)?;
@@ -1249,6 +1394,7 @@ pub static FLAGS: &[Flag] = &[
                reason.",
         default: Some(|o| o.probing_budget.stall.unwrap_or(0).to_string()),
         setting: None,
+        key: Some("mip.probing.stall"),
         fields: &[field!(probing_budget.stall)],
         apply: |p, v| {
             let k: usize = count("--probing-stall", v)?;
@@ -1264,6 +1410,7 @@ pub static FLAGS: &[Flag] = &[
                a row; probes that leave no better point prove the incumbent optimal.",
         default: Some(|o| on_off(o.cutoff_probing)),
         setting: None,
+        key: Some("mip.probing.cutoff"),
         fields: &[field!(cutoff_probing)],
         apply: |p, v| {
             p.opts.cutoff_probing = v == "on";
@@ -1284,6 +1431,7 @@ pub static FLAGS: &[Flag] = &[
             .to_owned()
         }),
         setting: None,
+        key: Some("mip.probing.order"),
         fields: &[field!(probing_budget.fewest_rows_first)],
         apply: |p, v| {
             p.opts.probing_budget.fewest_rows_first = v == "fewest-rows";
@@ -1298,6 +1446,7 @@ pub static FLAGS: &[Flag] = &[
                result that restarts the search decides it.",
         default: Some(|o| on_off(o.probing_both_orders)),
         setting: None,
+        key: Some("mip.probing.both_orders"),
         fields: &[field!(probing_both_orders)],
         apply: |p, v| {
             p.opts.probing_both_orders = v == "on";
@@ -1311,6 +1460,7 @@ pub static FLAGS: &[Flag] = &[
         help: "Stop the root LP once probing that races it has a result that restarts the search.",
         default: Some(|o| on_off(o.root_lp_yields)),
         setting: None,
+        key: Some("mip.probing.root_lp_yields"),
         fields: &[field!(root_lp_yields)],
         apply: |p, v| {
             p.opts.root_lp_yields = v == "on";
@@ -1325,6 +1475,7 @@ pub static FLAGS: &[Flag] = &[
                optimal value does not change; which optimal point is returned can.",
         default: Some(|o| on_off(o.symmetry)),
         setting: None,
+        key: Some("mip.presolve.symmetry"),
         fields: &[field!(symmetry)],
         apply: |p, v| {
             p.opts.symmetry = v == "on";
@@ -1348,6 +1499,7 @@ pub static FLAGS: &[Flag] = &[
             .to_owned()
         }),
         setting: None,
+        key: None,
         fields: &[],
         apply: |p, v| {
             p.output = match v {
@@ -1366,11 +1518,16 @@ pub static FLAGS: &[Flag] = &[
             needs: "a value (KEY=VALUE)",
         },
         group: Group::Settings,
-        help: "Set one setting. Repeatable; applied after `--config`.",
+        help: "Set one setting; `-s` for short. Repeatable. It applies where it stands among the \
+               options, so a later option or setting overrides it.",
         default: None,
         setting: None,
+        key: None,
         fields: &[],
-        apply: |p, v| p.tree.set_text(v),
+        apply: |p, v| {
+            p.tree.set_text(v)?;
+            p.apply_settings()
+        },
     },
     Flag {
         name: "--config",
@@ -1379,15 +1536,18 @@ pub static FLAGS: &[Flag] = &[
             needs: "a file",
         },
         group: Group::Settings,
-        help: "Read settings from a TOML file.",
+        help: "Read settings from a TOML file; `-c` for short. Its `[lp]` table is left to \
+               `einheit lp`, so one file can hold both engines' settings.",
         default: None,
         setting: None,
+        key: None,
         fields: &[],
         apply: |p, v| {
             let text = std::fs::read_to_string(v)
                 .map_err(|e| format!("--config {v}: cannot read it: {e}"))?;
             p.tree
                 .read_toml(&text)
+                .and_then(|()| p.apply_settings())
                 .map_err(|e| format!("--config {v}: {e}"))
         },
     },
@@ -1401,6 +1561,7 @@ pub static FLAGS: &[Flag] = &[
         help: "Load a plugin library, or every library in a directory. Repeatable.",
         default: None,
         setting: None,
+        key: None,
         fields: &[],
         apply: |p, v| {
             p.tree.plugin_paths.push(v.to_owned());
@@ -1492,6 +1653,179 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The options that are about the run rather than the search: the input, the limits, what
+    /// is printed, and the settings inputs themselves. They hold no `mip.*` setting, as `einheit
+    /// lp`'s run-level options hold no `lp.*` one.
+    const RUN_LEVEL: [&str; 11] = [
+        "--mps-format",
+        "--time-limit",
+        "--node-limit",
+        "--memory-limit",
+        "--mip-gap",
+        "--stats",
+        "--solution",
+        "--output",
+        "--set",
+        "--config",
+        "--plugin",
+    ];
+
+    #[test]
+    fn every_search_option_is_a_setting() {
+        for f in FLAGS {
+            let run_level = RUN_LEVEL.contains(&f.name);
+            assert_eq!(
+                f.setting.is_some() || f.key.is_some(),
+                !run_level,
+                "{}: a search option needs a `mip.*` setting, a run-level one has none",
+                f.name
+            );
+            assert!(
+                !(f.setting.is_some() && f.key.is_some()),
+                "{} has a slot and a key",
+                f.name
+            );
+            if let Some(key) = f.key {
+                assert_ne!(
+                    f.value,
+                    Value::None,
+                    "{}: a switch cannot be set to off",
+                    f.name
+                );
+                assert!(key.starts_with("mip."), "{key}");
+                for slot in [
+                    "mip.branching.",
+                    "mip.heuristics.",
+                    "mip.cuts.separators.",
+                    "mip.lazy.",
+                ] {
+                    assert!(!key.starts_with(slot), "{key} sits under the slot {slot}");
+                }
+                assert_eq!(
+                    by_key(key).map(|g| g.name),
+                    Some(f.name),
+                    "{key} is named twice"
+                );
+                assert!(
+                    FLAGS
+                        .iter()
+                        .filter_map(|g| g.key)
+                        .all(|k| !k.starts_with(&format!("{key}."))),
+                    "{key} is also a table"
+                );
+            }
+        }
+    }
+
+    /// A setting and its option are one setter: each key given its option's default leaves the
+    /// options at their defaults, and given `true`/`false` it does what `on`/`off` does.
+    #[test]
+    fn a_setting_and_its_option_set_the_same_fields() {
+        let defaults = Options::default();
+        for (key, literal, _) in crate::settings::value_keys() {
+            let f = by_key(key).unwrap();
+            let mut parsed = Parsed::default();
+            f.set(literal.trim_matches('"'), &mut parsed)
+                .unwrap_or_else(|e| panic!("{key} = {literal}: {e}"));
+            for field in f.fields {
+                assert_eq!(
+                    (field.value)(&parsed.opts),
+                    (field.value)(&defaults),
+                    "{key} = {literal} moved `{}`",
+                    field.path
+                );
+            }
+            let (Value::Choice(words) | Value::Optional(words)) = f.value else {
+                continue;
+            };
+            if !words.contains(&"on") {
+                continue;
+            }
+            for (bool_text, word) in [("true", "on"), ("false", "off")] {
+                let (mut by_set, mut by_flag) = (Parsed::default(), Parsed::default());
+                f.set(bool_text, &mut by_set).unwrap();
+                f.parse_glued(word, &mut by_flag).unwrap();
+                for field in f.fields {
+                    assert_eq!(
+                        (field.value)(&by_set.opts),
+                        (field.value)(&by_flag.opts),
+                        "{key} = {bool_text} and {} {word} differ on `{}`",
+                        f.name,
+                        field.path
+                    );
+                }
+            }
+        }
+        let mut parsed = Parsed::default();
+        let err = by_key("mip.probing.mode")
+            .unwrap()
+            .set("maybe", &mut parsed)
+            .unwrap_err();
+        assert!(
+            err.contains("`mip.probing.mode`") && err.contains("race"),
+            "{err}"
+        );
+        let err = by_key("mip.racers")
+            .unwrap()
+            .set("0", &mut parsed)
+            .unwrap_err();
+        assert!(err.contains("`mip.racers`"), "{err}");
+    }
+
+    #[test]
+    fn short_and_glued_options_name_their_option() {
+        fn name(a: &str) -> Option<(&'static str, Option<&str>)> {
+            split(a).map(|(f, v)| (f.name, v))
+        }
+        assert_eq!(name("-c"), Some(("--config", None)));
+        assert_eq!(name("-s"), Some(("--set", None)));
+        assert_eq!(
+            name("-smip.racers=2"),
+            Some(("--set", Some("mip.racers=2")))
+        );
+        assert_eq!(
+            name("--set=mip.racers=2"),
+            Some(("--set", Some("mip.racers=2")))
+        );
+        assert_eq!(name("--racers=2"), Some(("--racers", Some("2"))));
+        assert_eq!(name("--racers"), Some(("--racers", None)));
+        assert_eq!(name("--nope"), None);
+        assert_eq!(name("-x"), None);
+        assert_eq!(name("model.mps"), None);
+        let mut parsed = Parsed::default();
+        let err = flag("--stats")
+            .unwrap()
+            .parse_glued("x", &mut parsed)
+            .unwrap_err();
+        assert!(err.contains("takes no value"), "{err}");
+        let err = flag("--root-cuts")
+            .unwrap()
+            .parse_glued("x", &mut parsed)
+            .unwrap_err();
+        assert!(err.contains("on|off"), "{err}");
+    }
+
+    /// A `--set` and a `--config` apply where they stand: a later option overrides them, and they
+    /// override an earlier one.
+    #[test]
+    fn options_and_settings_apply_left_to_right() {
+        let racers = |argv: &[&str]| {
+            let args: Vec<String> = argv.iter().map(|a| (*a).to_owned()).collect();
+            let mut parsed = Parsed::default();
+            let mut it = args.iter().peekable();
+            while let Some(a) = it.next() {
+                match split(a).unwrap() {
+                    (f, None) => f.parse(&mut it, &mut parsed).unwrap(),
+                    (f, Some(v)) => f.parse_glued(v, &mut parsed).unwrap(),
+                }
+            }
+            parsed.opts.racers
+        };
+        assert_eq!(racers(&["--racers", "3", "-s", "mip.racers=2"]), 2);
+        assert_eq!(racers(&["-smip.racers=2", "--racers", "3"]), 3);
+        assert_eq!(racers(&["--set=mip.racers=5"]), 5);
     }
 
     #[test]

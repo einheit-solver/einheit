@@ -152,8 +152,8 @@ fn help_command() -> clap::Command {
             if let Some(default) = flag.default {
                 help.push_str(&format!(" [default: {}]", default(&defaults)));
             }
-            if let Some(setting) = flag.setting {
-                help.push_str(&format!(" [setting: {}]", setting.key));
+            if let Some(key) = flag.setting.map(|s| s.key).or(flag.key) {
+                help.push_str(&format!(" [setting: {key}]"));
             }
             let arg = Arg::new(flag.name)
                 .long(flag.name.trim_start_matches("--"))
@@ -174,17 +174,21 @@ fn help_command() -> clap::Command {
 
 /// The `einheit mip -h` footer.
 const MIP_SHORT_FOOTER: &str = "\
-The search's components are selected in the `mip.*` settings: put them in a TOML file for \
---config, or change one with --set. `einheit config` prints them with their defaults.";
+Every search option is also a `mip.*` setting: put settings in a TOML file for -c/--config, or \
+change one with -s/--set. `einheit config` prints them with their defaults.";
 
 /// The `einheit mip --help` footer.
 const MIP_LONG_FOOTER: &str = "\
-Solver settings: the search's components (the branching rule, the heuristics, the cut separators, \
-lazy constraints, observers and controllers) are selected in the `mip.*` settings, in a TOML file \
-read by --config or one at a time with --set mip.key=value. `einheit config` prints them with \
-their defaults. When an option and the setting it names are both given, the setting decides.
+Solver settings: every search option is also a `mip.*` setting, named beside it, and the \
+search's components (the branching rule, the heuristics, the cut separators, lazy constraints, \
+observers and controllers) are selected in the `mip.*` slots. Settings go in a TOML file read by \
+-c/--config, or one at a time with -s/--set mip.key=value; `einheit config` prints them with \
+their defaults. Options and settings apply left to right, so a later one wins; a slot that is set \
+decides over the options that switch its components. A settings file may also hold `lp.*` \
+settings, which `einheit lp` reads and a MIP solve leaves alone.
 
-An option that takes on|off needs the value; --root-cuts alone means on.";
+An option that takes on|off needs the value; --root-cuts alone means on. Its setting takes true \
+or false as well.";
 
 /// The `mip.*` settings `einheit config` prints after the LP tree, with the names `registry`
 /// offers for each slot.
@@ -205,8 +209,10 @@ pub(super) fn reference_markdown() -> String {
     let mut out = String::from(
         "\n## MIP command-line options\n\n`einheit mip` takes these options, and so does `einheit` \
          on a model with integer columns. They are part of the MILP preview. `einheit mip --help` \
-         lists them under these headings. **Setting** is the `mip.*` setting that selects the same \
-         component; when the setting is given, it decides and the option has no effect.\n",
+         lists them under these headings. **Setting** is the `mip.*` setting a settings file or \
+         `--set` gives the same value under: an option and its setting apply left to right, so \
+         the later one wins. Where the setting is a slot (`….use`) that selects the option's \
+         component, the setting decides and the option has no effect.\n",
     );
     for group in Group::ALL {
         let _ = write!(
@@ -222,13 +228,14 @@ pub(super) fn reference_markdown() -> String {
             let default = flag
                 .default
                 .map_or_else(|| "—".to_owned(), |d| format!("`{}`", d(&defaults)));
-            let setting = flag.setting.map_or_else(
-                || "—".to_owned(),
-                |s| match s.item {
+            let setting = match (flag.setting, flag.key) {
+                (Some(s), _) => match s.item {
                     Some(item) => format!("`{}` (`{item}`)", s.key),
                     None => format!("`{}`", s.key),
                 },
-            );
+                (None, Some(key)) => format!("`{key}`"),
+                (None, None) => "—".to_owned(),
+            };
             let _ = writeln!(
                 out,
                 "| `{}` | {default} | {} | {setting} |",
