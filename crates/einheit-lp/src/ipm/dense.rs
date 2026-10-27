@@ -13,8 +13,6 @@
 // been checked to support it.
 #![allow(unsafe_code)]
 
-use std::sync::OnceLock;
-
 use crate::unchecked::IndexUnchecked;
 
 /// Rows of the tile accumulated in registers.
@@ -24,19 +22,13 @@ const NR: usize = 4;
 /// Rows of `A` taken per cache panel.
 const MC: usize = 256;
 
-/// Whether the processor runs the AVX2/FMA instance.
+/// Whether the processor runs the AVX2/FMA instance. Only x86-64 has one; every other target
+/// runs the baseline instance unconditionally.
+#[cfg(target_arch = "x86_64")]
 fn has_fma() -> bool {
-    static FMA: OnceLock<bool> = OnceLock::new();
+    static FMA: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *FMA.get_or_init(|| {
-        #[cfg(target_arch = "x86_64")]
-        {
-            std::arch::is_x86_feature_detected!("avx2")
-                && std::arch::is_x86_feature_detected!("fma")
-        }
-        #[cfg(not(target_arch = "x86_64"))]
-        {
-            false
-        }
+        std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("fma")
     })
 }
 
