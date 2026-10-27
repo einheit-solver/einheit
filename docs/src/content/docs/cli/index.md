@@ -22,6 +22,20 @@ The MILP solver is a preview. Its subcommand is described in [`einheit mip`](/cl
 `einheit` and on `einheit lp`, and `einheit help lp` prints the subcommand's full help. Solver
 settings (presolve, pricing, factorization, …) are not options: they are set with `--config` or
 `--set`, and `einheit config` lists every one of them (see [Solver settings](/cli/config/)).
+`einheit mip`, `einheit form`, `einheit form solve` and `einheit form flatten` take `-h` and
+`--help` too.
+
+On a terminal the help is in colour, and so are usage errors. `--color` sets when colour is used,
+in every subcommand:
+
+- `auto` (the default) uses colour on a terminal. Colour is off when `NO_COLOR` is set to a
+  non-empty value, when `CLICOLOR=0`, or when `TERM=dumb`, and `CLICOLOR_FORCE` turns it on even
+  when the output is not a terminal.
+- `always` uses colour even in a pipe or a file.
+- `never` turns it off.
+
+Without `--color`, the `EINHEIT_COLOR` environment variable takes the same values. The option
+overrides the variable, and the variable overrides `NO_COLOR`.
 
 ```console
 $ einheit -h
@@ -55,12 +69,16 @@ Input:
                                       `fixed` (column positions), or `auto` [default: auto]
 
 Output:
-      --solution              Print the optimal primal point on stdout, one `sol.NAME=value` line
-                              per column [default: off]
-      --solution-file <PATH>  Write the solution to PATH: `.sol` text (`name value` per column), or
-                              JSON with row activities when PATH ends in `.json` [default: none]
-      --stats                 Append solver counters to stdout as a `stats.*=value` block [default:
-                              off]
+      --solution                   Print the optimal primal point on stdout, one `sol.NAME=value`
+                                   line per column [default: off]
+      --solution-file <PATH>       Write the solution to PATH: `.sol` text (`name value` per
+                                   column), or JSON with row activities when PATH ends in `.json`
+                                   [default: none]
+      --stats                      Append solver counters to stdout as a `stats.*=value` block
+                                   [default: off]
+      --color <auto|always|never>  When to use colour in help, errors and the terminal display;
+                                   `auto` colours a terminal unless NO_COLOR is set. Without it,
+                                   EINHEIT_COLOR decides [default: auto]
 
 Limits:
       --max-iters <N>      Stop after N simplex iterations and report `Iteration limit` [default:
@@ -138,6 +156,7 @@ parse errors are tagged with the line number of the offending record.
 | Option | What it does |
 | --- | --- |
 | `-h`, `--help`, `help` | Print help and exit `0`. |
+| `--color <auto\|always\|never>` | When to use colour in help, usage errors and the terminal display; see [Help](#help). Accepted by every subcommand. |
 | `-V` | Print `einheit <version>` and exit `0`. |
 | `--version` | The same first line, then `build: <git describe>` and `commit: <hash>` naming the source the binary was compiled from (`unknown` outside a git checkout), and exit `0`. The version is written once per release, so these two lines are what tell two builds of one release cycle apart. |
 

@@ -47,6 +47,7 @@ use std::process::ExitCode;
 use einheit_model::Lp;
 use einheit_model::{lp_format, mps};
 
+mod color;
 mod config;
 mod display;
 mod flags;
@@ -167,6 +168,16 @@ pub fn run(args: &[String]) -> ExitCode {
 ///
 /// `einheit --version` lists the plugins other than einheit's own.
 pub fn main_with(mut registry: crate::plugin::Registry, args: &[String]) -> ExitCode {
+    // `--color` is every subcommand's, and the MIP and form parsers do not know it: take it off
+    // before anything reads the command line.
+    let (color, args) = match color::take(args) {
+        Ok(taken) => taken,
+        Err(why) => {
+            eprintln!("einheit: error: {why}");
+            return ExitCode::from(2);
+        }
+    };
+    let args = args.as_slice();
     if let Err(why) = plugins::load_env(&mut registry) {
         eprintln!("einheit: {why}");
         return ExitCode::FAILURE;
@@ -190,7 +201,7 @@ pub fn main_with(mut registry: crate::plugin::Registry, args: &[String]) -> Exit
     }
     #[cfg(not(feature = "mip"))]
     let read: Option<Read> = None;
-    let mut cmd = command_with(&registry);
+    let mut cmd = color::paint(command_with(&registry), color);
     let argv = std::iter::once("einheit").chain(args.iter().map(String::as_str));
     let matches = match cmd.try_get_matches_from_mut(argv) {
         Ok(m) => m,
@@ -201,10 +212,11 @@ pub fn main_with(mut registry: crate::plugin::Registry, args: &[String]) -> Exit
             let lp = cmd
                 .find_subcommand_mut("lp")
                 .expect("`lp` is a declared subcommand");
-            let (settings, path) = match resolve(lp, sub) {
+            let (mut settings, path) = match resolve(lp, sub) {
                 Ok(parsed) => parsed,
                 Err(code) => return code,
             };
+            settings.color = color;
             let selection = match select(&mut registry, &settings) {
                 Ok(selection) => selection,
                 Err(code) => return code,
@@ -262,7 +274,7 @@ pub fn main_with(mut registry: crate::plugin::Registry, args: &[String]) -> Exit
                 .get_many::<String>("args")
                 .map(|v| v.cloned().collect())
                 .unwrap_or_default();
-            mip::subcommand(&rest)
+            mip::subcommand(&rest, color)
         }
         // Without the `mip` feature, `mip` is still RECOGNIZED and answered rather than reported
         // as an unknown argument, so an invocation that works on the default build says why it
@@ -283,7 +295,7 @@ pub fn main_with(mut registry: crate::plugin::Registry, args: &[String]) -> Exit
                 .get_many::<String>("args")
                 .map(|v| v.cloned().collect())
                 .unwrap_or_default();
-            form::subcommand(&rest)
+            form::subcommand(&rest, color)
         }
         #[cfg(not(feature = "form"))]
         Some(("form", _)) => {
@@ -295,10 +307,11 @@ pub fn main_with(mut registry: crate::plugin::Registry, args: &[String]) -> Exit
         }
         // No subcommand: classify the model after reading it.
         _ => {
-            let (settings, path) = match resolve(&mut cmd, &matches) {
+            let (mut settings, path) = match resolve(&mut cmd, &matches) {
                 Ok(parsed) => parsed,
                 Err(code) => return code,
             };
+            settings.color = color;
             let selection = match select(&mut registry, &settings) {
                 Ok(selection) => selection,
                 Err(code) => return code,

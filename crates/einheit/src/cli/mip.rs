@@ -12,6 +12,7 @@ use einheit_mip::cli::{Entry, Preloaded};
 use einheit_model::Lp;
 use einheit_model::mps::MpsFormat;
 
+use super::color::{self, ColorChoice};
 use super::flags;
 
 /// The subcommands, which take the first positional's place.
@@ -96,10 +97,15 @@ pub(super) fn run(args: &[String], preloaded: Option<(&str, Lp)>) -> ExitCode {
 }
 
 /// `einheit mip <args>`: the help for no arguments, `-h` or `--help`, else the solve.
-pub(super) fn subcommand(args: &[String]) -> ExitCode {
-    let mut help = help_command();
+pub(super) fn subcommand(args: &[String], color: ColorChoice) -> ExitCode {
+    let mut help = color::paint(help_command(), color);
     if args.is_empty() {
-        eprintln!("{}", help.render_help());
+        let text = help.render_help();
+        if color.on(&std::io::stderr()) {
+            eprintln!("{}", text.ansi());
+        } else {
+            eprintln!("{text}");
+        }
         return ExitCode::FAILURE;
     }
     if args.iter().any(|a| a == "--help") {
@@ -162,7 +168,8 @@ fn help_command() -> clap::Command {
             cmd = cmd.arg(arg);
         }
     }
-    cmd
+    // `--color` is read by `einheit` before the MIP parser sees the command line.
+    cmd.arg(color::arg().help_heading(Group::InputOutput.title()))
 }
 
 /// The `einheit mip -h` footer.
@@ -373,6 +380,10 @@ mod tests {
                 .unwrap_or_else(|| panic!("{heading:?} missing or out of order:\n{help}"));
             at += found + heading.len();
         }
+        assert!(
+            help.contains("--color <auto|always|never>"),
+            "the --color option:\n{help}"
+        );
         assert!(
             help.contains("[default: auto]"),
             "the --racers default:\n{help}"

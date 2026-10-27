@@ -756,6 +756,7 @@ pub(crate) fn run(
         solution_file,
         solution_format,
         display,
+        color,
         ..
     } = settings;
     let scale = opts.scale;
@@ -771,7 +772,7 @@ pub(crate) fn run(
 
     // setup attribution (feature `iter-profile`): the parse's own wall, printed once —
     // beside the construct/first-factorize timers in einheit-lp. Compiles out of default release.
-    let reporter = Reporter::new(display);
+    let reporter = Reporter::new(display, color);
     let read_start = Instant::now();
     let (lp, read_time) = match preloaded {
         Some(loaded) => loaded,

@@ -34,6 +34,7 @@ use einheit_lp::simplex::{self, PresolveMode};
 use einheit_lp::{BUILD, BUILD_COMMIT, SparseLu, VERSION};
 use einheit_model::mps::MpsFormat;
 
+use super::color::{self, ColorChoice};
 use super::display::DisplayMode;
 use super::lp::PresolveFlags;
 
@@ -130,6 +131,9 @@ pub(crate) struct Settings {
     pub(crate) solution_file: Option<String>,
     pub(crate) solution_format: SolutionFormat,
     pub(crate) display: DisplayMode,
+    /// `--color`, which [`super::color::take`] reads before clap parses; no flag in the table sets
+    /// it.
+    pub(crate) color: ColorChoice,
 
     /// `lp.use`: the LP backend by registry name; `None` is the built-in `simplex`.
     pub(crate) backend: Option<String>,
@@ -210,6 +214,7 @@ impl Default for Settings {
             solution_file: None,
             solution_format: SolutionFormat::Auto,
             display: DisplayMode::Auto,
+            color: ColorChoice::Auto,
             backend: None,
             dual_pricer: None,
             plugin_paths: Vec::new(),
@@ -2621,6 +2626,9 @@ pub(crate) fn command() -> Command {
         .arg(instance_arg())
         .args(settings_args())
         .args(args())
+        // `--color` is global, so every subcommand's help shows it.
+        .arg(color::arg())
+        .styles(color::STYLES)
         .subcommand(lp_command())
         .subcommand(config_command())
         // `einheit mip` takes the MIP search's own options, which its parser reads: clap passes
@@ -2877,6 +2885,18 @@ pub(crate) fn reference_markdown() -> String {
             cell(flag.help)
         );
     }
+    let color = color::arg();
+    let _ = writeln!(
+        out,
+        "| `{}` | `auto` | {} |",
+        cell("--color auto|always|never"),
+        cell(
+            &color
+                .get_help()
+                .map(ToString::to_string)
+                .unwrap_or_default()
+        )
+    );
 
     out.push_str(
         "\n## Solver settings\n\nEach heading is a TOML table in a `--config` file; a setting is \

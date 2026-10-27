@@ -7,8 +7,8 @@
 //!
 //! `--display auto` (the default) picks pretty when stdout is a terminal and plain otherwise, so a
 //! script, a pipe or the harness always gets the plain report. `--display plain` and
-//! `--display pretty` force one. Colour follows the terminal: it is off when stdout is not a
-//! terminal, when `NO_COLOR` is set, or when `TERM=dumb`.
+//! `--display pretty` force one. Colour follows `--color` and the terminal (`cli::color`): under
+//! `auto` it is off when stdout is not a terminal, when `NO_COLOR` is set, or when `TERM=dumb`.
 //!
 //! The machine blocks — `sol.*`, `fp.*`, `stats.*`, `dive.*` — are printed after either form,
 //! unchanged.
@@ -26,6 +26,8 @@ use einheit_lp::VERSION;
 use einheit_lp::simplex::{Callbacks, Progress, ProgressEvent, ProgressPhase};
 use einheit_lp::solution::{Solution, Status};
 use einheit_model::Lp;
+
+use super::color::ColorChoice;
 
 /// `--display`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,27 +81,28 @@ pub(crate) struct Reporter {
 }
 
 impl Reporter {
-    pub(crate) fn new(mode: DisplayMode) -> Self {
+    pub(crate) fn new(mode: DisplayMode, color: ColorChoice) -> Self {
+        let stdout = std::io::stdout();
         Self::for_terminal(
             mode,
-            std::io::stdout().is_terminal(),
+            stdout.is_terminal(),
             std::env::var_os("TERM").is_some_and(|v| v == "dumb"),
-            std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()),
+            color.on(&stdout),
         )
     }
 
-    /// The reporter for `mode` given what stdout is: a terminal or not, `TERM=dumb`, `NO_COLOR`.
-    fn for_terminal(mode: DisplayMode, terminal: bool, dumb: bool, no_color: bool) -> Self {
+    /// The reporter for `mode` given what stdout is: a terminal or not, `TERM=dumb`, and whether
+    /// `--color` and the environment colour it.
+    fn for_terminal(mode: DisplayMode, terminal: bool, dumb: bool, color: bool) -> Self {
         let pretty = match mode {
             DisplayMode::Auto => terminal,
             DisplayMode::Plain => false,
             DisplayMode::Pretty => true,
         };
-        let no_color = dumb || no_color;
         Self {
             pretty,
             paint: Paint {
-                on: pretty && terminal && !no_color,
+                on: pretty && color,
             },
             live: pretty && terminal && !dumb,
         }
@@ -448,6 +451,26 @@ mod tests {
         assert!(!hook(DisplayMode::Auto, false, false), "a pipe");
         assert!(!hook(DisplayMode::Plain, true, false), "the plain report");
         assert!(!hook(DisplayMode::Auto, true, true), "TERM=dumb");
+    }
+
+    /// `--color` decides the paint once the form is pretty, whatever stdout is; the plain report
+    /// is never painted.
+    #[test]
+    fn colour_follows_the_choice_not_the_terminal() {
+        let on = |mode, terminal, color| {
+            Reporter::for_terminal(mode, terminal, false, color)
+                .paint
+                .on
+        };
+        assert!(
+            on(DisplayMode::Pretty, false, true),
+            "--color always into a pipe"
+        );
+        assert!(
+            !on(DisplayMode::Pretty, true, false),
+            "--color never on a terminal"
+        );
+        assert!(!on(DisplayMode::Plain, true, true), "the plain report");
     }
 
     #[test]

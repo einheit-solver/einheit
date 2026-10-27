@@ -74,6 +74,9 @@ clap = { version = "4.6", optional = true, default-features = false, features = 
   "string",
   "wrap_help",
 ] }
+# Decides whether a stream takes colour under `--color auto`: the crate clap's own help colouring
+# uses (already in the tree through clap's `color` feature), so the help and the display agree.
+anstream = { version = "1.0", optional = true }
 # Reads `--config` files. `parse` + `serde` are what `str::parse::<toml::Table>` needs; the
 # settings are applied from the table by key, so no type derives a deserializer.
 toml = { version = "1.1", optional = true, default-features = false, features = [
@@ -94,7 +97,7 @@ einheit-plugin-sdk.workspace = true
 # `cli` and `mip` are the features this crate defines for itself.
 [features]
 default = ["cli", "mip", "form"]
-cli = ["dep:clap", "dep:toml"]
+cli = ["dep:clap", "dep:toml", "dep:anstream"]
 # The MILP engine (a preview): `einheit::mip`, and branch and bound in the CLI. Without it the CLI
 # refuses an integer model and says this build has no `mip` feature.
 mip = ["dep:einheit-mip"]
