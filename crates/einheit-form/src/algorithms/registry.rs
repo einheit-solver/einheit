@@ -277,23 +277,91 @@ pub fn split_spec(spec: &str) -> (&str, Option<&str>) {
     }
 }
 
-fn parse_version(text: &str) -> Result<(u64, u64, u64), String> {
-    let parts: Vec<&str> = text.split('.').collect();
+/// A version for requirement matching: the numeric core and the pre-release identifiers of a
+/// version like `1.2.3-rc.1`, empty for a release. Ordered by semver precedence, so a pre-release
+/// sorts below its release (`0.6.0-rc.2 < 0.6.0`) and numeric identifiers compare as numbers.
+#[derive(Debug, PartialEq, Eq)]
+struct Version {
+    core: (u64, u64, u64),
+    pre: Vec<Ident>,
+}
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Ident {
+    // Declared first: semver orders a numeric identifier below an alphanumeric one.
+    Number(u64),
+    Text(String),
+}
+
+impl Version {
+    fn release(core: (u64, u64, u64)) -> Self {
+        Self {
+            core,
+            pre: Vec::new(),
+        }
+    }
+}
+
+impl Ord for Version {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.core
+            .cmp(&other.core)
+            .then_with(|| match (self.pre.is_empty(), other.pre.is_empty()) {
+                (true, true) => std::cmp::Ordering::Equal,
+                (true, false) => std::cmp::Ordering::Greater,
+                (false, true) => std::cmp::Ordering::Less,
+                (false, false) => self.pre.cmp(&other.pre),
+            })
+    }
+}
+
+impl PartialOrd for Version {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+fn parse_version(text: &str) -> Result<Version, String> {
+    let bad = || format!("{text:?} is not a version like 1.2.3 or 1.2.3-rc.1");
+    let (core, pre) = match text.split_once('-') {
+        Some((core, pre)) => (core, Some(pre)),
+        None => (text, None),
+    };
+    let parts: Vec<&str> = core.split('.').collect();
     if parts.is_empty()
         || parts.len() > 3
         || parts
             .iter()
             .any(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()))
     {
-        return Err(format!("{text:?} is not a version like 1.2.3"));
+        return Err(bad());
     }
     let number = |k: usize| -> Result<u64, String> {
-        parts.get(k).map_or(Ok(0), |p| {
-            p.parse::<u64>()
-                .map_err(|_| format!("{text:?} is not a version like 1.2.3"))
-        })
+        parts
+            .get(k)
+            .map_or(Ok(0), |p| p.parse::<u64>().map_err(|_| bad()))
     };
-    Ok((number(0)?, number(1)?, number(2)?))
+    let core = (number(0)?, number(1)?, number(2)?);
+    let Some(pre) = pre else {
+        return Ok(Version::release(core));
+    };
+    // A pre-release names a full `X.Y.Z`; `1.2-rc.1` has no release it is a candidate for.
+    if parts.len() != 3 {
+        return Err(bad());
+    }
+    let pre = pre
+        .split('.')
+        .map(|id| {
+            if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+                Err(bad())
+            } else if id.bytes().all(|b| b.is_ascii_digit()) {
+                id.parse::<u64>().map(Ident::Number).map_err(|_| bad())
+            } else {
+                Ok(Ident::Text(id.to_owned()))
+            }
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Version { core, pre })
 }
 
 /// Refuse a version requirement that does not parse: comma-separated clauses like `>=1.2`, `<2`,
@@ -327,14 +395,18 @@ pub fn satisfies(version: &str, requirement: Option<&str>) -> Result<bool, Strin
             .map_err(|_| format!("{clause:?} is not a version clause like >=1.2 or ^1.0"))?;
         let ok = match op {
             "^" => {
-                let upper = if want.0 > 0 {
-                    (want.0 + 1, 0, 0)
+                let (major, minor, _) = want.core;
+                let upper = if major > 0 {
+                    (major + 1, 0, 0)
                 } else {
-                    (0, want.1 + 1, 0)
+                    (0, minor + 1, 0)
                 };
-                want <= have && have < upper
+                want <= have && have < Version::release(upper)
             }
-            "~" => want <= have && have < (want.0, want.1 + 1, 0),
+            "~" => {
+                let (major, minor, _) = want.core;
+                want <= have && have < Version::release((major, minor + 1, 0))
+            }
             ">=" => have >= want,
             "<=" => have <= want,
             ">" => have > want,
@@ -367,6 +439,27 @@ mod tests {
         assert_eq!(satisfies("1.3.0", Some("~1.2")), Ok(false));
         assert_eq!(satisfies("1.0.0", Some("1.0")), Ok(true));
         assert!(check_requirement(">=x").is_err());
+    }
+
+    #[test]
+    fn a_pre_release_version_meets_requirements_by_semver_precedence() {
+        // A candidate build carries a pre-release version, and a reference pinned to it exactly
+        // must resolve: before the parse read the suffix, every pinned reference failed on one.
+        assert_eq!(satisfies("0.6.0-rc.2", Some("==0.6.0-rc.2")), Ok(true));
+        assert_eq!(satisfies("0.6.0-rc.2", Some("==0.6.0-rc.1")), Ok(false));
+        assert_eq!(satisfies("0.6.0-rc.2", Some(">=0.5")), Ok(true));
+        assert_eq!(satisfies("0.6.0-rc.2", Some("<0.6.0")), Ok(true));
+        assert_eq!(satisfies("0.6.0", Some(">0.6.0-rc.2")), Ok(true));
+        assert_eq!(satisfies("0.6.0-rc.10", Some(">0.6.0-rc.2")), Ok(true));
+        assert_eq!(satisfies("0.6.0-rc.2", Some(">0.6.0-alpha.1")), Ok(true));
+        assert!(check_requirement("==1.2-rc.1").is_err());
+        assert!(check_requirement("==1.2.3-").is_err());
+        assert!(
+            satisfies("0.6.0-rc..2", None).is_ok(),
+            "no requirement reads no version"
+        );
+        assert!(satisfies("0.6.0-rc..2", Some("*")).is_ok());
+        assert!(satisfies("0.6.0-rc..2", Some(">=0.5")).is_err());
     }
 
     #[test]
