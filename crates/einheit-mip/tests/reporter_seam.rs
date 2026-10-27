@@ -140,3 +140,44 @@ fn familiar_and_fancy_do_not_change_the_answer() {
         assert_eq!(sol.nodes, plain.nodes);
     }
 }
+
+/// Records the racer count the search reports.
+#[derive(Default)]
+struct Racers(Vec<usize>);
+
+impl Reporter for Racers {
+    const ACTIVE: bool = true;
+
+    fn on_racers(&mut self, racers: usize) {
+        self.0.push(racers);
+    }
+}
+
+#[test]
+fn the_reporter_is_told_the_racers_that_search() {
+    let lp = knapsack();
+    for (opts, searching) in [
+        (
+            mip::Options {
+                racers: 3,
+                ..mip::Options::default()
+            },
+            3,
+        ),
+        // A heuristics worker of its own takes the last racer's thread.
+        (
+            mip::Options {
+                racers: 3,
+                heur_queue: true,
+                heur_time: mip::HeurTime::Thread,
+                ..mip::Options::default()
+            },
+            2,
+        ),
+    ] {
+        let mut told = Racers::default();
+        let sol = mip::solve_reported(&lp, &opts, &mut told);
+        assert_eq!(sol.racers, searching);
+        assert_eq!(told.0, vec![searching]);
+    }
+}

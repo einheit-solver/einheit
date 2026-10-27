@@ -261,8 +261,8 @@
 //! - `--output silent|familiar|fancy`: the human solve log, on **stderr** (stdout stays
 //!   reserved for this machine contract in every mode). `silent` — the default and the bench
 //!   mode — prints nothing and costs nothing (the reporter seam is monomorphized out). `familiar`
-//!   is a HiGHS-flavored progress table; `fancy` is a live ANSI HUD (nps as the frame rate) for
-//!   understanding, not production.
+//!   is a HiGHS-flavored progress table; `fancy` is a live ANSI HUD (the racers, nodes per
+//!   second, the incumbent and the bound) for understanding, not production.
 //! - `--presolve on|off|default`: `on` runs the whole search on the model einheit-lp's presolve
 //!   reduces in its MIP mode, which keeps the integer solutions ([`Options::presolve`]). Every
 //!   incumbent is postsolved and verified on the original model, and `sol.*` stays in original

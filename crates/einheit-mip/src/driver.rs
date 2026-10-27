@@ -1133,6 +1133,9 @@ fn race_shared<Br: Brancher, R: Reporter>(
     } else {
         None
     };
+    if R::ACTIVE {
+        rep.on_racers(racers);
+    }
     let shared = Shared::new_at(orig, post, opts, dir, racers, memory, start);
     let shared = match sides {
         Some(sides) => shared.with_indicators(sides),

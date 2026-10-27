@@ -156,19 +156,23 @@ fn an_lp_setting_on_a_mip_solve_is_refused() {
     );
 }
 
-/// `einheit mip --help` prints the search's usage under the name it was called by.
+/// `einheit mip --help` and `-h` print the search's options under their headings; no arguments
+/// print the help on stderr and fail.
 #[test]
-fn mip_help_prints_the_search_usage() {
-    let (stdout, _) = ok(&einheit(&["mip", "--help"]));
-    assert!(
-        stdout.starts_with("usage: einheit mip <instance"),
-        "{stdout}"
-    );
-    assert!(stdout.contains("--node-limit"), "{stdout}");
+fn mip_help_lists_the_search_options() {
+    for flag in ["--help", "-h"] {
+        let (stdout, _) = ok(&einheit(&["mip", flag]));
+        assert!(
+            stdout.contains("Usage: einheit mip [OPTIONS] <INSTANCE>"),
+            "{stdout}"
+        );
+        assert!(stdout.contains("Parallelism:"), "{stdout}");
+        assert!(stdout.contains("--node-limit <N>"), "{stdout}");
+    }
     let out = einheit(&["mip"]);
     assert!(!out.status.success());
     assert!(
-        text(&out.stderr).contains("usage: einheit mip"),
+        text(&out.stderr).contains("Usage: einheit mip"),
         "{}",
         text(&out.stderr)
     );

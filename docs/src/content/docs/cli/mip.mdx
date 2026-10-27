@@ -21,9 +21,9 @@ Parse an MPS or CPLEX LP file and solve it by branch and bound with the
 $ einheit mip [OPTIONS] <INSTANCE>
 ```
 
-`einheit mip --help` prints the usage line, which names every option. The
-[option reference](/cli/reference/#mip-command-line-options) lists them with their defaults. The
-search's components are selected in the [`mip.*` settings](/cli/config/#mip-settings), set in a
+`einheit mip --help` lists every option with its default, grouped by the part of the search it
+governs. The [option reference](/cli/reference/#mip-command-line-options) lists the same options.
+The search's components are selected in the [`mip.*` settings](/cli/config/#mip-settings), set in a
 TOML file with `--config` or one at a time with `--set`.
 
 ## Choose the solver
@@ -74,11 +74,10 @@ preview_notice = false
 
 ## Command-line options
 
-`einheit mip --help` prints the usage line, which names every option. The
-[option reference](/cli/reference/#mip-command-line-options) lists each option with its default,
-grouped by the part of the search it governs, and links to the page that describes each technique.
-It is generated from the option table the parser reads, so it lists exactly the options the
-binary accepts.
+`einheit mip --help` lists every option with its default, grouped by the part of the search it
+governs. The [option reference](/cli/reference/#mip-command-line-options) lists the same options
+under the same headings and links to the page that describes each technique. Both are generated
+from the option table the parser reads, so they list exactly the options the binary accepts.
 
 An option that takes `on|off` needs the value. `--root-cuts` is the one exception: without a value
 it means `on`.

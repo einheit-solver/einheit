@@ -95,20 +95,89 @@ pub(super) fn run(args: &[String], preloaded: Option<(&str, Lp)>) -> ExitCode {
     einheit_mip::cli::run_with(args, preloaded, Entry::EINHEIT)
 }
 
-/// `einheit mip <args>`: the usage line for no arguments or `--help`, else the solve.
+/// `einheit mip <args>`: the help for no arguments, `-h` or `--help`, else the solve.
 pub(super) fn subcommand(args: &[String]) -> ExitCode {
-    if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
-        let usage = einheit_mip::cli::usage(Entry::EINHEIT.command);
-        return if args.is_empty() {
-            eprintln!("{usage}");
-            ExitCode::FAILURE
-        } else {
-            println!("{usage}");
-            ExitCode::SUCCESS
-        };
+    let mut help = help_command();
+    if args.is_empty() {
+        eprintln!("{}", help.render_help());
+        return ExitCode::FAILURE;
+    }
+    if args.iter().any(|a| a == "--help") {
+        let _ = help.print_long_help();
+        return ExitCode::SUCCESS;
+    }
+    if args.iter().any(|a| a == "-h") {
+        let _ = help.print_help();
+        return ExitCode::SUCCESS;
     }
     run(args, None)
 }
+
+/// `einheit mip`'s help as a clap command, built from einheit-mip's option table: one heading per
+/// [`Group`], each option with its help sentence and default. It only renders the help; the MIP
+/// search's own parser reads the command line.
+fn help_command() -> clap::Command {
+    use clap::{Arg, ArgAction, Command};
+    use einheit_mip::cli::flags::FLAGS;
+
+    let defaults = einheit_mip::Options::default();
+    let mut cmd = Command::new("mip")
+        .bin_name("einheit mip")
+        .about("Solve the model by branch and bound (a preview)")
+        .long_about(
+            "Solve the model by branch and bound (a preview). The answer is printed on stdout as \
+             `status=` and `objective=` lines, followed by the `stats.*` and `sol.*` blocks when \
+             asked for; the solve log chosen by --output goes to stderr.\n\n\
+             MILP is a preview: its interfaces and defaults may change between releases.",
+        )
+        .disable_version_flag(true)
+        .arg(
+            Arg::new("instance")
+                .value_name("INSTANCE")
+                .required(true)
+                .help("The model to solve: an MPS file, or a CPLEX LP file when the name ends in `.lp`"),
+        )
+        .after_help(MIP_SHORT_FOOTER)
+        .after_long_help(MIP_LONG_FOOTER);
+    // clap orders the headings by their first option, so the options go in group order.
+    for group in Group::ALL {
+        for flag in FLAGS.iter().filter(|f| f.group == group) {
+            let mut help = flag.help.to_owned();
+            if let Some(default) = flag.default {
+                help.push_str(&format!(" [default: {}]", default(&defaults)));
+            }
+            if let Some(setting) = flag.setting {
+                help.push_str(&format!(" [setting: {}]", setting.key));
+            }
+            let arg = Arg::new(flag.name)
+                .long(flag.name.trim_start_matches("--"))
+                .help_heading(group.title())
+                .help(help);
+            let arg = match flag.value {
+                Value::None => arg.action(ArgAction::SetTrue),
+                Value::Optional(words) => arg.num_args(0..=1).value_name(words.join("|")),
+                Value::Choice(words) => arg.value_name(words.join("|")),
+                Value::Text { metavar, .. } => arg.value_name(metavar),
+            };
+            cmd = cmd.arg(arg);
+        }
+    }
+    cmd
+}
+
+/// The `einheit mip -h` footer.
+const MIP_SHORT_FOOTER: &str = "\
+The search's components are selected in the `mip.*` settings: put them in a TOML file for \
+--config, or change one with --set. `einheit config` prints them with their defaults.";
+
+/// The `einheit mip --help` footer.
+const MIP_LONG_FOOTER: &str = "\
+Solver settings: the search's components (the branching rule, the heuristics, the cut separators, \
+lazy constraints, observers and controllers) are selected in the `mip.*` settings, in a TOML file \
+read by --config or one at a time with --set mip.key=value. `einheit config` prints them with \
+their defaults. When an option and the setting it names are both given, the setting decides.
+
+An option that takes on|off needs the value; --root-cuts alone means on.";
 
 /// The `mip.*` settings `einheit config` prints after the LP tree, with the names `registry`
 /// offers for each slot.
@@ -129,7 +198,7 @@ pub(super) fn reference_markdown() -> String {
     let mut out = String::from(
         "\n## MIP command-line options\n\n`einheit mip` takes these options, and so does `einheit` \
          on a model with integer columns. They are part of the MILP preview. `einheit mip --help` \
-         prints them as one usage line. **Setting** is the `mip.*` setting that selects the same \
+         lists them under these headings. **Setting** is the `mip.*` setting that selects the same \
          component; when the setting is given, it decides and the option has no effect.\n",
     );
     for group in Group::ALL {
@@ -280,6 +349,34 @@ mod tests {
         for (argv, want) in cases {
             assert_eq!(instance(&args(argv)).as_deref(), *want, "{argv:?}");
         }
+    }
+
+    #[test]
+    fn the_help_lists_every_option_under_its_group() {
+        let help = help_command().render_long_help().to_string();
+        assert!(
+            help.starts_with("Solve the model by branch and bound"),
+            "{help}"
+        );
+        assert!(
+            help.contains("Usage: einheit mip [OPTIONS] <INSTANCE>"),
+            "{help}"
+        );
+        for flag in einheit_mip::cli::flags::FLAGS {
+            assert!(help.contains(flag.name), "{} missing:\n{help}", flag.name);
+        }
+        let mut at = 0;
+        for group in Group::ALL {
+            let heading = format!("\n{}:\n", group.title());
+            let found = help[at..]
+                .find(&heading)
+                .unwrap_or_else(|| panic!("{heading:?} missing or out of order:\n{help}"));
+            at += found + heading.len();
+        }
+        assert!(
+            help.contains("[default: auto]"),
+            "the --racers default:\n{help}"
+        );
     }
 
     #[test]

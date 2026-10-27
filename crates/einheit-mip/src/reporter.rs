@@ -9,9 +9,9 @@
 //!   default `solve` path is this mode).
 //! * [`Familiar`] — a HiGHS-flavored progress log: banner, column header, a throttled table row
 //!   per progress tick, a `*` row per new incumbent, a summary block at the end.
-//! * [`Fancy`] — a live ANSI HUD redrawn in place: **nps as the frame rate** (the game-engine
-//!   framing), the incumbent/dual-bound race, a gap bar. For understanding, not production; it
-//!   assumes an ANSI terminal.
+//! * [`Fancy`] — a live ANSI HUD redrawn in place: the racers, nodes per second, the
+//!   incumbent/dual-bound race, a gap bar. For understanding, not production; it assumes an ANSI
+//!   terminal.
 //!
 //! All human output goes to **stderr** — stdout stays reserved for the pinned machine contract
 //! (`status=`/`objective=`/`stats.*`; see `main.rs`), so every mode remains gate-parseable.
@@ -27,12 +27,17 @@ use crate::Solution;
 pub use einheit_lp::SearchEvent;
 
 /// The output seam. Implementations are monomorphized into the search; see the module docs for
-/// the zero-cost contract ([`Silent`]) and the hook order (root → incumbents/progress → done).
+/// the zero-cost contract ([`Silent`]) and the hook order (racers → root → incumbents/progress →
+/// done).
 pub trait Reporter {
     /// Statically gates every driver hook site. `false` (the [`Silent`] default) compiles all
     /// reporting — including event assembly — out of the search entirely.
     const ACTIVE: bool;
 
+    /// The search is about to start with `racers` racers searching the tree: the count asked for,
+    /// less one when the heuristics queue takes a racer's thread, or 1 when the branching rule
+    /// cannot be copied. A restarted search reports again.
+    fn on_racers(&mut self, _racers: usize) {}
     /// The root LP is solved and the tree walk is about to start.
     fn on_root(&mut self, _e: &SearchEvent) {}
     /// A new (strictly better, verified) incumbent was installed.
@@ -153,16 +158,18 @@ impl Reporter for Familiar {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Fancy — the live ANSI HUD (nps as frame rate).
+// Fancy — the live ANSI HUD.
 // ---------------------------------------------------------------------------------------------
 
-/// Live in-place HUD on stderr (ANSI terminal assumed): nps as the frame rate, the
+/// Live in-place HUD on stderr (ANSI terminal assumed): the racers and nodes per second, the
 /// incumbent↔bound race, a gap bar. Redrawn at ~10 Hz; a probe of the racing identity, not a
-/// production log — today it watches v1's single racer, and it grows lanes when the fabric does.
+/// production log.
 pub struct Fancy {
     last: f64,
     drawn: bool,
     incumbents: u64,
+    /// The racers searching, once [`Reporter::on_racers`] said; an observer is never told.
+    racers: Option<usize>,
 }
 
 /// Seconds between Fancy frames (~10 Hz — enough to feel live, cheap enough to never matter
@@ -179,7 +186,22 @@ impl Fancy {
             last: 0.0,
             drawn: false,
             incumbents: 0,
+            racers: None,
         }
+    }
+
+    /// The frame's first line: the racers when known, the time and the node rate.
+    fn header(&self, e: &SearchEvent) -> String {
+        let racers = match self.racers {
+            Some(1) => " ⚡ 1 racer".to_owned(),
+            Some(n) => format!(" ⚡ {n} racers"),
+            None => String::new(),
+        };
+        format!(
+            "\x1b[K\x1b[1meinheit-mip\x1b[0m{racers}   t={:>7.1}s   \x1b[1m{:>9.0}\x1b[0m nodes per second",
+            e.elapsed,
+            e.nps()
+        )
     }
 
     fn frame(&mut self, e: &SearchEvent) {
@@ -199,11 +221,7 @@ impl Fancy {
                 )
             },
         );
-        eprintln!(
-            "\x1b[K\x1b[1meinheit-mip\x1b[0m ⚡ 1 racer   t={:>7.1}s   \x1b[1m{:>9.0} nps\x1b[0m (frame rate)",
-            e.elapsed,
-            e.nps()
-        );
+        eprintln!("{}", self.header(e));
         eprintln!(
             "\x1b[K  nodes {:>12}   frontier {:>9}   lp iters {:>12}",
             e.nodes, e.frontier, e.lp_iters
@@ -224,6 +242,10 @@ impl Fancy {
 
 impl Reporter for Fancy {
     const ACTIVE: bool = true;
+
+    fn on_racers(&mut self, racers: usize) {
+        self.racers = Some(racers);
+    }
 
     fn on_root(&mut self, e: &SearchEvent) {
         self.frame(e);
@@ -306,5 +328,40 @@ impl<R: Reporter + Send> einheit_lp::Observer for ReporterObserver<R> {
                 r.on_progress(e);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn event() -> SearchEvent {
+        SearchEvent {
+            nodes: 2_000,
+            frontier: 10,
+            incumbent: None,
+            dual_bound: None,
+            gap: None,
+            lp_iters: 0,
+            elapsed: 2.0,
+        }
+    }
+
+    #[test]
+    fn the_hud_names_the_racers_it_was_told_and_nodes_per_second() {
+        let mut hud = Fancy::new();
+        hud.on_racers(8);
+        let line = hud.header(&event());
+        assert!(line.contains("⚡ 8 racers"), "{line}");
+        assert!(line.contains("1000\x1b[0m nodes per second"), "{line}");
+        assert!(!line.contains("frame rate"), "{line}");
+        hud.on_racers(1);
+        assert!(hud.header(&event()).contains("⚡ 1 racer "));
+    }
+
+    #[test]
+    fn an_untold_hud_names_no_racer_count() {
+        let line = Fancy::new().header(&event());
+        assert!(!line.contains("racer"), "{line}");
     }
 }
