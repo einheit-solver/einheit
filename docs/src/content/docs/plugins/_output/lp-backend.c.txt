@@ -1,4 +1,4 @@
-Running einheit-lp 0.6.0-rc.2
+Running einheit-lp 0.6.0-rc.3
 Model status: Optimal
 Objective value: -7.000000000000
 Simplex iterations: 3
