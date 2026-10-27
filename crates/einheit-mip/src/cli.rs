@@ -365,6 +365,9 @@ pub struct Entry {
     pub command: &'static str,
     /// The line printed on stderr before the solve, unless `mip.preview_notice = false`.
     pub preview_notice: Option<&'static str>,
+    /// Whether the `fancy` HUD is drawn in colour. `einheit` sets it from `--color` and the
+    /// terminal; the cursor movement that redraws the HUD does not depend on it.
+    pub colour: bool,
 }
 
 impl Entry {
@@ -373,6 +376,7 @@ impl Entry {
         program: "einheit-mip",
         command: "einheit-mip",
         preview_notice: None,
+        colour: true,
     };
 
     /// The shipped `einheit` binary.
@@ -380,6 +384,7 @@ impl Entry {
         program: "einheit",
         command: "einheit mip",
         preview_notice: Some(PREVIEW_NOTICE),
+        colour: true,
     };
 }
 
@@ -528,6 +533,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         opts: &Options,
         brancher: Br,
         output: Output,
+        colour: bool,
         path: &str,
     ) -> crate::Solution {
         match output {
@@ -540,7 +546,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
                 sol
             }
             Output::Fancy => {
-                let mut rep = Fancy::new();
+                let mut rep = Fancy::new().with_colour(colour);
                 let sol = search_reported(lp, opts, brancher, &mut rep);
                 rep.on_done(&sol);
                 sol
@@ -555,7 +561,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         std::io::IsTerminal::is_terminal(&std::io::stderr()),
         std::env::var_os("TERM").is_some_and(|v| v == "dumb"),
     );
-    let sol = dispatch(&lp, &opts, brancher, output, path);
+    let sol = dispatch(&lp, &opts, brancher, output, entry.colour, path);
 
     // The pinned contract, always: status + objective (the best VERIFIED incumbent, model sense).
     println!("status={}", sol.status.as_str());

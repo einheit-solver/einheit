@@ -194,7 +194,7 @@ pub fn main_with(mut registry: crate::plugin::Registry, args: &[String]) -> Exit
         let start = std::time::Instant::now();
         if let Ok(model) = load_with(&path, format) {
             if detect(&model) == Mode::Mip {
-                return mip::run(args, Some((&path, model)));
+                return mip::run(args, Some((&path, model)), color);
             }
             read = Some((path, model, start.elapsed()));
         }
@@ -398,7 +398,7 @@ fn auto(
         // does not know): the command line passed `einheit lp`'s table, and the MIP parser reads
         // it again.
         #[cfg(feature = "mip")]
-        Mode::Mip => mip::run(args, Some((path, model))),
+        Mode::Mip => mip::run(args, Some((path, model)), settings.color),
         // Without the MILP engine, solving an integer model's relaxation WITHOUT being asked would
         // be the wrong answer quietly, so this reports instead. `einheit lp <file>` remains the
         // way to ask for the relaxation on purpose.

@@ -90,10 +90,15 @@ pub(super) fn mps_format(args: &[String]) -> Option<MpsFormat> {
 }
 
 /// Solve by branch and bound over `args` (the whole command line, or what follows `einheit mip`),
-/// with the model `preloaded` when the caller has read it.
-pub(super) fn run(args: &[String], preloaded: Option<(&str, Lp)>) -> ExitCode {
+/// with the model `preloaded` when the caller has read it. The `fancy` HUD is drawn on stderr, so
+/// `color` is decided for stderr.
+pub(super) fn run(args: &[String], preloaded: Option<(&str, Lp)>, color: ColorChoice) -> ExitCode {
     let preloaded: Preloaded<'_> = preloaded;
-    einheit_mip::cli::run_with(args, preloaded, Entry::EINHEIT)
+    let entry = Entry {
+        colour: color.on(&std::io::stderr()),
+        ..Entry::EINHEIT
+    };
+    einheit_mip::cli::run_with(args, preloaded, entry)
 }
 
 /// `einheit mip <args>`: the help for no arguments, `-h` or `--help`, else the solve.
@@ -116,7 +121,7 @@ pub(super) fn subcommand(args: &[String], color: ColorChoice) -> ExitCode {
         let _ = help.print_help();
         return ExitCode::SUCCESS;
     }
-    run(args, None)
+    run(args, None, color)
 }
 
 /// `einheit mip`'s help as a clap command, built from einheit-mip's option table: one heading per

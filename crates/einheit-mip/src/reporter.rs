@@ -167,9 +167,12 @@ impl Reporter for Familiar {
 /// Live in-place HUD on stderr (ANSI terminal assumed): the racers and nodes per second, the
 /// incumbent↔bound race, a gap bar, and a plot of the incumbent and the dual bound over the last
 /// [`PLOT_WINDOW`] seconds. Redrawn at ~10 Hz; a probe of the racing identity, not a production
-/// log.
+/// log. Without colour ([`Fancy::with_colour`]) it draws the same frame with no SGR codes; the
+/// cursor movement that redraws it stays.
 pub struct Fancy {
     last: f64,
+    /// Whether the frame carries colour and bold.
+    colour: bool,
     /// Lines the last frame drew, which the next frame moves back up over.
     drawn: usize,
     incumbents: u64,
@@ -214,10 +217,27 @@ impl Fancy {
     pub fn new() -> Self {
         Fancy {
             last: 0.0,
+            colour: true,
             drawn: 0,
             incumbents: 0,
             racers: None,
             trail: VecDeque::new(),
+        }
+    }
+
+    /// The HUD with colour on or off; [`Fancy::new`] has it on.
+    #[must_use]
+    pub fn with_colour(mut self, colour: bool) -> Self {
+        self.colour = colour;
+        self
+    }
+
+    /// `text` in the SGR style `code`, or plain without colour.
+    fn sgr(&self, code: &str, text: &str) -> String {
+        if self.colour {
+            format!("\x1b[{code}m{text}\x1b[0m")
+        } else {
+            text.to_owned()
         }
     }
 
@@ -229,9 +249,10 @@ impl Fancy {
             None => String::new(),
         };
         format!(
-            "\x1b[K\x1b[1meinheit-mip\x1b[0m{racers}   t={:>7.1}s   \x1b[1m{:>9.0}\x1b[0m nodes per second",
+            "\x1b[K{}{racers}   t={:>7.1}s   {} nodes per second",
+            self.sgr("1", "einheit-mip"),
             e.elapsed,
-            e.nps()
+            self.sgr("1", &format!("{:>9.0}", e.nps()))
         )
     }
 
@@ -256,14 +277,10 @@ impl Fancy {
     /// The whole frame for `e`, one string per line, each clearing its line first.
     fn lines(&self, e: &SearchEvent) -> Vec<String> {
         let bar = e.gap.map_or_else(
-            || "\x1b[2m░\x1b[0m".repeat(BAR),
+            || self.sgr("2", &"░".repeat(BAR)),
             |g| {
                 let closed = ((1.0 - g.min(1.0)) * BAR as f64) as usize;
-                format!(
-                    "\x1b[32m{}\x1b[2m{}\x1b[0m",
-                    "█".repeat(closed),
-                    "░".repeat(BAR - closed)
-                )
+                self.sgr("32", &"█".repeat(closed)) + &self.sgr("2;32", &"░".repeat(BAR - closed))
             },
         );
         let mut lines = vec![
@@ -273,10 +290,10 @@ impl Fancy {
                 e.nodes, e.frontier, e.lp_iters
             ),
             format!(
-                "\x1b[K  incumbent \x1b[32m{:>16}\x1b[0m ({} found)   dual bound \x1b[36m{:>16}\x1b[0m",
-                fmt_opt(e.incumbent),
+                "\x1b[K  incumbent {} ({} found)   dual bound {}",
+                self.sgr(INCUMBENT_COLOUR, &format!("{:>16}", fmt_opt(e.incumbent))),
                 self.incumbents,
-                fmt_opt(e.dual_bound),
+                self.sgr(BOUND_COLOUR, &format!("{:>16}", fmt_opt(e.dual_bound))),
             ),
             format!(
                 "\x1b[K  [{bar}] gap {}",
@@ -347,14 +364,16 @@ impl Fancy {
             for c in 0..PLOT_COLS {
                 let (a, b) = (incumbent_dots[r][c], bound_dots[r][c]);
                 let glyph = char::from_u32(0x2800 + u32::from(a | b)).unwrap_or(' ');
-                match (a != 0, b != 0) {
-                    (false, false) => line.push(' '),
-                    (true, false) => {
-                        line.push_str(&format!("\x1b[{INCUMBENT_COLOUR}m{glyph}\x1b[0m"))
+                let style = match (a != 0, b != 0) {
+                    (false, false) => {
+                        line.push(' ');
+                        continue;
                     }
-                    (false, true) => line.push_str(&format!("\x1b[{BOUND_COLOUR}m{glyph}\x1b[0m")),
-                    (true, true) => line.push_str(&format!("\x1b[1m{glyph}\x1b[0m")),
-                }
+                    (true, false) => INCUMBENT_COLOUR,
+                    (false, true) => BOUND_COLOUR,
+                    (true, true) => "1",
+                };
+                line.push_str(&self.sgr(style, glyph.encode_utf8(&mut [0; 4])));
             }
             lines.push(line);
         }
@@ -365,9 +384,11 @@ impl Fancy {
             (PLOT_COLS + 1).saturating_sub(left.len() + right.len() + legend.chars().count());
         let (before, after) = (room / 2, room - room / 2);
         lines.push(format!(
-            "\x1b[K  {:>12} {left}{}\x1b[{INCUMBENT_COLOUR}m⣿\x1b[0m incumbent  \x1b[{BOUND_COLOUR}m⣿\x1b[0m dual bound{}{right}",
+            "\x1b[K  {:>12} {left}{}{} incumbent  {} dual bound{}{right}",
             "",
             " ".repeat(before),
+            self.sgr(INCUMBENT_COLOUR, "⣿"),
+            self.sgr(BOUND_COLOUR, "⣿"),
             " ".repeat(after),
         ));
         lines
@@ -451,8 +472,8 @@ impl Reporter for Fancy {
     fn on_done(&mut self, sol: &Solution) {
         // Leave the last frame standing; close with one plain summary line below it.
         eprintln!(
-            "\x1b[K\x1b[1m{}\x1b[0m — objective {}, bound {}, gap {:.4}%, {} nodes in {:.1}s",
-            sol.status.as_str(),
+            "\x1b[K{} — objective {}, bound {}, gap {:.4}%, {} nodes in {:.1}s",
+            self.sgr("1", sol.status.as_str()),
             sol.objective,
             sol.dual_bound,
             sol.gap * 100.0,
@@ -700,6 +721,28 @@ mod tests {
         }
         assert_eq!(fmt_axis(200.0), "200.000");
         assert_eq!(fmt_axis(1e9), "1.000e9");
+    }
+
+    /// Without colour the frame is the coloured one with its SGR codes removed: every line still
+    /// clears itself, and nothing else is an escape.
+    #[test]
+    fn a_hud_without_colour_draws_the_same_frame_with_no_sgr_codes() {
+        let mut coloured = Fancy::new();
+        let mut uncoloured = Fancy::new().with_colour(false);
+        let e = closing(&mut coloured, 20.0);
+        closing(&mut uncoloured, 20.0);
+        let (with, without) = (coloured.lines(&e), uncoloured.lines(&e));
+        assert!(
+            with.iter().any(|l| l.contains("\x1b[32m")),
+            "the coloured frame"
+        );
+        for line in &without {
+            let rest = line
+                .strip_prefix("\x1b[K")
+                .unwrap_or_else(|| panic!("{line:?}"));
+            assert!(!rest.contains('\x1b'), "{line:?}");
+        }
+        assert_eq!(plain(&with), plain(&without));
     }
 
     #[test]
