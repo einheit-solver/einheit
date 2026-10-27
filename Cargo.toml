@@ -8,7 +8,7 @@ members = ["crates/*"]
 # with `version.workspace = true`, so a release bumps all five (and Cargo.lock) in one edit.
 # Before this key did not exist, so the updater matched nothing and silently left every
 # crate pinned at 0.0.0 through a shipped v0.1.0 release.
-version = "0.6.0-rc.5"
+version = "0.6.0-rc.6"
 edition = "2024"
 rust-version = "1.96"
 repository = "https://github.com/einheit-solver/einheit"
@@ -29,19 +29,19 @@ license = "MIT"
 [workspace.dependencies]
 # Library users take `einheit` without its CLI (the `cli` feature pulls in clap); the umbrella
 # crate itself builds the binary with its default features.
-einheit = { path = "crates/einheit", version = "0.6.0-rc.5", default-features = false }
-einheit-lp = { path = "crates/einheit-lp", version = "0.6.0-rc.5" }
-einheit-model = { path = "crates/einheit-model", version = "0.6.0-rc.5" }
-einheit-mip = { path = "crates/einheit-mip", version = "0.6.0-rc.5" }
-einheit-mip-abi = { path = "crates/einheit-mip-abi", version = "0.6.0-rc.5" }
-einheit-form = { path = "crates/einheit-form", version = "0.6.0-rc.5" }
-einheit-form-abi = { path = "crates/einheit-form-abi", version = "0.6.0-rc.5" }
-einheit-form-sdk = { path = "crates/einheit-form-sdk", version = "0.6.0-rc.5" }
-einheit-mip-sdk = { path = "crates/einheit-mip-sdk", version = "0.6.0-rc.5" }
-einheit-plugin = { path = "crates/einheit-plugin", version = "0.6.0-rc.5" }
-einheit-plugin-abi = { path = "crates/einheit-plugin-abi", version = "0.6.0-rc.5" }
-einheit-plugin-discover = { path = "crates/einheit-plugin-discover", version = "0.6.0-rc.5" }
-einheit-plugin-sdk = { path = "crates/einheit-plugin-sdk", version = "0.6.0-rc.5" }
+einheit = { path = "crates/einheit", version = "0.6.0-rc.6", default-features = false }
+einheit-lp = { path = "crates/einheit-lp", version = "0.6.0-rc.6" }
+einheit-model = { path = "crates/einheit-model", version = "0.6.0-rc.6" }
+einheit-mip = { path = "crates/einheit-mip", version = "0.6.0-rc.6" }
+einheit-mip-abi = { path = "crates/einheit-mip-abi", version = "0.6.0-rc.6" }
+einheit-form = { path = "crates/einheit-form", version = "0.6.0-rc.6" }
+einheit-form-abi = { path = "crates/einheit-form-abi", version = "0.6.0-rc.6" }
+einheit-form-sdk = { path = "crates/einheit-form-sdk", version = "0.6.0-rc.6" }
+einheit-mip-sdk = { path = "crates/einheit-mip-sdk", version = "0.6.0-rc.6" }
+einheit-plugin = { path = "crates/einheit-plugin", version = "0.6.0-rc.6" }
+einheit-plugin-abi = { path = "crates/einheit-plugin-abi", version = "0.6.0-rc.6" }
+einheit-plugin-discover = { path = "crates/einheit-plugin-discover", version = "0.6.0-rc.6" }
+einheit-plugin-sdk = { path = "crates/einheit-plugin-sdk", version = "0.6.0-rc.6" }
 
 # Lints applied to every workspace crate via `[lints] workspace = true`.
 # Kept at `warn` here; CI promotes them to errors with `clippy -- -D warnings`.
