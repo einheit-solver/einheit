@@ -156,7 +156,7 @@ plugins come from `EINHEIT_PLUGIN_PATH`:
 
 ```console
 $ EINHEIT_PLUGIN_PATH=/opt/einheit/plugins einheit --version
-einheit 0.6.0-rc.6
+einheit 0.6.0-rc.7
 build: v0.5.0
 commit: …
 plugins: my-plugin@0.1.0
