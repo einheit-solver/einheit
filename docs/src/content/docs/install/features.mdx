@@ -199,8 +199,7 @@ Adds the MILP solver, a preview: `einheit::mip` (the `einheit-mip` crate), branc
 `einheit` command, and `einheit mip`. **On by default.**
 
 Without it, `einheit` is the LP solver alone. The command refuses a model with integer columns and
-names `einheit lp`, which solves the relaxation, and `einheit --version` reports
-``milp: not in this build (no `mip` feature)``. In the library, `einheit::solve` returns
+names `einheit lp`, which solves the relaxation. In the library, `einheit::solve` returns
 `Status::Unsupported` for such a model; set `Options::relax` to solve its relaxation.
 
 ```sh

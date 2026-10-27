@@ -258,16 +258,14 @@ fn mip_help_lists_the_search_options() {
     );
 }
 
-/// `--help` lists `mip`, and `--version` says the MILP engine is a preview.
+/// `--help` lists `mip`.
 #[test]
-fn help_and_version_name_the_milp_preview() {
+fn help_lists_mip() {
     let (help, _) = ok(&einheit(&["--help"]));
     assert!(
         help.lines().any(|l| l.trim_start().starts_with("mip ")),
         "{help}"
     );
-    let (version, _) = ok(&einheit(&["--version"]));
-    assert!(version.contains("\nmilp: preview"), "{version}");
 }
 
 /// `einheit config` prints the `mip.*` keys after the LP tree, every line a comment, so the file

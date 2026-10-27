@@ -2558,17 +2558,10 @@ followed by the `sol.*`, `fp.*` and `stats.*` blocks when asked for. Errors go t
 /// to build plugins for it.
 static LONG_VERSION: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "{VERSION}\nbuild: {BUILD}\ncommit: {BUILD_COMMIT}\nmilp: {MILP}\nplugin ABI: {}",
+        "{VERSION}\nbuild: {BUILD}\ncommit: {BUILD_COMMIT}\nplugin ABI: {}",
         einheit_plugin::discover::abi_version()
     )
 });
-
-/// What `--version` says of the MILP engine: a preview in a build with the `mip` feature.
-const MILP: &str = if cfg!(feature = "mip") {
-    "preview (branch and bound)"
-} else {
-    "not in this build (no `mip` feature)"
-};
 
 /// Whether the `einheit` option `--long` takes a value (`--config`, `--set` and every value
 /// option of the table), so a scan of the command line can step over it. Read off the same table
