@@ -258,11 +258,14 @@
 //!   a racer that runs out of nodes takes one another racer donates. With `N > 1` the search
 //!   path and which optimal point is printed vary between runs; the status and the optimal
 //!   value do not. `stats.racers` / `stats.donations` report what ran.
-//! - `--output silent|familiar|fancy`: the human solve log, on **stderr** (stdout stays
-//!   reserved for this machine contract in every mode). `silent` — the default and the bench
-//!   mode — prints nothing and costs nothing (the reporter seam is monomorphized out). `familiar`
-//!   is a HiGHS-flavored progress table; `fancy` is a live ANSI HUD (the racers, nodes per
-//!   second, the incumbent and the bound) for understanding, not production.
+//! - `--output auto|silent|familiar|fancy`: the human solve log, on **stderr** (stdout stays
+//!   reserved for this machine contract in every mode). `auto`, the default, is `fancy` when
+//!   stderr is a terminal (and not `TERM=dumb`) and `silent` otherwise, so a pipe or a log file
+//!   gets no display. `silent` — the bench mode, which every benchmark harness passes — prints
+//!   nothing and costs nothing (the reporter seam is monomorphized out). `familiar` is a
+//!   HiGHS-flavored progress table; `fancy` is a live ANSI HUD (the racers, nodes per second, the
+//!   incumbent and the bound, and a plot of the two closing in over a sliding time window) for
+//!   understanding, not production.
 //! - `--presolve on|off|default`: `on` runs the whole search on the model einheit-lp's presolve
 //!   reduces in its MIP mode, which keeps the integer solutions ([`Options::presolve`]). Every
 //!   incumbent is postsolved and verified on the original model, and `sol.*` stays in original
@@ -519,7 +522,8 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         path: &str,
     ) -> crate::Solution {
         match output {
-            Output::Silent => search_with(lp, opts, brancher),
+            // `auto` was resolved to `fancy` or `silent` before the dispatch.
+            Output::Auto | Output::Silent => search_with(lp, opts, brancher),
             Output::Familiar => {
                 let mut rep = Familiar::new(lp, path);
                 let sol = search_reported(lp, opts, brancher, &mut rep);
@@ -538,6 +542,10 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         .brancher
         .create()
         .map_err(|e| format!("the branching rule `{}`: {e}", resolved.brancher.name()))?;
+    let output = output.on(
+        std::io::IsTerminal::is_terminal(&std::io::stderr()),
+        std::env::var_os("TERM").is_some_and(|v| v == "dumb"),
+    );
     let sol = dispatch(&lp, &opts, brancher, output, path);
 
     // The pinned contract, always: status + objective (the best VERIFIED incumbent, model sense).

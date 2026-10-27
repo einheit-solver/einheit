@@ -160,10 +160,25 @@ macro_rules! field {
 /// The `--output` mode: which reporter the solve is monomorphized with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) enum Output {
+    /// `fancy` when stderr is a terminal, `silent` otherwise ([`Output::on`]).
     #[default]
+    Auto,
     Silent,
     Familiar,
     Fancy,
+}
+
+impl Output {
+    /// The mode that runs: `auto` becomes `fancy` when stderr is a terminal that is not
+    /// `TERM=dumb`, and `silent` otherwise, so a pipe, a log file or a harness gets no HUD.
+    /// Every other mode is kept.
+    pub(super) fn on(self, terminal: bool, dumb: bool) -> Output {
+        match self {
+            Output::Auto if terminal && !dumb => Output::Fancy,
+            Output::Auto => Output::Silent,
+            other => other,
+        }
+    }
 }
 
 /// What the options on a command line said.
@@ -1318,12 +1333,14 @@ pub static FLAGS: &[Flag] = &[
     },
     Flag {
         name: "--output",
-        value: Value::Choice(&["silent", "familiar", "fancy"]),
+        value: Value::Choice(&["auto", "silent", "familiar", "fancy"]),
         group: Group::InputOutput,
-        help: "A progress log on stderr: `familiar` is a table, `fancy` a live display for a \
-               terminal.",
+        help: "A progress log on stderr: `familiar` is a table, `fancy` a live display with a plot \
+               of the incumbent and the dual bound. `auto` is `fancy` when stderr is a terminal and \
+               `silent` otherwise.",
         default: Some(|_| {
             match Output::default() {
+                Output::Auto => "auto",
                 Output::Silent => "silent",
                 Output::Familiar => "familiar",
                 Output::Fancy => "fancy",
@@ -1334,6 +1351,7 @@ pub static FLAGS: &[Flag] = &[
         fields: &[],
         apply: |p, v| {
             p.output = match v {
+                "auto" => Output::Auto,
                 "familiar" => Output::Familiar,
                 "fancy" => Output::Fancy,
                 _ => Output::Silent,
@@ -1395,6 +1413,22 @@ pub static FLAGS: &[Flag] = &[
 mod tests {
     use super::*;
 
+    #[test]
+    fn auto_output_is_the_hud_on_a_terminal_and_silent_anywhere_else() {
+        assert_eq!(Output::default(), Output::Auto);
+        assert_eq!(Output::Auto.on(true, false), Output::Fancy);
+        assert_eq!(
+            Output::Auto.on(false, false),
+            Output::Silent,
+            "a pipe or a file"
+        );
+        assert_eq!(Output::Auto.on(true, true), Output::Silent, "TERM=dumb");
+        // An explicit mode is never second-guessed.
+        assert_eq!(Output::Silent.on(true, false), Output::Silent);
+        assert_eq!(Output::Fancy.on(false, true), Output::Fancy);
+        assert_eq!(Output::Familiar.on(true, false), Output::Familiar);
+    }
+
     /// The usage line the parser printed before it read its options from the table. The MILP
     /// benchmark harness matches this text, so the table's order and spellings must reproduce it.
     const USAGE_BEFORE_THE_TABLE: &str = "usage: einheit-mip <instance.mps|instance.lp> \
@@ -1404,7 +1438,7 @@ mod tests {
 [--root-cut-freeze binding|dual] [--root-cut-effort LPS] [--root-cut-floor SECS] [--root-cut-time-share F] \
 [--cut-aggregation on|off] [--cut-aggregation-rules nearest|signed] [--clique-cuts on|off] [--zero-half-cuts on|off] [--cmir-f0-max F] [--node-handle on|off] [--propagation on|off] [--reduced-cost-fixing on|off] [--restart on|off] [--restart-share F] [--heur-queue on|off] [--heur-time thread|idle] \
 [--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet] [--sb-budget QUOT] [--sb-chain on|off] [--sb-parallel-root on|off] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] \
-[--presolve on|off|default] [--presolve-pairs on|off] [--parity on|off] [--probing on|off|race] [--probing-passes P] [--probing-side-passes S] [--probing-stall K] [--cutoff-probing on|off] [--probing-order most-rows|fewest-rows] [--probing-both-orders on|off] [--root-lp-yields on|off] [--symmetry on|off] [--output silent|familiar|fancy] \
+[--presolve on|off|default] [--presolve-pairs on|off] [--parity on|off] [--probing on|off|race] [--probing-passes P] [--probing-side-passes S] [--probing-stall K] [--cutoff-probing on|off] [--probing-order most-rows|fewest-rows] [--probing-both-orders on|off] [--root-lp-yields on|off] [--symmetry on|off] [--output auto|silent|familiar|fancy] \
 [--set KEY=VALUE] [--config FILE.toml] [--plugin PATH]";
 
     #[test]

@@ -10,8 +10,9 @@
 //! * [`Familiar`] — a HiGHS-flavored progress log: banner, column header, a throttled table row
 //!   per progress tick, a `*` row per new incumbent, a summary block at the end.
 //! * [`Fancy`] — a live ANSI HUD redrawn in place: the racers, nodes per second, the
-//!   incumbent/dual-bound race, a gap bar. For understanding, not production; it assumes an ANSI
-//!   terminal.
+//!   incumbent/dual-bound race, a gap bar, and a plot of the incumbent and the dual bound closing
+//!   in over a sliding time window. For understanding, not production; it assumes an ANSI
+//!   terminal. The CLI's default, `--output auto`, runs it when stderr is a terminal.
 //!
 //! All human output goes to **stderr** — stdout stays reserved for the pinned machine contract
 //! (`status=`/`objective=`/`stats.*`; see `main.rs`), so every mode remains gate-parseable.
@@ -19,6 +20,8 @@
 //! The driver rate-limits *before* building an event: [`Reporter::progress_due`] is a cheap time
 //! compare, and only when it says yes does the (non-free) [`SearchEvent`] snapshot get assembled.
 //! The caller that owns the reporter invokes [`Reporter::on_done`] after the solve returns.
+
+use std::collections::VecDeque;
 
 use crate::Solution;
 
@@ -162,14 +165,27 @@ impl Reporter for Familiar {
 // ---------------------------------------------------------------------------------------------
 
 /// Live in-place HUD on stderr (ANSI terminal assumed): the racers and nodes per second, the
-/// incumbent↔bound race, a gap bar. Redrawn at ~10 Hz; a probe of the racing identity, not a
-/// production log.
+/// incumbent↔bound race, a gap bar, and a plot of the incumbent and the dual bound over the last
+/// [`PLOT_WINDOW`] seconds. Redrawn at ~10 Hz; a probe of the racing identity, not a production
+/// log.
 pub struct Fancy {
     last: f64,
-    drawn: bool,
+    /// Lines the last frame drew, which the next frame moves back up over.
+    drawn: usize,
     incumbents: u64,
     /// The racers searching, once [`Reporter::on_racers`] said; an observer is never told.
     racers: Option<usize>,
+    /// The incumbent and the dual bound at each frame, oldest first: every sample inside the
+    /// plot's window, and the last one before it, which gives the curves' values at its left edge.
+    trail: VecDeque<Sample>,
+}
+
+/// The two curves' values at one frame, model sense; `None` while a value does not exist yet.
+#[derive(Clone, Copy, Debug)]
+struct Sample {
+    t: f64,
+    incumbent: Option<f64>,
+    bound: Option<f64>,
 }
 
 /// Seconds between Fancy frames (~10 Hz — enough to feel live, cheap enough to never matter
@@ -177,6 +193,20 @@ pub struct Fancy {
 const FANCY_PERIOD: f64 = 0.1;
 /// Width of the gap bar in cells.
 const BAR: usize = 30;
+/// Seconds of search the plot shows. Until the search has run this long the window starts at 0
+/// and fills from the left; after that it slides, its right edge the latest frame.
+pub const PLOT_WINDOW: f64 = 30.0;
+/// The plot's size in terminal cells. Each cell is a braille character holding 2×4 dots, so the
+/// curves are drawn at twice the width and four times the height in dots.
+const PLOT_COLS: usize = 56;
+const PLOT_ROWS: usize = 8;
+const DOTS_X: usize = PLOT_COLS * 2;
+const DOTS_Y: usize = PLOT_ROWS * 4;
+/// The braille bit of the dot at (row, column) inside one cell (Unicode's dot numbering).
+const BRAILLE: [[u8; 2]; 4] = [[0x01, 0x08], [0x02, 0x10], [0x04, 0x20], [0x40, 0x80]];
+/// The incumbent's colour (green) and the dual bound's (cyan), as in the lines above the plot.
+const INCUMBENT_COLOUR: &str = "32";
+const BOUND_COLOUR: &str = "36";
 
 impl Fancy {
     #[must_use]
@@ -184,9 +214,10 @@ impl Fancy {
     pub fn new() -> Self {
         Fancy {
             last: 0.0,
-            drawn: false,
+            drawn: 0,
             incumbents: 0,
             racers: None,
+            trail: VecDeque::new(),
         }
     }
 
@@ -204,12 +235,26 @@ impl Fancy {
         )
     }
 
-    fn frame(&mut self, e: &SearchEvent) {
-        // Redraw in place: move back up over the previous 4-line frame.
-        if self.drawn {
-            eprint!("\x1b[4A");
+    /// Adds `e` to the plot's trail and drops the samples the window has slid past.
+    fn record(&mut self, e: &SearchEvent) {
+        let sample = Sample {
+            t: e.elapsed,
+            incumbent: e.incumbent.filter(|v| v.is_finite()),
+            bound: e.dual_bound.filter(|v| v.is_finite()),
+        };
+        match self.trail.back_mut() {
+            // An incumbent and a progress tick at the same instant: the later one stands.
+            Some(back) if back.t >= sample.t => *back = sample,
+            _ => self.trail.push_back(sample),
         }
-        self.drawn = true;
+        let start = e.elapsed - PLOT_WINDOW;
+        while self.trail.len() >= 2 && self.trail[1].t <= start {
+            self.trail.pop_front();
+        }
+    }
+
+    /// The whole frame for `e`, one string per line, each clearing its line first.
+    fn lines(&self, e: &SearchEvent) -> Vec<String> {
         let bar = e.gap.map_or_else(
             || "\x1b[2m░\x1b[0m".repeat(BAR),
             |g| {
@@ -221,23 +266,166 @@ impl Fancy {
                 )
             },
         );
-        eprintln!("{}", self.header(e));
-        eprintln!(
-            "\x1b[K  nodes {:>12}   frontier {:>9}   lp iters {:>12}",
-            e.nodes, e.frontier, e.lp_iters
-        );
-        eprintln!(
-            "\x1b[K  incumbent \x1b[32m{:>16}\x1b[0m ({} found)   dual bound \x1b[36m{:>16}\x1b[0m",
-            fmt_opt(e.incumbent),
-            self.incumbents,
-            fmt_opt(e.dual_bound),
-        );
-        eprintln!(
-            "\x1b[K  [{bar}] gap {}",
-            e.gap
-                .map_or_else(|| "∞".to_string(), |g| format!("{:.2}%", g * 100.0)),
-        );
+        let mut lines = vec![
+            self.header(e),
+            format!(
+                "\x1b[K  nodes {:>12}   frontier {:>9}   lp iters {:>12}",
+                e.nodes, e.frontier, e.lp_iters
+            ),
+            format!(
+                "\x1b[K  incumbent \x1b[32m{:>16}\x1b[0m ({} found)   dual bound \x1b[36m{:>16}\x1b[0m",
+                fmt_opt(e.incumbent),
+                self.incumbents,
+                fmt_opt(e.dual_bound),
+            ),
+            format!(
+                "\x1b[K  [{bar}] gap {}",
+                e.gap
+                    .map_or_else(|| "∞".to_string(), |g| format!("{:.2}%", g * 100.0)),
+            ),
+        ];
+        lines.extend(self.plot(e.elapsed));
+        lines
     }
+
+    /// The plot: the incumbent and the dual bound as step curves over the window ending at `now`,
+    /// on one vertical scale fitted to the values the window shows, then the time axis and a
+    /// legend. A cell both curves pass through is drawn bold in the default colour.
+    fn plot(&self, now: f64) -> Vec<String> {
+        let t0 = (now - PLOT_WINDOW).max(0.0);
+        let dt = PLOT_WINDOW / DOTS_X as f64;
+        // Each dot column holds the curves' values at its right edge (or at `now`, for the column
+        // `now` falls in): the last sample at or before that time.
+        let mut incumbent = [None; DOTS_X];
+        let mut bound = [None; DOTS_X];
+        let mut k = 0;
+        for j in 0..DOTS_X {
+            let start = t0 + j as f64 * dt;
+            if start > now {
+                break;
+            }
+            let at = (start + dt).min(now);
+            while k + 1 < self.trail.len() && self.trail[k + 1].t <= at {
+                k += 1;
+            }
+            if let Some(s) = self.trail.get(k).filter(|s| s.t <= at) {
+                incumbent[j] = s.incumbent;
+                bound[j] = s.bound;
+            }
+        }
+
+        let shown = incumbent.iter().chain(&bound).flatten().copied();
+        let (lo, hi) = shown.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+            (lo.min(v), hi.max(v))
+        });
+        let empty = lo > hi;
+        let (lo, hi) = if empty {
+            (0.0, 1.0)
+        } else if hi - lo <= 1e-9 * hi.abs().max(1.0) {
+            // One value: centre a flat line instead of dividing by a zero span.
+            let pad = 1e-6 * hi.abs().max(1.0);
+            (lo - pad, hi + pad)
+        } else {
+            (lo, hi)
+        };
+        let row_of = |v: f64| -> usize {
+            (((hi - v) / (hi - lo) * (DOTS_Y - 1) as f64).round() as usize).min(DOTS_Y - 1)
+        };
+        let mut incumbent_dots = [[0u8; PLOT_COLS]; PLOT_ROWS];
+        let mut bound_dots = [[0u8; PLOT_COLS]; PLOT_ROWS];
+        draw(&incumbent, &row_of, &mut incumbent_dots);
+        draw(&bound, &row_of, &mut bound_dots);
+
+        let mut lines = Vec::with_capacity(PLOT_ROWS + 2);
+        for r in 0..PLOT_ROWS {
+            let (label, tick) = match r {
+                0 if !empty => (fmt_axis(hi), '┤'),
+                _ if r == PLOT_ROWS - 1 && !empty => (fmt_axis(lo), '┤'),
+                _ => (String::new(), '│'),
+            };
+            let mut line = format!("\x1b[K  {label:>12} {tick}");
+            for c in 0..PLOT_COLS {
+                let (a, b) = (incumbent_dots[r][c], bound_dots[r][c]);
+                let glyph = char::from_u32(0x2800 + u32::from(a | b)).unwrap_or(' ');
+                match (a != 0, b != 0) {
+                    (false, false) => line.push(' '),
+                    (true, false) => {
+                        line.push_str(&format!("\x1b[{INCUMBENT_COLOUR}m{glyph}\x1b[0m"))
+                    }
+                    (false, true) => line.push_str(&format!("\x1b[{BOUND_COLOUR}m{glyph}\x1b[0m")),
+                    (true, true) => line.push_str(&format!("\x1b[1m{glyph}\x1b[0m")),
+                }
+            }
+            lines.push(line);
+        }
+        lines.push(format!("\x1b[K  {:>12} └{}", "", "─".repeat(PLOT_COLS)));
+        let (left, right) = (format!("{t0:.0}s"), format!("{:.0}s", t0 + PLOT_WINDOW));
+        let legend = "⣿ incumbent  ⣿ dual bound";
+        let room =
+            (PLOT_COLS + 1).saturating_sub(left.len() + right.len() + legend.chars().count());
+        let (before, after) = (room / 2, room - room / 2);
+        lines.push(format!(
+            "\x1b[K  {:>12} {left}{}\x1b[{INCUMBENT_COLOUR}m⣿\x1b[0m incumbent  \x1b[{BOUND_COLOUR}m⣿\x1b[0m dual bound{}{right}",
+            "",
+            " ".repeat(before),
+            " ".repeat(after),
+        ));
+        lines
+    }
+
+    fn frame(&mut self, e: &SearchEvent) {
+        use std::io::Write as _;
+        self.record(e);
+        let lines = self.lines(e);
+        // One locked write per frame, so nothing interleaves with it. Redraw in place: move back
+        // up over the previous frame first.
+        let mut out = std::io::stderr().lock();
+        if self.drawn > 0 {
+            let _ = write!(out, "\x1b[{}A", self.drawn);
+        }
+        for line in &lines {
+            let _ = writeln!(out, "{line}");
+        }
+        let _ = out.flush();
+        self.drawn = lines.len();
+    }
+}
+
+/// Sets the dots of one step curve: a dot per column at its value's row, and a vertical run
+/// joining a column to the one before it where the value moved, so a jump reads as a step.
+fn draw(
+    values: &[Option<f64>; DOTS_X],
+    row_of: &impl Fn(f64) -> usize,
+    dots: &mut [[u8; PLOT_COLS]; PLOT_ROWS],
+) {
+    let mut prev: Option<usize> = None;
+    for (x, v) in values.iter().enumerate() {
+        let Some(v) = *v else {
+            prev = None;
+            continue;
+        };
+        let y = row_of(v);
+        let (from, to) = prev.map_or((y, y), |p| (p.min(y), p.max(y)));
+        for y in from..=to {
+            dots[y / 4][x / 2] |= BRAILLE[y % 4][x % 2];
+        }
+        prev = Some(y);
+    }
+}
+
+/// An axis label of at most 12 characters: six significant digits, or scientific notation for a
+/// value too large or too small for that.
+fn fmt_axis(v: f64) -> String {
+    let a = v.abs();
+    if a != 0.0 && !(1e-3..1e6).contains(&a) {
+        return format!("{v:.3e}");
+    }
+    let int_digits = if a >= 1.0 {
+        a.log10().floor() as usize + 1
+    } else {
+        1
+    };
+    format!("{v:.*}", 6usize.saturating_sub(int_digits))
 }
 
 impl Reporter for Fancy {
@@ -357,6 +545,161 @@ mod tests {
         assert!(!line.contains("frame rate"), "{line}");
         hud.on_racers(1);
         assert!(hud.header(&event()).contains("⚡ 1 racer "));
+    }
+
+    /// The frame's lines with the ANSI codes removed.
+    fn plain(lines: &[String]) -> Vec<String> {
+        lines
+            .iter()
+            .map(|l| {
+                let mut out = String::new();
+                let mut esc = false;
+                for c in l.chars() {
+                    match (esc, c) {
+                        (false, '\x1b') => esc = true,
+                        (true, c) if c.is_ascii_alphabetic() => esc = false,
+                        (true, _) => {}
+                        (false, c) => out.push(c),
+                    }
+                }
+                out
+            })
+            .collect()
+    }
+
+    fn at(t: f64, incumbent: Option<f64>, bound: f64) -> SearchEvent {
+        SearchEvent {
+            incumbent,
+            dual_bound: Some(bound),
+            gap: incumbent.map(|i| (i - bound).abs() / i.abs().max(1.0)),
+            elapsed: t,
+            ..event()
+        }
+    }
+
+    /// The number an axis row is labelled with.
+    fn label(row: &str) -> f64 {
+        row.split_whitespace()
+            .next()
+            .and_then(|w| w.parse().ok())
+            .unwrap_or(f64::NAN)
+    }
+
+    /// Feeds a minimizing search whose incumbent falls from 200 to 100 while its bound rises from
+    /// 0 to 100, one frame every 0.1 s up to `until`.
+    fn closing(hud: &mut Fancy, until: f64) -> SearchEvent {
+        let mut e = at(0.0, None, 0.0);
+        let mut t = 0.0;
+        while t <= until + 1e-9 {
+            let s = (t / until).min(1.0);
+            e = at(t, Some(200.0 - 100.0 * s), 100.0 * s);
+            hud.record(&e);
+            t += 0.1;
+        }
+        e
+    }
+
+    #[test]
+    fn the_plot_draws_the_incumbent_above_the_bound_and_meets_it_at_the_end() {
+        let mut hud = Fancy::new();
+        let e = closing(&mut hud, 20.0);
+        let lines = hud.lines(&e);
+        assert_eq!(lines.len(), 4 + PLOT_ROWS + 2);
+        let plot = &lines[4..4 + PLOT_ROWS];
+        // The incumbent starts at the top of the scale (green, top row), the bound at its bottom
+        // (cyan, bottom row).
+        assert!(plot[0].contains("\x1b[32m"), "{}", plot[0]);
+        assert!(!plot[0].contains("\x1b[36m"), "{}", plot[0]);
+        assert!(
+            plot[PLOT_ROWS - 1].contains("\x1b[36m"),
+            "{}",
+            plot[PLOT_ROWS - 1]
+        );
+        // At t = 20 s both are 100: the cell where they meet holds both curves, drawn bold.
+        assert!(plot.iter().any(|l| l.contains("\x1b[1m")));
+        // The scale spans the window's values: the first column holds them a fraction of a
+        // second in, so within a step of 200 and 0.
+        let text = plain(&lines);
+        let (top, bottom) = (label(&text[4]), label(&text[4 + PLOT_ROWS - 1]));
+        assert!((198.0..=200.0).contains(&top), "the top label: {}", text[4]);
+        assert!(
+            (0.0..=2.0).contains(&bottom),
+            "the bottom label: {}",
+            text[4 + PLOT_ROWS - 1]
+        );
+        // The window has not filled yet, so it spans 0 s to 30 s and the right of it is empty.
+        let axis = &text[4 + PLOT_ROWS + 1];
+        assert!(axis.contains("0s") && axis.ends_with("30s"), "{axis}");
+        assert!(
+            axis.contains("incumbent") && axis.contains("dual bound"),
+            "{axis}"
+        );
+        for row in &text[4..4 + PLOT_ROWS] {
+            let cells: Vec<char> = row.chars().rev().take(PLOT_COLS / 4).collect();
+            assert!(
+                cells.iter().all(|&c| c == ' '),
+                "past the last frame: {row}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_window_slides_and_forgets_what_it_slid_past() {
+        let mut hud = Fancy::new();
+        let e = closing(&mut hud, 90.0);
+        // Kept: the ~300 frames of the last 30 s and the one before them, never the whole run.
+        assert!(
+            hud.trail.len() <= (PLOT_WINDOW / 0.1) as usize + 2,
+            "{}",
+            hud.trail.len()
+        );
+        assert!(hud.trail[1].t > e.elapsed - PLOT_WINDOW);
+        assert!(hud.trail[0].t <= e.elapsed - PLOT_WINDOW);
+        let text = plain(&hud.lines(&e));
+        let axis = &text[4 + PLOT_ROWS + 1];
+        assert!(axis.contains("60s") && axis.ends_with("90s"), "{axis}");
+        // The scale fits the window, not the run: at 60 s the incumbent is 133.3 and the bound
+        // 66.7, where the run began at 200 and 0.
+        let (top, bottom) = (label(&text[4]), label(&text[4 + PLOT_ROWS - 1]));
+        assert!((top - 133.33).abs() < 0.5, "{}", text[4]);
+        assert!((bottom - 66.67).abs() < 0.5, "{}", text[4 + PLOT_ROWS - 1]);
+        // Each plot row is the same width whatever the curves do.
+        let widths: Vec<usize> = text[4..4 + PLOT_ROWS]
+            .iter()
+            .map(|l| l.chars().count())
+            .collect();
+        assert!(widths.iter().all(|&w| w == widths[0]), "{widths:?}");
+    }
+
+    #[test]
+    fn a_plot_with_no_incumbent_draws_the_bound_alone_and_a_flat_value_is_centred() {
+        let mut hud = Fancy::new();
+        for i in 0..50 {
+            hud.record(&at(f64::from(i) * 0.1, None, 42.0));
+        }
+        let lines = hud.lines(&at(4.9, None, 42.0));
+        let plot = &lines[4..4 + PLOT_ROWS];
+        assert!(
+            plot.iter().all(|l| !l.contains("\x1b[32m")),
+            "no incumbent curve"
+        );
+        let rows: Vec<usize> = (0..PLOT_ROWS)
+            .filter(|&r| plot[r].contains("\x1b[36m"))
+            .collect();
+        assert_eq!(rows.len(), 1, "a flat bound is one row");
+        assert!(
+            (PLOT_ROWS / 2 - 1..=PLOT_ROWS / 2).contains(&rows[0]),
+            "{rows:?}"
+        );
+    }
+
+    #[test]
+    fn axis_labels_fit_their_column() {
+        for v in [0.0, 1.5, -123.456, 99_999.9, 1e9, -3.2e-7, 0.25] {
+            assert!(fmt_axis(v).len() <= 12, "{v}: {}", fmt_axis(v));
+        }
+        assert_eq!(fmt_axis(200.0), "200.000");
+        assert_eq!(fmt_axis(1e9), "1.000e9");
     }
 
     #[test]
