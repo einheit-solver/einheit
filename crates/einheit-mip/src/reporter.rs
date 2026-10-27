@@ -11,8 +11,9 @@
 //!   per progress tick, a `*` row per new incumbent, a summary block at the end.
 //! * [`Fancy`] — a live ANSI HUD redrawn in place: the racers, nodes per second, the
 //!   incumbent/dual-bound race, a gap bar, and a plot of the incumbent and the dual bound closing
-//!   in over a sliding time window. For understanding, not production; it assumes an ANSI
-//!   terminal. The CLI's default, `--output auto`, runs it when stderr is a terminal.
+//!   in since the solve began, on a log scale centred on their midpoint. For understanding, not
+//!   production; it assumes an ANSI terminal. The CLI's default, `--output auto`, runs it when
+//!   stderr is a terminal.
 //!
 //! All human output goes to **stderr** — stdout stays reserved for the pinned machine contract
 //! (`status=`/`objective=`/`stats.*`; see `main.rs`), so every mode remains gate-parseable.
@@ -165,8 +166,8 @@ impl Reporter for Familiar {
 // ---------------------------------------------------------------------------------------------
 
 /// Live in-place HUD on stderr (ANSI terminal assumed): the racers and nodes per second, the
-/// incumbent↔bound race, a gap bar, and a plot of the incumbent and the dual bound over the last
-/// [`PLOT_WINDOW`] seconds. Redrawn at ~10 Hz; a probe of the racing identity, not a production
+/// incumbent↔bound race, a gap bar, and a plot of the incumbent and the dual bound closing in over
+/// the whole run. Redrawn at ~10 Hz; a probe of the racing identity, not a production
 /// log. Without colour ([`Fancy::with_colour`]) it draws the same frame with no SGR codes; the
 /// cursor movement that redraws it stays.
 pub struct Fancy {
@@ -178,8 +179,8 @@ pub struct Fancy {
     incumbents: u64,
     /// The racers searching, once [`Reporter::on_racers`] said; an observer is never told.
     racers: Option<usize>,
-    /// The incumbent and the dual bound at each frame, oldest first: every sample inside the
-    /// plot's window, and the last one before it, which gives the curves' values at its left edge.
+    /// The incumbent and the dual bound at each frame since the search began, oldest first, thinned
+    /// to at most [`TRAIL_CAP`] samples.
     trail: VecDeque<Sample>,
 }
 
@@ -195,10 +196,16 @@ struct Sample {
 /// against a node LP).
 const FANCY_PERIOD: f64 = 0.1;
 /// Width of the gap bar in cells.
-const BAR: usize = 30;
-/// Seconds of search the plot shows. Until the search has run this long the window starts at 0
-/// and fills from the left; after that it slides, its right edge the latest frame.
-pub const PLOT_WINDOW: f64 = 30.0;
+const BAR: usize = 48;
+/// The most samples the plot's trail keeps. Past it every other sample is dropped, so a long run
+/// costs a bounded redraw; the samples left are still several per dot column.
+const TRAIL_CAP: usize = 4096;
+/// How far from the midpoint, in units of the current half-gap, the log scale turns from linear
+/// to logarithmic: the current incumbent and bound sit at `log10(1 + 10)` either side of the
+/// centre, and a value a thousand half-gaps away at `log10(1 + 10⁴)`.
+const LOG_KNEE: f64 = 10.0;
+/// The frame's width in cells: the axis labels (2 + 12), the tick (1) and the plot.
+const FRAME_WIDTH: usize = 2 + 12 + 1 + PLOT_COLS;
 /// The plot's size in terminal cells. Each cell is a braille character holding 2×4 dots, so the
 /// curves are drawn at twice the width and four times the height in dots.
 const PLOT_COLS: usize = 56;
@@ -256,7 +263,7 @@ impl Fancy {
         )
     }
 
-    /// Adds `e` to the plot's trail and drops the samples the window has slid past.
+    /// Adds `e` to the plot's trail, halving the trail when it reaches [`TRAIL_CAP`].
     fn record(&mut self, e: &SearchEvent) {
         let sample = Sample {
             t: e.elapsed,
@@ -268,9 +275,16 @@ impl Fancy {
             Some(back) if back.t >= sample.t => *back = sample,
             _ => self.trail.push_back(sample),
         }
-        let start = e.elapsed - PLOT_WINDOW;
-        while self.trail.len() >= 2 && self.trail[1].t <= start {
-            self.trail.pop_front();
+        if self.trail.len() > TRAIL_CAP {
+            // Keep the even samples and the latest: every step moves by at most one sample's
+            // interval, far below a dot column's width.
+            let last = self.trail.len() - 1;
+            let mut i = 0;
+            self.trail.retain(|_| {
+                let keep = i % 2 == 0 || i == last;
+                i += 1;
+                keep
+            });
         }
     }
 
@@ -295,33 +309,37 @@ impl Fancy {
                 self.incumbents,
                 self.sgr(BOUND_COLOUR, &format!("{:>16}", fmt_opt(e.dual_bound))),
             ),
-            format!(
-                "\x1b[K  [{bar}] gap {}",
-                e.gap
-                    .map_or_else(|| "∞".to_string(), |g| format!("{:.2}%", g * 100.0)),
-            ),
         ];
+        // The gap bar, centred over the plot with a blank line either side.
+        let gap = e
+            .gap
+            .map_or_else(|| "∞".to_string(), |g| format!("{:.2}%", g * 100.0));
+        let width = BAR + 2 + " gap ".len() + gap.chars().count();
+        let indent = " ".repeat(FRAME_WIDTH.saturating_sub(width) / 2);
+        lines.push("\x1b[K".to_owned());
+        lines.push(format!("\x1b[K{indent}[{bar}] gap {gap}"));
+        lines.push("\x1b[K".to_owned());
         lines.extend(self.plot(e.elapsed));
         lines
     }
 
-    /// The plot: the incumbent and the dual bound as step curves over the window ending at `now`,
-    /// on one vertical scale fitted to the values the window shows, then the time axis and a
-    /// legend. A cell both curves pass through is drawn bold in the default colour.
+    /// The plot: the incumbent and the dual bound as step curves from 0 s to `now`, then the time
+    /// axis and a legend. A cell both curves pass through is drawn bold in the default colour.
+    ///
+    /// With both values known the vertical scale is centred on their current midpoint and is
+    /// logarithmic in the distance from it ([`Scale`]), so the curves stay apart as the gap
+    /// closes and the run reads as a funnel narrowing to the centre line. Before the first
+    /// incumbent the scale is linear, fitted to the bound's values.
     fn plot(&self, now: f64) -> Vec<String> {
-        let t0 = (now - PLOT_WINDOW).max(0.0);
-        let dt = PLOT_WINDOW / DOTS_X as f64;
-        // Each dot column holds the curves' values at its right edge (or at `now`, for the column
-        // `now` falls in): the last sample at or before that time.
+        let span = now.max(FANCY_PERIOD);
+        let dt = span / DOTS_X as f64;
+        // Each dot column holds the curves' values at its right edge: the last sample at or
+        // before that time.
         let mut incumbent = [None; DOTS_X];
         let mut bound = [None; DOTS_X];
         let mut k = 0;
         for j in 0..DOTS_X {
-            let start = t0 + j as f64 * dt;
-            if start > now {
-                break;
-            }
-            let at = (start + dt).min(now);
+            let at = (j + 1) as f64 * dt;
             while k + 1 < self.trail.len() && self.trail[k + 1].t <= at {
                 k += 1;
             }
@@ -331,33 +349,33 @@ impl Fancy {
             }
         }
 
-        let shown = incumbent.iter().chain(&bound).flatten().copied();
-        let (lo, hi) = shown.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
-            (lo.min(v), hi.max(v))
-        });
-        let empty = lo > hi;
-        let (lo, hi) = if empty {
-            (0.0, 1.0)
-        } else if hi - lo <= 1e-9 * hi.abs().max(1.0) {
-            // One value: centre a flat line instead of dividing by a zero span.
-            let pad = 1e-6 * hi.abs().max(1.0);
-            (lo - pad, hi + pad)
-        } else {
-            (lo, hi)
-        };
+        let latest = self.trail.back();
+        let scale = Scale::new(
+            latest.and_then(|s| s.incumbent.zip(s.bound)),
+            incumbent.iter().chain(&bound).flatten().copied(),
+        );
         let row_of = |v: f64| -> usize {
-            (((hi - v) / (hi - lo) * (DOTS_Y - 1) as f64).round() as usize).min(DOTS_Y - 1)
+            let Some(scale) = &scale else { return 0 };
+            let (lo, hi) = (scale.y(scale.lo), scale.y(scale.hi));
+            (((hi - scale.y(v)) / (hi - lo) * (DOTS_Y - 1) as f64).round() as usize).min(DOTS_Y - 1)
         };
         let mut incumbent_dots = [[0u8; PLOT_COLS]; PLOT_ROWS];
         let mut bound_dots = [[0u8; PLOT_COLS]; PLOT_ROWS];
-        draw(&incumbent, &row_of, &mut incumbent_dots);
-        draw(&bound, &row_of, &mut bound_dots);
+        if scale.is_some() {
+            draw(&incumbent, &row_of, &mut incumbent_dots);
+            draw(&bound, &row_of, &mut bound_dots);
+        }
 
+        // The centred scale labels its centre too, on the row its midpoint falls in.
+        let centre_row = scale
+            .as_ref()
+            .and_then(|s| s.centre.map(|c| (c, row_of(c) / 4)));
         let mut lines = Vec::with_capacity(PLOT_ROWS + 2);
         for r in 0..PLOT_ROWS {
-            let (label, tick) = match r {
-                0 if !empty => (fmt_axis(hi), '┤'),
-                _ if r == PLOT_ROWS - 1 && !empty => (fmt_axis(lo), '┤'),
+            let (label, tick) = match (&scale, centre_row) {
+                (Some(s), _) if r == 0 => (fmt_axis(s.hi), '┤'),
+                (Some(s), _) if r == PLOT_ROWS - 1 => (fmt_axis(s.lo), '┤'),
+                (_, Some((c, row))) if r == row => (fmt_axis(c), '┼'),
                 _ => (String::new(), '│'),
             };
             let mut line = format!("\x1b[K  {label:>12} {tick}");
@@ -378,7 +396,7 @@ impl Fancy {
             lines.push(line);
         }
         lines.push(format!("\x1b[K  {:>12} └{}", "", "─".repeat(PLOT_COLS)));
-        let (left, right) = (format!("{t0:.0}s"), format!("{:.0}s", t0 + PLOT_WINDOW));
+        let (left, right) = ("0s".to_owned(), format!("{now:.0}s"));
         let legend = "⣿ incumbent  ⣿ dual bound";
         let room =
             (PLOT_COLS + 1).saturating_sub(left.len() + right.len() + legend.chars().count());
@@ -431,6 +449,70 @@ fn draw(
             dots[y / 4][x / 2] |= BRAILLE[y % 4][x % 2];
         }
         prev = Some(y);
+    }
+}
+
+/// The plot's vertical scale: the values its top and bottom rows stand for and, once there is a
+/// gap, the midpoint it is centred on.
+struct Scale {
+    lo: f64,
+    hi: f64,
+    /// The current midpoint of incumbent and bound, and the distance one unit of the log scale
+    /// starts at (the half-gap over [`LOG_KNEE`]). `None` while there is no incumbent: linear.
+    centre: Option<f64>,
+    unit: f64,
+}
+
+impl Scale {
+    /// The scale for the `shown` values, centred on the midpoint of `gap` (the latest incumbent
+    /// and bound) when there is one. `None` when nothing is shown.
+    fn new(gap: Option<(f64, f64)>, shown: impl Iterator<Item = f64> + Clone) -> Option<Scale> {
+        let (lo, hi) = shown
+            .clone()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+                (lo.min(v), hi.max(v))
+            });
+        if lo > hi {
+            return None;
+        }
+        let Some((incumbent, bound)) = gap else {
+            // Linear, fitted to the values; one value is a flat line in the middle.
+            let pad = if hi - lo <= 1e-9 * hi.abs().max(1.0) {
+                1e-6 * hi.abs().max(1.0)
+            } else {
+                0.0
+            };
+            return Some(Scale {
+                lo: lo - pad,
+                hi: hi + pad,
+                centre: None,
+                unit: 1.0,
+            });
+        };
+        let centre = 0.5 * (incumbent + bound);
+        // A closed gap has no half-gap to measure by: a relative hair stands in for it.
+        let half = (0.5 * (incumbent - bound).abs()).max(1e-9 * centre.abs().max(1.0));
+        let unit = half / LOG_KNEE;
+        // Symmetric about the centre, wide enough for the farthest value shown.
+        let reach = shown.map(|v| (v - centre).abs()).fold(half, f64::max);
+        Some(Scale {
+            lo: centre - reach,
+            hi: centre + reach,
+            centre: Some(centre),
+            unit,
+        })
+    }
+
+    /// Where `v` sits on the plot's vertical axis, before it is fitted to the rows: `v` itself on
+    /// a linear scale, its signed log distance from the centre on a centred one.
+    fn y(&self, v: f64) -> f64 {
+        match self.centre {
+            None => v,
+            Some(c) => {
+                let d = v - c;
+                d.signum() * (d.abs() / self.unit).ln_1p()
+            }
+        }
     }
 }
 
@@ -609,9 +691,14 @@ mod tests {
     /// Feeds a minimizing search whose incumbent falls from 200 to 100 while its bound rises from
     /// 0 to 100, one frame every 0.1 s up to `until`.
     fn closing(hud: &mut Fancy, until: f64) -> SearchEvent {
+        closing_to(hud, until, until)
+    }
+
+    /// [`closing`], stopped at `stop` seconds.
+    fn closing_to(hud: &mut Fancy, until: f64, stop: f64) -> SearchEvent {
         let mut e = at(0.0, None, 0.0);
         let mut t = 0.0;
-        while t <= until + 1e-9 {
+        while t <= stop + 1e-9 {
             let s = (t / until).min(1.0);
             e = at(t, Some(200.0 - 100.0 * s), 100.0 * s);
             hud.record(&e);
@@ -620,76 +707,123 @@ mod tests {
         e
     }
 
+    /// The plot's first line in a frame: below the three status lines and the gap bar's three.
+    const PLOT: usize = 6;
+
     #[test]
-    fn the_plot_draws_the_incumbent_above_the_bound_and_meets_it_at_the_end() {
+    fn the_plot_spans_the_run_from_zero_and_funnels_to_the_midpoint() {
         let mut hud = Fancy::new();
-        let e = closing(&mut hud, 20.0);
+        // Stop short of meeting: at 18 s of 20 the incumbent is 110 and the bound 90.
+        let e = closing_to(&mut hud, 20.0, 18.0);
         let lines = hud.lines(&e);
-        assert_eq!(lines.len(), 4 + PLOT_ROWS + 2);
-        let plot = &lines[4..4 + PLOT_ROWS];
-        // The incumbent starts at the top of the scale (green, top row), the bound at its bottom
-        // (cyan, bottom row).
-        assert!(plot[0].contains("\x1b[32m"), "{}", plot[0]);
-        assert!(!plot[0].contains("\x1b[36m"), "{}", plot[0]);
+        assert_eq!(lines.len(), PLOT + PLOT_ROWS + 2);
+        let plot = &lines[PLOT..PLOT + PLOT_ROWS];
+        let text = plain(&lines);
+        // The scale is centred on the midpoint, 100, and symmetric about it: the run's farthest
+        // values, 200 and 0, are its top and bottom.
+        let (top, bottom) = (label(&text[PLOT]), label(&text[PLOT + PLOT_ROWS - 1]));
+        assert!((top - 200.0).abs() < 2.0, "the top label: {}", text[PLOT]);
+        assert!(
+            bottom.abs() < 2.0,
+            "the bottom label: {}",
+            text[PLOT + PLOT_ROWS - 1]
+        );
+        let centre = (1..PLOT_ROWS - 1)
+            .find(|&r| text[PLOT + r].contains('┼'))
+            .expect("a centre row");
+        assert!(
+            (label(&text[PLOT + centre]) - 100.0).abs() < 1e-9,
+            "{}",
+            text[PLOT + centre]
+        );
+        // The incumbent starts at the top (green) and the bound at the bottom (cyan).
+        assert!(
+            plot[0].contains("\x1b[32m") && !plot[0].contains("\x1b[36m"),
+            "{}",
+            plot[0]
+        );
         assert!(
             plot[PLOT_ROWS - 1].contains("\x1b[36m"),
             "{}",
             plot[PLOT_ROWS - 1]
         );
-        // At t = 20 s both are 100: the cell where they meet holds both curves, drawn bold.
-        assert!(plot.iter().any(|l| l.contains("\x1b[1m")));
-        // The scale spans the window's values: the first column holds them a fraction of a
-        // second in, so within a step of 200 and 0.
-        let text = plain(&lines);
-        let (top, bottom) = (label(&text[4]), label(&text[4 + PLOT_ROWS - 1]));
-        assert!((198.0..=200.0).contains(&top), "the top label: {}", text[4]);
+        // At the right edge the gap is a tenth of the run's widest, yet on the log scale the two
+        // curves are still well apart: the incumbent above the centre row, the bound below it.
+        let last_cell = |row: &String| row.chars().last().unwrap_or(' ');
+        let right: Vec<usize> = (0..PLOT_ROWS)
+            .filter(|&r| last_cell(&text[PLOT + r]) != ' ')
+            .collect();
+        assert!(right.len() >= 2, "both curves at the right edge: {right:?}");
         assert!(
-            (0.0..=2.0).contains(&bottom),
-            "the bottom label: {}",
-            text[4 + PLOT_ROWS - 1]
+            right[0] < centre && *right.last().unwrap() >= centre,
+            "{right:?} about {centre}"
         );
-        // The window has not filled yet, so it spans 0 s to 30 s and the right of it is empty.
-        let axis = &text[4 + PLOT_ROWS + 1];
-        assert!(axis.contains("0s") && axis.ends_with("30s"), "{axis}");
+        // The time axis runs from 0 s to now, and the plot is filled to its right edge.
+        let axis = &text[PLOT + PLOT_ROWS + 1];
+        assert!(axis.contains(" 0s") && axis.ends_with("18s"), "{axis}");
         assert!(
             axis.contains("incumbent") && axis.contains("dual bound"),
             "{axis}"
         );
-        for row in &text[4..4 + PLOT_ROWS] {
-            let cells: Vec<char> = row.chars().rev().take(PLOT_COLS / 4).collect();
-            assert!(
-                cells.iter().all(|&c| c == ' '),
-                "past the last frame: {row}"
-            );
-        }
     }
 
     #[test]
-    fn the_window_slides_and_forgets_what_it_slid_past() {
+    fn the_time_axis_grows_with_the_run_and_a_long_run_is_thinned() {
         let mut hud = Fancy::new();
-        let e = closing(&mut hud, 90.0);
-        // Kept: the ~300 frames of the last 30 s and the one before them, never the whole run.
-        assert!(
-            hud.trail.len() <= (PLOT_WINDOW / 0.1) as usize + 2,
-            "{}",
-            hud.trail.len()
-        );
-        assert!(hud.trail[1].t > e.elapsed - PLOT_WINDOW);
-        assert!(hud.trail[0].t <= e.elapsed - PLOT_WINDOW);
+        let e = closing(&mut hud, 600.0);
+        // 6,000 frames recorded, at most TRAIL_CAP kept, the first and the latest among them.
+        assert!(hud.trail.len() <= TRAIL_CAP + 1, "{}", hud.trail.len());
+        assert!(hud.trail.len() > TRAIL_CAP / 2, "{}", hud.trail.len());
+        assert!(hud.trail[0].t == 0.0);
+        assert!((hud.trail.back().unwrap().t - e.elapsed).abs() < 1e-9);
         let text = plain(&hud.lines(&e));
-        let axis = &text[4 + PLOT_ROWS + 1];
-        assert!(axis.contains("60s") && axis.ends_with("90s"), "{axis}");
-        // The scale fits the window, not the run: at 60 s the incumbent is 133.3 and the bound
-        // 66.7, where the run began at 200 and 0.
-        let (top, bottom) = (label(&text[4]), label(&text[4 + PLOT_ROWS - 1]));
-        assert!((top - 133.33).abs() < 0.5, "{}", text[4]);
-        assert!((bottom - 66.67).abs() < 0.5, "{}", text[4 + PLOT_ROWS - 1]);
+        let axis = &text[PLOT + PLOT_ROWS + 1];
+        assert!(axis.contains(" 0s") && axis.ends_with("600s"), "{axis}");
         // Each plot row is the same width whatever the curves do.
-        let widths: Vec<usize> = text[4..4 + PLOT_ROWS]
+        let widths: Vec<usize> = text[PLOT..PLOT + PLOT_ROWS]
             .iter()
             .map(|l| l.chars().count())
             .collect();
         assert!(widths.iter().all(|&w| w == widths[0]), "{widths:?}");
+    }
+
+    #[test]
+    fn a_closed_gap_is_a_line_on_the_centre_row() {
+        let mut hud = Fancy::new();
+        let e = closing(&mut hud, 20.0);
+        let text = plain(&hud.lines(&e));
+        let centre = (1..PLOT_ROWS - 1)
+            .find(|&r| text[PLOT + r].contains('┼'))
+            .expect("a centre row");
+        assert!((label(&text[PLOT + centre]) - 100.0).abs() < 1e-9);
+        let lines = hud.lines(&e);
+        // Where the curves meet they share the cell, drawn bold, on the centre row.
+        assert!(
+            lines[PLOT + centre].contains("\x1b[1m"),
+            "{}",
+            lines[PLOT + centre]
+        );
+    }
+
+    #[test]
+    fn the_gap_bar_is_centred_over_the_plot_with_space_around_it() {
+        let mut hud = Fancy::new();
+        let e = closing_to(&mut hud, 20.0, 10.0);
+        let text = plain(&hud.lines(&e));
+        assert_eq!(text[3], "", "a blank line above the bar");
+        assert_eq!(text[5], "", "a blank line below the bar");
+        let bar = &text[4];
+        let lead = bar.chars().take_while(|&c| c == ' ').count();
+        let width = bar.chars().count() - lead;
+        let trail = FRAME_WIDTH - lead - width;
+        assert!(
+            lead.abs_diff(trail) <= 1,
+            "{lead} | {width} | {trail}: {bar:?}"
+        );
+        assert!(
+            bar.trim_start().starts_with('[') && bar.contains("gap 66.67%"),
+            "{bar}"
+        );
     }
 
     #[test]
@@ -699,10 +833,14 @@ mod tests {
             hud.record(&at(f64::from(i) * 0.1, None, 42.0));
         }
         let lines = hud.lines(&at(4.9, None, 42.0));
-        let plot = &lines[4..4 + PLOT_ROWS];
+        let plot = &lines[PLOT..PLOT + PLOT_ROWS];
         assert!(
             plot.iter().all(|l| !l.contains("\x1b[32m")),
             "no incumbent curve"
+        );
+        assert!(
+            plain(&lines).iter().all(|l| !l.contains('┼')),
+            "no centre without a gap"
         );
         let rows: Vec<usize> = (0..PLOT_ROWS)
             .filter(|&r| plot[r].contains("\x1b[36m"))

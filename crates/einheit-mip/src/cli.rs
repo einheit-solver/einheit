@@ -264,7 +264,7 @@
 //!   gets no display. `silent` — the bench mode, which every benchmark harness passes — prints
 //!   nothing and costs nothing (the reporter seam is monomorphized out). `familiar` is a
 //!   HiGHS-flavored progress table; `fancy` is a live ANSI HUD (the racers, nodes per second, the
-//!   incumbent and the bound, and a plot of the two closing in over a sliding time window) for
+//!   incumbent and the bound, and a plot of the two closing in since the solve began) for
 //!   understanding, not production.
 //! - `--presolve on|off|default`: `on` runs the whole search on the model einheit-lp's presolve
 //!   reduces in its MIP mode, which keeps the integer solutions ([`Options::presolve`]). Every
