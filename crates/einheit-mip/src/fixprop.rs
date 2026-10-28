@@ -208,6 +208,28 @@ pub fn fix_and_propagate(
     time_limit: Option<f64>,
     params: FixPropParams,
 ) -> FixPropOutcome {
+    fix_and_propagate_with(
+        model, orig_check, lp_opts, basis, x, int_tol, feas_tol, time_limit, params, true,
+    )
+}
+
+/// [`fix_and_propagate`]'s body. `exact` keeps running exact activities of the integral rows
+/// ([`Propagator::exact_activities`]): a fixing then skips the rows it leaves unable to tighten,
+/// as a fixing to 0 leaves a long set-partitioning row, instead of scanning each. It changes
+/// nothing a walk derives, which the tests check against the plain scan.
+#[allow(clippy::too_many_arguments)]
+fn fix_and_propagate_with(
+    model: &Lp,
+    orig_check: &Lp,
+    lp_opts: &LpOptions,
+    basis: &[BasisStatus],
+    x: &[f64],
+    int_tol: f64,
+    feas_tol: f64,
+    time_limit: Option<f64>,
+    params: FixPropParams,
+    exact: bool,
+) -> FixPropOutcome {
     let mut out = FixPropOutcome::default();
     let deadline = time_limit.map(|t| Instant::now() + Duration::from_secs_f64(t.max(0.0)));
     let tol = Tolerances {
@@ -218,6 +240,9 @@ pub fn fix_and_propagate(
     let work_per_fix = ((PASSES_PER_FIX * rows.nnz() as f64).ceil() as u64).max(WORK_FLOOR);
     let mut prop = Propagator::new(model, &rows);
     prop.keep_undo();
+    if exact {
+        prop.exact_activities(model);
+    }
     let locks = variable_locks(model);
     for (w, guide) in GUIDES.into_iter().enumerate() {
         let clean = prop.budget_stops();
@@ -970,5 +995,108 @@ mod tests {
                 assert_eq!(prop.lower(), want, "stopped {stopped}, undo {undo_no}");
             }
         }
+    }
+
+    /// Running exact activities change nothing a walk derives: on random small integer models of
+    /// packing, covering and knapsack rows, with general integers and a few continuous columns
+    /// (whose rows are never kept exactly), both walks stop the same way after the same decisions,
+    /// with and without backtracking, and offer the same point.
+    #[test]
+    fn exact_activities_change_nothing_a_walk_derives() {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move |k: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % k
+        };
+        let (mut walked, mut found) = (0, 0);
+        for case in 0..300 {
+            let n = 4 + next(12) as usize;
+            let mut b = LpBuilder::new();
+            let mut types = Vec::with_capacity(n);
+            let vars: Vec<_> = (0..n)
+                .map(|j| {
+                    let (hi, ty) = match next(10) {
+                        0 => (4.0 + next(3) as f64, VarType::Continuous),
+                        1 | 2 => (2.0 + next(4) as f64, VarType::Integer),
+                        _ => (1.0, VarType::Binary),
+                    };
+                    types.push(ty);
+                    b.add_var(format!("x{j}"), next(5) as f64 - 2.0, 0.0, hi)
+                })
+                .collect();
+            for r in 0..2 + next(6) {
+                let len = 2 + next(4) as usize;
+                let mut terms = Vec::with_capacity(len);
+                for _ in 0..len {
+                    let v = vars[next(n as u64) as usize];
+                    if terms.iter().any(|&(w, _)| w == v) {
+                        continue;
+                    }
+                    let a = match next(4) {
+                        0 => -1.0,
+                        1 => 2.0 + next(3) as f64,
+                        _ => 1.0,
+                    };
+                    terms.push((v, a));
+                }
+                let rhs = next(4) as f64;
+                match next(3) {
+                    0 => b.add_constraint(format!("r{r}"), &terms, f64::NEG_INFINITY, rhs),
+                    1 => b.add_constraint(format!("r{r}"), &terms, rhs - 1.0, f64::INFINITY),
+                    _ => b.add_constraint(format!("r{r}"), &terms, rhs, rhs + next(2) as f64),
+                };
+            }
+            let mut lp = b.build().unwrap();
+            lp.col_type = types;
+            let opts = crate::Options::default().lp;
+            let s = lp_solve(&lp, &opts);
+            if s.status != LpStatus::Optimal {
+                continue;
+            }
+            for backtrack in [false, true] {
+                let params = FixPropParams {
+                    backtrack,
+                    ..FixPropParams::default()
+                };
+                let run = |exact| {
+                    fix_and_propagate_with(
+                        &lp,
+                        &lp,
+                        &opts,
+                        &s.var_status,
+                        &s.x,
+                        1e-6,
+                        1e-6,
+                        None,
+                        params,
+                        exact,
+                    )
+                };
+                let (a, b) = (run(true), run(false));
+                let summary = |o: &FixPropOutcome| {
+                    (
+                        o.stops,
+                        o.walks,
+                        o.decisions,
+                        o.flips,
+                        o.backtracks,
+                        o.lp_solves,
+                    )
+                };
+                assert_eq!(
+                    summary(&a),
+                    summary(&b),
+                    "case {case}, backtrack {backtrack}"
+                );
+                let point = |o: &FixPropOutcome| o.incumbent.as_ref().map(|i| i.x.clone());
+                assert_eq!(point(&a), point(&b), "case {case}, backtrack {backtrack}");
+                walked += 1;
+                found += usize::from(a.incumbent.is_some());
+            }
+        }
+        assert!(walked > 200, "only {walked} walks ran");
+        assert!(found > 50, "only {found} walks found a point");
     }
 }

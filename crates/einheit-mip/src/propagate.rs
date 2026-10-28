@@ -497,18 +497,19 @@ impl NodeBox {
     }
 }
 
-/// Largest coefficient magnitude and finite bound magnitude a row may hold for its activity to
-/// be kept exactly: with at most [`EXACT_MAX_LEN`] members, every partial sum stays below
-/// `2^52`, so each is an integer `f64` adds and subtracts without rounding.
+/// Largest coefficient magnitude, finite bound magnitude and sum of coefficient magnitudes a row
+/// may hold for its activity to be kept exactly: every partial sum of its terms is at most
+/// [`EXACT_MAX_ABS_SUM`] times [`EXACT_MAX_BOUND`], `2^52`, so each is an integer `f64` adds and
+/// subtracts without rounding. A set-partitioning row of thousands of binaries qualifies.
 const EXACT_MAX_COEF: f64 = (1u64 << 20) as f64;
 const EXACT_MAX_BOUND: f64 = (1u64 << 20) as f64;
-const EXACT_MAX_LEN: usize = 1 << 12;
+const EXACT_MAX_ABS_SUM: f64 = (1u64 << 32) as f64;
 
 /// **Running exact activities** of the rows whose every term is an integer: integer columns,
 /// integral coefficients and integral finite bounds, within [`EXACT_MAX_COEF`],
-/// [`EXACT_MAX_BOUND`] and [`EXACT_MAX_LEN`]. Their minimum and maximum activities are sums of
-/// integers below `2^52`, so updating them per bound change is exact, and a row's state is known
-/// without reading the row.
+/// [`EXACT_MAX_BOUND`] and [`EXACT_MAX_ABS_SUM`]. Their minimum and maximum activities are sums of
+/// integers of magnitude at most `2^52`, so updating them per bound change is exact, and a row's
+/// state is known without reading the row.
 ///
 /// A row is **idle** when no member can tighten and no side can prove the box empty. On its
 /// upper side that holds when two or more terms of the minimum activity are infinite, or none
@@ -563,7 +564,7 @@ impl ExactActivities {
         };
         for i in 0..m {
             let (cols, vals) = rows.row(i);
-            let integral = cols.len() <= EXACT_MAX_LEN
+            let integral = vals.iter().map(|a| a.abs()).sum::<f64>() <= EXACT_MAX_ABS_SUM
                 && cols.iter().zip(vals).all(|(&j, &a)| {
                     let j = j as usize;
                     nb.is_int[j]
@@ -1198,6 +1199,25 @@ mod tests {
                 "x0 = 1 fixes the others to 0 (exact {exact})"
             );
         }
+    }
+
+    /// A set-packing row longer than 4096 members is kept exactly: its activities are sums of at
+    /// most its length in unit terms, far below `2^52`, so a member dropping to 0 leaves it idle
+    /// and unread, as for a short row.
+    #[test]
+    fn exact_activities_keep_a_long_packing_row() {
+        let n = 5_000;
+        let row: Vec<(usize, f64)> = (0..n).map(|j| (j, 1.0)).collect();
+        let lp = binaries(n, &[(&row, f64::NEG_INFINITY, 1.0)]);
+        let rows = RowView::new(&lp);
+        let mut p = Propagator::new(&lp, &rows);
+        p.load(&[]);
+        p.exact_activities(&lp);
+        p.load(&[(0, 0.0, 0.0)]);
+        p.seed_column(0);
+        let mut work = u64::MAX;
+        p.linear.propagate(&lp, &mut p.nb, TOL, &mut work).unwrap();
+        assert_eq!(p.linear.row_visits, 0, "the idle row was scanned");
     }
 
     #[test]
