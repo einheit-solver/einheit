@@ -99,7 +99,7 @@ checksum = "72f5acc6cb2ba439de613abc23857ec3d78374d8ed5ac84e9d11336e87da8649"
 
 [[package]]
 name = "cargo-einheit"
-version = "0.6.0-rc.11"
+version = "0.6.0-rc.12"
 dependencies = [
  "einheit-plugin-abi",
  "einheit-plugin-discover",
@@ -227,7 +227,7 @@ dependencies = [
 
 [[package]]
 name = "einheit"
-version = "0.6.0-rc.11"
+version = "0.6.0-rc.12"
 dependencies = [
  "anstream",
  "clap",
@@ -243,7 +243,7 @@ dependencies = [
 
 [[package]]
 name = "einheit-example-plugin"
-version = "0.6.0-rc.11"
+version = "0.6.0-rc.12"
 dependencies = [
  "einheit",
  "einheit-mip-sdk",
@@ -252,7 +252,7 @@ dependencies = [
 
 [[package]]
 name = "einheit-form"
-version = "0.6.0-rc.11"
+version = "0.6.0-rc.12"
 dependencies = [
  "einheit-form-abi",
  "einheit-form-sdk",
@@ -266,7 +266,7 @@ dependencies = [
 
 [[package]]
 name = "einheit-form-abi"
-version = "0.6.0-rc.11"
+version = "0.6.0-rc.12"
 dependencies = [
  "cbindgen",
  "einheit-plugin-abi",
@@ -274,7 +274,7 @@ dependencies = [
 
 [[package]]
 name = "einheit-form-sdk"
-version = "0.6.0-rc.11"
+version = "0.6.0-rc.12"
 dependencies = [
  "einheit-form-abi",
  "einheit-plugin-abi",
@@ -283,7 +283,7 @@ dependencies = [
 
 [[package]]
 name = "einheit-good-lp"
-version = "0.6.0-rc.11"
+version = "0.6.0-rc.12"
 dependencies = [
  "einheit",
  "good_lp",
@@ -292,7 +292,7 @@ dependencies = [
 
 [[package]]
 name = "einheit-lp"
-version = "0.6.0-rc.11"
+version = "0.6.0-rc.12"
 dependencies = [
  "einheit-model",
  "flate2",
@@ -302,7 +302,7 @@ dependencies = [
 
 [[package]]
 name = "einheit-mip"
-version = "0.6.0-rc.11"
+version = "0.6.0-rc.12"
 dependencies = [
  "einheit-lp",
  "einheit-mip-abi",
@@ -319,7 +319,7 @@ dependencies = [
 
 [[package]]
 name = "einheit-mip-abi"
-version = "0.6.0-rc.11"
+version = "0.6.0-rc.12"
 dependencies = [
  "cbindgen",
  "einheit-plugin-abi",
@@ -327,7 +327,7 @@ dependencies = [
 
 [[package]]
 name = "einheit-mip-sdk"
-version = "0.6.0-rc.11"
+version = "0.6.0-rc.12"
 dependencies = [
  "einheit-mip-abi",
  "einheit-plugin-abi",
@@ -336,11 +336,11 @@ dependencies = [
 
 [[package]]
 name = "einheit-model"
-version = "0.6.0-rc.11"
+version = "0.6.0-rc.12"
 
 [[package]]
 name = "einheit-plugin"
-version = "0.6.0-rc.11"
+version = "0.6.0-rc.12"
 dependencies = [
  "einheit-lp",
  "einheit-model",
@@ -355,14 +355,14 @@ dependencies = [
 
 [[package]]
 name = "einheit-plugin-abi"
-version = "0.6.0-rc.11"
+version = "0.6.0-rc.12"
 dependencies = [
  "cbindgen",
 ]
 
 [[package]]
 name = "einheit-plugin-discover"
-version = "0.6.0-rc.11"
+version = "0.6.0-rc.12"
 dependencies = [
  "einheit-plugin-abi",
  "semver",
@@ -372,7 +372,7 @@ dependencies = [
 
 [[package]]
 name = "einheit-plugin-sdk"
-version = "0.6.0-rc.11"
+version = "0.6.0-rc.12"
 dependencies = [
  "einheit-plugin-abi",
  "inventory",
@@ -380,7 +380,7 @@ dependencies = [
 
 [[package]]
 name = "einheit-py"
-version = "0.6.0-rc.11"
+version = "0.6.0-rc.12"
 dependencies = [
  "einheit",
  "pyo3",
