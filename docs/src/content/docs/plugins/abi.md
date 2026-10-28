@@ -9,7 +9,7 @@ einheit and a plugin library communicate through a C interface. A Rust plugin wr
 `einheit-plugin-sdk` uses it without seeing it. This page is for plugins written in another
 language, and for anyone who needs the exact rules.
 
-The C header is `include/einheit_plugin.h` in the `einheit-plugin-sdk` crate. It is generated from
+The C header is `include/einheit_plugin.h` in the `einheit-plugin-abi` crate. It is generated from
 the crate's Rust definitions, so the two always agree. Every type and constant below is declared
 there with its documentation. The guides for [C](/plugins/c/) and [C++](/plugins/cpp/) build on it,
 and [Building and packaging](/plugins/building/) describes the CMake package that installs it.
@@ -174,7 +174,7 @@ The MIP plugin kinds are part of the MILP preview. Their tables may change in an
 :::
 
 The four kinds of the MILP search are declared in `einheit_mip_plugin.h`, in the
-`einheit-plugin-sdk` crate. It is generated from the Rust definitions in its `mip::abi` module and includes
+`einheit-mip-abi` crate. It is generated from that crate's Rust definitions and includes
 `einheit_plugin.h`. The kinds use the same descriptor, versioning, strings, errors, memory rules
 and settings as the others.
 

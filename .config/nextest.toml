@@ -41,11 +41,9 @@ junit = { path = "junit.xml" }
 
 # The exclusions. Each line pairs with an `#[ignore]` prefix in the source; keep them in sync or
 # `check-ignored-tests.py` fails.
-# A test's name is its full path in the binary: `<file>::<fn>` for einheit's integration tests,
-# whose files are modules of one `tests/it` binary.
 default-filter = """
-    not test(=refactor_behavior_identity::capture_fingerprints)
-    and not test(=movability_screen_fuzz::differential_sweep_long)
-    and not test(=compound_route_gate::the_pool_exercises_both_compounds)
-    and not test(=compound_route_gate::the_five_increment_5_cells_route_as_measured)
+    not test(=capture_fingerprints)
+    and not test(=differential_sweep_long)
+    and not test(=the_pool_exercises_both_compounds)
+    and not test(=the_five_increment_5_cells_route_as_measured)
 """

@@ -1,4 +1,4 @@
-"""A shared worked model — a network-flow example.
+"""A shared worked model — the network-flow example from the design epic (§5.1).
 
 It is deliberately the *hard* case for the IR: a parametric filter (``A.where(a.head == n)``) nested
 inside a sum inside a constraint family, so the binder machinery is exercised at two depths with a

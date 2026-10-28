@@ -1015,8 +1015,6 @@ fn _einheit(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // builds of one cycle apart; a harness that checks this module against a binary compares these.
     m.add("__build__", einheit::BUILD)?;
     m.add("__build_commit__", einheit::BUILD_COMMIT)?;
-    // The Cargo profile the module was built with: `dist` for a wheel or a benchmarked module.
-    m.add("__build_profile__", einheit::BUILD_PROFILE)?;
     m.add_class::<PyLp>()?;
     m.add_class::<PySolution>()?;
     m.add_class::<PyVarRef>()?;

@@ -7,7 +7,7 @@ sidebar:
 
 import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
 import pythonSource from '../../../../../../crates/einheit-py/examples/transportation.py?raw';
-import rustSource from '../../../../../../crates/einheit/examples/good_lp_transportation.rs?raw';
+import rustSource from '../../../../../../crates/einheit-good-lp/examples/transportation.rs?raw';
 import goodLpOutput from './_output/transportation.good-lp.txt?raw';
 import pyomoOutput from './_output/transportation.pyomo.txt?raw';
 
@@ -50,7 +50,7 @@ Both tabs build the same model and solve it with einheit.
     <Code code={pythonSource} lang="python" title="crates/einheit-py/examples/transportation.py" />
   </TabItem>
   <TabItem label="good_lp">
-    <Code code={rustSource} lang="rust" title="crates/einheit/examples/good_lp_transportation.rs" />
+    <Code code={rustSource} lang="rust" title="crates/einheit-good-lp/examples/transportation.rs" />
   </TabItem>
 </Tabs>
 

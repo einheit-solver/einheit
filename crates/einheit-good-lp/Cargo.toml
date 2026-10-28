@@ -1,0 +1,58 @@
+[package]
+name = "einheit-good-lp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+description = "good_lp solver backend for Einheit — solve good_lp models with lp einheit."
+readme = "README.md"
+keywords = ["good-lp", "linear-programming", "solver", "optimization", "lp"]
+categories = ["mathematics", "algorithms"]
+
+[dependencies]
+# The umbrella crate — we bind against `einheit::lp` so the public API surface
+# matches what direct Rust users see.
+einheit.workspace = true
+
+# good_lp is the only extra dep and is an optional feature so consumers that
+# don't want a good_lp dep can still pull this crate without it.
+#
+# We enable `lp-solvers` on good_lp so we can implement a SolverTrait that
+# intercepts the serialized LP format.  `microlp` satisfies good_lp's
+# compile-time requirement for at least one built-in solver; it is a small
+# pure-Rust LP solver (Apache-2.0) with no native deps.
+good_lp = { version = "1", default-features = false, features = [
+  "microlp",
+  "lp-solvers",
+], optional = true }
+
+# Used to implement the SolverTrait bridge: we receive the good_lp problem as
+# an lp_solvers::problem::Problem, format it to LP text, and parse it with our
+# own lp_format reader.  Version pinned to the same transitive dep good_lp pulls.
+lp-solvers = { version = "1", optional = true }
+
+# Kept even though `good_lp` is now a default feature: it costs nothing, and it means a future
+# non-default feature does not silently go undocumented.
+[package.metadata.docs.rs]
+all-features = true
+
+[features]
+# ON BY DEFAULT, and that changed when this crate became publishable.
+#
+# It was off while nothing shipped, for a good reason at the time: a plain `cargo build` over the
+# workspace then had no cause to pull good_lp, lp-solvers and microlp. But the audience for a
+# PUBLISHED adapter is people who already use good_lp and want to solve with einheit -- the
+# integration is not an optional extra here, it is the entire crate. Off by default,
+# `cargo add einheit-good-lp` yields something that compiles to nothing.
+#
+# The cost is the three extra dependencies in a workspace build, which is small and paid by us
+# rather than by every consumer. `--no-default-features` remains for anyone who wants the crate
+# without them.
+default = ["good_lp"]
+
+# The good_lp integration itself.
+good_lp = ["dep:good_lp", "dep:lp-solvers"]
+
+[lints]
+workspace = true

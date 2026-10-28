@@ -1,6 +1,6 @@
 //! The cut separator `cover`: cover inequalities for knapsack rows.
 
-use einheit_plugin_sdk::mip::{Ctx, Rows, Separator};
+use einheit_mip_sdk::{Ctx, Rows, Separator};
 use einheit_plugin_sdk::{ColType, Error, LpView};
 
 /// Cover inequalities for the model's knapsack rows: `<=` rows whose columns are all binary with

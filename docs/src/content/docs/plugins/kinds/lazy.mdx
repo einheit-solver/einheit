@@ -9,10 +9,10 @@ sidebar:
 ---
 
 import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
-import rustPlugin from '../../../../../../crates/einheit/tests/tsp-plugin/src/lib.rs?raw';
-import rust from '../../../../../../crates/einheit/tests/tsp-plugin/src/subtours.rs?raw';
-import c from '../../../../../../crates/einheit-plugin-sdk/examples/c-mip/subtours.c?raw';
-import tsp6 from '../../../../../../crates/einheit/tests/tsp-plugin/tsp6.lp?raw';
+import rustPlugin from '../../../../../../crates/einheit-mip/tests/tsp-plugin/src/lib.rs?raw';
+import rust from '../../../../../../crates/einheit-mip/tests/tsp-plugin/src/subtours.rs?raw';
+import c from '../../../../../../crates/einheit-plugin-abi/examples/c-mip/subtours.c?raw';
+import tsp6 from '../../../../../../crates/einheit-mip/tests/tsp-plugin/tsp6.lp?raw';
 import noneOut from '../_output/lazy.none.txt?raw';
 import rustOut from '../_output/lazy.rust.txt?raw';
 import cOut from '../_output/lazy.c.txt?raw';
@@ -100,15 +100,15 @@ the four LP kinds only.
 
 <Tabs syncKey="plugin-language">
 <TabItem label="Rust">
-<Code code={rustPlugin} lang="rust" title="crates/einheit/tests/tsp-plugin/src/lib.rs" />
-<Code code={rust} lang="rust" title="crates/einheit/tests/tsp-plugin/src/subtours.rs" />
+<Code code={rustPlugin} lang="rust" title="crates/einheit-mip/tests/tsp-plugin/src/lib.rs" />
+<Code code={rust} lang="rust" title="crates/einheit-mip/tests/tsp-plugin/src/subtours.rs" />
 <Code lang="console" code={`$ einheit mip tsp6.lp --racers 1 --set mip.preview_notice=false \\
     --set plugins.path=target/debug/libeinheit_tsp_plugin.so \\
     --set mip.lazy.use=tsp.subtours
 ${rustOut}`} />
 </TabItem>
 <TabItem label="C">
-<Code code={c} lang="c" title="crates/einheit-plugin-sdk/examples/c-mip/subtours.c" />
+<Code code={c} lang="c" title="crates/einheit-plugin-abi/examples/c-mip/subtours.c" />
 <Code lang="console" code={`$ einheit mip tsp6.lp --racers 1 --set mip.preview_notice=false \\
     --set plugins.path=build/examples/c-mip/c-mip.so \\
     --set mip.lazy.use=c-mip.subtours

@@ -3,7 +3,7 @@
 Acceptance: an unresolvable ``AlgorithmRef`` still yields a solvable model through the MIP
 fallback. The algorithms and the loops run in the core; an oracle answer is checked against the
 default formulation there, and the core's own tests pin that boundary with oracles that lie on
-purpose (``crates/einheit/tests/it/form_loops.rs``), and the algorithms against brute force
+purpose (``crates/einheit-form/tests/loops.rs``), and the algorithms against brute force
 (``algorithms::builtin::tests``).
 """
 

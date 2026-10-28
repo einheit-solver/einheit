@@ -66,8 +66,8 @@ pub(crate) const DISABLE_KEY: &str = "plugins.disable";
 /// Whether a run reads the user plugin folder.
 pub(crate) const DISCOVER_KEY: &str = "plugins.discover";
 
-/// The top-level tables of a config file or the project file that belong to the MIP search, which
-/// `einheit lp` leaves to it.
+/// The project file's top-level tables that belong to the MIP search, which `einheit lp` leaves to
+/// it.
 const MIP_TABLES: [&str; 1] = ["mip"];
 
 /// Where the built-in simplex's settings sit: the settings of the component `simplex` selected in
@@ -222,12 +222,6 @@ pub(crate) fn entry(key: &str) -> Option<&'static Flag> {
 /// The candidates are the tree's keys and the flat keys it replaced, so a misspelt flat key (from
 /// an old script) is answered with the tree key of the flat key it is closest to.
 fn unknown(key: &str) -> String {
-    if key.starts_with("mip.") {
-        return format!(
-            "`{key}` is a setting of the MIP search, which `einheit lp` does not read; a config \
-             file's `[mip]` table is left to `einheit mip`"
-        );
-    }
     let current = FLAGS
         .iter()
         .filter_map(|f| f.key)
@@ -409,17 +403,13 @@ fn flatten(
     Ok(())
 }
 
-/// Apply a config file's text: its tables for the MIP search are the MIP search's, so one file
-/// can hold both engines' settings. Every key is checked before any is applied.
+/// Apply a config file's text. Every key is checked before any is applied.
 pub(crate) fn apply_toml(
     s: &mut Settings,
     text: &str,
     applied: &mut Vec<&'static str>,
 ) -> Result<(), String> {
-    let mut table: toml::Table = text.parse().map_err(|e: toml::de::Error| e.to_string())?;
-    for mip in MIP_TABLES {
-        table.remove(mip);
-    }
+    let table: toml::Table = text.parse().map_err(|e: toml::de::Error| e.to_string())?;
     apply_table(s, &table, applied)
 }
 
@@ -427,7 +417,7 @@ pub(crate) fn apply_toml(
 /// the rest is applied as a config file is.
 pub(crate) fn apply_project(
     s: &mut Settings,
-    project: &crate::plugin::discover::Project,
+    project: &einheit_plugin::discover::Project,
     applied: &mut Vec<&'static str>,
 ) -> Result<(), String> {
     let mut table = project.settings.clone();
@@ -629,8 +619,8 @@ pub(crate) fn render(s: &Settings, applied: &[&'static str]) -> String {
 /// The plugin part of `einheit config`: the three slots with the names `registry` offers, the
 /// plugin path, and the settings of every loaded plugin item under the slot it fills. A key a run
 /// set prints as a live line.
-pub(crate) fn render_plugins(s: &Settings, registry: &crate::plugin::Registry) -> String {
-    use crate::plugin::Kind;
+pub(crate) fn render_plugins(s: &Settings, registry: &einheit_plugin::Registry) -> String {
+    use einheit_plugin::Kind;
     let mut out = String::new();
     let quoted = |names: &[String]| {
         let q: Vec<String> = names.iter().map(|n| format!("{n:?}")).collect();
@@ -774,10 +764,10 @@ mod tests {
             &mut applied,
         )
         .unwrap();
-        assert_eq!(s.presolve, crate::lp::simplex::PresolveMode::Off);
+        assert_eq!(s.presolve, einheit_lp::simplex::PresolveMode::Off);
         assert_eq!(
             s.opts.edge_weight,
-            crate::lp::simplex::EdgeWeightMode::DualDevex
+            einheit_lp::simplex::EdgeWeightMode::DualDevex
         );
         assert!(s.edge_weight_explicit);
         assert!(!s.opts.dual.ratio.bound_flip);

@@ -1,0 +1,61 @@
+[package]
+name = "einheit-mip"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+description = "einheit-mip — Einheit's MILP solver: racing branch and bound on einheit-lp (preview)."
+readme = "README.md"
+keywords = ["milp", "mip", "branch-and-bound", "solver", "optimization"]
+categories = ["mathematics", "science", "algorithms"]
+
+# The `einheit-mip` binary: the MILP command line on its own. The `einheit` umbrella runs the
+# same command line (`einheit_mip::cli::run`) for a model with integer columns.
+[[bin]]
+name = "einheit-mip"
+path = "src/main.rs"
+
+[lib]
+name = "einheit_mip"
+
+[dependencies]
+# The LP relaxation engine: every node solve is a dual warm-start `reoptimize` on einheit-lp
+# (the seam every branch-and-bound node hangs on).
+einheit-lp.workspace = true
+# The model branch and bound reads: the columns' declared integrality lives in `Lp::col_type`.
+einheit-model.workspace = true
+# The plugin registry: branching rules, primal heuristics, cut separators and lazy-constraint
+# checks, selected by name and called through their kinds' C tables (`einheit_mip::plugin`).
+einheit-plugin.workspace = true
+einheit-plugin-abi.workspace = true
+einheit-plugin-sdk.workspace = true
+# The four kinds' tables, and the SDK einheit-mip's own components are written with.
+einheit-mip-abi.workspace = true
+einheit-mip-sdk.workspace = true
+# Reads `--config` files: the settings tree, applied by key (`settings.rs`).
+toml = { version = "1.1", default-features = false, features = [
+  "std",
+  "parse",
+  "serde",
+] }
+# Exact rational arithmetic for the ROOT cut derivation (`cuts::mir`): an f64 is a dyadic
+# rational, so deriving the MIR cut exactly and rounding it OUTWARD (directed coefficients + an
+# RHS safety margin) yields a provably valid f64 cut — the numerically-safe-cuts construction.
+# Root-only, never on the per-node hot path; the same oracle backs tests/cut_validity.rs.
+num-rational = "0.4"
+num-traits = "0.2"
+# The integer half of the exact arithmetic: a GMI cut's per-nonzero sums are dyadic (every f64 is
+# m·2^e), so they accumulate as shifted integers with no gcd per operation (`cuts::mir::Dyadic`).
+num-bigint = "0.4"
+
+[features]
+# Measurement-only: counters and timers that do no functional work, printed by `--stats` —
+# fix-and-propagate's final LPs (`stats.fixprop_lp_solves`, `fixprop_lp_iters`, `fixprop_lp_secs`)
+# and the walks' wall (`stats.fixprop_secs`). Off in a default release build, where the timers and
+# the fields compile out. It switches nothing in einheit-lp: an LP measurement is that crate's own
+# `stats` feature.
+stats = []
+
+[lints]
+workspace = true

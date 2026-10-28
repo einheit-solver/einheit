@@ -1,0 +1,17 @@
+[package]
+name = "einheit-model"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+description = "einheit-model — the optimization model Einheit's solvers read, with its MPS and LP-format parsers and a builder."
+readme = "README.md"
+keywords = ["mps", "milp", "linear-programming", "parser", "optimization"]
+categories = ["mathematics", "science", "parser-implementations"]
+
+[lib]
+name = "einheit_model"
+
+[lints]
+workspace = true

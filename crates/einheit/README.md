@@ -2,14 +2,13 @@
 
 Einheit is a linear and mixed-integer programming solver written in Rust. It solves LPs with a
 primal and a dual simplex method over a sparse LU factorization, with presolve and steepest-edge
-pricing (an interior-point method with crossover is available, off by default), and
-mixed-integer programs (MILPs) with a branch-and-bound search that races its work across cores. **MILP is a preview**: its interfaces and defaults may change between releases.
+pricing, and mixed-integer programs (MILPs) with a branch-and-bound search that races its work
+across cores. **MILP is a preview**: its interfaces and defaults may change between releases.
 
-This crate is Einheit: the LP engine (`einheit::lp`), the MILP engine (`einheit::mip`), the model
-and its MPS and LP-format readers (`einheit::model`), the plugin host (`einheit::plugin`), the
-einheit_form modeling layer (`einheit::form`), and the `einheit` command-line tool. Plugins are
-written against [`einheit-plugin-sdk`](https://crates.io/crates/einheit-plugin-sdk) and installed
-with [`cargo-einheit`](https://crates.io/crates/cargo-einheit).
+This is the umbrella crate and the supported entry point to Einheit. It ships the `einheit`
+command-line tool and re-exports the LP engine as `einheit::lp` and the MILP engine as
+`einheit::mip`, the paths the documentation and the API reference are written against. The engine is also published on its own as
+[`einheit-lp`](https://crates.io/crates/einheit-lp).
 
 ## Install
 
@@ -79,19 +78,6 @@ assert!((solution.objective() - 12.0).abs() < 1e-6);
 Always match on `status()` before reading `objective()` or `x()` — they carry no meaning on a
 non-optimal outcome. Each engine also has its own `solve`, `einheit::lp::solve` and
 `einheit::mip::solve`, with that engine's options and result in full.
-
-## The good_lp backend
-
-The `good_lp` feature makes einheit a solver for [good_lp](https://crates.io/crates/good_lp):
-
-```toml
-[dependencies]
-einheit = { version = "0.6", features = ["good_lp"] }
-good_lp = "1"
-```
-
-Pass `einheit::good_lp::einheit` to good_lp's `.using(...)`. The backend solves the continuous
-relaxation: integer variables are relaxed to their bounds, not branched on.
 
 ## Links
 

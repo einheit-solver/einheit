@@ -9,7 +9,7 @@ sidebar:
 
 import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
 import rust from '../../../../../../crates/einheit-example-plugin/src/separator.rs?raw';
-import c from '../../../../../../crates/einheit-plugin-sdk/examples/c-mip/separator.c?raw';
+import c from '../../../../../../crates/einheit-plugin-abi/examples/c-mip/separator.c?raw';
 import knapsack from '../../../../../../crates/einheit/examples/knapsack.lp?raw';
 import noneOut from '../../plugins/_output/separator.none.txt?raw';
 import rustOut from '../../plugins/_output/separator.rust.txt?raw';
@@ -65,7 +65,7 @@ A separator implements `Separator`. einheit calls `separate` with the LP point `
 <Code code={rust} lang="rust" title="crates/einheit-example-plugin/src/separator.rs" />
 </TabItem>
 <TabItem label="C">
-<Code code={c} lang="c" title="crates/einheit-plugin-sdk/examples/c-mip/separator.c" />
+<Code code={c} lang="c" title="crates/einheit-plugin-abi/examples/c-mip/separator.c" />
 
 The C separator is the item `cover` of the plugin `c-mip`. See
 [Writing a plugin in C](/plugins/c/#mip-items).

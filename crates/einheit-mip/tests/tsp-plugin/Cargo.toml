@@ -1,0 +1,17 @@
+# A lazy-constraint plugin the lazy-constraint gate builds and loads (`tests/lazy_constraints.rs`):
+# DFJ subtour elimination for a symmetric TSP written with degree rows. Its own workspace, so the
+# test can build it with a nested `cargo build` into a separate target directory.
+[package]
+name = "einheit-tsp-plugin"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+einheit-mip-sdk = { path = "../../../einheit-mip-sdk" }
+einheit-plugin-sdk = { path = "../../../einheit-plugin-sdk" }
+
+[workspace]

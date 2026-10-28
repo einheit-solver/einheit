@@ -1,0 +1,485 @@
+//! Root restarts' correctness gate ([`einheit_mip::restart`], [`mip::Options::restart`]):
+//!
+//! 1. **The search proves the enumerated optimum with restarts on.** On small random pure-integer
+//!    models, with the restart share set so that any root fixing restarts, at one racer and at
+//!    three, with presolve on and off. A restart that drops the incumbent, or reads a restarted
+//!    search that finds nothing better as infeasible, fails here: the restarted model holds no
+//!    point at least as good as the incumbent, so only the carried incumbent answers it.
+//! 2. **The incumbent is carried over.** A knapsack search handed its optimum at the root
+//!    restarts, and the restarted model, which holds no better point, answers with that optimum.
+//!    A restart that drops the incumbent reports such a model infeasible.
+//! 3. **The mechanism runs.** On knapsacks the root fixing restarts the search, and the answer is
+//!    the one the search without restarts proves.
+
+use einheit_lp::{Lp, Sense, VarType};
+use einheit_mip as mip;
+use einheit_mip::HeurTime;
+use einheit_mip::plugin::{self, Heuristic};
+use einheit_mip_sdk::{AtRoot, Ctx, MipItems};
+use einheit_model::LpBuilder;
+use einheit_plugin_sdk::{Error, Plugin};
+
+/// Tiny deterministic LCG — the models are reproducible bit for bit.
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        self.0 >> 33
+    }
+
+    fn int(&mut self, lo: i64, hi: i64) -> i64 {
+        lo + (self.next() % (hi - lo + 1) as u64) as i64
+    }
+}
+
+/// A coefficient: mostly small dyadic values, sometimes thirds or tenths (not exact in binary).
+fn coef(rng: &mut Lcg) -> f64 {
+    let sign = if rng.int(0, 1) == 0 { -1.0 } else { 1.0 };
+    sign * match rng.int(0, 9) {
+        0..=6 => rng.int(1, 16) as f64 / 4.0,
+        7 => rng.int(1, 9) as f64 / 3.0,
+        8 => rng.int(1, 30) as f64 / 10.0,
+        _ => rng.int(1, 5) as f64,
+    }
+}
+
+/// A small pure-integer model: `n` columns with boxes inside `[-2, 3]`, `m` rows whose sides sit
+/// near the activity of a random point of the box, and a random objective, maximized or
+/// minimized.
+fn integer_mip(rng: &mut Lcg, n: usize, m: usize) -> Lp {
+    let mut b = LpBuilder::new();
+    b.sense(if rng.int(0, 1) == 0 {
+        Sense::Maximize
+    } else {
+        Sense::Minimize
+    });
+    let lo: Vec<i64> = (0..n).map(|_| rng.int(-2, 0)).collect();
+    let hi: Vec<i64> = (0..n).map(|j| lo[j] + rng.int(1, 3)).collect();
+    let vars: Vec<_> = (0..n)
+        .map(|j| {
+            let c = rng.int(-5, 9) as f64;
+            b.add_var(format!("x{j}"), c, lo[j] as f64, hi[j] as f64)
+        })
+        .collect();
+    for i in 0..m {
+        let mut row = Vec::new();
+        for (j, &v) in vars.iter().enumerate() {
+            if rng.int(0, 2) != 0 {
+                row.push((j, v, coef(rng)));
+            }
+        }
+        if row.is_empty() {
+            row.push((0, vars[0], 1.0));
+        }
+        let at: f64 = row
+            .iter()
+            .map(|&(j, _, a)| a * rng.int(lo[j], hi[j]) as f64)
+            .sum();
+        let shift = rng.int(-2, 2) as f64 / 2.0;
+        let r: Vec<_> = row.iter().map(|&(_, v, a)| (v, a)).collect();
+        let (l, u) = match rng.int(0, 3) {
+            0 => (f64::NEG_INFINITY, at + shift),
+            1 => (at + shift, f64::INFINITY),
+            2 => (at, at),
+            _ => (at + shift - 1.0, at + shift + 1.0),
+        };
+        b.add_constraint(format!("r{i}"), &r, l, u);
+    }
+    let mut lp = b.build().unwrap();
+    lp.col_type = vec![VarType::Integer; n];
+    lp
+}
+
+fn dir(lp: &Lp) -> f64 {
+    if lp.sense == Sense::Maximize {
+        -1.0
+    } else {
+        1.0
+    }
+}
+
+/// Whether integer point `x` satisfies every row of `lp` (to 1e-9, so a non-dyadic coefficient's
+/// rounding does not decide it).
+fn feasible(lp: &Lp, x: &[i64]) -> bool {
+    let mut act = vec![0.0; lp.num_rows()];
+    for (j, &v) in x.iter().enumerate() {
+        for k in lp.col_ptr[j]..lp.col_ptr[j + 1] {
+            act[lp.row_idx[k]] += lp.val[k] * v as f64;
+        }
+    }
+    act.iter().enumerate().all(|(i, &a)| {
+        let s = 1e-9 * a.abs().max(1.0);
+        a >= lp.row_lower[i] - s && a <= lp.row_upper[i] + s
+    })
+}
+
+/// Every integer point of the box `lo`/`hi` that satisfies `lp`'s rows.
+fn feasible_points(lp: &Lp, lo: &[f64], hi: &[f64]) -> Vec<Vec<i64>> {
+    let n = lp.num_cols();
+    let lo: Vec<i64> = lo.iter().map(|&v| v as i64).collect();
+    let hi: Vec<i64> = hi.iter().map(|&v| v as i64).collect();
+    if lo.iter().zip(&hi).any(|(l, h)| l > h) {
+        return Vec::new();
+    }
+    let mut x = lo.clone();
+    let mut out = Vec::new();
+    loop {
+        if feasible(lp, &x) {
+            out.push(x.clone());
+        }
+        let mut j = 0;
+        loop {
+            if j == n {
+                return out;
+            }
+            if x[j] < hi[j] {
+                x[j] += 1;
+                break;
+            }
+            x[j] = lo[j];
+            j += 1;
+        }
+    }
+}
+
+/// The objective key (minimization sense) of integer point `x`.
+fn key(lp: &Lp, x: &[i64]) -> f64 {
+    dir(lp)
+        * lp.obj
+            .iter()
+            .zip(x)
+            .map(|(c, &v)| c * v as f64)
+            .sum::<f64>()
+}
+
+/// A random node box inside `lp`'s: each column kept, fixed, or narrowed.
+/// A 0-1 knapsack, maximized: `n` items with weights in `[10, 60]` and values within 30% of a
+/// common value-to-weight ratio, capacity half the total weight — an LP optimum that takes the
+/// best ratios and stops at one fractional item, and a tree that branches on the items near the
+/// ratio.
+fn knapsack(rng: &mut Lcg, n: usize) -> Lp {
+    let mut b = LpBuilder::new();
+    b.sense(Sense::Maximize);
+    let w: Vec<i64> = (0..n).map(|_| rng.int(10, 60)).collect();
+    let vars: Vec<_> = (0..n)
+        .map(|j| {
+            let v = (w[j] * rng.int(70, 130) / 100) as f64;
+            b.add_var(format!("x{j}"), v, 0.0, 1.0)
+        })
+        .collect();
+    let cap = w.iter().sum::<i64>() / 2;
+    let row: Vec<_> = vars.iter().zip(&w).map(|(&v, &a)| (v, a as f64)).collect();
+    b.add_constraint("cap", &row, f64::NEG_INFINITY, cap as f64);
+    let mut lp = b.build().unwrap();
+    lp.col_type = vec![VarType::Binary; n];
+    lp
+}
+
+fn enumerated_optimum(lp: &Lp) -> Option<f64> {
+    feasible_points(lp, &lp.col_lower, &lp.col_upper)
+        .iter()
+        .map(|p| key(lp, p))
+        .fold(None, |best, v| Some(best.map_or(v, |b: f64| b.min(v))))
+        .map(|k| dir(lp) * k)
+}
+
+fn run(lp: &Lp, racers: usize, presolve: bool, restart: bool) -> mip::Solution {
+    mip::solve(
+        lp,
+        &mip::Options {
+            racers,
+            presolve,
+            restart,
+            // Any root fixing restarts: the gate reaches the restart path on every model it can.
+            restart_share: 1e-9,
+            // Far above any model here: a restart that loses a point makes the search run away,
+            // and this turns that into a failed status instead of a hung test.
+            node_limit: Some(50_000),
+            ..mip::Options::default()
+        }
+        .with_brancher(mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap()),
+    )
+}
+
+/// Arm 1: the search with restarts on proves the enumerated optimum (or infeasibility) on 200
+/// random pure-integer models, at one racer and at three, with presolve on and off.
+#[test]
+fn the_search_with_restarts_proves_the_enumerated_optimum() {
+    let mut rng = Lcg(2760);
+    let mut restarts = 0u64;
+    for model in 0..200 {
+        let n = rng.int(3, 7) as usize;
+        let m = rng.int(2, 5) as usize;
+        let lp = integer_mip(&mut rng, n, m);
+        let want = enumerated_optimum(&lp);
+        for (racers, presolve) in [(1, true), (1, false), (3, true), (3, false)] {
+            let got = run(&lp, racers, presolve, true);
+            let what = format!("model {model}, {racers} racers, presolve {presolve}");
+            match want {
+                None => assert_eq!(got.status, mip::Status::Infeasible, "{what}"),
+                Some(z) => {
+                    assert_eq!(got.status, mip::Status::Optimal, "{what}");
+                    assert!(
+                        (got.objective - z).abs() <= 1e-6 * z.abs().max(1.0),
+                        "{what}: {} against the enumerated {z}",
+                        got.objective
+                    );
+                }
+            }
+            restarts += u64::from(got.restarts);
+        }
+    }
+    // Whether a model this small restarts depends on the race's timing at three racers, so the
+    // count is reported, not asserted: the knapsack tests below pin, at one racer, that the
+    // restart path runs.
+    eprintln!("{restarts} restarts");
+}
+
+/// Probing that races the root ([`mip::Options::probing_race`]) proves the enumerated optimum (or
+/// infeasibility) on 200 random pure-integer models, at three racers (a racer probes beside the
+/// root) and at one (probing before the search), with presolve on and off. The bounds it finds
+/// restart the search or reach every node as global bounds, and neither may change an answer.
+#[test]
+fn the_search_with_probing_racing_the_root_proves_the_enumerated_optimum() {
+    let mut rng = Lcg(4096);
+    for model in 0..200 {
+        let n = rng.int(3, 7) as usize;
+        let m = rng.int(2, 5) as usize;
+        let lp = integer_mip(&mut rng, n, m);
+        let want = enumerated_optimum(&lp);
+        for (racers, presolve) in [(3, true), (3, false), (1, true)] {
+            let got = mip::solve(
+                &lp,
+                &mip::Options {
+                    racers,
+                    presolve,
+                    probing_race: true,
+                    // Any probe that fixes a column restarts: the restart path runs wherever
+                    // probing finishes in time.
+                    restart_share: 1e-9,
+                    node_limit: Some(50_000),
+                    ..mip::Options::default()
+                }
+                .with_brancher(
+                    mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap(),
+                ),
+            );
+            let what = format!("model {model}, {racers} racers, presolve {presolve}");
+            match want {
+                None => assert_eq!(got.status, mip::Status::Infeasible, "{what}"),
+                Some(z) => {
+                    assert_eq!(got.status, mip::Status::Optimal, "{what}");
+                    assert!(
+                        (got.objective - z).abs() <= 1e-6 * z.abs().max(1.0),
+                        "{what}: {} against the enumerated {z}",
+                        got.objective
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The heuristics queue ([`mip::Options::heur_queue`]) proves the enumerated optimum (or
+/// infeasibility) on 200 random pure-integer models, with two racers and four, with presolve and
+/// restarts on and off, on a worker's thread (with two racers, one searches and one works the
+/// queue) and on the racers' idle time ([`HeurTime::Idle`]): deferring the root heuristics and
+/// running the sub-MIP from promoted nodes may not change an answer, and a restart decided in
+/// the tree keeps it.
+#[test]
+fn the_search_with_the_heuristics_queue_proves_the_enumerated_optimum() {
+    for time in [HeurTime::Thread, HeurTime::Idle] {
+        the_queue_proves_the_enumerated_optimum(time);
+    }
+}
+
+fn the_queue_proves_the_enumerated_optimum(time: HeurTime) {
+    let mut rng = Lcg(2810);
+    let mut jobs = 0u64;
+    for model in 0..200 {
+        let n = rng.int(3, 7) as usize;
+        let m = rng.int(2, 5) as usize;
+        let lp = integer_mip(&mut rng, n, m);
+        let want = enumerated_optimum(&lp);
+        for (racers, presolve, restart) in [(2, true, false), (4, true, true), (4, false, true)] {
+            let got = mip::solve(
+                &lp,
+                &mip::Options {
+                    racers,
+                    presolve,
+                    restart,
+                    heur_queue: true,
+                    heur_time: time,
+                    restart_share: 1e-9,
+                    node_limit: Some(50_000),
+                    ..mip::Options::default()
+                }
+                .with_brancher(
+                    mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap(),
+                ),
+            );
+            let what = format!(
+                "{time:?}: model {model}, {racers} racers, presolve {presolve}, restart {restart}"
+            );
+            match want {
+                None => assert_eq!(got.status, mip::Status::Infeasible, "{what}"),
+                Some(z) => {
+                    assert_eq!(got.status, mip::Status::Optimal, "{what}");
+                    assert!(
+                        (got.objective - z).abs() <= 1e-6 * z.abs().max(1.0),
+                        "{what}: {} against the enumerated {z}",
+                        got.objective
+                    );
+                }
+            }
+            jobs += got.heur_jobs;
+        }
+    }
+    eprintln!("{time:?}: {jobs} heuristic jobs");
+    assert!(jobs > 0, "{time:?}: no point of the queue was run");
+}
+
+/// A knapsack's optimum by dynamic programming over the integer capacity: its value and a point.
+fn knapsack_optimum(lp: &Lp) -> (f64, Vec<f64>) {
+    let n = lp.num_cols();
+    let cap = lp.row_upper[0] as usize;
+    let w: Vec<usize> = (0..n).map(|j| lp.val[lp.col_ptr[j]] as usize).collect();
+    let v: Vec<f64> = lp.obj.clone();
+    // best[j][c]: the best value of items 0..j within capacity c.
+    let mut best = vec![vec![0.0f64; cap + 1]; n + 1];
+    for j in 0..n {
+        for c in 0..=cap {
+            let skip = best[j][c];
+            let take = if w[j] <= c {
+                best[j][c - w[j]] + v[j]
+            } else {
+                f64::NEG_INFINITY
+            };
+            best[j + 1][c] = skip.max(take);
+        }
+    }
+    let mut x = vec![0.0; n];
+    let mut c = cap;
+    for j in (0..n).rev() {
+        if best[j + 1][c] != best[j][c] {
+            x[j] = 1.0;
+            c -= w[j];
+        }
+    }
+    (best[n][cap], x)
+}
+
+/// Proposes one fixed point at the root, while there is no incumbent.
+struct Propose(Vec<f64>);
+
+impl einheit_mip_sdk::Heuristic for Propose {
+    fn run(&self, ctx: &Ctx<'_>, _x: &[f64]) -> Result<(), Error> {
+        if ctx.incumbent().is_none() {
+            ctx.offer_point(&self.0)?;
+        }
+        Ok(())
+    }
+}
+
+/// The heuristic offering `x`, from a plugin built here.
+fn propose(x: Vec<f64>) -> Heuristic {
+    let mut registry = plugin::registry();
+    registry
+        .add_plugin(Plugin::new("test", "0.1.0").mip_heuristic(
+            "propose",
+            AtRoot::Inline,
+            0,
+            move |_| Ok(Propose(x.clone())),
+        ))
+        .unwrap();
+    plugin::heuristic(&registry, "propose").unwrap()
+}
+
+/// Arm 2: on twenty 30-item knapsacks whose optimum is handed to the search at the root, the
+/// root fixing restarts, the restarted model holds no better point, and the search answers with
+/// the optimum it carried over.
+#[test]
+fn a_restart_from_the_optimum_answers_with_the_optimum() {
+    let mut rng = Lcg(2025);
+    let mut restarted = 0;
+    for model in 0..20 {
+        let lp = knapsack(&mut rng, 30);
+        let (z, x) = knapsack_optimum(&lp);
+        let sol = mip::solve(
+            &lp,
+            &mip::Options {
+                // One racer, the original model's space for the proposal, and the root's point
+                // left fractional: no presolve, no root cuts, no fix-and-propagate, so the
+                // proposal is the incumbent and the root bound stays above it.
+                racers: 1,
+                presolve: false,
+                root_cuts: false,
+                fix_propagate: false,
+                heuristics: vec![propose(x)],
+                restart: true,
+                restart_share: 1e-9,
+                ..mip::Options::default()
+            }
+            .with_brancher(
+                mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap(),
+            ),
+        );
+        assert_eq!(sol.status, mip::Status::Optimal, "model {model}");
+        assert!(
+            (sol.objective - z).abs() <= 1e-6 * z.abs().max(1.0),
+            "model {model}: {} against the optimum {z}",
+            sol.objective
+        );
+        if sol.restarts > 0 {
+            restarted += 1;
+        }
+    }
+    assert!(
+        restarted >= 10,
+        "only {restarted} of 20 knapsacks restarted"
+    );
+}
+
+/// Arm 3: on twenty 40-item knapsacks the root fixing restarts the search, and every answer is
+/// the one the search without restarts proves.
+#[test]
+fn knapsacks_restart_and_keep_their_optimum() {
+    let mut rng = Lcg(91);
+    let mut restarted = 0;
+    for model in 0..20 {
+        let lp = knapsack(&mut rng, 40);
+        // One racer: the comparison does not depend on a race's timing.
+        let off = run(&lp, 1, true, false);
+        let on = run(&lp, 1, true, true);
+        assert_eq!(off.status, mip::Status::Optimal, "model {model}");
+        assert_eq!(on.status, mip::Status::Optimal, "model {model}");
+        assert!(
+            (on.objective - off.objective).abs() <= 1e-6 * off.objective.abs().max(1.0),
+            "model {model}: {} with restarts, {} without",
+            on.objective,
+            off.objective
+        );
+        // Without a restart the last root is the root.
+        assert_eq!(off.last_root.cut_bound, off.root_cut_bound, "model {model}");
+        if on.restarts > 0 {
+            restarted += 1;
+            assert!(
+                on.restart_fixed > 0,
+                "model {model}: a restart fixed nothing"
+            );
+            // The last root is the restarted search's: a restriction of the first root's
+            // relaxation (maximized), so its bound lies between the optimum and the first root's.
+            let last = on.last_root.cut_bound;
+            if last.is_finite() {
+                let tol = 1e-6 * on.objective.abs().max(1.0);
+                assert!(last <= on.root_cut_bound + tol, "model {model}: {last}");
+                assert!(last >= on.objective - tol, "model {model}: {last}");
+            }
+        }
+    }
+    assert!(restarted > 0, "no knapsack restarted");
+}

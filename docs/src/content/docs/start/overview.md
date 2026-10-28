@@ -36,7 +36,7 @@ driver. [The LP solver](/lp/) walks the full pipeline and names every technique.
 | Interface | Entry point | Use it when |
 | --- | --- | --- |
 | **Command line** | `einheit`, `einheit lp`, `einheit mip` | You have a file and want an answer, or you are benchmarking. |
-| **Rust library** | `einheit::solve`; the engines as the modules `einheit::lp` and `einheit::mip` | You are embedding the solver, building models in memory, or warm-starting. |
+| **Rust library** | `einheit::solve`; the engines as `einheit::lp` (the `einheit-lp` crate) and `einheit::mip` (the `einheit-mip` crate) | You are embedding the solver, building models in memory, or warm-starting. |
 | **Python** | `import einheit` | You model in Python, PuLP, or Pyomo. |
 
 ## The shape of a problem

@@ -1,8 +1,8 @@
-//! **einheit_form models**: the einheit_form modeling layer, and how einheit solves what it
-//! builds.
+//! **einheit_form models**: the modeling layer of the [`einheit-form`](einheit_form) crate,
+//! re-exported here, and how einheit solves what it builds.
 //!
-//! The modeling layer builds a model, binds it to data and flattens it; it holds no solver. This
-//! module adds the solver side:
+//! einheit-form builds a model, binds it to data and flattens it; it holds no solver. This module
+//! adds the solver side:
 //!
 //! - [`bind()`] binds a model for the solver its [`SolverRequest`] names. einheit resolves the
 //!   request, and the capabilities of the solver that will run it decide which formulations bind
@@ -41,13 +41,12 @@
 
 mod engine;
 mod loops;
-mod modeling;
 mod verify;
 
 use std::collections::HashSet;
 use std::sync::Arc;
 
-pub use modeling::*;
+pub use einheit_form::*;
 
 pub use engine::{Engine, Outcome, Point, Stopped, mip_options};
 pub use loops::{INSTANCE, Solution, SolveError, StructureOptions, solve_structure};
@@ -63,13 +62,13 @@ pub const ENFORCES: &[&str] = &["indicator"];
 /// ([`mip_options`]): no cut or column loop runs.
 ///
 /// # Errors
-/// [`crate::model::BuildError`] when the flat model cannot be built into a model (a crossed
+/// [`einheit_model::BuildError`] when the flat model cannot be built into a model (a crossed
 /// variable box).
 pub fn solve_flat(
     flat: &FlatModel,
     name: &str,
     time_limit: Option<f64>,
-) -> Result<crate::mip::Solution, crate::model::BuildError> {
+) -> Result<crate::mip::Solution, einheit_model::BuildError> {
     let model = flat.to_model(name)?;
     Ok(crate::mip::solve_model(&model, &mip_options(time_limit)))
 }

@@ -1,0 +1,20 @@
+[package]
+name = "einheit-mip-sdk"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+description = "einheit-mip-sdk — write einheit-mip's branchers, primal heuristics, cut separators and lazy-constraint checks as plugins in Rust."
+readme = "README.md"
+keywords = ["milp", "mip", "solver", "plugin"]
+categories = ["mathematics", "science", "algorithms"]
+
+[dependencies]
+einheit-mip-abi.workspace = true
+einheit-plugin-abi.workspace = true
+# The plugin builder, settings and model view these kinds' items share with every other kind.
+einheit-plugin-sdk.workspace = true
+
+[lints]
+workspace = true

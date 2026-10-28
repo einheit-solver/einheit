@@ -1,0 +1,17 @@
+# A plugin library the algorithm registry's load tests build and load (`tests/load_library.rs`,
+# and einheit_form's `tests/test_plugins.py`). Its own workspace, so a test can build it with a
+# nested `cargo build` into a separate target directory.
+[package]
+name = "einheit-form-fixture-plugin"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+einheit-form-sdk = { path = "../../../einheit-form-sdk" }
+einheit-plugin-sdk = { path = "../../../einheit-plugin-sdk" }
+
+[workspace]

@@ -1,0 +1,29 @@
+[package]
+name = "einheit-plugin-discover"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+description = "einheit-plugin-discover — where Einheit finds installed plugins: the user plugin folder, its plugin.toml manifests, and a project's plugin list."
+readme = "README.md"
+keywords = ["linear-programming", "solver", "plugin"]
+categories = ["mathematics", "science"]
+
+[dependencies]
+# The plugin ABI version a manifest records.
+einheit-plugin-abi.workspace = true
+# A project's plugin versions are semantic version requirements.
+semver = "1"
+# A manifest records its library's SHA-256.
+sha2 = "0.10"
+# Manifests and project files are TOML.
+toml = { version = "1.1", default-features = false, features = [
+  "std",
+  "parse",
+  "display",
+  "serde",
+] }
+
+[lints]
+workspace = true

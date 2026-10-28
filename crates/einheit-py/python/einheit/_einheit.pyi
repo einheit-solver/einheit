@@ -13,9 +13,6 @@ checkout, or ``"unknown"`` outside a git checkout. ``__version__`` is written on
 cannot tell two builds of one release cycle apart; this can."""
 __build_commit__: str
 """The full commit hash behind ``__build__``, or ``"unknown"``."""
-__build_profile__: str
-"""The Cargo profile the module was built with: ``"dist"`` for a wheel or a benchmarked module,
-``"release"`` for the fast development profile."""
 
 @final
 class Lp:

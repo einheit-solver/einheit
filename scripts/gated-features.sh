@@ -11,10 +11,10 @@
 # feature here sits in exactly the same position.
 #
 # A second, quieter failure motivated the non-vacuity half. A probe was built with
-# `--features einheit-lp/stats` (the LP engine was its own crate then) — which enabled the *library's*
-# feature but NOT the `einheit` crate's own, so every `#[cfg(feature = "stats")]` block in `cli/lp.rs` compiled out and the binary printed no
+# `--features einheit-lp/stats` — which enables the *library's* feature but NOT the `einheit` crate's
+# own, so every `#[cfg(feature = "stats")]` block in `cli/lp.rs` compiled out and the binary printed no
 # stats at all. The build succeeded; the measurement round-trip was wasted. The correct form is
-# `--features stats` on `einheit`. Asserting that the correct form really
+# `--features stats`, forwarded by `einheit` to `einheit-lp`. Asserting that the correct form really
 # produces the output — and that a default build really does not — pins that ground truth, so a session
 # that sees no output knows the flag shape was wrong rather than doubting the code.
 #
@@ -43,18 +43,20 @@
 #     string appears or disappears with it. Compile-checked only; its non-vacuity is the `0` — a
 #     `hoist_scalar=0` in a run that reports `alloc_scalar>0` means the probe was not built.
 #
-# NOT A PRE-COMMIT HOOK, deliberately. Eleven `cargo check`s plus two link steps is minutes, not
-# seconds — the same reason the heavy test jobs are CI-only. Run it locally when you touch gated
-# code: `just gated-features` (see the justfile). It recompiles the workspace, so keep it off a
-# machine that is timing a benchmark.
+# NOT MIRRORED IN PREK, deliberately. Eleven `cargo check`s plus two link steps is minutes, not
+# seconds — the same reason the heavy test jobs are CI-only (`ci-workflows` §"Mirror the fast ones").
+# Run it locally through pueue when you touch gated code: `just gated-features` (see the justfile),
+# never bare — it recompiles the workspace and would contaminate a teammate's timing run.
 #
-# Phase 2 builds are DEBUG on purpose: they never write `target/release/`, so a release binary
-# that is being timed is never overwritten underneath its run.
+# Phase 2 builds are DEBUG on purpose: they never write `target/release/`, which is the slot
+# teammates copy timing binaries out of.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 64
 
-# Every gated measurement feature of the `einheit` crate. Keep in sync with the `[features]` table in
-# `crates/einheit/Cargo.toml`; phase 0 below fails if this list falls behind it.
+# Every gated measurement feature the `einheit` crate forwards. Keep in sync with the `[features]`
+# tables in `crates/einheit/Cargo.toml`, `crates/einheit-lp/Cargo.toml` and
+# `crates/einheit-mip/Cargo.toml` (whose `stats` the umbrella's `stats` forwards beside
+# einheit-lp's); phase 0 below fails if they drift apart or if this list falls behind.
 FEATURES=(
   btran-profile
   dse-trip-probe
@@ -75,16 +77,15 @@ FEATURES=(
 
 # Features the manifests declare that are NOT measurement gates, so phase 0 does not ask for them
 # in FEATURES. `cli` builds the `einheit` binary and its argument parser (on by default, off for a
-# library user); `default` is the list that turns it on; `mip` adds the MILP engine
-# (`einheit::mip` and the CLI's branch and bound, on by default); `form` adds the einheit_form
-# modeling layer (`einheit::form` and `einheit form`, on by default); `good_lp` adds the good_lp
-# backend (`einheit::good_lp`); `tracing` adds the built-in `einheit.tracing` observer. Named one by one: a new feature still has to be classified here or in FEATURES, or
+# library user); `default` is the list that turns it on; `mip` adds the MILP engine (einheit-mip,
+# `einheit::mip` and the CLI's branch and bound, on by default); `form` adds the einheit_form
+# modeling layer (`einheit::form` and `einheit form`, on by default); `tracing` adds the built-in
+# `einheit.tracing` observer. Named one by one: a new feature still has to be classified here or in FEATURES, or
 # phase 0 fails.
 NOT_GATES=(
   cli
   default
   form
-  good_lp
   mip
   tracing
 )
@@ -116,6 +117,8 @@ note "===== phase 0: FEATURES matches the manifests ====="
 # predates 3.11, so `import tomllib` is a `ModuleNotFoundError` there while working fine locally —
 # a check that only fails on one of the two machines it runs on. The tables are flat
 # `name = [...]` / `name = []` lines, so no TOML parser is needed.
+# `einheit` forwards each `einheit-lp` measurement feature under the same name; anything only the
+# library declares cannot be selected on the binary at all, which is its own bug — hence the union.
 manifest_features() {
   awk '
     /^\[features\]/ { inside = 1; next }
@@ -124,7 +127,10 @@ manifest_features() {
   ' "$1"
 }
 MANIFEST_FEATURES=$(
-  manifest_features crates/einheit/Cargo.toml | sort -u | grep -vxF -f <(printf '%s\n' "${NOT_GATES[@]}")
+  { manifest_features crates/einheit/Cargo.toml
+    manifest_features crates/einheit-lp/Cargo.toml
+    manifest_features crates/einheit-mip/Cargo.toml
+  } | sort -u | grep -vxF -f <(printf '%s\n' "${NOT_GATES[@]}")
 )
 if [ -z "$MANIFEST_FEATURES" ]; then
   note "FATAL: could not read the manifests"
@@ -177,7 +183,7 @@ else
       f="${entry%%=*}"; marker="${entry#*=}"
       # `grep -F` on a FILE, never on a pipe: `grep -q` on a producer exits at the first match and
       # SIGPIPEs the producer, which `pipefail` then reports as a failed pipeline — a guard that
-      # fires on success.
+      # fires on success (the `pueue` skill's pitfall table).
       if grep -qF -- "$marker" /tmp/gated-strings-all.txt; then
         note "ok   $f present with the feature on"
       else

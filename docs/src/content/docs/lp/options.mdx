@@ -28,7 +28,7 @@ TOML file you can load.
 | --- | --- | --- | --- |
 | `feasibility_tol` | — | <B k="carry">1e-7</B> | Primal feasibility tolerance. Matches HiGHS/SCIP. |
 | `optimality_tol` | — | <B k="carry">1e-7</B> | Reduced-cost (dual feasibility) tolerance. |
-| `max_iters` | `--max-iters N` | <B k="carry">1_000_000</B> | Hard simplex iteration cap. Exceeding it returns `IterationLimit`. Under the interior-point method it caps each crossover cleanup, not the interior-point iterations. |
+| `max_iters` | `--max-iters N` | <B k="carry">1_000_000</B> | Hard simplex iteration cap. Exceeding it returns `IterationLimit`. |
 | `time_limit` | `--time-limit SECS` | <B k="carry">None</B> | Wall-clock cap in seconds. Exceeding it returns `IterationLimit` — a resource stop, never a false status. |
 
 </div>
@@ -52,14 +52,11 @@ TOML file you can load.
 | Option | CLI | Default | What it does |
 | --- | --- | --- | --- |
 | *(driver)* | `lp.ipm.enabled = true` | <B k="off">false</B> | Solve with the interior-point method and its crossover instead of the simplex. |
-| `IpmOptions::system` | `lp.ipm.system = "auto" \| "normal" \| "augmented" \| "column"` | <B k="carry">auto</B> | The linear system each iteration solves. `auto` takes the cheapest by a modeled cost per iteration, favoring the normal equations and the column-space system by a factor of 1.5. `column` runs the normal equations on a model with an equality row, or with at least as many columns as rows. |
-| `IpmOptions::crossover` | `lp.ipm.crossover = false` | <B k="carry">true</B> | Turn the interior solution into an optimal basic solution. Off, the interior iterate is returned as `Optimal` with no basis. |
-| `IpmOptions::crossover_complementary` | `lp.ipm.crossover_complementary = false` | <B k="carry">true</B> | Make the interior point complementary and push it to a consistent basis, then race its cleanup against the guessed basis's. |
-| `IpmOptions::crossover_push` | `lp.ipm.crossover_push = false` | <B k="carry">true</B> | Only with `crossover_complementary` off: race a cleanup from the primal push's basis beside the guessed basis's. Off, only the guessed basis is cleaned up. |
-| `IpmOptions::crossover_dual_push` | `lp.ipm.crossover_dual_push = true` | <B k="off">false</B> | Only with `crossover_complementary` off and `crossover_push` on: after the primal push, push basic variables at a bound out of the basis. |
-| `IpmOptions::tolerance` | — | <B k="carry">1e-8</B> | Relative primal and dual infeasibility and gap at which the iterations have converged. |
-| `IpmOptions::max_iters` | — | <B k="carry">200</B> | Interior-point iterations per run. `--max-iters` does not change it. |
-| `IpmOptions::max_correctors` | — | <B k="carry">4</B> | Gondzio centrality correctors per iteration, at most. |
+| `IpmOptions::system` | `lp.ipm.system = "auto" \| "normal" \| "augmented" \| "column"` | <B k="carry">auto</B> | The linear system each iteration solves. `auto` takes the cheapest by symbolic factorization cost. |
+| `IpmOptions::crossover` | `lp.ipm.crossover = false` | <B k="carry">true</B> | Turn the interior solution into an optimal basic solution. Off, the interior iterate is returned with no basis. |
+| `IpmOptions::crossover_push` | `lp.ipm.crossover_push = false` | <B k="carry">true</B> | Race a cleanup from the pushed basis beside the one from the guessed basis. |
+| `IpmOptions::crossover_dual_push` | `lp.ipm.crossover_dual_push = true` | <B k="off">false</B> | Also push basic variables at a bound out of the basis after the primal push. |
+| `IpmOptions::crossover_complementary` | `lp.ipm.crossover_complementary = false` | <B k="carry">true</B> | Make the interior point complementary and push it to a consistent basis before the cleanup race. |
 
 </div>
 

@@ -44,19 +44,10 @@ Both caps share one contract: **hitting a cap is reported as hitting a cap.** Th
 
 Hard cap on simplex iterations.
 
-Under the [interior-point method](/lp/interior-point/), `max_iters` does not cap the interior-point
-iterations, which stop at `IpmOptions::max_iters` (200, set in the library only). It caps each
-crossover cleanup and the fallback. A cleanup that reaches it sends the solve to the fallback
-instead of ending it ([Termination and fallback](/lp/interior-point/fallback/#iteration-limit)).
-
 ### `time_limit` <B k="carry">None</B> · `--time-limit SECS`
 
 Wall-clock cap in seconds; `None` means no limit. It is checked at the top of every simplex loop,
 alongside the iteration cap.
-
-Under the interior-point method, it is also checked at the start of every interior-point iteration.
-The fallback after a failed crossover gets the full limit again, so such a solve can run for up to
-about twice the limit ([Termination and fallback](/lp/interior-point/fallback/#time-limit)).
 
 <Aside type="tip" title="Set both limits for batch runs">
 These two let a run that is not converging stop early instead of running to the million-iteration
@@ -70,7 +61,7 @@ iteration cap stops a loop that is cycling through cheap iterations.
   <TabItem label="CLI">
     ```console
     $ einheit lp greenbea.mps --max-iters 5000
-    Running einheit-lp 0.6.0
+    Running einheit-lp 0.5.0
     Model status: Iteration limit
     Simplex iterations: 5000
 

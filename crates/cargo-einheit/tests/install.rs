@@ -11,10 +11,10 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use einheit_plugin_sdk::discover::{self as discover, MANIFEST, Manifest};
+use einheit_plugin_discover::{self as discover, MANIFEST, Manifest};
 
 fn fixture_crate() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../einheit/tests/fixture-plugin")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../einheit-plugin/tests/fixture-plugin")
 }
 
 /// A scratch `EINHEIT_HOME`, a `bin/` holding the stand-in `einheit`, and a `work/` directory.

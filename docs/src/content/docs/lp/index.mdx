@@ -104,10 +104,7 @@ objective, and the reported status are always in the model's original space and 
 
 ## Status values
 
-- `Optimal` means a proven optimum. It is never returned for a "close enough" stop, with one
-  exception: the interior-point method with `lp.ipm.crossover = false` returns `Optimal` when its
-  iterate meets the relative tolerance of `1e-8` on the presolved, scaled model, without a basis
-  that proves it ([Crossover](/lp/interior-point/crossover/)).
+- `Optimal` means a proven optimum. It is never returned for a "close enough" stop.
 - `Infeasible` / `Unbounded` are proofs. Under the dual driver an infeasibility conclusion carries a
   Farkas certificate you can check yourself.
 - `IterationLimit` covers both resource caps (`max_iters`, `time_limit`). It reports that no answer

@@ -1,0 +1,6014 @@
+//! The single-racer branch-and-bound loop (Branch-and-bound search — how Einheit walks the branch-and-bound tree on the racing fabric., 2026-07-10-bnb-core-build (Branch-and-bound search (successor of a retired planning page; see this manifest's dead-reference list).)).
+//!
+//! One racer, no fabric: pop a node (plunge target first, best-bound on backtrack) → prune
+//! against the cached incumbent (the [`PruneRule`] cutoff, never-over-prune) → rebuild the bound
+//! trail → [`reoptimize`] the node LP by dual warm-start → dispatch on the outcome
+//! {Infeasible: prune · integral: verify-then-incumbent · fractional: branch, plunge one child}.
+//! A racer solves every node it picks up **to completion** — no mid-solve polling, no bail
+//! (racer-speed-first; Method placement — what runs on which racing-fabric level (the racing fabric places data at L0/L1/L2; this is the matching placement rule for computation).).
+//!
+//! **Key space.** All bound/incumbent comparisons run in *minimization key space*:
+//! `key(v) = v` for a `Minimize` model, `key(v) = -v` for `Maximize` — one comparator, no
+//! sense-branching on the hot path. Reported values are mapped back to the model's sense.
+
+use crate::brancher::{
+    BranchDir, Brancher, Branching, MostFractional, NodeView, ProbeHelpers, ProbeOutcome,
+    Pseudocost,
+};
+use crate::clique::CliqueTable;
+use crate::cuts::root::{Round, Separation};
+use crate::cuts::{self, RootCutParams, RootCutStops};
+use crate::cuts::{Cut, Family};
+use crate::dive;
+use crate::fabric::{Claimed, Donated, Halt, HeurJob, Postsolve, RacedProbe, Shared, Work};
+use crate::fixprop;
+use crate::fp;
+use crate::incumbent::{self, Incumbent};
+use crate::indicator::{self, Model, Sides};
+use crate::live::Version;
+use crate::memory::{MemoryWatch, Pressure};
+use crate::parity::{self, ParityOutcome, ParityReport};
+use crate::plugin::{self, Call, HeurTime, Heuristic, Placement, Separator};
+use crate::probing::{self, ProbeBudget, ProbeReport};
+use crate::propagate::{Infeasible, NodeBox, Propagator, RowView, Tolerances};
+use crate::prune::PruneRule;
+use crate::pump::EventPump;
+use crate::redcost::Certificate;
+use crate::reporter::{Reporter, SearchEvent, Silent};
+use crate::restart;
+use crate::submip;
+use crate::symmetry::{self, SymmetryReport};
+use crate::tree::{Basis, BranchStep, NodeId, PackedBasis, Tree};
+use crate::{Options, RootLp, Solution, Status};
+use einheit_lp::presolve::{DefaultPresolve, PresolveStatus, Presolver};
+use einheit_lp::simplex::ReoptDualForm;
+use einheit_lp::solution::BasisStatus;
+use einheit_lp::{
+    Driver, Lp, LpReopt, Options as LpOptions, PresolveMode, Sense, Solution as LpSolution,
+    Status as LpStatus, StopReason, WarmStart, reoptimize, solve as lp_solve,
+};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::{Duration, Instant};
+
+/// [`search_with`] for a search run as a heuristic inside another: it stops, as a
+/// controller would stop it, once the search whose halt code is `outer` halts.
+pub(crate) fn solve_within<Br: Brancher>(
+    lp: &Lp,
+    opts: &Options,
+    brancher: Br,
+    outer: &AtomicU8,
+) -> Solution {
+    let start = Instant::now();
+    race(
+        lp,
+        opts,
+        brancher,
+        &mut Silent,
+        MemoryWatch::for_process(opts.memory_limit),
+        start,
+        Some(outer),
+    )
+}
+
+/// Solve `lp` as a MIP with the rule `brancher`: the search [`solve`](crate::solve) runs once it
+/// has created the rule [`Options::brancher`] names, and what einheit-mip's own searches (the
+/// command line, the feasibility probe) call with a rule they hold.
+#[must_use]
+pub(crate) fn search_with<Br: Brancher>(lp: &Lp, opts: &Options, brancher: Br) -> Solution {
+    search_reported(lp, opts, brancher, &mut Silent)
+}
+
+/// [`search_with`] with a [`Reporter`]. Both are monomorphized in; [`Silent`]
+/// (`ACTIVE = false`) makes every reporting site statically dead — [`search_with`] IS this
+/// function under `Silent`, cycle-identical to a build without the seam. The caller owns the
+/// reporter and calls [`Reporter::on_done`] itself after the solve.
+#[must_use]
+pub(crate) fn search_reported<Br: Brancher, R: Reporter>(
+    lp: &Lp,
+    opts: &Options,
+    brancher: Br,
+    rep: &mut R,
+) -> Solution {
+    // The solve clock starts here, before the MIP-mode presolve, so `wall_secs` and the time
+    // limit cover every stage of the solve, as the field's own clocks do.
+    let start = Instant::now();
+    race(
+        lp,
+        opts,
+        brancher,
+        rep,
+        MemoryWatch::for_process(opts.memory_limit),
+        start,
+        None,
+    )
+}
+
+/// Solve `lp` as a MIP with the rule [`Options::brancher`] names (the default rule without one,
+/// as [`solve`](crate::solve)), reporting the search to `rep`. The reporter is monomorphized in;
+/// [`Silent`] makes every reporting site statically dead, and `solve` is this function under
+/// `Silent`. The caller owns the reporter and calls [`Reporter::on_done`] itself after the solve.
+#[must_use]
+pub fn solve_reported<R: Reporter>(lp: &Lp, opts: &Options, rep: &mut R) -> Solution {
+    let rule = opts
+        .brancher
+        .clone()
+        .unwrap_or_else(crate::settings::default_brancher);
+    match rule.create() {
+        Ok(brancher) => search_reported(lp, opts, brancher, rep),
+        Err(error) => refused(lp, opts, &rule, &error),
+    }
+}
+
+/// A solve that did not start because its branching rule could not be created: status
+/// [`Status::Unknown`], no point and no bound. [`plugin::brancher`] creates the rule once when it
+/// resolves it, so this is a plugin whose `create` failed on a later solve.
+fn refused(
+    lp: &Lp,
+    opts: &Options,
+    rule: &plugin::BranchingRule,
+    error: &impl std::fmt::Display,
+) -> Solution {
+    eprintln!(
+        "einheit-mip: the branching rule `{}` could not be created: {error}",
+        rule.name()
+    );
+    let memory = MemoryWatch::for_process(opts.memory_limit);
+    let shared = Shared::new_at(lp, None, opts, 1.0, 1, memory, Instant::now());
+    finish(shared, Outcome::at_root(Status::Unknown, f64::NEG_INFINITY))
+}
+
+/// Solve `model` — a MIP with indicator constraints ([`crate::indicator`]) — with the rule
+/// [`Options::brancher`] names, most-fractional without one. Without indicators it is
+/// [`solve`](crate::solve) on `model.lp` with that rule, the same search.
+///
+/// The racers search `model.lp` with a row appended per indicator side ([`indicator::lower`]):
+/// with a slack column of its own, or with [`Options::indicator_big_m_rows`] the side's big-M row
+/// where coupling bounds it. Every incumbent is carried back to `model.lp`'s columns and checked
+/// against every indicator before it counts. The parity check ([`Options::parity`]) reads the
+/// model the racers search, where every indicator row carries a continuous slack or is an
+/// inequality, and so takes no part. Neither [`Options::presolve`] nor [`Options::probing`] is
+/// applied.
+///
+/// An unbounded root relaxation proves nothing here — the indicators it leaves out can bound
+/// every point — so the model is split on an indicator instead: searched once with its row an
+/// ordinary row and once without it, its binary fixed in each, and the two answers combined.
+///
+/// # Panics
+/// When an indicator is malformed ([`Model::check`]).
+#[must_use]
+pub fn solve_model(model: &Model, opts: &Options) -> Solution {
+    let Some(rule) = &opts.brancher else {
+        return solve_model_deciding(model, opts, &mut MostFractional);
+    };
+    match rule.create() {
+        Ok(mut brancher) => solve_model_deciding(model, opts, &mut brancher),
+        Err(error) => refused(&model.lp, opts, rule, &error),
+    }
+}
+
+/// [`solve_model`], one level of [`split_on_indicator`]'s recursion.
+fn solve_model_deciding<Br: Brancher>(
+    model: &Model,
+    opts: &Options,
+    brancher: &mut Br,
+) -> Solution {
+    if model.indicators.is_empty() {
+        return search_with(&model.lp, opts, &mut *brancher);
+    }
+    if let Err(why) = model.check() {
+        panic!("a malformed indicator: {why}");
+    }
+    let start = Instant::now();
+    let implied = opts
+        .indicator_coupling
+        .then(|| implied_bounds(&model.lp, opts));
+    let (searched, sides) = indicator::lower(
+        model,
+        implied.as_ref().map(|(lower, upper)| indicator::Coupling {
+            lower,
+            upper,
+            big_m_rows: opts.indicator_big_m_rows,
+        }),
+    );
+    let memory = MemoryWatch::for_process(opts.memory_limit);
+    let parity = if opts.parity {
+        parity::check(&searched, opts.feas_tol)
+    } else {
+        ParityReport::OFF
+    };
+    let mut sol = if parity.outcome == ParityOutcome::Infeasible {
+        // The unconditional equations contradict each other modulo 2: no integer point exists.
+        let shared = Shared::new_at(&model.lp, None, opts, 1.0, 1, memory, start);
+        finish(shared, Outcome::at_root(Status::Infeasible, f64::INFINITY))
+    } else {
+        race_on_indicators(
+            &searched,
+            &model.lp,
+            &sides,
+            opts,
+            &mut *brancher,
+            &mut Silent,
+            memory,
+            start,
+        )
+    };
+    sol.parity = parity;
+    sol.indicator_couplings = sides.couplings() as u64;
+    if sol.status == Status::Unknown && sol.root_unbounded {
+        return split_on_indicator(model, opts, brancher, start, sol);
+    }
+    sol
+}
+
+/// Search `model` with its first indicator decided both ways, and combine: the model's points
+/// are the union of the two children's, so it is unbounded when a child is, infeasible when both
+/// are, and otherwise its optimum is the better child's. A child with one indicator fewer can
+/// split again while its relaxation stays unbounded; every split removes an indicator, so the
+/// recursion ends. Each child runs on the budget the earlier ones left. `undecided` is the search
+/// that asked for the split, returned when `z`'s bounds admit neither value.
+fn split_on_indicator<Br: Brancher>(
+    model: &Model,
+    opts: &Options,
+    brancher: &mut Br,
+    start: Instant,
+    undecided: Solution,
+) -> Solution {
+    let mut children: Vec<Solution> = Vec::with_capacity(2);
+    for on in [true, false] {
+        let Some(child) = model.decide(0, on) else {
+            continue;
+        };
+        let nodes: u64 = children.iter().map(|c| c.nodes).sum();
+        let child_opts = Options {
+            time_limit: opts
+                .time_limit
+                .map(|limit| (limit - start.elapsed().as_secs_f64()).max(0.0)),
+            node_limit: opts.node_limit.map(|cap| cap.saturating_sub(nodes)),
+            ..opts.clone()
+        };
+        children.push(solve_model_deciding(&child, &child_opts, brancher));
+    }
+    combine_split(model.lp.sense, children).unwrap_or(undecided)
+}
+
+/// The answer for a model whose points are the union of `children`'s, `None` without a child.
+fn combine_split(sense: Sense, children: Vec<Solution>) -> Option<Solution> {
+    let better = |a: f64, b: f64| match sense {
+        Sense::Minimize => a < b,
+        Sense::Maximize => a > b,
+    };
+    let nodes = children.iter().map(|c| c.nodes).sum();
+    let lp_iters = children.iter().map(|c| c.lp_iters).sum();
+    let proven = |s: Status| matches!(s, Status::Optimal | Status::Infeasible);
+    // The status of the union: unbounded wins outright; otherwise a proof needs both children's.
+    let status = if children.iter().any(|c| c.status == Status::Unbounded) {
+        Status::Unbounded
+    } else if let Some(open) = children.iter().find(|c| !proven(c.status)) {
+        open.status
+    } else if children.iter().all(|c| c.status == Status::Infeasible) {
+        Status::Infeasible
+    } else {
+        Status::Optimal
+    };
+    // The point reported: the unbounded child's, or the better incumbent.
+    let mut chosen: Option<Solution> = None;
+    let mut dual_bound: Option<f64> = None;
+    for child in children {
+        if child.status != Status::Infeasible {
+            dual_bound = Some(match dual_bound {
+                None => child.dual_bound,
+                Some(d) if child.dual_bound.is_nan() || d.is_nan() => f64::NAN,
+                Some(d) if better(child.dual_bound, d) => child.dual_bound,
+                Some(d) => d,
+            });
+        }
+        let replace = match &chosen {
+            None => true,
+            Some(c) if status == Status::Unbounded => {
+                child.status == Status::Unbounded && c.status != Status::Unbounded
+            }
+            Some(c) => {
+                !child.x.is_empty() && (c.x.is_empty() || better(child.objective, c.objective))
+            }
+        };
+        if replace {
+            chosen = Some(child);
+        }
+    }
+    let mut sol = chosen?;
+    sol.status = status;
+    sol.nodes = nodes;
+    sol.lp_iters = lp_iters;
+    sol.root_unbounded = false;
+    (sol.dual_bound, sol.gap) = match status {
+        Status::Optimal => (sol.objective, 0.0),
+        Status::Infeasible => (
+            match sense {
+                Sense::Minimize => f64::INFINITY,
+                Sense::Maximize => f64::NEG_INFINITY,
+            },
+            f64::INFINITY,
+        ),
+        _ => {
+            let db = dual_bound.unwrap_or(f64::NAN);
+            let gap = if sol.objective.is_nan() || !db.is_finite() {
+                f64::INFINITY
+            } else {
+                (sol.objective - db).abs() / sol.objective.abs().max(1.0)
+            };
+            (db, gap)
+        }
+    };
+    Some(sol)
+}
+
+/// The bounds `lp`'s rows imply on its columns, for an indicator's coupling to read its `M` from:
+/// the model's bounds tightened by propagating every row, within [`ROOT_PROP_PASSES`]. Every
+/// feasible point lies in them. A model whose rows propagation proves infeasible gets its own
+/// bounds back, and the search finds the infeasibility.
+fn implied_bounds(lp: &Lp, opts: &Options) -> (Vec<f64>, Vec<f64>) {
+    let rows = RowView::new(lp);
+    let mut prop = Propagator::new(lp, &rows);
+    prop.load(&[]);
+    prop.seed_all_rows();
+    let tol = Tolerances {
+        feas: opts.feas_tol,
+        int: opts.int_tol,
+    };
+    match prop.propagate(lp, tol, prop_work(ROOT_PROP_PASSES, rows.nnz())) {
+        Ok(()) => (prop.lower().to_vec(), prop.upper().to_vec()),
+        Err(_) => (lp.col_lower.clone(), lp.col_upper.clone()),
+    }
+}
+
+/// The search behind every entry point, with its memory watch passed in (tests pass one with a
+/// gauge they control) and the instant the solve started, which its clock and time limit count
+/// from. With [`Options::presolve`] the racers search the model einheit-lp's presolve reduces
+/// in its MIP mode, and every incumbent is carried back to `lp` through the reduction log
+/// ([`Shared::to_original`]).
+fn race<Br: Brancher, R: Reporter>(
+    lp: &Lp,
+    opts: &Options,
+    brancher: Br,
+    rep: &mut R,
+    memory: MemoryWatch,
+    start: Instant,
+    outer: Option<&AtomicU8>,
+) -> Solution {
+    let as_given;
+    let opts = match on_model_as_given(opts) {
+        Some(o) => {
+            as_given = o;
+            &as_given
+        }
+        None => opts,
+    };
+    let parity = if opts.parity {
+        parity::check(lp, opts.feas_tol)
+    } else {
+        ParityReport::OFF
+    };
+    let mut sol = if parity.outcome == ParityOutcome::Infeasible {
+        // The equations contradict each other modulo 2: no integer point exists.
+        let shared = Shared::new_at(lp, None, opts, 1.0, 1, memory, start);
+        finish(shared, Outcome::at_root(Status::Infeasible, f64::INFINITY))
+    } else {
+        race_model(lp, opts, brancher, rep, memory, start, outer)
+    };
+    sol.parity = parity;
+    sol
+}
+
+/// The options a search with a plugin's separator or lazy-constraint check runs under, when it
+/// has one: the model as given, so the rows they write are over the columns the user wrote and a
+/// constraint the model leaves out cannot be presolved, symmetry-reduced or restarted past. The
+/// presolve's dual reductions, the symmetry handling and a restart's presolve all assume the
+/// model holds every constraint. `None` without one.
+fn on_model_as_given(opts: &Options) -> Option<Options> {
+    (!opts.separators.is_empty() || !opts.lazy.is_empty()).then(|| Options {
+        presolve: false,
+        symmetry: false,
+        restart: false,
+        ..opts.clone()
+    })
+}
+
+/// [`race`] past the parity check: the search of `lp`, on the presolved model when
+/// [`Options::presolve`] asks for it.
+fn race_model<Br: Brancher, R: Reporter>(
+    lp: &Lp,
+    opts: &Options,
+    mut brancher: Br,
+    rep: &mut R,
+    memory: MemoryWatch,
+    start: Instant,
+    outer: Option<&AtomicU8>,
+) -> Solution {
+    if !opts.presolve {
+        return race_restarting(
+            lp,
+            lp,
+            None,
+            None,
+            Vec::new(),
+            opts.probing_race,
+            opts,
+            brancher,
+            rep,
+            memory,
+            start,
+            outer,
+            opts.max_restarts,
+        );
+    }
+    let presolved = DefaultPresolve::shipped()
+        .mip_mode(opts.int_tol, opts.feas_tol)
+        .dominated_pairs(opts.presolve_dominated_pairs)
+        .presolve(lp);
+    let sizes = (
+        (lp.num_rows(), lp.num_cols()),
+        (presolved.model.num_rows(), presolved.model.num_cols()),
+    );
+    let mut sol = if presolved.status == PresolveStatus::Infeasible {
+        // The presolve's MIP mode proved that no integer point exists.
+        let shared = Shared::new_at(lp, None, opts, 1.0, 1, memory, start);
+        finish(shared, Outcome::at_root(Status::Infeasible, f64::INFINITY))
+    } else if outer_halted(outer) {
+        // The search this one runs inside halted while it presolved: it stops here, proving
+        // nothing.
+        let dir = match lp.sense {
+            Sense::Minimize => 1.0,
+            Sense::Maximize => -1.0,
+        };
+        let shared = Shared::new_at(lp, None, opts, dir, 1, memory, start);
+        finish(shared, Outcome::at_root(Status::Stopped, f64::NEG_INFINITY))
+    } else {
+        let post = |x: &[f64]| presolved.reductions.postsolve(x);
+        let (mut sol, as_given) = race_presolved(
+            &presolved.model,
+            lp,
+            &post,
+            opts,
+            &mut brancher,
+            rep,
+            memory,
+            start,
+            outer,
+        );
+        if !as_given {
+            sol.presolved = Some(sizes);
+        }
+        return sol;
+    };
+    sol.presolved = Some(sizes);
+    sol
+}
+
+/// The search of `presolved`, its points carried to `lp` through `post`. When `lp` rejected a
+/// point the presolved model accepted and the search ended `unknown`, the reduction does not hold
+/// for `lp` within the tolerances and the search proved nothing: `lp` is then searched as given,
+/// without presolve, on the budget left. Returns the solution and whether it is that search's.
+#[allow(clippy::too_many_arguments)]
+fn race_presolved<Br: Brancher, R: Reporter>(
+    presolved: &Lp,
+    lp: &Lp,
+    post: Postsolve<'_>,
+    opts: &Options,
+    brancher: &mut Br,
+    rep: &mut R,
+    memory: MemoryWatch,
+    start: Instant,
+    outer: Option<&AtomicU8>,
+) -> (Solution, bool) {
+    let on_presolved = race_restarting(
+        presolved,
+        lp,
+        Some(post),
+        None,
+        Vec::new(),
+        opts.probing_race,
+        opts,
+        &mut *brancher,
+        rep,
+        memory.clone(),
+        start,
+        outer,
+        opts.max_restarts,
+    );
+    if on_presolved.status != Status::Unknown || on_presolved.postsolve_rejects == 0 {
+        return (on_presolved, false);
+    }
+    let as_given = Options {
+        node_limit: opts
+            .node_limit
+            .map(|cap| cap.saturating_sub(on_presolved.nodes)),
+        ..opts.clone()
+    };
+    let mut sol = race_restarting(
+        lp,
+        lp,
+        None,
+        None,
+        Vec::new(),
+        opts.probing_race,
+        &as_given,
+        &mut *brancher,
+        rep,
+        memory,
+        start,
+        outer,
+        opts.max_restarts,
+    );
+    sol.nodes += on_presolved.nodes;
+    sol.lp_iters += on_presolved.lp_iters;
+    sol.postsolve_rejects += on_presolved.postsolve_rejects;
+    (sol, true)
+}
+
+/// [`race_on`], started over from its root each time the root asks for a restart while restarts
+/// are left ([`Options::restart`]). The restarted model is presolved again when
+/// [`Options::presolve`] is on, mapped back through both presolves, and its search starts
+/// from `seed`: the incumbent found so far, in `orig`'s space. With `probe_race`, probing races
+/// this search's root ([`Options::probing_race`]); a restarted search does not probe again.
+/// The conflicts probing found carry to the restarted search through its presolve
+/// ([`carry_conflicts`]); `carried` are those this search starts with.
+#[allow(clippy::too_many_arguments)]
+fn race_restarting<Br: Brancher, R: Reporter>(
+    lp: &Lp,
+    orig: &Lp,
+    post: Option<Postsolve<'_>>,
+    seed: Option<Incumbent>,
+    carried: Vec<(u32, u32)>,
+    probe_race: bool,
+    opts: &Options,
+    brancher: Br,
+    rep: &mut R,
+    memory: MemoryWatch,
+    start: Instant,
+    outer: Option<&AtomicU8>,
+    restarts_left: u32,
+) -> Solution {
+    // The restarted search's rule, taken before this search spends the brancher; a rule that
+    // cannot start over never restarts.
+    let next = if (opts.restart || probe_race) && restarts_left > 0 {
+        brancher.fresh()
+    } else {
+        None
+    };
+    let seeded = seed.is_some();
+    let (mut sol, restart) = race_on(
+        lp,
+        orig,
+        post,
+        seed,
+        carried,
+        next.is_some(),
+        probe_race,
+        opts,
+        brancher,
+        rep,
+        memory.clone(),
+        start,
+        outer,
+    );
+    if seeded {
+        proven_by_seed(&mut sol);
+    }
+    let (Some((model, fixed, conflicts, closed)), Some(next)) = (restart, next) else {
+        return sol;
+    };
+    // A search whose root adopted the closed-root loop ([`Options::closed_root_loop`]) restarts
+    // in its shape: clique and zero-half cuts, no bound tail-off, the binding freeze.
+    let closed_opts;
+    let opts = if closed {
+        let mut o = opts.clone();
+        o.clique_cuts = true;
+        o.zero_half_cuts = true;
+        o.root_cut_freeze = cuts::Freeze::Binding;
+        o.root_cut_stops.tailoff = 0.0;
+        closed_opts = o;
+        &closed_opts
+    } else {
+        opts
+    };
+    let seed = (!sol.objective.is_nan()).then(|| Incumbent {
+        x: sol.x.clone(),
+        objective: sol.objective,
+    });
+    let mut later = if opts.presolve {
+        let presolved = DefaultPresolve::shipped()
+            .mip_mode(opts.int_tol, opts.feas_tol)
+            .dominated_pairs(opts.presolve_dominated_pairs)
+            .presolve(&model);
+        if presolved.status == PresolveStatus::Infeasible {
+            sol.restarts += 1;
+            sol.restart_fixed += fixed as u64;
+            restarted_model_is_empty(&mut sol, lp.sense);
+            return sol;
+        }
+        let post2 = |x: &[f64]| {
+            let y = presolved.reductions.postsolve(x);
+            match post {
+                Some(p) => p(&y),
+                None => y,
+            }
+        };
+        let carried = carry_conflicts(&conflicts, &presolved.reductions.reduced_columns());
+        race_restarting(
+            &presolved.model,
+            orig,
+            Some(&post2),
+            seed,
+            carried,
+            false,
+            opts,
+            next,
+            rep,
+            memory,
+            start,
+            outer,
+            restarts_left - 1,
+        )
+    } else {
+        race_restarting(
+            &model,
+            orig,
+            post,
+            seed,
+            conflicts,
+            false,
+            opts,
+            next,
+            rep,
+            memory,
+            start,
+            outer,
+            restarts_left - 1,
+        )
+    };
+    later.restarts += 1;
+    later.restart_fixed += fixed as u64;
+    carry_first_race(&mut later, &sol);
+    later
+}
+
+/// Whether the search a search runs inside has halted ([`solve_within`]); `false` for a
+/// search that runs inside none.
+fn outer_halted(outer: Option<&AtomicU8>) -> bool {
+    outer.is_some_and(|h| h.load(Ordering::Relaxed) != 0)
+}
+
+/// A search's request to restart: the model to restart on, the integer columns the root fixing
+/// fixed, and the pairs of literals probing proved conflicting, for the restarted search's clique
+/// table.
+type Restarting = (Lp, usize, Vec<(u32, u32)>, bool);
+
+/// Probing's conflicts carried to a presolved model: each literal's column mapped through `map`
+/// ([`einheit_lp::presolve::Reductions::reduced_columns`]), a pair dropped when either column has
+/// no unchanged image there. A conflict holds at every point postsolve returns, so it holds at
+/// every integer-feasible point of the presolved model on the columns it maps to.
+fn carry_conflicts(conflicts: &[(u32, u32)], map: &[Option<usize>]) -> Vec<(u32, u32)> {
+    let image = |l: u32| {
+        let j = map.get((l / 2) as usize).copied().flatten()?;
+        u32::try_from(2 * j).ok().map(|k| k | (l & 1))
+    };
+    conflicts
+        .iter()
+        .filter_map(|&(u, v)| Some((image(u)?, image(v)?)))
+        .collect()
+}
+
+/// Whether `table` lacks one of probing's `conflicts` (pairs of literals, `2j` for `x_j = 1` and
+/// `2j + 1` for `x_j = 0`): a conflict it holds adds nothing a restarted root's table would.
+fn lacks_a_conflict(table: &CliqueTable, conflicts: &[(u32, u32)]) -> bool {
+    conflicts.iter().any(|&(u, v)| !table.adjacent(u, v))
+}
+
+/// Whether a racing probe's result restarts the search: its bounds fix at least `share` of the
+/// `free` free integer columns, or it brings conflicts the root's clique table `missed`.
+fn restarts_on_probe(fixed: usize, free: usize, share: f64, missed: bool) -> bool {
+    restart::triggers(fixed, free, share) || missed
+}
+
+/// A restarted search started from an incumbent and its model holds no better point: the
+/// search ends `Infeasible`, and the incumbent is the optimum.
+fn proven_by_seed(sol: &mut Solution) {
+    if sol.status == Status::Infeasible && !sol.objective.is_nan() {
+        proven_by_seed_at(sol);
+    }
+}
+
+/// A restarted model holds no point at all. It holds every point better than the incumbent, so
+/// with an incumbent that incumbent is optimal. Without one, the restart came from probing, whose
+/// bounds hold for every integer point, so the model has none: `Infeasible`.
+fn restarted_model_is_empty(sol: &mut Solution, sense: Sense) {
+    if sol.objective.is_nan() {
+        sol.status = Status::Infeasible;
+        sol.dual_bound = match sense {
+            Sense::Minimize => f64::INFINITY,
+            Sense::Maximize => f64::NEG_INFINITY,
+        };
+        sol.gap = f64::INFINITY;
+    } else {
+        proven_by_seed_at(sol);
+    }
+}
+
+/// Report the incumbent of `sol` as the optimum.
+fn proven_by_seed_at(sol: &mut Solution) {
+    sol.status = Status::Optimal;
+    sol.dual_bound = sol.objective;
+    sol.gap = 0.0;
+}
+
+/// A restarted search's result counts the work of the search before it, and reports the root it
+/// started from: the original model's root bounds and cut loop, and the probing and symmetry
+/// passes run on that model. The restarted model already carries their fixings and cuts, so its
+/// own symmetry pass finds nothing left to break. Its own root stays in
+/// [`Solution::last_root`].
+fn carry_first_race(later: &mut Solution, first: &Solution) {
+    later.nodes += first.nodes;
+    later.lp_iters += first.lp_iters;
+    later.lp_dse_recomputes += first.lp_dse_recomputes;
+    later.lp_dse_batched_recomputes += first.lp_dse_batched_recomputes;
+    later.lp_refactorizes += first.lp_refactorizes;
+    later.heur_incumbents += first.heur_incumbents;
+    later.cutoff_probes += first.cutoff_probes;
+    later.sb_probes += first.sb_probes;
+    later.sb_iters += first.sb_iters;
+    later.prop_tightenings += first.prop_tightenings;
+    later.rcf_refusals += first.rcf_refusals;
+    later.postsolve_rejects += first.postsolve_rejects;
+    later.root_lp_bound = first.root_lp_bound;
+    later.root_cut_bound = first.root_cut_bound;
+    later.root_cut_rounds = first.root_cut_rounds;
+    later.root_cuts = first.root_cuts;
+    later.root_cuts_gmi = first.root_cuts_gmi;
+    later.root_cuts_agg = first.root_cuts_agg;
+    later.root_cuts_indicator = first.root_cuts_indicator;
+    later.root_cuts_clique = first.root_cuts_clique;
+    later.root_cuts_zerohalf = first.root_cuts_zerohalf;
+    later.root_cuts_dual_free = first.root_cuts_dual_free;
+    later.clique_table = first.clique_table;
+    later.root_cut_nnz = first.root_cut_nnz;
+    later.root_cut_secs = first.root_cut_secs;
+    later.root_lp_secs = first.root_lp_secs;
+    later.root_lp_iters = first.root_lp_iters;
+    if later.closed_root_rounds == 0 {
+        later.closed_root_rounds = first.closed_root_rounds;
+    }
+    later.closed_root_found |= first.closed_root_found;
+    later.closed_root_loop |= first.closed_root_loop;
+    later.root_ipm = first.root_ipm;
+    later.root_cut_stop = first.root_cut_stop;
+    later.probing = first.probing;
+    later.symmetry = first.symmetry;
+}
+
+/// A search of `orig` with indicators `sides`, whose racers search `searched`: `orig` with the
+/// indicators' rows appended, and the slacks of the sides lowered with one.
+#[allow(clippy::too_many_arguments)]
+fn race_on_indicators<Br: Brancher, R: Reporter>(
+    searched: &Lp,
+    orig: &Lp,
+    sides: &Sides,
+    opts: &Options,
+    brancher: Br,
+    rep: &mut R,
+    memory: MemoryWatch,
+    start: Instant,
+) -> Solution {
+    race_shared(
+        searched,
+        orig,
+        None,
+        Some(sides),
+        Vec::new(),
+        None,
+        false,
+        false,
+        opts,
+        brancher,
+        rep,
+        memory,
+        start,
+        None,
+    )
+    .0
+}
+
+/// A search of `orig` whose racers search `lp`: `orig` itself when `post` is `None`, else a
+/// presolved model that `post` maps back to `orig`. Its clock counts from `start`, and it starts
+/// from `seed`, an incumbent in `orig`'s space, when there is one. With `allow_restart` the root
+/// may end the search with a model to restart on, returned beside the result. With `probe_race`
+/// probing races the root on a racer of its own; with one racer it probes before the search.
+/// `carried` are pairs of literals of `lp` proved conflicting before this search (by the probing
+/// of the search it restarts), for the clique table.
+#[allow(clippy::too_many_arguments)]
+fn race_on<Br: Brancher, R: Reporter>(
+    lp: &Lp,
+    orig: &Lp,
+    post: Option<Postsolve<'_>>,
+    seed: Option<Incumbent>,
+    carried: Vec<(u32, u32)>,
+    allow_restart: bool,
+    probe_race: bool,
+    opts: &Options,
+    brancher: Br,
+    rep: &mut R,
+    memory: MemoryWatch,
+    start: Instant,
+    outer: Option<&AtomicU8>,
+) -> (Solution, Option<Restarting>) {
+    // Probing before the racers start: they all search the model with its bounds, and incumbents
+    // are still verified on `orig`.
+    let mut probe = ProbeReport::OFF;
+    let mut conflicts = carried;
+    let probed;
+    // With one racer there is no racer to probe beside the root: it probes before the search.
+    let probe_first = opts.probing || (probe_race && opts.racers <= 1);
+    let probe_race = probe_race && !probe_first;
+    let lp = if probe_first {
+        let tol = Tolerances {
+            feas: opts.feas_tol,
+            int: opts.int_tol,
+        };
+        let budget = if opts.probing {
+            opts.probing_budget
+        } else {
+            race_budget(opts)
+        };
+        // Probing stops when the search this one runs inside halts; the bounds it established
+        // until then hold. Clique cuts take probing's conflicts into the clique table.
+        let stop = || outer_halted(outer);
+        let probed_model = if opts.clique_cuts && opts.root_cuts {
+            let mut found = Vec::new();
+            let probed =
+                probing::probe_conflicts_until(lp, tol, &budget, &mut probe, &stop, &mut found);
+            conflicts.extend(found);
+            probed
+        } else {
+            probing::probe_until(lp, tol, &budget, &mut probe, &stop)
+        };
+        match probed_model {
+            Err(Infeasible) => {
+                let shared = Shared::new_at(orig, post, opts, 1.0, 1, memory, start);
+                if let Some(inc) = seed {
+                    shared.offer(inc, false);
+                }
+                let mut sol = finish(shared, Outcome::at_root(Status::Infeasible, f64::INFINITY));
+                sol.probing = probe;
+                return (sol, None);
+            }
+            Ok(Some(model)) => {
+                probed = model;
+                &probed
+            }
+            Ok(None) => lp,
+        }
+    } else {
+        lp
+    };
+    // Symmetry handling after probing: the racers search the model with its Schreier–Sims cuts
+    // appended, whose feasible set keeps a member of every orbit at the same objective. The cuts
+    // are rows: the columns, and so the conflicts carried for the clique table, are unchanged.
+    let mut sym = SymmetryReport::OFF;
+    let symmetric;
+    let lp = if opts.symmetry {
+        let time = opts.time_limit.map_or(symmetry::TIME_CAP, |t| {
+            (t * symmetry::TIME_SHARE).min(symmetry::TIME_CAP)
+        });
+        match symmetry::handle(lp, time, &mut sym) {
+            Some(model) => {
+                symmetric = model;
+                &symmetric
+            }
+            None => lp,
+        }
+    } else {
+        lp
+    };
+    let (mut sol, restart) = race_shared(
+        lp,
+        orig,
+        post,
+        None,
+        conflicts,
+        seed,
+        allow_restart,
+        probe_race,
+        opts,
+        brancher,
+        rep,
+        memory,
+        start,
+        outer,
+    );
+    if probe_first {
+        sol.probing = probe;
+    }
+    sol.symmetry = sym;
+    (sol, restart)
+}
+
+/// Probing's budget when it races the root ([`Options::probing_race`]): every binary, since
+/// the search does not wait for it, and stopped when the search ends.
+/// Whether probing `relax`'s binaries with the row `dir · cᵀx ≤ cutoff − dir · c₀` beside its
+/// own rows proves that no point has a key below `cutoff` ([`Options::cutoff_probing`]): the
+/// probes empty the box, or the relaxation under their fixings, that row included, is infeasible
+/// or reaches the cutoff. The probes stop once the search halts. Also returns the LP iterations
+/// spent. Fixings that leave points hold only for points that beat the incumbent; they are not
+/// kept.
+fn cutoff_proves(
+    relax: &Lp,
+    dir: f64,
+    cutoff: f64,
+    opts: &Options,
+    shared: &Shared<'_>,
+) -> (bool, u64) {
+    let (cols, coefs): (Vec<usize>, Vec<f64>) = relax
+        .obj
+        .iter()
+        .enumerate()
+        .filter(|&(_, &c)| c != 0.0)
+        .map(|(j, &c)| (j, dir * c))
+        .unzip();
+    let rhs = cutoff - dir * relax.obj_offset;
+    let model = cuts::with_cuts(relax, &[Cut { cols, coefs, rhs }]);
+    let tol = Tolerances {
+        feas: opts.feas_tol,
+        int: opts.int_tol,
+    };
+    let mut report = ProbeReport::OFF;
+    let fixed = match probing::probe_until(&model, tol, &opts.probing_budget, &mut report, &|| {
+        shared.halted()
+    }) {
+        Err(Infeasible) => return (true, 0),
+        Ok(Some(fixed)) if !report.stopped && !shared.halted() => fixed,
+        Ok(_) => return (false, 0),
+    };
+    let mut lp_opts = LpOptions {
+        driver: Driver::Dual,
+        presolve: PresolveMode::Off,
+        callbacks: einheit_lp::Callbacks::new(),
+        ..opts.lp.clone()
+    };
+    if let Some(limit) = opts.time_limit {
+        lp_opts.time_limit = Some((limit - shared.elapsed()).max(0.0));
+    }
+    let lp = lp_solve(&fixed, &lp_opts);
+    let proves = match lp.status {
+        LpStatus::Infeasible => true,
+        LpStatus::Optimal => dir * lp.objective >= cutoff,
+        _ => false,
+    };
+    (proves, lp.iters)
+}
+
+/// How long the cutoff prober ([`serve_cutoff_probes`]) sleeps between reads of the incumbent.
+/// Provisional, not fitted: the heuristics queue's idle poll.
+const CUTOFF_POLL: Duration = Duration::from_millis(5);
+
+/// The share of the search's wall the cutoff prober ([`serve_cutoff_probes`]) may spend probing:
+/// a better cutoff waits until the probes so far are within it. Provisional, not fitted: it keeps
+/// the prober's thread, which runs beside the racers rather than in place of one, from taking more
+/// than a small part of their cores on a search whose incumbent improves often.
+const CUTOFF_SHARE: f64 = 0.1;
+
+/// The cutoff prober of a search with several racers ([`Options::cutoff_probing`]): a thread
+/// beside them that, each time the shared incumbent improves, probes under its cutoff
+/// ([`cutoff_proves`]) and halts the search as proven when the probes leave no better point. The
+/// racers never wait for it. It sleeps between incumbents, spends at most [`CUTOFF_SHARE`] of the
+/// wall, and ends when the search halts.
+fn serve_cutoff_probes(lp: &Lp, opts: &Options, shared: &Shared<'_>) {
+    let rule = PruneRule::for_model(lp);
+    let mut probed = f64::INFINITY;
+    let mut spent = 0.0;
+    while !shared.halted() {
+        let key = shared.incumbent_key();
+        let cutoff = rule.cutoff(key);
+        // A better cutoff waits while the probes have had their share of the wall.
+        if !key.is_finite() || cutoff >= probed || spent > CUTOFF_SHARE * shared.elapsed() {
+            std::thread::sleep(CUTOFF_POLL);
+            continue;
+        }
+        probed = cutoff;
+        let relax = shared.relaxation().unwrap_or(lp);
+        let started = Instant::now();
+        let (proves, _) = cutoff_proves(relax, shared.dir(), cutoff, opts, shared);
+        spent += started.elapsed().as_secs_f64();
+        shared.count_cutoff_probe();
+        if proves {
+            shared.halt(Halt::Proven);
+        }
+    }
+}
+
+fn race_budget(opts: &Options) -> ProbeBudget {
+    ProbeBudget {
+        total_passes: f64::INFINITY,
+        stall: None,
+        ..opts.probing_budget
+    }
+}
+
+/// Probe `lp` beside the search `shared` describes, as racer `me` before it joins, and publish
+/// what probing found: the bounds it established, or a proof that `lp` holds no integer point. It
+/// stops when the search ends, and the search never waits for it: while it probes, the racer
+/// counts as holding no node.
+fn race_probe(lp: &Lp, opts: &Options, shared: &Shared<'_>, me: usize, second: bool) {
+    shared.begin_side_work(me);
+    let tol = Tolerances {
+        feas: opts.feas_tol,
+        int: opts.int_tol,
+    };
+    let mut report = ProbeReport::OFF;
+    // Clique cuts take probing's conflicts into the clique table.
+    let mut conflicts = Vec::new();
+    let stop = || shared.halted();
+    let mut budget = race_budget(opts);
+    // The second probe ([`Options::probing_both_orders`]) takes the other order.
+    if second {
+        budget.fewest_rows_first = !budget.fewest_rows_first;
+    }
+    let probed = if (opts.clique_cuts || opts.closed_root_loop) && opts.root_cuts {
+        probing::probe_conflicts_until(lp, tol, &budget, &mut report, &stop, &mut conflicts)
+    } else {
+        probing::probe_until(lp, tol, &budget, &mut report, &stop)
+    };
+    let bounds = probed.map(|probed| {
+        probed.map_or_else(Vec::new, |m| {
+            (0..lp.num_cols())
+                .filter(|&j| m.col_lower[j] != lp.col_lower[j] || m.col_upper[j] != lp.col_upper[j])
+                .map(|j| (j, m.col_lower[j], m.col_upper[j]))
+                .collect()
+        })
+    });
+    // Whether the lead will restart on this result: the same test as its checkpoint's, on the
+    // model probing ran on. The lead's root LP stops on it ([`Options::root_lp_yields`]).
+    let restarts = match &bounds {
+        Err(Infeasible) => true,
+        Ok(bounds) => {
+            let free = |j: usize| lp.is_integer(j) && lp.col_lower[j] < lp.col_upper[j];
+            let n_free = (0..lp.num_cols()).filter(|&j| free(j)).count();
+            let fixed = bounds
+                .iter()
+                .filter(|&&(j, lo, hi)| free(j) && lo == hi)
+                .count();
+            restarts_on_probe(fixed, n_free, opts.restart_share, false)
+        }
+    };
+    // The second probe publishes only a result the lead will restart on.
+    let published = (!second || restarts)
+        && shared.publish_probe(RacedProbe {
+            bounds,
+            report,
+            conflicts,
+        });
+    if published && restarts {
+        shared.probe_restarts().store(true, Ordering::Release);
+    }
+    shared.end_side_work();
+}
+
+/// Held by each racer of a race on more than one thread: when the racer unwinds from a panic, the
+/// race halts ([`Halt::Panicked`]). The racers waiting for work are released, so the scope that
+/// runs them can join them and propagate the panic. Without it a panicking racer leaves the others
+/// waiting for its nodes, and the race never returns.
+struct HaltOnUnwind<'s, 'a>(&'s Shared<'a>);
+
+impl Drop for HaltOnUnwind<'_, '_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.halt(Halt::Panicked);
+        }
+    }
+}
+
+/// [`race_on`], with the indicators when the model has any.
+#[allow(clippy::too_many_arguments)]
+fn race_shared<Br: Brancher, R: Reporter>(
+    lp: &Lp,
+    orig: &Lp,
+    post: Option<Postsolve<'_>>,
+    sides: Option<&Sides>,
+    conflicts: Vec<(u32, u32)>,
+    seed: Option<Incumbent>,
+    allow_restart: bool,
+    probe_race: bool,
+    opts: &Options,
+    brancher: Br,
+    rep: &mut R,
+    memory: MemoryWatch,
+    start: Instant,
+    outer: Option<&AtomicU8>,
+) -> (Solution, Option<Restarting>) {
+    let dir = match lp.sense {
+        Sense::Minimize => 1.0,
+        Sense::Maximize => -1.0,
+    };
+    // Each helper racer gets its own copy of the brancher; a rule that cannot be copied races
+    // alone.
+    let mut racers = opts.racers.max(1);
+    let mut forks: Vec<Box<dyn Brancher + Send>> = if racers > 1 {
+        (1..racers)
+            .map(|_| brancher.fork())
+            .collect::<Option<Vec<_>>>()
+            .unwrap_or_else(|| {
+                eprintln!("einheit-mip: the brancher cannot fork; running one racer");
+                racers = 1;
+                Vec::new()
+            })
+    } else {
+        Vec::new()
+    };
+    // The heuristics queue runs with more than one racer. A worker of its own takes the last
+    // racer's thread: it runs beside the racers and never searches the tree. On the racers' idle
+    // time every racer searches.
+    let queue = opts.heur_queue && racers > 1;
+    let worker = if queue && opts.heur_time == HeurTime::Thread {
+        racers -= 1;
+        forks.pop()
+    } else {
+        None
+    };
+    if R::ACTIVE {
+        rep.on_racers(racers);
+    }
+    let shared = Shared::new_at(orig, post, opts, dir, racers, memory, start);
+    let shared = match sides {
+        Some(sides) => shared.with_indicators(sides),
+        None => shared,
+    }
+    .with_restart(allow_restart)
+    .with_heur_queue(queue, opts.heur_time)
+    .with_conflicts(conflicts)
+    .within(outer);
+    if let Some(inc) = seed {
+        shared.offer(inc, false);
+    }
+    let probes_cutoff = opts.cutoff_probing && racers > 1;
+    let outcomes = if forks.is_empty() && worker.is_none() {
+        vec![Racer::new(lp, opts, &shared, 0, brancher, rep).run()]
+    } else {
+        // The lead racer solves the root on this thread and keeps the reporter; the helpers wait
+        // in the pool for the nodes it donates.
+        if probe_race {
+            shared.set_probe_racing();
+        }
+        std::thread::scope(|s| {
+            let helpers: Vec<_> = forks
+                .into_iter()
+                .enumerate()
+                .map(|(i, b)| {
+                    let shared = &shared;
+                    std::thread::Builder::new()
+                        .name(format!("einheit-mip-racer-{}", i + 1))
+                        .spawn_scoped(s, move || {
+                            let _halt = HaltOnUnwind(shared);
+                            // The first helper probes while the lead solves the root, then joins.
+                            if i == 0 && probe_race {
+                                race_probe(lp, opts, shared, i + 1, false);
+                            }
+                            // The second helper probes in the other order, when asked.
+                            if i == 1 && probe_race && opts.probing_both_orders {
+                                race_probe(lp, opts, shared, i + 1, true);
+                            }
+                            let mut quiet = Silent;
+                            Racer::new(lp, opts, shared, i + 1, b, &mut quiet).run()
+                        })
+                        .expect("spawn a racer thread")
+                })
+                .collect();
+            let worker = worker.map(|b| {
+                let shared = &shared;
+                std::thread::Builder::new()
+                    .name("einheit-mip-heuristics".into())
+                    .spawn_scoped(s, move || {
+                        let _halt = HaltOnUnwind(shared);
+                        let mut quiet = Silent;
+                        Racer::new(lp, opts, shared, racers, b, &mut quiet).serve_heuristics()
+                    })
+                    .expect("spawn the heuristics worker")
+            });
+            // The cutoff prober races beside the racers ([`Options::cutoff_probing`]).
+            let prober = probes_cutoff.then(|| {
+                let shared = &shared;
+                std::thread::Builder::new()
+                    .name("einheit-mip-cutoff".into())
+                    .spawn_scoped(s, move || {
+                        let _halt = HaltOnUnwind(shared);
+                        serve_cutoff_probes(lp, opts, shared);
+                    })
+                    .expect("spawn the cutoff prober")
+            });
+            let lead = {
+                let _halt = HaltOnUnwind(&shared);
+                Racer::new(lp, opts, &shared, 0, brancher, rep).run()
+            };
+            // A lead that ended the search at the root releases the waiting helpers; after a race
+            // the halt is already recorded and this changes nothing.
+            shared.halt(Halt::Root);
+            if let Some(p) = prober {
+                p.join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            }
+            let mut all = vec![lead];
+            all.extend(helpers.into_iter().chain(worker).map(|h| {
+                h.join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            }));
+            all
+        })
+    };
+    let mut outcome = merge(&shared, outcomes);
+    // A restart carries probing's conflicts: they hold for the restarted model, whose points are
+    // points of this one.
+    let restart = outcome.restart.take().map(|(model, fixed)| {
+        (
+            model,
+            fixed,
+            shared.conflicts().to_vec(),
+            shared.closed_shape(),
+        )
+    });
+    (finish(shared, outcome), restart)
+}
+
+/// Solve one node LP: a dual warm start from `warm`, and, when that start fails numerically
+/// rather than on a budget, the same node solved cold (the model with the node's bounds applied).
+/// The second `bool` says whether the cold solve ran.
+///
+/// A warm start can end on an unrepairable singular basis, or conclude on a point the final
+/// feasibility audit rejects; einheit-lp reports both as `IterationLimit` with the reason in
+/// [`LpSolution::stop_reason`]. The node itself is not the problem — the basis it was started from
+/// is — so a cold solve usually concludes. A cap or the clock is returned as it stands: it is the
+/// caller's budget, and a retry would spend past it. The cold solve's iterations and DSE
+/// recomputes are added to the returned solution's.
+#[must_use]
+pub fn solve_node(lp: &Lp, warm: &WarmStart, opts: &LpOptions) -> (LpSolution, bool) {
+    let sol = reoptimize(lp, warm, opts);
+    if !failed_numerically(&sol) {
+        return (sol, false);
+    }
+    (solve_cold(lp, warm, opts, &sol), true)
+}
+
+/// [`solve_node`] on a persistent warm-start handle ([`LpReopt`], one per racer): the same node
+/// LP, the same numerical fallback, but a node whose warm start is the basis the handle already
+/// holds — a child the racer plunges into from the parent it just solved — re-solves on the
+/// handle's own column store, factorization and edge weights, with no rebuild and no cold
+/// refactorize; any other basis (a heap pick, a donated node) restores on the handle's column
+/// store. The handle is cleared after a numerical failure, so the next node starts fresh rather
+/// than from the factorization that failed. `lp` must be the model every call on this handle
+/// uses.
+#[must_use]
+pub fn solve_node_on(
+    handle: &mut LpReopt,
+    lp: &Lp,
+    warm: &WarmStart,
+    opts: &LpOptions,
+) -> (LpSolution, bool) {
+    let sol = handle.reoptimize(lp, warm, opts);
+    if !failed_numerically(&sol) {
+        return (sol, false);
+    }
+    handle.clear();
+    (solve_cold(lp, warm, opts, &sol), true)
+}
+
+/// Whether a warm start ended on a numerical failure rather than a budget: an unrepairable
+/// singular basis, or a concluded point the final audit rejected.
+fn failed_numerically(sol: &LpSolution) -> bool {
+    sol.status == LpStatus::IterationLimit
+        && matches!(
+            sol.stop_reason,
+            StopReason::SingularBasis | StopReason::InfeasiblePoint
+        )
+}
+
+/// The node solved cold — the model with the node's bounds applied — after the warm start `sol`
+/// failed numerically; `sol`'s work is added to the cold solve's.
+fn solve_cold(lp: &Lp, warm: &WarmStart, opts: &LpOptions, sol: &LpSolution) -> LpSolution {
+    let mut node = lp.clone();
+    for &(col, lo, hi) in warm.bound_changes {
+        node.col_lower[col] = lo;
+        node.col_upper[col] = hi;
+    }
+    let mut cold = lp_solve(&node, opts);
+    cold.iters += sol.iters;
+    cold.dse_recomputes += sol.dse_recomputes;
+    cold.dse_batched_recomputes += sol.dse_batched_recomputes;
+    cold.refactorizes += sol.refactorizes;
+    cold
+}
+
+/// A search's root cut loop separation: each round calls einheit's own separators the options
+/// turn on and then the plugins', all through the plugin registry. A plugin's row the incumbent
+/// violates is refused.
+struct SearchSeparation {
+    separators: Vec<(Separator, Family)>,
+    /// The incumbent in the searched space when the loop started, and its objective.
+    incumbent: Option<(Arc<Vec<f64>>, f64)>,
+    remaining: Option<f64>,
+    racer: usize,
+    nodes: u64,
+    feas_tol: f64,
+    /// Points the separators offered, with the separator to credit.
+    offered: Vec<(Vec<f64>, Option<String>)>,
+    /// Separators a row of which the incumbent violated.
+    refused: Vec<String>,
+    /// Separators whose call failed, reported once each.
+    failed: Vec<String>,
+}
+
+impl Separation for SearchSeparation {
+    fn separate(&mut self, round: &mut Round<'_>, out: &mut Vec<Cut>, families: &mut Vec<Family>) {
+        let (model, x) = (round.model, round.x);
+        for (sep, family) in &self.separators {
+            let start = out.len();
+            let mut points = Vec::new();
+            let mut call = Call {
+                lp: model,
+                incumbent: self.incumbent.as_ref().map(|(x, o)| (x.as_slice(), *o)),
+                remaining: self.remaining,
+                racer: self.racer,
+                nodes: self.nodes,
+                points: &mut points,
+            };
+            if let Err(why) = sep.separate(&mut call, x, out, Some(&mut *round))
+                && !self.failed.iter().any(|f| f == sep.name())
+            {
+                eprintln!("einheit-mip: {why}");
+                self.failed.push(sep.name().to_owned());
+            }
+            let who = sep.credit();
+            self.offered
+                .extend(points.into_iter().map(|p| (p, who.clone())));
+            if matches!(family, Family::Plugin(_))
+                && let Some((inc, _)) = &self.incumbent
+                && refuse_violated(out, start, inc, self.feas_tol)
+                && let Some(who) = who
+            {
+                self.refused.push(who);
+            }
+            families.resize(out.len(), *family);
+        }
+    }
+}
+
+/// Drop the rows of `cuts` from `start` on that the verified point `x` violates; `true` when one
+/// was dropped. A separator's row a verified point violates is not valid.
+fn refuse_violated(cuts: &mut Vec<Cut>, start: usize, x: &[f64], tol: f64) -> bool {
+    let before = cuts.len();
+    let mut k = start;
+    while k < cuts.len() {
+        if cuts[k].violation(x) > tol * (1.0 + cuts[k].rhs.abs()) {
+            cuts.remove(k);
+        } else {
+            k += 1;
+        }
+    }
+    cuts.len() < before
+}
+
+/// A split for a node whose LP point is integral within the tolerance but fails the
+/// original-model check: the unfixed integer column farthest from an integer (the first on a
+/// tie), and a value `val` half a unit off its rounded value `r`, clamped into the column's box,
+/// so the ordinary floor/ceil split cuts the box into `[lo, r]` and `[r + 1, hi]` (or
+/// `[lo, r − 1]` and `[r, r]` when `r` is the upper bound). Both halves are non-empty and
+/// smaller, so repeated failures below the node fix a column each time and terminate. `None`
+/// when every integer column is fixed in the node's box (`trail` over `lp`'s bounds): there is
+/// nothing left to split.
+fn unverified_split(lp: &Lp, trail: &[(usize, f64, f64)], x: &[f64]) -> Option<(usize, f64)> {
+    // (column, distance from an integer, its rounded value clamped into the box, the box's top)
+    let mut best: Option<(usize, f64, f64, f64)> = None;
+    for (j, &v) in x.iter().enumerate() {
+        if !lp.is_integer(j) {
+            continue;
+        }
+        let (lo, hi) = trail
+            .iter()
+            .rev()
+            .find(|t| t.0 == j)
+            .map_or((lp.col_lower[j], lp.col_upper[j]), |t| (t.1, t.2));
+        let (lo, hi) = (lo.ceil(), hi.floor());
+        if lo >= hi {
+            continue;
+        }
+        let off = (v - v.round()).abs();
+        if best.is_none_or(|b| off > b.1) {
+            best = Some((j, off, v.round().clamp(lo, hi), hi));
+        }
+    }
+    best.map(|(j, _, r, hi)| (j, if r < hi { r + 0.5 } else { r - 0.5 }))
+}
+
+/// Why the main loop stopped.
+enum Stop {
+    /// Frontier exhausted — the proof is closed.
+    Proven,
+    Time,
+    Nodes,
+    /// The global relative gap closed to [`Options::mip_gap`] — proven within-gap.
+    Gap,
+    /// A node LP ended without a conclusion (iteration cap) — no trustworthy bound.
+    Unknown,
+    /// A controller in [`Options::callbacks`] asked to stop.
+    Stopped,
+    /// The process reached its memory limit.
+    Memory,
+    /// Another racer halted the search.
+    Halted,
+    /// The lead restarts the search on what probing found ([`Options::probing_race`]); the
+    /// model waits in [`Racer::pending_restart`].
+    Restart,
+}
+
+/// The root's restart decision ([`Racer::restart_decision`]).
+enum Restart {
+    /// Restart on this model; the root fixing fixed this many integer columns.
+    On(Box<Lp>, usize),
+    /// The root fixing leaves no point better than the incumbent: the incumbent is optimal.
+    NothingBetter,
+}
+
+/// What a racer did, summed into the result.
+#[derive(Debug, Default, Clone, Copy)]
+struct RacerStats {
+    lp_iters: u64,
+    /// DSE recompute totals across every LP the racer runs (root + nodes + dives + probes) —
+    /// the [`Solution::lp_dse_recomputes`] / [`Solution::lp_dse_batched_recomputes`] pair.
+    lp_dse_recomputes: u64,
+    lp_dse_batched_recomputes: u64,
+    /// From-scratch factorizations across the root and node LPs — what the node handle saves.
+    lp_refactorizes: u64,
+    /// LP reoptimizations spent by the rounding dive — the lever's public non-vacuity
+    /// observable. Kept OUT of `nodes` (the tree-size diagnostic): a dive is a probe, not search.
+    dive_solves: u64,
+    /// Fix-and-propagate walks run, and the incumbents they installed.
+    fixprop_walks: u64,
+    fixprop_found: u64,
+    fixprop_decisions: u64,
+    fixprop_flips: u64,
+    fixprop_backtracks: u64,
+    fixprop_stops: [fixprop::FixPropStop; fixprop::GUIDES.len()],
+    /// What the walks cost (measurement only, the `stats` feature).
+    #[cfg(feature = "stats")]
+    fixprop_work: fixprop::FixPropWork,
+    /// The root sub-MIP: its neighbourhood, why it ended, the share it fixed, its nodes.
+    sub_mip_kind: submip::Kind,
+    sub_mip_stop: submip::Stop,
+    sub_mip_fixed_share: f64,
+    sub_mip_nodes: u64,
+    /// Sub-MIPs run, those whose neighbourhood held no point, those that found one, and the
+    /// fixing rate the next would use ([`Options::sub_mip_adaptive`]).
+    sub_mip_runs: u64,
+    sub_mip_empty: u64,
+    sub_mip_found: u64,
+    sub_mip_rate: f64,
+    /// Candidates the node LP called integral that FAILED original-model re-verification —
+    /// zero on a healthy solve; a nonzero count is a correctness alarm, reported not swallowed.
+    failed_verifications: u64,
+    /// Nodes whose point failed verification with every integer column fixed, again after a cold
+    /// re-solve, and the least bound key among them: their subtrees were not searched, so the
+    /// search can prove nothing while one is outstanding.
+    unresolved_nodes: u64,
+    unresolved_key: Option<f64>,
+    /// Nodes solved again as their own only child because their own bounds cut off their LP
+    /// point ([`Racer::resolve_as_child`]).
+    node_resolves: u64,
+    /// Incumbents installed by a primal heuristic — the lever's non-vacuity observable.
+    heur_incumbents: u64,
+    /// Points this racer took from the heuristics queue and ran heuristics from.
+    heur_jobs: u64,
+    /// Probe sets run with the objective cutoff as a row ([`Racer::cutoff_probe`]).
+    cutoff_probes: u64,
+    /// Feasibility-pump LP re-solves.
+    fp_pumps: u64,
+    /// Node LPs re-solved cold after their warm start failed numerically ([`solve_node`]).
+    node_retries: u64,
+    /// Columns node propagation tightened, summed over nodes.
+    prop_tightenings: u64,
+    /// Nodes propagation pruned without an LP solve.
+    prop_prunes: u64,
+    /// Entries of the chains recording nodes' own tightenings above their children — what a
+    /// solved node adds to the tree beyond its children.
+    chain_entries: u64,
+    /// Columns the root certificate bounds for the whole search, at this racer's last derivation.
+    rcf_root_tightenings: u64,
+    /// Bounds node LPs' reduced costs tightened.
+    rcf_tightenings: u64,
+    /// Nodes reduced-cost fixing closed: their box holds nothing better than the incumbent.
+    rcf_prunes: u64,
+    /// LP solutions whose duals could not bound their box.
+    rcf_refusals: u64,
+    /// Integral points split on an indicator's column ([`Branching::Indicator`]).
+    indicator_branches: u64,
+    /// Child LPs the brancher solved to decide branchings (strong branching), and their simplex
+    /// iterations — the latter also counted in `lp_iters`.
+    sb_probes: u64,
+    sb_iters: u64,
+    sb_helped_probes: u64,
+    /// Candidates the brancher's strong-branching budget left unevaluated, read from the brancher
+    /// once, when the racer finishes.
+    sb_budget_skips: u64,
+    /// Rows the lazy checks added at this racer's candidates.
+    lazy_rows: u64,
+    /// Rows the plugins' separators added at this racer's nodes.
+    node_cuts: u64,
+}
+
+impl RacerStats {
+    fn add_lp(&mut self, sol: &LpSolution) {
+        self.lp_iters += sol.iters;
+        self.lp_dse_recomputes += sol.dse_recomputes;
+        self.lp_dse_batched_recomputes += sol.dse_batched_recomputes;
+        self.lp_refactorizes += sol.refactorizes;
+    }
+}
+
+/// What the root did: its LP bound before and after the cut loop, and the loop's work. Written
+/// once by the lead at the root — never on a per-node path.
+#[derive(Debug, Clone, Copy)]
+struct RootStats {
+    /// The root LP objective before any cut (model sense); `NaN` until the root concludes.
+    lp_bound: f64,
+    /// The root LP objective on the relaxation the tree solves (model sense).
+    cut_bound: f64,
+    cut_rounds: u32,
+    /// Cuts in the frozen pool, and how many of them are GMI cuts.
+    cuts: u64,
+    cuts_gmi: u64,
+    cuts_agg: u64,
+    cuts_indicator: u64,
+    cuts_clique: u64,
+    cuts_zero_half: u64,
+    /// Binding cuts the freeze retired because their row dual was zero.
+    cuts_dual_free: u64,
+    /// Plugin separators' cuts in the frozen pool.
+    cuts_plugin: u64,
+    /// What building the clique table did, when the loop separated clique cuts.
+    clique_table: crate::clique::CliqueStats,
+    /// Nonzeros of the frozen pool's cuts.
+    cut_nnz: u64,
+    cut_secs: f64,
+    /// The root LP's cold solve time, seconds.
+    lp_secs: f64,
+    /// The root LP's simplex iterations from a slack basis: the most a fix-and-propagate walk's
+    /// final LP, a restriction of it, may take ([`fixprop::FixPropParams::max_lp_iters`]).
+    lp_iters: u64,
+    /// What the interior-point method did on the root LP ([`Options::root_lp`]).
+    ipm: crate::RootIpm,
+    /// Rounds the closed-root phase's loop kept, and whether its RENS found a point
+    /// ([`Options::closed_root`]).
+    closed_rounds: u32,
+    /// Whether the root adopted the closed-root loop ([`Options::closed_root_loop`]).
+    closed_loop: bool,
+    closed_found: bool,
+    /// Why the cut loop ended; `None` when it did not run.
+    cut_stop: Option<cuts::LoopStop>,
+    /// Columns root propagation tightened before the root LP.
+    prop_tightenings: u64,
+    /// The root relaxation was unbounded with indicators undecided, so the search proved
+    /// nothing ([`resolve_unbounded_root`](Racer::resolve_unbounded_root)).
+    unbounded: bool,
+}
+
+impl Default for RootStats {
+    fn default() -> Self {
+        RootStats {
+            lp_bound: f64::NAN,
+            cut_bound: f64::NAN,
+            cut_rounds: 0,
+            cuts: 0,
+            cuts_gmi: 0,
+            cuts_agg: 0,
+            cuts_indicator: 0,
+            cuts_clique: 0,
+            cuts_zero_half: 0,
+            cuts_dual_free: 0,
+            cuts_plugin: 0,
+            clique_table: crate::clique::CliqueStats::default(),
+            cut_nnz: 0,
+            cut_secs: 0.0,
+            lp_secs: 0.0,
+            lp_iters: 0,
+            ipm: crate::RootIpm::default(),
+            closed_rounds: 0,
+            closed_found: false,
+            closed_loop: false,
+            cut_stop: None,
+            prop_tightenings: 0,
+            unbounded: false,
+        }
+    }
+}
+
+/// Node propagation's work cap, in passes over the relaxation's nonzeros. Provisional — not
+/// fitted: one pass bounds a node's propagation by what one read of the matrix costs, the order
+/// of the node LP's own fixed cost, however far a chain of rows runs.
+const NODE_PROP_PASSES: f64 = 1.0;
+
+/// Root propagation's work cap, in passes over the model's nonzeros. Provisional — not fitted:
+/// the root propagates once, from every row, so it may run ten node caps.
+const ROOT_PROP_PASSES: f64 = 10.0;
+
+/// The least work any propagation may do, in row-nonzero visits. Provisional — not fitted: the
+/// caps exist to bound a long chain of rows on a large model, and on a small one a few passes cost
+/// nothing, so a cap never stops propagation below this.
+const PROP_WORK_FLOOR: u64 = 1_000;
+
+/// A work cap of `passes` over `nnz` nonzeros, in row-nonzero visits, at least
+/// [`PROP_WORK_FLOOR`].
+fn prop_work(passes: f64, nnz: usize) -> u64 {
+    ((passes * nnz as f64).ceil() as u64).max(PROP_WORK_FLOOR)
+}
+
+/// Whether some integer column of `lp` sits more than `int_tol` from an integer at `x`.
+fn fractional(lp: &Lp, x: &[f64], int_tol: f64) -> bool {
+    (0..lp.num_cols()).any(|j| lp.is_integer(j) && (x[j] - x[j].round()).abs() > int_tol)
+}
+
+/// The root cut loop's wall budget: [`RootCutStops::effort_lps`] root-LP solve times, at least
+/// [`RootCutStops::effort_floor_secs`], and never more than [`RootCutStops::time_share`] of the
+/// time limit or what is left of it.
+fn root_cut_budget(
+    stops: &RootCutStops,
+    root_lp_secs: f64,
+    time_limit: Option<f64>,
+    remaining: Option<f64>,
+) -> f64 {
+    let mut budget = (stops.effort_lps * root_lp_secs).max(stops.effort_floor_secs);
+    if let Some(t) = time_limit {
+        budget = budget.min(t * stops.time_share);
+    }
+    if let Some(r) = remaining {
+        budget = budget.min(r.max(0.0));
+    }
+    budget
+}
+
+/// How a search ended, before the result is assembled from it and the shared state.
+struct Outcome {
+    status: Status,
+    /// The proven global bound in key space; `NaN` on [`Status::Optimal`] (the incumbent is
+    /// the bound).
+    dual_key: f64,
+    stats: RacerStats,
+    /// The root's bounds and cut-loop work (the lead's; a helper's is the default).
+    root: RootStats,
+    /// Open nodes left, for the final snapshot.
+    frontier: usize,
+    /// The point to report instead of the incumbent: the model with no integer columns reports its
+    /// LP solution.
+    lp_point: Option<(f64, Vec<f64>)>,
+    /// The controller that stopped a nested search (the unbounded-root probe).
+    stopped_by: Option<String>,
+    /// Whether the racer took part in the race; `status` and `dual_key` of a raced outcome are
+    /// decided by [`merge`] from the search's halt reason.
+    raced: bool,
+    /// The lowest bound key the racer still held open when it stopped, a node it was solving
+    /// included.
+    open_key: f64,
+    /// The model the search restarts on, and the integer columns the root fixing fixed
+    /// ([`Options::restart`]): the lead's root asked for a restart.
+    restart: Option<(Lp, usize)>,
+    /// Arena nodes still holding a basis, and the distinct allocations among them (test builds
+    /// only: the node-memory invariant's readout).
+    #[cfg(test)]
+    bases_held: (usize, usize),
+    /// Live arena nodes that no open node (or the plunge target) descends to (test builds only).
+    #[cfg(test)]
+    unreachable_live: usize,
+    /// Children stored below a chain of their parent's propagated tightenings (test builds only).
+    #[cfg(test)]
+    chained_children: u64,
+}
+
+impl Outcome {
+    /// A search that ended before any racer ran: presolve decided it.
+    fn at_root(status: Status, dual_key: f64) -> Self {
+        Outcome {
+            status,
+            dual_key,
+            stats: RacerStats::default(),
+            root: RootStats::default(),
+            frontier: 0,
+            lp_point: None,
+            stopped_by: None,
+            raced: false,
+            open_key: f64::INFINITY,
+            restart: None,
+            #[cfg(test)]
+            bases_held: (0, 0),
+            #[cfg(test)]
+            unreachable_live: 0,
+            #[cfg(test)]
+            chained_children: 0,
+        }
+    }
+}
+
+/// Combine the racers' outcomes (the lead's first) into the search's.
+fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
+    let mut it = outcomes.into_iter();
+    let mut o = it.next().expect("the lead racer's outcome");
+    if !o.raced {
+        return o; // the search ended at the root; the helpers did nothing
+    }
+    for h in it {
+        o.stats.lp_iters += h.stats.lp_iters;
+        o.stats.lp_dse_recomputes += h.stats.lp_dse_recomputes;
+        o.stats.lp_dse_batched_recomputes += h.stats.lp_dse_batched_recomputes;
+        o.stats.lp_refactorizes += h.stats.lp_refactorizes;
+        o.stats.dive_solves += h.stats.dive_solves;
+        o.stats.fixprop_walks += h.stats.fixprop_walks;
+        o.stats.fixprop_found += h.stats.fixprop_found;
+        o.stats.fixprop_decisions += h.stats.fixprop_decisions;
+        o.stats.fixprop_flips += h.stats.fixprop_flips;
+        o.stats.fixprop_backtracks += h.stats.fixprop_backtracks;
+        #[cfg(feature = "stats")]
+        o.stats.fixprop_work.add(&h.stats.fixprop_work);
+        if o.stats.fixprop_stops[0] == fixprop::FixPropStop::NotRun {
+            o.stats.fixprop_stops = h.stats.fixprop_stops;
+        }
+        if o.stats.sub_mip_stop == submip::Stop::NotRun {
+            o.stats.sub_mip_kind = h.stats.sub_mip_kind;
+            o.stats.sub_mip_stop = h.stats.sub_mip_stop;
+            o.stats.sub_mip_fixed_share = h.stats.sub_mip_fixed_share;
+        }
+        o.stats.sub_mip_nodes += h.stats.sub_mip_nodes;
+        // The rate of the racer that ran the most sub-MIPs: the queue's worker, when there is one.
+        if h.stats.sub_mip_runs > o.stats.sub_mip_runs {
+            o.stats.sub_mip_rate = h.stats.sub_mip_rate;
+        }
+        o.stats.sub_mip_runs += h.stats.sub_mip_runs;
+        o.stats.sub_mip_empty += h.stats.sub_mip_empty;
+        o.stats.sub_mip_found += h.stats.sub_mip_found;
+        o.stats.failed_verifications += h.stats.failed_verifications;
+        o.stats.unresolved_nodes += h.stats.unresolved_nodes;
+        o.stats.node_resolves += h.stats.node_resolves;
+        o.stats.unresolved_key = match (o.stats.unresolved_key, h.stats.unresolved_key) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+        o.stats.heur_incumbents += h.stats.heur_incumbents;
+        o.stats.heur_jobs += h.stats.heur_jobs;
+        o.stats.cutoff_probes += h.stats.cutoff_probes;
+        o.stats.fp_pumps += h.stats.fp_pumps;
+        o.stats.node_retries += h.stats.node_retries;
+        o.stats.prop_tightenings += h.stats.prop_tightenings;
+        o.stats.prop_prunes += h.stats.prop_prunes;
+        o.stats.chain_entries += h.stats.chain_entries;
+        o.stats.rcf_root_tightenings = o
+            .stats
+            .rcf_root_tightenings
+            .max(h.stats.rcf_root_tightenings);
+        o.stats.rcf_tightenings += h.stats.rcf_tightenings;
+        o.stats.rcf_prunes += h.stats.rcf_prunes;
+        o.stats.rcf_refusals += h.stats.rcf_refusals;
+        o.stats.indicator_branches += h.stats.indicator_branches;
+        o.stats.sb_probes += h.stats.sb_probes;
+        o.stats.sb_iters += h.stats.sb_iters;
+        o.stats.sb_helped_probes += h.stats.sb_helped_probes;
+        o.stats.sb_budget_skips += h.stats.sb_budget_skips;
+        o.stats.lazy_rows += h.stats.lazy_rows;
+        o.stats.node_cuts += h.stats.node_cuts;
+        o.frontier += h.frontier;
+        o.open_key = o.open_key.min(h.open_key);
+    }
+    let (pooled_key, pooled) = shared.pooled();
+    o.frontier += pooled;
+    let open_key = o.open_key.min(pooled_key);
+    let has_incumbent = shared.incumbent_key().is_finite();
+    (o.status, o.dual_key) = match shared.halt_reason() {
+        // No open node anywhere: the incumbent is THE optimum (or none exists).
+        Some(Halt::Proven) if has_incumbent => (Status::Optimal, f64::NAN),
+        Some(Halt::Proven) => (Status::Infeasible, f64::INFINITY),
+        Some(Halt::Time) => (Status::TimeLimit, open_key.min(shared.incumbent_key())),
+        Some(Halt::Nodes) => (Status::NodeLimit, open_key.min(shared.incumbent_key())),
+        // A racer stops on the gap it reads from the other racers' published bounds, which can
+        // lag: by the time the outcomes are merged every open bound may already meet the
+        // incumbent. That is a finished proof, not a gap-limited one.
+        Some(Halt::Gap) if has_incumbent && open_key >= shared.incumbent_key() => {
+            (Status::Optimal, f64::NAN)
+        }
+        Some(Halt::Gap) => (Status::GapLimit, open_key.min(shared.incumbent_key())),
+        Some(Halt::Stopped) => (Status::Stopped, open_key.min(shared.incumbent_key())),
+        Some(Halt::Memory) => (Status::MemLimit, open_key.min(shared.incumbent_key())),
+        // A raced search always records its reason; anything else claims nothing.
+        Some(Halt::Unknown | Halt::Root | Halt::Panicked) | None => {
+            (Status::Unknown, open_key.min(shared.incumbent_key()))
+        }
+    };
+    o
+}
+
+/// Assemble the result from a search's outcome and its shared state.
+fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
+    let pump = shared.pump.take();
+    let credits = shared.take_credits();
+    // A verified point violated a separator's row: the row was wrong, so the bound it gave is
+    // not a bound, and nothing the search closed with it is proven.
+    if credits.withdrawn.is_some() {
+        o.stats.unresolved_key = Some(f64::NEG_INFINITY);
+    }
+    // An unresolved node's subtree was never searched: no proof holds while one is outstanding,
+    // and its bound belongs in the dual bound.
+    if let Some(key) = o.stats.unresolved_key {
+        match o.status {
+            Status::Optimal | Status::Infeasible => {
+                o.status = Status::Unknown;
+                o.dual_key = key.min(shared.incumbent_key());
+            }
+            _ if o.dual_key.is_nan() => {}
+            _ => o.dual_key = o.dual_key.min(key),
+        }
+    }
+    if o.stats.failed_verifications > 0 {
+        eprintln!(
+            "einheit-mip: {} incumbent candidate(s) failed re-verification",
+            o.stats.failed_verifications
+        );
+    }
+    let (objective, x) = match o.lp_point {
+        Some(point) => point,
+        None => match shared.incumbent() {
+            Some(i) => (i.objective, i.x),
+            None => (f64::NAN, Vec::new()),
+        },
+    };
+    let (dual_bound, gap) = match o.status {
+        Status::Optimal => (objective, 0.0),
+        _ if o.dual_key.is_nan() => (objective, f64::INFINITY),
+        _ => {
+            let db = shared.dir() * o.dual_key; // back to model sense
+            let gap = if objective.is_nan() || !db.is_finite() {
+                f64::INFINITY
+            } else {
+                (objective - db).abs() / objective.abs().max(1.0)
+            };
+            (db, gap)
+        }
+    };
+    let (level2_imports, level2_rejects) = shared.level2_counts();
+    let mut sol = Solution {
+        status: o.status,
+        objective,
+        x,
+        dual_bound,
+        gap,
+        nodes: shared.nodes(),
+        lp_iters: o.stats.lp_iters,
+        lp_dse_recomputes: o.stats.lp_dse_recomputes,
+        lp_dse_batched_recomputes: o.stats.lp_dse_batched_recomputes,
+        lp_refactorizes: o.stats.lp_refactorizes,
+        node_handle: shared.node_handle(),
+        propagation: shared.propagation(),
+        prop_root_tightenings: o.root.prop_tightenings,
+        prop_tightenings: o.stats.prop_tightenings,
+        prop_prunes: o.stats.prop_prunes,
+        reduced_cost_fixing: shared.reduced_cost_fixing(),
+        rcf_root_tightenings: o.stats.rcf_root_tightenings,
+        rcf_tightenings: o.stats.rcf_tightenings,
+        rcf_prunes: o.stats.rcf_prunes,
+        rcf_refusals: o.stats.rcf_refusals,
+        restarts: 0,
+        restart_fixed: 0,
+        indicator_branches: o.stats.indicator_branches,
+        heur_incumbents: o.stats.heur_incumbents,
+        heur_jobs: o.stats.heur_jobs,
+        cutoff_probes: o.stats.cutoff_probes + shared.cutoff_probes(),
+        fp_pumps: o.stats.fp_pumps,
+        dive_solves: o.stats.dive_solves,
+        fixprop_walks: o.stats.fixprop_walks,
+        fixprop_found: o.stats.fixprop_found,
+        fixprop_decisions: o.stats.fixprop_decisions,
+        fixprop_flips: o.stats.fixprop_flips,
+        fixprop_backtracks: o.stats.fixprop_backtracks,
+        fixprop_stop: o.stats.fixprop_stops[0].as_str(),
+        fixprop_locks_stop: o.stats.fixprop_stops[1].as_str(),
+        #[cfg(feature = "stats")]
+        fixprop_work: o.stats.fixprop_work,
+        sub_mip_kind: o.stats.sub_mip_kind.as_str(),
+        sub_mip_stop: o.stats.sub_mip_stop.as_str(),
+        sub_mip_fixed_share: o.stats.sub_mip_fixed_share,
+        sub_mip_nodes: o.stats.sub_mip_nodes,
+        sub_mip_runs: o.stats.sub_mip_runs,
+        sub_mip_empty: o.stats.sub_mip_empty,
+        sub_mip_found: o.stats.sub_mip_found,
+        closed_root_rounds: o.root.closed_rounds,
+        closed_root_found: o.root.closed_found,
+        closed_root_loop: o.root.closed_loop,
+        sub_mip_rate: o.stats.sub_mip_rate,
+        node_retries: o.stats.node_retries,
+        unresolved_nodes: o.stats.unresolved_nodes,
+        node_resolves: o.stats.node_resolves,
+        sb_probes: o.stats.sb_probes,
+        sb_iters: o.stats.sb_iters,
+        sb_helped_probes: o.stats.sb_helped_probes,
+        sb_budget_skips: o.stats.sb_budget_skips,
+        wall_secs: shared.elapsed(),
+        stopped_by: None,
+        level2_imports,
+        level2_rejects,
+        racers: shared.racers(),
+        heur_worker: shared.heur_worker(),
+        donations: shared.donations(),
+        root_lp_bound: o.root.lp_bound,
+        root_cut_bound: o.root.cut_bound,
+        root_cut_rounds: o.root.cut_rounds,
+        root_cuts: o.root.cuts,
+        root_cuts_gmi: o.root.cuts_gmi,
+        root_cuts_agg: o.root.cuts_agg,
+        root_cuts_indicator: o.root.cuts_indicator,
+        root_cuts_clique: o.root.cuts_clique,
+        root_cuts_zerohalf: o.root.cuts_zero_half,
+        root_cuts_dual_free: o.root.cuts_dual_free,
+        clique_table: o.root.clique_table,
+        last_root: crate::LastRoot {
+            cut_bound: o.root.cut_bound,
+            cut_rounds: o.root.cut_rounds,
+            cuts_clique: o.root.cuts_clique,
+            cuts_zerohalf: o.root.cuts_zero_half,
+            clique_table: o.root.clique_table,
+        },
+        root_cut_nnz: o.root.cut_nnz,
+        root_cut_secs: o.root.cut_secs,
+        root_lp_secs: o.root.lp_secs,
+        root_lp_iters: o.root.lp_iters,
+        root_ipm: o.root.ipm,
+        root_cut_stop: o.root.cut_stop.map_or("off", cuts::LoopStop::as_str),
+        memory_limit: shared.memory_limit(),
+        presolved: None,
+        postsolve_rejects: shared.postsolve_rejects(),
+        parity: ParityReport::OFF,
+        probing: shared.probe_report().unwrap_or(ProbeReport::OFF),
+        symmetry: SymmetryReport::OFF,
+        indicator_rejects: shared.indicator_rejects(),
+        indicator_couplings: 0,
+        contributors: credits.contributors.into_iter().collect(),
+        trusted: credits.trusted.into_iter().collect(),
+        proof_withdrawn: credits.withdrawn,
+        lazy_rows: o.stats.lazy_rows,
+        node_cuts: o.stats.node_cuts,
+        root_cuts_plugin: o.root.cuts_plugin,
+        root_unbounded: o.root.unbounded,
+    }
+    .reported(pump, o.frontier);
+    if o.status == Status::Stopped && o.stopped_by.is_some() {
+        sol.stopped_by = o.stopped_by;
+    }
+    sol
+}
+
+/// One racer: the level-0 half of a search — its subtree, its plunge, its brancher and its
+/// counters. What it shares with other racers goes through [`Shared`].
+struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
+    lp: &'a Lp,
+    opts: &'a Options,
+    shared: &'s Shared<'a>,
+    /// This racer's index; racer 0 is the lead, which solves the root on the calling thread,
+    /// reports, and talks to the observers' snapshot cadence and level 2.
+    me: usize,
+    /// The output seam: every use sits behind `if R::ACTIVE` — statically dead under
+    /// [`Silent`].
+    rep: &'s mut R,
+    brancher: Br,
+    /// Node-LP options: the caller's [`Options::lp`] with the v1 invariants forced.
+    lp_opts: LpOptions,
+    /// `+1.0` for Minimize, `-1.0` for Maximize — `key(v) = dir * v`.
+    dir: f64,
+    rule: PruneRule,
+
+    /// The node LPs' options: [`Racer::lp_opts`] with the time limit rewritten per node, kept so a
+    /// node does not clone the options.
+    node_opts: LpOptions,
+    /// The persistent warm-start handle the node LPs are solved on ([`Options::node_handle`]);
+    /// `None` solves every node through the stateless entry.
+    handle: Option<LpReopt>,
+    /// The node's box and its constraint kinds ([`Options::propagation`]), made at this
+    /// racer's first node over the relaxation the nodes solve; `None` until then, and whenever
+    /// neither propagation nor reduced-cost fixing is on.
+    prop: Option<Propagator<'s>>,
+    /// The node LP's reduced-cost certificate ([`Options::reduced_cost_fixing`]), one buffer
+    /// the racer reuses.
+    cert: Certificate,
+    /// The global bounds the root certificate implies at cutoff `root_fix_key`, as absolute
+    /// `(col, lo, hi)` bound changes every node applies to its box.
+    root_fixes: Vec<(usize, f64, f64)>,
+    /// The model the lead restarts on and the integer columns it fixes, set when the tree walk
+    /// stops for a restart ([`Stop::Restart`]).
+    pending_restart: Option<(Lp, usize)>,
+    /// The share of the integer columns the racer's next sub-MIP may fix
+    /// ([`Options::sub_mip_adaptive`]).
+    fixing_rate: submip::FixingRate,
+    /// Whether this search's root adopted the closed-root loop ([`Options::closed_root_loop`]).
+    closed_loop_ran: bool,
+    /// Whether the racer runs a point of the heuristics queue: the queue's worker always, a
+    /// racer on the queue's idle time while it does.
+    on_job: bool,
+    /// The root LP's row duals and point, kept by the lead when the heuristics queue defers the
+    /// root heuristics with restarts on: the restart is then decided in the tree, at each better
+    /// incumbent.
+    root_sol: Option<(Vec<f64>, Vec<f64>)>,
+    root_fix_key: f64,
+    /// The root box the global bounds are derived in; made at the first derivation.
+    root_box: Option<NodeBox>,
+    /// The picked-up node's bound changes — its trail, then its own propagated tightenings — in
+    /// one buffer the racer reuses.
+    trail: Vec<(usize, f64, f64)>,
+    /// The handle a brancher solves its child LPs on ([`NodeView::handle`]); empty, and free,
+    /// until a brancher uses it.
+    sb_handle: LpReopt,
+    /// The clique table the root cut loop separated from, kept on the lead so a probe that
+    /// publishes later restarts the search only for conflicts it lacks ([`Self::probe_checkpoint`]).
+    root_cliques: Option<CliqueTable>,
+
+    tree: Tree,
+    /// The picked-up node's warm start, unpacked into one buffer the racer reuses.
+    warm: Vec<BasisStatus>,
+    /// The plunge target: dive here next, skipping the frontier (Branch-and-bound search — how Einheit walks the branch-and-bound tree on the racing fabric.).
+    plunge: Option<NodeId>,
+    /// Prune threshold in key space (`+inf` until the first incumbent verifies), derived from
+    /// the shared incumbent key this racer last read ([`Racer::sync_cutoff`]).
+    cutoff_key: f64,
+    /// The shared incumbent key `cutoff_key` was derived from.
+    seen_key: f64,
+    /// The cutoff key [`Racer::cutoff_probe`] last probed under; `+inf` before it ran.
+    cutoff_probed: f64,
+    /// The bound key of the node being solved; `+inf` between nodes. Part of what this racer
+    /// holds open, so a stop in the middle of a node still reports a sound dual bound.
+    in_flight: f64,
+
+    /// Nodes this racer solved — the clock of its own cadences (dive retry, snapshots, memory).
+    nodes: u64,
+    /// The node count at which this racer next reads the process's memory.
+    next_memory_check: u64,
+    /// The shared incumbent's key when this racer last read the gap: a racing search reads the
+    /// gap again as soon as the incumbent moves, not only at the snapshot cadence.
+    gap_read_at: f64,
+    stats: RacerStats,
+    root: RootStats,
+    /// When the last periodic snapshot went to the pump, seconds into the solve.
+    last_snapshot: f64,
+    /// The version of the relaxation with the rows added after the root this racer solves on
+    /// ([`crate::live`]); `None` while no row has been added. Moved to the newest at each node.
+    live: Option<&'s Version>,
+    /// Points plugin components offered during their calls, with the component to credit when
+    /// one becomes the incumbent; checked and offered once per node ([`Racer::drain_offers`]).
+    offered: Vec<(Vec<f64>, Option<String>)>,
+    /// The node a plugin separator's rows sent back to be solved again, and how many times in a
+    /// row: a node is separated at most [`NODE_CUT_ROUNDS`] times.
+    cut_again: Option<(NodeId, u32)>,
+    /// Children stored below a tightening chain (test builds only).
+    #[cfg(test)]
+    chained_children: u64,
+}
+
+/// How many times in a row a node is separated by the plugin separators and solved again. A
+/// bound on the work one node takes, provisional and not fitted: node separation runs only for a
+/// plugin's separator.
+const NODE_CUT_ROUNDS: u32 = 3;
+
+/// How a candidate incumbent ended ([`Racer::offer_incumbent`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Offer {
+    /// It passed every check and was offered to the shared incumbent, which kept it when
+    /// `installed`.
+    Taken { installed: bool },
+    /// It could not be carried to the original model, or a lazy check rejected it without a row
+    /// that cuts it off: it was never installed, and the node it came from has no proof.
+    Unverifiable,
+    /// A lazy check rejected it and added rows that cut it off: the node it came from is solved
+    /// again over them.
+    Cut,
+}
+
+impl Offer {
+    /// Whether it reached the shared incumbent.
+    fn carried(self) -> bool {
+        matches!(self, Offer::Taken { .. })
+    }
+}
+
+/// What the lazy checks made of a candidate ([`Racer::lazy_check`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    /// Every check accepted it.
+    Accept,
+    /// Rows that cut it off joined the relaxation.
+    Cut,
+    /// It was rejected without a row that cuts it off, or a check failed.
+    Reject,
+}
+
+/// Nodes between two checks of the clock for a periodic snapshot to the callbacks.
+const SNAPSHOT_CHECK_NODES: u64 = 64;
+/// Seconds between two periodic snapshots to the callbacks. A reporting cadence: it changes what
+/// observers see and when a controller is asked, never the search path.
+const SNAPSHOT_SECS: f64 = 0.1;
+
+/// While no incumbent exists, re-dive every this-many tree nodes — the root dive is the
+/// main weapon; this is the cheap periodic retry as the tree's LP points drift. Small enough to
+/// re-fire within the Sprint cap even at slow-node rates, large enough to stay noise on fast-node
+/// instances (a dive is ≤ #integer-columns LP solves, run only while the cutoff is +inf).
+const DIVE_RETRY_NODES: u64 = 5_000;
+
+impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
+    fn new(
+        lp: &'a Lp,
+        opts: &'a Options,
+        shared: &'s Shared<'a>,
+        me: usize,
+        brancher: Br,
+        rep: &'s mut R,
+    ) -> Self {
+        // Force the two v1 contract invariants regardless of what rode in on `opts.lp`:
+        // dual simplex (reoptimize's entry requirement) and presolve OFF on every node LP (the LP
+        // presolve is not MIP-sound — it substitutes away integer columns; The LP<->B&B
+        // reoptimization contract — what einheit-lp exposes so the bnb-search core can warm-start
+        // each node off its parent's basis.). A MIP-sound presolve runs once, before the search
+        // ([`Options::presolve`]).
+        // The node LPs report nothing: the search reports through its own callbacks.
+        let lp_opts = LpOptions {
+            driver: Driver::Dual,
+            presolve: PresolveMode::Off,
+            callbacks: einheit_lp::Callbacks::new(),
+            ..opts.lp.clone()
+        };
+        // On the handle, node LPs stay on the model as given: the route onto the LP dual (ADR
+        // 0105 (a warm child on a tall model is raced onto the dual form)) was fitted on dives,
+        // and the handle's first measurement isolates its persistent parts.
+        let node_opts = LpOptions {
+            reopt_dual_form: ReoptDualForm::Off,
+            ..lp_opts.clone()
+        };
+        let handle = opts.node_handle.then(LpReopt::new);
+        Racer {
+            lp,
+            opts,
+            shared,
+            me,
+            rep,
+            brancher,
+            lp_opts,
+            node_opts,
+            handle,
+            prop: None,
+            cert: Certificate::new(),
+            root_fixes: Vec::new(),
+            pending_restart: None,
+            fixing_rate: submip::FixingRate::default(),
+            closed_loop_ran: false,
+            on_job: false,
+            root_sol: None,
+            root_fix_key: f64::INFINITY,
+            root_box: None,
+            trail: Vec::new(),
+            sb_handle: LpReopt::new(),
+            root_cliques: None,
+            dir: shared.dir(),
+            rule: PruneRule::for_model(lp),
+            tree: Tree::new(),
+            warm: Vec::new(),
+            plunge: None,
+            cutoff_key: f64::INFINITY,
+            seen_key: f64::INFINITY,
+            cutoff_probed: f64::INFINITY,
+            in_flight: f64::INFINITY,
+            nodes: 0,
+            next_memory_check: 0,
+            gap_read_at: f64::NAN,
+            stats: RacerStats::default(),
+            root: RootStats::default(),
+            last_snapshot: 0.0,
+            live: None,
+            offered: Vec::new(),
+            cut_again: None,
+            #[cfg(test)]
+            chained_children: 0,
+        }
+    }
+
+    /// The relaxation a node solves: the original model plus the frozen root cut pool once the
+    /// lead has published it, else the original model, with the rows added after the root
+    /// appended in the version this racer is on. The reference outlives the borrow of `self`, so
+    /// a caller can hold it across mutations of the racer.
+    #[inline]
+    fn relax(&self) -> &'s Lp {
+        match self.live {
+            Some(v) => &v.lp,
+            None => self.base(),
+        }
+    }
+
+    /// The root's relaxation, without the rows added after the root: what propagation and the
+    /// rows' transposed view are built over. One atomic load.
+    #[inline]
+    fn base(&self) -> &'s Lp {
+        let shared: &'s Shared<'a> = self.shared;
+        shared.relaxation().unwrap_or(self.lp)
+    }
+
+    /// Move to the newest version of the relaxation, between nodes. Each racer's persistent
+    /// handles were built over the version it left, so they start over.
+    fn adopt_live_rows(&mut self) {
+        let shared: &'s Shared<'a> = self.shared;
+        let newest = match self.live {
+            Some(v) => v.newest(),
+            None => match shared.live() {
+                Some(v) => v,
+                None => return,
+            },
+        };
+        if self.live.is_some_and(|v| std::ptr::eq(v, newest)) {
+            return;
+        }
+        self.live = Some(newest);
+        if let Some(handle) = &mut self.handle {
+            handle.clear();
+        }
+        self.sb_handle.clear();
+    }
+
+    /// Extend the warm start in `self.warm` to the relaxation this racer is on: a basis stored
+    /// over an older version gets the newer rows' logicals basic, which keeps it dual feasible.
+    fn pad_warm(&mut self) {
+        let relax = self.relax();
+        let want = relax.num_cols() + relax.num_rows();
+        if self.warm.len() < want {
+            self.warm.resize(want, BasisStatus::Basic);
+        }
+    }
+
+    fn key(&self, v: f64) -> f64 {
+        self.dir * v
+    }
+
+    fn elapsed(&self) -> f64 {
+        self.shared.elapsed()
+    }
+
+    /// Seconds left in the global budget; `None` = no limit. `Some(<=0)` = expired.
+    fn remaining(&self) -> Option<f64> {
+        self.shared.remaining()
+    }
+
+    /// Count one solved node, here and in the shared total.
+    fn count_node(&mut self) {
+        self.nodes += 1;
+        self.shared.add_nodes(1);
+    }
+
+    fn outcome(&self, status: Status, dual_key: f64) -> Outcome {
+        Outcome {
+            status,
+            dual_key,
+            stats: RacerStats {
+                sb_budget_skips: self.brancher.budget_skips(),
+                ..self.stats
+            },
+            root: self.root,
+            frontier: self.tree.open_len(),
+            lp_point: None,
+            stopped_by: None,
+            raced: false,
+            open_key: f64::INFINITY,
+            restart: None,
+            #[cfg(test)]
+            bases_held: self.tree.bases_held(),
+            #[cfg(test)]
+            unreachable_live: self.tree.unreachable_live(self.plunge),
+            #[cfg(test)]
+            chained_children: self.chained_children,
+        }
+    }
+
+    fn lead(&self) -> bool {
+        self.me == 0
+    }
+
+    fn run(mut self) -> Outcome {
+        if !self.lead() {
+            // A helper starts with nothing and waits for the lead's donations.
+            let stop = self.main_loop();
+            return self.end_race(stop);
+        }
+        // A model with no integer columns IS its relaxation — solve once, report as-is. Not with
+        // a lazy check, whose constraints the relaxation leaves out.
+        if !self.lp.has_integer_vars() && self.opts.lazy.is_empty() {
+            return self.solve_as_pure_lp();
+        }
+
+        // Root: a cold solve seeds the first basis (2026-07-10-bnb-core-build (Branch-and-bound search (successor of a retired planning page; see this manifest's dead-reference list).)).
+        // Until it concludes, the root is the node in flight and its bound is unknown: a stop now
+        // proves nothing.
+        self.in_flight = f64::NEG_INFINITY;
+        // Root propagation tightens the model's own bounds before the root LP: the root LP, the
+        // cut loop and the tree all solve the tightened model, which holds every
+        // integer-feasible point of the original.
+        let tightened = if self.propagates() {
+            match self.propagate_root() {
+                Ok(t) => t,
+                Err(Infeasible) => return self.outcome(Status::Infeasible, f64::INFINITY),
+            }
+        } else {
+            None
+        };
+        let root_model: &Lp = tightened.as_ref().unwrap_or(self.lp);
+        // A search run inside another stops before its root LP once that search halted.
+        if self.shared.stop_requested() {
+            return self.end_race(Stop::Stopped);
+        }
+        let root_started = Instant::now();
+        let mut root = self.solve_root_lp(root_model);
+        // The root LP stopped because racing probing has a result that restarts the search: take
+        // it now ([`Options::root_lp_yields`]). Should the checkpoint not restart after all, the
+        // root LP is solved again without the stop.
+        if root.status != LpStatus::Optimal
+            && root.stopped_by.as_deref() == Some(ProbeRestarts::NAME)
+        {
+            if let Some(r) = self.probe_checkpoint() {
+                self.stats.add_lp(&root);
+                return self.restart_outcome(r);
+            }
+            root = self.solve_lp(root_model);
+        }
+        let root_lp_secs = root_started.elapsed().as_secs_f64();
+        self.root.lp_secs = root_lp_secs;
+        self.root.lp_iters = root.iters;
+        self.root.ipm = root
+            .ipm
+            .as_ref()
+            .map(crate::RootIpm::of)
+            .unwrap_or_default();
+        self.count_node();
+        self.stats.add_lp(&root);
+        let stop = match root.status {
+            LpStatus::Optimal => {
+                self.in_flight = f64::INFINITY;
+                assert_eq!(
+                    root.var_status.len(),
+                    self.lp.num_cols() + self.lp.num_rows(),
+                    "root solve returned no complete basis statement — cannot warm-start children"
+                );
+                self.root.lp_bound = root.objective;
+                self.root.cut_bound = root.objective;
+                if let Some(r) = self.probe_checkpoint() {
+                    return self.restart_outcome(r);
+                }
+                // With [`Options::fixprop_before_cuts`], fix-and-propagate walks from the root LP's
+                // own point and basis, before the cut loop: the loop can spend the time the walks
+                // need, the cut point can send both walks into contradictions that the root LP's
+                // point does not, and the root is branched with the point in place. An integral
+                // point without indicators is left to the root's processing, which makes it the
+                // incumbent. The walks' point waits for the root event (the hook order is root,
+                // then incumbents).
+                let walked = if self.opts.fixprop_before_cuts
+                    && (self.shared.sides().is_some()
+                        || fractional(root_model, &root.x, self.opts.int_tol))
+                {
+                    self.walk_root(root_model, &root.var_status, &root.x)
+                } else {
+                    None
+                };
+                // A point that prunes the root ends the search there, so no cut can matter.
+                let proved = walked.as_ref().is_some_and(|w| self.prunes_root(w, &root));
+                let (root, cut_relax) = if self.opts.root_cuts && !proved {
+                    self.root_cut_loop(root_model, root, root_lp_secs, false)
+                } else {
+                    (root, None)
+                };
+                // The closed-root loop ([`Options::closed_root_loop`]): a shipped loop that left
+                // the bound where the root LP had it runs again with clique and zero-half cuts and
+                // the binding freeze, and its relaxation replaces the shipped one when it moved
+                // the bound.
+                // A search with every shipped separator off asked for no cuts; it gets none here.
+                let separates =
+                    self.opts.cut_cmir || self.opts.cut_gmi || self.opts.cut_aggregation;
+                let (root, cut_relax) = if self.opts.closed_root_loop
+                    && self.opts.root_cuts
+                    && separates
+                    && !proved
+                    && self.root_loop_stalled()
+                {
+                    let base = cut_relax.clone().unwrap_or_else(|| root_model.clone());
+                    let lo = root.objective;
+                    let (closed, relax) =
+                        self.root_cut_loop(&base, root.clone(), root_lp_secs, true);
+                    let moved = (closed.objective - lo).abs() > 1e-6 * lo.abs().max(1.0);
+                    match relax.filter(|_| moved) {
+                        Some(relax) => {
+                            self.closed_loop_ran = true;
+                            self.root.closed_loop = true;
+                            self.shared.set_closed_shape();
+                            (closed, Some(relax))
+                        }
+                        None => (root, cut_relax),
+                    }
+                } else {
+                    (root, cut_relax)
+                };
+                if let Some(relax) = cut_relax.or(tightened) {
+                    debug_assert_eq!(root.var_status.len(), relax.num_cols() + relax.num_rows());
+                    self.shared.set_relaxation(relax);
+                }
+                self.shared
+                    .publish_root(&root.var_status, self.stats.lp_iters - self.stats.sb_iters);
+                if self.opts.reduced_cost_fixing {
+                    self.certify_root(&root);
+                }
+                // The root event goes out before the root's point is processed: an integral root
+                // becomes the incumbent inside `process_solved`, and the hook order is root, then
+                // incumbents, then the end.
+                if R::ACTIVE {
+                    let e = self.event();
+                    self.rep.on_root(&e);
+                }
+                if let Some(pump) = &self.shared.pump {
+                    pump.root(self.event());
+                }
+                if let Some(point) = walked {
+                    self.offer_walk(point);
+                }
+                match self.process_solved(None, 0, &[], &root, &[]) {
+                    Some(stop) => stop,
+                    None => {
+                        // /: with a fractional root and NO incumbent the cutoff is
+                        // +inf and nothing can prune — the root heuristics fire here, before the
+                        // tree walk, each behind its own flag: the feasibility pump first (the
+                        // measured converter on binkar-class instances), then one bounded
+                        // rounding dive if there is STILL no incumbent. Every candidate goes
+                        // through the same original-model verification and only tightens the
+                        // cutoff.
+                        let worker = self.queues_heuristics();
+                        self.root_heuristics(&root.var_status, &root.x, worker);
+                        if self.opts.closed_root
+                            && self.lead()
+                            && !self.has_incumbent()
+                            && (self.closed_loop_ran || self.root_loop_stalled())
+                        {
+                            self.closed_root_phase(&root);
+                        }
+                        if worker {
+                            // The deferred heuristics run from the root's point on the queue's
+                            // time, and the tree starts at once.
+                            self.shared.post_root(HeurJob {
+                                basis: root.var_status.clone(),
+                                x: root.x.clone(),
+                                root: true,
+                            });
+                            if self.opts.restart {
+                                self.root_sol = Some((root.row_duals.clone(), root.x.clone()));
+                            }
+                        }
+                        self.pull_level2();
+                        match self
+                            .restart_decision(&root.row_duals, &root.x)
+                            .or_else(|| self.probe_checkpoint())
+                            .or_else(|| self.cutoff_probe())
+                        {
+                            Some(r) => return self.restart_outcome(r),
+                            None => self.main_loop(),
+                        }
+                    }
+                }
+            }
+            LpStatus::Infeasible => return self.outcome(Status::Infeasible, f64::INFINITY),
+            LpStatus::Unbounded => return self.resolve_unbounded_root(),
+            LpStatus::IterationLimit => Stop::from_inconclusive(self.remaining()),
+        };
+        if let (Stop::Restart, Some((model, fixed))) = (&stop, self.pending_restart.take()) {
+            return Outcome {
+                restart: Some((model, fixed)),
+                ..self.outcome(Status::Unknown, f64::NAN)
+            };
+        }
+        self.end_race(stop)
+    }
+
+    /// The outcome of a restart decision: the search ends to restart on the model, or ends
+    /// proven when nothing better than the incumbent is left.
+    fn restart_outcome(&mut self, r: Restart) -> Outcome {
+        match r {
+            Restart::On(model, fixed) => Outcome {
+                restart: Some((*model, fixed)),
+                ..self.outcome(Status::Unknown, f64::NAN)
+            },
+            Restart::NothingBetter => self.end_race(Stop::Proven),
+        }
+    }
+
+    /// Whether the heuristics queue runs ([`Options::heur_queue`]): a worker beside the racers.
+    fn queues_heuristics(&self) -> bool {
+        self.shared.heur_queue()
+    }
+
+    /// Work the heuristics queue until the search halts: the worker's whole life. It is a racer
+    /// in name only: it holds no tree, publishes no bound and takes no donated node.
+    fn serve_heuristics(mut self) -> Outcome {
+        while let Some(job) = self.shared.wait_job() {
+            self.run_job(&job);
+        }
+        self.outcome(Status::Unknown, f64::NAN)
+    }
+
+    /// The root heuristics after the cut loop, from the root's basis and point: fix-and-propagate
+    /// from the cut point, the pump, the dive and the plugin heuristics, each behind its own flag,
+    /// while no incumbent exists. With [`Options::fixprop_before_cuts`] the walk from the cut
+    /// point runs only when the walk before the loop left no incumbent.
+    fn root_heuristics(&mut self, basis: &[BasisStatus], x: &[f64], worker: bool) {
+        if let Some(point) = self.walk_root(self.relax(), basis, x) {
+            self.offer_walk(point);
+        }
+        self.run_plugin_heuristics(x, Placement::Inline);
+        if !worker {
+            self.deferred_heuristics(basis, x);
+        }
+    }
+
+    /// The heuristics a worker takes when there is one ([`Placement::Defer`]): the pump, the dive,
+    /// the deferred plugin heuristics and the sub-MIP, from the root's basis and point.
+    fn deferred_heuristics(&mut self, basis: &[BasisStatus], x: &[f64]) {
+        self.maybe_pump_root(x);
+        if self.opts.dive && !self.has_incumbent() {
+            self.try_dive(&[], basis, x);
+        }
+        self.run_plugin_heuristics(x, Placement::Defer);
+        self.maybe_sub_mip(x);
+    }
+
+    /// Run heuristics from a point the heuristics queue held: the deferred root heuristics from
+    /// the root's, the sub-MIP from any other.
+    fn run_job(&mut self, job: &HeurJob) {
+        self.stats.heur_jobs += 1;
+        self.on_job = true;
+        if job.root {
+            self.deferred_heuristics(&job.basis, &job.x);
+        } else {
+            self.maybe_sub_mip(&job.x);
+        }
+        self.on_job = false;
+    }
+
+    /// The lead's checkpoint for probing that races the root ([`Options::probing_race`]):
+    /// once probing has published, take its result once. A proof that the model has no integer
+    /// point ends the search ([`Restart::NothingBetter`]: proven, with or without an incumbent).
+    /// Bounds that fix at least the restart share of the relaxation's free integer columns
+    /// restart the search on them, when restarts are allowed; otherwise they become global bounds
+    /// every node applies. So do conflicts the root's clique table lacks, because it was built
+    /// before the probe published them: the restarted root's table takes them. A conflict the
+    /// table already holds, one the rows imply, restarts nothing. `None` searches on.
+    fn probe_checkpoint(&mut self) -> Option<Restart> {
+        if !self.lead() {
+            return None;
+        }
+        let shared: &'s Shared<'a> = self.shared;
+        let probe = shared.take_probe()?;
+        let missed = (self.opts.clique_cuts || self.closed_loop_ran)
+            && self.root.cut_stop.is_some()
+            && self
+                .root_cliques
+                .as_ref()
+                .is_some_and(|table| lacks_a_conflict(table, &probe.conflicts));
+        let bounds = match &probe.bounds {
+            Err(Infeasible) => return Some(Restart::NothingBetter),
+            Ok(bounds) if bounds.is_empty() && !missed => return None,
+            Ok(bounds) => bounds,
+        };
+        let relax = self.relax();
+        let free = |j: usize| relax.is_integer(j) && relax.col_lower[j] < relax.col_upper[j];
+        let n_free = (0..relax.num_cols()).filter(|&j| free(j)).count();
+        let mut model = relax.clone();
+        let mut fixed = 0;
+        for &(j, lo, hi) in bounds {
+            let (l, h) = (lo.max(model.col_lower[j]), hi.min(model.col_upper[j]));
+            if l > h + self.opts.feas_tol {
+                // Probing's bounds and the root's both hold for every integer point: none is left.
+                return Some(Restart::NothingBetter);
+            }
+            if l > h {
+                continue; // the two agree within the tolerance; keep the root's bounds
+            }
+            if free(j) && l == h {
+                fixed += 1;
+            }
+            model.col_lower[j] = l;
+            model.col_upper[j] = h;
+        }
+        if shared.restart_allowed()
+            && restarts_on_probe(fixed, n_free, self.opts.restart_share, missed)
+        {
+            return Some(Restart::On(Box::new(model), fixed));
+        }
+        shared.set_probe_bounds(bounds.clone());
+        None
+    }
+
+    /// Cutoff probing ([`Options::cutoff_probing`]) in a search with one racer, between nodes,
+    /// once per cutoff ([`cutoff_proves`]); with more racers its own thread does it
+    /// ([`serve_cutoff_probes`]).
+    fn cutoff_probe(&mut self) -> Option<Restart> {
+        if !self.opts.cutoff_probing || self.shared.racers() > 1 || self.shared.halted() {
+            return None;
+        }
+        self.sync_cutoff();
+        let cutoff = self.cutoff_key;
+        if !cutoff.is_finite() || cutoff >= self.cutoff_probed {
+            return None;
+        }
+        self.cutoff_probed = cutoff;
+        self.stats.cutoff_probes += 1;
+        let (proves, iters) = cutoff_proves(self.relax(), self.dir, cutoff, self.opts, self.shared);
+        self.stats.lp_iters += iters;
+        proves.then_some(Restart::NothingBetter)
+    }
+
+    /// Root propagation ([`Options::propagation`]): the model's bounds tightened from every
+    /// row, within [`ROOT_PROP_PASSES`]. `Ok(Some(model))` is the model with the tightened bounds
+    /// — what the root LP, the cut loop and the tree then solve; `Ok(None)` when nothing
+    /// tightened.
+    fn propagate_root(&mut self) -> Result<Option<Lp>, Infeasible> {
+        let rows = RowView::new(self.lp);
+        let mut prop = self.propagator(self.lp, &rows);
+        prop.load(&[]);
+        prop.seed_all_rows();
+        let work = prop_work(ROOT_PROP_PASSES, rows.nnz());
+        prop.propagate(self.lp, self.tolerances(), work)?;
+        prop.own_tightenings(&mut self.trail);
+        self.root.prop_tightenings = self.trail.len() as u64;
+        if self.trail.is_empty() {
+            return Ok(None);
+        }
+        let mut model = self.lp.clone();
+        for &(j, lo, hi) in &self.trail {
+            model.col_lower[j] = lo;
+            model.col_upper[j] = hi;
+        }
+        self.trail.clear();
+        Ok(Some(model))
+    }
+
+    /// Whether nodes are propagated: node propagation is on, or an indicator side was lowered
+    /// with a slack, which only propagation fixes ([`crate::indicator`]).
+    #[inline]
+    fn propagates(&self) -> bool {
+        self.opts.propagation || self.slack_sides().is_some()
+    }
+
+    /// The model's indicators when a side was lowered with a slack: the sides the indicator kind
+    /// propagates. A big-M row is a linear row of the searched model.
+    fn slack_sides(&self) -> Option<&'a Sides> {
+        self.shared.sides().filter(|sides| sides.slacks() > 0)
+    }
+
+    /// A propagator over `model`'s rows `rows`, with the model's indicators when a side has a
+    /// slack; the linear rows propagate only when node propagation is on.
+    fn propagator<'r>(&self, model: &Lp, rows: &'r RowView) -> Propagator<'r>
+    where
+        'a: 'r,
+    {
+        let prop = Propagator::new(model, rows);
+        match self.slack_sides() {
+            Some(sides) => prop.with_indicators(sides, self.opts.propagation),
+            None => prop,
+        }
+    }
+
+    /// The tolerances propagation reads: the ones incumbents are verified with.
+    fn tolerances(&self) -> Tolerances {
+        Tolerances {
+            feas: self.opts.feas_tol,
+            int: self.opts.int_tol,
+        }
+    }
+
+    /// The root separation loop ([`cuts::root_cut_loop`]) on `model` (the model the root LP
+    /// solved) from its optimal root solution `root`, within [`root_cut_budget`] of the root LP's
+    /// solve time `root_lp_secs`. When it keeps cuts it returns the relaxation (`model` + the
+    /// frozen pool's rows) for the caller to publish, with its optimal root solution in `root`'s
+    /// place; otherwise `root` comes back as is.
+    fn root_cut_loop(
+        &mut self,
+        model: &Lp,
+        root: LpSolution,
+        root_lp_secs: f64,
+        closed: bool,
+    ) -> (LpSolution, Option<Lp>) {
+        let stops = &self.opts.root_cut_stops;
+        let mut budget =
+            root_cut_budget(stops, root_lp_secs, self.opts.time_limit, self.remaining());
+        if closed {
+            let share = self
+                .remaining()
+                .map_or(submip::TIME_CAP, |r| r * submip::CLOSED_ROOT_TIME_SHARE);
+            budget = share.min(submip::CLOSED_ROOT_EFFORT_LPS * root_lp_secs);
+        }
+        let deadline = Some(Instant::now() + Duration::from_secs_f64(budget));
+        // The clique table of the model the root LP solved, with probing's conflicts when it
+        // probed: its bounds and those conflicts hold at every integer-feasible point, so its
+        // cliques do.
+        let table = (self.opts.clique_cuts || closed)
+            .then(|| CliqueTable::with_conflicts(model, true, self.shared.conflicts()));
+        if let Some(t) = &table {
+            self.root.clique_table = t.stats();
+        }
+        let params = RootCutParams {
+            max_rounds: stops.max_rounds,
+            tailoff: stops.tailoff,
+            pool_nnz_share: stops.pool_nnz_share,
+            aggregation: self.opts.cut_aggregation,
+            aggregation_rules: self.opts.cut_aggregation_rules,
+            indicators: if self.opts.indicator_cuts {
+                self.shared.sides()
+            } else {
+                None
+            },
+            cliques: table.as_ref(),
+            zero_half: self.opts.zero_half_cuts || closed,
+            freeze: if closed {
+                cuts::Freeze::Binding
+            } else {
+                self.opts.root_cut_freeze
+            },
+            manager: cuts::ManagerParams {
+                max_per_round: self.opts.root_cut_per_round,
+                ..cuts::ManagerParams::default()
+            },
+            mir: cuts::MirParams {
+                cmir_f0_max: self.opts.cmir_f0_max,
+                rounding_min_slack: self.opts.feas_tol,
+                ..cuts::MirParams::default()
+            },
+            cmir: self.opts.cut_cmir,
+            gmi: self.opts.cut_gmi,
+            ..RootCutParams::default()
+        };
+        // einheit's own separators the options turn on, then the plugins', each called through
+        // the registry.
+        let opts: &'a Options = self.opts;
+        let mut separators: Vec<(Separator, Family)> = params
+            .families()
+            .map(|f| (plugin::builtin_separator(f), f))
+            .collect();
+        separators.extend(opts.separators.iter().enumerate().map(|(i, s)| {
+            let i = u16::try_from(i).expect("fewer than 65536 separators");
+            (s.clone(), Family::Plugin(i))
+        }));
+        let mut separation = SearchSeparation {
+            separators,
+            incumbent: self.incumbent_point(),
+            remaining: self.remaining(),
+            racer: self.me,
+            nodes: self.shared.nodes(),
+            feas_tol: self.opts.feas_tol,
+            offered: Vec::new(),
+            refused: Vec::new(),
+            failed: Vec::new(),
+        };
+        let run = cuts::root::root_cut_loop_with(
+            model,
+            &root,
+            &self.lp_opts,
+            &params,
+            deadline,
+            root_lp_secs,
+            &mut separation,
+        );
+        for who in &separation.refused {
+            self.shared.withdraw_proof(who);
+        }
+        self.offered.append(&mut separation.offered);
+        // The plugins' rows in the frozen pool enter the search on trust.
+        for (i, sep) in opts.separators.iter().enumerate() {
+            let theirs: Vec<Cut> = run
+                .pool
+                .cuts()
+                .iter()
+                .zip(&run.pool_families)
+                .filter(|(_, f)| **f == Family::Plugin(i as u16))
+                .map(|(c, _)| c.clone())
+                .collect();
+            self.root.cuts_plugin += theirs.len() as u64;
+            if let Some(who) = sep.credit() {
+                self.shared.trust(&who, &theirs);
+            }
+        }
+        self.root.cut_stop = Some(run.stop);
+        if self.lead() {
+            self.root_cliques = table;
+        }
+        self.stats.lp_iters += run.lp_iters;
+        self.stats.lp_dse_recomputes += run.lp_dse_recomputes;
+        self.stats.lp_dse_batched_recomputes += run.lp_dse_batched_recomputes;
+        self.root.cut_rounds = run.rounds;
+        self.root.cuts = run.pool.len() as u64;
+        self.root.cuts_gmi = run.pool_gmi;
+        self.root.cuts_agg = run.pool_aggregated;
+        self.root.cuts_indicator = run.pool_indicator;
+        self.root.cuts_clique = run.pool_clique;
+        self.root.cuts_zero_half = run.pool_zero_half;
+        self.root.cuts_dual_free = run.retired_dual_free;
+        self.root.cut_nnz = run.pool.cuts().iter().map(|c| c.cols.len() as u64).sum();
+        self.root.cut_bound = run.bound_after;
+        self.root.cut_secs = run.secs;
+        match run.relaxation {
+            Some((relax, sol)) => {
+                debug_assert_eq!(sol.var_status.len(), relax.num_cols() + relax.num_rows());
+                (sol, Some(relax))
+            }
+            None => (root, None),
+        }
+    }
+
+    /// Whether the root cut loop left the bound where the root LP had it: the loop's tail-off
+    /// ended it at a bound no round raised, which is where the closed-root phase applies
+    /// ([`Options::closed_root`]). A loop that moved the bound is still closing its gap the
+    /// shipped way, and the phase stays out.
+    fn root_loop_stalled(&self) -> bool {
+        let (lp, cut) = (self.root.lp_bound, self.root.cut_bound);
+        (cut - lp).abs() <= 1e-9 * lp.abs().max(1.0)
+    }
+
+    /// The closed-root phase ([`Options::closed_root`]): from the root's relaxation and its optimal
+    /// solution `root`, separate again with clique and zero-half cuts beside the shipped families,
+    /// with no bound tail-off and the binding freeze, within [`submip::CLOSED_ROOT_TIME_SHARE`] of
+    /// the time left and [`submip::CLOSED_ROOT_EFFORT_LPS`] root-LP solve times; then solve RENS around the loop's own point, fixing at most
+    /// [`submip::CLOSED_ROOT_FIXED_SHARE`] of the integer columns, and offer its point. The search
+    /// goes on over the root's relaxation as published.
+    ///
+    /// A root the cut loop has closed has no round left that can raise its bound, so the shipped
+    /// tail-off ends the loop at once, at a vertex that can be far from any integer point; RENS
+    /// around such a vertex can hold no point at any share. Rounds past the closed bound move the
+    /// point towards the integer hull, and the binding freeze keeps that point instead of
+    /// re-solving with only the cuts that carry a dual.
+    fn closed_root_phase(&mut self, root: &LpSolution) {
+        let model = self.relax();
+
+        let Some(left) = self
+            .remaining()
+            .map_or(Some(f64::INFINITY), |r| (r > 0.0).then_some(r))
+        else {
+            return;
+        };
+        let share = if left.is_finite() {
+            left * submip::CLOSED_ROOT_TIME_SHARE
+        } else {
+            submip::TIME_CAP
+        };
+        let secs = share.min(submip::CLOSED_ROOT_EFFORT_LPS * self.root.lp_secs);
+        let deadline = Some(Instant::now() + Duration::from_secs_f64(secs));
+        let table = CliqueTable::with_conflicts(model, true, self.shared.conflicts());
+        let stops = &self.opts.root_cut_stops;
+        let params = RootCutParams {
+            max_rounds: stops.max_rounds,
+            // No bound tail-off: the phase is for a root whose bound may no longer move.
+            tailoff: f64::NEG_INFINITY,
+            pool_nnz_share: stops.pool_nnz_share,
+            aggregation: self.opts.cut_aggregation,
+            aggregation_rules: self.opts.cut_aggregation_rules,
+            indicators: None,
+            cliques: Some(&table),
+            zero_half: true,
+            freeze: cuts::Freeze::Binding,
+            manager: cuts::ManagerParams {
+                max_per_round: self.opts.root_cut_per_round,
+                ..cuts::ManagerParams::default()
+            },
+            mir: cuts::MirParams {
+                cmir_f0_max: self.opts.cmir_f0_max,
+                rounding_min_slack: self.opts.feas_tol,
+                ..cuts::MirParams::default()
+            },
+            cmir: self.opts.cut_cmir,
+            gmi: self.opts.cut_gmi,
+            ..RootCutParams::default()
+        };
+        let separators: Vec<(Separator, Family)> = params
+            .families()
+            .map(|f| (plugin::builtin_separator(f), f))
+            .collect();
+        let mut separation = SearchSeparation {
+            separators,
+            incumbent: None,
+            remaining: self.remaining(),
+            racer: self.me,
+            nodes: self.shared.nodes(),
+            feas_tol: self.opts.feas_tol,
+            offered: Vec::new(),
+            refused: Vec::new(),
+            failed: Vec::new(),
+        };
+        // With the ladder ([`Options::closed_root_ladder`]) the loop runs 1, 2, 4, ... rounds at a
+        // time, each stretch resuming from the last one's relaxation and point, and RENS runs after
+        // each until it finds a point; without it, one stretch to the deadline and one RENS.
+        let ladder = self.opts.closed_root_ladder;
+        let mut rounds = if ladder { 1 } else { params.max_rounds };
+        let mut from: Option<(Lp, LpSolution)> = None;
+        loop {
+            let (m, r) = match &from {
+                Some((m, r)) => (m, r),
+                None => (model, root),
+            };
+            let stretch = RootCutParams {
+                max_rounds: rounds,
+                ..params
+            };
+            let run = cuts::root::root_cut_loop_with(
+                m,
+                r,
+                &self.lp_opts,
+                &stretch,
+                deadline,
+                self.root.lp_secs,
+                &mut separation,
+            );
+            self.stats.lp_iters += run.lp_iters;
+            self.root.closed_rounds += run.rounds;
+            // A stretch that kept no round leaves the point it started from: the root's own, which
+            // the root sub-MIP already has, or the last stretch's, which RENS already tried.
+            let Some((relax, sol)) = run.relaxation.filter(|_| run.rounds > 0) else {
+                return;
+            };
+            let found = self.closed_rens(&relax, &sol.x);
+            if found || run.stop != cuts::LoopStop::Rounds || rounds >= params.max_rounds {
+                return;
+            }
+            rounds = rounds.saturating_mul(2).min(params.max_rounds);
+            from = Some((relax, sol));
+        }
+    }
+
+    /// RENS at [`submip::CLOSED_ROOT_FIXED_SHARE`] around `x` in `relax`, its point verified and
+    /// offered ([`Options::closed_root`]); `true` when it found one.
+    fn closed_rens(&mut self, relax: &Lp, x: &[f64]) -> bool {
+        let int_tol = self.opts.int_tol;
+        let nb = submip::rens_with(relax, x, int_tol, submip::CLOSED_ROOT_FIXED_SHARE, true);
+        let budget = submip::time_budget(self.remaining());
+        if budget < submip::MIN_TIME {
+            return false;
+        }
+        let sub_opts = Options {
+            time_limit: Some(budget),
+            node_limit: Some(submip::NODE_BUDGET),
+            racers: self.shared.racers(),
+            sub_mip: false,
+            closed_root: false,
+            // A neighbourhood is searched for a point, not a proof.
+            cutoff_probing: false,
+            heur_queue: false,
+            presolve: true,
+            heuristics: Vec::new(),
+            separators: Vec::new(),
+            lazy: Vec::new(),
+            level2: None,
+            callbacks: einheit_lp::Callbacks::new(),
+            ..self.opts.clone()
+        };
+        let sol = solve_within(
+            &nb.sub,
+            &sub_opts,
+            Pseudocost::default(),
+            self.shared.halt_code(),
+        );
+        if !sol.objective.is_finite() || sol.x.len() != self.lp.num_cols() {
+            return false;
+        }
+        let Some(inc) = incumbent::verify(self.lp, &sol.x, int_tol, self.opts.feas_tol) else {
+            return false;
+        };
+        self.root.closed_found = true;
+        if self.offer_incumbent(inc).carried() {
+            self.stats.heur_incumbents += 1;
+        }
+        true
+    }
+
+    /// Record why this racer stopped (the first reason any racer reaches ends them all) and hand
+    /// back what it holds; [`merge`] decides the search's status.
+    /// Whether the root restarts ([`Options::restart`]): with an incumbent, the root LP's
+    /// reduced costs and the rows' propagation bound the relaxation's columns for every point
+    /// better than the incumbent. `Some(Restart::On)` carries the relaxation with those bounds
+    /// when they fix at least the option's share of the free integer columns;
+    /// `Some(Restart::NothingBetter)` says the bounds hold no point at all, so the incumbent is
+    /// optimal. `None` searches on.
+    fn restart_decision(&mut self, root_duals: &[f64], root_x: &[f64]) -> Option<Restart> {
+        if !self.opts.restart || !self.shared.restart_allowed() || self.shared.halted() {
+            return None;
+        }
+        self.sync_cutoff();
+        if !self.cutoff_key.is_finite() {
+            return None;
+        }
+        let relax = self.relax();
+        let tol = self.tolerances();
+        let mut cert = Certificate::new();
+        if !cert.certify(
+            relax,
+            self.dir,
+            root_duals,
+            root_x,
+            &relax.col_lower,
+            &relax.col_upper,
+            self.lp_opts.optimality_tol,
+        ) {
+            self.stats.rcf_refusals += 1;
+            return None;
+        }
+        let rows = RowView::new(relax);
+        let mut prop = self.propagator(relax, &rows);
+        prop.load(&[]);
+        if cert.fix(&mut prop.nb, self.cutoff_key, tol).is_err() {
+            return Some(Restart::NothingBetter);
+        }
+        if self.opts.propagation
+            && prop
+                .propagate(relax, tol, prop_work(ROOT_PROP_PASSES, rows.nnz()))
+                .is_err()
+        {
+            return Some(Restart::NothingBetter);
+        }
+        let mut bounds = Vec::new();
+        prop.own_tightenings(&mut bounds);
+        let free = |j: usize| relax.is_integer(j) && relax.col_lower[j] < relax.col_upper[j];
+        let n_free = (0..relax.num_cols()).filter(|&j| free(j)).count();
+        let fixed = bounds
+            .iter()
+            .filter(|&&(j, lo, hi)| free(j) && lo == hi)
+            .count();
+        if !restart::triggers(fixed, n_free, self.opts.restart_share) {
+            return None;
+        }
+        let mut model = relax.clone();
+        for &(j, lo, hi) in &bounds {
+            model.col_lower[j] = lo;
+            model.col_upper[j] = hi;
+        }
+        Some(Restart::On(Box::new(model), fixed))
+    }
+
+    fn end_race(&self, stop: Stop) -> Outcome {
+        let halt = match stop {
+            Stop::Proven => Some(Halt::Proven),
+            Stop::Time => Some(Halt::Time),
+            Stop::Nodes => Some(Halt::Nodes),
+            Stop::Gap => Some(Halt::Gap),
+            Stop::Unknown => Some(Halt::Unknown),
+            Stop::Stopped => Some(Halt::Stopped),
+            Stop::Memory => Some(Halt::Memory),
+            Stop::Halted | Stop::Restart => None,
+        };
+        if let Some(h) = halt {
+            self.shared.halt(h);
+        }
+        Outcome {
+            raced: true,
+            open_key: self.open_bound_key(),
+            ..self.outcome(Status::Unknown, f64::NAN)
+        }
+    }
+
+    fn has_incumbent(&self) -> bool {
+        self.shared.incumbent_key().is_finite()
+    }
+
+    /// Re-derive the cutoff when the shared incumbent improved since this racer last looked. One
+    /// atomic load; a stale key only makes the cutoff weaker, never unsound.
+    /// `true` when it did.
+    #[inline]
+    fn sync_cutoff(&mut self) -> bool {
+        let k = self.shared.incumbent_key();
+        if k < self.seen_key {
+            self.seen_key = k;
+            self.cutoff_key = self.rule.cutoff(k);
+            return true;
+        }
+        false
+    }
+
+    /// Take the level-2 boundary's best incumbent if it beats the shared one (see
+    /// [`Shared::pull_level2`]).
+    fn pull_level2(&mut self) {
+        if self.shared.pull_level2() {
+            self.on_installed();
+        }
+    }
+
+    /// The plugin heuristics of [`Options::heuristics`] that run at the root with
+    /// `placement`, from the root's point `root_x`, with the incumbent in view. Each point one
+    /// offers is verified on the original model and by the lazy checks before it is offered, as a
+    /// leaf's is.
+    fn run_plugin_heuristics(&mut self, root_x: &[f64], placement: Placement) {
+        let opts: &'a Options = self.opts;
+        for h in opts
+            .heuristics
+            .iter()
+            .filter(|h| h.placement() == placement)
+        {
+            self.run_heuristic(h, root_x);
+        }
+        self.drain_offers();
+    }
+
+    /// The plugin heuristics due at this racer's node: those that run at every `node_every`-th
+    /// node it solves, from the node's point `x`.
+    fn node_heuristics(&mut self, x: &[f64]) {
+        let opts: &'a Options = self.opts;
+        let nodes = self.nodes;
+        for h in opts
+            .heuristics
+            .iter()
+            .filter(|h| h.node_every() > 0 && nodes.is_multiple_of(h.node_every()))
+        {
+            self.run_heuristic(h, x);
+        }
+    }
+
+    /// One call of the heuristic `h` from the point `x`; its points wait for the next drain.
+    fn run_heuristic(&mut self, h: &Heuristic, x: &[f64]) {
+        let incumbent = self.incumbent_point();
+        let mut points = Vec::new();
+        let mut call = Call {
+            lp: self.relax(),
+            incumbent: incumbent.as_ref().map(|(x, o)| (x.as_slice(), *o)),
+            remaining: self.remaining(),
+            racer: self.me,
+            nodes: self.shared.nodes(),
+            points: &mut points,
+        };
+        if let Err(why) = h.run(&mut call, x) {
+            eprintln!("einheit-mip: {why}");
+        }
+        let who = h.credit();
+        self.offered
+            .extend(points.into_iter().map(|p| (p, who.clone())));
+    }
+
+    /// Root fix-and-propagate ([`Options::fix_propagate`]) on `model` from its optimal basis and
+    /// point `root_x`: the model the root LP solved, before the cut loop, or the cut loop's
+    /// relaxation after it ([`Options::fixprop_before_cuts`]). It fires only when enabled and no
+    /// incumbent exists yet. It returns the walks' point, verified on the search's model, for
+    /// [`offer_walk`](Self::offer_walk): the walk proposes, verification on the original model
+    /// disposes.
+    fn walk_root(
+        &mut self,
+        model: &Lp,
+        basis: &[BasisStatus],
+        root_x: &[f64],
+    ) -> Option<Incumbent> {
+        if !self.opts.fix_propagate || self.has_incumbent() {
+            return None;
+        }
+        #[cfg(feature = "stats")]
+        let started = Instant::now();
+        let out = fixprop::fix_and_propagate(
+            model,
+            self.lp,
+            &self.lp_opts,
+            basis,
+            root_x,
+            self.opts.int_tol,
+            self.opts.feas_tol,
+            self.remaining(),
+            fixprop::FixPropParams {
+                max_flips: self.opts.fixprop_flips,
+                backtrack: self.opts.fixprop_backtrack,
+                // The cap is the root LP's iterations from a slack basis; an interior-point root
+                // took none, and its crossover's few would starve the walk's LP, so it runs uncapped.
+                max_lp_iters: match self.opts.root_lp {
+                    RootLp::Dual => self.root.lp_iters,
+                    RootLp::Ipm => u64::MAX,
+                },
+            },
+        );
+        self.stats.fixprop_walks += out.walks;
+        self.stats.fixprop_decisions += out.decisions;
+        self.stats.fixprop_flips += out.flips;
+        self.stats.fixprop_backtracks += out.backtracks;
+        self.stats.fixprop_stops = out.stops;
+        #[cfg(feature = "stats")]
+        self.stats.fixprop_work.add(&fixprop::FixPropWork {
+            secs: started.elapsed().as_secs_f64(),
+            ..out.work
+        });
+        self.stats.lp_iters += out.lp_iters;
+        out.incumbent
+    }
+
+    /// Whether the root walks' point `walked` prunes the root LP `root` by the search's own rule.
+    /// Not with lazy checks, which can still refuse the point when it is offered.
+    fn prunes_root(&self, walked: &Incumbent, root: &LpSolution) -> bool {
+        self.opts.lazy.is_empty()
+            && self.key(root.objective) >= self.rule.cutoff(self.key(walked.objective))
+    }
+
+    /// Offer the root walks' point; it counts as theirs when it reaches the shared incumbent.
+    fn offer_walk(&mut self, point: Incumbent) {
+        if self.offer_incumbent(point).carried() {
+            self.stats.heur_incumbents += 1;
+            self.stats.fixprop_found += 1;
+        }
+    }
+
+    /// The root sub-MIP ([`Options::sub_mip`]): over the RINS neighbourhood of the incumbent
+    /// the root heuristics installed, or over the RENS neighbourhood of the root LP point when they
+    /// found none, solved under a node and time budget. The helpers wait for the root's first
+    /// donation, so the sub-MIP races every racer. Its point is verified on the searched model and
+    /// offered like any leaf's. With [`Options::sub_mip_adaptive`] the neighbourhood fixes at
+    /// most the racer's fixing rate ([`submip::FixingRate`]), and what the sub-MIP met adapts it.
+    fn maybe_sub_mip(&mut self, root_x: &[f64]) {
+        // The heuristics queue runs the sub-MIP from every point it holds.
+        let on_worker = self.on_job;
+        if !self.opts.sub_mip && !on_worker {
+            return;
+        }
+        if !self.opts.sub_mip_adaptive {
+            self.sub_mip_once(root_x, submip::FixingRate::default(), on_worker);
+            return;
+        }
+        // A neighbourhood that holds no point is usually proved empty by its presolve or its
+        // root propagation, in milliseconds, so the same point is tried again at once at the
+        // next rate, until a neighbourhood holds a point, the budget runs out, or the rate can
+        // widen no further.
+        loop {
+            let rate = self.fixing_rate;
+            let Some(outcome) = self.sub_mip_once(root_x, rate, on_worker) else {
+                return;
+            };
+            self.fixing_rate.record(outcome);
+            self.stats.sub_mip_rate = self.fixing_rate.cap();
+            if outcome != submip::Outcome::Empty || self.fixing_rate == rate {
+                return;
+            }
+        }
+    }
+
+    /// One sub-MIP over the neighbourhood of `root_x` that `rate` allows: what it met, or `None`
+    /// when it did not run (too few fixings, or too little time).
+    fn sub_mip_once(
+        &mut self,
+        root_x: &[f64],
+        rate: submip::FixingRate,
+        on_worker: bool,
+    ) -> Option<submip::Outcome> {
+        let model = self.relax();
+        let int_tol = self.opts.int_tol;
+        let nb = match self.shared.search_point() {
+            Some(point) => {
+                self.stats.sub_mip_kind = submip::Kind::Rins;
+                let improve = submip::improvement(model, &point, int_tol);
+                submip::rins_with(model, root_x, &point, int_tol, improve, rate.cap())
+            }
+            None => {
+                self.stats.sub_mip_kind = submip::Kind::Rens;
+                submip::rens_with(model, root_x, int_tol, rate.cap(), rate.boxed())
+            }
+        };
+        self.stats.sub_mip_fixed_share = nb.fixed_share();
+        if nb.agreed_share() < submip::MIN_FIXED_SHARE {
+            self.stats.sub_mip_stop = submip::Stop::FewFixings;
+            return None;
+        }
+        let budget = submip::time_budget(self.remaining());
+        if budget < submip::MIN_TIME {
+            self.stats.sub_mip_stop = submip::Stop::Time;
+            return None;
+        }
+        // The neighbourhood's search presolves it: with most integer columns fixed, presolve
+        // removes them and what their rows imply, and the search runs on what is left. It runs
+        // the parent's probing and root cut loop as the parent has them set: a neighbourhood is a
+        // smaller MIP, and the same machinery that tightens the parent's root tightens its root.
+        // It does not nest: the sub-MIP runs no sub-MIP of its own.
+        let sub_opts = Options {
+            time_limit: Some(budget),
+            node_limit: Some(submip::NODE_BUDGET),
+            // On the queue's time the sub-MIP runs on this racer's thread alone.
+            racers: if on_worker { 1 } else { self.shared.racers() },
+            sub_mip: false,
+            // The ladder is for the search's own root; a neighbourhood keeps the shipped phase.
+            closed_root_ladder: false,
+            // A neighbourhood is searched for a point, not a proof.
+            cutoff_probing: false,
+            heur_queue: false,
+            presolve: true,
+            heuristics: Vec::new(),
+            separators: Vec::new(),
+            lazy: Vec::new(),
+            level2: None,
+            callbacks: einheit_lp::Callbacks::new(),
+            ..self.opts.clone()
+        };
+        // It stops when this search halts: a point found after the proof closed is not needed.
+        let sol = solve_within(
+            &nb.sub,
+            &sub_opts,
+            Pseudocost::default(),
+            self.shared.halt_code(),
+        );
+        self.stats.sub_mip_nodes += sol.nodes;
+        self.stats.sub_mip_runs += 1;
+        Some(
+            if !sol.objective.is_finite() || sol.x.len() != self.lp.num_cols() {
+                self.stats.sub_mip_stop = submip::Stop::NoPoint;
+                if sol.status == Status::Infeasible {
+                    self.stats.sub_mip_empty += 1;
+                    submip::Outcome::Empty
+                } else {
+                    submip::Outcome::BudgetOut
+                }
+            } else {
+                self.stats.sub_mip_found += 1;
+                match incumbent::verify(self.lp, &sol.x, int_tol, self.opts.feas_tol) {
+                    Some(inc) => {
+                        if self.offer_incumbent(inc).carried() {
+                            self.stats.heur_incumbents += 1;
+                        }
+                        self.stats.sub_mip_stop = submip::Stop::Found;
+                    }
+                    None => self.stats.sub_mip_stop = submip::Stop::VerifyFailed,
+                }
+                submip::Outcome::Found
+            },
+        )
+    }
+
+    /// Root feasibility pump: fires only when enabled AND no incumbent exists yet. The
+    /// pump proposes; [`incumbent::verify`] (inside [`fp`]) disposes — and the driver installs
+    /// through the same better-than-cached comparison as a node incumbent.
+    fn maybe_pump_root(&mut self, root_x: &[f64]) {
+        if !self.opts.heur_fp || self.has_incumbent() {
+            return;
+        }
+        let (start, time_limit) = (self.shared.start, self.opts.time_limit);
+        let remaining = move || time_limit.map(|t| t - start.elapsed().as_secs_f64());
+        let mut fp_stats = fp::FpStats::default();
+        let found = fp::feasibility_pump(
+            self.lp,
+            root_x,
+            self.opts.int_tol,
+            self.opts.feas_tol,
+            remaining,
+            &mut fp_stats,
+        );
+        self.stats.fp_pumps += fp_stats.pumps;
+        if let Some(inc) = found {
+            // No incumbent existed (guard above), so the offer always installs.
+            self.offer_incumbent(inc);
+            self.stats.heur_incumbents += 1;
+        }
+    }
+
+    /// The node loop: plunge target first, best-bound backtrack, prune-at-pop, budget checks.
+    fn main_loop(&mut self) -> Stop {
+        let racing = self.shared.racers() > 1;
+        loop {
+            self.in_flight = f64::INFINITY;
+            if self.shared.halted() {
+                return Stop::Halted;
+            }
+            if self.shared.stop_requested() {
+                return Stop::Stopped;
+            }
+            if self.remaining().is_some_and(|r| r <= 0.0) {
+                return Stop::Time;
+            }
+            if self
+                .opts
+                .node_limit
+                .is_some_and(|cap| self.shared.nodes() >= cap)
+            {
+                return Stop::Nodes;
+            }
+            if self.nodes >= self.next_memory_check && self.memory_full() {
+                return Stop::Memory;
+            }
+            match self.probe_checkpoint() {
+                Some(Restart::On(model, fixed)) => {
+                    self.pending_restart = Some((*model, fixed));
+                    return Stop::Restart;
+                }
+                Some(Restart::NothingBetter) => return Stop::Proven,
+                None => {}
+            }
+            // Another racer's incumbent (this racer's own already moved the cutoff).
+            let improved = self.sync_cutoff();
+            if improved && R::ACTIVE {
+                let e = self.event();
+                self.rep.on_incumbent(&e);
+            }
+            if let Some(Restart::NothingBetter) = self.cutoff_probe() {
+                return Stop::Proven;
+            }
+            // With the root heuristics deferred, the restart is decided at each better incumbent.
+            if improved && let Some((duals, x)) = self.root_sol.take() {
+                match self.restart_decision(&duals, &x) {
+                    Some(Restart::On(model, fixed)) => {
+                        self.pending_restart = Some((*model, fixed));
+                        return Stop::Restart;
+                    }
+                    Some(Restart::NothingBetter) => return Stop::Proven,
+                    None => self.root_sol = Some((duals, x)),
+                }
+            }
+            if racing {
+                self.shared
+                    .publish_open(self.me, self.open_bound_key(), self.tree.open_len());
+                if self.shared.hungry() {
+                    self.donate();
+                }
+            }
+            // Gap limit: a global stop beside the budgets, exactly the field's semantics
+            // (SCIP `limits/gap` et al.). Checked at the loop top so it fires as soon as an
+            // improved incumbent or a drained frontier brings the proof within `mip_gap`. With
+            // several racers the global bound takes the pool lock, so it is read at the snapshot
+            // cadence, and again whenever the shared incumbent has moved since the last read: a
+            // tree whose nodes are slow may never reach its next cadence, and an incumbent is
+            // what closes a gap there. The stop may fire a few nodes late, never early.
+            if self.opts.mip_gap > 0.0 {
+                let inc = self.shared.incumbent_key();
+                let read = !racing
+                    || self.nodes.is_multiple_of(SNAPSHOT_CHECK_NODES)
+                    || inc.to_bits() != self.gap_read_at.to_bits();
+                if read {
+                    self.gap_read_at = inc;
+                    if self.global_gap().is_some_and(|g| g <= self.opts.mip_gap) {
+                        return Stop::Gap;
+                    }
+                }
+            }
+            let id = match self.plunge.take().or_else(|| self.tree.pop_best()) {
+                Some(id) => id,
+                None => match self.find_work() {
+                    Ok(id) => id,
+                    Err(stop) => return stop,
+                },
+            };
+            // The node's warm start is read once, by this solve: take it out of the tree now, so
+            // a node pruned here or solved below keeps only its bound delta (memory follows the
+            // open frontier, not every node ever stored).
+            let basis = self.tree.take_basis(id);
+            // Prune-at-pop: the cutoff may have tightened since this node was stored.
+            if self.tree.node(id).bound_key >= self.cutoff_key {
+                self.tree.close(id);
+                continue;
+            }
+            self.in_flight = self.tree.node(id).bound_key;
+
+            if self.live.is_some() || self.shared.live().is_some() {
+                self.adopt_live_rows();
+            }
+            let mut trail = std::mem::take(&mut self.trail);
+            self.tree.trail_into(id, &mut trail);
+            let own_from = trail.len();
+            if (self.propagates() || self.opts.reduced_cost_fixing)
+                && self.prepare_node(id, &mut trail).is_err()
+            {
+                // The node's box holds nothing better than the incumbent: pruned without an LP
+                // solve.
+                self.count_node();
+                self.tree.close(id);
+                self.trail = trail;
+                continue;
+            }
+            match &basis {
+                Some(b) => b.unpack_into(&mut self.warm),
+                None => {
+                    // No basis stored for this node: warm-start from the root's, which stays
+                    // dual feasible under any bound changes.
+                    let root = self.shared.root_basis().expect("root basis published");
+                    self.warm.clear();
+                    self.warm.extend_from_slice(root);
+                }
+            }
+            drop(basis);
+            if self.live.is_some() {
+                self.pad_warm();
+            }
+            let sol = {
+                let relax = self.relax();
+                let warm = WarmStart {
+                    basis: &self.warm,
+                    bound_changes: &trail,
+                };
+                // Clamp at 0: `remaining()` can go (slightly) negative between the loop's budget
+                // check and here, and einheit-lp converts the limit to a `Duration` (negative
+                // panics). A 0 s budget makes the node LP exit immediately as IterationLimit,
+                // which `Stop::from_inconclusive` reads as the timeout it is.
+                self.node_opts.time_limit = self.remaining().map(|r| r.max(0.0));
+                let (sol, retried) = match &mut self.handle {
+                    Some(handle) => solve_node_on(handle, relax, &warm, &self.node_opts),
+                    None => solve_node(relax, &warm, &self.node_opts),
+                };
+                self.stats.node_retries += u64::from(retried);
+                sol
+            };
+            self.count_node();
+            self.stats.add_lp(&sol);
+            // Output tick: rate-limit FIRST (a cheap time compare), only then assemble
+            // the event snapshot. Statically dead under `Silent`.
+            if R::ACTIVE && self.rep.progress_due(self.elapsed()) {
+                let e = self.event();
+                self.rep.on_progress(&e);
+            }
+            if self.lead()
+                && self.opts.level2.is_some()
+                && self.nodes.is_multiple_of(SNAPSHOT_CHECK_NODES)
+            {
+                self.pull_level2();
+            }
+            if self.lead()
+                && self.shared.pump.is_some()
+                && self.nodes.is_multiple_of(SNAPSHOT_CHECK_NODES)
+            {
+                let now = self.elapsed();
+                if now - self.last_snapshot >= SNAPSHOT_SECS {
+                    self.last_snapshot = now;
+                    let e = self.event();
+                    if let Some(pump) = &self.shared.pump {
+                        pump.nodes(e);
+                    }
+                }
+            }
+
+            match sol.status {
+                LpStatus::Optimal => {
+                    let (depth, ncol, nstep, nbound) = {
+                        let n = self.tree.node(id);
+                        (n.depth, n.col, n.step, n.bound_key)
+                    };
+                    // Pseudocost learning signal: credit the realized LP-bound rise of
+                    // this branch to its column/side. A no-op (inlined away) for stateless
+                    // branchers like the most-fractional carry. A step that moved no rounding
+                    // distance — an indicator's split of an integral column — teaches nothing.
+                    if nstep.frac_dist > 0.0 {
+                        self.brancher.observe(
+                            ncol as usize,
+                            if nstep.up {
+                                BranchDir::Up
+                            } else {
+                                BranchDir::Down
+                            },
+                            f64::from(nstep.frac_dist),
+                            (self.key(sol.objective) - nbound).max(0.0),
+                        );
+                    }
+                    if self.opts.reduced_cost_fixing
+                        && self.fix_node(&mut trail, own_from, &sol).is_err()
+                    {
+                        // Nothing in the node's box beats the incumbent: closed, no children.
+                        self.stats.rcf_prunes += 1;
+                        self.tree.close(id);
+                        self.trail = trail;
+                        continue;
+                    }
+                    if let Some(stop) =
+                        self.process_solved(Some(id), depth, &trail, &sol, &trail[own_from..])
+                    {
+                        return stop;
+                    }
+                    // Periodic dive retry (opt-in): only while NO incumbent exists — the
+                    // zero-pruning pathology this heuristic targets. The node's trail + basis are
+                    // already in hand; the dive is a probe, its fixings never enter the tree.
+                    if self.opts.dive
+                        && !self.has_incumbent()
+                        && self.nodes.is_multiple_of(DIVE_RETRY_NODES)
+                    {
+                        self.try_dive(&trail, &sol.var_status, &sol.x);
+                    }
+                    if !self.opts.heuristics.is_empty() {
+                        self.node_heuristics(&sol.x);
+                    }
+                    self.drain_offers();
+                }
+                // Node LP infeasible: prune. (The Farkas ray is conflict-analysis fuel — a later
+                // ingredient, deliberately unused in v1.)
+                LpStatus::Infeasible => {}
+                LpStatus::Unbounded => {
+                    // Tightening bounds cannot unbound a bounded root relaxation; reaching this
+                    // means something is deeply wrong — stop without a claim rather than guess.
+                    eprintln!(
+                        "einheit-mip: node LP reported Unbounded under a bounded root — stopping"
+                    );
+                    return Stop::Unknown;
+                }
+                LpStatus::IterationLimit => return Stop::from_inconclusive(self.remaining()),
+            }
+            // Solved (its children, if any, are stored) or infeasible: the racer is done with it.
+            self.tree.close(id);
+            self.trail = trail;
+        }
+    }
+
+    /// Load node `id`'s box — the relaxation's bounds with `trail` applied — and tighten it
+    /// before its LP: by the global bounds of the root certificate
+    /// ([`Options::reduced_cost_fixing`]), then by propagation from the rows of the node's own
+    /// branching column within [`NODE_PROP_PASSES`] ([`Options::propagation`]). The node's own
+    /// tightenings are appended to `trail`; its ancestors' are already in it (each node's are
+    /// recorded above its children).
+    ///
+    /// # Errors
+    /// [`Infeasible`] when the box holds nothing better than the incumbent.
+    fn prepare_node(
+        &mut self,
+        id: NodeId,
+        trail: &mut Vec<(usize, f64, f64)>,
+    ) -> Result<(), Infeasible> {
+        // Propagation reads the root's relaxation: rows added after the root only cut points
+        // off, so a box it proves empty is empty over every version.
+        let relax = self.base();
+        let shared: &'s Shared<'a> = self.shared;
+        let rows = shared.row_view(relax);
+        let tol = self.tolerances();
+        if self.opts.reduced_cost_fixing {
+            self.refresh_root_fixes();
+        }
+        let propagates = self.propagates();
+        if self.prop.is_none() {
+            self.prop = Some(self.propagator(relax, rows));
+        }
+        let prop = self.prop.as_mut().expect("the propagator was just made");
+        prop.load(trail);
+        for &(j, lo, hi) in &self.root_fixes {
+            if prop.nb.tighten(j, lo, hi, tol).is_err() {
+                self.stats.rcf_prunes += 1;
+                return Err(Infeasible);
+            }
+        }
+        for &(j, lo, hi) in shared.probe_bounds() {
+            if prop.nb.tighten(j, lo, hi, tol).is_err() {
+                self.stats.prop_prunes += 1;
+                return Err(Infeasible);
+            }
+        }
+        if propagates {
+            let before = prop.nb.tightenings;
+            prop.seed_column(self.tree.node(id).col as usize);
+            if prop
+                .propagate(relax, tol, prop_work(NODE_PROP_PASSES, rows.nnz()))
+                .is_err()
+            {
+                self.stats.prop_prunes += 1;
+                return Err(Infeasible);
+            }
+            self.stats.prop_tightenings += prop.nb.tightenings - before;
+        }
+        prop.own_tightenings(trail);
+        Ok(())
+    }
+
+    /// Reduced-cost fixing at a solved node ([`Options::reduced_cost_fixing`]): once an
+    /// incumbent exists, the node LP's duals are certified over the node's box — the box its LP
+    /// solved, loaded by [`prepare_node`](Self::prepare_node) — and the columns they bound are
+    /// tightened in it, then propagated from. The node's own tightenings in `trail` are rewritten
+    /// from `own_from`, so the brancher and the chain above the children see them. The LP point
+    /// stays in the box: a column is only bounded away from the side it sits at.
+    ///
+    /// # Errors
+    /// [`Infeasible`] when the box holds nothing better than the incumbent.
+    fn fix_node(
+        &mut self,
+        trail: &mut Vec<(usize, f64, f64)>,
+        own_from: usize,
+        sol: &LpSolution,
+    ) -> Result<(), Infeasible> {
+        if !self.cutoff_key.is_finite() || self.key(sol.objective) >= self.cutoff_key {
+            return Ok(());
+        }
+        let relax = self.relax();
+        let tol = self.tolerances();
+        let opt_tol = self.lp_opts.optimality_tol;
+        // Propagate from the fixings whenever the search propagates: an indicator's slack is
+        // fixed only by propagation, so a model with an indicator side lowered with a slack
+        // propagates with node propagation off too.
+        let propagates = self.propagates();
+        let Some(prop) = self.prop.as_mut() else {
+            return Ok(());
+        };
+        if !self.cert.certify(
+            relax,
+            self.dir,
+            &sol.row_duals,
+            &sol.x,
+            prop.nb.lower(),
+            prop.nb.upper(),
+            opt_tol,
+        ) {
+            self.stats.rcf_refusals += 1;
+            return Ok(());
+        }
+        let moved = self.cert.fix(&mut prop.nb, self.cutoff_key, tol)?;
+        if moved == 0 {
+            return Ok(());
+        }
+        self.stats.rcf_tightenings += moved;
+        if propagates {
+            let before = prop.nb.tightenings;
+            let shared: &'s Shared<'a> = self.shared;
+            let base = shared.relaxation().unwrap_or(self.lp);
+            let rows = shared.row_view(base);
+            prop.propagate(base, tol, prop_work(NODE_PROP_PASSES, rows.nnz()))?;
+            self.stats.prop_tightenings += prop.nb.tightenings - before;
+        }
+        trail.truncate(own_from);
+        prop.own_tightenings(trail);
+        Ok(())
+    }
+
+    /// Certify the root LP's duals over the root box and publish the certificate: every racer
+    /// derives the global bounds it implies from it ([`refresh_root_fixes`](Self::refresh_root_fixes)).
+    fn certify_root(&mut self, root: &LpSolution) {
+        let relax = self.relax();
+        let mut cert = Certificate::new();
+        if cert.certify(
+            relax,
+            self.dir,
+            &root.row_duals,
+            &root.x,
+            &relax.col_lower,
+            &relax.col_upper,
+            self.lp_opts.optimality_tol,
+        ) {
+            self.shared.set_root_certificate(cert);
+        } else {
+            self.stats.rcf_refusals += 1;
+        }
+    }
+
+    /// Re-derive the global bounds the root certificate implies, when the cutoff improved since
+    /// this racer last derived them. The derivation runs once per incumbent improvement, not per
+    /// node.
+    fn refresh_root_fixes(&mut self) {
+        if self.cutoff_key >= self.root_fix_key {
+            return;
+        }
+        let shared: &'s Shared<'a> = self.shared;
+        let Some(cert) = shared.root_certificate() else {
+            return;
+        };
+        self.root_fix_key = self.cutoff_key;
+        let relax = self.relax();
+        let tol = self.tolerances();
+        let nb = self.root_box.get_or_insert_with(|| NodeBox::new(relax));
+        nb.load(&[]);
+        self.root_fixes.clear();
+        // An empty root box means nothing anywhere beats the incumbent; every node's own bound
+        // shows that, so no global bound is kept.
+        if cert.fix(nb, self.cutoff_key, tol).is_ok() {
+            nb.own_tightenings(&mut self.root_fixes);
+        }
+        self.stats.rcf_root_tightenings = self.root_fixes.len() as u64;
+    }
+
+    /// Read the process's memory, and schedule the next reading. `true` at the limit. The reading
+    /// asks for room for this racer's tree to grow before its next one; memory at the soft
+    /// threshold makes new children store no basis ([`Shared::check_memory`]).
+    fn memory_full(&mut self) -> bool {
+        let every = self.shared.memory_every();
+        self.next_memory_check = self.nodes + every;
+        // At most two children per solved node until the next reading, plus the chain recording
+        // a node's own tightenings (the mean so far stands in for the next nodes').
+        let per_node = 2 + self.stats.chain_entries.div_ceil(self.nodes.max(1));
+        let stores = usize::try_from(per_node * every).unwrap_or(usize::MAX);
+        self.shared.check_memory(self.tree.growth_bytes(stores)) == Pressure::Full
+    }
+
+    /// This racer's own nodes are spent: with one racer the proof is closed; with several, wait
+    /// for a donated node, or for the search to halt.
+    fn find_work(&mut self) -> Result<NodeId, Stop> {
+        if self.shared.racers() == 1 {
+            return Err(Stop::Proven); // frontier empty — proof closed
+        }
+        loop {
+            match self.shared.wait_for_work(self.me) {
+                Some(Work::Node(d)) => {
+                    return Ok(self
+                        .tree
+                        .adopt(&d.trail, d.step, d.bound_key, d.depth, d.basis));
+                }
+                Some(Work::Probe(claimed)) => self.help_probe(*claimed),
+                Some(Work::Heur(job)) => {
+                    self.run_job(&job);
+                    self.shared.end_job();
+                }
+                None => return Err(Stop::Halted),
+            }
+        }
+    }
+
+    /// Solve a child LP the root's branching posted, from the root's basis on this racer's
+    /// strong-branching handle, and record how it ended.
+    fn help_probe(&mut self, claimed: Claimed) {
+        let Claimed {
+            ticket,
+            index,
+            task,
+            opts,
+        } = claimed;
+        let outcome = match self.shared.root_basis() {
+            _ if task.lo > task.hi => ProbeOutcome::empty(),
+            Some(basis) => {
+                let change = [(task.col, task.lo, task.hi)];
+                let warm = WarmStart {
+                    basis,
+                    bound_changes: &change,
+                };
+                // The root's basis is over the root's relaxation, so the child is too; a handle
+                // that held a later version starts over.
+                if self.live.is_some() {
+                    self.sb_handle.clear();
+                }
+                let child = self.sb_handle.reoptimize(self.base(), &warm, &opts);
+                let outcome = ProbeOutcome::of(&child);
+                if outcome.failed() {
+                    self.sb_handle.clear();
+                }
+                self.stats.sb_probes += 1;
+                self.stats.sb_helped_probes += 1;
+                self.stats.sb_iters += outcome.iters;
+                self.stats.lp_iters += outcome.iters;
+                self.stats.lp_refactorizes += outcome.refactorizes;
+                outcome
+            }
+            // No root basis to start from: an outcome the brancher reads as no answer.
+            None => ProbeOutcome {
+                status: LpStatus::IterationLimit,
+                stop_reason: StopReason::SingularBasis,
+                ..ProbeOutcome::empty()
+            },
+        };
+        self.shared.finish(ticket, index, outcome);
+    }
+
+    /// Hand this racer's most promising open node to an idle racer. The plunge target stays, and
+    /// a racer never gives away its last node.
+    fn donate(&mut self) {
+        if self.plunge.is_none() && self.tree.open_len() < 2 {
+            return;
+        }
+        let Some(id) = self.tree.pop_best() else {
+            return;
+        };
+        let (step, bound_key, depth) = {
+            let n = self.tree.node(id);
+            (n.step, n.bound_key, n.depth)
+        };
+        if bound_key >= self.cutoff_key {
+            self.tree.close(id);
+            return; // hopeless: pruned here rather than shipped
+        }
+        let trail = self.tree.trail(id);
+        let basis = self.tree.take_basis(id);
+        self.tree.close(id);
+        self.shared.donate(Donated {
+            trail,
+            step,
+            bound_key,
+            depth,
+            basis,
+        });
+    }
+
+    /// Dispatch one OPTIMAL node LP, solved under the bound changes `trail` (the node's own
+    /// propagated tightenings, `own`, at its end): prune on bound, else incumbent-or-branch;
+    /// `own` is recorded above the node's children when it branches. `Some(stop)` bubbles a
+    /// budget stop discovered here; `None` = keep looping.
+    fn process_solved(
+        &mut self,
+        id: Option<NodeId>,
+        depth: u32,
+        trail: &[(usize, f64, f64)],
+        sol: &LpSolution,
+        own: &[(usize, f64, f64)],
+    ) -> Option<Stop> {
+        let bound_key = self.key(sol.objective);
+        if bound_key >= self.cutoff_key {
+            return None; // the node's own (tighter) bound is hopeless — prune, don't branch
+        }
+        // Reduced-cost fixing bounds columns after the node's LP solved, and what propagation
+        // derives from those bounds need not hold at the LP point: an indicator's slack is fixed at
+        // zero once its switch is fixed on. Branching reads the point, so a node whose own bounds
+        // cut its point off is solved again over its box, as its only child.
+        let tol = self.opts.feas_tol;
+        if let Some(&(col, lo, hi)) = own
+            .iter()
+            .find(|&&(j, lo, hi)| sol.x[j] < lo - tol || sol.x[j] > hi + tol)
+        {
+            self.resolve_as_child(id, depth, sol, own, bound_key, col, lo, hi);
+            return None;
+        }
+        // The plugins' separators, at the nodes they asked for, before branching spends its
+        // effort: rows they write that cut the point off join every racer's relaxation, and the
+        // node is solved again over them.
+        if !self.opts.separators.is_empty() && self.separate_node(id, sol) {
+            let rounds = self
+                .cut_again
+                .filter(|c| Some(c.0) == id)
+                .map_or(0, |c| c.1);
+            let again = self.solve_again(id, depth, sol, own, bound_key);
+            self.cut_again = Some((again, rounds + 1));
+            return None;
+        }
+
+        let incumbent = if self.shared.keeps_search_point() {
+            self.incumbent_point()
+        } else {
+            None
+        };
+        let mut points = Vec::new();
+        let branching = {
+            self.node_opts.time_limit = self.remaining().map(|r| r.max(0.0));
+            let solved = self.nodes.max(1) as f64;
+            // The racer's LP work outside strong branching; a helper never solved the root, so it
+            // counts the lead's.
+            let lp_iters = self.stats.lp_iters - self.stats.sb_iters
+                + if self.lead() {
+                    0
+                } else {
+                    self.shared.root_lp_iters()
+                };
+            let mut node = NodeView {
+                lp: self.relax(),
+                bounds: trail,
+                sol,
+                dir: self.dir,
+                cutoff_key: self.cutoff_key,
+                int_tol: self.opts.int_tol,
+                opts: &self.node_opts,
+                deadline: self
+                    .remaining()
+                    .map(|r| Instant::now() + Duration::from_secs_f64(r.max(0.0))),
+                mean_lp_iters: (self.stats.lp_iters - self.stats.sb_iters) as f64 / solved,
+                lp_iters,
+                handle: &mut self.sb_handle,
+                probes: 0,
+                probe_iters: 0,
+                probe_refactorizes: 0,
+                helpers: if self.opts.sb_parallel_root
+                    && trail.is_empty()
+                    && self.shared.racers() > 1
+                {
+                    Some(self.shared as &dyn ProbeHelpers)
+                } else {
+                    None
+                },
+                depth,
+                incumbent: incumbent.as_ref().map(|(x, o)| (x.as_slice(), *o)),
+                points: Some(&mut points),
+            };
+            let branching = self.brancher.branch(&mut node);
+            self.stats.sb_probes += node.probes;
+            self.stats.sb_iters += node.probe_iters;
+            self.stats.lp_iters += node.probe_iters;
+            self.stats.lp_refactorizes += node.probe_refactorizes;
+            branching
+        };
+        if !points.is_empty() {
+            let who = self.brancher.credit();
+            self.offered
+                .extend(points.into_iter().map(|p| (p, who.clone())));
+        }
+        // An integral point that switches on an indicator whose row it breaks is split on that
+        // indicator's column while the node leaves it open; one it cannot split falls to the
+        // verification below, which carries the point to the original model and leaves the node
+        // unresolved when it fails there.
+        let branching = match (branching, self.shared.sides()) {
+            (Branching::Integral, Some(sides)) => {
+                let relax = self.relax();
+                let bounds_of = |j: usize| {
+                    trail
+                        .iter()
+                        .rev()
+                        .find(|t| t.0 == j)
+                        .map_or((relax.col_lower[j], relax.col_upper[j]), |t| (t.1, t.2))
+                };
+                match sides.violation(&sol.x, bounds_of, self.opts.int_tol, self.opts.feas_tol) {
+                    Some((z, true)) => {
+                        self.stats.indicator_branches += 1;
+                        Branching::Indicator { col: z }
+                    }
+                    _ => Branching::Integral,
+                }
+            }
+            (branching, _) => branching,
+        };
+        let learn = !matches!(branching, Branching::Indicator { .. });
+        if matches!(branching, Branching::On { .. }) && self.queues_heuristics() {
+            self.shared.try_post(|| HeurJob {
+                basis: Vec::new(),
+                x: sol.x.clone(),
+                root: false,
+            });
+        }
+        let (col, val, keep) = match branching {
+            Branching::On { col, val } => (col, val, None),
+            Branching::OneSide { col, val, keep } => (col, val, Some(keep)),
+            // Split the binary column at 0 and 1.
+            Branching::Indicator { col } => (col, 0.5, None),
+            // Both children of a column are empty: nothing better than the incumbent lies here.
+            Branching::Prune => return None,
+            Branching::Integral => {
+                // Verify against the ORIGINAL model before it may cut anything.
+                match incumbent::verify(self.lp, &sol.x, self.opts.int_tol, self.opts.feas_tol) {
+                    Some(inc) => {
+                        // The point is this node's optimum on the searched model. When it cannot
+                        // be carried to the original, the node closes without it and is left
+                        // unresolved: no proof is claimed past a point that was never verified.
+                        match self.offer_incumbent(inc) {
+                            Offer::Taken { .. } => {}
+                            Offer::Unverifiable => self.leave_unresolved(bound_key),
+                            // Lazy rows cut the point off: the node is solved again over them.
+                            Offer::Cut => {
+                                self.solve_again(id, depth, sol, own, bound_key);
+                            }
+                        }
+                        return None;
+                    }
+                    None => {
+                        self.stats.failed_verifications += 1;
+                        // The point is integral only within the tolerance: its integer columns,
+                        // snapped, violate the model. Its subtree still holds every integer point
+                        // below the node, so the node is split, never closed.
+                        match unverified_split(self.relax(), trail, &sol.x) {
+                            Some((col, val)) => (col, val, None),
+                            None => {
+                                if self.resolve_fixed(trail, sol) {
+                                    let _ = self.solve_again(id, depth, sol, own, bound_key);
+                                }
+                                return None;
+                            }
+                        }
+                    }
+                }
+            }
+        };
+
+        // The node's own propagated tightenings hold in its whole subtree: a chain of closed nodes
+        // under it records them, and the children hang below the chain.
+        let chain = match id {
+            Some(id) if !own.is_empty() => {
+                self.stats.chain_entries += own.len() as u64;
+                Some(self.tree.store_chain(id, own, bound_key, depth))
+            }
+            _ => None,
+        };
+        let parent = chain.or(id);
+        // Branch col at val: children take the floor/ceil halves of its effective node domain.
+        let relax = self.relax();
+        let (eff_lo, eff_hi) = match parent {
+            Some(p) => {
+                self.tree
+                    .effective_bounds(p, col, relax.col_lower[col], relax.col_upper[col])
+            }
+            None => (relax.col_lower[col], relax.col_upper[col]),
+        };
+        let (fl, ce) = (val.floor(), val.ceil());
+        debug_assert!(ce > fl, "brancher returned a non-fractional value");
+        let col32 = u32::try_from(col).expect("column index outgrew u32");
+
+        // An empty half is simply not created: its integer domain is empty, or the brancher proved
+        // it holds nothing better than the incumbent.
+        let down_ok = fl >= eff_lo && keep != Some(BranchDir::Up);
+        let up_ok = ce <= eff_hi && keep != Some(BranchDir::Down);
+        // Plunge toward the rounding side of the fractional value (warm-start locality).
+        let down_first = val - fl < 0.5;
+
+        // The branch signals for pseudocost learning: rounding distance each side moves; none for
+        // an indicator's split.
+        let down_step = BranchStep {
+            up: false,
+            frac_dist: if learn { (val - fl) as f32 } else { 0.0 },
+        };
+        let up_step = BranchStep {
+            up: true,
+            frac_dist: if learn { (ce - val) as f32 } else { 0.0 },
+        };
+        // One packed copy of the parent's basis, shared by both children (each reads it once,
+        // when it is picked up) — or none once memory is tight: the children then warm-start
+        // from the root's basis.
+        let basis: Basis = if self.shared.memory_tight() {
+            None
+        } else {
+            Some(Arc::new(PackedBasis::pack(&sol.var_status)))
+        };
+        let mut mk = |lo: f64, hi: f64, step: BranchStep, plunged: bool| {
+            let basis = basis.clone();
+            if plunged {
+                let nid = self
+                    .tree
+                    .store(parent, col32, lo, hi, step, bound_key, depth + 1, basis);
+                self.plunge = Some(nid);
+            } else {
+                self.tree
+                    .push(parent, col32, lo, hi, step, bound_key, depth + 1, basis);
+            }
+        };
+        match (down_ok, up_ok) {
+            (true, true) => {
+                // Sibling first so the plunge target is stored (and dived into) second… order is
+                // irrelevant to correctness; ids stay allocation-ordered for determinism.
+                mk(eff_lo, fl, down_step, down_first);
+                mk(ce, eff_hi, up_step, !down_first);
+            }
+            (true, false) => mk(eff_lo, fl, down_step, true),
+            (false, true) => mk(ce, eff_hi, up_step, true),
+            // Both halves empty: no integer value exists in the domain — integer-infeasible node.
+            (false, false) => {}
+        }
+        if let Some(last) = chain {
+            #[cfg(test)]
+            {
+                self.chained_children += u64::from(down_ok) + u64::from(up_ok);
+            }
+            self.tree.close_chain(last, own.len());
+        }
+        None
+    }
+
+    /// A node whose own bounds cut off its LP point (`col` moved to `lo..=hi`): it keeps the bounds
+    /// in a chain, as a branched node does, and gets one child over the same box, which the search
+    /// solves like any other. The child warm-starts from the node's basis, which stays dual
+    /// feasible under bound changes.
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_as_child(
+        &mut self,
+        id: Option<NodeId>,
+        depth: u32,
+        sol: &LpSolution,
+        own: &[(usize, f64, f64)],
+        bound_key: f64,
+        col: usize,
+        lo: f64,
+        hi: f64,
+    ) {
+        let chain = match id {
+            Some(id) if !own.is_empty() => {
+                self.stats.chain_entries += own.len() as u64;
+                Some(self.tree.store_chain(id, own, bound_key, depth))
+            }
+            _ => None,
+        };
+        let parent = chain.or(id);
+        let basis: Basis = if self.shared.memory_tight() {
+            None
+        } else {
+            Some(Arc::new(PackedBasis::pack(&sol.var_status)))
+        };
+        let col32 = u32::try_from(col).expect("column index outgrew u32");
+        // A re-solve moves no rounding distance: it teaches the pseudocosts nothing.
+        let step = BranchStep {
+            up: false,
+            frac_dist: 0.0,
+        };
+        let nid = self
+            .tree
+            .store(parent, col32, lo, hi, step, bound_key, depth + 1, basis);
+        self.plunge = Some(nid);
+        self.stats.node_resolves += 1;
+        if let Some(last) = chain {
+            self.tree.close_chain(last, own.len());
+        }
+    }
+
+    /// Call the plugins' separators due at this node on its point: those whose `node_every`
+    /// divides the racer's node count, while the node has been separated fewer than
+    /// [`NODE_CUT_ROUNDS`] times in a row. The rows go through the cut manager's selection, as
+    /// the root's do; a row the incumbent violates is refused and withdraws the claim of a proof.
+    /// `true` when rows joined the relaxation.
+    fn separate_node(&mut self, id: Option<NodeId>, sol: &LpSolution) -> bool {
+        let rounds = self
+            .cut_again
+            .filter(|c| Some(c.0) == id)
+            .map_or(0, |c| c.1);
+        if rounds >= NODE_CUT_ROUNDS {
+            return false;
+        }
+        let opts: &'a Options = self.opts;
+        let nodes = self.nodes;
+        let due = |s: &&Separator| s.node_every() > 0 && nodes.is_multiple_of(s.node_every());
+        if !opts.separators.iter().any(|s| due(&s)) {
+            return false;
+        }
+        // Only a fractional point is separated: an integral one goes to the incumbent's checks.
+        if MostFractional
+            .select(self.relax(), &sol.x, self.opts.int_tol)
+            .is_none()
+        {
+            return false;
+        }
+        let incumbent = self.incumbent_point();
+        let mut rows: Vec<Cut> = Vec::new();
+        let mut source: Vec<usize> = Vec::new();
+        for (i, sep) in opts.separators.iter().enumerate().filter(|(_, s)| due(s)) {
+            let start = rows.len();
+            let mut points = Vec::new();
+            let mut call = Call {
+                lp: self.relax(),
+                incumbent: incumbent.as_ref().map(|(x, o)| (x.as_slice(), *o)),
+                remaining: self.remaining(),
+                racer: self.me,
+                nodes: self.shared.nodes(),
+                points: &mut points,
+            };
+            if let Err(why) = sep.separate(&mut call, &sol.x, &mut rows, None) {
+                eprintln!("einheit-mip: {why}");
+            }
+            let who = sep.credit();
+            self.offered
+                .extend(points.into_iter().map(|p| (p, who.clone())));
+            if let Some((x, _)) = &incumbent
+                && refuse_violated(&mut rows, start, x, self.opts.feas_tol)
+                && let Some(who) = &who
+            {
+                self.shared.withdraw_proof(who);
+            }
+            source.resize(rows.len(), i);
+        }
+        let manager = cuts::ManagerParams {
+            max_per_round: self.opts.root_cut_per_round,
+            ..cuts::ManagerParams::default()
+        };
+        let accepted = cuts::select_indices(&rows, &sol.x, &manager);
+        if accepted.is_empty() {
+            return false;
+        }
+        let chosen: Vec<Cut> = accepted.iter().map(|&k| rows[k].clone()).collect();
+        for (i, sep) in opts.separators.iter().enumerate() {
+            let theirs: Vec<Cut> = accepted
+                .iter()
+                .filter(|&&k| source[k] == i)
+                .map(|&k| rows[k].clone())
+                .collect();
+            if let Some(who) = sep.credit() {
+                self.shared.trust(&who, &theirs);
+            }
+        }
+        self.stats.node_cuts += chosen.len() as u64;
+        self.shared.add_live_rows(self.base(), &chosen);
+        true
+    }
+
+    /// A node whose point rows added after it solved cut off — a lazy check's, or a plugin
+    /// separator's — solved again over them: one child over the same box, stored as
+    /// [`resolve_as_child`](Self::resolve_as_child) stores one, and plunged into, so the racer
+    /// takes it next and moves to the newest relaxation first. Its basis is the node's, which the
+    /// new rows' logicals extend dual feasibly. Returns the child.
+    fn solve_again(
+        &mut self,
+        id: Option<NodeId>,
+        depth: u32,
+        sol: &LpSolution,
+        own: &[(usize, f64, f64)],
+        bound_key: f64,
+    ) -> NodeId {
+        let chain = match id {
+            Some(id) if !own.is_empty() => {
+                self.stats.chain_entries += own.len() as u64;
+                Some(self.tree.store_chain(id, own, bound_key, depth))
+            }
+            _ => None,
+        };
+        let parent = chain.or(id);
+        // The child restates column 0's bounds at the node: a bound change that changes nothing.
+        let relax = self.relax();
+        let (lo, hi) = match parent {
+            Some(p) => self
+                .tree
+                .effective_bounds(p, 0, relax.col_lower[0], relax.col_upper[0]),
+            None => (relax.col_lower[0], relax.col_upper[0]),
+        };
+        let basis: Basis = if self.shared.memory_tight() {
+            None
+        } else {
+            Some(Arc::new(PackedBasis::pack(&sol.var_status)))
+        };
+        let step = BranchStep {
+            up: false,
+            frac_dist: 0.0,
+        };
+        let nid = self
+            .tree
+            .store(parent, 0, lo, hi, step, bound_key, depth + 1, basis);
+        self.plunge = Some(nid);
+        self.stats.node_resolves += 1;
+        if let Some(last) = chain {
+            self.tree.close_chain(last, own.len());
+        }
+        nid
+    }
+
+    /// A node whose LP point fails the original-model check with every integer column fixed in
+    /// its box (`trail`): nothing is left to split, so the LP answer itself is inaccurate. The node
+    /// is re-solved cold — a fresh factorization with its bounds applied, the numerical-retry path
+    /// — and that point verified; with every integer column fixed it is the subtree's optimum, so
+    /// a verified point closes the node soundly, as an infeasible cold LP or a bound past the
+    /// cutoff does. A point that still fails leaves the node **unresolved**: counted, its bound
+    /// kept, and the search no longer able to claim a proof ([`finish`]). `true` when lazy rows
+    /// cut the cold point off and the node must be solved again over them.
+    fn resolve_fixed(&mut self, trail: &[(usize, f64, f64)], sol: &LpSolution) -> bool {
+        let mut node = self.relax().clone();
+        for &(col, lo, hi) in trail {
+            node.col_lower[col] = lo;
+            node.col_upper[col] = hi;
+        }
+        let mut opts = self.lp_opts.clone();
+        opts.time_limit = self.remaining().map(|r| r.max(0.0));
+        let cold = lp_solve(&node, &opts);
+        self.stats.add_lp(&cold);
+        self.stats.node_retries += 1;
+        let key = match cold.status {
+            LpStatus::Infeasible => return false,
+            LpStatus::Optimal => {
+                if let Some(inc) =
+                    incumbent::verify(self.lp, &cold.x, self.opts.int_tol, self.opts.feas_tol)
+                {
+                    match self.offer_incumbent(inc) {
+                        Offer::Taken { .. } => return false,
+                        Offer::Cut => return true,
+                        Offer::Unverifiable => {}
+                    }
+                }
+                self.key(cold.objective)
+            }
+            _ => self.key(sol.objective),
+        };
+        if key >= self.cutoff_key {
+            return false;
+        }
+        self.leave_unresolved(key);
+        eprintln!(
+            "einheit-mip: a node's LP point FAILED original-model verification with every integer \
+             column fixed, again after a cold re-solve (correctness alarm) — the node is \
+             unresolved and the search will not claim a proof"
+        );
+        false
+    }
+
+    /// Offer a candidate VERIFIED on the searched model to the shared incumbent; if it wins,
+    /// tighten this racer's cutoff and report it. The single incumbent gate — leaves, dives and
+    /// heuristics all land here, so a heuristic can never install anything a leaf couldn't. On a
+    /// presolved search the candidate is first carried to the original model
+    /// ([`Shared::to_original`]). Every lazy check sees the candidate first ([`lazy_check`]), and
+    /// a verified candidate is checked against the separators' trusted rows
+    /// ([`Shared::check_trusted`]).
+    ///
+    /// [`lazy_check`]: Self::lazy_check
+    fn offer_incumbent(&mut self, inc: Incumbent) -> Offer {
+        match self.lazy_check(&inc.x) {
+            Verdict::Accept => {}
+            Verdict::Cut => return Offer::Cut,
+            Verdict::Reject => return Offer::Unverifiable,
+        }
+        self.shared.check_trusted(&inc.x);
+        let point = self.shared.keeps_search_point().then(|| inc.x.clone());
+        let Some(inc) = self.shared.to_original(inc) else {
+            return Offer::Unverifiable;
+        };
+        let installed = self.shared.offer(inc, true);
+        if installed {
+            if let Some(point) = point {
+                self.shared.set_search_point(point);
+            }
+            self.on_installed();
+        }
+        Offer::Taken { installed }
+    }
+
+    /// Run every lazy check on the searched-space candidate `x`. Rows a check adds join every
+    /// racer's relaxation; a candidate they cut off is [`Verdict::Cut`]. A row that joined since
+    /// this racer's version and cuts `x` off is the same verdict without a call: the node's point
+    /// predates the row.
+    fn lazy_check(&mut self, x: &[f64]) -> Verdict {
+        if self.opts.lazy.is_empty() {
+            return Verdict::Accept;
+        }
+        let seen = self.live.map_or(0, |v| v.rows);
+        if self.shared.live_rows() > seen && self.shared.live_cuts_off(seen, x) {
+            return Verdict::Cut;
+        }
+        let (incumbent, remaining) = (self.incumbent_point(), self.remaining());
+        let mut rows: Vec<Cut> = Vec::new();
+        let mut points = Vec::new();
+        let mut failed = false;
+        let opts: &'a Options = self.opts;
+        for lazy in &opts.lazy {
+            let start = rows.len();
+            let mut call = Call {
+                lp: self.relax(),
+                incumbent: incumbent.as_ref().map(|(x, o)| (x.as_slice(), *o)),
+                remaining,
+                racer: self.me,
+                nodes: self.shared.nodes(),
+                points: &mut points,
+            };
+            if let Err(why) = lazy.check(&mut call, x, &mut rows) {
+                eprintln!("einheit-mip: {why}; the point is rejected");
+                failed = true;
+            }
+            let who = lazy.credit();
+            if rows.len() > start
+                && let Some(who) = &who
+            {
+                self.shared.credit(who);
+            }
+            self.offered
+                .extend(points.drain(..).map(|x| (x, who.clone())));
+        }
+        if !rows.is_empty() {
+            self.stats.lazy_rows += rows.len() as u64;
+            self.shared.add_live_rows(self.base(), &rows);
+        }
+        let tol = self.opts.feas_tol;
+        if rows
+            .iter()
+            .any(|r| r.violation(x) > tol * (1.0 + r.rhs.abs()))
+        {
+            Verdict::Cut
+        } else if failed || !rows.is_empty() {
+            Verdict::Reject
+        } else {
+            Verdict::Accept
+        }
+    }
+
+    /// The incumbent in the searched model's space and its objective, when the search keeps it.
+    fn incumbent_point(&self) -> Option<(Arc<Vec<f64>>, f64)> {
+        let objective = self.shared.incumbent_objective()?;
+        self.shared.search_point().map(|x| (x, objective))
+    }
+
+    /// Verify and offer the points plugin components offered since the last drain, crediting the
+    /// component each came from when it becomes the incumbent. A point a check offers while
+    /// these are offered waits for the next drain, so a component cannot keep one drain going.
+    fn drain_offers(&mut self) {
+        if self.offered.is_empty() {
+            return;
+        }
+        for (x, who) in std::mem::take(&mut self.offered) {
+            if x.len() != self.lp.num_cols() {
+                continue;
+            }
+            match incumbent::verify(self.lp, &x, self.opts.int_tol, self.opts.feas_tol) {
+                Some(inc) => {
+                    if let Offer::Taken { installed: true } = self.offer_incumbent(inc) {
+                        self.stats.heur_incumbents += 1;
+                        if let Some(who) = &who {
+                            self.shared.credit(who);
+                        }
+                    }
+                }
+                None => self.stats.failed_verifications += 1,
+            }
+        }
+    }
+
+    /// Leave a node with bound key `key` unresolved: its subtree was not searched, so the search
+    /// can no longer claim a proof ([`finish`]), and its bound stays in the dual bound.
+    fn leave_unresolved(&mut self, key: f64) {
+        self.stats.unresolved_nodes += 1;
+        self.stats.unresolved_key = Some(self.stats.unresolved_key.map_or(key, |k| k.min(key)));
+    }
+
+    /// A new incumbent is installed in the shared state: take its cutoff and report it.
+    fn on_installed(&mut self) {
+        let _ = self.sync_cutoff();
+        if R::ACTIVE {
+            let e = self.event();
+            self.rep.on_incumbent(&e);
+        }
+        if let Some(pump) = &self.shared.pump {
+            pump.incumbent(self.event());
+        }
+    }
+
+    /// Snapshot the search for the reporter (model sense; only built when a hook will consume
+    /// it — every call site is `R::ACTIVE`-gated).
+    fn event(&self) -> SearchEvent {
+        let dual_key = self.global_dual_key();
+        SearchEvent {
+            nodes: self.shared.nodes(),
+            frontier: self.shared.open_nodes(self.me, self.tree.open_len()),
+            incumbent: self.shared.incumbent_objective(),
+            dual_bound: dual_key.is_finite().then_some(self.dir * dual_key),
+            gap: self.global_gap(),
+            lp_iters: self.stats.lp_iters,
+            elapsed: self.elapsed(),
+        }
+    }
+
+    /// Run one bounded rounding dive from a solved fractional point and account its work.
+    fn try_dive(&mut self, base_trail: &[(usize, f64, f64)], basis: &[BasisStatus], x: &[f64]) {
+        let out = dive::rounding_dive(
+            self.relax(),
+            self.lp,
+            &self.lp_opts,
+            base_trail,
+            basis,
+            x,
+            self.opts.int_tol,
+            self.opts.feas_tol,
+            self.remaining(),
+        );
+        self.stats.dive_solves += out.lp_solves;
+        self.stats.lp_iters += out.lp_iters;
+        self.stats.lp_dse_recomputes += out.dse_recomputes;
+        self.stats.lp_dse_batched_recomputes += out.dse_batched_recomputes;
+        if let Some(inc) = out.incumbent {
+            self.offer_incumbent(inc);
+        }
+    }
+
+    /// The lowest bound this racer still holds open, in key space: its frontier, its plunge
+    /// target, and the node it is solving.
+    fn open_bound_key(&self) -> f64 {
+        let mut k = self
+            .tree
+            .best_open_bound()
+            .unwrap_or(f64::INFINITY)
+            .min(self.in_flight);
+        if let Some(p) = self.plunge {
+            k = k.min(self.tree.node(p).bound_key);
+        }
+        k
+    }
+
+    /// The current global relative gap `(incumbent − best open bound) / max(1, |incumbent|)`, in
+    /// key space. `None` when it cannot stop the search: no incumbent, an empty frontier (the
+    /// next pop closes the exact proof — report `Optimal`, not an under-claimed `GapLimit`), or
+    /// a bound already at/above the incumbent (ditto: pruning drains those nodes to `Proven`).
+    fn global_gap(&self) -> Option<f64> {
+        let inc_key = self.shared.incumbent_key();
+        if !inc_key.is_finite() {
+            return None;
+        }
+        let bound = self.shared.open_bound(self.me, self.open_bound_key());
+        let raw = inc_key - bound;
+        (bound.is_finite() && raw > 0.0).then(|| raw / inc_key.abs().max(1.0))
+    }
+
+    /// The global dual bound in key space at a premature stop: the weakest open promise.
+    fn global_dual_key(&self) -> f64 {
+        self.shared
+            .open_bound(self.me, self.open_bound_key())
+            .min(self.shared.incumbent_key())
+    }
+
+    /// Root LP unbounded. That alone proves the MIP is **unbounded OR integer-infeasible** —
+    /// never which one: the LP ray need not pass through integer points (max x s.t.
+    /// 2x − 2y = 1, x,y ≥ 0 integer — the relaxation runs to ∞ along x = y + ½, yet no integer
+    /// point satisfies the row, so the MIP is infeasible). Claiming `Unbounded` outright would
+    /// be a wrong status on that class (soul: honest and exact).
+    ///
+    /// Disambiguate with a **zero-objective feasibility probe** under the caller's remaining
+    /// budgets: for rational data, a feasible integer point + an unbounded relaxation proves the
+    /// MIP unbounded (the rational recession ray scales to an integer ray), and a closed empty
+    /// probe proves it infeasible. A budget-stopped probe passes its honest not-proven status
+    /// through — never a guessed claim. (With no budgets set the probe, like the main search,
+    /// runs to its proof; the ray-without-integer-points class can branch unboundedly there —
+    /// the benchmark reality always carries a `time_limit`.)
+    fn resolve_unbounded_root(mut self) -> Outcome {
+        if self.shared.sides().is_some() {
+            // The relaxation leaves out every undecided indicator, and deciding them can bound
+            // every point: an unbounded relaxation proves nothing, and the probe below would
+            // claim it did. `solve_model` decides an indicator and searches again.
+            self.root.unbounded = true;
+            return self.outcome(Status::Unknown, f64::NEG_INFINITY);
+        }
+        let mut feas = self.lp.clone();
+        feas.obj.iter_mut().for_each(|c| *c = 0.0);
+        feas.obj_offset = 0.0;
+        let probe_opts = Options {
+            time_limit: self.remaining().map(|r| r.max(0.0)),
+            node_limit: self
+                .opts
+                .node_limit
+                .map(|cap| cap.saturating_sub(self.shared.nodes())),
+            // The probe solves a zero-objective model: its incumbents are not comparable with the
+            // other searches' on the boundary, so it stays off level 2.
+            level2: None,
+            // It probes the model this search runs on, which is already presolved when that was
+            // asked for.
+            presolve: false,
+            ..self.opts.clone()
+        };
+        let probe = search_with(&feas, &probe_opts, MostFractional);
+        self.shared.add_nodes(probe.nodes);
+        self.stats.lp_iters += probe.lp_iters;
+        self.stats.lp_dse_recomputes += probe.lp_dse_recomputes;
+        self.stats.lp_dse_batched_recomputes += probe.lp_dse_batched_recomputes;
+        let status = match probe.status {
+            // An integer-feasible point exists and the relaxation is unbounded ⇒ proven unbounded.
+            // A gap-limit stop carries a verified incumbent too — feasibility is all we need here.
+            Status::Optimal | Status::GapLimit => Status::Unbounded,
+            // No integer point anywhere ⇒ the MIP is infeasible; the unbounded ray is irrelevant.
+            Status::Infeasible => Status::Infeasible,
+            // Budget stops pass through honestly — unbounded-or-infeasible stays UNPROVEN.
+            Status::TimeLimit => Status::TimeLimit,
+            Status::NodeLimit => Status::NodeLimit,
+            // A zero objective cannot be unbounded; treat any residual oddity as inconclusive.
+            Status::Unbounded | Status::Unknown => Status::Unknown,
+            // A controller stopped the probe (it runs with the caller's callbacks): pass it on.
+            Status::Stopped => Status::Stopped,
+            Status::MemLimit => Status::MemLimit,
+        };
+        let dual_key = match status {
+            Status::Infeasible => f64::INFINITY,
+            _ => f64::NEG_INFINITY, // unbounded / unresolved: the relaxation's vacuous bound
+        };
+        let mut out = self.outcome(status, dual_key);
+        if status == Status::Stopped {
+            out.stopped_by = probe.stopped_by;
+        }
+        out
+    }
+
+    /// One node, no integers: the model IS its LP relaxation. On a presolved search the model
+    /// without integer columns is the reduced one, and its point is carried to the original like
+    /// any incumbent; one that fails there proves nothing.
+    fn solve_as_pure_lp(mut self) -> Outcome {
+        // Presolve can remove every column: the point is then empty and the objective the offset.
+        let (lp_status, objective, point) = if self.lp.num_cols() == 0 {
+            (LpStatus::Optimal, self.lp.obj_offset, Vec::new())
+        } else {
+            let sol = self.solve_lp(self.lp);
+            self.stats.add_lp(&sol);
+            (sol.status, sol.objective, sol.x)
+        };
+        self.count_node();
+        let (status, obj, x) = match lp_status {
+            LpStatus::Optimal if self.shared.presolved() => {
+                let carried =
+                    incumbent::verify(self.lp, &point, self.opts.int_tol, self.opts.feas_tol)
+                        .and_then(|inc| self.shared.to_original(inc));
+                match carried {
+                    Some(inc) => (Status::Optimal, inc.objective, inc.x),
+                    None => (Status::Unknown, f64::NAN, Vec::new()),
+                }
+            }
+            LpStatus::Optimal => (Status::Optimal, objective, point),
+            LpStatus::Infeasible => (Status::Infeasible, f64::NAN, Vec::new()),
+            LpStatus::Unbounded => (Status::Unbounded, f64::NAN, Vec::new()),
+            LpStatus::IterationLimit => match Stop::from_inconclusive(self.remaining()) {
+                Stop::Time => (Status::TimeLimit, f64::NAN, Vec::new()),
+                _ => (Status::Unknown, f64::NAN, Vec::new()),
+            },
+        };
+        Outcome {
+            lp_point: Some((obj, x)),
+            // The bound is the LP objective itself (NaN without one).
+            ..self.outcome(status, f64::NAN)
+        }
+    }
+
+    /// A cold LP solve of `model` (root / pure-LP path) under the remaining global budget.
+    fn solve_lp(&self, model: &Lp) -> LpSolution {
+        let mut o = self.lp_opts.clone();
+        // Clamp at 0 — see the node loop: a negative budget must reach einheit-lp as "no time",
+        // never as a negative `Duration`.
+        o.time_limit = self.remaining().map(|r| r.max(0.0)).or(o.time_limit);
+        lp_solve(model, &o)
+    }
+
+    /// The root LP, by the method [`Options::root_lp`] names. The interior-point route crosses
+    /// over to an optimal basis, so the cut loop and the tree warm-start from it exactly as they do
+    /// from the dual simplex's.
+    /// Whether the lead's root LP stops for racing probing's restart
+    /// ([`Options::root_lp_yields`]).
+    fn yields_to_probe(&self) -> bool {
+        self.opts.root_lp_yields && self.lead() && self.shared.probe_racing()
+    }
+
+    fn solve_root_lp(&self, model: &Lp) -> LpSolution {
+        match self.opts.root_lp {
+            RootLp::Dual if self.yields_to_probe() => {
+                let mut o = self.lp_opts.clone();
+                o.time_limit = self.remaining().map(|r| r.max(0.0)).or(o.time_limit);
+                o.callbacks
+                    .add_controller(Arc::new(ProbeRestarts(self.shared.probe_restarts())));
+                lp_solve(model, &o)
+            }
+            RootLp::Dual => self.solve_lp(model),
+            RootLp::Ipm => {
+                let mut o = self.lp_opts.clone();
+                o.time_limit = self.remaining().map(|r| r.max(0.0)).or(o.time_limit);
+                einheit_lp::ipm::solve(model, &o, &einheit_lp::ipm::IpmOptions::default())
+            }
+        }
+    }
+}
+
+/// The controller that stops the lead's root LP once racing probing has a result that will
+/// restart the search ([`Options::root_lp_yields`]).
+struct ProbeRestarts(Arc<std::sync::atomic::AtomicBool>);
+
+impl ProbeRestarts {
+    /// The name a root LP it stopped reports in `stopped_by`.
+    const NAME: &'static str = "probe-restart";
+}
+
+impl einheit_lp::Controller for ProbeRestarts {
+    fn name(&self) -> &str {
+        Self::NAME
+    }
+
+    fn poll(&self, _progress: &einheit_lp::Progress) -> einheit_lp::Control {
+        if self.0.load(Ordering::Acquire) {
+            einheit_lp::Control::Stop
+        } else {
+            einheit_lp::Control::Continue
+        }
+    }
+}
+
+impl Solution {
+    /// Hand the final snapshot to the callbacks, wait for them, and name the controller on a
+    /// stopped search.
+    fn reported(mut self, pump: Option<EventPump>, frontier: usize) -> Self {
+        if let Some(pump) = pump {
+            let finite = |v: f64| v.is_finite().then_some(v);
+            let stopped_by = pump.finish(SearchEvent {
+                nodes: self.nodes,
+                frontier,
+                incumbent: finite(self.objective),
+                dual_bound: finite(self.dual_bound),
+                gap: finite(self.gap),
+                lp_iters: self.lp_iters,
+                elapsed: self.wall_secs,
+            });
+            if self.status == Status::Stopped {
+                self.stopped_by = stopped_by;
+            }
+        }
+        self
+    }
+}
+
+impl Stop {
+    /// Classify an inconclusive node LP (`LpStatus::IterationLimit`): the wall budget expiring is a
+    /// timeout; a genuine iteration-cap exit is `Unknown` (no trustworthy bound — stop honestly).
+    fn from_inconclusive(remaining: Option<f64>) -> Stop {
+        match remaining {
+            Some(r) if r <= 0.0 => Stop::Time,
+            _ => Stop::Unknown,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use einheit_lp::VarType;
+    use einheit_model::LpBuilder;
+
+    /// Minimize `−x` over a flow `x ∈ [0, 10]` and its indicator `y` binary, `x − 35y ≤ 0` — and
+    /// the node LP point the seam is driven with: `x = 1.02e-6`, `y = 2.9e-8`. The row holds as
+    /// the LP left it, `y` is integral within `int_tol`, and with `y` snapped to 0 the row fails by
+    /// `1.02e-6`, past the check's `1e-6`: an integral-looking point the incumbent check rejects.
+    fn linked_with_an_unverifiable_point() -> (Lp, LpSolution) {
+        let mut b = LpBuilder::new();
+        let x = b.add_var("x", -1.0, 0.0, 10.0);
+        let y = b.add_var("y", 0.0, 0.0, 1.0);
+        b.add_constraint("link", &[(x, 1.0), (y, -35.0)], f64::NEG_INFINITY, 0.0);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Continuous, VarType::Binary];
+        // A real solve for a complete basis statement; its point is replaced.
+        let mut sol = lp_solve(&lp, &Options::default().lp);
+        sol.x = vec![1.02e-6, 2.9e-8];
+        sol.objective = -1.02e-6;
+        assert!(incumbent::verify(&lp, &sol.x, 1e-6, 1e-6).is_none());
+        (lp, sol)
+    }
+
+    /// max 3x + 2y  s.t.  3x + 4y ≤ 6,  x, y binary — optimum 3 at (1, 0).
+    fn binary_knapsack() -> Lp {
+        let mut b = LpBuilder::new();
+        b.sense(Sense::Maximize);
+        let x = b.add_var("x", 3.0, 0.0, 1.0);
+        let y = b.add_var("y", 2.0, 0.0, 1.0);
+        b.add_constraint("cap", &[(x, 3.0), (y, 4.0)], f64::NEG_INFINITY, 6.0);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 2];
+        lp
+    }
+
+    /// A racing probe restarts the search on its fixings at the share, or on conflicts the root's
+    /// clique table missed whatever it fixes.
+    #[test]
+    fn a_probe_restarts_on_its_fixings_or_on_conflicts_the_table_missed() {
+        assert!(restarts_on_probe(20, 100, 0.2, false));
+        assert!(!restarts_on_probe(19, 100, 0.2, false));
+        assert!(restarts_on_probe(19, 100, 0.2, true));
+        assert!(restarts_on_probe(0, 100, 0.2, true));
+    }
+
+    /// A probe's conflict the root's clique table already holds restarts nothing; one it lacks
+    /// does. In the knapsack `3x + 4y ≤ 6`, x = 1 and y = 1 conflict through the row itself, so
+    /// the table holds the pair; x = 0 with y = 0 is no conflict of the table.
+    #[test]
+    fn only_a_conflict_the_table_lacks_counts_as_missed() {
+        let lp = binary_knapsack();
+        let table = CliqueTable::with_conflicts(&lp, true, &[]);
+        let (x1, y1, x0, y0) = (0, 2, 1, 3);
+        assert!(!lacks_a_conflict(&table, &[]));
+        assert!(!lacks_a_conflict(&table, &[(x1, y1)]));
+        assert!(!lacks_a_conflict(&table, &[(y1, x1)]));
+        assert!(lacks_a_conflict(&table, &[(x1, y1), (x0, y0)]));
+    }
+
+    /// Probing's conflicts map through a presolve: a literal keeps its polarity on its column's
+    /// image, and a pair over a column presolve removed, or merged a twin into, is dropped.
+    #[test]
+    fn conflicts_carry_through_a_presolve_on_the_columns_that_survive_unchanged() {
+        let map = [Some(1), None, Some(0)];
+        let got = carry_conflicts(&[(0, 4), (1, 5), (2, 4), (5, 0)], &map);
+        assert_eq!(got, vec![(2, 0), (3, 1), (1, 2)]);
+    }
+
+    /// The conflicts a search starts with (a restarted search's, carried from the search it
+    /// restarts) reach its clique table.
+    #[test]
+    fn carried_conflicts_reach_the_clique_table() {
+        let lp = binary_knapsack();
+        let opts = Options {
+            racers: 1,
+            clique_cuts: true,
+            // No probing: the table's conflicts are the carried ones alone.
+            probing_race: false,
+            ..Options::default()
+        };
+        for (carried, want) in [(Vec::new(), 0), (vec![(0u32, 2u32)], 1)] {
+            let sol = race_restarting(
+                &lp,
+                &lp,
+                None,
+                None,
+                carried,
+                false,
+                &opts,
+                MostFractional,
+                &mut Silent,
+                MemoryWatch::none(),
+                Instant::now(),
+                None,
+                0,
+            );
+            assert_eq!(sol.status, Status::Optimal);
+            assert_eq!(sol.clique_table.conflicts, want);
+        }
+    }
+
+    /// The clique table's conflicts: those probing found before the search when it found any,
+    /// else those the probe racing the root published, from the moment it publishes.
+    #[test]
+    fn the_table_takes_the_racing_probes_conflicts_once_published() {
+        let lp = binary_knapsack();
+        let opts = Options::default();
+        let raced = |conflicts| RacedProbe {
+            bounds: Ok(Vec::new()),
+            report: ProbeReport::OFF,
+            conflicts,
+        };
+        let shared = Shared::new(&lp, None, &opts, 1.0, 2, MemoryWatch::none());
+        assert!(shared.conflicts().is_empty());
+        shared.publish_probe(raced(vec![(0, 2)]));
+        assert_eq!(shared.conflicts(), &[(0, 2)]);
+        let first =
+            Shared::new(&lp, None, &opts, 1.0, 2, MemoryWatch::none()).with_conflicts(vec![(1, 3)]);
+        first.publish_probe(raced(vec![(0, 2)]));
+        assert_eq!(first.conflicts(), &[(1, 3)]);
+    }
+
+    /// The root's posted child LPs: each task handed out once, to a waiting racer or the poster;
+    /// an outcome read back once recorded; a closed or replaced batch hands out and reads nothing.
+    #[test]
+    fn the_board_hands_each_task_out_once() {
+        use crate::brancher::{ProbeHelpers, ProbeOutcome, ProbeTask};
+        let lp = binary_knapsack();
+        let opts = Options::default();
+        let shared = Shared::new(&lp, None, &opts, 1.0, 3, MemoryWatch::none());
+        let tasks = [
+            ProbeTask {
+                col: 0,
+                lo: 0.0,
+                hi: 0.0,
+            },
+            ProbeTask {
+                col: 0,
+                lo: 1.0,
+                hi: 1.0,
+            },
+            ProbeTask {
+                col: 1,
+                lo: 0.0,
+                hi: 0.0,
+            },
+        ];
+        let ticket = shared.post(&tasks, &LpOptions::default());
+        // A racer waiting for work gets the first task.
+        match shared.wait_for_work(1) {
+            Some(Work::Probe(c)) => assert_eq!((c.ticket, c.index, c.task), (ticket, 0, tasks[0])),
+            _ => panic!("a waiting racer gets the posted task"),
+        }
+        assert_eq!(shared.claim(ticket), Some((1, tasks[1])));
+        // Claimed and not done, or not claimed: no outcome yet.
+        assert_eq!(shared.outcome(ticket, 0), None);
+        assert_eq!(shared.outcome(ticket, 2), None);
+        shared.finish(ticket, 0, ProbeOutcome::empty());
+        assert_eq!(shared.outcome(ticket, 0), Some(ProbeOutcome::empty()));
+        shared.close(ticket);
+        assert_eq!(shared.claim(ticket), None);
+        assert!(shared.claim_posted().is_none());
+        // A new batch replaces the old one, whose ticket then reads nothing.
+        let next = shared.post(&tasks[..1], &LpOptions::default());
+        assert!(next > ticket);
+        assert_eq!(shared.outcome(ticket, 0), None);
+        assert_eq!(shared.claim(next), Some((0, tasks[0])));
+    }
+
+    #[test]
+    fn a_racer_probing_beside_the_search_does_not_hold_up_its_proof() {
+        // Two racers: racer 1 probes beside the search, racer 0 has nothing left to search and
+        // waits for work. No open node is left anywhere, so racer 0 closes the proof at once
+        // instead of waiting for racer 1's probing to end.
+        let lp = binary_knapsack();
+        let opts = Options {
+            racers: 2,
+            ..Options::default()
+        };
+        let shared = Shared::new(&lp, None, &opts, 1.0, 2, MemoryWatch::none());
+        shared.begin_side_work(1);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::scope(|s| {
+            let shared = &shared;
+            s.spawn(move || {
+                let got = shared.wait_for_work(0);
+                let _ = tx.send(got.is_none());
+            });
+            let returned = rx.recv_timeout(Duration::from_secs(5));
+            if returned.is_err() {
+                shared.halt(Halt::Stopped); // release the waiter so the test ends
+            }
+            assert_eq!(
+                returned,
+                Ok(true),
+                "the waiting racer returned without a node"
+            );
+        });
+        assert_eq!(shared.halt_reason(), Some(Halt::Proven));
+    }
+
+    /// A point of the heuristics queue, as a racer promotes it.
+    fn job(root: bool) -> HeurJob {
+        HeurJob {
+            basis: Vec::new(),
+            x: vec![0.5, 0.5],
+            root,
+        }
+    }
+
+    /// A node donated to the pool, as a busy racer hands it over.
+    fn donated() -> Donated {
+        Donated {
+            trail: Vec::new(),
+            step: BranchStep {
+                up: true,
+                frac_dist: 0.5,
+            },
+            bound_key: 0.0,
+            depth: 1,
+            basis: None,
+        }
+    }
+
+    /// On the racers' idle time ([`HeurTime::Idle`]), a waiting racer leaves a promoted point
+    /// alone while another racer holds a node it can spare, and takes the node that comes. Once no
+    /// racer can spare one, it takes the point, and while it runs it the proof closes without it.
+    /// Points run one at a time: the next waits until the racer running one ends it.
+    #[test]
+    fn a_waiting_racer_runs_a_queued_point_only_when_no_node_is_coming() {
+        let lp = binary_knapsack();
+        let opts = Options::default();
+        let shared = Shared::new(&lp, None, &opts, 1.0, 2, MemoryWatch::none())
+            .with_heur_queue(true, HeurTime::Idle);
+        // Racer 1 holds two open nodes: one it works on next, one it can spare.
+        shared.publish_open(1, 0.0, 2);
+        assert!(shared.try_post(|| job(false)));
+        std::thread::scope(|s| {
+            let shared = &shared;
+            let waiter = s.spawn(move || shared.wait_for_work(0));
+            std::thread::sleep(Duration::from_millis(50));
+            shared.donate(donated());
+            match waiter.join().unwrap() {
+                Some(Work::Node(_)) => {}
+                _ => panic!("the waiting racer takes the node that was coming"),
+            }
+        });
+        // Racer 1 is down to the node it works on: nothing is coming, so the point is taken.
+        shared.publish_open(1, 0.0, 1);
+        match shared.wait_for_work(0) {
+            Some(Work::Heur(j)) => assert!(!j.root),
+            _ => panic!("a racer no node is coming for takes the queued point"),
+        }
+        // Three racers: while racer 0 runs a point, the next one waits for it to end.
+        let second = Shared::new(&lp, None, &opts, 1.0, 3, MemoryWatch::none())
+            .with_heur_queue(true, HeurTime::Idle);
+        assert!(second.try_post(|| job(false)));
+        assert!(matches!(second.wait_for_work(0), Some(Work::Heur(_))));
+        assert!(second.try_post(|| job(false)));
+        second.publish_open(2, 0.0, 1);
+        let (early, got) = std::thread::scope(|s| {
+            let second = &second;
+            let waiter = s.spawn(move || second.wait_for_work(1));
+            std::thread::sleep(Duration::from_millis(50));
+            let early = waiter.is_finished();
+            // End the first point either way, so the waiter is released.
+            second.end_job();
+            (early, waiter.join().unwrap())
+        });
+        assert!(!early, "a second point waits for the first to end");
+        assert!(
+            matches!(got, Some(Work::Heur(_))),
+            "the next point runs once the first ended"
+        );
+        second.end_job();
+        // Racer 0 runs the point and holds no node; racer 1, out of nodes, closes the proof.
+        assert!(shared.wait_for_work(1).is_none());
+        assert_eq!(shared.halt_reason(), Some(Halt::Proven));
+        shared.end_job();
+    }
+
+    /// The root's point goes to the first racer that waits, however many nodes the others could
+    /// spare; with a worker of its own ([`HeurTime::Thread`]) no racer takes a point.
+    #[test]
+    fn the_roots_point_goes_to_the_first_racer_that_waits() {
+        let lp = binary_knapsack();
+        let opts = Options::default();
+        let idle = Shared::new(&lp, None, &opts, 1.0, 2, MemoryWatch::none())
+            .with_heur_queue(true, HeurTime::Idle);
+        idle.publish_open(1, 0.0, 5);
+        idle.post_root(job(true));
+        match idle.wait_for_work(0) {
+            Some(Work::Heur(j)) => assert!(j.root),
+            _ => panic!("a waiting racer takes the root's point"),
+        }
+        idle.end_job();
+
+        let thread = Shared::new(&lp, None, &opts, 1.0, 2, MemoryWatch::none())
+            .with_heur_queue(true, HeurTime::Thread);
+        thread.post_root(job(true));
+        thread.donate(donated());
+        assert!(matches!(thread.wait_for_work(0), Some(Work::Node(_))));
+        assert!(thread.wait_job().is_some_and(|j| j.root));
+    }
+
+    /// A search run inside another ([`solve_within`]) stops once that search halts.
+    #[test]
+    fn a_search_run_inside_another_stops_when_it_halts() {
+        let lp = binary_knapsack();
+        let opts = Options {
+            racers: 1,
+            presolve: false,
+            root_cuts: false,
+            ..Options::default()
+        };
+        let outer = Shared::new(&lp, None, &opts, 1.0, 1, MemoryWatch::none());
+        let inner = Shared::new(&lp, None, &opts, 1.0, 1, MemoryWatch::none())
+            .within(Some(outer.halt_code()));
+        assert!(!inner.stop_requested());
+        outer.halt(Halt::Proven);
+        assert!(inner.stop_requested());
+        // The search itself stops between its stages: after presolve, or before its root LP.
+        for presolve in [true, false] {
+            let opts = Options {
+                presolve,
+                ..opts.clone()
+            };
+            let sol = solve_within(&lp, &opts, Pseudocost::default(), outer.halt_code());
+            assert_eq!(sol.status, Status::Stopped, "presolve {presolve}");
+            assert_eq!(sol.nodes, 0, "presolve {presolve}: no LP solved");
+        }
+    }
+
+    #[test]
+    fn an_empty_restarted_model_is_infeasible_without_an_incumbent_and_optimal_with_one() {
+        // Probing can restart the search before any incumbent exists. When presolve then proves
+        // the restarted model empty, the model holds no integer point: the answer is
+        // `Infeasible`, never an `Optimal` with no point behind it.
+        let lp = binary_knapsack();
+        let mut none = finish(
+            Shared::new(&lp, None, &Options::default(), -1.0, 1, MemoryWatch::none()),
+            Outcome::at_root(Status::Unknown, f64::NAN),
+        );
+        assert!(none.objective.is_nan());
+        restarted_model_is_empty(&mut none, lp.sense);
+        assert_eq!(none.status, Status::Infeasible);
+        // With an incumbent, that incumbent is the optimum.
+        let mut some = none.clone();
+        some.objective = 3.0;
+        some.x = vec![1.0, 0.0];
+        restarted_model_is_empty(&mut some, lp.sense);
+        assert_eq!(some.status, Status::Optimal);
+        assert!((some.dual_bound - 3.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_restarted_search_reports_the_first_symmetry_pass() {
+        // A restart searches a model that already carries the first pass's Schreier–Sims cuts,
+        // so the restarted search's own pass finds the model asymmetric. The result reports the
+        // pass that found the generators and added the cuts.
+        let lp = binary_knapsack();
+        let solution = || {
+            finish(
+                Shared::new(&lp, None, &Options::default(), -1.0, 1, MemoryWatch::none()),
+                Outcome::at_root(Status::Unknown, f64::NAN),
+            )
+        };
+        let mut first = solution();
+        first.symmetry = SymmetryReport {
+            stop: symmetry::SymmetryStop::Done,
+            generators: 6,
+            moved_columns: 24,
+            leaders: 3,
+            cuts: 9,
+            fixed: 7,
+            secs: 1e-4,
+        };
+        let mut later = solution();
+        later.symmetry = SymmetryReport {
+            stop: symmetry::SymmetryStop::Asymmetric,
+            ..SymmetryReport::OFF
+        };
+        carry_first_race(&mut later, &first);
+        assert_eq!(later.symmetry, first.symmetry);
+    }
+
+    #[test]
+    fn a_restarted_search_whose_model_holds_no_point_answers_with_its_incumbent() {
+        // A restart searches the model the root fixing left, from the incumbent so far. When
+        // that model holds no point at all (here its capacity row asks for more than every item
+        // weighs), no point beats the incumbent: the answer is the incumbent, proved optimal.
+        let orig = binary_knapsack();
+        let mut empty = orig.clone();
+        empty.row_lower[0] = 8.0;
+        let seed = Incumbent {
+            x: vec![1.0, 0.0],
+            objective: 3.0,
+        };
+        let opts = Options {
+            racers: 1,
+            ..Options::default()
+        };
+        let sol = race_restarting(
+            &empty,
+            &orig,
+            None,
+            Some(seed),
+            Vec::new(),
+            false,
+            &opts,
+            MostFractional,
+            &mut Silent,
+            MemoryWatch::none(),
+            Instant::now(),
+            None,
+            0,
+        );
+        assert_eq!(sol.status, Status::Optimal);
+        assert!((sol.objective - 3.0).abs() < 1e-9);
+        assert_eq!(sol.x, vec![1.0, 0.0]);
+    }
+
+    #[test]
+    fn a_candidate_the_original_rejects_once_postsolved_is_counted_and_never_installed() {
+        // The racers search the model itself, but through a postsolve that moves x past its
+        // upper bound: every candidate verifies on the searched model and fails on the original.
+        let lp = binary_knapsack();
+        let corrupt = |x: &[f64]| {
+            let mut out = x.to_vec();
+            out[0] += 1.0;
+            out
+        };
+        let opts = Options {
+            racers: 1, // one racer: the rejected leaves and the node count are then exact
+            ..Options::default()
+        };
+        let (sol, _) = race_on(
+            &lp,
+            &lp,
+            Some(&corrupt),
+            None,
+            Vec::new(),
+            false,
+            false,
+            &opts,
+            MostFractional,
+            &mut Silent,
+            MemoryWatch::none(),
+            Instant::now(),
+            None,
+        );
+        assert!(sol.postsolve_rejects > 0, "a candidate was rejected");
+        assert!(sol.x.is_empty(), "no rejected point was installed");
+        assert!(sol.objective.is_nan());
+        assert_ne!(
+            sol.status,
+            Status::Optimal,
+            "a leaf whose point was rejected leaves its node unresolved"
+        );
+        assert!(sol.unresolved_nodes > 0);
+        // The same search through the identity postsolve installs the optimum.
+        let identity = |x: &[f64]| x.to_vec();
+        let (sol, _) = race_on(
+            &lp,
+            &lp,
+            Some(&identity),
+            None,
+            Vec::new(),
+            false,
+            false,
+            &opts,
+            MostFractional,
+            &mut Silent,
+            MemoryWatch::none(),
+            Instant::now(),
+            None,
+        );
+        assert_eq!(sol.status, Status::Optimal);
+        assert_eq!(sol.postsolve_rejects, 0);
+        assert!((sol.objective - 3.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_presolved_search_a_reject_leaves_unproven_searches_the_model_as_given() {
+        // The postsolve moves x past its upper bound, so the original model rejects every
+        // candidate and the presolved search proves nothing; the search of the model as given
+        // then proves the optimum, 3.
+        let lp = binary_knapsack();
+        let corrupt = |x: &[f64]| {
+            let mut out = x.to_vec();
+            out[0] += 1.0;
+            out
+        };
+        let opts = Options {
+            racers: 1,
+            ..Options::default()
+        };
+        let (sol, as_given) = race_presolved(
+            &lp,
+            &lp,
+            &corrupt,
+            &opts,
+            &mut MostFractional,
+            &mut Silent,
+            MemoryWatch::none(),
+            Instant::now(),
+            None,
+        );
+        assert!(as_given);
+        assert!(sol.postsolve_rejects > 0);
+        assert_eq!(sol.status, Status::Optimal);
+        assert!((sol.objective - 3.0).abs() < 1e-9);
+        // Through the identity postsolve nothing is rejected and the presolved search stands.
+        let identity = |x: &[f64]| x.to_vec();
+        let (sol, as_given) = race_presolved(
+            &lp,
+            &lp,
+            &identity,
+            &opts,
+            &mut MostFractional,
+            &mut Silent,
+            MemoryWatch::none(),
+            Instant::now(),
+            None,
+        );
+        assert!(!as_given);
+        assert_eq!(sol.status, Status::Optimal);
+    }
+
+    #[test]
+    fn a_node_whose_integral_looking_point_fails_verification_is_split_not_closed() {
+        let (lp, sol) = linked_with_an_unverifiable_point();
+        let opts = Options {
+            racers: 1,
+            ..Options::default()
+        };
+        let shared = Shared::new(&lp, None, &opts, 1.0, 1, MemoryWatch::none());
+        let mut quiet = Silent;
+        let mut racer = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut quiet);
+        assert!(racer.process_solved(None, 0, &[], &sol, &[]).is_none());
+        assert_eq!(racer.stats.failed_verifications, 1);
+        // Both halves of y's domain are stored: y = 0 (where the point is) and y = 1.
+        let stored = usize::from(racer.plunge.is_some()) + racer.tree.open_len();
+        assert_eq!(stored, 2, "the node was closed with its subtree");
+    }
+
+    #[test]
+    fn a_fixed_node_whose_point_fails_verification_is_re_solved_cold() {
+        let (lp, sol) = linked_with_an_unverifiable_point();
+        let opts = Options {
+            racers: 1,
+            ..Options::default()
+        };
+        let shared = Shared::new(&lp, None, &opts, 1.0, 1, MemoryWatch::none());
+        let mut quiet = Silent;
+        let mut racer = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut quiet);
+        // y fixed at 0 in the node's box: nothing is left to split. The cold re-solve finds
+        // x = 0, which verifies and is the subtree's optimum.
+        assert!(
+            racer
+                .process_solved(None, 0, &[(1, 0.0, 0.0)], &sol, &[])
+                .is_none()
+        );
+        assert_eq!(racer.stats.failed_verifications, 1);
+        assert_eq!(racer.stats.node_retries, 1);
+        assert_eq!(racer.stats.unresolved_nodes, 0);
+        assert_eq!(shared.incumbent_objective(), Some(0.0));
+        assert_eq!(
+            usize::from(racer.plunge.is_some()) + racer.tree.open_len(),
+            0
+        );
+    }
+
+    #[test]
+    fn a_node_the_check_never_accepts_keeps_the_search_from_claiming_optimal() {
+        // Maximize x + y over x, y ∈ {0, 1} with 0.1x + 0.2y ≤ 0.3. In f64 the activity at
+        // (1, 1) is 0.30000000000000004: the LP accepts it within its tolerance, and the check,
+        // made exact here (`feas_tol = 0`), never does — not at the node, not after the cold
+        // re-solve. That node stays unresolved: the search finds 1 and may not call it optimal,
+        // and its bound, 2, stays in the dual bound.
+        let mut b = LpBuilder::new();
+        b.sense(Sense::Maximize);
+        let x = b.add_var("x", 1.0, 0.0, 1.0);
+        let y = b.add_var("y", 1.0, 0.0, 1.0);
+        b.add_constraint("r", &[(x, 0.1), (y, 0.2)], f64::NEG_INFINITY, 0.3);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 2];
+        // An exact check: the premise needs it (the default tolerance accepts the point). Presolve
+        // off: the premise is the check on the searched model, which presolve would move to the
+        // postsolve's check on the original.
+        let opts = Options {
+            racers: 1,
+            feas_tol: 0.0,
+            presolve: false,
+            ..Options::default()
+        };
+        let got = search_with(&lp, &opts, MostFractional);
+        assert_eq!(got.status, Status::Unknown);
+        assert_eq!(got.unresolved_nodes, 1);
+        assert_eq!(got.objective, 1.0);
+        assert_eq!(got.dual_bound, 2.0);
+    }
+
+    /// A gap stop that finds, at the merge, every open bound at or above the incumbent reports
+    /// `optimal`: the proof is complete. With a bound below the incumbent it stays `gaplimit`.
+    #[test]
+    fn a_gap_stop_whose_bound_meets_the_incumbent_is_optimal() {
+        let mut b = LpBuilder::new();
+        let x = b.add_var("x", 1.0, 0.0, 1.0);
+        b.add_constraint("r", &[(x, 1.0)], f64::NEG_INFINITY, 1.0);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary];
+        let opts = Options {
+            racers: 1,
+            ..Options::default()
+        };
+        for (open, want) in [
+            (f64::INFINITY, Status::Optimal),
+            (0.0, Status::Optimal),
+            (-0.5, Status::GapLimit),
+        ] {
+            let shared = Shared::new(&lp, None, &opts, 1.0, 1, MemoryWatch::none());
+            let mut quiet = Silent;
+            let mut racer = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut quiet);
+            let inc = Incumbent {
+                x: vec![0.0],
+                objective: 0.0,
+            };
+            assert!(shared.offer(inc, true));
+            // The racer holds one node open at bound `open` when the gap stop ends it.
+            racer.in_flight = open;
+            let o = merge(&shared, vec![racer.end_race(Stop::Gap)]);
+            assert_eq!(o.status, want, "open bound {open}");
+        }
+    }
+
+    /// A 40-item, 4-constraint 0/1 multi-knapsack with pseudo-random weights: enough tree that a
+    /// 300-node search stops with closed and open nodes both.
+    fn multi_knapsack() -> Lp {
+        let mut b = LpBuilder::new();
+        b.sense(Sense::Maximize);
+        let mut seed: u64 = 0x2622;
+        let mut next = |lo: u64, span: u64| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (lo + (seed >> 33) % span) as f64
+        };
+        let n = 40;
+        let vars: Vec<_> = (0..n)
+            .map(|j| b.add_var(format!("x{j}"), next(10, 90), 0.0, 1.0))
+            .collect();
+        for i in 0..4 {
+            let row: Vec<_> = vars.iter().map(|&v| (v, next(5, 60))).collect();
+            let cap = 0.4 * row.iter().map(|&(_, w)| w).sum::<f64>();
+            b.add_constraint(format!("c{i}"), &row, f64::NEG_INFINITY, cap);
+        }
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; n];
+        lp
+    }
+
+    /// The cut loop's budget: `effort_lps` root-LP times, `effort_floor_secs` at least, never more
+    /// than `time_share` of the time limit nor what is left of it. The stops are set here, ten
+    /// root-LP times, a tenth of a second and a fifth of the limit, so the formula is read with
+    /// every bound active (the defaults lift most of them).
+    #[test]
+    fn the_root_cut_budget_follows_the_root_lp() {
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-12;
+        let s = RootCutStops {
+            effort_lps: 10.0,
+            effort_floor_secs: 0.1,
+            time_share: 0.2,
+            ..RootCutStops::default()
+        };
+        assert!(close(root_cut_budget(&s, 0.5, None, None), 5.0));
+        assert!(close(root_cut_budget(&s, 1e-6, None, None), 0.1)); // the floor
+        assert!(close(root_cut_budget(&s, 0.5, Some(10.0), Some(9.0)), 2.0)); // a fifth of the limit
+        assert!(close(root_cut_budget(&s, 0.5, Some(100.0), Some(1.5)), 1.5)); // what is left
+        assert!(close(
+            root_cut_budget(&s, 0.5, Some(100.0), Some(-1.0)),
+            0.0
+        ));
+    }
+
+    #[test]
+    fn only_open_nodes_hold_a_basis_and_siblings_share_one() {
+        let lp = multi_knapsack();
+        // One racer and a node limit: the search stops mid-tree, deterministically.
+        let opts = Options {
+            racers: 1,
+            node_limit: Some(300),
+            // Reduced-cost fixing off: it proves this tree inside the node limit, and the test
+            // needs nodes left open there.
+            reduced_cost_fixing: false,
+            ..Options::default()
+        };
+        let shared = Shared::new(&lp, None, &opts, -1.0, 1, MemoryWatch::none());
+        let mut quiet = Silent;
+        let out = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut quiet).run();
+        let (held, distinct) = out.bases_held;
+        assert!(out.frontier > 0, "the node limit left open nodes");
+        // A solved or pruned node gave its basis up: only the open nodes, and a stored plunge
+        // target, still hold one.
+        assert!(
+            held <= out.frontier + 1,
+            "{held} nodes hold a basis with {} open",
+            out.frontier
+        );
+        // The two children of one branching share their parent's basis.
+        assert!(
+            distinct < held,
+            "{distinct} distinct bases for {held} holders"
+        );
+        // A closed node no open node descends from was freed.
+        assert_eq!(out.unreachable_live, 0, "closed nodes left in the arena");
+    }
+
+    #[test]
+    fn a_nodes_propagated_tightenings_are_recorded_above_its_children() {
+        let lp = multi_knapsack();
+        // One racer and a node limit: the search stops mid-tree, deterministically.
+        let opts = Options {
+            racers: 1,
+            node_limit: Some(300),
+            propagation: true,
+            ..Options::default()
+        };
+        let shared = Shared::new(&lp, None, &opts, -1.0, 1, MemoryWatch::none());
+        let mut quiet = Silent;
+        let out = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut quiet).run();
+        assert!(out.stats.prop_tightenings > 0, "no node tightened anything");
+        assert!(
+            out.chained_children > 0,
+            "no child was stored below its parent's tightenings"
+        );
+        // The chains are freed with the subtrees they serve.
+        assert_eq!(out.unreachable_live, 0, "closed nodes left in the arena");
+    }
+
+    /// A node's reduced-cost bounds join its bound changes: `min 3x + 2y + z` over
+    /// `x + y + z ≥ 1`, binaries, has the LP optimum `z = 1` with reduced costs `(2, 1, 0)`. With
+    /// the incumbent `y = 1` at 2 the cutoff is 1 (integral objective), so neither `x` nor `y` can
+    /// leave 0 in anything better, and both bounds must reach the node's trail — the changes its
+    /// children inherit.
+    #[test]
+    fn a_nodes_reduced_cost_bounds_join_its_bound_changes() {
+        let mut b = LpBuilder::new();
+        let v: Vec<_> = [3.0, 2.0, 1.0]
+            .iter()
+            .enumerate()
+            .map(|(k, &c)| b.add_var(format!("v{k}"), c, 0.0, 1.0))
+            .collect();
+        b.add_constraint(
+            "cover",
+            &[(v[0], 1.0), (v[1], 1.0), (v[2], 1.0)],
+            1.0,
+            f64::INFINITY,
+        );
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 3];
+        let opts = Options {
+            racers: 1,
+            reduced_cost_fixing: true,
+            ..Options::default()
+        };
+        let shared = Shared::new(&lp, None, &opts, 1.0, 1, MemoryWatch::none());
+        let mut quiet = Silent;
+        let mut racer = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut quiet);
+        assert!(shared.offer(
+            Incumbent {
+                x: vec![0.0, 1.0, 0.0],
+                objective: 2.0,
+            },
+            true,
+        ));
+        assert!(racer.sync_cutoff());
+        let sol = lp_solve(&lp, &opts.lp);
+        assert_eq!(sol.status, LpStatus::Optimal);
+        let rows = shared.row_view(&lp);
+        let mut prop = Propagator::new(&lp, rows);
+        prop.load(&[]);
+        racer.prop = Some(prop);
+        let mut trail = Vec::new();
+        assert!(racer.fix_node(&mut trail, 0, &sol).is_ok());
+        assert!(
+            trail.contains(&(0, 0.0, 0.0)),
+            "x's bound is not in {trail:?}"
+        );
+        assert!(
+            trail.contains(&(1, 0.0, 0.0)),
+            "y's bound is not in {trail:?}"
+        );
+        assert_eq!(racer.stats.rcf_tightenings, 2);
+    }
+
+    const GIB: u64 = 1 << 30;
+
+    /// A 1 GiB resident budget read every `every` nodes, whose gauge reports `used(k)` bytes on
+    /// its `k`-th reading (from 0, counted across racers).
+    fn watch(every: u64, used: impl Fn(u64) -> u64 + Send + Sync + 'static) -> MemoryWatch {
+        use crate::memory::{MemoryLimit, MemoryUsage};
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let readings = AtomicU64::new(0);
+        MemoryWatch {
+            limit: MemoryLimit {
+                virtual_bytes: None,
+                resident_bytes: Some(GIB),
+            },
+            gauge: Arc::new(move || {
+                Some(MemoryUsage {
+                    virtual_bytes: 0,
+                    resident_bytes: used(readings.fetch_add(1, Ordering::Relaxed)),
+                })
+            }),
+            every,
+        }
+    }
+
+    #[test]
+    fn tight_memory_stops_new_children_carrying_a_basis_and_the_search_goes_on() {
+        let lp = multi_knapsack();
+        // One racer and a node limit: both runs stop at the same point of a deterministic search.
+        let capped = Options {
+            racers: 1,
+            node_limit: Some(300),
+            // Reduced-cost fixing off: it proves this tree inside the node limit, and the test
+            // needs nodes left open there.
+            reduced_cost_fixing: false,
+            ..Options::default()
+        };
+        let bases = |memory| {
+            let shared = Shared::new(&lp, None, &capped, -1.0, 1, memory);
+            let mut quiet = Silent;
+            Racer::new(&lp, &capped, &shared, 0, MostFractional, &mut quiet)
+                .run()
+                .bases_held
+        };
+        let (_, roomy) = bases(MemoryWatch::none());
+        assert!(
+            roomy > 1,
+            "without pressure the open nodes hold {roomy} bases"
+        );
+        // 90 % of the budget from the first reading, the node loop's first pass after the root.
+        let (held, distinct) = bases(watch(1, |_| GIB / 10 * 9));
+        // Only the root's basis, stored with its children before that reading, can be left.
+        assert!(
+            held <= 1 && distinct <= 1,
+            "{held} nodes hold {distinct} bases under pressure"
+        );
+
+        // To the end: the same optimum, proven.
+        let opts = Options {
+            racers: 1,
+            ..Options::default()
+        };
+        let free = race(
+            &lp,
+            &opts,
+            MostFractional,
+            &mut Silent,
+            MemoryWatch::none(),
+            Instant::now(),
+            None,
+        );
+        let tight = race(
+            &lp,
+            &opts,
+            MostFractional,
+            &mut Silent,
+            watch(1, |_| GIB / 10 * 9),
+            Instant::now(),
+            None,
+        );
+        assert_eq!(free.status, Status::Optimal);
+        assert_eq!(tight.status, Status::Optimal);
+        assert!(
+            (free.objective - tight.objective).abs() < 1e-6,
+            "{} under pressure, {} without",
+            tight.objective,
+            free.objective
+        );
+        assert_eq!(tight.memory_limit, Some(GIB));
+    }
+
+    /// The solve clock counts from the instant the solve started, before the MIP-mode presolve,
+    /// so `wall_secs` and the time limit cover the presolve as the field's clocks cover theirs.
+    /// The test starts the solve 400 ms in the past: a clock that starts only when the search's
+    /// shared state is built reports a few milliseconds instead.
+    #[test]
+    fn the_solve_clock_counts_from_the_start_of_the_solve_presolve_included() {
+        let lp = binary_knapsack();
+        for presolve in [false, true] {
+            let opts = Options {
+                presolve,
+                racers: 1,
+                ..Options::default()
+            };
+            let start = Instant::now() - Duration::from_millis(400);
+            let sol = race(
+                &lp,
+                &opts,
+                MostFractional,
+                &mut Silent,
+                MemoryWatch::none(),
+                start,
+                None,
+            );
+            assert_eq!(sol.status, Status::Optimal, "presolve {presolve}");
+            assert!(
+                sol.wall_secs >= 0.4,
+                "presolve {presolve}: the clock read {} s of a solve begun 0.4 s ago",
+                sol.wall_secs
+            );
+        }
+    }
+
+    #[test]
+    fn full_memory_stops_the_search_with_memlimit_and_a_sound_bound() {
+        let lp = multi_knapsack();
+        let one = Options {
+            racers: 1,
+            ..Options::default()
+        };
+        let free = race(
+            &lp,
+            &one,
+            MostFractional,
+            &mut Silent,
+            MemoryWatch::none(),
+            Instant::now(),
+            None,
+        );
+        let optimum = free.objective;
+        for racers in [1, 4] {
+            let opts = Options {
+                racers,
+                ..Options::default()
+            };
+            // Half the budget for eight readings, then all of it.
+            let full = watch(16, |k| if k < 8 { GIB / 2 } else { GIB });
+            let sol = race(
+                &lp,
+                &opts,
+                MostFractional,
+                &mut Silent,
+                full,
+                Instant::now(),
+                None,
+            );
+            assert_eq!(sol.status, Status::MemLimit, "{racers} racers");
+            assert!(
+                sol.nodes < free.nodes,
+                "{racers} racers: stopped mid-search"
+            );
+            // A maximization: no feasible point beats the bound.
+            assert!(
+                sol.dual_bound >= optimum - 1e-6,
+                "{racers} racers: bound {} below the optimum {optimum}",
+                sol.dual_bound
+            );
+            assert_eq!(sol.memory_limit, Some(GIB));
+            if racers == 1 {
+                assert!(
+                    !sol.objective.is_nan(),
+                    "the single racer holds an incumbent by its ninth reading"
+                );
+            }
+            if !sol.objective.is_nan() {
+                let inc = incumbent::verify(&lp, &sol.x, 1e-6, 1e-6).expect("a feasible point");
+                assert!((inc.objective - sol.objective).abs() < 1e-6);
+                assert!(sol.objective <= optimum + 1e-6);
+                assert!(sol.gap.is_finite() && sol.gap >= 0.0);
+            }
+        }
+    }
+
+    /// A 0-1 knapsack of eight items whose proof needs a tree: maximize value under one capacity
+    /// row at about half the total weight.
+    fn knapsack() -> Lp {
+        let items = [
+            (9.0, 6.0),
+            (7.0, 5.0),
+            (8.0, 7.0),
+            (5.0, 4.0),
+            (6.0, 5.0),
+            (4.0, 3.0),
+            (7.0, 6.0),
+            (3.0, 2.0),
+        ];
+        let mut b = LpBuilder::new();
+        b.sense(Sense::Maximize);
+        let cols: Vec<_> = items
+            .iter()
+            .enumerate()
+            .map(|(i, &(value, _))| b.add_var(format!("x{i}"), value, 0.0, 1.0))
+            .collect();
+        let row: Vec<_> = cols
+            .iter()
+            .zip(&items)
+            .map(|(&c, &(_, w))| (c, w))
+            .collect();
+        b.add_constraint("cap", &row, f64::NEG_INFINITY, 19.0);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; items.len()];
+        lp
+    }
+
+    /// The lever gates' oracle arm is `most-fractional` named on the options: it must walk the
+    /// tree the rule's own type walks, node for node, or every gate would be judged against a
+    /// different search than the one it names.
+    #[test]
+    fn most_fractional_by_name_walks_the_tree_its_type_walks() {
+        let lp = knapsack();
+        // One racer: a race's node count varies run to run.
+        let opts = Options {
+            racers: 1,
+            ..Options::default()
+        };
+        let by_type = search_with(&lp, &opts, MostFractional);
+        let by_name = crate::solve(
+            &lp,
+            &opts
+                .clone()
+                .with_brancher(plugin::BranchingRule::most_fractional()),
+        );
+        assert_eq!(by_type.status, Status::Optimal);
+        assert!(by_type.nodes > 1, "the knapsack must need a tree");
+        assert_eq!(
+            (
+                by_name.status,
+                by_name.nodes,
+                by_name.lp_iters,
+                by_name.objective.to_bits()
+            ),
+            (
+                by_type.status,
+                by_type.nodes,
+                by_type.lp_iters,
+                by_type.objective.to_bits()
+            )
+        );
+    }
+
+    /// The options' rule is the one the search runs: naming a rule other than the default changes
+    /// the walk, so a rule left unread would show.
+    #[test]
+    fn the_options_rule_is_the_rule_the_search_runs() {
+        let lp = knapsack();
+        let opts = Options {
+            racers: 1,
+            ..Options::default()
+        };
+        let default = crate::solve(&lp, &opts);
+        let named = crate::solve(
+            &lp,
+            &opts
+                .clone()
+                .with_brancher(plugin::BranchingRule::most_fractional()),
+        );
+        let by_type = search_with(&lp, &opts, MostFractional);
+        assert_eq!(named.nodes, by_type.nodes);
+        assert_eq!(default.objective, named.objective);
+        assert_ne!(
+            (default.nodes, default.lp_iters),
+            (named.nodes, named.lp_iters),
+            "reliability and most-fractional walked the same tree; the test cannot tell them apart"
+        );
+    }
+
+    /// A rule with no `fork`: the search must run it alone rather than race copies it cannot make.
+    struct Unforkable;
+
+    impl Brancher for Unforkable {
+        fn select(&mut self, lp: &Lp, x: &[f64], int_tol: f64) -> Option<(usize, f64)> {
+            MostFractional.select(lp, x, int_tol)
+        }
+    }
+
+    #[test]
+    fn a_brancher_that_cannot_fork_runs_one_racer() {
+        let lp = knapsack();
+        let opts = Options {
+            racers: 4,
+            ..Options::default()
+        };
+        let sol = search_with(&lp, &opts, Unforkable);
+        assert_eq!(sol.status, Status::Optimal);
+        assert_eq!(sol.racers, 1);
+        assert_eq!(sol.donations, 0);
+    }
+
+    /// A 6-var general-integer model whose proof needs several levels of branching:
+    /// min −(5a+4b+3c+7d+2e+6f) s.t. two overlapping capacity rows, vars in [0, 3].
+    fn deeper() -> Lp {
+        let mut b = LpBuilder::new();
+        let obj = [5.0, 4.0, 3.0, 7.0, 2.0, 6.0];
+        let w1 = [3.0, 2.0, 4.0, 5.0, 1.0, 3.0];
+        let w2 = [1.0, 3.0, 2.0, 4.0, 2.0, 5.0];
+        let cols: Vec<_> = obj
+            .iter()
+            .enumerate()
+            .map(|(i, &c)| b.add_var(format!("v{i}"), -c, 0.0, 3.0))
+            .collect();
+        let r1: Vec<_> = (0..6).map(|i| (cols[i], w1[i])).collect();
+        let r2: Vec<_> = (0..6).map(|i| (cols[i], w2[i])).collect();
+        b.add_constraint("c1", &r1, f64::NEG_INFINITY, 11.5);
+        b.add_constraint("c2", &r2, f64::NEG_INFINITY, 9.5);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Integer; 6];
+        lp
+    }
+
+    /// The pseudocost lever's non-vacuity arm: the search's observe hook must feed the rule on
+    /// every solved child. The rule is lent to the search and read after it.
+    #[test]
+    fn observations_flow_and_the_pseudocosts_learn() {
+        let lp = deeper();
+        let mut pc = Pseudocost::default();
+        // Root cuts off: the loop closes this fixture's root, and the test needs the tree to branch.
+        let opts = Options {
+            root_cuts: false,
+            ..Options::default()
+        };
+        let sol = search_with(&lp, &opts, &mut pc);
+        assert_eq!(sol.status, Status::Optimal);
+        assert!(sol.nodes > 1, "fixture must actually branch");
+        assert!(
+            pc.observations() > 0,
+            "no observations reached the brancher on a {}-node tree",
+            sol.nodes
+        );
+    }
+
+    /// The reliability lever gate's 40-item, 4-row 0/1 multi-knapsack (seed `0x1052`): a tree of
+    /// hundreds of nodes.
+    fn reliability_knapsack() -> Lp {
+        let mut b = LpBuilder::new();
+        b.sense(Sense::Maximize);
+        let mut seed: u64 = 0x1052;
+        let mut next = |lo: u64, span: u64| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (lo + (seed >> 33) % span) as f64
+        };
+        let n = 40;
+        let vars: Vec<_> = (0..n)
+            .map(|j| b.add_var(format!("x{j}"), next(10, 90), 0.0, 1.0))
+            .collect();
+        for i in 0..4 {
+            let row: Vec<_> = vars.iter().map(|&v| (v, next(5, 60))).collect();
+            let cap = 0.4 * row.iter().map(|&(_, w)| w).sum::<f64>();
+            b.add_constraint(format!("c{i}"), &row, f64::NEG_INFINITY, cap);
+        }
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; n];
+        lp
+    }
+
+    /// The reliability lever's non-vacuity arm: strong branching solves child LPs, the search
+    /// counts the ones the rule counts, and they seed the pseudocosts.
+    #[test]
+    fn strong_branching_fires_and_seeds_the_pseudocosts() {
+        let lp = reliability_knapsack();
+        let mut rel = crate::brancher::Reliability::default();
+        // One racer, so the lent rule's own count is the search's; the root's own fixing and
+        // cuts off, so the tree branches.
+        let opts = Options {
+            racers: 1,
+            fix_propagate: false,
+            propagation: false,
+            presolve: false,
+            root_cuts: false,
+            probing_race: false,
+            ..Options::default()
+        };
+        let sol = search_with(&lp, &opts, &mut rel);
+        assert_eq!(sol.status, Status::Optimal);
+        assert!(sol.sb_probes > 0, "no child LP was solved to branch");
+        assert_eq!(sol.sb_probes, rel.probes());
+        assert!(sol.sb_iters <= sol.lp_iters);
+        // Every probe pair seeds two observations; the nodes' own children add theirs.
+        assert!(rel.pseudocost().observations() >= sol.sb_probes / 2);
+    }
+
+    /// Branches on the most fractional column, and panics instead when it is the copy chosen to
+    /// fail: the lead's own rule (`lead`), or the copies the helpers branch with.
+    struct PanicsWhenItBranches {
+        lead: bool,
+        fails: bool,
+    }
+
+    impl Brancher for PanicsWhenItBranches {
+        fn select(&mut self, lp: &Lp, x: &[f64], int_tol: f64) -> Option<(usize, f64)> {
+            assert!(!self.fails, "this racer's rule fails on purpose");
+            MostFractional.select(lp, x, int_tol)
+        }
+
+        fn fork(&self) -> Option<Box<dyn Brancher + Send>> {
+            Some(Box::new(PanicsWhenItBranches {
+                lead: self.lead,
+                fails: !self.lead,
+            }))
+        }
+    }
+
+    /// Run `solve` on a thread of its own: `Some` with how the thread ended when it ends within
+    /// `secs`, `None` when it is still running then.
+    fn ends_within(
+        secs: u64,
+        solve: impl FnOnce() + Send + 'static,
+    ) -> Option<std::thread::Result<()>> {
+        let (done, ended) = std::sync::mpsc::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            // Dropped when `solve` returns or unwinds: either disconnects the channel.
+            let _done = done;
+            solve();
+        });
+        match ended.recv_timeout(std::time::Duration::from_secs(secs)) {
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
+            Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Some(thread.join()),
+        }
+    }
+
+    /// A racer that panics ends the race with its panic, whether it is the lead or a helper: the
+    /// race halts as the racer unwinds, so the racers waiting for work are released and the solve
+    /// returns the panic instead of waiting forever for the failed racer's nodes.
+    #[test]
+    fn a_panicking_racer_ends_the_race_with_its_panic() {
+        for lead in [true, false] {
+            // Four racers on a tree large enough that the lead branches at the root and donates
+            // nodes; the root's cuts and fixing off, so the root does not close the knapsack.
+            let lp = multi_knapsack();
+            let opts = Options {
+                racers: 4,
+                root_cuts: false,
+                fix_propagate: false,
+                ..Options::default()
+            };
+            let rule = PanicsWhenItBranches { lead, fails: lead };
+            let ended = ends_within(60, move || {
+                let _ = search_with(&lp, &opts, rule);
+            });
+            let Some(joined) = ended else {
+                panic!("the race did not end within 60 s (the failing racer is the lead: {lead})");
+            };
+            assert!(
+                joined.is_err(),
+                "the racer's panic propagates (lead: {lead})"
+            );
+        }
+    }
+}

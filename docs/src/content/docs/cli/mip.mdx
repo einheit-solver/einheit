@@ -23,9 +23,8 @@ $ einheit mip [OPTIONS] <INSTANCE>
 
 `einheit mip --help` lists every option with its default, grouped by the part of the search it
 governs. The [option reference](/cli/reference/#mip-command-line-options) lists the same options.
-Every search option is also a [`mip.*` setting](/cli/config/#mip-settings), and the search's
-components are selected in the `mip.*` slots. Put settings in a TOML file and pass it with
-`-c`/`--config`, or change one with `-s`/`--set`.
+The search's components are selected in the [`mip.*` settings](/cli/config/#mip-settings), set in a
+TOML file with `--config` or one at a time with `--set`.
 
 ## Choose the solver
 
@@ -81,21 +80,12 @@ under the same headings and links to the page that describes each technique. Bot
 from the option table the parser reads, so they list exactly the options the binary accepts.
 
 An option that takes `on|off` needs the value. `--root-cuts` is the one exception: without a value
-it means `on`. An option's value can also follow an equals sign: `--racers=1`.
+it means `on`.
 
-Every option except the run-level ones (`--mps-format`, the limits, `--stats`, `--solution`,
-`--output`, `--set`, `--config` and `--plugin`) has a `mip.*` setting. `einheit mip --help` names
-it beside the option, as `[setting: mip.racers]`. The setting takes the option's values, and a
-setting for an `on|off` option also takes `true` and `false`. These two lines are the same:
-
-```console
-$ einheit mip model.mps --racers 1 --root-cuts off
-$ einheit mip model.mps -s mip.racers=1 -s mip.cuts.root.enabled=false
-```
-
-Options and settings apply from left to right, so the later one wins. The
-[slots](/cli/config/#the-tree) are the exception: a slot that is set decides over the options that
-switch its components, wherever they stand. Plugins are described in [MIP plugins](/plugins/mip/).
+The [settings](/cli/config/#mip-settings) select the branching rule, the heuristics, the cut
+separators and any lazy-constraint checks. They are applied after the other options, and a setting
+overrides the option that switches the same component. Plugins are described in
+[MIP plugins](/plugins/mip/).
 
 ## Errors
 
@@ -117,9 +107,6 @@ $ einheit mip model.mps --stats --solution --set mip.preview_notice=false
 
 # Turn on the techniques that are off by default.
 $ einheit mip model.mps --clique-cuts on --zero-half-cuts on --sub-mip on --heur-fp
-
-# Settings from a file that also holds `einheit lp`'s settings.
-$ einheit mip model.mps -c tuned.toml
 
 # Pseudocost branching with one table per racer.
 $ einheit mip model.mps --set mip.branching.use=pseudocost --set mip.branching.pseudocost.table=racer

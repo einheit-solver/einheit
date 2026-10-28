@@ -1,0 +1,23 @@
+[package]
+name = "einheit-mip-abi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+description = "einheit-mip-abi — the item kinds of einheit-mip's search on the plugin C ABI: branchers, primal heuristics, cut separators and lazy-constraint checks."
+readme = "README.md"
+keywords = ["milp", "mip", "solver", "plugin", "ffi"]
+categories = ["mathematics", "science", "external-ffi-bindings"]
+
+[dependencies]
+# The ABI's core: strings, errors, the model view, native values and an item's create/destroy.
+einheit-plugin-abi.workspace = true
+
+[dev-dependencies]
+# Regenerates `include/einheit_mip_plugin.h` in a test, which fails when the checked-in header
+# differs.
+cbindgen = { version = "0.29", default-features = false }
+
+[lints]
+workspace = true

@@ -1,0 +1,1028 @@
+//! The root cut loop's correctness gate (The lever-gate protocol — the correctness gate every non-bit-identical lever needs: a same-optimum oracle plus a non-vacuity arm proving the lever actually fired.):
+//!
+//! 1. **Validity, exactly.** On small pure-integer models whose integer points can all be
+//!    enumerated, no cut the loop leaves in the pool removes an integer-feasible point — checked in
+//!    exact rational arithmetic, so no tolerance can hide a cut that shaves the optimum. Mixed
+//!    models are checked on a grid of their continuous coordinates.
+//! 2. **Same optimum.** `root_cuts` on proves the optimum `root_cuts` off proves, at one racer and
+//!    at several, and the reported point verifies on the original model.
+//! 3. **Never looser, and strictly tighter where c-MIR must fire.** The root bound after the loop
+//!    is at least the root LP bound; on a knapsack whose LP point violates a c-MIR cut, it is
+//!    strictly better.
+//! 4. **The round cap binds.** The loop never runs more rounds than its cap.
+//! 5. **The budgets bind.** The pool never carries more nonzeros than its budget, and a loop whose
+//!    deadline has passed adds nothing.
+//! 6. **The dyadic GMI derivation is the rational one.** For arbitrary row combinations — any
+//!    multipliers give a valid identity — both derivations return the same cut, bit for bit, and
+//!    the loop's pool is the same under either.
+//! 7. **The dual freeze keeps the bound.** Under `Freeze::Dual` the root bound is the one the
+//!    binding freeze reaches, the pool is part of the binding freeze's, and the search proves the
+//!    same optimum at one racer and at several.
+//!
+//! Each arm asserts its own non-vacuity (cuts really were produced, bounds really did move), so a
+//! separator that silently rejects everything cannot pass by testing nothing.
+
+use einheit_lp::{Driver, Lp, Options, PresolveMode, Sense, Status, VarType, solve};
+use einheit_mip as mip;
+use einheit_mip::cuts::gmi::{gmi_cut, integral_rows};
+use einheit_mip::cuts::{
+    BaseRow, Derivation, Freeze, LoopStop, MirParams, RootCutParams, RowView, root_cut_loop,
+};
+use einheit_model::LpBuilder;
+use num_rational::BigRational;
+use num_traits::Zero;
+
+/// Tiny deterministic LCG — the batteries are reproducible bit for bit.
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        self.0 >> 33
+    }
+
+    /// Uniform in `lo..=hi`.
+    fn int(&mut self, lo: i64, hi: i64) -> i64 {
+        lo + (self.next() % (hi - lo + 1) as u64) as i64
+    }
+}
+
+fn rat(f: f64) -> BigRational {
+    BigRational::from_float(f).expect("finite f64")
+}
+
+/// `Σ coefs·x ≤ rhs`, exactly.
+fn holds_exactly(cols: &[usize], coefs: &[f64], rhs: f64, x: &[f64]) -> bool {
+    let mut acc = BigRational::zero();
+    for (&j, &c) in cols.iter().zip(coefs) {
+        acc += rat(c) * rat(x[j]);
+    }
+    acc <= rat(rhs)
+}
+
+/// Whether `x` satisfies every row of `lp`, exactly.
+fn feasible_exactly(lp: &Lp, x: &[f64]) -> bool {
+    let mut act = vec![BigRational::zero(); lp.num_rows()];
+    for (j, &v) in x.iter().enumerate() {
+        for k in lp.col_ptr[j]..lp.col_ptr[j + 1] {
+            act[lp.row_idx[k]] += rat(lp.val[k]) * rat(v);
+        }
+    }
+    act.iter().enumerate().all(|(i, a)| {
+        (!lp.row_lower[i].is_finite() || *a >= rat(lp.row_lower[i]))
+            && (!lp.row_upper[i].is_finite() || *a <= rat(lp.row_upper[i]))
+    })
+}
+
+/// The loop's defaults with the pool's nonzero budget lifted — for the arms that test something
+/// other than that budget and need every cut the loop finds.
+fn unbudgeted() -> RootCutParams<'static> {
+    RootCutParams {
+        pool_nnz_share: f64::INFINITY,
+        ..RootCutParams::default()
+    }
+}
+
+fn lp_opts() -> Options {
+    Options {
+        driver: Driver::Dual,
+        presolve: PresolveMode::Off,
+        ..Options::default()
+    }
+}
+
+/// A random small MIP: `n_int` integer columns boxed in `[0, 1..=3]`, `n_cont` continuous columns
+/// in `[0, 4]`, about one column in six **fixed** at a nonzero value, and 1–3 rows with integer
+/// coefficients — mostly `≤` knapsack-like rows, some `≥`, some ranged, and some **equalities**
+/// whose right-hand side is the activity of a random point of the box (so the model stays
+/// feasible, and the right-hand side is usually nonzero). Maximizes a random integer objective.
+/// Fixed variables and equality rows with a nonzero right-hand side are what a tableau row
+/// aggregates on real models; a generator without them once let an invalid GMI cut through.
+fn random_mip(rng: &mut Lcg, n_int: usize, n_cont: usize) -> Lp {
+    let n = n_int + n_cont;
+    let mut b = LpBuilder::new();
+    b.sense(Sense::Maximize);
+    let mut anchor = Vec::with_capacity(n);
+    let vars: Vec<_> = (0..n)
+        .map(|j| {
+            let (lo, hi) = if j < n_int {
+                let hi = rng.int(1, 3) as f64;
+                if rng.int(0, 5) == 0 {
+                    (hi, hi)
+                } else {
+                    (0.0, hi)
+                }
+            } else if rng.int(0, 5) == 0 {
+                (2.5, 2.5)
+            } else {
+                (0.0, 4.0)
+            };
+            anchor.push(if j < n_int {
+                rng.int(lo as i64, hi as i64) as f64
+            } else {
+                lo + (hi - lo) * rng.int(0, 4) as f64 / 4.0
+            });
+            b.add_var(format!("x{j}"), rng.int(1, 9) as f64, lo, hi)
+        })
+        .collect();
+    let m = rng.int(1, 3) as usize;
+    for i in 0..m {
+        let row: Vec<_> = vars
+            .iter()
+            .enumerate()
+            .map(|(j, &v)| (j, v, rng.int(-2, 9) as f64))
+            .filter(|&(_, _, a)| a != 0.0)
+            .collect();
+        if row.is_empty() {
+            continue;
+        }
+        let at_anchor: f64 = row.iter().map(|&(j, _, a)| a * anchor[j]).sum();
+        let row: Vec<_> = row.into_iter().map(|(_, v, a)| (v, a)).collect();
+        let pos: f64 = row.iter().map(|&(_, a)| a.max(0.0)).sum();
+        let cap = (pos * 0.4).floor() + rng.int(0, 1) as f64;
+        match rng.int(0, 6) {
+            0 => {
+                // a ≥ row: at least a little of the negative-coefficient side
+                b.add_constraint(format!("g{i}"), &row, -cap, f64::INFINITY);
+            }
+            1 => {
+                b.add_constraint(format!("r{i}"), &row, cap.min(1.0), cap);
+            }
+            2 => {
+                b.add_constraint(format!("e{i}"), &row, at_anchor, at_anchor);
+            }
+            _ => {
+                b.add_constraint(format!("c{i}"), &row, f64::NEG_INFINITY, cap);
+            }
+        }
+    }
+    let mut lp = b.build().unwrap();
+    for j in 0..n_int {
+        lp.col_type[j] = VarType::Integer;
+    }
+    lp
+}
+
+/// Every point of `lp`'s box on the test grid: integer columns exhaustively, continuous ones at
+/// quarter steps of their box.
+fn grid(lp: &Lp) -> Vec<Vec<f64>> {
+    let mut points: Vec<Vec<f64>> = vec![Vec::new()];
+    for j in 0..lp.num_cols() {
+        let (lo, hi) = (lp.col_lower[j], lp.col_upper[j]);
+        let coords: Vec<f64> = if lo == hi {
+            vec![lo]
+        } else if lp.is_integer(j) {
+            (lo as i64..=hi as i64).map(|v| v as f64).collect()
+        } else {
+            (0..=4)
+                .map(|q| lo + (hi - lo) * f64::from(q) / 4.0)
+                .collect()
+        };
+        points = points
+            .into_iter()
+            .flat_map(|p| {
+                coords.iter().map(move |&c| {
+                    let mut q = p.clone();
+                    q.push(c);
+                    q
+                })
+            })
+            .collect();
+    }
+    points
+}
+
+/// Arm 1: across a battery of random models, no cut in the frozen pool removes a feasible point
+/// of the grid (all integer points, exhaustively, for the pure-integer models) — for each family
+/// alone and for both together, each asserting that it really produced cuts that moved bounds.
+#[test]
+fn no_pooled_cut_removes_a_feasible_integer_point() {
+    for (cmir, gmi) in [(true, false), (false, true), (true, true)] {
+        let params = RootCutParams {
+            cmir,
+            gmi,
+            // Validity is the arm under test: let the loop keep every cut it finds.
+            pool_nnz_share: f64::INFINITY,
+            ..RootCutParams::default()
+        };
+        let mut rng = Lcg(0x999_2026);
+        let (mut models_with_cuts, mut pooled, mut tightened) = (0u32, 0usize, 0u32);
+        for case in 0..300 {
+            let n_cont = if case % 3 == 0 { 1 } else { 0 };
+            let lp = random_mip(&mut rng, 2 + (case % 4), n_cont);
+            let root = solve(&lp, &lp_opts());
+            if root.status != Status::Optimal {
+                continue;
+            }
+            let run = root_cut_loop(&lp, &root, &lp_opts(), &params, None, 0.0);
+            assert!(run.pool.is_frozen());
+            if run.pool.is_empty() {
+                continue;
+            }
+            models_with_cuts += 1;
+            pooled += run.pool.len();
+            if !gmi {
+                assert_eq!(run.pool_gmi, 0);
+            }
+            if !cmir {
+                assert_eq!(run.pool_gmi, run.pool.len() as u64);
+            }
+            // The pool is exactly the appended rows, in order.
+            let (relax, _) = run
+                .relaxation
+                .as_ref()
+                .expect("a pool implies a relaxation");
+            assert_eq!(relax.num_rows(), lp.num_rows() + run.pool.len());
+            if run.bound_after < run.bound_before - 1e-9 {
+                tightened += 1;
+            }
+            for p in grid(&lp) {
+                if !feasible_exactly(&lp, &p) {
+                    continue;
+                }
+                for cut in run.pool.cuts() {
+                    assert!(
+                        holds_exactly(&cut.cols, &cut.coefs, cut.rhs, &p),
+                        "c-MIR {cmir}, GMI {gmi}, case {case}: pooled cut {cut:?} removes the \
+                         feasible point {p:?}"
+                    );
+                }
+            }
+        }
+        // Non-vacuity: the battery really produced cuts, and they really moved bounds.
+        let family = format!("c-MIR {cmir}, GMI {gmi}");
+        assert!(
+            models_with_cuts >= 30,
+            "{family}: only {models_with_cuts} models kept a cut"
+        );
+        assert!(pooled >= 40, "{family}: only {pooled} cuts pooled");
+        assert!(
+            tightened >= 25,
+            "{family}: only {tightened} models' root bounds tightened"
+        );
+    }
+}
+
+/// Arm 3a: the root bound after the loop is never looser than the root LP bound (maximization:
+/// never larger), across the battery.
+#[test]
+fn the_root_bound_never_loosens() {
+    let mut rng = Lcg(0x0bad_cafe);
+    for case in 0..200 {
+        let lp = random_mip(&mut rng, 3 + (case % 3), case % 2);
+        let root = solve(&lp, &lp_opts());
+        if root.status != Status::Optimal {
+            continue;
+        }
+        let run = root_cut_loop(&lp, &root, &lp_opts(), &unbudgeted(), None, 0.0);
+        let slack = 1e-9 * run.bound_before.abs().max(1.0);
+        assert!(
+            run.bound_after <= run.bound_before + slack,
+            "case {case}: bound loosened {} → {}",
+            run.bound_before,
+            run.bound_after
+        );
+    }
+}
+
+/// max x0 + x1 + x2  s.t.  2x0 + 2x1 + 2x2 ≤ 3, binary. The LP bound is 1.5 at a point with one
+/// variable at ½; c-MIR with divisor 2 yields x0 + x1 + x2 ≤ 1, closing the root to the optimum 1.
+fn even_knapsack() -> Lp {
+    let mut b = LpBuilder::new();
+    b.sense(Sense::Maximize);
+    let v: Vec<_> = (0..3)
+        .map(|j| b.add_var(format!("x{j}"), 1.0, 0.0, 1.0))
+        .collect();
+    b.add_constraint(
+        "cap",
+        &[(v[0], 2.0), (v[1], 2.0), (v[2], 2.0)],
+        f64::NEG_INFINITY,
+        3.0,
+    );
+    let mut lp = b.build().unwrap();
+    lp.col_type = vec![VarType::Binary; 3];
+    lp
+}
+
+/// `mip::Options::cmir_f0_max` reaches the root loop. `max x − 1000·s` over integer
+/// `x ∈ [0, 5]` and continuous `s ∈ [0, 10]` with `x − s ≤ 3.99609375`: the root sits at
+/// `x = 3.99609375`, so every MIR base row on it has `f0 = 1 − 2⁻⁸ ≈ 0.9961`. The continuous `s`
+/// takes the `1/(1 − f0)` factor, so the limit binds (without it the cut is the plain rounding,
+/// derived past any limit). At a limit of 0.99 neither c-MIR nor GMI derives a cut and the root
+/// stays put; with the limit at 0.999 the c-MIR cut `x − 256·s ≤ 3` closes it.
+#[test]
+fn the_cmir_f0_limit_reaches_the_root_loop() {
+    const RHS: f64 = 3.99609375;
+    let mut b = LpBuilder::new();
+    b.sense(Sense::Maximize);
+    let x = b.add_var("x", 1.0, 0.0, 5.0);
+    let s = b.add_var("s", -1000.0, 0.0, 10.0);
+    b.add_constraint("r", &[(x, 1.0), (s, -1.0)], f64::NEG_INFINITY, RHS);
+    let mut lp = b.build().unwrap();
+    lp.col_type = vec![VarType::Integer, VarType::Continuous];
+    let opts = |cmir_f0_max: f64| mip::Options {
+        racers: 1,
+        root_cuts: true,
+        cmir_f0_max,
+        // Propagation, presolve and probing would round the row to the bound `x ≤ 3` before the
+        // root LP, and the test reads what the cut loop does with `f0 ≈ 0.9961`.
+        propagation: false,
+        presolve: false,
+        probing_race: false,
+        ..mip::Options::default()
+    };
+    let shipped = mip::solve(
+        &lp,
+        &opts(0.99).with_brancher(mip::BranchingRule::most_fractional()),
+    );
+    let raised = mip::solve(
+        &lp,
+        &opts(0.999).with_brancher(mip::BranchingRule::most_fractional()),
+    );
+    for sol in [&shipped, &raised] {
+        assert_eq!(sol.status, mip::Status::Optimal);
+        assert!((sol.objective - 3.0).abs() < 1e-9);
+        assert!(
+            (sol.root_lp_bound - RHS).abs() < 1e-9,
+            "{}",
+            sol.root_lp_bound
+        );
+    }
+    assert_eq!(shipped.root_cuts, 0, "f0 ≈ 0.9961 is past the limit");
+    assert!((shipped.root_cut_bound - RHS).abs() < 1e-9);
+    assert!(raised.root_cuts >= 1);
+    assert!(
+        (raised.root_cut_bound - 3.0).abs() < 1e-9,
+        "the raised limit's cut closes the root, got {}",
+        raised.root_cut_bound
+    );
+}
+
+/// Arm 3b: where c-MIR must fire, the root bound strictly tightens — and here all the way to the
+/// optimum, so the tree is a single node.
+#[test]
+fn cmir_closes_the_even_knapsack_at_the_root() {
+    let lp = even_knapsack();
+    let off = mip::solve(
+        &lp,
+        &mip::Options {
+            racers: 1,
+            // Presolve off: it tightens the knapsack's coefficients itself, and the test reads
+            // what the cut loop does to the original row.
+            presolve: false,
+            root_cuts: false,
+            ..mip::Options::default()
+        }
+        .with_brancher(mip::BranchingRule::most_fractional()),
+    );
+    let on = mip::solve(
+        &lp,
+        &mip::Options {
+            racers: 1,
+            root_cuts: true,
+            presolve: false,
+            ..mip::Options::default()
+        }
+        .with_brancher(mip::BranchingRule::most_fractional()),
+    );
+    assert_eq!(off.status, mip::Status::Optimal);
+    assert_eq!(on.status, mip::Status::Optimal);
+    assert!((off.objective - 1.0).abs() < 1e-9 && (on.objective - 1.0).abs() < 1e-9);
+    assert!(
+        (on.root_lp_bound - 1.5).abs() < 1e-9,
+        "{}",
+        on.root_lp_bound
+    );
+    assert!(
+        (on.root_cut_bound - 1.0).abs() < 1e-9,
+        "the cut loop left the root at {}",
+        on.root_cut_bound
+    );
+    assert!(on.root_cuts >= 1 && on.root_cut_rounds >= 1);
+    assert_eq!(on.nodes, 1, "a root closed by the cut needs no branching");
+    // Off, nothing ran and the two bounds agree.
+    assert_eq!((off.root_cut_rounds, off.root_cuts), (0, 0));
+    assert_eq!(off.root_lp_bound, off.root_cut_bound);
+    // c-MIR alone closes it: the divisor-2 cut on the capacity row is the whole story.
+    let root = solve(&lp, &lp_opts());
+    let cmir_only = RootCutParams {
+        gmi: false,
+        ..unbudgeted()
+    };
+    let run = root_cut_loop(&lp, &root, &lp_opts(), &cmir_only, None, 0.0);
+    assert!(
+        (run.bound_after - 1.0).abs() < 1e-9,
+        "c-MIR alone left the root at {}",
+        run.bound_after
+    );
+    assert_eq!(run.pool_gmi, 0);
+}
+
+/// max 2x + y  s.t.  2x + 2y ≤ 3,  −2x + 2y ≤ 1,  x, y ∈ {0, 1, 2}. The LP optimum is fractional
+/// in both columns; the GMI cut from the tableau alone must tighten the root bound.
+#[test]
+fn gmi_alone_tightens_a_general_integer_root() {
+    let mut b = LpBuilder::new();
+    b.sense(Sense::Maximize);
+    let x = b.add_var("x", 2.0, 0.0, 2.0);
+    let y = b.add_var("y", 1.0, 0.0, 2.0);
+    b.add_constraint("a", &[(x, 2.0), (y, 2.0)], f64::NEG_INFINITY, 3.0);
+    b.add_constraint("b", &[(x, -2.0), (y, 2.0)], f64::NEG_INFINITY, 1.0);
+    let mut lp = b.build().unwrap();
+    lp.col_type = vec![VarType::Integer; 2];
+    let root = solve(&lp, &lp_opts());
+    assert_eq!(root.status, Status::Optimal);
+    let gmi_only = RootCutParams {
+        cmir: false,
+        ..unbudgeted()
+    };
+    let run = root_cut_loop(&lp, &root, &lp_opts(), &gmi_only, None, 0.0);
+    assert!(run.pool_gmi >= 1, "no GMI cut kept");
+    assert!(
+        run.bound_after < run.bound_before - 1e-6,
+        "GMI left the root at {} (LP {})",
+        run.bound_after,
+        run.bound_before
+    );
+    // The integer optimum (x, y) = (1, 0) scores 2; no cut may take the bound below it.
+    assert!(
+        run.bound_after >= 2.0 - 1e-9,
+        "bound {} below the optimum",
+        run.bound_after
+    );
+}
+
+/// A correlated 0-1 knapsack with `m` rows at half the row weight: a weak LP bound, so the proof
+/// branches and several racers really share work.
+fn correlated_knapsack(n: usize, m: usize, seed: u64) -> Lp {
+    let mut rng = Lcg(seed);
+    let mut b = LpBuilder::new();
+    b.sense(Sense::Maximize);
+    let w: Vec<Vec<f64>> = (0..m)
+        .map(|_| (0..n).map(|_| rng.int(3, 99) as f64).collect())
+        .collect();
+    let vars: Vec<_> = (0..n)
+        .map(|j| b.add_var(format!("x{j}"), w[0][j] + 10.0, 0.0, 1.0))
+        .collect();
+    for (i, wi) in w.iter().enumerate() {
+        let row: Vec<_> = vars.iter().zip(wi).map(|(&v, &c)| (v, c)).collect();
+        let cap = (row.iter().map(|(_, w)| w).sum::<f64>() / 2.0).floor();
+        b.add_constraint(format!("cap{i}"), &row, f64::NEG_INFINITY, cap);
+    }
+    let mut lp = b.build().unwrap();
+    lp.col_type = vec![VarType::Binary; n];
+    lp
+}
+
+/// `x` is integral, inside every bound and row of the ORIGINAL model, and scores `objective`.
+fn assert_verifies(lp: &Lp, x: &[f64], objective: f64) {
+    assert_eq!(x.len(), lp.num_cols());
+    for (j, &v) in x.iter().enumerate() {
+        if lp.is_integer(j) {
+            assert_eq!(v, v.round(), "x[{j}] = {v} not integral");
+        }
+        assert!(v >= lp.col_lower[j] - 1e-9 && v <= lp.col_upper[j] + 1e-9);
+    }
+    let mut act = vec![0.0; lp.num_rows()];
+    for (j, &v) in x.iter().enumerate() {
+        for k in lp.col_ptr[j]..lp.col_ptr[j + 1] {
+            act[lp.row_idx[k]] += lp.val[k] * v;
+        }
+    }
+    for (i, &a) in act.iter().enumerate() {
+        assert!(a <= lp.row_upper[i] + 1e-6 && a >= lp.row_lower[i] - 1e-6);
+    }
+    let obj: f64 = lp.obj.iter().zip(x).map(|(c, v)| c * v).sum::<f64>() + lp.obj_offset;
+    assert!(
+        (obj - objective).abs() < 1e-6,
+        "scores {obj}, reported {objective}"
+    );
+}
+
+/// Arm 2: the same proven optimum with the loop on as off — at one racer, and repeatedly at four
+/// (a race is only as correct as its worst run) — on models where the loop keeps cuts.
+#[test]
+fn root_cuts_prove_the_same_optimum_at_one_and_four_racers() {
+    let mut fired = 0u32;
+    let mut models: Vec<Lp> = (1..=3).map(|s| correlated_knapsack(24, 2, s)).collect();
+    let mut rng = Lcg(0x5a3e);
+    models.extend((0..12).map(|k| random_mip(&mut rng, 4 + k % 3, k % 2)));
+    for (k, lp) in models.iter().enumerate() {
+        let base = mip::solve(
+            lp,
+            &mip::Options {
+                racers: 1,
+                ..mip::Options::default()
+            }
+            .with_brancher(
+                mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap(),
+            ),
+        );
+        if base.status != mip::Status::Optimal {
+            assert_eq!(base.status, mip::Status::Infeasible, "model {k}");
+        }
+        for (racers, repeats) in [(1, 1), (4, 3)] {
+            for run in 0..repeats {
+                let on = mip::solve(
+                    lp,
+                    &mip::Options {
+                        racers,
+                        root_cuts: true,
+                        ..mip::Options::default()
+                    }
+                    .with_brancher(
+                        mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap(),
+                    ),
+                );
+                assert_eq!(
+                    on.status, base.status,
+                    "model {k}, {racers} racers, run {run}"
+                );
+                if base.status != mip::Status::Optimal {
+                    continue;
+                }
+                assert!(
+                    (on.objective - base.objective).abs() <= 1e-9 * base.objective.abs().max(1.0),
+                    "model {k}, {racers} racers, run {run}: {} with cuts against {} without",
+                    on.objective,
+                    base.objective
+                );
+                assert_verifies(lp, &on.x, on.objective);
+                if on.root_cuts > 0 {
+                    fired += 1;
+                }
+            }
+        }
+    }
+    assert!(fired >= 12, "the loop kept cuts on only {fired} solves");
+}
+
+/// Arm 4: the loop never exceeds its round cap — and the cap is not vacuous: with a cap of one,
+/// every model on which cuts fire stops at exactly one round.
+#[test]
+fn the_round_cap_binds() {
+    let mut rng = Lcg(0xcab);
+    let mut at_cap = 0u32;
+    for case in 0..150 {
+        let lp = random_mip(&mut rng, 3 + (case % 3), 0);
+        let root = solve(&lp, &lp_opts());
+        if root.status != Status::Optimal {
+            continue;
+        }
+        for cap in [1u32, 2] {
+            let params = RootCutParams {
+                max_rounds: cap,
+                tailoff: 0.0, // never stop on the bound, so only the cap (or an empty round) ends it
+                ..unbudgeted()
+            };
+            let run = root_cut_loop(&lp, &root, &lp_opts(), &params, None, 0.0);
+            assert!(
+                run.rounds <= cap,
+                "case {case}: {} rounds at cap {cap}",
+                run.rounds
+            );
+            if cap == 1 && run.rounds == 1 {
+                at_cap += 1;
+            }
+        }
+    }
+    assert!(at_cap >= 20, "the cap of one bound on only {at_cap} models");
+}
+
+/// Arm 5a: the pool never carries more nonzeros than `pool_nnz_share` × the model's — and the
+/// budget is not vacuous: on the same models without it, some pools are larger, and some loops
+/// stop because the budget is spent. The arm sets a half share itself: the small random models
+/// rarely fill the default's whole model's worth, and it is the mechanism under test here.
+#[test]
+fn the_pool_nonzero_budget_binds() {
+    let mut rng = Lcg(0x0b0d9e7);
+    let (mut over_without, mut stopped_full) = (0u32, 0u32);
+    let half = RootCutParams {
+        pool_nnz_share: 0.5,
+        ..RootCutParams::default()
+    };
+    for case in 0..200 {
+        let lp = random_mip(&mut rng, 3 + (case % 3), case % 2);
+        let root = solve(&lp, &lp_opts());
+        if root.status != Status::Optimal {
+            continue;
+        }
+        let budget = half.pool_nnz_share * lp.nnz() as f64;
+        let run = root_cut_loop(&lp, &root, &lp_opts(), &half, None, 0.0);
+        let nnz: usize = run.pool.cuts().iter().map(|c| c.cols.len()).sum();
+        assert!(
+            nnz as f64 <= budget,
+            "case {case}: pool {nnz} nonzeros over the budget {budget}"
+        );
+        if run.stop == LoopStop::PoolFull {
+            stopped_full += 1;
+        }
+        let free = root_cut_loop(&lp, &root, &lp_opts(), &unbudgeted(), None, 0.0);
+        let free_nnz: usize = free.pool.cuts().iter().map(|c| c.cols.len()).sum();
+        if free_nnz as f64 > budget {
+            over_without += 1;
+        }
+    }
+    assert!(
+        over_without >= 10,
+        "the budget would bind on only {over_without} models"
+    );
+    assert!(
+        stopped_full >= 10,
+        "the budget ended only {stopped_full} loops"
+    );
+}
+
+/// Arm 5b: a loop whose deadline has already passed adds nothing and says why.
+#[test]
+fn a_spent_deadline_adds_nothing() {
+    let lp = even_knapsack();
+    let root = solve(&lp, &lp_opts());
+    let run = root_cut_loop(
+        &lp,
+        &root,
+        &lp_opts(),
+        &RootCutParams::default(),
+        Some(std::time::Instant::now()),
+        0.0,
+    );
+    assert_eq!(run.stop, LoopStop::Time);
+    assert_eq!(run.rounds, 0);
+    assert!(run.pool.is_empty() && run.relaxation.is_none());
+    // The same loop with time closes the knapsack: the deadline, not the model, stopped it.
+    let free = root_cut_loop(&lp, &root, &lp_opts(), &RootCutParams::default(), None, 0.0);
+    assert!(free.rounds >= 1);
+}
+
+/// Arm 6a: for arbitrary multipliers over random models and points, the dyadic GMI derivation
+/// returns exactly what the rational one returns — the same cut bit for bit, or no cut from both.
+#[test]
+fn the_dyadic_gmi_derivation_is_the_rational_one() {
+    let mut rng = Lcg(0xd1ad1c);
+    let params = MirParams::default();
+    let (mut cuts, mut agreed_none) = (0u32, 0u32);
+    for case in 0..600 {
+        let lp = random_mip(&mut rng, 2 + (case % 4), case % 3 % 2);
+        let (n, m) = (lp.num_cols(), lp.num_rows());
+        if m == 0 {
+            continue;
+        }
+        let rows = RowView::new(&lp);
+        let row_integral = integral_rows(&lp, &rows);
+        // A point inside the box, fractional in most coordinates, and its row activities.
+        let x: Vec<f64> = (0..n)
+            .map(|j| {
+                let (lo, hi) = (lp.col_lower[j], lp.col_upper[j]);
+                (lo + (hi - lo) * rng.int(0, 16) as f64 / 16.0 + 0.03).min(hi)
+            })
+            .collect();
+        let s_star: Vec<f64> = (0..m)
+            .map(|i| {
+                let (cols, vals) = rows.row(i);
+                cols.iter().zip(vals).map(|(&j, &a)| a * x[j]).sum()
+            })
+            .collect();
+        // Multipliers with awkward f64 values: thirds, tenths, tiny and large magnitudes.
+        let mut lambda: Vec<(usize, f64)> = Vec::new();
+        for i in 0..m {
+            if rng.int(0, 3) == 0 {
+                continue;
+            }
+            let v = match rng.int(0, 4) {
+                0 => rng.int(-9, 9) as f64 / 3.0,
+                1 => rng.int(-99, 99) as f64 / 10.0,
+                2 => rng.int(1, 9) as f64 * 1e-13,
+                3 => rng.int(-5, 5) as f64 * 1e5 + 0.1,
+                _ => 1.0 / (1.0 + rng.int(1, 7) as f64),
+            };
+            lambda.push((i, v));
+        }
+        let dyadic = gmi_cut(
+            &lp,
+            &rows,
+            &lambda,
+            &x,
+            &s_star,
+            &row_integral,
+            1e-9,
+            &params,
+        );
+        let rational =
+            BaseRow::from_combination(&lp, &rows, &lambda, &x, &s_star, &row_integral, 1e-9)
+                .and_then(|b| {
+                    b.mir_cut_with_rows_rational(&lp, Some(&rows), &params, params.gmi_band(), 1.0)
+                });
+        assert_eq!(dyadic, rational, "case {case}: λ {lambda:?}");
+        if dyadic.is_some() {
+            cuts += 1;
+        } else {
+            agreed_none += 1;
+        }
+    }
+    assert!(cuts >= 100, "only {cuts} combinations produced a cut");
+    assert!(
+        agreed_none >= 20,
+        "only {agreed_none} combinations produced none"
+    );
+}
+
+/// Arm 6c: the c-MIR derivation on shifted integers returns exactly what the rational reference
+/// returns — the same cut bit for bit, or no cut from both — for row combinations (with logicals)
+/// and single rows, at divisors that are integers, fractions, coefficients of the row and their
+/// halvings, inside the band and past its upper limit.
+#[test]
+fn the_dyadic_cmir_derivation_is_the_rational_one() {
+    let mut rng = Lcg(0xc31a_2999);
+    let params = MirParams::default();
+    let mut past = params.cmir_band();
+    past.hi = 0.6; // more f0 past the upper limit, where only the rounding cut is derived
+    let (mut cuts, mut agreed_none, mut with_logicals) = (0u32, 0u32, 0u32);
+    for case in 0..600 {
+        let lp = random_mip(&mut rng, 2 + (case % 4), case % 3 % 2);
+        let (n, m) = (lp.num_cols(), lp.num_rows());
+        if m == 0 {
+            continue;
+        }
+        let rows = RowView::new(&lp);
+        let row_integral = integral_rows(&lp, &rows);
+        let x: Vec<f64> = (0..n)
+            .map(|j| {
+                let (lo, hi) = (lp.col_lower[j], lp.col_upper[j]);
+                (lo + (hi - lo) * rng.int(0, 16) as f64 / 16.0 + 0.03).min(hi)
+            })
+            .collect();
+        let s_star: Vec<f64> = (0..m)
+            .map(|i| {
+                let (cols, vals) = rows.row(i);
+                cols.iter().zip(vals).map(|(&j, &a)| a * x[j]).sum()
+            })
+            .collect();
+        let mut lambda: Vec<(usize, f64)> = Vec::new();
+        for i in 0..m {
+            if rng.int(0, 3) == 0 {
+                continue;
+            }
+            let v = match rng.int(0, 3) {
+                0 => rng.int(-9, 9) as f64 / 3.0,
+                1 => rng.int(-99, 99) as f64 / 10.0,
+                2 => 1.0,
+                _ => 1.0 / (1.0 + rng.int(1, 7) as f64),
+            };
+            lambda.push((i, v));
+        }
+        let Some(base) =
+            BaseRow::from_combination(&lp, &rows, &lambda, &x, &s_star, &row_integral, 1e-9)
+        else {
+            continue;
+        };
+        // A single row too, through the original-row constructor.
+        let (cols, vals) = rows.row(case % m);
+        let single = lp.row_upper[case % m]
+            .is_finite()
+            .then(|| BaseRow::from_le_row(&lp, cols, vals, lp.row_upper[case % m], &x))
+            .flatten();
+        let deltas = [
+            1.0,
+            2.0,
+            0.5,
+            3.0,
+            1.0 / 3.0,
+            0.75,
+            rng.int(1, 9) as f64 / 4.0,
+            (rng.int(1, 99) as f64) * 0.1,
+            3950.0,
+        ];
+        for delta in deltas {
+            for band in [params.cmir_band(), past] {
+                for (b, r) in [(Some(&base), Some(&rows)), (single.as_ref(), None)] {
+                    let Some(b) = b else { continue };
+                    let dyadic = b.mir_cut_with_rows(&lp, r, &params, band, delta);
+                    let rational = b.mir_cut_with_rows_rational(&lp, r, &params, band, delta);
+                    assert_eq!(dyadic, rational, "case {case}: δ {delta}, λ {lambda:?}");
+                    if dyadic.is_some() {
+                        cuts += 1;
+                        with_logicals += u32::from(r.is_some());
+                    } else {
+                        agreed_none += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(cuts >= 300, "only {cuts} derivations produced a cut");
+    assert!(
+        with_logicals >= 100,
+        "only {with_logicals} from a combination"
+    );
+    assert!(agreed_none >= 100, "only {agreed_none} produced none");
+}
+
+/// Arm 6b: the loop's pool is the same, cut for cut and bit for bit, under either derivation.
+#[test]
+fn the_loop_pool_is_the_same_under_either_derivation() {
+    let mut rng = Lcg(0x5eed_2639);
+    let mut pooled = 0usize;
+    for case in 0..150 {
+        let lp = random_mip(&mut rng, 3 + (case % 3), case % 2);
+        let root = solve(&lp, &lp_opts());
+        if root.status != Status::Optimal {
+            continue;
+        }
+        let run = |derivation| {
+            let params = RootCutParams {
+                derivation,
+                ..unbudgeted()
+            };
+            root_cut_loop(&lp, &root, &lp_opts(), &params, None, 0.0)
+        };
+        let (d, r) = (run(Derivation::Dyadic), run(Derivation::Rational));
+        assert_eq!(d.pool.cuts(), r.pool.cuts(), "case {case}");
+        assert_eq!(
+            d.bound_after.to_bits(),
+            r.bound_after.to_bits(),
+            "case {case}"
+        );
+        pooled += d.pool.len();
+    }
+    assert!(pooled >= 50, "only {pooled} cuts pooled");
+}
+
+/// Arm 5c: slack cuts retire every round, so the pool is exactly the cuts binding at the final
+/// root — every pooled cut's logical is nonbasic in the final basis — and the retirement is not
+/// vacuous: without it (the loop's cuts before any retirement are `separated`), some loops keep
+/// fewer cuts than they accepted.
+#[test]
+fn the_pool_holds_only_cuts_binding_at_the_final_root() {
+    let mut rng = Lcg(0x5_1ac4);
+    let (mut retired, mut checked) = (0u64, 0u32);
+    for case in 0..200 {
+        let lp = random_mip(&mut rng, 3 + (case % 3), case % 2);
+        let root = solve(&lp, &lp_opts());
+        if root.status != Status::Optimal {
+            continue;
+        }
+        let run = root_cut_loop(&lp, &root, &lp_opts(), &unbudgeted(), None, 0.0);
+        let Some((relax, sol)) = &run.relaxation else {
+            continue;
+        };
+        let (n, m) = (lp.num_cols(), lp.num_rows());
+        assert_eq!(relax.num_rows(), m + run.pool.len());
+        for r in 0..run.pool.len() {
+            assert_ne!(
+                sol.var_status[n + m + r],
+                einheit_lp::solution::BasisStatus::Basic,
+                "case {case}: pooled cut {r} is slack at the final root"
+            );
+        }
+        retired += run.separated - run.pool.len() as u64;
+        checked += 1;
+    }
+    assert!(checked >= 30, "only {checked} loops kept cuts");
+    assert!(
+        retired >= 20,
+        "only {retired} cuts retired over the battery"
+    );
+}
+
+/// Arm 7a: across a battery of random models, the dual freeze keeps the root bound the binding
+/// freeze reaches, and keeps only cuts of the binding freeze's pool. The two loops run the same
+/// rounds; only the freeze differs. Non-vacuity: some models retire a cut, and some retire every
+/// cut, which leaves the tree the model as it was.
+#[test]
+fn the_dual_freeze_keeps_the_root_bound() {
+    let dual = RootCutParams {
+        freeze: Freeze::Dual,
+        ..unbudgeted()
+    };
+    let mut models: Vec<Lp> = (1..=6).map(|s| correlated_knapsack(16, 2, s)).collect();
+    let mut rng = Lcg(0x2794);
+    models.extend((0..400).map(|k| random_mip(&mut rng, 2 + k % 4, k % 2)));
+    let (mut with_cuts, mut retired_some, mut retired_all) = (0u32, 0u32, 0u32);
+    for (k, lp) in models.iter().enumerate() {
+        let root = solve(lp, &lp_opts());
+        if root.status != Status::Optimal {
+            continue;
+        }
+        let binding = root_cut_loop(lp, &root, &lp_opts(), &unbudgeted(), None, 0.0);
+        let thinned = root_cut_loop(lp, &root, &lp_opts(), &dual, None, 0.0);
+        assert_eq!(binding.retired_dual_free, 0, "model {k}");
+        if binding.pool.is_empty() {
+            assert_eq!(thinned.retired_dual_free, 0, "model {k}");
+            continue;
+        }
+        with_cuts += 1;
+        let slack = 1e-7 * binding.bound_after.abs().max(1.0);
+        assert!(
+            (thinned.bound_after - binding.bound_after).abs() <= slack,
+            "model {k}: the dual freeze's bound {} against the binding freeze's {}",
+            thinned.bound_after,
+            binding.bound_after
+        );
+        for cut in thinned.pool.cuts() {
+            assert!(
+                binding.pool.cuts().contains(cut),
+                "model {k}: the dual freeze kept {cut:?}, which the binding freeze did not"
+            );
+        }
+        assert!(
+            thinned.pool.len() + thinned.retired_dual_free as usize <= binding.pool.len(),
+            "model {k}"
+        );
+        match &thinned.relaxation {
+            Some((relax, sol)) => {
+                assert_eq!(relax.num_rows(), lp.num_rows() + thinned.pool.len());
+                assert_eq!(sol.status, Status::Optimal);
+            }
+            None => assert!(thinned.pool.is_empty(), "model {k}"),
+        }
+        if thinned.retired_dual_free > 0 {
+            retired_some += 1;
+            if thinned.pool.is_empty() {
+                retired_all += 1;
+            }
+        }
+    }
+    assert!(with_cuts >= 30, "only {with_cuts} models kept a cut");
+    assert!(
+        retired_some >= 5,
+        "the dual freeze retired a cut on only {retired_some} models"
+    );
+    assert!(
+        retired_all >= 1,
+        "the dual freeze never retired a whole pool ({retired_some} models retired some)"
+    );
+}
+
+/// Arm 7b: the same proven optimum under the dual freeze as under the binding freeze, at one racer
+/// and repeatedly at four, on models whose root cut loop retires cuts under it. The search runs
+/// with presolve, root propagation, probing and aggregation off, so its root cut loop runs on the
+/// model as generated with the loop's own defaults, and arm 7a's battery picks the models.
+#[test]
+fn the_dual_freeze_proves_the_same_optimum_at_one_and_four_racers() {
+    let rule = || mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap();
+    let opts = |racers, freeze| mip::Options {
+        racers,
+        presolve: false,
+        propagation: false,
+        probing_race: false,
+        cut_aggregation: false,
+        root_cut_freeze: freeze,
+        ..mip::Options::default()
+    };
+    let dual = RootCutParams {
+        freeze: Freeze::Dual,
+        ..unbudgeted()
+    };
+    let mut rng = Lcg(0x2794);
+    let battery: Vec<Lp> = (1..=6)
+        .map(|s| correlated_knapsack(16, 2, s))
+        .chain((0..400).map(|k| random_mip(&mut rng, 2 + k % 4, k % 2)))
+        .collect();
+    let (mut models, mut retired) = (0u32, 0u32);
+    for (k, lp) in battery.into_iter().enumerate() {
+        let root = solve(&lp, &lp_opts());
+        if root.status != Status::Optimal
+            || root_cut_loop(&lp, &root, &lp_opts(), &dual, None, 0.0).retired_dual_free == 0
+        {
+            continue;
+        }
+        models += 1;
+        let base = mip::solve(&lp, &opts(1, Freeze::Binding).with_brancher(rule()));
+        if base.status != mip::Status::Optimal {
+            assert_eq!(base.status, mip::Status::Infeasible, "model {k}");
+        }
+        for (racers, repeats) in [(1, 1), (4, 3)] {
+            for run in 0..repeats {
+                let got = mip::solve(&lp, &opts(racers, Freeze::Dual).with_brancher(rule()));
+                assert_eq!(
+                    got.status, base.status,
+                    "model {k}, {racers} racers, run {run}"
+                );
+                if base.status != mip::Status::Optimal {
+                    continue;
+                }
+                assert!(
+                    (got.objective - base.objective).abs() <= 1e-9 * base.objective.abs().max(1.0),
+                    "model {k}, {racers} racers, run {run}: {} under the dual freeze against {}",
+                    got.objective,
+                    base.objective
+                );
+                assert_verifies(&lp, &got.x, got.objective);
+                if got.root_cuts_dual_free > 0 {
+                    retired += 1;
+                }
+            }
+        }
+    }
+    assert!(
+        models >= 4,
+        "the dual freeze retired cuts on only {models} models"
+    );
+    assert!(
+        retired >= 10,
+        "the search retired cuts on only {retired} solves of {models} models"
+    );
+}

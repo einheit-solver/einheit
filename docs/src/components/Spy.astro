@@ -1,0 +1,100 @@
+---
+/**
+ * The hero: the **actual sparsity pattern of `afiro`**.
+ *
+ * An LP *is* a sparse matrix, so that is what the front page shows — not an illustration of one.
+ * The 83 coordinates below are the real structural nonzeros of the Netlib `afiro` constraint matrix
+ * (27 rows × 32 columns), read out of `crates/einheit-lp/tests/fixtures/afiro.mps` and sorted into
+ * **column-major (CSC) order** — the exact layout `Lp` stores and the simplex prices against.
+ *
+ * The two tones are a real property, not decoration: a column is drawn dim when it holds exactly
+ * two nonzeros (a network edge) and bright otherwise (a coupling column). That split is the
+ * solver's own network-likeness signal — 21 of 32 columns here, which is what
+ * `einheit lp afiro.mps --stats` prints as `stats.net_2entry_share=0.6562`. It is stated in the
+ * figure's accessible label rather than spelled out in the caption, which names the matrix and
+ * stops there.
+ *
+ * The load animation fills cells column by column in CSC order, so the motion states something true
+ * about the data structure. `prefers-reduced-motion` renders it complete and still.
+ */
+
+// [row, col] pairs, column-major. The objective row is excluded — this is A, not the tableau.
+const NNZ: [number, number][] = [
+  [0,0],[1,0],[2,0],[23,0],[0,1],[3,1],[0,2],[21,2],[1,3],[25,3],
+  [4,4],[5,4],[6,4],[24,4],[4,5],[5,5],[7,5],[24,5],[4,6],[5,6],
+  [8,6],[24,6],[4,7],[5,7],[9,7],[24,7],[6,8],[20,8],[7,9],[20,9],
+  [8,10],[20,10],[9,11],[20,11],[3,12],[4,12],[4,13],[22,13],[5,14],[26,14],
+  [10,15],[11,15],[12,15],[21,15],[10,16],[13,16],[10,17],[23,17],[10,18],[20,18],
+  [11,19],[25,19],[14,20],[15,20],[16,20],[22,20],[14,21],[15,21],[17,21],[22,21],
+  [14,22],[15,22],[18,22],[22,22],[14,23],[15,23],[19,23],[22,23],[16,24],[20,24],
+  [17,25],[20,25],[18,26],[20,26],[19,27],[20,27],[13,28],[15,28],[15,29],[24,29],
+  [14,30],[26,30],[15,31],
+];
+
+const ROWS = 27;
+const COLS = 32;
+const CELL = 11;
+const GAP = 2;
+const PITCH = CELL + GAP;
+const W = COLS * PITCH - GAP;
+const H = ROWS * PITCH - GAP;
+const PAD = 9; // breathing room inside the frame
+
+// Per-column nonzero counts → the 2-entry (network-edge) classification the solver itself computes.
+const colCount = new Map<number, number>();
+for (const [, c] of NNZ) colCount.set(c, (colCount.get(c) ?? 0) + 1);
+const twoEntry = [...colCount.values()].filter((k) => k === 2).length;
+---
+
+<section class="spy not-content" aria-label="Einheit">
+  <figure class="spy-plot">
+    <svg
+      viewBox={`${-PAD} ${-PAD} ${W + PAD * 2} ${H + PAD * 2}`}
+      role="img"
+      aria-label={`Sparsity pattern of the Netlib afiro constraint matrix: ${ROWS} rows by ${COLS} columns, ${NNZ.length} structural nonzeros, of which ${twoEntry} of ${COLS} columns hold exactly two.`}
+    >
+      {/* Corner ticks rather than a full box — a plotted matrix, not a table. */}
+      <g class="spy-frame">
+        <path d={`M${-PAD} ${-PAD + 12} L${-PAD} ${-PAD} L${-PAD + 12} ${-PAD}`} />
+        <path d={`M${W + PAD} ${-PAD + 12} L${W + PAD} ${-PAD} L${W + PAD - 12} ${-PAD}`} />
+        <path d={`M${-PAD} ${H + PAD - 12} L${-PAD} ${H + PAD} L${-PAD + 12} ${H + PAD}`} />
+        <path d={`M${W + PAD} ${H + PAD - 12} L${W + PAD} ${H + PAD} L${W + PAD - 12} ${H + PAD}`} />
+      </g>
+
+      {NNZ.map(([r, c]) => (
+        <rect
+          x={c * PITCH}
+          y={r * PITCH}
+          width={CELL}
+          height={CELL}
+          rx="1.5"
+          class:list={['nz', colCount.get(c) === 2 ? 'nz--edge' : 'nz--couple']}
+          style={`--col:${c}`}
+        />
+      ))}
+    </svg>
+
+    <figcaption class="spy-caption">
+      The constraint matrix of <code>afiro</code>, a problem from the Netlib LP test set.
+      {' '}{ROWS} rows, {COLS} columns, {NNZ.length} nonzeros.
+    </figcaption>
+  </figure>
+
+  <div class="spy-intro">
+    {/*
+      Decorative: Starlight already emits the page's real `<h1>einheit</h1>` above this, hidden
+      visually in custom.css so the wordmark can live here. aria-hidden keeps exactly one
+      "einheit" heading in the accessibility tree.
+    */}
+    <p class="spy-wordmark" aria-hidden="true">einheit</p>
+    <p class="spy-lede">
+      einheit is a linear and mixed-integer programming solver written in Rust. Use it from the command line, embed it
+      as a Rust library, or call it from Python.
+    </p>
+
+    <div class="spy-actions">
+      <a class="act act-go" href="/start/quickstart/">Quickstart</a>
+      <a class="act" href="/start/overview/">Docs</a>
+    </div>
+  </div>
+</section>

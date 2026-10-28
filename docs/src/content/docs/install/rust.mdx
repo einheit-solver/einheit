@@ -13,16 +13,6 @@ cargo install einheit
 
 That builds the `einheit` binary and puts it on your `PATH`. You need Rust 1.96 or later.
 
-A crates.io install uses Cargo's default release settings, because a repository's build profiles are
-not published with its crates. The binaries einheit ships and benchmarks are built with fat
-link-time optimization and one codegen unit. To build those settings, set them for the install:
-
-```sh
-CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 cargo install einheit
-```
-
-The build takes longer and the solver runs faster.
-
 ## Add it to a Rust project
 
 ```sh
@@ -35,20 +25,18 @@ are `einheit::lp`, the LP solver, and `einheit::mip`, the MILP solver (a preview
 [`mip` feature](/install/features/#mip)). See [Overview](/library/embedding/) and
 [MILP from Rust](/library/mip/) for the APIs.
 
-To use the library without the command line, add it without its default `cli` feature:
-
-```sh
-cargo add einheit --no-default-features --features mip,form
-```
+`cargo add einheit-lp` depends on the engine crate directly, without the command line. It is the
+same code under a different path — [Overview](/library/embedding/) explains when that
+is worth doing.
 
 ### The good_lp backend
 
-The `good_lp` feature registers einheit as a solver for
+`einheit-good-lp` registers einheit as a solver for
 [good_lp](https://crates.io/crates/good_lp), so you can build a model with good_lp's API and solve
 it here:
 
 ```sh
-cargo add einheit --features good_lp
+cargo add einheit-good-lp
 ```
 
 See [good_lp backend](/library/good-lp/) for usage and limits.
@@ -58,14 +46,11 @@ See [good_lp backend](/library/good-lp/) for usage and limits.
 ```sh
 git clone https://github.com/einheit-solver/einheit
 cd einheit
-cargo build --profile dist -p einheit
+cargo build --release -p einheit
 ```
 
-The `dist` profile is the one einheit ships: fat link-time optimization and one codegen unit. The
-binary lands at `target/dist/einheit`. `cargo build --release -p einheit` builds in about a third of
-the time with thin link-time optimization and 16 codegen units, and the result runs slower; use it
-while you develop. A debug build (`cargo build -p einheit`) also works and is fine for small models,
-but it is far slower, because the hot loops rely on optimisation.
+The optimised binary lands at `target/release/einheit`. A debug build (`cargo build -p einheit`)
+also works and is fine for small models — far slower, because the hot loops rely on optimisation.
 
 You can run it without installing:
 
@@ -95,18 +80,17 @@ See [Cargo features](/install/features/) for the full list.
 
 ```console
 $ einheit -V
-einheit 0.6.0
+einheit 0.5.0
 
-$ einheit lp crates/einheit/tests/fixtures/afiro.mps
-Running einheit-lp 0.6.0
+$ einheit lp crates/einheit-lp/tests/fixtures/afiro.mps
+Running einheit-lp 0.5.0
 Model status: Optimal
 Objective value: -464.753142857143
 Simplex iterations: 3
 ```
 
 `--version` prints the same first line and then `build:` and `commit:`, naming the source the
-binary was compiled from, and `profile:`, naming the Cargo profile it was built with. See
-[global options](/cli/#global-options).
+binary was compiled from — see [global options](/cli/#global-options).
 
 `afiro`'s published Netlib optimum is `-464.7531428571`, so a matching objective is a good smoke
 test that the build is sound.

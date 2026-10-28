@@ -21,7 +21,7 @@ import einheit._plugins
 from plugin_home import PLUGINS, install
 
 CRATES = Path(__file__).resolve().parents[2]
-FIXTURE = CRATES / "einheit" / "tests" / "fixture-plugin"
+FIXTURE = CRATES / "einheit-plugin" / "tests" / "fixture-plugin"
 TARGET = CRATES.parent / "target" / "plugin-fixture"
 
 # max x + 2y over [0, 3] x [0, 5] with x + y <= 10: the fixture backend puts every column at its

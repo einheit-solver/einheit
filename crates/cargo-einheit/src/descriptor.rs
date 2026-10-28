@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use einheit_plugin_sdk::abi::{EH_ENTRY_SYMBOL, EhPlugin, EhStr};
+use einheit_plugin_abi::{EH_ENTRY_SYMBOL, EhPlugin, EhStr};
 
 /// What a plugin library says about itself.
 #[derive(Debug, Clone, PartialEq, Eq)]

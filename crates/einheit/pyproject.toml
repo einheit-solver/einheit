@@ -6,7 +6,7 @@
 # the other.
 [project]
 name = "einheit-cli"
-version = "0.6.0"
+version = "0.5.0"
 description = "The einheit command line: a linear and mixed-integer programming solver written in Rust."
 requires-python = ">=3.11"
 readme = "README.md"
@@ -24,6 +24,3 @@ build-backend = "maturin"
 # The binary, not a Python extension: the wheel carries `einheit` as a script.
 bindings = "bin"
 manifest-path = "Cargo.toml"
-# The CLI with its MILP and einheit_form parts, without the library-only features.
-no-default-features = true
-features = ["cli", "mip", "form"]

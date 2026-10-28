@@ -7,7 +7,7 @@ sidebar:
 
 import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
 import pythonSource from '../../../../../../crates/einheit-py/examples/product_mix.py?raw';
-import rustSource from '../../../../../../crates/einheit/examples/good_lp_product_mix.rs?raw';
+import rustSource from '../../../../../../crates/einheit-good-lp/examples/product_mix.rs?raw';
 import output from './_output/product-mix.txt?raw';
 
 Product mix is the model to read first. It has two variables and two constraints, and every other model in this section is a larger version of it.
@@ -50,7 +50,7 @@ Both tabs build the same model and solve it with einheit.
     <Code code={pythonSource} lang="python" title="crates/einheit-py/examples/product_mix.py" />
   </TabItem>
   <TabItem label="good_lp">
-    <Code code={rustSource} lang="rust" title="crates/einheit/examples/good_lp_product_mix.rs" />
+    <Code code={rustSource} lang="rust" title="crates/einheit-good-lp/examples/product_mix.rs" />
   </TabItem>
 </Tabs>
 

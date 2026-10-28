@@ -44,10 +44,9 @@
 
 use std::process::ExitCode;
 
-use crate::model::Lp;
-use crate::model::{lp_format, mps};
+use einheit_model::Lp;
+use einheit_model::{lp_format, mps};
 
-mod color;
 mod config;
 mod display;
 mod flags;
@@ -85,8 +84,8 @@ pub fn detect(model: &Lp) -> Mode {
 }
 
 /// Read and parse an instance. The format is chosen by extension — `.lp` is
-/// [CPLEX LP format](crate::model::lp_format), anything else (incl. `.mps`) is
-/// [MPS](crate::model::mps) — and both readers produce the same [`Lp`], so everything downstream is
+/// [CPLEX LP format](einheit_model::lp_format), anything else (incl. `.mps`) is
+/// [MPS](einheit_model::mps) — and both readers produce the same [`Lp`], so everything downstream is
 /// format-agnostic.
 pub fn load(path: &str) -> Result<Lp, String> {
     load_with(path, mps::MpsFormat::default())
@@ -168,16 +167,6 @@ pub fn run(args: &[String]) -> ExitCode {
 ///
 /// `einheit --version` lists the plugins other than einheit's own.
 pub fn main_with(mut registry: crate::plugin::Registry, args: &[String]) -> ExitCode {
-    // `--color` is every subcommand's, and the MIP and form parsers do not know it: take it off
-    // before anything reads the command line.
-    let (color, args) = match color::take(args) {
-        Ok(taken) => taken,
-        Err(why) => {
-            eprintln!("einheit: error: {why}");
-            return ExitCode::from(2);
-        }
-    };
-    let args = args.as_slice();
     if let Err(why) = plugins::load_env(&mut registry) {
         eprintln!("einheit: {why}");
         return ExitCode::FAILURE;
@@ -194,14 +183,14 @@ pub fn main_with(mut registry: crate::plugin::Registry, args: &[String]) -> Exit
         let start = std::time::Instant::now();
         if let Ok(model) = load_with(&path, format) {
             if detect(&model) == Mode::Mip {
-                return mip::run(args, Some((&path, model)), color);
+                return mip::run(args, Some((&path, model)));
             }
             read = Some((path, model, start.elapsed()));
         }
     }
     #[cfg(not(feature = "mip"))]
     let read: Option<Read> = None;
-    let mut cmd = color::paint(command_with(&registry), color);
+    let mut cmd = command_with(&registry);
     let argv = std::iter::once("einheit").chain(args.iter().map(String::as_str));
     let matches = match cmd.try_get_matches_from_mut(argv) {
         Ok(m) => m,
@@ -212,11 +201,10 @@ pub fn main_with(mut registry: crate::plugin::Registry, args: &[String]) -> Exit
             let lp = cmd
                 .find_subcommand_mut("lp")
                 .expect("`lp` is a declared subcommand");
-            let (mut settings, path) = match resolve(lp, sub) {
+            let (settings, path) = match resolve(lp, sub) {
                 Ok(parsed) => parsed,
                 Err(code) => return code,
             };
-            settings.color = color;
             let selection = match select(&mut registry, &settings) {
                 Ok(selection) => selection,
                 Err(code) => return code,
@@ -241,7 +229,7 @@ pub fn main_with(mut registry: crate::plugin::Registry, args: &[String]) -> Exit
                     #[cfg(feature = "mip")]
                     {
                         // The MIP search's slots offer its own components beside the plugins'.
-                        let mut mip_registry = crate::mip::plugin::registry();
+                        let mut mip_registry = einheit_mip::plugin::registry();
                         if let Err(why) = plugins::load_env(&mut mip_registry)
                             .and_then(|()| plugins::load_settings(&mut mip_registry, &settings))
                         {
@@ -274,7 +262,7 @@ pub fn main_with(mut registry: crate::plugin::Registry, args: &[String]) -> Exit
                 .get_many::<String>("args")
                 .map(|v| v.cloned().collect())
                 .unwrap_or_default();
-            mip::subcommand(&rest, color)
+            mip::subcommand(&rest)
         }
         // Without the `mip` feature, `mip` is still RECOGNIZED and answered rather than reported
         // as an unknown argument, so an invocation that works on the default build says why it
@@ -295,7 +283,7 @@ pub fn main_with(mut registry: crate::plugin::Registry, args: &[String]) -> Exit
                 .get_many::<String>("args")
                 .map(|v| v.cloned().collect())
                 .unwrap_or_default();
-            form::subcommand(&rest, color)
+            form::subcommand(&rest)
         }
         #[cfg(not(feature = "form"))]
         Some(("form", _)) => {
@@ -307,11 +295,10 @@ pub fn main_with(mut registry: crate::plugin::Registry, args: &[String]) -> Exit
         }
         // No subcommand: classify the model after reading it.
         _ => {
-            let (mut settings, path) = match resolve(&mut cmd, &matches) {
+            let (settings, path) = match resolve(&mut cmd, &matches) {
                 Ok(parsed) => parsed,
                 Err(code) => return code,
             };
-            settings.color = color;
             let selection = match select(&mut registry, &settings) {
                 Ok(selection) => selection,
                 Err(code) => return code,
@@ -398,7 +385,7 @@ fn auto(
         // does not know): the command line passed `einheit lp`'s table, and the MIP parser reads
         // it again.
         #[cfg(feature = "mip")]
-        Mode::Mip => mip::run(args, Some((path, model)), settings.color),
+        Mode::Mip => mip::run(args, Some((path, model))),
         // Without the MILP engine, solving an integer model's relaxation WITHOUT being asked would
         // be the wrong answer quietly, so this reports instead. `einheit lp <file>` remains the
         // way to ask for the relaxation on purpose.

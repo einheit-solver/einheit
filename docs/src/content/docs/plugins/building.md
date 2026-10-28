@@ -12,11 +12,11 @@ It needs CMake 3.25 or newer, a C11 compiler, and for C++ a C++20 compiler.
 
 ## Install the SDK
 
-The SDK is in the `einheit-plugin-sdk` crate of the einheit repository:
+The SDK is in the `einheit-plugin-abi` crate of the einheit repository:
 
 ```console
 $ git clone https://github.com/einheit-solver/einheit
-$ cmake -S einheit/crates/einheit-plugin-sdk -B build -DEINHEIT_PLUGIN_BUILD_EXAMPLES=OFF
+$ cmake -S einheit/crates/einheit-plugin-abi -B build -DEINHEIT_PLUGIN_BUILD_EXAMPLES=OFF
 $ cmake --install build --prefix ~/.local/einheit-plugin-sdk
 ```
 
@@ -58,7 +58,7 @@ einheit_add_plugin(my-plugin SOURCES my_plugin.c)
 target_link_libraries(my-plugin PRIVATE einheit::mip_plugin_c)
 ```
 
-The examples in `crates/einheit-plugin-sdk/examples/` are complete plugin projects to copy; see
+The examples in `crates/einheit-plugin-abi/examples/` are complete plugin projects to copy; see
 [Examples](/plugins/examples/).
 
 ## Test under AddressSanitizer

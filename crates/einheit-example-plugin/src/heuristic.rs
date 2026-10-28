@@ -1,7 +1,7 @@
 //! The primal heuristic `round-down`: rounds an LP point's integer columns down and offers the
 //! result.
 
-use einheit_plugin_sdk::mip::{Ctx, Heuristic};
+use einheit_mip_sdk::{Ctx, Heuristic};
 use einheit_plugin_sdk::{ColType, Error};
 
 /// Rounds each integer column of the LP point down, within its bounds, and offers the point. On a

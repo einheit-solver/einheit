@@ -16,7 +16,7 @@ against the C header `einheit_mip_plugin.h`, with the C tables described in
 [Writing a plugin in C](/plugins/c/#mip-items).
 
 This page walks through the example plugin `cpp-box`, in
-[`crates/einheit-plugin-sdk/examples/cpp-box`](https://github.com/einheit-solver/einheit/tree/main/crates/einheit-plugin-sdk/examples/cpp-box):
+[`crates/einheit-plugin-abi/examples/cpp-box`](https://github.com/einheit-solver/einheit/tree/main/crates/einheit-plugin-abi/examples/cpp-box):
 an LP backend, `box`, for models without rows.
 
 ## A backend
@@ -81,7 +81,7 @@ the simplest rule, and a run selects it with
 Observers derive from `einheit::plugin::Observer` and override the events they want. Controllers
 derive from `einheit::plugin::Controller` and return true from `stop` to stop the solve. Add them
 with `.observer<T>("name")` and `.controller<T>("name")`. The example plugin `cpp-counter`, in
-[`crates/einheit-plugin-sdk/examples/cpp-counter`](https://github.com/einheit-solver/einheit/tree/main/crates/einheit-plugin-sdk/examples/cpp-counter),
+[`crates/einheit-plugin-abi/examples/cpp-counter`](https://github.com/einheit-solver/einheit/tree/main/crates/einheit-plugin-abi/examples/cpp-counter),
 has one of each; its code and a run are on the [Observer](/plugins/kinds/observer/#example) and
 [Controller](/plugins/kinds/controller/#example) pages. Each also takes a factory,
 `std::function<std::unique_ptr<Base>(const Config&)>`, in place of the type.

@@ -5,16 +5,16 @@
 [advisories]
 version = 2
 
-# Two DoS-class advisories against quick-xml 0.38.4, reachable only through einheit's `good_lp` feature.
+# Two DoS-class advisories against quick-xml 0.38.4, reachable only through einheit-good-lp.
 # Ignored deliberately, with the reasoning stated so it can be re-judged rather than inherited.
 #
 # HOW IT GETS HERE. quick-xml has exactly one consumer in this workspace:
 #
-#   quick-xml -> lp-solvers -> einheit (feature `good_lp`)        (the only path)
+#   quick-xml -> lp-solvers -> einheit-good-lp        (the only path)
 #
-# The feature is off by default and nothing in the workspace enables it, so `cargo tree -p <crate>`
-# finds zero quick-xml in a default einheit, einheit-plugin-sdk, cargo-einheit or einheit-py. What a
-# user installs -- the crate's default features, the PyPI wheel -- never carries it.
+# einheit-good-lp is a LEAF: nothing depends on it, and `cargo tree -p <crate>` finds zero
+# quick-xml in einheit, einheit-lp or einheit-py. The crates a user installs -- the umbrella, the
+# LP engine, the PyPI wheel -- never carry it.
 #
 # WHY IT CANNOT BE REPAIRED HERE. Two upstream facts, both checked against the published sources
 # rather than assumed:

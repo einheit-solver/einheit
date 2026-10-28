@@ -11,6 +11,7 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
+einheit-form-sdk = { path = "../../../einheit-form-sdk" }
 einheit-plugin-sdk = { path = "../../../einheit-plugin-sdk" }
 
 [workspace]

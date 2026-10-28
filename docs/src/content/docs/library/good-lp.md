@@ -1,28 +1,28 @@
 ---
 title: good_lp backend
-description: Solve a good_lp model with einheit through the crate's good_lp feature.
+description: Solve a good_lp model with einheit — the einheit-good-lp crate.
 sidebar:
   order: 5
 ---
 
-The `good_lp` feature registers einheit as a solver for [good_lp](https://crates.io/crates/good_lp),
-a Rust modelling library. You build the model with `good_lp`'s API and pass
-`einheit::good_lp::einheit` to `.using(...)`. The solve runs in einheit.
+`einheit-good-lp` registers einheit as a solver for [good_lp](https://crates.io/crates/good_lp), a
+Rust modelling library. You build the model with `good_lp`'s API and pass
+`einheit_good_lp::einheit` to `.using(...)`; the solve runs in einheit.
 
 ## Install
 
 ```sh
-cargo add einheit --features good_lp
-cargo add good_lp
+cargo add einheit-good-lp
 ```
 
-The feature is off by default, so a build without it does not compile `good_lp`, `lp-solvers` and
-their dependencies.
+The `good_lp` integration is this crate's whole purpose and is on by default. If you want the crate
+in a dependency tree without pulling `good_lp`'s and `lp-solvers`' transitive dependencies, turn it
+off with `default-features = false` — which leaves the crate empty.
 
 ## Usage
 
 ```rust
-use einheit::good_lp::einheit;
+use einheit_good_lp::einheit;
 use good_lp::{variables, variable, SolverModel, Solution};
 
 variables! {
@@ -66,4 +66,4 @@ statuses; hitting the iteration cap returns an error rather than a partial answe
 ## References
 
 - [good_lp on crates.io](https://crates.io/crates/good_lp) — the modelling API.
-- [`einheit::good_lp` source](https://github.com/einheit-solver/einheit/tree/main/crates/einheit/src/good_lp.rs).
+- [`einheit-good-lp` source](https://github.com/einheit-solver/einheit/tree/main/crates/einheit-good-lp).

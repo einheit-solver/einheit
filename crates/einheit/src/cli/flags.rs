@@ -16,15 +16,11 @@
 //! lives inside the library's construction (a basis or presolve knob the CLI only overrides when
 //! named) prints no `[default]`; with no flag it runs the compiled default.
 //!
-//! **The flag surface is a contract.** Scripts and correctness tests spell these flags out, and a
-//! flag that is renamed, dropped or quietly re-defaulted can make such a test pass without testing
-//! anything. Several options exist only as the off-switch of a shipped default (`--no-…`), because
-//! once a change is the default that switch is the only way back to the previous configuration.
-// **The flag surface is a contract.** Benchmark arms and correctness gates spell these flags
-// out, and a flag that is renamed, dropped or quietly re-defaulted turns a gate vacuous without
-// failing it. Several options exist only as the off-switch of a shipped default (`--no-…`),
-// because once a lever is the default that switch is the only way back to the previous
-// configuration.
+//! **The flag surface is a contract.** Benchmark arms and correctness gates spell these flags
+//! out, and a flag that is renamed, dropped or quietly re-defaulted turns a gate vacuous without
+//! failing it. Several options exist only as the off-switch of a shipped default (`--no-…`),
+//! because once a lever is the default that switch is the only way back to the previous
+//! configuration.
 
 use std::fmt::Write as _;
 use std::sync::LazyLock;
@@ -33,12 +29,11 @@ use clap::builder::PossibleValue;
 use clap::error::ErrorKind;
 use clap::{Arg, ArgAction, ArgMatches, Command};
 
-use crate::lp::presolve::ImpliedLayer;
-use crate::lp::simplex::{self, PresolveMode};
-use crate::lp::{BUILD, BUILD_COMMIT, BUILD_PROFILE, SparseLu, VERSION};
-use crate::model::mps::MpsFormat;
+use einheit_lp::presolve::ImpliedLayer;
+use einheit_lp::simplex::{self, PresolveMode};
+use einheit_lp::{BUILD, BUILD_COMMIT, SparseLu, VERSION};
+use einheit_model::mps::MpsFormat;
 
-use super::color::{self, ColorChoice};
 use super::display::DisplayMode;
 use super::lp::PresolveFlags;
 
@@ -82,7 +77,7 @@ pub(crate) struct Settings {
     /// `lp.ipm.enabled`: the interior-point method solves the model instead of the simplex.
     pub(crate) ipm: bool,
     /// The interior-point method's settings (`lp.ipm.*`).
-    pub(crate) ipm_opts: crate::lp::ipm::IpmOptions,
+    pub(crate) ipm_opts: einheit_lp::ipm::IpmOptions,
 
     // An explicit pin on a knob an instance-adaptive route would decide makes that route stand
     // down (see `finish`). These record that the knob was named, whatever value it was given.
@@ -135,9 +130,6 @@ pub(crate) struct Settings {
     pub(crate) solution_file: Option<String>,
     pub(crate) solution_format: SolutionFormat,
     pub(crate) display: DisplayMode,
-    /// `--color`, which [`super::color::take`] reads before clap parses; no flag in the table sets
-    /// it.
-    pub(crate) color: ColorChoice,
 
     /// `lp.use`: the LP backend by registry name; `None` is the built-in `simplex`.
     pub(crate) backend: Option<String>,
@@ -152,7 +144,7 @@ pub(crate) struct Settings {
     /// libraries the settings and `EINHEIT_PLUGIN_PATH` name.
     pub(crate) plugin_discover: bool,
     /// The project file that applied, whose plugin list the run checks.
-    pub(crate) project: Option<crate::plugin::discover::Project>,
+    pub(crate) project: Option<einheit_plugin::discover::Project>,
     /// `observers.use`: observers by registry name, in order.
     pub(crate) observers: Vec<String>,
     /// `controllers.use`: controllers by registry name, in order.
@@ -175,7 +167,7 @@ impl Default for Settings {
             presolve_dump: None,
             dualize: false,
             ipm: false,
-            ipm_opts: crate::lp::ipm::IpmOptions::default(),
+            ipm_opts: einheit_lp::ipm::IpmOptions::default(),
             edge_weight_explicit: false,
             dse_explicit: false,
             dualize_explicit: false,
@@ -218,7 +210,6 @@ impl Default for Settings {
             solution_file: None,
             solution_format: SolutionFormat::Auto,
             display: DisplayMode::Auto,
-            color: ColorChoice::Auto,
             backend: None,
             dual_pricer: None,
             plugin_paths: Vec::new(),
@@ -289,7 +280,7 @@ impl Settings {
             self.opts.adaptive_dualize = Some(false);
         }
         if self.opts.adaptive_dualize == Some(true)
-            && !crate::lp::adaptive::instance::DUALIZE_FITTED
+            && !einheit_lp::adaptive::instance::DUALIZE_FITTED
         {
             return Err(
                 "lp.simplex.adaptive.dualize: the dualize tree is the pre-fit placeholder \
@@ -696,10 +687,10 @@ pub(crate) static FLAGS: &[Flag] = &[
          equations (a model whose rows are all inequalities)",
         ipm_opts.system,
         [
-            "auto" => crate::lp::ipm::KktChoice::Auto,
-            "normal" => crate::lp::ipm::KktChoice::Normal,
-            "augmented" => crate::lp::ipm::KktChoice::Augmented,
-            "column" => crate::lp::ipm::KktChoice::Column,
+            "auto" => einheit_lp::ipm::KktChoice::Auto,
+            "normal" => einheit_lp::ipm::KktChoice::Normal,
+            "augmented" => einheit_lp::ipm::KktChoice::Augmented,
+            "column" => einheit_lp::ipm::KktChoice::Column,
         ]
     ),
     toggle!(
@@ -2558,15 +2549,21 @@ followed by the `sol.*`, `fp.*` and `stats.*` blocks when asked for. Errors go t
 /// the one-line form. The version is written once per release, so two binaries of one release
 /// cycle print the same first line; the `build:` and `commit:` lines are what tell them apart, and
 /// what a benchmark reads to check that a Python module and a binary are the same source.
-/// The `profile:` line is the Cargo profile the binary was built with (`dist` when it ships); a
-/// benchmark refuses any other. The `plugin ABI:` line is the plugin ABI version this binary
-/// loads, which `cargo einheit` reads to build plugins for it.
+/// The `plugin ABI:` line is the plugin ABI version this binary loads, which `cargo einheit` reads
+/// to build plugins for it.
 static LONG_VERSION: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "{VERSION}\nbuild: {BUILD}\ncommit: {BUILD_COMMIT}\nprofile: {BUILD_PROFILE}\nplugin ABI: {}",
-        crate::plugin::discover::abi_version()
+        "{VERSION}\nbuild: {BUILD}\ncommit: {BUILD_COMMIT}\nmilp: {MILP}\nplugin ABI: {}",
+        einheit_plugin::discover::abi_version()
     )
 });
+
+/// What `--version` says of the MILP engine: a preview in a build with the `mip` feature.
+const MILP: &str = if cfg!(feature = "mip") {
+    "preview (branch and bound)"
+} else {
+    "not in this build (no `mip` feature)"
+};
 
 /// Whether the `einheit` option `--long` takes a value (`--config`, `--set` and every value
 /// option of the table), so a scan of the command line can step over it. Read off the same table
@@ -2624,9 +2621,6 @@ pub(crate) fn command() -> Command {
         .arg(instance_arg())
         .args(settings_args())
         .args(args())
-        // `--color` is global, so every subcommand's help shows it.
-        .arg(color::arg())
-        .styles(color::STYLES)
         .subcommand(lp_command())
         .subcommand(config_command())
         // `einheit mip` takes the MIP search's own options, which its parser reads: clap passes
@@ -2765,7 +2759,7 @@ pub(crate) fn resolve(
     // The project file's settings come first, so every flag, `--config` and `--set` overrides them.
     let project = std::env::current_dir()
         .map_err(|e| e.to_string())
-        .and_then(|dir| crate::plugin::discover::find_project(&dir))
+        .and_then(|dir| einheit_plugin::discover::find_project(&dir))
         .map_err(|why| {
             cmd.error(
                 ErrorKind::ValueValidation,
@@ -2883,18 +2877,6 @@ pub(crate) fn reference_markdown() -> String {
             cell(flag.help)
         );
     }
-    let color = color::arg();
-    let _ = writeln!(
-        out,
-        "| `{}` | `auto` | {} |",
-        cell("--color auto|always|never"),
-        cell(
-            &color
-                .get_help()
-                .map(ToString::to_string)
-                .unwrap_or_default()
-        )
-    );
 
     out.push_str(
         "\n## Solver settings\n\nEach heading is a TOML table in a `--config` file; a setting is \

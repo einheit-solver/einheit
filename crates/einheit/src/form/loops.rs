@@ -26,21 +26,21 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use crate::form::algorithms::{
+use einheit_form::algorithms::{
     OracleRequest, OracleStatus, PortBounds, PortValues, Pricer, PricingRequest, Registry, Release,
     RowDuals, SeparationRequest, Separator,
 };
-use crate::form::bind::{BindError, Bound, Input, Options, SetData};
-use crate::form::data::Elem;
-use crate::form::demand::name;
-use crate::form::flatten::{Column, FlatModel, Row};
-use crate::form::gaps::{BindMode, DataGapReport};
-use crate::form::instance::{
+use einheit_form::bind::{BindError, Bound, Input, Options, SetData};
+use einheit_form::data::Elem;
+use einheit_form::demand::name;
+use einheit_form::flatten::{Column, FlatModel, Row};
+use einheit_form::gaps::{BindMode, DataGapReport};
+use einheit_form::instance::{
     PortColumns, attach_of, cut_row, holds, inputs_of, local_sets, port_columns,
 };
-use crate::form::ir::{Kind, Model};
-use crate::form::problem::{Problem, ProblemError, bound_or_gap as bind_or_report};
-use crate::form::select::{Pick, Selection, ref_spec};
+use einheit_form::ir::{Kind, Model};
+use einheit_form::problem::{Problem, ProblemError, bound_or_gap as bind_or_report};
+use einheit_form::select::{Pick, Selection, ref_spec};
 
 use super::engine::{Engine, Outcome, Point, Relaxation, Stopped, with_rows};
 use super::runnable_specs;
@@ -874,7 +874,7 @@ impl ColumnLoop {
                         "{} returned members for {}, which is not a local set of \
                          {instance}.{formulation} ({have})",
                         pricer.id(),
-                        crate::form::bind::py_repr(&set)
+                        einheit_form::bind::py_repr(&set)
                     ))));
                 }
                 let target = local.entry(format!("{prefix}{set}")).or_default();
