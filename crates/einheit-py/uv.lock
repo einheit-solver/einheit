@@ -24,7 +24,7 @@ wheels = [
 
 [[package]]
 name = "einheit"
-version = "0.6.0rc10"
+version = "0.6.0rc11"
 source = { editable = "." }
 
 [package.optional-dependencies]
@@ -67,7 +67,7 @@ dev = [
 
 [[package]]
 name = "einheit-cli"
-version = "0.6.0rc10"
+version = "0.6.0rc11"
 source = { directory = "../einheit" }
 
 [[package]]
