@@ -517,3 +517,29 @@ fn a_model_whose_postsolve_can_break_its_point_is_proven() {
     assert_eq!(sol.status, mip::Status::Optimal);
     assert!(sol.objective.abs() < 1e-9, "got {}", sol.objective);
 }
+
+/// A search whose time is already spent returns instead of panicking: every budget derived from
+/// the time left is clamped at zero before it becomes a deadline. A sub-MIP the heuristics worker
+/// started near the limit got a negative limit of its own, and its root cut loop panicked
+/// converting it (neos-1171448 at the 60 s cap).
+#[test]
+fn a_spent_time_limit_ends_the_search_without_a_panic() {
+    for lp in [knapsack(), general_integer()] {
+        for racers in [1, 2] {
+            let opts = mip::Options {
+                time_limit: Some(-1.0),
+                racers,
+                ..mip::Options::default()
+            };
+            let sol = mip::solve(&lp, &opts);
+            assert!(
+                matches!(
+                    sol.status,
+                    mip::Status::TimeLimit | mip::Status::Unknown | mip::Status::Optimal
+                ),
+                "{:?}",
+                sol.status
+            );
+        }
+    }
+}

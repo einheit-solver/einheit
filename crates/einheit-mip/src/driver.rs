@@ -2768,7 +2768,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 .map_or(submip::TIME_CAP, |r| r * submip::CLOSED_ROOT_TIME_SHARE);
             budget = share.min(submip::CLOSED_ROOT_EFFORT_LPS * root_lp_secs);
         }
-        let deadline = Some(Instant::now() + Duration::from_secs_f64(budget));
+        let deadline = Some(Instant::now() + Duration::from_secs_f64(budget.max(0.0)));
         // The clique table of the model the root LP solved, with probing's conflicts when it
         // probed: its bounds and those conflicts hold at every integer-feasible point, so its
         // cliques do.
@@ -2921,7 +2921,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             submip::TIME_CAP
         };
         let secs = share.min(submip::CLOSED_ROOT_EFFORT_LPS * self.root.lp_secs);
-        let deadline = Some(Instant::now() + Duration::from_secs_f64(secs));
+        let deadline = Some(Instant::now() + Duration::from_secs_f64(secs.max(0.0)));
         let table = CliqueTable::with_conflicts(model, true, self.shared.conflicts());
         let stops = &self.opts.root_cut_stops;
         let params = RootCutParams {

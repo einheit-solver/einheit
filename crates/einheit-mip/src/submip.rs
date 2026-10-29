@@ -422,10 +422,11 @@ pub fn improvement(model: &Lp, point: &[f64], int_tol: f64) -> f64 {
     }
 }
 
-/// The time the sub-MIP may spend, given the solve's remaining seconds (`None` = no limit).
+/// The time the sub-MIP may spend, given the solve's remaining seconds (`None` = no limit); none
+/// once the solve's time is spent.
 #[must_use]
 pub fn time_budget(remaining: Option<f64>) -> f64 {
-    remaining.map_or(TIME_CAP, |r| (r * TIME_SHARE).min(TIME_CAP))
+    remaining.map_or(TIME_CAP, |r| (r.max(0.0) * TIME_SHARE).min(TIME_CAP))
 }
 
 #[cfg(test)]
@@ -433,6 +434,13 @@ mod tests {
     use super::*;
     use einheit_lp::VarType;
     use einheit_model::LpBuilder;
+
+    /// A spent solve leaves the sub-MIP no time, never a negative budget.
+    #[test]
+    fn a_spent_solve_gives_the_sub_mip_no_time() {
+        assert_eq!(time_budget(Some(-3.0)), 0.0);
+        assert_eq!(time_budget(Some(20.0)), 20.0 * TIME_SHARE);
+    }
 
     /// Minimise `x0 + x1 + 2·x2` over binaries: the agreeing column is fixed, the others are left
     /// free, and the improvement row asks for less than the incumbent's 3.
