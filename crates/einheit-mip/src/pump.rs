@@ -93,12 +93,24 @@ impl EventPump {
     }
 }
 
-/// The drain thread: deliver every event in order until the search hangs up.
+/// The drain thread: deliver every event in order until the search hangs up. An incumbent found
+/// before the root concluded (by a heuristic that needs no LP) is held and delivered right after
+/// the root event, or before the end when no root event comes, so observers always see the root
+/// first.
 fn drain(rx: &Receiver<Event>, callbacks: &Callbacks, stop: &AtomicBool) -> Option<String> {
     let mut stopped_by = None;
+    let mut rooted = false;
+    let mut held: Vec<SearchEvent> = Vec::new();
     while let Ok(event) = rx.recv() {
         match event {
-            Event::Root(e) => callbacks.search_root(&e),
+            Event::Root(e) => {
+                callbacks.search_root(&e);
+                rooted = true;
+                for e in held.drain(..) {
+                    callbacks.search_incumbent(&e);
+                }
+            }
+            Event::Incumbent(e) if !rooted => held.push(e),
             Event::Incumbent(e) => callbacks.search_incumbent(&e),
             Event::Nodes(e) => {
                 if let Some(name) = callbacks.search_nodes(&e)
@@ -108,7 +120,12 @@ fn drain(rx: &Receiver<Event>, callbacks: &Callbacks, stop: &AtomicBool) -> Opti
                     stop.store(true, Ordering::Relaxed);
                 }
             }
-            Event::End(e) => callbacks.search_end(&e),
+            Event::End(e) => {
+                for e in held.drain(..) {
+                    callbacks.search_incumbent(&e);
+                }
+                callbacks.search_end(&e);
+            }
         }
     }
     stopped_by

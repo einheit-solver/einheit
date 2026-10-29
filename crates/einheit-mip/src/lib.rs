@@ -33,6 +33,7 @@ mod dive;
 pub mod driver;
 mod fabric;
 pub mod fixprop;
+pub mod fj;
 pub mod fp;
 pub mod incumbent;
 pub mod indicator;
@@ -482,6 +483,12 @@ pub struct Options {
     /// a worker thread by default), or the racers' idle time ([`HeurTime::Idle`]). Read only with
     /// [`heur_queue`](Self::heur_queue).
     pub heur_time: HeurTime,
+    /// **Feasibility jump** ([`fj`]): the heuristics worker searches for a first point by
+    /// weighted local search from the moment the search starts, beside the root LP, while no
+    /// incumbent exists. Runs only on a worker of its own ([`HeurTime::Thread`]). Default **on**
+    /// (ADR 0195, feasibility jump searches for a first point on the heuristics worker); `false`
+    /// leaves the worker to the queue's points alone.
+    pub feasibility_jump: bool,
     /// Before the search, find the model's symmetries and add Schreier–Sims cuts ([`symmetry`]):
     /// for a leader column and its orbit, `x_leader ≥ x_j` on every other member, down a chain of
     /// stabilizers. Where a row forbids a member and its leader at 1 together, the member is fixed
@@ -642,6 +649,7 @@ impl Default for Options {
             probing_race: true,
             heur_queue: true,
             heur_time: HeurTime::Thread,
+            feasibility_jump: true,
             symmetry: false,
             indicator_coupling: false,
             indicator_big_m_rows: false,
@@ -799,6 +807,13 @@ pub struct Solution {
     /// Points of the heuristics queue run, on its worker or on the racers' idle time
     /// ([`Options::heur_queue`]); `0` without the queue.
     pub heur_jobs: u64,
+    /// Why feasibility jump ended ([`Options::feasibility_jump`]): `not-run`, `found`, `work`
+    /// or `stopped`.
+    pub fj_stop: &'static str,
+    /// Moves feasibility jump took, over its runs.
+    pub fj_moves: u64,
+    /// Feasibility jump's runs: it starts again from a new seed while the worker is otherwise idle.
+    pub fj_runs: u64,
     /// Probe sets run with the objective cutoff as a row ([`Options::cutoff_probing`]); `0` when
     /// off.
     pub cutoff_probes: u64,

@@ -22,6 +22,7 @@ use crate::cuts::{Cut, Family};
 use crate::dive;
 use crate::fabric::{Claimed, Donated, Halt, HeurJob, Postsolve, RacedProbe, Shared, Work};
 use crate::fixprop;
+use crate::fj;
 use crate::fp;
 use crate::incumbent::{self, Incumbent};
 use crate::indicator::{self, Model, Sides};
@@ -1483,6 +1484,10 @@ struct RacerStats {
     heur_incumbents: u64,
     /// Points this racer took from the heuristics queue and ran heuristics from.
     heur_jobs: u64,
+    /// How feasibility jump ended on this racer, and the moves it took.
+    fj_stop: fj::FjStop,
+    fj_moves: u64,
+    fj_runs: u64,
     /// Probe sets run with the objective cutoff as a row ([`Racer::cutoff_probe`]).
     cutoff_probes: u64,
     /// Feasibility-pump LP re-solves.
@@ -1756,6 +1761,11 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
         };
         o.stats.heur_incumbents += h.stats.heur_incumbents;
         o.stats.heur_jobs += h.stats.heur_jobs;
+        if o.stats.fj_stop == fj::FjStop::NotRun {
+            o.stats.fj_stop = h.stats.fj_stop;
+        }
+        o.stats.fj_moves += h.stats.fj_moves;
+        o.stats.fj_runs += h.stats.fj_runs;
         o.stats.cutoff_probes += h.stats.cutoff_probes;
         o.stats.fp_pumps += h.stats.fp_pumps;
         o.stats.node_retries += h.stats.node_retries;
@@ -1880,6 +1890,9 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         indicator_branches: o.stats.indicator_branches,
         heur_incumbents: o.stats.heur_incumbents,
         heur_jobs: o.stats.heur_jobs,
+        fj_stop: o.stats.fj_stop.as_str(),
+        fj_moves: o.stats.fj_moves,
+        fj_runs: o.stats.fj_runs,
         cutoff_probes: o.stats.cutoff_probes + shared.cutoff_probes(),
         fp_pumps: o.stats.fp_pumps,
         dive_solves: o.stats.dive_solves,
@@ -2325,6 +2338,12 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         }
         let root_started = Instant::now();
         let mut root = self.solve_root_lp(root_model);
+        // The search halted while the root LP ran (a heuristic's point at the objective's floor):
+        // the halt's reason stands.
+        if root.status != LpStatus::Optimal && self.shared.halted() {
+            self.stats.add_lp(&root);
+            return self.end_race(Stop::Halted);
+        }
         // The root LP stopped because racing probing has a result that restarts the search: take
         // it now ([`Options::root_lp_yields`]). Should the checkpoint not restart after all, the
         // root LP is solved again without the stop.
@@ -2448,7 +2467,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                         self.root_heuristics(&root.var_status, &root.x, worker);
                         if self.opts.closed_root
                             && self.lead()
-                            && !self.has_incumbent()
+                            && self.wants_first_point()
                             && (self.closed_loop_ran || self.root_loop_stalled())
                         {
                             self.closed_root_phase(&root);
@@ -2510,10 +2529,52 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     /// Work the heuristics queue until the search halts: the worker's whole life. It is a racer
     /// in name only: it holds no tree, publishes no bound and takes no donated node.
     fn serve_heuristics(mut self) -> Outcome {
+        if self.opts.feasibility_jump {
+            self.feasibility_jump();
+        }
         while let Some(job) = self.shared.wait_job() {
             self.run_job(&job);
         }
         self.outcome(Status::Unknown, f64::NAN)
+    }
+
+    /// Feasibility jump on the searched model ([`Options::feasibility_jump`]), from the moment the
+    /// worker starts, for as long as it has nothing else to do: no point is queued for it, no
+    /// incumbent exists and the search runs. A search that ends without a point starts again from
+    /// a new seed. Its point is verified and offered like any heuristic's, and marked as one that
+    /// reads no objective, so the root heuristics still look for a first point of their own.
+    fn feasibility_jump(&mut self) {
+        let shared = self.shared;
+        let rows = RowView::new(self.lp);
+        let mut seed = fj::SEED;
+        loop {
+            let out = fj::feasibility_jump(self.lp, &rows, self.opts.feas_tol, seed, &|| {
+                shared.halted() || shared.incumbent_key().is_finite() || shared.job_waiting()
+            });
+            self.stats.fj_stop = out.stop;
+            self.stats.fj_moves += out.moves;
+            self.stats.fj_runs += 1;
+            if let Some(x) = out.point {
+                if let Some(inc) =
+                    incumbent::verify(self.lp, &x, self.opts.int_tol, self.opts.feas_tol)
+                    && let Offer::Taken { installed } = self.offer_incumbent(inc)
+                {
+                    if installed {
+                        shared.mark_fj_incumbent();
+                    }
+                    self.stats.heur_incumbents += 1;
+                }
+                return;
+            }
+            if out.stop != fj::FjStop::Work
+                || shared.halted()
+                || shared.incumbent_key().is_finite()
+                || shared.job_waiting()
+            {
+                return;
+            }
+            seed = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15).wrapping_add(1);
+        }
     }
 
     /// The root heuristics after the cut loop, from the root's basis and point: fix-and-propagate
@@ -2534,7 +2595,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     /// the deferred plugin heuristics and the sub-MIP, from the root's basis and point.
     fn deferred_heuristics(&mut self, basis: &[BasisStatus], x: &[f64]) {
         self.maybe_pump_root(x);
-        if self.opts.dive && !self.has_incumbent() {
+        if self.opts.dive && self.wants_first_point() {
             self.try_dive(&[], basis, x);
         }
         self.run_plugin_heuristics(x, Placement::Defer);
@@ -3075,6 +3136,12 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         self.shared.incumbent_key().is_finite()
     }
 
+    /// Whether the root heuristics that look for a first point should run: no incumbent exists,
+    /// or the only one is feasibility jump's, which reads no objective.
+    fn wants_first_point(&self) -> bool {
+        !self.has_incumbent() || self.shared.incumbent_is_fj()
+    }
+
     /// Re-derive the cutoff when the shared incumbent improved since this racer last looked. One
     /// atomic load; a stale key only makes the cutoff weaker, never unsound.
     /// `true` when it did.
@@ -3159,7 +3226,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         basis: &[BasisStatus],
         root_x: &[f64],
     ) -> Option<Incumbent> {
-        if !self.opts.fix_propagate || self.has_incumbent() {
+        if !self.opts.fix_propagate || !self.wants_first_point() {
             return None;
         }
         #[cfg(feature = "stats")]
@@ -3339,7 +3406,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     /// pump proposes; [`incumbent::verify`] (inside [`fp`]) disposes — and the driver installs
     /// through the same better-than-cached comparison as a node incumbent.
     fn maybe_pump_root(&mut self, root_x: &[f64]) {
-        if !self.opts.heur_fp || self.has_incumbent() {
+        if !self.opts.heur_fp || !self.wants_first_point() {
             return;
         }
         let (start, time_limit) = (self.shared.start, self.opts.time_limit);
@@ -4681,20 +4748,40 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     }
 
     fn solve_root_lp(&self, model: &Lp) -> LpSolution {
+        let mut o = self.lp_opts.clone();
+        o.time_limit = self.remaining().map(|r| r.max(0.0)).or(o.time_limit);
+        // The root LP stops once the search halts: a heuristic's point can end the search before
+        // the root bound is known ([`Shared::offer`]).
+        o.callbacks
+            .add_controller(Arc::new(SearchHalted(self.shared.halted_flag())));
         match self.opts.root_lp {
-            RootLp::Dual if self.yields_to_probe() => {
-                let mut o = self.lp_opts.clone();
-                o.time_limit = self.remaining().map(|r| r.max(0.0)).or(o.time_limit);
-                o.callbacks
-                    .add_controller(Arc::new(ProbeRestarts(self.shared.probe_restarts())));
+            RootLp::Dual => {
+                if self.yields_to_probe() {
+                    o.callbacks
+                        .add_controller(Arc::new(ProbeRestarts(self.shared.probe_restarts())));
+                }
                 lp_solve(model, &o)
             }
-            RootLp::Dual => self.solve_lp(model),
             RootLp::Ipm => {
-                let mut o = self.lp_opts.clone();
-                o.time_limit = self.remaining().map(|r| r.max(0.0)).or(o.time_limit);
                 einheit_lp::ipm::solve(model, &o, &einheit_lp::ipm::IpmOptions::default())
             }
+        }
+    }
+}
+
+/// The controller that stops the lead's root LP once the search has halted.
+struct SearchHalted(Arc<std::sync::atomic::AtomicBool>);
+
+impl einheit_lp::Controller for SearchHalted {
+    fn name(&self) -> &str {
+        "search-halted"
+    }
+
+    fn poll(&self, _progress: &einheit_lp::Progress) -> einheit_lp::Control {
+        if self.0.load(Ordering::Acquire) {
+            einheit_lp::Control::Stop
+        } else {
+            einheit_lp::Control::Continue
         }
     }
 }
@@ -5366,7 +5453,9 @@ mod tests {
     #[test]
     fn a_gap_stop_whose_bound_meets_the_incumbent_is_optimal() {
         let mut b = LpBuilder::new();
-        let x = b.add_var("x", 1.0, 0.0, 1.0);
+        // min −x: the objective's floor is −1, below the incumbent at 0, so the floor's proof
+        // (`Shared::offer`) does not end the search before the gap stop does.
+        let x = b.add_var("x", -1.0, 0.0, 1.0);
         b.add_constraint("r", &[(x, 1.0)], f64::NEG_INFINITY, 1.0);
         let mut lp = b.build().unwrap();
         lp.col_type = vec![VarType::Binary];
@@ -5392,6 +5481,103 @@ mod tests {
             let o = merge(&shared, vec![racer.end_race(Stop::Gap)]);
             assert_eq!(o.status, want, "open bound {open}");
         }
+    }
+
+    /// An incumbent at the objective's floor, the least key the column bounds allow, ends the
+    /// search as proven; one above it does not, and a floor an infinite bound opens is never met.
+    #[test]
+    fn an_incumbent_at_the_objectives_floor_is_proven() {
+        let model = |lo: f64| {
+            let mut b = LpBuilder::new();
+            let x = b.add_var("x", 1.0, lo, 1.0);
+            b.add_constraint("r", &[(x, 1.0)], f64::NEG_INFINITY, 1.0);
+            b.build().unwrap()
+        };
+        let opts = Options::default();
+        for (lo, x, halts) in [
+            (0.0, 0.0, true),
+            (0.0, 1.0, false),
+            (f64::NEG_INFINITY, 0.0, false),
+        ] {
+            let lp = model(lo);
+            let shared = Shared::new(&lp, None, &opts, 1.0, 2, MemoryWatch::none());
+            assert!(shared.offer(
+                Incumbent {
+                    x: vec![x],
+                    objective: x,
+                },
+                false
+            ));
+            let want = halts.then_some(Halt::Proven);
+            assert_eq!(shared.halt_reason(), want, "lower bound {lo}, point {x}");
+        }
+    }
+
+    /// A feasibility-jump incumbent leaves the root heuristics that look for a first point
+    /// running: it reads no objective, and on decomp2 it shut fix-and-propagate out and cost the
+    /// search the optimum it finds at the root. Any other incumbent after it ends that.
+    #[test]
+    fn a_feasibility_jump_point_leaves_the_root_heuristics_running() {
+        let mut b = LpBuilder::new();
+        let x = b.add_var("x", -1.0, 0.0, 1.0);
+        b.add_constraint("r", &[(x, 1.0)], f64::NEG_INFINITY, 1.0);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary];
+        let opts = Options::default();
+        let shared = Shared::new(&lp, None, &opts, 1.0, 2, MemoryWatch::none());
+        let mut quiet = Silent;
+        let racer = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut quiet);
+        assert!(racer.wants_first_point(), "no incumbent yet");
+        assert!(shared.offer(
+            Incumbent {
+                x: vec![0.0],
+                objective: 0.0
+            },
+            false
+        ));
+        shared.mark_fj_incumbent();
+        assert!(racer.wants_first_point(), "only feasibility jump's point");
+        assert!(shared.offer(
+            Incumbent {
+                x: vec![1.0],
+                objective: -1.0
+            },
+            false
+        ));
+        assert!(!racer.wants_first_point(), "a point of another source");
+    }
+
+    /// A model with no objective: feasibility jump on the heuristics worker finds a point, the
+    /// objective's floor proves it optimal, and the search ends there.
+    #[test]
+    fn feasibility_jump_proves_a_model_with_no_objective() {
+        // Twelve binaries in four rows of three, each row asking for exactly one, and two rows
+        // across them asking for at most two.
+        let mut b = LpBuilder::new();
+        let v: Vec<_> = (0..12)
+            .map(|j| b.add_var(format!("x{j}"), 0.0, 0.0, 1.0))
+            .collect();
+        for r in 0..4 {
+            let row: Vec<_> = (0..3).map(|k| (v[3 * r + k], 1.0)).collect();
+            b.add_constraint(format!("p{r}"), &row, 1.0, 1.0);
+        }
+        for k in 0..2 {
+            let row: Vec<_> = (0..4).map(|r| (v[3 * r + k], 1.0)).collect();
+            b.add_constraint(format!("c{k}"), &row, f64::NEG_INFINITY, 2.0);
+        }
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 12];
+        let opts = Options {
+            racers: 2,
+            heur_queue: true,
+            heur_time: HeurTime::Thread,
+            feasibility_jump: true,
+            ..Options::default()
+        };
+        let sol = crate::solve(&lp, &opts);
+        assert_eq!(sol.status, Status::Optimal);
+        assert_eq!(sol.objective, 0.0);
+        assert!(sol.heur_worker);
     }
 
     /// A 40-item, 4-constraint 0/1 multi-knapsack with pseudo-random weights: enough tree that a

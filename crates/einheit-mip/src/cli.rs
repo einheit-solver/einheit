@@ -38,6 +38,9 @@
 //! stats.rcf_prunes=0        # --stats: nodes reduced-cost fixing closed
 //! stats.rcf_refusals=0      # --stats: LP solutions whose duals could not bound their box
 //! stats.heur_jobs=0         # --stats: points the heuristics queue ran
+//! stats.fj_stop=not-run     # --stats: why feasibility jump ended (not-run|found|work|stopped)
+//! stats.fj_moves=0          # --stats: moves feasibility jump took, over its runs
+//! stats.fj_runs=0           # --stats: feasibility jump's runs, each from a new seed
 //! stats.restarts=0          # --stats: times the search restarted from its root
 //! stats.restart_fixed=0     # --stats: integer columns the restarts' root fixings fixed
 //! stats.root_lp_bound=-9.5  # --stats: root LP objective before any cut (NaN: root not optimal)
@@ -637,6 +640,9 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         println!("stats.rcf_prunes={}", sol.rcf_prunes);
         println!("stats.rcf_refusals={}", sol.rcf_refusals);
         println!("stats.heur_jobs={}", sol.heur_jobs);
+        println!("stats.fj_stop={}", sol.fj_stop);
+        println!("stats.fj_moves={}", sol.fj_moves);
+        println!("stats.fj_runs={}", sol.fj_runs);
         println!("stats.cutoff_probes={}", sol.cutoff_probes);
         println!("stats.restarts={}", sol.restarts);
         println!("stats.restart_fixed={}", sol.restart_fixed);

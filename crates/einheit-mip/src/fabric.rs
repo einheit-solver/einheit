@@ -238,6 +238,15 @@ pub(crate) struct Shared<'a> {
     /// ([`Options::root_lp_yields`](crate::Options::root_lp_yields)).
     probe_racing: AtomicBool,
     probe_restarts: Arc<AtomicBool>,
+    /// The least key any point of the original model can have, from its objective and column
+    /// bounds alone (`-inf` when a bound the objective reads is infinite): an incumbent at it is
+    /// optimal ([`Self::offer`]).
+    floor_key: f64,
+    /// Set when the search halts, for the lead's root LP to stop on ([`Self::halted_flag`]).
+    halted_flag: Arc<AtomicBool>,
+    /// Whether the incumbent is feasibility jump's, which reads no objective
+    /// ([`Self::incumbent_is_fj`]).
+    fj_incumbent: AtomicBool,
     /// The bounds probing established, once the lead has made them global: every node applies
     /// them to its box, as it does the root's reduced-cost bounds.
     probe_bounds: OnceLock<Vec<(usize, f64, f64)>>,
@@ -373,6 +382,9 @@ impl<'a> Shared<'a> {
             closed_shape: AtomicBool::new(false),
             probe_racing: AtomicBool::new(false),
             probe_restarts: Arc::new(AtomicBool::new(false)),
+            floor_key: floor_key(orig, dir),
+            halted_flag: Arc::new(AtomicBool::new(false)),
+            fj_incumbent: AtomicBool::new(false),
             probe_bounds: OnceLock::new(),
             heur_job: Mutex::new(None),
             heur_posted: AtomicBool::new(false),
@@ -543,6 +555,22 @@ impl<'a> Shared<'a> {
         self.heur_queue
     }
 
+    /// Mark the incumbent as feasibility jump's, right after it installed it.
+    pub(crate) fn mark_fj_incumbent(&self) {
+        self.fj_incumbent.store(true, Ordering::Release);
+    }
+
+    /// Whether the incumbent is feasibility jump's: a point found with no regard to the
+    /// objective, which the root heuristics that look for a first point do not take as one.
+    pub(crate) fn incumbent_is_fj(&self) -> bool {
+        self.fj_incumbent.load(Ordering::Acquire)
+    }
+
+    /// Whether a point waits on the heuristics queue for its next taker.
+    pub(crate) fn job_waiting(&self) -> bool {
+        self.heur_posted.load(Ordering::Acquire)
+    }
+
     /// Whether the heuristics queue runs on a worker of its own ([`HeurTime::Thread`]).
     #[inline]
     pub(crate) fn heur_worker(&self) -> bool {
@@ -596,6 +624,10 @@ impl<'a> Shared<'a> {
 
     /// The flag the racing probe raises when its result will restart the search, shared with the
     /// controller that stops the lead's root LP on it.
+    pub(crate) fn halted_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.halted_flag)
+    }
+
     pub(crate) fn probe_restarts(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.probe_restarts)
     }
@@ -905,6 +937,11 @@ impl<'a> Shared<'a> {
         }
         *slot = Some(inc);
         self.inc_key.store(key.to_bits(), Ordering::Release);
+        self.fj_incumbent.store(false, Ordering::Release);
+        // No point of the model has a key below the objective's floor: one at it is optimal.
+        if key <= self.floor_key {
+            self.halt(Halt::Proven);
+        }
         true
     }
 
@@ -975,6 +1012,7 @@ impl<'a> Shared<'a> {
         let _ = self
             .halt
             .compare_exchange(0, h as u8, Ordering::AcqRel, Ordering::Acquire);
+        self.halted_flag.store(true, Ordering::Release);
         if self.racers > 1 {
             self.work.notify_all();
         }
@@ -1272,4 +1310,22 @@ impl ProbeHelpers for Shared<'_> {
             board.next = board.tasks.len();
         }
     }
+}
+
+/// The least key `dir · (c·x + c₀)` takes over `lp`'s column bounds, ignoring its rows: each
+/// column at the bound its key coefficient prefers. `-inf` when that bound is infinite.
+fn floor_key(lp: &Lp, dir: f64) -> f64 {
+    let mut key = dir * lp.obj_offset;
+    for (j, &c) in lp.obj.iter().enumerate() {
+        let c = dir * c;
+        if c > 0.0 {
+            key += c * lp.col_lower[j];
+        } else if c < 0.0 {
+            key += c * lp.col_upper[j];
+        }
+        if key.is_nan() || key == f64::NEG_INFINITY {
+            return f64::NEG_INFINITY;
+        }
+    }
+    key
 }

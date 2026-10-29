@@ -53,11 +53,13 @@ fn same_optimum_oracle_pump_never_changes_the_answer() {
     // Arm 1: ON and OFF must land on the SAME proven optimum — a heuristic incumbent may only
     // reshape the path (pruning earlier), never the reported answer.
     for lp in [knapsack(), general_integer()] {
-        // Root cuts off in both arms, as `on` has them.
+        // Root cuts off in both arms, as `on` has them. Feasibility jump off: it runs on the
+        // heuristics worker, which `on` has no queue for, and would hand this arm a point early.
         let off = mip::solve(
             &lp,
             &mip::Options {
                 root_cuts: false,
+                feasibility_jump: false,
                 ..mip::Options::default()
             }
             .with_brancher(mip::BranchingRule::most_fractional()),
@@ -107,12 +109,14 @@ fn non_vacuity_pump_fires_and_installs_on_the_knapsack() {
 #[test]
 fn off_is_inert() {
     // Off (heur_fp = false): the observables are hard zero — the lever costs nothing off.
-    // Fix-and-propagate off: it installs an incumbent `heur_incumbents` counts.
+    // Fix-and-propagate and feasibility jump off: each installs an incumbent `heur_incumbents`
+    // counts.
     let sol = mip::solve(
         &knapsack(),
         &mip::Options {
             heur_fp: false,
             fix_propagate: false,
+            feasibility_jump: false,
             ..mip::Options::default()
         }
         .with_brancher(mip::BranchingRule::most_fractional()),
