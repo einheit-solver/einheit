@@ -280,7 +280,8 @@
 //!   and side are all integer implies a congruence over GF(2), and Gaussian elimination on those
 //!   finds `0 ≡ 1` or proves nothing. Default `on`; `off` skips it. `stats.parity`
 //!   reports `off`, `none`, `consistent`, `budget` or `infeasible`, and `stats.parity_rows`,
-//!   `stats.parity_cols` and `stats.parity_rank` the system it built.
+//!   `stats.parity_cols` and `stats.parity_rank` the system it built, `stats.parity_tightened`
+//!   the columns whose parity it determines and whose bounds it moved.
 //! - `--probing on|off|race`: `on` probes every binary before the search ([`crate::probing`]):
 //!   fix it to 0 and to 1 in turn, propagate the rows from each, fix a binary whose one side is
 //!   impossible, and keep the union of both sides' bounds on every other column. The search starts
@@ -723,6 +724,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         println!("stats.parity={}", sol.parity.outcome.as_str());
         println!("stats.parity_rows={}", sol.parity.rows);
         println!("stats.parity_cols={}", sol.parity.cols);
+        println!("stats.parity_tightened={}", sol.parity.tightened);
         println!("stats.parity_rank={}", sol.parity.rank);
         println!(
             "stats.probing={}",

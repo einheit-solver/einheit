@@ -13,6 +13,12 @@
 //! Lights Out puzzles are the standard example: every row is `Σ_{i's neighbours} x_j − 2·y_i = 1`,
 //! the parity system is the whole problem, and branch and bound alone can only enumerate it.
 //!
+//! **Determined parities.** The elimination runs to reduced row echelon form. A row whose only
+//! column is its pivot fixes that column's parity at every integer point of the model, so the
+//! column's bounds move inward to the nearest integers of that parity: a binary is fixed. On a
+//! Lights Out puzzle whose system has full rank every light is fixed, and the rest follows by
+//! propagation ([`check_and_tighten`]).
+//!
 //! **Tolerances.** An incumbent passes verification when every row's activity is within
 //! `feas_tol · max(1, |activity|)` of its side ([`crate::incumbent::verify`]). With a large side
 //! that band admits an integer activity one away from `b`, and the congruence would no longer be
@@ -77,6 +83,8 @@ pub struct ParityReport {
     pub cols: usize,
     /// The system's rank over GF(2); `0` unless the elimination ran.
     pub rank: usize,
+    /// Columns whose parity the system determines, and whose bounds moved to match it.
+    pub tightened: usize,
 }
 
 impl ParityReport {
@@ -86,6 +94,7 @@ impl ParityReport {
         rows: 0,
         cols: 0,
         rank: 0,
+        tightened: 0,
     };
 }
 
@@ -103,6 +112,21 @@ fn odd(a: f64) -> bool {
 
 /// Run the parity check on `lp` under the verification tolerance `feas_tol`.
 pub fn check(lp: &Lp, feas_tol: f64) -> ParityReport {
+    check_and_tighten(lp, feas_tol).0
+}
+
+/// [`check`], and the bounds the determined parities give: `(column, lower, upper)` for each
+/// integer column whose parity the system fixes, its bounds moved inward to the nearest integers
+/// of that parity. Every integer point of `lp` satisfies them. Empty unless the check concludes
+/// [`ParityOutcome::Consistent`].
+pub fn check_and_tighten(lp: &Lp, feas_tol: f64) -> (ParityReport, Vec<(usize, f64, f64)>) {
+    let mut bounds = Vec::new();
+    let report = eliminate(lp, feas_tol, &mut bounds);
+    (report, bounds)
+}
+
+/// The parity check's body; pushes the determined parities' bounds to `bounds`.
+fn eliminate(lp: &Lp, feas_tol: f64, bounds: &mut Vec<(usize, f64, f64)>) -> ParityReport {
     let m = lp.num_rows();
     let n = lp.num_cols();
 
@@ -177,6 +201,7 @@ pub fn check(lp: &Lp, feas_tol: f64) -> ParityReport {
                 rows: rows + 1,
                 cols,
                 rank: 0,
+                tightened: 0,
             };
         }
     }
@@ -186,6 +211,7 @@ pub fn check(lp: &Lp, feas_tol: f64) -> ParityReport {
             rows: 0,
             cols: 0,
             rank: 0,
+            tightened: 0,
         };
     }
 
@@ -200,6 +226,7 @@ pub fn check(lp: &Lp, feas_tol: f64) -> ParityReport {
             rows,
             cols,
             rank: 0,
+            tightened: 0,
         };
     }
 
@@ -220,9 +247,11 @@ pub fn check(lp: &Lp, feas_tol: f64) -> ParityReport {
         }
     }
 
-    // Row echelon form. Rows below `rank` are zero in every column already eliminated, so each
-    // XOR starts at the pivot's word.
+    // Reduced row echelon form. Rows below `rank` are zero in every column already eliminated, so
+    // each XOR into them starts at the pivot's word; rows above may hold any column, so each XOR
+    // into them runs over the whole row.
     let mut rank = 0usize;
+    let mut pivot_col: Vec<usize> = Vec::new();
     for c in 0..cols {
         let (word, mask) = (c / 64, 1u64 << (c % 64));
         let Some(offset) = bits[rank * words..]
@@ -240,31 +269,89 @@ pub fn check(lp: &Lp, feas_tol: f64) -> ParityReport {
         }
         let pivot_side = side[rank];
         let (head, tail) = bits.split_at_mut((rank + 1) * words);
-        let pivot_row = &head[rank * words + word..];
+        let (above, pivot_row) = head.split_at_mut(rank * words);
         for (below, row) in tail.chunks_exact_mut(words).enumerate() {
             if row[word] & mask != 0 {
-                for (x, &p) in row[word..].iter_mut().zip(pivot_row) {
+                for (x, &p) in row[word..].iter_mut().zip(&pivot_row[word..]) {
                     *x ^= p;
                 }
                 side[rank + 1 + below] ^= pivot_side;
             }
         }
+        for (r, row) in above.chunks_exact_mut(words).enumerate() {
+            if row[word] & mask != 0 {
+                for (x, &p) in row.iter_mut().zip(pivot_row.iter()) {
+                    *x ^= p;
+                }
+                side[r] ^= pivot_side;
+            }
+        }
+        pivot_col.push(c);
         rank += 1;
         if rank == rows {
             break;
         }
     }
     // Every row from `rank` on is zero: a set side there is `0 ≡ 1`.
-    let outcome = if side[rank..].iter().any(|&s| s) {
-        ParityOutcome::Infeasible
-    } else {
-        ParityOutcome::Consistent
-    };
+    if side[rank..].iter().any(|&s| s) {
+        return ParityReport {
+            outcome: ParityOutcome::Infeasible,
+            rows,
+            cols,
+            rank,
+            tightened: 0,
+        };
+    }
+    // A reduced row holding its pivot alone determines that column's parity.
+    let mut column = vec![0usize; cols];
+    for (j, &c) in col_id.iter().enumerate() {
+        if c != usize::MAX {
+            column[c] = j;
+        }
+    }
+    for (r, &c) in pivot_col.iter().enumerate() {
+        let row = &bits[r * words..(r + 1) * words];
+        let alone = row
+            .iter()
+            .enumerate()
+            .all(|(w, &x)| x == if w == c / 64 { 1u64 << (c % 64) } else { 0 });
+        if !alone {
+            continue;
+        }
+        let j = column[c];
+        let p = f64::from(u8::from(side[r]));
+        let (lo, hi) = (lp.col_lower[j].ceil(), lp.col_upper[j].floor());
+        let lo = if lo.is_finite() {
+            lo + (lo - p).rem_euclid(2.0)
+        } else {
+            lo
+        };
+        let hi = if hi.is_finite() {
+            hi - (hi - p).rem_euclid(2.0)
+        } else {
+            hi
+        };
+        if lo > hi {
+            // The bounds hold no integer of the parity every integer point gives the column.
+            bounds.clear();
+            return ParityReport {
+                outcome: ParityOutcome::Infeasible,
+                rows,
+                cols,
+                rank,
+                tightened: 0,
+            };
+        }
+        if lo > lp.col_lower[j] || hi < lp.col_upper[j] {
+            bounds.push((j, lo, hi));
+        }
+    }
     ParityReport {
-        outcome,
+        outcome: ParityOutcome::Consistent,
         rows,
         cols,
         rank,
+        tightened: bounds.len(),
     }
 }
 
@@ -441,5 +528,55 @@ mod tests {
             check(&board(1.0, 0.0), 1e-6).outcome,
             ParityOutcome::Infeasible
         );
+    }
+
+    /// A 2×2 Lights Out: each light toggles itself and its row and column neighbours, every row
+    /// asks for the lights to end on (`Σ x + 2·y = 1` modulo 2 over the presses). The system has
+    /// full rank, so every press's parity, and with it every binary press, is fixed.
+    #[test]
+    fn a_full_rank_lights_out_fixes_every_press() {
+        // Presses x0..x3 on a 2×2 grid (binary), slack y4..y7 (integer, coefficient 2).
+        let neighbours: [&[usize]; 4] = [&[0, 1, 2], &[0, 1, 3], &[0, 2, 3], &[1, 2, 3]];
+        let mut b = LpBuilder::new();
+        let x: Vec<_> = (0..4)
+            .map(|j| b.add_var(format!("x{j}"), 1.0, 0.0, 1.0))
+            .collect();
+        let y: Vec<_> = (0..4)
+            .map(|j| b.add_var(format!("y{j}"), 0.0, 0.0, 2.0))
+            .collect();
+        for (i, ns) in neighbours.iter().enumerate() {
+            let mut terms: Vec<_> = ns.iter().map(|&j| (x[j], 1.0)).collect();
+            terms.push((y[i], -2.0));
+            b.add_constraint(format!("r{i}"), &terms, 1.0, 1.0);
+        }
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Integer; 8];
+        let (report, bounds) = check_and_tighten(&lp, 1e-6);
+        assert_eq!(report.outcome, ParityOutcome::Consistent);
+        assert_eq!(report.rank, 4);
+        assert_eq!(report.tightened, 4);
+        // Every press is on: x_j = 1 solves each row with y = 1.
+        let mut fixed: Vec<_> = bounds.iter().map(|&(j, l, h)| (j, l, h)).collect();
+        fixed.sort_by_key(|t| t.0);
+        assert_eq!(
+            fixed,
+            vec![(0, 1.0, 1.0), (1, 1.0, 1.0), (2, 1.0, 1.0), (3, 1.0, 1.0)]
+        );
+    }
+
+    /// A parity the system leaves free moves nothing; a determined one moves a general integer's
+    /// bounds to the nearest integers of its parity.
+    #[test]
+    fn only_a_determined_parity_moves_bounds() {
+        // x0 + x1 = 1 leaves both free; x2 + 2·x3 = 3 makes x2 odd.
+        let lp = model(
+            4,
+            0.0,
+            4.0,
+            &[(&[(0, 1.0), (1, 1.0)], 1.0), (&[(2, 1.0), (3, 2.0)], 3.0)],
+        );
+        let (report, bounds) = check_and_tighten(&lp, 1e-6);
+        assert_eq!(report.outcome, ParityOutcome::Consistent);
+        assert_eq!(bounds, vec![(2, 1.0, 3.0)]);
     }
 }

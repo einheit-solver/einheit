@@ -193,10 +193,15 @@ fn solve_model_deciding<Br: Brancher>(
         }),
     );
     let memory = MemoryWatch::for_process(opts.memory_limit);
-    let parity = if opts.parity {
-        parity::check(&searched, opts.feas_tol)
+    let (parity, bounds) = if opts.parity {
+        parity::check_and_tighten(&searched, opts.feas_tol)
     } else {
-        ParityReport::OFF
+        (ParityReport::OFF, Vec::new())
+    };
+    let searched = if bounds.is_empty() {
+        searched
+    } else {
+        with_bounds(&searched, &bounds)
     };
     let mut sol = if parity.outcome == ParityOutcome::Infeasible {
         // The unconditional equations contradict each other modulo 2: no integer point exists.
@@ -365,10 +370,19 @@ fn race<Br: Brancher, R: Reporter>(
         }
         None => opts,
     };
-    let parity = if opts.parity {
-        parity::check(lp, opts.feas_tol)
+    let (parity, bounds) = if opts.parity {
+        parity::check_and_tighten(lp, opts.feas_tol)
     } else {
-        ParityReport::OFF
+        (ParityReport::OFF, Vec::new())
+    };
+    // The bounds the determined parities give hold at every integer point of `lp`: the search
+    // runs on `lp` with them.
+    let tightened;
+    let lp = if bounds.is_empty() {
+        lp
+    } else {
+        tightened = with_bounds(lp, &bounds);
+        &tightened
     };
     let mut sol = if parity.outcome == ParityOutcome::Infeasible {
         // The equations contradict each other modulo 2: no integer point exists.
@@ -4851,6 +4865,16 @@ impl Stop {
             _ => Stop::Unknown,
         }
     }
+}
+
+/// `lp` with the column bounds `bounds`, `(column, lower, upper)`, in place of its own.
+fn with_bounds(lp: &Lp, bounds: &[(usize, f64, f64)]) -> Lp {
+    let mut tightened = lp.clone();
+    for &(j, lo, hi) in bounds {
+        tightened.col_lower[j] = lo;
+        tightened.col_upper[j] = hi;
+    }
+    tightened
 }
 
 #[cfg(test)]
