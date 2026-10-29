@@ -274,6 +274,12 @@ pub(crate) struct Shared<'a> {
     /// neighbourhood on it ([`Options::sub_mip`], [`Options::heur_queue`]) or a plugin
     /// component sees it.
     search_point: Mutex<Option<Arc<Vec<f64>>>>,
+    /// The incumbents the search point replaced, newest last, at most [`POOL`]: the solution pool
+    /// crossover draws from ([`Self::solutions`]). Written only when the incumbent improves.
+    solutions: Mutex<Vec<Arc<Vec<f64>>>>,
+    /// Incumbents installed in the searched model's space, counting from 0: crossover pairs the
+    /// incumbent with each pooled point once per incumbent ([`Self::solutions`]).
+    search_installs: AtomicU64,
     /// Rows lazy checks and node separators added after the root ([`crate::live`]).
     live: LiveRows,
     /// The rows of plugin separators in the search, with the separator each came from: a verified
@@ -395,6 +401,8 @@ impl<'a> Shared<'a> {
             outer: None,
             conflicts: Vec::new(),
             search_point: Mutex::new(None),
+            solutions: Mutex::new(Vec::new()),
+            search_installs: AtomicU64::new(0),
             live: LiveRows::default(),
             trusted_rows: Mutex::new(Vec::new()),
             credits: Mutex::new(Credits::default()),
@@ -496,12 +504,36 @@ impl<'a> Shared<'a> {
         std::mem::take(&mut *self.credits())
     }
 
-    /// Keep the installed incumbent's point in the searched model's space.
+    /// Keep the installed incumbent's point in the searched model's space; the point it replaces
+    /// joins the solution pool, the oldest leaving it beyond [`POOL`].
     pub(crate) fn set_search_point(&self, x: Vec<f64>) {
-        *self
+        let old = self
             .search_point
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(x));
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace(Arc::new(x));
+        self.search_installs.fetch_add(1, Ordering::AcqRel);
+        if let Some(old) = old {
+            let mut pool = self
+                .solutions
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if pool.len() == POOL {
+                pool.remove(0);
+            }
+            pool.push(old);
+        }
+    }
+
+    /// The solution pool, newest last, and the count of incumbents installed so far, which names
+    /// the incumbent the pool is paired with.
+    pub(crate) fn solutions(&self) -> (Vec<Arc<Vec<f64>>>, u64) {
+        let pool = self
+            .solutions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        (pool, self.search_installs.load(Ordering::Acquire))
     }
 
     /// The installed incumbent's point in the searched model's space, when it is kept.
@@ -1311,6 +1343,10 @@ impl ProbeHelpers for Shared<'_> {
         }
     }
 }
+
+/// Points the solution pool keeps besides the incumbent. Provisional, not fitted: enough for a
+/// few crossovers per incumbent on the heuristics worker, which runs one sub-MIP at a time.
+pub(crate) const POOL: usize = 4;
 
 /// The least key `dir · (c·x + c₀)` takes over `lp`'s column bounds, ignoring its rows: each
 /// column at the bound its key coefficient prefers. `-inf` when that bound is infinite.

@@ -122,6 +122,7 @@ default rule.
 | `heur_queue` | `--heur-queue on\|off` | <B k="carry">true</B> | Run the costly heuristics beside the racers. |
 | `heur_time` | `--heur-time thread\|idle` | <B k="carry">Thread</B> | Where the queue's work gets its time. |
 | `feasibility_jump` | `--feasibility-jump on\|off` | <B k="carry">true</B> | Search for a first point by feasibility jump on the heuristics worker, beside the root LP. |
+| `crossover` | `--crossover on\|off` | <B k="carry">true</B> | Cross the incumbent with earlier incumbents by a sub-MIP on the heuristics worker. |
 | `heuristics` | `mip.heuristics.use` (plugin names) | <B k="off">[]</B> | Plugin heuristics. |
 
 [Full detail →](/milp/heuristics/)

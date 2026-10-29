@@ -1483,6 +1483,9 @@ struct RacerStats {
     sub_mip_empty: u64,
     sub_mip_found: u64,
     sub_mip_rate: f64,
+    /// Crossover sub-MIPs run, and those that improved the incumbent ([`Options::crossover`]).
+    crossover_runs: u64,
+    crossover_found: u64,
     /// Candidates the node LP called integral that FAILED original-model re-verification —
     /// zero on a healthy solve; a nonzero count is a correctness alarm, reported not swallowed.
     failed_verifications: u64,
@@ -1766,6 +1769,8 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
         o.stats.sub_mip_runs += h.stats.sub_mip_runs;
         o.stats.sub_mip_empty += h.stats.sub_mip_empty;
         o.stats.sub_mip_found += h.stats.sub_mip_found;
+        o.stats.crossover_runs += h.stats.crossover_runs;
+        o.stats.crossover_found += h.stats.crossover_found;
         o.stats.failed_verifications += h.stats.failed_verifications;
         o.stats.unresolved_nodes += h.stats.unresolved_nodes;
         o.stats.node_resolves += h.stats.node_resolves;
@@ -1926,6 +1931,8 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         sub_mip_runs: o.stats.sub_mip_runs,
         sub_mip_empty: o.stats.sub_mip_empty,
         sub_mip_found: o.stats.sub_mip_found,
+        crossover_runs: o.stats.crossover_runs,
+        crossover_found: o.stats.crossover_found,
         closed_root_rounds: o.root.closed_rounds,
         closed_root_found: o.root.closed_found,
         closed_root_loop: o.root.closed_loop,
@@ -2037,6 +2044,9 @@ struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
     /// Whether the racer runs a point of the heuristics queue: the queue's worker always, a
     /// racer on the queue's idle time while it does.
     on_job: bool,
+    /// Crossover's place in the solution pool ([`Options::crossover`]): the incumbent it is
+    /// pairing (the count of installs), and how many pooled points it has crossed it with.
+    crossed: (u64, usize),
     /// The root LP's row duals and point, kept by the lead when the heuristics queue defers the
     /// root heuristics with restarts on: the restart is then decided in the tree, at each better
     /// incumbent.
@@ -2191,6 +2201,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             fixing_rate: submip::FixingRate::default(),
             closed_loop_ran: false,
             on_job: false,
+            crossed: (0, 0),
             root_sol: None,
             root_fix_key: f64::INFINITY,
             root_box: None,
@@ -2626,6 +2637,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         } else {
             self.maybe_sub_mip(&job.x);
         }
+        self.maybe_crossover();
         self.on_job = false;
     }
 
@@ -3424,6 +3436,77 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 submip::Outcome::Found
             },
         )
+    }
+
+    /// Crossover ([`Options::crossover`]) on the heuristics worker: a sub-MIP that fixes every
+    /// integer column on which the incumbent and a pooled earlier incumbent agree, and asks for a
+    /// better objective than the incumbent's (the RINS construction with the pooled point in the
+    /// LP point's place). Each pooled point is paired with each incumbent once, newest first.
+    fn maybe_crossover(&mut self) {
+        if !self.opts.crossover || !self.on_job {
+            return;
+        }
+        let Some(centre) = self.rins_centre() else {
+            return;
+        };
+        let (pool, installs) = self.shared.solutions();
+        if self.crossed.0 != installs {
+            self.crossed = (installs, 0);
+        }
+        let Some(partner) = pool.iter().rev().nth(self.crossed.1).cloned() else {
+            return;
+        };
+        self.crossed.1 += 1;
+        let model = self.relax();
+        let int_tol = self.opts.int_tol;
+        let improve = submip::improvement(model, &centre, int_tol);
+        let nb = submip::rins_with(
+            model,
+            &partner,
+            &centre,
+            int_tol,
+            improve,
+            submip::MAX_FIXED_SHARE,
+        );
+        if nb.agreed_share() < submip::MIN_FIXED_SHARE {
+            return;
+        }
+        let budget = submip::time_budget(self.remaining());
+        if budget < submip::MIN_TIME {
+            return;
+        }
+        let sub_opts = Options {
+            time_limit: Some(budget),
+            node_limit: Some(submip::NODE_BUDGET),
+            racers: 1,
+            sub_mip: false,
+            closed_root_ladder: false,
+            cutoff_probing: false,
+            heur_queue: false,
+            presolve: true,
+            heuristics: Vec::new(),
+            separators: Vec::new(),
+            lazy: Vec::new(),
+            level2: None,
+            callbacks: einheit_lp::Callbacks::new(),
+            ..self.opts.clone()
+        };
+        let sol = solve_within(
+            &nb.sub,
+            &sub_opts,
+            Pseudocost::default(),
+            self.shared.halt_code(),
+        );
+        self.stats.crossover_runs += 1;
+        if !sol.objective.is_finite() || sol.x.len() != self.lp.num_cols() {
+            return;
+        }
+        if let Some(inc) = incumbent::verify(self.lp, &sol.x, int_tol, self.opts.feas_tol)
+            && let Offer::Taken { installed: true } = self.offer_incumbent(inc)
+        {
+            self.stats.crossover_found += 1;
+            self.stats.heur_incumbents += 1;
+        }
     }
 
     /// Root feasibility pump: fires only when enabled AND no incumbent exists yet. The
@@ -5614,6 +5697,31 @@ mod tests {
         ));
         shared.set_search_point(vec![1.0]);
         assert_eq!(racer.rins_centre().as_deref(), Some(&vec![1.0]));
+    }
+
+    /// The solution pool keeps the incumbents the search point replaced, newest last and at most
+    /// `POOL` of them, and counts the installs that name the incumbent crossover pairs them with.
+    #[test]
+    fn the_pool_keeps_the_replaced_incumbents() {
+        let mut b = LpBuilder::new();
+        let x = b.add_var("x", 1.0, 0.0, 10.0);
+        b.add_constraint("r", &[(x, 1.0)], f64::NEG_INFINITY, 10.0);
+        let lp = b.build().unwrap();
+        let opts = Options::default();
+        let shared = Shared::new(&lp, None, &opts, 1.0, 2, MemoryWatch::none());
+        assert_eq!(shared.solutions(), (Vec::new(), 0));
+        for v in 0..7 {
+            shared.set_search_point(vec![f64::from(v)]);
+        }
+        let (pool, installs) = shared.solutions();
+        assert_eq!(installs, 7);
+        let kept: Vec<f64> = pool.iter().map(|p| p[0]).collect();
+        assert_eq!(
+            kept,
+            vec![2.0, 3.0, 4.0, 5.0],
+            "the newest four replaced points"
+        );
+        assert_eq!(shared.search_point().as_deref(), Some(&vec![6.0]));
     }
 
     /// A model with no objective: feasibility jump on the heuristics worker finds a point, the
