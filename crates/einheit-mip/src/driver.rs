@@ -3136,6 +3136,16 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         self.shared.incumbent_key().is_finite()
     }
 
+    /// The point a sub-MIP searches the RINS neighbourhood of: the incumbent in the searched
+    /// model's space, unless it is feasibility jump's, which reads no objective and is a poor
+    /// centre; then the sub-MIP takes RENS around the LP point instead.
+    fn rins_centre(&self) -> Option<Arc<Vec<f64>>> {
+        if self.shared.incumbent_is_fj() {
+            return None;
+        }
+        self.shared.search_point()
+    }
+
     /// Whether the root heuristics that look for a first point should run: no incumbent exists,
     /// or the only one is feasibility jump's, which reads no objective.
     fn wants_first_point(&self) -> bool {
@@ -3323,7 +3333,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     ) -> Option<submip::Outcome> {
         let model = self.relax();
         let int_tol = self.opts.int_tol;
-        let nb = match self.shared.search_point() {
+        let nb = match self.rins_centre() {
             Some(point) => {
                 self.stats.sub_mip_kind = submip::Kind::Rins;
                 let improve = submip::improvement(model, &point, int_tol);
@@ -5545,6 +5555,41 @@ mod tests {
             false
         ));
         assert!(!racer.wants_first_point(), "a point of another source");
+    }
+
+    /// A sub-MIP does not centre RINS on feasibility jump's point: on drayage-100-23 that
+    /// neighbourhood missed the optimum RENS around the root LP's point finds. Any other
+    /// incumbent becomes the centre again.
+    #[test]
+    fn a_feasibility_jump_point_is_no_rins_centre() {
+        let mut b = LpBuilder::new();
+        let x = b.add_var("x", -1.0, 0.0, 1.0);
+        b.add_constraint("r", &[(x, 1.0)], f64::NEG_INFINITY, 1.0);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary];
+        let opts = Options::default();
+        let shared = Shared::new(&lp, None, &opts, 1.0, 2, MemoryWatch::none());
+        let mut quiet = Silent;
+        let racer = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut quiet);
+        assert!(shared.offer(
+            Incumbent {
+                x: vec![0.0],
+                objective: 0.0
+            },
+            false
+        ));
+        shared.set_search_point(vec![0.0]);
+        shared.mark_fj_incumbent();
+        assert!(racer.rins_centre().is_none(), "feasibility jump's point");
+        assert!(shared.offer(
+            Incumbent {
+                x: vec![1.0],
+                objective: -1.0
+            },
+            false
+        ));
+        shared.set_search_point(vec![1.0]);
+        assert_eq!(racer.rins_centre().as_deref(), Some(&vec![1.0]));
     }
 
     /// A model with no objective: feasibility jump on the heuristics worker finds a point, the
