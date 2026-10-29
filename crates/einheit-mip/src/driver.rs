@@ -1486,6 +1486,9 @@ struct RacerStats {
     /// Crossover sub-MIPs run, and those that improved the incumbent ([`Options::crossover`]).
     crossover_runs: u64,
     crossover_found: u64,
+    /// Proximity sub-MIPs run, and those that improved the incumbent ([`Options::proximity`]).
+    proximity_runs: u64,
+    proximity_found: u64,
     /// Candidates the node LP called integral that FAILED original-model re-verification —
     /// zero on a healthy solve; a nonzero count is a correctness alarm, reported not swallowed.
     failed_verifications: u64,
@@ -1771,6 +1774,8 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
         o.stats.sub_mip_found += h.stats.sub_mip_found;
         o.stats.crossover_runs += h.stats.crossover_runs;
         o.stats.crossover_found += h.stats.crossover_found;
+        o.stats.proximity_runs += h.stats.proximity_runs;
+        o.stats.proximity_found += h.stats.proximity_found;
         o.stats.failed_verifications += h.stats.failed_verifications;
         o.stats.unresolved_nodes += h.stats.unresolved_nodes;
         o.stats.node_resolves += h.stats.node_resolves;
@@ -1933,6 +1938,8 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         sub_mip_found: o.stats.sub_mip_found,
         crossover_runs: o.stats.crossover_runs,
         crossover_found: o.stats.crossover_found,
+        proximity_runs: o.stats.proximity_runs,
+        proximity_found: o.stats.proximity_found,
         closed_root_rounds: o.root.closed_rounds,
         closed_root_found: o.root.closed_found,
         closed_root_loop: o.root.closed_loop,
@@ -3329,7 +3336,10 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             return;
         }
         if !self.opts.sub_mip_adaptive {
-            self.sub_mip_once(root_x, submip::FixingRate::default(), on_worker);
+            let outcome = self.sub_mip_once(root_x, submip::FixingRate::default(), on_worker);
+            if outcome != Some(submip::Outcome::Found) {
+                self.maybe_proximity(on_worker);
+            }
             return;
         }
         // A neighbourhood that holds no point is usually proved empty by its presolve or its
@@ -3344,7 +3354,74 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             self.fixing_rate.record(outcome);
             self.stats.sub_mip_rate = self.fixing_rate.cap();
             if outcome != submip::Outcome::Empty || self.fixing_rate == rate {
+                if outcome != submip::Outcome::Found {
+                    self.maybe_proximity(on_worker);
+                }
                 return;
+            }
+        }
+    }
+
+    /// Proximity search ([`Options::proximity`]) on the heuristics worker, after a sub-MIP found no
+    /// point: while time is left in one sub-MIP budget, search the whole model for a point that
+    /// beats the incumbent and lies nearest it ([`submip::proximity`]), and start again from each
+    /// point found. Every point is verified on the searched model and offered like any other.
+    fn maybe_proximity(&mut self, on_worker: bool) {
+        if !self.opts.proximity || !on_worker {
+            return;
+        }
+        let deadline = Instant::now()
+            + Duration::from_secs_f64(submip::time_budget(self.remaining()).max(0.0));
+        loop {
+            let Some(centre) = self.shared.search_point() else {
+                return;
+            };
+            let left = deadline
+                .saturating_duration_since(Instant::now())
+                .as_secs_f64();
+            if left < submip::MIN_TIME || self.shared.halted() {
+                return;
+            }
+            let model = self.relax();
+            let improve = submip::improvement(model, &centre, self.opts.int_tol);
+            let sub = submip::proximity(model, &centre, improve);
+            let sub_opts = Options {
+                time_limit: Some(left),
+                node_limit: Some(submip::NODE_BUDGET),
+                racers: 1,
+                sub_mip: false,
+                closed_root_ladder: false,
+                cutoff_probing: false,
+                heur_queue: false,
+                presolve: true,
+                heuristics: Vec::new(),
+                separators: Vec::new(),
+                lazy: Vec::new(),
+                level2: None,
+                callbacks: einheit_lp::Callbacks::new(),
+                ..self.opts.clone()
+            };
+            let sol = solve_within(
+                &sub,
+                &sub_opts,
+                Pseudocost::default(),
+                self.shared.halt_code(),
+            );
+            self.stats.proximity_runs += 1;
+            if !sol.objective.is_finite() || sol.x.len() != self.lp.num_cols() {
+                return;
+            }
+            let Some(inc) =
+                incumbent::verify(self.lp, &sol.x, self.opts.int_tol, self.opts.feas_tol)
+            else {
+                return;
+            };
+            match self.offer_incumbent(inc) {
+                Offer::Taken { installed: true } => {
+                    self.stats.proximity_found += 1;
+                    self.stats.heur_incumbents += 1;
+                }
+                _ => return,
             }
         }
     }

@@ -266,34 +266,7 @@ pub fn rins_with(
     }
     let agreed = fixed;
     widen(model, &mut sub, &mut fixed, integers, cap);
-    // The improvement row, in the `≤` form `with_cuts` appends: `Σ c·x ≤ z − improve` when
-    // minimising, `−Σ c·x ≤ −(z + improve)` when maximising, `z` the incumbent's objective
-    // without the model's constant.
-    let z: f64 = model.obj.iter().zip(incumbent).map(|(c, x)| c * x).sum();
-    let sign = if model.sense == Sense::Minimize {
-        1.0
-    } else {
-        -1.0
-    };
-    let (cols, coefs): (Vec<usize>, Vec<f64>) = model
-        .obj
-        .iter()
-        .enumerate()
-        .filter(|&(_, &c)| c != 0.0)
-        .map(|(j, &c)| (j, sign * c))
-        .unzip();
-    let sub = if cols.is_empty() {
-        sub
-    } else {
-        cuts::with_cuts(
-            &sub,
-            &[Cut {
-                cols,
-                coefs,
-                rhs: sign * z - improve,
-            }],
-        )
-    };
+    let sub = with_improvement_row(model, &sub, incumbent, improve);
     Neighbourhood {
         sub,
         fixed,
@@ -398,6 +371,62 @@ fn widen(model: &Lp, sub: &mut Lp, fixed: &mut usize, integers: usize, cap: f64)
     }
 }
 
+/// `sub` with the row asking `model`'s objective to beat the incumbent `incumbent`'s by `improve`,
+/// in the `≤` form `with_cuts` appends: `Σ c·x ≤ z − improve` when minimising,
+/// `−Σ c·x ≤ −(z + improve)` when maximising, `z` the incumbent's objective without the model's
+/// constant. `sub` itself when the objective is empty.
+fn with_improvement_row(model: &Lp, sub: &Lp, incumbent: &[f64], improve: f64) -> Lp {
+    let z: f64 = model.obj.iter().zip(incumbent).map(|(c, x)| c * x).sum();
+    let sign = if model.sense == Sense::Minimize {
+        1.0
+    } else {
+        -1.0
+    };
+    let (cols, coefs): (Vec<usize>, Vec<f64>) = model
+        .obj
+        .iter()
+        .enumerate()
+        .filter(|&(_, &c)| c != 0.0)
+        .map(|(j, &c)| (j, sign * c))
+        .unzip();
+    if cols.is_empty() {
+        return sub.clone();
+    }
+    cuts::with_cuts(
+        sub,
+        &[Cut {
+            cols,
+            coefs,
+            rhs: sign * z - improve,
+        }],
+    )
+}
+
+/// The **proximity** sub-model around the incumbent `incumbent` (Fischetti & Monaci 2014,
+/// *Proximity search for 0-1 mixed-integer convex programming*): every row and bound of `model`,
+/// the improvement row RINS appends (the objective must beat the incumbent's by `improve`), and
+/// in place of the objective the Hamming distance to the incumbent over the binary columns,
+/// minimised. Every feasible point of it is a point of `model` better than the incumbent, and the
+/// distance keeps its root LP near the incumbent, where an improving point is cheap to reach.
+#[must_use]
+pub fn proximity(model: &Lp, incumbent: &[f64], improve: f64) -> Lp {
+    let mut sub = with_improvement_row(model, model, incumbent, improve);
+    sub.sense = Sense::Minimize;
+    sub.obj_offset = 0.0;
+    for (j, &x) in incumbent.iter().enumerate().take(model.num_cols()) {
+        let binary = model.is_integer(j) && model.col_lower[j] == 0.0 && model.col_upper[j] == 1.0;
+        sub.obj[j] = if !binary {
+            0.0
+        } else if x.round() == 1.0 {
+            sub.obj_offset += 1.0;
+            -1.0
+        } else {
+            1.0
+        };
+    }
+    sub
+}
+
 /// The improvement the RINS row asks for over the incumbent `point`, in objective units. When
 /// every objective coefficient sits on an integer column and is itself integral, every
 /// integer-feasible objective value is an integer, so a better point improves by at least 1 and
@@ -440,6 +469,38 @@ mod tests {
     fn a_spent_solve_gives_the_sub_mip_no_time() {
         assert_eq!(time_budget(Some(-3.0)), 0.0);
         assert_eq!(time_budget(Some(20.0)), 20.0 * TIME_SHARE);
+    }
+
+    /// Proximity around an incumbent of `min −x0 − x1 − 2·x2`, `x0 + x1 + x2 ≤ 2`: every row is
+    /// kept, the improvement row asks for better than the incumbent's −1, and the objective counts
+    /// the binaries that differ from it. Its optimum is a better point one flip away.
+    #[test]
+    fn proximity_keeps_the_rows_and_minimises_the_distance() {
+        let mut b = LpBuilder::new();
+        let v: Vec<_> = [-1.0, -1.0, -2.0]
+            .iter()
+            .enumerate()
+            .map(|(j, &c)| b.add_var(format!("x{j}"), c, 0.0, 1.0))
+            .collect();
+        b.add_constraint(
+            "cap",
+            &[(v[0], 1.0), (v[1], 1.0), (v[2], 1.0)],
+            f64::NEG_INFINITY,
+            2.0,
+        );
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 3];
+        let incumbent = [1.0, 0.0, 0.0];
+        let sub = proximity(&lp, &incumbent, improvement(&lp, &incumbent, 1e-6));
+        assert_eq!(sub.num_rows(), lp.num_rows() + 1, "the improvement row");
+        assert_eq!(sub.sense, Sense::Minimize);
+        assert_eq!(sub.obj, vec![-1.0, 1.0, 1.0]);
+        assert_eq!(sub.obj_offset, 1.0);
+        let sol = crate::solve(&sub, &crate::Options::default());
+        assert_eq!(sol.status, crate::Status::Optimal);
+        assert_eq!(sol.objective, 1.0, "one flip from the incumbent");
+        let better: f64 = lp.obj.iter().zip(&sol.x).map(|(c, x)| c * x).sum();
+        assert!(better < -1.0, "the point beats the incumbent: {better}");
     }
 
     /// Minimise `x0 + x1 + 2·x2` over binaries: the agreeing column is fixed, the others are left

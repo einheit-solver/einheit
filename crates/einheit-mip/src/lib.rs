@@ -494,6 +494,11 @@ pub struct Options {
     /// columns on which the incumbent and one pooled point agree. Default **on** (ADR 0198,
     /// crossover from a pool of replaced incumbents runs on the heuristics worker).
     pub crossover: bool,
+    /// **Proximity search** ([`submip::proximity`]): when a sub-MIP on the heuristics worker finds
+    /// no point and an incumbent exists, the worker searches the whole model for a better point
+    /// nearest the incumbent, and again from each point it finds, within one sub-MIP time budget.
+    /// Default off until the MILP gate decides.
+    pub proximity: bool,
     /// Before the search, find the model's symmetries and add Schreier–Sims cuts ([`symmetry`]):
     /// for a leader column and its orbit, `x_leader ≥ x_j` on every other member, down a chain of
     /// stabilizers. Where a row forbids a member and its leader at 1 together, the member is fixed
@@ -656,6 +661,7 @@ impl Default for Options {
             heur_time: HeurTime::Thread,
             feasibility_jump: true,
             crossover: true,
+            proximity: false,
             symmetry: false,
             indicator_coupling: false,
             indicator_big_m_rows: false,
@@ -867,6 +873,9 @@ pub struct Solution {
     /// Crossover sub-MIPs run ([`Options::crossover`]), and those that improved the incumbent.
     pub crossover_runs: u64,
     pub crossover_found: u64,
+    /// Proximity sub-MIPs run ([`Options::proximity`]), and those that improved the incumbent.
+    pub proximity_runs: u64,
+    pub proximity_found: u64,
     /// What the closed-root phase did ([`Options::closed_root`]): rounds its loop kept, and
     /// whether its RENS found a point. `(0, false)` when it did not run.
     pub closed_root_rounds: u32,

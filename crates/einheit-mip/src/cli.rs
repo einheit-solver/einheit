@@ -603,6 +603,8 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         println!("stats.sub_mip_found={}", sol.sub_mip_found);
         println!("stats.crossover_runs={}", sol.crossover_runs);
         println!("stats.crossover_found={}", sol.crossover_found);
+        println!("stats.proximity_runs={}", sol.proximity_runs);
+        println!("stats.proximity_found={}", sol.proximity_found);
         println!("stats.sub_mip_rate={}", sol.sub_mip_rate);
         println!("stats.dual_bound={}", sol.dual_bound);
         println!("stats.heur_incumbents={}", sol.heur_incumbents);
