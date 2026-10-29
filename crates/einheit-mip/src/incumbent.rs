@@ -74,6 +74,31 @@ pub fn verify(lp: &Lp, x: &[f64], int_tol: f64, feas_tol: f64) -> Option<Incumbe
     })
 }
 
+/// `x` with its continuous columns set by an LP over `lp` with every integer column fixed at its
+/// rounded value: the LP's vertex, in place of continuous values a sub-search left anywhere inside
+/// the feasibility tolerance. Only when `lp`'s objective reads a continuous column, since only then
+/// can that slack move the objective past the true optimum. `None` when there is nothing to polish
+/// or the LP does not end optimal; the caller keeps `x`.
+#[must_use]
+pub fn polish(lp: &Lp, x: &[f64], opts: &einheit_lp::Options) -> Option<Vec<f64>> {
+    let n = lp.num_cols();
+    if x.len() != n || !(0..n).any(|j| !lp.is_integer(j) && lp.obj[j] != 0.0) {
+        return None;
+    }
+    let mut fixed = lp.clone();
+    for j in (0..n).filter(|&j| lp.is_integer(j)) {
+        let v = x[j].round().clamp(lp.col_lower[j], lp.col_upper[j]);
+        fixed.col_lower[j] = v;
+        fixed.col_upper[j] = v;
+    }
+    let o = einheit_lp::Options {
+        presolve: einheit_lp::PresolveMode::On,
+        ..opts.clone()
+    };
+    let sol = einheit_lp::solve(&fixed, &o);
+    (sol.status == einheit_lp::Status::Optimal).then(|| sol.x[..n].to_vec())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -125,5 +150,27 @@ mod tests {
         let lp = knap();
         // (1,1) is integral and inside the column bounds but violates the row (2 > 1.5).
         assert!(verify(&lp, &[1.0, 1.0], 1e-6, 1e-6).is_none());
+    }
+
+    /// A point inside the feasibility tolerance can read below the true optimum: `min s` with
+    /// `3x + s >= 4`, `x` integer, has the optimum 1 at `x = 1, s = 1`, and `s = 0.9999995`
+    /// verifies within the row's tolerance. Polishing re-solves `s` with `x` fixed and gives 1.
+    #[test]
+    fn polishing_sets_the_continuous_columns_at_the_lps_vertex() {
+        let mut b = einheit_model::LpBuilder::new();
+        let x = b.add_var("x", 0.0, 0.0, 2.0);
+        let s = b.add_var("s", 1.0, 0.0, 10.0);
+        b.add_constraint("r", &[(x, 3.0), (s, 1.0)], 4.0, f64::INFINITY);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![
+            einheit_lp::VarType::Integer,
+            einheit_lp::VarType::Continuous,
+        ];
+        let slack = [1.0, 0.999_999_5];
+        let raw = verify(&lp, &slack, 1e-6, 1e-6).expect("inside the tolerance");
+        assert!(raw.objective < 1.0, "the raw point reads below the optimum");
+        let polished = polish(&lp, &slack, &crate::Options::default().lp).expect("an LP point");
+        let inc = verify(&lp, &polished, 1e-6, 1e-6).expect("the polished point verifies");
+        assert!((inc.objective - 1.0).abs() < 1e-12, "{}", inc.objective);
     }
 }

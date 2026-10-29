@@ -3071,7 +3071,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         if !sol.objective.is_finite() || sol.x.len() != self.lp.num_cols() {
             return false;
         }
-        let Some(inc) = incumbent::verify(self.lp, &sol.x, int_tol, self.opts.feas_tol) else {
+        let x = self.polished(&sol.x);
+        let Some(inc) = incumbent::verify(self.lp, &x, int_tol, self.opts.feas_tol) else {
             return false;
         };
         self.root.closed_found = true;
@@ -3177,6 +3178,17 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             return None;
         }
         self.shared.search_point()
+    }
+
+    /// A sub-search's point with its continuous columns re-solved at the LP's vertex
+    /// ([`incumbent::polish`]): a sub-MIP's postsolve can leave them anywhere inside the
+    /// feasibility tolerance, and on a model whose objective reads them that reads as a point
+    /// better than the true optimum (markshare_4_0: 0.99999 against 1). `x` itself when there is
+    /// nothing to polish.
+    fn polished(&self, x: &[f64]) -> Vec<f64> {
+        let mut o = self.lp_opts.clone();
+        o.time_limit = self.remaining().map(|r| r.max(0.0)).or(o.time_limit);
+        incumbent::polish(self.lp, x, &o).unwrap_or_else(|| x.to_vec())
     }
 
     /// Whether the root heuristics that look for a first point should run: no incumbent exists,
@@ -3411,8 +3423,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             if !sol.objective.is_finite() || sol.x.len() != self.lp.num_cols() {
                 return;
             }
-            let Some(inc) =
-                incumbent::verify(self.lp, &sol.x, self.opts.int_tol, self.opts.feas_tol)
+            let x = self.polished(&sol.x);
+            let Some(inc) = incumbent::verify(self.lp, &x, self.opts.int_tol, self.opts.feas_tol)
             else {
                 return;
             };
@@ -3501,7 +3513,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 }
             } else {
                 self.stats.sub_mip_found += 1;
-                match incumbent::verify(self.lp, &sol.x, int_tol, self.opts.feas_tol) {
+                let x = self.polished(&sol.x);
+                match incumbent::verify(self.lp, &x, int_tol, self.opts.feas_tol) {
                     Some(inc) => {
                         if self.offer_incumbent(inc).carried() {
                             self.stats.heur_incumbents += 1;
@@ -3578,7 +3591,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         if !sol.objective.is_finite() || sol.x.len() != self.lp.num_cols() {
             return;
         }
-        if let Some(inc) = incumbent::verify(self.lp, &sol.x, int_tol, self.opts.feas_tol)
+        let x = self.polished(&sol.x);
+        if let Some(inc) = incumbent::verify(self.lp, &x, int_tol, self.opts.feas_tol)
             && let Offer::Taken { installed: true } = self.offer_incumbent(inc)
         {
             self.stats.crossover_found += 1;
