@@ -315,6 +315,9 @@ pub(crate) struct HeurJob {
     pub(crate) basis: Vec<BasisStatus>,
     pub(crate) x: Vec<f64>,
     pub(crate) root: bool,
+    /// The root LP's simplex iterations from a slack basis, on a root job: the bound a
+    /// restriction of the root LP may take, which the worker cannot read off its own root.
+    pub(crate) root_lp_iters: u64,
 }
 
 /// What probing that raced the root left: the bounds it established on the searched model, or

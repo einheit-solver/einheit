@@ -35,6 +35,7 @@ mod fabric;
 pub mod fixprop;
 pub mod fj;
 pub mod fp;
+pub mod fra;
 pub mod incumbent;
 pub mod indicator;
 pub mod level2;
@@ -504,6 +505,10 @@ pub struct Options {
     /// nearest the incumbent, and again from each point it finds, within one sub-MIP time budget.
     /// Default off until the MILP gate decides.
     pub proximity: bool,
+    /// **Feasible rounding** ([`fra`]): at the root, on the heuristics worker, one LP over the
+    /// relaxation's enlarged inner parallel set, warm from the root's basis, whose optimum rounds
+    /// to a feasible point on a granular model. Default **off**.
+    pub feasible_rounding: bool,
     /// **Local-MIP** ([`fj::local_mip`]): while the heuristics worker has no point to work, an
     /// objective-driven local search from the incumbent, the feasibility jump's search with the
     /// objective as one more row that tightens below each point it finds. Default **off**.
@@ -672,6 +677,7 @@ impl Default for Options {
             feasibility_jump: true,
             crossover: true,
             proximity: false,
+            feasible_rounding: false,
             local_mip: false,
             symmetry: false,
             indicator_coupling: false,
@@ -892,6 +898,12 @@ pub struct Solution {
     /// Proximity sub-MIPs run ([`Options::proximity`]), and those that improved the incumbent.
     pub proximity_runs: u64,
     pub proximity_found: u64,
+    /// Why feasible rounding ended ([`Options::feasible_rounding`]; `not-run`, `empty`,
+    /// `lp-infeasible`, `lp-unfinished`, `rounded`), its LP's iterations, and whether its point
+    /// improved the incumbent.
+    pub fra_stop: &'static str,
+    pub fra_lp_iters: u64,
+    pub fra_found: u64,
     /// Local-MIP searches run ([`Options::local_mip`]), the improving points they found, and
     /// those that improved the incumbent.
     pub local_mip_runs: u64,

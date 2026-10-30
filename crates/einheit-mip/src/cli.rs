@@ -611,6 +611,9 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         println!("stats.crossover_found={}", sol.crossover_found);
         println!("stats.proximity_runs={}", sol.proximity_runs);
         println!("stats.proximity_found={}", sol.proximity_found);
+        println!("stats.fra_stop={}", sol.fra_stop);
+        println!("stats.fra_lp_iters={}", sol.fra_lp_iters);
+        println!("stats.fra_found={}", sol.fra_found);
         println!("stats.local_mip_runs={}", sol.local_mip_runs);
         println!("stats.local_mip_points={}", sol.local_mip_points);
         println!("stats.local_mip_found={}", sol.local_mip_found);

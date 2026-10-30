@@ -24,6 +24,7 @@ use crate::fabric::{Claimed, Donated, Halt, HeurJob, Polled, Postsolve, RacedPro
 use crate::fixprop;
 use crate::fj;
 use crate::fp;
+use crate::fra;
 use crate::incumbent::{self, Incumbent};
 use crate::indicator::{self, Model, Sides};
 use crate::live::Version;
@@ -1491,6 +1492,9 @@ struct RacerStats {
     /// Proximity sub-MIPs run, and those that improved the incumbent ([`Options::proximity`]).
     proximity_runs: u64,
     proximity_found: u64,
+    fra_stop: fra::FraStop,
+    fra_lp_iters: u64,
+    fra_found: u64,
     local_mip_runs: u64,
     local_mip_points: u64,
     local_mip_found: u64,
@@ -1783,6 +1787,11 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
         o.stats.crossover_found += h.stats.crossover_found;
         o.stats.proximity_runs += h.stats.proximity_runs;
         o.stats.proximity_found += h.stats.proximity_found;
+        o.stats.fra_lp_iters += h.stats.fra_lp_iters;
+        o.stats.fra_found += h.stats.fra_found;
+        if o.stats.fra_stop == fra::FraStop::NotRun {
+            o.stats.fra_stop = h.stats.fra_stop;
+        }
         o.stats.local_mip_runs += h.stats.local_mip_runs;
         o.stats.local_mip_points += h.stats.local_mip_points;
         o.stats.local_mip_found += h.stats.local_mip_found;
@@ -1952,6 +1961,9 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         crossover_found: o.stats.crossover_found,
         proximity_runs: o.stats.proximity_runs,
         proximity_found: o.stats.proximity_found,
+        fra_stop: o.stats.fra_stop.as_str(),
+        fra_lp_iters: o.stats.fra_lp_iters,
+        fra_found: o.stats.fra_found,
         local_mip_runs: o.stats.local_mip_runs,
         local_mip_points: o.stats.local_mip_points,
         local_mip_found: o.stats.local_mip_found,
@@ -2526,6 +2538,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                                 basis: root.var_status.clone(),
                                 x: root.x.clone(),
                                 root: true,
+                                root_lp_iters: self.root.lp_iters,
                             });
                             if self.opts.restart {
                                 self.root_sol = Some((root.row_duals.clone(), root.x.clone()));
@@ -2685,13 +2698,14 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         }
         self.run_plugin_heuristics(x, Placement::Inline);
         if !worker {
-            self.deferred_heuristics(basis, x);
+            self.deferred_heuristics(basis, x, self.root.lp_iters);
         }
     }
 
     /// The heuristics a worker takes when there is one ([`Placement::Defer`]): the pump, the dive,
     /// the deferred plugin heuristics and the sub-MIP, from the root's basis and point.
-    fn deferred_heuristics(&mut self, basis: &[BasisStatus], x: &[f64]) {
+    fn deferred_heuristics(&mut self, basis: &[BasisStatus], x: &[f64], root_lp_iters: u64) {
+        self.maybe_feasible_rounding(basis, root_lp_iters);
         self.maybe_pump_root(x);
         if self.opts.dive && self.wants_first_point() {
             self.try_dive(&[], basis, x);
@@ -2706,7 +2720,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         self.stats.heur_jobs += 1;
         self.on_job = true;
         if job.root {
-            self.deferred_heuristics(&job.basis, &job.x);
+            self.deferred_heuristics(&job.basis, &job.x, job.root_lp_iters);
         } else {
             self.maybe_sub_mip(&job.x);
         }
@@ -3669,6 +3683,42 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         }
     }
 
+    /// Feasible rounding ([`Options::feasible_rounding`]) on the root's relaxation from its optimal
+    /// basis: its LP is a restriction of the root LP's sides and bounds, so it may take at most as
+    /// many simplex iterations as the root LP took from a slack basis, as fix-and-propagate's final
+    /// LP may. Its rounded point has its continuous columns set at the LP's vertex with the integers
+    /// fixed ([`Racer::polished`]), and is verified and offered like any heuristic's.
+    fn maybe_feasible_rounding(&mut self, basis: &[BasisStatus], root_lp_iters: u64) {
+        if !self.opts.feasible_rounding {
+            return;
+        }
+        let model = self.relax();
+        if basis.len() != model.num_cols() + model.num_rows() {
+            return;
+        }
+        let mut o = self.lp_opts.clone();
+        o.time_limit = self.remaining().map(|r| r.max(0.0)).or(o.time_limit);
+        // An interior-point root took no simplex iterations, so it bounds nothing.
+        o.max_iters = o.max_iters.min(match self.opts.root_lp {
+            RootLp::Dual => root_lp_iters.max(1),
+            RootLp::Ipm => u64::MAX,
+        });
+        let out = fra::feasible_rounding(model, basis, &o);
+        self.stats.fra_stop = out.stop;
+        self.stats.fra_lp_iters += out.lp_iters;
+        self.stats.lp_iters += out.lp_iters;
+        let Some(x) = out.point else {
+            return;
+        };
+        let x = self.polished(&x[..self.lp.num_cols()]);
+        if let Some(inc) = incumbent::verify(self.lp, &x, self.opts.int_tol, self.opts.feas_tol)
+            && let Offer::Taken { installed: true } = self.offer_incumbent(inc)
+        {
+            self.stats.fra_found += 1;
+            self.stats.heur_incumbents += 1;
+        }
+    }
+
     /// Root feasibility pump: fires only when enabled AND no incumbent exists yet. The
     /// pump proposes; [`incumbent::verify`] (inside [`fp`]) disposes — and the driver installs
     /// through the same better-than-cached comparison as a node incumbent.
@@ -4334,6 +4384,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 basis: Vec::new(),
                 x: sol.x.clone(),
                 root: false,
+                root_lp_iters: 0,
             });
         }
         let (col, val, keep) = match branching {
@@ -5329,6 +5380,7 @@ mod tests {
             basis: Vec::new(),
             x: vec![0.5, 0.5],
             root,
+            root_lp_iters: 0,
         }
     }
 
