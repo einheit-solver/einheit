@@ -1928,9 +1928,9 @@ impl<'a> Solver<'a> {
                 work_cap: u64::MAX,
                 stall_since_commit: 0,
                 max_stall_since_commit: 0,
-                deadline: opts.time_limit.map(|secs| {
-                    std::time::Instant::now() + std::time::Duration::from_secs_f64(secs)
-                }),
+                deadline: opts
+                    .time_limit
+                    .and_then(|secs| crate::deadline::after(std::time::Instant::now(), secs)),
                 residual_refactorizes: 0,
                 drift_refactorizes: 0,
                 pivot_threshold_escalations: 0,

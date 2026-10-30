@@ -49,6 +49,7 @@ use einheit_lp::{
     Driver, Lp, LpReopt, Options as LpOptions, PresolveMode, Sense, Solution as LpSolution,
     Status as LpStatus, StopReason, WarmStart, reoptimize, solve as lp_solve,
 };
+use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -112,6 +113,7 @@ pub(crate) fn search_reported<Br: Brancher, R: Reporter>(
 /// `Silent`. The caller owns the reporter and calls [`Reporter::on_done`] itself after the solve.
 #[must_use]
 pub fn solve_reported<R: Reporter>(lp: &Lp, opts: &Options, rep: &mut R) -> Solution {
+    let opts = &*honoured(opts);
     let rule = opts
         .brancher
         .clone()
@@ -119,6 +121,21 @@ pub fn solve_reported<R: Reporter>(lp: &Lp, opts: &Options, rep: &mut R) -> Solu
     match rule.create() {
         Ok(brancher) => search_reported(lp, opts, brancher, rep),
         Err(error) => refused(lp, opts, &rule, &error),
+    }
+}
+
+/// `opts` with a time limit the solve can honour ([`einheit_lp::deadline::time_limit`]): a NaN,
+/// infinite or unrepresentably distant limit is no limit, a negative one is zero seconds. Every
+/// budget the search derives from the limit is then finite, so no deadline built from one panics.
+fn honoured(opts: &Options) -> Cow<'_, Options> {
+    let limit = einheit_lp::deadline::time_limit(opts.time_limit);
+    if limit.map(f64::to_bits) == opts.time_limit.map(f64::to_bits) {
+        Cow::Borrowed(opts)
+    } else {
+        Cow::Owned(Options {
+            time_limit: limit,
+            ..opts.clone()
+        })
     }
 }
 
@@ -160,6 +177,7 @@ fn refused(
 /// When an indicator is malformed ([`Model::check`]).
 #[must_use]
 pub fn solve_model(model: &Model, opts: &Options) -> Solution {
+    let opts = &*honoured(opts);
     let Some(rule) = &opts.brancher else {
         return solve_model_deciding(model, opts, &mut MostFractional);
     };
@@ -2881,7 +2899,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 .map_or(submip::TIME_CAP, |r| r * submip::CLOSED_ROOT_TIME_SHARE);
             budget = share.min(submip::CLOSED_ROOT_EFFORT_LPS * root_lp_secs);
         }
-        let deadline = Some(Instant::now() + Duration::from_secs_f64(budget.max(0.0)));
+        let deadline = einheit_lp::deadline::after(Instant::now(), budget);
         // The clique table of the model the root LP solved, with probing's conflicts when it
         // probed: its bounds and those conflicts hold at every integer-feasible point, so its
         // cliques do.
@@ -3034,7 +3052,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             submip::TIME_CAP
         };
         let secs = share.min(submip::CLOSED_ROOT_EFFORT_LPS * self.root.lp_secs);
-        let deadline = Some(Instant::now() + Duration::from_secs_f64(secs.max(0.0)));
+        let deadline = einheit_lp::deadline::after(Instant::now(), secs);
         let table = CliqueTable::with_conflicts(model, true, self.shared.conflicts());
         let stops = &self.opts.root_cut_stops;
         let params = RootCutParams {
@@ -4314,7 +4332,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 opts: &self.node_opts,
                 deadline: self
                     .remaining()
-                    .map(|r| Instant::now() + Duration::from_secs_f64(r.max(0.0))),
+                    .and_then(|r| einheit_lp::deadline::after(Instant::now(), r)),
                 mean_lp_iters: (self.stats.lp_iters - self.stats.sb_iters) as f64 / solved,
                 lp_iters,
                 handle: &mut self.sb_handle,

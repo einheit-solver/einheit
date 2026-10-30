@@ -149,7 +149,7 @@ pub fn solve_model(lp: &Lp, opts: &Options, ipm: &IpmOptions) -> Solution {
     let started = Instant::now();
     let deadline = opts
         .time_limit
-        .map(|t| started + std::time::Duration::from_secs_f64(t));
+        .and_then(|t| crate::deadline::after(started, t));
     let mut report = IpmReport::default();
     let form = IpmForm::of(lp);
     if form.m == 0 {
@@ -234,9 +234,8 @@ pub fn solve_model(lp: &Lp, opts: &Options, ipm: &IpmOptions) -> Solution {
         Iterate::Failed | Iterate::BrokeDown => {
             report.fell_back = true;
             let mut o = plain(opts);
-            if let Some(t) = opts.time_limit {
-                o.time_limit = Some((t - started.elapsed().as_secs_f64()).max(0.0));
-            }
+            o.time_limit =
+                deadline.map(|d| d.saturating_duration_since(Instant::now()).as_secs_f64());
             simplex::solve_with_presolve(lp, false, |m| simplex::solve(m, &o))
         }
     };

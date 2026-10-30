@@ -163,7 +163,9 @@ impl Status {
 /// v1 invariants on it at entry (dual simplex, presolve off) rather than trusting the caller.
 #[derive(Clone)]
 pub struct Options {
-    /// Wall-clock budget for the whole solve, seconds. `None` = run to the proof.
+    /// Wall-clock budget for the whole solve, seconds. `None` = run to the proof. Any value is
+    /// accepted ([`einheit_lp::deadline::time_limit`]): NaN, `+∞` and a limit too far ahead for
+    /// the clock are no limit, and a negative limit is zero seconds.
     pub time_limit: Option<f64>,
     /// Cap on branch-and-bound nodes solved. `None` = unlimited.
     pub node_limit: Option<u64>,

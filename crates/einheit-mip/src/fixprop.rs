@@ -41,7 +41,7 @@
 
 use einheit_lp::solution::BasisStatus;
 use einheit_lp::{Lp, Options as LpOptions, Sense, Status as LpStatus, WarmStart, reoptimize};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use crate::dive::variable_locks;
 use crate::incumbent::{self, Incumbent};
@@ -247,7 +247,7 @@ fn fix_and_propagate_with(
     exact: bool,
 ) -> FixPropOutcome {
     let mut out = FixPropOutcome::default();
-    let deadline = time_limit.map(|t| Instant::now() + Duration::from_secs_f64(t.max(0.0)));
+    let deadline = time_limit.and_then(|t| einheit_lp::deadline::after(Instant::now(), t));
     let tol = Tolerances {
         feas: feas_tol,
         int: int_tol,

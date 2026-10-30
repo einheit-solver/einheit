@@ -848,7 +848,9 @@ pub struct Options {
     /// the top of every simplex loop alongside [`max_iters`](Options::max_iters); exceeding it exits
     /// with [`crate::Status::IterationLimit`] — the same "resource cap hit, no answer" contract as
     /// the iteration cap, never a false Optimal/Infeasible. The benchmark guard rail: a
-    /// non-converging solve fails fast instead of grinding toward the 1M-iteration cap.
+    /// non-converging solve fails fast instead of grinding toward the 1M-iteration cap. Any value
+    /// is accepted ([`crate::deadline::time_limit`]): NaN, `+∞` and a limit too far ahead for the
+    /// clock are no limit, and a negative limit is zero seconds.
     pub time_limit: Option<f64>,
     /// Which simplex driver runs the solve (primal / dual). Defaults to [`Driver::Dual`], which is
     /// the shipped carry; [`Driver::Primal`] stays reachable through the same selector

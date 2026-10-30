@@ -156,8 +156,11 @@ pub(crate) fn run(
                     } else {
                         0.0
                     };
-                    let end = t + std::time::Duration::from_secs_f64(budget.max(first));
-                    Some(deadline.map_or(end, |d| d.min(end)))
+                    let end = crate::deadline::after(t, budget.max(first));
+                    match (deadline, end) {
+                        (Some(d), Some(e)) => Some(d.min(e)),
+                        (d, e) => d.or(e),
+                    }
                 };
                 let done = p.advance(slice);
                 push_secs += t.elapsed().as_secs_f64();
@@ -182,10 +185,7 @@ pub(crate) fn run(
                     match Push::new(lp, form, pt) {
                         Some(mut p) => {
                             report.crossover_superbasics = p.superbasics();
-                            p.run(Some(
-                                std::time::Instant::now()
-                                    + std::time::Duration::from_secs_f64(secs),
-                            ));
+                            p.run(crate::deadline::after(std::time::Instant::now(), secs));
                             if dual_push && !p.broken {
                                 report.crossover_dual_pushes = p.dual_push();
                             }
