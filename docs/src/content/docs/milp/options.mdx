@@ -127,6 +127,7 @@ default rule.
 | `crossover` | `--crossover on\|off` | <B k="carry">true</B> | Cross the incumbent with earlier incumbents by a sub-MIP on the heuristics worker. |
 | `proximity` | `--proximity on\|off` | <B k="carry">false</B> | When a sub-MIP finds no point, search the whole model for a better point nearest the incumbent. |
 | `feasible_rounding` | `--feasible-rounding on\|off` | <B k="off">false</B> | At the root, round the optimum of the LP over the relaxation's inner parallel set, feasible on a granular model. |
+| `feasible_rounding_equalities` | `--feasible-rounding-equalities on\|off` | <B k="off">false</B> | With feasible rounding, eliminate the integer equalities first and round in the reduced space. |
 | `local_mip` | `--local-mip on\|off` | <B k="off">false</B> | While the heuristics worker is idle, improve the incumbent by an objective-driven local search. |
 | `heuristics` | `mip.heuristics.use` (plugin names) | <B k="off">[]</B> | Plugin heuristics. |
 

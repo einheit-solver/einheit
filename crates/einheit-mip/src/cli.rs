@@ -614,6 +614,9 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         println!("stats.fra_stop={}", sol.fra_stop);
         println!("stats.fra_lp_iters={}", sol.fra_lp_iters);
         println!("stats.fra_found={}", sol.fra_found);
+        println!("stats.fra_eq_refusal={}", sol.fra_eq_refusal);
+        println!("stats.fra_eq_stop={}", sol.fra_eq_stop);
+        println!("stats.fra_eq_found={}", sol.fra_eq_found);
         println!("stats.local_mip_runs={}", sol.local_mip_runs);
         println!("stats.local_mip_points={}", sol.local_mip_points);
         println!("stats.local_mip_found={}", sol.local_mip_found);

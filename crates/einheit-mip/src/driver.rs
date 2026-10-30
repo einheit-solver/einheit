@@ -25,6 +25,7 @@ use crate::fixprop;
 use crate::fj;
 use crate::fp;
 use crate::fra;
+use crate::fra_eq;
 use crate::incumbent::{self, Incumbent};
 use crate::indicator::{self, Model, Sides};
 use crate::live::Version;
@@ -1519,6 +1520,9 @@ struct RacerStats {
     fra_stop: fra::FraStop,
     fra_lp_iters: u64,
     fra_found: u64,
+    fra_eq_refusal: Option<fra_eq::Refusal>,
+    fra_eq_stop: fra::FraStop,
+    fra_eq_found: u64,
     local_mip_runs: u64,
     local_mip_points: u64,
     local_mip_found: u64,
@@ -1813,6 +1817,11 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
         o.stats.proximity_found += h.stats.proximity_found;
         o.stats.fra_lp_iters += h.stats.fra_lp_iters;
         o.stats.fra_found += h.stats.fra_found;
+        o.stats.fra_eq_found += h.stats.fra_eq_found;
+        if o.stats.fra_eq_stop == fra::FraStop::NotRun && o.stats.fra_eq_refusal.is_none() {
+            o.stats.fra_eq_stop = h.stats.fra_eq_stop;
+            o.stats.fra_eq_refusal = h.stats.fra_eq_refusal;
+        }
         if o.stats.fra_stop == fra::FraStop::NotRun {
             o.stats.fra_stop = h.stats.fra_stop;
         }
@@ -1988,6 +1997,12 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         fra_stop: o.stats.fra_stop.as_str(),
         fra_lp_iters: o.stats.fra_lp_iters,
         fra_found: o.stats.fra_found,
+        fra_eq_refusal: o
+            .stats
+            .fra_eq_refusal
+            .map_or("none", fra_eq::Refusal::as_str),
+        fra_eq_stop: o.stats.fra_eq_stop.as_str(),
+        fra_eq_found: o.stats.fra_eq_found,
         local_mip_runs: o.stats.local_mip_runs,
         local_mip_points: o.stats.local_mip_points,
         local_mip_found: o.stats.local_mip_found,
@@ -3743,6 +3758,9 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         o.time_limit = self.remaining().map(|r| r.max(0.0)).or(o.time_limit);
         o.max_iters = o.max_iters.min(root_lp_iters.max(1));
         let out = fra::feasible_rounding(model, basis, &o);
+        if out.stop == fra::FraStop::Empty && self.opts.feasible_rounding_equalities {
+            self.feasible_rounding_equalities(&o);
+        }
         self.stats.fra_stop = out.stop;
         self.stats.fra_lp_iters += out.lp_iters;
         self.stats.lp_iters += out.lp_iters;
@@ -3754,6 +3772,27 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             && let Offer::Taken { installed: true } = self.offer_incumbent(inc)
         {
             self.stats.fra_found += 1;
+            self.stats.heur_incumbents += 1;
+        }
+    }
+
+    /// Feasible rounding with the integer equalities eliminated ([`fra_eq`]) on the searched model,
+    /// when they emptied the inner parallel set: its LP is over a different model, so it is solved
+    /// cold, under the time limit only. The point is polished, verified and offered.
+    fn feasible_rounding_equalities(&mut self, o: &einheit_lp::Options) {
+        let mut o = o.clone();
+        o.max_iters = einheit_lp::Options::default().max_iters;
+        let out = fra_eq::feasible_rounding(self.lp, &o);
+        self.stats.fra_eq_refusal = out.refusal;
+        self.stats.fra_eq_stop = out.stop;
+        let Some(x) = out.point else {
+            return;
+        };
+        let x = self.polished(&x);
+        if let Some(inc) = incumbent::verify(self.lp, &x, self.opts.int_tol, self.opts.feas_tol)
+            && let Offer::Taken { installed: true } = self.offer_incumbent(inc)
+        {
+            self.stats.fra_eq_found += 1;
             self.stats.heur_incumbents += 1;
         }
     }
@@ -5911,10 +5950,13 @@ mod tests {
         // An exact check: the premise needs it (the default tolerance accepts the point). Presolve
         // off: the premise is the check on the searched model, which presolve would move to the
         // postsolve's check on the original.
+        // The dual-simplex root: the premise is the dual simplex's root point and basis, and a
+        // raced root can take the interior-point method's.
         let opts = Options {
             racers: 1,
             feas_tol: 0.0,
             presolve: false,
+            root_lp: RootLp::Dual,
             ..Options::default()
         };
         let got = search_with(&lp, &opts, MostFractional);

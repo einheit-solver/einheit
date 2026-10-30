@@ -36,6 +36,7 @@ pub mod fixprop;
 pub mod fj;
 pub mod fp;
 pub mod fra;
+pub mod fra_eq;
 pub mod incumbent;
 pub mod indicator;
 pub mod level2;
@@ -512,8 +513,14 @@ pub struct Options {
     /// relaxation's enlarged inner parallel set, warm from the root's basis, whose optimum rounds
     /// to a feasible point on a granular model. Default **off**.
     pub feasible_rounding: bool,
+    /// With [`feasible_rounding`](Self::feasible_rounding), a model whose integer equalities empty
+    /// the inner parallel set is reduced first ([`fra_eq`], Neumann & Stein 2023: Gauss–Jordan
+    /// through continuous columns, the Hermite normal form's kernel basis for the rest) and rounded
+    /// in the reduced space. Default **off**.
+    pub feasible_rounding_equalities: bool,
     /// **Local-MIP** ([`fj::local_mip`]): on the heuristics worker, once per new incumbent before
-    /// its next queued point, an objective-driven local search from the incumbent, the feasibility jump's search with the
+    /// its next queued point, an objective-driven local search from the incumbent, the feasibility
+    /// jump's search with the
     /// objective as one more row that tightens below each point it finds. Default **off**.
     pub local_mip: bool,
     /// Before the search, find the model's symmetries and add Schreier–Sims cuts ([`symmetry`]):
@@ -684,6 +691,7 @@ impl Default for Options {
             crossover: true,
             proximity: false,
             feasible_rounding: false,
+            feasible_rounding_equalities: false,
             local_mip: false,
             symmetry: false,
             indicator_coupling: false,
@@ -910,6 +918,12 @@ pub struct Solution {
     pub fra_stop: &'static str,
     pub fra_lp_iters: u64,
     pub fra_found: u64,
+    /// Feasible rounding with integer equalities ([`Options::feasible_rounding_equalities`]): why
+    /// the reduction was refused (`none` when it ran or did not run), why its rounding ended, and
+    /// whether its point improved the incumbent.
+    pub fra_eq_refusal: &'static str,
+    pub fra_eq_stop: &'static str,
+    pub fra_eq_found: u64,
     /// Local-MIP searches run ([`Options::local_mip`]), the improving points they found, and
     /// those that improved the incumbent.
     pub local_mip_runs: u64,

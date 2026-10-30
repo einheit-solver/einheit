@@ -98,44 +98,70 @@ fn row_gcd(model: &Lp, cols: &[(usize, f64)]) -> Option<f64> {
     (g > 0).then_some(g as f64)
 }
 
-/// The enlarged inner parallel set of `model` as a model of the same shape: the same matrix and
-/// objective, the sides and integer bounds moved as the module describes. `None` when a row's
-/// sides cross, which empties the set.
-#[must_use]
-pub fn inner_parallel(model: &Lp) -> Option<Lp> {
-    let (n, m) = (model.num_cols(), model.num_rows());
-    let mut rows: Vec<Vec<(usize, f64)>> = vec![Vec::new(); m];
-    for j in 0..n {
+/// `model`'s rows as `(column, coefficient)` lists.
+fn row_lists(model: &Lp) -> Vec<Vec<(usize, f64)>> {
+    let mut rows: Vec<Vec<(usize, f64)>> = vec![Vec::new(); model.num_rows()];
+    for j in 0..model.num_cols() {
         for k in model.col_ptr[j]..model.col_ptr[j + 1] {
             if model.val[k] != 0.0 {
                 rows[model.row_idx[k]].push((j, model.val[k]));
             }
         }
     }
+    rows
+}
+
+/// Row `i`'s sides in the enlarged inner parallel set.
+fn shrunk(model: &Lp, i: usize, cols: &[(usize, f64)]) -> (f64, f64) {
+    let half: f64 = 0.5
+        * cols
+            .iter()
+            .filter(|&&(j, _)| model.is_integer(j))
+            .map(|&(_, a)| a.abs())
+            .sum::<f64>();
+    let omega = row_gcd(model, cols);
+    let (lo, hi) = (model.row_lower[i], model.row_upper[i]);
+    let new_hi = if !hi.is_finite() {
+        hi
+    } else if let Some(w) = omega {
+        w * (hi / w + 1e-9).floor() + DELTA * w - half
+    } else {
+        hi - half
+    };
+    let new_lo = if !lo.is_finite() {
+        lo
+    } else if let Some(w) = omega {
+        w * (lo / w - 1e-9).ceil() - DELTA * w + half
+    } else {
+        lo + half
+    };
+    (new_lo, new_hi)
+}
+
+/// The rows whose shrunk sides cross: each empties the inner parallel set on its own.
+#[must_use]
+pub fn crossed_rows(model: &Lp) -> Vec<usize> {
+    row_lists(model)
+        .iter()
+        .enumerate()
+        .filter(|(i, cols)| {
+            let (lo, hi) = shrunk(model, *i, cols);
+            lo > hi
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// The enlarged inner parallel set of `model` as a model of the same shape: the same matrix and
+/// objective, the sides and integer bounds moved as the module describes. `None` when a row's
+/// sides cross, which empties the set.
+#[must_use]
+pub fn inner_parallel(model: &Lp) -> Option<Lp> {
+    let n = model.num_cols();
+    let rows = row_lists(model);
     let mut ips = model.clone();
     for (i, cols) in rows.iter().enumerate() {
-        let half: f64 = 0.5
-            * cols
-                .iter()
-                .filter(|&&(j, _)| model.is_integer(j))
-                .map(|&(_, a)| a.abs())
-                .sum::<f64>();
-        let omega = row_gcd(model, cols);
-        let (lo, hi) = (model.row_lower[i], model.row_upper[i]);
-        let new_hi = if !hi.is_finite() {
-            hi
-        } else if let Some(w) = omega {
-            w * (hi / w + 1e-9).floor() + DELTA * w - half
-        } else {
-            hi - half
-        };
-        let new_lo = if !lo.is_finite() {
-            lo
-        } else if let Some(w) = omega {
-            w * (lo / w - 1e-9).ceil() - DELTA * w + half
-        } else {
-            lo + half
-        };
+        let (new_lo, new_hi) = shrunk(model, i, cols);
         if new_lo > new_hi {
             return None;
         }
