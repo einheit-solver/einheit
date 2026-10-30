@@ -2622,20 +2622,24 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         }
         let mut searched = f64::NAN;
         loop {
+            // Each new incumbent gets one search before the next queued point: the tree posts
+            // points faster than the worker takes them, so waiting for an empty queue would
+            // starve it.
+            self.local_mip(&mut searched);
             match self.shared.poll_job() {
                 Polled::Halted => break,
                 Polled::Job(job) => self.run_job(&job),
-                Polled::Idle => self.local_mip(&mut searched),
+                Polled::Idle => {}
             }
         }
         self.outcome(Status::Unknown, f64::NAN)
     }
 
-    /// Local-MIP ([`Options::local_mip`]) from the incumbent, on the idle worker: once per
-    /// incumbent (`searched` holds the incumbent key it last started from). It stops when a point
-    /// waits on the queue, when the search halts, or when another component improves the
-    /// incumbent, and the next idle poll starts again from the new one. Its best point is polished,
-    /// verified and offered like any heuristic's.
+    /// Local-MIP ([`Options::local_mip`]) from the incumbent, on the worker: once per incumbent
+    /// (`searched` holds the incumbent key it last started from), before the worker's next queued
+    /// point. It stops at its work budget, when the search halts, or when another component
+    /// improves the incumbent, and the worker's next turn starts again from the new one. Its best
+    /// point is polished, verified and offered like any heuristic's.
     fn local_mip(&mut self, searched: &mut f64) {
         let shared = self.shared;
         let key = shared.incumbent_key();
@@ -2655,7 +2659,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             self.opts.mip_gap,
             seed,
             fj::LOCAL_PASSES,
-            &|| shared.halted() || shared.job_waiting() || shared.incumbent_key() < key,
+            &|| shared.halted() || shared.incumbent_key() < key,
         );
         self.stats.local_mip_runs += 1;
         self.stats.local_mip_points += out.improvements;

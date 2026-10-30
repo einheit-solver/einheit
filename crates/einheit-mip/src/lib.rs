@@ -512,8 +512,8 @@ pub struct Options {
     /// relaxation's enlarged inner parallel set, warm from the root's basis, whose optimum rounds
     /// to a feasible point on a granular model. Default **off**.
     pub feasible_rounding: bool,
-    /// **Local-MIP** ([`fj::local_mip`]): while the heuristics worker has no point to work, an
-    /// objective-driven local search from the incumbent, the feasibility jump's search with the
+    /// **Local-MIP** ([`fj::local_mip`]): on the heuristics worker, once per new incumbent before
+    /// its next queued point, an objective-driven local search from the incumbent, the feasibility jump's search with the
     /// objective as one more row that tightens below each point it finds. Default **off**.
     pub local_mip: bool,
     /// Before the search, find the model's symmetries and add Schreier–Sims cuts ([`symmetry`]):

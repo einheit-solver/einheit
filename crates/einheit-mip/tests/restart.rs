@@ -523,25 +523,41 @@ fn the_search_with_local_mip_proves_the_enumerated_optimum() {
     }
 }
 
-/// On a 150-item knapsack with eight capacity rows, whose search outlasts the worker's first idle
-/// poll, Local-MIP runs from the incumbent and every point it offers passed the verify gate: the
-/// answer is feasible and no better than the LP bound.
+/// On a market-split model, whose search cannot finish within its second, Local-MIP runs from
+/// the incumbent and every point it offers passed the verify gate: the answer is feasible. Four
+/// rows `Σ a·x + s⁺ − s⁻ = b` over 40 binaries, `b` half each row's sum, minimizing the slacks:
+/// a point exists at once (every `x` at 0), and proving the optimum takes far longer than a second
+/// (Cornuéjols & Dawande 1999). The worker searches from each new incumbent before its next queued
+/// point; it used to wait for an empty queue, which the tree's posts rarely leave, and a knapsack
+/// that solved in 0.3 s made the test fail most runs.
 #[test]
 fn local_mip_runs_while_the_worker_idles() {
     let mut rng = Lcg(31_650);
-    let n = 150;
+    let n = 40;
     let mut b = LpBuilder::new();
-    b.sense(Sense::Maximize);
     let vars: Vec<_> = (0..n)
-        .map(|j| b.add_var(format!("x{j}"), rng.int(10, 99) as f64, 0.0, 1.0))
+        .map(|j| b.add_var(format!("x{j}"), 0.0, 0.0, 1.0))
         .collect();
-    for r in 0..8 {
-        let row: Vec<_> = vars.iter().map(|&v| (v, rng.int(5, 60) as f64)).collect();
-        let cap: f64 = row.iter().map(|&(_, w)| w).sum::<f64>() / 3.0;
-        b.add_constraint(format!("cap{r}"), &row, f64::NEG_INFINITY, cap);
+    for r in 0..4 {
+        let row: Vec<_> = vars.iter().map(|&v| (v, rng.int(0, 99) as f64)).collect();
+        let half = (row.iter().map(|&(_, a)| a).sum::<f64>() / 2.0).floor();
+        let up = b.add_var(format!("up{r}"), 1.0, 0.0, f64::INFINITY);
+        let down = b.add_var(format!("down{r}"), 1.0, 0.0, f64::INFINITY);
+        let mut terms = row;
+        terms.push((up, 1.0));
+        terms.push((down, -1.0));
+        b.add_constraint(format!("split{r}"), &terms, half, half);
     }
     let mut lp = b.build().unwrap();
-    lp.col_type = vec![VarType::Binary; n];
+    lp.col_type = (0..n + 8)
+        .map(|j| {
+            if j < n {
+                VarType::Binary
+            } else {
+                VarType::Continuous
+            }
+        })
+        .collect();
     let got = mip::solve(
         &lp,
         &mip::Options {
@@ -554,5 +570,13 @@ fn local_mip_runs_while_the_worker_idles() {
         },
     );
     assert!(got.objective.is_finite(), "{:?}", got.status);
-    assert!(got.local_mip_runs > 0, "Local-MIP never ran");
+    assert!(
+        got.local_mip_runs > 0,
+        "Local-MIP never ran: jobs {} heur incumbents {} fj {:?} nodes {} status {:?}",
+        got.heur_jobs,
+        got.heur_incumbents,
+        got.fj_stop,
+        got.nodes,
+        got.status
+    );
 }
