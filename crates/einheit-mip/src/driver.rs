@@ -1062,9 +1062,13 @@ fn race_probe(lp: &Lp, opts: &Options, shared: &Shared<'_>, me: usize, second: b
     let mut conflicts = Vec::new();
     let stop = || shared.halted();
     let mut budget = race_budget(opts);
-    // The second probe ([`Options::probing_both_orders`]) takes the other order.
+    // The second probe ([`Options::probing_both_orders`]) takes the other order, and with
+    // partition-row probing on it alone probes the partition rows first: it publishes only a
+    // result the lead restarts on, so a pass that finds nothing costs the first probe nothing.
     if second {
         budget.fewest_rows_first = !budget.fewest_rows_first;
+    } else if opts.probing_both_orders {
+        budget.partition_rows = false;
     }
     let probed = if (opts.clique_cuts || opts.closed_root_loop) && opts.root_cuts {
         probing::probe_conflicts_until(lp, tol, &budget, &mut report, &stop, &mut conflicts)

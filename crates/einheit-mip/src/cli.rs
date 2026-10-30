@@ -756,6 +756,14 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         println!("stats.probing_probed={}", sol.probing.probed);
         println!("stats.probing_fixed={}", sol.probing.fixed);
         println!("stats.probing_tightened={}", sol.probing.tightened);
+        println!(
+            "stats.probing_partition_rows={}",
+            sol.probing.partition_rows
+        );
+        println!(
+            "stats.probing_partition_found={}",
+            sol.probing.partition_found
+        );
         println!("stats.probing_budget_spent={}", sol.probing.budget_spent);
         println!("stats.probing_stalled={}", sol.probing.stalled);
         println!("stats.probing_secs={}", sol.probing.micros as f64 * 1e-6);

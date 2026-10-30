@@ -63,6 +63,10 @@ pub struct ProbeBudget {
     pub stall: Option<usize>,
     /// Probe the binaries in fewer rows first, instead of more rows first.
     pub fewest_rows_first: bool,
+    /// Before the binaries, probe each set-partitioning row (`probe_partitions`): set each of
+    /// its members to 1 in turn and keep what every possible member implies. When probing races
+    /// the root in both orders, only the second probe does.
+    pub partition_rows: bool,
 }
 
 impl Default for ProbeBudget {
@@ -72,6 +76,7 @@ impl Default for ProbeBudget {
             total_passes: TOTAL_PASSES,
             stall: None,
             fewest_rows_first: false,
+            partition_rows: false,
         }
     }
 }
@@ -87,6 +92,10 @@ pub struct ProbeReport {
     pub fixed: usize,
     /// Other columns whose bounds both sides tightened.
     pub tightened: usize,
+    /// Set-partitioning rows probed ([`ProbeBudget::partition_rows`]).
+    pub partition_rows: usize,
+    /// Of the columns probing fixed or tightened, those the partition rows did.
+    pub partition_found: usize,
     /// Whether the total budget ran out before every binary was probed.
     pub budget_spent: bool,
     /// Whether probing stopped after [`ProbeBudget::stall`] probes in a row found nothing.
@@ -107,6 +116,8 @@ impl ProbeReport {
         probed: 0,
         fixed: 0,
         tightened: 0,
+        partition_rows: 0,
+        partition_found: 0,
         budget_spent: false,
         stalled: false,
         infeasible: false,
@@ -222,6 +233,7 @@ fn probe_with(
     let side_work = (budget.side_passes * nnz).ceil() as u64;
     let stall_limit = budget.stall;
     let fewest_rows_first = budget.fewest_rows_first;
+    let partition_rows = budget.partition_rows;
     let mut budget = ((budget.total_passes * nnz).ceil() as u64).max(WORK_FLOOR);
     let mut prop = Propagator::new(lp, &rows);
 
@@ -245,6 +257,24 @@ fn probe_with(
     }
     if exact {
         prop.exact_activities(lp);
+    }
+
+    // The partition rows first: a row's branches fix in one pass what binary probing reaches one
+    // side at a time, and every binary probe after them starts from what they established.
+    if partition_rows {
+        let found = probe_partitions(
+            &mut prop,
+            lp,
+            &rows,
+            tol,
+            side_work,
+            &mut budget,
+            &mut lo,
+            &mut hi,
+            report,
+            stop,
+        )?;
+        established |= found > 0;
     }
 
     let mut down: Vec<(usize, f64, f64)> = Vec::new();
@@ -368,6 +398,125 @@ fn probe_with(
     Ok(Some(model))
 }
 
+/// **Probing on set-partitioning rows**: a row `Σ_{j∈S} x_j = 1` over binaries is a disjunction
+/// with one branch per member, `x_j = 1` and the rest 0, and every integer-feasible point lies in
+/// one of them. Each member is set to 1 on the global box and the rows are propagated from it, as a
+/// side of a binary's probe is ([`side`]). A member whose branch proves the box empty is fixed to
+/// 0. A column every remaining branch tightens keeps the union of their boxes, which binary probing
+/// (a two-way disjunction) cannot see when no single member's two sides agree. The rows are taken
+/// shortest first, each on the bounds the earlier ones established, while the budget lasts. Returns
+/// how many columns it fixed or tightened.
+///
+/// # Errors
+/// [`Infeasible`] when every branch of some row proves the box empty.
+#[allow(clippy::too_many_arguments)]
+fn probe_partitions(
+    prop: &mut Propagator<'_>,
+    lp: &Lp,
+    rows: &RowView,
+    tol: Tolerances,
+    side_work: u64,
+    budget: &mut u64,
+    lo: &mut [f64],
+    hi: &mut [f64],
+    report: &mut ProbeReport,
+    stop: &dyn Fn() -> bool,
+) -> Result<usize, Infeasible> {
+    let n = lp.num_cols();
+    let partition = |i: usize| {
+        if lp.row_lower[i] != 1.0 || lp.row_upper[i] != 1.0 {
+            return false;
+        }
+        let (cols, vals) = rows.row(i);
+        cols.len() >= 2
+            && cols.iter().zip(vals).all(|(&j, &a)| {
+                let j = j as usize;
+                a == 1.0 && lp.is_integer(j) && lp.col_lower[j] >= 0.0 && lp.col_upper[j] <= 1.0
+            })
+    };
+    let mut order: Vec<usize> = (0..lp.num_rows()).filter(|&i| partition(i)).collect();
+    order.sort_by_key(|&i| rows.row(i).0.len());
+    let mut found = 0;
+    // Per column: in how many of the row's surviving branches it was tightened, and the union of
+    // those boxes. `touched` lists the columns with a count, to reset them after the row.
+    let mut count = vec![0u32; n];
+    let mut ulo = vec![0.0f64; n];
+    let mut uhi = vec![0.0f64; n];
+    let mut touched: Vec<usize> = Vec::new();
+    let mut branch: Vec<(usize, f64, f64)> = Vec::new();
+    for i in order {
+        if *budget == 0 {
+            report.budget_spent = true;
+            break;
+        }
+        if stop() {
+            report.stopped = true;
+            break;
+        }
+        let members: Vec<usize> = rows.row(i).0.iter().map(|&j| j as usize).collect();
+        if members.iter().any(|&j| lo[j] == 1.0) {
+            continue; // the row is already decided
+        }
+        report.partition_rows += 1;
+        let mut alive = 0u32;
+        for &j in &members {
+            if hi[j] == 0.0 {
+                continue;
+            }
+            if !side(prop, lp, j, 1.0, tol, side_work, budget, &mut branch) {
+                // Setting it to 1 is impossible: the member is 0.
+                lo[j] = 0.0;
+                hi[j] = 0.0;
+                prop.set_base(j, 0.0, 0.0);
+                report.fixed += 1;
+                report.partition_found += 1;
+                found += 1;
+                continue;
+            }
+            // The branch's own fixing of `j` is not in its tightenings; record it as one.
+            branch.push((j, 1.0, 1.0));
+            for &(k, l, h) in &branch {
+                if count[k] == alive {
+                    if count[k] == 0 {
+                        touched.push(k);
+                        ulo[k] = l;
+                        uhi[k] = h;
+                    } else {
+                        ulo[k] = ulo[k].min(l);
+                        uhi[k] = uhi[k].max(h);
+                    }
+                    count[k] += 1;
+                }
+            }
+            alive += 1;
+        }
+        if alive == 0 {
+            report.infeasible = true;
+            return Err(Infeasible);
+        }
+        for &k in &touched {
+            if count[k] == alive {
+                let (l, h) = (ulo[k].max(lo[k]), uhi[k].min(hi[k]));
+                if l > lo[k] || h < hi[k] {
+                    lo[k] = l;
+                    hi[k] = h;
+                    prop.set_base(k, l, h);
+                    if l == h && lp.is_integer(k) {
+                        report.fixed += 1;
+                    } else {
+                        report.tightened += 1;
+                    }
+                    report.partition_found += 1;
+                    found += 1;
+                }
+            }
+            count[k] = 0;
+        }
+        touched.clear();
+    }
+    Ok(found)
+}
+
 /// Propagate the global box (the propagator's base bounds) with column `j` fixed at `v`,
 /// spending at most `side_work` of `budget`. `false` when the side proves the box empty;
 /// otherwise `out` holds the side's own tightenings as absolute `(col, lo, hi)` bounds.
@@ -411,6 +560,49 @@ mod tests {
         let mut report = ProbeReport::OFF;
         let r = probe(lp, TOL, &ProbeBudget::default(), &mut report);
         (r, report)
+    }
+
+    /// x₁ + x₂ + x₃ = 1 over binaries, and z ∈ [0, 10] with z + 6x_j ≤ 10 for each j: whichever
+    /// member is 1 caps z at 4, so every point has z ≤ 4. Binary probing cannot see it: x_j = 0
+    /// leaves the other two free and z at 10. Probing the partition row's three branches can.
+    #[test]
+    fn a_partition_rows_branches_bound_what_no_single_binary_does() {
+        let mut b = LpBuilder::new();
+        let x: Vec<_> = (0..3)
+            .map(|j| b.add_var(format!("x{j}"), 0.0, 0.0, 1.0))
+            .collect();
+        let z = b.add_var("z", 0.0, 0.0, 10.0);
+        b.add_constraint("one", &[(x[0], 1.0), (x[1], 1.0), (x[2], 1.0)], 1.0, 1.0);
+        for (j, &xj) in x.iter().enumerate() {
+            b.add_constraint(
+                format!("cap{j}"),
+                &[(z, 1.0), (xj, 6.0)],
+                f64::NEG_INFINITY,
+                10.0,
+            );
+        }
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![
+            VarType::Binary,
+            VarType::Binary,
+            VarType::Binary,
+            VarType::Continuous,
+        ];
+        let (plain, _) = probed(&lp);
+        assert!(
+            plain.unwrap().is_none_or(|m| m.col_upper[3] == 10.0),
+            "binary probing alone"
+        );
+        let budget = ProbeBudget {
+            partition_rows: true,
+            ..ProbeBudget::default()
+        };
+        let mut report = ProbeReport::OFF;
+        let model = probe(&lp, TOL, &budget, &mut report)
+            .unwrap()
+            .expect("a bound");
+        assert_eq!(model.col_upper[3], 4.0);
+        assert_eq!((report.partition_rows, report.partition_found), (1, 1));
     }
 
     /// A model with one integer point, (−1, 1, 2, 0, −1, 1), which sits on its equation and on

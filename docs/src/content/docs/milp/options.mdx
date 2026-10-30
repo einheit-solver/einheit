@@ -71,6 +71,7 @@ default rule.
 | `probing_budget.side_passes` | `--probing-side-passes S` | <B k="carry">1.0</B> | The budget of one side of one probe, in passes over the nonzeros. |
 | `probing_budget.stall` | `--probing-stall K` | <B k="off">None</B> | Stop after this many probes in a row that find nothing. Not read in race mode. |
 | `probing_budget.fewest_rows_first` | `--probing-order most-rows\|fewest-rows` | <B k="off">false</B> | Probe the binaries in fewer rows first. |
+| `probing_budget.partition_rows` | `--probing-partitions on\|off` | <B k="off">false</B> | Before the binaries, probe each set-partitioning row, one branch per member. |
 | `probing_both_orders` | `--probing-both-orders on\|off` | <B k="carry">true</B> | When probing races the root, probe in both orders; the first result that restarts the search decides it. |
 | `root_lp_yields` | `--root-lp-yields on\|off` | <B k="carry">true</B> | Stop the root LP once racing probing has a result that restarts the search. |
 
