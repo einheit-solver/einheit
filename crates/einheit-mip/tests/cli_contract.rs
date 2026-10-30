@@ -610,12 +610,24 @@ fn the_settings_tree_refuses_before_the_model_is_read() {
 /// separator list decides the separators, and a file sets what `--set` does.
 #[test]
 fn the_settings_tree_selects_what_the_flags_select() {
-    let by_flag = run(&["--brancher", "pseudocost", "--racers", "1", "--stats"]);
+    // The dual-simplex root in both: their node counts are compared, and a raced root can take
+    // either method's basis.
+    let by_flag = run(&[
+        "--brancher",
+        "pseudocost",
+        "--racers",
+        "1",
+        "--root-lp",
+        "dual",
+        "--stats",
+    ]);
     let by_tree = run(&[
         "--set",
         "mip.branching.use=pseudocost",
         "--racers",
         "1",
+        "--root-lp",
+        "dual",
         "--stats",
     ]);
     assert_eq!(by_flag["stats.nodes"], by_tree["stats.nodes"]);

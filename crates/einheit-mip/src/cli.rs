@@ -73,7 +73,7 @@
 //! stats.root_lp_secs=0.0002 # --stats: wall seconds of the root LP (the loop's effort unit)
 //! stats.root_lp_iters=3     # --stats: its simplex iterations (a fix-and-propagate walk's
 //!                           #          final LP may take at most as many)
-//! stats.root_lp=dual        # --stats: the root LP's method (--root-lp)
+//! stats.root_lp=race:dual   # --stats: the root LP's method (--root-lp; race:dual|race:ipm names the winner)
 //! stats.root_ipm_iters=0    # --stats: its interior-point iterations (0 on the dual simplex)
 //! stats.root_ipm=/0/0/0.000/0.000/0.000/0 # --stats: system/converged/fell back/analyze s/
 //!                           #          iterate s/crossover s/crossover iterations
@@ -710,6 +710,8 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
             match opts.root_lp {
                 crate::RootLp::Dual => "dual",
                 crate::RootLp::Ipm => "ipm",
+                crate::RootLp::Race if sol.root_ipm.converged => "race:ipm",
+                crate::RootLp::Race => "race:dual",
             }
         );
         let ipm = &sol.root_ipm;

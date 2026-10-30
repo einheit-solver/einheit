@@ -12,9 +12,11 @@ use einheit_model::LpBuilder;
 const INF: f64 = f64::INFINITY;
 
 fn one_racer() -> mip::Options {
-    // One racer: a search that is deterministic run to run, so node counts can be compared.
+    // One racer: a search that is deterministic run to run, so node counts can be compared. The
+    // dual-simplex root likewise: a raced root can take either method's basis.
     mip::Options {
         racers: 1,
+        root_lp: mip::RootLp::Dual,
         ..mip::Options::default()
     }
 }

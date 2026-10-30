@@ -169,12 +169,12 @@ pub fn solve_model(lp: &Lp, opts: &Options, ipm: &IpmOptions) -> Solution {
     report.dense_columns = kkt.dense_columns();
 
     let t_it = Instant::now();
-    let mut outcome = iterate(&form, &mut kkt, ipm, deadline, &mut report);
+    let mut outcome = iterate(&form, &mut kkt, ipm, deadline, opts, started, &mut report);
     // An augmented run whose factorization broke down is run once more from the start under the
     // raised regularization.
     if matches!(outcome, Iterate::BrokeDown) && kkt.escalate_regularization() {
         report.regularization_escalated = true;
-        outcome = iterate(&form, &mut kkt, ipm, deadline, &mut report);
+        outcome = iterate(&form, &mut kkt, ipm, deadline, opts, started, &mut report);
     }
     report.iterate_secs = t_it.elapsed().as_secs_f64();
     report.system = kkt.kind();
@@ -224,6 +224,13 @@ pub fn solve_model(lp: &Lp, opts: &Options, ipm: &IpmOptions) -> Solution {
             sol.stop_reason = StopReason::TimeLimit;
             sol
         }
+        Iterate::Stopped(name) => {
+            let mut sol = Solution::structurally_infeasible();
+            sol.status = Status::IterationLimit;
+            sol.stop_reason = StopReason::Stopped;
+            sol.stopped_by = Some(name);
+            sol
+        }
         Iterate::Failed | Iterate::BrokeDown => {
             report.fell_back = true;
             let mut o = plain(opts);
@@ -260,6 +267,8 @@ pub(crate) struct Point {
 enum Iterate {
     Converged(Point),
     TimeLimit,
+    /// A controller on [`Options::callbacks`] asked to stop; it is named.
+    Stopped(String),
     Failed,
     /// Failed on a factorization that broke down: a NaN in the iterate or the direction, or an
     /// iterate that diverged.
@@ -426,6 +435,8 @@ fn iterate(
     kkt: &mut KktSolver,
     ipm: &IpmOptions,
     deadline: Option<Instant>,
+    opts: &Options,
+    started: Instant,
     report: &mut IpmReport,
 ) -> Iterate {
     let (m, n) = (form.m, form.n);
@@ -481,6 +492,22 @@ fn iterate(
     for iter in 0..ipm.max_iters {
         if deadline.is_some_and(|d| Instant::now() >= d) {
             return Iterate::TimeLimit;
+        }
+        // The controllers are polled once per iteration, in the phase a non-simplex backend
+        // reports in; the iterate's objective and residuals are not computed for them.
+        if !opts.callbacks.is_empty() {
+            let progress = simplex::Progress {
+                phase: simplex::ProgressPhase::Backend,
+                event: simplex::ProgressEvent::Periodic,
+                iters: u64::from(iter),
+                objective: f64::NAN,
+                primal_infeasibility: f64::NAN,
+                dual_infeasibility: f64::NAN,
+                elapsed: started.elapsed(),
+            };
+            if let Some(name) = opts.callbacks.report_progress(&progress) {
+                return Iterate::Stopped(name);
+            }
         }
         // ---- Residuals, complementarity, convergence -------------------------------------
         let mut compl = 0.0;

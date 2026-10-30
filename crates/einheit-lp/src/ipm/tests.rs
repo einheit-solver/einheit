@@ -326,3 +326,31 @@ fn a_normal_equations_system_switches_to_the_augmented_system_once() {
     let mut fresh = false;
     assert!(!switch_to_augmented(&form, &mut aug, &mut fresh));
 }
+
+/// A controller on the options stops the interior-point iterations at its first poll: the solve
+/// ends unconcluded, `Stopped`, naming the controller, without crossover or a simplex fallback.
+/// Before the iterations polled the controllers only the deadline could stop them, so a caller
+/// racing the method against another could not call it off.
+#[test]
+fn a_controller_stops_the_iterations() {
+    struct Halt;
+    impl simplex::Controller for Halt {
+        fn name(&self) -> &str {
+            "halt"
+        }
+        fn poll(&self, _progress: &simplex::Progress) -> simplex::Control {
+            simplex::Control::Stop
+        }
+    }
+    let lp = fixture("afiro");
+    let opts = Options {
+        callbacks: simplex::Callbacks::new().control(Halt),
+        ..Options::default()
+    };
+    let sol = solve_model(&lp, &opts, &IpmOptions::default());
+    assert_eq!(sol.status, Status::IterationLimit);
+    assert_eq!(sol.stop_reason, StopReason::Stopped);
+    assert_eq!(sol.stopped_by.as_deref(), Some("halt"));
+    let report = sol.ipm.expect("the interior report");
+    assert!(!report.converged && !report.fell_back);
+}

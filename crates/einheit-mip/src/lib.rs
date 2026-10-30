@@ -292,10 +292,11 @@ pub struct Options {
     /// them from the second. Default **on** (ADR 0188, probing races in both orders and the root
     /// LP yields to it).
     pub probing_both_orders: bool,
-    /// The method the root LP is solved by: the dual simplex ([`RootLp::Dual`]), or the
+    /// The method the root LP is solved by: the dual simplex ([`RootLp::Dual`]), the
     /// interior-point method with crossover to an optimal basis ([`RootLp::Ipm`]), whose basis the
-    /// cut loop and the tree then warm-start from with the dual simplex as before. Default
-    /// [`RootLp::Dual`] until the MILP gate decides (lever-promotion protocol).
+    /// cut loop and the tree then warm-start from with the dual simplex as before, or both raced
+    /// ([`RootLp::Race`]). Default [`RootLp::Race`] (ADR 0199, the root LP races the dual simplex
+    /// against the interior-point method).
     pub root_lp: RootLp,
     /// Run the **root separation loop** ([`cuts::root`]) after the root LP is optimal and before
     /// branching: separate globally valid cuts at the root point, append the selected ones, and
@@ -572,11 +573,14 @@ pub struct Options {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RootLp {
     /// The dual simplex from a cold start, the method every node LP runs.
-    #[default]
     Dual,
     /// The interior-point method, crossed over to an optimal basis
     /// ([`einheit_lp::ipm`]); the dual simplex takes over wherever the interior phase fails.
     Ipm,
+    /// Both raced: the interior-point method on a thread of its own beside the dual simplex, and
+    /// the first to reach the optimum is the root; the other is called off. The default.
+    #[default]
+    Race,
 }
 
 /// What the interior-point method did on the root LP ([`RootLp::Ipm`]).
@@ -636,7 +640,7 @@ impl Default for Options {
             fixprop_backtrack: true,
             fixprop_repair: false,
             fixprop_before_cuts: false,
-            root_lp: RootLp::Dual,
+            root_lp: RootLp::Race,
             root_lp_yields: true,
             probing_both_orders: true,
             root_cuts: true,

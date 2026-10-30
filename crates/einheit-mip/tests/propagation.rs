@@ -424,6 +424,9 @@ fn run(
             propagation,
             root_cuts,
             node_handle,
+            // The dual-simplex root: node counts are compared exactly, and a raced root can take
+            // either method's basis.
+            root_lp: mip::RootLp::Dual,
             // Presolve off: it makes these tiny models' reductions itself, and the tests count what
             // the search's propagation does.
             presolve: false,

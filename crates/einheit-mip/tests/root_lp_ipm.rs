@@ -2,7 +2,8 @@
 //!
 //! Arms:
 //! * the interior-point root reaches the dual simplex root's optimum, on a model that branches;
-//! * non-vacuity: the interior-point route reports its iterations, and the dual route none.
+//! * non-vacuity: the interior-point route reports its iterations, and the dual route none;
+//! * the raced root (`root_lp: Race`) reaches the same optimum and root bound, whichever wins.
 
 use einheit_lp::{Lp, Sense, VarType};
 use einheit_mip as mip;
@@ -92,4 +93,34 @@ fn the_interior_point_root_reaches_the_dual_roots_optimum() {
         "the dual route runs no interior point"
     );
     assert!(ipm.root_ipm.iters > 0, "the interior-point route ran");
+}
+
+/// The raced root (`root_lp: Race`) takes whichever method reaches the optimum first, so its
+/// answer and root bound are the dual simplex root's whichever wins, at one racer and at four.
+#[test]
+fn the_raced_root_reaches_the_dual_roots_optimum() {
+    let lp = two_knapsacks();
+    let dual = mip::solve(&lp, &opts(mip::RootLp::Dual));
+    for racers in [1, 4] {
+        let race = mip::solve(
+            &lp,
+            &mip::Options {
+                racers,
+                ..opts(mip::RootLp::Race)
+            },
+        );
+        assert_eq!(race.status, mip::Status::Optimal, "{racers} racers");
+        assert!(
+            (dual.objective - race.objective).abs() <= 1e-9,
+            "{racers} racers: dual {} vs race {}",
+            dual.objective,
+            race.objective
+        );
+        assert!(
+            (dual.root_lp_bound - race.root_lp_bound).abs() <= 1e-6,
+            "{racers} racers: the race solves the same LP: {} vs {}",
+            dual.root_lp_bound,
+            race.root_lp_bound
+        );
+    }
 }

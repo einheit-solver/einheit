@@ -64,7 +64,17 @@ fn the_library_default_walks_the_commands_tree() {
     let lp = parse_mps(&std::fs::read_to_string(&path).unwrap()).unwrap();
 
     let out = Command::new(env!("CARGO_BIN_EXE_einheit"))
-        .args(["mip", path.to_str().unwrap(), "--racers", "1", "--stats"])
+        // The dual-simplex root on both sides: a raced root can take either method's basis, and
+        // the trees are compared node by node.
+        .args([
+            "mip",
+            path.to_str().unwrap(),
+            "--racers",
+            "1",
+            "--root-lp",
+            "dual",
+            "--stats",
+        ])
         .output()
         .expect("the binary runs");
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -77,8 +87,10 @@ fn the_library_default_walks_the_commands_tree() {
     let sol = einheit::mip::solve(
         &lp,
         &mip::Options {
-            // One racer, as the command runs here, so the two trees can be compared node by node.
+            // One racer and the dual-simplex root, as the command runs here, so the two trees can
+            // be compared node by node.
             racers: 1,
+            root_lp: mip::RootLp::Dual,
             ..mip::Options::default()
         },
     );

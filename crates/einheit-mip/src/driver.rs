@@ -49,8 +49,8 @@ use einheit_lp::{
     Driver, Lp, LpReopt, Options as LpOptions, PresolveMode, Sense, Solution as LpSolution,
     Status as LpStatus, StopReason, WarmStart, reoptimize, solve as lp_solve,
 };
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// [`search_with`] for a search run as a heuristic inside another: it stops, as a
@@ -2538,7 +2538,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                                 basis: root.var_status.clone(),
                                 x: root.x.clone(),
                                 root: true,
-                                root_lp_iters: self.root.lp_iters,
+                                root_lp_iters: self.root_iter_bound(),
                             });
                             if self.opts.restart {
                                 self.root_sol = Some((root.row_duals.clone(), root.x.clone()));
@@ -2698,7 +2698,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         }
         self.run_plugin_heuristics(x, Placement::Inline);
         if !worker {
-            self.deferred_heuristics(basis, x, self.root.lp_iters);
+            self.deferred_heuristics(basis, x, self.root_iter_bound());
         }
     }
 
@@ -3378,12 +3378,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             fixprop::FixPropParams {
                 max_flips: self.opts.fixprop_flips,
                 backtrack: self.opts.fixprop_backtrack,
-                // The cap is the root LP's iterations from a slack basis; an interior-point root
-                // took none, and its crossover's few would starve the walk's LP, so it runs uncapped.
-                max_lp_iters: match self.opts.root_lp {
-                    RootLp::Dual => self.root.lp_iters,
-                    RootLp::Ipm => u64::MAX,
-                },
+                max_lp_iters: self.root_iter_bound(),
                 repair: self.opts.fixprop_repair,
             },
         );
@@ -3698,11 +3693,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         }
         let mut o = self.lp_opts.clone();
         o.time_limit = self.remaining().map(|r| r.max(0.0)).or(o.time_limit);
-        // An interior-point root took no simplex iterations, so it bounds nothing.
-        o.max_iters = o.max_iters.min(match self.opts.root_lp {
-            RootLp::Dual => root_lp_iters.max(1),
-            RootLp::Ipm => u64::MAX,
-        });
+        o.max_iters = o.max_iters.min(root_lp_iters.max(1));
         let out = fra::feasible_rounding(model, basis, &o);
         self.stats.fra_stop = out.stop;
         self.stats.fra_lp_iters += out.lp_iters;
@@ -5065,6 +5056,18 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         self.opts.root_lp_yields && self.lead() && self.shared.probe_racing()
     }
 
+    /// The simplex iterations a restriction of the root LP may take: the root LP's own from a
+    /// slack basis. An interior-point root took none, and its crossover's few would starve a
+    /// restriction's LP, so it bounds nothing.
+    fn root_iter_bound(&self) -> u64 {
+        match self.opts.root_lp {
+            RootLp::Dual => self.root.lp_iters,
+            RootLp::Ipm => u64::MAX,
+            RootLp::Race if self.root.ipm.converged => u64::MAX,
+            RootLp::Race => self.root.lp_iters,
+        }
+    }
+
     fn solve_root_lp(&self, model: &Lp) -> LpSolution {
         let mut o = self.lp_opts.clone();
         o.time_limit = self.remaining().map(|r| r.max(0.0)).or(o.time_limit);
@@ -5083,6 +5086,98 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             RootLp::Ipm => {
                 einheit_lp::ipm::solve(model, &o, &einheit_lp::ipm::IpmOptions::default())
             }
+            RootLp::Race => self.race_root_lp(model, o),
+        }
+    }
+
+    /// The root LP raced ([`RootLp::Race`]): the interior-point method runs on a thread of its own
+    /// beside the dual simplex on the lead, and the first to reach the optimum is the root. The
+    /// other is called off: the dual simplex at its next progress report, the interior-point
+    /// method at its next iteration (its analysis cannot be interrupted, so its thread is detached
+    /// and never waited for). A dual simplex stopped for another reason (the search halted,
+    /// racing probing restarts it, the time limit) calls the interior-point method off and stands
+    /// as the root's result, as it would without the race.
+    fn race_root_lp(&self, model: &Lp, o: einheit_lp::Options) -> LpSolution {
+        const DUAL: u8 = 1;
+        const IPM: u8 = 2;
+        let called_off = Arc::new(AtomicBool::new(false));
+        let winner = Arc::new(AtomicU8::new(0));
+        let slot: Arc<Mutex<Option<LpSolution>>> = Arc::new(Mutex::new(None));
+        let mut o_ipm = o.clone();
+        o_ipm
+            .callbacks
+            .add_controller(Arc::new(CalledOff(Arc::clone(&called_off))));
+        {
+            let (lp, off, won, kept) = (
+                model.clone(),
+                Arc::clone(&called_off),
+                Arc::clone(&winner),
+                Arc::clone(&slot),
+            );
+            let spawned = std::thread::Builder::new()
+                .name("einheit-root-ipm".to_owned())
+                .spawn(move || {
+                    let sol = einheit_lp::ipm::solve(
+                        &lp,
+                        &o_ipm,
+                        &einheit_lp::ipm::IpmOptions::default(),
+                    );
+                    if sol.status == LpStatus::Optimal {
+                        *kept.lock().unwrap_or_else(PoisonError::into_inner) = Some(sol);
+                        if won
+                            .compare_exchange(0, IPM, Ordering::AcqRel, Ordering::Acquire)
+                            .is_ok()
+                        {
+                            off.store(true, Ordering::Release);
+                        }
+                    }
+                });
+            if spawned.is_err() {
+                // No thread for the interior-point method: the dual simplex runs alone.
+                winner.store(DUAL, Ordering::Release);
+            }
+        }
+        let mut o_dual = o;
+        o_dual
+            .callbacks
+            .add_controller(Arc::new(CalledOff(Arc::clone(&called_off))));
+        if self.yields_to_probe() {
+            o_dual
+                .callbacks
+                .add_controller(Arc::new(ProbeRestarts(self.shared.probe_restarts())));
+        }
+        let dual = lp_solve(model, &o_dual);
+        if dual.status == LpStatus::Optimal
+            && winner
+                .compare_exchange(0, DUAL, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+        {
+            called_off.store(true, Ordering::Release);
+            return dual;
+        }
+        if winner.load(Ordering::Acquire) == IPM
+            && let Some(sol) = slot.lock().unwrap_or_else(PoisonError::into_inner).take()
+        {
+            return sol;
+        }
+        called_off.store(true, Ordering::Release);
+        dual
+    }
+}
+
+/// The controller that calls off the loser of the root LP's race ([`RootLp::Race`]).
+struct CalledOff(Arc<AtomicBool>);
+
+impl einheit_lp::Controller for CalledOff {
+    fn name(&self) -> &str {
+        "called-off"
+    }
+
+    fn poll(&self, _progress: &einheit_lp::Progress) -> einheit_lp::Control {
+        if self.0.load(Ordering::Acquire) {
+            einheit_lp::Control::Stop
+        } else {
+            einheit_lp::Control::Continue
         }
     }
 }

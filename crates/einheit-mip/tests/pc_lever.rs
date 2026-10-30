@@ -73,6 +73,9 @@ fn deterministic_run_to_run() {
     let lp = deeper();
     let one = mip::Options {
         racers: 1,
+        // The dual-simplex root: the tree is compared exactly, and a raced root can take either
+        // method's basis.
+        root_lp: mip::RootLp::Dual,
         ..mip::Options::default()
     };
     let a = mip::solve(

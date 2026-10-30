@@ -79,6 +79,9 @@ fn budgeted(quotient: f64) -> mip::BranchingRule {
 fn opts(racers: usize) -> mip::Options {
     mip::Options {
         racers,
+        // The dual-simplex root: the tree is compared exactly, and a raced root can take either
+        // method's basis.
+        root_lp: mip::RootLp::Dual,
         // Fix-and-propagate off: it proves these tiny models at the root, and the tests count
         // what branching does with probed children.
         fix_propagate: false,

@@ -70,6 +70,9 @@ fn hooks_fire_and_answer_is_unchanged() {
     let lp = knapsack();
     let one = mip::Options {
         racers: 1,
+        // The dual-simplex root: the tree is compared exactly, and a raced root can take either
+        // method's basis.
+        root_lp: mip::RootLp::Dual,
         ..mip::Options::default()
     };
     let plain = mip::solve(

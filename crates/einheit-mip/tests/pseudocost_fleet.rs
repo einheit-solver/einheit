@@ -61,6 +61,9 @@ fn rule(name: &str, table: &str) -> mip::BranchingRule {
 fn opts(racers: usize) -> mip::Options {
     mip::Options {
         racers,
+        // The dual-simplex root: one racer's trees are compared exactly, and a raced root can take
+        // either method's basis.
+        root_lp: mip::RootLp::Dual,
         ..mip::Options::default()
     }
 }

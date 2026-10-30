@@ -120,6 +120,9 @@ fn run(lp: &Lp, racers: usize, node_handle: bool, root_cuts: bool) -> mip::Solut
             // loses a node's bounds makes the search run away, and this turns that into a failed
             // status instead of a hung test.
             node_limit: Some(50_000),
+            // The dual-simplex root: runs are compared tree for tree, and a raced root can take
+            // either method's basis.
+            root_lp: mip::RootLp::Dual,
             ..mip::Options::default()
         }
         .with_brancher(mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap()),
