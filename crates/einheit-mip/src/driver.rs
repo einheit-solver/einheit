@@ -20,7 +20,7 @@ use crate::cuts::root::{Round, Separation};
 use crate::cuts::{self, RootCutParams, RootCutStops};
 use crate::cuts::{Cut, Family};
 use crate::dive;
-use crate::fabric::{Claimed, Donated, Halt, HeurJob, Postsolve, RacedProbe, Shared, Work};
+use crate::fabric::{Claimed, Donated, Halt, HeurJob, Polled, Postsolve, RacedProbe, Shared, Work};
 use crate::fixprop;
 use crate::fj;
 use crate::fp;
@@ -1491,6 +1491,9 @@ struct RacerStats {
     /// Proximity sub-MIPs run, and those that improved the incumbent ([`Options::proximity`]).
     proximity_runs: u64,
     proximity_found: u64,
+    local_mip_runs: u64,
+    local_mip_points: u64,
+    local_mip_found: u64,
     /// Candidates the node LP called integral that FAILED original-model re-verification —
     /// zero on a healthy solve; a nonzero count is a correctness alarm, reported not swallowed.
     failed_verifications: u64,
@@ -1780,6 +1783,9 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
         o.stats.crossover_found += h.stats.crossover_found;
         o.stats.proximity_runs += h.stats.proximity_runs;
         o.stats.proximity_found += h.stats.proximity_found;
+        o.stats.local_mip_runs += h.stats.local_mip_runs;
+        o.stats.local_mip_points += h.stats.local_mip_points;
+        o.stats.local_mip_found += h.stats.local_mip_found;
         o.stats.failed_verifications += h.stats.failed_verifications;
         o.stats.unresolved_nodes += h.stats.unresolved_nodes;
         o.stats.node_resolves += h.stats.node_resolves;
@@ -1946,6 +1952,9 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         crossover_found: o.stats.crossover_found,
         proximity_runs: o.stats.proximity_runs,
         proximity_found: o.stats.proximity_found,
+        local_mip_runs: o.stats.local_mip_runs,
+        local_mip_points: o.stats.local_mip_points,
+        local_mip_found: o.stats.local_mip_found,
         closed_root_rounds: o.root.closed_rounds,
         closed_root_found: o.root.closed_found,
         closed_root_loop: o.root.closed_loop,
@@ -2570,10 +2579,61 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         if self.opts.feasibility_jump {
             self.feasibility_jump();
         }
-        while let Some(job) = self.shared.wait_job() {
-            self.run_job(&job);
+        if !self.opts.local_mip {
+            while let Some(job) = self.shared.wait_job() {
+                self.run_job(&job);
+            }
+            return self.outcome(Status::Unknown, f64::NAN);
+        }
+        let mut searched = f64::NAN;
+        loop {
+            match self.shared.poll_job() {
+                Polled::Halted => break,
+                Polled::Job(job) => self.run_job(&job),
+                Polled::Idle => self.local_mip(&mut searched),
+            }
         }
         self.outcome(Status::Unknown, f64::NAN)
+    }
+
+    /// Local-MIP ([`Options::local_mip`]) from the incumbent, on the idle worker: once per
+    /// incumbent (`searched` holds the incumbent key it last started from). It stops when a point
+    /// waits on the queue, when the search halts, or when another component improves the
+    /// incumbent, and the next idle poll starts again from the new one. Its best point is polished,
+    /// verified and offered like any heuristic's.
+    fn local_mip(&mut self, searched: &mut f64) {
+        let shared = self.shared;
+        let key = shared.incumbent_key();
+        if !key.is_finite() || key == *searched {
+            return;
+        }
+        let Some((start, _)) = self.incumbent_point() else {
+            return;
+        };
+        *searched = key;
+        let seed = fj::SEED ^ self.stats.local_mip_runs;
+        let out = fj::local_mip(
+            self.lp,
+            &start,
+            self.opts.feas_tol,
+            self.opts.int_tol,
+            self.opts.mip_gap,
+            seed,
+            fj::LOCAL_PASSES,
+            &|| shared.halted() || shared.job_waiting() || shared.incumbent_key() < key,
+        );
+        self.stats.local_mip_runs += 1;
+        self.stats.local_mip_points += out.improvements;
+        let Some(x) = out.point else {
+            return;
+        };
+        let x = self.polished(&x);
+        if let Some(inc) = incumbent::verify(self.lp, &x, self.opts.int_tol, self.opts.feas_tol)
+            && let Offer::Taken { installed: true } = self.offer_incumbent(inc)
+        {
+            self.stats.local_mip_found += 1;
+            self.stats.heur_incumbents += 1;
+        }
     }
 
     /// Feasibility jump on the searched model ([`Options::feasibility_jump`]), from the moment the

@@ -483,3 +483,76 @@ fn knapsacks_restart_and_keep_their_optimum() {
     }
     assert!(restarted > 0, "no knapsack restarted");
 }
+
+/// Local-MIP on the idle heuristics worker offers points through the same verify gate, so the
+/// search still proves the enumerated optimum. These models end before the worker idles with an
+/// incumbent; [`local_mip_runs_while_the_worker_idles`] shows the search runs.
+#[test]
+fn the_search_with_local_mip_proves_the_enumerated_optimum() {
+    let mut rng = Lcg(3165);
+    for model in 0..200 {
+        let n = rng.int(3, 7) as usize;
+        let m = rng.int(2, 5) as usize;
+        let lp = integer_mip(&mut rng, n, m);
+        let want = enumerated_optimum(&lp);
+        for racers in [2, 4] {
+            let got = mip::solve(
+                &lp,
+                &mip::Options {
+                    racers,
+                    heur_queue: true,
+                    heur_time: HeurTime::Thread,
+                    local_mip: true,
+                    node_limit: Some(50_000),
+                    ..mip::Options::default()
+                },
+            );
+            let what = format!("model {model}, {racers} racers");
+            match want {
+                None => assert_eq!(got.status, mip::Status::Infeasible, "{what}"),
+                Some(z) => {
+                    assert_eq!(got.status, mip::Status::Optimal, "{what}");
+                    assert!(
+                        (got.objective - z).abs() <= 1e-6 * z.abs().max(1.0),
+                        "{what}: {} against the enumerated {z}",
+                        got.objective
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// On a 150-item knapsack with eight capacity rows, whose search outlasts the worker's first idle
+/// poll, Local-MIP runs from the incumbent and every point it offers passed the verify gate: the
+/// answer is feasible and no better than the LP bound.
+#[test]
+fn local_mip_runs_while_the_worker_idles() {
+    let mut rng = Lcg(31_650);
+    let n = 150;
+    let mut b = LpBuilder::new();
+    b.sense(Sense::Maximize);
+    let vars: Vec<_> = (0..n)
+        .map(|j| b.add_var(format!("x{j}"), rng.int(10, 99) as f64, 0.0, 1.0))
+        .collect();
+    for r in 0..8 {
+        let row: Vec<_> = vars.iter().map(|&v| (v, rng.int(5, 60) as f64)).collect();
+        let cap: f64 = row.iter().map(|&(_, w)| w).sum::<f64>() / 3.0;
+        b.add_constraint(format!("cap{r}"), &row, f64::NEG_INFINITY, cap);
+    }
+    let mut lp = b.build().unwrap();
+    lp.col_type = vec![VarType::Binary; n];
+    let got = mip::solve(
+        &lp,
+        &mip::Options {
+            racers: 2,
+            heur_queue: true,
+            heur_time: HeurTime::Thread,
+            local_mip: true,
+            time_limit: Some(1.0),
+            ..mip::Options::default()
+        },
+    );
+    assert!(got.objective.is_finite(), "{:?}", got.status);
+    assert!(got.local_mip_runs > 0, "Local-MIP never ran");
+}

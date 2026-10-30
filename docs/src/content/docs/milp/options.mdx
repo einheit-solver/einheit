@@ -125,6 +125,7 @@ default rule.
 | `feasibility_jump` | `--feasibility-jump on\|off` | <B k="carry">true</B> | Search for a first point by feasibility jump on the heuristics worker, beside the root LP. |
 | `crossover` | `--crossover on\|off` | <B k="carry">true</B> | Cross the incumbent with earlier incumbents by a sub-MIP on the heuristics worker. |
 | `proximity` | `--proximity on\|off` | <B k="carry">false</B> | When a sub-MIP finds no point, search the whole model for a better point nearest the incumbent. |
+| `local_mip` | `--local-mip on\|off` | <B k="off">false</B> | While the heuristics worker is idle, improve the incumbent by an objective-driven local search. |
 | `heuristics` | `mip.heuristics.use` (plugin names) | <B k="off">[]</B> | Plugin heuristics. |
 
 [Full detail →](/milp/heuristics/)

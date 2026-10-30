@@ -504,6 +504,10 @@ pub struct Options {
     /// nearest the incumbent, and again from each point it finds, within one sub-MIP time budget.
     /// Default off until the MILP gate decides.
     pub proximity: bool,
+    /// **Local-MIP** ([`fj::local_mip`]): while the heuristics worker has no point to work, an
+    /// objective-driven local search from the incumbent, the feasibility jump's search with the
+    /// objective as one more row that tightens below each point it finds. Default **off**.
+    pub local_mip: bool,
     /// Before the search, find the model's symmetries and add Schreier–Sims cuts ([`symmetry`]):
     /// for a leader column and its orbit, `x_leader ≥ x_j` on every other member, down a chain of
     /// stabilizers. Where a row forbids a member and its leader at 1 together, the member is fixed
@@ -668,6 +672,7 @@ impl Default for Options {
             feasibility_jump: true,
             crossover: true,
             proximity: false,
+            local_mip: false,
             symmetry: false,
             indicator_coupling: false,
             indicator_big_m_rows: false,
@@ -887,6 +892,11 @@ pub struct Solution {
     /// Proximity sub-MIPs run ([`Options::proximity`]), and those that improved the incumbent.
     pub proximity_runs: u64,
     pub proximity_found: u64,
+    /// Local-MIP searches run ([`Options::local_mip`]), the improving points they found, and
+    /// those that improved the incumbent.
+    pub local_mip_runs: u64,
+    pub local_mip_points: u64,
+    pub local_mip_found: u64,
     /// What the closed-root phase did ([`Options::closed_root`]): rounds its loop kept, and
     /// whether its RENS found a point. `(0, false)` when it did not run.
     pub closed_root_rounds: u32,

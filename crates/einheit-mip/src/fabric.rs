@@ -298,6 +298,16 @@ pub(crate) struct Credits {
     pub(crate) withdrawn: Option<String>,
 }
 
+/// What the heuristics worker's poll of its queue found ([`Shared::poll_job`]).
+pub(crate) enum Polled {
+    /// The search has halted.
+    Halted,
+    /// A point to work.
+    Job(HeurJob),
+    /// Nothing within one idle poll.
+    Idle,
+}
+
 /// A point promoted for heuristics ([`Options::heur_queue`]): a node LP's optimal point, and
 /// for the root its basis too. The root's point runs the deferred root heuristics; any other runs
 /// the sub-MIP.
@@ -747,6 +757,33 @@ impl<'a> Shared<'a> {
     pub(crate) fn end_job(&self) {
         self.heur_running.store(false, Ordering::Release);
         self.end_side_work();
+    }
+
+    /// The heuristics worker's next point when one is posted within one idle poll
+    /// ([`Polled::Job`]), [`Polled::Idle`] when none is, and [`Polled::Halted`] once the search
+    /// has halted: for a worker with work of its own to do between points.
+    pub(crate) fn poll_job(&self) -> Polled {
+        let mut slot = self.heur_job.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.halted() {
+            return Polled::Halted;
+        }
+        if slot.is_none() {
+            slot = self
+                .heur_ready
+                .wait_timeout(slot, IDLE_POLL)
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        if self.halted() {
+            return Polled::Halted;
+        }
+        match slot.take() {
+            Some(job) => {
+                self.heur_posted.store(false, Ordering::Release);
+                Polled::Job(job)
+            }
+            None => Polled::Idle,
+        }
     }
 
     /// The heuristics worker's next point: it waits until one is posted, and `None` once the

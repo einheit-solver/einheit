@@ -375,7 +375,7 @@ fn widen(model: &Lp, sub: &mut Lp, fixed: &mut usize, integers: usize, cap: f64)
 /// in the `≤` form `with_cuts` appends: `Σ c·x ≤ z − improve` when minimising,
 /// `−Σ c·x ≤ −(z + improve)` when maximising, `z` the incumbent's objective without the model's
 /// constant. `sub` itself when the objective is empty.
-fn with_improvement_row(model: &Lp, sub: &Lp, incumbent: &[f64], improve: f64) -> Lp {
+pub(crate) fn with_improvement_row(model: &Lp, sub: &Lp, incumbent: &[f64], improve: f64) -> Lp {
     let z: f64 = model.obj.iter().zip(incumbent).map(|(c, x)| c * x).sum();
     let sign = if model.sense == Sense::Minimize {
         1.0
