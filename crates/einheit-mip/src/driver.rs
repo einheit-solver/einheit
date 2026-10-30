@@ -1468,6 +1468,8 @@ struct RacerStats {
     fixprop_decisions: u64,
     fixprop_flips: u64,
     fixprop_backtracks: u64,
+    fixprop_repairs: u64,
+    fixprop_repaired: u64,
     fixprop_stops: [fixprop::FixPropStop; fixprop::GUIDES.len()],
     /// What the walks cost (measurement only, the `stats` feature).
     #[cfg(feature = "stats")]
@@ -1754,6 +1756,8 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
         o.stats.fixprop_decisions += h.stats.fixprop_decisions;
         o.stats.fixprop_flips += h.stats.fixprop_flips;
         o.stats.fixprop_backtracks += h.stats.fixprop_backtracks;
+        o.stats.fixprop_repairs += h.stats.fixprop_repairs;
+        o.stats.fixprop_repaired += h.stats.fixprop_repaired;
         #[cfg(feature = "stats")]
         o.stats.fixprop_work.add(&h.stats.fixprop_work);
         if o.stats.fixprop_stops[0] == fixprop::FixPropStop::NotRun {
@@ -1925,6 +1929,8 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         fixprop_decisions: o.stats.fixprop_decisions,
         fixprop_flips: o.stats.fixprop_flips,
         fixprop_backtracks: o.stats.fixprop_backtracks,
+        fixprop_repairs: o.stats.fixprop_repairs,
+        fixprop_repaired: o.stats.fixprop_repaired,
         fixprop_stop: o.stats.fixprop_stops[0].as_str(),
         fixprop_locks_stop: o.stats.fixprop_stops[1].as_str(),
         #[cfg(feature = "stats")]
@@ -3304,9 +3310,12 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                     RootLp::Dual => self.root.lp_iters,
                     RootLp::Ipm => u64::MAX,
                 },
+                repair: self.opts.fixprop_repair,
             },
         );
         self.stats.fixprop_walks += out.walks;
+        self.stats.fixprop_repairs += out.repairs;
+        self.stats.fixprop_repaired += out.repaired;
         self.stats.fixprop_decisions += out.decisions;
         self.stats.fixprop_flips += out.flips;
         self.stats.fixprop_backtracks += out.backtracks;

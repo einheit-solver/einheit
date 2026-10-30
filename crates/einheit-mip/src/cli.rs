@@ -171,6 +171,10 @@
 //!   values backtracks to the latest fixing with a value untried, instead of ending. Default
 //!   `on` with presolve (ADR 0142, presolve runs by default with fix-and-propagate
 //!   backtracking); `stats.fixprop_backtracks` counts them.
+//! - `--fixprop-repair on|off`: a fix-and-propagate walk first repairs a fixing that contradicts,
+//!   shifting the columns already fixed until every row holds, before it undoes the fixing
+//!   (fix-propagate-repair). Default `off`; `stats.fixprop_repairs` and `stats.fixprop_repaired`
+//!   count the walks and their successes.
 //! - `--fixprop-before-cuts on|off`: walk fix-and-propagate from the root LP's own point, before the
 //!   root cut loop and before the root is branched, instead of from the cut loop's point after the
 //!   root is processed. Default `off`.
@@ -578,6 +582,8 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         println!("stats.fixprop_decisions={}", sol.fixprop_decisions);
         println!("stats.fixprop_flips={}", sol.fixprop_flips);
         println!("stats.fixprop_backtracks={}", sol.fixprop_backtracks);
+        println!("stats.fixprop_repairs={}", sol.fixprop_repairs);
+        println!("stats.fixprop_repaired={}", sol.fixprop_repaired);
         println!("stats.fixprop_stop={}", sol.fixprop_stop);
         println!("stats.fixprop_locks_stop={}", sol.fixprop_locks_stop);
         #[cfg(feature = "stats")]

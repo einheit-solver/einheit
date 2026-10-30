@@ -47,6 +47,7 @@ pub mod propagate;
 pub mod prune;
 mod pump;
 pub mod redcost;
+pub mod repair;
 pub mod reporter;
 pub mod restart;
 pub mod settings;
@@ -265,6 +266,10 @@ pub struct Options {
     /// **on**, together with [`presolve`](Self::presolve) (ADR 0142, presolve runs by default with
     /// fix-and-propagate backtracking).
     pub fixprop_backtrack: bool,
+    /// Whether a fix-and-propagate walk first repairs a fixing that contradicts, by a WalkSAT-style
+    /// walk that shifts the columns already fixed, before it undoes the fixing
+    /// ([`fixprop::FixPropParams::repair`], fix-propagate-repair). Default **off**.
+    pub fixprop_repair: bool,
     /// Where root fix-and-propagate ([`fix_propagate`](Self::fix_propagate)) walks from: the root
     /// LP's own point and basis, before the root cut loop and before the root is branched
     /// (`true`, `--fixprop-before-cuts on`), or the cut loop's point, after the root is processed
@@ -620,6 +625,7 @@ impl Default for Options {
             cutoff_probing: true,
             fixprop_flips: fixprop::MAX_FLIPS,
             fixprop_backtrack: true,
+            fixprop_repair: false,
             fixprop_before_cuts: false,
             root_lp: RootLp::Dual,
             root_lp_yields: true,
@@ -705,6 +711,7 @@ impl std::fmt::Debug for Options {
             .field("cutoff_probing", &self.cutoff_probing)
             .field("fixprop_flips", &self.fixprop_flips)
             .field("fixprop_backtrack", &self.fixprop_backtrack)
+            .field("fixprop_repair", &self.fixprop_repair)
             .field("fixprop_before_cuts", &self.fixprop_before_cuts)
             .field("root_lp", &self.root_lp)
             .field("root_lp_yields", &self.root_lp_yields)
@@ -846,6 +853,10 @@ pub struct Solution {
     pub fixprop_flips: u64,
     /// Of those, the backtracks: fixings undone to change an earlier column's value.
     pub fixprop_backtracks: u64,
+    /// Contradictions the repair walk ran on ([`Options::fixprop_repair`]).
+    pub fixprop_repairs: u64,
+    /// Of those, the ones it repaired.
+    pub fixprop_repaired: u64,
     /// Why the walk along the root LP's point ended (`not-run`, `time`, `root-empty`,
     /// `both-roundings`, `flip-cap`, `lp-infeasible`, `lp-unfinished`, `verify-failed`, `found`).
     pub fixprop_stop: &'static str,

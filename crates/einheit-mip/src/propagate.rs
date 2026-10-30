@@ -306,6 +306,19 @@ impl NodeBox {
         Ok(up || down)
     }
 
+    /// Move column `j`'s box to `[lo, hi]`, which need not lie inside the current one: a repair
+    /// move of fix-propagate-repair, which shifts a fixed column's interval instead of undoing it
+    /// ([`crate::fixprop`]). Kept on the undo trail, as the node's own, and logged as changed, as a
+    /// tightening is. The caller keeps `[lo, hi]` inside the model's bounds and no wider than the
+    /// current box, so running exact activities stay valid.
+    pub fn shift(&mut self, j: usize, lo: f64, hi: f64) {
+        self.save(j);
+        self.lo[j] = lo;
+        self.hi[j] = hi;
+        self.dirty(j);
+        self.record(j);
+    }
+
     /// Append the node's own tightenings — every column moved since the last
     /// [`load`](Self::load), with its final box — as absolute `(col, lo, hi)` bound changes.
     pub fn own_tightenings(&self, out: &mut Vec<(usize, f64, f64)>) {

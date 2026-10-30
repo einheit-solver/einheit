@@ -111,6 +111,7 @@ default rule.
 | `fix_propagate` | `--fix-propagate`, `mip.heuristics.use` (`fix-propagate`) | <B k="carry">true</B> | Fix-and-propagate at the root. |
 | `fixprop_flips` | `--fixprop-flips N` | <B k="carry">64</B> | Undone fixings, retries and backtracks per walk. |
 | `fixprop_backtrack` | `--fixprop-backtrack on\|off` | <B k="carry">true</B> | Backtrack when a column contradicts at both values. |
+| `fixprop_repair` | `--fixprop-repair on\|off` | <B k="off">false</B> | Repair a contradicting fixing by shifting the columns already fixed before undoing it. |
 | `fixprop_before_cuts` | `--fixprop-before-cuts on\|off` | <B k="off">false</B> | Walk from the root LP's point, before the root cut loop, and again after it when that walk finds nothing. |
 | `heur_fp` | `--heur-fp`, `mip.heuristics.use` (`pump`) | <B k="off">false</B> | The feasibility pump at the root. |
 | `dive` | `--dive`, `mip.heuristics.use` (`dive`) | <B k="off">false</B> | A rounding dive. |

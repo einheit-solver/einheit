@@ -17,6 +17,12 @@
 //! budget of undone contradictions ([`MAX_FLIPS`] by default), every retry and every backtrack
 //! counting one.
 //!
+//! With repair on ([`FixPropParams::repair`]), a fixing that contradicts is first repaired
+//! instead of undone, as fix-propagate-repair does (Salvagnin, Roberti & Fischetti 2025): the
+//! fixing is forced, a WalkSAT-style walk ([`crate::repair`]) shifts the intervals of the columns
+//! already fixed until every row holds, and the box is propagated again from there. Only when the
+//! walk or that propagation fails is the fixing undone and its other value tried, as above.
+//!
 //! When the walk along the LP's point finds no point, a second walk runs from the root box along
 //! the rows' locks instead ([`Guide::Locks`]): the most locked columns first, each moved the way
 //! fewer rows that can still be violated forbid. It reads no LP value, so it reaches points the
@@ -40,6 +46,7 @@ use std::time::{Duration, Instant};
 use crate::dive::variable_locks;
 use crate::incumbent::{self, Incumbent};
 use crate::propagate::{NodeBox, Propagator, RowView, Tolerances, activity};
+use crate::repair::{self, Repair, Repaired};
 
 /// Contradictions one walk may undo, by trying a column's other value or by backtracking, before it
 /// gives up: the default of [`Options::fixprop_flips`](crate::Options::fixprop_flips).
@@ -113,6 +120,11 @@ pub struct FixPropOutcome {
     pub flips: u64,
     /// Of those, the backtracks: fixings undone to change an earlier column's value.
     pub backtracks: u64,
+    /// Contradictions the repair walk was run on ([`FixPropParams::repair`]); each also counts
+    /// as a flip.
+    pub repairs: u64,
+    /// Of those, the ones it repaired: every row held after the walk and the box propagated.
+    pub repaired: u64,
     /// LP solves (at most one per walk, after its last fixing).
     pub lp_solves: u64,
     /// Simplex iterations in those solves.
@@ -165,6 +177,9 @@ pub struct FixPropParams {
     /// the root LP itself. A walk whose LP reaches it ends [`FixPropStop::LpUnfinished`].
     /// `u64::MAX` bounds nothing.
     pub max_lp_iters: u64,
+    /// Whether a contradiction is first repaired by shifting fixed columns ([`crate::repair`])
+    /// before the fixing is undone.
+    pub repair: bool,
 }
 
 impl Default for FixPropParams {
@@ -173,6 +188,7 @@ impl Default for FixPropParams {
             max_flips: MAX_FLIPS,
             backtrack: false,
             max_lp_iters: u64::MAX,
+            repair: false,
         }
     }
 }
@@ -244,6 +260,9 @@ fn fix_and_propagate_with(
         prop.exact_activities(model);
     }
     let locks = variable_locks(model);
+    let mut repair = params
+        .repair
+        .then(|| Repair::new(model.num_rows(), REPAIR_SEED));
     for (w, guide) in GUIDES.into_iter().enumerate() {
         let clean = prop.budget_stops();
         if !root_box(&mut prop, model, tol, work_per_fix) {
@@ -263,6 +282,7 @@ fn fix_and_propagate_with(
             clean,
             deadline,
             params,
+            repair.as_mut(),
             &mut out,
         ) {
             Some(stop) => stop,
@@ -303,6 +323,7 @@ fn walk(
     clean: u64,
     deadline: Option<Instant>,
     params: FixPropParams,
+    mut repair: Option<&mut Repair>,
     out: &mut FixPropOutcome,
 ) -> Option<FixPropStop> {
     let max_flips = params.max_flips;
@@ -385,6 +406,26 @@ fn walk(
             out.decisions += 1;
             at += 1;
             continue;
+        }
+        if let Some(rep) = repair.as_deref_mut() {
+            if flips >= max_flips {
+                return Some(FixPropStop::FlipCap);
+            }
+            flips += 1;
+            out.flips += 1;
+            out.repairs += 1;
+            if repair_fixing(prop, model, rows, rep, j, first, tol, work_per_fix) {
+                stack.push(Decision {
+                    at,
+                    col: j,
+                    other: Some(second),
+                    mark,
+                });
+                out.repaired += 1;
+                out.decisions += 1;
+                at += 1;
+                continue;
+            }
         }
         if flips >= max_flips {
             return Some(FixPropStop::FlipCap);
@@ -567,6 +608,48 @@ fn fix(
     prop.propagate(model, tol, work).is_ok()
 }
 
+/// Repair walks per contradiction: a repaired box whose propagation contradicts again is walked
+/// again from where that propagation stopped, at most this many times. Provisional, not fitted.
+const REPAIR_ROUNDS: usize = 8;
+
+/// The repair walk's seed: fixed, so the same walk makes the same moves.
+const REPAIR_SEED: u64 = 0x9e37_79b9_7f4a_7c15;
+
+/// Column `j`'s fixing at `v` contradicted, leaving the box as the contradiction found it: force
+/// the fixing, walk the fixed columns' intervals until every row holds ([`Repair::run`]), and
+/// propagate the repaired box from every row; when that propagation contradicts, walk again from
+/// where it stopped, up to [`REPAIR_ROUNDS`] times. `true` when a propagation finds no
+/// contradiction; on `false` the caller undoes the fixing.
+#[allow(clippy::too_many_arguments)]
+fn repair_fixing(
+    prop: &mut Propagator<'_>,
+    model: &Lp,
+    rows: &RowView,
+    rep: &mut Repair,
+    j: usize,
+    v: f64,
+    tol: Tolerances,
+    work: u64,
+) -> bool {
+    if v < model.col_lower[j] || v > model.col_upper[j] {
+        return false;
+    }
+    if prop.lower()[j] != v || prop.upper()[j] != v {
+        prop.nb.shift(j, v, v);
+    }
+    let budget = work.saturating_mul(4);
+    for _ in 0..REPAIR_ROUNDS {
+        if rep.run(prop, model, rows, tol, repair::STEPS, budget) != Repaired::Feasible {
+            return false;
+        }
+        prop.seed_all_rows();
+        if prop.propagate(model, tol, budget).is_ok() {
+            return true;
+        }
+    }
+    false
+}
+
 /// Restore the box a fixing was made in, at the undo trail's `mark`, below `depth` fixings kept.
 /// When a propagation of this walk, its root box's included, has stopped on its work budget (the
 /// propagator's budget stops are past `clean`), the rows it dropped were never revisited, so every
@@ -675,6 +758,52 @@ mod tests {
         let inc = out.incumbent.expect("a feasible point");
         assert_eq!(inc.x[0], 0.0, "a undone to 0: {:?}", inc.x);
         // Without backtracking the LP walk ends at the dead end.
+        assert_eq!(walk(&lp).stops[0], FixPropStop::BothRoundings);
+    }
+
+    /// The same dead end, walked without backtracking but with repair: b = 0 under a = 1 forces c
+    /// to 1 and violates c ≤ 1 − a + b. The repair walk shifts a fixed column instead of undoing
+    /// b's fixing: a down to 0 breaks no other row, so it is the free move, and the walk goes on
+    /// to a point the plain walk gives up before.
+    #[test]
+    fn a_dead_end_is_repaired_by_shifting_an_earlier_fixing() {
+        let mut b = LpBuilder::new();
+        let a = b.add_var("a", -10.0, 0.0, 1.0);
+        let bb = b.add_var("b", 0.0, 0.0, 1.0);
+        let c = b.add_var("c", 0.0, 0.0, 1.0);
+        b.add_constraint("r1", &[(c, 1.0), (a, -1.0), (bb, 1.0)], 0.0, f64::INFINITY);
+        b.add_constraint(
+            "r2",
+            &[(c, 1.0), (a, 1.0), (bb, -1.0)],
+            f64::NEG_INFINITY,
+            1.0,
+        );
+        b.add_constraint(
+            "r3",
+            &[(c, 1.0), (a, -1.0), (bb, -1.0)],
+            -1.0,
+            f64::INFINITY,
+        );
+        b.add_constraint(
+            "r4",
+            &[(c, 1.0), (a, 1.0), (bb, 1.0)],
+            f64::NEG_INFINITY,
+            2.0,
+        );
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 3];
+        let (basis, x) = root(&lp);
+        let opts = crate::Options::default().lp;
+        let repair = FixPropParams {
+            repair: true,
+            ..FixPropParams::default()
+        };
+        let out = fix_and_propagate(&lp, &lp, &opts, &basis, &x, 1e-6, 1e-6, None, repair);
+        assert_eq!(out.stops[0], FixPropStop::Found, "{:?}", out.stops);
+        assert_eq!((out.repairs, out.repaired, out.backtracks), (1, 1, 0));
+        let inc = out.incumbent.expect("a feasible point");
+        assert_eq!(inc.x[0], 0.0, "a shifted to 0: {:?}", inc.x);
+        // Without repair (and without backtracking) the walk ends at the dead end.
         assert_eq!(walk(&lp).stops[0], FixPropStop::BothRoundings);
     }
 

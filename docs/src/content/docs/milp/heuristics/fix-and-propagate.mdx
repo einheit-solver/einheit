@@ -58,6 +58,16 @@ fitted.
 
 Backtrack when a column contradicts at both values, instead of ending the walk.
 
+### `fixprop_repair` <B k="off">false</B> · `--fixprop-repair on|off`
+
+Repair a fixing that contradicts before undoing it, after fix-propagate-repair (Salvagnin, Roberti &
+Fischetti 2025). The fixing is kept, and a WalkSAT-style walk shifts the intervals of the columns
+already fixed until every row's activity range meets its sides; the box is then propagated again,
+and walked again from where a contradiction stops that propagation, up to eight times. Only when
+the walk fails is the fixing undone and its other value tried. Each walk counts against
+`fixprop_flips`. `stats.fixprop_repairs` and `stats.fixprop_repaired` count the walks and the
+fixings they kept.
+
 ### `fixprop_before_cuts` <B k="off">false</B> · `--fixprop-before-cuts on|off`
 
 Walk from the root LP's own point, right after the root LP and before the root cut loop, so the root
