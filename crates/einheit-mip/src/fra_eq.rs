@@ -86,6 +86,8 @@ pub enum Refusal {
     TooLarge,
     /// A coefficient of the Hermite normal form or of `U` would overflow `i128`.
     Overflow,
+    /// The time limit or the caller's stop came first.
+    Stopped,
     /// The equalities have no integer solution (a row reduces to `0 = c ≠ 0`, or `K⁻¹γ̃₂` is not
     /// integral).
     Infeasible,
@@ -146,6 +148,25 @@ fn combine(
 /// `None` when a coefficient would overflow `i128`.
 #[must_use]
 pub fn hermite(a: &[Vec<i128>], n: usize) -> Option<Hnf> {
+    hermite_until(a, n, &|| false).ok()
+}
+
+/// What stopped a Hermite normal form before it finished.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HnfStop {
+    /// A coefficient would overflow `i128`.
+    Overflow,
+    /// `stop` asked.
+    Stopped,
+}
+
+/// [`hermite`], asking `stop` before each row.
+///
+/// # Errors
+/// [`HnfStop::Overflow`] on a coefficient that would overflow, [`HnfStop::Stopped`] when `stop`
+/// asks.
+pub fn hermite_until(a: &[Vec<i128>], n: usize, stop: &dyn Fn() -> bool) -> Result<Hnf, HnfStop> {
+    let overflow = |o: Option<()>| o.ok_or(HnfStop::Overflow);
     let mut au: Vec<Vec<i128>> = a.to_vec();
     let mut u: Vec<Vec<i128>> = (0..n)
         .map(|i| (0..n).map(|j| i128::from(i == j)).collect())
@@ -156,6 +177,9 @@ pub fn hermite(a: &[Vec<i128>], n: usize) -> Option<Hnf> {
         if rank == n {
             break;
         }
+        if stop() {
+            return Err(HnfStop::Stopped);
+        }
         for c in rank + 1..n {
             let (x, y) = (au[i][rank], au[i][c]);
             if y == 0 {
@@ -164,13 +188,13 @@ pub fn hermite(a: &[Vec<i128>], n: usize) -> Option<Hnf> {
             let (g, s, t) = ext_gcd(x, y);
             // [col_r, col_c] · [[s, −y/g], [t, x/g]]: determinant (s·x + t·y)/g = 1.
             let (v, w) = (-(y / g), x / g);
-            combine(&mut au, rank, c, s, t, v, w)?;
-            combine(&mut u, rank, c, s, t, v, w)?;
+            overflow(combine(&mut au, rank, c, s, t, v, w))?;
+            overflow(combine(&mut u, rank, c, s, t, v, w))?;
         }
         if au[i][rank] != 0 {
             if au[i][rank] < 0 {
                 for row in au.iter_mut().chain(u.iter_mut()) {
-                    row[rank] = row[rank].checked_neg()?;
+                    row[rank] = row[rank].checked_neg().ok_or(HnfStop::Overflow)?;
                 }
             }
             // The Hermite normal form's reduction: every entry left of the pivot into
@@ -181,7 +205,10 @@ pub fn hermite(a: &[Vec<i128>], n: usize) -> Option<Hnf> {
                 let q = au[i][c].div_euclid(k);
                 if q != 0 {
                     for row in au.iter_mut().chain(u.iter_mut()) {
-                        row[c] = row[c].checked_sub(q.checked_mul(row[rank])?)?;
+                        row[c] = q
+                            .checked_mul(row[rank])
+                            .and_then(|d| row[c].checked_sub(d))
+                            .ok_or(HnfStop::Overflow)?;
                     }
                 }
             }
@@ -189,7 +216,7 @@ pub fn hermite(a: &[Vec<i128>], n: usize) -> Option<Hnf> {
             rank += 1;
         }
     }
-    Some(Hnf { au, u, pivot, rank })
+    Ok(Hnf { au, u, pivot, rank })
 }
 
 /// The integer solutions of `A·y = γ` from its Hermite normal form: `y = y₀ + U₂η`. Returns `y₀`,
@@ -256,6 +283,14 @@ pub struct Reduction {
 /// # Errors
 /// A [`Refusal`] when the reduction cannot be made or proves no integer solution exists.
 pub fn reduce(model: &Lp) -> Result<Reduction, Refusal> {
+    reduce_until(model, &|| false)
+}
+
+/// [`reduce`], asking `stop` before each equality row and each row of the Hermite normal form.
+///
+/// # Errors
+/// As [`reduce`], and [`Refusal::Stopped`] when `stop` asks.
+pub fn reduce_until(model: &Lp, stop: &dyn Fn() -> bool) -> Result<Reduction, Refusal> {
     let (n, m) = (model.num_cols(), model.num_rows());
     let int = |j: usize| model.is_integer(j);
     let mut rows: Vec<Form> = vec![Form::default(); m];
@@ -310,6 +345,9 @@ pub fn reduce(model: &Lp) -> Result<Reduction, Refusal> {
     for &i in &eq {
         if passthrough.contains(&i) {
             continue;
+        }
+        if stop() {
+            return Err(Refusal::Stopped);
         }
         // The row as `Σ a·v − γ = 0`, with the eliminated columns substituted.
         let mut row = rows[i].clone();
@@ -379,7 +417,10 @@ pub fn reduce(model: &Lp) -> Result<Reduction, Refusal> {
         a.push(row);
         gamma.push(as_int(-r.constant).ok_or(Refusal::NotIntegral)?);
     }
-    let h = hermite(&a, lattice_cols.len()).ok_or(Refusal::Overflow)?;
+    let h = hermite_until(&a, lattice_cols.len(), stop).map_err(|e| match e {
+        HnfStop::Overflow => Refusal::Overflow,
+        HnfStop::Stopped => Refusal::Stopped,
+    })?;
     let y0 = particular(&h, &gamma).ok_or(Refusal::Infeasible)?;
     let kernel: Vec<Vec<i128>> = h.u.iter().map(|row| row[h.rank..].to_vec()).collect();
 
@@ -411,6 +452,7 @@ impl Refusal {
             Refusal::TooLarge => "too-large",
             Refusal::Overflow => "overflow",
             Refusal::Infeasible => "infeasible",
+            Refusal::Stopped => "stopped",
         }
     }
 }
@@ -602,7 +644,13 @@ pub struct EqOutcome {
 #[must_use]
 pub fn feasible_rounding(model: &Lp, lp_opts: &LpOptions) -> EqOutcome {
     let mut out = EqOutcome::default();
-    let red = match reduce(model) {
+    // The reduction honours the LP's time limit: its elimination and Hermite form have no bound
+    // of their own.
+    let deadline = lp_opts
+        .time_limit
+        .map(|t| std::time::Instant::now() + std::time::Duration::from_secs_f64(t.clamp(0.0, 1e9)));
+    let stop = || deadline.is_some_and(|d| std::time::Instant::now() >= d);
+    let red = match reduce_until(model, &stop) {
         Ok(r) => r,
         Err(e) => {
             out.refusal = Some(e);
@@ -712,6 +760,25 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A reduction asked to stop at once refuses with `Stopped` rather than running on: the
+    /// elimination and the Hermite form have no bound of their own, so a caller's time limit is
+    /// the only thing that ends them on a large model.
+    #[test]
+    fn a_reduction_told_to_stop_stops() {
+        let model = lp(
+            3,
+            0,
+            &[(&[(0, 1.0), (1, 1.0), (2, 2.0)], 2.0, 2.0)],
+            &[(0.0, 2.0); 3],
+            &[1.0, 2.0, 1.0],
+        );
+        assert_eq!(reduce_until(&model, &|| true).err(), Some(Refusal::Stopped));
+        assert_eq!(
+            hermite_until(&[vec![1, 2]], 2, &|| true).err(),
+            Some(HnfStop::Stopped)
+        );
     }
 
     /// 2y = 1 has no integer solution, which the particular solution proves.
