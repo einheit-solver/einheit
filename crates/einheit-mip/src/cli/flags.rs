@@ -1378,7 +1378,8 @@ pub static FLAGS: &[Flag] = &[
         name: "--probing-partitions",
         value: ON_OFF,
         group: Group::Presolve,
-        help: "Before the binaries, probe each set-partitioning row, one branch per member.",
+        help: "The second racing probe probes each set-partitioning row first, one branch per \
+               member.",
         default: Some(|o| on_off(o.probing_budget.partition_rows)),
         setting: None,
         fields: &[field!(probing_budget.partition_rows)],

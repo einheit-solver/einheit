@@ -64,8 +64,11 @@ pub struct ProbeBudget {
     /// Probe the binaries in fewer rows first, instead of more rows first.
     pub fewest_rows_first: bool,
     /// Before the binaries, probe each set-partitioning row (`probe_partitions`): set each of
-    /// its members to 1 in turn and keep what every possible member implies. When probing races
-    /// the root in both orders, only the second probe does.
+    /// its members to 1 in turn and keep what every possible member implies. The search asks it
+    /// only of the second probe that races the root ([`Options::probing_both_orders`]); default
+    /// on (ADR 0201, the second racing probe probes the partition rows).
+    ///
+    /// [`Options::probing_both_orders`]: crate::Options::probing_both_orders
     pub partition_rows: bool,
 }
 
@@ -76,7 +79,7 @@ impl Default for ProbeBudget {
             total_passes: TOTAL_PASSES,
             stall: None,
             fewest_rows_first: false,
-            partition_rows: false,
+            partition_rows: true,
         }
     }
 }
@@ -459,9 +462,16 @@ fn probe_partitions(
         }
         report.partition_rows += 1;
         let mut alive = 0u32;
+        let mut cut_short = false;
         for &j in &members {
             if hi[j] == 0.0 {
                 continue;
+            }
+            if *budget == 0 || stop() {
+                // A row whose branches were not all taken holds no union; the members already
+                // proved impossible stay fixed.
+                cut_short = true;
+                break;
             }
             if !side(prop, lp, j, 1.0, tol, side_work, budget, &mut branch) {
                 // Setting it to 1 is impossible: the member is 0.
@@ -489,6 +499,14 @@ fn probe_partitions(
                 }
             }
             alive += 1;
+        }
+        if cut_short {
+            for &k in &touched {
+                count[k] = 0;
+            }
+            touched.clear();
+            report.stopped |= stop();
+            break;
         }
         if alive == 0 {
             report.infeasible = true;
@@ -588,9 +606,14 @@ mod tests {
             VarType::Binary,
             VarType::Continuous,
         ];
-        let (plain, _) = probed(&lp);
+        let binaries = ProbeBudget {
+            partition_rows: false,
+            ..ProbeBudget::default()
+        };
+        let mut plain_report = ProbeReport::OFF;
+        let plain = probe(&lp, TOL, &binaries, &mut plain_report).unwrap();
         assert!(
-            plain.unwrap().is_none_or(|m| m.col_upper[3] == 10.0),
+            plain.is_none_or(|m| m.col_upper[3] == 10.0),
             "binary probing alone"
         );
         let budget = ProbeBudget {

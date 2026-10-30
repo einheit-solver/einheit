@@ -869,11 +869,13 @@ fn race_on<Br: Brancher, R: Reporter>(
             feas: opts.feas_tol,
             int: opts.int_tol,
         };
-        let budget = if opts.probing {
+        let mut budget = if opts.probing {
             opts.probing_budget
         } else {
             race_budget(opts)
         };
+        // Partition rows are probed only by the second racing probe, where the gate read them.
+        budget.partition_rows = false;
         // Probing stops when the search this one runs inside halts; the bounds it established
         // until then hold. Clique cuts take probing's conflicts into the clique table.
         let stop = || outer_halted(outer);
@@ -976,9 +978,12 @@ fn cutoff_proves(
         int: opts.int_tol,
     };
     let mut report = ProbeReport::OFF;
-    let fixed = match probing::probe_until(&model, tol, &opts.probing_budget, &mut report, &|| {
-        shared.halted()
-    }) {
+    // Partition rows are probed only by the second racing probe.
+    let budget = ProbeBudget {
+        partition_rows: false,
+        ..opts.probing_budget
+    };
+    let fixed = match probing::probe_until(&model, tol, &budget, &mut report, &|| shared.halted()) {
         Err(Infeasible) => return (true, 0),
         Ok(Some(fixed)) if !report.stopped && !shared.halted() => fixed,
         Ok(_) => return (false, 0),
@@ -1061,7 +1066,9 @@ fn race_probe(lp: &Lp, opts: &Options, shared: &Shared<'_>, me: usize, second: b
     let mut report = ProbeReport::OFF;
     // Clique cuts take probing's conflicts into the clique table.
     let mut conflicts = Vec::new();
-    let stop = || shared.halted();
+    // A probe stops once the other has published: only one result is ever published, so what it
+    // derived after that could not be used, and its racer joins the search sooner.
+    let stop = || shared.halted() || shared.probe_published();
     let mut budget = race_budget(opts);
     // The second probe ([`Options::probing_both_orders`]) takes the other order, and with
     // partition-row probing on it alone probes the partition rows first: it publishes only a
@@ -1071,6 +1078,7 @@ fn race_probe(lp: &Lp, opts: &Options, shared: &Shared<'_>, me: usize, second: b
     } else if opts.probing_both_orders {
         budget.partition_rows = false;
     }
+    budget.partition_rows &= second;
     let probed = if (opts.clique_cuts || opts.closed_root_loop) && opts.root_cuts {
         probing::probe_conflicts_until(lp, tol, &budget, &mut report, &stop, &mut conflicts)
     } else {

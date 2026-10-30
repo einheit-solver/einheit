@@ -639,6 +639,13 @@ impl<'a> Shared<'a> {
         self.probe.set(probe).is_ok()
     }
 
+    /// Whether a raced probe has published its result: a second probe still running could no
+    /// longer publish its own.
+    #[inline]
+    pub(crate) fn probe_published(&self) -> bool {
+        self.probe.get().is_some()
+    }
+
     /// The raced probe's result, to the first caller after it is published; `None` before, and
     /// to every later caller.
     #[inline]
