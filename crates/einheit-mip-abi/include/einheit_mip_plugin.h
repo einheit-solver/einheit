@@ -32,6 +32,9 @@
 // How einheit may call one state from several racers.
 typedef uint32_t EhCalls;
 
+// How an LP solve of [`EhMipCtx::solve_lp`] ended.
+typedef uint32_t EhLpStatus;
+
 // What a brancher decides.
 typedef uint32_t EhBranchKind;
 
@@ -47,6 +50,55 @@ typedef struct EhBound {
   // Its upper bound.
   double upper;
 } EhBound;
+
+// A row's sides: `lower <= row <= upper`, an infinite side absent.
+typedef struct EhRowSides {
+  // The row.
+  size_t row;
+  // Its lower side.
+  double lower;
+  // Its upper side.
+  double upper;
+} EhRowSides;
+
+// What [`EhMipCtx::solve_lp`] changes in the model's LP before it solves. Bounds and sides not
+// named keep the values of the LP that produced the call's point: a node's bounds at a node.
+typedef struct EhLpChanges {
+  // This struct's size in bytes.
+  size_t size;
+  // Column bounds, `n_cols` entries; a later entry for the same column wins.
+  const struct EhBound *cols;
+  // The number of entries in `cols`.
+  size_t n_cols;
+  // Row sides, `n_rows` entries; a later entry for the same row wins.
+  const struct EhRowSides *rows;
+  // The number of entries in `rows`.
+  size_t n_rows;
+  // A new objective, one entry per column in the model's sense; null keeps the model's.
+  const double *objective;
+  // At most this many simplex iterations; 0 for no limit of the plugin's own.
+  uint64_t max_iters;
+  // At most this many seconds; infinite for no limit of the plugin's own. The solve never
+  // runs past the search's own time limit.
+  double time_limit;
+} EhLpChanges;
+
+// Where [`EhMipCtx::solve_lp`] writes its outcome. The plugin provides it, and the buffer `x`.
+typedef struct EhLpResult {
+  // This struct's size in bytes.
+  size_t size;
+  // How the solve ended.
+  EhLpStatus status;
+  // The optimal objective in the model's sense, its constant included; NaN unless optimal.
+  double objective;
+  // A buffer of `len` values for the optimal point; null when the plugin wants no point.
+  // Written only when the solve is optimal.
+  double *x;
+  // The number of values `x` holds: the model's number of columns.
+  size_t len;
+  // Simplex iterations the solve took.
+  uint64_t iters;
+} EhLpResult;
 
 // What every call of a search's item is handed besides its own arguments: the model, where the
 // search stands, and a way to offer points.
@@ -76,6 +128,15 @@ typedef struct EhMipCtx {
                           size_t len);
   // For a component of einheit's binary: the search's own state for this call.
   EhNative native;
+  // Solve the model's LP with `changes` applied, warm from the basis of the LP that produced
+  // the point the call was made from, and write the outcome to `result`. Null when the call
+  // cannot lend an LP: everywhere but a heuristic's `run`. The racer's own LP is not touched.
+  // [`EH_INVALID`](einheit_plugin_abi::EH_INVALID) when a change names a column or row out of
+  // range, has a non-finite objective entry or a NaN side, or puts a lower side above an upper
+  // one, or when `result.x` is not null and `result.len` is not the model's number of columns.
+  EhStatus (*solve_lp)(void *host,
+                       const struct EhLpChanges *changes,
+                       struct EhLpResult *result);
 } EhMipCtx;
 
 // Where a separator or a lazy-constraint check writes rows. Einheit provides it and copies every
@@ -251,6 +312,18 @@ typedef struct EhMipLazyTable {
 
 // Calls from several racers at once: the item keeps its state safe itself.
 #define EH_CALLS_CONCURRENT 1
+
+// Solved to a proven optimum.
+#define EH_LP_OPTIMAL 0
+
+// Proven to have no feasible point.
+#define EH_LP_INFEASIBLE 1
+
+// Feasible, and the objective is unbounded.
+#define EH_LP_UNBOUNDED 2
+
+// Stopped at the iteration or time limit before a conclusion.
+#define EH_LP_LIMIT 3
 
 // Leave the choice to einheit: the most fractional integer column, or none when the point is
 // integral.

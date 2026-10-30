@@ -36,7 +36,7 @@ use core::ffi::c_void;
 /// The ABI major version. A plugin built for another major version is refused at load.
 pub const EH_ABI_MAJOR: u32 = 0;
 /// The ABI minor version. While [`EH_ABI_MAJOR`] is 0, a plugin must match it exactly.
-pub const EH_ABI_MINOR: u32 = 3;
+pub const EH_ABI_MINOR: u32 = 4;
 
 /// The name of the function every plugin library exports.
 pub const EH_ENTRY_SYMBOL: &str = "einheit_plugin_entry";

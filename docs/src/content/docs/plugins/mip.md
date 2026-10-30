@@ -36,6 +36,7 @@ Every call of the four kinds receives a context: `Ctx` in Rust, `EhMipCtx` in C.
 | `incumbent` | The best point and its objective, in the model's sense; absent when there is none (in C, a null pointer and NaN). |
 | `remaining` | Seconds left in the solve; absent (infinite in C) when the solve has no time limit. |
 | `offer_point` | Offers a point, one finite value per column. |
+| `solve_lp` | Solves a changed copy of the model's LP from the basis of the LP that produced the call's point. Only a heuristic's call can solve; see [Primal heuristic](/plugins/kinds/heuristic/#solve-an-lp). |
 
 Any call of these four kinds can **offer a point**, not only a heuristic. The search checks the
 point after the call returns, as below.

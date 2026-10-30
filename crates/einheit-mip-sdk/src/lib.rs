@@ -90,6 +90,18 @@ impl<'a> Ctx<'a> {
         export::offer_point(self.raw, x)
     }
 
+    /// Solve the model's LP with `changes` applied, warm from the basis of the LP that produced
+    /// the point this call was made from (the root's, or the node's with its bounds). The racer's
+    /// own LP is not touched. Only a heuristic's [`run`](Heuristic::run) can solve.
+    ///
+    /// # Errors
+    /// When the call cannot solve (not a heuristic's, or an einheit without the service), or the
+    /// search refuses `changes`: a column or row out of range, a NaN side, a lower side above an
+    /// upper one, or an objective without one finite value per column.
+    pub fn solve_lp(&self, changes: &LpChanges) -> Result<LpSolve, Error> {
+        export::solve_lp(self.raw, self.lp.n_cols, changes)
+    }
+
     /// The search's native value for this call when `token` is the token of the binary that made
     /// it; einheit's own parts use it.
     #[doc(hidden)]
@@ -97,6 +109,51 @@ impl<'a> Ctx<'a> {
     pub fn native(&self, token: *const c_void) -> Option<*const c_void> {
         export::native(self.raw.native, token)
     }
+}
+
+/// What [`Ctx::solve_lp`] changes in the model's LP. Bounds and sides it does not name keep the
+/// values of the LP the call's point came from.
+#[derive(Debug, Clone, Default)]
+pub struct LpChanges {
+    /// Column bounds `(col, lower, upper)`; a later entry for the same column wins.
+    pub bounds: Vec<(usize, f64, f64)>,
+    /// Row sides `(row, lower, upper)`; an infinite side is absent.
+    pub sides: Vec<(usize, f64, f64)>,
+    /// A new objective, one entry per column in the model's sense; `None` keeps the model's.
+    pub objective: Option<Vec<f64>>,
+    /// At most this many simplex iterations; `None` for no limit of the plugin's own.
+    pub max_iters: Option<u64>,
+    /// At most this many seconds; `None` for no limit of the plugin's own. The solve never runs
+    /// past the search's time limit.
+    pub time_limit: Option<f64>,
+}
+
+/// How an LP solve of [`Ctx::solve_lp`] ended.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LpOutcome {
+    /// Solved to a proven optimum: the point over the model's columns, and its objective in the
+    /// model's sense, the constant included.
+    Optimal {
+        /// The optimal point.
+        x: Vec<f64>,
+        /// Its objective.
+        objective: f64,
+    },
+    /// Proven to have no feasible point.
+    Infeasible,
+    /// Feasible, and the objective is unbounded.
+    Unbounded,
+    /// Stopped at the iteration or time limit before a conclusion.
+    Limit,
+}
+
+/// An LP solve of [`Ctx::solve_lp`]: how it ended and its simplex iterations.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LpSolve {
+    /// How it ended.
+    pub outcome: LpOutcome,
+    /// Simplex iterations it took.
+    pub iters: u64,
 }
 
 /// Where a separator or a lazy-constraint check writes rows over the model's columns.

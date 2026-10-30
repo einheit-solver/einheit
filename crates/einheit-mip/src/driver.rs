@@ -30,7 +30,7 @@ use crate::indicator::{self, Model, Sides};
 use crate::live::Version;
 use crate::memory::{MemoryWatch, Pressure};
 use crate::parity::{self, ParityOutcome, ParityReport};
-use crate::plugin::{self, Call, HeurTime, Heuristic, Placement, Separator};
+use crate::plugin::{self, Call, HeurTime, Heuristic, LpService, Placement, Separator};
 use crate::probing::{self, ProbeBudget, ProbeReport};
 use crate::propagate::{Infeasible, NodeBox, Propagator, RowView, Tolerances};
 use crate::prune::PruneRule;
@@ -1374,6 +1374,8 @@ impl Separation for SearchSeparation {
                 racer: self.racer,
                 nodes: self.nodes,
                 points: &mut points,
+                lp_service: None,
+                lp_iters: 0,
             };
             if let Err(why) = sep.separate(&mut call, x, out, Some(&mut *round))
                 && !self.failed.iter().any(|f| f == sep.name())
@@ -2722,7 +2724,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         if let Some(point) = self.walk_root(self.relax(), basis, x) {
             self.offer_walk(point);
         }
-        self.run_plugin_heuristics(x, Placement::Inline);
+        self.run_plugin_heuristics(basis, x, Placement::Inline);
         if !worker {
             self.deferred_heuristics(basis, x, self.root_iter_bound());
         }
@@ -2736,7 +2738,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         if self.opts.dive && self.wants_first_point() {
             self.try_dive(&[], basis, x);
         }
-        self.run_plugin_heuristics(x, Placement::Defer);
+        self.run_plugin_heuristics(basis, x, Placement::Defer);
         self.maybe_sub_mip(x);
     }
 
@@ -3326,24 +3328,29 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     }
 
     /// The plugin heuristics of [`Options::heuristics`] that run at the root with
-    /// `placement`, from the root's point `root_x`, with the incumbent in view. Each point one
+    /// `placement`, from the root's basis `basis` and point `root_x`, with the incumbent in view. Each point one
     /// offers is verified on the original model and by the lazy checks before it is offered, as a
     /// leaf's is.
-    fn run_plugin_heuristics(&mut self, root_x: &[f64], placement: Placement) {
+    fn run_plugin_heuristics(
+        &mut self,
+        basis: &[BasisStatus],
+        root_x: &[f64],
+        placement: Placement,
+    ) {
         let opts: &'a Options = self.opts;
         for h in opts
             .heuristics
             .iter()
             .filter(|h| h.placement() == placement)
         {
-            self.run_heuristic(h, root_x);
+            self.run_heuristic(h, root_x, basis, &[]);
         }
         self.drain_offers();
     }
 
     /// The plugin heuristics due at this racer's node: those that run at every `node_every`-th
-    /// node it solves, from the node's point `x`.
-    fn node_heuristics(&mut self, x: &[f64]) {
+    /// node it solves, from the node's point `x`, basis `basis` and bounds `trail`.
+    fn node_heuristics(&mut self, x: &[f64], basis: &[BasisStatus], trail: &[(usize, f64, f64)]) {
         let opts: &'a Options = self.opts;
         let nodes = self.nodes;
         for h in opts
@@ -3351,12 +3358,20 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             .iter()
             .filter(|h| h.node_every() > 0 && nodes.is_multiple_of(h.node_every()))
         {
-            self.run_heuristic(h, x);
+            self.run_heuristic(h, x, basis, trail);
         }
     }
 
-    /// One call of the heuristic `h` from the point `x`; its points wait for the next drain.
-    fn run_heuristic(&mut self, h: &Heuristic, x: &[f64]) {
+    /// One call of the heuristic `h` from the point `x`, which the LP with the basis `basis` and
+    /// the bounds `bounds` over the relaxation's produced: the start of any LP the heuristic
+    /// solves through its context. Its points wait for the next drain.
+    fn run_heuristic(
+        &mut self,
+        h: &Heuristic,
+        x: &[f64],
+        basis: &[BasisStatus],
+        bounds: &[(usize, f64, f64)],
+    ) {
         let incumbent = self.incumbent_point();
         let mut points = Vec::new();
         let mut call = Call {
@@ -3366,10 +3381,17 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             racer: self.me,
             nodes: self.shared.nodes(),
             points: &mut points,
+            lp_service: Some(LpService {
+                basis,
+                bounds,
+                opts: &self.lp_opts,
+            }),
+            lp_iters: 0,
         };
         if let Err(why) = h.run(&mut call, x) {
             eprintln!("einheit-mip: {why}");
         }
+        self.stats.lp_iters += call.lp_iters;
         let who = h.credit();
         self.offered
             .extend(points.into_iter().map(|p| (p, who.clone())));
@@ -3980,7 +4002,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                         self.try_dive(&trail, &sol.var_status, &sol.x);
                     }
                     if !self.opts.heuristics.is_empty() {
-                        self.node_heuristics(&sol.x);
+                        self.node_heuristics(&sol.x, &sol.var_status, &trail);
                     }
                     self.drain_offers();
                 }
@@ -4613,6 +4635,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 racer: self.me,
                 nodes: self.shared.nodes(),
                 points: &mut points,
+                lp_service: None,
+                lp_iters: 0,
             };
             if let Err(why) = sep.separate(&mut call, &sol.x, &mut rows, None) {
                 eprintln!("einheit-mip: {why}");
@@ -4804,6 +4828,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 racer: self.me,
                 nodes: self.shared.nodes(),
                 points: &mut points,
+                lp_service: None,
+                lp_iters: 0,
             };
             if let Err(why) = lazy.check(&mut call, x, &mut rows) {
                 eprintln!("einheit-mip: {why}; the point is rejected");

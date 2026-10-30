@@ -45,6 +45,11 @@ fn the_walks_final_lp_stops_at_the_root_lps_own_iterations() {
         presolve: false,
         root_cuts: false,
         fix_propagate: true,
+        // The dual simplex alone at the root: the walk's LP bound is the root LP's simplex
+        // iterations, and when the interior-point method wins the root race (ADR 0199, the root
+        // LP races the dual simplex against the interior-point method) there are none, so the
+        // premise below would not hold.
+        root_lp: mip::RootLp::Dual,
         ..mip::Options::default()
     }
     .with_brancher(mip::BranchingRule::most_fractional());

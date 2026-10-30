@@ -63,6 +63,72 @@ pub struct EhBound {
     pub upper: f64,
 }
 
+/// A row's sides: `lower <= row <= upper`, an infinite side absent.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EhRowSides {
+    /// The row.
+    pub row: usize,
+    /// Its lower side.
+    pub lower: f64,
+    /// Its upper side.
+    pub upper: f64,
+}
+
+/// What [`EhMipCtx::solve_lp`] changes in the model's LP before it solves. Bounds and sides not
+/// named keep the values of the LP that produced the call's point: a node's bounds at a node.
+#[repr(C)]
+#[derive(Debug)]
+pub struct EhLpChanges {
+    /// This struct's size in bytes.
+    pub size: usize,
+    /// Column bounds, `n_cols` entries; a later entry for the same column wins.
+    pub cols: *const EhBound,
+    /// The number of entries in `cols`.
+    pub n_cols: usize,
+    /// Row sides, `n_rows` entries; a later entry for the same row wins.
+    pub rows: *const EhRowSides,
+    /// The number of entries in `rows`.
+    pub n_rows: usize,
+    /// A new objective, one entry per column in the model's sense; null keeps the model's.
+    pub objective: *const f64,
+    /// At most this many simplex iterations; 0 for no limit of the plugin's own.
+    pub max_iters: u64,
+    /// At most this many seconds; infinite for no limit of the plugin's own. The solve never
+    /// runs past the search's own time limit.
+    pub time_limit: f64,
+}
+
+/// How an LP solve of [`EhMipCtx::solve_lp`] ended.
+pub type EhLpStatus = u32;
+/// Solved to a proven optimum.
+pub const EH_LP_OPTIMAL: EhLpStatus = 0;
+/// Proven to have no feasible point.
+pub const EH_LP_INFEASIBLE: EhLpStatus = 1;
+/// Feasible, and the objective is unbounded.
+pub const EH_LP_UNBOUNDED: EhLpStatus = 2;
+/// Stopped at the iteration or time limit before a conclusion.
+pub const EH_LP_LIMIT: EhLpStatus = 3;
+
+/// Where [`EhMipCtx::solve_lp`] writes its outcome. The plugin provides it, and the buffer `x`.
+#[repr(C)]
+#[derive(Debug)]
+pub struct EhLpResult {
+    /// This struct's size in bytes.
+    pub size: usize,
+    /// How the solve ended.
+    pub status: EhLpStatus,
+    /// The optimal objective in the model's sense, its constant included; NaN unless optimal.
+    pub objective: f64,
+    /// A buffer of `len` values for the optimal point; null when the plugin wants no point.
+    /// Written only when the solve is optimal.
+    pub x: *mut f64,
+    /// The number of values `x` holds: the model's number of columns.
+    pub len: usize,
+    /// Simplex iterations the solve took.
+    pub iters: u64,
+}
+
 /// What every call of a search's item is handed besides its own arguments: the model, where the
 /// search stands, and a way to offer points.
 #[repr(C)]
@@ -92,6 +158,19 @@ pub struct EhMipCtx {
         Option<unsafe extern "C" fn(host: *mut c_void, x: *const f64, len: usize) -> EhStatus>,
     /// For a component of einheit's binary: the search's own state for this call.
     pub native: EhNative,
+    /// Solve the model's LP with `changes` applied, warm from the basis of the LP that produced
+    /// the point the call was made from, and write the outcome to `result`. Null when the call
+    /// cannot lend an LP: everywhere but a heuristic's `run`. The racer's own LP is not touched.
+    /// [`EH_INVALID`](einheit_plugin_abi::EH_INVALID) when a change names a column or row out of
+    /// range, has a non-finite objective entry or a NaN side, or puts a lower side above an upper
+    /// one, or when `result.x` is not null and `result.len` is not the model's number of columns.
+    pub solve_lp: Option<
+        unsafe extern "C" fn(
+            host: *mut c_void,
+            changes: *const EhLpChanges,
+            result: *mut EhLpResult,
+        ) -> EhStatus,
+    >,
 }
 
 /// Where a separator or a lazy-constraint check writes rows. Einheit provides it and copies every

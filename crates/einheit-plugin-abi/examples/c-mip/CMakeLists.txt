@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.25...3.31)
 project(c_mip LANGUAGES C)
 
 if(NOT TARGET einheit::mip_plugin_c)
-    find_package(einheit_plugin 0.3 CONFIG REQUIRED)
+    find_package(einheit_plugin 0.4 CONFIG REQUIRED)
 endif()
 
 einheit_add_plugin(c-mip SOURCES plugin.c brancher.c heuristic.c separator.c subtours.c)

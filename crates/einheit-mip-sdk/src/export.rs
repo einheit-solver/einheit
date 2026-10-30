@@ -8,12 +8,14 @@
 
 use crate::abi::{
     EH_BRANCH_DEFAULT, EH_BRANCH_ON, EH_CALLS_CONCURRENT, EH_KIND_MIP_BRANCHER,
-    EH_KIND_MIP_HEURISTIC, EH_KIND_MIP_LAZY, EH_KIND_MIP_SEPARATOR, EH_ROOT_DEFER, EH_ROOT_INLINE,
-    EH_ROOT_NEVER, EH_UP, EhBranch, EhMipBrancherTable, EhMipCtx, EhMipHeuristicTable,
-    EhMipLazyTable, EhMipNode, EhMipSeparatorTable, EhRowSink, size_of,
+    EH_KIND_MIP_HEURISTIC, EH_KIND_MIP_LAZY, EH_KIND_MIP_SEPARATOR, EH_LP_INFEASIBLE, EH_LP_LIMIT,
+    EH_LP_OPTIMAL, EH_LP_UNBOUNDED, EH_ROOT_DEFER, EH_ROOT_INLINE, EH_ROOT_NEVER, EH_UP, EhBound,
+    EhBranch, EhLpChanges, EhLpResult, EhMipBrancherTable, EhMipCtx, EhMipHeuristicTable,
+    EhMipLazyTable, EhMipNode, EhMipSeparatorTable, EhRowSides, EhRowSink, size_of,
 };
 use crate::{
-    AtRoot, Branch, Brancher, Ctx, Dir, Factory, Heuristic, LazyCheck, Node, Rows, Separator,
+    AtRoot, Branch, Brancher, Ctx, Dir, Factory, Heuristic, LazyCheck, LpChanges, LpOutcome,
+    LpSolve, Node, Rows, Separator,
 };
 use einheit_plugin_abi::{EH_OK, EhConfig, EhError, EhNative, EhStatus};
 use einheit_plugin_sdk::{Error, Plugin, ffi};
@@ -47,6 +49,72 @@ pub(crate) fn offer_point(raw: &EhMipCtx, x: &[f64]) -> Result<(), Error> {
         EH_OK => Ok(()),
         _ => Err("the search refused the point: one finite value per column".into()),
     }
+}
+
+pub(crate) fn solve_lp(raw: &EhMipCtx, n: usize, changes: &LpChanges) -> Result<LpSolve, Error> {
+    // A context from an einheit older than the service ends before the field.
+    let present = raw.size
+        >= std::mem::offset_of!(EhMipCtx, solve_lp) + size_of::<Option<unsafe extern "C" fn()>>();
+    let Some(solve) = raw.solve_lp.filter(|_| present) else {
+        return Err("this call cannot solve an LP: only a heuristic's run can".into());
+    };
+    if changes.objective.as_ref().is_some_and(|c| c.len() != n) {
+        return Err("an objective needs one value per column".into());
+    }
+    let cols: Vec<EhBound> = changes
+        .bounds
+        .iter()
+        .map(|&(col, lower, upper)| EhBound { col, lower, upper })
+        .collect();
+    let rows: Vec<EhRowSides> = changes
+        .sides
+        .iter()
+        .map(|&(row, lower, upper)| EhRowSides { row, lower, upper })
+        .collect();
+    let raw_changes = EhLpChanges {
+        size: size_of::<EhLpChanges>(),
+        cols: cols.as_ptr(),
+        n_cols: cols.len(),
+        rows: rows.as_ptr(),
+        n_rows: rows.len(),
+        objective: changes
+            .objective
+            .as_ref()
+            .map_or(std::ptr::null(), |c| c.as_ptr()),
+        max_iters: changes.max_iters.unwrap_or(0),
+        time_limit: changes.time_limit.unwrap_or(f64::INFINITY),
+    };
+    let mut x = vec![0.0; n];
+    let mut result = EhLpResult {
+        size: size_of::<EhLpResult>(),
+        status: EH_LP_LIMIT,
+        objective: f64::NAN,
+        x: x.as_mut_ptr(),
+        len: n,
+        iters: 0,
+    };
+    // SAFETY: einheit's own function and data; every array lives across the call, which reads
+    // them and writes only `result` and the `n` values of `x`.
+    if unsafe { solve(raw.host, &raw const raw_changes, &raw mut result) } != EH_OK {
+        return Err(
+            "the search refused the LP changes: a column or row out of range, a NaN side, \
+                    a lower side above an upper one, or a non-finite objective entry"
+                .into(),
+        );
+    }
+    let outcome = match result.status {
+        EH_LP_OPTIMAL => LpOutcome::Optimal {
+            x,
+            objective: result.objective,
+        },
+        EH_LP_INFEASIBLE => LpOutcome::Infeasible,
+        EH_LP_UNBOUNDED => LpOutcome::Unbounded,
+        _ => LpOutcome::Limit,
+    };
+    Ok(LpSolve {
+        outcome,
+        iters: result.iters,
+    })
 }
 
 pub(crate) fn add_row(

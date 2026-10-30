@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.25...3.31)
 project(cpp_counter LANGUAGES CXX)
 
 if(NOT TARGET einheit::plugin_cxx)
-    find_package(einheit_plugin 0.3 CONFIG REQUIRED)
+    find_package(einheit_plugin 0.4 CONFIG REQUIRED)
 endif()
 
 einheit_add_plugin(cpp-counter CXX SOURCES counter.cpp)

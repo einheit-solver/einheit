@@ -13,7 +13,7 @@
 #define EH_ABI_MAJOR 0
 
 // The ABI minor version. While [`EH_ABI_MAJOR`] is 0, a plugin must match it exactly.
-#define EH_ABI_MINOR 3
+#define EH_ABI_MINOR 4
 
 // A controller's answer: let the solve go on.
 #define EH_CONTINUE 0

@@ -14,11 +14,13 @@ use super::{Call, Placement};
 use crate::brancher::{BranchDir, Brancher, Branching, MostFractional, NodeView};
 use crate::cuts::root::Round;
 use crate::cuts::{Cut, Family};
-use einheit_lp::Lp;
+use einheit_lp::simplex::reoptimize_primal;
+use einheit_lp::{Lp, Status as LpStatus, WarmStart, reoptimize};
 use einheit_mip_abi::{
-    EH_BRANCH_ON, EH_CALLS_CONCURRENT, EH_CALLS_SERIAL, EH_DOWN, EH_ROOT_DEFER, EH_ROOT_INLINE,
-    EH_ROOT_NEVER, EH_UP, EhBound, EhBranch, EhMipBrancherTable, EhMipCtx, EhMipHeuristicTable,
-    EhMipLazyTable, EhMipNode, EhMipSeparatorTable, EhRowSink, size_of,
+    EH_BRANCH_ON, EH_CALLS_CONCURRENT, EH_CALLS_SERIAL, EH_DOWN, EH_LP_INFEASIBLE, EH_LP_LIMIT,
+    EH_LP_OPTIMAL, EH_LP_UNBOUNDED, EH_ROOT_DEFER, EH_ROOT_INLINE, EH_ROOT_NEVER, EH_UP, EhBound,
+    EhBranch, EhLpChanges, EhLpResult, EhMipBrancherTable, EhMipCtx, EhMipHeuristicTable,
+    EhMipLazyTable, EhMipNode, EhMipSeparatorTable, EhRowSides, EhRowSink, size_of,
 };
 use einheit_plugin::{ForeignItem, RegistryError};
 use einheit_plugin_abi::{
@@ -163,6 +165,151 @@ unsafe extern "C" fn offer_point(host: *mut c_void, x: *const f64, len: usize) -
     EH_OK
 }
 
+/// A slice of `len` values at `ptr`, empty when `len` is 0; `None` for a null pointer with a
+/// nonzero length.
+///
+/// # Safety
+/// A non-null `ptr` points at `len` values valid for the call.
+unsafe fn slice_or_empty<'s, T>(ptr: *const T, len: usize) -> Option<&'s [T]> {
+    if len == 0 {
+        return Some(&[]);
+    }
+    if ptr.is_null() {
+        return None;
+    }
+    // SAFETY: by the contract.
+    Some(unsafe { std::slice::from_raw_parts(ptr, len) })
+}
+
+/// The model of `call` with the row sides and objective of `changes`, or `None` when a change
+/// breaks the ABI's rules.
+fn changed_model(lp: &Lp, rows: &[EhRowSides], objective: Option<&[f64]>) -> Option<Lp> {
+    let (n, m) = (lp.num_cols(), lp.num_rows());
+    let sides_ok = |lo: f64, hi: f64| {
+        !lo.is_nan() && !hi.is_nan() && lo != f64::INFINITY && hi != f64::NEG_INFINITY && lo <= hi
+    };
+    if rows
+        .iter()
+        .any(|r| r.row >= m || !sides_ok(r.lower, r.upper))
+    {
+        return None;
+    }
+    if objective.is_some_and(|c| c.len() != n || c.iter().any(|v| !v.is_finite())) {
+        return None;
+    }
+    let mut model = lp.clone();
+    for r in rows {
+        model.row_lower[r.row] = r.lower;
+        model.row_upper[r.row] = r.upper;
+    }
+    if let Some(c) = objective {
+        model.obj.copy_from_slice(c);
+    }
+    Some(model)
+}
+
+unsafe extern "C" fn solve_lp(
+    host: *mut c_void,
+    changes: *const EhLpChanges,
+    result: *mut EhLpResult,
+) -> EhStatus {
+    // SAFETY: `host` is this call's `Call`, which nothing else touches during the call.
+    let call = unsafe { &mut *host.cast::<Call<'_>>() };
+    let Some(service) = call.lp_service else {
+        return EH_INVALID;
+    };
+    if changes.is_null() || result.is_null() {
+        return EH_INVALID;
+    }
+    // SAFETY: both are the plugin's, valid for the call; each size is read before anything past it.
+    let (changes, result) = unsafe { (&*changes, &mut *result) };
+    if changes.size < size_of::<EhLpChanges>() || result.size < size_of::<EhLpResult>() {
+        return EH_INVALID;
+    }
+    let n = call.lp.num_cols();
+    // SAFETY: the plugin's arrays of the lengths it gives, valid for the call.
+    let (Some(cols), Some(rows)) = (
+        unsafe { slice_or_empty(changes.cols, changes.n_cols) },
+        unsafe { slice_or_empty(changes.rows, changes.n_rows) },
+    ) else {
+        return EH_INVALID;
+    };
+    let objective = if changes.objective.is_null() {
+        None
+    } else {
+        // SAFETY: a non-null objective holds one value per column, by the contract.
+        Some(unsafe { std::slice::from_raw_parts(changes.objective, n) })
+    };
+    let bounds_ok = |b: &EhBound| {
+        b.col < n
+            && !b.lower.is_nan()
+            && !b.upper.is_nan()
+            && b.lower != f64::INFINITY
+            && b.upper != f64::NEG_INFINITY
+            && b.lower <= b.upper
+    };
+    if !cols.iter().all(bounds_ok)
+        || changes.time_limit.is_nan()
+        || changes.time_limit < 0.0
+        || (!result.x.is_null() && result.len != n)
+    {
+        return EH_INVALID;
+    }
+    let Some(mut model) = changed_model(call.lp, rows, objective) else {
+        return EH_INVALID;
+    };
+    let mut bound_changes = service.bounds.to_vec();
+    bound_changes.extend(cols.iter().map(|b| (b.col, b.lower, b.upper)));
+    let mut opts = service.opts.clone();
+    let mut limit = changes.time_limit;
+    if let Some(r) = call.remaining {
+        limit = limit.min(r.max(0.0));
+    }
+    opts.time_limit = limit.is_finite().then_some(limit).or(opts.time_limit);
+    if changes.max_iters > 0 {
+        opts.max_iters = opts.max_iters.min(changes.max_iters);
+    }
+    // A changed objective leaves the basis primal feasible at best, not dual feasible, so the
+    // primal simplex resumes from it; otherwise the dual does, as for a node. A basis that does
+    // not fit the model (it never should: both come from the same relaxation) is not used, and the
+    // LP is solved from scratch with the bounds written into it.
+    let sol = if service.basis.len() == model.num_cols() + model.num_rows() {
+        let warm = WarmStart {
+            basis: service.basis,
+            bound_changes: &bound_changes,
+        };
+        if objective.is_some() {
+            reoptimize_primal(&model, &warm, &opts)
+        } else {
+            reoptimize(&model, &warm, &opts)
+        }
+    } else {
+        for &(j, lo, hi) in &bound_changes {
+            model.col_lower[j] = lo;
+            model.col_upper[j] = hi;
+        }
+        einheit_lp::solve(&model, &opts)
+    };
+    call.lp_iters += sol.iters;
+    result.iters = sol.iters;
+    result.status = match sol.status {
+        LpStatus::Optimal => EH_LP_OPTIMAL,
+        LpStatus::Infeasible => EH_LP_INFEASIBLE,
+        LpStatus::Unbounded => EH_LP_UNBOUNDED,
+        LpStatus::IterationLimit => EH_LP_LIMIT,
+    };
+    if sol.status == LpStatus::Optimal {
+        result.objective = sol.objective;
+        if !result.x.is_null() {
+            // SAFETY: the plugin's buffer of `n` values, checked above, valid for the call.
+            unsafe { std::slice::from_raw_parts_mut(result.x, n) }.copy_from_slice(&sol.x[..n]);
+        }
+    } else {
+        result.objective = f64::NAN;
+    }
+    EH_OK
+}
+
 /// Run `f` with the context of `call`: its model, incumbent and time, its point sink, and
 /// `native` for einheit's own items.
 fn with_ctx<R>(call: &mut Call<'_>, native: EhNative, f: impl FnOnce(&EhMipCtx) -> R) -> R {
@@ -182,6 +329,7 @@ fn with_ctx<R>(call: &mut Call<'_>, native: EhNative, f: impl FnOnce(&EhMipCtx) 
             host: std::ptr::from_mut(call).cast(),
             offer_point: Some(offer_point),
             native,
+            solve_lp: call.lp_service.is_some().then_some(solve_lp as _),
         };
         f(&ctx)
     })
@@ -739,6 +887,8 @@ impl TableBrancher {
                 Some(p) => p,
                 None => &mut spare,
             },
+            lp_service: None,
+            lp_iters: 0,
         };
         let status = with_ctx(&mut call, EhNative::NONE, |ctx| {
             // SAFETY: the item's own function and its state, used by this racer alone; every

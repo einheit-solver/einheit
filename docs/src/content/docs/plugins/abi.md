@@ -185,6 +185,17 @@ model's columns and its `incumbent_objective` (null and NaN when there is none),
 `EH_INVALID` unless `len` is the model's number of columns and every value is finite; einheit
 copies the point and checks it after the call returns.
 
+**An LP for a heuristic.** In a heuristic's `run`, `EhMipCtx::solve_lp(host, changes, result)`
+solves the model's LP with the changes in an `EhLpChanges` applied: column bounds (`cols`, as
+`EhBound`), row sides (`rows`, as `EhRowSides`), an optional objective with one entry per column,
+an iteration limit (`max_iters`, 0 for none) and a time limit (`time_limit`, infinite for none).
+It starts from the basis of the LP that produced the call's point, with that LP's bounds: the
+root's, or the node's. It writes the status (`EH_LP_OPTIMAL`, `EH_LP_INFEASIBLE`,
+`EH_LP_UNBOUNDED`, `EH_LP_LIMIT`), the objective, the iterations and, when `result.x` is not null,
+the optimal point into the caller's `EhLpResult`. It returns `EH_INVALID` when a change names a
+column or row out of range, has a NaN side or a lower side above an upper one, or an objective
+entry is not finite. The racer's own LP is not changed. For every other kind, `solve_lp` is null.
+
 **Rows.** A separator and a lazy-constraint check write rows through an `EhRowSink`:
 `add_row(host, cols, vals, len, lower, upper)` adds `lower <= Σ vals[k] · x[cols[k]] <= upper`, an
 infinite side being absent. It copies the row before it returns, and returns `EH_INVALID`, keeping

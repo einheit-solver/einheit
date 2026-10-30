@@ -326,6 +326,23 @@ pub(crate) struct Call<'c> {
     pub(crate) nodes: u64,
     /// Points offered during the call, checked and offered by the search after it.
     pub(crate) points: &'c mut Vec<Vec<f64>>,
+    /// The LP a heuristic's call may solve variants of; `None` for every other call.
+    pub(crate) lp_service: Option<LpService<'c>>,
+    /// The simplex iterations of the LPs the call solved through the service.
+    pub(crate) lp_iters: u64,
+}
+
+/// What a heuristic's [`EhMipCtx::solve_lp`](einheit_mip_abi::EhMipCtx::solve_lp) solves from:
+/// the basis of the LP that produced the call's point, the bounds that LP had beyond the model's
+/// (a node's), and the LP options of the racer.
+#[derive(Clone, Copy)]
+pub(crate) struct LpService<'c> {
+    /// The basis statement of the LP that produced the point, structurals then logicals.
+    pub(crate) basis: &'c [einheit_lp::solution::BasisStatus],
+    /// Absolute bounds `(col, lower, upper)` that LP had over the model's; empty at the root.
+    pub(crate) bounds: &'c [(usize, f64, f64)],
+    /// The racer's LP options; the call's limits are applied on a copy.
+    pub(crate) opts: &'c einheit_lp::Options,
 }
 
 /// The brancher seat for a search whose rule comes from the registry: [`Brancher`] over the

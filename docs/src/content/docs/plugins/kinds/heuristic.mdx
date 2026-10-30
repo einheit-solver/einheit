@@ -40,9 +40,31 @@ come from several racers at once, and the heuristic protects its own state.
 ## What it receives
 
 - **The context**: the model the search runs on, the racer, the nodes solved so far, the best point
-  and its objective when there is one, the seconds left, and `offer_point`. See
+  and its objective when there is one, the seconds left, `offer_point`, and `solve_lp`. See
   [MIP plugins](/plugins/mip/#what-every-call-receives).
 - **An LP point**: the root's, or the node's.
+
+## Solve an LP
+
+A heuristic can solve a changed copy of the model's LP through its context: `ctx.solve_lp` in
+Rust, `ctx->solve_lp` in C. It names the column bounds and row sides to change, and optionally a
+new objective and an iteration or time limit. The solve starts from the basis of the LP that
+produced the heuristic's point, so a change to bounds or sides is a warm reoptimization rather than
+a solve from scratch. At a node it also starts from the node's bounds. The result is the status,
+the optimal point and its objective, and the simplex iterations.
+
+```rust
+let solve = ctx.solve_lp(&LpChanges {
+    bounds: vec![(col, 0.0, 0.0)],
+    ..LpChanges::default()
+})?;
+if let LpOutcome::Optimal { x, .. } = solve.outcome {
+    ctx.offer_point(&x)?;
+}
+```
+
+The solve never changes the racer's own LP, and it never runs past the search's time limit. Its
+iterations count towards the search's LP iterations.
 
 ## What it may return
 
