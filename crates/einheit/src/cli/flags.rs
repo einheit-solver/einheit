@@ -29,10 +29,10 @@ use clap::builder::PossibleValue;
 use clap::error::ErrorKind;
 use clap::{Arg, ArgAction, ArgMatches, Command};
 
-use einheit_lp::presolve::ImpliedLayer;
-use einheit_lp::simplex::{self, PresolveMode};
-use einheit_lp::{BUILD, BUILD_COMMIT, SparseLu, VERSION};
-use einheit_model::mps::MpsFormat;
+use crate::lp::presolve::ImpliedLayer;
+use crate::lp::simplex::{self, PresolveMode};
+use crate::lp::{BUILD, BUILD_COMMIT, SparseLu, VERSION};
+use crate::model::mps::MpsFormat;
 
 use super::color::{self, ColorChoice};
 use super::display::DisplayMode;
@@ -78,7 +78,7 @@ pub(crate) struct Settings {
     /// `lp.ipm.enabled`: the interior-point method solves the model instead of the simplex.
     pub(crate) ipm: bool,
     /// The interior-point method's settings (`lp.ipm.*`).
-    pub(crate) ipm_opts: einheit_lp::ipm::IpmOptions,
+    pub(crate) ipm_opts: crate::lp::ipm::IpmOptions,
 
     // An explicit pin on a knob an instance-adaptive route would decide makes that route stand
     // down (see `finish`). These record that the knob was named, whatever value it was given.
@@ -148,7 +148,7 @@ pub(crate) struct Settings {
     /// libraries the settings and `EINHEIT_PLUGIN_PATH` name.
     pub(crate) plugin_discover: bool,
     /// The project file that applied, whose plugin list the run checks.
-    pub(crate) project: Option<einheit_plugin::discover::Project>,
+    pub(crate) project: Option<crate::plugin::discover::Project>,
     /// `observers.use`: observers by registry name, in order.
     pub(crate) observers: Vec<String>,
     /// `controllers.use`: controllers by registry name, in order.
@@ -171,7 +171,7 @@ impl Default for Settings {
             presolve_dump: None,
             dualize: false,
             ipm: false,
-            ipm_opts: einheit_lp::ipm::IpmOptions::default(),
+            ipm_opts: crate::lp::ipm::IpmOptions::default(),
             edge_weight_explicit: false,
             dse_explicit: false,
             dualize_explicit: false,
@@ -285,7 +285,7 @@ impl Settings {
             self.opts.adaptive_dualize = Some(false);
         }
         if self.opts.adaptive_dualize == Some(true)
-            && !einheit_lp::adaptive::instance::DUALIZE_FITTED
+            && !crate::lp::adaptive::instance::DUALIZE_FITTED
         {
             return Err(
                 "lp.simplex.adaptive.dualize: the dualize tree is the pre-fit placeholder \
@@ -692,10 +692,10 @@ pub(crate) static FLAGS: &[Flag] = &[
          equations (a model whose rows are all inequalities)",
         ipm_opts.system,
         [
-            "auto" => einheit_lp::ipm::KktChoice::Auto,
-            "normal" => einheit_lp::ipm::KktChoice::Normal,
-            "augmented" => einheit_lp::ipm::KktChoice::Augmented,
-            "column" => einheit_lp::ipm::KktChoice::Column,
+            "auto" => crate::lp::ipm::KktChoice::Auto,
+            "normal" => crate::lp::ipm::KktChoice::Normal,
+            "augmented" => crate::lp::ipm::KktChoice::Augmented,
+            "column" => crate::lp::ipm::KktChoice::Column,
         ]
     ),
     toggle!(
@@ -2559,7 +2559,7 @@ followed by the `sol.*`, `fp.*` and `stats.*` blocks when asked for. Errors go t
 static LONG_VERSION: LazyLock<String> = LazyLock::new(|| {
     format!(
         "{VERSION}\nbuild: {BUILD}\ncommit: {BUILD_COMMIT}\nplugin ABI: {}",
-        einheit_plugin::discover::abi_version()
+        crate::plugin::discover::abi_version()
     )
 });
 
@@ -2760,7 +2760,7 @@ pub(crate) fn resolve(
     // The project file's settings come first, so every flag, `--config` and `--set` overrides them.
     let project = std::env::current_dir()
         .map_err(|e| e.to_string())
-        .and_then(|dir| einheit_plugin::discover::find_project(&dir))
+        .and_then(|dir| crate::plugin::discover::find_project(&dir))
         .map_err(|why| {
             cmd.error(
                 ErrorKind::ValueValidation,

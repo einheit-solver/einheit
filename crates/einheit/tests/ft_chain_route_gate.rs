@@ -13,8 +13,6 @@ const ROUTE_KEY: &str = "stats.adaptive.ft_chain";
 
 fn fixture_path(name: &str) -> PathBuf {
     let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    p.pop();
-    p.push("einheit-lp");
     p.push("tests");
     p.push("fixtures");
     p.push(name);

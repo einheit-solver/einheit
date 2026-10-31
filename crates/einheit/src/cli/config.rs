@@ -427,7 +427,7 @@ pub(crate) fn apply_toml(
 /// the rest is applied as a config file is.
 pub(crate) fn apply_project(
     s: &mut Settings,
-    project: &einheit_plugin::discover::Project,
+    project: &crate::plugin::discover::Project,
     applied: &mut Vec<&'static str>,
 ) -> Result<(), String> {
     let mut table = project.settings.clone();
@@ -629,8 +629,8 @@ pub(crate) fn render(s: &Settings, applied: &[&'static str]) -> String {
 /// The plugin part of `einheit config`: the three slots with the names `registry` offers, the
 /// plugin path, and the settings of every loaded plugin item under the slot it fills. A key a run
 /// set prints as a live line.
-pub(crate) fn render_plugins(s: &Settings, registry: &einheit_plugin::Registry) -> String {
-    use einheit_plugin::Kind;
+pub(crate) fn render_plugins(s: &Settings, registry: &crate::plugin::Registry) -> String {
+    use crate::plugin::Kind;
     let mut out = String::new();
     let quoted = |names: &[String]| {
         let q: Vec<String> = names.iter().map(|n| format!("{n:?}")).collect();
@@ -774,10 +774,10 @@ mod tests {
             &mut applied,
         )
         .unwrap();
-        assert_eq!(s.presolve, einheit_lp::simplex::PresolveMode::Off);
+        assert_eq!(s.presolve, crate::lp::simplex::PresolveMode::Off);
         assert_eq!(
             s.opts.edge_weight,
-            einheit_lp::simplex::EdgeWeightMode::DualDevex
+            crate::lp::simplex::EdgeWeightMode::DualDevex
         );
         assert!(s.edge_weight_explicit);
         assert!(!s.opts.dual.ratio.bound_flip);

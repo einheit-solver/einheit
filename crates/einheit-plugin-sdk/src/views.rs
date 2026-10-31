@@ -15,11 +15,11 @@ pub enum Sense {
 #[repr(u8)]
 pub enum ColType {
     /// Real-valued.
-    Continuous = einheit_plugin_abi::EH_COL_CONTINUOUS,
+    Continuous = crate::abi::EH_COL_CONTINUOUS,
     /// Integer.
-    Integer = einheit_plugin_abi::EH_COL_INTEGER,
+    Integer = crate::abi::EH_COL_INTEGER,
     /// Binary: integer with the box `[0, 1]`.
-    Binary = einheit_plugin_abi::EH_COL_BINARY,
+    Binary = crate::abi::EH_COL_BINARY,
 }
 
 /// A linear program a backend is asked to solve: minimize or maximize `obj · x + obj_offset`
@@ -56,7 +56,7 @@ pub struct LpView<'a> {
     pub row_upper: &'a [f64],
     /// Column types.
     pub col_type: &'a [ColType],
-    pub(crate) native: einheit_plugin_abi::EhNative,
+    pub(crate) native: crate::abi::EhNative,
 }
 
 impl LpView<'_> {
@@ -67,7 +67,7 @@ impl LpView<'_> {
     }
 
     /// The native model when `token` is the token of the binary that made this view; see
-    /// [`EhNative`](einheit_plugin_abi::EhNative). Einheit's own parts use it; a plugin in a
+    /// [`EhNative`](crate::abi::EhNative). Einheit's own parts use it; a plugin in a
     /// loaded library never gets `Some`.
     #[doc(hidden)]
     #[must_use]
@@ -77,7 +77,7 @@ impl LpView<'_> {
 }
 
 pub(crate) fn native(
-    native: einheit_plugin_abi::EhNative,
+    native: crate::abi::EhNative,
     token: *const core::ffi::c_void,
 ) -> Option<*const core::ffi::c_void> {
     (!native.token.is_null() && native.token == token && !native.value.is_null())

@@ -80,7 +80,7 @@ export default defineConfig({
   /**
    * The Modeling guides render their examples straight out of the example files the crates
    * ship -- `?raw` imports of `crates/einheit-py/examples/` and
-   * `crates/einheit-good-lp/examples/`, rather than fenced copies of them. That is the whole
+   * `crates/einheit/examples/`, rather than fenced copies of them. That is the whole
    * point of those pages: the snippet on the page is the file that was executed, so it cannot
    * drift from code nobody re-ran.
    *
@@ -118,21 +118,21 @@ export default defineConfig({
           root: 'einheit',
           base: 'api/rust',
           label: 'Rust API',
-          // The umbrella crate re-exports these (einheit-lp as `lp`, einheit-model as
-          // `model`, einheit-plugin as `plugin`, einheit-mip as `mip`), and rustdoc's JSON does not follow a
-          // re-export across crates — so each is read on its own and mounted where
-          // the umbrella publishes it.
+          // One page tree per module of the `einheit` crate: `einheit::model`, `einheit::lp`,
+          // `einheit::mip` and `einheit::plugin`, each walked from its module in one JSON. The
+          // modules share one id space, so the first to publish a type is where it is rendered and
+          // the rest link to it: `model` goes first because `lp` re-exports its `Lp`.
           crates: [
-            { name: 'lp', json: '../target/rustdoc-json/einheit_lp.json' },
-            { name: 'model', json: '../target/rustdoc-json/einheit_model.json' },
-            { name: 'mip', json: '../target/rustdoc-json/einheit_mip.json' },
-            { name: 'plugin', json: '../target/rustdoc-json/einheit_plugin.json' },
+            { name: 'model', json: '../target/rustdoc-json/einheit.json', module: 'model' },
+            { name: 'lp', json: '../target/rustdoc-json/einheit.json', module: 'lp' },
+            { name: 'mip', json: '../target/rustdoc-json/einheit.json', module: 'mip' },
+            { name: 'plugin', json: '../target/rustdoc-json/einheit.json', module: 'plugin' },
           ],
         }),
       ],
       title: 'einheit',
       description:
-        'einheit — a linear and mixed-integer programming solver written in Rust. Guides for the CLI, the einheit-lp library, the MILP solver (a preview), the Python bindings, and the complete configuration reference.',
+        'einheit — a linear and mixed-integer programming solver written in Rust. Guides for the CLI, the Rust library, the MILP solver (a preview), the Python bindings, and the complete configuration reference.',
       tagline: 'A linear and mixed-integer programming solver written in Rust.',
       logo: {
         light: './src/assets/logo-light.svg',

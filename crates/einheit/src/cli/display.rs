@@ -22,10 +22,10 @@ use std::io::{IsTerminal as _, Write as _};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use einheit_lp::VERSION;
-use einheit_lp::simplex::{Callbacks, Progress, ProgressEvent, ProgressPhase};
-use einheit_lp::solution::{Solution, Status};
-use einheit_model::Lp;
+use crate::lp::VERSION;
+use crate::lp::simplex::{Callbacks, Progress, ProgressEvent, ProgressPhase};
+use crate::lp::solution::{Solution, Status};
+use crate::model::Lp;
 
 use super::color::ColorChoice;
 

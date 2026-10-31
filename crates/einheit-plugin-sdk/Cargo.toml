@@ -5,15 +5,43 @@ edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 license.workspace = true
-description = "einheit-plugin-sdk — write Einheit plugins in Rust: safe traits over the plugin C ABI."
+description = "einheit-plugin-sdk — write Einheit plugins: the plugin C ABI and its headers, and safe Rust traits over it for the LP, MILP and einheit_form kinds."
 readme = "README.md"
 keywords = ["linear-programming", "solver", "plugin", "ffi"]
-categories = ["mathematics", "science"]
+categories = ["mathematics", "science", "external-ffi-bindings"]
+# What ships to crates.io: the source, the C headers, their CMake package and the C/C++ examples it
+# builds when it is the top-level project. The tests and the cbindgen configurations they check the
+# headers with stay in the repository.
+include = [
+  "/src/**",
+  "/include/**",
+  "/cmake/**",
+  "/examples/**",
+  "/CMakeLists.txt",
+  "/CMakePresets.json",
+  "/README.md",
+  "/LICENSE",
+]
 
 [dependencies]
-einheit-plugin-abi.workspace = true
 # Collects the plugins of the plugin crates a program links, for `linked` and the library entry.
 inventory = "0.3"
+semver = { version = "1", optional = true }
+sha2 = { version = "0.10", optional = true }
+toml = { version = "1.1", optional = true, default-features = false, features = [
+  "std",
+  "parse",
+  "display",
+  "serde",
+] }
+
+[dev-dependencies]
+cbindgen = { version = "0.29", default-features = false }
+
+[features]
+# Where Einheit finds installed plugins (the `discover` module). The host and `cargo-einheit`
+# enable it; a plugin built against the SDK does not compile its TOML and hashing dependencies.
+discover = ["dep:semver", "dep:sha2", "dep:toml"]
 
 [lints]
 workspace = true

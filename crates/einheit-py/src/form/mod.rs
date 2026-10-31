@@ -1,8 +1,8 @@
 //! `einheit.form._core` — the native half of the `einheit.form` Python package, built into the
 //! `einheit._einheit` extension module.
 //!
-//! The modeling layer is `einheit::form` (the einheit-form crate, which einheit re-exports and
-//! solves); this module is how the Python package reaches it:
+//! The modeling layer is `einheit::form`, which einheit also solves; this module is how the
+//! Python package reaches it:
 //!
 //! - `Model` — a model file decoded by the core: its data leaves, its demand, and bind, which
 //!   answers with a `DataGapReport` and, when the data binds, the flat model;

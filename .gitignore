@@ -28,7 +28,7 @@ docs/src/fonts/FFL.txt
 # Test-owned instance cache: LP fixtures the test suite fetches on demand from public sources
 # (Netlib, Kennington, Mészáros, MIPLIB) and caches locally. Never committed — it is re-populated
 # by the public fetcher, not checked in.
-crates/einheit-lp/tests/cache/
+crates/einheit/tests/cache/
 
 # Python / uv
 __pycache__/

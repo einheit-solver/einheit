@@ -1,7 +1,7 @@
 //! The brancher `max-cost`: branches on the fractional column with the largest objective
 //! coefficient, and can log each decision.
 
-use einheit_mip_sdk::{Branch, Brancher, Ctx, Node};
+use einheit_plugin_sdk::mip::{Branch, Brancher, Ctx, Node};
 use einheit_plugin_sdk::{Config, Error};
 
 /// Branches on the fractional integer column whose objective coefficient is largest in absolute

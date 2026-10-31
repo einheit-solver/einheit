@@ -117,7 +117,7 @@ An item's settings sit under its slot and its qualified name. See
 
 ## Write a MIP plugin
 
-- In **Rust**, with the crate `einheit-mip-sdk` beside `einheit-plugin-sdk`. See
+- In **Rust**, with the `mip` module of the crate `einheit-plugin-sdk`. See
   [Writing a plugin in Rust](/plugins/writing/#write-a-mip-item).
 - In **C**, against the header `einheit_mip_plugin.h`, which the SDK's CMake package installs as
   `einheit::mip_plugin_c`. See [Writing a plugin in C](/plugins/c/#mip-items) and

@@ -10,7 +10,7 @@ use einheit::form::{self, Binding, Data, Model, ProblemError, SolverRequest, Val
 
 fn fixture(name: &str) -> (Model, form::Input) {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../einheit-form/tests/fixtures")
+        .join("tests/form/fixtures")
         .join(name);
     let model = Model::decode(&std::fs::read(dir.join("model.efm")).expect("model"))
         .expect("a valid model");

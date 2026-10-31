@@ -5,20 +5,34 @@ edition.workspace = true
 rust-version.workspace = true
 repository.workspace = true
 license.workspace = true
-description = "Einheit — a linear and mixed-integer programming solver: the umbrella crate and the `einheit` CLI."
+description = "Einheit — a linear and mixed-integer programming solver: the LP and MILP engines, the model readers, the plugin host, the einheit_form modeling layer, and the `einheit` CLI."
 readme = "README.md"
+# `cargo run -p einheit` runs the command line; the package also builds the `einheit-mip`
+# development binary (`--bin einheit-mip`).
+default-run = "einheit"
 keywords = ["linear-programming", "milp", "solver", "optimization", "simplex"]
-categories = ["mathematics", "science", "command-line-utilities"]
+categories = ["mathematics", "science", "algorithms", "command-line-utilities"]
+# What ships to crates.io: the library, the binaries' sources, the build script and the docs a
+# reader opens. The tests and their MPS fixtures (tens of MB), the examples and the instance cache
+# stay in the repository; crates.io also caps a package at 10 MB.
+include = ["/src/**", "/build.rs", "/README.md", "/LICENSE"]
 
 # The ONE CLI entrypoint. `einheit <file>` solves an LP, and a model with integer columns by branch
 # and bound (with the `mip` feature; without it such a model is refused); `einheit lp <file>` solves
 # any model as an LP (the relaxation, for an integer model) and `einheit mip <file>` any model by
-# branch and bound. The engines are libraries in the sibling crates; this crate, the umbrella that
-# re-exports them, owns the command-line surface.
+# branch and bound.
 [[bin]]
 name = "einheit"
 path = "src/main.rs"
 required-features = ["cli"]
+
+# The DEVELOPMENT binary: the same branch and bound without `einheit`'s preview notice, which the
+# benchmark harness drives by name. Behind `dev-bin` (on by default, so a workspace build has it);
+# the `einheit-cli` wheel builds without it.
+[[bin]]
+name = "einheit-mip"
+path = "src/bin/einheit-mip.rs"
+required-features = ["mip", "dev-bin"]
 
 # Prints the docs site's CLI option reference; `just docs` runs it.
 [[example]]
@@ -45,21 +59,52 @@ required-features = ["mip"]
 name = "stop_solve"
 required-features = ["mip"]
 
+# The MILP engine's own probes.
+[[example]]
+name = "clique_read"
+required-features = ["mip"]
+
+[[example]]
+name = "indicator_coupling_screen"
+required-features = ["mip"]
+
+[[example]]
+name = "propagation_validity"
+required-features = ["mip"]
+
+[[example]]
+name = "root_cut_validity"
+required-features = ["mip"]
+
+# The good_lp backend's examples; the Modeling pages of the docs site render them.
+[[example]]
+name = "good_lp_blending"
+required-features = ["good_lp"]
+
+[[example]]
+name = "good_lp_diet"
+required-features = ["good_lp"]
+
+[[example]]
+name = "good_lp_product_mix"
+required-features = ["good_lp"]
+
+[[example]]
+name = "good_lp_transportation"
+required-features = ["good_lp"]
+
+
 [dependencies]
-# Solver components live in sibling crates and are re-exported here so they share one public
-# root (`einheit::lp`, `einheit::mip`). See crates/einheit-lp and crates/einheit-mip.
-einheit-lp.workspace = true
-# The model and its readers, re-exported at the root (`einheit::mps`, `einheit::lp_format`,
-# `einheit::LpBuilder`): a model is read the same way whichever solver runs it.
-einheit-model.workspace = true
-# The MILP engine, re-exported as `einheit::mip` and run by the CLI on integer models. A preview:
-# optional behind the default `mip` feature.
-einheit-mip = { workspace = true, optional = true }
-# The plugin registry, re-exported as `einheit::plugin`.
-einheit-plugin.workspace = true
-# The einheit_form modeling layer, re-exported as `einheit::form`, whose models einheit solves.
-# A preview, optional behind the default `form` feature.
-einheit-form = { workspace = true, optional = true }
+# The plugin C ABI and its Rust SDK: einheit's own components are written with it and go through the
+# same tables as a plugin library's (`einheit::plugin`). `discover` finds installed plugins.
+einheit-plugin-sdk = { workspace = true, features = ["discover"] }
+# Opening plugin libraries (`einheit::plugin`).
+libloading = "0.9"
+# The built-in `tracing` observer. Optional: without the `tracing` feature the observer and the
+# crate are not compiled.
+tracing = { version = "0.1", optional = true, default-features = false, features = [
+  "std",
+] }
 
 # The command-line parser. Optional so a library user of `einheit` does not build it: the `cli`
 # feature (on by default) is what the `einheit` binary needs. `string` lets the `--no-…` forms be
@@ -77,51 +122,180 @@ clap = { version = "4.6", optional = true, default-features = false, features = 
 # Decides whether a stream takes colour under `--color auto`: the crate clap's own help colouring
 # uses (already in the tree through clap's `color` feature), so the help and the display agree.
 anstream = { version = "1.0", optional = true }
-# Reads `--config` files. `parse` + `serde` are what `str::parse::<toml::Table>` needs; the
-# settings are applied from the table by key, so no type derives a deserializer.
+# Reads `--config` files, for the CLI and for `einheit::mip`'s settings tree. `parse` + `serde` are
+# what `str::parse::<toml::Table>` needs; the settings are applied from the table by key, so no
+# type derives a deserializer.
 toml = { version = "1.1", optional = true, default-features = false, features = [
   "std",
   "parse",
   "serde",
 ] }
+# Exact rational arithmetic for the MILP root cut derivation (`mip::cuts::mir`): an f64 is a dyadic
+# rational, so deriving the MIR cut exactly and rounding it OUTWARD (directed coefficients + an RHS
+# safety margin) yields a provably valid f64 cut — the numerically-safe-cuts construction.
+# Root-only, never on the per-node hot path; the same oracle backs tests/cut_validity.rs.
+num-rational = { version = "0.4", optional = true }
+num-traits = { version = "0.2", optional = true }
+# The integer half of the exact arithmetic: a GMI cut's per-nonzero sums are dyadic (every f64 is
+# m·2^e), so they accumulate as shifted integers with no gcd per operation (`mip::cuts::mir::Dyadic`).
+num-bigint = { version = "0.4", optional = true }
+# The einheit_form model fingerprint is the SHA-256 of the canonical body.
+sha2 = { version = "0.10", optional = true }
+# The good_lp backend (`einheit::good_lp`). `lp-solvers` lets it implement a SolverTrait that
+# intercepts the serialized LP format; `microlp` satisfies good_lp's compile-time requirement for
+# at least one built-in solver (a small pure-Rust LP solver, Apache-2.0, no native deps).
+good_lp = { version = "1", optional = true, default-features = false, features = [
+  "microlp",
+  "lp-solvers",
+] }
+# The good_lp bridge receives the problem as an `lp_solvers::problem::Problem`, formats it to LP
+# text and parses it with einheit's own reader. Pinned to the version good_lp pulls.
+lp-solvers = { version = "1", optional = true }
 
 [dev-dependencies]
-# The form tests write oracles of their own and add them to the algorithm registry as plugins.
-einheit-form-sdk.workspace = true
+# Plugins written by the tests: form oracles added to the algorithm registry, and the plugin
+# registry's own fixtures.
 einheit-plugin-sdk.workspace = true
+# The public instance fetcher (`examples/fetch_test_instances`) and the tests that read the cache it
+# fills: gzip, checksums, HTTPS.
+flate2 = { version = "1", default-features = false, features = [
+  "rust_backend",
+] }
+sha2 = "0.10"
+ureq = { version = "2", default-features = false, features = ["tls"] }
+# `tests/installed_plugins.rs` builds a project's plugin list by hand.
+semver = "1"
+toml = { version = "1.1", default-features = false, features = [
+  "std",
+  "parse",
+  "display",
+] }
+tracing = { version = "0.1", default-features = false, features = ["std"] }
 
-# The CLI lives here, so einheit-lp's build-time gates must be reachable through the umbrella:
-# `cargo build -p einheit --features stats` has to switch the SAME `cfg(feature = "stats")` the
-# `--stats` prints in `cli::lp` are gated on. Every measurement feature is a pure forward to
-# einheit-lp, and `stats` to einheit-mip's own `stats` too (its prints run in `einheit_mip::cli`);
-# `cli` and `mip` are the features this crate defines for itself.
+# Kept so docs.rs documents the optional modules (`good_lp`, `tracing`) too.
+[package.metadata.docs.rs]
+all-features = true
+
 [features]
-default = ["cli", "mip", "form"]
+default = ["cli", "mip", "form", "dev-bin"]
 cli = ["dep:clap", "dep:toml", "dep:anstream"]
 # The MILP engine (a preview): `einheit::mip`, and branch and bound in the CLI. Without it the CLI
 # refuses an integer model and says this build has no `mip` feature.
-mip = ["dep:einheit-mip"]
+mip = ["dep:toml", "dep:num-rational", "dep:num-traits", "dep:num-bigint"]
 # The einheit_form modeling layer (a preview): `einheit::form`, `einheit::solve` on a bound form
 # problem, and `einheit form` in the CLI. Its models are solved by branch and bound, so it needs
 # `mip`.
-form = ["mip", "dep:einheit-form"]
-# The built-in observer `tracing`; see `einheit::plugin`.
-tracing = ["einheit-plugin/tracing"]
-btran-profile = ["einheit-lp/btran-profile"]
-dse-trip-probe = ["einheit-lp/dse-trip-probe"]
-dual-residual-probe = ["einheit-lp/dual-residual-probe"]
-ftran-profile = ["einheit-lp/ftran-profile"]
-hoist-probe = ["einheit-lp/hoist-probe", "einheit-lp/iter-profile"]
-ipm-trace = ["einheit-lp/ipm-trace"]
-iter-profile = ["einheit-lp/iter-profile"]
-lane2-profile = ["einheit-lp/lane2-profile"]
-phase1-probe = ["einheit-lp/phase1-probe"]
-presolve-profile = ["einheit-lp/presolve-profile"]
-solve-bench = ["einheit-lp/solve-bench"]
-solve-fma-count = ["einheit-lp/solve-fma-count"]
-stats = ["einheit-lp/stats", "einheit-mip?/stats"]
-ustruct-probe = ["einheit-lp/ustruct-probe"]
-wide-bump-probe = ["einheit-lp/wide-bump-probe"]
+form = ["mip", "dep:sha2"]
+# The `einheit-mip` development binary (its bin target is declared above).
+dev-bin = []
+# The good_lp backend: `einheit::good_lp::einheit` solves a good_lp model with the LP solver.
+good_lp = ["dep:good_lp", "dep:lp-solvers"]
+# The built-in observer `tracing`, which re-emits every observer event as a `tracing` event.
+tracing = ["dep:tracing"]
+# Profiling-only: record a per-call BTRAN result-density histogram + the sparse/dense routing
+# decision, dumped to stderr at solve end (STEP-1). Default build is byte-for-byte unaffected —
+# all the instrumentation is behind `#[cfg(feature = "btran-profile")]`, zero cost when off.
+btran-profile = []
+# Profiling-only: the symmetric sibling of `btran-profile` for the τ-FTRAN leg (`dse_form_tau` →
+# `ftran_sparse`). Records the per-call τ=B⁻¹ρ result-density histogram + the sparse/dense routing
+# decision (— sizes the DSE per-pivot τ-tax: is τ intrinsically dense, or sparse-yet-forced-dense
+# like the BTRAN misroute?). Behind `#[cfg(feature = "ftran-profile")]`, zero cost when off.
+ftran-profile = []
+# Measurement-only (/greenbea LANE-2 sizing): the two direct per-call wall timers
+# (from-scratch factorize + entering-column FTRAN) WITHOUT the heavy per-solve `ftran-profile`
+# inner instrumentation, so their per-op reading is a CLEAN cross-solver comparison (no differential
+# instrumentation overhead). The same code fires under `ftran-profile` too; this gate builds it alone.
+lane2-profile = []
+# Measurement-only: per-component wall timers inside the dual phase-2 loop (CHUZR, pivot-row
+# projection, τ-FTRAN, BFRT collect / walk / empty-flip fallback, flip fold, entering FTRAN via
+# `lane2-profile`'s timer, pivot commit, reduced-cost update, DSE sweep), printed to stderr at solve
+# end — the per-pivot µs decomposition that sizes which component owns a per-iteration-cost cell
+# (csched007: iteration near-parity with HiGHS, so the 7.60× is ~all per-pivot work). Two `Instant`
+# reads per component per pivot; gated so the default release build is byte-for-byte clean.
+iter-profile = []
+# Measurement-only: per-phase wall timers inside the presolve fixpoint (`run_default`), printed
+# to stderr at presolve end — sizes WHERE the aggregator candidate-search pass spends its time
+# (substitution scan vs dependent-equation rebuild vs propagate vs dominated) so the
+# perf-blocked aggregator can be sped toward HiGHS parity. Presolve runs once (off the simplex hot
+# path), so the timers are negligible; still gated so the default release build is byte-for-byte clean.
+presolve-profile = []
+# Measurement-only: `SparseLu::ftran_col_forced`, the entering-column FTRAN on a chosen route
+# (reachability or dense sweep) for `examples/solve_bench.rs` to time both on the same seeds. Adds
+# a function and nothing on any solve path.
+solve-bench = []
+# Measurement-only: lever-sizing counters that do *no functional work* but would otherwise run a
+# scan/branch on the hot path. Currently the per-role validation-BTRAN density
+# instrumentation, which flipped from cold to always-on once made dual+DSE the compiled default
+# — under the DSE carry it ran a `len`/density/compare per CHUZR for measurement alone. Gated here so
+# the default release build is byte-for-byte unaffected (the scan compiles out entirely, like
+# `btran-profile`). NEW pure-measurement instrumentation goes behind this gate, never always-on.
+# The MILP search's counters and timers live behind it too: fix-and-propagate's final LPs
+# (`stats.fixprop_lp_solves`, `fixprop_lp_iters`, `fixprop_lp_secs`) and the walks' wall
+# (`stats.fixprop_secs`), printed by `--stats`.
+stats = []
+# Measurement-only (LANE 1): dump the bound-flip phase-1 ENTRY structure (wrong-signed nonbasic
+# counts by true-bound class: fixed/boxed/lower-only/upper-only/free) plus a per-correct-and-resolve-
+# round line (flips, dual_loop iters, residual dual infeasibilities) to stderr — sizes the
+# dual-feasibility-crash lever (why 2720 greenbea OFF phase-1 pivots vs HiGHS's ~6-infeasibility
+# entry). Behind `#[cfg(feature = "phase1-probe")]`, zero cost when off.
+phase1-probe = []
+# Measurement-only: GLOP's `dual_residual_error` at every from-scratch reduced-cost recompute —
+# `max |c_k - a_k^T y|` over the BASIC variables, which is exactly `0` in exact arithmetic, so the
+# deviation IS the basis's reduced-cost noise floor. It is the trigger GLOP reads to decide whether
+# to raise its working dual-feasibility tolerance, and our `recompute_dual_reduced_costs` ASSIGNS
+# basics `0.0` rather than computing them, so the quantity does not exist in the carry at all. The
+# scan is O(nnz(A_B)) per recompute — the same order as the recompute itself, and there are tens of
+# them per solve — but it is pure measurement and is gated so a default release build is
+# byte-for-byte unaffected. Prints one line per recompute to stderr rather than threading three
+# counters through five `Solution` construction sites; the CHUZR-density probe records what that
+# costs when the `cfg` attributes land on the wrong line.
+dual-residual-probe = []
+# Measurement-only: DSE divergence-trip anatomy. Per trip-level CHUZR observation
+# (ratio > the divergence bar): side/cheap/exact/at-floor + whether the candidate was already
+# repaired (rejected + written back) this CHUZR; and inside each full recompute (which computes
+# every exact weight anyway) a rot-breadth histogram (rows with cheap/exact ratio >2/>9/>100/>1e4,
+# max) — discriminates narrow rot (single-row repair suffices) from broad rot (full refresh
+# justified). Behind `#[cfg(feature = "dse-trip-probe")]`, zero cost when off.
+dse-trip-probe = []
+# Measurement-only: at solve end, dump the FINAL U-factor row-length distribution (a histogram
+# of `nnz(U[k,:])` over all steps k) + the L-factor mirror to stderr — the structural metric that
+# decides whether a loop-shape / constant-factor U-leg lever can bite (long U-rows = serial-reduction
+# chain to break; hyper-sparse 1-4-entry rows = nothing to break, the/NO-GO regime). Walks
+# the private `u_rows` / `l_cols` once in `Drop`, never on the hot path; the default release build is
+# byte-for-byte unaffected (the scan compiles out entirely, like `ftran-profile`).
+ustruct-probe = []
+# Measurement-only: the factorize hoist counterfactual. `iter-profile`'s `alloc` bucket is
+# documented as "the exact prize of a hoist"; it is not, because pooling a buffer removes the
+# allocation and never the initialization the constructor also does, and two of the regions charged
+# to it are an O(m) predicate sweep rather than an allocation at all. With this on, every scalar
+# allocation in the invert is followed by the SAME buffer shape re-prepared from a retained pool,
+# timed and then discarded — so `alloc_scalar - hoist_scalar` is a matched measurement of what a
+# pool would actually remove, taken on the real instance with the allocator in the real state.
+# Requires `iter-profile` (which owns the accumulators); the pools, the second clock read and the
+# discarded work all compile out of a default release build.
+hoist-probe = ["iter-profile"]
+# Measurement-only (degen3 FMA-gap): count the multiply-adds each triangular solve executes,
+# split by leg (L/U/eta) and path (dense/sparse), so `basis_probe` can quantify how many FMAs the
+# DENSE sweep does over the hyper-sparse REACHABLE minimum on a given basis — the "6× more FMAs"
+# question (over-processing structural zeros that hyper-sparse result-vector handling — Hall &
+# McKinnon 2005 — skips vs. per-FMA speed). A per-outer-step
+# `+= row.len()` (not a per-FMA increment), so it exactly counts the inner multiply-adds. Gated here so
+# the default release build is byte-for-byte unaffected (the field, the `+=`, and the accessor all
+# compile out entirely, like `ftran-profile`).
+solve-fma-count = []
+# Measurement-only: the wide-bump patch-economics probe. Adds an env-tunable override of the
+# adjacency-patch width guard (`EINHEIT_UCOLADJ_GUARD_MULT`, default 3.0 = the shipped
+# `window_nnz × 3 ≤ nnz(U)`; `0` force-patches every width, a large value force-declines) plus a
+# per-FT-update bump-width histogram and whole-solve rebuild/read/staleness aggregates dumped in
+# `Drop`. The override keeps the store byte-identical to a rebuild at every multiple (the patch is a
+# pure economics choice, not a correctness one), so a probe run only changes WHERE the store is warm,
+# never the answer. Two `Instant` reads per patched update + one per on-demand rebuild; gated so the
+# default release build is byte-for-byte clean (the field, the guard override, and every scan compile
+# out entirely, like `ftran-profile`).
+wide-bump-probe = []
+# Measurement-only: one line per interior-point iteration on stderr (objectives, residuals, μ,
+# σ, step lengths, replaced pivots). Compiles out of a default release build.
+ipm-trace = []
 
 [lints]
 workspace = true

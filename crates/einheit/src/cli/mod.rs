@@ -44,8 +44,8 @@
 
 use std::process::ExitCode;
 
-use einheit_model::Lp;
-use einheit_model::{lp_format, mps};
+use crate::model::Lp;
+use crate::model::{lp_format, mps};
 
 mod color;
 mod config;
@@ -85,8 +85,8 @@ pub fn detect(model: &Lp) -> Mode {
 }
 
 /// Read and parse an instance. The format is chosen by extension — `.lp` is
-/// [CPLEX LP format](einheit_model::lp_format), anything else (incl. `.mps`) is
-/// [MPS](einheit_model::mps) — and both readers produce the same [`Lp`], so everything downstream is
+/// [CPLEX LP format](crate::model::lp_format), anything else (incl. `.mps`) is
+/// [MPS](crate::model::mps) — and both readers produce the same [`Lp`], so everything downstream is
 /// format-agnostic.
 pub fn load(path: &str) -> Result<Lp, String> {
     load_with(path, mps::MpsFormat::default())
@@ -241,7 +241,7 @@ pub fn main_with(mut registry: crate::plugin::Registry, args: &[String]) -> Exit
                     #[cfg(feature = "mip")]
                     {
                         // The MIP search's slots offer its own components beside the plugins'.
-                        let mut mip_registry = einheit_mip::plugin::registry();
+                        let mut mip_registry = crate::mip::plugin::registry();
                         if let Err(why) = plugins::load_env(&mut mip_registry)
                             .and_then(|()| plugins::load_settings(&mut mip_registry, &settings))
                         {

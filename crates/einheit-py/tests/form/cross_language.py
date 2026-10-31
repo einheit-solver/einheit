@@ -1,6 +1,6 @@
 """The cross-language fixtures — models, their data, the flat model, and an independent optimum.
 
-Each fixture is written under ``crates/einheit-form/tests/fixtures/<name>/`` as three files the Rust
+Each fixture is written under ``crates/einheit/tests/form/fixtures/<name>/`` as three files the Rust
 reader's tests consume without any Python: ``model.efm`` (the canonical model file), ``data.efd``
 (the data file of a clean bind), and ``expected.cbor`` — the flat model this frontend produced,
 entry for entry, plus the model's optimum. The Rust flattener must reproduce the flat model *bit for
@@ -43,7 +43,7 @@ from einheit.form.solve import structure_model
 from einheit.form.structure import Algorithm, Formulation, Input, Port, Structure, formulation
 from fixtures import network_flow, network_flow_data
 
-CRATE_TESTS = Path(__file__).resolve().parents[3] / "einheit-form" / "tests"
+CRATE_TESTS = Path(__file__).resolve().parents[3] / "einheit" / "tests" / "form"
 FIXTURE_ROOT = CRATE_TESTS / "fixtures"
 INVALID_ROOT = CRATE_TESTS / "invalid"
 

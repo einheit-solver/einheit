@@ -16,18 +16,8 @@ cargo add einheit
 preview). Each engine also has its own `solve`, for when you need that engine's options, variants
 or result in full.
 
-:::note[If you see `einheit_lp::` instead]
-`einheit::lp` is a re-export of the `einheit-lp` crate, so the two are the same code under two
-paths: `einheit::lp::simplex::Options` and `einheit_lp::simplex::Options` are one type, and a
-crate that depends on both does not get two of anything.
-
-Depend on `einheit-lp` directly only to avoid pulling the command line with it. You will not
-usually want to — the umbrella is the supported entry point, and it is where the documentation and
-the [API reference](/api/rust/lp/) are written.
-
-The solver's own output keeps the direct path: `stats.composition` prints Rust type names, so it
-reads `einheit_lp::pricing::Devex` however you imported it.
-:::
+To leave out the command line, add the crate without its default `cli` feature:
+`cargo add einheit --no-default-features --features mip,form`.
 
 [Installation → Rust](/install/rust/) covers the rest, including building from a local checkout.
 

@@ -11,7 +11,7 @@ use std::sync::OnceLock;
 
 fn fixture(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../einheit-lp/tests/fixtures")
+        .join("tests/fixtures")
         .join(name)
 }
 
@@ -20,7 +20,7 @@ fn library() -> &'static PathBuf {
     static LIBRARY: OnceLock<PathBuf> = OnceLock::new();
     LIBRARY.get_or_init(|| {
         let crates = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-        let manifest = crates.join("einheit-plugin/tests/fixture-plugin/Cargo.toml");
+        let manifest = crates.join("einheit/tests/fixture-plugin/Cargo.toml");
         let target = crates.join("../target/plugin-fixture");
         let status = Command::new(env!("CARGO"))
             .args(["build", "--quiet", "--offline", "--manifest-path"])

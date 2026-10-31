@@ -25,18 +25,20 @@ are `einheit::lp`, the LP solver, and `einheit::mip`, the MILP solver (a preview
 [`mip` feature](/install/features/#mip)). See [Overview](/library/embedding/) and
 [MILP from Rust](/library/mip/) for the APIs.
 
-`cargo add einheit-lp` depends on the engine crate directly, without the command line. It is the
-same code under a different path — [Overview](/library/embedding/) explains when that
-is worth doing.
+To use the library without the command line, add it without its default `cli` feature:
+
+```sh
+cargo add einheit --no-default-features --features mip,form
+```
 
 ### The good_lp backend
 
-`einheit-good-lp` registers einheit as a solver for
+The `good_lp` feature registers einheit as a solver for
 [good_lp](https://crates.io/crates/good_lp), so you can build a model with good_lp's API and solve
 it here:
 
 ```sh
-cargo add einheit-good-lp
+cargo add einheit --features good_lp
 ```
 
 See [good_lp backend](/library/good-lp/) for usage and limits.
@@ -82,7 +84,7 @@ See [Cargo features](/install/features/) for the full list.
 $ einheit -V
 einheit 0.6.0-rc.12
 
-$ einheit lp crates/einheit-lp/tests/fixtures/afiro.mps
+$ einheit lp crates/einheit/tests/fixtures/afiro.mps
 Running einheit-lp 0.6.0-rc.12
 Model status: Optimal
 Objective value: -464.753142857143

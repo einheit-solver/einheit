@@ -10,7 +10,7 @@ sidebar:
 
 import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
 import rust from '../../../../../../crates/einheit-example-plugin/src/separator.rs?raw';
-import c from '../../../../../../crates/einheit-plugin-abi/examples/c-mip/separator.c?raw';
+import c from '../../../../../../crates/einheit-plugin-sdk/examples/c-mip/separator.c?raw';
 import noneOut from '../_output/separator.none.txt?raw';
 import rustOut from '../_output/separator.rust.txt?raw';
 import cOut from '../_output/separator.c.txt?raw';
@@ -115,7 +115,7 @@ There is no C++ example: `einheit/plugin.hpp` covers the four LP kinds only.
 ${rustOut}`} />
 </TabItem>
 <TabItem label="C">
-<Code code={c} lang="c" title="crates/einheit-plugin-abi/examples/c-mip/separator.c" />
+<Code code={c} lang="c" title="crates/einheit-plugin-sdk/examples/c-mip/separator.c" />
 <Code lang="console" code={`$ einheit mip knapsack.lp --racers 1 --set mip.preview_notice=false --stats \\
     --set plugins.path=build/examples/c-mip/c-mip.so \\
     --set mip.cuts.separators.use=c-mip.cover \\

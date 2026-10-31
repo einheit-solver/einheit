@@ -1,7 +1,7 @@
 //! `einheit lp` — parse an MPS or CPLEX LP file, solve its LP, and print a HiGHS-style report.
 //!
-//! The input format is chosen by extension — `.lp` is read as [CPLEX LP format](einheit_model::lp_format),
-//! anything else (incl. `.mps`) as [MPS](einheit_model::mps). Output is line-oriented and intentionally
+//! The input format is chosen by extension — `.lp` is read as [CPLEX LP format](crate::model::lp_format),
+//! anything else (incl. `.mps`) as [MPS](crate::model::mps). Output is line-oriented and intentionally
 //! mirrors HiGHS so the benchmark harness's solver adapters can parse it with the
 //! same regexes:
 //!
@@ -452,7 +452,7 @@
 //!   Keys emitted:
 //!
 //! ```text
-//! stats.composition=(einheit_lp::basis::sparse_lu::SparseLu, einheit_lp::pricing::Devex, …)
+//! stats.composition=(einheit::lp::basis::sparse_lu::SparseLu, einheit::lp::pricing::Devex, …)
 //! stats.iters=417
 //! stats.work=1834220
 //! stats.wall_secs=0.042
@@ -517,22 +517,22 @@
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use einheit_lp::adaptive::instance::{CompoundRoute, DUALIZE_DEFAULT, DualizeRoute};
-use einheit_lp::presolve::{
+use crate::lp::adaptive::instance::{CompoundRoute, DUALIZE_DEFAULT, DualizeRoute};
+use crate::lp::presolve::{
     DefaultPresolve, ImpliedLayer, PresolveStats, PresolveStatus, Presolver,
 };
-use einheit_lp::simplex::{PRESOLVE_AUTO_ROWS_THRESHOLD, PresolveMode};
-use einheit_lp::solution::{NodeShapeRoute, Solution, Status};
-use einheit_lp::{
+use crate::lp::simplex::{PRESOLVE_AUTO_ROWS_THRESHOLD, PresolveMode};
+use crate::lp::solution::{NodeShapeRoute, Solution, Status};
+use crate::lp::{
     Dantzig, Devex, GeometricMean, Scaler, SparseLu, fnv1a_f64s, fnv1a_usizes, simplex,
 };
-use einheit_model::Lp;
+use crate::model::Lp;
 
 use super::display::Reporter;
 use super::flags::Settings;
 use super::plugins::{BUILTIN_BACKEND, Selection};
-use einheit_lp::simplex::SolveInfo;
-use einheit_plugin::Registry;
+use crate::lp::simplex::SolveInfo;
+use crate::plugin::Registry;
 
 /// Everything the `--presolve-*` family parsed, in one place, so the flag→presolver mapping is a
 /// single testable unit. `Default` IS the no-flag CLI invocation — the pin test asserts it builds
@@ -841,7 +841,7 @@ pub(crate) fn run(
     // own basis from the model it is handed (presolve choke-point contract).
     let inner_solve = |model: &Lp| -> Solution {
         if ipm {
-            return einheit_lp::ipm::solve_model(model, &eff_opts, &ipm_opts);
+            return crate::lp::ipm::solve_model(model, &eff_opts, &ipm_opts);
         }
         // the basis honors lp.simplex.factorization.markowitz_limit (exact bucketed default, cap opt-in; ADR 0002 (Pluggable strategies)).
         let basis = match markowitz_limit {
@@ -1017,7 +1017,7 @@ pub(crate) fn run(
     // band — the clock a training row is labeled on must measure the solve, not the reporting.
     let mut stats_scan_cost = std::time::Duration::ZERO;
     let mut presolve_time = Duration::ZERO;
-    let mut dims: Option<einheit_lp::adaptive::instance::ModelDims> = None;
+    let mut dims: Option<crate::lp::adaptive::instance::ModelDims> = None;
     let (mut sol, presolve_stats, solve_dims) = if presolve_enabled {
         // Presolve on — run the (possibly aggregator) presolver explicitly so the footprint can be
         // captured under --stats and so lp.simplex.presolve.aggregator can select the longer substitution
@@ -1036,7 +1036,7 @@ pub(crate) fn run(
         stats_scan_cost += shown.elapsed();
         if let Some(path) = presolve_dump.as_deref() {
             // the reduced model, exactly as the simplex will see it (names carried through).
-            if let Err(e) = std::fs::write(path, einheit_model::mps::write_mps(&result.model)) {
+            if let Err(e) = std::fs::write(path, crate::model::mps::write_mps(&result.model)) {
                 eprintln!("einheit lp: --presolve-dump {path}: {e}");
                 return ExitCode::FAILURE;
             }
@@ -1056,8 +1056,8 @@ pub(crate) fn run(
                 // already decided. Only a routed solve pays the dimension scan before the solve;
                 // the carry path touches nothing until after it (below).
                 let routed = (!dualize && adaptive_dualize.unwrap_or(DUALIZE_DEFAULT)).then(|| {
-                    einheit_lp::adaptive::instance::dualize(
-                        &einheit_lp::adaptive::instance::ModelDims::of(&result.model),
+                    crate::lp::adaptive::instance::dualize(
+                        &crate::lp::adaptive::instance::ModelDims::of(&result.model),
                     )
                 });
                 let to_dual = dualize || matches!(routed, Some(DualizeRoute::Dual));
@@ -1074,7 +1074,7 @@ pub(crate) fn run(
                     s.x = x;
                 }
                 let scan = std::time::Instant::now();
-                dims = stats.then(|| einheit_lp::adaptive::instance::ModelDims::of(&result.model));
+                dims = stats.then(|| crate::lp::adaptive::instance::ModelDims::of(&result.model));
                 stats_scan_cost += scan.elapsed();
                 s
             }
@@ -1084,7 +1084,7 @@ pub(crate) fn run(
         // Presolve off — solve the original model directly, so IT is the solve-time model, and
         // the dualize route reads it as such.
         let routed = (!dualize && adaptive_dualize.unwrap_or(DUALIZE_DEFAULT)).then(|| {
-            einheit_lp::adaptive::instance::dualize(&einheit_lp::adaptive::instance::ModelDims::of(
+            crate::lp::adaptive::instance::dualize(&crate::lp::adaptive::instance::ModelDims::of(
                 &lp,
             ))
         });
@@ -1095,7 +1095,7 @@ pub(crate) fn run(
         };
         sol.adaptive_dualize = routed;
         let scan = std::time::Instant::now();
-        dims = stats.then(|| einheit_lp::adaptive::instance::ModelDims::of(&lp));
+        dims = stats.then(|| crate::lp::adaptive::instance::ModelDims::of(&lp));
         stats_scan_cost += scan.elapsed();
         (sol, None, dims)
     };
@@ -1228,8 +1228,8 @@ pub(crate) fn run(
             println!(
                 "stats.adaptive.dualize={}",
                 match route {
-                    einheit_lp::adaptive::instance::DualizeRoute::Primal => "primal",
-                    einheit_lp::adaptive::instance::DualizeRoute::Dual => "dual",
+                    crate::lp::adaptive::instance::DualizeRoute::Primal => "primal",
+                    crate::lp::adaptive::instance::DualizeRoute::Dual => "dual",
                 }
             );
         }
@@ -1841,7 +1841,7 @@ fn write_outputs(lp: &Lp, sol: &Solution, status: &str, out: Outputs<'_>) -> Res
     // (the benchmark harness's campaign gate) can compare a carry binary against a lever binary field-for-
     // field. The objective is pinned to the BIT (to_bits) — a 12-decimal print would miss a
     // last-ulp SIMD reassociation, exactly the perf-brick drift the byte-identity arm must catch —
-    // and the vertex / basis are FNV-1a hashed via `einheit_lp::fingerprint`, the *same* hashing
+    // and the vertex / basis are FNV-1a hashed via `einheit::lp::fingerprint`, the *same* hashing
     // the in-crate gate uses (tied bit-for-bit in `tests/fingerprint_fnv.rs`). Emitted
     // independently of --stats, distinct `fp.` namespace with the `=` separator so it never
     // collides with the `Key: value` report lines or the `stats.*` keys. Meant for `lp.simplex.presolve.mode
@@ -1990,8 +1990,8 @@ fn run_dive(
             }
             if let Some(form) = sol.reopt_form {
                 let name = match form {
-                    einheit_lp::solution::ReoptForm::Primal => "primal",
-                    einheit_lp::solution::ReoptForm::Dual => "dual",
+                    crate::lp::solution::ReoptForm::Primal => "primal",
+                    crate::lp::solution::ReoptForm::Dual => "dual",
                 };
                 println!("dive.node.{id}.form={name}");
                 println!("dive.node.{id}.pair_flips={}", sol.primal_pair_flips);

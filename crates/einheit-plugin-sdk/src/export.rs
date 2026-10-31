@@ -8,13 +8,7 @@
 
 #![allow(unsafe_code)]
 
-use crate::settings::{Config, Kind, Setting, Value};
-use crate::views::{
-    ColType, Control, LpView, Phase, Progress, ProgressEvent, SearchEvent, Sense, SolutionView,
-    SolveInfo, Status, StopReason, native,
-};
-use crate::{Controller, DualPivot, DualPricer, Error, ItemKind, LpBackend, Observer, Plugin};
-use einheit_plugin_abi::{
+use crate::abi::{
     EH_ABI_MAJOR, EH_ABI_MINOR, EH_CONTINUE, EH_ERROR, EH_INVALID, EH_KIND_CONTROLLER,
     EH_KIND_DUAL_PRICER, EH_KIND_LP_BACKEND, EH_KIND_OBSERVER, EH_NO_ROW, EH_OK, EH_REQUEST_TAU,
     EH_STOP, EhConfig, EhControllerTable, EhDualPivot, EhDualPricerTable, EhError, EhItem,
@@ -22,6 +16,12 @@ use einheit_plugin_abi::{
     EhSearchEvent, EhSettingSpec, EhSolution, EhSolutionSink, EhSolveCtx, EhSolveInfo, EhStatus,
     EhStr, EhValue, size_of,
 };
+use crate::settings::{Config, Kind, Setting, Value};
+use crate::views::{
+    ColType, Control, LpView, Phase, Progress, ProgressEvent, SearchEvent, Sense, SolutionView,
+    SolveInfo, Status, StopReason, native,
+};
+use crate::{Controller, DualPivot, DualPricer, Error, ItemKind, LpBackend, Observer, Plugin};
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::OnceLock;
@@ -97,7 +97,7 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
 }
 
 fn value_of(v: &EhValue) -> Option<Value> {
-    use einheit_plugin_abi::{EH_VALUE_BOOL, EH_VALUE_FLOAT, EH_VALUE_INT, EH_VALUE_STR};
+    use crate::abi::{EH_VALUE_BOOL, EH_VALUE_FLOAT, EH_VALUE_INT, EH_VALUE_STR};
     Some(match v.kind {
         EH_VALUE_BOOL => Value::Bool(v.boolean != 0),
         EH_VALUE_INT => Value::Int(v.int),
@@ -133,7 +133,7 @@ unsafe fn config_of(config: *const EhConfig) -> Config {
 }
 
 fn phase_of(code: u32) -> Phase {
-    use einheit_plugin_abi::{
+    use crate::abi::{
         EH_PHASE_CLEANUP, EH_PHASE_DUAL_1, EH_PHASE_DUAL_2, EH_PHASE_PRIMAL_1, EH_PHASE_PRIMAL_2,
     };
     match code {
@@ -147,7 +147,7 @@ fn phase_of(code: u32) -> Phase {
 }
 
 fn phase_code(phase: Phase) -> u32 {
-    use einheit_plugin_abi::{
+    use crate::abi::{
         EH_PHASE_CLEANUP, EH_PHASE_DUAL_1, EH_PHASE_DUAL_2, EH_PHASE_OTHER, EH_PHASE_PRIMAL_1,
         EH_PHASE_PRIMAL_2,
     };
@@ -162,7 +162,7 @@ fn phase_code(phase: Phase) -> u32 {
 }
 
 fn event_of(code: u32) -> ProgressEvent {
-    use einheit_plugin_abi::{EH_EVENT_PHASE_END, EH_EVENT_REFACTORIZATION};
+    use crate::abi::{EH_EVENT_PHASE_END, EH_EVENT_REFACTORIZATION};
     match code {
         EH_EVENT_REFACTORIZATION => ProgressEvent::Refactorization,
         EH_EVENT_PHASE_END => ProgressEvent::PhaseEnd,
@@ -171,7 +171,7 @@ fn event_of(code: u32) -> ProgressEvent {
 }
 
 fn event_code(event: ProgressEvent) -> u32 {
-    use einheit_plugin_abi::{EH_EVENT_PERIODIC, EH_EVENT_PHASE_END, EH_EVENT_REFACTORIZATION};
+    use crate::abi::{EH_EVENT_PERIODIC, EH_EVENT_PHASE_END, EH_EVENT_REFACTORIZATION};
     match event {
         ProgressEvent::Refactorization => EH_EVENT_REFACTORIZATION,
         ProgressEvent::PhaseEnd => EH_EVENT_PHASE_END,
@@ -204,7 +204,7 @@ fn search_of(e: &EhSearchEvent) -> SearchEvent {
 }
 
 fn status_of(code: u32) -> Status {
-    use einheit_plugin_abi::{EH_STATUS_INFEASIBLE, EH_STATUS_OPTIMAL, EH_STATUS_UNBOUNDED};
+    use crate::abi::{EH_STATUS_INFEASIBLE, EH_STATUS_OPTIMAL, EH_STATUS_UNBOUNDED};
     match code {
         EH_STATUS_OPTIMAL => Status::Optimal,
         EH_STATUS_INFEASIBLE => Status::Infeasible,
@@ -214,7 +214,7 @@ fn status_of(code: u32) -> Status {
 }
 
 fn status_code(status: Status) -> u32 {
-    use einheit_plugin_abi::{
+    use crate::abi::{
         EH_STATUS_INFEASIBLE, EH_STATUS_OPTIMAL, EH_STATUS_STOPPED, EH_STATUS_UNBOUNDED,
     };
     match status {
@@ -226,7 +226,7 @@ fn status_code(status: Status) -> u32 {
 }
 
 fn stop_of(code: u32) -> StopReason {
-    use einheit_plugin_abi::{
+    use crate::abi::{
         EH_STOP_CONCLUDED, EH_STOP_CONTROLLER, EH_STOP_ITERATION_LIMIT, EH_STOP_NUMERICAL,
         EH_STOP_TIME_LIMIT,
     };
@@ -241,7 +241,7 @@ fn stop_of(code: u32) -> StopReason {
 }
 
 fn stop_code(stop: StopReason) -> u32 {
-    use einheit_plugin_abi::{
+    use crate::abi::{
         EH_STOP_CONCLUDED, EH_STOP_CONTROLLER, EH_STOP_ITERATION_LIMIT, EH_STOP_NUMERICAL,
         EH_STOP_OTHER, EH_STOP_TIME_LIMIT,
     };
@@ -297,7 +297,7 @@ unsafe fn lp_of<'a>(lp: *const EhLp) -> Result<LpView<'a>, Error> {
     if col_ptr.first().copied() != Some(0) || col_ptr.last().copied() != Some(nnz) {
         return Err("the model's col_ptr does not span its nonzeros".into());
     }
-    if codes.iter().any(|&c| c > einheit_plugin_abi::EH_COL_BINARY) {
+    if codes.iter().any(|&c| c > crate::abi::EH_COL_BINARY) {
         return Err("the model has an unknown column type".into());
     }
     // SAFETY: `ColType` is `repr(u8)` with the ABI's codes as its discriminants, and every code
@@ -305,7 +305,7 @@ unsafe fn lp_of<'a>(lp: *const EhLp) -> Result<LpView<'a>, Error> {
     let col_type = unsafe { std::slice::from_raw_parts(codes.as_ptr().cast::<ColType>(), n) };
     Ok(LpView {
         name,
-        sense: if lp.sense == einheit_plugin_abi::EH_MAXIMIZE {
+        sense: if lp.sense == crate::abi::EH_MAXIMIZE {
             Sense::Maximize
         } else {
             Sense::Minimize
@@ -394,7 +394,7 @@ impl SolveCtx<'_> {
     }
 
     /// The run's native options when `token` is the token of the binary that made this context;
-    /// see [`EhNative`](einheit_plugin_abi::EhNative). For Einheit's own parts.
+    /// see [`EhNative`](crate::abi::EhNative). For Einheit's own parts.
     #[doc(hidden)]
     #[must_use]
     pub fn native(&self, token: *const c_void) -> Option<*const c_void> {
@@ -485,7 +485,7 @@ impl SolutionOut<'_> {
         }
     }
 
-    /// The token of the binary that made this sink; see [`EhNative`](einheit_plugin_abi::EhNative). For Einheit's own parts.
+    /// The token of the binary that made this sink; see [`EhNative`](crate::abi::EhNative). For Einheit's own parts.
     #[doc(hidden)]
     #[must_use]
     pub fn token(&self) -> *const c_void {
@@ -514,7 +514,7 @@ impl SolutionOut<'_> {
 /// Create an item's state from its factory. `make` returns the boxed trait object.
 ///
 /// # Safety
-/// `state` and `error` come from Einheit and follow [`einheit_plugin_abi::EhCreate`]'s contract.
+/// `state` and `error` come from Einheit and follow [`crate::abi::EhCreate`]'s contract.
 unsafe fn create_with<T: ?Sized>(
     make: impl FnOnce() -> Result<Box<T>, Error>,
     state: *mut *mut c_void,
@@ -1127,7 +1127,7 @@ pub mod ffi {
     ///
     /// # Safety
     /// `state` and `error` come from Einheit and follow
-    /// [`EhCreate`](einheit_plugin_abi::EhCreate)'s contract.
+    /// [`EhCreate`](crate::abi::EhCreate)'s contract.
     #[doc(hidden)]
     pub unsafe fn create<T: ?Sized>(
         make: impl FnOnce() -> Result<Box<T>, Error>,
@@ -1224,9 +1224,7 @@ fn leak_slice<T>(v: Vec<T>) -> &'static [T] {
 
 /// `settings` as the ABI's specs, leaked to live for the process.
 fn specs_of(settings: &[Setting]) -> &'static [EhSettingSpec] {
-    use einheit_plugin_abi::{
-        EH_VALUE_BOOL, EH_VALUE_CHOICE, EH_VALUE_FLOAT, EH_VALUE_INT, EH_VALUE_STR,
-    };
+    use crate::abi::{EH_VALUE_BOOL, EH_VALUE_CHOICE, EH_VALUE_FLOAT, EH_VALUE_INT, EH_VALUE_STR};
     let specs: Vec<EhSettingSpec> = settings
         .iter()
         .map(|s| {
@@ -1406,16 +1404,13 @@ pub extern "C" fn einheit_plugin_entry() -> *const EhPlugin {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use einheit_plugin_abi::{EhConfigEntry, EhNative};
+    use crate::abi::{EhConfigEntry, EhNative};
 
     #[test]
     fn column_type_codes_match_the_abi() {
-        assert_eq!(
-            ColType::Continuous as u8,
-            einheit_plugin_abi::EH_COL_CONTINUOUS
-        );
-        assert_eq!(ColType::Integer as u8, einheit_plugin_abi::EH_COL_INTEGER);
-        assert_eq!(ColType::Binary as u8, einheit_plugin_abi::EH_COL_BINARY);
+        assert_eq!(ColType::Continuous as u8, crate::abi::EH_COL_CONTINUOUS);
+        assert_eq!(ColType::Integer as u8, crate::abi::EH_COL_INTEGER);
+        assert_eq!(ColType::Binary as u8, crate::abi::EH_COL_BINARY);
     }
 
     #[test]
@@ -1532,7 +1527,7 @@ mod tests {
         let entries = [EhConfigEntry {
             key,
             value: EhValue {
-                kind: einheit_plugin_abi::EH_VALUE_INT,
+                kind: crate::abi::EH_VALUE_INT,
                 boolean: 0,
                 int: 3,
                 float: 0.0,
@@ -1550,8 +1545,8 @@ mod tests {
         };
         let progress = EhProgress {
             size: size_of::<EhProgress>(),
-            phase: einheit_plugin_abi::EH_PHASE_DUAL_2,
-            event: einheit_plugin_abi::EH_EVENT_REFACTORIZATION,
+            phase: crate::abi::EH_PHASE_DUAL_2,
+            event: crate::abi::EH_EVENT_REFACTORIZATION,
             iterations: 4,
             objective: 1.0,
             primal_infeasibility: 0.0,
@@ -1613,7 +1608,7 @@ mod tests {
         let lp = EhLp {
             size: size_of::<EhLp>(),
             name: EhStr::new("tiny"),
-            sense: einheit_plugin_abi::EH_MINIMIZE,
+            sense: crate::abi::EH_MINIMIZE,
             n_rows: 1,
             n_cols: 2,
             nnz: 2,
@@ -1681,10 +1676,7 @@ mod tests {
         assert_eq!(status, EH_OK, "{:?}", message.0);
         assert_eq!(sink_state.x, [0.0, 1.0]);
         assert!((sink_state.objective - 3.0).abs() < 1e-12);
-        assert_eq!(
-            sink_state.status,
-            Some((einheit_plugin_abi::EH_STATUS_OPTIMAL, 0))
-        );
+        assert_eq!(sink_state.status, Some((crate::abi::EH_STATUS_OPTIMAL, 0)));
         assert_eq!(sink_state.reports, 7);
         // SAFETY: freed once.
         unsafe { t.destroy.unwrap()(state) };

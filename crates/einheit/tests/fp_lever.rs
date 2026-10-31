@@ -1,0 +1,160 @@
+//! Lever gate for the root feasibility pump — the two arms of the correctness gate for a
+//! non-bit-identical lever (The lever-gate protocol — the correctness gate every non-bit-identical lever needs: a same-optimum oracle plus a non-vacuity arm proving the lever actually fired.): a **same-optimum oracle** (a heuristic incumbent may
+//! change the search path, never the answer) and a **non-vacuity arm** (a public observable —
+//! `heur_incumbents` / `fp_pumps` — proves the pump actually fired and installed).
+
+#![cfg(feature = "mip")]
+
+use einheit::lp::{Lp, Sense, VarType};
+use einheit::mip;
+use einheit::model::LpBuilder;
+
+/// max 3x + 2y  s.t.  3x + 4y ≤ 6,  x, y binary — fractional root (x=1, y=3/4), optimum 3 at
+/// (1, 0). The pump's trajectory on it: round → (1,1) infeasible → distance-LP reproduces the
+/// root vertex → cycle-break flips the fractional coord → (1,0) verifies. A whole-pipeline
+/// exercise (rounding, pump LP, cycle detection, perturbation, original-model verify) on 2 vars.
+fn knapsack() -> Lp {
+    let mut b = LpBuilder::new();
+    b.sense(Sense::Maximize);
+    let x = b.add_var("x", 3.0, 0.0, 1.0);
+    let y = b.add_var("y", 2.0, 0.0, 1.0);
+    b.add_constraint("cap", &[(x, 3.0), (y, 4.0)], f64::NEG_INFINITY, 6.0);
+    let mut lp = b.build().unwrap();
+    lp.col_type = vec![VarType::Binary; 2];
+    lp
+}
+
+/// min −x − 2y  s.t.  x + y ≤ 3.5,  x, y ∈ [0, 3] integer — the general-integer case, optimum −6.
+fn general_integer() -> Lp {
+    let mut b = LpBuilder::new();
+    let x = b.add_var("x", -1.0, 0.0, 3.0);
+    let y = b.add_var("y", -2.0, 0.0, 3.0);
+    b.add_constraint("cap", &[(x, 1.0), (y, 1.0)], f64::NEG_INFINITY, 3.5);
+    let mut lp = b.build().unwrap();
+    lp.col_type = vec![VarType::Integer; 2];
+    lp
+}
+
+fn on() -> mip::Options {
+    mip::Options {
+        heur_fp: true,
+        // Fix-and-propagate off: it runs first at the root and would install the knapsack's
+        // incumbent before the pump, and these tests count what the pump does.
+        fix_propagate: false,
+        // Root cuts off: the loop closes the knapsack's root, and the pump needs a fractional one.
+        root_cuts: false,
+        // The heuristics queue off: on it the pump runs beside the racers, and the tree closes
+        // the knapsack before a racer takes the root's point; these tests count the pump's work.
+        heur_queue: false,
+        ..mip::Options::default()
+    }
+}
+
+#[test]
+fn same_optimum_oracle_pump_never_changes_the_answer() {
+    // Arm 1: ON and OFF must land on the SAME proven optimum — a heuristic incumbent may only
+    // reshape the path (pruning earlier), never the reported answer.
+    for lp in [knapsack(), general_integer()] {
+        // Root cuts off in both arms, as `on` has them.
+        let off = mip::solve(
+            &lp,
+            &mip::Options {
+                root_cuts: false,
+                ..mip::Options::default()
+            }
+            .with_brancher(mip::BranchingRule::most_fractional()),
+        );
+        let on = mip::solve(
+            &lp,
+            &on().with_brancher(mip::BranchingRule::most_fractional()),
+        );
+        assert_eq!(off.status, mip::Status::Optimal);
+        assert_eq!(on.status, mip::Status::Optimal);
+        assert!(
+            (on.objective - off.objective).abs() < 1e-9,
+            "pump changed the answer: ON {} vs OFF {}",
+            on.objective,
+            off.objective
+        );
+        assert!((on.dual_bound - off.dual_bound).abs() < 1e-9);
+        // The pump can only ADD pruning power: never more nodes than the blind run.
+        assert!(
+            on.nodes <= off.nodes,
+            "pump run took MORE nodes ({} vs {})",
+            on.nodes,
+            off.nodes
+        );
+    }
+}
+
+#[test]
+fn non_vacuity_pump_fires_and_installs_on_the_knapsack() {
+    // Arm 2: the public observables prove the lever actually ran. On the knapsack the root is
+    // fractional with no incumbent, so the pump MUST fire; its trajectory (see `knapsack` docs)
+    // reaches the true optimum (1, 0), so it must also install.
+    let sol = mip::solve(
+        &knapsack(),
+        &on().with_brancher(mip::BranchingRule::most_fractional()),
+    );
+    assert_eq!(sol.status, mip::Status::Optimal);
+    assert!(sol.fp_pumps >= 1, "pump never re-solved a distance LP");
+    assert_eq!(
+        sol.heur_incumbents, 1,
+        "pump found no incumbent on an instance it provably cracks"
+    );
+    // The pump incumbent is a real feasible point, never better than the true optimum.
+    assert!((sol.objective - 3.0).abs() < 1e-9);
+}
+
+#[test]
+fn off_is_inert() {
+    // Off (heur_fp = false): the observables are hard zero — the lever costs nothing off.
+    // Fix-and-propagate off: it installs an incumbent `heur_incumbents` counts.
+    let sol = mip::solve(
+        &knapsack(),
+        &mip::Options {
+            heur_fp: false,
+            fix_propagate: false,
+            ..mip::Options::default()
+        }
+        .with_brancher(mip::BranchingRule::most_fractional()),
+    );
+    assert_eq!(sol.heur_incumbents, 0);
+    assert_eq!(sol.fp_pumps, 0);
+}
+
+#[test]
+fn pump_respects_an_expired_time_budget() {
+    // A pump under an already-expired budget must return without claiming anything; the solve
+    // exits as the honest TimeLimit it is.
+    let opts = mip::Options {
+        heur_fp: true,
+        time_limit: Some(1e-9),
+        ..mip::Options::default()
+    };
+    let sol = mip::solve(
+        &knapsack(),
+        &opts
+            .clone()
+            .with_brancher(mip::BranchingRule::most_fractional()),
+    );
+    assert_eq!(sol.status, mip::Status::TimeLimit);
+}
+
+#[test]
+fn integer_infeasible_model_yields_no_pump_incumbent() {
+    // 0.4 ≤ x ≤ 0.6, x binary: no integer point exists. The pump must burn its budget and find
+    // nothing (a heuristic can never manufacture feasibility), and the proof still closes.
+    let mut b = LpBuilder::new();
+    let x = b.add_var("x", 1.0, 0.0, 1.0);
+    b.add_constraint("band", &[(x, 1.0)], 0.4, 0.6);
+    let mut lp = b.build().unwrap();
+    lp.col_type = vec![VarType::Binary];
+
+    let sol = mip::solve(
+        &lp,
+        &on().with_brancher(mip::BranchingRule::most_fractional()),
+    );
+    assert_eq!(sol.status, mip::Status::Infeasible);
+    assert_eq!(sol.heur_incumbents, 0);
+}

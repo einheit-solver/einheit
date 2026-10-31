@@ -21,9 +21,11 @@ import { collectSymbols } from "./symbols.ts";
 const json = (name: string) =>
 	fileURLToPath(new URL(`../../../target/rustdoc-json/${name}.json`, import.meta.url));
 
+// `model` first, as in `astro.config.mjs`: `lp` re-exports its `Lp`, and the first module to
+// publish a type in the shared id space is the one that renders it.
 const MOUNTS = [
-	{ name: "lp", json: json("einheit_lp") },
-	{ name: "model", json: json("einheit_model") },
+	{ name: "model", json: json("einheit"), module: "model" },
+	{ name: "lp", json: json("einheit"), module: "lp" },
 ];
 
 /** The base the site mounts the reference at — see `astro.config.mjs`. */
@@ -31,7 +33,7 @@ const BASE = "api/rust";
 
 /** Items that must be on a page, with the module that must hold them. */
 const EXPECTED: [string, string][] = [
-	// einheit-model declares it in a private module and publishes it at its root.
+	// The model module declares it in a private module and publishes it at its root.
 	["Lp", `${BASE}/model`],
 	["solve", `${BASE}/lp/simplex`],
 	["Options", `${BASE}/lp/simplex`],

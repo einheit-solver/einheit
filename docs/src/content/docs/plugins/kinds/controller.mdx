@@ -7,8 +7,8 @@ sidebar:
 
 import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
 import rust from '../../../../../../crates/einheit-example-plugin/src/controller.rs?raw';
-import c from '../../../../../../crates/einheit-plugin-abi/examples/c-counter/counter.c?raw';
-import cpp from '../../../../../../crates/einheit-plugin-abi/examples/cpp-counter/counter.cpp?raw';
+import c from '../../../../../../crates/einheit-plugin-sdk/examples/c-counter/counter.c?raw';
+import cpp from '../../../../../../crates/einheit-plugin-sdk/examples/cpp-counter/counter.cpp?raw';
 import rustOut from '../_output/controller.rust.txt?raw';
 import cOut from '../_output/controller.c.txt?raw';
 import cppOut from '../_output/controller.cpp.txt?raw';
@@ -78,14 +78,14 @@ optimum.
 ${rustOut}`} />
 </TabItem>
 <TabItem label="C">
-<Code code={c} lang="c" title="crates/einheit-plugin-abi/examples/c-counter/counter.c" />
+<Code code={c} lang="c" title="crates/einheit-plugin-sdk/examples/c-counter/counter.c" />
 <Code lang="console" code={`$ einheit lp two-rows.mps \\
     --set plugins.path=build/examples/c-counter/c-counter.so \\
     --set controllers.use=c-counter.stop --set controllers.c-counter.stop.after=1
 ${cOut}`} />
 </TabItem>
 <TabItem label="C++">
-<Code code={cpp} lang="cpp" title="crates/einheit-plugin-abi/examples/cpp-counter/counter.cpp" />
+<Code code={cpp} lang="cpp" title="crates/einheit-plugin-sdk/examples/cpp-counter/counter.cpp" />
 <Code lang="console" code={`$ einheit lp two-rows.mps \\
     --set plugins.path=build/examples/cpp-counter/cpp-counter.so \\
     --set controllers.use=cpp-counter.stop --set controllers.cpp-counter.stop.after=1

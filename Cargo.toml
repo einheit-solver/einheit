@@ -5,7 +5,7 @@ members = ["crates/*"]
 [workspace.package]
 # The ONE shared version for every workspace crate. Release-please owns this line — its
 # `extra-files` TOML updater targets `$.workspace.package.version` — and each crate inherits it
-# with `version.workspace = true`, so a release bumps all five (and Cargo.lock) in one edit.
+# with `version.workspace = true`, so a release bumps every crate (and Cargo.lock) in one edit.
 # Before this key did not exist, so the updater matched nothing and silently left every
 # crate pinned at 0.0.0 through a shipped v0.1.0 release.
 version = "0.6.0-rc.12"
@@ -30,17 +30,6 @@ license = "MIT"
 # Library users take `einheit` without its CLI (the `cli` feature pulls in clap); the umbrella
 # crate itself builds the binary with its default features.
 einheit = { path = "crates/einheit", version = "0.6.0-rc.12", default-features = false }
-einheit-lp = { path = "crates/einheit-lp", version = "0.6.0-rc.12" }
-einheit-model = { path = "crates/einheit-model", version = "0.6.0-rc.12" }
-einheit-mip = { path = "crates/einheit-mip", version = "0.6.0-rc.12" }
-einheit-mip-abi = { path = "crates/einheit-mip-abi", version = "0.6.0-rc.12" }
-einheit-form = { path = "crates/einheit-form", version = "0.6.0-rc.12" }
-einheit-form-abi = { path = "crates/einheit-form-abi", version = "0.6.0-rc.12" }
-einheit-form-sdk = { path = "crates/einheit-form-sdk", version = "0.6.0-rc.12" }
-einheit-mip-sdk = { path = "crates/einheit-mip-sdk", version = "0.6.0-rc.12" }
-einheit-plugin = { path = "crates/einheit-plugin", version = "0.6.0-rc.12" }
-einheit-plugin-abi = { path = "crates/einheit-plugin-abi", version = "0.6.0-rc.12" }
-einheit-plugin-discover = { path = "crates/einheit-plugin-discover", version = "0.6.0-rc.12" }
 einheit-plugin-sdk = { path = "crates/einheit-plugin-sdk", version = "0.6.0-rc.12" }
 
 # Lints applied to every workspace crate via `[lints] workspace = true`.

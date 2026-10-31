@@ -30,7 +30,7 @@ use std::process::Command;
 
 /// The test-instance-cache resolver `einheit-lp`'s integration tests share, pulled in by path so
 /// this crate does not carry a copy with its own idea of where the cache is or what absence means.
-#[path = "../../einheit-lp/tests/common/mod.rs"]
+#[path = "common/mod.rs"]
 mod common;
 
 /// Committed fixtures the plumbing arms run over in PR CI. Deliberately spans the size and
@@ -55,8 +55,6 @@ const POOL_NIGHTLY: &[&str] = &["node-lp-root-qap10.mps"];
 
 fn fixture_path(name: &str) -> PathBuf {
     let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    p.pop();
-    p.push("einheit-lp");
     p.push("tests");
     p.push("fixtures");
     p.push(name);
@@ -285,10 +283,10 @@ fn the_pool_exercises_both_compounds() {
 
 /// Where an acceptance cell's model comes from.
 enum Cell {
-    /// A committed fixture under `einheit-lp/tests/fixtures/` — present in every checkout.
+    /// A committed fixture under `tests/fixtures/` — present in every checkout.
     Fixture(&'static str),
     /// `<sub>/<name>` under the test-owned instance cache, written by
-    /// `cargo run -p einheit-lp --example fetch_test_instances`.
+    /// `cargo run -p einheit --example fetch_test_instances`.
     Cache(&'static str, &'static str),
 }
 

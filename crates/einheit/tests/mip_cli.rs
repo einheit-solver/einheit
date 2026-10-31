@@ -310,14 +310,14 @@ fn cached(rel: &str) -> Option<PathBuf> {
     if let Some(root) = std::env::var_os("EINHEIT_TEST_CACHE") {
         candidates.push(PathBuf::from(root).join(rel));
     }
-    candidates.push(manifest.join("../einheit-lp/tests/cache").join(rel));
+    candidates.push(manifest.join("tests/cache").join(rel));
     if let Ok(out) = Command::new("git")
         .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
         .current_dir(&manifest)
         .output()
         && let Some(main) = PathBuf::from(text(&out.stdout).trim()).parent()
     {
-        candidates.push(main.join("crates/einheit-lp/tests/cache").join(rel));
+        candidates.push(main.join("crates/einheit/tests/cache").join(rel));
     }
     candidates.into_iter().find(|p| p.is_file())
 }
@@ -333,7 +333,7 @@ fn cached(rel: &str) -> Option<PathBuf> {
 fn einheit_and_einheit_mip_run_the_same_search() {
     let Some(path) = cached("node-lp-work/gr4x6.mps") else {
         let note = "node-lp-work/gr4x6.mps not found in the test instance cache — run `cargo run \
-                    -p einheit-lp --example fetch_test_instances` (or set EINHEIT_TEST_CACHE)";
+                    -p einheit --example fetch_test_instances` (or set EINHEIT_TEST_CACHE)";
         assert!(
             std::env::var_os("EINHEIT_GATE_REQUIRE_INSTANCES").is_none(),
             "{note}; EINHEIT_GATE_REQUIRE_INSTANCES is set, so this is a failure, not a skip"
@@ -345,7 +345,7 @@ fn einheit_and_einheit_mip_run_the_same_search() {
         .with_file_name(format!("einheit-mip{}", std::env::consts::EXE_SUFFIX));
     assert!(
         dev.is_file(),
-        "{} is not built: build the workspace (`cargo build -p einheit-mip`) first",
+        "{} is not built: build the workspace (`cargo build -p einheit`) first",
         dev.display()
     );
     // One racer: with several, the node count varies run to run.

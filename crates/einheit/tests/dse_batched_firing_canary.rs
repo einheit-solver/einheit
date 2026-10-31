@@ -3,7 +3,7 @@
 //! The unit-level correctness gate ([`dse_recompute_batched_gate`](../dse_recompute_batched_gate.rs))
 //! proves the blocked B⁻ᵀ kernel *computes the right norms* and *fires at the unit level*
 //! (`btran_row_norms` returns `true` when armed). But it arms the lever by toggling the
-//! [`SparseLu`](einheit_lp::basis::SparseLu) cell directly in-process — so it **cannot** prove the
+//! [`SparseLu`](einheit::lp::basis::SparseLu) cell directly in-process — so it **cannot** prove the
 //! three things the flip actually depends on:
 //!
 //!   1. that the setting (`lp.simplex.method.dual.pricing.steepest.recompute_batched`, both values) is **plumbed
@@ -33,14 +33,12 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-/// Filesystem path to a fixture under `einheit-lp/tests/fixtures/` — the subprocess needs the path,
+/// Filesystem path to a fixture under `tests/fixtures/` — the subprocess needs the path,
 /// whereas the shared `common::fixture` helper returns the file *contents*. The canary lives beside
 /// the `einheit` binary (— the CLI moved here when the two binaries were unified) while the
 /// fixtures stay with the LP crate that owns them.
 fn fixture_path(name: &str) -> PathBuf {
     let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    p.pop();
-    p.push("einheit-lp");
     p.push("tests");
     p.push("fixtures");
     p.push(name);

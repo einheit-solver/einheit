@@ -21,8 +21,7 @@ use einheit::form::{Data, Entry, Model, StructureOptions, solve_structure};
 fn library() -> &'static PathBuf {
     static LIBRARY: OnceLock<PathBuf> = OnceLock::new();
     LIBRARY.get_or_init(|| {
-        let dir =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../einheit-form/tests/fixture-plugin");
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/form/fixture-plugin");
         let target =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/form-plugin-fixture");
         let status = Command::new(env!("CARGO"))
@@ -44,7 +43,7 @@ fn library() -> &'static PathBuf {
 
 fn fixture(name: &str) -> (Model, Input) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../einheit-form/tests/fixtures")
+        .join("tests/form/fixtures")
         .join(name);
     let model = Model::decode(&std::fs::read(dir.join("model.efm")).expect("model"))
         .expect("a valid model");

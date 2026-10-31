@@ -1,0 +1,49 @@
+# The C header of einheit_form's plugin kinds. `tests/header_form.rs` regenerates it from `src/form/abi.rs` and
+# fails when `include/einheit_form_plugin.h` differs; run
+# `EINHEIT_BLESS=1 cargo test -p einheit-plugin-sdk --test header_form` to rewrite it.
+language = "C"
+header = "/* The item kinds of einheit_form's algorithms on Einheit's plugin ABI. Generated from crates/einheit-plugin-sdk/src/form/abi.rs by cbindgen; do not edit. */"
+include_guard = "EINHEIT_FORM_PLUGIN_H"
+cpp_compat = true
+usize_is_size_t = true
+documentation = true
+documentation_style = "c99"
+style = "both"
+sort_by = "None"
+sys_includes = ["stdarg.h", "stdbool.h", "stddef.h", "stdint.h", "stdlib.h"]
+no_includes = true
+includes = ["einheit_plugin.h"]
+# The kinds are strings; cbindgen does not export string constants, so they are written here and
+# `tests/header.rs` checks them against the crate's.
+after_includes = """
+
+// The item kind of an oracle, whose table is an `EhFormOracleTable`.
+#define EH_KIND_FORM_ORACLE "form-oracle"
+
+// The item kind of a separator, whose table is an `EhFormSeparatorTable`.
+#define EH_KIND_FORM_SEPARATOR "form-separator"
+
+// The item kind of a pricer, whose table is an `EhFormPricerTable`.
+#define EH_KIND_FORM_PRICER "form-pricer"
+"""
+
+[export]
+prefix = ""
+# Every type, listed: the crate exports no function, so cbindgen would otherwise emit only what a
+# function reaches, which is nothing. `tests/header.rs` fails when a public type is missing here.
+include = [
+  "EhFormCalls",
+  "EhExact",
+  "EhBytesSink",
+  "EhFormOracleTable",
+  "EhFormSeparatorTable",
+  "EhFormPricerTable",
+]
+# The core ABI's types come from einheit_plugin.h.
+exclude = ["EhStr", "EhError", "EhNative", "EhLp", "EhStatus", "EhConfig"]
+
+[const]
+allow_static_const = false
+
+[fn]
+args = "Vertical"

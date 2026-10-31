@@ -63,7 +63,7 @@ fetches the right version on the first build.
 git clone https://github.com/einheit-solver/einheit
 cd einheit
 cargo build --release -p einheit
-./target/release/einheit lp crates/einheit-lp/tests/fixtures/afiro.mps
+./target/release/einheit lp crates/einheit/tests/fixtures/afiro.mps
 ```
 
 The optimised binary is `target/release/einheit`. To depend on a checkout from another project, use a

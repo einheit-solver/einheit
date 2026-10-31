@@ -13,8 +13,6 @@ use std::process::Command;
 
 fn fixture_path(name: &str) -> PathBuf {
     let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    p.pop();
-    p.push("einheit-lp");
     p.push("tests");
     p.push("fixtures");
     p.push(name);
@@ -51,7 +49,7 @@ fn the_explicit_off_arm_records_nothing() {
 
 #[test]
 fn arming_the_route_on_the_placeholder_tree_is_refused() {
-    if einheit_lp::adaptive::instance::DUALIZE_FITTED {
+    if einheit::lp::adaptive::instance::DUALIZE_FITTED {
         return; // the fitted-tree assertions replace this one
     }
     let (_, err, ok) = run_lp("afiro.mps", &["--set", "lp.simplex.adaptive.dualize=true"]);
@@ -123,7 +121,7 @@ const TALL: &str = "dualize-tall-probe.mps";
 
 #[test]
 fn a_tall_probe_routes_dual_and_reaches_the_direct_optimum() {
-    if !einheit_lp::adaptive::instance::DUALIZE_FITTED {
+    if !einheit::lp::adaptive::instance::DUALIZE_FITTED {
         return;
     }
     let (direct, err, ok) = run_lp(TALL, &[]);
@@ -150,7 +148,7 @@ fn a_tall_probe_routes_dual_and_reaches_the_direct_optimum() {
 
 #[test]
 fn a_square_probe_routes_primal_and_solves_as_given() {
-    if !einheit_lp::adaptive::instance::DUALIZE_FITTED {
+    if !einheit::lp::adaptive::instance::DUALIZE_FITTED {
         return;
     }
     let (out, err, ok) = run_lp("afiro.mps", &["--set", "lp.simplex.adaptive.dualize=true"]);

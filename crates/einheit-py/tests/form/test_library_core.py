@@ -1,7 +1,7 @@
 """The structure library lives in the core: each class is a view of the core's template, with
 typed handles, the core's sampler, and the subclassing a Python structure has.
 
-The templates themselves are pinned in the core (``crates/einheit-form/tests/library.rs``,
+The templates themselves are pinned in the core (``crates/einheit/tests/library.rs``,
 against the files the Python library traced before it moved).
 """
 

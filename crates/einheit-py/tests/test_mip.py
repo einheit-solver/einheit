@@ -23,7 +23,7 @@ import einheit._plugins
 from plugin_home import install
 
 CRATES = Path(__file__).resolve().parents[2]
-TSP_PLUGIN = CRATES / "einheit-mip" / "tests" / "tsp-plugin"
+TSP_PLUGIN = CRATES / "einheit" / "tests" / "tsp-plugin"
 TARGET = CRATES.parent / "target" / "tsp-plugin"
 
 # min -3x - 2y  s.t.  3x + 4y <= 6,  x, y in {0, 1}.

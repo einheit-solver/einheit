@@ -159,11 +159,11 @@ aggregated.
 ### Composition and routing
 
 ```text
-stats.composition=(einheit_lp::basis::sparse_lu::SparseLu, einheit_lp::pricing::Devex,
-                   einheit_lp::ratio_test::Standard, einheit_lp::orchestrator::Serial,
-                   einheit_lp::dual_pricing::DualSteepestEdge,
-                   einheit_lp::dual_ratio_test::DualBfrtScreenedRatio,
-                   einheit_lp::dual_phase1::BoundFlipPhase1)
+stats.composition=(einheit::lp::basis::sparse_lu::SparseLu, einheit::lp::pricing::Devex,
+                   einheit::lp::ratio_test::Standard, einheit::lp::orchestrator::Serial,
+                   einheit::lp::dual_pricing::DualSteepestEdge,
+                   einheit::lp::dual_ratio_test::DualBfrtScreenedRatio,
+                   einheit::lp::dual_phase1::BoundFlipPhase1)
 stats.node_shape_route=off        # off | carry | crash
 stats.net_2entry_share=0.6562     # the detector's two raw-model signals
 stats.net_max_row_degree=9

@@ -110,11 +110,11 @@ basis, applies the new bounds, and skips phase 1: the parent basis is already du
 `--stats` prints the seven strategy positions that produced the answer as its first key:
 
 ```text
-stats.composition=(einheit_lp::basis::sparse_lu::SparseLu, einheit_lp::pricing::Devex,
-                   einheit_lp::ratio_test::Standard, einheit_lp::orchestrator::Serial,
-                   einheit_lp::dual_pricing::DualSteepestEdge,
-                   einheit_lp::dual_ratio_test::DualBfrtScreenedRatio,
-                   einheit_lp::dual_phase1::BoundFlipPhase1)
+stats.composition=(einheit::lp::basis::sparse_lu::SparseLu, einheit::lp::pricing::Devex,
+                   einheit::lp::ratio_test::Standard, einheit::lp::orchestrator::Serial,
+                   einheit::lp::dual_pricing::DualSteepestEdge,
+                   einheit::lp::dual_ratio_test::DualBfrtScreenedRatio,
+                   einheit::lp::dual_phase1::BoundFlipPhase1)
 ```
 
 Positions five to seven are this driver's choices: dual pricer, dual ratio test, dual phase 1.

@@ -24,8 +24,7 @@ that computes the value, and the code that prints it all sit behind the same `#[
 
 ## Enabling one
 
-Features are declared on the engine crate and re-exported by `einheit`, so a dependency turns them
-on through the umbrella:
+Features are declared on the `einheit` crate:
 
 ```sh
 cargo add einheit --features stats
@@ -140,8 +139,8 @@ compiles out of a default build.
 
 Runs a pooled-allocation counterfactual beside each real allocation in the factorization, to size
 what pooling would save. It expands to nothing unless **both** `hoist-probe` and `iter-profile` are
-built, because `iter-profile` owns the accumulators it reports through — enabling `hoist-probe` on
-the `einheit` crate turns `iter-profile` on for you.
+built, because `iter-profile` owns the accumulators it reports through. Enabling `hoist-probe`
+turns `iter-profile` on for you.
 
 ### `solve-fma-count`
 
@@ -161,7 +160,7 @@ aggregates dumped in `Drop`.
 
 | Feature | Crate | What it is |
 | --- | --- | --- |
-| `good_lp` | `einheit-good-lp` | Activates the [good_lp](https://crates.io/crates/good_lp) integration — see [good_lp backend](/library/good-lp/). **On by default** on `einheit-good-lp`, since the crate exists for that integration; `--no-default-features` drops it and good_lp's transitive dependencies with it. |
+| `good_lp` | `einheit` | The [good_lp](https://crates.io/crates/good_lp) backend, `einheit::good_lp`. See [good_lp backend](/library/good-lp/). Off by default, so a build without it does not compile good_lp and its dependencies. |
 | `cli` | `einheit` | The `einheit` binary and its argument parsing (`clap`, `toml`). **On by default.** A library consumer that only wants the solver can drop it with `--no-default-features`, which also drops `mip` unless it is listed again. |
 | `mip` | `einheit` | The MILP solver. See [below](#mip). **On by default.** |
 | `form` | `einheit` | The einheit_form modeling layer. See [below](#form). **On by default.** |
@@ -170,7 +169,7 @@ aggregates dumped in `Drop`.
 <Aside type="caution" title="Why `--all-features` is not used here">
 `einheit-py`'s `extension-module` makes PyO3 leave libpython unresolved — correct for wheels, fatal
 for a bare `cargo build` on macOS arm64. Workspace builds enumerate the one feature that matters
-(`-F einheit-good-lp/good_lp`) instead of using `--all-features`.
+(`-F einheit/good_lp`) instead of using `--all-features`.
 </Aside>
 
 ## Verifying a feature really compiled out
@@ -180,12 +179,12 @@ absent by default *and* present under the feature:
 
 ```sh
 # Build both arms into isolated target dirs so they do not clobber each other.
-CARGO_TARGET_DIR=/tmp/ein-off cargo build --release -p einheit-lp
-CARGO_TARGET_DIR=/tmp/ein-on  cargo build --release -p einheit-lp --features stats
+CARGO_TARGET_DIR=/tmp/ein-off cargo build --release -p einheit
+CARGO_TARGET_DIR=/tmp/ein-on  cargo build --release -p einheit --features stats
 
 # A format string unique to the instrumentation should appear in ONE of them.
-strings /tmp/ein-off/release/libeinheit_lp.rlib | grep -c validation_btran   # expect 0
-strings /tmp/ein-on/release/libeinheit_lp.rlib  | grep -c validation_btran   # expect > 0
+strings /tmp/ein-off/release/libeinheit.rlib | grep -c validation_btran   # expect 0
+strings /tmp/ein-on/release/libeinheit.rlib  | grep -c validation_btran   # expect > 0
 ```
 
 Use `strings`, not `nm`, on an rlib. A one-sided check proves nothing: a grep that finds nothing in
@@ -195,7 +194,7 @@ Use `strings`, not `nm`, on an rlib. A one-sided check proves nothing: a grep th
 
 ### `mip`
 
-Adds the MILP solver, a preview: `einheit::mip` (the `einheit-mip` crate), branch and bound in the
+Adds the MILP solver, a preview: `einheit::mip`, branch and bound in the
 `einheit` command, and `einheit mip`. **On by default.**
 
 Without it, `einheit` is the LP solver alone. The command refuses a model with integer columns and
@@ -212,7 +211,7 @@ cargo install einheit --no-default-features --features cli
 
 ### `form`
 
-Adds the einheit_form modeling layer, a preview: `einheit::form` (the `einheit-form` crate), a
+Adds the einheit_form modeling layer, a preview: `einheit::form`, a
 form problem as an input to `einheit::solve`, and `einheit form`. It turns on `mip`, which solves
 its models. **On by default.** See [Model with einheit.form](/guides/modeling/einheit-form/).
 

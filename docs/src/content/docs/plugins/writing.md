@@ -1,6 +1,6 @@
 ---
 title: Writing a plugin in Rust
-description: Write an einheit plugin in Rust with einheit-plugin-sdk and einheit-mip-sdk — an LP backend, a dual pricer, observers, controllers, the MILP kinds and settings — and build it as a library einheit loads.
+description: Write an einheit plugin in Rust with einheit-plugin-sdk — an LP backend, a dual pricer, observers, controllers, the MILP kinds and settings — and build it as a library einheit loads.
 sidebar:
   order: 3
 ---
@@ -269,12 +269,8 @@ The MIP plugin kinds are part of the MILP preview. Their Rust traits and setting
 any release.
 :::
 
-The crate `einheit-mip-sdk` adds the four kinds of the MILP search to `Plugin`, through the trait
-`MipItems`:
-
-```sh
-cargo add einheit-mip-sdk
-```
+The `mip` module of `einheit-plugin-sdk` adds the four kinds of the MILP search to `Plugin`, through
+the trait `MipItems`:
 
 | Method | Trait the item implements |
 | --- | --- |
@@ -284,7 +280,7 @@ cargo add einheit-mip-sdk
 | `mip_lazy(name, create)` | `LazyCheck`: `check` |
 
 ```rust
-use einheit_mip_sdk::{AtRoot, MipItems};
+use einheit_plugin_sdk::mip::{AtRoot, MipItems};
 use einheit_plugin_sdk::{Plugin, Setting};
 
 fn plugin() -> Plugin {
@@ -385,5 +381,5 @@ way.
 The `einheit-example-plugin` crate in the einheit repository has an item of seven kinds, one module
 each: an LP backend, a dual pricer, an observer, a controller with a setting, a brancher with a
 setting, a primal heuristic and a cut separator. Its tests run the LP items through a registry. The
-`tsp` plugin in `crates/einheit-mip/tests/tsp-plugin` has a lazy-constraint check. See
+`tsp` plugin in `crates/einheit/tests/tsp-plugin` has a lazy-constraint check. See
 [Examples](/plugins/examples/), and each kind's page for the code and a run.

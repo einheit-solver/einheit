@@ -8,7 +8,7 @@ use std::process::Command;
 
 fn dir_named(name: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../einheit-form/tests/fixtures")
+        .join("tests/form/fixtures")
         .join(name)
 }
 

@@ -9,12 +9,12 @@ use einheit::Status;
 use einheit::form::algorithms::Registry;
 use einheit::form::bind::{Input, ParamData, SetData};
 use einheit::form::{self, Binding, Data, Elem, Entry, Model, StructureOptions, solve_structure};
-use einheit_form_sdk::{FormItems, Oracle, OracleRequest, OracleResponse, OracleStatus};
+use einheit_plugin_sdk::form::{FormItems, Oracle, OracleRequest, OracleResponse, OracleStatus};
 use einheit_plugin_sdk::{Error, Plugin};
 
 fn fixture(name: &str) -> (Model, Input) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../einheit-form/tests/fixtures")
+        .join("tests/form/fixtures")
         .join(name);
     let model = Model::decode(&std::fs::read(dir.join("model.efm")).expect("model"))
         .expect("a valid model");

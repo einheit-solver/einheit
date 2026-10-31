@@ -23,7 +23,7 @@ pub use observer::Log;
 pub use pricer::SteepestEdge;
 pub use separator::Cover;
 
-use einheit_mip_sdk::{AtRoot, MipItems};
+use einheit_plugin_sdk::mip::{AtRoot, MipItems};
 use einheit_plugin_sdk::{Plugin, Setting};
 
 /// The plugin: its name and its items. A setting belongs to the item added just before it.

@@ -15,7 +15,7 @@ fn library() -> &'static PathBuf {
     static LIBRARY: OnceLock<PathBuf> = OnceLock::new();
     LIBRARY.get_or_init(|| {
         let crates = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-        let manifest = crates.join("einheit-plugin/tests/fixture-plugin/Cargo.toml");
+        let manifest = crates.join("einheit/tests/fixture-plugin/Cargo.toml");
         let target = crates.join("../target/plugin-fixture");
         let status = Command::new(env!("CARGO"))
             .args(["build", "--quiet", "--offline", "--manifest-path"])
@@ -81,7 +81,7 @@ impl Scene {
             format!(
                 "name = \"fixture\"\nversion = \"0.1.0\"\nabi = \"{}\"\nsource = \"path\"\n\
                  library = \"{}\"\n",
-                einheit_plugin_abi(),
+                plugin_abi_version(),
                 file_name("einheit_fixture_plugin")
             ),
         )
@@ -126,9 +126,9 @@ impl Drop for Scene {
 }
 
 /// The plugin ABI version this einheit reads, as `plugin.toml` records it.
-fn einheit_plugin_abi() -> String {
+fn plugin_abi_version() -> String {
     let header = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../einheit-plugin-abi/src/lib.rs"),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../einheit-plugin-sdk/src/abi.rs"),
     )
     .unwrap();
     let constant = |name: &str| {

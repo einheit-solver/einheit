@@ -7,10 +7,10 @@
 
 use std::process::ExitCode;
 
-use einheit_mip::cli::flags::{Group, Value};
-use einheit_mip::cli::{Entry, Preloaded};
-use einheit_model::Lp;
-use einheit_model::mps::MpsFormat;
+use crate::mip::cli::flags::{Group, Value};
+use crate::mip::cli::{Entry, Preloaded};
+use crate::model::Lp;
+use crate::model::mps::MpsFormat;
 
 use super::color::{self, ColorChoice};
 use super::flags;
@@ -22,7 +22,7 @@ const SUBCOMMANDS: [&str; 4] = ["lp", "mip", "config", "plugin"];
 /// without clap: a subcommand, `--help`/`--version`, or not exactly one positional.
 ///
 /// A flag's value is stepped over when the flag takes one in either parser — `einheit lp`'s
-/// table or the MIP search's [`FLAGS`](einheit_mip::cli::flags::FLAGS) — and a MIP option whose
+/// table or the MIP search's [`FLAGS`](crate::mip::cli::flags::FLAGS) — and a MIP option whose
 /// value is optional (`--root-cuts`) steps over one of its words after it. A wrong guess costs nothing: the MIP parser and the LP path
 /// both find their own instance and use a model read here only when it is the same path.
 pub(super) fn instance(args: &[String]) -> Option<String> {
@@ -37,7 +37,7 @@ pub(super) fn instance(args: &[String]) -> Option<String> {
             if long.is_empty() || long.contains('=') {
                 continue;
             }
-            match einheit_mip::cli::flags::flag(a).map(|f| f.value) {
+            match crate::mip::cli::flags::flag(a).map(|f| f.value) {
                 Some(Value::Optional(words)) => {
                     if it.peek().is_some_and(|v| words.contains(&v.as_str())) {
                         it.next();
@@ -98,7 +98,7 @@ pub(super) fn run(args: &[String], preloaded: Option<(&str, Lp)>, color: ColorCh
         colour: color.on(&std::io::stderr()),
         ..Entry::EINHEIT
     };
-    einheit_mip::cli::run_with(args, preloaded, entry)
+    crate::mip::cli::run_with(args, preloaded, entry)
 }
 
 /// `einheit mip <args>`: the help for no arguments, `-h` or `--help`, else the solve.
@@ -128,10 +128,10 @@ pub(super) fn subcommand(args: &[String], color: ColorChoice) -> ExitCode {
 /// [`Group`], each option with its help sentence and default. It only renders the help; the MIP
 /// search's own parser reads the command line.
 fn help_command() -> clap::Command {
+    use crate::mip::cli::flags::FLAGS;
     use clap::{Arg, ArgAction, Command};
-    use einheit_mip::cli::flags::FLAGS;
 
-    let defaults = einheit_mip::Options::default();
+    let defaults = crate::mip::Options::default();
     let mut cmd = Command::new("mip")
         .bin_name("einheit mip")
         .about("Solve the model by branch and bound (a preview)")
@@ -197,20 +197,20 @@ or false as well.";
 
 /// The `mip.*` settings `einheit config` prints after the LP tree, with the names `registry`
 /// offers for each slot.
-pub(super) fn render(registry: &einheit_plugin::Registry) -> String {
-    einheit_mip::settings::render(registry)
+pub(super) fn render(registry: &crate::plugin::Registry) -> String {
+    crate::mip::settings::render(registry)
 }
 
 /// The `einheit mip` option and `mip.*` setting reference as Markdown, appended to `einheit lp`'s
 /// on the docs site's reference page: one table per [`Group`] of the MIP option table, then the
 /// settings tree's keys and the built-in components' settings.
 pub(super) fn reference_markdown() -> String {
-    use einheit_mip::cli::flags::FLAGS;
-    use einheit_plugin::SettingKind;
+    use crate::mip::cli::flags::FLAGS;
+    use crate::plugin::SettingKind;
     use std::fmt::Write as _;
 
     let cell = |text: &str| text.replace('|', "\\|");
-    let defaults = einheit_mip::Options::default();
+    let defaults = crate::mip::Options::default();
     let mut out = String::from(
         "\n## MIP command-line options\n\n`einheit mip` takes these options, and so does `einheit` \
          on a model with integer columns. They are part of the MILP preview. `einheit mip --help` \
@@ -251,8 +251,8 @@ pub(super) fn reference_markdown() -> String {
         let _ = writeln!(out, "\nSee {}.", see_also(group));
     }
 
-    let registry = einheit_mip::plugin::registry();
-    let keys = einheit_mip::settings::keys(&registry);
+    let registry = crate::mip::plugin::registry();
+    let keys = crate::mip::settings::keys(&registry);
     out.push_str(
         "\n## MIP settings\n\nA MIP solve reads the `mip.*` tree. Each `use` key is a slot that \
          selects components by name; see [MIP settings](/cli/config/#mip-settings). A list \
@@ -381,7 +381,7 @@ mod tests {
             help.contains("Usage: einheit mip [OPTIONS] <INSTANCE>"),
             "{help}"
         );
-        for flag in einheit_mip::cli::flags::FLAGS {
+        for flag in crate::mip::cli::flags::FLAGS {
             assert!(help.contains(flag.name), "{} missing:\n{help}", flag.name);
         }
         let mut at = 0;

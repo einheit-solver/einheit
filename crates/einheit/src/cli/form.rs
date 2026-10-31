@@ -179,7 +179,7 @@ fn run(args: &[String]) -> Result<(), String> {
             summarize(&flattened.flat);
             if let Some(out) = &opts.mps {
                 let lp = flattened.flat.to_lp(&name).map_err(|e| e.to_string())?;
-                std::fs::write(out, einheit_model::mps::write_mps(&lp))
+                std::fs::write(out, crate::model::mps::write_mps(&lp))
                     .map_err(|e| format!("{out}: {e}"))?;
             }
             Ok(())
