@@ -450,7 +450,7 @@ impl Basis for SparseLu {
         // STEP-2 PROVE canary (debug-assertions only). The cost model reroutes near-empty seeds
         // onto the sparse path even mid-chain (where the carry forced dense), so under PROVE we verify
         // every such rerouted call against the dense oracle live in the solve — the same support +
-        // 1e-9 scale-relative contract as `tests/sparse_equivalence.rs`, but fired on the actual hard
+        // 1e-9 scale-relative contract as `tests/it/sparse_equivalence.rs`, but fired on the actual hard
         // tier under a long eta chain (the conditioning canary math's sign-off asked for). The
         // shipped release path is untouched: gated on `debug_assertions` AND `btran_cost_model`.
         #[cfg(debug_assertions)]

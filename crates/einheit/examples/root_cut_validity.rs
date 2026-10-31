@@ -1,7 +1,7 @@
 //! Check the root cut loop's pool against a known feasible point of a real instance.
 //!
 //! A cut that removes an integer-feasible point is a wrong answer waiting to happen, and the
-//! random batteries in `tests/root_cuts.rs` only see the model shapes their generator draws. This
+//! random batteries in `tests/it/root_cuts.rs` only see the model shapes their generator draws. This
 //! runs the loop on a real instance and evaluates every pooled cut at a point known to be
 //! feasible — any solver's solution file (`name value` per line; absent names are 0) — so a real
 //! model's structure is in the check.

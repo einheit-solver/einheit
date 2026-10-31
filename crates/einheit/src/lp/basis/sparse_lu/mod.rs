@@ -3861,7 +3861,7 @@ mod uleg_diagonal_layout_tests {
     //!
     //! **Why this can't be an integration test.** The invariant is about the *intermediate storage
     //! layout* of the private `u_rows` / `diag` fields, not the solve output. The companion
-    //! integration guard (`tests/uleg_diagonal_structure.rs`) cross-checks the **values** the dense
+    //! integration guard (`tests/it/uleg_diagonal_structure.rs`) cross-checks the **values** the dense
     //! U-leg produces against a `DenseInverse` oracle through a non-identity FT chain; this in-crate
     //! module is the **structural** net that observes the layout directly — the producers really do
     //! exclude the diagonal, after a refactorize **and** after every FT update over the bump range.

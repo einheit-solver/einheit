@@ -1842,7 +1842,7 @@ fn write_outputs(lp: &Lp, sol: &Solution, status: &str, out: Outputs<'_>) -> Res
     // field. The objective is pinned to the BIT (to_bits) — a 12-decimal print would miss a
     // last-ulp SIMD reassociation, exactly the perf-brick drift the byte-identity arm must catch —
     // and the vertex / basis are FNV-1a hashed via `einheit::lp::fingerprint`, the *same* hashing
-    // the in-crate gate uses (tied bit-for-bit in `tests/fingerprint_fnv.rs`). Emitted
+    // the in-crate gate uses (tied bit-for-bit in `tests/it/fingerprint_fnv.rs`). Emitted
     // independently of --stats, distinct `fp.` namespace with the `=` separator so it never
     // collides with the `Key: value` report lines or the `stats.*` keys. Meant for `lp.simplex.presolve.mode
     // off`: under presolve the reported `x` is post-solved (original coords) while `basic_vars` is

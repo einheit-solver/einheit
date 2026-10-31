@@ -1,6 +1,6 @@
-# The C header of Einheit's plugin ABI. `tests/header_plugin.rs` regenerates it from `src/abi.rs` and
+# The C header of Einheit's plugin ABI. `tests/headers/plugin.rs` regenerates it from `src/abi.rs` and
 # fails when `include/einheit_plugin.h` differs; run
-# `EINHEIT_BLESS=1 cargo test -p einheit-plugin-sdk --test header_plugin` to rewrite it.
+# `EINHEIT_BLESS=1 cargo test -p einheit-plugin-sdk --test headers` to rewrite it.
 language = "C"
 # The include guard is written here and in `trailer`, not with `include_guard`: cbindgen writes
 # the trailer after its own guard closes, which would leave the trailer unguarded.

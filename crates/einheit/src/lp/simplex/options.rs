@@ -786,7 +786,7 @@ pub struct DebugSeams {
     /// Iteration count after which the **dual** loop switches to Bland's anti-cycling rule.
     /// `None` (the default) keeps the production trigger `ntot·8 + 200` — the byte-identical fast path.
     /// A correctness gate sets it low to force the lowest-index Bland path on a real instance without a
-    /// fragile large-instance floating-point stream (`tests/dual_driver_gate.rs` Gate 2).
+    /// fragile large-instance floating-point stream (`tests/it/dual_driver_gate.rs` Gate 2).
     pub dual_bland_iters: Option<u64>,
     /// **bound-flip post-handoff early-abandon window override** (test seam, same shape as
     /// [`dual_bland_iters`](Self::dual_bland_iters)). `None` (the default) defers to the
@@ -2204,7 +2204,7 @@ mod tests {
     /// (the whole point).
     ///
     /// This is the **value** half of the guardrail. Its partner landed in Phase 5:
-    /// `tests/carry_composition_pin.rs` pins the *component identity* these selectors resolve to, read
+    /// `tests/it/carry_composition_pin.rs` pins the *component identity* these selectors resolve to, read
     /// off the components that executed. Both are needed because either can move alone — `edge_weight`
     /// the selector and the dual pricer it resolves to are different things. See
     /// `The carry-composition pin — The shipped carry is not one setting — it is a composition of seven ADR 0002 (Pluggable strategies) choices: Basis · Pricing · RatioTest · SolveOrchestrator · DualPricer · DualRatioTest · DualPhase1.`.

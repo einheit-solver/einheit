@@ -1,6 +1,6 @@
-# The C header of einheit_form's plugin kinds. `tests/header_form.rs` regenerates it from `src/form/abi.rs` and
+# The C header of einheit_form's plugin kinds. `tests/headers/form.rs` regenerates it from `src/form/abi.rs` and
 # fails when `include/einheit_form_plugin.h` differs; run
-# `EINHEIT_BLESS=1 cargo test -p einheit-plugin-sdk --test header_form` to rewrite it.
+# `EINHEIT_BLESS=1 cargo test -p einheit-plugin-sdk --test headers` to rewrite it.
 language = "C"
 header = "/* The item kinds of einheit_form's algorithms on Einheit's plugin ABI. Generated from crates/einheit-plugin-sdk/src/form/abi.rs by cbindgen; do not edit. */"
 include_guard = "EINHEIT_FORM_PLUGIN_H"

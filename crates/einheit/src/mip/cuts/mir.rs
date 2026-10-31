@@ -20,7 +20,7 @@
 //! **outward** into f64 (the numerically-safe-cuts construction, Cook–Dash–Fukasawa–Goycoolea):
 //! coefficients round to nearest — with *directed* rounding where a variable's box is open on the
 //! unsafe side — and the RHS absorbs the exact worst-case rounding error over the box, rounded
-//! up. The shipped f64 cut is therefore **provably valid**, and `tests/cut_validity.rs` checks
+//! up. The shipped f64 cut is therefore **provably valid**, and `tests/it/cut_validity.rs` checks
 //! exactly that claim in exact arithmetic. Everything else is **rejection-over-cleanup**: a row
 //! that trips a guard produces no cut — we never repair a doubtful coefficient, because a
 //! repaired cut is a cut whose validity argument we no longer have. The one change to a
@@ -178,7 +178,7 @@ impl F0Band {
 
 /// A cut in **original variable space**: `Σ coefs[k]·x[cols[k]] ≤ rhs`. Sparse, columns strictly
 /// increasing. Validity is *provable*, not asymptotic — the derivation is exact and the f64
-/// rounding is outward (see the module docs); `tests/cut_validity.rs` is the arm that checks it.
+/// rounding is outward (see the module docs); `tests/it/cut_validity.rs` is the arm that checks it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Cut {
     pub cols: Vec<usize>,

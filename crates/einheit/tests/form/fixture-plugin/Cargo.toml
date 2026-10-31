@@ -1,4 +1,4 @@
-# A plugin library the algorithm registry's load tests build and load (`tests/load_library.rs`,
+# A plugin library the algorithm registry's load tests build and load (`tests/it/load_library.rs`,
 # and einheit_form's `tests/test_plugins.py`). Its own workspace, so a test can build it with a
 # nested `cargo build` into a separate target directory.
 [package]

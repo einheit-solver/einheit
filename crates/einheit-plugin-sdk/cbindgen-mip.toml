@@ -1,6 +1,6 @@
-# The C header of einheit-mip's plugin kinds. `tests/header_mip.rs` regenerates it from `src/mip/abi.rs` and
+# The C header of einheit-mip's plugin kinds. `tests/headers/mip.rs` regenerates it from `src/mip/abi.rs` and
 # fails when `include/einheit_mip_plugin.h` differs; run
-# `EINHEIT_BLESS=1 cargo test -p einheit-plugin-sdk --test header_mip` to rewrite it.
+# `EINHEIT_BLESS=1 cargo test -p einheit-plugin-sdk --test headers` to rewrite it.
 language = "C"
 header = "/* The item kinds of einheit-mip's search on Einheit's plugin ABI. Generated from crates/einheit-plugin-sdk/src/mip/abi.rs by cbindgen; do not edit. */"
 include_guard = "EINHEIT_MIP_PLUGIN_H"

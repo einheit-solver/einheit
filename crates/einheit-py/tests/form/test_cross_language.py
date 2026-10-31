@@ -1,6 +1,6 @@
 """The committed cross-language fixtures are what this frontend writes today.
 
-The Rust reader's tests (``crates/einheit/tests/fixtures.rs``) check its flattener against
+The Rust reader's tests (``crates/einheit/tests/it/fixtures.rs``) check its flattener against
 files this frontend produced. If the frontend's encoding or flattening changes, those files go
 stale and the Rust tests would be checking against an old frontend — so this test fails until they
 are regenerated::

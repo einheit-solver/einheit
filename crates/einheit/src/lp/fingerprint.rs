@@ -2,7 +2,7 @@
 //! be compared bit-for-bit without inlining thousand-element vectors.
 //!
 //! This is the shared home of the FNV-1a hashing the **refactor behavior-identity gate**
-//! (`tests/refactor_behavior_identity.rs`) pins the final `x` vertex and `basic_vars` with, lifted
+//! (`tests/it/refactor_behavior_identity.rs`) pins the final `x` vertex and `basic_vars` with, lifted
 //! out of that test so the CLI can emit the *same* hashes under `--fingerprint`. That lets a
 //! **cross-binary** correctness gate (the benchmark harness's campaign gate) compare a carry binary
 //! against a lever binary field-for-field — the byte-identity arm a perf brick (semantics
@@ -16,7 +16,7 @@
 
 /// FNV-1a offset basis. Identical to the constant the gate hashes with, so the CLI
 /// `--fingerprint` output and the in-crate golden agree to the bit (asserted in
-/// `tests/fingerprint_fnv.rs`).
+/// `tests/it/fingerprint_fnv.rs`).
 pub const FNV_OFFSET: u64 = 1469598103934665603;
 /// FNV-1a prime. See [`FNV_OFFSET`].
 pub const FNV_PRIME: u64 = 1099511628211;

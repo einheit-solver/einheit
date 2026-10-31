@@ -1,7 +1,7 @@
 //! Check domain propagation against a known feasible point of a real instance.
 //!
 //! A tightening that removes a feasible point is a wrong answer waiting to happen, and the random
-//! batteries in `tests/propagation.rs` only see the shapes their generator draws. This propagates
+//! batteries in `tests/it/propagation.rs` only see the shapes their generator draws. This propagates
 //! a real instance's root box, then many node boxes built around a point known to be feasible —
 //! any solver's solution file (`name value` per line; absent names are 0) — and checks that the
 //! point survives every one: each box is the model's with some integer columns fixed at the

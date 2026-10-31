@@ -133,7 +133,7 @@ toml = { version = "1.1", optional = true, default-features = false, features = 
 # Exact rational arithmetic for the MILP root cut derivation (`mip::cuts::mir`): an f64 is a dyadic
 # rational, so deriving the MIR cut exactly and rounding it OUTWARD (directed coefficients + an RHS
 # safety margin) yields a provably valid f64 cut — the numerically-safe-cuts construction.
-# Root-only, never on the per-node hot path; the same oracle backs tests/cut_validity.rs.
+# Root-only, never on the per-node hot path; the same oracle backs tests/it/cut_validity.rs.
 num-rational = { version = "0.4", optional = true }
 num-traits = { version = "0.2", optional = true }
 # The integer half of the exact arithmetic: a GMI cut's per-nonzero sums are dyadic (every f64 is
@@ -163,7 +163,7 @@ flate2 = { version = "1", default-features = false, features = [
 ] }
 sha2 = "0.10"
 ureq = { version = "2", default-features = false, features = ["tls"] }
-# `tests/installed_plugins.rs` builds a project's plugin list by hand.
+# `tests/it/installed_plugins.rs` builds a project's plugin list by hand.
 semver = "1"
 toml = { version = "1.1", default-features = false, features = [
   "std",
