@@ -40,6 +40,7 @@ use crate::pump::EventPump;
 use crate::redcost::Certificate;
 use crate::reporter::{Reporter, SearchEvent, Silent};
 use crate::restart;
+use crate::strengthen;
 use crate::submip;
 use crate::symmetry::{self, SymmetryReport};
 use crate::tree::{Basis, BranchStep, NodeId, PackedBasis, Tree};
@@ -840,6 +841,8 @@ fn carry_first_race(later: &mut Solution, first: &Solution) {
     later.root_cut_stop = first.root_cut_stop;
     later.probing = first.probing;
     later.symmetry = first.symmetry;
+    later.strengthened.coefficients += first.strengthened.coefficients;
+    later.strengthened.rows += first.strengthened.rows;
 }
 
 /// A search of `orig` with indicators `sides`, whose racers search `searched`: `orig` with the
@@ -975,6 +978,22 @@ fn race_on<Br: Brancher, R: Reporter>(
     } else {
         lp
     };
+    // Coefficient strengthening last: the bounds probing and symmetry handling fixed tighten the
+    // rows' maximum activities it reads.
+    let mut strengthened = strengthen::Strengthened::default();
+    let tightened;
+    let lp = match opts
+        .coefficient_strengthening
+        .then(|| strengthen::strengthen(lp))
+        .flatten()
+    {
+        Some((model, done)) => {
+            strengthened = done;
+            tightened = model;
+            &tightened
+        }
+        None => lp,
+    };
     let (mut sol, restart) = race_shared(
         lp,
         orig,
@@ -996,6 +1015,7 @@ fn race_on<Br: Brancher, R: Reporter>(
         sol.probing = probe;
     }
     sol.symmetry = sym;
+    sol.strengthened = strengthened;
     (sol, restart)
 }
 
@@ -2115,6 +2135,7 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         parity: ParityReport::OFF,
         probing: shared.probe_report().unwrap_or(ProbeReport::OFF),
         symmetry: SymmetryReport::OFF,
+        strengthened: strengthen::Strengthened::default(),
         indicator_rejects: shared.indicator_rejects(),
         indicator_couplings: 0,
         contributors: credits.contributors.into_iter().collect(),

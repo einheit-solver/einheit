@@ -56,6 +56,7 @@ default rule.
 | `presolve_dominated_pairs` | `--presolve-pairs on\|off` | <B k="carry">true</B> | Also run the pairwise dominated-column rule. |
 | `parity` | `--parity on\|off` | <B k="carry">true</B> | Prove infeasibility from the integer equations modulo 2. |
 | `cutoff_probing` | `--cutoff-probing on\|off` | <B k="carry">true</B> | Each time the incumbent improves, probe the binaries with the objective cutoff as a row; probes that leave no better point prove the incumbent optimal. |
+| `coefficient_strengthening` | `--coefficient-strengthening on\|off` | <B k="off">false</B> | Shrink integer columns' coefficients in one-sided rows to the row's excess. |
 | `symmetry` | `--symmetry on\|off` | <B k="off">false</B> | Add symmetry-breaking cuts and fixings. |
 | `symmetry_orbitopes` | `--symmetry-orbitopes on\|off` | <B k="carry">true</B> | With `symmetry`, fix a full orbitope's packing rows in place of Schreier–Sims cuts. |
 

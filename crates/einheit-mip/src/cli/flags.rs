@@ -1447,6 +1447,20 @@ pub static FLAGS: &[Flag] = &[
         },
     },
     Flag {
+        name: "--coefficient-strengthening",
+        value: ON_OFF,
+        group: Group::Presolve,
+        help: "Shrink integer columns' coefficients in one-sided rows to the row's excess before the \
+               search.",
+        default: Some(|o| on_off(o.coefficient_strengthening)),
+        setting: None,
+        fields: &[field!(coefficient_strengthening)],
+        apply: |p, v| {
+            p.opts.coefficient_strengthening = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
         name: "--symmetry-orbitopes",
         value: ON_OFF,
         group: Group::Presolve,
@@ -1548,7 +1562,7 @@ mod tests {
 [--root-cut-freeze binding|dual] [--root-cut-effort LPS] [--root-cut-floor SECS] [--root-cut-time-share F] \
 [--cut-aggregation on|off] [--cut-aggregation-rules nearest|signed] [--clique-cuts on|off] [--zero-half-cuts on|off] [--cmir-f0-max F] [--node-handle on|off] [--propagation on|off] [--reduced-cost-fixing on|off] [--restart on|off] [--restart-share F] [--heur-queue on|off] [--heur-time thread|idle] [--feasibility-jump on|off] [--crossover on|off] [--proximity on|off] [--feasible-rounding on|off] [--feasible-rounding-equalities on|off] [--local-mip on|off] \
 [--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet] [--sb-budget QUOT] [--sb-chain on|off] [--sb-parallel-root on|off] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] \
-[--presolve on|off|default] [--presolve-pairs on|off] [--parity on|off] [--probing on|off|race] [--probing-passes P] [--probing-side-passes S] [--probing-stall K] [--cutoff-probing on|off] [--probing-order most-rows|fewest-rows] [--probing-partitions on|off] [--probing-both-orders on|off] [--root-lp-yields on|off] [--symmetry on|off] [--symmetry-orbitopes on|off] [--output silent|familiar|fancy] \
+[--presolve on|off|default] [--presolve-pairs on|off] [--parity on|off] [--probing on|off|race] [--probing-passes P] [--probing-side-passes S] [--probing-stall K] [--cutoff-probing on|off] [--probing-order most-rows|fewest-rows] [--probing-partitions on|off] [--probing-both-orders on|off] [--root-lp-yields on|off] [--symmetry on|off] [--coefficient-strengthening on|off] [--symmetry-orbitopes on|off] [--output silent|familiar|fancy] \
 [--set KEY=VALUE] [--config FILE.toml] [--plugin PATH]";
 
     #[test]

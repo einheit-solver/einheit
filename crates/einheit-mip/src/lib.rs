@@ -54,6 +54,7 @@ pub mod repair;
 pub mod reporter;
 pub mod restart;
 pub mod settings;
+pub mod strengthen;
 pub mod submip;
 pub mod symmetry;
 pub mod tree;
@@ -545,6 +546,11 @@ pub struct Options {
     /// (columns sorted lexicographically decreasing) in place of Schreier–Sims cuts. Default **on**
     /// under `symmetry`.
     pub symmetry_orbitopes: bool,
+    /// Before the search, after probing and symmetry handling, shrink the coefficients of integer
+    /// columns in every row with one finite side down to the row's excess over its side
+    /// ([`strengthen`], Savelsbergh 1994): the integer points stay, the LP relaxation shrinks,
+    /// and a big-M row loses its slack. Default **off**.
+    pub coefficient_strengthening: bool,
     /// On a model with indicators ([`solve_model`]), couple each indicator side's slack to its
     /// binary: the row `s ≤ M·(1 − z)` (or `s ≤ M·z` for a side active at 0), with `M` the side's
     /// largest violation over the bounds the model's rows imply (its bounds tightened by
@@ -709,6 +715,7 @@ impl Default for Options {
             local_mip: false,
             symmetry: false,
             symmetry_orbitopes: true,
+            coefficient_strengthening: false,
             indicator_coupling: false,
             indicator_big_m_rows: false,
             indicator_cuts: false,
@@ -791,6 +798,7 @@ impl std::fmt::Debug for Options {
             .field("zero_half_cuts", &self.zero_half_cuts)
             .field("symmetry", &self.symmetry)
             .field("symmetry_orbitopes", &self.symmetry_orbitopes)
+            .field("coefficient_strengthening", &self.coefficient_strengthening)
             .field("racers", &self.racers)
             .finish()
     }
@@ -1058,6 +1066,9 @@ pub struct Solution {
     /// What the symmetry handling ([`Options::symmetry`]) found and added;
     /// [`symmetry::SymmetryReport::OFF`] when it did not run.
     pub symmetry: symmetry::SymmetryReport,
+    /// What coefficient strengthening changed before the search ([`Options::coefficient_strengthening`]):
+    /// a restarted search reports its own pass added to the first search's.
+    pub strengthened: strengthen::Strengthened,
     /// Candidate incumbents that held on the searched model but broke an indicator
     /// ([`solve_model`]): proposed by a heuristic, which does not know the indicators, and never
     /// installed. Always zero on a model without indicators.
