@@ -20,6 +20,7 @@ use crate::cuts::root::{Round, Separation};
 use crate::cuts::{self, RootCutParams, RootCutStops};
 use crate::cuts::{Cut, Family};
 use crate::dive;
+use crate::dual_agg;
 use crate::fabric::{Claimed, Donated, Halt, HeurJob, Polled, Postsolve, RacedProbe, Shared, Work};
 use crate::fixprop;
 use crate::fj;
@@ -459,10 +460,24 @@ fn race_model<Br: Brancher, R: Reporter>(
             opts.max_restarts,
         );
     }
-    let presolved = DefaultPresolve::shipped()
-        .mip_mode(opts.int_tol, opts.feas_tol)
-        .dominated_pairs(opts.presolve_dominated_pairs)
-        .presolve(lp);
+    let presolve = |model: &Lp| {
+        DefaultPresolve::shipped()
+            .mip_mode(opts.int_tol, opts.feas_tol)
+            .dominated_pairs(opts.presolve_dominated_pairs)
+            .presolve(model)
+    };
+    let first = presolve(lp);
+    // Dual aggregation on the presolved model: the pairs become equations, and a second presolve
+    // substitutes them out, so its postsolve carries them back ([`dual_agg`]).
+    let pairs = if opts.dual_aggregation && first.status != PresolveStatus::Infeasible {
+        dual_agg::dual_aggregations(&first.model)
+    } else {
+        Vec::new()
+    };
+    let second = (!pairs.is_empty())
+        .then(|| presolve(&dual_agg::with_equations(&first.model, &pairs)))
+        .filter(|p| p.status != PresolveStatus::Infeasible);
+    let presolved = second.as_ref().unwrap_or(&first);
     let sizes = (
         (lp.num_rows(), lp.num_cols()),
         (presolved.model.num_rows(), presolved.model.num_cols()),
@@ -481,7 +496,10 @@ fn race_model<Br: Brancher, R: Reporter>(
         let shared = Shared::new_at(lp, None, opts, dir, 1, memory, start);
         finish(shared, Outcome::at_root(Status::Stopped, f64::NEG_INFINITY))
     } else {
-        let post = |x: &[f64]| presolved.reductions.postsolve(x);
+        let post = |x: &[f64]| match &second {
+            Some(p) => first.reductions.postsolve(&p.reductions.postsolve(x)),
+            None => first.reductions.postsolve(x),
+        };
         let (mut sol, as_given) = race_presolved(
             &presolved.model,
             lp,
@@ -495,6 +513,7 @@ fn race_model<Br: Brancher, R: Reporter>(
         );
         if !as_given {
             sol.presolved = Some(sizes);
+            sol.dual_aggregated = if second.is_some() { pairs.len() } else { 0 };
         }
         return sol;
     };
@@ -2136,6 +2155,7 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         probing: shared.probe_report().unwrap_or(ProbeReport::OFF),
         symmetry: SymmetryReport::OFF,
         strengthened: strengthen::Strengthened::default(),
+        dual_aggregated: 0,
         indicator_rejects: shared.indicator_rejects(),
         indicator_couplings: 0,
         contributors: credits.contributors.into_iter().collect(),

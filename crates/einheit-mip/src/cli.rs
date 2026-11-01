@@ -316,6 +316,9 @@
 //!   starts it with the dual simplex, `inf` never starts it.
 //! - `--root-lp-yields on|off`: stop the lead's root LP once probing that races it has a result
 //!   that restarts the search ([`Options::root_lp_yields`]). Default `on`.
+//! - `--dual-aggregation on|off`: after presolve, set binaries that a dual argument lets follow a
+//!   switch equal to it, and presolve the equations away ([`Options::dual_aggregation`]). Default
+//!   `on`. `stats.dual_aggregated` counts them.
 //! - `--coefficient-strengthening on|off`: before the search, shrink integer columns' coefficients
 //!   in one-sided rows to the row's excess ([`Options::coefficient_strengthening`]). Default `off`.
 //!   `stats.strengthened_coefficients` and `stats.strengthened_rows` report the pass.
@@ -796,6 +799,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
             sol.strengthened.coefficients
         );
         println!("stats.strengthened_rows={}", sol.strengthened.rows);
+        println!("stats.dual_aggregated={}", sol.dual_aggregated);
         // Objective pinned to the BIT, printed DECIMAL — the one base-10 form shared with the LP
         // binary (`fp.obj_bits`); the gate decodes base-10 first and only refines when it agrees.
         println!("fp.obj_bits={}", sol.objective.to_bits());

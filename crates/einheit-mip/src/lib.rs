@@ -31,6 +31,7 @@ pub mod cores;
 pub mod cuts;
 mod dive;
 pub mod driver;
+pub mod dual_agg;
 mod fabric;
 pub mod fixprop;
 pub mod fj;
@@ -551,6 +552,12 @@ pub struct Options {
     /// ([`strengthen`], Savelsbergh 1994): the integer points stay, the LP relaxation shrinks,
     /// and a big-M row loses its slack. Default **off**.
     pub coefficient_strengthening: bool,
+    /// After presolve, set every binary that a dual argument lets follow a switch equal to it
+    /// ([`dual_agg`]): a binary whose one up-lock is a row `Σ a x − a_z z ≤ 0` that `z = 0` closes
+    /// and `z = 1` can never bind, and whose cost never rewards it at 0. The equations are
+    /// presolved away. Default **on** (ADR 0206, dual aggregation sets gated binaries equal to
+    /// their switch after presolve).
+    pub dual_aggregation: bool,
     /// On a model with indicators ([`solve_model`]), couple each indicator side's slack to its
     /// binary: the row `s ≤ M·(1 − z)` (or `s ≤ M·z` for a side active at 0), with `M` the side's
     /// largest violation over the bounds the model's rows imply (its bounds tightened by
@@ -716,6 +723,7 @@ impl Default for Options {
             symmetry: false,
             symmetry_orbitopes: true,
             coefficient_strengthening: false,
+            dual_aggregation: true,
             indicator_coupling: false,
             indicator_big_m_rows: false,
             indicator_cuts: false,
@@ -799,6 +807,7 @@ impl std::fmt::Debug for Options {
             .field("symmetry", &self.symmetry)
             .field("symmetry_orbitopes", &self.symmetry_orbitopes)
             .field("coefficient_strengthening", &self.coefficient_strengthening)
+            .field("dual_aggregation", &self.dual_aggregation)
             .field("racers", &self.racers)
             .finish()
     }
@@ -1069,6 +1078,9 @@ pub struct Solution {
     /// What coefficient strengthening changed before the search ([`Options::coefficient_strengthening`]):
     /// a restarted search reports its own pass added to the first search's.
     pub strengthened: strengthen::Strengthened,
+    /// Binaries dual aggregation set equal to their switch before the search
+    /// ([`Options::dual_aggregation`]).
+    pub dual_aggregated: usize,
     /// Candidate incumbents that held on the searched model but broke an indicator
     /// ([`solve_model`]): proposed by a heuristic, which does not know the indicators, and never
     /// installed. Always zero on a model without indicators.
