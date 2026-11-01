@@ -159,6 +159,7 @@ $ EINHEIT_PLUGIN_PATH=/opt/einheit/plugins einheit --version
 einheit 0.6.0-rc.15
 build: v0.5.0
 commit: …
+profile: dist
 plugins: my-plugin@0.1.0
 ```
 

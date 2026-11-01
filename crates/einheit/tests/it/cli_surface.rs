@@ -90,6 +90,21 @@ fn version_names_the_binary() {
     );
 }
 
+/// `--version` names the Cargo profile the binary was built with, which the benchmark harness reads
+/// to refuse anything but the shipping profile. Tests build in the dev/test profile (`debug`) or,
+/// under `--release`/`--profile`, in that profile's directory; either way the line names one.
+#[test]
+fn version_names_the_build_profile() {
+    let out = einheit(&["--version"]);
+    let stdout = text(&out.stdout);
+    let profile = stdout
+        .lines()
+        .find_map(|l| l.strip_prefix("profile: "))
+        .unwrap_or_else(|| panic!("{stdout}"));
+    assert_eq!(profile, einheit::BUILD_PROFILE, "{stdout}");
+    assert!(!profile.is_empty() && profile != "unknown", "{stdout}");
+}
+
 /// `--version` names the plugin ABI version the binary loads, which `cargo einheit` reads.
 #[test]
 fn version_names_the_plugin_abi() {

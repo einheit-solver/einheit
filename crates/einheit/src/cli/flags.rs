@@ -31,7 +31,7 @@ use clap::{Arg, ArgAction, ArgMatches, Command};
 
 use crate::lp::presolve::ImpliedLayer;
 use crate::lp::simplex::{self, PresolveMode};
-use crate::lp::{BUILD, BUILD_COMMIT, SparseLu, VERSION};
+use crate::lp::{BUILD, BUILD_COMMIT, BUILD_PROFILE, SparseLu, VERSION};
 use crate::model::mps::MpsFormat;
 
 use super::color::{self, ColorChoice};
@@ -2554,11 +2554,12 @@ followed by the `sol.*`, `fp.*` and `stats.*` blocks when asked for. Errors go t
 /// the one-line form. The version is written once per release, so two binaries of one release
 /// cycle print the same first line; the `build:` and `commit:` lines are what tell them apart, and
 /// what a benchmark reads to check that a Python module and a binary are the same source.
-/// The `plugin ABI:` line is the plugin ABI version this binary loads, which `cargo einheit` reads
-/// to build plugins for it.
+/// The `profile:` line is the Cargo profile the binary was built with (`dist` when it ships); a
+/// benchmark refuses any other. The `plugin ABI:` line is the plugin ABI version this binary
+/// loads, which `cargo einheit` reads to build plugins for it.
 static LONG_VERSION: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "{VERSION}\nbuild: {BUILD}\ncommit: {BUILD_COMMIT}\nplugin ABI: {}",
+        "{VERSION}\nbuild: {BUILD}\ncommit: {BUILD_COMMIT}\nprofile: {BUILD_PROFILE}\nplugin ABI: {}",
         crate::plugin::discover::abi_version()
     )
 });

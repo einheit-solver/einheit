@@ -20,7 +20,7 @@ cargo add einheit                        # the Rust library, as einheit::lp and 
 pip install einheit                      # the Python bindings
 ```
 
-The Rust crates need Rust 1.96 or newer. The Python bindings need Python 3.11 or newer, and
+The Rust crates need Rust 1.96 or newer. `cargo install` builds with Cargo's default release settings; the install guide shows how to build the settings einheit ships. The Python bindings need Python 3.11 or newer, and
 `pip install "einheit[pulp]"` or `"einheit[pyomo]"` adds the PuLP or Pyomo backend. Wheels are
 published for Linux x86_64, macOS arm64 and Windows x86_64; on other platforms, build from source
 (below).
@@ -62,11 +62,12 @@ fetches the right version on the first build.
 ```sh
 git clone https://github.com/einheit-solver/einheit
 cd einheit
-cargo build --release -p einheit
-./target/release/einheit lp crates/einheit/tests/fixtures/afiro.mps
+cargo build --profile dist -p einheit
+./target/dist/einheit lp crates/einheit/tests/fixtures/afiro.mps
 ```
 
-The optimised binary is `target/release/einheit`. To depend on a checkout from another project, use a
+`dist` is the profile einheit ships (fat link-time optimization, one codegen unit), and its binary is
+`target/dist/einheit`. `--release` builds faster and runs slower; use it while you develop. To depend on a checkout from another project, use a
 path dependency:
 
 ```toml

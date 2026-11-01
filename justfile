@@ -73,9 +73,8 @@ rust-linting:
     set -euo pipefail
     if command -v sccache >/dev/null 2>&1; then export RUSTC_WRAPPER=sccache; fi
     cargo clippy --all-targets -F einheit/good_lp -- -D warnings
-    # The same lint over the profile that ships, into an ISOLATED target dir: the default
-    # `target/release/` is the slot a live benchmark binary occupies, and a lint run must never
-    # clobber it. The dev profile above has `debug_assertions` on, so a `cfg(debug_assertions)`
+    # The same lint with debug assertions off, into an ISOLATED target dir so it never invalidates
+    # the everyday `target/release/` build. The dev profile above has `debug_assertions` on, so a `cfg(debug_assertions)`
     # caller keeps its callee alive and `dead_code` cannot fire there.
     CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target}-release-lint" \
       cargo clippy --release --all-targets -F einheit/good_lp -- -D warnings
@@ -145,11 +144,11 @@ python-build:
 python-test: python-build
     cd crates/einheit-py && uv run --no-sync pytest
 
-# Build a release wheel (bundled Rust + Python) via maturin. The wheel lands in
+# Build a release wheel (bundled Rust + Python) via maturin, with the shipping `dist` profile. The wheel lands in
 # crates/einheit-py/target/wheels/ and can be installed with `pip install --find-links`.
 python-wheel:
     cd crates/einheit-py && uv sync --no-install-project --inexact -q
-    cd crates/einheit-py && uv run --no-sync maturin build --release --features extension-module
+    cd crates/einheit-py && uv run --no-sync maturin build --profile dist --features extension-module
 
 # Run the public CI pipeline locally, in CI order.
 code-hygiene: rust-formatting rust-linting rust-testing gated-features rust-dependencies einheit-py-linting einheit-py-typing
@@ -437,3 +436,4 @@ docs-check: docs-api-json docs-cli-reference docs-check-mip-options
 clean-lp:
     cargo clean -p einheit
     cargo clean -p einheit --release
+    cargo clean -p einheit --profile dist

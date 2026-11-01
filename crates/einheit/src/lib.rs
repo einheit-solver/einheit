@@ -154,9 +154,10 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The source this build was compiled from (`git describe --tags --long --dirty --always`, or
 /// `unknown`) and its full commit hash. [`VERSION`] is written once per release and so cannot tell
-/// two builds of one release cycle apart; these can. Printed by `einheit --version` and exposed to
-/// Python as `einheit.__build__` / `einheit.__build_commit__`.
-pub use lp::{BUILD, BUILD_COMMIT};
+/// two builds of one release cycle apart; these can. [`BUILD_PROFILE`] is the Cargo profile the
+/// build used (`dist` for a shipped binary). Printed by `einheit --version` and exposed to Python
+/// as `einheit.__build__` / `einheit.__build_commit__` / `einheit.__build_profile__`.
+pub use lp::{BUILD, BUILD_COMMIT, BUILD_PROFILE};
 
 #[cfg(test)]
 mod tests {
@@ -165,6 +166,7 @@ mod tests {
         // One probe, one stamp: the umbrella never carries a second, possibly different, one.
         assert_eq!(super::BUILD, super::lp::BUILD);
         assert_eq!(super::BUILD_COMMIT, super::lp::BUILD_COMMIT);
+        assert_eq!(super::BUILD_PROFILE, super::lp::BUILD_PROFILE);
         assert!(!super::BUILD.is_empty());
     }
 }

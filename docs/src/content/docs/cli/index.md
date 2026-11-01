@@ -158,7 +158,7 @@ parse errors are tagged with the line number of the offending record.
 | `-h`, `--help`, `help` | Print help and exit `0`. |
 | `--color <auto\|always\|never>` | When to use colour in help, usage errors and the terminal display; see [Help](#help). Accepted by every subcommand. |
 | `-V` | Print `einheit <version>` and exit `0`. |
-| `--version` | The same first line, then `build: <git describe>` and `commit: <hash>` naming the source the binary was compiled from (`unknown` outside a git checkout), and exit `0`. The version is written once per release, so these two lines are what tell two builds of one release cycle apart. |
+| `--version` | The same first line, then `build: <git describe>` and `commit: <hash>` naming the source the binary was compiled from (`unknown` outside a git checkout), `profile: <name>` naming the Cargo profile it was built with (`dist` for a shipped binary), and exit `0`. The version is written once per release, so the `build:` and `commit:` lines are what tell two builds of one release cycle apart. |
 
 The LP solver's options are described on [`einheit lp`](/cli/lp/), and the MILP solver's on
 [`einheit mip`](/cli/mip/), and every option of both is in the [option reference](/cli/reference/).

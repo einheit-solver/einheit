@@ -7,6 +7,10 @@
 //! a Python module against a binary, or a user reporting which build printed a result, needs the
 //! commit.
 //!
+//! `einheit_lp::BUILD_PROFILE` names the Cargo profile the build used (`dist` for a shipped
+//! binary). The fast `release` profile and the shipping `dist` profile produce binaries of
+//! different speed from the same commit, so a benchmark reads this to refuse the wrong one.
+//!
 //! Outside a git checkout (a crates.io tarball, a clone without tags or history) both read
 //! `unknown`; the build never fails over the stamp. `EINHEIT_BUILD_DESCRIBE` and
 //! `EINHEIT_BUILD_COMMIT` override the probe for a build that knows its source but has no
@@ -60,4 +64,23 @@ fn main() {
         .unwrap_or_else(|| "unknown".to_string());
     println!("cargo:rustc-env=EINHEIT_BUILD_DESCRIBE={describe}");
     println!("cargo:rustc-env=EINHEIT_BUILD_COMMIT={commit}");
+    println!("cargo:rustc-env=EINHEIT_BUILD_PROFILE={}", profile_dir());
+}
+
+/// The Cargo profile's output directory: `dist`, `release`, `debug` (the dev and test
+/// profiles), `profiling`. Cargo tells a build script only whether a profile inherits from
+/// `release` (`PROFILE`), which cannot tell the shipping profile from the fast one, so the name is
+/// read off `OUT_DIR`, which is always
+/// `<target>[/<triple>]/<profile-dir>/build/<package>-<hash>/out`.
+fn profile_dir() -> String {
+    std::env::var_os("OUT_DIR")
+        .map(std::path::PathBuf::from)
+        .and_then(|out| {
+            out.ancestors()
+                .nth(3)
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+        })
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "unknown".to_string())
 }

@@ -116,9 +116,36 @@ pub const BUILD: &str = env!("EINHEIT_BUILD_DESCRIBE");
 /// checkout. The machine-comparable half of [`BUILD`].
 pub const BUILD_COMMIT: &str = env!("EINHEIT_BUILD_COMMIT");
 
+/// The Cargo profile this build used, by its output directory: `dist` for a shipped or
+/// benchmarked binary, `release` for the fast-building profile, `debug` for the dev and test
+/// profiles. One commit built with two profiles runs at two speeds, so a benchmark harness checks
+/// this before it times anything.
+pub const BUILD_PROFILE: &str = env!("EINHEIT_BUILD_PROFILE");
+
 #[cfg(test)]
 mod build_stamp_tests {
-    use super::{BUILD, BUILD_COMMIT};
+    use super::{BUILD, BUILD_COMMIT, BUILD_PROFILE};
+
+    #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "reads the test binary's path, which Miri's isolation refuses"
+    )]
+    fn the_profile_is_the_output_directory_cargo_built_into() {
+        // The test binary is built in the dev/test profile, whose output directory is `debug`;
+        // a `--release` or `--profile <name>` test run builds into the profile's own directory.
+        let exe = std::env::current_exe().expect("the test binary has a path");
+        let dir = exe
+            .ancestors()
+            .find(|p| p.file_name().is_some_and(|n| n == BUILD_PROFILE))
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned());
+        assert_eq!(
+            dir.as_deref(),
+            Some(BUILD_PROFILE),
+            "{} is not under a {BUILD_PROFILE:?} directory",
+            exe.display()
+        );
+    }
 
     #[test]
     fn the_stamp_is_a_describe_string_or_unknown() {
