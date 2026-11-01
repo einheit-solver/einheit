@@ -1,4 +1,4 @@
-//! **surface 3 gate — the complete basis status export.**
+//! **The complete basis status export gate.**
 //!
 //! `Solution::var_status` is the warm-start state a B&B node stores and restores: for every
 //! variable (structurals then logicals, `ntot = n + m`) whether it is basic or at which bound it

@@ -135,8 +135,8 @@ impl SolverTrait for EinheitBridge {
 /// available (variables, objective, constraints, equality, bounds).
 ///
 /// Integer variables are **relaxed to continuous** (bounds honored, integrality
-/// dropped), consistent with the LP readers' behaviour. This matches the Python
-/// backends (Pyomo, PuLP) which also pass the LP relaxation through einheit.
+/// dropped), consistent with the LP readers' behaviour. The Python backends
+/// (Pyomo, PuLP) differ: they pass integer variables to einheit's MILP solver.
 ///
 /// # Example
 ///

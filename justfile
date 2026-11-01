@@ -1,7 +1,7 @@
 # Einheit task runner — the PUBLIC entrypoint. This file mirrors verbatim into the public
 # repo (einheit-solver/einheit) and must work standalone against the mirrored tree: crates/,
 # docs/, Cargo.toml/.lock, rust-toolchain.toml, rustfmt.toml, deny.toml, .config/nextest.toml,
-# scripts/gated-features.sh — nothing else. Install just: https://github.com/casey/just
+# scripts/gated-features.sh, scripts/einheit-py-module.sh — nothing else. Install just: https://github.com/casey/just
 #
 # Run `just` (or `just --list`) to see every recipe.
 # `just code-hygiene` reproduces the public CI pipeline locally; each of its jobs
@@ -256,7 +256,18 @@ docs-examples: docs-plugin-examples
     diff -u "$out/transportation.good-lp.txt" "$tmp/transportation.good-lp.txt"
     diff -u "$out/transportation.pyomo.txt" "$tmp/transportation.pyomo.txt"
 
-    echo "modeling examples: 8 runs, output matches the published transcripts"
+    # The three integer models run in Pyomo and PuLP, because the good_lp backend solves linear
+    # programs only. Each one's data has a unique integer optimum and the examples print nothing
+    # that depends on the search's path, so both layers print the same bytes on every run, and
+    # their pages say so.
+    for m in staff_scheduling facility_location project_selection; do
+        uv run --no-sync python "examples/$m.py" > "$tmp/$m.pyomo.txt"
+        uv run --no-sync python "examples/${m}_pulp.py" > "$tmp/$m.pulp.txt"
+        diff -u "$tmp/$m.pyomo.txt" "$tmp/$m.pulp.txt"
+        diff -u "$out/${m//_/-}.txt" "$tmp/$m.pyomo.txt"
+    done
+
+    echo "modeling examples: 14 runs, output matches the published transcripts"
 
     # The MILP pages: the command line on the knapsack model (the preview notice included, so
     # stderr is captured too), and the Rust example. The knapsack's optimum is unique, so the

@@ -1,11 +1,13 @@
 //! **Presolve round-trip correctness gate** — the safety prerequisite for wiring
 //! presolve DEFAULT-ON.
 //!
-//! The contract (Presolve — transformations applied before search to shrink and tighten the model; often the single biggest lever on wall time.: "must be reversible … must preserve correctness",
-//! REQ-CORRECT-01 (When Einheit reports OPTIMAL, the returned solution is feasible and its objective equals the proven optimum within tolerances.)/02): for *every* model, presolve must reach the **same observable
-//! outcome** as a plain, no-presolve solve of the original. Enabling presolve by
-//! default must change *speed*, never the *answer*. This gate proves it on
-//! **three independent paths** that must agree:
+//! The contract (presolve must be reversible and must preserve correctness; REQ-CORRECT-01 (When
+//! Einheit reports OPTIMAL, the returned solution is feasible and its objective equals the proven
+//! optimum within tolerances.) and REQ-CORRECT-02 (Returned solutions satisfy all constraints and
+//! bounds within an absolute/relative feasibility tolerance.)): for *every* model, presolve must
+//! reach the **same observable outcome** as a plain, no-presolve solve of the original. Enabling
+//! presolve by default must change *speed*, never the *answer*. This gate proves it on **three
+//! independent paths** that must agree:
 //!
 //! 1. **no-presolve solve** (`PresolveMode::Off`) — the baseline oracle.
 //! 2. **explicit round trip** — `presolve → solve(reduced) → postsolve` via the public
@@ -161,12 +163,11 @@ struct ViaPresolve {
     solution: Option<Solution>,
 }
 
-/// Run `presolve → solve(reduced) → postsolve` and return the verdict. When presolve
-/// proves infeasibility it short-circuits with no solve (matching what will do
-/// internally); otherwise the reduced model is solved and the primal point lifted
-/// back to the original space. The reduced objective already carries the original
-/// optimum (fixed columns' contribution is folded into `obj_offset`), so it passes
-/// through unchanged.
+/// Run `presolve → solve(reduced) → postsolve` and return the verdict. When presolve proves
+/// infeasibility it short-circuits with no solve (matching what the default `solve` path does
+/// internally); otherwise the reduced model is solved and the primal point lifted back to the
+/// original space. The reduced objective already carries the original optimum (fixed columns'
+/// contribution is folded into `obj_offset`), so it passes through unchanged.
 fn via_presolve(lp: &Lp) -> ViaPresolve {
     let res = DefaultPresolve::default().presolve(lp);
     match res.status {
@@ -784,14 +785,21 @@ fn off_suppresses_presolve_above_threshold() {
 //
 // The strict-default gate above proves the *shipped* reduction set (doubletons-only, aggregator
 // OFF) is answer-preserving. This gate extends that guarantee to the **aggregator under looser
-// fill discipline** — the lever/measure. The aggregator folds implied-free columns the
+// fill discipline** — the fill-cap lever. The aggregator folds implied-free columns the
 // strict `cap = 0` rejects (denser LU, more reduction); a looser cap must still land the *same*
 // optimum, never silently drop a binding box and fabricate a feasible answer.
 //
 // Anchored to the **no-presolve ORACLE** (not pairwise cap equality): each discipline must
 // reproduce the TRUE optimum (status + objective@OPT_TOL + original-space feasibility), so three
 // caps agreeing on a shared *wrong* answer cannot pass. Asserts only the observable outcome, never
-// which substitutions fired or in what order (REQ-CORRECT-01 (When Einheit reports OPTIMAL, the returned solution is feasible and its objective equals the proven optimum within tolerances.)/02/04/05, Presolve — transformations applied before search to shrink and tighten the model; often the single biggest lever on wall time. reversibility).
+// which substitutions fired or in what order (REQ-CORRECT-01 (When Einheit reports OPTIMAL, the
+// returned solution is feasible and its objective equals the proven optimum within tolerances.),
+// REQ-CORRECT-02 (Returned solutions satisfy all constraints and bounds within an absolute/relative
+// feasibility tolerance.), REQ-CORRECT-04 (INFEASIBLE and UNBOUNDED are detected and reported
+// correctly, distinct from "no solution found within limits".),
+// REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode —
+// timing, search path, and which optimal solution is returned may vary run to run, but the reported
+// optimal objective value is always the true optimum.), presolve reversibility).
 // =================================================================================================
 
 /// A presolve+postsolve round trip on `lp` with the **aggregator enabled under an explicit fill
@@ -1039,13 +1047,13 @@ fn fill_cap_preserves_adlittle() {
     }
 }
 
-// --- Hard tier (slow) — re-assert in-suite what the correctness table verified at scale: the
-//     cap=10 HiGHS-grade aggregator lands the published optimum on the hard broad-9 instances.
+// --- Hard tier (slow) — re-assert in-suite what the fill-cap correctness table verified at scale:
+//     the cap=10 HiGHS-grade aggregator lands the published optimum on the hard broad-9 instances.
 //     This is where the looser cap is GENUINELY exercised: greenbea has implied-free columns the
-//     strict `cap = 0` rejects but cap=10 folds (the reduction-reachability gap measured), so
-//     a wrong fold under the loose cap surfaces here, not on the small fast fixtures (which fold
-//     identically at every cap). Behind `#[ignore]` like the strict hard-tier round trips; run with
-//     `--run-ignored all`. ---
+//     strict `cap = 0` rejects but cap=10 folds (the reduction-reachability gap the fill-cap study
+//     measured), so a wrong fold under the loose cap surfaces here, not on the small fast fixtures
+//     (which fold identically at every cap). Behind `#[ignore]` like the strict hard-tier round
+//     trips; run with `--run-ignored all`. ---
 
 /// The cap=10 discipline used by the hard-tier re-assertions (the loosest cap the gate ships).
 const HARD_TIER_FILL: FillRules = FillRules {

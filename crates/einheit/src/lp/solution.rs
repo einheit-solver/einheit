@@ -1,8 +1,7 @@
 //! The result of an LP solve: a [`Status`] and, when optimal, the primal solution.
 //!
-//! Mirrors the [`lp einheit`](crate) node contract — einheit's own sparse LP solver is the
-//! workhorse called at every node of the search: the
-//! optimal value (node dual bound), the primal point (for branching), and a status that
+//! Mirrors the node contract of [`lp einheit`](crate), the LP solver called at every node of the
+//! search: the optimal value (node dual bound), the primal point (for branching), and a status that
 //! distinguishes a proven `Infeasible` / `Unbounded` from "no answer within limits"
 //! (REQ-CORRECT-04 (INFEASIBLE and UNBOUNDED are detected and reported correctly, distinct from "no solution found within limits".)).
 
@@ -128,8 +127,8 @@ impl StopReason {
 }
 
 /// Per-variable basis status at termination — the complete warm-start state a
-/// [`branch-and-bound`](crate) node needs to restore a parent basis (surface 3, feeding).
-/// The portable vertex spec of the LP↔B&B contract (`lp-reopt-contract`): it round-trips
+/// branch-and-bound node needs to restore a parent basis (surface 3, feeding).
+/// The portable vertex spec of the LP↔B&B contract: it round-trips
 /// `Solution` → warm-start unchanged. Flat (no nested enums) so the MILP layer can store it
 /// densely (~2 bits/var if it packs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -196,7 +195,7 @@ pub struct PhaseStats {
 pub struct PhaseBreakdown {
     /// Phase 1 — under the **primal** driver the bound-infeasibility minimization
     /// ([`crate::lp::simplex::Options::driver`]); under the **dual** driver the cost-shifting
-    /// dual-feasibility pass (`dual-phase-1`, pivot-free, so `iters` is 0 there).
+    /// dual-feasibility pass (pivot-free, so `iters` is 0 there).
     pub phase1: PhaseStats,
     /// The **dual phase-2 loop** — zeroed under the primal driver.
     pub dual_loop: PhaseStats,
@@ -291,9 +290,9 @@ pub struct Solution {
     /// from scratch instead of updated incrementally. Distinct from the periodic-64 resync
     /// (which is the cheaper common-case path).
     /// Diagnostics only; non-zero only on budget-constrained or very ill-conditioned solves where
-    /// the chain runs long (— `greenbea` at eta budget 150 under an alternative pivot
+    /// the chain runs long (`greenbea` at eta budget 150 under an alternative pivot
     /// order). A gate asserts this counter is non-zero at budget 150, proving the guard actually
-    /// fired (same pattern as the `residual_refactorizes` gate for).
+    /// fired (same pattern as the `residual_refactorizes` gate).
     pub xb_resyncs: u64,
     /// **Adaptive long-chain cadence — firing opportunities passed over**
     /// (`Options::xb_resync_adaptive`). `0` under the positional carry by construction, so the pair
@@ -350,7 +349,7 @@ pub struct Solution {
     /// primal no-progress retry, and the bound-flip→cost-shift fallback reset. This is the fourth
     /// **trigger** category, completing the choke-point trigger partition
     /// [`refactorizes`][Self::refactorizes] `== 1 (startup) + residual + eta_budget + other`, so the
-    /// accounting identity holds regardless of which path fired (— the identity previously
+    /// accounting identity holds regardless of which path fired (the identity previously
     /// assumed the named drift/eta triggers were exhaustive, which a `greenbea` budget-50 cycle-break
     /// falsified). Note [`singular_repairs`][Self::singular_repairs] is *not* a trigger and is **not**
     /// in this sum — a repair is an overlay on whichever trigger fired (including `other`), so
@@ -666,11 +665,11 @@ pub struct Solution {
     /// [`DebugSeams::dual_bland_iters`](crate::lp::simplex::DebugSeams::dual_bland_iters) /
     /// `ntot·8 + 200` trigger). `> 0` proves the Bland regime actually drove pivots: the
     /// pure-Bland pin (`dual_25fv47_bland_no_panic_no_oob`) reads it so an `Optimal` cannot pass as
-    /// "Bland converged" when the forcing seam silently stopped forcing (— the vacuity class
+    /// "Bland converged" when the forcing seam silently stopped forcing (the vacuity class
     /// where the guarded condition stops existing). Maintained unconditionally so a plain
     /// `--release` gate build reads it. Diagnostics only — it never changes the pick.
     pub dual_bland_picks: u64,
-    /// **— the [`dual_bland_picks`](Self::dual_bland_picks) complement.** Accepted dual CHUZR
+    /// **The [`dual_bland_picks`](Self::dual_bland_picks) complement.** Accepted dual CHUZR
     /// picks chosen by the ordinary rule (Dantzig/DSE/Devex) while Bland was NOT active. Under a
     /// forced trigger `T` the ordinary rule can fire only in the pre-arm window, so a pin asserts
     /// `dual_ordinary_picks ≤ T` per arming epoch — a fallback's iteration reset re-opens the
@@ -678,7 +677,7 @@ pub struct Solution {
     pub dual_ordinary_picks: u64,
     /// **per-role density (measure-first)** — total DSE leaving-row **validation BTRANs**
     /// (`btran_leaving_row` in the CHUZR write-back loop), the unit-`e_p` storm role. With the two
-    /// fields below it sizes the The per-role hyper-sparse-density gap (dev-tracked as issue; the page citing it was never written) — sizes how much of the DSE hyper-sparse-solve wall is attributable to which role. gap: the shared
+    /// fields below it sizes how much of the DSE hyper-sparse-solve wall each solve role accounts for: the shared
     /// `btran_density` EWMA (fed by the denser pivot-row BTRAN) can force these dense even when their
     /// own result is sparse. `0` off DSE. Diagnostics only.
     ///
@@ -772,7 +771,7 @@ pub struct Solution {
     /// the denominator of that ratio. Diagnostics only.
     #[cfg(feature = "stats")]
     pub dse_cost_eval_iters: u64,
-    /// The largest `costly_DSE_measure` observed. Reported because a zero
+    /// The largest DSE-affordability measure observed. Reported because a zero
     /// `dse_cost_costly_iters` cannot distinguish "nowhere near the bar" from "just under it", and the
     /// two imply very different things about porting the switch. Diagnostics only.
     #[cfg(feature = "stats")]
@@ -837,7 +836,7 @@ pub struct Solution {
     /// **BFRT** — how many dual pivots took at least one bound flip (a *long* step). The fraction
     /// `bound_flip_steps / iters` is the share of pivots BFRT lengthened. Diagnostics only.
     pub bound_flip_steps: u64,
-    /// **//bound-flip → cost-shift fallback** — whether the dual [`DualPhase1Mode::BoundFlip`]
+    /// **Bound-flip → cost-shift fallback** — whether the dual [`DualPhase1Mode::BoundFlip`]
     /// phase 1 abandoned (a singular synthetic stall, or a degenerate post-handoff grind past the
     /// [`Phase1Strategy`] window) and re-solved via the robust cost-shifting phase 1. `false` on the
     /// entire broad-9 where bound-flip converges; `true` only on the degenerate assignment/QAP roots.
@@ -884,7 +883,7 @@ pub struct Solution {
     /// cell therefore reads **65**, which looks like an off-by-one and is not — it is two loops
     /// sharing one high-water mark. Pinned by `the_shipped_cap_fires_once_on_a_real_grinder`.
     pub max_stall_since_commit: u64,
-    /// **/ ADR 0044 (the phase-1 grind is escaped by abandoning early, not by fixing its cause)** how many times the synthetic phase-1 stall budget fired. The two-sided
+    /// **ADR 0044 (the phase-1 grind is escaped by abandoning early, not by fixing its cause)** how many times the synthetic phase-1 stall budget fired. The two-sided
     /// non-vacuity observable: `> 0` on a grinding cell, `== 0` on the same cell under
     /// `lp.simplex.method.dual.phase1.stall_budget = false`. Since the promotion the budget is the **compiled default**, so a
     /// non-zero reading here is the shipped behaviour rather than a lever arm; `0` means either a
@@ -914,7 +913,7 @@ pub struct Solution {
     pub phase1_abandoned_iters: u64,
     /// **Farkas / dual infeasibility certificate** — populated *only* when the dual driver
     /// concludes [`Status::Infeasible`], `None` otherwise (the optimal path stays zero-cost). The ray
-    /// `y` proves the primal is infeasible: `yᵀA ≤ 0 < yᵀb` (`dual-phase-1`, LP duality — every linear program (the primal) has a partner LP (the dual); strong duality and complementary slackness are the two facts that make it useful.). It is the
+    /// `y` proves the primal is infeasible: `yᵀA ≤ 0 < yᵀb` (Farkas' lemma). It is the
     /// row multiplier `y = ±B⁻ᵀ e_{p}` of the leaving row that had no eligible entering variable
     /// (dual unbounded ⇔ primal infeasible), formed by one BTRAN at the `Infeasible` exit — not
     /// per-iteration. Length `m`. Validate with [`farkas_ray_is_valid`](crate::lp::simplex::farkas_ray_is_valid).
@@ -994,7 +993,7 @@ pub struct Solution {
     ///
     /// [`solve`]: crate::lp::simplex::solve
     pub node_shape_route: NodeShapeRoute,
-    /// **/ — whether matrix scaling actually engaged on this solve.** `true` when the
+    /// **Whether matrix scaling actually engaged on this solve.** `true` when the
     /// [`GeometricMean`](crate::lp::scaling::GeometricMean) gate fired and the model was solved
     /// scaled (and the primal unscaled on return); `false` when the scaler declined (identity)
     /// or no scaling entry point was used. The non-vacuity observable for [`Options::scale`]:
@@ -1020,7 +1019,7 @@ pub struct Solution {
     ///
     /// [`solve_dualized`]: crate::lp::simplex::solve_dualized
     pub dualized: bool,
-    /// **— the routed DSE-recompute decision, when the route ran.** `None` unless the
+    /// **The routed DSE-recompute decision, when the route ran.** `None` unless the
     /// unit was armed
     /// ([`adaptive_dse_batch_enabled`](crate::lp::simplex::Options::adaptive_dse_batch_enabled) — tuned
     /// einheit, or an explicit [`adaptive_dse_batch`](crate::lp::simplex::Options::adaptive_dse_batch));
@@ -1029,7 +1028,7 @@ pub struct Solution {
     /// observable: a gate proves the predictor fired — and chose differently from the static
     /// default somewhere — by reading this, not by trusting the flag.
     pub adaptive_dse_batch: Option<bool>,
-    /// **— the routed refactorize-clock α, when the route ran.** `None` unless the
+    /// **The routed refactorize-clock α, when the route ran.** `None` unless the
     /// unit was armed
     /// ([`adaptive_refactor_clock_enabled`](crate::lp::simplex::Options::adaptive_refactor_clock_enabled));
     /// `Some(route)` records what [`crate::lp::adaptive::instance::refactor_clock`] chose for this instance.
@@ -1037,7 +1036,7 @@ pub struct Solution {
     /// Recording the route is a *firing canary*, not proof the knob changed work — two α values
     /// can produce the identical refactorize schedule. The gate's non-vacuity arm pairs this with
     /// [`refactorizes`](Self::refactorizes) differing from the static default's count, which is
-    /// the same rule the training labels are screened on (2026-07-31-a-label-needs-non-vacuity (A training label needs non-vacuity — don't label a row where the knob changed no work)).
+    /// the same rule the training labels are screened on.
     pub adaptive_refactor_clock: Option<crate::lp::adaptive::instance::RefactorClockRoute>,
     /// **increment 6 — how the slipstream size route decided this solve.** `None` unless the
     /// route was armed ([`Options::slipstream_route`](crate::lp::simplex::Options::slipstream_route),
@@ -1048,7 +1047,7 @@ pub struct Solution {
     /// ways across a probe pool, by reading this. That the members then did work is a separate
     /// claim, carried by their own counters ([`xfold_sparse_folds`](Self::xfold_sparse_folds)).
     pub slipstream_route: Option<bool>,
-    /// **— which compound (dual pricer) the route chose for this solve.** `None` means the
+    /// **Which compound (dual pricer) the route chose for this solve.** `None` means the
     /// unit was **not armed** — the resolver
     /// ([`adaptive_compound_enabled`](crate::lp::simplex::Options::adaptive_compound_enabled)) said no,
     /// so no decision was taken; it is not a third class. `Some(route)` records what
@@ -1062,14 +1061,14 @@ pub struct Solution {
     /// pair this with [`devex_iters`](Self::devex_iters) — nonzero on a `Soft` solve, zero on a
     /// `Hard` one (the only other way that counter moves is the default-off `lp.simplex.method.dual.pricing.steepest.abandon` switch)
     /// — to claim the pricer actually moved, the same non-vacuity rule the training labels are
-    /// screened on (2026-07-31-a-label-needs-non-vacuity (A training label needs non-vacuity — don't label a row where the knob changed no work)).
+    /// screened on.
     pub adaptive_compound: Option<crate::lp::adaptive::instance::CompoundRoute>,
     /// **Which form the dualize route chose for this solve.** `None` means the unit was not
     /// armed; `Some(route)` is the decision the pipeline took from the presolved model's
     /// dimensions. Pair it with [`dualized`](Self::dualized) for non-vacuity: a `Dual` route
     /// sets it, a `Primal` route leaves the carry solve byte-identical.
     pub adaptive_dualize: Option<crate::lp::adaptive::instance::DualizeRoute>,
-    /// **— which FT-chain pair the route chose for this solve.** `None` means the unit was **not
+    /// **Which FT-chain pair the route chose for this solve.** `None` means the unit was **not
     /// armed** — the resolver
     /// ([`adaptive_ft_chain_enabled`](crate::lp::simplex::Options::adaptive_ft_chain_enabled)) said no,
     /// so no decision was taken; it is not a fourth class. `Some(route)` records what

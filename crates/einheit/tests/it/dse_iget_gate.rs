@@ -1,7 +1,8 @@
 //! **iget/iset conversion — the DSE-recurrence coverage gate (batch-2).**
 //!
-//! Batch-2 of the Unchecked indexing on the hot paths — Einheit's inner loops (LU factorize/solve, pricing) use bounds-check-free indexing by design, verified safe by construction rather than by a runtime check. campaign converts the bounds-checked `[i]` get/set in the
-//! **dual steepest-edge recurrence** (`simplex/dse.rs`) to the debug-checked
+//! Batch 2 of the unchecked-indexing campaign (the hot loops index without bounds checks, verified
+//! safe by construction rather than by a runtime check) converts the bounds-checked `[i]` get/set
+//! in the **dual steepest-edge recurrence** (`simplex/dse.rs`) to the debug-checked
 //! [`IndexUnchecked`](einheit::lp::unchecked::IndexUnchecked) accessors: the Forrest–Goldfarb rank-1
 //! sweep in [`dse_update`] (`col[p]`, `dse_weight[p]`, `dse_weight[i]`, `tau[i]`) and the exact
 //! whole-vector refresh in [`recompute_dse_weights`] (`dse_weight[i]`). Every index is in range by
@@ -11,9 +12,8 @@
 //!
 //! The conversion is **semantics-preserving** (`iget` reads/`iset` writes the exact same value as
 //! `[i]`, only the *release* range check is removed), so the wall-scale byte-identity proof is the
-//! `refactor-gate` fingerprint. This gate is the **new-UB-surface** arm the batch needs
-//! *before* merge (a `[i]`→unchecked conversion is genuinely new UB surface — see
-//! `unchecked-index-conversion-merge-gate`):
+//! `refactor-gate` fingerprint. This gate is the **new-UB-surface** arm the batch needs *before*
+//! merge (a `[i]`→unchecked conversion is genuinely new UB surface):
 //!
 //! * a **same-optimum** arm — DSE (which exercises the converted recurrence every pivot) reaches the
 //!   same `Optimal` objective as the two independent oracles (dual+Dantzig, primal), feasible; and

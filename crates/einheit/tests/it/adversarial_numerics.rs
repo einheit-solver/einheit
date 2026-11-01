@@ -1,9 +1,10 @@
-//! Adversarial numerical cases at the `solve()` level — the places a simplex
-//! breaks: **free variables**, **equality-heavy systems**, and **degeneracy /
-//! cycling**. Each has a hand-computed optimum so a wrong pivot path, a cycle, or
-//! a mishandled free column surfaces as a *wrong objective*, not merely a slow or
-//! flaky run. Correctness only, never which vertex or how many pivots
-//! (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)); Numerical stability — MIP solving is done in floating point, so "exact" really means "exact within tolerances"; getting the tolerances and the arithmetic order right is what keeps that honest., Ratio test — choosing the leaving variable each simplex iteration: how far the entering variable can move before some basic variable hits a bound..
+//! Adversarial numerical cases at the `solve()` level — the places a simplex breaks: **free
+//! variables**, **equality-heavy systems**, and **degeneracy / cycling**. Each has a hand-computed
+//! optimum so a wrong pivot path, a cycle, or a mishandled free column surfaces as a *wrong
+//! objective*, not merely a slow or flaky run. Correctness only, never which vertex or how many
+//! pivots (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic
+//! mode — timing, search path, and which optimal solution is returned may vary run to run, but the
+//! reported optimal objective value is always the true optimum.)).
 
 use crate::common;
 
@@ -106,7 +107,7 @@ fn unique_equality_system_is_recovered() {
 
 // --- Ill-conditioning and large-magnitude infeasibility -----------------------------------
 
-/// **Regression for** — a feasible but ill-conditioned equality system must reach its optimum at
+/// **Regression guard** — a feasible but ill-conditioned equality system must reach its optimum at
 /// the *default* feasibility tolerance, not be falsely rejected as `Infeasible`.
 ///
 /// The system is a 12×12 **Vandermonde** equality `A x = b` with `A[i][j] = node_i^j`,
@@ -114,11 +115,14 @@ fn unique_equality_system_is_recovered() {
 /// residual *exactly* zero. Objective `min Σ x` over the box `[0, 2]`, optimum `12` at `x = 1`.
 ///
 /// Vandermonde matrices are notoriously ill-conditioned (`κ ≈ 1e10` here) and the row activities
-/// reach `~6700`, so the simplex drives the bound violation down to only `~1.3e-7` on a basic variable
-/// of magnitude `~40` — genuinely feasible (`~3e-9` *relative*) but past a bare *absolute* `1e-7`.
-/// Before this returned `Infeasible` / objective `NaN`; the **relative feasibility tolerance**
-/// (`feas·(1 + |reference|)`) certifies the point. This is the cheap half of the Scaling — multiplies each row and column of the constraint matrix by a positive factor before solving, to improve numerical conditioning. fix;
-/// geometric-mean scaling is the deeper half. Asserts only the status + objective (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)).
+/// reach `~6700`, so the simplex drives the bound violation down to only `~1.3e-7` on a basic
+/// variable of magnitude `~40` — genuinely feasible (`~3e-9` *relative*) but past a bare *absolute*
+/// `1e-7`. Before the fix this returned `Infeasible` / objective `NaN`; the **relative feasibility
+/// tolerance** (`feas·(1 + |reference|)`) certifies the point. This is the cheap half of the fix;
+/// geometric-mean scaling is the deeper half. Asserts only the status + objective
+/// (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode —
+/// timing, search path, and which optimal solution is returned may vary run to run, but the
+/// reported optimal objective value is always the true optimum.)).
 #[test]
 fn feasible_vandermonde_is_optimal_at_default_tol() {
     let m = 12usize;
@@ -141,7 +145,7 @@ fn feasible_vandermonde_is_optimal_at_default_tol() {
     assert_eq!(
         sol.status,
         Status::Optimal,
-        "feasible Vandermonde must be Optimal at the default tol, not falsely Infeasible "
+        "feasible Vandermonde must be Optimal at the default tol, not falsely Infeasible"
     );
     assert_close(
         sol.objective,
@@ -152,19 +156,20 @@ fn feasible_vandermonde_is_optimal_at_default_tol() {
 
     // Feasibility is asserted **relative to the row magnitude**: these rows reach `~6700`, so an
     // absolute `1e-6` residual check would itself falsely reject a genuinely feasible point (the
-    // very pitfall is about). `assert_feasible_and_consistent_rel` applies the solver's own
-    // relative bar (`feas·(1+|scale|)`), so the test oracle agrees with the certification it gates.
+    // very pitfall this regression is about). `assert_feasible_and_consistent_rel` applies the
+    // solver's own relative bar (`feas·(1+|scale|)`), so the test oracle agrees with the
+    // certification it gates.
     assert_feasible_and_consistent_rel(&lp, &sol);
 }
 
-/// **Masking guard for the relative bar (/ follow-up).** The relative feasibility
-/// tolerance is `feas·(1 + max(|v|, |lo|, |hi|))` — it scales the *acceptance band* with the
-/// variable/bound magnitude. That is safe (a violating variable sits at `v ≈ bound`, so the
-/// admitted absolute violation stays `≈ feas·(1+|bound|)`, bounded by the data), but the property
-/// must be **guarded**: the relative bar must never grow so large that a genuinely infeasible
-/// LP on a *large-magnitude* row is certified feasible. The other infeasible cases (the
-/// cross-driver `inconsistent_equalities` fixture, `disjoint_halfspaces`, `contradictory_constraints`)
-/// only exercise origin-scale infeasibility, where the bar is `≈ feas` and the risk does not appear.
+/// **Masking guard for the relative bar.** The relative feasibility tolerance is
+/// `feas·(1 + max(|v|, |lo|, |hi|))` — it scales the *acceptance band* with the variable/bound
+/// magnitude. That is safe (a violating variable sits at `v ≈ bound`, so the admitted absolute
+/// violation stays `≈ feas·(1+|bound|)`, bounded by the data), but the property must be
+/// **guarded**: the relative bar must never grow so large that a genuinely infeasible LP on a
+/// *large-magnitude* row is certified feasible. The other infeasible cases (the cross-driver
+/// `inconsistent_equalities` fixture, `disjoint_halfspaces`, `contradictory_constraints`) only
+/// exercise origin-scale infeasibility, where the bar is `≈ feas` and the risk does not appear.
 ///
 /// Here `x0` is forced onto a magnitude-`1e6` row that demands `x0 = 5`, while `x0 ∈ [0, 2]`: a
 /// genuine infeasibility whose violation lives entirely on a huge row. If `|v|` in the tolerance
@@ -195,16 +200,19 @@ fn large_magnitude_infeasibility_is_not_masked_by_the_relative_bar() {
 // =================================================================================================
 // Cross-driver adversarial guard — the SAME hard cases must hold under the DUAL driver too.
 //
-// The cases above run through the default driver. The **dual** driver's leaving/entering
-// choice is a *different* path from the primal's (the row-wise dual ratio test + its own Bland anti-cycling, not the
-// primal Harris/EXPAND — see the dual-driver-validation-gate spec), so primal-green does NOT imply
-// dual-green. As the dual becomes the factor-2 lever and heads toward default, DSE
-// and BFRT will touch exactly this choose/ratio path — any of them could silently break a
-// degenerate or ill-conditioned case. This guard runs each adversarial fixture through BOTH drivers
-// and asserts they AGREE on the observable outcome (status, objective, feasibility) — never the
-// vertex or the pivot count (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.): LPs have optimal ties; the dual may land on a different
-// optimal corner). It is GREEN today (measured), so it LOCKS IN the current robustness: a future
-// dual-path change that regresses a hard case fails here as a *correctness* failure, not a slow run.
+// The cases above run through the default driver. The **dual** driver's leaving/entering choice is
+// a *different* path from the primal's (the row-wise dual ratio test + its own Bland anti-cycling,
+// not the primal Harris/EXPAND), so primal-green does NOT imply dual-green. As the dual becomes the
+// factor-2 lever and heads toward default, DSE and BFRT will touch exactly this choose/ratio path —
+// any of them could silently break a degenerate or ill-conditioned case. This guard runs each
+// adversarial fixture through BOTH drivers and asserts they AGREE on the observable outcome
+// (status, objective, feasibility) — never the vertex or the pivot count
+// (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode —
+// timing, search path, and which optimal solution is returned may vary run to run, but the reported
+// optimal objective value is always the true optimum.): LPs have optimal ties; the dual may land on
+// a different optimal corner). It is GREEN today (measured), so it LOCKS IN the current robustness:
+// a future dual-path change that regresses a hard case fails here as a *correctness* failure, not a
+// slow run.
 //
 // The roster: Beale cycling, the highly-degenerate assignment, the Vandermonde, the unique/chained
 // equality systems, free variables, and the infeasible/unbounded cases. The single-driver tests

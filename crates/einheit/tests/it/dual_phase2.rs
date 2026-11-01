@@ -1,12 +1,12 @@
-//! Math's own correctness probe for the **dual phase-2 spine**.
+//! The implementation's own correctness probe for the **dual phase-2 spine**.
 //!
-//! Distinct from the tester's staged `dual_driver_gate.rs` (the observable gate, which flips
-//! its `#[ignore]`s as each sub-issue lands): this binary is the spine's *self-test* — small
-//! dual-feasible LPs solved through `Options { driver: Driver::Dual, .. }`, cross-checked against the
-//! primal oracle and the known optimum, so the loop PR is green on its own. It exercises every status
-//! branch the spine owns (Optimal off the slack basis, boxed variables, and the dual-unbounded ⇒
-//! primal-infeasible path), with a dual-feasible start (the spine assumes one; dual phase 1 is a
-//! later sub-issue). See `Dual simplex driver (lp einheit) — design input — How lp einheit should realize the dual simplex driver behind the existing driver interface, reusing the landed Forrest–Tomlin LU update and the hyper-sparse FTRAN/BTRAN.`.
+//! Distinct from the staged `dual_driver_gate.rs` (the observable gate, which flips its
+//! `#[ignore]`s as each sub-issue lands): this binary is the spine's *self-test* — small
+//! dual-feasible LPs solved through `Options { driver: Driver::Dual, .. }`, cross-checked against
+//! the primal oracle and the known optimum, so the loop PR is green on its own. It exercises every
+//! status branch the spine owns (Optimal off the slack basis, boxed variables, and the
+//! dual-unbounded ⇒ primal-infeasible path), with a dual-feasible start (the spine assumes one;
+//! dual phase 1 is a later sub-issue).
 
 use crate::common;
 
@@ -192,22 +192,21 @@ fn dual_detects_primal_infeasible_via_an_unbounded_dual_step() {
 }
 
 // =================================================================================================
-// — the dual infeasibility-declaration safeguard.
+// The dual infeasibility-declaration safeguard.
 //
 // The bug: the dual's no-entering branch declared `Infeasible` immediately, so a *transient*
 // no-entering on a feasible basis (a pricing perturbation / eta-chain drift — the DSE clamp on
 // greenbea) became a FALSE Infeasible. The fix never declares from the inner pivot signal alone: it
-// refactorizes and retries on exact data, then gates on a VERIFIED Farkas ray (`farkas_ray_is_valid`,
-// our Farkas certificate / dual-ray proof of primal infeasibility) — a bogus ray taboos the row and
-// the solve continues. See `Dual infeasibility declaration — the safeguard against false Infeasible — design input from a source trace of HiGHS's dual infeasibility declaration path (ERGO-Code, read via gh api).`.
+// refactorizes and retries on exact data, then gates on a VERIFIED Farkas ray
+// (`farkas_ray_is_valid`, our Farkas certificate / dual-ray proof of primal infeasibility) — a
+// bogus ray taboos the row and the solve continues.
 //
-// COVERAGE BOUNDARY (honest, per the session's process lesson). The PROVEN end-to-end repro is
-// `greenbea --set lp.simplex.method.use=dual --set lp.simplex.method.dual.pricing.use=steepest` declaring Infeasible@8311 on a bogus ray — but
-// `EdgeWeightMode::DualSteepestEdge` is NOT on main (it lands with DSE), so the bogus-ray
-// taboo→continue→Optimal *path* cannot be exercised end-to-end from this main-based branch. That
-// end-to-end gate lands with the DSE PR (and the tester's independent gate). What IS
-// verifiable here, and bites, is the safeguard's load-bearing decision predicate and its
-// non-regression on the working Dantzig dual path:
+// COVERAGE BOUNDARY. The PROVEN end-to-end repro is
+// `greenbea --set lp.simplex.method.use=dual --set lp.simplex.method.dual.pricing.use=steepest`
+// declaring Infeasible@8311 on a bogus ray. The bogus-ray taboo→continue→Optimal *path* under DSE
+// is exercised end-to-end by the greenbea dual+steepest gate in `dual_driver_gate.rs`. What this
+// file verifies, and bites on, is the safeguard's load-bearing decision predicate and its
+// non-regression on the Dantzig dual path:
 //   1. the Farkas oracle the taboo decision rests on REJECTS a feasible LP's ray and ACCEPTS a real
 //      infeasibility ray — if it didn't, the safeguard would taboo a real proof or declare a false one;
 //   2. the genuine-infeasible dual still declares Infeasible WITH a valid ray after passing through
@@ -215,13 +214,14 @@ fn dual_detects_primal_infeasible_via_an_unbounded_dual_step() {
 //   3. greenbea under the Dantzig dual reaches the published Optimal, never a false Infeasible.
 // =================================================================================================
 
-/// **, the decision predicate.** The safeguard taboos-or-declares on `farkas_ray_is_valid`. This
-/// asserts the oracle's two load-bearing verdicts directly: a ray reconstructed for a **feasible** LP
-/// must be REJECTED (else the bogus-ray case would be declared a false Infeasible), and a genuine
-/// dual-unbounded ray on an **infeasible** LP must be ACCEPTED (else a real infeasibility would be
-/// tabooed forever). We get both rays from real solves: the infeasible LP's ray off an Infeasible
-/// dual solve, and a feasible LP's "ray" by reconstructing `B⁻ᵀe_p` for an arbitrary row of its
-/// optimal basis — which, the LP being feasible, cannot certify infeasibility.
+/// **The safeguard's decision predicate.** The safeguard taboos-or-declares on
+/// `farkas_ray_is_valid`. This asserts the oracle's two load-bearing verdicts directly: a ray
+/// reconstructed for a **feasible** LP must be REJECTED (else the bogus-ray case would be declared
+/// a false Infeasible), and a genuine dual-unbounded ray on an **infeasible** LP must be ACCEPTED
+/// (else a real infeasibility would be tabooed forever). We get both rays from real solves: the
+/// infeasible LP's ray off an Infeasible dual solve, and a feasible LP's "ray" by reconstructing
+/// `B⁻ᵀe_p` for an arbitrary row of its optimal basis — which, the LP being feasible, cannot
+/// certify infeasibility.
 #[test]
 fn farkas_oracle_distinguishes_valid_from_bogus_rays() {
     // A genuinely infeasible LP: its Infeasible dual carries a VALID Farkas ray (ACCEPTED).
@@ -261,12 +261,12 @@ fn farkas_oracle_distinguishes_valid_from_bogus_rays() {
     }
 }
 
-/// **, real infeasibility still declares — through the rebuild gate.** The safeguard inserts a
-/// refactorize→recheck→ray-verify step ahead of any Infeasible declaration. This proves that step
-/// does NOT swallow a genuine infeasibility: the dual must still reach `Infeasible` AND carry a ray
-/// that passes `farkas_ray_is_valid` (a status without a valid proof would be a hollow stop). A
-/// second, larger contradiction (two `≥` rows that can't both hold under a box) exercises a
-/// non-trivial leaving row, not just the slack-basis degenerate case.
+/// **Safeguard: real infeasibility still declares — through the rebuild gate.** The safeguard
+/// inserts a refactorize→recheck→ray-verify step ahead of any Infeasible declaration. This proves
+/// that step does NOT swallow a genuine infeasibility: the dual must still reach `Infeasible` AND
+/// carry a ray that passes `farkas_ray_is_valid` (a status without a valid proof would be a hollow
+/// stop). A second, larger contradiction (two `≥` rows that can't both hold under a box) exercises
+/// a non-trivial leaving row, not just the slack-basis degenerate case.
 #[test]
 fn dual_infeasible_still_declares_through_the_rebuild_gate() {
     let lp = build(
@@ -293,12 +293,13 @@ fn dual_infeasible_still_declares_through_the_rebuild_gate() {
     );
 }
 
-/// **, non-regression on the hard tier (greenbea).** greenbea is FEASIBLE (optimum −72555248.13;
-/// the primal and the Dantzig dual both reach it). The safeguard must not turn its dual solve into a
-/// false Infeasible — under the Dantzig dual (what is on main) it reaches the published Optimal, and
-/// the safeguard's new branches stay inert (verified: zero no-entering hits on the Dantzig path). The
-/// steepest-edge variant that PROVABLY tripped the false Infeasible@8311 needs DSE, so its
-/// end-to-end Optimal lands with the DSE PR — this guards the Dantzig path the fix ships on.
+/// **Safeguard: non-regression on the hard tier (greenbea).** greenbea is FEASIBLE (optimum
+/// −72555248.13; the primal and the Dantzig dual both reach it). The safeguard must not turn its
+/// dual solve into a false Infeasible — under the Dantzig dual (what is on main) it reaches the
+/// published Optimal, and the safeguard's new branches stay inert (verified: zero no-entering hits
+/// on the Dantzig path). The steepest-edge variant that PROVABLY tripped the false Infeasible@8311
+/// needs DSE, so its end-to-end Optimal lands with the DSE PR — this guards the Dantzig path the
+/// fix ships on.
 ///
 /// `#[ignore]`d for SPEED only (a large Netlib LP, ~8s release; run with `--run-ignored`), like the
 /// slow Netlib gates in `dual_driver_gate.rs` — not a missing dependency. Verifies STATUS + OBJECTIVE

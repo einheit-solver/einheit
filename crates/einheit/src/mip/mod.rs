@@ -1,12 +1,12 @@
 //! # einheit-mip — the branch-and-bound core
 //!
 //! The first working MILP solver: a racer walks the tree, and [`Options::racers`] races several
-//! over one tree on the racing fabric's level 1 (one per physical core by default) (Branch-and-bound search — how Einheit walks the branch-and-bound tree on the racing fabric., `the bnb-search architecture page ("Branch-and-bound search")`). A node is a
+//! over one tree on the racing fabric's level 1 (one per physical core by default). A node is a
 //! **bound-delta** from its parent, never a model copy; solving a node is the stateless
-//! [`reoptimize`](crate::lp::reoptimize) dual warm-start on the shared root [`Lp`](crate::lp::Lp)
-//! (the LP↔B&B contract, The LP<->B&B reoptimization contract — what einheit-lp exposes so the bnb-search core can warm-start each node off its parent's basis. /).
+//! [`reoptimize`](crate::lp::reoptimize) dual warm-start on the shared root
+//! [`Lp`](crate::lp::Lp), from its parent's basis.
 //!
-//! v1 boundaries, deliberate (2026-07-10-bnb-core-build (Branch-and-bound search (successor of a retired planning page; see this manifest's dead-reference list).)):
+//! v1 boundaries, deliberate:
 //! * **Presolve off by default.** With [`Options::presolve`] the whole search runs on the
 //!   model einheit-lp's presolve reduces in its MIP mode, which keeps the integer solutions
 //!   (Achterberg, Bixby, Gu, Rothberg & Weninger 2020). Every incumbent is postsolved and
@@ -103,7 +103,7 @@ use crate::lp::{Driver, Options as LpOptions, PresolveMode};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
     /// Solved to a **proven** optimum within tolerances — the incumbent is verified feasible on
-    /// the original model and no open node can beat it (The MILP benchmarking methodology (the MILP counterpart of the LP benchmarking-methodology page; this specific page was never written) — covers never-over-prune correctness and racing to a proven optimum as the verdict.: we race to proven,
+    /// the original model and no open node can beat it (we race to proven,
     /// gap = 0, never to a default residual gap).
     Optimal,
     /// Proven to have no integer-feasible point.
@@ -745,7 +745,7 @@ pub struct Solution {
     pub gap: f64,
     /// Branch-and-bound nodes processed (the root, every node LP, and every node propagation
     /// pruned without one) — the MIP analogue of iterations;
-    /// a diagnostic, never the verdict (The MILP benchmarking methodology (the MILP counterpart of the LP benchmarking-methodology page; this specific page was never written) — covers never-over-prune correctness and racing to a proven optimum as the verdict.).
+    /// a diagnostic, never the verdict.
     pub nodes: u64,
     /// Total simplex iterations across all node LPs.
     pub lp_iters: u64,
@@ -793,7 +793,8 @@ pub struct Solution {
     /// model without indicators.
     pub indicator_branches: u64,
     /// Incumbents installed by a primal **heuristic** (the feasibility pump today) rather than a
-    /// node LP — the non-vacuity observable for; `0` on a heuristics-off run.
+    /// node LP — the non-vacuity observable for the heuristic lever gates; `0` on a
+    /// heuristics-off run.
     pub heur_incumbents: u64,
     /// Points of the heuristics queue run, on its worker or on the racers' idle time
     /// ([`Options::heur_queue`]); `0` without the queue.

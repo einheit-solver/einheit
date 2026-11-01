@@ -1,11 +1,10 @@
-//! **The hyper-sparse equivalence gate** (milestone-4-scope) — the
-//! correctness net that guards the hyper-sparse FTRAN/BTRAN work. The sparse
-//! [`ftran_sparse`](einheit::lp::basis::Basis::ftran_sparse) /
-//! [`btran_sparse`](einheit::lp::basis::Basis::btran_sparse) path does
-//! `O(nnz touched)` reachability work and must compute the **same vector** the dense
-//! `O(m)` sweep does — a faster path that drops a row, fills a spurious entry, or
-//! loses digits is the one regression we never ship (Numerical stability — MIP solving is done in floating point, so "exact" really means "exact within tolerances"; getting the tolerances and the arithmetic order right is what keeps that honest.,
-//! REQ-CORRECT-01 (When Einheit reports OPTIMAL, the returned solution is feasible and its objective equals the proven optimum within tolerances.)).
+//! **The hyper-sparse equivalence gate** — the correctness net that guards the hyper-sparse
+//! FTRAN/BTRAN work. The sparse [`ftran_sparse`](einheit::lp::basis::Basis::ftran_sparse) /
+//! [`btran_sparse`](einheit::lp::basis::Basis::btran_sparse) path does `O(nnz touched)` reachability
+//! work and must compute the **same vector** the dense `O(m)` sweep does — a faster path that drops
+//! a row, fills a spurious entry, or loses digits is the one regression we never ship
+//! (REQ-CORRECT-01 (When Einheit reports OPTIMAL, the returned solution is feasible and its
+//! objective equals the proven optimum within tolerances.)).
 //!
 //! ## What "the same vector" means here (and what it does *not*)
 //!
@@ -19,12 +18,11 @@
 //!    value the dense path doesn't have. We check both directions: no dense nonzero
 //!    is missing from `index`, and no `index` entry holds a value the dense result
 //!    lacks.
-//! 2. **Scale-relative values.** `‖sparse.values − dense‖∞ ≤ 1e-9·(1 + ‖dense‖∞)`.
-//!    **Not** bit-for-bit: the Gilbert–Peierls topological order sums the same terms
-//!    in a *different order* than the dense `0..m` sweep, so floating-point
-//!    reassociation makes last-ulp differences expected and correct
-//!    (milestone-4-scope). A tight *absolute* equality would reject a correct solve;
-//!    a scale-relative band is the right tool.
+//! 2. **Scale-relative values.** `‖sparse.values − dense‖∞ ≤ 1e-9·(1 + ‖dense‖∞)`. **Not**
+//!    bit-for-bit: the Gilbert–Peierls topological order sums the same terms in a *different order*
+//!    than the dense `0..m` sweep, so floating-point reassociation makes last-ulp differences
+//!    expected and correct. A tight *absolute* equality would reject a correct solve; a
+//!    scale-relative band is the right tool.
 //!
 //! ## Both paths are covered
 //!
@@ -491,13 +489,13 @@ fn replace_column(bp: &mut DenseBasis, leaving: usize, q: &[f64]) {
 /// value, never internal eta/U state, which is convention-specific) on both a dense and
 /// a sparse RHS after every update, so divergence surfaces at the pivot that caused it.
 ///
-/// **Coverage boundary:** this pins *correctness* through an FT chain, but TODAY —
-/// while an FT chain is active — `ftran_sparse`/`btran_sparse` take the **dense fallback**
-/// (the `ft_etas` guards in `sparse_lu.rs`), so even the sparse-RHS assertions here run the
-/// dense path, not a sparse FT reachability solve (which does not exist yet). It therefore
-/// does NOT prove the *sparse path engaged* under the chain. That property is the job of the
-/// staged [`ft_chain_sparse_path_engages_and_matches_oracle`] gate below, which flips on with
-/// perf's (FT-aware reachability + a path observable).
+/// **Coverage boundary:** this pins *correctness* through an FT chain, but TODAY — while an FT
+/// chain is active — `ftran_sparse`/`btran_sparse` take the **dense fallback** (the `ft_etas`
+/// guards in `sparse_lu.rs`), so even the sparse-RHS assertions here run the dense path, not a
+/// sparse FT reachability solve (which does not exist yet). It therefore does NOT prove the *sparse
+/// path engaged* under the chain. That property is the job of the staged
+/// [`ft_chain_sparse_path_engages_and_matches_oracle`] gate below, which became active with
+/// FT-aware reachability and a path observable.
 #[test]
 fn ft_update_matches_from_scratch_refactorize_through_a_chain() {
     let mut rng = Rng(0x_F7E7_0006_0610_2026);
@@ -680,11 +678,11 @@ fn diagonal_basis_unit_rhs_keeps_support_exact() {
 // etas are not yet wired into the reachability solve"). So the existing equivalence test, run today,
 // only ever exercises the dense fallback under an FT chain — it cannot distinguish "the sparse FT
 // path is correct" from "the dense fallback is correct," because the sparse FT path does not exist
-// yet. (incremental `u_col_adj` + FT-aware reachability) makes the sparse path ENGAGE under an
+// yet. Incremental `u_col_adj` plus FT-aware reachability makes the sparse path ENGAGE under an
 // FT chain; the equivalence test will still pass via the new path, but it will NOT prove the sparse
 // path was taken. This gate is the missing teeth: it asserts the sparse reachability path ACTUALLY
 // ENGAGED under the FT chain (not the dense fallback) AND stayed equivalent to the from-scratch
-// oracle — so a that silently kept falling back to dense (no perf win) fails it.
+// oracle — so an implementation that silently kept falling back to dense (no perf win) fails it.
 // =================================================================================================
 
 /// **FT-chain hyper-sparse activation gate.** Drives a ≥2-update Forrest–Tomlin chain, then on
@@ -693,10 +691,11 @@ fn diagonal_basis_unit_rhs_keeps_support_exact() {
 ///      basis `B'` (support + scale-relative value), the same contract as
 ///      [`ft_update_matches_from_scratch_refactorize_through_a_chain`]; and
 ///   2. **Activation** — the *sparse reachability path* was taken under the FT chain, NOT the dense
-///      fallback. This is the property must deliver: today the FT chain forces the dense
-///      fallback (`sparse_lu.rs` `ft_etas` guard), so the sparse path engaging at all is the win.
+///      fallback. This is the property FT-aware reachability must deliver: today the FT chain
+///      forces the dense fallback (`sparse_lu.rs` `ft_etas` guard), so the sparse path engaging
+///      at all is the win.
 ///
-/// **ACTIVE since**: the sparse solves are FT-aware (incremental `u_col_adj` patch,
+/// **ACTIVE**: the sparse solves are FT-aware (incremental `u_col_adj` patch,
 /// `u_perm`/`u_perm_inv` frame moves, in-dense-order eta application) and `SparseLu` exposes the
 /// `sparse_ftran_count` / `sparse_btran_count` path observables — both halves below are armed.
 #[test]
@@ -744,8 +743,8 @@ fn ft_chain_sparse_path_engages_and_matches_oracle() {
             continue; // never built the multi-update chain on this trial
         }
         chains_with_two_plus += 1;
-        // A non-empty eta file is the precondition: this is the FT-chain regime where today the
-        // sparse path is bypassed and must make it engage.
+        // A non-empty eta file is the precondition: this is the FT-chain regime where the
+        // sparse path was bypassed and FT-aware reachability must make it engage.
         assert!(
             lu.eta_count() >= 2,
             "FT chain must carry ≥2 etas to exercise the FT-chain path"
@@ -763,8 +762,8 @@ fn ft_chain_sparse_path_engages_and_matches_oracle() {
         }
         sparse_rhs_cases += 1;
 
-        // --- Equivalence half (pre-this passed via the dense fallback; now via the sparse FT
-        // path, which the activation half below proves engaged).
+        // --- Equivalence half (before FT-aware reachability this passed via the dense fallback;
+        // now via the sparse FT path, which the activation half below proves engaged).
         let before_ftran = lu.sparse_ftran_count();
         let before_btran = lu.sparse_btran_count();
         let mut ref_f = SparseVec::zeros(m);
@@ -813,12 +812,12 @@ fn ft_chain_sparse_path_engages_and_matches_oracle() {
     );
 }
 
-/// **The estimator-PARKING gate (the x1.32-regression direction).** The sparse FT path is a
-/// loss when the *result* is dense (chained solves amplify support), so gates engagement on a
-/// running result-density estimator: once it predicts dense, a sparse-INPUT solve must **park to the
-/// dense fallback** rather than pay reachability + sort for a dense answer. This gate pins that
-/// behaviour from the other side of the activation gate: the activation gate proves the sparse path
-/// CAN engage; this proves it correctly STOPS engaging when it shouldn't.
+/// **The estimator-PARKING gate (the x1.32-regression direction).** The sparse FT path is a loss
+/// when the *result* is dense (chained solves amplify support), so the sparse path gates engagement
+/// on a running result-density estimator: once it predicts dense, a sparse-INPUT solve must **park
+/// to the dense fallback** rather than pay reachability + sort for a dense answer. This gate pins
+/// that behaviour from the other side of the activation gate: the activation gate proves the sparse
+/// path CAN engage; this proves it correctly STOPS engaging when it shouldn't.
 ///
 /// Construction makes the fall-back attributable to the ESTIMATOR alone, not the input: a
 /// lower-bidiagonal basis ([`dense_result_basis`]) FTRANs a 1-nnz RHS to a *dense* result, and the

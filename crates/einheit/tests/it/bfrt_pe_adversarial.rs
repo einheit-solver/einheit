@@ -1,21 +1,24 @@
 //! **Adversarial numerical cases for the new BFRT-default + positive-edge (PE) carry.**
 //!
-//! Since the shipped `Options::default()` carry is **dual + DSE + bound-flip (BFRT) + + PE
-//! (ψ = 0.5)**, and promotes BFRT from opt-in to the compiled default. The new default does
-//! *long-step bound-flips through boxed breakpoints* (`Dual bound-flipping ratio test (BFRT) — how lp einheit realizes the bound-flipping long-step dual ratio test.`) while PE biases the leaving-row
-//! choice toward degenerate-cutting *compatible* rows. That **composition** had no targeted adversarial
-//! coverage: `bfrt_boxed_gate.rs` proves the BFRT long step alone, and the broad-9 gate proves
-//! *same-optimum* in aggregate — but a same-optimum / all-9-objective check cannot see a path-only or
-//! long-step *numerical* bug (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.); memory `end-to-end-cant-guard-path-only-buffer`).
+//! The shipped `Options::default()` carry is **dual + DSE + bound-flip (BFRT) + DSE smart refresh +
+//! PE (ψ = 0.5)**, with BFRT promoted from opt-in to the compiled default. The new default does
+//! *long-step bound-flips through boxed breakpoints* (the bound-flipping long-step dual ratio test)
+//! while PE biases the leaving-row choice toward degenerate-cutting *compatible* rows. That
+//! **composition** had no targeted adversarial coverage: `bfrt_boxed_gate.rs` proves the BFRT long
+//! step alone, and the broad-9 gate proves *same-optimum* in aggregate — but a same-optimum /
+//! all-9-objective check cannot see a path-only or long-step *numerical* bug
+//! (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode —
+//! timing, search path, and which optimal solution is returned may vary run to run, but the
+//! reported optimal objective value is always the true optimum.)).
 //!
 //! This file adds the small, synthetic, **observable** cases that bite the composed default:
 //!
 //! * **PE1 — BFRT picks the STABLE pivot inside the long step** ([`bfrt_long_step_prefers_stable_pivot`]).
 //!   A boxed LP whose pivotal row offers a **tiny-`α`** smallest breakpoint *and* a stable larger-`α`
-//!   one. The standard ratio test's literal smallest ratio would pick the unstable tiny pivot; BFRT's
-//!   own largest-`|α|` pick at the chosen breakpoint group (the bound-flipping long-step dual ratio test's sub-step 3 — the
-//!   dual analog of the Markowitz largest-pivot tiebreak) must reach the **published optimum** without
-//!   an unstable-pivot blow-up. Guards the pivot-stability pass under the new default.
+//!   one. The standard ratio test's literal smallest ratio would pick the unstable tiny pivot;
+//!   BFRT's own largest-`|α|` pick at the chosen breakpoint group (the dual analog of the Markowitz
+//!   largest-pivot tiebreak) must reach the **published optimum** without an unstable-pivot
+//!   blow-up. Guards the pivot-stability pass under the new default.
 //! * **PE2 — BFRT composes with PE on a degenerate boxed LP** ([`bfrt_composes_with_pe_on_degenerate_boxed_lp`]).
 //!   An LP that is *both* boxed (BFRT flips) *and* dual-degenerate (PE overrides fire), solved on the
 //!   shipped carry. Reaches the same `Optimal` objective as the primal oracle, **and** both levers
@@ -90,13 +93,13 @@ fn build(
     }
 }
 
-/// The shipped carry, dual driver, presolve off. PE (`dual_positive_edge`) is already on in
-/// `Options::default()` (since); BFRT (`bound_flip_ratio`) is forced **on** here explicitly —
-/// promotes it to the compiled default, but until that lands `Options::default().bound_flip_ratio`
-/// is still `false`, so we force it so this file tests the *intended* BFRT-default + PE carry today.
-/// Once flips the default the explicit `true` is harmless (it equals the default). Measured:
-/// `bound_flip_ratio: true` makes `tiny_alpha_boxed_min` take `bound_flips = 2` (BFRT engages); the
-/// unforced default takes `0` (BFRT off — the trap this comment exists to prevent).
+/// The shipped carry, dual driver, presolve off. PE (`dual_positive_edge`) is on in
+/// `Options::default()`; BFRT (`bound_flip_ratio`) is forced **on** here explicitly — this file
+/// predates BFRT's promotion to the compiled default, when `Options::default().bound_flip_ratio`
+/// was still `false`, so the force made it test the *intended* BFRT-default + PE carry. Now that
+/// BFRT is the default the explicit `true` is harmless (it equals the default). Measured before the
+/// promotion: `bound_flip_ratio: true` makes `tiny_alpha_boxed_min` take `bound_flips = 2` (BFRT
+/// engages); the unforced default takes `0` (BFRT off — the trap this comment exists to prevent).
 fn carry_solve(lp: &Lp) -> Solution {
     solve(
         lp,
@@ -351,10 +354,11 @@ fn bfrt_composes_with_pe_on_real_boxed_degenerate_lp() {
 
 /// The exact `presolve_property` trial-306 reduced LP: a 2-col × 1-row Maximize with one boxed
 /// structural (`x1 ∈ [0.673, 4.150]`) and a single *range* row. Bound-flip phase 1 collapses the
-/// boxed var to a degenerate `[0, 0]` synthetic box → the synthetic basis stalls before any pivot, which
-/// pre-surfaced a **false `IterationLimit` / `NaN`** on a feasible LP. The fix retries via the
-/// cost-shifting phase 1. Built directly (mirrors `boundflip_phase1_singular_fallback.rs`) so the
-/// regression does not depend on the fuzz generator.
+/// boxed var to a degenerate `[0, 0]` synthetic box → the synthetic basis stalls before any pivot,
+/// which before the fix surfaced a **false `IterationLimit` / `NaN`** on a feasible LP. The fix
+/// retries via the cost-shifting phase 1. Built directly (mirrors
+/// `boundflip_phase1_singular_fallback.rs`) so the regression does not depend on the fuzz
+/// generator.
 fn boundflip_singular_306() -> Lp {
     Lp {
         name: "boundflip-singular-306".into(),
@@ -425,7 +429,7 @@ fn boundflip_singular_handoff_composes_with_dse_pe_carry() {
     );
     assert!(
         carry.objective.is_finite(),
-        "PE3: objective must be finite (pre-it was NaN): {}",
+        "PE3: objective must be finite (before the fallback it was NaN): {}",
         carry.objective
     );
     assert_close(

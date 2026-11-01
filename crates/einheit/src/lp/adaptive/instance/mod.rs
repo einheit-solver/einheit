@@ -1,5 +1,5 @@
 //! **Instance-adaptive units** — a knob's value chosen **once per solve** from the model's own
-//! shape, by a small decision tree fitted offline (in the repo's `adaptive/` Python package) on a
+//! shape, by a small decision tree fitted offline on a
 //! forge synthetic corpus and exported here as **generated Rust**. The solver binary carries no
 //! inference dependency, and a decision costs a handful of integer reads and comparisons.
 //!
@@ -10,8 +10,8 @@
 //!   implementation of the truth, so training and inference cannot drift.
 //! - **Fit on forge, promote on the committed public suites** (ADR 0025 (`forge`: a standalone synthetic-instance library, calibrated against einheit's own wall, that may never be a gate)). A unit ships default-off
 //!   and becomes an einheit default only by the lever-promotion protocol: held-out falsification in
-//!   every routing direction (2026-07-24-a-router-flip-needs-a-held-out-true-positive (A router/selector flip needs a held-out TRUE POSITIVE — zero-FP on the tuning set is not upside validation)) plus the
-//!   ship-gate at the unit's pre-registered prize tier (ADR 0027 (an instance-adaptive unit ships at its pre-registered prize tier, with Sprint no-regression)).
+//!   every routing direction (zero false positives on the tuning set is not upside
+//!   validation) plus the ship-gate at the unit's pre-registered prize tier (ADR 0027 (an instance-adaptive unit ships at its pre-registered prize tier, with Sprint no-regression)).
 //!
 //! The units are [`dse_batch`], routing the DSE-weight recompute through the batched B⁻ᵀ
 //! row-norms kernel or the per-row BTRAN carry (its own crossover); [`refactor_clock`],
@@ -225,7 +225,7 @@ impl ModelDims {
     }
 
     /// The share of columns whose objective coefficient is shared with another column; `0.0` for a
-    /// columnless model. The tie proxy of 2026-08-01-predict-refactor-clock (H1 — a 3-class router over the synthetic refactorize clock wins the Cruise ship-gate and holds Sprint) amendment 1 — repeated
+    /// columnless model. The tie proxy of the refactorize-clock router — repeated
     /// objective coefficients produce pricing ties, ties mean more pivots per unit of objective
     /// progress, and that accelerates eta accumulation at fixed size.
     #[must_use]
@@ -375,7 +375,7 @@ pub fn dse_batch(features: &ModelDims) -> bool {
 
 /// The α an instance is routed to by [`refactor_clock`].
 ///
-/// Three classes, exactly the arms the corpus measured and the NOTE: reclassified into the experiment/learning gloss class — see experiment-learning-glosses-raw.json key 'predict-knob-ceilings'. Folder name carries no visible date prefix in the citing wikilink text. audit
+/// Three classes, exactly the arms the corpus measured and the per-instance oracle audit
 /// scored: the shipped constant, a twice-as-eager clock, and the clock disarmed. Audit 3 measured
 /// a 0.9173 per-instance oracle over these three on the Cruise cross-section — 25fv47 −22% and
 /// greenbea −10% at α = 1.0; sctap2 −11%, roll3000 −9% and degen3 −7.5% disarmed; 80bau3b and
@@ -408,7 +408,7 @@ impl RefactorClockRoute {
 
 /// Which synthetic refactorize clock α this instance should run under. The decision is the fitted
 /// tree in `refactor_clock_tree` (generated — see its provenance header). The prize is
-/// NOTE: reclassified into the experiment/learning gloss class — see experiment-learning-glosses-raw.json key 'predict-knob-ceilings'. Folder name carries no visible date prefix in the citing wikilink text. audit 3's measured heterogeneity: different instances want genuinely
+/// the per-instance oracle audit's measured heterogeneity: different instances want genuinely
 /// different refactorize cadences, and the spread is large.
 #[must_use]
 pub fn refactor_clock(features: &ModelDims) -> RefactorClockRoute {
@@ -452,13 +452,10 @@ pub fn slipstream(features: &ModelDims) -> bool {
 /// second term as well — the penalty is a property of `A`, `c` and the bounds (objective ties and
 /// starting degeneracy), all readable before the first pivot.
 ///
-/// **Decided once and held.** Not a preference for a coarse cadence:
-/// 2026-08-12-a-reference-framework-pricer-cannot-be-entered-mid-solve (Devex from pivot 0 wins 0.80x on fastxgemm; Devex entered at pivot 525 of the same solve costs 11.16x — 14x worse than the constant it was reaching for, with a fresh framework initialised at the switch. A reference-framework pricer's quality depends on the pivot path that produced its anchor basis, so a clean entry is not enough to make it switchable mid-solve.) establishes that a
-/// reference-framework pricer *cannot* be entered mid-solve — entering Devex at pivot 525 on
+/// **Decided once and held.** Not a preference for a coarse cadence: a measurement establishes that
+/// a reference-framework pricer *cannot* be entered mid-solve — entering Devex at pivot 525 on
 /// fastxgemm-n2r6s0t2 costs 11.2× the carry's wall while entering it at pivot 0 wins at 0.80×. The
 /// grid is the only place this choice can be made, so it is made there and never revisited.
-///
-/// Hypothesis and pre-registration: 2026-08-13-compound-pricer-route-1559 (Hypothesis — `compound`, the pricer chosen on the grid).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompoundRoute {
     /// The **hard** compound — [`EdgeWeightMode::DualSteepestEdge`], einheit's shipped pricer and
@@ -495,8 +492,8 @@ impl CompoundRoute {
 /// — start-infeasibility, on the argument that CHUZR ranks exactly the primal-infeasible rows — was
 /// *measured and refuted*: `seymour` and forge's `crew-pairing` both sit at
 /// `infeas_start_row_share = 1.000` with opposite verdicts, and the corpus's worst Devex loser sits
-/// at `0.000` (2026-08-13-catalog-sweep-and-regime-probe (The corpus decision rule is OPPOSED (29 large-m Devex losses at meaningful wall) so no set-covering family is owed. But the penalty mechanism is refuted outright: seymour and crew-pairing both read infeas_start_row_share = 1.000 with OPPOSITE Devex verdicts, and the corpus's worst loser reads 0.000. Twin disagreement is noise below a wall floor. Devex takes 27x FEWER pivots than exact DSE on crew-pairing.)). The axes below are candidates the fit
-/// may split on, and the decision is the fitted tree in `compound_tree` — see its provenance header.
+/// at `0.000`. The axes below are candidates the fit may split on, and the decision is the fitted
+/// tree in `compound_tree` — see its provenance header.
 #[must_use]
 pub fn compound(features: &ModelDims) -> CompoundRoute {
     compound_tree::route(features)

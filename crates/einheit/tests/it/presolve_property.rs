@@ -4,7 +4,7 @@
 //! binary fuzzes the *whole* presolve→solve→postsolve round trip against the
 //! plain-solve oracle on many random LPs, so a reduction or postsolve-mapping bug
 //! that no hand case happens to hit still surfaces. The invariant is the presolve
-//! contract (Presolve — transformations applied before search to shrink and tighten the model; often the single biggest lever on wall time.: "must be reversible … must preserve correctness"):
+//! contract (presolve must be reversible and must preserve correctness):
 //!
 //! * **Objective agreement** — `solve(presolve(lp))` postsolved reaches the *same
 //!   optimum* as `solve(lp)` (REQ-CORRECT-01 (When Einheit reports OPTIMAL, the returned solution is feasible and its objective equals the proven optimum within tolerances.)). The optimum is an instance property;

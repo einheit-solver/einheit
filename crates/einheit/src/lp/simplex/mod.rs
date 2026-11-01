@@ -1,6 +1,6 @@
 //! The simplex driver: solve an [`Lp`] to a proven optimum / infeasible / unbounded.
 //!
-//! Milestone 1–2  is a **bounded-variable primal simplex** on the augmented system
+//! Milestone 1–2 is a **bounded-variable primal simplex** on the augmented system
 //! `[A | -I]` (one logical/slack per row, the slack basis as the trivial start), two-phase
 //! (phase 1 drives out bound infeasibility), with a baseline **Dantzig** pricing rule and a
 //! standard ratio test plus a Bland anti-cycling fallback. Correctness first — sparse LU, the
@@ -23,12 +23,6 @@
 //! milestone 3 default is a **sparse LU** with Markowitz threshold pivoting and a product-form eta
 //! update ([`SparseLu`]); the milestone 1–2 dense `B⁻¹`
 //! ([`DenseInverse`](crate::lp::basis::DenseInverse)) remains behind the same seam as a reference.
-//!
-//! Implemented by `math-engineer`. See `Simplex driver — The iteration loop that ties the einheit-lp together: choose the entering variable by pricing, choose the leaving variable by ratio test, pivot, update the basis factorization, repeat.`,
-//! `Basis factorization — the inner-loop bottleneck of the einheit-lp: every simplex iteration solves against the factorized basis.`,
-//! `Pricing — choosing the entering variable each simplex iteration: which non-basic variable would most improve the objective if it entered the basis.`,
-//! `Ratio test — choosing the leaving variable each simplex iteration: how far the entering variable can move before some basic variable hits a bound.`,
-//! and `LP numerics — how the einheit-lp stays accurate, the engine-specific application of general numerical-stability practice.`.
 
 use crate::lp::basis::{Basis, BasisColumns, SparseLu, SparseVec};
 use crate::lp::compensated::Compensated;
@@ -43,8 +37,8 @@ use crate::lp::solution::{
 };
 use crate::model::{Lp, Sense};
 
-/// FTRAN-residual tolerance that triggers an early refactorize (lp-numerics: "refactorize when
-/// `‖Bx − a‖` grows past a tolerance"). When the entering column's recovered residual
+/// FTRAN-residual tolerance that triggers an early refactorize (refactorize when
+/// `‖Bx − a‖` grows past a tolerance). When the entering column's recovered residual
 /// `B·(B⁻¹a_q) − a_q`, row by row past the rounding its own arithmetic can carry
 /// ([`SimplexCore::ftran_residual`]), exceeds this, the product-form eta chain has drifted enough
 /// to risk misleading the ratio-test (a long chain can otherwise drift into a *false* unbounded
@@ -96,7 +90,7 @@ const PIVOT_ESCALATION_UPDATE_WINDOW: usize = 10;
 /// **Dual steepest-edge** weight floor: the rank-1 update can drive a
 /// reference weight `wᵢ` arbitrarily small, and dividing the infeasibility by a near-zero norm would
 /// over-prefer a numerically fragile leaving row. Clamp every updated weight to this tiny positive
-/// floor — the same floor HiGHS holds its own weights to. (`dual-driver-design`, the DSE recurrence.)
+/// floor — the same floor HiGHS holds its own weights to.
 const DSE_MIN_WEIGHT: f64 = 1e-4;
 
 /// **The eta-chain memory guard** the count budget becomes when the drift-triggered rebuild is
@@ -117,7 +111,7 @@ pub const ETA_CHAIN_GUARD: usize = 4000;
 /// This is HiGHS's *entire* DSE drift control — there is **no** whole-vector weight recompute anywhere (HiGHS keeps
 /// a weight-error diagnostic stat, but it is never read in its own solve path either; the two reinvert
 /// triggers are non-DSE). Rotted non-pivotal weights self-correct because a collapsed weight wins
-/// selection, gets validated, and is overwritten. (`dual-driver-design`, the DSE drift-control.)
+/// selection, gets validated, and is overwritten.
 const DSE_ACCEPT_RATIO: f64 = 0.25;
 
 /// **DSE weight-rot guard — divergence trigger**, the steepest-edge analogue of HiGHS's own
@@ -127,11 +121,11 @@ const DSE_ACCEPT_RATIO: f64 = 0.25;
 /// `3` is squared here: `max(updated/exact, exact/updated) > 9`. The accept-threshold
 /// ([`DSE_ACCEPT_RATIO`]) already forms both quantities per candidate, so this is **free** to observe —
 /// it catches the *broad* rot (many rows drifted at once) the lazy per-row write-back cannot, which is
-/// what storms `greenbea`/`25fv47`. (`dse-weight-refresh`, the trace.)
+/// what storms `greenbea`/`25fv47`.
 ///
 /// **9 → 30 (ADR 0029 (relax the DSE divergence trigger 9 → 30)).** The `3² = 9` derivation above matches HiGHS's *Devex* ratio bound squared,
 /// but HiGHS pairs that bound with a schedule that **never recomputes at all** — the trigger there
-/// selects a Devex fallback, not an `m`-BTRAN sweep (2026-07-04-dse-storm-is-our-own-fallback (The DSE m-BTRAN storm is our own rot-guard fallback, not HiGHS's mechanism)). Ours fires
+/// selects a Devex fallback, not an `m`-BTRAN sweep. Ours fires
 /// a full recompute, so the same threshold buys a far more expensive reaction, and 9 turned out to
 /// be twitchy: on `degen3` it drove **43 re-chooses and 8 recomputes** where 30 needs **10 and 6**.
 /// Ship-gate Sprint **0.9643**, Cruise **0.9716**, same-optimum every cell.
@@ -165,7 +159,7 @@ const DSE_DIVERGENCE_RATIO_MAX: f64 = f64::INFINITY;
 /// `m = 486` a STABLE +6.3% ABBA regression on a ~3k-BTRAN prize; scfxm2 `m = 542` a wash) and the
 /// smallest measured beneficiary (25fv47 `m = 738`, ABBA 0.823 ON) — margins 58 below / 138 above,
 /// not a knife-edge fit. Static and per-instance provable (the certification's zero-fire guarantee
-/// needs no runtime counterfactual). Re-examine on the longer tiers. `dse-sustain-844`.
+/// needs no runtime counterfactual). Re-examine on the longer tiers.
 const DSE_SUSTAIN_MIN_ROWS: usize = 600;
 
 /// **DSE weight-rot guard — periodic-reset floor** (a *rare* safety net, **not** the primary cadence).
@@ -176,13 +170,13 @@ const DSE_SUSTAIN_MIN_ROWS: usize = 600;
 /// periodic reset rebuilds the *Devex reference framework* — a cheap reset-reference-weights-to-`1` memset.
 /// Our recompute is an **exact** `‖B⁻ᵀeᵢ‖²` pass: `m` BTRANs ([`recompute_dse_weights`](Self::recompute_dse_weights)),
 /// orders of magnitude more expensive. Firing *that* every 25 pivots is what made smart-wall-NEGATIVE
-/// (`greenbea` `376` recomputes ≈ `900k` BTRANs, `4.16→20.98s` — see The DSE-weight-rot guard design notes (dev-tracked as issue; the page was never written).).
+/// (`greenbea` `376` recomputes ≈ `900k` BTRANs, `4.16→20.98s`).
 /// **CORRECTION (2026-08-11).** This docstring previously claimed *"HiGHS keeps its exact m-BTRAN
 /// recompute on the refactorize cadence (its layer 3) — and so do we"*. **HiGHS does no such thing.**
 /// Verified against HiGHS's own source: its DSE weight recompute runs at solve initialization and
 /// in a debug-only path, and nowhere else. There is **no mid-solve full
 /// recompute in HiGHS's production path at all**; when its weights drift or DSE turns out to be
-/// expensive, it switches DSE→Devex (HiGHS abandons DSE pricing when DSE itself gets too expensive — a cost-based switch einheit has no analog for (competitor field-analysis note).). The claim mattered because it
+/// expensive, it switches DSE→Devex. The claim mattered because it
 /// was the in-code justification for this constant, so an implementer reading only the source would
 /// conclude our schedule matches the field winner's when it is the opposite of it.
 ///
@@ -192,16 +186,14 @@ const DSE_SUSTAIN_MIN_ROWS: usize = 600;
 /// rebuild cadence, so in a normal sub-`DSE_SUSTAIN_MIN_ROWS` solve the refactorize-tied recompute
 /// resets the clock before this floor is reached, and the floor only fires if the basis runs an
 /// unusually long stretch between refactorizes. Above the sustain bar both are off and the **divergence
-/// trigger is the only reset** — which is what fires the 22 ms recomputes measured at `m = 5998` in
-/// 2026-08-11-large-m-dse-recompute-profile (Hypothesis — which per-iteration leg owns the large-m gap, stated after the fact). The actual period is `max(this, m / RLV_DIVISOR)`.
-/// (`dse-weight-refresh`, the trace; cost correction.)
+/// trigger is the only reset** — which is what fires the 22 ms recomputes measured at `m = 5998`.
+/// The actual period is `max(this, m / RLV_DIVISOR)`.
 const DSE_RECOMPUTE_PERIOD_MIN: u64 = 250;
 
 /// **DSE weight-rot guard — relative-period divisor.** The periodic-reset cadence is
 /// `max(DSE_RECOMPUTE_PERIOD_MIN, m / DSE_RECOMPUTE_PERIOD_DIVISOR)`. Set so the relative term only
 /// overrides the floor on very large bases (`m > 250 · DIVISOR`), keeping the periodic recompute a rare
 /// backstop above the refactorize cadence rather than a per-`m/100`-pivot exact m-BTRAN storm.
-/// (`dse-weight-refresh`, the trace.)
 const DSE_RECOMPUTE_PERIOD_DIVISOR: u64 = 25;
 
 /// Safety cap on CHUZR write-back **re-choices** per dual iteration, as a multiple of `m`. Each
@@ -211,7 +203,7 @@ const DSE_RECOMPUTE_PERIOD_DIVISOR: u64 = 25;
 /// accepts a still-rotted row (measured: a cap of `10` made `25fv47` 61 570 iters vs `4 625` uncapped —
 /// our solves drift far more than HiGHS's, so MANY rows can be rotted at once and the write-back must
 /// run to completion). Set to `2·m` as a pure paranoia backstop against a round-off corner; it should
-/// never bind. (`dual-driver-design`, the DSE drift-control.)
+/// never bind.
 const DSE_MAX_RECHOOSE_PER_M: u32 = 2;
 
 /// How far from the end of the eta budget to start the per-pivot x_B resync.
@@ -252,8 +244,8 @@ const DSE_MAX_RECHOOSE_PER_M: u32 = 2;
 /// rate. At 50/200 it fired on **25% of every pivot**, each call an `O(nnz(A))` nonbasic sweep plus a
 /// dense FTRAN, and the 2026-08-02 cost anatomy measured that costing 6–14% of wall on the four
 /// Cruise cells carrying 84% of the excess over HiGHS. At 10 the window still covers the drift-worst
-/// pivots — the ones is about — at a fifth of the rate. Ship-gate: Sprint B/A **0.9160**, Cruise
-/// **0.9256**, same-optimum on every cell.
+/// pivots at a fifth of the rate. Ship-gate: Sprint B/A **0.9160**, Cruise **0.9256**, same-optimum
+/// on every cell.
 ///
 /// The response is flat between 5 and 25 rather than a knife edge (Sprint 0.9246 at 5, per-iteration
 /// 0.945 at 25), and **0 is worse than 10** — the window is not pure overhead, it also saves the
@@ -310,7 +302,7 @@ const XB_ADAPTIVE_SKIP_CAP: u32 = 1024;
 /// six models that motivated it.
 const XB_ADAPTIVE_QUIET_FRACTION: f64 = 1.0 / 64.0;
 
-/// **cost-perturbation** constants (HiGHS its cost-perturbation step / the `near_optimal` gate). The
+/// **cost-perturbation** constants (HiGHS's cost-perturbation step and its near-optimality gate). The
 /// perturbation is applied only when the basis is *not* near-optimal: fewer than
 /// [`PERTURB_NEAR_OPTIMAL_COUNT`] primal infeasibilities **and** the worst below
 /// [`PERTURB_NEAR_OPTIMAL_MAX`], as in HiGHS. Magnitude `base = perturb_multiplier · PERTURB_SCALE ·
@@ -366,7 +358,7 @@ const POSITIVE_EDGE_DEFAULT_PSI: f64 = 0.5;
 /// the bound-flip true-bounds `dual_phase2` is given before it abandons to the cost-shifting phase-1
 /// fallback (`dual_phase1_bound_flip` arms `bound_flip_handoff_cap = max(ntot, this)`). Set well above
 /// the entire broad-9's healthy post-handoff convergence envelope (the slowest healthy case is
-/// `80bau3b` at ~6.6k post-handoff iters, NOTE: reclassified into the experiment/learning gloss class — see experiment-learning-glosses-raw.json key 'post-pe-iteration-gap'. Folder name carries no visible date prefix in the citing wikilink text.) with a wide margin, so a
+/// `80bau3b` at ~6.6k post-handoff iters, measured across the broad-9 roots) with a wide margin, so a
 /// converging bound-flip run is NEVER abandoned on the carry; only the degenerate-grind pathology
 /// (assignment / QAP roots that run far past it) trips it. Larger instances get the proportional
 /// `ntot` term instead. Tuned once against the measured grind / healthy split, not per-run.
@@ -617,7 +609,7 @@ pub(crate) fn solve_pipeline(
 
 /// **increment-2 node-shape detector.** Classify `lp` as **network-like** (route to the primal +
 /// start-construction crash) or not (route to the dual carry) from a cheap structural scan — the
-/// static shape selector of the node-shape method race (2026-07-24-racing-charter-node-shape-1203 (Racing charter (build-gate entry) for the rung-1 node-shape method race — a primal + start- construction configuration raced beside the dual carry on network-like node roots. The prize is measured, not argued: on the merged ic97 root GLOP's shipped primal solves in 0 iterations (its from-scratch start basis lands on an optimal vertex; all-lower is infeasible, so it is genuine basis construction, robust to initial_basis NONE|TRIANGULAR), where our dual pays 558 iterations. The crash-start-1199 config matrix proved this is a METHOD-SHAPE fact, not a dual lever — GLOP's own dual pays 546-630 iters (bracketing our 558), so a dual-lane crash ceilings at ~2% and was refused pre- build; the prize re-routes here. The injection census gives the exact mechanism: on our all-slack handoff, dual feasibility FORCES the 43 c<0 boxed columns to Upper (no third choice on a boxed column), injecting sum|x|=317 that knocks 504/523 basics out of box; the 558-iter phase-2 walks it back, while GLOP's structural crash basis seats the same 43 at Lower (their optimal-tree position) and is optimal at iteration 0. Our OWN primal is worse (970 iters, 899 in phase-1) — the start construction is the load-bearing half, not the method flip. Field-proven ceiling: Bixby 2002 Table 15 — best-of-three (primal/dual/barrier) beats any single algorithm 3.3-8.9x because each wins a significant fraction of models; the degen4 dualize arc is a 5x method-shape lever on one model. Honest bound: the node leg is ~5 cells of the Cruise SGM and node-cell wins barely move the suite headline — the real prize is the worst Cruise leg closing where the shape fires + the MILP node workload ahead (B&B feeds the LP engine cold node roots all day). Rung-1 (both drivers already ship in-tree); built pluggable/default-off, carry sacrosanct; debt owner LP Specialist.)).
+/// static shape selector of the node-shape method race.
 /// One O(nnz) pass over the CSC matrix: the **2-entry-column share** (network-edge fraction) and the
 /// **max constraint-row degree**. Network-like ⟺ share ≥ `NODE_SHAPE_MIN_2ENTRY_SHARE` (0.70) **and**
 /// every row degree ≤ `NODE_SHAPE_MAX_ROW_DEGREE` (10).
@@ -993,11 +985,12 @@ pub fn solve_with_basis<B: Basis + Send + 'static>(lp: &Lp, opts: &Options, basi
 /// Solve `lp` with an explicit matrix [`Scaler`] (ADR 0002 (Pluggable strategies)), default [`SparseLu`] /[`Devex`] /
 /// [`Standard`]. The scaler is applied once before the first factorization and the primal solution
 /// is **unscaled** on return (the objective is already in original units — see [`crate::lp::scaling`]).
-/// This is the opt-in path; the default [`solve`] does not scale.
+/// The default [`solve`] already scales with [`GeometricMean`] when [`Options::scale`] is set (the
+/// default); this entry is for choosing a different scaler explicitly.
 ///
-/// Pass [`GeometricMean`] for iterated geometric-mean scaling, the
-/// fix for severely ill-conditioned instances where a relative feasibility tolerance alone is not
-/// enough to certify a feasible point.
+/// [`GeometricMean`] is iterated geometric-mean scaling, the fix for severely ill-conditioned
+/// instances where a relative feasibility tolerance alone is not enough to certify a feasible
+/// point.
 #[must_use]
 pub fn solve_with_scaler<S: Scaler>(lp: &Lp, opts: &Options, scaler: &S) -> Solution {
     let basis_rows = lp.num_rows();
@@ -1111,7 +1104,7 @@ fn column_hash(col: usize) -> u64 {
 
 /// Validate a **Farkas / dual-infeasibility ray** `y` against `lp`: does it actually *prove*
 /// the primal is infeasible? Returns `true` iff `y` certifies infeasibility of `{A x = s,
-/// l ≤ x ≤ u, rl ≤ s ≤ ru}` (LP duality — every linear program (the primal) has a partner LP (the dual); strong duality and complementary slackness are the two facts that make it useful.). This is the observable oracle the validation gate's
+/// l ≤ x ≤ u, rl ≤ s ≤ ru}` (Farkas' lemma). This is the observable oracle the validation gate's
 /// Gate 3 asserts against [`Solution::farkas_ray`].
 ///
 /// **The certificate.** Project the ray onto the columns, `z_j = (Aᵀy)_j`. Any feasible point
@@ -1332,9 +1325,9 @@ const DENSITY_DEN: usize = 8;
 const PRICE_COL_DENSITY_NUM: usize = 3;
 const PRICE_COL_DENSITY_DEN: usize = 4;
 
-/// CSR row-view of `[A | −I]` for the hyper-sparse Devex projection (phase 2 of hyper-sparsity,
-/// milestone-4-scope): `ptr[r]..ptr[r+1]` spans row `r`'s entries in the struct-of-arrays
-/// `col`/`val`/`rank` (lp-data-layout — flat, contiguous, no per-row `Vec` headers). With it the
+/// CSR row-view of `[A | −I]` for the hyper-sparse Devex projection (phase 2 of hyper-sparsity):
+/// `ptr[r]..ptr[r+1]` spans row `r`'s entries in the struct-of-arrays
+/// `col`/`val`/`rank` (flat, contiguous, no per-row `Vec` headers). With it the
 /// projection `α_j = ρᵀ a_j` iterates only ρ's support against the matching rows instead of
 /// sweeping every column.
 ///
@@ -2648,7 +2641,7 @@ impl BasisColumns for BasisView<'_> {
 
 #[cfg(test)]
 mod positive_edge_buffer_tests {
-    //! **— `positive_edge_agg` reused-scratch hygiene (the/hoist guard).**
+    //! **`positive_edge_agg` reused-scratch hygiene (the hoist guard).**
     //!
     //! hoisted the per-refresh `vec![0.0; m]` aggregation scratch into a reused owned field
     //! `positive_edge_agg`, cleared (`iter_mut … *v = 0.0`) and refilled each refresh instead of
@@ -2773,14 +2766,14 @@ mod positive_edge_buffer_tests {
 
 #[cfg(test)]
 mod dual_breakpoint_tests {
-    //! **— a wrong-signed reduced cost is a ZERO breakpoint, never a reflected one.** The
+    //! **A wrong-signed reduced cost is a ZERO breakpoint, never a reflected one.** The
     //! dual ratio test's breakpoint for an eligible candidate is the signed distance of `d̄_j` to
     //! its sign boundary over `|s·α_pj|`. The carry took `|d̄_j / s·α_pj|`, which read a
     //! dual-infeasible candidate (sign already wrong) as a feasible one the same distance on the
     //! other side; a step passing it doubled the infeasibility, and on dano3mip's presolved shape
-    //! that amplified 1e-7 seeds to 0.17 across thousands of columns (the 13× cap of). These
-    //! pin the mechanism: right-signed candidates keep their ratio bit-for-bit, wrong-signed ones
-    //! block at once, a free nonbasic keeps `|d̄_j|`.
+    //! that amplified 1e-7 seeds to 0.17 across thousands of columns. These pin the mechanism:
+    //! right-signed candidates keep their ratio bit-for-bit, wrong-signed ones block at once, a
+    //! free nonbasic keeps `|d̄_j|`.
 
     use super::*;
 

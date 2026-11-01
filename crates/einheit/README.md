@@ -2,8 +2,8 @@
 
 Einheit is a linear and mixed-integer programming solver written in Rust. It solves LPs with a
 primal and a dual simplex method over a sparse LU factorization, with presolve and steepest-edge
-pricing, and mixed-integer programs (MILPs) with a branch-and-bound search that races its work
-across cores. **MILP is a preview**: its interfaces and defaults may change between releases.
+pricing (an interior-point method with crossover is available, off by default), and
+mixed-integer programs (MILPs) with a branch-and-bound search that races its work across cores. **MILP is a preview**: its interfaces and defaults may change between releases.
 
 This crate is Einheit: the LP engine (`einheit::lp`), the MILP engine (`einheit::mip`), the model
 and its MPS and LP-format readers (`einheit::model`), the plugin host (`einheit::plugin`), the

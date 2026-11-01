@@ -7,12 +7,12 @@
 //! computes the same quantity, `w_i = ‖B⁻ᵀ e_i‖²` = the squared `i`-th row-norm of `B⁻¹`, exploiting
 //! that the norm is **permutation-invariant** (no un-permute back to original row indices).
 //!
-//! The lever is **default-ON** since the Sprint-ON flip ([`SparseLu::set_dse_recompute_batched`]
-//! is the off-switch) and — like — **NOT
-//! bit-identical** to the shipped per-row carry: the carry routes each near-empty unit-`e_i` BTRAN
-//! through the hyper-sparse Gilbert–Peierls path (or dense, per the density EWMA), whereas the
-//! blocked pass reassociates every RHS into one dense traversal → `‖ρ‖²` differs by ≤1 ulp. So the
-//! guarantee is the correctness oracle, in two forms:
+//! The lever is **default-ON** since the Sprint-ON flip ([`SparseLu::set_dse_recompute_batched`] is
+//! the off-switch) and — like the BTRAN cost model — **NOT bit-identical** to the shipped per-row
+//! carry: the carry routes each near-empty unit-`e_i` BTRAN through the hyper-sparse
+//! Gilbert–Peierls path (or dense, per the density EWMA), whereas the blocked pass reassociates
+//! every RHS into one dense traversal → `‖ρ‖²` differs by ≤1 ulp. So the guarantee is the
+//! correctness oracle, in two forms:
 //!
 //! 1. **Kernel oracle (direct, airtight)** — on random factorizations the batched row-norms must
 //!    equal the per-row **dense BTRAN** oracle (`Basis::btran` of each `e_i`, the sparse path's own
@@ -127,7 +127,7 @@ fn dense_row_norms(lu: &SparseLu, m: usize) -> Vec<f64> {
 fn assert_batched_matches_oracle(lu: &SparseLu, m: usize, what: &str) {
     let oracle = dense_row_norms(lu, m);
 
-    // Disarmed: the trait declines the batch (the caller keeps the per-row carry). Post-a fresh
+    // Disarmed: the trait declines the batch (the caller keeps the per-row carry). A fresh
     // `SparseLu` is ARMED by default, so disarm explicitly to exercise the carry path.
     lu.set_dse_recompute_batched(false);
     let mut disarmed = vec![-1.0; m];
@@ -257,8 +257,8 @@ fn same_optimum_fast_netlib() {
 }
 
 /// The heavies that actually storm the DSE recompute (`25fv47`/`greenbea`/`degen3` — the instances
-/// targets) must land the carry's optimum under the batched kernel. Behind `#[ignore]` (large
-/// Netlib solves); run with `--run-ignored all`.
+/// the batched kernel targets) must land the carry's optimum under the batched kernel. Behind
+/// `#[ignore]` (large Netlib solves); run with `--run-ignored all`.
 #[test]
 #[ignore = "slow large Netlib LPs; run with --run-ignored all to validate the batched recompute"]
 fn same_optimum_heavies() {

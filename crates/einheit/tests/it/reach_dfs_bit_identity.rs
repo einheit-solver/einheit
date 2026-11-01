@@ -1,15 +1,15 @@
 //! **The reach_dfs bit-identity gate** — the durable regression net for the
 //! cursor-based Gilbert–Peierls reachability DFS.
 //!
-//! rewrote [`SparseLu::reach_dfs`] from a per-descent child re-scan (`O(deg²)` per
-//! node) to a cursor walk over a once-materialized child run (`O(nnz)`), introducing the
-//! reused [`Reach::child_buf`] state. The PR's correctness claim is **bit-identity**: the
-//! traversal still "descends the first not-yet-seen child," so the `topo` finish order is
-//! byte-for-byte the same — and, crucially, every `reach_dfs` call site **sorts** `topo`
-//! before the numeric solve, so the FTRAN/BTRAN output depends only on the *reachable set*,
-//! not the DFS order. The cursor refactor cannot change that set, so the solve output is
-//! **provably bit-identical** — not merely tolerance-equal (the `1e-9`/`1e-7` bands that
-//! [`sparse_equivalence`] uses against the *dense* oracle, where reassociation is real).
+//! An earlier change rewrote [`SparseLu::reach_dfs`] from a per-descent child re-scan (`O(deg²)`
+//! per node) to a cursor walk over a once-materialized child run (`O(nnz)`), introducing the reused
+//! [`Reach::child_buf`] state. That rewrite's correctness claim is **bit-identity**: the traversal
+//! still "descends the first not-yet-seen child," so the `topo` finish order is byte-for-byte the
+//! same — and, crucially, every `reach_dfs` call site **sorts** `topo` before the numeric solve, so
+//! the FTRAN/BTRAN output depends only on the *reachable set*, not the DFS order. The cursor
+//! refactor cannot change that set, so the solve output is **provably bit-identical** — not merely
+//! tolerance-equal (the `1e-9`/`1e-7` bands that [`sparse_equivalence`] uses against the *dense*
+//! oracle, where reassociation is real).
 //!
 //! This gate is the missing teeth for that "bit-identical" stance, asserted as exact `==`,
 //! never a tolerance:
@@ -98,8 +98,8 @@ impl BasisColumns for DenseBasis {
 }
 
 /// A random **sparse, well-conditioned** basis: strong unit-ish diagonal plus a few small
-/// off-diagonals, so a sparse RHS reaches a non-trivial — but still sparse — set (the
-/// hyper-sparse reachability case actually accelerates). Mirrors
+/// off-diagonals, so a sparse RHS reaches a non-trivial — but still sparse — set (the hyper-sparse
+/// reachability case the rewrite actually accelerates). Mirrors
 /// `sparse_equivalence.rs::sparse_basis`.
 fn sparse_basis(rng: &mut Rng, m: usize) -> DenseBasis {
     let mut b = DenseBasis::zeros(m);

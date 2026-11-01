@@ -85,7 +85,7 @@ enum Reduction {
         /// `(dep_orig_col, sub_coeff)` per surviving term of the equality row.
         deps: Vec<(usize, f64)>,
     },
-    /// **— a zero-cost singleton column absorbed into its row's bounds.**
+    /// **A zero-cost singleton column absorbed into its row's bounds.**
     ///
     /// A column that appears in exactly one row and carries **no objective coefficient** is a
     /// slack: only that row constrains it, and nothing rewards moving it. Its whole contribution to
@@ -100,7 +100,7 @@ enum Reduction {
     /// This is the **column-side dual of the singleton-row fold** we already ship (`(a)` in the
     /// pass loop, which folds a singleton *row* into a *column's* bounds). It removes a column and
     /// **keeps the row** — what separates the reductions on a model whose singleton columns are
-    /// almost all zero-cost (2026-08-07-clp-column-gap (Made CLP narrate its own solve on roll3000 — the one cell where CBC beats HiGHS AND GLOP. Same model, both presolve-ON: CLP reduces to 1617 rows / 878 cols in 866 iterations; we reach 1619 rows / 1045 cols in 1112. ROWS ARE LEVEL; the entire gap is 168 COLUMNS removed without removing rows. The duplicate-column hypothesis is REFUTED (zero exact and zero proportional duplicates). The cause is a transform we do not have at all: singleton-COLUMN absorption. We fold singleton ROWS into column bounds and never do the dual. roll3000 has 161 singleton columns, 160 zero-cost, against a 168 gap; the Cruise roster holds 4962 singletons, 1000 zero-cost.)).
+    /// almost all zero-cost.
     ///
     /// Exactness: every original-feasible point drops to a reduced-feasible one (the widened bounds
     /// are the projection), and every reduced-feasible point extends back by the postsolve below —
@@ -693,15 +693,15 @@ pub struct DefaultPresolve {
     /// that costs more than the win it protects; total reduction ranks identically across the
     /// affected Sprint members (greenbea 38% > scfxm2 25% > 25fv47 13% > degen3 2.3% > csched007 1.7%),
     /// so a KEEP instance cashes its full win with no redundant pass. `None` (the default) leaves the
-    /// configured aggregator ungated. Only active when [`aggregator`](Self::aggregator) is on. See
-    /// Mining greenbea's 951-vs-1851 presolve gap — a ranked candidate list of which presolve reductions HiGHS applies that einheit does not, on the instance carrying the largest single presolve-depth shortfall. / `2026-07-05-per-instance-gate-discriminator (Task: characterize a cheap, presolve-time discriminator that separates the fill-cap win instances (greenbea, scfxm2) from the loss instances (csched007, degen3) found in the counterfactual, so the aggregator's speedup can ship behind a per-instance gate instead of firing everywhere. Found a clean, monotonic discriminator across all 5 affected Sprint members: the INCREMENTAL row-reduction fraction the aggregator buys beyond doubleton-only ((rows_after_strict − rows_after_cap) / rows_before) ranks perfectly with the counterfactual outcome — greenbea 15.43% (33% win) > scfxm2 7.42% (12% win) > 25fv47 2.68% (near-neutral, slight win) > degen3 1.26% (near-neutral, slight loss) > csched007 0.57% (16% iteration inflation, the worst loss). nnz-reduction fraction does NOT rank correctly (scfxm2 8.66% > greenbea 2.38%, out of order) — row/col-count fraction is the right signal, not fill. No STATIC pre-presolve signal (m, n, n/m ratio) separates winners from losers (scfxm2 n/m=1.39 wins, degen3 n/m=1.21 loses — similar ratios, opposite outcomes), so the gate must be a post-hoc accept/reject on what the aggregator actually achieves (like a residual-bar check), not a static pre-check (like an m-gate). Proposed condition: `(rows_before − rows_after) / rows_before ≥ THRESHOLD`, THRESHOLD in the 3–7% range from this data, to be calibrated by a real ABBA once the lever's speedup lands (5 points is enough to establish the discriminator and its direction, not enough to pin an exact cutoff).)`.
+    /// configured aggregator ungated. Only active when [`aggregator`](Self::aggregator) is on.
     aggregator_row_gate: Option<f64>,
     /// **drain cursor** (`true` — **the compiled default** since ADR 0018 (The multi-substitution drain resumes at a cursor (no rescan-from-0)); ship-gate won at
     /// Sprint-ON B/A 0.8987, greenbea −28% iteration-identical): resume the multi-substitution
     /// drain at the last substituted row instead of rescanning from row 0 per acceptance — the
-    /// rescan was an accidental quadratic (26.6% of greenbea's post-ADR-0016 (The default INVERT backend is the peel+bump kernel)/0017 wall); a row
-    /// behind the cursor made newly eligible by cancellation is caught by the next outer fixpoint
-    /// pass, so the reduction power converges to the same fixpoint family while the substitution
+    /// rescan was an accidental quadratic (26.6% of greenbea's wall after ADR 0016 (The default
+    /// INVERT backend is the peel+bump kernel) and ADR 0017 (The refactorize trigger is the
+    /// synthetic clock (α = 2) by default)); a row behind the cursor made newly eligible by
+    /// cancellation is caught by the next outer fixpoint pass, so the reduction power converges to the same fixpoint family while the substitution
     /// ORDER can differ (same-optimum-gated; 11/12 golden instances byte-identical, ganges
     /// settles 7 rows FURTHER reduced). `false` (via [`drain_cursor`](Self::drain_cursor) /
     /// `lp.simplex.presolve.drain = "rescan"`) is the pre-carry, the A arm of history. No effect in
@@ -713,8 +713,8 @@ pub struct DefaultPresolve {
     /// is implied by the rows — but its finite far side turns a one-sided column into a boxed one,
     /// and the BoundFlip phase-1 handoff then re-seats it at whichever bound the dual demands: on
     /// greenbea the shipped presolve manufactures 3339 boxed columns (raw model: 290) whose
-    /// decisive far-bound seats inject ~10× HiGHS's entire phase-2 entry load
-    /// (`greenbea-injection-probe-1121`). Suppressing at DERIVATION time keeps every downstream
+    /// decisive far-bound seats inject ~10× HiGHS's entire phase-2 entry load.
+    /// Suppressing at DERIVATION time keeps every downstream
     /// consumer (the dominated-constraint drop, implied-free pivots, activity bounds) consistent by
     /// construction — the bound simply never exists, so nothing can have used it. Singleton-row
     /// folds are NOT affected (those are real constraints, not implications). `None` (default) is
@@ -725,12 +725,12 @@ pub struct DefaultPresolve {
     /// **single-substitution** fixpoint: one doubleton substitution per outer pass, every rule
     /// re-swept per pass. On B&B-node shapes that is the **fixpoint drip** — binkar10_1's root
     /// (aggressive reduction 19.5% < the 0.20 gate → REVERT) measured **201 passes, 98.7 ms**
-    /// to drain 200 doubleton substitutions the aggressive arm's multi-sub drained in 2 passes
-    /// (`2026-07-22-node-phase-map (Increment 1: the node-leg phase map over the sampled depth ladder (root/mid/deep x five instances, iter-profile + stats + presolve-profile). Three loss classes named: (1) a PRESOLVE FIXPOINT DRIP — binkar10_1 root runs 201 presolve passes, 98.7ms (depeq rebuild 48.6ms + propagate 18.4 + dominated 15.9 + forcing 15.2) to remove 200 rows, 4-6x the entire solve; (2) the whole solve is the phase-1 arc (dual_loop.iters=1 everywhere) - cold-start dual-feasibility work of 440-1100 pivots/node; (3) per-iter costs carry heavy-tier defaults: eta chains run ~115 updates between rebuilds at m~600-1000 (rebuilds cost only 80-300us here), ftupd 3.3-4.3us + resync tail 2.6-3.5us per pivot.)`). With this on, the revert arm inherits the shipped
+    /// to drain 200 doubleton substitutions the aggressive arm's multi-sub drained in 2 passes.
+    /// With this on, the revert arm inherits the shipped
     /// [`multi_substitution`](Self::multi_substitution) + [`drain_cursor`](Self::drain_cursor)
-    /// drain — the/machinery already same-optimum-gated on the aggressive path —
-    /// still under the strict carry fill rules, so the revert arm's zero-fill-risk character is
-    /// unchanged. A same-optimum (order-may-differ) semantics change, gated two-arm.
+    /// drain — the machinery already same-optimum-gated on the aggressive path — still under the
+    /// strict carry fill rules, so the revert arm's zero-fill-risk character is unchanged. A
+    /// same-optimum (order-may-differ) semantics change, gated two-arm.
     revert_multi_sub: bool,
     /// **parallel-row merge** (`false` — the byte-identical carry). Generalizes the
     /// dependent-equation rule to ALL row types: two live rows with identical support and
@@ -740,24 +740,23 @@ pub struct DefaultPresolve {
     /// this "a near-no-op" — on the classic Netlib heavies, which have ~no such pairs; the
     /// B&B-node corpus is the regime it was built for: ic97_potential's root carries **523
     /// duplicate inequality pairs** our equality-only rule cannot see (HiGHS removes exactly
-    /// those; `2026-07-22-glop-iteration-split (Increment 2: GLOP iteration counts vs ours on the sampled node ladder split the remaining node-leg gap into three named classes. fhnw-binpack4-4 + tr12-30: ITERATION PARITY (we take 1-5% FEWER pivots) — their gap is pure per-solve mechanics (fixed slice + tiny-m per-iter costs). exp-1-500-5-5: 2.6-2.8x GLOP's iterations; binkar10_1: 1.4-1.7x — cold-start path gaps. ic97_potential: a PRESOLVE-DEPTH CHASM — GLOP finishes the root in 0 iterations (d5: 23) where our presolve leaves 1046 rows and the solve grinds 582 cold pivots.)`). When on, this rule **replaces** the
+    /// those). When on, this rule **replaces** the
     /// equality-only dependent-equation pass (equality pairs are the point-intersection
     /// special case). Same-optimum class, gated two-arm.
     parallel_rows: bool,
-    /// **Duplicate-column merge** (`false` — the byte-identical carry). HiGHS rule 13's *column*
-    /// half, the one presolve rung the June audit left unbuilt
-    /// (Mining greenbea's 951-vs-1851 presolve gap — a ranked candidate list of which presolve reductions HiGHS applies that einheit does not, on the instance carrying the largest single presolve-depth shortfall.: greenbea carries ~160 duplicate-column pairs,
-    /// the row half measured 0 pairs there): two live columns with identical row support and
-    /// proportional coefficients (`a_k = λ·a_j`) whose objective coefficients are proportional by
-    /// the **same** scalar (`c_k = λ·c_j`) move the model along one combined direction
-    /// `z = x_j + λ·x_k`. Column `k` folds into `j` by **bound addition** (`[lo_j, hi_j] +
-    /// λ·[lo_k, hi_k]`, sides swapped for `λ < 0`) — a Minkowski sum, so any feasible `z` splits
-    /// back into feasible `(x_j, x_k)` and postsolve is total. Objective proportionality is
-    /// required exactly because a mismatch makes one direction strictly better (that is the
-    /// *dominated*-column case, a different rule, deliberately not built here). Same-optimum
-    /// class (the split picks one of many optima), gated two-arm.
+    /// **Duplicate-column merge** (`false` — the byte-identical carry). The *column* half of
+    /// duplicate elimination, as HiGHS does it, and the one presolve rung the June audit left
+    /// unbuilt (greenbea carries ~160 duplicate-column pairs, the row half measured 0 pairs there):
+    /// two live columns with identical row support and proportional coefficients (`a_k = λ·a_j`)
+    /// whose objective coefficients are proportional by the **same** scalar (`c_k = λ·c_j`) move
+    /// the model along one combined direction `z = x_j + λ·x_k`. Column `k` folds into `j` by
+    /// **bound addition** (`[lo_j, hi_j] + λ·[lo_k, hi_k]`, sides swapped for `λ < 0`) — a
+    /// Minkowski sum, so any feasible `z` splits back into feasible `(x_j, x_k)` and postsolve is
+    /// total. Objective proportionality is required exactly because a mismatch makes one direction
+    /// strictly better (that is the *dominated*-column case, a different rule, deliberately not
+    /// built here). Same-optimum class (the split picks one of many optima), gated two-arm.
     dup_cols: bool,
-    /// — absorb zero-cost singleton columns into their row's bounds. Default `false`.
+    /// Absorb zero-cost singleton columns into their row's bounds. Default `false`.
     absorb_slack_cols: bool,
     /// **dominated columns** (`fix_dominated_columns`, private): fix a column whose reduced cost
     /// cannot change sign over the implied row-dual box at the bound that sign favours. `false` in
@@ -778,16 +777,15 @@ pub struct DefaultPresolve {
     /// (`explicit side infinite` OR `implied side at least as tight`), which sees bounds implied
     /// by **every** row a column appears in rather than the pivot row's own deps. Two things
     /// follow: the aggregator reaches candidates it currently rejects for lack of a row-local
-    /// box (greenbea's measured 122-row admissibility gap,
-    /// 2026-08-04-presolve-depth-attribution (Attribute the presolve-depth gap on greenbea and 80bau3b, per rule, on both sides)), and the reduced model keeps the raw model's
-    /// box geometry instead of manufacturing boxes for the BFRT to flip
-    /// (2026-08-04-presolve-box-geometry-is-load-bearing (Presolve box geometry is load-bearing — and neither sign of it cashes)). A bound a downstream reduction actually
-    /// **consumes** is seated into the model at that moment (`seat_implied`), so nothing leans
-    /// on a box the solver cannot see. **Subsumes [`implied_width_bar`](Self::implied_width_bar)**
-    /// with the layer on no infinite side is ever materialized, so the width bar has
-    /// nothing left to bar. The bar is ignored under **either** non-`Off` mode: `Admit` seats
-    /// exactly as the carry does (so there is no suppression decision to make) and `Full` shields
-    /// every infinite side unconditionally (so a width test would only weaken it).
+    /// box (greenbea's measured 122-row admissibility gap), and the reduced model keeps the raw
+    /// model's box geometry instead of manufacturing boxes for the BFRT to flip — presolve box
+    /// geometry is load-bearing. A bound a downstream reduction actually **consumes** is seated
+    /// into the model at that moment (`seat_implied`), so nothing leans on a box the solver cannot
+    /// see. **Subsumes [`implied_width_bar`](Self::implied_width_bar)** with the layer on no
+    /// infinite side is ever materialized, so the width bar has nothing left to bar. The bar is
+    /// ignored under **either** non-`Off` mode: `Admit` seats exactly as the carry does (so there
+    /// is no suppression decision to make) and `Full` shields every infinite side unconditionally
+    /// (so a width test would only weaken it).
     implied_layer: ImpliedLayer,
     /// **Lone-infinite implied bounds** (`lp.simplex.presolve.implied_lone_infinite`): with the layer on,
     /// record a member's implied bound even when that member is the row's ONE unbounded
@@ -813,13 +811,13 @@ pub struct DefaultPresolve {
     /// is that the equality-gated doubleton and aggregator rules acquire candidates on a model
     /// that had none. This is the only route into 80bau3b, whose 2227 `G` + 35 `L` rows leave our
     /// substitution phase **completely inert** — every fill cap and gate setting returns the
-    /// identical 2021 rows (2026-08-04-presolve-depth-attribution (Attribute the presolve-depth gap on greenbea and 80bau3b, per rule, on both sides)). Measured admissions: 74
+    /// identical 2021 rows. Measured admissions: 74
     /// rows on 80bau3b, **zero** on all nine other suite cells, so the rule is surgical rather
     /// than broad. Like the parallel-row (ADR 0022 (the generalized parallel-row merge, default on)) and duplicate-column (ADR 0037 (the duplicate-column merge ships default-ON above a 1200-row floor)) rules it
     /// **deactivates after a dry pass**, so a cell it cannot help pays one O(nnz) sweep in total,
     /// not one per fixpoint pass.
     dual_pin: bool,
-    /// **— run the dual pin on EVERY fixpoint pass instead of only the first** (`false`, the
+    /// **Run the dual pin on EVERY fixpoint pass instead of only the first** (`false`, the
     /// shipped shape). The first pass reads exact model data; later passes read operands already
     /// rewritten by substitution folds, so only they carry an input-drift exposure — and they were
     /// measured to buy **zero** additional reduction (61 first-pass pins on 80bau3b reach the same
@@ -870,8 +868,7 @@ pub struct DefaultPresolve {
 ///
 /// The two halves are separable and were measured separately, because the probe found they pull in
 /// opposite directions — the predicate half buys reductions, the geometry half buys HiGHS's
-/// bound-flip rate and costs iterations
-/// (2026-08-04-implied-bound-layer-probe (Does a separate implied column-bound layer move the boxed share and win wall ?)).
+/// bound-flip rate and costs iterations.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ImpliedLayer {
     /// No layer — the byte-identical carry. Propagation materializes as it always has.
@@ -922,12 +919,13 @@ pub struct FillRules {
     /// LU guard (`ganges` pathology). HiGHS skips this for length-2 rows.
     pub max_row_fill: usize,
     /// **doubleton fill exemption.** When `true`, a **doubleton** substitution (a 2-nonzero
-    /// equality row) bypasses the matrix-wide [`cap`](Self::cap) — matching HiGHS rule 9, which
-    /// applies no net-fill cap to doubleton equations (a doubleton adds at most one nonzero per
-    /// touched row by construction, so the dense-row pathology cannot occur; only the matrix-wide
-    /// cap ever rejected them). The ablation measured the cost of the cap: degen3 holds 91
-    /// static doubleton equalities, HiGHS's doubleton removes 88, ours (capped at `cap = 0` on the
-    /// -gate REVERT path) removes almost none. `false` in `default()` / `strict()`; **`true` in
+    /// equality row) bypasses the matrix-wide [`cap`](Self::cap) — matching HiGHS's
+    /// doubleton-equation reduction, which applies no net-fill cap to doubleton equations (a
+    /// doubleton adds at most one nonzero per touched row by construction, so the dense-row
+    /// pathology cannot occur; only the matrix-wide cap ever rejected them). The ablation measured
+    /// the cost of the cap: degen3 holds 91 static doubleton equalities, HiGHS's doubleton removes
+    /// 88, ours (capped at `cap = 0` on the
+    /// gate's REVERT path) removes almost none. `false` in `default()` / `strict()`; **`true` in
     /// [`shipped()`](DefaultPresolve::shipped) since ADR 0047 (the doubleton exemption (HiGHS rule 9) is the shipped presolve default)** (Cruise 0.8641;
     /// `lp.simplex.presolve.doubleton_capped` restores the pre-flip carry).
     pub doubleton_uncapped: bool,
@@ -1046,9 +1044,8 @@ impl DefaultPresolve {
     /// The constructor form is a *preset*: it also switches `parallel_rows`, `dup_cols` and
     /// `multi_substitution` off, because it predates [`shipped`](Self::shipped). Reaching for it to
     /// answer "what does the aggregator do to the carry?" silently measures a different presolve —
-    /// on `CMS750_4` that showed up as post-presolve rows going *up*, 14875 → 16377
-    /// (2026-08-14-a-config-flag-that-rebuilds-instead-of-amending (--presolve-aggregator made CMS750_4's post-presolve row count go UP, because the flag rebuilds the presolve config from a stripped constructor instead of amending shipped() — silently switching off parallel-rows and dup-cols. A knob that swaps a whole configuration cannot isolate the thing it is named after, and the tell is a monotone quantity moving the wrong way.)). This setter is the one to
-    /// use when amending a configuration you already have.
+    /// on `CMS750_4` that showed up as post-presolve rows going *up*, 14875 → 16377.
+    /// This setter is the one to use when amending a configuration you already have.
     #[must_use]
     pub fn aggregator(mut self, on: bool) -> Self {
         self.aggregator = on;
@@ -1254,10 +1251,10 @@ impl DefaultPresolve {
 
     /// **The shipped default presolve config (ADR ADR 0011 (The presolve default regime (auto@2000 vs presolve-ON + aggregator))).** The
     /// aggressive aggregator at HiGHS-grade fill (cap 5 / row-fill 20), multi-substitution on,
-    /// **ungated** (/ADR 0057 (The aggregator keep-gate retires; the Admit half was reverted same-day): the keep-gate is retired from the shipped config — its
+    /// **ungated** (ADR 0057 (The aggregator keep-gate retires; the Admit half was reverted same-day): the keep-gate is retired from the shipped config — its
     /// 0.20 bar was reverting reductions that cash to wall, dfl001's −16% among them, while the
     /// cells it was built to protect no longer need it under the ADR 0047 (the doubleton exemption (HiGHS rule 9) is the shipped presolve default) carry: gate-off Cruise
-    /// B/A 0.9802), and the implied column-bound layer **`Off`** (: the `Admit` half of
+    /// B/A 0.9802), and the implied column-bound layer **`Off`** (the `Admit` half of
     /// ADR 0057 (The aggregator keep-gate retires; the Admit half was reverted same-day) returned a wrong optimum on sierra/d2q06c and was reverted the same day —
     /// correctness is absolute). It is what `solve_with_presolve` and the CLI run by default.
     /// [`default`](Self::default) stays strict for tests; the gate machinery is kept and
@@ -1265,7 +1262,7 @@ impl DefaultPresolve {
     #[must_use]
     pub fn shipped() -> Self {
         // ADR 0082 (gen1's aggregator stack ships: lone-infinite implied bounds, and the aggregator's fill discipline is the field's), 2026-09-03. The aggregator's fill discipline is the
-        // field's — a net cap of 10 (HiGHS's `presolve_substitution_maxfillin`) and NO per-row
+        // field's — a net cap of 10 (HiGHS's default substitution fill-in limit) and NO per-row
         // cap (HiGHS keeps none) — with lone-infinite implied bounds in the layer. gen1's 251
         // zero-rhs rows each fold ~39 members into its 1,536-member row: net fill ≤ 0, row fill
         // 39, refused by the previous (5, 20). Tempo ABBA 0.9151: gen1 2.4 s → 0.14 s, gen4
@@ -1279,7 +1276,7 @@ impl DefaultPresolve {
             // instance. The gate's protective premise (csched007/degen3 pay for small
             // reductions) expired under the doubleton-uncapped carry: both cells now read faster
             // with the gate off (csched007 0.9901, degen3 0.8974, Cruise 8-cycle combo run).
-            // ADR 0047 (the doubleton exemption (HiGHS rule 9) is the shipped presolve default) (2026-08-16): HiGHS rule-9 parity — a doubleton equation is substituted
+            // ADR 0047 (the doubleton exemption (HiGHS rule 9) is the shipped presolve default) (2026-08-16): parity with HiGHS's doubleton-equation reduction — a doubleton equation is substituted
             // whatever its net fill (row fill is 1 by construction). It is the gate's REVERT arm
             // that this reaches: strict `cap = 0` had refused every doubleton whose pivot column sits
             // in ≥ 4 rows, which was CMS750_4's whole 10× (14875 → 13377 rows, 9691 → 4007 pivots)
@@ -1313,10 +1310,10 @@ impl DefaultPresolve {
             // deactivates after its first dry pass so no-pair instances pay one scan).
             .parallel_rows(true)
             // ADR 0037 (the duplicate-column merge ships default-ON above a 1200-row floor): the duplicate-column merge, default ON above the m >= 1200 floor —
-            // rule 13's column half re-raced past its June loss on today's pipeline (the
-            // merge's chain rows now cascade: greenbea 141 merges -> -71 rows / -9.2%
-            // iterations). ABBA4 Cruise 0.9840 / Sprint 0.9744, no leg measurably worse, June
-            // bars (greenbea < 1.028, 80bau3b < 1.132) cleared at 0.917 / 1.008. The floor is
+            // the column half of duplicate elimination re-raced past its June loss on today's
+            // pipeline (the merge's chain rows now cascade: greenbea 141 merges -> -71 rows / -9.2%
+            // iterations). ABBA4 Cruise 0.9840 / Sprint 0.9744, no leg measurably worse, June bars
+            // (greenbea < 1.028, 80bau3b < 1.132) cleared at 0.917 / 1.008. The floor is
             // load-bearing: unfloored, the candidate scan's O(nnz) fixed cost reads as a real
             // node-leg loss on sub-10 ms solves.
             .dup_cols(true)
@@ -1495,7 +1492,7 @@ const FIX_TOL: f64 = 1e-9;
 /// not a proof*. Judging emptiness at [`FIX_TOL`] made presolve 100× stricter than the engine, so
 /// it could reject a model the engine solves to optimality.
 ///
-/// The bug this fixes, from the first presolve-on Marathon (2026-08-10-marathon-first-standing (Where does the carry stand on the full Marathon cross-section, and if it is worse, why?)):
+/// The bug this fixes, from the first presolve-on Marathon standing:
 /// a depth-10 node LP of `neos-4387871-tavua` carries a **bound of `12.999999987`** on an equality
 /// row whose sides are exactly `13` — node bounds descend from a fractional LP solution, so the
 /// *data itself* carries ~1e-8 slop, far above anything float accumulation would produce. Bound
@@ -1503,7 +1500,7 @@ const FIX_TOL: f64 = 1e-9;
 /// of `0`, the box "crossed" by `1.3e-8`, and presolve reported `Infeasible` **with zero simplex
 /// iterations** — on a model HiGHS and our own presolve-OFF path both solve to `14.450816620835`.
 /// In branch and bound a false infeasible **prunes a subtree that may contain the optimum**: not a
-/// slow answer, a wrong one (Einheit is a racing MIP solver — the project's north star and values page.'s "when Einheit claims optimal, it is optimal").
+/// slow answer, a wrong one. When Einheit claims optimal, it must be optimal.
 ///
 /// Only *conclusions* move to this tolerance. Reduction strength is untouched: what counts as a
 /// tightening, or as fixed, still uses [`FIX_TOL`], so every model that presolved successfully
@@ -1619,7 +1616,7 @@ struct Working {
     row_nnz: Vec<usize>,
     /// Cached singleton `(col, coeff)` for rows where `row_nnz == 1`.
     row_singleton: Vec<Option<(usize, f64)>>,
-    /// **.** Rows whose [`Working::row_singleton`] entry may be stale — every structural
+    /// Rows whose [`Working::row_singleton`] entry may be stale — every structural
     /// mutation records the rows it touched here, and [`Working::refresh_singletons`] recomputes
     /// exactly those instead of walking all `m` rows.
     ///
@@ -2232,7 +2229,7 @@ fn run_default(
     dup_cols: bool,
     // the pairwise dominated-column rule (the MIP mode only).
     pair_rule: bool,
-    // — absorb zero-cost singleton columns into their row's bounds.
+    // Absorb zero-cost singleton columns into their row's bounds.
     absorb_slack_cols: bool,
     // the dominated-column rule.
     dominated_cols: bool,
@@ -2325,7 +2322,7 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
     dup_cols: bool,
     // the pairwise dominated-column rule (the MIP mode only).
     pair_rule: bool,
-    // — absorb zero-cost singleton columns into their row's bounds.
+    // Absorb zero-cost singleton columns into their row's bounds.
     absorb_slack_cols: bool,
     // the dominated-column rule.
     dominated_cols: bool,
@@ -2532,8 +2529,8 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         //
         // Like the parallel-row (ADR 0022 (the generalized parallel-row merge, default on)) and duplicate-column (ADR 0037 (the duplicate-column merge ships default-ON above a 1200-row floor)) rules it deactivates
         // after a DRY pass, so an instance it cannot help pays exactly one O(nnz) sweep in total
-        // rather than one per fixpoint pass — the admission-cost discipline cost us
-        // (2026-08-04-admission-is-what-buys-a-candidate-into-the-expensive-scan (A cheap gate that REJECTS is not the same lever as a cheap gate that ADMITS. In a pipeline where a cheap predicate guards an expensive scorer, loosening the predicate does not save the predicate's cost — it moves candidates into the scorer. The implied-free layer made the admission test strictly cheaper per candidate and made presolve 20% dearer on greenbea, because it admitted 24212 candidates the old test rejected before they reached the exact net-fill scan, and 59 survived. Size a predicate change by the SURVIVAL RATE into the next stage, not by the predicate's own cost.)).
+        // rather than one per fixpoint pass — a cheap gate that admits a candidate
+        // still buys it into the expensive scan.
         if PIN && pin_live {
             #[cfg(feature = "presolve-profile")]
             let _t = std::time::Instant::now();
@@ -2763,8 +2760,7 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         // whole reach `a·[lo, hi]` can be carried by the row's own bounds and the column dropped —
         // removing a COLUMN while KEEPING the row. In `[A | −I]` form such a column is effectively a
         // second logical for its row, which is why the field removes them — on a model whose
-        // singleton columns are almost all zero-cost this is the whole gap
-        // (2026-08-07-clp-column-gap (Made CLP narrate its own solve on roll3000 — the one cell where CBC beats HiGHS AND GLOP. Same model, both presolve-ON: CLP reduces to 1617 rows / 878 cols in 866 iterations; we reach 1619 rows / 1045 cols in 1112. ROWS ARE LEVEL; the entire gap is 168 COLUMNS removed without removing rows. The duplicate-column hypothesis is REFUTED (zero exact and zero proportional duplicates). The cause is a transform we do not have at all: singleton-COLUMN absorption. We fold singleton ROWS into column bounds and never do the dual. roll3000 has 161 singleton columns, 160 zero-cost, against a 168 gap; the Cruise roster holds 4962 singletons, 1000 zero-cost.)).
+        // singleton columns are almost all zero-cost this is the whole gap.
         #[cfg(feature = "presolve-profile")]
         let _t = std::time::Instant::now();
         if absorb_slack_cols {
@@ -2895,8 +2891,8 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         #[cfg(feature = "presolve-profile")]
         let _t = std::time::Instant::now();
         // multi-substitution: greedily drain every currently-eligible substitution in this
-        // pass.: the drain RESUMES from the last substituted row instead of re-scanning
-        // from row 0 per acceptance (the-prototype rescan was an accidental quadratic —
+        // pass. The drain RESUMES from the last substituted row instead of re-scanning
+        // from row 0 per acceptance (the prototype's rescan was an accidental quadratic —
         // 26.6% of greenbea's post-flip wall). A row behind the cursor made newly eligible by
         // cancellation is picked up by the next outer fixpoint pass (`changed` guarantees one),
         // so the drained set converges to the same fixpoint family; the substitution ORDER can
@@ -2997,7 +2993,7 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         }
         #[cfg(feature = "presolve-profile")]
         xstar_probe::check(&w, &format!("p{passes} g1-cancel"));
-        // (g2) Duplicate-column merge — HiGHS rule 13's column half. Runs while live; a dry
+        // (g2) Duplicate-column merge, as HiGHS does it. Runs while live; a dry
         //      pass deactivates it (twins are structural — see `dup_cols_live` above).
         #[cfg(feature = "presolve-profile")]
         let _t = std::time::Instant::now();
@@ -3263,9 +3259,8 @@ fn tighten_col(w: &mut Working, j: usize, lo: f64, hi: f64, allow: (f64, f64)) -
 /// cuts a feasible point, so this is sound in both directions; it just costs box shape exactly
 /// where — and only where — something downstream depended on it.
 ///
-/// This is the provenance predicate 2026-08-04-presolve-box-geometry-is-load-bearing (Presolve box geometry is load-bearing — and neither sign of it cashes) asks for, and the
-/// reason this is not a fourth swing at: deleted the bound outright, so no consumer
-/// could ever have it.
+/// This is the provenance predicate a load-bearing box geometry asks for, and the reason this is
+/// not another attempt at deleting the bound outright, which left no consumer able to have it.
 fn seat_implied<const LAYER: bool>(w: &mut Working, j: usize, lower: bool, upper: bool) {
     if !LAYER {
         return;
@@ -3371,7 +3366,7 @@ impl RowActivity {
 
     /// One member's box moved from `old` to `new` (coefficient `a`): retire its old contribution
     /// and add the new one, each as its own exactly-formed product — never as the difference
-    /// `a·(new − old)`, which is the very subtraction that cancelled (: `16 − 1.15e18` is
+    /// `a·(new − old)`, which is the very subtraction that cancelled (e.g. `16 − 1.15e18` is
     /// `−1.15e18` in f64). Neumaier's compensation carries the low-order parts through the
     /// retire-and-add, so the running value stays exact to second order; against the O(row)
     /// rebuild this is O(1) per tightening — a long row (eil33-2's 1400-nnz rows) tightens
@@ -3548,7 +3543,7 @@ fn propagate_bounds<const LAYER: bool>(
             // row that implies it), and only a side whose model bound is already finite is also
             // materialized — a tightening cannot change a column's boxed-ness, while turning an
             // infinite side finite is exactly the materialization that manufactures the boxes
-            // 2026-08-04-presolve-box-geometry-is-load-bearing (Presolve box geometry is load-bearing — and neither sign of it cashes) measured. The width bar is SUBSUMED:
+            // the box-geometry measurement found. The width bar is SUBSUMED:
             // no infinite side is ever seated at derivation time, so the bar has nothing to bar.
             if LAYER {
                 // Lone-infinite: the layer may record a bound for the member that is the row's
@@ -4594,8 +4589,7 @@ fn choose_substitution_pivot(
         // candidate and walking each row's entries **once** against the stamp gives
         // `O(rows × (row_len + deps))`, a factor of `deps` off the dominant term. This is the stage
         // the implied-free layer's looser admission buys candidates into (24212 admitted on greenbea, 59 surviving),
-        // so its constant is what made that lever unaffordable
-        // (2026-08-04-admission-is-what-buys-a-candidate-into-the-expensive-scan (A cheap gate that REJECTS is not the same lever as a cheap gate that ADMITS. In a pipeline where a cheap predicate guards an expensive scorer, loosening the predicate does not save the predicate's cost — it moves candidates into the scorer. The implied-free layer made the admission test strictly cheaper per candidate and made presolve 20% dearer on greenbea, because it admitted 24212 candidates the old test rejected before they reached the exact net-fill scan, and 59 survived. Size a predicate change by the SURVIVAL RATE into the next stage, not by the predicate's own cost.)).
+        // so its constant is what made that lever unaffordable.
         //
         // `w.cols[col].is_some()` is dropped from the test deliberately, not by oversight: every
         // call site builds `entries` filtered to live columns, so each `dep_j` is live and the
@@ -4655,9 +4649,10 @@ fn choose_substitution_pivot(
             continue;
         }
         let net_fill = added - reclaimed;
-        // doubletons are exempt from the matrix-wide cap when the exemption is on (HiGHS
-        // rule-9 parity — a doubleton adds at most one nonzero per touched row, so only this cap
-        // ever rejected one). `net_fill` still feeds the least-fill preference below.
+        // doubletons are exempt from the matrix-wide cap when the exemption is on (parity with
+        // HiGHS's doubleton-equation reduction — a doubleton adds at most one nonzero per touched
+        // row, so only this cap ever rejected one). `net_fill` still feeds the least-fill
+        // preference below.
         if net_fill > fill.cap && !(is_doubleton && fill.doubleton_uncapped) {
             continue;
         }
@@ -4708,12 +4703,12 @@ fn pivot_is_implied_free(
         return true; // genuinely free
     }
 
-    // — HiGHS's per-side form (its implied-free test checks each side's implied bound
+    // The per-side form, the same approach as HiGHS (each side's implied bound is checked
     // separately): a side is implied when the explicit bound is infinite (nothing to lose)
     // OR the separately-maintained implied bound is at least as tight (the explicit bound is
     // redundant). The implied bounds are the best over **every** row the column appears in, not
     // just the pivot row — which is the admissibility our row-local derivation below cannot
-    // reach, and the 122-row greenbea gap 2026-08-04-presolve-depth-attribution (Attribute the presolve-depth gap on greenbea and 80bau3b, per rule, on both sides) measured.
+    // reach, and the measured 122-row greenbea gap.
     // Both are consequences of LIVE rows (`Working::forget_implied_from`), so the pivot's box is
     // genuinely redundant and the substitution drops no constraint.
     if w.impl_layer {
@@ -4990,8 +4985,8 @@ struct DualPinScratch {
 /// (HiGHS says the same in place: "postsolve will not know about this conversion").
 ///
 /// This is the door into 80bau3b, which has **zero** equality rows on input (2227 `G` + 35 `L`) and
-/// is therefore completely inert to our equality-gated substitution
-/// (2026-08-04-presolve-depth-attribution (Attribute the presolve-depth gap on greenbea and 80bau3b, per rule, on both sides)). The conversion manufactures the equations the
+/// is therefore completely inert to our equality-gated substitution. The
+/// conversion manufactures the equations the
 /// doubleton and aggregator rules then consume — the same order HiGHS gets its 143 doubleton and
 /// 176 aggregator rows there in, on a model with no equalities to start from.
 ///
@@ -5005,8 +5000,8 @@ struct DualPinScratch {
 /// **Conservative by construction.** The dual row is formed only from a column side that is
 /// literally infinite in the working model. HiGHS also admits a side whose *implied* bound is
 /// strictly tighter than the model's, which it can do because it never
-/// materializes; we do, so that form would need the separate implied-column layer (`ImpliedLayer`,
-/// ) and its source-retirement to stay non-circular. Admitting fewer dual rows only ever
+/// materializes; we do, so that form would need the separate implied-column layer (`ImpliedLayer`)
+/// and its source-retirement to stay non-circular. Admitting fewer dual rows only ever
 /// derives fewer bounds — it cannot make a conversion wrong.
 ///
 /// **Exposure to state — this is where the rule shipped a WRONG ANSWER, and what now guards it.**
@@ -6507,13 +6502,13 @@ fn term_range(a: f64, lo: f64, hi: f64) -> (f64, f64) {
 /// `x_j = u_j`, `x_k = ℓ_k + 1` would violate only by round-off is not called a conflict.
 const TWIN_CONFLICT_TOL: f64 = 1e-6;
 
-/// **Duplicate-column merge** — HiGHS rule 13's *column* half (see [`DefaultPresolve::dup_cols`]).
-/// Two live columns with identical live-row support, proportional coefficients (`a_k = λ·a_j`)
-/// AND objective coefficients proportional by the same `λ` constrain the model only through
-/// `z = x_j + λ·x_k`, so the twin `k` folds into the kept `j` by Minkowski-summed bounds and is
-/// removed. The fold cannot create infeasibility (the sum of two non-empty intervals is
-/// non-empty), so unlike the row merge this pass returns a plain `bool`. Postsolve splits `z`
-/// back (see [`Reduction::Merged`]).
+/// **Duplicate-column merge** — the *column* half of duplicate elimination, as HiGHS does it (see
+/// [`DefaultPresolve::dup_cols`]). Two live columns with identical live-row support, proportional
+/// coefficients (`a_k = λ·a_j`) AND objective coefficients proportional by the same `λ` constrain
+/// the model only through `z = x_j + λ·x_k`, so the twin `k` folds into the kept `j` by
+/// Minkowski-summed bounds and is removed. The fold cannot create infeasibility (the sum of two
+/// non-empty intervals is non-empty), so unlike the row merge this pass returns a plain `bool`.
+/// Postsolve splits `z` back (see [`Reduction::Merged`]).
 fn merge_duplicate_cols(w: &mut Working, steps: &mut Vec<Reduction>) -> bool {
     let n = w.cols.len();
     // Pass 1 — allocation-free candidate screen. A COMMUTATIVE support hash (wrapping sum of a
@@ -6540,7 +6535,8 @@ fn merge_duplicate_cols(w: &mut Working, steps: &mut Vec<Reduction>) -> bool {
         };
         // Scale for value-shape hashing: the max-|v| live entry, ties broken by smallest row id
         // so a proportional pair picks the SAME anchor entry and lands in the same bucket with
-        // the same sign convention (HiGHS's rule 13 uses the same tie rule for its scales).
+        // the same sign convention (HiGHS's duplicate elimination uses the same tie rule for its
+        // scales).
         let mut scale = 0.0f64;
         let mut scale_row = usize::MAX;
         let mut len: u64 = 0;
@@ -7356,14 +7352,14 @@ mod tests {
 
     use super::*;
 
-    /// **/ ADR 0011 (The presolve default regime (auto@2000 vs presolve-ON + aggregator)) + ADR 0057 (The aggregator keep-gate retires; the Admit half was reverted same-day) faithfulness pin.** The shipped compiled default presolver
+    /// **ADR 0011 (The presolve default regime (auto@2000 vs presolve-ON + aggregator)) + ADR 0057 (The aggregator keep-gate retires; the Admit half was reverted same-day) faithfulness pin.** The shipped compiled default presolver
     /// ([`DefaultPresolve::shipped`], run by `solve_with_presolve` and the CLI's bare `lp.simplex.presolve.mode = "on"`)
     /// MUST equal the exact shipped config —
     /// `lp.simplex.presolve.mode = "on"` with `lp.simplex.presolve.fill_cap = 10`, no `lp.simplex.presolve.row_fill`, `lp.simplex.presolve.multi_sub`
     /// and `lp.simplex.presolve.implied_lone_infinite = "on"`, i.e. aggregator on at the field's fill discipline
     /// (ADR 0082 (gen1's aggregator stack ships: lone-infinite implied bounds, and the aggregator's fill discipline is the field's): net-fill cap 10, no per-row cap, lone-infinite implied bounds),
     /// multi-substitution on, **no keep-gate** (ADR 0057 (The aggregator keep-gate retires; the Admit half was reverted same-day) retired the 0.20 bar), implied layer
-    /// **Off** (: the Admit half was reverted — wrong optimum on sierra/d2q06c). If any
+    /// **Off** (the Admit half was reverted — wrong optimum on sierra/d2q06c). If any
     /// field drifts, the compiled default no longer matches the number we ship and report — the
     /// whole point of pinning the standing to the default (ADR 0011 (The presolve default regime (auto@2000 vs presolve-ON + aggregator))).
     #[test]
@@ -7372,7 +7368,7 @@ mod tests {
         assert!(s.aggregator, "shipped default must enable the aggregator");
         // ADR 0082 (gen1's aggregator stack ships: lone-infinite implied bounds, and the
         // aggregator's fill discipline is the field's) — a net cap of 10 (HiGHS's
-        // `presolve_substitution_maxfillin`) and no per-row cap (HiGHS keeps none); the lone
+        // default substitution fill-in limit) and no per-row cap (HiGHS keeps none); the lone
         // unbounded member's implied bound is recorded in the layer.
         assert_eq!(
             s.fill.cap, 10,

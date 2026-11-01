@@ -174,8 +174,6 @@ pub struct Fancy {
     last: f64,
     /// Whether the frame carries colour and bold.
     colour: bool,
-    /// Lines the last frame drew, which the next frame moves back up over.
-    drawn: usize,
     incumbents: u64,
     /// The racers searching, once [`Reporter::on_racers`] said; an observer is never told.
     racers: Option<usize>,
@@ -225,7 +223,6 @@ impl Fancy {
         Fancy {
             last: 0.0,
             colour: true,
-            drawn: 0,
             incumbents: 0,
             racers: None,
             trail: VecDeque::new(),
@@ -417,18 +414,72 @@ impl Fancy {
         self.record(e);
         let lines = self.lines(e);
         // One locked write per frame, so nothing interleaves with it. Redraw in place: move back
-        // up over the previous frame first.
+        // up over the frame on screen first. That frame is the shared one `write_note` reads, so a
+        // message printed between two frames stays above the next one instead of under it.
+        let mut live = live_frame();
         let mut out = std::io::stderr().lock();
-        if self.drawn > 0 {
-            let _ = write!(out, "\x1b[{}A", self.drawn);
-        }
-        for line in &lines {
-            let _ = writeln!(out, "{line}");
-        }
+        draw_frame(&mut out, &mut live, lines);
         let _ = out.flush();
-        self.drawn = lines.len();
     }
 }
+
+/// Write `lines` over the frame `live` holds, and make them the live frame.
+fn draw_frame(out: &mut impl std::io::Write, live: &mut Vec<String>, lines: Vec<String>) {
+    if !live.is_empty() {
+        let _ = write!(out, "\x1b[{}A", live.len());
+    }
+    for line in &lines {
+        let _ = writeln!(out, "{line}");
+    }
+    *live = lines;
+}
+
+/// Write `message` as a line of its own above the frame `live` holds, which is drawn again below.
+fn draw_note(out: &mut impl std::io::Write, live: &[String], message: std::fmt::Arguments<'_>) {
+    if live.is_empty() {
+        let _ = writeln!(out, "{message}");
+        return;
+    }
+    // Up over the frame, clear from there to the end of the screen, the message, the frame.
+    let _ = write!(out, "\x1b[{}A\x1b[J", live.len());
+    let _ = writeln!(out, "{message}");
+    for line in live {
+        let _ = writeln!(out, "{line}");
+    }
+}
+
+/// The lines of the [`Fancy`] frame on stderr now, which the next frame redraws over; empty when
+/// no frame is live. One per process, because there is one terminal.
+static LIVE_FRAME: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn live_frame() -> std::sync::MutexGuard<'static, Vec<String>> {
+    LIVE_FRAME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Print a message on stderr during a search, as the crate's `note!` macro does.
+///
+/// With a [`Fancy`] frame live, an `eprintln!` would land below the frame and the next frame,
+/// redrawn in place, would write over it. Here the frame is cleared, the message printed as a
+/// line of its own, and the frame drawn again below it, so the message stays on screen and in the
+/// scrollback. Without a live frame it is a plain line on stderr.
+pub fn write_note(message: std::fmt::Arguments<'_>) {
+    use std::io::Write as _;
+    let live = live_frame();
+    let mut out = std::io::stderr().lock();
+    draw_note(&mut out, &live, message);
+    let _ = out.flush();
+}
+
+/// `eprintln!` for a message the search prints while it runs: it stays visible under the live
+/// HUD ([`write_note`]).
+macro_rules! note {
+    ($($arg:tt)*) => {
+        $crate::mip::reporter::write_note(format_args!($($arg)*))
+    };
+}
+pub(crate) use note;
 
 /// Sets the dots of one step curve: a dot per column at its value's row, and a vertical run
 /// joining a column to the one before it where the value moved, so a jump reads as a step.
@@ -552,7 +603,9 @@ impl Reporter for Fancy {
     }
 
     fn on_done(&mut self, sol: &Solution) {
-        // Leave the last frame standing; close with one plain summary line below it.
+        // Leave the last frame standing; close with one plain summary line below it. The frame is
+        // no longer live, so a message printed after the search does not redraw it.
+        live_frame().clear();
         eprintln!(
             "\x1b[K{} — objective {}, bound {}, gap {:.4}%, {} nodes in {:.1}s",
             self.sgr("1", sol.status.as_str()),
@@ -887,5 +940,98 @@ mod tests {
     fn an_untold_hud_names_no_racer_count() {
         let line = Fancy::new().header(&event());
         assert!(!line.contains("racer"), "{line}");
+    }
+
+    /// What a terminal shows after `bytes`: the rows, with the cursor moves (`ESC[nA`), the clears
+    /// (`ESC[K`, `ESC[J`) and colours (`ESC[…m`, dropped) the HUD writes.
+    fn screen(bytes: &[u8]) -> Vec<String> {
+        let text = String::from_utf8(bytes.to_vec()).unwrap();
+        let mut rows: Vec<Vec<char>> = vec![Vec::new()];
+        let (mut row, mut col) = (0usize, 0usize);
+        let mut chars = text.chars().peekable();
+        while let Some(c) = chars.next() {
+            if c == '\x1b' {
+                assert_eq!(chars.next(), Some('['));
+                let mut arg = String::new();
+                let cmd = loop {
+                    let c = chars.next().unwrap();
+                    if c.is_ascii_digit() || c == ';' {
+                        arg.push(c);
+                    } else {
+                        break c;
+                    }
+                };
+                match cmd {
+                    'A' => row = row.saturating_sub(arg.parse().unwrap_or(1)),
+                    'K' => rows[row].truncate(col),
+                    'J' => {
+                        rows[row].truncate(col);
+                        rows.truncate(row + 1);
+                    }
+                    _ => {}
+                }
+            } else if c == '\n' {
+                row += 1;
+                col = 0;
+                if rows.len() <= row {
+                    rows.push(Vec::new());
+                }
+            } else {
+                if col < rows[row].len() {
+                    rows[row][col] = c;
+                } else {
+                    rows[row].push(c);
+                }
+                col += 1;
+            }
+        }
+        rows.into_iter().map(|r| r.into_iter().collect()).collect()
+    }
+
+    /// A message printed between two frames is still on screen after the second, above it, and the
+    /// frame is on screen once. A plain `eprintln!` there is written over by the next frame, which
+    /// is how the correctness alarm disappeared under the default HUD.
+    #[test]
+    fn a_message_between_two_frames_stays_on_screen_above_the_frame() {
+        let mut hud = Fancy::new().with_colour(false);
+        let mut live = Vec::new();
+        let mut out = Vec::new();
+        let e = event();
+        hud.record(&e);
+        draw_frame(&mut out, &mut live, hud.lines(&e));
+        draw_note(
+            &mut out,
+            &live,
+            format_args!("einheit-mip: correctness alarm"),
+        );
+        hud.record(&e);
+        draw_frame(&mut out, &mut live, hud.lines(&e));
+
+        let rows = screen(&out);
+        let frame = hud.lines(&e);
+        let at = rows
+            .iter()
+            .position(|r| r == "einheit-mip: correctness alarm")
+            .unwrap_or_else(|| panic!("the message is gone:\n{}", rows.join("\n")));
+        let header = &screen(frame[0].as_bytes())[0];
+        assert_eq!(
+            rows.iter().filter(|r| *r == header).count(),
+            1,
+            "{}",
+            rows.join("\n")
+        );
+        assert!(
+            rows.iter().position(|r| r == header).unwrap() > at,
+            "the frame is not below the message:\n{}",
+            rows.join("\n")
+        );
+    }
+
+    /// With no frame live, a message is a plain line.
+    #[test]
+    fn a_message_with_no_live_frame_is_a_plain_line() {
+        let mut out = Vec::new();
+        draw_note(&mut out, &[], format_args!("einheit-mip: note"));
+        assert_eq!(out, b"einheit-mip: note\n");
     }
 }

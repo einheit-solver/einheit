@@ -3,8 +3,7 @@
 //! (`price`/`reduced_cost`, delegating to the pluggable [`Pricing`] rule with the Bland
 //! override), and the primal ratio test + entering bound-flip. Additional `impl Solver`
 //! methods, moved verbatim; the loop in [`super`] and the dual driver call the shared
-//! `phase2`/`price`/`reduced_cost`/feasibility helpers unchanged. See Simplex driver — the iteration loop that ties the einheit-lp together: choose entering variable, ratio test, pivot, repeat.,
-//! Pricing — choosing the entering variable each simplex iteration: which non-basic variable would most improve the objective if it entered the basis., Ratio test — choosing the leaving variable each simplex iteration: how far the entering variable can move before some basic variable hits a bound..
+//! `phase2`/`price`/`reduced_cost`/feasibility helpers unchanged.
 
 use super::*;
 
@@ -110,10 +109,10 @@ impl<'a> Solver<'a> {
     ///   optimum is strictly positive ⇒ no feasible point for the original).
     /// - `Some(Status::IterationLimit)` ⇒ a singular mid-solve refactorize — exit safely.
     ///
-    /// HiGHS's pillars 1+2 (read the verdict only off a fresh `rebuild()` with `update_count == 0`)
+    /// HiGHS's pillars 1+2 (read the verdict only off a fresh refactorization with no update since)
     /// map to the `eta_count() > 0` gate; pillar 3 (strip bound shifts/perturbations before declaring)
-    /// is a no-op today — primal phase 1 carries no shift — but becomes mandatory once adds primal
-    /// perturbation, so the strip belongs here (`2026-06-12-highs-primal-phase1-infeasibility-guard-trace (**HiGHS primal phase-1 infeasibility guard + anti-cycling** (source-trace milestone): the primal analog of the dual safeguard. HiGHS declares infeasibility only past a four-pillar guard — a fresh-rebuild gate (no pending flips or refactor), forcing a fresh factorization before the check, stripping bound shifts/perturbations and re-looping before declaring, and a taboo basis change downgrading the result to Unknown rather than Infeasible. Anti-cycling is a Devex reference-weight reset, not Bland's rule.)`).
+    /// is a no-op today — primal phase 1 carries no shift — but becomes mandatory once primal
+    /// phase 1 gains a perturbation, so the strip belongs here.
     fn phase1_handle_no_progress(&mut self) -> Option<Status> {
         // Pillars 1+2: if any eta updates have accumulated since the last from-scratch factor, the
         // data may be drifted. Reinvert, resync the basic values, and retry on exact data — no
@@ -148,13 +147,13 @@ impl<'a> Solver<'a> {
     /// A purely *absolute* tolerance (`feas`) is too strict on ill-conditioned or badly-scaled LPs:
     /// the achievable residual on a basic variable of magnitude `M`, recovered through a basis of
     /// condition `κ`, is on the order of `κ · ε · M` — which can exceed `feas` even though the point
-    /// is genuinely feasible (the Scaling — multiplies each row and column of the constraint matrix by a positive factor before solving, to improve numerical conditioning. concept page;). On the Vandermonde system
-    /// the solver stalls at a violation of `1.3e-7` on a variable of magnitude `~40`: above the
-    /// absolute `1e-7` bar, so the feasible vertex is falsely rejected as `Infeasible` — but only
-    /// `~3e-9` *relative*, comfortably inside this bar (`1e-7 · 41 ≈ 4e-6`). Scaling (part 2) is the
-    /// deeper fix; this relative bar is the cheap, immediate one, and the two compose
-    /// (Same page as 'scaling' above, specifically its scaling-vs-relative-tolerances section — resolve with the same gloss; the anchor fragment itself is dropped along with the wikilink syntax.). For a well-scaled variable near magnitude 1 the
-    /// bar is `≈ 2·feas`, so it does not loosen the common case meaningfully.
+    /// is genuinely feasible. On the Vandermonde system the solver stalls at a violation of
+    /// `1.3e-7` on a variable of magnitude `~40`: above the absolute `1e-7` bar, so the feasible
+    /// vertex is falsely rejected as `Infeasible` — but only `~3e-9` *relative*, comfortably inside
+    /// this bar (`1e-7 · 41 ≈ 4e-6`). Scaling (part 2) is the deeper fix; this relative bar is the
+    /// cheap, immediate one, and the two compose (scaling lowers `κ`, this bar grows with `M`). For
+    /// a well-scaled variable near magnitude 1 the bar is `≈ 2·feas`, so it does not loosen the
+    /// common case meaningfully.
     pub(super) fn bound_violation_tol(&self, v: f64, lo: f64, hi: f64) -> f64 {
         // Infinite bounds are never violated, so they must not inflate the scale (an `inf` bound
         // would make the bar `inf` and certify any violation against the *finite* bound). Only finite
@@ -391,8 +390,8 @@ impl<'a> Solver<'a> {
     /// Choose the entering variable for objective `cost` and duals `y`. Delegates to the pluggable
     /// [`Pricing`] rule on reduced costs `d_k = cost_k − yᵀ a_k`, except under the **Bland
     /// override**: after many degenerate steps the driver bypasses the rule and takes the
-    /// first-eligible index (smallest), which guarantees termination regardless of the pricer
-    /// (ratio-test, pricing). Returns the entering variable and direction, or `None` at
+    /// first-eligible index (smallest), which guarantees termination regardless of the pricer.
+    /// Returns the entering variable and direction, or `None` at
     /// optimality for this objective.
     pub(super) fn price(&mut self, cost: &[f64], y: &[f64]) -> Option<(usize, f64)> {
         let tol = self.core.opts.optimality_tol;
@@ -1378,7 +1377,7 @@ impl<'a> Solver<'a> {
     // --- Ratio test (leaving variable) -----------------------------------------------------
 
     /// Bounded-variable primal ratio test for phase 2 — chooses the step length and the leaving
-    /// variable through the pluggable [`RatioTest`] seam (ADR 0002 (Pluggable strategies), ratio-test). Determines how far
+    /// variable through the pluggable [`RatioTest`] seam (ADR 0002 (Pluggable strategies)). Determines how far
     /// the entering variable `q` can move in direction `dir` before a basic variable hits a bound or
     /// `q` reaches its own opposite bound (a bound flip).
     ///
@@ -1442,7 +1441,7 @@ impl<'a> Solver<'a> {
     /// from [`run`](Self::run) under `--set lp.simplex.method.use=primal --set lp.simplex.method.primal.start_crash=true` **before** the first
     /// factorization; the caller then factorizes the result and recomputes the basic values.
     ///
-    /// **The mechanism (2026-07-24-racing-charter-node-shape-1203 (Racing charter (build-gate entry) for the rung-1 node-shape method race — a primal + start- construction configuration raced beside the dual carry on network-like node roots. The prize is measured, not argued: on the merged ic97 root GLOP's shipped primal solves in 0 iterations (its from-scratch start basis lands on an optimal vertex; all-lower is infeasible, so it is genuine basis construction, robust to initial_basis NONE|TRIANGULAR), where our dual pays 558 iterations. The crash-start-1199 config matrix proved this is a METHOD-SHAPE fact, not a dual lever — GLOP's own dual pays 546-630 iters (bracketing our 558), so a dual-lane crash ceilings at ~2% and was refused pre- build; the prize re-routes here. The injection census gives the exact mechanism: on our all-slack handoff, dual feasibility FORCES the 43 c<0 boxed columns to Upper (no third choice on a boxed column), injecting sum|x|=317 that knocks 504/523 basics out of box; the 558-iter phase-2 walks it back, while GLOP's structural crash basis seats the same 43 at Lower (their optimal-tree position) and is optimal at iteration 0. Our OWN primal is worse (970 iters, 899 in phase-1) — the start construction is the load-bearing half, not the method flip. Field-proven ceiling: Bixby 2002 Table 15 — best-of-three (primal/dual/barrier) beats any single algorithm 3.3-8.9x because each wins a significant fraction of models; the degen4 dualize arc is a 5x method-shape lever on one model. Honest bound: the node leg is ~5 cells of the Cruise SGM and node-cell wins barely move the suite headline — the real prize is the worst Cruise leg closing where the shape fires + the MILP node workload ahead (B&B feeds the LP engine cold node roots all day). Rung-1 (both drivers already ship in-tree); built pluggable/default-off, carry sacrosanct; debt owner LP Specialist.)).** Our own primal from the
+    /// **The mechanism.** Our own primal from the
     /// all-logical (all-slack) start pays a huge phase-1 arc on network-like node roots (`ic97` 970
     /// iters, 899 in phase 1): the all-lower point is deeply primal-infeasible (`ic97` 522/1046 rows
     /// violated) because *no* structural absorbs the row activity. Seating structural columns into a

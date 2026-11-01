@@ -11,7 +11,7 @@
 //! the carry.
 //!
 //! The lever changes the answer *path*, never the answer, so this is the two-arm gate
-//! (`lever-gate`), never a byte-identity assert:
+//! (same optimum plus non-vacuity), never a byte-identity assert:
 //!
 //! * **Same-optimum** — against the **no-presolve oracle**, on a crafted fixture and the fixture
 //!   roster. The oracle is a plain `PresolveMode::Off` solve of the original, so no optimum is

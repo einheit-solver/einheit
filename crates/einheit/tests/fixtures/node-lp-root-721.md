@@ -2,7 +2,8 @@
 
 Three MIPLIB-2017 **root LP relaxations** that einheit fails to solve (it hits the iteration
 cap, `Status::IterationLimit`) while HiGHS, GLOP, and CBC all solve them — the first
-einheit-vs-field *robustness* gap surfaced by the node-LP tier (The node-LP benchmark — measures the embedded LP workload a MIP solver actually spends its life on (a branch-and-bound node's LP), not a root relaxation.).
+einheit-vs-field *robustness* gap surfaced by the node-LP tier, a benchmark of the LP relaxations a
+branch-and-bound search solves at its nodes.
 They drive the RED-on-`main` regression `tests/root_lp_convergence_721.rs`, which the
 math fix flips GREEN.
 
@@ -16,8 +17,8 @@ math fix flips GREEN.
 
 Each is the MIP's **continuous relaxation** with **all integrality stripped** (a pure LP) and
 **no branching bound-changes** (the depth-0 *root* node) — exactly the LP the node-LP gate
-solves presolve-off on every backend. They are the `s0_d0.mps` output of the node-LP generator
-(design The node-LP benchmark — measures the embedded LP workload a MIP solver actually spends its life on (a branch-and-bound node's LP), not a root relaxation. §3): load the model, strip every column's integrality to continuous, and write it back out —
+solves presolve-off on every backend. They are the `s0_d0.mps` output of the node-LP generator:
+load the model, strip every column's integrality to continuous, and write it back out —
 HiGHS as the single canonical, solver-independent generator. `einheit-lp`'s own
 simplex never reads integrality markers, so for this crate's tests the stripping step is a
 no-op — the raw MIPLIB MPS *is* the root relaxation (see `examples/fetch_test_instances`, which
@@ -25,8 +26,8 @@ downloads `seymour`/`uct-subprob` this same way for the crash-safety gate).
 
 ## Known optima (the GREEN ground truth)
 
-Cross-checked **2026-06-24**, presolve-off, with the benchmark harness's own verbatim
-cross-solver-suite adapters (`_highs_run` / `_ortools_run`):
+Cross-checked **2026-06-24** by solving each root LP presolve-off in HiGHS, GLOP and CBC
+(the latter two through OR-Tools):
 
 ```
 neos-5107597-kakapo : HiGHS 0.0           GLOP 0.0              CBC 0.0

@@ -50,7 +50,7 @@ pub(super) struct SimplexCore<'a> {
     /// Lower/upper box per variable (structural then logical), length `ntot`.
     pub(super) lo: Vec<f64>,
     pub(super) hi: Vec<f64>,
-    /// **— the per-variable dual tolerance the FINAL optimality read and the primal cleanup
+    /// **The per-variable dual tolerance the FINAL optimality read and the primal cleanup
     /// judge by**: `optimality_tol / max(1, 1/√(max|a_ij|·min|a_ij|))` for a structural column, the
     /// plain `optimality_tol` for a logical. A reduced cost is an objective rate *per unit of x_j*,
     /// and a column with small coefficients moves its rows little per unit, so its feasible reach is
@@ -65,7 +65,7 @@ pub(super) struct SimplexCore<'a> {
     /// tolerance (a loop-health criterion, and the synthetic phase-1 rounds flip at it).
     pub(super) dual_tol: Vec<f64>,
 
-    /// **— the final feasibility audit failed**: a loop concluded `Optimal` but the returned
+    /// **The final feasibility audit failed**: a loop concluded `Optimal` but the returned
     /// point violates the model at the engine tolerance; the status was downgraded
     /// ([`StopReason::InfeasiblePoint`](crate::lp::solution::StopReason::InfeasiblePoint)).
     pub(super) infeasible_point: bool,
@@ -80,7 +80,7 @@ pub(super) struct SimplexCore<'a> {
     pub(super) x: Vec<f64>,
 
     /// The pluggable basis factorization (sparse LU / dense inverse), maintained across pivots
-    /// (ADR 0002 (Pluggable strategies), basis-factorization).
+    /// (ADR 0002 (Pluggable strategies)).
     pub(super) basis_fact: Box<dyn Basis + Send>,
     /// `basis_fact` factors `basis` as it stands (a persisted handle's factorization, or a solve
     /// that has refactorized at least once). False on a fresh solver until the first factorize.
@@ -97,7 +97,7 @@ pub(super) struct SimplexCore<'a> {
     /// Hyper-sparse working vectors for the Devex pivot-row solve (`ρ = e_rᵀ B⁻¹`): the unit RHS
     /// `e_row` and the BTRAN result `ρ`, both dual-form ([`SparseVec`]) and reused across pivots so
     /// the pivot-row BTRAN never allocates. `ρ` comes back hyper-sparse on the big LPs (its support
-    /// is most of the projection's saving — hyper-sparsity).
+    /// is most of the projection's saving).
     pub(super) e_buf: SparseVec,
     pub(super) rho_buf: SparseVec,
     /// **seam handshake**: the row whose `ρ = B⁻ᵀe_row` currently sits in [`rho_buf`]
@@ -119,7 +119,7 @@ pub(super) struct SimplexCore<'a> {
     pub(super) xb_epoch: u64,
     /// class-routed entering-column FTRAN scratch: the sparse seed built from `a_q`'s
     /// `(row, val)` pairs. Reused across pivots — no per-pivot allocation on the routed path.
-    /// **— pooled BFRT flip buffers.** `apply_bound_flips` allocated two fresh `vec![0.0; m]`
+    /// **Pooled BFRT flip buffers.** `apply_bound_flips` allocated two fresh `vec![0.0; m]`
     /// on *every* call — two mallocs plus two `O(m)` memsets per bound-flip step, on a path HiGHS
     /// runs out of a reused a reusable sparse workspace. `bfrt_rhs` is kept zero between calls by clearing exactly the
     /// rows the last call touched (`bfrt_touched`); `bfrt_col` needs no clearing at all, because the
@@ -136,7 +136,7 @@ pub(super) struct SimplexCore<'a> {
     /// the dual-form result of the class-routed entering-column FTRAN (its dense `values`
     /// is the column image the callers consume). Reused across pivots.
     pub(super) col_out_buf: SparseVec,
-    /// **— the entering column's support, captured from the sparse route.** The DSE weight
+    /// **The entering column's support, captured from the sparse route.** The DSE weight
     /// sweep updates each row independently (`w[i]` depends only on `alpha_i`, `tau[i]`, `w[i]` —
     /// no accumulator across rows), so visiting the support instead of `0..m` is **bit-identical**,
     /// not merely same-optimum. Measured dead scan: 80bau3b touches 2021 entries to perform 33
@@ -211,8 +211,8 @@ pub(super) struct SimplexCore<'a> {
     /// The dense arm's `rr != 0.0` guard removes the *multiply*, never the load or the loop step,
     /// so `1 − multiplied / visited` is the share a `supp(ρ)`-driven form would never touch at all
     /// — the removable half of the block's cost. Counting only the surviving multiply would make
-    /// that fraction unmeasurable by construction (the denominator trap of
-    /// `a-per-step-cost-in-the-lu-kernel-must-divide-by-the-bump-not-by-m`), which is why
+    /// that fraction unmeasurable by construction (the denominator trap: a per-step
+    /// cost in the LU kernel must divide by the bump, not by `m`), which is why
     /// `visited` counts the trip and not the product.
     ///
     /// The field itself is gated, so a default release build has neither the counter nor its
@@ -290,8 +290,7 @@ pub(super) struct SimplexCore<'a> {
     pub(super) work_cap: u64,
     /// **stall budget.** Consecutive dual pivot ATTEMPTS that committed nothing — incremented
     /// once per attempt, reset to 0 on every commit. A healthy loop resets it constantly; a stalling
-    /// one grows it monotonically, which is the discriminator every commit-keyed sensor is blind to
-    /// (2026-08-13-a-commit-counter-cannot-see-a-loop-that-never-commits (mushroom-best's bound-flip phase 1 burns 1.11s making ~8860 pivot attempts and committing none, so every observable keyed on committed iterations reads zero straight through it — including the abandon budget meant to stop it. When a loop can do work without reaching its commit point, budget and instrument the attempt, not the commit.)).
+    /// one grows it monotonically, which is the discriminator every commit-keyed sensor misses.
     ///
     /// Ungated: a budget reads it at run time, so it is state the solver needs rather than
     /// instrumentation (`instrumentation-gating` §3). One `+= 1` on a path that already runs a
@@ -311,7 +310,7 @@ pub(super) struct SimplexCore<'a> {
     /// path: entering-column FTRAN residual past `REFACTOR_RESIDUAL_TOL`). Diagnostics only —
     /// surfaced on [`Solution::residual_refactorizes`]. Distinct from eta-budget / singular-update /
     /// startup refactorizes, which are a different mechanism and are not counted here. Lets a gate
-    /// assert the drift trigger *demonstrably fired*  and feeds Forrest–Tomlin's
+    /// assert the drift trigger *demonstrably fired* and feeds Forrest–Tomlin's
     /// refactorize-frequency telemetry.
     pub(super) residual_refactorizes: u64,
     /// Refactorizes the periodic `x_B` resync's measured drift asked for
@@ -429,11 +428,11 @@ pub(super) struct SimplexCore<'a> {
     /// overlay on those triggers, not a partition member — see [`Self::refactorizes`].) Surfaced on
     /// [`Solution::other_refactorizes`]. Diagnostics only.
     pub(super) other_refactorizes: u64,
-    /// **Entering-column FTRAN wall — greenbea LANE-2 sizing (feature `ftran-profile`,/).**
+    /// **Entering-column FTRAN wall — greenbea LANE-2 sizing (feature `ftran-profile`).**
     /// Total nanoseconds spent in the per-pivot entering-column FTRAN `col = B⁻¹ a_q`
     /// (`ftran_col`, timed at the dual phase-2 spine call site). This is the genuine
-    /// per-pivot solve the NOTE: reclassified into the experiment/learning gloss class — see experiment-learning-glosses-raw.json key 'greenbea-on-wall-decomposition'. Folder name carries no visible date prefix in the citing wikilink text. samply attributed ~13% of greenbea's ON
-    /// wall to — direct-timed here so the per-op cost (÷ [`entering_ftran_calls`]) can be compared to
+    /// per-pivot solve to which a samply profile attributed ~13% of greenbea's presolve-on wall —
+    /// direct-timed here so the per-op cost (÷ [`entering_ftran_calls`]) can be compared to
     /// HiGHS's own per-solve FTRAN timing counter to size the LANE-2 ~2× per-op kernel gap. Printed at solve end.
     #[cfg(any(feature = "ftran-profile", feature = "lane2-profile"))]
     pub(super) entering_ftran_nanos: u64,
@@ -459,10 +458,10 @@ pub(super) struct SimplexCore<'a> {
     /// are simulated against this recorded sequence before any router is built.
     #[cfg(feature = "ftran-profile")]
     pub(super) col_ftran_seq: Vec<(u32, u32)>,
-    /// **Factorize (from-scratch LU rebuild) wall — greenbea LANE-2 sizing (feature `ftran-profile`,
-    /// /).** Total nanoseconds spent in the from-scratch LU factorization
+    /// **Factorize (from-scratch LU rebuild) wall — greenbea LANE-2 sizing (feature
+    /// `ftran-profile`).** Total nanoseconds spent in the from-scratch LU factorization
     /// (`BasisFactorization::refactorize`, timed at the single choke point [`refactorize_basis`]). The
-    /// NOTE: reclassified into the experiment/learning gloss class — see experiment-learning-glosses-raw.json key 'greenbea-on-wall-decomposition'. Folder name carries no visible date prefix in the citing wikilink text. samply attributed ~21% of greenbea's ON wall to this fresh,
+    /// same samply profile attributed ~21% of greenbea's presolve-on wall to this fresh,
     /// un-explored bucket (~23 rebuilds); direct-timing it here gives the per-rebuild cost (÷
     /// [`refactorizes`]) to compare to HiGHS's own refactorization timing counter. Printed at solve end with the sum and the
     /// per-rebuild distribution ([`factorize_samples`]).
@@ -683,7 +682,7 @@ impl SimplexCore<'_> {
         }
     }
 
-    /// **— one step of iterative refinement on `x_B`.** [`recompute_basic_values`] solves
+    /// **One step of iterative refinement on `x_B`.** [`recompute_basic_values`] solves
     /// `B x_B = −N x_N` to the factorization's accuracy; on an ill-conditioned basis the residual
     /// `r = B x_B + N x_N = A x − s` of the returned point can sit above the feasibility tolerance
     /// (pilot87's final basis: a row activity of `9.0e-6` where the basic logical reads `0`). One
@@ -719,8 +718,8 @@ impl SimplexCore<'_> {
         max_res
     }
 
-    /// **— the point a verdict is read on.** [`recompute_basic_values`] followed by two steps of
-    /// [`refine_basic_values`]: the
+    /// **The point a verdict is read on.** [`recompute_basic_values`] followed by two steps of
+    /// [`refine_basic_values`]: the basic values to the factorization's accuracy, then with the
     /// factorization's own error removed (the second step is a no-op on a well-conditioned basis).
     /// This is what the final audit judges, and it is what every loop must judge before it
     /// declares optimality — the two must read the same point, or a loop can conclude on values
@@ -1227,8 +1226,7 @@ impl SimplexCore<'_> {
     /// `γ_k = k·u / (1 − k·u)` the standard bound on the rounding of a `k`-term sum of products
     /// (Higham, *Accuracy and Stability of Numerical Algorithms*, §3.1), `k` the column's nonzeros
     /// plus one and `u` the unit roundoff. Zero in exact arithmetic; it grows as the product-form
-    /// eta chain accumulates round-off, so it is the drift signal for a refactorize (lp-numerics,
-    /// numerical-stability).
+    /// eta chain accumulates round-off, so it is the drift signal for a refactorize.
     ///
     /// The floor is what the computed residual can read when nothing has drifted at all: on a row
     /// whose terms reach `1e12` it is `~1e-4`, so an absolute bar there reads rounding as drift —
@@ -1321,7 +1319,7 @@ impl SimplexCore<'_> {
     /// zeros (`80bau3b`/`greenbea`), and the entry's own density switch falls back to a dense sweep
     /// when `ρ` is dense (`25fv47`).
     ///
-    /// **Phase 2 (this path, hyper-sparsity · milestone-4-scope):** with the [`RowView`] the
+    /// **Phase 2 (this path, hyper-sparse):** with the [`RowView`] the
     /// projection is fully sparse — gather `ρ`'s support against the matching CSR rows into
     /// rank-keyed `(j, ρ_r·a_rj)` products, sort, and sum each column's run, touching only
     /// `O(T log T)` work for `T = Σ |row_r|, r ∈ supp ρ` instead of sweeping all of `[A | −I]`.

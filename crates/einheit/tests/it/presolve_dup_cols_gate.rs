@@ -1,8 +1,8 @@
 //! **Duplicate-column merge — correctness gate.** HiGHS rule 13's *column* half
-//! ([`DefaultPresolve::dup_cols`] / `lp.simplex.presolve.dup_cols`): same-support proportional column pairs
-//! whose objectives are proportional by the same scalar fold into one combined direction with
-//! Minkowski-summed bounds (greenbea carries ~160 such pairs;
-//! `greenbea-presolve-951-vs-1851-mining`). Same-optimum class, two-arm gate:
+//! ([`DefaultPresolve::dup_cols`] / `lp.simplex.presolve.dup_cols`): same-support proportional
+//! column pairs whose objectives are proportional by the same scalar fold into one combined
+//! direction with Minkowski-summed bounds (greenbea carries ~160 such pairs). Same-optimum class,
+//! two-arm gate:
 //!
 //! * **Same-optimum** — both arms reach the identical optimum end-to-end on a crafted
 //!   duplicate-column fixture and the fixture roster.

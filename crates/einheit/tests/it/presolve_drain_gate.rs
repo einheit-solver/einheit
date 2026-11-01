@@ -1,4 +1,4 @@
-//! **drain-cursor — correctness gate.** The multi-substitution drain's resume cursor
+//! **The drain cursor — correctness gate.** The multi-substitution drain's resume cursor
 //! ([`DefaultPresolve::drain_cursor`] / `lp.simplex.presolve.drain = "cursor" | "rescan"`) removes the
 //! rescan-from-0-per-acceptance accidental quadratic (26.6% of greenbea's post-flip wall). The
 //! cursor defers a behind-the-cursor re-eligibility to the next outer fixpoint pass, so the

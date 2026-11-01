@@ -2,7 +2,7 @@
 //! valid** cuts, append-only while the root cut loop runs, **frozen** when it concludes. Nodes —
 //! and racers, when the fabric lights up — read it by shared reference; a frozen pool is immutable
 //! and needs zero synchronization. Local (subtree-scoped) cuts never enter here; they ride the
-//! node delta (Branch-and-bound search — how Einheit walks the branch-and-bound tree on the racing fabric.).
+//! node delta.
 //!
 //! v1 deactivation (an aged-out cut) relaxes the row to free at the LP layer rather than deleting
 //! it — the pool itself never renumbers, so warm bases over (original + pool) stay valid.

@@ -1,11 +1,12 @@
-//! **doubleton fill exemption — correctness gate.** The lever
-//! ([`FillRules::doubleton_uncapped`] / `lp.simplex.presolve.doubleton_uncapped`) lets a **doubleton**
-//! substitution bypass the matrix-wide net-fill cap — HiGHS rule-9 parity: a doubleton adds at most
-//! one nonzero per touched row by construction, so only the matrix-wide cap ever rejected one, and
-//! on the-gate REVERT path (strict `cap = 0`, where degen3 actually runs) that cap rejects
-//! nearly every one of degen3's 91 static doubleton equalities (the ablation: HiGHS's
-//! doubleton removes 88 of them). Admitting more substitutions changes *which reduced model the
-//! solver sees* — a same-optimum semantics change, so it earns the two-arm lever gate:
+//! **The doubleton fill exemption — correctness gate.** The lever
+//! ([`FillRules::doubleton_uncapped`] / `lp.simplex.presolve.doubleton_uncapped`) lets a
+//! **doubleton** substitution bypass the matrix-wide net-fill cap — HiGHS rule-9 parity: a
+//! doubleton adds at most one nonzero per touched row by construction, so only the matrix-wide cap
+//! ever rejected one, and on the aggregator row gate's REVERT path (strict `cap = 0`, where degen3
+//! actually runs) that cap rejects nearly every one of degen3's 91 static doubleton equalities (the
+//! ablation: HiGHS's doubleton removes 88 of them). Admitting more substitutions changes *which
+//! reduced model the solver sees* — a same-optimum semantics change, so it earns the two-arm lever
+//! gate:
 //!
 //! * **Same-optimum** — the exempted reduction reaches the identical optimum end-to-end
 //!   (`presolve → solve(reduced, presolve OFF) → objective`), on the CI-fast fixture and (ignored
@@ -159,10 +160,12 @@ fn exemption_admits_a_strict_rejected_doubleton_and_stays_same_optimum() {
     );
 }
 
-/// **The exemption rides the-gate REVERT path.** ADR 0057 (The aggregator keep-gate retires; the Admit half was reverted same-day) retired the gate from `shipped()`,
-/// so the revert path is exercised through an EXPLICIT `aggregator_row_gate` (an impossible 1.0
-/// bar forces REVERT on any fixture) — exactly degen3's old path — and the exemption (the shipped
-/// default since ADR 0047 (the doubleton exemption (HiGHS rule 9) is the shipped presolve default)) must fire there.
+/// **The exemption rides the aggregator row gate's REVERT path.** ADR 0057 (The aggregator
+/// keep-gate retires; the Admit half was reverted same-day) retired the gate from `shipped()`, so
+/// the revert path is exercised through an EXPLICIT `aggregator_row_gate` (an impossible 1.0 bar
+/// forces REVERT on any fixture) — exactly degen3's old path — and the exemption (the shipped
+/// default since ADR 0047 (the doubleton exemption (HiGHS rule 9) is the shipped presolve default))
+/// must fire there.
 #[test]
 fn exemption_survives_the_gate_revert_path() {
     let lp = strict_rejected_doubleton_lp();

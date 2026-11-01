@@ -1,43 +1,44 @@
 //! **The dual-driver correctness gate.**
 //!
-//! Implements the observable correctness-gate spec
-//! (`Dual driver validation gate — spec — The correctness-gate specification for the dual simplex driver.`) for the dual simplex
-//! driver, staged **ahead** of math's phase-2 — the way the FT validation gate
+//! Implements the observable correctness-gate specification for the dual simplex driver, staged
+//! **ahead** of the phase-2 implementation — the way the FT validation gate
 //! (`tests/it/sparse_equivalence.rs`) was ready before the FT merge and the EXPAND gate
 //! (`tests/it/expand_ratio_test_gate.rs`) before EXPAND. Every assertion is **observable** (solve
 //! results, objective, status, weights vs an exact recompute) — never the dual's internal
 //! eta/weight representation, which is a valid-but-implementation-specific choice.
 //!
-//! ## Activation status (per the spec's sub-issue → gate map)
+//! ## Activation status
 //!
-//! (the phase-2 spine + the `Options { driver: Driver::Dual.. }` selector) and **(dual
-//! phase 1 + the lazy Farkas ray)** are both LIVE, so [`dual_solve`] routes to the **real dual
-//! driver** on a cold start. Per the spec map (`dual phase-1 → Gate 1 widens to the cold root +
-//! Gate 3 (Farkas)`) the activated gates are now:
+//! The phase-2 spine (with the `Options { driver: Driver::Dual.. }` selector) and **dual phase 1 +
+//! the lazy Farkas ray** are both LIVE, so [`dual_solve`] routes to the **real dual driver** on a
+//! cold start. With dual phase 1 live, Gate 1 widens to the cold root and Gate 3 (Farkas)
+//! activates; the activated gates are now:
 //!   * Gate 1 dual-feasible fixtures ([`gate1_dual_matches_primal_on_dual_feasible_fixtures`]).
 //!   * Gate 1 **hard Netlib tier** ([`gate1_dual_matches_known_optima_hard_tier`]) — the cold-root
 //!     widening: phase 1 cost-shifts 25fv47/80bau3b to a dual-feasible basis. **Slow**, so it
 //!     carries `#[ignore]` for the `--run-ignored` lane (a *speed* gate, not a missing dependency),
 //!     mirroring the slow Netlib tests in `solve_factorization.rs`.
 //!   * Gate 3 **Farkas certificate** ([`gate3_dual_reports_infeasible_as_a_proof`]) — upgraded from
-//!     status-only to the full `yᵀA ≤ 0 < yᵀb` check now that surfaces `Solution.farkas_ray`.
+//!     status-only to the full `yᵀA ≤ 0 < yᵀb` check now that the solver surfaces
+//!     `Solution.farkas_ray`.
 //!   * The two **regressions** ([`dual_cold_start_never_false_optimal`],
 //!     [`dual_25fv47_no_panic_correct_optimum`]) — the cold-start false-`Optimal` and the
-//!     `btran_sparse` panic, both fixed by; the second is **slow**, so `#[ignore]`d for speed.
+//!     `btran_sparse` panic, both fixed; the second is **slow**, so `#[ignore]`d for speed.
 //!
-//! Gate 2 (degeneracy/anti-cycling) — **ACTIVE as of.** The dual's own Bland anti-cycling rule
+//! Gate 2 (degeneracy/anti-cycling) — **ACTIVE.** The dual's own Bland anti-cycling rule
 //! is exercised deterministically via the [`Options::dual_bland_iters`] test seam (forcing the
 //! lowest-index path early on a real degenerate instance), replacing the hollow 0-iteration box that
 //! never reached the dual loop. See the Gate 2 section below.
 //!
-//!   * Gate 4 (DSE weights) — **the selection-validity half is now ACTIVE** (/landed HOOK 1,
-//!     the `EdgeWeightMode` selector): `gate4_dse_selection_reaches_the_same_optimum` drives the dual
-//!     under `DualSteepestEdge` and proves it reaches the same optimum as Dantzig + the primal (fast
-//!     fixtures; hard tier `#[ignore]`d for speed). The exact `‖B⁻ᵀeₚ‖²` oracle + `B = I` unit-init are
-//!     also LIVE (`gate4_dse_oracle_unit_on_identity`, `gate4_dse_oracle_matches_hand_computed_norms`).
-//!     Only the **introspective** contract (stored clamped weight `≥` the oracle lower bound + the
-//!     mutation test) remains `#[ignore]`d, on its real blocker HOOK 2 — a public read of the driver's
-//!     stored weights (`Solution.dse_weights`), a math follow-up after.
+//!   * Gate 4 (DSE weights) — **the selection-validity half is now ACTIVE** (HOOK 1, the
+//!     `EdgeWeightMode` selector, has landed): `gate4_dse_selection_reaches_the_same_optimum`
+//!     drives the dual under `DualSteepestEdge` and proves it reaches the same optimum as Dantzig +
+//!     the primal (fast fixtures; hard tier `#[ignore]`d for speed). The exact `‖B⁻ᵀeₚ‖²` oracle +
+//!     `B = I` unit-init are also LIVE (`gate4_dse_oracle_unit_on_identity`,
+//!     `gate4_dse_oracle_matches_hand_computed_norms`). Only the **introspective** contract (stored
+//!     clamped weight `≥` the oracle lower bound + the mutation test) remains `#[ignore]`d, on its
+//!     real blocker HOOK 2 — a public read of the driver's stored weights (`Solution.dse_weights`),
+//!     still a follow-up.
 //!
 //! ## COVERAGE BOUNDARY — what a green Gate 1 dual-feasible run does and does NOT prove
 //!
@@ -45,13 +46,13 @@
 //! start*, phase 2 reaches the known optimum. It is **not** "the dual works in general": that is the
 //! job of the cold-root hard-tier Gate 1 + the two regressions below (the cold-start
 //! false-`Optimal` and the `btran_sparse` panic the dual-feasible fixtures cannot reach). The dual is
-//! *validated* only when those go green together — which, post-, they now do.
+//! *validated* only when those go green together — which they now do.
 //!
 //! ## What was live before the dual existed (seam-independent, so it couldn't sit on a stub)
 //!
 //! The **dual-feasible fixtures** were validated through the PRIMAL driver
-//! ([`dual_feasible_fixtures_are_solvable_to_known_optima`], not ignored) *before* — so when
-//! Gate 1 flipped on, the only new variable was the dual driver itself, not the fixture.
+//! ([`dual_feasible_fixtures_are_solvable_to_known_optima`], not ignored) *before* the dual landed
+//! — so when Gate 1 flipped on, the only new variable was the dual driver itself, not the fixture.
 
 use crate::common;
 
@@ -71,7 +72,7 @@ use einheit::model::{Lp, Sense};
 // =================================================================================================
 // The invocation seam — how the gate forces the dual driver.
 //
-// landed the driver selector: `Options { driver: Driver::Dual.. }` composes with the existing
+// The driver selector has landed: `Options { driver: Driver::Dual.. }` composes with the existing
 // `solve` (no new overload). This seam now routes to the REAL dual driver, so the activated gates
 // assert genuine dual behaviour. The caller's tolerances and iteration cap are preserved — only the
 // driver field is overridden — so a gate's `max_iters` (the anti-cycling cap signal) still applies.
@@ -232,7 +233,7 @@ const HARD_TIER: &[(&str, f64)] = &[
     ("greenbea.mps", -72_555_248.130),
 ];
 
-/// **Gate 1 (dual-feasible fixtures) — LIVE as of.** The dual driver reaches the same optimum
+/// **Gate 1 (dual-feasible fixtures) — LIVE.** The dual driver reaches the same optimum
 /// as the primal on the dual-feasible fixtures — the milestone spine, dual-feasible start, no
 /// phase-1 needed. Observable: objective + feasibility, never the vertex (LPs have ties; the dual
 /// may land on a different optimal corner — asserting the vertex would be a false failure). This is
@@ -260,11 +261,11 @@ fn gate1_dual_matches_primal_on_dual_feasible_fixtures() {
     }
 }
 
-/// **Gate 1 (hard Netlib tier) — ACTIVE as of.** The dual hits the published optima on the
-/// instances the primal already passes — the same known-optimum assertion, via the dual. This is the
-/// cold-root widening from the spec map (`dual phase-1 → Gate 1 widens to the cold root`): the cold
-/// Netlib roots (25fv47/80bau3b/greenbea) are NOT dual-feasible at the all-logical basis, so dual
-/// **phase 1** (cost-shifting to a dual-feasible basis) must run before phase 2 — and now does.
+/// **Gate 1 (hard Netlib tier) — ACTIVE.** The dual hits the published optima on the instances the
+/// primal already passes — the same known-optimum assertion, via the dual. This is the cold-root
+/// widening that dual phase 1 enables: the cold Netlib roots (25fv47/80bau3b/greenbea) are NOT
+/// dual-feasible at the all-logical basis, so dual **phase 1** (cost-shifting to a dual-feasible
+/// basis) must run before phase 2 — and now does.
 ///
 /// Carries `#[ignore]` for **speed only** (these are large LPs through long eta chains, ~20s in
 /// release), exactly like the slow Netlib gates in `solve_factorization.rs`; run it in the
@@ -272,7 +273,7 @@ fn gate1_dual_matches_primal_on_dual_feasible_fixtures() {
 ///
 /// Tolerance is **scale-relative** (`1e-6·(1+|opt|)`), not absolute `OPT_TOL`: greenbea's optimum is
 /// `−7.26e7`, where an absolute few-`e-6` band is meaningless and these ill-conditioned bases carry a
-/// few ulps of accumulated rounding. Same band math's own cold-root probe (`dual_phase1.rs`) uses.
+/// few ulps of accumulated rounding. Same band the cold-root probe in `dual_phase1.rs` uses.
 #[test]
 #[ignore = "slow large Netlib LPs (~20s release); run with --run-ignored to gate the cold dual hard tier"]
 fn gate1_dual_matches_known_optima_hard_tier() {
@@ -300,12 +301,12 @@ fn gate1_dual_matches_known_optima_hard_tier() {
 }
 
 // =================================================================================================
-// Gate 2 — degeneracy & anti-cycling: the dual must TERMINATE under Bland, not stall..
+// Gate 2 — degeneracy & anti-cycling: the dual must TERMINATE under Bland, not stall.
 //
 // The old Gate 2 (a 16-var box) was HOLLOW: the dual solved it in **0 iterations** (the all-slack
 // basis is already primal+dual optimal), so it never entered the dual loop, never exercised the
-// Bland anti-cycling rule, and would pass with or without. A regression gate that cannot reach
-// the code it guards is worse than none — it advertises coverage it does not have.
+// Bland anti-cycling rule, and would pass with or without that rule. A regression gate that cannot
+// reach the code it guards is worse than none — it advertises coverage it does not have.
 //
 // The real bug — a dual degeneracy *cycle* that only a specific large-instance floating-point
 // stream reaches (25fv47 under the *exact* Markowitz order) — is **not reproducible on `main`**:
@@ -322,7 +323,7 @@ fn gate1_dual_matches_known_optima_hard_tier() {
 // the natural run, the observable signature that the slower lowest-index rule actually ran rather
 // than being a no-op. This is the faithful analogue of the late-Bland cycle-escape regime: Bland
 // guarantees termination at the cost of slower pivots, which is exactly what these two assertions
-// pin down. Pre-(no dual Bland branch) the seam toggles nothing, the iteration count does not
+// pin down. Without a dual Bland branch the seam toggles nothing, the iteration count does not
 // move, and the gate fails — so it bites.
 //
 // Instances are afiro/adlittle: small, fast (<200 dual pivots even under forced Bland), genuinely
@@ -346,8 +347,8 @@ const ANTICYCLING_TIER: &[(&str, f64)] = &[
 /// with the Bland trigger forced low (`dual_bland_iters = Some(2)`) the dual switches to its
 /// lowest-index leaving + entering-tie rule early and STILL reaches the known optimum — Bland's
 /// guaranteed termination, observably exercised. We additionally assert the forced run takes strictly
-/// more pivots than the natural run: the Bland branch is *traversed*, not skipped. Without (no
-/// dual Bland branch) the seam is inert, the iteration count does not move, and this gate fails —
+/// more pivots than the natural run: the Bland branch is *traversed*, not skipped. Without a
+/// dual Bland branch the seam is inert, the iteration count does not move, and this gate fails —
 /// proving it guards the real fix and is not hollow like its predecessor.
 #[test]
 fn gate2_dual_bland_anticycling_terminates_at_optimum() {
@@ -355,9 +356,9 @@ fn gate2_dual_bland_anticycling_terminates_at_optimum() {
         let lp = parse_mps(&fixture(name)).unwrap_or_else(|_| panic!("{name} must parse"));
 
         // BFRT is pinned OFF on both arms: this gate isolates the dual BLAND anti-cycling
-        // mechanism, and the-default BFRT long step changes the pivot path the forced-vs-natural
+        // mechanism, and the default BFRT long step changes the pivot path the forced-vs-natural
         // iteration comparison below is built around (it can absorb the extra lowest-index Bland pivots,
-        // collapsing `forced.iters > natural.iters` — drift-trap-16). Pinning it false keeps the test
+        // collapsing `forced.iters > natural.iters`). Pinning it false keeps the test
         // faithful to what it guards; BFRT correctness has its own gate (`bfrt_boxed_gate.rs`).
         // Baseline: the natural dual path (production Bland trigger, effectively never fires here).
         let natural = dual_solve(
@@ -440,17 +441,18 @@ fn gate2_dual_bland_anticycling_terminates_at_optimum() {
 }
 
 // =================================================================================================
-// Gate 3 — Farkas-ray infeasibility certificate. ACTIVE as of (the ray is on `Solution`).
+// Gate 3 — Farkas-ray infeasibility certificate. ACTIVE (the ray is on `Solution`).
 // =================================================================================================
 
-/// **Gate 3 — ACTIVE as of.** The dual must report `Infeasible` (a dual-unbounded ray = Farkas
-/// certificate of primal infeasibility), never `Optimal` or an iteration cap. Reuses a `solve_status`
-/// contradictory construction. Now **upgraded from status-only to the full certificate check**:
-/// surfaces the lazy ray on `Solution.farkas_ray` (verified present on main), so beyond `status ==
-/// Infeasible` we assert the ray is a *valid* Farkas certificate (`yᵀA ≤ 0 < yᵀb` to tolerance, via
-/// the public `farkas_ray_is_valid` box-interval oracle) — an observable proof the infeasibility is
-/// real, not a premature stop. An `Optimal` or cap-hit here is the failure; a status without a ray is
-/// also a failure (the API contract is: Infeasible ⇒ Some(ray)).
+/// **Gate 3 — ACTIVE.** The dual must report `Infeasible` (a dual-unbounded ray = Farkas
+/// certificate of primal infeasibility), never `Optimal` or an iteration cap. Reuses a
+/// `solve_status` contradictory construction. Now **upgraded from status-only to the full
+/// certificate check**: the solver surfaces the lazy ray on `Solution.farkas_ray` (verified present
+/// on main), so beyond `status == Infeasible` we assert the ray is a *valid* Farkas certificate
+/// (`yᵀA ≤ 0 < yᵀb` to tolerance, via the public `farkas_ray_is_valid` box-interval oracle) — an
+/// observable proof the infeasibility is real, not a premature stop. An `Optimal` or cap-hit here
+/// is the failure; a status without a ray is also a failure (the API contract is: Infeasible ⇒
+/// Some(ray)).
 #[test]
 fn gate3_dual_reports_infeasible_as_a_proof() {
     // Contradictory: x ≥ 2 and x ≤ 1 (x ≥ 0). No feasible point.
@@ -501,10 +503,10 @@ fn gate3_dual_reports_infeasible_as_a_proof() {
 /// the oracle is not trivially always-false — together they show it **discriminates**.
 ///
 /// This is the committed, host-independent analog of the proven-bogus greenbea ray
-/// (`farkas_ray_is_valid` = false at the dual+steepest Infeasible @ 8311 —
-/// `experiments/2026-06-11-greenbea-bogus-ray (**the independent verification**: `greenbea --driver dual --edge-weight steepest` declares `Infeasible` @ **8 311** iters, but `farkas_ray_is_valid` on its ray is **false** — a **bogus** certificate (greenbea is feasible; dual+Dantzig solves it `Optimal` @ 25 177). DSE-specific (Dantzig is fine), so it's the premature-declaration defect × the DSE weight clamp. This is the proven-red the fix must flip to `Optimal`, the provenance of the task- gate, and the reason greenbea dual+DSE must score **FAIL** (never a win) in the broad-9 scoreboard until lands.).md`): the live greenbea reproduction needs the
-/// `lp.simplex.method.dual.pricing.use = "steepest"` build (see `gate3c` below), but the oracle *property* it depends on is
-/// gated right here, today.
+/// (`farkas_ray_is_valid` = false at the dual+steepest Infeasible @ 8311, although dual+Dantzig
+/// solves greenbea `Optimal`): the live greenbea reproduction needs the
+/// `lp.simplex.method.dual.pricing.use = "steepest"` build (see `gate3c` below), but the oracle
+/// *property* it depends on is gated right here, today.
 #[test]
 fn gate3b_oracle_rejects_bogus_rays_on_a_feasible_lp() {
     // Feasible bounded LP: x0,x1 ∈ [0,5]; rows x0+x1 ∈ [0,8], x0−x1 ∈ [−5,5]. (e.g. x = (1,1) is
@@ -535,42 +537,48 @@ fn gate3b_oracle_rejects_bogus_rays_on_a_feasible_lp() {
 }
 
 // =================================================================================================
-// Gate 3c — the live regression gate on greenbea. The DSE-specific false-Infeasible
-// (dual+steepest Infeasible @ 8311 with a bogus ray) is the headline bug, and the
-// greenbea-Optimal verification this task owns. As of (the cost perturbation +
-// DSE-overflow-guard separation) greenbea dual+steepest now reaches Optimal on `main`, so the
-// gate asserts the **full** property: `== Optimal` + the published objective + no Farkas ray.
-// `#[ignore]`d for SPEED (large Netlib LP, ~12s build+solve), NOT for a missing dependency.
+// Gate 3c — the live regression gate on greenbea. The DSE-specific false-Infeasible (dual+steepest
+// Infeasible @ 8311 with a bogus ray) is the headline bug, and this gate verifies greenbea reaches
+// Optimal. Since the cost perturbation and the separation of the DSE overflow guard from
+// anti-cycling, greenbea dual+steepest reaches Optimal on `main`, so the gate asserts the **full**
+// property: `== Optimal` + the published objective + no Farkas ray. `#[ignore]`d for SPEED (large
+// Netlib LP, ~12s build+solve), NOT for a missing dependency.
 // =================================================================================================
 
-/// **Gate 3c — greenbea under the dual must reach Optimal, never a false Infeasible.** The
-/// proven red is greenbea `--set lp.simplex.method.use=dual --set lp.simplex.method.dual.pricing.use=steepest` → `Infeasible` @ 8311 on a
-/// *bogus* ray (`farkas_ray_is_valid` = false; greenbea is feasible —
-/// `experiments/2026-06-11-greenbea-bogus-ray (**the independent verification**: `greenbea --driver dual --edge-weight steepest` declares `Infeasible` @ **8 311** iters, but `farkas_ray_is_valid` on its ray is **false** — a **bogus** certificate (greenbea is feasible; dual+Dantzig solves it `Optimal` @ 25 177). DSE-specific (Dantzig is fine), so it's the premature-declaration defect × the DSE weight clamp. This is the proven-red the fix must flip to `Optimal`, the provenance of the task- gate, and the reason greenbea dual+DSE must score **FAIL** (never a win) in the broad-9 scoreboard until lands.).md`). The safeguard makes that solve
+/// **Gate 3c — greenbea under the dual must reach Optimal, never a false Infeasible.** The proven
+/// red is greenbea
+/// `--set lp.simplex.method.use=dual --set lp.simplex.method.dual.pricing.use=steepest`
+/// → `Infeasible` @ 8311 on a *bogus* ray (`farkas_ray_is_valid` = false; greenbea is feasible
+/// and dual+Dantzig solves it `Optimal`). The infeasibility-declaration safeguard makes that solve
 /// refactorize-validate-taboo instead of declaring, so it reaches the published optimum.
 ///
 /// **Both arms now assert the full Optimal property — this is the greenbea-Optimal verification.**
 /// `EdgeWeightMode::DualSteepestEdge` is on `main`, so the dual+steepest arm exercises the
-/// **exact** configuration that proved the bug, and as of (the cost perturbation, with
-/// separating the DSE overflow guard from anti-cycling) it now reaches Optimal — measured on
-/// current `main`: `Optimal`, objective `−72555248.130`, iters 27788, refactorizes 111, no Farkas ray
+/// **exact** configuration that proved the bug, and since the cost perturbation landed, with the
+/// DSE overflow guard separated from anti-cycling, it reaches Optimal — measured on current `main`:
+/// `Optimal`, objective `−72555248.130`, iters 27788, refactorizes 111, no Farkas ray
 /// (deterministic across reruns). So the prior `!= Infeasible`-only assertion (which waited on the
-/// then-pending DSE-overflow stall — historically tagged in error, the real unblock was) is now
-/// upgraded to the full `== Optimal` + objective band + `farkas_ray.is_none()`:
-/// - **Pre-(the bug):** declared `Infeasible` @ 8311 on a bogus ray — fails `== Optimal` (and the
-///   message-bearing `!= Infeasible` guard names the-specific failure mode first).
-/// - **Post-+ (today, on `main`):** refactorize-validate-taboos the bogus ray and solves
-///   through to the true optimum — the clamp's iteration win is now real.
+/// then-pending DSE-overflow stall) is now upgraded to the full `== Optimal` + objective band +
+/// `farkas_ray.is_none()`:
+/// - **Before the safeguard (the bug):** declared `Infeasible` @ 8311 on a bogus ray — fails
+///   `== Optimal` (and the message-bearing `!= Infeasible` guard names the false-Infeasible
+///   failure mode first).
+/// - **With the safeguard and the cost perturbation (today, on `main`):**
+///   refactorize-validate-taboos the bogus ray and solves through to the true optimum — the clamp's
+///   iteration win is now real.
 ///
-/// We verify **status + objective + ray**, never the iteration count — the/fixes change the
-/// pivot path, so an iter assertion would be a false failure (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)). The dual+Dantzig arm is
-/// the companion "the dual spine keeps solving greenbea" regression guard, same objective.
+/// We verify **status + objective + ray**, never the iteration count — the safeguard and the
+/// perturbation change the pivot path, so an iter assertion would be a false failure
+/// (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode —
+/// timing, search path, and which optimal solution is returned may vary run to run, but the
+/// reported optimal objective value is always the true optimum.)). The dual+Dantzig arm is the
+/// companion "the dual spine keeps solving greenbea" regression guard, same objective.
 ///
-/// NOTE: greenbea-Optimal here does **not** depend on (basis repair for singular mid-solve
-/// refactorize) — the brief's caution predates; this solve reaches Optimal with alone
-/// (verified: 111 refactorizes, none singular). If a future change reintroduces a singular-refactorize
-/// stall on greenbea, that surfaces as `IterationLimit` and is the concern, *not* a regression
-/// — the `!= Infeasible` guard keeps the two distinguishable.
+/// NOTE: greenbea-Optimal here does **not** depend on basis repair for a singular mid-solve
+/// refactorize: this solve reaches Optimal without it (verified: 111 refactorizes, none singular).
+/// If a future change reintroduces a singular-refactorize stall on greenbea, that surfaces as
+/// `IterationLimit` and is a basis-repair concern, *not* a false-Infeasible regression — the
+/// `!= Infeasible` guard keeps the two distinguishable.
 #[test]
 #[ignore = "slow large Netlib LP (~12s release build+solve); run with --run-ignored. SPEED gate, not a missing dependency."]
 fn gate3c_greenbea_dual_reaches_optimal_not_false_infeasible() {
@@ -604,23 +612,23 @@ fn gate3c_greenbea_dual_reaches_optimal_not_false_infeasible() {
             ..Options::default()
         },
     );
-    // The-specific guard first: a false Infeasible is the regression this gate owns. Asserted
-    // separately from `== Optimal` so a reintroduced bogus-ray declaration reports the failure
-    // mode by name, distinct from a (separate,-class) singular-refactorize IterationLimit stall.
+    // The false-Infeasible guard first: a false Infeasible is the regression this gate owns.
+    // Asserted separately from `== Optimal` so a reintroduced bogus-ray declaration reports the
+    // failure mode by name, distinct from a (separate) singular-refactorize IterationLimit stall.
     assert_ne!(
         dse.status,
         Status::Infeasible,
         "greenbea dual+steepest must NEVER declare Infeasible: greenbea is feasible, the \
-         pre-red was a bogus-ray Infeasible @ 8311. Got {:?}.",
+         earlier failure was a bogus-ray Infeasible @ 8311. Got {:?}.",
         dse.status,
     );
     // The greenbea-Optimal verification: the headline config solves through to the published
-    // optimum (status + objective + no Farkas ray). Live on `main` post-.
+    // optimum (status + objective + no Farkas ray). Live on `main`.
     assert_eq!(
         dse.status,
         Status::Optimal,
         "greenbea dual+steepest must reach Optimal: the safeguard taboos the bogus ray \
-         and removed the DSE-overflow stall, so the clamp's iteration win is real. Got {:?}.",
+         and the DSE-overflow stall is fixed, so the clamp's iteration win is real. Got {:?}.",
         dse.status,
     );
     assert!(
@@ -638,26 +646,27 @@ fn gate3c_greenbea_dual_reaches_optimal_not_false_infeasible() {
 
 // =================================================================================================
 // Gate 3d — the rebuild path actually EXECUTES before a declaration. ACTIVE now, DSE-independent.
-// The mechanism is math's (the safeguard forces a refactorize-before-declare); the observable is the
+// The mechanism is the safeguard's forced refactorize-before-declare; the observable is the
 // refactorize count. This is the on-main bite that proves the refactorize-then-recheck path runs —
 // the part gate3c can only exercise end-to-end once DSE lands.
 // =================================================================================================
 
-/// **Gate 3d — an Infeasible dual declaration must follow a forced rebuild.** The safeguard's
-/// core is "never declare on drifted data": before concluding `Infeasible`, the dual must
-/// `refactorize_basis()` and re-validate on the fresh basis (mirrors HiGHS's own
-/// dual-unboundedness assessment, guarded by `has_fresh_rebuild`). The observable, deterministic proof
-/// that path executes is the **refactorize count**: a dual `Infeasible` solve does **two**
-/// refactorizes (the startup factorization **plus** the safeguard's forced rebuild-before-declare),
-/// whereas a clean **feasible** dual solve does **one** (startup only — the safeguard never fires).
+/// **Gate 3d — an Infeasible dual declaration must follow a forced rebuild.** The safeguard's core
+/// is "never declare on drifted data": before concluding `Infeasible`, the dual must
+/// `refactorize_basis()` and re-validate on the fresh basis (the same approach as HiGHS). The
+/// observable, deterministic proof that path executes is the **refactorize count**: a dual
+/// `Infeasible` solve does **two** refactorizes (the startup factorization **plus** the safeguard's
+/// forced rebuild-before-declare), whereas a clean **feasible** dual solve does **one** (startup
+/// only — the safeguard never fires).
 ///
 /// We assert exactly that 1→2 step on tiny, deterministic LPs (`residual`/`eta_budget` refactorizes
-/// are both 0 here, so `refactorizes` isolates the startup + safeguard rebuilds). **Exact** `== 2` /
-/// `== 1`, not `>=`: exactness is the point — it proves *one* safeguard rebuild fired before the
-/// declaration, no more and no fewer, and the feasible `== 1` control proves the rebuild does not fire
-/// when it must not. Pre-(declare-immediately) this would be `== 1` on the Infeasible solve (no
-/// rebuild) — so the gate bites the exact regression the safeguard fixes, with **no DSE dependency**
-/// (it runs in the default lane, unlike the slow greenbea `gate3c`). Mechanism math's; test researcher's.
+/// are both 0 here, so `refactorizes` isolates the startup + safeguard rebuilds). **Exact**
+/// equality (`== 2` / `== 1`), not `>=`: exactness is the point — it proves *one* safeguard rebuild
+/// fired before the declaration, no more and no fewer, and the feasible `== 1` control proves the
+/// rebuild does not fire when it must not. Before the safeguard (declare-immediately) this would be
+/// `== 1` on the Infeasible solve (no rebuild) — so the gate bites the exact regression the
+/// safeguard fixes, with **no DSE dependency** (it runs in the default lane, unlike the slow
+/// greenbea `gate3c`).
 #[test]
 fn gate3d_infeasible_dual_forces_a_rebuild_before_declaring() {
     // Infeasible: x ≥ 2 and x ≤ 1 (x ≥ 0) — gate3's contradictory construction. The dual declares
@@ -671,12 +680,12 @@ fn gate3d_infeasible_dual_forces_a_rebuild_before_declaring() {
             (vec![1.0], f64::NEG_INFINITY, 1.0), // x ≤ 1
         ],
     );
-    // Pin the BARE dual arm (Dantzig, no DSE, no smart-refresh): this gate isolates the
-    // safeguard's rebuild via an EXACT refactorize count, and it is deliberately DSE-independent.
-    // Since made the compiled default the dual+DSE+cheaper-carry — whose DSE init and
-    // smart-refresh refactorize-tied recompute add their own rebuilds — `Options::default()` would
-    // contaminate the count this gate is built to isolate. Force the minimal arm so `refactorizes`
-    // still means exactly "startup + safeguard".
+    // Pin the BARE dual arm (Dantzig, no DSE, no smart-refresh): this gate isolates the safeguard's
+    // rebuild via an EXACT refactorize count, and it is deliberately DSE-independent. Since the
+    // compiled default became the dual+DSE+cheaper-refresh carry — whose DSE init and smart-refresh
+    // refactorize-tied recompute add their own rebuilds — `Options::default()` would contaminate
+    // the count this gate is built to isolate. Force the minimal arm so `refactorizes` still means
+    // exactly "startup + safeguard".
     let bare_dual = Options {
         edge_weight: EdgeWeightMode::DualDantzig,
         dual: DualConfig {
@@ -722,9 +731,9 @@ fn gate3d_infeasible_dual_forces_a_rebuild_before_declaring() {
 }
 
 // =================================================================================================
-// Gate 4 — DSE-weight oracle (the clamped-weight contract). Staged for (DSE).
+// Gate 4 — DSE-weight oracle (the clamped-weight contract). Staged for DSE.
 //
-// **What this gate will assert (once the DSE + a public weight hook are on main).** The dual
+// **What this gate will assert (once DSE and a public weight hook are on main).** The dual
 // steepest-edge `weight[p]` (= ‖B⁻ᵀeₚ‖², the squared pivotal-row norm of B⁻¹) is *updated* by a
 // rank-1 recurrence each pivot, with a clamp that pushes it UP to a proven lower bound to stop drift.
 // The gate, mirroring the FT B⁻¹-oracle gate (`sparse_equivalence.rs`), pins this down OBSERVABLY:
@@ -742,10 +751,11 @@ fn gate3d_infeasible_dual_forces_a_rebuild_before_declaring() {
 //      selection, assert the gate FAILS. Perturb the solver value, never the oracle (FT-gate rule).
 //
 // **Blocker (named in the `#[ignore]`):** asserts 2–5 need to READ and PERTURB the dual driver's
-// stored `weight[p]` from this INTEGRATION test (separate crate ⇒ public API only). exposes
-// `EdgeWeightMode` (the force-DSE knob, already public) but NOT yet a public weight read/perturb hook
-// — that HOOK 2 is the real dependency (coordinated with math). The chain must NOT refactorize
-// mid-stream (a from-scratch refactorize re-anchors weights to exact, masking pure-update drift).
+// stored `weight[p]` from this INTEGRATION test (separate crate ⇒ public API only). The solver
+// exposes `EdgeWeightMode` (the force-DSE knob, already public) but NOT yet a public weight
+// read/perturb hook — that HOOK 2 is the real dependency (coordinated with math). The chain must
+// NOT refactorize mid-stream (a from-scratch refactorize re-anchors weights to exact, masking
+// pure-update drift).
 // =================================================================================================
 
 /// Dense `m×m` basis as a [`BasisColumns`] column view (column-major store), the same shape
@@ -830,8 +840,9 @@ fn basis_from_solution(lp: &Lp, basic_vars: &[usize]) -> DenseBasis {
 }
 
 /// **Gate 4, assert 1 (free init) — LIVE.** On the logical basis `B = I` every exact DSE weight is
-/// `1` (`‖eₚ‖² = 1`). This needs only the oracle helper (no DSE driver), so it runs today and proves
-/// the oracle's `B = I` baseline — the value the freshly set-up DSE weights must equal once lands.
+/// `1` (`‖eₚ‖² = 1`). This needs only the oracle helper (no DSE driver), so it runs today and
+/// proves the oracle's `B = I` baseline — the value the freshly set-up DSE weights must equal once
+/// DSE lands.
 #[test]
 fn gate4_dse_oracle_unit_on_identity() {
     let m = 4;
@@ -895,12 +906,15 @@ fn dual_solve_with_weights(lp: &Lp, mode: EdgeWeightMode) -> Solution {
     )
 }
 
-/// **Gate 4, assert 3 (selection validity) — ACTIVE as of (HOOK 1).** The load-bearing
-/// *observable* of DSE: a correct steepest-edge leaving-row rule must drive the dual to the **same
-/// optimum** as Dantzig (and the primal). DSE changes *which* leaving row is chosen each pivot, so a
-/// broken weight recurrence shows up here as a wrong objective, a stall (`IterationLimit`), or a false
-/// status — never as "a different but still-optimal vertex" (that is a legitimate tie, REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.),
-/// which is why this asserts the objective + status, never the vertex or the pivot count).
+/// **Gate 4, assert 3 (selection validity) — ACTIVE (HOOK 1).** The load-bearing *observable* of
+/// DSE: a correct steepest-edge leaving-row rule must drive the dual to the **same optimum** as
+/// Dantzig (and the primal). DSE changes *which* leaving row is chosen each pivot, so a broken
+/// weight recurrence shows up here as a wrong objective, a stall (`IterationLimit`), or a false
+/// status — never as "a different but still-optimal vertex" (that is a legitimate tie,
+/// REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode —
+/// timing, search path, and which optimal solution is returned may vary run to run, but the
+/// reported optimal objective value is always the true optimum.), which is why this asserts the
+/// objective + status, never the vertex or the pivot count).
 ///
 /// This is the mechanism-agnostic half of Gate 4 — it tests the *choice the weights produce*, which
 /// survives the clamp and the recompute→write-back revision, and needs only the public
@@ -976,10 +990,11 @@ fn gate4_dse_selection_reaches_the_same_optimum() {
 /// Netlib instances DSE is actually meant to win on — 25fv47 / 80bau3b are where a steepest-edge
 /// weight-recurrence bug (drift, overflow, a bad clamp) would surface as a wrong optimum or a stall
 /// that the tiny fixtures cannot reach. `#[ignore]`d only because the solves are seconds-slow in
-/// release (run with `--run-ignored all`), not for any missing dependency. greenbea is omitted *here*
-/// only to avoid duplicating a solve: post-it reaches Optimal under dual+steepest (the former
-/// DSE-overflow stall is gone — verified Optimal at obj `−72555248.130`), and that headline solve is
-/// already owned by [`gate3c_greenbea_dual_reaches_optimal_not_false_infeasible`] as the/gate.
+/// release (run with `--run-ignored all`), not for any missing dependency. greenbea is omitted
+/// *here* only to avoid duplicating a solve: it now reaches Optimal under dual+steepest (the former
+/// DSE-overflow stall is gone — verified Optimal at obj `−72555248.130`), and that headline solve
+/// is already owned by [`gate3c_greenbea_dual_reaches_optimal_not_false_infeasible`] as the
+/// false-Infeasible gate.
 #[test]
 #[ignore = "slow large Netlib LPs (~seconds release); run with --run-ignored all"]
 fn gate4_dse_selection_hard_tier_reaches_the_same_optimum() {
@@ -1102,24 +1117,25 @@ fn gate4_dse_stored_weight_respects_lower_bound_through_a_chain() {
 }
 
 // =================================================================================================
-// regressions — the two live dual phase-2 defects the dual-feasible Gate 1 does NOT catch.
-// Both are FIXED by (phase-1 + the cold-start guard + the BTRAN off-by-one). These are the
-// load-bearing "the dual actually works on a COLD start" checks. The first is fast (afiro) and runs
-// in the DEFAULT lane; the second is a large Netlib LP and `#[ignore]`d for SPEED (--run-ignored),
-// not for a missing dependency.
+// Cold-start regressions — the two live dual phase-2 defects the dual-feasible Gate 1 does NOT
+// catch. Both are FIXED (by phase 1, the cold-start guard, and the BTRAN off-by-one fix). These are
+// the load-bearing "the dual actually works on a COLD start" checks. The first is fast (afiro) and
+// runs in the DEFAULT lane; the second is a large Netlib LP and `#[ignore]`d for SPEED
+// (--run-ignored), not for a missing dependency.
 // =================================================================================================
 
-/// **bug 1 — cold-start must NOT return a false `Optimal`.** Before the spine returned
+/// **Bug 1 — cold-start must NOT return a false `Optimal`.** Before the fix the spine returned
 /// `Optimal @ 0.0` on a COLD all-slack basis that is primal-feasible-but-not-dual-feasible
 /// (afiro/avgas/syn-tiny), terminating without solving — *a wrong answer reported as optimal*, the
-/// worst class of bug. After phase 1 (cost-shifting) the dual must EITHER reach the true
-/// optimum OR report a non-`Optimal` status (an honest refusal) — but NEVER `Optimal` at the wrong
-/// objective. We assert exactly that disjunction so the test is robust to whether the fix is "phase 1
-/// solves it" or "a guard rejects a non-dual-feasible start": a false-Optimal fails, a correct solve
+/// worst class of bug. After phase 1 (cost-shifting) the dual must EITHER reach the true optimum OR
+/// report a non-`Optimal` status (an honest refusal) — but NEVER `Optimal` at the wrong objective.
+/// We assert exactly that disjunction so the test is robust to whether the fix is "phase 1 solves
+/// it" or "a guard rejects a non-dual-feasible start": a false-Optimal fails, a correct solve
 /// passes, an honest non-Optimal status passes. afiro's true optimum is −464.753.
 ///
-/// Verified load-bearing (not a tautology): this FAILED on the pre-dual (false-`Optimal` @ 0.0).
-/// Post-the dual solves afiro to the true optimum, so the `Optimal` branch is the live path.
+/// Verified load-bearing (not a tautology): this FAILED on the dual before the fix (false-`Optimal`
+/// @ 0.0). After the fix the dual solves afiro to the true optimum, so the `Optimal` branch is the
+/// live path.
 #[test]
 fn dual_cold_start_never_false_optimal() {
     let lp = parse_mps(&fixture("afiro.mps")).expect("afiro.mps must parse");
@@ -1139,22 +1155,25 @@ fn dual_cold_start_never_false_optimal() {
     }
 }
 
-/// **bug 2 — `lp.simplex.method.use = "dual"` on 25fv47 must not panic, and must reach the known optimum.** Before
-/// the spine panicked `index out of bounds (len 820, index 820)` in `btran_sparse`
-/// (`sparse_lu.rs`, via `compute_pivot_row → notify_pricer`) — a real off-by-one in the dual's BTRAN
-/// pivot-row path, independent of phase 1. The fix must (a) not panic and (b) reach 25fv47's known
-/// optimum under the dual. **Slow** (a large Netlib LP) so `#[ignore]`d for the `--run-ignored` lane —
-/// a speed gate, the BTRAN fix itself is landed.
+/// **Bug 2 — `lp.simplex.method.use = "dual"` on 25fv47 must not panic, and must reach the known
+/// optimum.** Before the fix the spine panicked `index out of bounds (len 820, index 820)` in
+/// `btran_sparse` (`sparse_lu.rs`, via `compute_pivot_row → notify_pricer`) — a real off-by-one in
+/// the dual's BTRAN pivot-row path, independent of phase 1. The fix must (a) not panic and (b)
+/// reach 25fv47's known optimum under the dual. **Slow** (a large Netlib LP) so `#[ignore]`d for
+/// the `--run-ignored` lane — a speed gate, the BTRAN fix itself is landed.
 ///
 /// **Path-sensitive known-optima regression.** Beyond the optimum, this asserts the dual
 /// **traversed the eta-budget refactorize path** (`eta_budget_refactorizes > 0`) — measured 52 on
-/// 25fv47 — so it is the default solver's *only* dual gate that exercises the from-scratch
-/// rebuild mid-solve. That is exactly the singular-refactorize family (The FT-update drift-and-seam-state design notes (the page was never written) — covers the singular-refactorize family of failure modes.,
-/// /): a drift or off-by-one in `refactorize` / the post-rebuild `u_col_adj` that lands the
-/// dual on a *wrong vertex* would surface here as a wrong objective, where a small fixture (afiro 17
-/// pivots, adlittle 92 — both `eta_budget_refactorizes == 0`, verified) never refactorizes and so
-/// cannot catch it. The refactorize-count assertion is a one-sided `> 0` (it traversed the path),
-/// never an equality — the count is path-dependent, not an invariant (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)).
+/// 25fv47 — so it is the default solver's *only* dual gate that exercises the from-scratch rebuild
+/// mid-solve. That is exactly the singular-refactorize family of failure modes: a drift or
+/// off-by-one in `refactorize` / the post-rebuild `u_col_adj` that lands the dual on a *wrong
+/// vertex* would surface here as a wrong objective, where a small fixture (afiro 17 pivots,
+/// adlittle 92 — both `eta_budget_refactorizes == 0`, verified) never refactorizes and so cannot
+/// catch it. The refactorize-count assertion is a one-sided `> 0` (it traversed the path), never an
+/// equality — the count is path-dependent, not an invariant
+/// (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode —
+/// timing, search path, and which optimal solution is returned may vary run to run, but the
+/// reported optimal objective value is always the true optimum.)).
 #[test]
 #[ignore = "slow large Netlib LP (~seconds release); run with --run-ignored. The BTRAN fix is landed."]
 fn dual_25fv47_no_panic_correct_optimum() {
@@ -1188,7 +1207,7 @@ fn dual_25fv47_no_panic_correct_optimum() {
 }
 
 // =================================================================================================
-// gate — dual pure-Bland on 25fv47 must not panic.
+// Dual pure-Bland on 25fv47 must not panic.
 //
 // Root cause: forcing `dual_bland_iters = Some(200)` on 25fv47 drives degenerate (zero-length)
 // pivots that corrupt the basis toward singularity. When the eta-budget refactorize fires,
@@ -1205,25 +1224,25 @@ fn dual_25fv47_no_panic_correct_optimum() {
 // This gate is slow (25fv47 runs tens of thousands of Bland pivots), so it carries `#[ignore]`
 // for the speed lane.
 //
-// re-pin (2026-08-20). The original pin expected `IterationLimit` at a 50k cap — an earlier day's
+// Re-pin (2026-08-20). The original pin expected `IterationLimit` at a 50k cap — an earlier day's
 // read forced pure Bland as non-convergent. Under the shipped carry the same forced solve
 // terminates at the published optimum in ~49 960 iterations, 40 UNDER that cap: the old
-// "non-convergence" was slow Bland convergence measured at its own edge (the gate
-// `dual_bland_diagnostic.rs` already measured forced Bland from pivot 2 converging in ~134k),
-// and the carry's anti-degeneracy promotions (ADR 0052 (the accepted leaving row's exact DSE weight feeds the recurrence)/0053, pace check) moved the crossing point
-// under 50k — disabling any one of them pushes it back over. Evidence:
-// 2026-08-21-bland-arming-25fv47 (Hypothesis — a counter, not the objective, decides why forced Bland went Optimal) The cap below is 3x
-// the measured count so the gate pins the CATEGORY (terminates, correctly), not the knife-edge.
+// "non-convergence" was slow Bland convergence measured at its own edge (the
+// `dual_bland_diagnostic.rs` gate already measured forced Bland from pivot 2 converging in ~134k),
+// and the carry's anti-degeneracy promotions (ADR 0052 (the accepted leaving row's exact DSE weight
+// feeds the recurrence), ADR 0053 (the bound-flip handoff is perturbed like every HiGHS dual
+// solve), the pace check) moved the crossing point under 50k — disabling any one of them pushes it
+// back over. The cap below is 3x the measured count so the gate pins the CATEGORY (terminates,
+// correctly), not the knife-edge.
 //
-// A `status!= Optimal` pin is the/vacuity class (an assertion about the absence of
+// A `status!= Optimal` pin is in the vacuity class (an assertion about the absence of
 // something passes when the condition stops existing), so the re-pin keys on the ARMING
 // observables `Solution::dual_bland_picks` / `dual_ordinary_picks`: an `Optimal` with zero Bland
 // picks would be the carry's answer wearing Bland's label — the forcing seam gone dark, exactly
 // what this gate must never green through.
 // =================================================================================================
 
-/// **/— dual pure-Bland on 25fv47: no panic, no OOB, correct optimum, demonstrably
-/// Bland.**
+/// **Dual pure-Bland on 25fv47: no panic, no OOB, correct optimum, demonstrably Bland.**
 ///
 /// Forcing `dual_bland_iters = Some(200)` puts every dual pivot after the 200-iteration pre-arm
 /// window on the pure-Bland regime — the degenerate path that once OOB-panicked at
@@ -1231,7 +1250,7 @@ fn dual_25fv47_no_panic_correct_optimum() {
 /// Measured 2026-08-20: terminates Optimal at the published optimum in ~49 960 iterations
 /// with `dual_bland_picks = 51 137`, `dual_ordinary_picks = 402`.
 #[test]
-#[ignore = "slow (forced pure-Bland run on 25fv47, ~50k pivots) —/gate"]
+#[ignore = "slow (forced pure-Bland run on 25fv47, ~50k pivots) — the Bland termination gate"]
 fn dual_25fv47_bland_no_panic_no_oob() {
     let lp = parse_mps(&fixture("25fv47.mps")).expect("25fv47.mps must parse");
     let sol = dual_solve(
@@ -1241,10 +1260,12 @@ fn dual_25fv47_bland_no_panic_no_oob() {
                 dual_bland_iters: Some(200),
                 ..DebugSeams::default()
             },
-            // 3x the measured ~49 960 (and above the gate's ~134k harder-start measurement):
-            // the gate asserts "slow Bland convergence terminates", not the exact crossing point —
-            // a 50k cap sat 40 iterations from the measured termination and flipped on any path
-            // perturbation (ADR 0052 (the accepted leaving row's exact DSE weight feeds the recurrence)/0053, pace check each did it).
+            // 3x the measured ~49 960 (and above the diagnostic gate's ~134k harder-start
+            // measurement): the gate asserts "slow Bland convergence terminates", not the exact
+            // crossing point — a 50k cap sat 40 iterations from the measured termination and
+            // flipped on any path perturbation (ADR 0052 (the accepted leaving row's exact DSE
+            // weight feeds the recurrence), ADR 0053 (the bound-flip handoff is perturbed like
+            // every HiGHS dual solve), and the pace check each did it).
             max_iters: 150_000,
             ..Options::default()
         },
@@ -1253,28 +1274,28 @@ fn dual_25fv47_bland_no_panic_no_oob() {
     // (0 would be the singular-basis guard firing at startup — a different bug).
     assert!(
         sol.iters > 0,
-        ": 25fv47 with forced Bland at iter 200 ran 0 iterations — the singular-basis \
+        "25fv47 with forced Bland at iter 200 ran 0 iterations — the singular-basis \
          guard may have fired at startup (a different bug)"
     );
-    // arming, half 1 — non-vacuity: the Bland rule actually chose pivots. Without this the
+    // Arming, half 1 — non-vacuity: the Bland rule actually chose pivots. Without this the
     // Optimal below is unattributable (the forcing seam could be dark and the ordinary rule
-    // solving; that is the/vacuity class this re-pin exists to close). The unforced
+    // solving; that is the vacuity class this re-pin exists to close). The unforced
     // control measures 0 here; the forced run measures ~51k.
     assert!(
         sol.dual_bland_picks > 0,
-        ": forced Bland at iter 200 recorded ZERO Bland CHUZR picks over {} iterations — \
+        "forced Bland at iter 200 recorded ZERO Bland CHUZR picks over {} iterations — \
          the forcing seam (DebugSeams::dual_bland_iters) has gone dark and this gate is testing \
          the ordinary rule, not Bland",
         sol.iters
     );
-    // arming, half 2 — the ordinary rule fired only inside the single 200-iteration pre-arm
+    // Arming, half 2 — the ordinary rule fired only inside the single 200-iteration pre-arm
     // window. CHUZR re-picks (taboo'd / DSE-rejected candidates) make picks exceed iterations at a
     // measured ~2 per iteration (402 here, 2658/1263 unforced), so 600 = 3/iter headroom. A
     // bound-flip→cost-shift fallback resets `core.iters` to 0 and re-opens the window (~+400+),
     // which this bound catches — the solve would no longer be pure-Bland from iteration 200 on.
     assert!(
         sol.dual_ordinary_picks < 600,
-        ": {} ordinary CHUZR picks — more than one 200-iteration pre-arm window's worth \
+        "{} ordinary CHUZR picks — more than one 200-iteration pre-arm window's worth \
          (~2 picks/iter measured): the Bland regime dis-armed mid-solve (an iters reset, e.g. the \
          fallback?) and this run is not pure Bland",
         sol.dual_ordinary_picks
@@ -1283,7 +1304,7 @@ fn dual_25fv47_bland_no_panic_no_oob() {
     // Bland assertions above vacuous by never arming).
     assert!(
         sol.iters > 200,
-        ": the solve finished in {} <= 200 iterations — the forced trigger never armed and \
+        "the solve finished in {} <= 200 iterations — the forced trigger never armed and \
          this gate asserted nothing about Bland",
         sol.iters
     );
@@ -1294,7 +1315,7 @@ fn dual_25fv47_bland_no_panic_no_oob() {
     assert_eq!(
         sol.status,
         Status::Optimal,
-        "/: forced pure-Bland on 25fv47 no longer terminates inside 150k iterations \
+        "forced pure-Bland on 25fv47 no longer terminates inside 150k iterations \
          (measured ~49 960 on 2026-08-20) — non-convergence has returned; check what changed the \
          degenerate path (bland_picks={}, ordinary_picks={})",
         sol.dual_bland_picks,
@@ -1316,28 +1337,26 @@ fn dual_25fv47_bland_no_panic_no_oob() {
 // =================================================================================================
 // Gate 5 — visited-basis taboo: the DETERMINISTIC dual anti-cycling backstop.
 //
-// The third HiGHS dual anti-cycling layer (source trace:
-// `2026-06-28-visited-basis-taboo-343 (** visited-basis taboo SHIPS, but degen3-plain-dual is a STALL not a cycle**: the taboo is bit-identical on the broad-9 under dual+DSE (never fires — perturbation-under-DSE already prevents the cycle) and strictly-not-worse on plain dual; a `DBG_REVISIT` trace shows ZERO exact basis revisits in the first 28k (pre-Bland) degen3 iterations (all 48 are Bland-induced short cycles). HiGHS solves degen3-Dantzig-dual in 7893 it WITH the taboo → the lever is BFRT/numerics, NOT anti-cycling.)`): a basis-set hash
-// detector + taboo-row mask. When a prospective basis hashes as already-seen on two SUCCESSIVE
-// iterations (a live cycle), the offending leaving row is masked out of the next CHUZR and a
-// refactorize-escape is forced. It composes with — does not replace — cost perturbation and
-// EXPAND. The mechanism surfaces a `Solution::dual_cycle_breaks` counter (how many live cycles it
-// detected and broke); `--stats: stats.dual_cycle_breaks=`.
+// The third dual anti-cycling layer, the same approach as HiGHS: a basis-set hash detector +
+// taboo-row mask. When a prospective basis hashes as already-seen on two SUCCESSIVE iterations (a
+// live cycle), the offending leaving row is masked out of the next CHUZR and a refactorize-escape
+// is forced. It composes with — does not replace — cost perturbation and EXPAND. The mechanism
+// surfaces a `Solution::dual_cycle_breaks` counter (how many live cycles it detected and broke);
+// `--stats: stats.dual_cycle_breaks=`.
 //
-// WHAT THE TABOO DOES AND DOES NOT DO — corrected by math's measurement
-// (`2026-06-28-visited-basis-taboo-343 (** visited-basis taboo SHIPS, but degen3-plain-dual is a STALL not a cycle**: the taboo is bit-identical on the broad-9 under dual+DSE (never fires — perturbation-under-DSE already prevents the cycle) and strictly-not-worse on plain dual; a `DBG_REVISIT` trace shows ZERO exact basis revisits in the first 28k (pre-Bland) degen3 iterations (all 48 are Bland-induced short cycles). HiGHS solves degen3-Dantzig-dual in 7893 it WITH the taboo → the lever is BFRT/numerics, NOT anti-cycling.)`). The earlier draft of
-// this gate assumed degen3-plain-dual STORMS on a basis-revisit *cycle* the taboo would break. That
-// was WRONG: math's `DBG_REVISIT` trace shows degen3-plain-dual is a degenerate **STALL**, not a
-// cycle — it visits 28 000+ DISTINCT bases before Bland even engages, with ZERO exact basis repeats
-// in the pre-Bland storm. A basis-revisit detector can only fire on an exact repeat, so it strictly
-// shortens the doomed run (200 000 → 112 558 iters) but does NOT make degen3-plain-dual converge — it
-// stays `IterationLimit`. The lever for degen3-plain-dual is DSE / BFRT (iteration efficiency), NOT
-// anti-cycling. So the literal "plain dual on degen3 reaches Optimal" acceptance is **unreachable by
-// this mechanism** and is deliberately NOT asserted here.
+// WHAT THE TABOO DOES AND DOES NOT DO — corrected by measurement. The earlier draft of this
+// gate assumed degen3-plain-dual STORMS on a basis-revisit *cycle* the taboo would break. That was
+// WRONG: a `DBG_REVISIT` trace shows degen3-plain-dual is a degenerate **STALL**, not a cycle
+// — it visits 28 000+ DISTINCT bases before Bland even engages, with ZERO exact basis repeats in
+// the pre-Bland storm. A basis-revisit detector can only fire on an exact repeat, so it strictly
+// shortens the doomed run (200 000 → 112 558 iters) but does NOT make degen3-plain-dual converge —
+// it stays `IterationLimit`. The lever for degen3-plain-dual is DSE / BFRT (iteration efficiency),
+// NOT anti-cycling. So the literal "plain dual on degen3 reaches Optimal" acceptance is
+// **unreachable by this mechanism** and is deliberately NOT asserted here.
 //
-// What the gate proves instead (math's spec):
+// What the gate proves instead:
 //   * Gate 5a — INERT ON THE SHIPPING CONFIG (load-bearing). Under dual+DSE — the config we ship —
-//     the taboo NEVER fires: math measured `dual_cycle_breaks == 0` bit-identical to `main` on all of
+//     the taboo NEVER fires: measured `dual_cycle_breaks == 0` bit-identical to `main` on all of
 //     broad-9 (degen3 Optimal @ 9298, greenbea Optimal @ 27788, etc.). A detector that spuriously
 //     masked a non-cycling row would perturb or stall one of these; pinning `dual_cycle_breaks == 0`
 //     AND the published optimum is the tight, cheap "zero behavioural change where it matters" gate.
@@ -1345,13 +1364,16 @@ fn dual_25fv47_bland_no_panic_no_oob() {
 //     exists (so it can never mask the last infeasible row into a false `Infeasible`/cap). A solve
 //     that is Optimal without the taboo must stay Optimal at the same objective with it.
 //
-// Per REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.) these gates assert STATUS + OBJECTIVE + the cycle-break COUNTER, never iteration
-// counts or ordering (the taboo changes the pivot path; an iter-count assertion would be a false
-// failure). `dual_cycle_breaks` is a count of events, not a timing, so it is a legitimate observable.
+// Per REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode —
+// timing, search path, and which optimal solution is returned may vary run to run, but the reported
+// optimal objective value is always the true optimum.) these gates assert STATUS + OBJECTIVE + the
+// cycle-break COUNTER, never iteration counts or ordering (the taboo changes the pivot path; an
+// iter-count assertion would be a false failure). `dual_cycle_breaks` is a count of events, not a
+// timing, so it is a legitimate observable.
 //
-// COMPILE DEPENDENCY: these gates read `Solution::dual_cycle_breaks`, which lands with the taboo
-// This file does not compile against a `main` without that field — it is a fast-follow that
-// lands WITH or immediately AFTER.
+// COMPILE DEPENDENCY: these gates read `Solution::dual_cycle_breaks`, which lands with the taboo.
+// This file does not compile against a `main` without that field — it is a fast-follow that lands
+// WITH or immediately AFTER the taboo.
 // =================================================================================================
 
 /// degen3's published optimum (Netlib): −987.294. Confirmed by HiGHS 1.14, SCIP 10, and our own
@@ -1363,7 +1385,7 @@ const DEGEN3_OPTIMUM: f64 = -987.294;
 const GREENBEA_OPT_G5: f64 = -72_555_248.130;
 
 /// **Gate 5a — the taboo is INERT on the shipping dual+DSE config (the load-bearing gate).**
-/// dual+DSE is what we ship, and on it the perturbation (default-on-under-DSE,/) already
+/// dual+DSE is what we ship, and on it the perturbation (default-on under DSE) already
 /// prevents the cycle, so the visited-basis taboo must never fire: math measured `dual_cycle_breaks ==
 /// 0` and bit-identical iters to `main` on all of broad-9. This gate pins that **zero-behavioural-
 /// change** invariant on the two committed dual fixtures — degen3 (the degenerate stress case, Optimal

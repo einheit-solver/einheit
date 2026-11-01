@@ -13,7 +13,7 @@
 //! stats.lp_iters=245        # --stats: total simplex iterations across node LPs
 //! stats.lp_dse_recomputes=9 # --stats: DSE recomputes across the node stream (either kernel)
 //! stats.lp_dse_batched_recomputes=9 # --stats: the batched kernel's share (routing)
-//! stats.dive_solves=0 # --stats: LP solves spent by the rounding dive (; 0 = off/idle)
+//! stats.dive_solves=0 # --stats: LP solves spent by the rounding dive (0 = off/idle)
 //! stats.dual_bound=-8.0     # --stats: proven global bound (model sense)
 //! stats.node_retries=0      # --stats: node LPs re-solved cold after a numerical failure
 //! stats.unresolved_nodes=0  # --stats: nodes left unverifiable after a cold re-solve (no proof)

@@ -1,9 +1,8 @@
-//! **The narrow-reopt DSE routing gate, MILP level** (The lever-gate protocol — the correctness gate every non-bit-identical lever needs: a same-optimum oracle plus a non-vacuity arm proving the lever actually fired.): with
-//! `--dse-reopt-per-row-below` armed, every node **re-solve** below the bar recomputes DSE
-//! weights through the per-row carry kernel while the cold root keeps the batched default — the
-//! answer (status + objective) must not move, and the public node-stream counters
-//! (`mip::Solution::lp_dse_recomputes` / `lp_dse_batched_recomputes`) must prove the routing
-//! actually engaged (non-vacuity) and stop exactly at the root's share.
+//! **The narrow-reopt DSE routing gate, MILP level**: with `--dse-reopt-per-row-below` armed, every
+//! node **re-solve** below the bar recomputes DSE weights through the per-row carry kernel while
+//! the cold root keeps the batched default — the answer (status + objective) must not move, and the
+//! public node-stream counters (`mip::Solution::lp_dse_recomputes` / `lp_dse_batched_recomputes`)
+//! must prove the routing actually engaged (non-vacuity) and stop exactly at the root's share.
 //!
 //! Recomputes are forced with the shipped `dual.dse.recompute_interval = Some(1)` probe seam in
 //! BOTH arms (the fixtures are tiny; without it a node re-solve may run zero recomputes and the

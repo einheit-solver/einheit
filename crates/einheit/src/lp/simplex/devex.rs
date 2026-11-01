@@ -66,7 +66,7 @@
 use super::*;
 use crate::lp::unchecked::IndexUnchecked;
 
-/// **Devex framework accuracy bound** (HiGHS its Devex accuracy bound).
+/// **Devex framework accuracy bound** (HiGHS's Devex accuracy bound).
 /// The maintained pivotal weight and its exact reference-framework value may disagree by up to this
 /// factor before the framework is declared stale and restarted. Weights are squared quantities, so
 /// the comparison uses the **square** of this bound — a 3× error in the edge length, 9× in the weight.
@@ -134,7 +134,7 @@ impl<'a> Solver<'a> {
     }
 
     /// Compute the **exact** reference-framework weight of the pivotal row and stash it for
-    /// [`devex_update`](Self::devex_update) — HiGHS's its Devex weight computation.
+    /// [`devex_update`](Self::devex_update) — HiGHS's Devex weight computation.
     ///
     /// Must be called **before** the pivot is applied: the sum runs over the *currently* nonbasic
     /// entries of the pivotal row, and the basis swap changes which those are. Reads the pivotal row
@@ -199,7 +199,7 @@ impl<'a> Solver<'a> {
         self.dual.devex_pivotal_exact = sum.max(1.0);
     }
 
-    /// The per-pivot Devex weight update — HiGHS's its Devex weight update plus the
+    /// The per-pivot Devex weight update — HiGHS's Devex weight update plus the
     /// its framework-restart test staleness test, with leaving row `p` and entering-column image
     /// `col = B⁻¹a_q`. Consumes the exact pivotal weight
     /// [`devex_capture_pivotal_weight`](Self::devex_capture_pivotal_weight) took before the swap.

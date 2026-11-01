@@ -25,8 +25,7 @@
 //!   is the off-switch and reaches the carry; an unknown scheme name fails loudly; an explicit
 //!   `append` keeps precedence over `packed`.
 //!
-//! Wall says nothing here — the matched-basis probe and the Tempo ship-gate live in the
-//! `packed-u-store-1957` experiment.
+//! Wall says nothing here — the matched-basis probe and the wall verdict are measured separately.
 
 #![allow(clippy::needless_range_loop)]
 

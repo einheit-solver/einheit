@@ -6,7 +6,6 @@
 //! `unsafe` — ADR 0004 (Hot-path zero-overhead policy)) lives here with its only callers. The `Reach`/
 //! `Frame` types stay in [`super`] (they are `SparseLu` struct-field types); this module reaches
 //! them + the `#[inline]` `FlatRows` row accessors via `use super::*`. Move-only, bit-identical.
-//! See Basis factorization — the inner-loop bottleneck of the einheit-lp: every simplex iteration solves against the factorized basis., Hyper-sparsity — in the revised simplex, each iteration solves two triangular systems whose solution vectors are often far sparser than the matrices themselves, which a naive dense pass would waste work on., DSE hyper-sparse solves — why the dual steepest-edge per-pivot premium does not come down even under hyper-sparsity..
 
 use super::*;
 use crate::lp::unchecked::IndexUnchecked;
@@ -66,17 +65,17 @@ pub(super) const MARK_WALK_MIN_NODES: usize = 32;
 /// (`lu_ftran`/`lu_btran` and their sparse variants) index the working solution vector by a *factor
 /// step* `i` read out of `l_cols`/`u_rows`/`diag` — a data-dependent index LLVM cannot prove
 /// in-bounds, so the bounds check **survives** and runs **per FMA** in the solver's single hottest
-/// loop (the docs(experiments): project_pivot_row scatter sort measure-first -> BANK dense back-solve, 43–57 % of dense-solve wall). This is the lever the
-/// audit proved by disassembly. Profiled per The project's lever-promotion protocol — win-language only at status verified; the A arm is the shipped carry on main; the verdict is the within-run B/A wall SGM over the goal tier's whole cross-section.; bit-identical (same value,
-/// no reassociation), gated by the `DenseInverse` oracle + the solve-property tests.
+/// loop (the dense back-solve, 43–57 % of dense-solve wall). This is the lever an audit proved
+/// by disassembly. Profiled under the lever-promotion protocol; bit-identical (same value, no
+/// reassociation), gated by the `DenseInverse` oracle + the solve-property tests.
 ///
 /// # Safety
 /// `i` MUST be `< solution.len()`. Every step index stored in the factor (`l_cols`/`u_rows` column
 /// lists, `piv_row`/`piv_col`, the `ft_etas` `src`/`target`) is in `0..m` by factorization
 /// construction — `refactorize`/`ft_update` only ever push step indices in `0..m`, and `solution` is
 /// always the `m`-length working buffer. The debug build re-checks this on every access; the
-/// `#[cfg(debug_assertions)]` structural invariant guards the factor itself. (math-engineer sign-off
-/// on the writer-side invariant; ADR 0004 (Hot-path zero-overhead policy) records the contract.)
+/// `#[cfg(debug_assertions)]` structural invariant guards the factor itself. (The writer-side
+/// invariant is reviewed; ADR 0004 (Hot-path zero-overhead policy) records the contract.)
 #[inline(always)]
 fn solve_get(solution: &[f64], i: usize) -> f64 {
     // route the accessor through the crate-wide `IndexUnchecked` trait — byte-identical
@@ -164,7 +163,7 @@ impl SparseLu {
         // via the order array `u_perm` (identity until an FT update permutes the U side).
         // Apply the Forrest–Tomlin row etas (R⁻¹) forward, between the L and U solves: each
         // `y[target] -= Σ f·y[src]`. `B⁻¹ = U⁻¹ R⁻¹ L⁻¹ P`, so this is the `R⁻¹` factor in step space
-        // (ft-update-design). No-op when there are no FT updates.
+        // No-op when there are no FT updates.
         #[cfg(feature = "ftran-profile")]
         let e_t0 = std::time::Instant::now();
         for e in 0..self.ft_etas.len() {
@@ -199,7 +198,7 @@ impl SparseLu {
         }
         // Back solve U (Qᵀ x) = y in elimination order (descending U-position `i`), writing the
         // finalized `x` at the **base** index `b = u_perm[i]` (so `out` never leaves the base frame)
-        // and — **: fuse the permutation scatter** — at the original column `piv_col[i]` in `work`.
+        // and — **Fuse the permutation scatter** — at the original column `piv_col[i]` in `work`.
         // Each `out[b]` is final the moment it is computed (its off-diagonals reference higher
         // U-positions, already done this loop), so later iterations read it directly. Byte-identical
         // (same arithmetic, same order — only the index frame moved). One final
@@ -316,7 +315,7 @@ impl SparseLu {
                 let (ix, vx) = self.u_rows.row(i);
                 #[cfg(feature = "solve-fma-count")]
                 self.bump_fma(ix.len());
-                // `u_rows[i]` is off-diagonals only → branchless.: entries are base ids,
+                // `u_rows[i]` is off-diagonals only → branchless. Entries are base ids,
                 // read `out` at the base index directly.
                 for (&cb, &val) in ix.iter().zip(vx) {
                     acc -= val * solve_get(out, cb as usize);
@@ -400,7 +399,7 @@ impl SparseLu {
             out[b] = sk;
             if sk != 0.0 {
                 // u_rows[k] holds entries (col, val) in U's row k → in Uᵀ these are column k's
-                // entries, contributing to s at later U-positions.: entries are base column
+                // entries, contributing to s at later U-positions. Entries are base column
                 // ids, so scatter to the base index directly.
                 // `u_rows[k]` is off-diagonals only → branchless (no per-element diagonal test).
                 let (ix, vx) = self.u_rows.row(k);
@@ -416,7 +415,7 @@ impl SparseLu {
             .set(self.l_leg_nanos.get() + l_t0.elapsed().as_nanos() as u64);
         // Apply the Forrest–Tomlin row etas transposed (R⁻ᵀ), between the Uᵀ and Lᵀ solves, in
         // **reverse** order: `(B⁻¹)ᵀ = Pᵀ L⁻ᵀ R⁻ᵀ U⁻ᵀ`, and `R⁻ᵀ` of one row eta scatters its single
-        // `target` row back over its `src` columns — `s[src] -= f·s[target]` (ft-update-design).
+        // `target` row back over its `src` columns — `s[src] -= f·s[target]`.
         #[cfg(feature = "ftran-profile")]
         let e_t0 = std::time::Instant::now();
         for e in (0..self.ft_etas.len()).rev() {
@@ -438,7 +437,7 @@ impl SparseLu {
         // reads it directly.
         // Back Lᵀ w = s: Lᵀ is upper-triangular in step order. l_cols[k] holds (step, mult) with
         // step > k (rows eliminated by pivot k) → in Lᵀ these are row k's super-diagonal entries.
-        // **: fuse the permutation scatter** (mirror of `lu_ftran`): each `out[k]` is finalized from
+        // **Fuse the permutation scatter** (mirror of `lu_ftran`): each `out[k]` is finalized from
         // `out[step>k]` (already done), so place it at its original row index in `work` the moment it's
         // final, dropping the standalone snapshot pass. Byte-identical; one final `copy_from_slice`.
         // the BTRAN U-leg is this back Lᵀ-solve (mirror of FTRAN's U back-solve) + the fused scatter.
@@ -491,7 +490,7 @@ impl SparseLu {
     /// **NOT bit-identical to the per-row carry** (the shipped default, [`SparseLu::set_dse_recompute_batched`]):
     /// the carry routes each near-empty unit-`e_i` BTRAN via the hyper-sparse Gilbert–Peierls path
     /// (or dense, per the density EWMA); the blocked pass reassociates every RHS into one dense
-    /// traversal order → `‖ρ‖²` differs by ≤1 ulp. Benign (same class as/): the weights
+    /// traversal order → `‖ρ‖²` differs by ≤1 ulp. Benign: the weights
     /// carry a `DSE_MIN_WEIGHT` floor and are recompute-to-exact. Gated same-optimum + Sprint ABBA,
     /// not the fingerprint. Writes the **raw** `‖ρ‖²` (the caller applies `DSE_MIN_WEIGHT`).
     pub(super) fn btran_row_norms_batched(&self, norms: &mut [f64]) {
@@ -569,7 +568,7 @@ impl SparseLu {
             // --- Forward Uᵀ s = d: sₖ = block[b]/diag[k] at base index `b = u_perm[k]`, scatter
             // −val·sₖ to the base column ids in u_rows[k]. A row whose whole B-lane is still zero
             // contributes nothing (0/diag = 0, then −val·0), so skip it — this keeps the pass off an
-            // O(m²) division-of-zero floor on a hyper-sparse solution.: base-indexed block. ---
+            // O(m²) division-of-zero floor on a hyper-sparse solution. Base-indexed block. ---
             for k in 0..m {
                 let b = self.u_perm[k];
                 let base = b * B;
@@ -1237,7 +1236,7 @@ impl SparseLu {
         }
 
         // --- Forrest–Tomlin chain: the dense FTRAN applies the FT row etas forward between
-        // the L and U passes — mirror that sparsely.: the etas are base-indexed and `out` is
+        // the L and U passes — mirror that sparsely. The etas are base-indexed and `out` is
         // in the base frame, so the L→U value conversion is gone; the support stays base.
         if !self.ft_etas.is_empty() {
             // Row etas forward, in eta order (an eta's `src` may be an earlier eta's `target`, so
@@ -1443,7 +1442,7 @@ impl SparseLu {
             let i = reach.topo[idx];
             let b = self.u_perm[i];
             let mut acc = out[b];
-            // `u_rows[i]` is off-diagonals only → branchless.: base entries.
+            // `u_rows[i]` is off-diagonals only → branchless. Base entries.
             let (ix, vx) = self.u_rows.row(i);
             #[cfg(feature = "ftran-profile")]
             {
@@ -1503,7 +1502,7 @@ impl SparseLu {
         let mut reach = self.reach.borrow_mut();
 
         // --- Forward Uᵀ s = d: sₖ = d/diag at base index `b = u_perm[i]`, then scatter to the base
-        // column ids in u_rows[i].: nodes are U-positions; the base seeds (`rhs_steps`, in the
+        // column ids in u_rows[i]. Nodes are U-positions; the base seeds (`rhs_steps`, in the
         // base frame under Z) map in via `u_perm_inv`, and a U-position `i` expands through its base
         // column entries (`u_perm_inv[cb]`). ---
         // `u_rows[i]` is off-diagonals only → every entry is a genuine off-diagonal edge.
@@ -1553,7 +1552,7 @@ impl SparseLu {
         u_support.extend(reach.topo.iter().map(|&i| self.u_perm[i]));
 
         // --- Forrest–Tomlin chain: the dense BTRAN applies the row etas reversed+transposed
-        // between the Uᵀ and Lᵀ passes — mirror that sparsely.: the etas are base-indexed and
+        // between the Uᵀ and Lᵀ passes — mirror that sparsely. The etas are base-indexed and
         // `out`/`u_support` are already in the base frame, so the U→base scatter is gone.
         if !self.ft_etas.is_empty() {
             // Etas reversed: `out[src] -= f·out[target]` — the sources join the support when the

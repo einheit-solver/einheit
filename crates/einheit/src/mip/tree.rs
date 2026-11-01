@@ -1,7 +1,7 @@
 //! The branch-and-bound tree: an arena of bound-delta nodes + the open-node ordering.
 //!
-//! A [`Node`] stores exactly what Branch-and-bound search — how Einheit walks the branch-and-bound tree on the racing fabric. prescribes — **one** variable-bound delta from
-//! its parent (absolute values, The LP<->B&B reoptimization contract — what einheit-lp exposes so the bnb-search core can warm-start each node off its parent's basis. semantics), the parent's dual bound, depth,
+//! A [`Node`] stores **one** variable-bound delta from its parent (absolute values, as
+//! [`crate::lp::reoptimize`] takes them), the parent's dual bound, depth,
 //! and the warm-start basis — never a model copy. The racer owns the **bound trail**: the
 //! root→node path of deltas, reconstructed by an ancestor walk when a node is picked up
 //! ([`Tree::trail`]). Replay order matters: [`crate::lp::reoptimize`] applies `bound_changes` in
@@ -167,7 +167,7 @@ impl Tree {
 
     /// Store a child of `parent` (`None` = a root child) in the arena WITHOUT enqueuing it —
     /// the plunge path: the racer dives into this child next, skipping the frontier
-    /// (Branch-and-bound search — how Einheit walks the branch-and-bound tree on the racing fabric. "node selection = promise + local plunge"). Returns its id.
+    /// (node selection is best promise from the frontier plus a local plunge). Returns its id.
     #[allow(clippy::too_many_arguments)]
     pub fn store(
         &mut self,

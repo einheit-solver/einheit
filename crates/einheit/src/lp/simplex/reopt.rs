@@ -1,16 +1,15 @@
 //! **The LP↔B&B reoptimization entry** (surfaces 1+2, the build): solve a node
-//! relaxation by Dual warm-start integration — how lp einheit warm-starts the dual driver from a parent node's basis. from a parent basis instead of a cold solve.
+//! relaxation by a dual warm start from a parent basis instead of a cold solve.
 //!
-//! The contract (`The LP↔B&B reoptimization contract — The seam every branch-and-bound node hangs on: what einheit-lp exposes so the search core can solve node relaxations by dual warm start instead of cold solves.`) is **stateless by design**:
-//! the root `Lp` stays immutable and shared; each call carries the node's warm state — the parent's
-//! per-variable [`BasisStatus`] statement plus the node's **absolute** bound overrides. v1
-//! semantics, deliberately bounded: the internal `[A|−I]` form is rebuilt and the restored basis is
-//! cold-refactorized every call, DSE weights reset to unit — and [`LpReopt`], the persistent
-//! handle, is the same path minus exactly those three costs when the child's basis is the one the
-//! handle holds; presolve/scaling are **not** applied here (the caller owns the model space — LP presolve
-//! is not MIP-sound, see the contract page).
+//! The contract is **stateless by design**: the root `Lp` stays immutable and shared; each call
+//! carries the node's warm state — the parent's per-variable [`BasisStatus`] statement plus the
+//! node's **absolute** bound overrides. v1 semantics, deliberately bounded: the internal `[A|−I]`
+//! form is rebuilt and the restored basis is cold-refactorized every call, DSE weights reset to
+//! unit — and [`LpReopt`], the persistent handle, is the same path minus exactly those three costs
+//! when the child's basis is the one the handle holds; presolve/scaling are **not** applied here
+//! (the caller owns the model space — LP presolve is not MIP-sound).
 //!
-//! Mechanics per the Dual warm-start integration — how lp einheit warm-starts the dual driver from a parent node's basis. recipe: restore the basis *selection* → fresh LU (a
+//! Mechanics of the dual warm start: restore the basis *selection* → fresh LU (a
 //! restore that factorizes **singular** is abandoned to the all-logical start — the cold dual from
 //! `B = −I` — never the O(m³) exact repair; observable via `Solution::warm_restart_abandoned`) →
 //! park nonbasics on their restored sides against the node bounds → cost-shifting dual phase 1,
@@ -104,8 +103,7 @@ fn fresh_lu(lp: &Lp, opts: &Options) -> SparseLu {
 
 /// narrow-reopt DSE routing: below the bar, this re-solve's DSE recomputes take the per-row
 /// hyper-sparse carry kernel — on tiny warm solves the batched pass's fixed setup never amortizes
-/// (2026-07-11-batched-recompute-node-leg-regression (Batched DSE-recompute regresses the node
-/// leg — the fixed setup doesn't amortize on tiny warm solves)). One compare per re-solve, before
+/// (measured as a node-leg regression). One compare per re-solve, before
 /// the solve begins; `None` (the default) leaves the basis untouched — byte-identical carry. NOT
 /// per-instance prediction (the entry stays prediction-free — is rung 2): the bar is a hand-picked
 /// constant, so this belongs to plain einheit.

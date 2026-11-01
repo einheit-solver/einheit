@@ -1,24 +1,22 @@
-//! The **fast ill-conditioned canary** — the in-suite twin of the slow greenbea
-//! eta-budget gate (`solve_factorization::greenbea_stays_optimal_across_eta_budgets…`,
-//! `#[ignore]`, ~86 s). Same failure *mechanism* — a product-form (eta) chain on an
-//! ill-conditioned basis drifts, and the [residual-triggered refactorize][lp-numerics]
-//! must catch the drift before it misleads the ratio test into a *wrong status /
-//! wrong objective* (Numerical stability — MIP solving is done in floating point, so "exact" really means "exact within tolerances"; getting the tolerances and the arithmetic order right is what keeps that honest., REQ-CORRECT-01 (When Einheit reports OPTIMAL, the returned solution is feasible and its objective equals the proven optimum within tolerances.)) — but small enough to
-//! run on every `nextest`.
+//! The **fast ill-conditioned canary** — the in-suite twin of the slow greenbea eta-budget gate
+//! (`solve_factorization::greenbea_stays_optimal_across_eta_budgets…`, `#[ignore]`, ~86 s). Same
+//! failure *mechanism* — a product-form (eta) chain on an ill-conditioned basis drifts, and the
+//! residual-triggered refactorize must catch the drift before it misleads the ratio test into a
+//! *wrong status / wrong objective* (REQ-CORRECT-01 (When Einheit reports OPTIMAL, the returned
+//! solution is feasible and its objective equals the proven optimum within tolerances.)) — but
+//! small enough to run on every `nextest`.
 //!
 //! ## What actually drifts, and where the gate lives
 //!
-//! Verified empirically while building this (the wiki's "verify it actually drifts"
-//! rule): **the eta-chain cliff is a large-instance phenomenon.** It needs a
-//! genuinely near-singular basis *kept for hundreds of pivots* — greenbea breaks
-//! around iteration ~450 on an `m ≈ 2393` basis. Small synthetic LPs (scaled
-//! transportation, near-singular Vandermonde, ~1e8 coefficient spreads) solve in
-//! well under a hundred pivots with short eta chains, so they **do not** drift: a
-//! sweep across sizes/conditioning produced byte-identical optima with the residual
-//! trigger forcibly disabled. So a *solve-level* "fails without the trigger" canary
-//! cannot be honestly manufactured at toy scale — that property stays with the
-//! greenbea heavyweight. (Faking it — e.g. asserting a too-easy LP "needs" the
-//! trigger — would be a hollow gate, the Einheit is a racing MIP solver — the project's north star and values page. anti-pattern.)
+//! Verified empirically while building this: **the eta-chain cliff is a large-instance
+//! phenomenon.** It needs a genuinely near-singular basis *kept for hundreds of pivots* — greenbea
+//! breaks around iteration ~450 on an `m ≈ 2393` basis. Small synthetic LPs (scaled transportation,
+//! near-singular Vandermonde, ~1e8 coefficient spreads) solve in well under a hundred pivots with
+//! short eta chains, so they **do not** drift: a sweep across sizes/conditioning produced
+//! byte-identical optima with the residual trigger forcibly disabled. So a *solve-level* "fails
+//! without the trigger" canary cannot be honestly manufactured at toy scale — that property stays
+//! with the greenbea heavyweight. (Faking it — e.g. asserting a too-easy LP "needs" the trigger —
+//! would be a hollow gate that claims more than it proves.)
 //!
 //! What *can* run fast and is a real gate is the **mechanism itself**, exercised at
 //! the basis level:

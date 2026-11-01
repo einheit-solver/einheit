@@ -1,17 +1,18 @@
-//! **multi-substitution presolve must preserve a solve's STATUS** — `Infeasible` /
-//! `Unbounded` are proofs about the instance (REQ-CORRECT-04 (INFEASIBLE and UNBOUNDED are detected and reported correctly, distinct from "no solution found within limits".)), and the multi-substitution
+//! **Multi-substitution presolve must preserve a solve's STATUS** — `Infeasible` / `Unbounded` are
+//! proofs about the instance (REQ-CORRECT-04 (INFEASIBLE and UNBOUNDED are detected and reported
+//! correctly, distinct from "no solution found within limits".)), and the multi-substitution
 //! fixpoint only changes the *order* in which individually-sound equality substitutions are
 //! applied, never the feasible set or the recession cone. So the end-to-end
 //! `presolve → solve(reduced) → postsolve` pipeline MUST return the *same* status under
-//! `lp.simplex.presolve.multi_sub` as under the carry's one-per-pass fixpoint — it may never turn an
-//! infeasible model into a bogus "optimal", nor an unbounded one into a false proof (the soul's
-//! *honest and exact*). Modeled on the scaling status-preservation test, which exists for
-//! the same reason: the campaign gate only exercises `Optimal` instances.
+//! `lp.simplex.presolve.multi_sub` as under the carry's one-per-pass fixpoint — it may never turn
+//! an infeasible model into a bogus "optimal", nor an unbounded one into a false proof. Modeled on
+//! the scaling status-preservation test, which exists for the same reason: the Sprint-set
+//! same-optimum gate only exercises `Optimal` instances.
 //!
 //! Non-vacuity: each fixture carries a **chain of substitutable doubleton equalities feeding the
 //! status proof**, and the multi arm asserts `Reductions::substituted_columns() ≥ 2` — the drain
 //! loop genuinely drained, so the status assertions exercise the reordered-reduction pipeline and
-//! not a silently-inert flag. The presolver runs the aggregator + cap-5 fill rules (the/
+//! not a silently-inert flag. The presolver runs the aggregator + cap-5 fill rules (the
 //! deployment arm the decisive ABBA measures).
 
 use einheit::lp::presolve::{DefaultPresolve, PresolveStatus, Presolver};
@@ -79,8 +80,9 @@ fn status_via(presolver: &DefaultPresolve, lp: &Lp) -> (Status, usize) {
     }
 }
 
-/// Assert both fixpoint arms (single = carry, multi =) land `want`, and that the multi arm's
-/// substitution drain genuinely fired (≥ 2 substituted columns — the chained doubletons).
+/// Assert both fixpoint arms (single = carry, multi = multi-substitution) land `want`, and that the
+/// multi arm's substitution drain genuinely fired (≥ 2 substituted columns — the chained
+/// doubletons).
 fn assert_status_preserved_under_multisub(lp: &Lp, want: Status, label: &str) {
     let single = DefaultPresolve::with_aggregator_fill(5, 20);
     let multi = DefaultPresolve::with_aggregator_fill(5, 20).multi_substitution(true);

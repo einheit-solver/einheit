@@ -1,11 +1,12 @@
-//! **— the separated-diagonal U-leg value guard (the integration net).**
+//! **The separated-diagonal U-leg value guard (the integration net).**
 //!
-//! stores U's diagonal pivot **separately** from the off-diagonal entries: `diag[k]` is the
-//! pivot at step `k`, and `u_rows[k]` is the **strictly off-diagonal** part of U's row `k`. The dense
-//! and sparse U-solve back-loops then drop the per-element `if step != k` test that previously
-//! loaded-then-skipped the diagonal every row (perf: the U-leg is 3–4× the L-leg despite ≤ nnz —
-//! structural). The change is **bit-identical** because the diagonal lived redundantly in both
-//! `diag[k]` and `u_rows[k]` before, and every U-solve consumer already skipped the `u_rows` copy.
+//! The sparse LU stores U's diagonal pivot **separately** from the off-diagonal entries: `diag[k]`
+//! is the pivot at step `k`, and `u_rows[k]` is the **strictly off-diagonal** part of U's row `k`.
+//! The dense and sparse U-solve back-loops then drop the per-element `if step != k` test that
+//! previously loaded-then-skipped the diagonal every row (the U-leg measured 3–4× the L-leg despite
+//! ≤ nnz — structural). The change is **bit-identical** because the diagonal lived redundantly in
+//! both `diag[k]` and `u_rows[k]` before, and every U-solve consumer already skipped the `u_rows`
+//! copy.
 //!
 //! **What this guard catches** is a value error introduced by the separation that an end-to-end
 //! same-optimum test cannot see (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.) — a different-but-equally-valid path the optimum
@@ -21,15 +22,15 @@
 //!
 //! **Why a non-identity FT chain (the load-bearing fixture property).** On a freshly refactorized
 //! basis the column permutation is identity, so the U-leg back-solve is exercised but the FT-bump
-//! producer (`ft_update`'s `replace_row` of the new bump pivot row — the *second* place had to
-//! exclude the diagonal) never runs, and the diag-recovery consumer never fires. Every case here
-//! applies ≥1 `Basis::update` first and asserts (non-vacuity) the permutation is genuinely
-//! non-identity before trusting the comparison — so the bump producer and consumer are covered, not
-//! just the refactorize producer.
+//! producer (`ft_update`'s `replace_row` of the new bump pivot row — the *second* place the
+//! separation had to exclude the diagonal) never runs, and the diag-recovery consumer never fires.
+//! Every case here applies ≥1 `Basis::update` first and asserts (non-vacuity) the permutation is
+//! genuinely non-identity before trusting the comparison — so the bump producer and consumer are
+//! covered, not just the refactorize producer.
 //!
-//! **Mutation-validated** against perf's branch (e332fb8): re-introducing the diagonal into the
-//! stored row in either producer turns this RED through the FT chain (the branchless loop then
-//! double-applies the diagonal). The shipped (correct) separation is GREEN.
+//! **Mutation-validated** against the separation's development branch (e332fb8): re-introducing the
+//! diagonal into the stored row in either producer turns this RED through the FT chain (the
+//! branchless loop then double-applies the diagonal). The shipped (correct) separation is GREEN.
 
 use einheit::lp::basis::{Basis, BasisColumns, DenseInverse, SparseLu};
 
@@ -118,9 +119,9 @@ fn replace_column(bp: &mut DenseBasis, leaving: usize, q: &[f64]) {
 
 /// Apply a short FT-eta chain to `lu` (and the moving `oracle` + tracked dense basis) so the column
 /// permutation becomes genuinely non-identity AND the FT-bump producer runs (the diagonal-exclusion
-/// site had to fix in `ft_update`, not just `refactorize`). Returns the number of updates that
-/// took. The pre-pivot FTRAN image is taken from the oracle so both factorizations update on
-/// identical data.
+/// site the separation had to fix in `ft_update`, not just `refactorize`). Returns the number of
+/// updates that took. The pre-pivot FTRAN image is taken from the oracle so both factorizations
+/// update on identical data.
 fn build_eta_chain(
     rng: &mut Rng,
     m: usize,
@@ -177,12 +178,12 @@ fn assert_matches(got: &[f64], reference: &[f64], what: &str) {
 // The guard.
 // =================================================================================================
 
-/// **separated-diagonal U-leg — value guard.** Over many random FT-eta-active factorizations,
-/// the dense `lu_ftran` / `lu_btran` (whose U-leg is the back `U`-solve / forward `Uᵀ`-solve that
-/// made branchless) must agree with an independent `DenseInverse` tracking the identical basis,
-/// on a random dense RHS and on a unit `e_p`. The eta chain makes the permutation non-identity
-/// (asserted) and runs the FT-bump producer — the second diagonal-exclusion site. Mutation-validate
-/// by re-introducing the diagonal into a producer's stored row.
+/// **Separated-diagonal U-leg — value guard.** Over many random FT-eta-active factorizations, the
+/// dense `lu_ftran` / `lu_btran` (whose U-leg is the back `U`-solve / forward `Uᵀ`-solve that the
+/// separation made branchless) must agree with an independent `DenseInverse` tracking the identical
+/// basis, on a random dense RHS and on a unit `e_p`. The eta chain makes the permutation
+/// non-identity (asserted) and runs the FT-bump producer — the second diagonal-exclusion site.
+/// Mutation-validate by re-introducing the diagonal into a producer's stored row.
 #[test]
 fn dense_uleg_matches_inverse_through_ft_chain() {
     let mut rng = Rng(0x_0626_DEC0_1A6E_2026u64);
@@ -225,7 +226,7 @@ fn dense_uleg_matches_inverse_through_ft_chain() {
         let mut unit_rhs = vec![0.0; m];
         unit_rhs[p] = 1.0;
 
-        // --- FTRAN (its U-leg is the back U-solve made branchless) vs the inverse ---
+        // --- FTRAN (its U-leg is the back U-solve, now branchless) vs the inverse ---
         for (rhs, label) in [
             (&dense_rhs, "FTRAN dense RHS"),
             (&unit_rhs, "FTRAN unit e_p"),
@@ -237,7 +238,7 @@ fn dense_uleg_matches_inverse_through_ft_chain() {
             assert_matches(&got, &reference, label);
         }
 
-        // --- BTRAN (its L-leg is the forward Uᵀ-solve made branchless) vs the inverse ---
+        // --- BTRAN (its L-leg is the forward Uᵀ-solve, now branchless) vs the inverse ---
         for (rhs, label) in [
             (&dense_rhs, "BTRAN dense RHS"),
             (&unit_rhs, "BTRAN unit e_p"),

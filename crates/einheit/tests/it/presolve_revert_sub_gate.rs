@@ -1,12 +1,12 @@
-//! **revert-arm substitution mode — correctness gate.** The gate\'s REVERT arm re-runs
-//! presolve pinned to the **single-substitution-per-pass** fixpoint — one doubleton substitution,
-//! then every rule re-swept, per outer pass. On B&B-node shapes that is the **fixpoint drip**:
-//! binkar10_1\'s root (aggressive reduction 19.5% < the 0.20 gate → REVERT) measured 201 passes /
-//! 98.7 ms to drain 200 substitutions the aggressive arm\'s multi-sub took in 2 passes
-//! (`2026-07-22-node-phase-map (Increment 1: the node-leg phase map over the sampled depth ladder (root/mid/deep x five instances, iter-profile + stats + presolve-profile). Three loss classes named: (1) a PRESOLVE FIXPOINT DRIP — binkar10_1 root runs 201 presolve passes, 98.7ms (depeq rebuild 48.6ms + propagate 18.4 + dominated 15.9 + forcing 15.2) to remove 200 rows, 4-6x the entire solve; (2) the whole solve is the phase-1 arc (dual_loop.iters=1 everywhere) - cold-start dual-feasibility work of 440-1100 pivots/node; (3) per-iter costs carry heavy-tier defaults: eta chains run ~115 updates between rebuilds at m~600-1000 (rebuilds cost only 80-300us here), ftupd 3.3-4.3us + resync tail 2.6-3.5us per pivot.)`). The lever ([`DefaultPresolve::revert_multi_sub`] /
+//! **Revert-arm substitution mode — correctness gate.** The aggregator row gate's REVERT arm
+//! re-runs presolve pinned to the **single-substitution-per-pass** fixpoint — one doubleton
+//! substitution, then every rule re-swept, per outer pass. On B&B-node shapes that is the
+//! **fixpoint drip**: binkar10_1's root (aggressive reduction 19.5% < the 0.20 gate → REVERT)
+//! measured 201 passes / 98.7 ms to drain 200 substitutions the aggressive arm's multi-sub took in
+//! 2 passes. The lever ([`DefaultPresolve::revert_multi_sub`] /
 //! `lp.simplex.presolve.revert_sub = "multi" | "single"`) lets the revert arm inherit the shipped
-//! multi-substitution + drain-cursor machinery (strict carry fill rules unchanged) — the/
-//! same-fixpoint-family argument, so a same-optimum (order-may-differ) change, gated two-arm:
+//! multi-substitution + drain-cursor machinery (strict carry fill rules unchanged) — both reach the
+//! same fixpoint family, so a same-optimum (order-may-differ) change, gated two-arm:
 //!
 //! * **Reduction-power parity + same-optimum** — both arms reach the same reduced dimensions and
 //!   the identical optimum end-to-end, on a crafted revert-triggering doubleton chain and the

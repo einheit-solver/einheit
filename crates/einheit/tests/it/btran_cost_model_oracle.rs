@@ -6,15 +6,19 @@
 //! ([`SparseLu::set_btran_cost_model`], default off) keyed on the **actual input support**, routing a
 //! 1-nnz seed sparse even mid-chain.
 //!
-//! Unlike the reach_dfs rewrite, this flip is **NOT bit-identical**: re-routing a BTRAN changes
-//! the FP reassociation of `‖ρ‖²` → DSE accept/reject → the pivot sequence (math sign-off: the
+//! Unlike the reach_dfs rewrite, this flip is **NOT bit-identical**: re-routing a BTRAN changes the
+//! FP reassociation of `‖ρ‖²` → DSE accept/reject → the pivot sequence (math sign-off: the
 //! reachable *set* stays matched mid-chain — none of `l_col_adj`/`u_rows`/the eta walk goes stale
-//! through an FT update — so the residual is benign reassociation, conditioning cleared). So the right
-//! guarantee is the **correctness oracle** (Benchmarking methodology — how raw runs are turned into trustworthy comparisons. "Correctness oracle"; REQ-CORRECT-01 (When Einheit reports OPTIMAL, the returned solution is feasible and its objective equals the proven optimum within tolerances.)/05):
-//! the reported optimum is a property of the *instance*, not the run — flipping the routing may change
-//! the path, the iteration count, even which optimal vertex is returned, but the **objective must equal
-//! the carry's optimum** and the returned point must be feasible. We assert objective + original-space
-//! feasibility within `OPT_TOL`, never an exact `==` and never a specific pivot path (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)).
+//! through an FT update — so the residual is benign reassociation, conditioning cleared). So the
+//! right guarantee is the **correctness oracle** (REQ-CORRECT-01 (When Einheit reports OPTIMAL, the
+//! returned solution is feasible and its objective equals the proven optimum within tolerances.)
+//! and REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode —
+//! timing, search path, and which optimal solution is returned may vary run to run, but the
+//! reported optimal objective value is always the true optimum.)): the reported optimum is a
+//! property of the *instance*, not the run — flipping the routing may change the path, the
+//! iteration count, even which optimal vertex is returned, but the **objective must equal the
+//! carry's optimum** and the returned point must be feasible. We assert objective + original-space
+//! feasibility within `OPT_TOL`, never an exact `==` and never a specific pivot path.
 //!
 //! Two arms:
 //!

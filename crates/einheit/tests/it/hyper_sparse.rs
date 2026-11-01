@@ -1,7 +1,6 @@
-//! Behavioral gate for **hyper-sparse FTRAN/BTRAN** (milestone 3 Phase 1.5,
-//! perf's task). Hyper-sparsity is the optimization that, when the right-hand
-//! side and solution are sparse, makes the triangular solves touch only a
-//! *fraction* of the factors instead of all `m` rows (Basis factorization — the inner-loop bottleneck of the einheit-lp: every simplex iteration solves against the factorized basis.).
+//! Behavioral gate for **hyper-sparse FTRAN/BTRAN** (milestone 3 Phase 1.5, perf's task).
+//! Hyper-sparsity is the optimization that, when the right-hand side and solution are sparse, makes
+//! the triangular solves touch only a *fraction* of the factors instead of all `m` rows.
 //!
 //! It is a **performance** change, but it must not alter the answer — and its
 //! whole premise is observable: a sparse RHS on a sparse basis yields a sparse

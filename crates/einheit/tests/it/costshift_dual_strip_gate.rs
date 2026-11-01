@@ -23,7 +23,7 @@
 //! re-shift one-sided/free by `−d̄`) → re-solve rounds, so the primal cleanup inherits at most a
 //! small residual. `lp.simplex.method.dual.phase1.cost_shift_strip = false` is the pre-one-shot strip, kept as the A arm.
 //!
-//! Arms (the `lever-gate` two-arm shape plus the mechanism witness):
+//! Arms (same optimum with and without the lever, a non-vacuity check, and the mechanism witness):
 //!
 //! * **Same-optimum + non-vacuity on the incident cell** — cost-shift + strip reaches the carry
 //!   oracle's optimum on the mcsched node LP (measured: 4 874 iters, strip rounds 6, vs the
@@ -63,8 +63,12 @@
 //! because the cost-shift path is the fall-back, and a fall-back that caps out on the one model
 //! known to need it is the hole the strip closed.
 //!
-//! Correctness, never a specific run (REQ-CORRECT-01 (When Einheit reports OPTIMAL, the returned solution is feasible and its objective equals the proven optimum within tolerances.)/05): status, objectives, feasibility, and
-//! guard-only counters — never iteration counts, a vertex, or pivot paths.
+//! Correctness, never a specific run (REQ-CORRECT-01 (When Einheit reports OPTIMAL, the returned
+//! solution is feasible and its objective equals the proven optimum within tolerances.) and
+//! REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode —
+//! timing, search path, and which optimal solution is returned may vary run to run, but the
+//! reported optimal objective value is always the true optimum.)): status, objectives, feasibility,
+//! and guard-only counters — never iteration counts, a vertex, or pivot paths.
 
 use crate::common;
 
@@ -152,7 +156,7 @@ fn solve_carry(lp: &Lp) -> Solution {
 /// Same-optimum + non-vacuity on the incident cell. RED before (the cost-shift arm hit the
 /// iteration cap instead of Optimal); GREEN with the dual-side strip.
 #[test]
-#[ignore = "slow node-LP solves; run with --run-ignored all (nightly job/)"]
+#[ignore = "slow node-LP solves; run with --run-ignored all (nightly job)"]
 fn costshift_dual_strip_reaches_mcsched_node_optimum() {
     let lp = mcsched_node_lp();
     let oracle = solve_carry(&lp);

@@ -1,7 +1,7 @@
-//! The cut-validity gate, arm 1 (The lever-gate protocol — the correctness gate every non-bit-identical lever needs: a same-optimum oracle plus a non-vacuity arm proving the lever actually fired.): **a cut must never remove an
-//! integer-feasible point** — checked in EXACT arithmetic. Every f64 is a dyadic rational, so
-//! rationalizing the derived cut's coefficients and the candidate points makes the validity claim
-//! decidable, not approximate: no tolerance can hide a cut that shaves the true optimum.
+//! The cut-validity gate, arm 1: **a cut must never remove an integer-feasible point** — checked in
+//! EXACT arithmetic. Every f64 is a dyadic rational, so rationalizing the derived cut's
+//! coefficients and the candidate points makes the validity claim decidable, not approximate: no
+//! tolerance can hide a cut that shaves the true optimum.
 //!
 //! Battery: deterministic pseudo-random single rows (pure-integer exhaustively enumerated;
 //! mixed-integer with continuous coordinates at box corners and interior samples). The battery
@@ -164,8 +164,9 @@ fn mir_cuts_never_remove_a_feasible_grid_point_exact() {
     );
 }
 
-/// The pool-level assertion the search will carry: a verified incumbent must respect every
-/// pooled cut (ADR 0056 (the node LP view is (original model + global cut pool by reference)) — a violation names the bad cut).
+/// The pool-level assertion the search will carry: a verified incumbent must respect every pooled
+/// cut (ADR 0056 (the node LP view is (original model + global cut pool by reference)) — a
+/// violation names the bad cut).
 #[test]
 fn pool_respected_by_integer_optimum() {
     use einheit::mip::cuts::CutPool;

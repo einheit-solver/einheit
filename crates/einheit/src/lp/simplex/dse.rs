@@ -4,9 +4,8 @@
 //! ([`super::Solver::dual_choose_leaving`] etc.) call them unchanged.
 //!
 //! - DSE: form `τ = B⁻¹ρ`, the Forrest–Goldfarb rank-1 weight update, the exact whole-vector
-//!   recompute, and the periodic-reset cadence (`dual-driver-design`, the DSE recurrence).
-//! - Positive-edge: the seeded random `ρ_j` and the per-row compatibility-partition refresh
-//!   (`positive-edge-design`).
+//!   recompute, and the periodic-reset cadence.
+//! - Positive-edge: the seeded random `ρ_j` and the per-row compatibility-partition refresh.
 //!
 //! This module indexes its row-space and per-variable vectors through the debug-checked
 //! [`IndexUnchecked`] accessors: every index is in range by construction.
@@ -18,8 +17,6 @@
 //!   (length `ntot`) indexed over the `0..ntot` loop; `cols` (length `ntot`) likewise; the row-space
 //!   `positive_edge_agg`/`positive_edge_w` (`vec![…; m]`) are indexed by a stored CSC row id
 //!   (`row < m`, model-validated at load) and the `0..positive_edge_compatible.len() == m` loop.
-//!
-//! `unchecked-indexing`.
 
 use super::*;
 use crate::lp::unchecked::IndexUnchecked;
@@ -39,9 +36,8 @@ const DSE_ABANDON_MIN_TAU_DENSITY: f64 = 0.01;
 /// **cost criterion, absolute term — the density floor.** Ours, not HiGHS's, and the reason
 /// the criterion is not a pure ratio: a ratio answers *"is this disproportionate?"* and is blind to
 /// an instance where everything is dense, which is exactly where the absolute time is
-/// (2026-08-11-an-affordability-ratio-cannot-see-a-uniformly-dense-instance (HiGHS's costly_DSE_measure is a RATIO of DSE's solve density to the unavoidable solves' — so on an instance where everything is dense it reads "proportionate" while DSE is absolutely ruinous. Measured: fastxgemm scored 3.5 against a bar of 1000 and dropping DSE there is a 2.02x win.) — fastxgemm scored
-/// 3.5 against a bar of 1000 while dropping DSE there won 2.02×). **Provisional**: an
-/// order-of-magnitude starting point read off the measured cells, never a fit.
+/// (fastxgemm scored 3.5 against a bar of 1000 while dropping DSE there won 2.02×).
+/// **Provisional**: an order-of-magnitude starting point read off the measured cells, never a fit.
 pub(super) const DSE_ABANDON_ABS_MIN_TAU_DENSITY: f64 = 0.10;
 
 /// **cost criterion, absolute term — the support floor.** `τ` must touch this many entries per
@@ -68,7 +64,7 @@ impl<'a> Solver<'a> {
     /// in `rho_buf` by the accepting [`btran_leaving_row`](SimplexCore::btran_leaving_row) — one extra FTRAN,
     /// DSE's whole marginal cost over Dantzig. Hyper-sparse when `ρ` is sparse. The exact pivotal weight
     /// `ρᵀρ` is **not** formed here — it was already returned by `btran_leaving_row` for the CHUZR
-    /// validation. No-op under Dantzig (`dse_weight` empty). `dual-driver-design`, the DSE recurrence.
+    /// validation. No-op under Dantzig (`dse_weight` empty).
     pub(super) fn dse_form_tau(&mut self) {
         // the `τ` solve belongs to steepest-edge alone. The capability is tested first so a
         // non-DSE pricer — Dantzig, or the Devex arm that owns a non-empty `dse_weight` of its own —
@@ -86,8 +82,8 @@ impl<'a> Solver<'a> {
             &self.core.rho_buf,
             &mut self.dual.dse_tau,
         );
-        // /affordability sensor: τ's OWN result density (the same density HiGHS tracks for its own DSE row solve).
-        // `index.len()` is an O(1) read, not a scan.
+        // Affordability sensor: τ's OWN result density (the same density HiGHS tracks for its own
+        // DSE row solve). `index.len()` is an O(1) read, not a scan.
         // Always live: the τ EWMA is a decision input — the persistent handle's
         // `ReoptEdgeWeight::Auto` reads the parent's final value to pick the child's pricer — so
         // it is algorithm-essential state, one division per pivot, not instrumentation.
@@ -164,7 +160,7 @@ impl<'a> Solver<'a> {
         (1.0 - K_RUNNING_AVERAGE_MULTIPLIER) * prev + K_RUNNING_AVERAGE_MULTIPLIER * obs
     }
 
-    /// **/** evaluate the affordability criterion for this iteration and accumulate the
+    /// Evaluate the affordability criterion for this iteration and accumulate the
     /// two costly counts. Accounting only — the decision itself is
     /// [`dse_abandon_check`](Self::dse_abandon_check), once the counts have had time to mean
     /// something.
@@ -175,9 +171,9 @@ impl<'a> Solver<'a> {
     /// [`dse_abandon_costly_iters`](DualSimplex::dse_abandon_costly_iters) is the one the switch
     /// reads, and it fires on **either** the ratio term or an **absolute** term. The absolute term is
     /// not a refinement — it is a correction:
-    /// 2026-08-11-an-affordability-ratio-cannot-see-a-uniformly-dense-instance (HiGHS's costly_DSE_measure is a RATIO of DSE's solve density to the unavoidable solves' — so on an instance where everything is dense it reads "proportionate" while DSE is absolutely ruinous. Measured: fastxgemm scored 3.5 against a bar of 1000 and dropping DSE there is a 2.02x win.) measured HiGHS's
-    /// ratio scoring fastxgemm at 3.5 against a bar of 1000 while dropping DSE there wins 2.02×,
-    /// because a ratio asks "is this disproportionate?" and can never ask "is this expensive?".
+    /// the ratio alone was measured scoring fastxgemm at 3.5 against a bar of 1000 while dropping
+    /// DSE there wins 2.02×, because a ratio asks "is this disproportionate?" and can never ask "is
+    /// this expensive?".
     ///
     /// **The denominator is HiGHS's whole one**: the max of the pivotal-row, entering-column and
     /// PRICE-row densities. The PRICE term was omitted until the warm child's τ-cost guard read
@@ -217,7 +213,7 @@ impl<'a> Solver<'a> {
         }
     }
 
-    /// **the DSE→Devex abandonment switch** — HiGHS's its DSE-to-Devex switch, asked once per
+    /// **the DSE→Devex abandonment switch** — HiGHS's DSE-to-Devex switch, asked once per
     /// pivot while the arm is up and the latch is still open.
     ///
     /// Fires when the cost criterion has been **sustained**, not merely met: more than
@@ -230,12 +226,12 @@ impl<'a> Solver<'a> {
     /// is initialised here — reference set from the *current* basics, every weight back to `1` — so
     /// the new pricer starts from its own well-defined state rather than inheriting a vector of
     /// steepest-edge norms that mean nothing to it.
-    /// 2026-08-12-switching-a-policy-mid-solve-can-beat-neither-constant (Suppressing the DSE recompute from the start wins 0.565/0.847 on two cells; suppressing it HALFWAY THROUGH the same solves loses 2.47x/7.50x. A mid-solve switch is not an interpolation between two policies — it can be worse than both, so "A wins here, B wins there" does not imply an iteration-adaptive rule exists.) measured what the other
-    /// choice costs: suppressing the DSE recompute *mid-solve* turned a 0.847 win into a 7.50× loss
-    /// precisely because the switch left the weights in a regime neither policy was adapted to. That
-    /// refused lever had **no** clean entry available — it dropped a maintenance policy and kept
-    /// riding the same rotted vector. This one hands the next pivot a framework built from scratch,
-    /// which is the condition that learning names as the way the class might still be viable.
+    /// A measurement shows what the other choice costs: suppressing the DSE recompute *mid-solve*
+    /// turned a 0.847 win into a 7.50× loss precisely because the switch left the weights in a
+    /// regime neither policy was adapted to. That refused lever had **no** clean entry available —
+    /// it dropped a maintenance policy and kept riding the same rotted vector. This one hands the
+    /// next pivot a framework built from scratch, which is the condition that learning names as the
+    /// way the class might still be viable.
     ///
     /// One-way by construction: see [`dse_abandoned`](DualSimplex::dse_abandoned).
     pub(super) fn dse_abandon_check(&mut self) {
@@ -260,7 +256,7 @@ impl<'a> Solver<'a> {
         self.devex_initialise_framework();
     }
 
-    /// DSE step 2 (`dual-driver-design`, the recurrence): update the reference weights after a pivot
+    /// DSE step 2 (the recurrence): update the reference weights after a pivot
     /// with leaving row `p`, entering-column FTRAN image `col = â_q = B⁻¹a_q` (so `α_p = col[p]` is the
     /// pivot), and whether a refactorize fired since `τ` was formed. The leaving weight `w[p]` going in
     /// is already CHUZR-validated against the exact `ρᵀρ` (see [`dse_update`](Self::dse_update)).
@@ -292,13 +288,13 @@ impl<'a> Solver<'a> {
     /// produced for row `p`). The other rows keep their last good weights — the next time any of them is
     /// a leaving candidate, CHUZR re-validates it against the exact norm anyway.
     pub(super) fn dse_update(&mut self, p: usize, col: &[f64], refactorized: bool) {
-        // /: `col` is â_q = B⁻¹a_q — the same entering-column solve HiGHS tracks as its
-        // own other denominator term (work
-        // pivoting performs anyway). The support count is an O(m) scan, so the SCAN sits inside the
-        // predicate — not merely the accumulate. With `stats` off and the arm down, `cfg!` folds to
-        // `false` and what is left is one never-taken branch on a flag that is `false` for the whole
-        // solve; with the arm up the scan is the price of the decision, paid only until the switch
-        // latches (and, on an instance that never fires, the honest cost of having asked).
+        // `col` is â_q = B⁻¹a_q — the same entering-column solve HiGHS tracks as its own other
+        // denominator term (work pivoting performs anyway). The support count is an O(m) scan, so
+        // the SCAN sits inside the predicate — not merely the accumulate. With `stats` off and the
+        // arm down, `cfg!` folds to `false` and what is left is one never-taken branch on a flag
+        // that is `false` for the whole solve; with the arm up the scan is the price of the
+        // decision, paid only until the switch latches (and, on an instance that never fires, the
+        // honest cost of having asked).
         //
         // The exact `!= 0.0` count is kept rather than `col_support.len()` even where a support is
         // armed: the support is a superset, and swapping it in would silently change what the
@@ -328,7 +324,7 @@ impl<'a> Solver<'a> {
         let gamma_new = w_p_in / (alpha_p * alpha_p);
         let kai = -2.0 / alpha_p;
 
-        // **— visit the support, not `0..m`.** Each row's update below is INDEPENDENT (`w[i]`
+        // **Visit the support, not `0..m`.** Each row's update below is INDEPENDENT (`w[i]`
         // reads only `alpha_i`, `tau[i]`, `w[i]`), so there is no accumulator and no reassociation:
         // visiting the same rows in a different order is **bit-identical**. The carry scanned all
         // `m` and tested `alpha_i == 0.0` — skipping the body but not the scan, which is the whole
@@ -395,12 +391,13 @@ impl<'a> Solver<'a> {
             // hard minimum — exactly HiGHS's own update (floor-only, no max-cap and
             // no `(αᵢ/αₚ)²·wₚ` lower-bound clamp). The quadratic term `gamma_new·αᵢ²` IS a valid
             // same-basis lower bound in exact arithmetic, but clamping *up to* it (the
-            // 2026-06-10-dse-greenbea-ceiling (**DSE iteration ceilings + the greenbea accuracy fork**. Exact-every-iter weights (the oracle) cut dual pivots on **all 3** (`25fv47` 14051→3475 **4.04×**, `80bau3b` 7879→6407 **1.23×**, `greenbea` 25177→19705 **1.28×**). The cheap recurrence reaches the ceiling on `25fv47`/`80bau3b` (write-back 3968/6515) but **rots on `greenbea`** (write-back 32205, worse than Dantzig — 1538+ rejects). So `greenbea` is a **weight-accuracy** problem (fix: write-back + `(αᵢ/αₚ)²γ_new` clamp), **not** degeneracy. Caveat: even ceiling-19705 `greenbea` is **7.8× HiGHS's 2530** — the residual is the dual-algorithm-maturity gap (BFRT), not weights. Append post-clamp + numbers here.) "beyond HiGHS" clamp) is **actively harmful**: when the
-            // pivot `αₚ` is tiny, `γ_new = wₚ/αₚ²` is enormous, so the clamp forces *every* touched row up
-            // to an enormous value → the weight vector overflows to `+inf` within a few iterations, those
+            // "beyond HiGHS" clamp) is **actively harmful**: when the pivot `αₚ` is tiny,
+            // `γ_new = wₚ/αₚ²` is enormous, so the clamp forces *every* touched row up to an
+            // enormous value → the weight vector overflows to `+inf` within a few iterations, those
             // rows score `viol²/∞ = 0`, go invisible to CHUZR, and the dual stalls (greenbea). The
-            // intended tiny-pivot guard is the CHUZR accept-reject (`DSE_ACCEPT_RATIO`, already present),
-            // which recomputes the leaving-row weight exactly and re-chooses — not a per-row clamp.
+            // intended tiny-pivot guard is the CHUZR accept-reject (`DSE_ACCEPT_RATIO`, already
+            // present), which recomputes the leaving-row weight exactly and re-chooses — not a
+            // per-row clamp.
             let w = self.dual.dse_weight.iget(i)
                 + alpha_i * kai * self.dual.dse_tau.values.iget(i)
                 + gamma_new * alpha_i * alpha_i;
@@ -419,7 +416,7 @@ impl<'a> Solver<'a> {
     /// This is the missing complement to the lazy per-row CHUZR write-back ([`dual_choose_leaving_validated`](Self::dual_choose_leaving_validated)):
     /// the write-back fixes only the *chosen* row, so when **many** rows have rotted at once the CHUZR
     /// storms (re-choosing ~20×/iter on `greenbea`) — a full refresh resets the rot so subsequent CHUZRs
-    /// stop storming (perf/). **Expensive (m BTRANs) — fire rarely**, on a divergence trigger, so
+    /// stop storming. **Expensive (m BTRANs) — fire rarely**, on a divergence trigger, so
     /// the amortized cost is well below the storm it removes. No-op under Dantzig (`dse_weight` empty).
     ///
     /// Returns `true` iff the blocked B⁻ᵀ kernel serviced the refresh (`lp.simplex.method.dual.pricing.steepest.recompute_batched`);
@@ -541,7 +538,7 @@ impl<'a> Solver<'a> {
         // compatible band below its cutoff) rebuilds at its next choice.
         self.dual.note_weights_rewritten();
         // 1.+2. Aggregate the dual-degenerate nonbasic columns into the row-space vector A_D·ρ,
-        // reusing the owned `positive_edge_agg` scratch (— cleared, not reallocated each refresh).
+        // reusing the owned `positive_edge_agg` scratch (cleared, not reallocated each refresh).
         let mut agg = std::mem::take(&mut self.dual.positive_edge_agg);
         agg.iter_mut().for_each(|v| *v = 0.0);
         for j in 0..self.core.ntot {
@@ -578,7 +575,7 @@ impl<'a> Solver<'a> {
     /// de-facto periodic reset and this floor only fires on an unusually long stretch between rebuilds.
     /// Each recompute is `m` BTRANs, so the floor must stay rare — firing it every `25` pivots (the old
     /// value, a mistaken mapping of HiGHS's *cheap* Devex framework reset onto our *exact* m-BTRAN pass) made
-    /// smart-wall-negative. (`dse-weight-refresh`; cost correction.)
+    /// smart-wall-negative.
     pub(super) fn dse_recompute_period(&self) -> u64 {
         DSE_RECOMPUTE_PERIOD_MIN.max(self.core.m as u64 / DSE_RECOMPUTE_PERIOD_DIVISOR)
     }

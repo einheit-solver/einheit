@@ -1,20 +1,25 @@
 //! Property-style: **scaling preserves the optimum across random ILL-CONDITIONED LPs.**
 //!
 //! Geometric-mean scaling is a strictly-positive diagonal transform
-//! `A[i][j] → row[i]·A[i][j]·col[j]`, so for a *feasible, bounded* LP the scaled solve must reach the
-//! **same optimal objective** (REQ-CORRECT-01 (When Einheit reports OPTIMAL, the returned solution is feasible and its objective equals the proven optimum within tolerances.)) and return a point **feasible in the original
-//! coordinates** (REQ-CORRECT-02 (Returned solutions satisfy all constraints and bounds within an absolute/relative feasibility tolerance.)) as the unscaled solve — regardless of which optimal vertex either
-//! run lands on (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)). This is the *fuzzed* counterpart to the campaign gate, which
-//! checks same-optimum only on the fixed Sprint set: a small seeded generator produces many boxed
-//! LPs with a **wide coefficient-magnitude spread** (so the scaler actually engages — the regime the
-//! default-on flip/turned on), and every instance is cross-checked scaled-vs-unscaled.
+//! `A[i][j] → row[i]·A[i][j]·col[j]`, so for a *feasible, bounded* LP the scaled solve must reach
+//! the **same optimal objective** (REQ-CORRECT-01 (When Einheit reports OPTIMAL, the returned
+//! solution is feasible and its objective equals the proven optimum within tolerances.)) and
+//! return a point **feasible in the original coordinates** (REQ-CORRECT-02 (Returned solutions
+//! satisfy all constraints and bounds within an absolute/relative feasibility tolerance.)) as the
+//! unscaled solve — regardless of which optimal vertex either run lands on
+//! (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode —
+//! timing, search path, and which optimal solution is returned may vary run to run, but the
+//! reported optimal objective value is always the true optimum.)). This is the *fuzzed* counterpart
+//! to the campaign gate, which checks same-optimum only on the fixed Sprint set: a small seeded
+//! generator produces many boxed LPs with a **wide coefficient-magnitude spread** (so the scaler
+//! actually engages — the regime the default-on flip turned on), and every instance is
+//! cross-checked scaled-vs-unscaled.
 //!
 //! Non-vacuity is asserted directly: the ungated scaler must fire on a solid majority of the
 //! generated instances (otherwise "scaled" would silently be the unscaled solve). Both the shipped
 //! **gated default** (`GeometricMean::default`) and the always-firing **ungated** scaler are checked;
 //! the gated default legitimately *declines* on a matrix whose imbalance is not row×column separable
 //! (then it solves unscaled — still the same optimum). Correctness only, never the pivot path.
-//! Scaling — multiplies each row and column of the constraint matrix by a positive factor before solving, to improve numerical conditioning., Numerical stability — MIP solving is done in floating point, so "exact" really means "exact within tolerances"; getting the tolerances and the arithmetic order right is what keeps that honest..
 
 use crate::common;
 

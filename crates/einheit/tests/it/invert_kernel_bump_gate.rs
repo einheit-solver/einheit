@@ -1,10 +1,10 @@
-//! **peel+bump INVERT — the solver-level correctness gate.** The `bump` kernel reorders
-//! pivots (the peel eliminates singletons in worklist order, not the carry's `(score, row, col)`
-//! tie-break), so byte-identity does NOT hold and the refactor-gate cannot certify it; it earns the
-//! two-arm same-optimum + non-vacuity gate instead (`lever-gate`). Kernel-level reconstruction
-//! (`Bᵨ = L·U`) is certified separately in `bump_tests`; this gate certifies the kernel **inside a
-//! real solve**: same optimum as the carry, feasible point, and the arm provably carrying the
-//! kernel it asked for. The wall verdict lives in the experiment's gate ladder, never here.
+//! **Peel+bump INVERT — the solver-level correctness gate.** The `bump` kernel reorders pivots (the
+//! peel eliminates singletons in worklist order, not the carry's `(score, row, col)` tie-break), so
+//! byte-identity does NOT hold and the refactor-gate cannot certify it; it earns the two-arm
+//! same-optimum + non-vacuity gate instead. Kernel-level reconstruction (`Bᵨ = L·U`) is certified
+//! separately in `bump_tests`; this gate certifies the kernel **inside a real solve**: same optimum
+//! as the carry, feasible point, and the arm provably carrying the kernel it asked for. The wall
+//! verdict is measured separately, never here.
 
 use crate::common;
 

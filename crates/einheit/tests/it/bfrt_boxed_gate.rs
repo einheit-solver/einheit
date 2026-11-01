@@ -1,30 +1,35 @@
 //! **The BFRT bound-flipping-ratio-test correctness gate.**
 //!
-//! The bound-flipping ratio test (`Options::bound_flip_ratio`, default **on** since) is the dual phase-2
+//! The bound-flipping ratio test (`Options::bound_flip_ratio`, default **on**) is the dual phase-2
 //! *long step*: instead of stopping at the smallest breakpoint, the dual step walks *through* the
 //! breakpoints of **boxed** nonbasics, flipping each to its opposite bound, until the accumulated
 //! primal motion covers the leaving variable's bound-to-bound delta — one CHUZR + one aggregated
 //! flip-FTRAN drives many flips plus the single real pivot. It is a **batched efficiency on boxed
-//! LPs**, not a different optimum (Maros/Koberstein; HiGHS its final ratio-test pass).
+//! LPs**, not a different optimum (Maros/Koberstein; the same approach as HiGHS's final ratio-test
+//! pass).
 //!
-//! measured it as a real **boxed-LP win** with a **`greenbea` regression**; re-measured it
-//! on the **PE + dense-LU-scatter-fuse carry** and promoted it to the **compiled default** — a verified
-//! broad-9 wall win (within-run B/A 0.958×, ~4.2% faster, all-9 Optimal), greenbea the sole regressor
-//! (1.22×) but rock-steady, shipped **UNGATED** (the boxed-fraction auto-gate was falsified). The lever
-//! stays pluggable (ADR 0002 (Pluggable strategies): `lp.simplex.method.dual.ratio_test.bound_flip = false` turns it off). This gate is the correctness floor
-//! under the lever; it does **not** assert iteration counts (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.) bars wall/iter asserts) —
-//! only that turning the lever on **reaches the same optimum** as the
-//! standard ratio test on a boxed LP that genuinely flips, and that its load-bearing **bit-identity
-//! guard** (empty flip set ⇒ defer to the standard test) holds on a constructed 0 %-boxed LP.
+//! A first broad-9 measurement found it a real **boxed-LP win** with a **`greenbea` regression**; a
+//! re-measurement on the **PE + dense-LU-scatter-fuse carry** promoted it to the **compiled
+//! default** — a verified broad-9 wall win (within-run B/A 0.958×, ~4.2% faster, all-9 Optimal),
+//! greenbea the sole regressor (1.22×) but rock-steady, shipped **UNGATED** (the boxed-fraction
+//! auto-gate was falsified). The lever stays pluggable (ADR 0002 (Pluggable strategies):
+//! `lp.simplex.method.dual.ratio_test.bound_flip = false` turns it off). This gate is the
+//! correctness floor under the lever; it does **not** assert iteration counts
+//! (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode —
+//! timing, search path, and which optimal solution is returned may vary run to run, but the
+//! reported optimal objective value is always the true optimum.) bars wall/iter asserts) — only
+//! that turning the lever on **reaches the same optimum** as the standard ratio test on a boxed LP
+//! that genuinely flips, and that its load-bearing **bit-identity guard** (empty flip set ⇒ defer
+//! to the standard test) holds on a constructed 0 %-boxed LP.
 //!
-//! **update (composes with the PE carry; the "0 %-boxed ⇒ inert" claim is FALSIFIED).** Every solve
-//! here forces only `driver/presolve/bound_flip_ratio` and inherits `..Options::default()` — which since
-//! IS the shipped **dual + DSE + bound-flip + + positive-edge** carry. So these arms already test
-//! BFRT *composed with the PE carry*. And measured that BFRT is **not** inert on the
-//! 0 %-*structurally*-boxed instances: `degen3`/`25fv47` take real long steps on the PE carry
-//! (`bound_flip_steps` 382 / 45 — measured at f5080f8) and still hit the published optimum. BFRT-5 guards
-//! that. (The corollary: the structural boxed fraction does not predict BFRT engagement — the falsified
-//! premise that killed the `bound_flip_ratio_auto` boxed-fraction gate.)
+//! **Update (composes with the PE carry; the "0 %-boxed ⇒ inert" claim is FALSIFIED).** Every solve
+//! here forces only `driver/presolve/bound_flip_ratio` and inherits `..Options::default()` — which
+//! IS the shipped **dual + DSE + DSE smart refresh + bound-flip + positive-edge** carry. So these
+//! arms already test BFRT *composed with the PE carry*. And the re-measurement found that BFRT is
+//! **not** inert on the 0 %-*structurally*-boxed instances: `degen3`/`25fv47` take real long steps
+//! on the PE carry (`bound_flip_steps` 382 / 45 — measured at f5080f8) and still hit the published
+//! optimum. BFRT-5 guards that. (The corollary: the structural boxed fraction does not predict BFRT
+//! engagement — the falsified premise that killed the `bound_flip_ratio_auto` boxed-fraction gate.)
 //!
 //! ## What each gate proves
 //!
@@ -45,12 +50,13 @@
 //!   slow tiers in `dual_driver_gate.rs` / `solve_factorization.rs`; run in the `--run-ignored` lane.
 //! * **BFRT-5 — the long step fires + holds the optimum on the 0 %-structurally-boxed instances
 //!   (slow, `#[ignore]`)** ([`bfrt_zero_structural_boxed_long_step_same_optimum_at_scale`]): the
-//!   correction — on `degen3` and `25fv47` (0 % *structurally* boxed, yet the biggest long-step firers)
-//!   BFRT-on the PE carry takes **real long steps** (`bound_flip_steps > 0`) and reaches the published
-//!   optimum, identical to BFRT-off and the primal. This is the **non-vacuity** proof that BFRT engages
-//!   on the instances found it wins on, and the **compose-with-PE-carry** confirmation. The counter
-//!   asserted is `bound_flip_steps` (the BFRT long-step count) — NOT `bound_flips` (which conflates the
-//!   dual phase-1 bound flips). `#[ignore]` for speed; `--run-ignored` lane.
+//!   correction — on `degen3` and `25fv47` (0 % *structurally* boxed, yet the biggest long-step
+//!   firers) BFRT-on the PE carry takes **real long steps** (`bound_flip_steps > 0`) and reaches
+//!   the published optimum, identical to BFRT-off and the primal. This is the **non-vacuity** proof
+//!   that BFRT engages on the instances where it was measured to win, and the
+//!   **compose-with-PE-carry** confirmation. The counter asserted is `bound_flip_steps` (the BFRT
+//!   long-step count) — NOT `bound_flips` (which conflates the dual phase-1 bound flips).
+//!   `#[ignore]` for speed; `--run-ignored` lane.
 //!
 //! Presolve is pinned **off** on every dual solve here: tier-gated presolve otherwise reduces
 //! the boxed structure before the driver runs, shadowing exactly the BFRT path under test (the same
@@ -193,13 +199,14 @@ fn boxed_flip_min() -> (Lp, f64) {
 /// `≥` rows, `x ≥ 0`. Optimum `6`. On this **constructed** instance BFRT-on MUST behave bit-identically
 /// to the standard test (the `flips.is_empty()` defer): it is the empty-flip-set path in miniature.
 ///
-/// **NB — this is *not* "the `degen3`/`25fv47` path".** measured that real `degen3`/`25fv47` —
-/// 0 %-*structurally*-boxed, yet — DO take BFRT long steps on the PE carry (`bound_flip_steps` 382 / 45):
-/// their flippable breakpoints come from the broader problem (logical/range structure, the dual phase-1
-/// bound-flip handling), not from boxed *structural* columns. So the structural boxed fraction does NOT
-/// predict whether BFRT engages — the falsified premise behind the dropped `bound_flip_ratio_auto` gate.
-/// This synthetic fixture guards the genuine empty-flip-set defer; BFRT-5 guards the real long-step path
-/// on the 0 %-structurally-boxed instances.
+/// **NB — this is *not* "the `degen3`/`25fv47` path".** The re-measurement found that real
+/// `degen3`/`25fv47` — 0 %-*structurally*-boxed, yet — DO take BFRT long steps on the PE carry
+/// (`bound_flip_steps` 382 / 45): their flippable breakpoints come from the broader problem
+/// (logical/range structure, the dual phase-1 bound-flip handling), not from boxed *structural*
+/// columns. So the structural boxed fraction does NOT predict whether BFRT engages — the falsified
+/// premise behind the dropped `bound_flip_ratio_auto` gate. This synthetic fixture guards the
+/// genuine empty-flip-set defer; BFRT-5 guards the real long-step path on the
+/// 0 %-structurally-boxed instances.
 fn zero_boxed_min() -> (Lp, f64) {
     let lp = build(
         Sense::Minimize,
@@ -295,16 +302,16 @@ fn bfrt_boxed_flip_reaches_same_optimum() {
 }
 
 // =================================================================================================
-// /— the large-alpha pivot-quality path (BFRT-off + pivot_growth) reaches the same optimum
+// The large-alpha pivot-quality path (BFRT-off + pivot_growth) reaches the same optimum
 // AND covers its converted `iget` sites (the coverage fixture the ratio-test iget batch requires).
 // =================================================================================================
 
-/// **/.** With BFRT off and `pivot_growth` armed, CHUZC routes through
+/// **Large-alpha pivot quality.** With BFRT off and `pivot_growth` armed, CHUZC routes through
 /// `dual_choose_entering_large_alpha` (the Harris band + stable-pivot floor). This is the **only**
-/// configuration that executes that function's converted unchecked indices — so it is the
-/// coverage fixture the ratio-test iget batch's Miri set requires (qa gate). The band is a
-/// pivot-quality *relaxation* — it never changes the optimum — so the value must match both the exact
-/// standard test (BFRT off, `pivot_growth` off) and the primal oracle.
+/// configuration that executes that function's converted unchecked indices — so it is the coverage
+/// fixture the ratio-test iget batch's Miri set requires (qa gate). The band is a pivot-quality
+/// *relaxation* — it never changes the optimum — so the value must match both the exact standard
+/// test (BFRT off, `pivot_growth` off) and the primal oracle.
 #[test]
 fn large_alpha_pivot_growth_reaches_same_optimum() {
     let (lp, opt) = boxed_flip_min();
@@ -448,14 +455,15 @@ fn bfrt_80bau3b_same_optimum_at_scale() {
 // long steps on the PE carry (measured bound_flip_steps 382 / 45 at f5080f8). Slow; #[ignore].
 // =================================================================================================
 
-/// **BFRT-5.** On `degen3` and `25fv47` — 0 % *structurally* boxed, yet the biggest BFRT
-/// long-step firers on the broad-9 — BFRT-on the PE carry takes **real long steps**
-/// (`bound_flip_steps > 0`, the non-vacuity proof that BFRT engages on the instances found it wins
-/// on) and reaches the **published optimum**, identical to BFRT-off and the primal oracle. Two things at
-/// once: (a) the **compose-with-the-PE-carry** confirmation — `..Options::default()` here is the shipped
-/// dual+DSE+PE carry, so this proves BFRT preserves the optimum stacked on it; (b) the **falsified-premise
-/// correction** — BFRT is NOT inert on the 0 %-structurally-boxed instances, so a boxed-fraction gate
-/// (the dropped `bound_flip_ratio_auto`) would have wrongly turned it off here.
+/// **BFRT-5.** On `degen3` and `25fv47` — 0 % *structurally* boxed, yet the biggest BFRT long-step
+/// firers on the broad-9 — BFRT-on the PE carry takes **real long steps** (`bound_flip_steps > 0`,
+/// the non-vacuity proof that BFRT engages on the instances where it was measured to win) and
+/// reaches the **published optimum**, identical to BFRT-off and the primal oracle. Two things at
+/// once: (a) the **compose-with-the-PE-carry** confirmation — `..Options::default()` here is the
+/// shipped dual+DSE+PE carry, so this proves BFRT preserves the optimum stacked on it; (b) the
+/// **falsified-premise correction** — BFRT is NOT inert on the 0 %-structurally-boxed instances, so
+/// a boxed-fraction gate (the dropped `bound_flip_ratio_auto`) would have wrongly turned it off
+/// here.
 ///
 /// Asserts `bound_flip_steps` (the BFRT long-step count) — NOT `bound_flips`, which conflates the dual
 /// **phase-1** bound flips with the BFRT long-step flips (`bound_flips` is non-zero in more cases and
@@ -495,13 +503,13 @@ fn bfrt_zero_structural_boxed_long_step_same_optimum_at_scale() {
             "{file} primal must reach Optimal"
         );
 
-        // The non-vacuity: the long step FIRES on this 0%-structurally-boxed instance (else this
+        // Non-vacuity: the long step FIRES on this 0%-structurally-boxed instance (else this
         // arm proves nothing, and the falsified-premise correction it encodes would be vacuous). The
         // BFRT-specific counter — NOT bound_flips (which also counts phase-1 flips).
         assert!(
             on.bound_flip_steps > 0,
-            "{file}: BFRT must take long steps on the PE carry (the finding — 0% structurally boxed \
-             yet a big long-step firer): bound_flip_steps={}",
+            "{file}: BFRT must take long steps on the PE carry (the re-measurement found it 0% \
+             structurally boxed yet a big long-step firer): bound_flip_steps={}",
             on.bound_flip_steps
         );
         // ...and BFRT-off takes none (the counter is BFRT-only).

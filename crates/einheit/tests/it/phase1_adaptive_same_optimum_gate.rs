@@ -1,11 +1,16 @@
-//! **— the correctness gate for the phase-1 ADAPTIVE handoff lever.**
+//! **The correctness gate for the phase-1 ADAPTIVE handoff lever.**
 //!
-//! The phase-1 ADAPTIVE lever (`math`) is the pluggable `Phase1Strategy` policy: it lowers the
+//! The phase-1 ADAPTIVE lever is the pluggable `Phase1Strategy` policy: it lowers the
 //! BoundFlip→cost-shift post-handoff abandon window from `Conservative` = `max(ntot, 20_000)` (the
 //! shipped carry) to `Adaptive` = `max(ntot, 5_000)`. It changes the answer PATH (WHEN bound-flip
-//! abandons its post-handoff grind and hands off to the robust cost-shifting phase 1) but must not change
-//! the ANSWER, so the exact-`==` reachable-set gate does not apply on the degenerate set; this is
-//! the `lever-gate` skill's two-arm same-optimum gate (Benchmarking methodology — how raw runs are turned into trustworthy comparisons. oracle, REQ-CORRECT-01 (When Einheit reports OPTIMAL, the returned solution is feasible and its objective equals the proven optimum within tolerances.)/05).
+//! abandons its post-handoff grind and hands off to the robust cost-shifting phase 1) but must not
+//! change the ANSWER, so the exact-`==` reachable-set gate does not apply on the degenerate set;
+//! this is a two-arm same-optimum gate: the same optimum with and without the lever, plus a check
+//! that the lever actually fired (REQ-CORRECT-01 (When Einheit reports OPTIMAL, the returned
+//! solution is feasible and its objective equals the proven optimum within tolerances.);
+//! REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode —
+//! timing, search path, and which optimal solution is returned may vary run to run, but the
+//! reported optimal objective value is always the true optimum.)).
 //!
 //! ## What ① actually does — two regimes (MEASURED, presolve-off carry, `phase1_diag` 2026-06-28)
 //!
@@ -24,7 +29,7 @@
 //! * **INERT (byte-identical) on Flats** — `Conservative ≡ Adaptive` on all 9 broad-9 (math-measured):
 //!   the post-handoff loop completes below the window, so neither abandons → exact-`==`.
 //!
-//! ## Current map (measured 2026-08-20, this gate's own options —)
+//! ## Current map (measured 2026-08-20, this gate's own options)
 //!
 //! Re-derived because three arms were failing in the dark behind `#[ignore]`. Every
 //! objective is **bit-identical between the two strategies on every instance below**, so nothing
@@ -88,7 +93,7 @@
 //! original fixture. Both arms of every solve now pin `scale` explicitly rather than inherit it, so
 //! the next default flip (either direction) cannot silently change what this gate measures again.
 //!
-//! ## Gate structure — two tiers per `/lever-gate`
+//! ## Gate structure — two tiers
 //!
 //! * **Same-optimum (within `OPT_TOL`) on the FIRING set** + a non-vacuity proof that ① engaged: the
 //!   firing arms (`*_adaptive_fires_earlier`) assert both strategies fall back AND Adaptive's
@@ -105,12 +110,12 @@
 //!
 //! ## Fast vs nightly
 //!
-//! The real roots are slow solves, so their arms are `#[ignore]`'d (nightly `--run-ignored all`,
-//! /). A fast **synthetic** degenerate transportation miniature + `afiro` inert control run in PR
-//! CI (via the seam, since the real 5000 floor can't trip the miniature's ~55-iter grind). The
-//! `csched007` arms are cache-only — the instance lives in the test-owned cache populated by
-//! `examples/fetch_test_instances` — and they **fail** when it is absent. They used to skip: from the
-//! nightly job's first run until 2026-08-28 the runner's cache never held the file, so the arm
+//! The real roots are slow solves, so their arms are `#[ignore]`'d (nightly `--run-ignored all`). A
+//! fast **synthetic** degenerate transportation miniature + `afiro` inert control run in PR CI (via
+//! the seam, since the real 5000 floor can't trip the miniature's ~55-iter grind). The `csched007`
+//! arms are cache-only — the instance lives in the test-owned cache populated by
+//! `examples/fetch_test_instances` — and they **fail** when it is absent. They used to skip: from
+//! the nightly job's first run until 2026-08-28 the runner's cache never held the file, so the arm
 //! reported a 3 ms PASS having solved nothing, exactly the vacuous-coverage class `common` was
 //! consolidated to prevent.
 
@@ -222,9 +227,9 @@ fn gate_opts(phase1_strategy: Phase1Strategy, abandon_floor: Option<u64>, scale:
         time_limit: Some(GREEN_TIME_LIMIT_S),
         // Control-variable pin: this gate's SUBJECT is the Phase1Strategy abandon window, which
         // needs the degenerate grind to exist. The sustain schedule (default-on since its
-        // promotion) REMOVES sct2's grind outright — phase-1 converges at 2987 where the pre-
-        // schedule ground to the abandon (4.13 s → 1.01 s, same optimum; see the dse-sustain-844
-        // run pages). Pinning sustain off here keeps the abandon mechanism testable on its
+        // promotion) REMOVES sct2's grind outright — phase-1 converges at 2987 where the schedule
+        // before it ground to the abandon (4.13 s → 1.01 s, same optimum, measured when sustain
+        // shipped). Pinning sustain off here keeps the abandon mechanism testable on its
         // original fixtures; the sustain win itself is gated in `dse_sustain_gate.rs`.
         dual: DualConfig {
             dse: DseConfig {
@@ -332,13 +337,13 @@ fn boxed_degenerate_transportation(n: usize) -> Lp {
 //   * INERT (byte-identical) on Flats — Conservative ≡ Adaptive on all 9 broad-9 (math-measured): the
 //     post-handoff loop completes below the window, so neither abandons → exact-`==`.
 //
-// So the gate is two-tier per /lever-gate: same-optimum (within OPT_TOL) on the FIRING set, exact-`==`
+// So the gate is two-tier: same-optimum (within OPT_TOL) on the FIRING set, exact-`==`
 // byte-identity on the INERT (Flats) set, each with a non-vacuity proof (the firing arms assert the
 // handoff_iters drop; the inert arms assert no fall-back + bit-identity).
 
 /// **Bit-identity oracle for an INERT (Flats) instance.** With ① a no-op, Conservative and Adaptive
 /// must produce a byte-identical solve: neither falls back, same status, **bit-identical** objective
-/// (`to_bits`), same iteration + refactorize counts. This is the `/lever-gate` exact-`==` tier (valid
+/// (`to_bits`), same iteration + refactorize counts. This is the exact-`==` tier (valid
 /// only where the lever is provably inert). The refactor-gate fingerprint over the full hard tier
 /// is the AUTHORITATIVE byte-identity proof; this per-instance arm is a sanity layer on top — if they
 /// ever disagree, the fingerprint wins (flag it).
@@ -488,7 +493,7 @@ fn afiro_adaptive_inert_byte_identical() {
 /// **FIRING — `qap10`.** ① abandons the bound-flip grind earlier (handoff_iters 20000→5970) and lands
 /// the same optimum, cross-checked against the field-published `332.566…`.
 #[test]
-#[ignore = "slow degenerate root LP; run with --run-ignored all (nightly/)"]
+#[ignore = "slow degenerate root LP; run with --run-ignored all (nightly job)"]
 fn qap10_adaptive_fires_earlier() {
     let lp = root_lp("node-lp-root-qap10.mps");
     let carry = solve_carry(&lp);
@@ -512,7 +517,7 @@ fn qap10_adaptive_fires_earlier() {
 /// The gate keeps the instance rather than dropping it: Conservative ≡ Adaptive is a real invariant
 /// worth holding, and if ① ever starts shedding on `sct2` again this arm goes red and says so.
 #[test]
-#[ignore = "slow degenerate root LP; run with --run-ignored all (nightly/)"]
+#[ignore = "slow degenerate root LP; run with --run-ignored all (nightly job)"]
 fn sct2_adaptive_identical_though_both_fall_back() {
     let lp = root_lp("node-lp-root-sct2.mps");
     let carry = solve_carry(&lp);
@@ -535,7 +540,7 @@ fn sct2_adaptive_identical_though_both_fall_back() {
 /// Kept rather than dropped: it is a degenerate root LP, so it is the most likely member to start
 /// grinding again, and this arm turns that back into a red line rather than a silent change.
 #[test]
-#[ignore = "slow degenerate root LP; run with --run-ignored all (nightly/)"]
+#[ignore = "slow degenerate root LP; run with --run-ignored all (nightly job)"]
 fn kakapo_adaptive_inert_byte_identical() {
     let lp = root_lp("node-lp-root-neos-5107597-kakapo.mps");
     assert_inert_byte_identical("kakapo", &solve_carry(&lp), &solve_adaptive(&lp));
@@ -588,7 +593,7 @@ fn csched007_arms(label: &str, carry: Solution, adaptive: Solution) -> (Solution
 /// arm says "re-derive" rather than reporting an identity with a different cause. The unscaled
 /// firing arm below is where the lever's Thicket-pole evidence lives.
 #[test]
-#[ignore = "cache-only Thicket instance; run with --run-ignored all (nightly/)"]
+#[ignore = "cache-only Thicket instance; run with --run-ignored all (nightly job)"]
 fn csched007_adaptive_identical_though_both_fall_back_scaled() {
     let lp = cache_lp("thicket-stripped/csched007.mps");
     let (carry, adaptive) = csched007_arms("scaled", solve_carry(&lp), solve_adaptive(&lp));
@@ -629,7 +634,7 @@ fn csched007_adaptive_identical_though_both_fall_back_scaled() {
 /// gate's subject is the abandon window, which needs the grind to exist, and the shipped scaler
 /// removes csched007's grind outright. The scaled solve is gated by the inert arm above.
 #[test]
-#[ignore = "cache-only Thicket instance; run with --run-ignored all (nightly/)"]
+#[ignore = "cache-only Thicket instance; run with --run-ignored all (nightly job)"]
 fn csched007_adaptive_fires_earlier_unscaled() {
     let lp = cache_lp("thicket-stripped/csched007.mps");
     let (carry, adaptive) = csched007_arms(
@@ -676,7 +681,7 @@ fn csched007_adaptive_fires_earlier_unscaled() {
 /// prove the inert assertion was not vacuous). It is no longer needed for that purpose — ① fires
 /// here under the shipped floor, which is a stronger demonstration than a starved seam.
 #[test]
-#[ignore = "slow broad-9 medium; run with --run-ignored all (nightly/)"]
+#[ignore = "slow broad-9 medium; run with --run-ignored all (nightly job)"]
 fn fv25fv47_adaptive_fires_earlier() {
     let lp = parse_lp_fixture("25fv47.mps");
     let carry = solve_carry(&lp);
@@ -693,7 +698,7 @@ fn fv25fv47_adaptive_fires_earlier() {
 /// for ANY floor (window `max(7797, floor)` ≥ 3322 always), so it can NOT catch a too-low floor — it
 /// only asserts ① leaves a well-protected Flats member UNCHANGED. The floor watchdog lives on 25fv47.
 #[test]
-#[ignore = "slow broad-9 medium; run with --run-ignored all (nightly/)"]
+#[ignore = "slow broad-9 medium; run with --run-ignored all (nightly job)"]
 fn greenbea_adaptive_inert_byte_identical() {
     let lp = parse_lp_fixture("greenbea.mps");
     assert_inert_byte_identical("greenbea", &solve_carry(&lp), &solve_adaptive(&lp));

@@ -1,23 +1,42 @@
 ---
 title: Interior-point method
-description: The interior-point driver and its crossover — how to turn it on, how it solves, and the settings it reads.
+description: The interior-point driver and its crossover. When to use it, how to turn it on, what a solve runs, and how to tell which path ran.
 sidebar:
   order: 1
 ---
 
-import { Aside } from '@astrojs/starlight/components';
+import B from '../../../../components/B.astro';
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
-The interior-point method (IPM) solves an LP by moving through the interior of the feasible region
-toward the optimum, instead of walking from vertex to vertex like the simplex. A **crossover** then
-turns its interior solution into an optimal basic solution, so the result has a basis and can
-warm-start a later simplex solve, the same as a [dual simplex](/lp/dual-simplex/) solve.
+The interior-point method (IPM) is einheit's second LP engine, beside the simplex. It is a
+primal-dual path-following method. Its iterates stay strictly inside the variable bounds and move
+toward the optimal face along the central path, instead of moving from vertex to vertex as the
+simplex does. The iterates need not satisfy the constraints `Ax = b` along the way: the violation
+shrinks to the tolerance as the method converges.
 
-The IPM is **off** by default. The dual simplex stays the default driver.
+A **crossover** then turns the interior solution into an optimal basic solution. The result has a
+basis, like a simplex solve's, and a later [dual simplex](/lp/dual-simplex/) solve can warm-start
+from it.
+
+The IPM is **off** by default. The dual simplex is the default driver.
+
+## When to use it
+
+- The number of interior-point iterations grows slowly with the size of the model, and each
+  iteration factors one sparse symmetric matrix. A large model on which the dual simplex takes many
+  iterations is where the IPM can pay off.
+- A model whose step system fills in when factored is slow under the IPM. `stats.ipm.factor_nnz`
+  and `stats.ipm.factor_flops` report the size of the factor and the cost of one factorization.
+- The IPM does not warm-start. A re-solve after a bound change starts again from nothing. Use the
+  dual simplex for re-solves, starting from the crossover's basis.
 
 ## Turn it on
 
-Set `lp.ipm.enabled = true`. Presolve and scaling run first, as for the simplex.
+### `lp.ipm.enabled` <B k="off">false</B> <B k="path">path change</B>
+
+Set `lp.ipm.enabled = true`. In Rust, call `einheit::lp::ipm::solve` in place of
+`einheit::lp::simplex::solve`. With the crossover on, the IPM returns an optimal basis of the same
+optimum as the simplex, possibly at a different vertex.
 
 <Tabs>
   <TabItem label="CLI">
@@ -28,106 +47,169 @@ Set `lp.ipm.enabled = true`. Presolve and scaling run first, as for the simplex.
     Objective value: -464.753142857143
     Simplex iterations: 0
     ```
-    The simplex iteration count is the crossover's cleanup. Add `--stats` for the IPM's own
-    counters (`stats.ipm.*`).
+
+    `Simplex iterations` counts the pivots of the crossover cleanup that ended the solve, here none.
+    Add `--stats` for the IPM's own counters.
   </TabItem>
   <TabItem label="Rust">
     ```rust
     use einheit::lp::ipm::{IpmOptions, solve};
     use einheit::lp::simplex::Options;
+    use einheit::lp::solution::Status;
     use einheit::mps::parse_mps;
 
-    let lp = parse_mps(&std::fs::read_to_string("afiro.mps").unwrap()).unwrap();
+    let lp = parse_mps(&std::fs::read_to_string("model.mps").unwrap()).unwrap();
     let sol = solve(&lp, &Options::default(), &IpmOptions::default());
-    assert_eq!(sol.objective, -464.753142857143);
+    assert_eq!(sol.status, Status::Optimal);
     let report = sol.ipm.as_ref().unwrap();
-    println!("{} interior-point iterations", report.iters);
+    println!("{} interior-point iterations, objective {}", report.iters, sol.objective);
     ```
+
+    `Options` carries the presolve, scaling and limit settings, and the settings the dual simplex
+    runs under in the crossover and the fallback. `sol.ipm` holds the report `--stats` prints.
+  </TabItem>
+  <TabItem label="Python">
+    The Python bindings do not expose the IPM yet. The `cli` extra installs the `einheit` command,
+    which runs it:
+
+    ```console
+    $ pip install "einheit[cli]"
+    $ einheit lp model.mps --set lp.ipm.enabled=true
+    ```
+
+    See [Python](/install/python/#the-command-line).
   </TabItem>
 </Tabs>
 
-The Python bindings do not expose the IPM yet.
+### The root LP of a MILP solve
 
-## How it solves
+`einheit mip` solves the root LP by the IPM with `--root-lp ipm`, or the setting
+`mip.root_lp = "ipm"`. The cut loop and the branch-and-bound tree then warm-start the dual simplex
+from the crossover's basis. The root IPM always runs with the default `IpmOptions`: `einheit mip`
+does not read the `lp.*` settings, and rejects them. In Rust, set `root_lp: RootLp::Ipm` on
+`einheit::mip::Options`. See [Every option at a glance](/milp/options/).
 
-1. **Interior-point iterations.** A primal-dual path-following method with Mehrotra's
-   predictor-corrector and up to four Gondzio centrality correctors per iteration. It stops when
-   the relative primal infeasibility, dual infeasibility and duality gap are all below `1e-8`.
-2. **The linear system.** Each iteration solves one symmetric system: the **normal equations**
-   `A Θ Aᵀ`, the larger, sparser **augmented system**, or, for a model whose rows are all
-   inequalities and that has fewer columns than rows, the **column-space normal equations**
-   `Θ_S⁻¹ + Aᵀ Θ_L⁻¹ A`, the normal equations of the dual problem. By default the solver compares
-   the systems' symbolic factorization cost before the first iteration and takes the cheapest.
-   On the normal equations, a few very long columns can make `A Θ Aᵀ` dense; those columns are split
-   off and handled by a low-rank correction. All three systems are factorized by a supernodal
-   multifrontal Cholesky (`LLᵀ`) or `LDLᵀ` factorization over an approximate minimum degree
-   ordering.
-3. **Crossover.** The interior point is first made complementary: each variable is moved to a bound
-   or has its reduced cost set to zero, whichever of the two values is smaller. A basis is chosen
-   from the variables farthest from their bounds relative to their reduced costs. Basic variables
-   with a nonzero reduced cost are then pushed out of the basis, and nonbasic variables off their
-   bounds are pushed to a bound, which leaves a basis that is optimal up to the interior point's
-   own tolerance. Two dual simplex cleanups race to certify it: one from this pushed basis, one
-   from a basis guessed from the interior point directly. They take turns under a wall-clock budget
-   that doubles each round, the pushed basis getting twice the guess's time, and the first to
-   finish returns its optimal basis.
+```console
+$ einheit mip knap8.mps --root-lp ipm --set mip.preview_notice=false --stats | grep -E "root_lp=|root_ipm"
+stats.root_lp=ipm
+stats.root_ipm_iters=4
+stats.root_ipm=normal/1/0/0.000/0.000/0.001/0
+```
 
-### When it hands over to the simplex
+`stats.root_ipm` reads system / converged / fell back / analysis seconds / iteration seconds /
+crossover seconds / crossover pivots. The system field is empty when no rows reached the IPM and it
+did not run.
 
-The IPM does not report a status it cannot prove. The dual simplex solves the model from scratch
-when:
+## How a solve runs
 
-- the iterations stop making progress and the best iterate is not close enough to start a
-  crossover,
-- the model is infeasible or unbounded, so the dual simplex certifies that status,
-- or the crossover ends without an optimal basis for a reason other than the time limit.
+1. **Presolve and scaling** run first, as for the simplex. The IPM solves the presolved, scaled
+   model, and postsolve maps the result back to your model.
+2. **The interior-point form** turns every inequality row into an equality with a bounded slack
+   column ([Predictor-corrector iterations](/lp/interior-point/iterations/)).
+3. **The linear system** every step solves is chosen once, before the first iteration: the normal
+   equations, the augmented system, or the column-space normal equations
+   ([Linear systems](/lp/interior-point/linear-systems/)). It is factored by a supernodal
+   multifrontal factorization ([Cholesky factorization](/lp/interior-point/factorization/)).
+4. **The iterations** run Mehrotra's predictor-corrector with up to four Gondzio centrality
+   correctors per iteration, until the relative residuals and the gap are at most `1e-8`, or until
+   they stop making progress ([Termination and fallback](/lp/interior-point/fallback/)).
+5. **The crossover** makes the interior point complementary, builds a basis from it, pushes the
+   basis to consistency with the point, and races two dual simplex cleanups to an optimal basis
+   ([Crossover](/lp/interior-point/crossover/)).
+6. **The fallback.** When the iterations fail, or the crossover ends without an optimal basis, the
+   dual simplex solves the model from scratch. The fallback is also what proves a model infeasible
+   or unbounded ([Termination and fallback](/lp/interior-point/fallback/)).
 
-`stats.ipm.fell_back=1` reports that this happened.
+When presolve leaves no rows, steps 2 to 5 do not run. The dual simplex settles each column at its
+best bound.
 
-<Aside type="caution" title="Crossover off">
-With `lp.ipm.crossover = false` the solve returns the interior iterate itself. Its `Optimal` status
-means the `1e-8` relative tolerances were met, not that a basis was proven optimal, and the
-solution carries no basis to warm-start from. Leave the crossover on unless you only need the
-objective value.
-</Aside>
+The CLI does not build the LP dual form for the IPM, so `lp.simplex.dualize` and the adaptive
+dualize route have no effect under it. The library's `ipm::solve` does read `Options::dualize` and
+`Options::adaptive_dualize`. Both are off by default; turned on, they route the solve through the
+model's LP dual, as they do for the simplex.
 
-## Settings
+## Pages in this section
 
-| Setting | Values | Default | What it does |
-| --- | --- | --- | --- |
-| `lp.ipm.enabled` | `true`, `false` | `false` | Solve with the interior-point method instead of the simplex. |
-| `lp.ipm.system` | `auto`, `normal`, `augmented`, `column` | `auto` | Which linear system the iterations solve. `auto` takes the cheapest by symbolic factorization cost. `column` applies to a model whose rows are all inequalities and that has fewer columns than rows; otherwise it is `normal`. |
-| `lp.ipm.crossover` | `true`, `false` | `true` | Turn the interior solution into an optimal basic solution. |
-| `lp.ipm.crossover_push` | `true`, `false` | `true` | Push variables to their bounds and race a cleanup from the pushed basis beside the one from the guessed basis. Off, only the guessed basis is cleaned up. Applies only when `lp.ipm.crossover_complementary` is off. |
-| `lp.ipm.crossover_dual_push` | `true`, `false` | `false` | After the push, also move basic variables that sit at a bound out of the basis. It can take many exchanges on degenerate models, so it is off. Applies only when `lp.ipm.crossover_complementary` is off. |
-| `lp.ipm.crossover_complementary` | `true`, `false` | `true` | Make the interior point complementary and push it to a consistent basis before the cleanup. Off, the crossover races the guessed basis against a basis from the primal push alone, as `lp.ipm.crossover_push` and `lp.ipm.crossover_dual_push` describe. |
-
-The library sets the same values on `IpmOptions`: `system`, `crossover`, `crossover_push`,
-`crossover_dual_push` and `crossover_complementary`, plus `tolerance` (`1e-8`), `max_iters` (`200`) and `max_correctors` (`4`).
-The time limit is shared with the simplex and covers the whole solve, crossover included.
-
-## Statistics
-
-`--stats` prints one `stats.ipm.*` line per counter. The most useful are:
-
-| Line | Meaning |
+| Page | Concern |
 | --- | --- |
-| `stats.ipm.iters` | Interior-point iterations. |
-| `stats.ipm.system` | `normal`, `augmented` or `column`, the system the iterations solved. |
-| `stats.ipm.dense_columns` | Columns split off the normal equations. |
-| `stats.ipm.converged` | `1` when the iterations met the tolerances. |
-| `stats.ipm.fell_back` | `1` when the dual simplex solved the model from scratch instead. |
-| `stats.ipm.crossover_iters` | Simplex iterations the crossover's cleanup took. |
-| `stats.ipm.analyze_secs`, `iterate_secs`, `crossover_secs` | Wall time of the symbolic analysis, the iterations and the crossover. |
+| [Predictor-corrector iterations](/lp/interior-point/iterations/) | The interior-point form, the starting point, the predictor, the corrector, the Gondzio correctors and the step. |
+| [Linear systems](/lp/interior-point/linear-systems/) | The normal equations, the augmented system, the column-space normal equations, how `auto` chooses, and the switch between them. |
+| [Cholesky factorization](/lp/interior-point/factorization/) | The ordering, the supernodal multifrontal `LLᵀ` and `LDLᵀ`, pivots, regularization and refinement. |
+| [Crossover](/lp/interior-point/crossover/) | From the interior point to an optimal basis: the complementary push, the crash basis and the cleanup race. |
+| [Termination and fallback](/lp/interior-point/fallback/) | Convergence, stalls, divergence, the time and iteration limits, and when the dual simplex takes over. |
+
+## Which path ran
+
+The pretty display (`--display pretty`, the default on a terminal) names the method on its `Solve`
+line:
+
+| Label | What ran |
+| --- | --- |
+| `interior point with crossover` | The IPM and its crossover. The label is also shown when presolve left no rows and the IPM did not run. |
+| `interior point` | The IPM with `lp.ipm.crossover = false`. |
+| `dual simplex (the interior-point method gave up)` | The fallback: the dual simplex took over from scratch. |
+| `dual simplex` | Nothing: presolve proved the model infeasible, and no solver ran after it. |
+
+```console
+$ einheit lp afiro.mps --set lp.ipm.enabled=true --display pretty
+einheit 0.6.0-rc.16  afiro.mps
+
+  Model      27 rows   32 columns   83 nonzeros            read 0.07 ms
+  Presolve   6 rows   9 columns   26 nonzeros              0.09 ms
+  Solve      interior point with crossover · 0 iterations  0.16 ms
+
+  ✔ Optimal  objective -464.753142857143
+             total 0.25 ms
+```
+
+In scripts, read `stats.ipm.converged` and `stats.ipm.fell_back`.
+[Termination and fallback](/lp/interior-point/fallback/#what-converged-and-fell_back-mean) gives
+their exact meaning. When presolve proved the model infeasible, `--stats` prints no `stats.ipm.*`
+lines.
+
+## Reading the counters
+
+`--stats` prints the IPM's counters as `stats.ipm.*` lines. Each page explains its own:
+
+| Counters | Page |
+| --- | --- |
+| `iters`, `correctors`, `iterate_secs` | [Predictor-corrector iterations](/lp/interior-point/iterations/#reading-the-counters) |
+| `system`, `normal_rows`, `normal_nnz`, `dense_columns`, `analyze_secs` | [Linear systems](/lp/interior-point/linear-systems/#reading-the-counters) |
+| `factor_nnz`, `factor_flops`, `regularization_escalated` | [Cholesky factorization](/lp/interior-point/factorization/#reading-the-counters) |
+| `crossover_iters`, `crossover_superbasics`, `crossover_pushes`, `crossover_dual_pushes`, `crossover_secs` | [Crossover](/lp/interior-point/crossover/#reading-the-counters) |
+| `converged`, `fell_back`, `primal_infeas`, `dual_infeas`, `gap` | [Termination and fallback](/lp/interior-point/fallback/#reading-the-counters) |
+
+## Reference
+
+```rust
+// einheit::lp::ipm
+pub struct IpmOptions {
+    pub crossover: bool,               // true   lp.ipm.crossover
+    pub crossover_push: bool,          // true   lp.ipm.crossover_push
+    pub crossover_dual_push: bool,     // false  lp.ipm.crossover_dual_push
+    pub crossover_complementary: bool, // true   lp.ipm.crossover_complementary
+    pub tolerance: f64,                // 1e-8   library only
+    pub max_iters: u32,                // 200    library only
+    pub max_correctors: u32,           // 4      library only
+    pub system: KktChoice,             // Auto   lp.ipm.system
+}
+pub enum KktChoice { Auto, Normal, Augmented, Column }
+
+/// Presolve and scaling as `opts` asks, then the IPM.
+pub fn solve(lp: &Lp, opts: &Options, ipm: &IpmOptions) -> Solution;
+/// The IPM on the model as given: no presolve, no scaling.
+pub fn solve_model(lp: &Lp, opts: &Options, ipm: &IpmOptions) -> Solution;
+```
+
+`Solution::ipm` holds an `IpmReport` whenever the IPM was called. It is `None` when presolve proved
+the model infeasible on its own. The report's fields are the `stats.ipm.*` counters, plus
+`regularized_pivots`, which `--stats` does not print.
 
 ## References
 
-- S. Mehrotra, "On the implementation of a primal-dual interior point method", *SIAM Journal on
-  Optimization* 2(4), 1992 — the predictor-corrector.
-- J. Gondzio, "Multiple centrality corrections in a primal-dual method for linear programming",
-  *Computational Optimization and Applications* 6, 1996 — the correctors.
-- P. R. Amestoy, T. A. Davis and I. S. Duff, "An approximate minimum degree ordering algorithm",
-  *SIAM Journal on Matrix Analysis and Applications* 17(4), 1996 — the fill-reducing ordering.
-- N. Megiddo, "On finding primal- and dual-optimal bases", *ORSA Journal on Computing* 3(1), 1991,
-  and R. E. Bixby and M. J. Saltzman, "Recovering an optimal LP basis from an interior point
-  solution", *Operations Research Letters* 15(4), 1994 — the crossover's push.
+- S. J. Wright, *Primal-Dual Interior-Point Methods*, SIAM, 1997, doi:10.1137/1.9781611971453 — the
+  infeasible-start path-following methods this driver belongs to.
+- S. Mehrotra, *On the implementation of a primal-dual interior point method*, SIAM Journal on
+  Optimization 2 (1992), doi:10.1137/0802028 — the predictor-corrector and the starting point.
+- N. Megiddo, *On finding primal- and dual-optimal bases*, ORSA Journal on Computing 3 (1991),
+  doi:10.1287/ijoc.3.1.63 — the crossover from an optimal interior point to an optimal basis.

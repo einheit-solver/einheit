@@ -451,7 +451,7 @@ impl Basis for SparseLu {
         // onto the sparse path even mid-chain (where the carry forced dense), so under PROVE we verify
         // every such rerouted call against the dense oracle live in the solve — the same support +
         // 1e-9 scale-relative contract as `tests/it/sparse_equivalence.rs`, but fired on the actual hard
-        // tier under a long eta chain (the conditioning canary math's sign-off asked for). The
+        // tier under a long eta chain (the conditioning canary the numerics review asked for). The
         // shipped release path is untouched: gated on `debug_assertions` AND `btran_cost_model`.
         #[cfg(debug_assertions)]
         if self.btran_cost_model.get() {

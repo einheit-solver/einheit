@@ -1,6 +1,6 @@
-//! The MIR core (Cutting planes — valid inequalities added to tighten the LP relaxation: constraints that cut off the current fractional solution without excluding any integer feasible point.): the mixed-integer-rounding function applied to a
-//! single **bound-complemented** row, plus the bound substitution that produces that row from an
-//! original constraint and maps the resulting cut back to original space.
+//! The MIR core: the mixed-integer-rounding function applied to a single **bound-complemented**
+//! row, plus the bound substitution that produces that row from an original constraint and maps the
+//! resulting cut back to original space.
 //!
 //! One engine, several row sources: this module is the shared core. The original-row separator
 //! feeds it single rows (c-MIR); the aggregation separator ([`super::aggregate`]) and the GMI
@@ -1294,7 +1294,7 @@ mod tests {
     use crate::model::LpBuilder;
 
     /// A small LP whose first `n_int` columns are integer, boxed as given (the builder is
-    /// continuous-only, — tests stamp `col_type` after `build`, like the driver fixtures).
+    /// continuous-only — tests stamp `col_type` after `build`, like the driver fixtures).
     fn boxed_lp(bounds: &[(f64, f64)], n_int: usize) -> Lp {
         let mut b = LpBuilder::new();
         for (i, &(lo, hi)) in bounds.iter().enumerate() {

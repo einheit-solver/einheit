@@ -1,0 +1,117 @@
+---
+title: Project selection
+description: Choose projects under a budget, and write rules between yes/no decisions — one requires another, at most one of two, at least one of a group — as linear rows. A preview.
+sidebar:
+  order: 8
+  badge:
+    text: preview
+    variant: caution
+---
+
+import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
+import pyomoSource from '../../../../../../crates/einheit-py/examples/project_selection.py?raw';
+import pulpSource from '../../../../../../crates/einheit-py/examples/project_selection_pulp.py?raw';
+import output from './_output/project-selection.txt?raw';
+
+:::caution[Preview]
+This page solves its model with the [MILP solver](/milp/), which is a preview. Its interfaces, settings, defaults and output may change in any release.
+:::
+
+## 1. The problem
+
+An IT department has a budget of 180 for the year and eight candidate projects. Each project has a cost and an estimated value, both in thousands.
+
+| Project | Name in the code | Cost | Value |
+| --- | --- | --- | --- |
+| Data platform | `platform` | 75 | 80 |
+| Sales dashboard | `dashboard` | 40 | 115 |
+| Upgrade the current CRM | `crm_upgrade` | 35 | 65 |
+| Replace the CRM | `crm_replace` | 35 | 95 |
+| Security audit | `audit` | 65 | 40 |
+| Single sign-on | `sso` | 55 | 85 |
+| Backup overhaul | `backups` | 35 | 20 |
+| Mobile app | `app` | 50 | 50 |
+
+Three rules limit which projects can go ahead together:
+
+1. The sales dashboard reads the data platform's data, so the dashboard can only go ahead if the platform does.
+2. The two CRM projects are alternatives. At most one of them goes ahead.
+3. The security plan needs at least one of the security audit, single sign-on and the backup overhaul.
+
+Which projects should the department fund?
+
+## 2. The formulation
+
+One binary variable per project: $y_j = 1$ if project $j$ is funded and $0$ if it is not. Without the rules, the model is a **0-1 knapsack**: the most value whose cost fits the budget.
+
+$$
+\max_{y} \; \sum_{j \in J} v_j\, y_j \quad \text{subject to} \quad \sum_{j \in J} c_j\, y_j \;\le\; 180
+$$
+
+Each rule becomes one linear row on the binary variables:
+
+| Rule | Row | Why it works |
+| --- | --- | --- |
+| The dashboard requires the platform | $y_{\text{dashboard}} \le y_{\text{platform}}$ | If the platform is 0, the dashboard must be 0. If the platform is 1, the row allows either value. |
+| At most one of the two CRM projects | $y_{\text{crm\_upgrade}} + y_{\text{crm\_replace}} \le 1$ | Two 1s would sum to 2. |
+| At least one security project | $y_{\text{audit}} + y_{\text{sso}} + y_{\text{backups}} \ge 1$ | Three 0s would sum to 0. |
+
+The rows work because each variable can only be 0 or 1. The same patterns cover most rules of this kind:
+
+| Rule | Row |
+| --- | --- |
+| Exactly one of a group | $\sum_{j \in G} y_j = 1$ |
+| At most $k$ of a group | $\sum_{j \in G} y_j \le k$ |
+| $A$ and $B$ both or neither | $y_A = y_B$ |
+| $C$ requires both $A$ and $B$ | $y_C \le y_A$ and $y_C \le y_B$ |
+| $C$ requires $A$ or $B$ | $y_C \le y_A + y_B$ |
+
+Put together:
+
+$$
+\begin{aligned}
+\max_{y} \quad & \sum_{j \in J} v_j\, y_j \\[2pt]
+\text{subject to} \quad & \sum_{j \in J} c_j\, y_j \;\le\; 180 && \text{(budget)} \\[2pt]
+& y_{\text{dashboard}} \;\le\; y_{\text{platform}} && \text{(rule 1)} \\[2pt]
+& y_{\text{crm\_upgrade}} + y_{\text{crm\_replace}} \;\le\; 1 && \text{(rule 2)} \\[2pt]
+& y_{\text{audit}} + y_{\text{sso}} + y_{\text{backups}} \;\ge\; 1 && \text{(rule 3)} \\[2pt]
+& y_j \in \{0, 1\} && \forall\, j \in J
+\end{aligned}
+$$
+
+## 3. The code
+
+Both tabs build the same model and solve it with einheit. Each rule is one line in the `RULES` table. The example solves the model, then solves it three more times, each time leaving one rule out, to show what each rule changes.
+
+<Tabs syncKey="modeling-layer">
+  <TabItem label="Pyomo">
+    <Code code={pyomoSource} lang="python" title="crates/einheit-py/examples/project_selection.py" />
+  </TabItem>
+  <TabItem label="PuLP">
+    <Code code={pulpSource} lang="python" title="crates/einheit-py/examples/project_selection_pulp.py" />
+  </TabItem>
+</Tabs>
+
+## What it returns
+
+Both produce this, byte for byte:
+
+<Code code={output} lang="plaintext" frame="terminal" />
+
+The department funds the data platform, the sales dashboard and single sign-on: a value of 280 for a cost of 170.
+
+**The CRM replacement is not funded, although only the dashboard returns more value per unit of cost.** The platform, the dashboard and the replacement cost 150 together, and the cheapest security project costs 35, so the four do not fit in the budget of 180. The security rule is what keeps the replacement out: the plan without that rule, below, funds the platform, the dashboard and the replacement.
+
+**Each rule changes the answer.** The lines under `without one rule` are the optimal plans with one rule left out:
+
+| Rule left out | Value | What the plan does |
+| --- | --- | --- |
+| `dashboard_needs_platform` | 345 | Funds the dashboard without the platform it reads from. |
+| `one_crm_project` | 295 | Funds both CRM projects. |
+| `security_minimum` | 290 | Funds no security project. |
+
+Each difference from 280 is what that rule costs in value: 65 for the dashboard's dependency, 15 for choosing one CRM project, 10 for the security minimum.
+
+## Next
+
+[Model with einheit.form](/guides/modeling/einheit-form/) writes a model once, without its data, and binds the data to it for each solve.

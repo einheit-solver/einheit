@@ -1,7 +1,7 @@
 //! Lever gate for the root feasibility pump — the two arms of the correctness gate for a
-//! non-bit-identical lever (The lever-gate protocol — the correctness gate every non-bit-identical lever needs: a same-optimum oracle plus a non-vacuity arm proving the lever actually fired.): a **same-optimum oracle** (a heuristic incumbent may
-//! change the search path, never the answer) and a **non-vacuity arm** (a public observable —
-//! `heur_incumbents` / `fp_pumps` — proves the pump actually fired and installed).
+//! non-bit-identical lever: a **same-optimum oracle** (a heuristic incumbent may change the search
+//! path, never the answer) and a **non-vacuity arm** (a public observable — `heur_incumbents` /
+//! `fp_pumps` — proves the pump actually fired and installed).
 
 #![cfg(feature = "mip")]
 

@@ -147,7 +147,7 @@ fn target_bound(view: &RatioView, i: usize) -> Option<(f64, LeaveAt)> {
 
 /// Relative slack within which two steps count as tied, so [`Standard`] can break the tie on the
 /// largest pivot (stability) rather than first-blocking-row. Small enough not to move the step
-/// materially, large enough to absorb degeneracy round-off (ratio-test, lp-numerics).
+/// materially, large enough to absorb degeneracy round-off.
 const TIE_TOL: f64 = 1e-9;
 
 /// The exact minimum-ratio test with a **largest-pivot tiebreak** — the milestone 1–3 baseline and
@@ -236,8 +236,7 @@ fn largest_pivot_within(view: &RatioView, t_max: f64, slack: f64) -> Option<(usi
 /// Pass 2 (**tight**): among the rows whose *true* (unexpanded) breakpoint is `≤ θ_relax`, pick the
 /// one with the largest pivot magnitude `|α_i|`, and take *its* true step. Trading a
 /// tolerance-sized bound violation for a bigger pivot avoids unstable tiny pivots and lets the
-/// method step through near-degenerate vertices in one go — fewer, better-conditioned pivots
-/// (ratio-test-techniques, numerical-stability).
+/// method step through near-degenerate vertices in one go — fewer, better-conditioned pivots.
 ///
 /// A row is admitted to either pass only when its motion rate clears the feasibility tolerance
 /// (`|−dir·α_i| > ε_feas`), and `|dir| = 1`, so every candidate already has `|α_i| > ε_feas` — the
@@ -365,8 +364,7 @@ const EXPAND_RESET_INTERVAL: u64 = 10_000;
 /// to `feas_tol` above) and the driver's periodic reset prevents unbounded accumulation, so the
 /// returned solution stays feasible to within `feas_tol` (REQ-CORRECT-02 (Returned solutions satisfy all constraints and bounds within an absolute/relative feasibility tolerance.)). Selectable behind the
 /// [`RatioTest`] seam via [`solve_with_ratio_test`](crate::lp::simplex::solve_with_ratio_test);
-/// [`Standard`] remains the compiled default (ADR 0003 (Benchmark harness orchestration)). See the `ratio-test-techniques` concept
-/// page (`Ratio-test techniques — Once the simplex picks an entering variable, the ratio test picks the leaving one; the concept-level survey of how (Harris, EXPAND, bound-flipping).`).
+/// [`Standard`] remains the compiled default (ADR 0003 (Benchmark harness orchestration)).
 #[derive(Debug, Clone, Copy)]
 pub struct Expand {
     /// Steps taken since the last reset (drives the drift; see [`EXPAND_RESET_INTERVAL`]).

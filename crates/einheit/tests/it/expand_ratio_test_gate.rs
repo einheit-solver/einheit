@@ -1,43 +1,43 @@
-//! **The EXPAND/Harris correctness & numerical gate (STAGED).**
+//! **The EXPAND/Harris correctness & numerical gate.**
 //!
-//! `` adds the **EXPAND** scheme (Gill, Murray, Saunders & Wright 1989) behind the
-//! [`RatioTest`] seam (ADR 0002 (Pluggable strategies)): an *expanding* working tolerance — larger than `feas_tol` and
+//! The **EXPAND** scheme (Gill, Murray, Saunders & Wright 1989) sits behind the [`RatioTest`] seam
+//! (ADR 0002 (Pluggable strategies)): an *expanding* working tolerance — larger than `feas_tol` and
 //! growing a touch each iteration — paired with a bounded feasibility **shift** so a returned
-//! solution is still feasible to within `feas_tol` (REQ-CORRECT-02 (Returned solutions satisfy all constraints and bounds within an absolute/relative feasibility tolerance.)), plus a periodic reset. Unlike
-//! the shipped [`Harris`], whose window is exactly `feas_tol` and is iteration-flat on our
-//! tier, EXPAND admits longer steps / larger pivots **and** guarantees a strictly positive step
-//! each iteration, which is what breaks degeneracy cycles without falling back to slow Bland.
+//! solution is still feasible to within `feas_tol` (REQ-CORRECT-02 (Returned solutions satisfy all
+//! constraints and bounds within an absolute/relative feasibility tolerance.)), plus a periodic
+//! reset. Unlike the shipped [`Harris`], whose window is exactly `feas_tol` and is iteration-flat
+//! on our tier, EXPAND admits longer steps / larger pivots **and** guarantees a strictly positive
+//! step each iteration, which is what breaks degeneracy cycles without falling back to slow Bland.
 //!
 //! ## What this gate asserts (correctness, never speed)
 //!
 //! 1. **Seam contract (unit, generic over any `RatioTest`).** Whatever rule plugs into the seam —
-//!    `Standard`, `Harris`, or the new `Expand` — it must: never select a non-blocking row; keep
+//!    `Standard`, `Harris`, or `Expand` — it must: never select a non-blocking row; keep
 //!    the post-step basis feasible to within `feas_tol` (with EXPAND's documented bounded slack);
 //!    report `Unbounded` only when no row blocks; and handle the entering bound-flip, near-zero
 //!    pivot, degenerate-tie, and negative-direction cases correctly. These are the adversarial
 //!    numerical cases a ratio test breaks on.
 //! 2. **Same optimum as the exact oracle (integration).** EXPAND solves every reference instance
 //!    to the *same* known optimum as `Standard` (the exact min-ratio oracle) — observable RESULTS
-//!    only (objective + feasibility), per REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.) (no ordering/timing assumptions).
+//!    only (objective + feasibility), per
+//!    REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode —
+//!    timing, search path, and which optimal solution is returned may vary run to run, but the
+//!    reported optimal objective value is always the true optimum.) (no ordering/timing
+//!    assumptions).
 //! 3. **Anti-cycling / termination (integration).** On a deliberately highly-degenerate LP, EXPAND
 //!    terminates at the known optimum and does not stall — the expanding tolerance forces progress.
 //!
-//! ## Staging
+//! ## The staged rule
 //!
-//! `` is not implemented yet, so there is no `Expand` rule to call. Until it lands this file:
-//!   * runs the **seam-contract unit cases against `Standard` AND `Harris`** (both must already
-//!     satisfy every invariant — they are the oracle scaffold the same assertions will hold the
-//!     `Expand` rule to), and
-//!   * keeps the integration cross-checks **`#[ignore]`** and parameterised on a `RATIO` rule that
-//!     is `Harris` today (proving the harness + fixtures are sound) and flips to `Expand` in one
-//!     line the moment lands. Search this file for `TODO`.
+//! `Expand` is implemented. The seam-contract unit cases run against `Standard`, `Harris` and
+//! `Expand`. The integration cross-checks drive the rule `ratio()` returns — the *staged* rule,
+//! which is `Expand` — against the exact `Standard` oracle; the small instances run on every test
+//! pass and the hard Netlib ones are `#[ignore]`d.
 //!
-//! Honest scope note: with `RATIO = Harris` the integration cross-check is iteration-flat (Harris
-//! ≈ Standard on our tier — that is *why* exists), so it proves *correctness equivalence and
-//! that the harness works*, not the iteration win. The iteration-count DROP is a **perf** claim the
-//! researcher measures on data; this gate guards that the drop is never bought with a wrong
-//! answer or a lost-feasibility solution. When lands, the `iters` cross-check below also
-//! records that EXPAND's count is `<=` Standard's (a regression guard, not the headline number).
+//! Whatever iteration-count change EXPAND brings is a performance question measured separately;
+//! this gate guards that it is never bought with a wrong answer or a lost-feasibility solution. The
+//! afiro cross-check also records EXPAND's iteration count against Standard's, as a loose
+//! regression guard against a blow-up rather than a headline number.
 
 use crate::common;
 
@@ -58,13 +58,11 @@ const FEAS: f64 = 1e-7;
 // =================================================================================================
 // Layer 1 — seam-contract unit cases, generic over any RatioTest rule.
 //
-// These run against EVERY rule the seam offers. They are the invariants the new `Expand` rule must
-// also satisfy; today they pin `Standard` (the exact oracle) and `Harris`. When lands,
-// add `&Expand::new()` (or whatever the constructor is) to `rules()` — one line — and the same
-// invariants gate EXPAND for free.
+// These run against EVERY rule the seam offers: `Standard` (the exact oracle), `Harris` and
+// `Expand`. A new rule added to `rules()` is held to the same invariants.
 // =================================================================================================
 
-/// The rules under test. TODO: append the `Expand` rule here once it exists.
+/// The rules under test.
 fn rules() -> Vec<(&'static str, Box<dyn RatioTest>)> {
     vec![
         ("Standard", Box::new(Standard)),
@@ -299,13 +297,11 @@ fn every_rule_handles_a_degenerate_tie_soundly() {
 }
 
 // =================================================================================================
-// Layer 2 — integration cross-checks (full solves). #[ignore] + staged on the `RATIO` rule.
-//
-// TODO: change `ratio()` to return the `Expand` rule. Until then it is `Harris`, which proves
-// the harness + fixtures are sound and that the seam-swapped solve still hits every known optimum.
+// Layer 2 — integration cross-checks (full solves) of the staged rule `ratio()` returns against
+// the exact `Standard` oracle.
 // =================================================================================================
 
-/// The ratio-test rule the integration cross-checks drive (: now `Expand`).
+/// The ratio-test rule the integration cross-checks drive: `Expand`.
 fn ratio() -> impl RatioTest + Clone {
     Expand::new()
 }
@@ -313,7 +309,7 @@ fn ratio() -> impl RatioTest + Clone {
 /// Solve `lp` with the staged ratio rule (default `SparseLu` basis + `Devex` pricing) and the
 /// exact `Standard` oracle, and assert: same status, same optimum (to `tol_*`), and a genuinely
 /// feasible primal point for the staged rule. Returns `(staged_iters, standard_iters)` so the
-/// caller can record the iteration cross-check once EXPAND lands.
+/// caller can record the iteration cross-check.
 fn cross_check(lp: &Lp, opt: f64, relative: bool) -> (u64, u64) {
     let m = lp.num_rows();
     let opts = Options::default();
@@ -352,12 +348,13 @@ fn cross_check(lp: &Lp, opt: f64, relative: bool) -> (u64, u64) {
 fn staged_ratio_solves_afiro_to_optimum() {
     let lp = parse_mps(&fixture("afiro.mps")).expect("afiro.mps must parse");
     let (staged_iters, std_iters) = cross_check(&lp, -464.753_142_857_143, false);
-    // Iteration cross-check (regression guard, not the headline). Deliberately a *generous* band, NOT
-    // a strict `<=`: measured EXPAND-vs-Standard iters are mixed — fewer on 25fv47 (7079 vs 7121) and
-    // 80bau3b (8471 vs 9076) but MORE on greenbea (33881 vs 31724). EXPAND's expanding tolerance is a
-    // robustness/anti-cycling device, not a per-instance iteration win (that is the researcher's SGM
-    // claim), so a strict `<=` here would be a *false* correctness assertion that fails on
-    // greenbea. afiro is flat anyway (17 = 17); the band only catches a pathological blow-up.
+    // Iteration cross-check (regression guard, not the headline). Deliberately a *generous* band,
+    // NOT a strict `<=`: measured EXPAND-vs-Standard iters are mixed — fewer on 25fv47 (7079 vs
+    // 7121) and 80bau3b (8471 vs 9076) but MORE on greenbea (33881 vs 31724). EXPAND's expanding
+    // tolerance is a robustness/anti-cycling device, not a per-instance iteration win (any
+    // iteration gain is a suite-level claim), so a strict `<=` here would be a *false* correctness
+    // assertion that fails on greenbea. afiro is flat anyway (17 = 17); the band only catches a
+    // pathological blow-up.
     assert!(
         staged_iters <= std_iters * 2 + 50,
         "staged rule used {staged_iters} iters vs Standard {std_iters} — unexpected blow-up"
@@ -404,8 +401,11 @@ fn staged_ratio_solves_greenbea_to_optimum() {
 
 /// Build a small, **highly degenerate** LP: many constraints pass through the same vertex so the
 /// naive exact ratio test takes a run of zero-length steps. EXPAND's expanding tolerance must force
-/// a strictly positive step and terminate at the optimum without stalling (REQ-CORRECT-01 (When Einheit reports OPTIMAL, the returned solution is feasible and its objective equals the proven optimum within tolerances.)/04). The
-/// optimum is known by construction.
+/// a strictly positive step and terminate at the optimum without stalling (REQ-CORRECT-01 (When
+/// Einheit reports OPTIMAL, the returned solution is feasible and its objective equals the proven
+/// optimum within tolerances.) and REQ-CORRECT-04 (INFEASIBLE and UNBOUNDED are detected and
+/// reported correctly, distinct from "no solution found within limits".)). The optimum is known by
+/// construction.
 ///
 /// Construction: minimise `−Σ x_j` over `x ∈ [0, 1]^n` with `n` "diagonal" rows `x_j ≤ 1` plus
 /// `n` redundant rows `x_j + x_{j+1} ≤ 2` (always slack at the optimum) — the all-ones vertex is

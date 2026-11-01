@@ -1,9 +1,8 @@
 //! The **dual simplex driver** carved out of the `Solver` loop: phase-1
 //! (cost-shift / bound-flip to dual feasibility), the phase-2 spine, CHUZR (choose-leaving +
 //! the DSE-validated re-choose), the dual ratio test (smallest-ratio, the large-alpha
-//! band, and the/BFRT long step), and the bound-flip primitives. Additional
+//! band, and the BFRT long step), and the bound-flip primitives. Additional
 //! `impl Solver` methods, moved verbatim; the loop in [`super`] calls them unchanged.
-//! See Dual simplex driver design — how lp einheit realizes the dual simplex driver., Dual phase 1 + Farkas ray — how lp einheit reaches dual feasibility from a cold root, and proves infeasibility when it can't., Dual bound-flipping ratio test (BFRT) — how lp einheit realizes the bound-flipping long-step dual ratio test..
 
 use super::*;
 use crate::lp::unchecked::IndexUnchecked;
@@ -95,7 +94,7 @@ thread_local! {
 impl<'a> Solver<'a> {
     /// Dual **phase 1**: make the current (cold-root) basis **dual-feasible** before the
     /// [`dual_phase2`](Self::dual_phase2) loop runs, by the **cost-shifting** approach
-    /// (`dual-phase-1`, HiGHS / Koberstein — never big-M). Two cheap structural devices, no separate
+    /// (as HiGHS and Koberstein do — never big-M). Two cheap structural devices, no separate
     /// driver:
     ///
     /// 1. **Bound flips (free).** A nonbasic variable whose reduced cost is wrong-signed *and* has a
@@ -116,7 +115,7 @@ impl<'a> Solver<'a> {
     ///
     /// At the all-logical start `y = 0`, so `d̄_j = c_j` for every nonbasic `j` — phase 1 reads costs
     /// directly. (After future warm starts the parent basis is already dual-feasible and phase 1 is a
-    /// no-op, the B&B hot path — `dual-phase-1`.)
+    /// no-op, the B&B hot path.)
     /// **Cold-start dual-infeasibility census.** At the all-logical basis `y = 0` and `d̄_j = c_j`,
     /// so a wrong-signed nonbasic structural is one whose cost has the wrong sign for the bound it
     /// sits at (the seat `init_nonbasic_at_bounds` gave it). Split by what makes it dual-feasible:
@@ -238,8 +237,8 @@ impl<'a> Solver<'a> {
     /// The one-shot strip re-prices every nonbasic at the true costs at once, and on a massively
     /// degenerate cell the exposed wrong-sign set is huge even when the *phase-1 shift* was tiny:
     /// the census measured mcsched shifting **one** column yet grinding 296 988 primal
-    /// pivots to the cap — the cleanup is the *perturbation* strip's tail
-    /// (2026-08-18-phase1-shift-share-route (Route phase 1 by the cold-start shiftable share)), a degenerate Devex primal walk with no
+    /// pivots to the cap — the cleanup is the *perturbation* strip's tail,
+    /// a degenerate Devex primal walk with no
     /// anti-degeneracy story. The repair mirrors the recompute-time dual-infeasibility correction
     /// ([`dual_correct_infeasibilities_at_recompute`](Self::dual_correct_infeasibilities_at_recompute))
     /// split, one bounded round at a time:
@@ -255,7 +254,7 @@ impl<'a> Solver<'a> {
     /// The rounds terminate at [`MAX_STRIP_ROUNDS`] — a residual that will not shrink is stripped
     /// and left to the primal cleanup exactly as before, so the pre-path is the unbounded
     /// fall-back, never lost. A non-`Optimal` round exit strips the remaining shift first
-    /// (declaring on shifted costs is a false objective — the/strip-before-declare rule).
+    /// (declaring on shifted costs is a false objective — the strip-before-declare rule).
     /// Every successful exit leaves `shift` all-zero and `perturb` empty. Observables:
     /// [`strip_rounds`](DualSimplex::strip_rounds) / [`strip_flips`](DualSimplex::strip_flips) /
     /// [`strip_reshifts`](DualSimplex::strip_reshifts).
@@ -291,7 +290,7 @@ impl<'a> Solver<'a> {
                 };
                 let (lo, hi) = (self.core.lo[k], self.core.hi[k]);
                 if lo == hi {
-                    continue; // fixed: no sign condition (HiGHS its fixed-variable exclusion)
+                    continue; // fixed: no sign condition (HiGHS's fixed-variable exclusion)
                 }
                 let d = self.reduced_cost(k, &self.core.cost, &y);
                 let bad = match at {
@@ -383,7 +382,7 @@ impl<'a> Solver<'a> {
 
     // --- anti-degeneracy cost perturbation -------------------------------------------------
 
-    /// **— effective dual perturbation decision.** The cost perturbation is the dual's
+    /// **Effective dual perturbation decision.** The cost perturbation is the dual's
     /// anti-degeneracy channel (HiGHS makes it the *primary* one — DSE weights do zero anti-cycling).
     /// It is **default-on whenever dual steepest-edge is selected** (`edge_weight == DualSteepestEdge`):
     /// DSE without perturbation cycles on degenerate instances (degen3: 58 s vs 1.7 s with it, the
@@ -399,14 +398,14 @@ impl<'a> Solver<'a> {
         self.core.opts.dual.perturb || self.dual.caps.edge_weights
     }
 
-    /// **Apply the dual cost perturbation** (HiGHS its cost-perturbation step), gated on **not near-optimal**.
-    /// Perturbs each non-free/non-fixed variable's cost **toward the dual-feasible direction for its
-    /// nonbasic bound** (lower→`+`, upper→`−`, boxed→`sign(c)`), so the perturbed problem stays
-    /// dual-feasible while breaking the degenerate ties that stall the dual on ill-conditioned bases.
-    /// The applied vector is stashed in [`perturb`](DualSimplex::perturb) for exact removal. No-op (and no
-    /// allocation) when [`perturb`](DualConfig::perturb) is off or the basis is near-optimal
-    /// (nothing to break, nothing to pay to remove). Costs are the only thing touched; reduced costs are
-    /// recomputed by the caller before phase 2 reads them.
+    /// **Apply the dual cost perturbation** (HiGHS's cost-perturbation step), gated on **not
+    /// near-optimal**. Perturbs each non-free/non-fixed variable's cost **toward the dual-feasible
+    /// direction for its nonbasic bound** (lower→`+`, upper→`−`, boxed→`sign(c)`), so the perturbed
+    /// problem stays dual-feasible while breaking the degenerate ties that stall the dual on
+    /// ill-conditioned bases. The applied vector is stashed in [`perturb`](DualSimplex::perturb)
+    /// for exact removal. No-op (and no allocation) when [`perturb`](DualConfig::perturb) is off or
+    /// the basis is near-optimal (nothing to break, nothing to pay to remove). Costs are the only
+    /// thing touched; reduced costs are recomputed by the caller before phase 2 reads them.
     ///
     /// The gate, as in HiGHS: near-optimal iff the basis is (nearly) primal-feasible — fewer than
     /// 1000 primal infeasibilities **and** the worst below `1e-3`. The magnitude follows the trace:
@@ -601,7 +600,7 @@ impl<'a> Solver<'a> {
         self.core.cost[k] += amount;
     }
 
-    /// **— a wrong-signed entering variable takes a zero dual step and a cost shift**
+    /// **A wrong-signed entering variable takes a zero dual step and a cost shift**
     /// (the same dual-update handling as HiGHS: a zero dual step pairs with shifting the entering
     /// variable's cost by minus its reduced cost). The ratio
     /// test prices a dual-infeasible candidate at breakpoint 0 ([`dual_breakpoint_ratio`]), so it
@@ -625,7 +624,7 @@ impl<'a> Solver<'a> {
         }
     }
 
-    /// **— correct the dual infeasibilities a from-scratch recompute exposes**, the same
+    /// **Correct the dual infeasibilities a from-scratch recompute exposes**, the same
     /// repair HiGHS runs at every rebuild. The maintained duals drift between
     /// refactorizes, and the Harris band / BFRT group members the last steps overshot sit a hair
     /// past their sign; left alone they are amplified by every step that passes them. A **boxed**
@@ -805,24 +804,23 @@ impl<'a> Solver<'a> {
         }
     }
 
-    /// **Bound-flipping dual phase 1** (— the structural fix). Reaches dual feasibility at the
+    /// **Bound-flipping dual phase 1** (the structural fix). Reaches dual feasibility at the
     /// **true** costs by running the dual simplex itself on a **synthetic-bound subproblem**, instead
     /// of the [`dual_phase1`](Self::dual_phase1) cost-shift that strands the basis and pays a primal
-    /// cleanup (2026-06-12-dual-handoff-cleanup-rootcause (2026-06-12 experiment: dual handoff cleanup root cause — shifted free cols go basic → 1147-col cascade; naive in-loop unshift breaks optimality)).
+    /// cleanup.
     ///
     /// Opt-in behind [`DualPhase1Mode::BoundFlip`] (default [`DualPhase1Mode::CostShift`]). Correct on the full
-    /// broad-9; eliminates greenbea's ~44 % primal cleanup (5.82 s → 3.24 s,
-    /// 2026-06-12-bound-flip-phase1-greenbea-win (2026-06-12 experiment: bound-flip dual phase 1 eliminates greenbea's primal cleanup (milestone landed))). The bound swap **alone** does nothing — at the raw
+    /// broad-9; eliminates greenbea's ~44 % primal cleanup (5.82 s → 3.24 s).
+    /// The bound swap **alone** does nothing — at the raw
     /// synthetic start `x_B = 0` lies inside every synthetic box, so the primal-infeasibility CHUZR finds
-    /// no leaving row (afiro → 0, 2026-06-12-dual-handoff-cleanup-rootcause (2026-06-12 experiment: dual handoff cleanup root cause — shifted free cols go basic → 1147-col cascade; naive in-loop unshift breaks optimality)); the
+    /// no leaving row (afiro → 0); the
     /// load-bearing step is the bound-flip dual-infeasibility correction (see
     /// [`bound_flip_correct_dual_infeasibilities`](Self::bound_flip_correct_dual_infeasibilities)) that
     /// injects each nonbasic dual infeasibility into `x_B`.
     ///
     /// Construction (costs are **never** touched — they stay the true LP costs throughout). Replace the
     /// box of **every** variable (structural *and* logical) by a synthetic one chosen **by its true
-    /// bound type** (2026-06-12-highs-bound-flip-phase1-trace (**HiGHS dual phase-1 bound-flipping + the BFRT long step** (source-trace milestone): the **structural** fix. Dual phase 1 replaces the primal bounds with **synthetic** ones (free→[-1000,1000], upper→[-1,0], lower→[0,1], boxed/fixed→[0,0]) so the dual objective IS the sum of dual infeasibilities — at the **true** costs, no shift to unwind, no primal handoff (eliminates the ~45% greenbea cleanup structurally). The BFRT takes the **longest** dual step by flipping boxed vars across their range — the long step, traced from HiGHS's dual phase-1 bound-flip ratio test.), the side by
-    /// **type, not cost sign**):
+    /// bound type** (the side by **type, not cost sign**):
     ///
     /// | true bound type        | synthetic box   | nonbasic side |
     /// |------------------------|-----------------|---------------|
@@ -876,7 +874,7 @@ impl<'a> Solver<'a> {
         let true_lo = self.core.lo.clone();
         let true_hi = self.core.hi.clone();
 
-        // Synthetic bounds by true bound type, on EVERY variable (the HiGHS its synthetic-bound table table).
+        // Synthetic bounds by true bound type, on EVERY variable (HiGHS's synthetic-bound table).
         // Nonbasics are re-seated at the synthetic side (value 0); basic variables only get the box.
         for k in 0..self.core.ntot {
             let lo_fin = true_lo[k].is_finite();
@@ -900,8 +898,7 @@ impl<'a> Solver<'a> {
         // in-loop one, gated on `flipped > 0`, so a round that finds nothing to flip enters
         // `dual_phase2` on stale values: measured 8576 of 8580 basic variables outside their
         // synthetic box on `mushroom-best`, violations up to 19.375 against a ~1e-7 tolerance, and
-        // one attempted-never-committed pivot per infeasible row
-        // (2026-08-13-synthetic-phase1-spurious-work (Hypothesis — the synthetic loop chases a stale `x_B`, not a real infeasibility)).
+        // one attempted-never-committed pivot per infeasible row.
         //
         // With all nonbasics at 0 the RHS is 0, so this establishes `x_B = 0` — exactly the premise
         // the comment below states and the loop was always written against. It costs one O(m + nnz)
@@ -1239,7 +1236,7 @@ impl<'a> Solver<'a> {
         // The budget is `max(ntot, HANDOFF_ABANDON_FLOOR)` post-handoff iterations, capped at the
         // user's `max_iters` (never extends it, only shortens). The floor is set generously above the
         // entire broad-9's healthy post-handoff convergence envelope (≤ ~7k iters — greenbea 5639,
-        // 80bau3b 6644, NOTE: reclassified into the experiment/learning gloss class — see experiment-learning-glosses-raw.json key 'post-pe-iteration-gap'. Folder name carries no visible date prefix in the citing wikilink text.) with a wide margin, so the carry path never trips
+        // 80bau3b 6644, measured across the broad-9 roots) with a wide margin, so the carry path never trips
         // it; the `ntot` term keeps the budget proportional for genuinely larger instances. Tripping
         // it means the loop is clearly grinding, not converging slowly. (HiGHS itself never reaches
         // this state — its dual is robust on these roots — so the fallback is a buildable analogue of
@@ -1469,7 +1466,7 @@ impl<'a> Solver<'a> {
         flipped
     }
 
-    /// **— the FINAL dual-feasibility read**, at the per-variable tolerance
+    /// **The FINAL dual-feasibility read**, at the per-variable tolerance
     /// ([`SimplexCore::dual_tol`]): nonbasics wrong-signed at the true costs past the tolerance their
     /// column's reach earns. Zero ⇒ the vertex is optimal to the precision the field reports; a
     /// non-zero count routes to the primal cleanup ([`phase2`](Self::phase2)), which prices at the
@@ -1529,8 +1526,8 @@ impl<'a> Solver<'a> {
     /// The **dual simplex** phase-2 loop (spine). Assumes a **dual-feasible** start (all reduced
     /// costs valid-signed; for a cold root that is dual phase 1's cost-shifted basis or the gate's
     /// dual-feasible fixtures, and on a B&B node the warm-started parent basis). Keeps dual feasibility
-    /// and drives out **primal** infeasibility — the mirror of [`phase2`](Self::phase2). One iteration
-    /// (`dual-driver-design`):
+    /// and drives out **primal** infeasibility — the mirror of [`phase2`](Self::phase2). One
+    /// iteration:
     ///
     /// 1. **Price (choose leaving row `p`)** — a primal-infeasible basic variable, Dantzig =
     ///    most-infeasible (DSE is a later sub-issue).
@@ -1545,8 +1542,8 @@ impl<'a> Solver<'a> {
     /// Termination: no primal-infeasible basic var → **optimal**; the dual ratio test finds no bounding
     /// entering var → *possibly* primal infeasible, gated through the **safeguard**
     /// ([`dual_handle_no_entering`](Self::dual_handle_no_entering)) — never declared from the inner
-    /// pivot signal alone, only after a fresh refactorize and a **verified** Farkas ray
-    /// (`dual-infeasibility-declaration`); an unverified ray taboos the row and the solve continues.
+    /// pivot signal alone, only after a fresh refactorize and a **verified** Farkas ray;
+    /// an unverified ray taboos the row and the solve continues.
     pub(super) fn dual_phase2(&mut self) -> Status {
         // visited-basis taboo: seed the basis-set hash from the starting basis and clear any
         // stale visited set / cycle telemetry from a prior driver phase. From here the hash is
@@ -1650,8 +1647,8 @@ impl<'a> Solver<'a> {
             self.dual
                 .ip_project_nanos
                 .set(self.dual.ip_project_nanos.get() + ip_t.elapsed().as_nanos() as u64);
-            // /: the PRICE row's density is the third denominator term of the affordability
-            // measure (HiGHS's `row_ap_density`). The tracked projection already holds its touched
+            // The PRICE row's density is the third denominator term of the affordability
+            // measure (HiGHS's pivot-row density). The tracked projection already holds its touched
             // set, an O(1) read; an untracked projection counts as the whole row — there ρ was at
             // least 12.5% dense, so the ratio term could not clear its bar in any case, and no
             // O(ntot) scan is spent confirming it.
@@ -1974,11 +1971,10 @@ impl<'a> Solver<'a> {
             // `Pricing` trait), and the only later consumer — the phase-1-shift cleanup
             // [`phase2`](Self::phase2) — resets the Devex reference frame on entry, discarding any
             // weights maintained here. The notify cost one extra BTRAN + pivot-row projection per
-            // dual pivot (~14.6 % of the dual greenbea wall,
-            // `2026-06-11-greenbea-profile-post-ft (**greenbea attribution profile on post-FT `main` + the verdict**: the sparse FT bump already shipped inside PR (`839a029` squashed into `1abe947`), wall `6.80 s` holds, FT update is down to **8.6%** of the solve — close. Top costs now `refactorize` **32%** (the cap8 lever) and `price` **22%** (algorithmic → dual+DSE). Companion **dual-driver** profile: refactorize 40.7%; Devex notify ≈14.6% dead weight under the dual loop (new issue) + the dense cost-BTRAN ≈14% = ~29% of the dual wall.)`) feeding state with no reader. NOT bit-for-bit:
-            // the removed BTRAN also fed the result-density EWMA, so the sparse/dense kernel
-            // gate can flip at different pivots and hyper-sparse instances may take a slightly
-            // different — equally valid — pivot path; dense-ρ instances are bit-identical.
+            // dual pivot (~14.6 % of the dual greenbea wall) feeding state with no reader. NOT
+            // bit-for-bit: the removed BTRAN also fed the result-density EWMA, so the sparse/dense
+            // kernel gate can flip at different pivots and hyper-sparse instances may take a
+            // slightly different — equally valid — pivot path; dense-ρ instances are bit-identical.
             // 5. Edge-weight update. Under Devex that is the reference-framework `max`
             // recurrence plus the staleness test — no refactorize guard, because every input belongs
             // to the pre-pivot basis and was produced by the factor this pivot itself used. The arm is
@@ -2010,7 +2006,7 @@ impl<'a> Solver<'a> {
                 // pre-rebuild values remain the recurrence's correct inputs. A *rejected* FT
                 // update, however, is a numerical red flag on this very pivot (measured: sweeping
                 // across csched007-ON's rejection rebuilds injected garbage weights → a
-                // rebuild/recompute storm), so those keep the carry's skip. `dse-sustain-844`.
+                // rebuild/recompute storm), so those keep the carry's skip.
                 let skip_sweep =
                     refactorized && (!self.dual.dse_sustain_active || self.dual.ft_update_rejected);
                 if refactorized && !skip_sweep {
@@ -2275,8 +2271,8 @@ impl<'a> Solver<'a> {
 
     /// **safeguard — the dual no-entering branch.** The dual ratio test found no eligible entering
     /// variable for leaving row `p`: the dual step is *suspected* unbounded, so the primal is
-    /// *possibly* infeasible. HiGHS never declares from this signal alone; neither do we
-    /// (`dual-infeasibility-declaration`). Returns:
+    /// *possibly* infeasible. HiGHS never declares from this signal alone; neither do we.
+    /// Returns:
     /// - `None` ⇒ the loop should `continue` (the suspicion was resolved without a conclusion — either
     ///   a fresh refactorize to retry on exact data, or row `p` tabooed as spurious);
     /// - `Some(Status::Infeasible)` ⇒ a **verified** Farkas ray (`farkas_ray_is_valid`) certifies the
@@ -2310,7 +2306,7 @@ impl<'a> Solver<'a> {
 
         // Step 2: still no entering on freshly-factorized, exact data. Reconstruct the Farkas ray
         // `y = sign·B⁻ᵀe_p` and verify it actually certifies primal infeasibility (the box-interval
-        // proof — our analog of HiGHS its primal-infeasibility proof).
+        // proof — our analog of HiGHS's primal-infeasibility proof).
         let sign = match leave_at {
             NonbasicAt::Lower => 1.0,
             NonbasicAt::Upper => -1.0,
@@ -2435,7 +2431,7 @@ impl<'a> Solver<'a> {
     ///   spine's rule.
     /// - [`EdgeWeightMode::DualSteepestEdge`] — the row maximizing `Δ² / wᵢ`, where
     ///   `wᵢ ≈ ‖B⁻ᵀeᵢ‖²` is the reference edge weight: infeasibility **per unit edge norm**, the dual
-    ///   steepest-edge rule. Fewer pivots on the hard tier (`dual-driver-design`). Picking the score as
+    ///   steepest-edge rule. Fewer pivots on the hard tier. Picking the score as
     ///   `Δ²/wᵢ` (not `|Δ|/√wᵢ`) keeps the comparison division-and-multiply-only — no per-row `sqrt`.
     ///
     /// Both gate a row on its raw violation exceeding `feasibility_tol`, so the candidate set is
@@ -2445,14 +2441,14 @@ impl<'a> Solver<'a> {
     /// no-entering Farkas ray failed the infeasibility proof on the current fresh basis is not re-picked
     /// (the same taboo HiGHS keeps for a failed proof), so the solve continues on a different infeasible row.
     ///
-    /// **.** Whether row `i` is currently cycle-tabooed by the visited-basis detector. `false` off
+    /// Whether row `i` is currently cycle-tabooed by the visited-basis detector. `false` off
     /// the dual path (the mask is empty), so CHUZR's skip check is panic-free everywhere.
     #[inline]
     pub(super) fn dual_cycle_tabooed(&self, i: usize) -> bool {
         self.dual.dual_cycle_taboo.get(i).copied().unwrap_or(false)
     }
 
-    /// **.** Whether some infeasible basic row **other than `except`** exists that the visited-basis
+    /// Whether some infeasible basic row **other than `except`** exists that the visited-basis
     /// taboo could fall back to (skipping rows already- or cycle-tabooed). Used to refuse a
     /// cycle-taboo that would mask the *only* remaining infeasible row — which would manufacture a false
     /// `IterationLimit` (the un-tabooed solve would not stop there). A plain scan against the same
@@ -2485,7 +2481,7 @@ impl<'a> Solver<'a> {
             self.core.charge(self.core.m);
             return self.interface_choose_leaving();
         }
-        // the index-driven arm (HiGHS its maintained candidate set shape) — scan the maintained
+        // The index-driven arm (HiGHS's maintained candidate set shape) — scan the maintained
         // candidate set instead of all `m` rows. Byte-identical to the sweep: members re-check
         // the sweep's exact predicate on the same floats in ascending order (non-members would
         // `continue` in the sweep), so the candidate sequence — and the strict-`>` argmax pick —
@@ -3515,7 +3511,7 @@ impl<'a> Solver<'a> {
         let dse = self.dual.caps.steepest_edge
             && !self.dual.dse_weight.is_empty()
             && !self.dual.dse_abandoned;
-        // /sweep seams resolved ONCE per CHUZR call (None ⇒ compiled const → byte-identical):
+        // Sweep seams resolved ONCE per CHUZR call (None ⇒ compiled const → byte-identical):
         // the accept threshold is hoisted out of the per-candidate loop below so the hot path pays no
         // per-candidate Option branch.
         let max_rechoose = self
@@ -3614,11 +3610,11 @@ impl<'a> Solver<'a> {
                         self.dual.validation_btran_routed_sparse += 1;
                     }
                 }
-                // /: this same ρ = B⁻ᵀe_p is the vector HiGHS tracks as its own DSE row
-                // solve — a denominator term of the
-                // DSE-affordability measure, because pivoting needs it regardless of pricing. Split
-                // out of the `stats` block above because the switch reads it: under the arm this is
-                // decision input, not a readout. `index.len()` is O(1).
+                // This same ρ = B⁻ᵀe_p is the vector HiGHS tracks as its own DSE row solve — a
+                // denominator term of the DSE-affordability measure, because pivoting needs it
+                // regardless of pricing. Split out of the `stats` block above because the switch
+                // reads it: under the arm this is decision input, not a readout. `index.len()` is
+                // O(1).
                 if self.dse_cost_sensor_live() {
                     let support = self.core.rho_buf.index.len();
                     self.dual.dse_cost_ep_density =
@@ -3716,7 +3712,7 @@ impl<'a> Solver<'a> {
         self.core.iters > trigger
     }
 
-    /// **: full recompute of the maintained reduced costs** — one dense cost-BTRAN
+    /// **Full recompute of the maintained reduced costs** — one dense cost-BTRAN
     /// (`y = B⁻ᵀ c_B`) plus a per-column dot, exactly the work the dual loop used to do every
     /// iteration, now paid only on a stale vector (startup and after each from-scratch
     /// refactorize). Basic columns are pinned to an exact `0.0` (their `d̄` is zero by definition;
@@ -3839,7 +3835,7 @@ impl<'a> Solver<'a> {
         }
     }
 
-    /// **: per-pivot update of the maintained reduced costs**, from the pivotal row the dual
+    /// **Per-pivot update of the maintained reduced costs**, from the pivotal row the dual
     /// iteration already computed for its ratio test (still in `alpha_buf` — the caller runs this
     /// *before* `notify_pricer` overwrites it). The duals move by `y ← y + delta·ρ_p` with
     /// `delta = d̄_q/α_pq` (the value that zeroes the entering `d̄_q`), so every column moves by

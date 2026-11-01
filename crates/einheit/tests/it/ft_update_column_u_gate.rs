@@ -4,8 +4,8 @@
 //! scanning every above-window row. Per-row content is preserved (`remove_entry` left-shifts; the
 //! spike is appended at the row tail either way), so the flip is **byte-identical** to the carry —
 //! this gate asserts the stronger bit-identity, not merely same-optimum. Non-vacuity keys on the
-//! guard-only [`SparseLu::col_u_update_count`] counter (fires only when the flag is on AND the store
-//! was valid). The wall verdict lives in the `kernel-per-solve-latency-852` experiment, never here.
+//! guard-only [`SparseLu::col_u_update_count`] counter (fires only when the flag is on AND the
+//! store was valid). The wall verdict is measured separately, never here.
 
 use crate::common;
 

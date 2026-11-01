@@ -1,20 +1,19 @@
 //! **The refactor behavior-identity gate** — the regression net that PROVES the
 //! `simplex.rs` / `sparse_lu.rs` module split changed *no* solver behavior.
 //!
-//! is a **pure structural refactor**: a behavior-preserving module split of the two
-//! oversized solver files, with the strict constraint of **zero algorithm change and
-//! bit-identical solver output** (task). That constraint is far stronger than the
-//! tolerance-equal "same optimum" bar most of the suite uses ([`common::assert_same_optimum`]
-//! — for levers that legitimately reorder pivots / reassociate FP): a module *move* sums the
-//! exact same terms in the exact same order, so every observable of a solve must be **equal to
-//! the bit**, not merely within `OPT_TOL`. This gate asserts that, the way
-//! [`reach_dfs_bit_identity`] does for the DFS rewrite.
+//! The split is a **pure structural refactor**: a behavior-preserving module split of the two
+//! oversized solver files, with the strict constraint of **zero algorithm change and bit-identical
+//! solver output**. That constraint is far stronger than the tolerance-equal "same optimum" bar
+//! most of the suite uses ([`common::assert_same_optimum`] — for levers that legitimately reorder
+//! pivots / reassociate FP): a module *move* sums the exact same terms in the exact same order, so
+//! every observable of a solve must be **equal to the bit**, not merely within `OPT_TOL`. This gate
+//! asserts that, the way [`reach_dfs_bit_identity`] does for the DFS rewrite.
 //!
 //! ## What it pins
 //!
 //! For each instance it solves with the **carry** config ([`Options::default`] — the compiled
-//! default the binary runs with no flags,: dual + DSE steepest + bound-flip + cheaper-)
-//! and asserts the **full behavior fingerprint** against a golden value captured on `main`
+//! default the binary runs with no flags: dual + DSE steepest + bound-flip + cheaper DSE smart
+//! refresh) and asserts the **full behavior fingerprint** against a golden value captured on `main`
 //! **before** the refactor:
 //!
 //!   * `status` and the **exact bits** of the objective (`f64::to_bits`),
@@ -53,7 +52,7 @@
 //! These goldens are the **pre-refactor** baseline. The refactor MUST NOT touch them — a chunk
 //! that needs them changed is, by definition, not behavior-preserving and must be rejected.
 //! They are only ever re-captured after a *deliberate, measured* algorithm change lands on
-//! `main` (a lever promotion), never as part of. Re-capture with the sibling
+//! `main` (a lever promotion), never as part of a refactor. Re-capture with the sibling
 //! `_capture_fingerprint` harness on the new `main` and replace the whole table in one commit
 //! with a message citing the algorithm change that justified it.
 
@@ -119,7 +118,7 @@ struct Golden {
 /// greenbea/25fv47/scfxm2). **Worst objective drift 1.2e-15 relative** (ganges, 9 ulp; the other
 /// four movers bit-identical) — last-bit noise from a different pivot order, not a moved optimum.
 /// Same-optimum pinned by `options_scale_gate` (scaled vs unscaled objective on a model the
-/// gate accepts); `scale: false` keeps the pre-library path reachable, and the CLI's
+/// gate accepts); `scale: false` keeps the unscaled library path reachable, and the CLI's
 /// behaviour is unchanged (it always scaled).
 /// (Prior: **re-captured wholesale at the
 /// dual-feasibility repair**: the dual ratio test now prices a wrong-signed reduced cost at
@@ -132,9 +131,8 @@ struct Golden {
 /// (3160 → 3214); afiro, ship08l and degen3 are byte-identical.
 /// **Worst objective drift 2.7e-14 relative** (25fv47, 120 ulp; the rest ≤ 20 ulp) — last-bit noise
 /// from a different pivot order, not a moved optimum. Same-optimum certified by
-/// `dual_infeasibility_repair_gate` and the Cruise/Tempo safety probe
-/// (2026-08-19-dual-infeasibility-repair (The dual loop must keep dual feasibility — dano3mip's 13× is an amplifier, not a shape)); there is no escape flag — the carry did not keep
-/// dual feasibility, which is a bug, not a lever.
+/// `dual_infeasibility_repair_gate` and the Cruise/Tempo safety probe; there is no escape flag —
+/// the carry did not keep dual feasibility, which is a bug, not a lever.
 /// (Prior: **re-captured wholesale at the
 /// DSE exact-on-accept default flip** (ADR 0052 (the accepted leaving row's exact DSE weight feeds the recurrence)): the accepted leaving row's exact `ρᵀρ` now feeds
 /// the Forrest–Goldfarb recurrence, the same write HiGHS makes in its own row-choice step, so every DSE solve that used to rot
@@ -147,14 +145,14 @@ struct Golden {
 /// other four bit-identical) — last-bit noise from a different pivot order, not a moved optimum.
 /// Same-optimum certified by `dse_exact_on_accept_gate`; `lp.simplex.method.dual.pricing.steepest.exact_on_accept = false` keeps the
 /// pre-flip carry reachable.
-/// (Prior: **the slack-absorption default flip**,: zero-cost singleton columns are now folded into their
-/// row's bounds, so every instance carrying them solves a narrower model — **8 of 11 goldens move on
-/// at least one field** (sctap2 830 → 366 iterations, greenbea 2611 → 2530, 25fv47 2754 → 2677,
-/// 80bau3b 3313 → 3282, scfxm2 797 → 766, ganges 896 → 878, plus **adlittle and czprob whose
+/// (Prior: **the slack-absorption default flip**: zero-cost singleton columns are now folded into
+/// their row's bounds, so every instance carrying them solves a narrower model — **8 of 11 goldens
+/// move on at least one field** (sctap2 830 → 366 iterations, greenbea 2611 → 2530, 25fv47 2754 →
+/// 2677, 80bau3b 3313 → 3282, scfxm2 797 → 766, ganges 896 → 878, plus **adlittle and czprob whose
 /// ITERATIONS AND OBJECTIVE ARE UNCHANGED while a hash moves** — compare all four fields, not two).
 /// afiro, ship08l and degen3 are byte-identical. **Worst objective drift 1.5e-15 relative** —
-/// last-bit noise from a shorter path, not a moved optimum; `lp.simplex.presolve.absorb_slack = "off"` keeps the
-/// pre-flip carry reachable.
+/// last-bit noise from a shorter path, not a moved optimum;
+/// `lp.simplex.presolve.absorb_slack = "off"` keeps the pre-flip carry reachable.
 /// (Prior: **the movability-screen default flip**, ADR 0039 (fixed nonbasics are refused dual ratio-test candidacy (the movability screen)): the screen refuses ratio-test candidacy to fixed
 /// nonbasics, which changes the entering pick and therefore the path on any instance that has them —
 /// so unlike a narrowly-scoped flip, **8 of the 11 goldens move** (greenbea 3326 → 2611, 80bau3b
@@ -176,7 +174,7 @@ struct Golden {
 /// `lp.simplex.presolve.drain = "rescan"` the escape; ADR 0017 (The refactorize trigger is the synthetic clock (α = 2) by default) synthetic-clock flip — the eta-nnz-vs-fill
 /// refactorize clock at α=2 re-times the rebuild cadence, certified by `refactor_clock_gate`,
 /// `lp.simplex.factorization.refactor_clock = "off"` the escape. Earlier captures: ADR 0016 (The default INVERT backend is the peel+bump kernel) bump-kernel flip, ADR 0011 (The presolve default regime (auto@2000 vs presolve-ON + aggregator))
-/// presolve-regime flip, sustain, batched-DSE-recompute.)))))
+/// presolve-regime flip, DSE-sustain flip, batched-DSE-recompute flip.)))))
 /// **Do not edit as part of any refactor** — re-capture is a deliberate lever-promotion event only.
 /// **Re-captured at the boxed-crossing absorption, 2026-09-03** (ADR 0080 (a boxed candidate's
 /// sign crossing is absorbed at the pass, not flipped at the recompute): after each dual update a
@@ -224,10 +222,10 @@ struct Golden {
 /// longer resyncs after the audit, so the returned `x` is the twice-refined point the audit
 /// certified. Only `x_hash` moved, on every entry; iterations, bases, objective bits and all
 /// counters are byte-identical — exactly the signature of a post-solve-only change.)
-/// (Prior: **re-captured wholesale at the cap-8 Markowitz default promotion, 2026-08-20**
-/// (the 2026-08-20-markowitz-cap-dense-bump (Hypothesis — the exact Markowitz search is fill-adverse on dense bumps) experiment; Cruise 0.9401 same-binary ABBA) —
-/// the default pivot search moved from exact to the cap at DEFAULT_SEARCH_LIMIT = 8, so the
-/// pivot order, iterations, fill and vertex hashes legitimately moved on every entry.)
+/// (Prior: **re-captured wholesale at the cap-8 Markowitz default promotion, 2026-08-20** (Cruise
+/// 0.9401 same-binary ABBA) — the default pivot search moved from exact to the cap at
+/// DEFAULT_SEARCH_LIMIT = 8, so the pivot order, iterations, fill and vertex hashes legitimately
+/// moved on every entry.)
 /// **Re-captured at ADR 0091 (the long-chain x_B guard fires on measured drift) and
 /// ADR 0092 (the forcing-row rule is removed as redundant), 2026-09-18.** Two changes moved this
 /// table, and each was confirmed as the mover before the re-capture.
@@ -723,9 +721,9 @@ fn assert_behavior_identical(name: &str, sol: &Solution) {
 /// Solve `name` with the carry config and run the full fingerprint gate.
 ///
 /// **A missing instance FAILS by default.** A skip that passes is a vacuous green wearing the
-/// colour of a real one, and the failure is not merely theoretical: the cert hid 5 of 12
-/// instances that way, and a `` gate run did the same while its PR body asserted "nothing
-/// skipped its way to a pass".
+/// colour of a real one, and the failure is not merely theoretical: an earlier certification run
+/// hid 5 of 12 instances that way, and a later gate run did the same while its PR body asserted
+/// "nothing skipped its way to a pass".
 ///
 /// The default is the demand — not an opt-in — because **a byte-identity claim must not be
 /// reachable from the tolerant path**. That is the whole lesson of those two runs: the tolerant

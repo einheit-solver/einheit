@@ -1,10 +1,12 @@
-//! **primal start-construction (crash) — correctness gate.** With [`Options::start_crash`] on
-//! under the [`Driver::Primal`] driver, the solve replaces the all-logical starting basis with a
+//! **Primal start-construction (crash) — correctness gate.** With [`Options::start_crash`] on under
+//! the [`Driver::Primal`] driver, the solve replaces the all-logical starting basis with a
 //! nonsingular structural crash basis (a network spanning forest + Hellerman–Rarick singleton
 //! cascade) before the first factorization. The crash changes the starting vertex and so the pivot
-//! path, but must
-//! never change the answer — a same-optimum path change (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)), not byte-identity — so it
-//! uses the two-arm same-optimum + non-vacuity gate, not the exact-`==` reachable-set test.
+//! path, but must never change the answer — a same-optimum path change
+//! (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode —
+//! timing, search path, and which optimal solution is returned may vary run to run, but the
+//! reported optimal objective value is always the true optimum.)), not byte-identity — so it uses
+//! the two-arm same-optimum + non-vacuity gate, not the exact-`==` reachable-set test.
 //!
 //! The two arms:
 //! - **same-optimum**: primal+crash (challenger) reaches the primal-no-crash oracle's optimum, and
@@ -13,9 +15,8 @@
 //!   and exactly `0` with it off — proving the construction genuinely fired and seated a nonzero
 //!   number of structural columns.
 //!
-//! Default-off + primal-only (the node-shape method race, charter): the dual carry never reads
-//! the flag, pinned here. The node-ladder wall verdict lives in the `node-shape-race-1203`
-//! experiment, never in this gate.
+//! Default-off + primal-only (part of the node-shape method race): the dual carry never reads the
+//! flag, pinned here. The node-ladder wall verdict is measured separately, never in this gate.
 
 use crate::common;
 
@@ -39,7 +40,7 @@ fn primal_arm(lp: &Lp, crash: bool) -> Solution {
 }
 
 /// The **standard shipped carry** (dual driver, default composition), presolve off — the definitive
-/// same-optimum oracle the charter names ("primal+start must reach the standard oracle's optimum").
+/// same-optimum oracle: primal with the crash start must reach the standard oracle's optimum.
 fn dual_carry(lp: &Lp) -> Solution {
     let opts = Options {
         presolve: PresolveMode::Off,
@@ -205,6 +206,6 @@ fn the_dual_driver_never_crashes() {
 // **network shapes** (`difference_constraint_lp`, fast under the primal) rather than the large
 // ill-conditioned Netlib LPs (25fv47/greenbea) where the *primal driver itself* is pathologically
 // slow (the dual carry's turf). Correctness on the **real node-LP corpus** (the cached ladder)
-// is validated by the node-shape-race-1203 ABBA harness, which asserts every arm reaches the same
+// is validated by the node-shape race's ABBA harness, which asserts every arm reaches the same
 // optimum and the crash arm fires zero singular repairs across the whole ladder — that is the
-// node-instance same-optimum coverage the charter's gate calls for.
+// node-instance same-optimum coverage the crash start needs.

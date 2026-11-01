@@ -1,4 +1,4 @@
-//! The root cut loop's correctness gate (The lever-gate protocol — the correctness gate every non-bit-identical lever needs: a same-optimum oracle plus a non-vacuity arm proving the lever actually fired.):
+//! The root cut loop's correctness gate:
 //!
 //! 1. **Validity, exactly.** On small pure-integer models whose integer points can all be
 //!    enumerated, no cut the loop leaves in the pool removes an integer-feasible point — checked in

@@ -1,4 +1,4 @@
-//! **regression — bound-flip phase-1 singular-synthetic fallback.**
+//! **Regression guard — bound-flip phase-1 singular-synthetic fallback.**
 //!
 //! Bound-flip phase 1 builds a synthetic-bound subproblem whose box table collapses a *boxed*
 //! variable (both true bounds finite) to a degenerate `[0,0]` point box. On a small degenerate LP —

@@ -14,16 +14,16 @@
 //!   the reproducer — an `Optimal` must be the field's 576.2316 with a feasible point; any other
 //!   outcome must not be `Optimal`.
 //! * **OPA-2** ([`the_audit_reason_is_wired`]): the new stop reason has its wire name.
-//! * **OPA-3** ([`pilot87_returns_the_point_the_audit_certified`], slow, `#[ignore]`): **—
-//!   the point you audit must be the point you return.** The finish block resyncs, twice-refines
-//!   and audits `core.x`; a later `recompute_basic_values()` in the `Optimal` return arm
-//!   RESET the basic values to the raw factorization solve, discarding the refinement — so the
-//!   certified point and the returned point differed by the factorization's backward error. On
-//!   pilot87 (presolve on, 56 refactorizes, 7,722 appended updates) that error is a 9.05e-6
-//!   activity on row `IEBFUF09` (bound 0) — audited feasible, returned infeasible, caught by the
-//!   Circuit's external audit and never by our own. The pin drives the real failure path:
-//!   the returned point must clear the ABSOLUTE 1e-6 band (the external audit's bar on this row —
-//!   its bound is 0, so relative == absolute and the large-magnitude caveat does not apply).
+//! * **OPA-3** ([`pilot87_returns_the_point_the_audit_certified`], slow, `#[ignore]`): **the point
+//!   you audit must be the point you return.** The finish block resyncs, twice-refines and audits
+//!   `core.x`; a later `recompute_basic_values()` in the `Optimal` return arm RESET the basic
+//!   values to the raw factorization solve, discarding the refinement — so the certified point and
+//!   the returned point differed by the factorization's backward error. On pilot87 (presolve on, 56
+//!   refactorizes, 7,722 appended updates) that error is a 9.05e-6 activity on row `IEBFUF09`
+//!   (bound 0) — audited feasible, returned infeasible, caught by the Circuit's external audit and
+//!   never by our own. The pin drives the real failure path: the returned point must clear the
+//!   ABSOLUTE 1e-6 band (the external audit's bar on this row — its bound is 0, so relative ==
+//!   absolute and the large-magnitude caveat does not apply).
 
 use crate::common;
 
@@ -102,8 +102,8 @@ fn pilot87_returns_the_point_the_audit_certified() {
             ..Options::default()
         },
     );
-    assert_eq!(sol.status, Status::Optimal, "pilot87 converges since");
-    // The published reference, at the oracle's own bar (never widened —).
+    assert_eq!(sol.status, Status::Optimal, "pilot87 must converge");
+    // The published reference, at the oracle's own bar (never widened).
     let reference = 301.710_347_333_107_45;
     assert!(
         (sol.objective - reference).abs() <= 1e-6 * reference.abs(),

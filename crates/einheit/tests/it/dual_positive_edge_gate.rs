@@ -1,25 +1,29 @@
 //! **The dual positive-edge same-optimum gate + hard-tier roster.**
 //!
-//! The dual positive-edge rule (Omer, Towhidi & Soumis 2015) is a **degeneracy filter on the
-//! dual leaving-row choice** (`dual_choose_leaving` / CHUZR): among the leaving candidates the exact-DSE
+//! The dual positive-edge rule (Omer, Towhidi & Soumis 2015) is a **degeneracy filter on the dual
+//! leaving-row choice** (`dual_choose_leaving` / CHUZR): among the leaving candidates the exact-DSE
 //! pricer already scores within a band of the best, it prefers one that yields a **non-degenerate
 //! (positive-length) pivot**, detected by a cheap compatibility test. The shipped predicate is the
-//! dual form: a random aggregate `wDual = B⁻¹(A_D·ρ)` over the dual-degenerate
-//! columns `D = {nonbasic j : |d̄ⱼ| ≤ 1e-4}` (seeded `ρ`), refreshed by **one FTRAN on a cadence**
-//! (~every 100 pivots), after which basic row `i` is **compatible** iff `|wDual[i]| < 1e-5` — a single
+//! dual form: a random aggregate `wDual = B⁻¹(A_D·ρ)` over the dual-degenerate columns
+//! `D = {nonbasic j : |d̄ⱼ| ≤ 1e-4}` (seeded `ρ`), refreshed by **one FTRAN on a cadence** (~every
+//! 100 pivots), after which basic row `i` is **compatible** iff `|wDual[i]| < 1e-5` — a single
 //! `O(1)` flag read per leaving candidate, no per-candidate solve. It does **not** replace the DSE
-//! ranking — it breaks DSE's near-ties toward a productive step via a `psi ∈ (0, 1]` gated preference —
-//! and is an opt-in lever behind [`Options::dual_positive_edge`] / `lp.simplex.method.dual.ratio_test.positive_edge`, default
-//! **off** (`positive-edge-design`).
+//! ranking — it breaks DSE's near-ties toward a productive step via a `psi ∈ (0, 1]` gated
+//! preference — and is an opt-in lever behind [`Options::dual_positive_edge`] /
+//! `lp.simplex.method.dual.ratio_test.positive_edge`, default **off**.
 //!
 //! Turning it on **changes the pivot sequence** (which leaving row CHUZR picks) — so this is an
 //! **iteration-efficiency** lever, **non-bit-identical** (it reorders pivots / reassociates
 //! floating-point), and the exact-`==` reachable-set gate does **not** apply. The only correctness
-//! contract is the Benchmarking methodology — how raw runs are turned into trustworthy comparisons. **same-optimum oracle** (REQ-CORRECT-01 (When Einheit reports OPTIMAL, the returned solution is feasible and its objective equals the proven optimum within tolerances.)/05): the reported optimum is
-//! a property of the *instance*, not the run, so the lever may take a different path and land a
+//! contract is the **same-optimum oracle** (REQ-CORRECT-01 (When Einheit reports OPTIMAL, the
+//! returned solution is feasible and its objective equals the proven optimum within tolerances.)
+//! and REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode —
+//! timing, search path, and which optimal solution is returned may vary run to run, but the
+//! reported optimal objective value is always the true optimum.)): the reported optimum is a
+//! property of the *instance*, not the run, so the lever may take a different path and land a
 //! different optimal vertex, but it MUST reach the **same objective** as the lever-off carry and a
-//! feasible, objective-consistent point. We never assert exact `==`, the iteration count, or a specific
-//! vertex (the lever legitimately changes all three).
+//! feasible, objective-consistent point. We never assert exact `==`, the iteration count, or a
+//! specific vertex (the lever legitimately changes all three).
 //!
 //! ## What each gate proves
 //!
@@ -63,9 +67,9 @@ use einheit::model::mps::parse_mps;
 
 // NOTE: the non-vacuity arm (PE-4) reads `Solution::positive_edge_overrides` — the public override
 // counter the design surfaces (the dual leaving-row filter's "how often it overrode the DSE pick").
-// It is `0` whenever the lever is off (a guard-only counter), strictly positive only on a run where the
-// filter engaged. The counter is maintained unconditionally (not behind a profiling feature) so this
-// gate reads it in plain `--release`. See `positive-edge-design`.
+// It is `0` whenever the lever is off (a guard-only counter), strictly positive only on a run where
+// the filter engaged. The counter is maintained unconditionally (not behind a profiling feature) so
+// this gate reads it in plain `--release`.
 
 // =================================================================================================
 // Arm constructors — every field forced is the one the arm is *about*; the rest is `Options::default()`
@@ -325,7 +329,7 @@ fn roster(name: &str, file: &str, published: f64, band: FeasBand) {
 /// greenbea — published −7.255_525_039_16e7 (Hager LP-DASA, 10⁻¹²), the worst-conditioned broad-9 LP and
 /// the degeneracy instance positive-edge targets. Relative band (large magnitude).
 #[test]
-#[ignore = "slow large Netlib LP; run with --run-ignored all (nightly job/)"]
+#[ignore = "slow large Netlib LP; run with --run-ignored all (nightly job)"]
 fn carry_matches_primal_and_published_greenbea() {
     roster(
         "greenbea",
@@ -338,7 +342,7 @@ fn carry_matches_primal_and_published_greenbea() {
 /// 25fv47 — published 5.501_845_888_29e3 (Hager LP-DASA, 10⁻¹²; the Netlib `readme` agrees here).
 /// Relative band (large row activities).
 #[test]
-#[ignore = "slow large Netlib LP; run with --run-ignored all (nightly job/)"]
+#[ignore = "slow large Netlib LP; run with --run-ignored all (nightly job)"]
 fn carry_matches_primal_and_published_25fv47() {
     roster("25fv47", "25fv47.mps", 5_501.845_888_29, FeasBand::Relative);
 }
@@ -346,7 +350,7 @@ fn carry_matches_primal_and_published_25fv47() {
 /// 80bau3b — published 9.872_241_924_09e5 (Hager LP-DASA, 10⁻¹²; the Netlib `readme` value is stale).
 /// Relative band (large magnitude).
 #[test]
-#[ignore = "slow large Netlib LP; run with --run-ignored all (nightly job/)"]
+#[ignore = "slow large Netlib LP; run with --run-ignored all (nightly job)"]
 fn carry_matches_primal_and_published_80bau3b() {
     roster(
         "80bau3b",
@@ -359,7 +363,7 @@ fn carry_matches_primal_and_published_80bau3b() {
 /// degen3 — published ≈ −987.294, a heavily *degenerate* LP (the anti-cycling stress case, and the
 /// natural positive-edge showcase). Small magnitude → absolute band.
 #[test]
-#[ignore = "slow large Netlib LP; run with --run-ignored all (nightly job/)"]
+#[ignore = "slow large Netlib LP; run with --run-ignored all (nightly job)"]
 fn carry_matches_primal_and_published_degen3() {
     roster(
         "degen3",

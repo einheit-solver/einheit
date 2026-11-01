@@ -33,7 +33,7 @@ pub(super) struct PrimalSimplex {
     /// The pluggable entering-variable rule (Dantzig / Devex), maintaining its own per-pivot state
     /// (ADR 0002 (Pluggable strategies), pricing).
     pub(super) pricer: Box<dyn Pricing + Send>,
-    /// The pluggable leaving-variable rule (Standard baseline) (ADR 0002, ratio-test).
+    /// The pluggable leaving-variable rule (Standard baseline) (ADR 0002 (Pluggable strategies)).
     pub(super) ratio: Box<dyn RatioTest + Send>,
     /// Per-row basic-variable value / box, length `m`; refilled each ratio test so the [`RatioView`]
     /// borrows contiguous slices indexed by basis row (vs the driver's per-variable arrays indexed

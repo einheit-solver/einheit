@@ -1,5 +1,6 @@
 //! Solve orchestration — **Seam O** of the structural-approach framework
-//! (ADR 0007, `ADR 0007 — Structural-approach seam (the swap framework that gates parallel structural builds) — Status: accepted (2026-07-07). It defines the clean, no-tech-debt swap framework that every parallel structural approach plugs into.`).
+//! (ADR 0007 (Structural-approach seam (the swap framework that gates parallel structural
+//! builds))).
 //!
 //! Every simplex pivot solves several linear systems against the basis factorization (the
 //! [`Basis`] seam, ADR 0002 (Pluggable strategies)): the BTRAN `B⁻ᵀ e_p` that forms the pivot row, the PRICE projection
@@ -133,12 +134,10 @@ impl SolveOrchestrator for Serial {}
 ///
 /// The shipped carry needs **zero threads**, so the default runtime [`SerialRuntime`] constructs no
 /// pool and runs `join` **serially** — the single-thread carry path stays thread-free
-/// ([`0004-hot-path-zero-overhead`]). The real `rayon`-backed runtime — **one pool, sized to the
-/// racing fabric's core budget** so `R` racers never multiply by `T` solve-threads — is added with
-/// the first parallel orchestrator, behind a feature flag, by the performance engineer; this trait
-/// is the documented injection point.
-///
-/// [`0004-hot-path-zero-overhead`]: crate
+/// (ADR 0004 (Hot-path zero-overhead policy)). The real `rayon`-backed runtime — **one pool,
+/// sized to the racing fabric's core budget** so `R` racers never multiply by `T` solve-threads —
+/// is added with the first parallel orchestrator, behind a feature flag, by the performance
+/// engineer; this trait is the documented injection point.
 pub trait Runtime {
     /// Run `a` and `b` — possibly concurrently — and return both results. The serial runtime runs
     /// them in order; a parallel runtime may overlap them. Intended for the independent FTRANs of a

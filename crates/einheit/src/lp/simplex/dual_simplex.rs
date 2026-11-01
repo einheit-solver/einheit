@@ -8,7 +8,7 @@
 //!
 //! Alongside them sits the state those strategies maintain and nothing else reads: the steepest-edge
 //! reference weights and their refresh schedule, the positive-edge compatibility partition, the
-//! cost perturbation, the maintained reduced costs, the/infeasibility-proof and
+//! cost perturbation, the maintained reduced costs, the infeasibility-proof and
 //! visited-basis taboos, and the bound-flip phase-1 bookkeeping.
 //!
 //! ## The core is borrowed, not owned
@@ -82,7 +82,7 @@ pub(super) struct DualSimplex {
     /// **per-role density instrumentation (measure-first).** How many DSE leaving-row validation
     /// BTRANs (`btran_leaving_row` in [`dual_choose_leaving_validated`](Solver::dual_choose_leaving_validated))
     /// fired across the solve — the unit-`e_p` storm role. Pairs with the two counters below to size
-    /// the The per-role hyper-sparse-density gap (dev-tracked as issue; the page citing it was never written) — sizes how much of the DSE hyper-sparse-solve wall is attributable to which role. gap before any routing change. `0` off DSE.
+    /// how much of the DSE hyper-sparse-solve wall each solve role accounts for, before any routing change. `0` off DSE.
     /// Observation only — never changes the solve. Gated behind `#[cfg(feature = "stats")]`: the
     /// recording scan in [`dual_choose_leaving_validated`](Solver::dual_choose_leaving_validated) is pure
     /// measurement and ran every CHUZR once made dual+DSE the compiled default, so it compiles out
@@ -184,10 +184,11 @@ pub(super) struct DualSimplex {
     /// Why it cannot be read off `ftran_density`: that estimator is **shared** between the τ solve
     /// (`dse_form_tau`) and the BFRT flip-fold solve, and blending them destroys the ratio the
     /// criterion is made of — if τ is dense and the other sparse, the shared average reports
-    /// something in between and the signal is gone. This is the sensor
-    /// HiGHS abandons DSE pricing when DSE itself gets too expensive — a cost-based switch einheit has no analog for (competitor field-analysis note). says we lack.
+    /// something in between and the signal is gone. This is the sensor a cost-based DSE→Devex
+    /// abandonment switch needs — the same approach as HiGHS, which drops DSE pricing once DSE
+    /// itself gets too expensive.
     ///
-    /// **— not instrumentation when the arm is up.** These six fields were pure measurement
+    /// **Not instrumentation when the arm is up.** These six fields were pure measurement
     /// while nothing read them. The abandonment switch reads them, so under
     /// [`dse_abandon_armed`](Self::dse_abandon_armed) they are **algorithm-essential state** and are
     /// maintained in a default release build. With the arm down and `stats` off they are never
@@ -202,7 +203,7 @@ pub(super) struct DualSimplex {
     /// denominator term, also work the iteration performs anyway.
     pub(super) dse_cost_aq_density: f64,
     /// The PRICE row's result density — `α = ρᵀ[A | −I]` over `ntot` — the third
-    /// denominator term of HiGHS's affordability measure (its `row_ap_density`), and work the
+    /// denominator term of HiGHS's affordability measure (its pivot-row density), and work the
     /// iteration performs anyway. Read off the projection's touched set where it is tracked, and
     /// as the whole row where the projection ran untracked (ρ at or above 12.5% dense — where
     /// the ratio term could not fire regardless). Same EWMA rule as
@@ -217,7 +218,7 @@ pub(super) struct DualSimplex {
     /// Iterations on which the measure was evaluated at all (all three densities seeded),
     /// i.e. the denominator of both costly counts.
     pub(super) dse_cost_eval_iters: u64,
-    /// The largest `costly_DSE_measure` seen, so a cell that never clears the bar still
+    /// The largest DSE-affordability measure seen, so a cell that never clears the bar still
     /// reports *how far* it was from clearing it — a bare zero count cannot distinguish "nowhere
     /// near" from "just under".
     pub(super) dse_cost_measure_max: f64,
@@ -231,9 +232,8 @@ pub(super) struct DualSimplex {
     /// long enough, steepest-edge is abandoned for the rest of the solve: no `τ = B⁻¹ρ` FTRAN, no
     /// Forrest–Goldfarb sweep, no write-back-on-select, no `m`-BTRAN recompute — the Devex
     /// reference-framework recurrence prices every remaining pivot instead. **Never returns to
-    /// `false`**: a policy that oscillates would pay both transition costs repeatedly, and
-    /// 2026-08-12-switching-a-policy-mid-solve-can-beat-neither-constant (Suppressing the DSE recompute from the start wins 0.565/0.847 on two cells; suppressing it HALFWAY THROUGH the same solves loses 2.47x/7.50x. A mid-solve switch is not an interpolation between two policies — it can be worse than both, so "A wins here, B wins there" does not imply an iteration-adaptive rule exists.) is the measured warning
-    /// against exactly that.
+    /// `false`**: a policy that oscillates would pay both transition costs repeatedly, and a
+    /// mid-solve policy switch was measured losing to both constant policies.
     pub(super) dse_abandoned: bool,
     /// The iteration at which [`dse_abandoned`](Self::dse_abandoned) latched, `0` if it
     /// never did. Surfaced on [`Solution::dse_abandon_iter`] — the observable that says *when* the
@@ -282,7 +282,7 @@ pub(super) struct DualSimplex {
     /// **τ-tax wall attribution (feature `ftran-profile`).** Total nanoseconds spent in
     /// [`dse_form_tau`](Solver::dse_form_tau) (the DSE `τ = B⁻¹ρ` FTRAN) across the solve. Divided by the
     /// solve wall it is the τ-FTRAN's *fraction of wall* — the prize-size the routing density profile
-    /// can't give: a dense τ that is a small wall slice is not worth a-style reroute even where
+    /// can't give: a dense τ that is a small wall slice is not worth a reroute even where
     /// recoverable. Printed to stderr at solve end alongside the `ftran-profile` histogram.
     #[cfg(any(feature = "ftran-profile", feature = "iter-profile"))]
     pub(super) tau_ftran_nanos: u64,
@@ -459,7 +459,7 @@ pub(super) struct DualSimplex {
     /// Farkas-ray **seed**: set to `Some((row, sign))` when the dual loop concludes the primal
     /// is infeasible — the leaving row with no eligible entering variable, and the sign of the
     /// unbounded dual direction. The full ray `y = sign·B⁻ᵀ e_row` is reconstructed from this seed by
-    /// one BTRAN in [`finish`](Solver::finish), so the optimal path pays nothing (`dual-phase-1`).
+    /// one BTRAN in [`finish`](Solver::finish), so the optimal path pays nothing.
     pub(super) farkas_seed: Option<(usize, f64)>,
 
     /// **anti-degeneracy cost perturbation**, length `ntot`, applied to `self.core.cost` before the
@@ -470,7 +470,7 @@ pub(super) struct DualSimplex {
     /// its cost-perturbation step); the strip-before-declare is mandatory (declaring on a perturbed basis is a
     /// false status — ``/`` cleanup family).
     ///
-    /// **: the phase-2 cost shifts live here too.** When the entering variable's reduced cost is
+    /// **The phase-2 cost shifts live here too.** When the entering variable's reduced cost is
     /// wrong-signed the dual step is zero and its cost is shifted so `d̄_q = 0` exactly, the same
     /// zero-step-plus-shift handling HiGHS applies to its own dual update; when a from-scratch recompute finds a one-sided or free nonbasic
     /// wrong-signed it is shifted to zero the same way, mirroring HiGHS's own recompute-time correction. Both
@@ -518,7 +518,7 @@ pub(super) struct DualSimplex {
     /// - [`EdgeWeightMode::DualSteepestEdge`] — the exact edge norms `wᵢ ≈ ‖B⁻ᵀeᵢ‖²`, maintained by
     ///   the Forrest–Goldfarb recurrence and validated against `ρᵀρ` at selection. Reset to unit at every
     ///   from-scratch refactorize (the logical basis `B=I` has exact unit norms, and a fresh factor has
-    ///   no eta chain for the cheap update to ride — `dual-driver-design`).
+    ///   no eta chain for the cheap update to ride).
     /// - [`EdgeWeightMode::DualDevex`] — the reference-framework weights, a lower bound on the edge
     ///   norm restricted to [`devex_reference`](Self::devex_reference), maintained by a `max` recurrence
     ///   and re-anchored by restarting the framework (the `devex` module).
@@ -564,7 +564,7 @@ pub(super) struct DualSimplex {
     /// reused across refreshes so the cadence rebuild never reallocates. Empty unless armed.
     pub(super) positive_edge_w: Vec<f64>,
     /// **positive-edge — FTRAN input scratch** for the row-space aggregate `A_D·ρ` (length `m`),
-    /// cleared and refilled each refresh (— hoisted out of the per-refresh `vec![0.0; m]`), reused
+    /// cleared and refilled each refresh (hoisted out of the per-refresh `vec![0.0; m]`), reused
     /// across the [`POSITIVE_EDGE_CADENCE`] rebuilds so the aggregation never reallocates. Empty unless armed.
     pub(super) positive_edge_agg: Vec<f64>,
     /// **positive-edge — next pivot index at which to rebuild the partition** (the
@@ -588,7 +588,7 @@ pub(super) struct DualSimplex {
     /// **unconditionally** (not behind a profiling feature) so the gate reads it in a plain
     /// `--release` build; one branch + increment per CHUZR accept, off the per-candidate loop.
     pub(super) bland_picks: u64,
-    /// **— the [`bland_picks`](Self::bland_picks) complement (surfaced on
+    /// **The [`bland_picks`](Self::bland_picks) complement (surfaced on
     /// [`Solution::dual_ordinary_picks`]).** Accepted dual CHUZR picks made by the ordinary rule
     /// (Dantzig/DSE/Devex, [`Solver::dual_bland_active`] false). Under a forced trigger of `T` the
     /// ordinary rule can only fire in the pre-arm window, so the pin's arming assertion is
@@ -691,9 +691,8 @@ pub(super) struct DualSimplex {
     /// **abandoned-attempt observables — the pair that survives the reset.** When the
     /// bound-flip phase 1 abandons, the retry sets `core.iters = 0` and re-takes every phase
     /// snapshot, so the discarded attempt's cost vanishes from every other observable: the census
-    /// then books it as "setup" and names the wrong mechanism
-    /// (2026-08-12-a-fallback-that-resets-counters-hides-the-abandoned-attempts-wall (mushroom-best's 1.13 s "setup" was an abandoned bound-flip phase-1 grind that no observable recorded: the fallback resets iters and re-takes phase snapshots, so parse-to-first-counted-pivot arithmetic books the discarded attempt as fixed cost. When a solve path can retry, wall-minus- counted-work is not "setup" — check the fallback flags before naming a mechanism.)). These two
-    /// are captured in [`run`](Solver::run) immediately *before* that reset.
+    /// then books it as "setup" and names the wrong mechanism.
+    /// These two are captured in [`run`](Solver::run) immediately *before* that reset.
     ///
     /// `_wall_secs` is the whole `dual_phase1_bound_flip` span (the `phases.phase1` delta the retry
     /// is about to overwrite); `_iters` is the attempt's own pivot count. Both `0` when phase 1 did
@@ -806,7 +805,7 @@ pub(super) struct DualSimplex {
     /// taken **no** pivot since — i.e. the basic values / reduced costs the no-entering branch sees
     /// are exact, not eta-chain-drifted. The dual ratio test's "no eligible entering" is only allowed
     /// to *conclude* anything (declare Infeasible, or taboo and continue) on this fresh data; on
-    /// drifted data it first forces a fresh refactorize and retries (`dual-infeasibility-declaration`).
+    /// drifted data it first forces a fresh refactorize and retries.
     /// Cleared by any successful pivot (an `apply_step` adds an eta, so the basis is no longer fresh).
     pub(super) dual_fresh_factors: bool,
     /// **safeguard.** Leaving rows whose reconstructed Farkas ray **failed** the
@@ -821,7 +820,7 @@ pub(super) struct DualSimplex {
     /// touched joins without a predicate evaluation; the scan re-checks the sweep's own predicate
     /// per member and compacts healed rows in place). Scanned instead of the full `0..m` sweep by
     /// [`dual_choose_leaving`](Solver::dual_choose_leaving) when
-    /// [`chuzr_set_enabled`](Self::chuzr_set_enabled) — the HiGHS its maintained candidate index
+    /// [`chuzr_set_enabled`](Self::chuzr_set_enabled) — HiGHS's maintained candidate index
     /// idea, stored as a **row bitset** (`⌈m/64⌉` words): touch = set a bit (O(1), no sorted
     /// insert), scan = word-walk via `trailing_zeros` (ascending for free), heal = clear the
     /// bit in place. Ascending order + the exact predicate reproduce the sweep's strict-`>`
@@ -924,21 +923,21 @@ pub(super) struct DualSimplex {
     /// refactorize ([`rehash_basis`](Solver::rehash_basis)) so it can never drift from `basis`. `0` and
     /// unused off the dual path.
     pub(super) dual_basis_hash: u64,
-    /// **.** The set of basis-set hashes the dual loop has **visited** since the last clear,
+    /// The set of basis-set hashes the dual loop has **visited** since the last clear,
     /// the same visited-basis anti-cycling device HiGHS keeps (Gill, Murray, Saunders & Wright 1989).
     /// A prospective basis whose hash is already present has been seen
     /// before — a candidate cycle. Wiped on every from-scratch refactorize / phase change (the eta
     /// chain that produced those bases is gone), bounding its size the same way HiGHS bounds its own.
     /// Empty and unused off the dual path.
     pub(super) dual_visited_bases: std::collections::HashSet<u64>,
-    /// **.** The iteration at which the dual loop last *detected a revisited basis*. A lone
+    /// The iteration at which the dual loop last *detected a revisited basis*. A lone
     /// revisit is tolerated (it can be a benign degenerate touch); only a revisit on the **immediately
     /// following** iteration (`iters == dual_last_cycle_iter + 1`) is treated as a live cycle and trips
     /// the taboo — the same back-to-back-revisit discriminator HiGHS uses that separates a
     /// converging degenerate solve (occasional revisits) from a storming one (back-to-back revisits).
     /// `None` until the first revisit.
     pub(super) dual_last_cycle_iter: Option<u64>,
-    /// **.** The cycle-breaking taboo mask: rows the visited-basis detector has flagged this pass
+    /// The cycle-breaking taboo mask: rows the visited-basis detector has flagged this pass
     /// as part of a live cycle. Skipped by [`dual_choose_leaving`](Solver::dual_choose_leaving) alongside
     /// the [`dual_taboo_rows`](Self::dual_taboo_rows) so the offending leaving row cannot be
     /// re-selected — forcing the pricer onto a different row and breaking the cycle. Distinct from the
@@ -975,7 +974,7 @@ pub(super) struct DualSimplex {
     pub(super) recompute_wrongsign_buckets: [u64; 4],
     #[cfg(feature = "stats")]
     pub(super) recompute_wrongsign_max: f64,
-    /// **: maintained dual reduced costs** `d̄_k = c_k − yᵀ a_k`, length `ntot` (empty off the
+    /// **Maintained dual reduced costs** `d̄_k = c_k − yᵀ a_k`, length `ntot` (empty off the
     /// dual path — the primal never reads it). Instead of recomputing the duals `y = B⁻ᵀ c_B` by a
     /// **dense** cost-BTRAN every dual iteration (dense input `c_B`, so hyper-sparsity can't help),
     /// the dual loop updates `d̄` per pivot from the pivotal row it already computed for the ratio

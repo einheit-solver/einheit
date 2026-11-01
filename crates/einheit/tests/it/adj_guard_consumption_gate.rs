@@ -1,13 +1,14 @@
-//! **consumption-aware adjacency guard — correctness gate.** With
+//! **Consumption-aware adjacency guard — correctness gate.** With
 //! [`Options::adj_guard_consumption`] on (and [`Options::ft_update_column_u`] on — the every-update
-//! consumer it is tuned for), the FT commit's patch-vs-invalidate decision uses the relaxed live-nnz
-//! guard (`window_nnz × 1.4 ≤ live nnz(U)`) instead of the shipped `window_nnz × 3 ≤ arena idx.len()`.
-//! The guard only changes *when* `u_col_adj` is patched vs rebuilt; both paths keep the store equal to
-//! a fresh rebuild (the `verify_u_col_adj_matches_rebuild` differential gate asserts this suite-wide),
-//! so the solve is **byte-identical** to the carry — this gate asserts the stronger bit-identity, not
-//! merely same-optimum. Non-vacuity keys on [`SparseLu::adj_guard_relaxed_count`] (fires only when the
-//! relaxed guard *rescued* a wide bump the `× 3` guard would have declined). The wall verdict lives in
-//! the `wide-bump-economics-1215` experiment, never here.
+//! consumer it is tuned for), the FT commit's patch-vs-invalidate decision uses the relaxed
+//! live-nnz guard (`window_nnz × 1.4 ≤ live nnz(U)`) instead of the shipped
+//! `window_nnz × 3 ≤ arena idx.len()`. The guard only changes *when* `u_col_adj` is patched vs
+//! rebuilt; both paths keep the store equal to a fresh rebuild (the
+//! `verify_u_col_adj_matches_rebuild` differential gate asserts this suite-wide), so the solve is
+//! **byte-identical** to the carry — this gate asserts the stronger bit-identity, not merely
+//! same-optimum. Non-vacuity keys on [`SparseLu::adj_guard_relaxed_count`] (fires only when the
+//! relaxed guard *rescued* a wide bump the `× 3` guard would have declined). The wall verdict is
+//! measured separately, never here.
 
 use crate::common;
 

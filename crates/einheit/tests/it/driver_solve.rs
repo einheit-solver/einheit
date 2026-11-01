@@ -2,7 +2,7 @@
 //! the budget stops ([`mip::Options::time_limit`] / [`mip::Options::node_limit`]) and the pinned CLI
 //! contract. The invariant under test everywhere: a status of `Optimal` is only ever a **proven**
 //! optimum, and a budget stop is reported as itself — never as a false claim
-//! (The MILP benchmarking methodology (the MILP counterpart of the LP benchmarking-methodology page; this specific page was never written) — covers never-over-prune correctness and racing to a proven optimum as the verdict.; the redesign: the time limit is a solver config parameter).
+//! (the time limit is a solver config parameter).
 
 #![cfg(feature = "mip")]
 

@@ -4,8 +4,8 @@
 //! Two cadences, and the distinction is *when the decision is taken*:
 //!
 //! - **Instance-adaptive** ([`instance`]) — decided **once per solve**, before the loop runs, from
-//!   the model's own shape. A small decision tree, fitted offline on a forge synthetic corpus in
-//!   the repo's `adaptive/` Python package and exported here as **generated Rust**, so the solver
+//!   the model's own shape. A small decision tree, fitted offline on a forge synthetic corpus
+//!   and exported here as **generated Rust**, so the solver
 //!   binary carries no inference dependency and a decision costs a handful of integer reads.
 //! - **Iteration-adaptive** — decided **repeatedly inside the solve**, from live feedback the solve
 //!   itself produces. These live beside the loop they observe rather than in this module, because

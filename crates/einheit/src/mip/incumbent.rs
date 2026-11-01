@@ -1,5 +1,6 @@
 //! Incumbent verification against the **original** model — a candidate never becomes the cutoff
-//! on the node LP's word alone (The racing fabric — the heart of Einheit and the realization of the soul's "race, don't wait": the concurrency substrate every level of the solver runs on. validity gate; The MILP benchmarking methodology (the MILP counterpart of the LP benchmarking-methodology page; this specific page was never written) — covers never-over-prune correctness and racing to a proven optimum as the verdict. arm 2).
+//! on the node LP's word alone (the racing fabric's validity gate: never over-prune, and race to a
+//! proven optimum).
 //!
 //! The node LP reports an integral point in original space (v1 runs presolve-off). Before that
 //! point may prune anything, we (1) **snap** its integer columns exactly, (2) re-check the snapped

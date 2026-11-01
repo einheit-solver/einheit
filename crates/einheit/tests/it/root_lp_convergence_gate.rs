@@ -1,5 +1,6 @@
-//! Root-LP convergence regression — the first einheit-vs-field *robustness*
-//! gap surfaced by the node-LP tier (The node-LP benchmark — measures the embedded LP workload a MIP solver actually spends its life on (a branch-and-bound node's LP), not a root relaxation.).
+//! Root-LP convergence regression — the first einheit-vs-field *robustness* gap surfaced by the
+//! node-LP benchmark tier, which measures the LPs a MIP solver solves at its branch-and-bound nodes
+//! rather than only the root relaxation.
 //!
 //! Three MIPLIB-2017 root **LP relaxations** used to drop out of the node-LP frozen
 //! subset because einheit hit the iteration cap (`Status::IterationLimit`) on them
@@ -19,7 +20,7 @@
 //! adapters (`_highs_run` / `_ortools_run`). CBC reports `iters=0`, the
 //! known Clp-via-pywraplp reporting quirk, not a no-op solve.)
 //!
-//! **History.** This started as a RED-on-`main` regression: before einheit returned
+//! **History.** This started as a RED-on-`main` regression: before the fix einheit returned
 //! `IterationLimit` on all three, so the `<inst>_root_lp_reaches_known_optimum` tests
 //! FAILED on the carry, and a companion `root_lps_currently_hit_iteration_cap` witness
 //! pinned the present terminal status (so the RED was provably the convergence gap, not a
@@ -28,10 +29,14 @@
 //! the now-fixed bug); the three GREEN tests are the permanent regression that re-fails if
 //! the BoundFlip-handoff degenerate-grind ever returns.
 //!
-//! Correctness, never a specific run (REQ-CORRECT-01 (When Einheit reports OPTIMAL, the returned solution is feasible and its objective equals the proven optimum within tolerances.)/05): we assert only the reported
-//! *objective* is the instance's true LP optimum (a property of the instance, not the
-//! run) and that the returned point is feasible + objective-consistent — never a
-//! vertex, an iteration count, or output ordering.
+//! Correctness, never a specific run (REQ-CORRECT-01 (When Einheit reports OPTIMAL, the returned
+//! solution is feasible and its objective equals the proven optimum within tolerances.) and
+//! REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode —
+//! timing, search path, and which optimal solution is returned may vary run to run, but the
+//! reported optimal objective value is always the true optimum.)): we assert only the reported
+//! *objective* is the instance's true LP optimum (a property of the instance, not the run) and that
+//! the returned point is feasible + objective-consistent — never a vertex, an iteration count, or
+//! output ordering.
 //!
 //! These are large solves (qap10's root LP takes HiGHS ~32k iterations), so each test
 //! is `#[ignore]`'d like the hard-tier `solve_known_optima` Netlib guards and runs
@@ -95,9 +100,9 @@ fn solve_root_lp_carry(
 // `status == Optimal` assertion FAILS — this is the regression the fix turns green.
 
 /// `neos-5107597-kakapo` — LP-relaxation optimum `0.0` (field-cross-checked). Optimum is exactly
-/// zero → absolute band. RED today (einheit `IterationLimit`); GREEN after.
+/// zero → absolute band. RED today (einheit `IterationLimit`); GREEN after the fix.
 #[test]
-#[ignore = "slow large root LP; run with --run-ignored all (nightly job/)"]
+#[ignore = "slow large root LP; run with --run-ignored all (nightly job)"]
 fn kakapo_root_lp_reaches_known_optimum() {
     let (lp, sol) = solve_root_lp_carry(
         "node-lp-root-neos-5107597-kakapo.mps",
@@ -121,9 +126,10 @@ fn kakapo_root_lp_reaches_known_optimum() {
 }
 
 /// `qap10` — LP-relaxation optimum `332.566_227_653_671` (field-cross-checked). A genuinely hard
-/// root LP (HiGHS needs ~32k iterations). RED today (einheit `IterationLimit`); GREEN after.
+/// root LP (HiGHS needs ~32k iterations). RED today (einheit `IterationLimit`); GREEN after the
+/// fix.
 #[test]
-#[ignore = "slow large root LP; run with --run-ignored all (nightly job/)"]
+#[ignore = "slow large root LP; run with --run-ignored all (nightly job)"]
 fn qap10_root_lp_reaches_known_optimum() {
     let (lp, sol) =
         solve_root_lp_carry("node-lp-root-qap10.mps", GATE_MAX_ITERS, GREEN_TIME_LIMIT_S);
@@ -144,9 +150,9 @@ fn qap10_root_lp_reaches_known_optimum() {
 }
 
 /// `sct2` — LP-relaxation optimum `-231.116_963_819_466_6` (field-cross-checked). RED today
-/// (einheit `IterationLimit`); GREEN after.
+/// (einheit `IterationLimit`); GREEN after the fix.
 #[test]
-#[ignore = "slow large root LP; run with --run-ignored all (nightly job/)"]
+#[ignore = "slow large root LP; run with --run-ignored all (nightly job)"]
 fn sct2_root_lp_reaches_known_optimum() {
     let (lp, sol) =
         solve_root_lp_carry("node-lp-root-sct2.mps", GATE_MAX_ITERS, GREEN_TIME_LIMIT_S);
@@ -172,7 +178,7 @@ fn sct2_root_lp_reaches_known_optimum() {
 //
 // The `root_lps_currently_hit_iteration_cap` witness (asserting all three returned
 // `Status::IterationLimit` on the un-fixed carry) was deleted in the same change that landed the
-// fix, per the tester's annotation and the "remove the bug-witness when the bug is fixed"
+// fix, following the "remove the bug-witness when the bug is fixed"
 // discipline — the three `*_reaches_known_optimum` GREEN tests above now cover these instances, and
 // keeping a witness that asserts the (now-fixed) iteration-cap behaviour would re-fail or assert a
 // bug the solver no longer has. The fix (the bound-flip→cost-shift early-abandon fallback,

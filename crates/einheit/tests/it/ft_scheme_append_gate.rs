@@ -1,14 +1,15 @@
-//! **append Forrest-Tomlin-update scheme — the cert-each-arm correctness gate** (the pattern:
-//! the challenger scheme is certified against the `DenseInverse` oracle through genuine update
-//! chains, beside the carry whose own certification is the existing `sparse_equivalence` /
-//! `uleg_diagonal_structure` suites).
+//! **Append Forrest-Tomlin-update scheme — the cert-each-arm correctness gate** (the challenger
+//! scheme is certified against the `DenseInverse` oracle through genuine update chains, beside the
+//! carry whose own certification is the existing `sparse_equivalence` / `uleg_diagonal_structure`
+//! suites).
 //!
 //! The scheme ([`Options::ft_scheme_append`]) replaces the carry's bump-retriangularization FT
-//! update with the same Forrest-Tomlin update HiGHS runs — sequence-end delete/append, `pivot·α` as the new
-//! pivot, the pivotal row's partial BTRAN as a product-form eta — AND swaps the four solves' U
-//! legs to sequence-order scatters. NOT bit-identical to the carry even at a fresh factor (the
-//! scatter U legs reassociate the FP sums), so the gate is the two-arm same-optimum +
-//! non-vacuity shape (The lever-gate protocol — the correctness gate every non-bit-identical lever needs: a same-optimum oracle plus a non-vacuity arm proving the lever actually fired.), never byte identity:
+//! update with the same Forrest-Tomlin update HiGHS runs — sequence-end delete/append, `pivot·α` as
+//! the new pivot, the pivotal row's partial BTRAN as a product-form eta — AND swaps the four
+//! solves' U legs to sequence-order scatters. NOT bit-identical to the carry even at a fresh factor
+//! (the scatter U legs reassociate the FP sums), so the gate is the two-arm shape — the same
+//! optimum with the scheme on and off, plus a non-vacuity arm proving the scheme actually ran —
+//! never byte identity:
 //!
 //! * **Transcription oracle** — random well-conditioned bases driven through real update chains
 //!   (including forced re-pivots of *appended* columns — the tombstone/appended-store paths a
@@ -24,8 +25,8 @@
 //!   loudly (the flag-wiring arm: a renamed or swallowed selector must not silently time the
 //!   carry).
 //!
-//! Wall says nothing here — the chain-curve micro-gate and the Sprint ship-gate live in the
-//! `ft-scheme-append-1156` experiment.
+//! Wall time is not measured here; the chain-curve micro-benchmark and the wall benchmark run
+//! separately.
 
 // Dense matrix helpers index a buffer by an explicit row/column counter — the index *is* the
 // math (`a[j*m + i]`), so the range loop reads truer than an iterator adapter.

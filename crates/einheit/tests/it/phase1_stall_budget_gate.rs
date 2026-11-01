@@ -1,8 +1,8 @@
-//! **/ ADR 0044 (the phase-1 grind is escaped by abandoning early, not by fixing its cause) synthetic phase-1 stall budget — correctness gate.** The shipped default
-//! abandons the SYNTHETIC bound-flip phase-1 loop once it has made `PHASE1_STALL_CAP = 64`
-//! consecutive pivot attempts that commit nothing, and re-solves through the cost-shift
-//! fallback. It changes the answer *path* on the cells that abandon, so the oracle is
-//! same-optimum, never bit-identity.
+//! **The synthetic phase-1 stall budget (ADR 0044 (the phase-1 grind is escaped by abandoning
+//! early, not by fixing its cause)) — correctness gate.** The shipped default abandons the
+//! SYNTHETIC bound-flip phase-1 loop once it has made `PHASE1_STALL_CAP = 64` consecutive pivot
+//! attempts that commit nothing, and re-solves through the cost-shift fallback. It changes the
+//! answer *path* on the cells that abandon, so the oracle is same-optimum, never bit-identity.
 //!
 //! ## Why this gate needs the cap seam
 //!
@@ -158,12 +158,12 @@ fn the_shipped_cap_stays_out_of_a_healthy_solve_at_scale() {
     assert_shipped_cap_stays_out(hard_roster());
 }
 
-// **RETIRED — the default path, at the SHIPPED cap, on a real grinder.** Every arm above either forces the
-// bar down to 1 or asserts the budget stays *out* of a healthy solve; none of them watches the
-// shipped 64 actually fire, because no committed fixture stalls that long — the healthy high-water
-// mark is 1 everywhere. So the one thing the promotion changed on the default path had no
-// checked-in coverage at all, and the only thing that exercised it was a shell script beside a
-// standing run (2026-08-14-cruise-standing-post-stall-budget (Hypothesis — the stall budget cashes to the booked standing)).
+// **RETIRED — the default path, at the SHIPPED cap, on a real grinder.** Every arm above either
+// forces the bar down to 1 or asserts the budget stays *out* of a healthy solve; none of them
+// watches the shipped 64 actually fire, because no committed fixture stalls that long — the healthy
+// high-water mark is 1 everywhere. So the one thing the promotion changed on the default path had
+// no checked-in coverage at all, and the only thing that exercised it was a shell script beside a
+// standing run.
 //
 // This closes that. `mushroom-best` stalls 8577 attempts without the budget, so at the compiled
 // cap it abandons exactly once, and the two arms must agree on the optimum. Both halves matter:
@@ -191,10 +191,9 @@ fn the_shipped_cap_stays_out_of_a_healthy_solve_at_scale() {
 // iterations; the budget-on and budget-off arms are byte-identical because the cap has nothing to
 // bound. There is nowhere to re-point this arm: no instance in any measured corpus can satisfy it.
 //
-// **Retired rather than relocated**, per
-// 2026-08-20-a-guard-at-zero-reports-extinction-not-erosion (A non-vacuity guard written as `counter > 0` stays green while its coverage collapses by 97%. It reports extinction, never erosion. Assert a margin floor against the measured value instead.) — a canary moved to a fixture that
-// only technically passes is worse than an honest deletion, because it stops asking the question
-// while looking like it still does.
+// **Retired rather than relocated** — a canary moved to a fixture that only technically passes is
+// worse than an honest deletion, because it stops asking the question while looking like it still
+// does.
 //
 // **What is still covered.** The mechanism is not lost with this arm: `abandoning_keeps_the_optimum`
 // forces the cap to 1, so the abandon fires by construction and the same-optimum guarantee is gated

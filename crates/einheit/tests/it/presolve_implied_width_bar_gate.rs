@@ -1,4 +1,4 @@
-//! **implied-bound width bar — correctness gate.** The lever
+//! **The implied-bound width bar — correctness gate.** The lever
 //! ([`DefaultPresolve::implied_width_bar`] / `lp.simplex.presolve.implied_width_bar = W`) suppresses
 //! **materializing** a propagation-derived implied bound that would turn a previously infinite
 //! column side finite while leaving a box wider than `W`. Such a bound is redundant for the solver

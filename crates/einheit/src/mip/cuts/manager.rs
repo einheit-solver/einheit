@@ -1,7 +1,7 @@
-//! The cut manager (Cut management — the component that separates and manages cutting planes to strengthen the LP relaxation.): decides which candidate cuts **enter the LP** — a
-//! separator's job ends at "here is a valid, violated inequality"; whether it earns a row is this
-//! module's call. Selection per round: rank by efficacy, drop near-parallel candidates, cap the
-//! intake (ADR 0002 (Pluggable strategies) — the policy is a value, swappable).
+//! The cut manager: decides which candidate cuts **enter the LP** — a separator's job ends at "here
+//! is a valid, violated inequality"; whether it earns a row is this module's call. Selection per
+//! round: rank by efficacy, drop near-parallel candidates, cap the intake (ADR 0002 (Pluggable
+//! strategies) — the policy is a value, swappable).
 //!
 //! **The selection runs twice, once before the exact derivation.** A separator that derives its
 //! cuts exactly (single-row c-MIR, aggregated c-MIR, GMI) first screens each candidate in `f64`
@@ -39,7 +39,7 @@ impl Default for ManagerParams {
 
 /// Greedy efficacy-ranked selection with a parallelism filter. Returns the accepted subset in
 /// acceptance order. Deterministic: ties break by the candidates' input order (no wall-clock, no
-/// hash order — Branch-and-bound search — how Einheit walks the branch-and-bound tree on the racing fabric.'s determinism contract).
+/// hash order — the search's determinism contract).
 #[must_use]
 pub fn select(candidates: Vec<Cut>, x_star: &[f64], params: &ManagerParams) -> Vec<Cut> {
     select_indices(&candidates, x_star, params)

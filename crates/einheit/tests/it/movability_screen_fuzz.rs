@@ -1,8 +1,8 @@
-//! **— the movability screen's randomized differential fuzz (`lever-gate` arm 3).**
+//! **The movability screen's randomized differential fuzz.**
 //!
-//! The screen *reasons about the model* — it decides candidacy from `lo == hi` — and `lever-gate`
-//! requires a randomized differential sweep for exactly that class of rule. Fixture arms prove the
-//! cases you thought of; this proves the ones you did not.
+//! The screen *reasons about the model* — it decides candidacy from `lo == hi` — and a rule of that
+//! class needs a randomized differential sweep, not only fixtures. Fixture arms prove the cases you
+//! thought of; this proves the ones you did not.
 //!
 //! **What is compared.** For every generated LP, the carry and the screened arm must agree on
 //! **status**, and on **objective** when both are `Optimal`. A disagreement is a wrong answer, not a

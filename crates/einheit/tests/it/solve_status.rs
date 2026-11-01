@@ -136,7 +136,7 @@ fn bounded_feasible_is_optimal_not_a_false_proof() {
     );
 }
 
-/// guard rail: a solve whose wall-clock `time_limit` is already exhausted must exit with
+/// Time-limit guard rail: a solve whose wall-clock `time_limit` is already exhausted must exit with
 /// `IterationLimit` (the "resource cap hit, no answer" status) at the first loop top — never a
 /// false Optimal/Infeasible, never a grind. An f64::MIN_POSITIVE deadline has provably passed by
 /// the time the loop first checks it, so this is deterministic without sleeping.

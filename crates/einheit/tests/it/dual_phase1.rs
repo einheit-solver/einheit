@@ -1,11 +1,11 @@
-//! Math's own correctness probe for **dual phase 1** — cost-shifting to dual feasibility
-//! and the lazy Farkas ray.
+//! The implementation's own correctness probe for **dual phase 1** — cost-shifting to dual
+//! feasibility and the lazy Farkas ray.
 //!
-//! Distinct from the tester's staged `dual_driver_gate.rs` (the observable gate): this binary
-//! is the cold-root self-test. It drives **real LPs that are NOT dual-feasible at the slack basis**
+//! Distinct from the staged `dual_driver_gate.rs` (the observable gate): this binary is
+//! the cold-root self-test. It drives **real LPs that are NOT dual-feasible at the slack basis**
 //! through `Options { driver: Driver::Dual, .. }` — so dual phase 1 must run cost-shifting first —
-//! and cross-checks value + feasibility against the primal oracle, plus checks the Farkas certificate
-//! on infeasible cold roots. See `Dual phase 1 + Farkas ray (lp einheit) — design input — Status: landed. Dual phase 1 and the Farkas ray are implemented; phase 1 makes the cold all-logical basis dual-feasible by cost shifting.`.
+//! and cross-checks value + feasibility against the primal oracle, plus checks the Farkas
+//! certificate on infeasible cold roots.
 
 use crate::common;
 
@@ -173,9 +173,9 @@ fn dual_phase1_optimal_solve_has_no_farkas_ray() {
 
 /// **The cold hard-tier — the measurement unlock.** The Dual driver, starting from the cold
 /// all-logical basis (dual phase 1 runs), must reach the published optima the primal already passes
-/// on the hard Netlib tier — the same known-optimum assertion, via the dual. Slow; `#[ignore]`d like
-/// the other hard-Netlib tests (`--run-ignored all`). This is what makes researcher's real
-/// dual-vs-primal SGM measurement on greenbea possible (the factor-2 verification).
+/// on the hard Netlib tier — the same known-optimum assertion, via the dual. Slow; `#[ignore]`d
+/// like the other hard-Netlib tests (`--run-ignored all`). This is what makes a real dual-vs-primal
+/// wall measurement on greenbea possible.
 #[test]
 #[ignore = "slow large Netlib LPs; run with --run-ignored all to gate the cold dual hard tier"]
 fn dual_phase1_solves_the_cold_hard_tier_to_known_optima() {
@@ -230,7 +230,7 @@ fn dual_bf(lp: &einheit::model::Lp) -> einheit::lp::Solution {
     )
 }
 
-/// **Bound-flip phase 1, cold real LPs.** The structural fix must reach the SAME optima the
+/// **Bound-flip phase 1, cold real LPs.** Bound-flip phase 1 must reach the SAME optima the
 /// cost-shift dual and the primal oracle do — value is existential here (a wrong-optimum bug passes
 /// every status gate, so we assert the objective). Covers afiro/adlittle (cold Netlib). Passes with
 /// the bound-flip dual-infeasibility correction in place: the bound swap alone leaves `x_B = 0` inside every

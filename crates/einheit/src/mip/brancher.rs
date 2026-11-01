@@ -1,7 +1,7 @@
 //! Branching-variable selection — a pluggable seam (ADR 0002 (Pluggable strategies), static
 //! dispatch on the node hot path).
 //!
-//! Three rules on one seam (Branching rules — which fractional variable to branch on in branch-and-bound; this single choice can change the search tree size by orders of magnitude.):
+//! Three rules on one seam:
 //! [`MostFractional`], the stateless baseline; [`Pseudocost`], which learns each column's bound
 //! gain from the branchings already made; and [`Reliability`], which strong-branches the
 //! candidates whose pseudocosts are still unreliable (Achterberg, Koch & Martin, "Branching rules
@@ -333,7 +333,7 @@ impl Brancher for MostFractional {
     }
 }
 
-/// Pseudocost branching (Branching rules — which fractional variable to branch on in branch-and-bound; this single choice can change the search tree size by orders of magnitude.) — Achterberg's workhorse rule, v1 shape:
+/// Pseudocost branching — Achterberg's workhorse rule, v1 shape:
 /// pure history, **average-pseudocost init** for unobserved columns, no strong-branching warmup
 /// (reliability branching is the measured follow-up). Per column and side we keep the running
 /// mean of the **per-unit** LP-bound degradation realized by past branches; a candidate's score

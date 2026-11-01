@@ -1,10 +1,9 @@
 //! The **dual ratio test** carved out of the dual driver: the smallest-ratio test
-//! with the large-alpha pivot-quality band and the/bound-flipping (BFRT) long
+//! with the large-alpha pivot-quality band and the bound-flipping (BFRT) long
 //! step, plus the boxed-flip helpers the BFRT drives. Additional `impl Solver` methods, moved
 //! verbatim; the dual driver in [`super::dual`] calls the ratio tests through `pub(super)`.
-//! See Ratio test — choosing the leaving variable each simplex iteration: how far the entering variable can move before some basic variable hits a bound., Dual bound-flipping ratio test (BFRT) — how lp einheit realizes the bound-flipping long-step dual ratio test..
 //!
-//! the per-CHUZC hot loops here index `alpha`/`d`/`status`/`x`/`lo`/`hi` through the
+//! The per-CHUZC hot loops here index `alpha`/`d`/`status`/`x`/`lo`/`hi` through the
 //! debug-checked [`IndexUnchecked`] accessors — every index is in range by construction (a nonbasic
 //! variable id `< ntot`, a basis row `< m`, a pivot-row support entry, a breakpoint slot `< len`),
 //! so the release build drops the per-element bounds check while debug/CI keeps the `debug_assert`.
@@ -42,7 +41,7 @@ pub(super) const CROSSING_CAP_TIE_WIDTH: usize = 16;
 pub(crate) const SMALL_PIVOT_SCAN_BAR: f64 = 1e-2;
 
 impl<'a> Solver<'a> {
-    /// **— the dual ratio test's pivot tolerance** (HiGHS its candidate-admission step's
+    /// **The dual ratio test's pivot tolerance** (HiGHS's candidate-admission step's
     /// `Ta`): a candidate's `|α_pj|` must exceed it to bound the step. Escalates with the number
     /// of updates since the last refactorize — `1e-9` under 10, `3e-8` under 20, `1e-6` beyond —
     /// because a long eta chain makes the projected row less trustworthy and a near-zero pivot
@@ -413,7 +412,7 @@ impl<'a> Solver<'a> {
     /// returned entering variable is **identical** to the standard test (BFRT degrades to it exactly),
     /// so this is inert on `degen3`/`25fv47`.
     ///
-    /// **The algorithm (Maros/Koberstein; HiGHS its final ratio-test pass).** The standard test stops
+    /// **The algorithm (Maros/Koberstein; HiGHS's final ratio-test pass).** The standard test stops
     /// at the **smallest** breakpoint `t_j = |d̄_j / (s·α_pj)|` — the first nonbasic whose reduced cost
     /// would hit zero. BFRT walks the breakpoints **smallest-first** and, at each **boxed** nonbasic,
     /// **flips it** to its opposite bound instead of stopping: the flip is a primal-value jump of
@@ -470,8 +469,8 @@ impl<'a> Solver<'a> {
         // the standard test's incumbent, maintained inline over the identical candidate
         // walk (same guards, same ascending-`j` order, same ratio/pivot expressions), so the
         // empty-flip deferral below returns it in O(1) instead of re-scanning the row — the
-        // fallback re-test measured 9.6% of csched007's wall on 85% of its pivots
-        // (`csched-periter-1176`). The take-rule is `dual_consider_entering`'s with `bland`
+        // fallback re-test measured 9.6% of csched007's wall on 85% of its pivots.
+        // The take-rule is `dual_consider_entering`'s with `bland`
         // hard-false: BFRT already early-returned to the standard test under Bland above, so
         // this closure never runs there.
         let mut std_best: Option<(usize, f64, f64, f64)> = None; // (j, ratio, |α_pj|, margin)
@@ -545,7 +544,7 @@ impl<'a> Solver<'a> {
                 t_min = ratio;
             }
             // census (feature `stats`): this candidate was ADMITTED to the list. If it is
-            // fixed, HiGHS's its fixed-variable exclusion would have kept it out entirely.
+            // fixed, HiGHS's fixed-variable exclusion would have kept it out entirely.
             #[cfg(feature = "stats")]
             if self.core.lo.iget(j) == self.core.hi.iget(j) {
                 self.dual
@@ -726,13 +725,13 @@ impl<'a> Solver<'a> {
             )
         };
 
-        // 2. Walk breakpoints smallest-ratio first.: the probe measured a 96.6–98.5%
+        // 2. Walk breakpoints smallest-ratio first. The probe measured a 96.6–98.5%
         //    sorted-but-unconsumed tail on the tail-dominated heavies (~3–8 of ~90–260 consumed
         //    per pivot), so the full sort is replaced by a **lazy partial order**: heapify O(k),
         //    pop exactly what the walk and its band lookahead need. The heap's total key —
         //    ratio by `total_cmp`, ties by index — reproduces the retired stable sort's order
         //    bit-for-bit (collection ascends `j`), so the walk below sees the identical prefix
-        //    and every pick is byte-identical (the/refactor-gate class). An exhausted
+        //    and every pick is byte-identical (the refactor-gate class). An exhausted
         //    walk (csched007's long flip runs) pops everything — the sort's cost, no worse.
         // router: both arms produce the bit-identical ascending order (the debug
         // differential below proves the heap arm against the sort arm every call), so the choice
@@ -746,7 +745,7 @@ impl<'a> Solver<'a> {
         // unsorted breakpoints in one O(k) pass: band membership (`ratio ≤ t_min + band`, the
         // walk's exact expressions) and boxed-ness are per-element predicates, so the whole
         // heapify/sort + group walk is skippable byte-identically (measured 64% of csched007
-        // walks, 21–39% on the heavies — `csched-periter-1176`). Only the non-boxed cause is
+        // walks, 21–39% on the heavies). Only the non-boxed cause is
         // decidable order-free: an absorption stop compares a sum the walk accumulates in sorted
         // order, so those calls keep the walk. `consumed` gets the identical band count the walk
         // would report, so the router EWMA sees the same fraction. Debug builds run the full walk
@@ -848,7 +847,7 @@ impl<'a> Solver<'a> {
         let mut groups: Vec<((usize, usize), usize)> = Vec::new();
         // The stopping group's range in `ordered`; `None` until the walk stops (or exhausts).
         let mut stop_group: Option<(usize, usize)> = None;
-        // An exhausted walk consumed everything (both arms); a-skipped call consumed
+        // An exhausted walk consumed everything (both arms); a skipped call consumed
         // exactly the first band group — the same count the walk would have reported.
         let mut consumed = if g1_skip { g1_end } else { bp_total };
         let mut idx = 0;
@@ -1184,7 +1183,7 @@ impl<'a> Solver<'a> {
         ))
     }
 
-    /// **.** The opposite-bound side variable `k` would flip to in a BFRT long step, or `None` if it
+    /// The opposite-bound side variable `k` would flip to in a BFRT long step, or `None` if it
     /// is **not boxed** (no finite opposite bound to flip to: free, one-sided, or fixed). A boxed
     /// nonbasic at its lower bound flips to upper and vice versa; the flip changes its primal value by
     /// `±(hi − lo)` while it stays nonbasic.
@@ -1202,7 +1201,7 @@ impl<'a> Solver<'a> {
         }
     }
 
-    /// **.** The box width `hi − lo` of variable `k` (`0` if not finitely boxed). The primal motion
+    /// The box width `hi − lo` of variable `k` (`0` if not finitely boxed). The primal motion
     /// a single bound flip of `k` injects into the leaving row is `α_pk · width`.
     fn box_width(&self, k: usize) -> f64 {
         if self.core.lo.iget(k).is_finite() && self.core.hi.iget(k).is_finite() {
@@ -1212,7 +1211,7 @@ impl<'a> Solver<'a> {
         }
     }
 
-    /// **.** Apply a BFRT flip set: move each boxed nonbasic `(j, new_at)` to its opposite bound and
+    /// Apply a BFRT flip set: move each boxed nonbasic `(j, new_at)` to its opposite bound and
     /// fold the resulting primal-value changes into `x_B` through **one** aggregated FTRAN. A flip is a
     /// primal-value change on a variable that stays **nonbasic**, so the basis matrix `B` is unchanged
     /// (no factor update, no eta) — the only work is `col_BFRT = B⁻¹·Σⱼ(Δxⱼ·aⱼ)` and `x_B −= col_BFRT`.

@@ -1,9 +1,8 @@
 //! **The append FT-update scheme** (dual-store phase 3) — the raced challenger
 //! beside the carry's bump retriangularization. It implements the Forrest–Tomlin update (Forrest &
-//! Tomlin 1972) in an append-only form, the same approach HiGHS takes; the design
-//! decision — sequence-end semantics, append-only pivot sequence + tombstone lookup, rather than a
-//! hand-derived bounded-window hybrid — is recorded in the experiment's
-//! `2026-07-20-kernel-design-decision (Increment-2 design decision (recorded before the kernel is written): adopt the append scheme's sequence-end semantics wholesale (pivot to the end of the pivot sequence, append-only with tombstone lookup) rather than inventing a bounded-window no-fill hybrid on paper. The oracle property suite parameterized over both schemes is the algebra's proof; the hybrid is a follow-up experiment only if the wholesale adoption's rotation/indirection costs show in the micro-gate.)` page.
+//! Tomlin 1972) in an append-only form, the same approach HiGHS takes. It adopts sequence-end
+//! semantics — an append-only pivot sequence + tombstone lookup — rather than a hand-derived
+//! bounded-window hybrid.
 //!
 //! ## The scheme
 //!
@@ -55,8 +54,7 @@
 //!
 //! NOT bit-identical to the carry even at a fresh factor (the U legs run sequence-order
 //! column/row scatters — a different FP association), so the scheme is same-optimum-gated
-//! (`ft_scheme_append_gate`), never fingerprint-gated. See Basis factorization — the inner-loop bottleneck of the einheit-lp: every simplex iteration solves against the factorized basis.,
-//! Forrest-Tomlin update design — how lp einheit realizes the FT basis update., the charter.
+//! (`ft_scheme_append_gate`), never fingerprint-gated.
 
 use super::*;
 use crate::lp::unchecked::IndexUnchecked;
@@ -191,7 +189,7 @@ impl SparseLu {
 
         // --- COMMIT (all mutation from here; the bails above left the factorization untouched) ---
 
-        // **— the invariant that makes this scheme safe under the ANCHORED column store.**
+        // **The invariant that makes this scheme safe under the ANCHORED column store.**
         // Two mutations below read `u_col_adj` in the carry's frame: the pivotal-row delete calls
         // `FlatAdj::remove`, a binary search that assumes the sorted invariant the anchored store
         // drops, and the pivotal-column delete feeds an adjacency label straight to `u_rows` as a
@@ -330,7 +328,7 @@ impl SparseLu {
     // tombstone skips and `ap_seq_pivots` as the diagonal. No `u_perm` gathers anywhere: the
     // scheme never permutes the U side, so everything lives in one (base-step) frame.
     //
-    // **/unchecked accesses**: every index below is a base row id (`< m`, by
+    // **Unchecked accesses**: every index below is a base row id (`< m`, by
     // factorization construction — the same writer-side invariant `solve.rs` documents), a
     // sequence position (`< ap_seq_rows.len()`, the loop bound), or `piv_row`/`piv_col[k]` with
     // `k < m`; the entry `debug_assert!`s pin the buffer lengths once per solve.

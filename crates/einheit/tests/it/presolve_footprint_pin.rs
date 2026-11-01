@@ -3,8 +3,8 @@
 //! The other presolve gates assert the *answer* survives a reduction. None of them asserts that a
 //! given model reduces to the *same shape* — so a change to the substitution pass could quietly
 //! take a different set of reductions while every round-trip test stayed green, and the only tell
-//! would be a benchmark moving weeks later. This whole lane is "same reductions, cheaper pass",
-//! and this is the test that makes that claim checkable rather than argued.
+//! would be a benchmark moving weeks later. The presolve-speed work is "same reductions, cheaper
+//! pass", and this is the test that makes that claim checkable rather than argued.
 //!
 //! For each fixture it records the shipped presolver's footprint — surviving rows/cols/nnz, the
 //! per-rule reduction counts, and the fixpoint pass count — and compares it against a pinned
@@ -16,9 +16,10 @@
 //! move) must leave every row untouched. The panic prints the whole actual table so the new
 //! expectations can be read off in one run.
 //!
-//! Re-pinned 2026-08-16 for ADR 0047 (the doubleton exemption (HiGHS rule 9) is the shipped presolve default) (the doubleton exemption ships): 25fv47 729 → 720 rows
-//! (subst 44 → 53), greenbea 1411 → 1408 (558 → 561), degen3 1487 → 1412 (16 → 91) — the
-//! net-fill-positive doubletons the strict revert arm used to refuse.
+//! Re-pinned 2026-08-16 for ADR 0047 (the doubleton exemption (HiGHS rule 9) is the shipped
+//! presolve default): 25fv47 729 → 720 rows (subst 44 → 53), greenbea 1411 → 1408 (558 → 561),
+//! degen3 1487 → 1412 (16 → 91) — the net-fill-positive doubletons the strict revert arm used to
+//! refuse.
 //!
 //! Re-pinned 2026-08-29 for the per-side implied-free admission (`FillRules::implied_free_per_side`,
 //! the implied-free column singleton with a cost, plus the empty-column rule it arms): 25fv47
@@ -126,7 +127,7 @@ fn shipped_presolve_reduction_footprint_is_pinned() {
     }
     assert!(
         bad.is_empty(),
-        ": the shipped presolver's reduction footprint moved.\n\n{}\n\nA mechanical change \
+        "the shipped presolver's reduction footprint moved.\n\n{}\n\nA mechanical change \
          (a cheaper scan, a cache, a layout move) must leave every row untouched — if this fired \
          on one, it changed WHAT presolve computes and not just how fast. A deliberate \
          reduction-power change may repin; the full actual table is:\n\n{}\n",

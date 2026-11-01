@@ -80,7 +80,7 @@ default rule.
 
 | Field | CLI | Default | What it does |
 | --- | --- | --- | --- |
-| `root_lp` | `--root-lp dual\|ipm` | <B k="carry">Dual</B> | Solve the root LP by the dual simplex, or by the interior-point method crossed over to a basis. |
+| `root_lp` | `--root-lp dual\|ipm` | <B k="carry">Dual</B> | Solve the root LP by the dual simplex, or by the [interior-point method](/lp/interior-point/) crossed over to a basis, with its default settings. |
 | `root_cuts` | `--root-cuts [on\|off]` | <B k="carry">true</B> | Run the root cut loop. |
 | `cut_cmir` | `mip.cuts.separators.use` (`cmir`) | <B k="carry">true</B> | Single-row c-MIR cuts. |
 | `cut_aggregation` | `--cut-aggregation`, `mip.cuts.separators.use` (`aggregation`) | <B k="carry">true</B> | c-MIR cuts from aggregated rows. |

@@ -1,4 +1,4 @@
-//! **The/reoptimize gate** — dual warm-start from a parent basis must (1) reach the
+//! **The reoptimize gate** — dual warm-start from a parent basis must (1) reach the
 //! **same optimum** as a cold solve of the identical node bounds, (2) do it in **fewer pivots**,
 //! and (3) **provably skip phase 1** on a dual-feasible parent basis, on public observables:
 //! `phases.phase1.iters == 0` (cost-shift phase 1 is pivot-free) **and** `phases.primal2.iters == 0`

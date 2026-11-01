@@ -1,15 +1,15 @@
-//! **— the movability screen's correctness gate.**
+//! **The movability screen's correctness gate.**
 //!
 //! The screen refuses ratio-test candidacy to fixed nonbasics (`lo == hi`). A variable that cannot
 //! move imposes no dual sign condition, so the ratio it would contribute bounds the dual step
-//! against a wall that does not exist (2026-08-05-movability-screen (The movability screen)).
+//! against a wall that does not exist.
 //!
-//! **The boundary these arms exist for.** Screening can EMPTY a candidate list, and an empty list is
-//! the dual no-entering signal — read downstream as primal infeasible. That is the one place this
-//! lever could produce a *wrong answer* rather than a slow one. The soundness argument (if every
-//! nonbasic with `α_rj ≠ 0` in the leaving row is fixed, that row cannot change, so infeasibility is
-//! real) is written in the experiment page; **this file tests it rather than trusting it**, because
-//! the dual pin nearly shipped `Optimal 0.0` on an unbounded model off exactly that kind of
+//! **The boundary these arms exist for.** Screening can EMPTY a candidate list, and an empty list
+//! is the dual no-entering signal — read downstream as primal infeasible. That is the one place
+//! this lever could produce a *wrong answer* rather than a slow one. The soundness argument (if
+//! every nonbasic with `α_rj ≠ 0` in the leaving row is fixed, that row cannot change, so
+//! infeasibility is real) is not enough on its own; **this file tests it rather than trusting it**,
+//! because the dual pin nearly shipped `Optimal 0.0` on an unbounded model off exactly that kind of
 //! reasoning-instead-of-testing.
 
 use einheit::lp::simplex::{self, DualRatioConfig, Options};
@@ -37,8 +37,9 @@ fn with_screen(on: bool) -> Options {
     }
 }
 
-/// The pre-behaviour — fixed nonbasics admitted to the ratio test. Named `carry()` for the
-/// history it refers to; since ADR 0039 (fixed nonbasics are refused dual ratio-test candidacy (the movability screen)) the *shipped* carry is [`screened`].
+/// The behaviour before the screen — fixed nonbasics admitted to the ratio test. Named `carry()`
+/// for the history it refers to; since ADR 0039 (fixed nonbasics are refused dual ratio-test
+/// candidacy (the movability screen)) the *shipped* carry is [`screened`].
 fn carry() -> Options {
     with_screen(false)
 }

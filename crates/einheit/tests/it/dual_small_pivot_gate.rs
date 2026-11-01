@@ -13,7 +13,7 @@
 //! the row has no other entering candidate, and the Farkas-verified declaration fires at pivot
 //! 334 with zero repairs.
 //!
-//! Arms (the `lever-gate` two-arm shape plus the mechanism witness):
+//! Arms (same optimum with and without the lever, a non-vacuity check, and the mechanism witness):
 //!
 //! * **Mechanism fixture (PR CI)** — a hand-built infeasible LP whose second leaving row holds
 //!   exactly one eligible entering candidate, at `|α| = 1e-6` beside an ineligible genuine

@@ -661,7 +661,7 @@ impl TableBrancher {
         // SAFETY: the item's own function and its state, used by this racer alone.
         let status = unsafe { fork(self.state.ptr, &mut forked, &mut error) };
         if status != EH_OK || forked.is_null() {
-            eprintln!("einheit-mip: {}", slot.message(&self.item));
+            crate::mip::reporter::note!("einheit-mip: {}", slot.message(&self.item));
             return None;
         }
         Some(Self {
@@ -756,7 +756,7 @@ impl TableBrancher {
         if status != EH_OK {
             if !self.warned {
                 self.warned = true;
-                eprintln!(
+                crate::mip::reporter::note!(
                     "einheit-mip: {}; branching on the most fractional column",
                     slot.message(&self.item)
                 );

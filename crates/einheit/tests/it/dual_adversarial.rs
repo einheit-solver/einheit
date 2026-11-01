@@ -1,14 +1,13 @@
 //! **Dual-driver adversarial regression suite** — the hard simplex cases run
 //! *specifically through the dual driver*, with the **primal as the oracle**.
 //!
-//! The cross-driver guard in `adversarial_numerics.rs` already runs the shared
-//! adversarial roster through both drivers; the dual gates in `dual_driver_gate.rs`
-//! pin Gates 1–4. What is **missing**, and what the
-//! Dual driver validation gate — the correctness-gate specification for the dual simplex driver. spec's Gate 2 explicitly calls for, is a set of
-//! **small, hand-built fixtures that stress the dual's OWN ratio-test paths** —
-//! degeneracy (zero-length dual steps), bound flips (the BFRT territory), and
-//! the dual-unbounded mirror — where the dual's leaving-row choice and anti-cycling
-//! are the load-bearing machinery, not a path the primal happens to share.
+//! The cross-driver guard in `adversarial_numerics.rs` already runs the shared adversarial roster
+//! through both drivers; the dual gates in `dual_driver_gate.rs` pin Gates 1–4. What is
+//! **missing**, and what Gate 2 of the dual driver's correctness-gate specification explicitly
+//! calls for, is a set of **small, hand-built fixtures that stress the dual's OWN ratio-test
+//! paths** — degeneracy (zero-length dual steps), bound flips (the BFRT territory), and the
+//! dual-unbounded mirror — where the dual's leaving-row choice and anti-cycling are the
+//! load-bearing machinery, not a path the primal happens to share.
 //!
 //! These are the places a future **DSE**, **BFRT**, or **cost
 //! perturbation** change could silently regress the *dual* while the *primal*
@@ -21,12 +20,11 @@
 //! short-circuiting, it asserts an **inequality** (`0 < iters < cap`), which is
 //! robust to nondeterminism, never an iteration *equality*.
 //!
-//! **Presolve pin.** These tests gate the DRIVER on the raw model, so the `primal`/
-//! `dual` helpers below pin `presolve: PresolveMode::Off`. made `Options::default()`
-//! presolve by default (changed it to `Auto`); its bound-tightening would otherwise
-//! reduce some fixtures before the dual runs (e.g. proving an infeasible box directly)
-//! — shadowing the very path under test, exactly as it broke the existing dual gates
-//! (see The presolve engine — a reversible model-reduction stage sitting between the MPS parser and the simplex driver.).
+//! **Presolve pin.** These tests gate the DRIVER on the raw model, so the `primal`/`dual` helpers
+//! below pin `presolve: PresolveMode::Off`. `Options::default()` presolves (`PresolveMode::Auto`);
+//! its bound-tightening would otherwise reduce some fixtures before the dual runs (e.g. proving an
+//! infeasible box directly) — shadowing the very path under test, exactly as it broke the existing
+//! dual gates.
 
 use crate::common;
 
@@ -105,9 +103,9 @@ fn primal(lp: &Lp) -> Solution {
     )
 }
 
-/// Solve `lp` with the **dual** driver, presolve pinned off (gate the DRIVER on the
-/// raw model —) and the stall cap applied (a dual cycle surfaces as
-/// `IterationLimit`, never a silent wrong answer or a hang).
+/// Solve `lp` with the **dual** driver, presolve pinned off (gate the DRIVER on the raw model) and
+/// the stall cap applied (a dual cycle surfaces as `IterationLimit`, never a silent wrong answer or
+/// a hang).
 fn dual(lp: &Lp) -> Solution {
     solve(
         lp,
@@ -216,13 +214,12 @@ fn dual_solves_tie_rich_ratio_test() {
     assert_dual_matches_primal_optimal("tie_rich_ratio_test", &lp);
 }
 
-/// **Beale's cycling example through the dual.** The textbook LP that cycles forever
-/// under naive primal Dantzig pricing — here driven by the *dual*, whose leaving/
-/// entering choice is a different path with its own anti-cycling fallback. Reaching
-/// the known optimum (−0.05) proves the dual's anti-cycling engages; a cycle surfaces
-/// as the stall cap. (The primal version lives in `adversarial_numerics.rs`; this
-/// pins the dual path independently, per the spec's "dual carries its own
-/// EXPAND-equivalent".)
+/// **Beale's cycling example through the dual.** The textbook LP that cycles forever under naive
+/// primal Dantzig pricing — here driven by the *dual*, whose leaving/entering choice is a
+/// different path with its own anti-cycling fallback. Reaching the known optimum (−0.05) proves the
+/// dual's anti-cycling engages; a cycle surfaces as the stall cap. (The primal version lives in
+/// `adversarial_numerics.rs`; this pins the dual path independently, because the dual carries its
+/// own EXPAND-equivalent anti-cycling.)
 #[test]
 fn dual_solves_beale_cycling_example() {
     let lp = build(
@@ -320,7 +317,7 @@ fn dual_handles_signed_box_bound_flips() {
 /// *dual-infeasible* problem; the dual driver must still detect and report
 /// `Unbounded` (via its primal-feasibility loop), not a false `Optimal` or an
 /// iteration-cap guess. `max x0 s.t. x0 − x1 ≤ 1, x ≥ 0`: `x1` absorbs any increase
-/// in `x0`, so `x0 → +∞`. The spec's "Unbounded mirror" — covered here as a dedicated
+/// in `x0`, so `x0 → +∞`. The dual mirror of the unbounded case — covered here as a dedicated
 /// dual fixture, distinct from the free-variable unbounded case the cross-driver guard
 /// already runs.
 #[test]
@@ -383,19 +380,24 @@ fn dual_certifies_infeasible_under_a_box() {
 /// so the unique point is `x = (1, 2, 1e6)` and `min Σx` has the proven optimum
 /// `1_000_003`. This is the place a near-singular basis bites: the simplex must invert
 /// columns whose entries differ by twelve orders of magnitude, so the ratio test's
-/// largest-pivot tiebreak and the sparse LU's stability (The einheit-lp sparse-LU eta-update numerical-stability notes (the page was never written).)
+/// largest-pivot tiebreak and the sparse LU's eta-update stability
 /// are the load-bearing machinery — distinct from the *single* large row in
 /// `large_magnitude_infeasible` (where only one coefficient is extreme and no inversion
 /// mixes the scales). A DSE, BFRT, or cost-perturbation change could
 /// silently regress the dual here while every other gate stays green.
 ///
-/// Solved through BOTH drivers on the identical `Lp`; the dual must reach the same
-/// observable outcome as the primal oracle. Feasibility and objective use the
-/// **relative** band (`assert_feasible_and_consistent_rel`, `assert_close_rel`): a row
-/// activity of `~1e6` makes an absolute `1e-6` bar itself a false-failure — the relative
-/// bar mirrors the solver's own certification, the same discipline the
-/// Vandermonde uses. Objective + status + feasibility only, never the vertex or pivot
-/// count (REQ-CORRECT-01 (When Einheit reports OPTIMAL, the returned solution is feasible and its objective equals the proven optimum within tolerances.)/02/05).
+/// Solved through BOTH drivers on the identical `Lp`; the dual must reach the same observable
+/// outcome as the primal oracle. Feasibility and objective use the **relative** band
+/// (`assert_feasible_and_consistent_rel`, `assert_close_rel`): a row activity of `~1e6` makes an
+/// absolute `1e-6` bar itself a false-failure — the relative bar mirrors the solver's own
+/// certification, the same discipline the Vandermonde fixture uses. Objective + status +
+/// feasibility only, never the vertex or pivot count (REQ-CORRECT-01 (When Einheit reports OPTIMAL,
+/// the returned solution is feasible and its objective equals the proven optimum within
+/// tolerances.), REQ-CORRECT-02 (Returned solutions satisfy all constraints and bounds within an
+/// absolute/relative feasibility tolerance.) and
+/// REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode —
+/// timing, search path, and which optimal solution is returned may vary run to run, but the
+/// reported optimal objective value is always the true optimum.)).
 #[test]
 fn dual_solves_wide_dynamic_range_system() {
     let lp = build(

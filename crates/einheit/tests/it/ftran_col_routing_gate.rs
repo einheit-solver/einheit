@@ -1,11 +1,14 @@
-//! **class-routed entering-column FTRAN — correctness gate.** With
-//! [`Options::ftran_col_routing`] on, `ftran_col` solves through [`Basis::ftran_sparse_col`]: the
-//! entering column seeded sparse and routed hyper-sparse/dense on the `col_aq` class's **own**
-//! result-density estimate (the same per-class density estimate HiGHS keeps — the τ-class estimator is never
-//! shared). The reachability solve reorders the triangular arithmetic, so the lever is a
-//! same-optimum path change (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)) — never byte-identity. Default **on** (ADR 0019 (the class-routed entering-column FTRAN is the default),
-//! promoted on the post-re-race); explicit-off is the A-arm of history, pinned dark by the
-//! counter. The wall verdict lives in the `ftran-class-routing-1144` experiment, never here.
+//! **Class-routed entering-column FTRAN — correctness gate.** With [`Options::ftran_col_routing`]
+//! on, `ftran_col` solves through [`Basis::ftran_sparse_col`]: the entering column seeded sparse
+//! and routed hyper-sparse/dense on the `col_aq` class's **own** result-density estimate (the same
+//! per-class density estimate HiGHS keeps — the τ-class estimator is never shared). The
+//! reachability solve reorders the triangular arithmetic, so the lever is a same-optimum path
+//! change (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic
+//! mode — timing, search path, and which optimal solution is returned may vary run to run, but the
+//! reported optimal objective value is always the true optimum.)) — never byte-identity. Default
+//! **on** (ADR 0019 (the class-routed entering-column FTRAN is the default), promoted after a
+//! re-race); explicit-off is the A-arm of history, pinned dark by the counter. The wall verdict is
+//! measured separately, never here.
 
 use crate::common;
 
@@ -146,9 +149,9 @@ fn dense_seed(m: usize) -> SparseVec {
     s
 }
 
-/// **Per-class split (the point of).** Driving the τ-class estimator dense must NOT park
+/// **Per-class split (the point of the lever).** Driving the τ-class estimator dense must NOT park
 /// the col-class router: after a burst of dense `ftran_sparse` (τ-entry) calls, a sparse col seed
-/// still takes the reachability path. One shared estimator — the pre-shape — would
+/// still takes the reachability path. One shared estimator — the shape before this lever — would
 /// blanket-force it dense; the per-class split is what removes the measured 19–21% misroute.
 #[test]
 fn col_router_ignores_the_tau_class_estimator() {

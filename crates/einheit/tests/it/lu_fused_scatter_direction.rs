@@ -1,17 +1,21 @@
-//! **— the fused dense-LU permutation scatter-back direction guard.**
+//! **The fused dense-LU permutation scatter-back direction guard.**
 //!
-//! fused the two-pass permutation scatter at the end of the **dense** `lu_ftran` / `lu_btran` into
-//! the back-solve: instead of `work[k] = out[k]` (snapshot) then `out[piv_col[k]] = work[k]` (scatter),
-//! the back-solve writes `work[piv_col[k]] = xk` the moment `out[k]` is finalized, then one
-//! `out.copy_from_slice(work)`. The mirror in `lu_btran` uses `work[piv_row[k]] = acc`. It is
-//! **byte-identical** by construction (same arithmetic, same order — only a dropped snapshot pass), and
-//! perf proved it on the broad-9 all-9 `--stats` diff (iters / overrides / status / objective exact).
+//! The two-pass permutation scatter at the end of the **dense** `lu_ftran` / `lu_btran` is fused
+//! into the back-solve: instead of `work[k] = out[k]` (snapshot) then `out[piv_col[k]] = work[k]`
+//! (scatter), the back-solve writes `work[piv_col[k]] = xk` the moment `out[k]` is finalized, then
+//! one `out.copy_from_slice(work)`. The mirror in `lu_btran` uses `work[piv_row[k]] = acc`. It is
+//! **byte-identical** by construction (same arithmetic, same order — only a dropped snapshot pass),
+//! and perf proved it on the broad-9 all-9 `--stats` diff (iters / overrides / status / objective
+//! exact).
 //!
-//! **The risk this gate exists for** is a permutation **direction** error — the exact class. The
-//! fuse SCATTERS via the *forward* permutation (`work[piv_col[k]] = out[k]`). A flip to a GATHER
-//! (`out[k] = work[piv_col[k]]`) or using the *inverse* map (`col_step` / `row_step`) would land each
-//! value at the wrong original index — producing a **valid-but-wrong** result: a different `x` with the
-//! **same objective** (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)), which a same-optimum / all-9-objective check cannot see.
+//! **The risk this gate exists for** is a permutation **direction** error. The fuse SCATTERS via
+//! the *forward* permutation (`work[piv_col[k]] = out[k]`). A flip to a GATHER
+//! (`out[k] = work[piv_col[k]]`) or using the *inverse* map (`col_step` / `row_step`) would land
+//! each value at the wrong original index — producing a **valid-but-wrong** result: a different `x`
+//! with the **same objective** (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and
+//! ships no deterministic mode — timing, search path, and which optimal solution is returned may
+//! vary run to run, but the reported optimal objective value is always the true optimum.)), which a
+//! same-optimum / all-9-objective check cannot see.
 //!
 //! **Why this needs an FT-eta-ACTIVE basis (the load-bearing fixture property).** On a freshly
 //! refactorized basis the column/row permutation is (near-)identity — `piv_col[k] = k` — so SCATTER and
@@ -31,10 +35,11 @@
 //! RHS** and a **unit `e_p`** (the BTRAN-storm shape) so the scatter is exercised on a full vector and on
 //! a one-hot vector whose single nonzero lands at a permuted index.
 //!
-//! Mutation-validated: swapping the fuse's `work[piv_col[k]] = xk` SCATTER for a `col_step` GATHER turns
-//! this RED on the FT-eta-active cases; the shipped (correct) fuse is GREEN. (The `sparse_equivalence`
-//! eta-chain test does **not** cover this — it drives the *sparse* `lu_ftran_sparse` path, which did
-//! not touch; this drives the dense `lu_ftran` the fuse lives in.)
+//! Mutation-validated: swapping the fuse's `work[piv_col[k]] = xk` SCATTER for a `col_step` GATHER
+//! turns this RED on the FT-eta-active cases; the shipped (correct) fuse is GREEN. (The
+//! `sparse_equivalence` eta-chain test does **not** cover this — it drives the *sparse*
+//! `lu_ftran_sparse` path, which the fuse did not touch; this drives the dense `lu_ftran` the fuse
+//! lives in.)
 
 use einheit::lp::basis::{Basis, BasisColumns, DenseInverse, SparseLu};
 
@@ -180,7 +185,7 @@ fn assert_dense_matches(got: &[f64], dense: &[f64], what: &str) {
 // The guard.
 // =================================================================================================
 
-/// **fused dense scatter-back — direction guard.** Over many random FT-eta-active factorizations,
+/// **Fused dense scatter-back — direction guard.** Over many random FT-eta-active factorizations,
 /// the fused dense `lu_ftran` / `lu_btran` (`Basis::ftran` / `btran`) must agree with an independent
 /// `DenseInverse` tracking the identical basis, on a random dense RHS and on a unit `e_p`. The eta chain
 /// makes the permutation non-identity (asserted), so a scatter↔gather / forward↔inverse flip is

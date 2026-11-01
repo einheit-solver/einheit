@@ -8,8 +8,7 @@
 //! The plumbing that touches **only** driver-agnostic state — the FTRAN/BTRAN wrappers, the
 //! pivot-row BTRAN + projection, the basic-value resync, the nonbasic-bound helpers — lives on
 //! [`SimplexCore`] instead (`core.rs`, Phase 4), reached as `self.core.…`. What stays here is
-//! exactly what still reaches into a driver's own state. See Simplex driver — the iteration loop that ties the einheit-lp together: choose entering variable, ratio test, pivot, repeat.,
-//! Basis factorization — the inner-loop bottleneck of the einheit-lp: every simplex iteration solves against the factorized basis., LP numerics — how the einheit-lp stays accurate, the engine-specific application of general numerical-stability practice..
+//! exactly what still reaches into a driver's own state.
 
 use super::*;
 use crate::lp::unchecked::IndexUnchecked;
@@ -87,7 +86,7 @@ impl<'a> Solver<'a> {
 
         // Dual driver: keep the basis dual-feasible and drive out primal infeasibility. The
         // cold all-logical basis is generally **not** dual-feasible, so dual **phase 1** first
-        // makes it dual-feasible by cost-shifting (`dual-phase-1`); then the phase-2 spine
+        // makes it dual-feasible by cost-shifting; then the phase-2 spine
         // drives out primal infeasibility. After phase 2 reaches the *shifted* optimum (a
         // primal-feasible basis) the shift is removed and a short primal phase 2 re-optimizes under the
         // true costs — the clean handoff. (Warm starts skip phase 1; the parent basis is already
@@ -113,7 +112,7 @@ impl<'a> Solver<'a> {
                 let snap = self.phase_snap();
                 let status = self.dual_phase1_bound_flip();
                 self.core.phases.phase1 = self.phase_delta(snap);
-                // /robustness fallback: bound-flip phase 1 either could not establish a
+                // Robustness fallback: bound-flip phase 1 either could not establish a
                 // dual-feasible handoff (the degenerate small/boxed synthetic-stall pathology) or
                 // its post-handoff true-bounds loop degenerate-ground past the early-abandon
                 // budget (assignment / QAP roots) — both never on the broad-9, see
@@ -192,8 +191,8 @@ impl<'a> Solver<'a> {
             }
             self.core.phases.dual_loop = self.phase_delta(snap);
             // A conclusive non-optimal status (infeasible / iteration limit) stands — but the
-            // perturbation MUST be stripped first (declaring on a perturbed basis is a false status,
-            // /strip-before-declare). The shift strip is harmless on a non-Optimal exit; the
+            // perturbation MUST be stripped first (declaring on a perturbed basis is a false status:
+            // strip before declaring). The shift strip is harmless on a non-Optimal exit; the
             // perturbation strip is mandatory.
             if status != Status::Optimal {
                 self.dual_strip_perturbation();
@@ -815,7 +814,7 @@ impl<'a> Solver<'a> {
         // the refactorize layer. `last_dse_recompute_iter` is reset so the periodic floor counts from here.
         // sustain: no exact recompute at refactorize — the sustained recurrence (with the
         // sweep never skipped, see the dual loop) is trusted across rebuilds; the divergence
-        // trigger in the dual loop remains the only reset. `dse-sustain-844`.
+        // trigger in the dual loop remains the only reset.
         //
         // const-gated, because `dse_weight` being non-empty no longer implies steepest-edge —
         // Devex owns a weight vector too. Without the const the counters below would bump on every
@@ -884,7 +883,7 @@ impl<'a> Solver<'a> {
         self.dual.positive_edge_next_refresh = self.core.iters;
     }
 
-    /// **.** Recompute [`dual_basis_hash`](DualSimplex::dual_basis_hash) from scratch as the XOR of every
+    /// Recompute [`dual_basis_hash`](DualSimplex::dual_basis_hash) from scratch as the XOR of every
     /// basic column's [`column_hash`]. The incremental per-pivot `^=` keeps the hash current cheaply;
     /// this O(m) rebuild re-establishes the `hash == XOR over basis` invariant at the points where the
     /// basis is (re)established wholesale — dual-loop entry and every from-scratch refactorize — so the
@@ -906,10 +905,10 @@ impl<'a> Solver<'a> {
     /// holding that factorization, the evicted structurals parked at a bound, and the substituted
     /// logicals marked basic (the caller restores `x_B` and runs the post-refactorize bookkeeping).
     ///
-    /// The dependent set comes from [`Basis::dependent_rows`], which runs the deterministic **exact**
-    /// elimination and rank-completes *in one pass* — so this is a true rank-`k` completion, not the
-    /// one-row-at-a-time cascade the capped re-factorize produced (`2026-06-12-basis-repair-322 (basis repair: logical rank-completion cascades (cap8 re-factorize picks different dependent row each pass); exact-retry fixes factorization-order false-singulars but NOT 25fv47-cap8 (singular under exact too — path-dependent at simplex level). Shipped exact-retry safety net; full fix deferred.)`
-    /// "Mechanism A"). Each logical `−eᵣ` is a unit column with its only nonzero in the very row the
+    /// The dependent set comes from [`Basis::dependent_rows`], which runs the deterministic
+    /// **exact** elimination and rank-completes *in one pass* — so this is a true rank-`k`
+    /// completion, not the one-row-at-a-time cascade the capped re-factorize produced ("Mechanism
+    /// A"). Each logical `−eᵣ` is a unit column with its only nonzero in the very row the
     /// elimination could not pivot, so substituting it is guaranteed to supply the missing pivot —
     /// provided that logical is not *already* basic (then its slack cannot be re-added and the
     /// deficiency is not this-logical-repairable: we decline and let the caller stop safely). The
@@ -929,7 +928,7 @@ impl<'a> Solver<'a> {
             // exactly like an unrepairable singular — decline, and the caller stops with
             // `IterationLimit` (the same status the normal resource-limit check produces; the Status
             // taxonomy deliberately collapses the time cap and the iteration cap into one — a distinct
-            // `TimeLimit` is tracked as a follow-up in, not this PR).
+            // `TimeLimit` is left as a follow-up).
             return false;
         };
         if pivots.is_empty() {
@@ -1246,7 +1245,7 @@ impl<'a> Solver<'a> {
                     // corrupt the ratio test into a false `Infeasible`/`Unbounded` on an
                     // ill-conditioned, budget-capped solve. Resync every pivot in that
                     // window; count it so a gate can assert the guard demonstrably fired (same
-                    // pattern as `residual_refactorizes` for).
+                    // pattern as `residual_refactorizes`).
                     #[cfg(feature = "iter-profile")]
                     let ptail_lc_t = std::time::Instant::now();
                     if self.core.opts.xb_resync_adaptive && self.core.xb_lc_skips_left > 0 {
@@ -1369,7 +1368,7 @@ impl<'a> Solver<'a> {
         if (a_col - a_row).abs() <= tol * a_col.min(a_row) {
             return col;
         }
-        // HiGHS its reinvert-on-numerical-trouble rule: trouble this soon after a rebuild is not eta
+        // HiGHS's reinvert-on-numerical-trouble rule: trouble this soon after a rebuild is not eta
         // drift — the factor itself is unstable — so the next from-scratch factorization admits
         // only more conservative pivots (τ ×5, capped at 0.5). One-way within the solve; the
         // rebuild below is what puts the new τ to work.
@@ -1640,7 +1639,7 @@ impl<'a> Solver<'a> {
             self.dual.dse_recompute_nanos
         );
         // Per-recompute distribution: does the recompute cost hide a FAT TAIL (a few late/expensive
-        // recomputes dominate) — the-sustain "which recomputes does it drop" question.
+        // recomputes dominate) — the sustain "which recomputes does it drop" question.
         #[cfg(feature = "ftran-profile")]
         {
             let mut s = self.dual.dse_recompute_samples.clone();
@@ -1957,7 +1956,7 @@ impl<'a> Solver<'a> {
                 );
             }
         }
-        // — the final feasibility audit. A loop's `Optimal` is a claim about its OWN view of
+        // The final feasibility audit. A loop's `Optimal` is a claim about its OWN view of
         // the point (the basic values it maintained, against the boxes it holds); the point it
         // hands back is a fact. Resync once and check every column and every row of the model at
         // the engine tolerance; a violation means a numerical failure the loops did not see
@@ -1981,7 +1980,7 @@ impl<'a> Solver<'a> {
         let stop_reason = self.derive_stop_reason(status);
         match status {
             Status::Optimal => {
-                // — return the point the audit certified, UNCHANGED. Every `Optimal` reaching
+                // Return the point the audit certified, UNCHANGED. Every `Optimal` reaching
                 // this arm passed through the block above: resynced, twice-refined,
                 // and audited against the model. A `recompute_basic_values()` here — the historical
                 // "one clean resync before reporting" — would RESET the basic values to the raw
@@ -2192,7 +2191,7 @@ impl<'a> Solver<'a> {
             }
             Status::Infeasible | Status::Unbounded | Status::IterationLimit => {
                 // On a dual-concluded `Infeasible`, materialize the Farkas ray from the seed — one
-                // BTRAN here, nothing per-iteration (`dual-phase-1`). `None` for every other path.
+                // BTRAN here, nothing per-iteration. `None` for every other path.
                 let farkas_ray = self.farkas_ray_from_seed();
                 Solution {
                     status,
@@ -2398,8 +2397,8 @@ impl<'a> Solver<'a> {
     /// Reconstruct the Farkas ray `y = sign·B⁻ᵀ e_row` from the [`farkas_seed`](DualSimplex::farkas_seed)
     /// recorded when the dual loop declared the primal infeasible — a single unit BTRAN (the same
     /// `ρ` shape the loop forms every iteration), signed. `None` when no seed was set (the primal
-    /// driver, or a non-dual conclusion). The ray proves `yᵀA ≤ 0 < yᵀb` (LP duality — every linear program (the primal) has a partner LP (the dual); strong duality and complementary slackness are the two facts that make it useful.); the caller
-    /// validates it with [`farkas_ray_is_valid`].
+    /// driver, or a non-dual conclusion). The ray proves `yᵀA ≤ 0 < yᵀb` (Farkas' lemma); the
+    /// caller validates it with [`farkas_ray_is_valid`].
     fn farkas_ray_from_seed(&self) -> Option<Vec<f64>> {
         let (row, sign) = self.dual.farkas_seed?;
         let mut e = vec![0.0; self.core.m];

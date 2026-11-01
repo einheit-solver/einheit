@@ -1,21 +1,21 @@
-//! **per-instance aggregator gate — correctness gate.** The gate
+//! **The per-instance aggregator gate — correctness gate.** The gate
 //! ([`DefaultPresolve::aggregator_row_gate`]) keeps the aggressive aggregator reduction only where
-//! its **total** row-reduction fraction (`(rows_before − aggressive_rows) / rows_before`, read off the
-//! aggressive pass alone —) clears a threshold, and otherwise **reverts to the carry-strict
-//! result** so a low-reduction instance takes zero risk. It
-//! changes *which reduced model the solver sees* per instance — a semantics choice, not a
-//! bit-identical edit — so it earns the two-arm lever gate:
+//! its **total** row-reduction fraction (`(rows_before − aggressive_rows) / rows_before`, read off
+//! the aggressive pass alone) clears a threshold, and otherwise **reverts to the carry-strict
+//! result** so a low-reduction instance takes zero risk. It changes *which reduced model the solver
+//! sees* per instance — a semantics choice, not a bit-identical edit — so it earns the two-arm
+//! lever gate:
 //!
 //! * **Same-optimum** — every path (carry, aggressive, gate-keep, gate-revert) reaches the identical
 //!   optimum end-to-end (`presolve → solve(reduced, presolve OFF) → objective`). The gate never buys
-//!   a wrong answer (the soul's *honest and exact*).
+//!   a wrong answer.
 //! * **Non-vacuity** — on a fixture where the aggregator genuinely fires (a free column in a
 //!   3-nonzero equality the doubleton-only carry leaves in place, per `presolve.rs`'s
 //!   `aggregator_free_column_substituted`), the gate is shown to actually DISCRIMINATE: a threshold
 //!   below the achieved reduction KEEPS the aggressive model (fewer rows), one above it REVERTS to a
 //!   reduced model byte-identical to the carry's. A vacuous fixture (aggregator inert) fails loudly.
 //!
-//! The threshold itself (total-reduction, pre-registered T≈0.20,/) is calibrated by the
+//! The threshold itself (total-reduction, pre-registered T≈0.20) is calibrated by the
 //! decisive Sprint ABBA, not here; this gate pins the *mechanics* — keep/revert/same-optimum — on a
 //! deterministic CI-fast fixture.
 
@@ -137,7 +137,7 @@ fn gate_keeps_above_threshold_reverts_below_and_stays_same_optimum() {
     );
 
     let rows_before = lp.num_rows();
-    // The gate's TOTAL row-reduction discriminator (read off the aggressive pass alone —), NOT
+    // The gate's TOTAL row-reduction discriminator (read off the aggressive pass alone), NOT
     // the incremental `(carry_rows − agg_rows)`: the sharper incremental signal needs a second strict
     // presolve whose cost erases the win it protects, and total ranks identically on Sprint.
     let achieved = (rows_before - agg_rows) as f64 / rows_before as f64;

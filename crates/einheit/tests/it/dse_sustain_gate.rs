@@ -1,6 +1,6 @@
 //! **The sustain (trusted-recurrence DSE schedule) correctness gate.**
 //!
-//! `Options::dual_dse_sustain` (default **off**) reshapes the/weight-maintenance schedule
+//! `Options::dual_dse_sustain` (default **off**) reshapes the DSE weight-maintenance schedule
 //! around the Forrest–Goldfarb recurrence to HiGHS's: the layer-3 refactorize-tied exact recompute
 //! and the periodic floor are disabled (the divergence>9 trigger stays as the only reset), and the
 //! rank-1 sweep is never skipped on a refactorized pivot (a drift rebuild re-forms `τ` against the

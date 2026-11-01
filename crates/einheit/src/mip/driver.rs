@@ -1,11 +1,11 @@
-//! The single-racer branch-and-bound loop (Branch-and-bound search — how Einheit walks the branch-and-bound tree on the racing fabric., 2026-07-10-bnb-core-build (Branch-and-bound search (successor of a retired planning page; see this manifest's dead-reference list).)).
+//! The single-racer branch-and-bound loop.
 //!
 //! One racer, no fabric: pop a node (plunge target first, best-bound on backtrack) → prune
 //! against the cached incumbent (the [`PruneRule`] cutoff, never-over-prune) → rebuild the bound
 //! trail → [`reoptimize`] the node LP by dual warm-start → dispatch on the outcome
 //! {Infeasible: prune · integral: verify-then-incumbent · fractional: branch, plunge one child}.
 //! A racer solves every node it picks up **to completion** — no mid-solve polling, no bail
-//! (racer-speed-first; Method placement — what runs on which racing-fabric level (the racing fabric places data at L0/L1/L2; this is the matching placement rule for computation).).
+//! (racer speed comes first).
 //!
 //! **Key space.** All bound/incumbent comparisons run in *minimization key space*:
 //! `key(v) = v` for a `Minimize` model, `key(v) = -v` for `Maximize` — one comparator, no
@@ -129,7 +129,7 @@ fn refused(
     rule: &plugin::BranchingRule,
     error: &impl std::fmt::Display,
 ) -> Solution {
-    eprintln!(
+    crate::mip::reporter::note!(
         "einheit-mip: the branching rule `{}` could not be created: {error}",
         rule.name()
     );
@@ -1116,7 +1116,9 @@ fn race_shared<Br: Brancher, R: Reporter>(
             .map(|_| brancher.fork())
             .collect::<Option<Vec<_>>>()
             .unwrap_or_else(|| {
-                eprintln!("einheit-mip: the brancher cannot fork; running one racer");
+                crate::mip::reporter::note!(
+                    "einheit-mip: the brancher cannot fork; running one racer"
+                );
                 racers = 1;
                 Vec::new()
             })
@@ -1340,7 +1342,7 @@ impl Separation for SearchSeparation {
             if let Err(why) = sep.separate(&mut call, x, out, Some(&mut *round))
                 && !self.failed.iter().any(|f| f == sep.name())
             {
-                eprintln!("einheit-mip: {why}");
+                crate::mip::reporter::note!("einheit-mip: {why}");
                 self.failed.push(sep.name().to_owned());
             }
             let who = sep.credit();
@@ -1828,7 +1830,7 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         }
     }
     if o.stats.failed_verifications > 0 {
-        eprintln!(
+        crate::mip::reporter::note!(
             "einheit-mip: {} incumbent candidate(s) failed re-verification",
             o.stats.failed_verifications
         );
@@ -2029,7 +2031,7 @@ struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
     tree: Tree,
     /// The picked-up node's warm start, unpacked into one buffer the racer reuses.
     warm: Vec<BasisStatus>,
-    /// The plunge target: dive here next, skipping the frontier (Branch-and-bound search — how Einheit walks the branch-and-bound tree on the racing fabric.).
+    /// The plunge target: dive here next, skipping the frontier.
     plunge: Option<NodeId>,
     /// Prune threshold in key space (`+inf` until the first incumbent verifies), derived from
     /// the shared incumbent key this racer last read ([`Racer::sync_cutoff`]).
@@ -2127,9 +2129,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     ) -> Self {
         // Force the two v1 contract invariants regardless of what rode in on `opts.lp`:
         // dual simplex (reoptimize's entry requirement) and presolve OFF on every node LP (the LP
-        // presolve is not MIP-sound — it substitutes away integer columns; The LP<->B&B
-        // reoptimization contract — what einheit-lp exposes so the bnb-search core can warm-start
-        // each node off its parent's basis.). A MIP-sound presolve runs once, before the search
+        // presolve is not MIP-sound — it substitutes away integer columns). A MIP-sound presolve
+        // runs once, before the search
         // ([`Options::presolve`]).
         // The node LPs report nothing: the search reports through its own callbacks.
         let lp_opts = LpOptions {
@@ -2302,7 +2303,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             return self.solve_as_pure_lp();
         }
 
-        // Root: a cold solve seeds the first basis (2026-07-10-bnb-core-build (Branch-and-bound search (successor of a retired planning page; see this manifest's dead-reference list).)).
+        // Root: a cold solve seeds the first basis.
         // Until it concludes, the root is the node in flight and its bound is unknown: a stop now
         // proves nothing.
         self.in_flight = f64::NEG_INFINITY;
@@ -2436,7 +2437,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 match self.process_solved(None, 0, &[], &root, &[]) {
                     Some(stop) => stop,
                     None => {
-                        // /: with a fractional root and NO incumbent the cutoff is
+                        // With a fractional root and NO incumbent the cutoff is
                         // +inf and nothing can prune — the root heuristics fire here, before the
                         // tree walk, each behind its own flag: the feasibility pump first (the
                         // measured converter on binkar-class instances), then one bounded
@@ -3139,7 +3140,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             points: &mut points,
         };
         if let Err(why) = h.run(&mut call, x) {
-            eprintln!("einheit-mip: {why}");
+            crate::mip::reporter::note!("einheit-mip: {why}");
         }
         let who = h.credit();
         self.offered
@@ -3588,7 +3589,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 LpStatus::Unbounded => {
                     // Tightening bounds cannot unbound a bounded root relaxation; reaching this
                     // means something is deeply wrong — stop without a claim rather than guess.
-                    eprintln!(
+                    crate::mip::reporter::note!(
                         "einheit-mip: node LP reported Unbounded under a bounded root — stopping"
                     );
                     return Stop::Unknown;
@@ -4212,7 +4213,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 points: &mut points,
             };
             if let Err(why) = sep.separate(&mut call, &sol.x, &mut rows, None) {
-                eprintln!("einheit-mip: {why}");
+                crate::mip::reporter::note!("einheit-mip: {why}");
             }
             let who = sep.credit();
             self.offered
@@ -4337,7 +4338,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             return false;
         }
         self.leave_unresolved(key);
-        eprintln!(
+        crate::mip::reporter::note!(
             "einheit-mip: a node's LP point FAILED original-model verification with every integer \
              column fixed, again after a cold re-solve (correctness alarm) — the node is \
              unresolved and the search will not claim a proof"
@@ -4403,7 +4404,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 points: &mut points,
             };
             if let Err(why) = lazy.check(&mut call, x, &mut rows) {
-                eprintln!("einheit-mip: {why}; the point is rejected");
+                crate::mip::reporter::note!("einheit-mip: {why}; the point is rejected");
                 failed = true;
             }
             let who = lazy.credit();

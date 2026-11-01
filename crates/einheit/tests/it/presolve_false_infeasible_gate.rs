@@ -4,18 +4,17 @@
 //! `1e-7`, i.e. **100× stricter than the engine downstream of it**. A box crossing by less than the
 //! simplex's own primal-feasibility tolerance is numerical slop in the data, not a proof — the
 //! simplex would accept such a point — so reporting `Infeasible` there is a *wrong answer*, and in
-//! branch and bound a wrong answer that **prunes a subtree which may contain the optimum**
-//! (Einheit is a racing MIP solver — the project's north star and values page.: "when Einheit claims optimal, it is optimal").
+//! branch and bound a wrong answer that **prunes a subtree which may contain the optimum** (when
+//! Einheit claims optimal, it is optimal).
 //!
-//! **Where it came from.** The first presolve-on Marathon standing
-//! (2026-08-10-marathon-first-standing (Where does the carry stand on the full Marathon cross-section, and if it is worse, why?)) recorded five einheit FAILs, all on node LPs of
-//! `neos-4387871-tavua` at dive depths 8-10. Each reported `Infeasible` with **zero simplex
-//! iterations**; each solves to HiGHS's objective with `lp.simplex.presolve.mode = "off"`. The instrumented cause:
-//! an equality row whose sides are exactly `13` carries a column bound of `12.999999987` — node
-//! bounds descend from a *fractional LP solution*, so the data itself carries ~1e-8 slop, orders
-//! larger than anything float accumulation would produce. Bound propagation derived a lower bound
-//! of `+1.3e-8` for a column branched to an upper bound of `0`, and a `1.3e-8` crossing was called
-//! a proof.
+//! **Where it came from.** The first presolve-on Marathon standing recorded five einheit FAILs, all
+//! on node LPs of `neos-4387871-tavua` at dive depths 8-10. Each reported `Infeasible` with **zero
+//! simplex iterations**; each solves to HiGHS's objective with `lp.simplex.presolve.mode = "off"`.
+//! The instrumented cause: an equality row whose sides are exactly `13` carries a column bound of
+//! `12.999999987` — node bounds descend from a *fractional LP solution*, so the data itself carries
+//! ~1e-8 slop, orders larger than anything float accumulation would produce. Bound propagation
+//! derived a lower bound of `+1.3e-8` for a column branched to an upper bound of `0`, and a
+//! `1.3e-8` crossing was called a proof.
 //!
 //! **Why this gate is synthetic.** Those five node LPs live in a gitignored benchmark cache, which is
 //! gitignored and built by `just bench-prep-node`. A test that skips when they are absent is a test
@@ -91,7 +90,7 @@ fn crossing_within_the_engines_feasibility_tolerance_is_not_a_proof() {
         presolve_status(&lp),
         PresolveStatus::Infeasible,
         "presolve declared Infeasible on a box crossing by 1.3e-8, which is 7.7x INSIDE the \
-         simplex's own feasibility tolerance — the engine would accept such a point "
+         simplex's own feasibility tolerance — the engine would accept such a point"
     );
 
     // ...and the production path agrees with the no-presolve oracle, which is the contract that
@@ -114,7 +113,7 @@ fn crossing_within_the_engines_feasibility_tolerance_is_not_a_proof() {
     assert_eq!(
         with_presolve.status,
         Status::Optimal,
-        "presolve-on disagreed with the presolve-off oracle on a solvable LP "
+        "presolve-on disagreed with the presolve-off oracle on a solvable LP"
     );
     assert_close(
         with_presolve.objective,

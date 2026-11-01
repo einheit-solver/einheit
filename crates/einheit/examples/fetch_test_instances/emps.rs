@@ -2,11 +2,10 @@
 //!
 //! The Netlib LP set is **not** stored as MPS: every problem is in a packed format that only
 //! `emps` understands, and a plain download parses as garbage. This is a faithful Rust port of
-//! the reference decoder `netlib.org/lp/data/emps.c` (David M. Gay, AT&T Bell Laboratories) — the
-//! same algorithm the project's own Python port (`benchmark.emps`) transliterates. A port, not a
-//! re-implementation: it keeps the source's formatting edge cases (the `ex == -10` special case,
-//! the `nelim` widths, the two-per-line COLUMNS layout, and the mystery-line checksum-block
-//! interruption in `checkline`, all preserved exactly rather than "cleaned up").
+//! the reference decoder `netlib.org/lp/data/emps.c` (David M. Gay, AT&T Bell Laboratories). A
+//! port, not a re-implementation: it keeps the source's formatting edge cases (the `ex == -10`
+//! special case, the `nelim` widths, the two-per-line COLUMNS layout, and the mystery-line
+//! checksum-block interruption in `checkline`, all preserved exactly rather than "cleaned up").
 //!
 //! **The format verifies itself, and this port checks it.** Every 71 decoded lines the stream
 //! carries a checksum line; a mismatch is reported as [`EmpsError::Checksum`] naming the exact

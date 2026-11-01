@@ -1,0 +1,237 @@
+---
+title: Crossover
+description: From the interior point to an optimal basis. The complementary push, the crash basis, the race of two dual simplex cleanups, and the settings that change them.
+sidebar:
+  order: 5
+---
+
+import B from '../../../../components/B.astro';
+import { Aside } from '@astrojs/starlight/components';
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+An interior-point method converges toward the analytic center of the optimal face, and its iterate
+carries no basis. The crossover turns the interior point into an optimal basic solution. A dual simplex
+cleanup finishes it, so the basis is optimal under the simplex's own tolerances, and a later solve
+can warm-start from it.
+
+### `crossover` <B k="carry">true</B> · `lp.ipm.crossover`
+
+<Aside type="caution" title="Turning the crossover off changes the answer">
+With `lp.ipm.crossover = false`, the solve returns the interior iterate itself, with status
+`Optimal`. Here `Optimal` means that the relative residuals and the gap met `1e-8` on the
+presolved, scaled model. No basis was proven optimal, and the solution has no basis to warm-start
+from. The objective can differ from the optimum past the tolerance: `-464.753141607164` on `afiro`,
+against `-464.753142857143` with the crossover on. A run that stalls or breaks down still falls back
+to the dual simplex.
+</Aside>
+
+## The complementary push
+
+### `crossover_complementary` <B k="carry">true</B> · `lp.ipm.crossover_complementary` <B k="path">path change</B>
+
+By default the crossover builds its first basis in four steps.
+
+1. **A complementary point** (Schork & Gondzio 2020). Each variable, structural or row logical,
+   either moves to a bound and keeps its reduced cost, or keeps its value and has its reduced cost
+   set to zero. It moves to a bound when the dual of that bound is at least its distance to the
+   bound. This moves `Ax` and `Aᵀy + z` off their right-hand sides by about the interior point's
+   tolerance. Neither residual is repaired afterwards: the pushes keep every variable inside its
+   bounds and every reduced cost on its feasible side, and the cleanup recomputes the basic solution
+   from the final basis.
+2. **A crash basis.** The variables are ranked by the interior point's scaling factor
+   `(zl/(x − l) + zu/(u − x))^(−1/2)`, largest first. Free variables rank first, and fixed ones are
+   left out. The `m` best are factored right-looking with Markowitz's choice (Markowitz 1957) among
+   the four sparsest live columns, with threshold `0.1`. A column whose remaining entries fall below
+   `1e-7` of its largest original entry is dependent and is dropped. Each row left without a pivot
+   gets its logical.
+   If this basis does not factor, the left-looking selection of the
+   [primal push](#with-the-complementary-push-off) builds one from the same ranking. If that fails
+   too, the guess arm runs alone.
+3. **The dual push** (Bixby & Saltzman 1994). Smallest scaling factor first, each basic variable
+   with a nonzero reduced cost has it moved to zero along its tableau row, with `y` and the nonbasic
+   reduced costs following, clamped to their signs. When a nonbasic reduced cost reaches zero first,
+   the two variables trade places. Otherwise the variable stays basic with a zero reduced cost.
+4. **The primal push.** Largest scaling factor first, each nonbasic variable off its bounds moves to
+   its nearer bound, or to zero when it is free, along its column. The basic variables follow,
+   clamped to their bounds. When a basic variable reaches a bound first, the two trade places.
+
+The pushes' ratio tests ignore tableau entries of at most `1e-5`, and among near ties, within a
+violation of `1e-7`, they take the largest entry. Each exchange updates the basis factorization with
+the simplex's Forrest–Tomlin update (Forrest & Tomlin 1972). When a pivot read from its column and
+from its row disagree by more than `1e-8` relative, and the factorization has taken updates since it
+was built, the factorization is rebuilt and the push is retried.
+
+The pushed basis is optimal up to the interior point's residuals, and the complementary arm of the
+race cleans it up.
+
+## The race
+
+Two cleanups race to an optimal basis. Both run the dual simplex from a warm start, with presolve
+and scaling off:
+
+- the **complementary arm** cleans up the pushed basis above;
+- the **guess arm** cleans up a basis guessed from the interior point without a factorization: the
+  `m` variables, fixed ones excluded, farthest from their nearest bound relative to their reduced
+  cost. When fewer than `m` qualify, the logicals of the rows with the smallest absolute duals
+  complete it. The warm start repairs any dependent columns.
+
+The arms take turns on one thread, under a wall-clock budget:
+
+- The first round's budget is a quarter of the interior-point iterations' wall time, and at least
+  `0.02 s`. Every round doubles it.
+- The complementary arm runs first and gets twice the guess arm's budget in every round.
+- The pushes run inside the complementary arm's turns. Their first slice lasts the arm's budget or
+  `2 s`, whichever is longer. The arm's first cleanup after the pushes gets at least a quarter of
+  the iterations' and the pushes' wall time, and at least `0.5 s`.
+- An arm stopped by its budget resumes from the basis it stopped at, in the next round.
+- An arm that ends on a singular basis it cannot repair drops out.
+- After 12 rounds, the 13th runs under the time limit alone.
+
+The first arm to end for any other reason ends the race. An `Optimal` ending is the answer. Any other
+ending, or both arms dropping out, sends the solve to the dual simplex from scratch
+([Termination and fallback](/lp/interior-point/fallback/#when-the-dual-simplex-takes-over)). A
+cleanup stopped by the time limit ends the solve with `Iteration limit`.
+
+## With the complementary push off
+
+### `crossover_push` <B k="carry">true</B> · `lp.ipm.crossover_push` <B k="path">path change</B>
+
+Read only when `crossover_complementary` is off. The guess arm then runs first, and the second arm
+cleans up a basis built by the **primal push** (Megiddo 1991; Bixby & Saltzman 1994):
+
+1. Every variable is ranked by its distance to its nearest bound over its reduced cost. A
+   left-looking sparse LU with threshold pivoting (Gilbert & Peierls 1988) selects the basis: the
+   logicals among the `m` best first, then the structural variables in rank order, then the remaining
+   logicals. A candidate is accepted when, eliminated against the columns already accepted, it keeps
+   an entry of at least `1e-7` of its largest original entry in a row not yet pivoted. It pivots in
+   the row with the fewest nonzeros among those whose entry is at least `0.1` of the largest
+   remaining one. Rows left without a pivot get their logicals. Nonbasic variables keep their
+   interior values, snapped to a bound within `1e-9` relative.
+2. Nearest to a bound first, each superbasic variable, a nonbasic variable off its bounds, moves
+   along its column to a bound. With two finite bounds it moves to the one its reduced cost favors
+   when that bound is at most 10 times farther than the other, and otherwise to the nearer one. A
+   two-pass ratio test (Harris 1973) with tolerance `1e-9` stops it at the first basic variable to
+   reach a bound, and the two trade places. A superbasic variable more than `1e3` (relative) from
+   every bound, or free, enters the basis where it stands instead, at most once.
+3. The push stops at the first round's budget and leaves the rest to the cleanup.
+
+With `crossover_push` off as well, the guess arm runs alone.
+
+### `crossover_dual_push` <B k="off">false</B> · `lp.ipm.crossover_dual_push` <B k="path">path change</B>
+
+Read only when `crossover_complementary` is off and `crossover_push` is on. After the primal push,
+every basic variable at a bound whose interior reduced cost points out of the basis by more than
+`1e-6` leaves it. The entering variable is chosen by a dual ratio test along its tableau row. The
+exchange is primal degenerate, so the primal push's feasibility is kept. On degenerate models it can
+take tens of thousands of exchanges, so it is off. The complementary push's own dual push does not
+read this setting.
+
+## When it matters
+
+- Leave the crossover on unless an approximate optimum is enough. Without it, a later solve cannot
+  warm-start, and `Optimal` is a tolerance, not a basis proof.
+- Neither cleanup is faster on every model. The race runs both in turns, so it spends at most the
+  losing arm's share of each round.
+- Turn `crossover_complementary` off to race the primal push's arm against the guess instead.
+
+## Reading the counters
+
+```text
+stats.ipm.crossover_iters=0          # simplex pivots of every cleanup call, both arms, all rounds
+stats.ipm.crossover_superbasics=1    # nonbasic variables off their bounds when the primal push began
+stats.ipm.crossover_pushes=0         # basis exchanges of the pushes, dual and primal
+stats.ipm.crossover_dual_pushes=0    # of those, the dual push's
+stats.ipm.crossover_secs=0.000071    # wall time of the crossover: pushes and cleanups
+```
+
+- `Simplex iterations` on the report counts only the cleanup call that ended the race, or the
+  fallback after a failed crossover, so it can be smaller than `crossover_iters`.
+- The push counters are recorded when the complementary pushes finish or, with the complementary
+  push off, when the primal push's first slice ends. When the guess arm wins first, they stay at 0.
+- `crossover_secs` does not include the fallback after a failed crossover.
+
+## Examples
+
+<Tabs>
+  <TabItem label="CLI">
+    ```console
+    $ einheit lp afiro.mps --set lp.ipm.enabled=true --stats | grep crossover
+    stats.ipm.crossover_iters=0
+    stats.ipm.crossover_superbasics=1
+    stats.ipm.crossover_pushes=0
+    stats.ipm.crossover_dual_pushes=0
+    stats.ipm.crossover_secs=0.000071
+
+    # The guess against the primal push.
+    $ einheit lp afiro.mps --set lp.ipm.enabled=true --set lp.ipm.crossover_complementary=false --stats | grep crossover
+    stats.ipm.crossover_iters=0
+    stats.ipm.crossover_superbasics=0
+    stats.ipm.crossover_pushes=0
+    stats.ipm.crossover_dual_pushes=0
+    stats.ipm.crossover_secs=0.000066
+
+    # The interior point itself, without a basis.
+    $ einheit lp afiro.mps --set lp.ipm.enabled=true --set lp.ipm.crossover=false
+    Running einheit-lp 0.6.0-rc.16
+    Model status: Optimal
+    Objective value: -464.753141607164
+    Simplex iterations: 0
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use einheit::lp::ipm::{IpmOptions, solve};
+    use einheit::lp::simplex::Options;
+    use einheit::lp::solution::Status;
+    use einheit::mps::parse_mps;
+
+    let lp = parse_mps(&std::fs::read_to_string("model.mps").unwrap()).unwrap();
+    // The guess against the primal push, with the dual push after it.
+    let ipm = IpmOptions {
+        crossover_complementary: false,
+        crossover_dual_push: true,
+        ..IpmOptions::default()
+    };
+    let sol = solve(&lp, &Options::default(), &ipm);
+    assert_eq!(sol.status, Status::Optimal);
+    let r = sol.ipm.as_ref().unwrap();
+    println!("{} exchanges, {} cleanup pivots", r.crossover_pushes, r.crossover_iters);
+    ```
+  </TabItem>
+  <TabItem label="Python">
+    Not exposed through the Python bindings yet. Use the CLI tab or the Rust tab.
+  </TabItem>
+</Tabs>
+
+## Reference
+
+```rust
+pub struct IpmOptions {
+    pub crossover: bool,               // true:  lp.ipm.crossover
+    pub crossover_complementary: bool, // true:  lp.ipm.crossover_complementary
+    pub crossover_push: bool,          // true:  lp.ipm.crossover_push, with complementary off
+    pub crossover_dual_push: bool,     // false: lp.ipm.crossover_dual_push, with complementary off
+    // …
+}
+```
+
+## References
+
+- N. Megiddo, *On finding primal- and dual-optimal bases*, ORSA Journal on Computing 3 (1991),
+  doi:10.1287/ijoc.3.1.63 — the strongly polynomial step from an optimal pair to an optimal basis.
+- R. E. Bixby, M. J. Saltzman, *Recovering an optimal LP basis from an interior point solution*,
+  Operations Research Letters 15 (1994), doi:10.1016/0167-6377(94)90074-4 — the primal and dual
+  pushes and the simplex cleanup.
+- L. Schork, J. Gondzio, *Implementation of an interior point method with basis preconditioning*,
+  Mathematical Programming Computation 12 (2020), doi:10.1007/s12532-020-00181-8 — the complementary
+  point the default crossover starts from.
+- H. M. Markowitz, *The elimination form of the inverse and its application to linear programming*,
+  Management Science 3 (1957), doi:10.1287/mnsc.3.3.255 — the pivot choice of the crash basis.
+- J. R. Gilbert, T. Peierls, *Sparse partial pivoting in time proportional to arithmetic
+  operations*, SIAM Journal on Scientific and Statistical Computing 9 (1988), doi:10.1137/0909058 —
+  the left-looking basis selection.
+- J. J. H. Forrest, J. A. Tomlin, *Updated triangular factors of the basis to maintain sparsity in
+  the product form simplex method*, Mathematical Programming 2 (1972), doi:10.1007/BF01584548 — the
+  basis update of every exchange.
+- P. M. J. Harris, *Pivot selection methods of the Devex LP code*, Mathematical Programming 5 (1973),
+  doi:10.1007/BF01580108 — the two-pass ratio test of the primal push.

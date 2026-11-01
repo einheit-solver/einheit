@@ -1,11 +1,11 @@
-//! **— dual Bland period-3 cycle: the large-tier anti-cycling regression gate.**
+//! **Dual Bland period-3 cycle: the large-tier anti-cycling regression gate.**
 //!
-//! BACKGROUND. The checkpoint-restore experiment (banked, never merged, branch
-//! `fix/dual-crash-restart-300`) observed that with **dual Bland latched permanently on** after a
-//! checkpoint restore, the dual primal-infeasibility CYCLES exactly `2547.977 → 1536.092 → 1927.570 →
-//! repeat` (period ~300k iters) on a **restored degenerate 25fv47 vertex** — and ran to the 1M cap
-//! without converging. The issue framed this as a completeness gap in the dual Bland rule (Bland is
-//! supposed to *guarantee* termination, so a deterministic cycle under it is a real anti-cycling hole).
+//! BACKGROUND. The checkpoint-restore experiment (banked, never merged) observed that with **dual
+//! Bland latched permanently on** after a checkpoint restore, the dual primal-infeasibility CYCLES
+//! exactly `2547.977 → 1536.092 → 1927.570 → repeat` (period ~300k iters) on a **restored
+//! degenerate 25fv47 vertex** — and ran to the 1M cap without converging. That finding framed this
+//! as a completeness gap in the dual Bland rule (Bland is supposed to *guarantee* termination, so a
+//! deterministic cycle under it is a real anti-cycling hole).
 //!
 //! WHAT CHANGED. The original repro is **not reachable on `main`**: it required the checkpoint-restore
 //! recovery (restoring a *stale* degenerate vertex), which was a measured dead-end and never merged. Main
@@ -129,9 +129,9 @@ fn dual_bland_forced_on_25fv47_terminates_at_optimum() {
     assert_eq!(
         forced.status,
         Status::Optimal,
-        "/: forced pure-Bland on 25fv47 must TERMINATE at Optimal (got {:?} after {} iters) — an \
+        "forced pure-Bland on 25fv47 must TERMINATE at Optimal (got {:?} after {} iters) — an \
          IterationLimit here is the dual-Bland cycle feared (lowest-index rule not complete; check \
-         the/taboo-skip interaction with the Bland scan)",
+         the visited-basis taboo-skip interaction with the Bland scan)",
         forced.status,
         forced.iters,
     );

@@ -9,7 +9,7 @@
 //! pricing pass (a cost BTRAN plus every reduced cost). The dual ratio test already screens
 //! fixed columns out (they carry no dual sign condition); the primal pricer did not.
 //!
-//! Arms (the `lever-gate` two-arm shape):
+//! Arms (same optimum with and without the lever, plus a non-vacuity check):
 //!
 //! * **Same-optimum** — over a sweep of equality-row fixtures, solved through the shipped
 //!   composition (presolve → geometric-mean scaling → the dual carry with the Devex primal
@@ -19,8 +19,12 @@
 //!   the screen on, and strictly positive with it off: the fixtures make the unscreened cleanup
 //!   price fixed slacks, so the same-optimum arm cannot be vacuously green.
 //!
-//! Correctness, never a specific run (REQ-CORRECT-01 (When Einheit reports OPTIMAL, the returned solution is feasible and its objective equals the proven optimum within tolerances.)/05): status, objectives, feasibility, and
-//! the aggregate observable — never a vertex or a pivot path.
+//! Correctness, never a specific run (REQ-CORRECT-01 (When Einheit reports OPTIMAL, the returned
+//! solution is feasible and its objective equals the proven optimum within tolerances.) and
+//! REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode —
+//! timing, search path, and which optimal solution is returned may vary run to run, but the
+//! reported optimal objective value is always the true optimum.)): status, objectives, feasibility,
+//! and the aggregate observable — never a vertex or a pivot path.
 
 use crate::common;
 

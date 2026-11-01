@@ -1,14 +1,15 @@
-//! **alpha cross-check drift signal — correctness gate.** With
-//! [`Options::drift_check_alpha`] on, the dual spine's per-pivot drift guard is the same scalar
-//! cross-check HiGHS runs (pivot element row-wise vs column-wise,
-//! `||α_col|−|α_row|| > 1e-7·min(|α_col|,|α_row|)` after ≥1 eta) instead of the carry's
-//! O(nnz B) FTRAN-residual sweep. Refactorize timing may move on instances where either signal
-//! fires, so the lever is a same-optimum path change (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)) — never byte-identity in
-//! general; on an instance where **neither** signal fires the two arms are bit-identical (the
-//! check is a pure read). Non-vacuity is proven deterministically through the
-//! [`DebugSeams::drift_alpha_tol`] seam (a negative tolerance force-fires the predicate on every
-//! post-eta pivot — no round-off lottery). The wall verdict lives in the
-//! `alpha-crosscheck-drift-1151` experiment, never here.
+//! **Alpha cross-check drift signal — correctness gate.** With [`Options::drift_check_alpha`] on,
+//! the dual spine's per-pivot drift guard is the same scalar cross-check HiGHS runs (pivot element
+//! row-wise vs column-wise, `||α_col|−|α_row|| > 1e-7·min(|α_col|,|α_row|)` after ≥1 eta) instead
+//! of the carry's O(nnz B) FTRAN-residual sweep. Refactorize timing may move on instances where
+//! either signal fires, so the lever is a same-optimum path change
+//! (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode —
+//! timing, search path, and which optimal solution is returned may vary run to run, but the
+//! reported optimal objective value is always the true optimum.)) — never byte-identity in general;
+//! on an instance where **neither** signal fires the two arms are bit-identical (the check is a
+//! pure read). Non-vacuity is proven deterministically through the [`DebugSeams::drift_alpha_tol`]
+//! seam (a negative tolerance force-fires the predicate on every post-eta pivot — no round-off
+//! lottery). The wall verdict is measured separately, never here.
 
 use crate::common;
 

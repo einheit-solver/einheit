@@ -2,7 +2,7 @@
 //! factors the basis on a **flat compressed-sparse working store** instead of the incumbent
 //! [`MarkowitzInvert`]'s `Vec<Vec<(usize, f64)>>` active submatrix.
 //!
-//! **Why (engine-mindset).** The incumbent pays two cache costs the profiling isolated: the
+//! **Why.** The incumbent pays two cache costs the profiling isolated: the
 //! Vec-of-Vecs **pointer-chase** (each active row is a separate heap allocation the pivot search and
 //! elimination chase through, plus a fresh `Vec` per eliminated row per step) and the O(rowlen)
 //! **column probe** (`rows[i].iter().find(c == pc)` over that chased memory, driven by the lazy
@@ -18,10 +18,11 @@
 //! **byte-identical** constant-factor layout change; whether it cashes to wall is the Sprint B/A's
 //! question, not a claim made here.
 //!
-//! **The bar: byte-identical** (order-preserving), per The factorize byte-identity contract — the bar a factorization-backend rewrite must clear (bit-identical output to the shipped carry).. The
-//! flat kernel reproduces the incumbent's exact pivot sequence + elimination arithmetic + stored
-//! order, so the refactor fingerprint and the bit-identical-LU differential test hold and the
-//! ship-gate scores it as a pure speed lever — no racing charter, no pivot-order change. It was
+//! **The bar: byte-identical** (order-preserving) output to the shipped kernel, which every
+//! factorization-backend rewrite must clear. The flat kernel reproduces the incumbent's exact
+//! pivot sequence + elimination arithmetic + stored order, so the refactor fingerprint and the
+//! bit-identical-LU differential test hold and the ship-gate scores it as a pure speed lever — no
+//! racing charter, no pivot-order change. It was
 //! gated in **exact** Markowitz mode (`search_limit = None`), which was the shipped search when
 //! this kernel was built; the candidate cap of 8 that ships today is layout-dependent and was out
 //! of that gate's scope.
@@ -108,7 +109,7 @@ pub(super) fn kernel_by_name(name: &str) -> Option<Box<dyn InvertKernel + Send>>
 /// flat CSR arena (`flat_csc_invert`), **byte-identical** to the [`MarkowitzInvert`] carry (the same
 /// pivot sequence, elimination arithmetic, and off-diagonal split) and selected **default-off**
 /// via `EINHEIT_FACTORIZE=flat_csc`. It owns its working store; it writes only the `FactorArrays`
-/// output view. Correctness is proved by the The factorize byte-identity contract — the bar a factorization-backend rewrite must clear (bit-identical output to the shipped carry). (the `diff_gate`
+/// output view. Correctness is proved by bit-identical output to the shipped carry (the `diff_gate`
 /// below + the two-arm refactor-gate).
 #[derive(Debug, Default)]
 pub(super) struct FlatCscInvert {
@@ -143,13 +144,14 @@ impl InvertKernel for FlatCscInvert {
 
 #[cfg(test)]
 mod diff_gate {
-    //! **The bit-identical factor-array differential gate** (The factorize byte-identity contract — the bar a factorization-backend rewrite must clear (bit-identical output to the shipped carry).,
-    //! gate — "the sharpest gate"). `FlatCscInvert` changes **only `invert`** (FTRAN/BTRAN/
-    //! ft_update are the shared concrete code), so its `FactorArrays` output is the *sole* delta vs
-    //! the incumbent `MarkowitzInvert`. This module runs **both** kernels on the same
-    //! [`BasisColumns`] and asserts the 7 outputs (`piv_row`/`piv_col`/`row_step`/`col_step`/`l_cols`/
-    //! `u_rows`/`diag`) are equal **bit-for-bit** — a mismatch localizes the bug *to `invert`*
-    //! directly, instead of surfacing far downstream as a fingerprint drift.
+    //! **The bit-identical factor-array differential gate** (the sharpest gate a
+    //! factorization-backend rewrite faces). `FlatCscInvert` changes **only `invert`**
+    //! (FTRAN/BTRAN/ft_update are the shared concrete code), so its `FactorArrays` output is the
+    //! *sole* delta vs the incumbent `MarkowitzInvert`. This module runs **both** kernels on the
+    //! same [`BasisColumns`] and asserts the 7 outputs
+    //! (`piv_row`/`piv_col`/`row_step`/`col_step`/`l_cols`/`u_rows`/`diag`) are equal
+    //! **bit-for-bit** — a mismatch localizes the bug *to `invert`* directly, instead of surfacing
+    //! far downstream as a fingerprint drift.
     //!
     //! The flat kernel is the **real** flat-CSR-arena `flat_csc_invert` (not a delegate), so this gate
     //! has teeth: the first byte of drift the flat store introduces turns exactly one of these RED at

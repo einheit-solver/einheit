@@ -80,13 +80,13 @@ fn the_default_solve_honours_options_scale() {
     let opts = Options::default();
     assert!(
         opts.scale,
-        ": scaling is the carry default — this test pins that it is reachable"
+        "scaling is the carry default — this test pins that it is reachable"
     );
     let sol = solve(&lp, &opts);
     assert_eq!(sol.status, Status::Optimal);
     assert!(
         sol.scaling_applied,
-        ": `solve` with the default options must scale a model the gate accepts; the flag \
+        "`solve` with the default options must scale a model the gate accepts; the flag \
          being set but the library ignoring it is exactly the defect"
     );
     assert!(

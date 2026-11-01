@@ -148,13 +148,12 @@ pub fn assert_feasible_and_consistent(lp: &Lp, sol: &Solution) {
 }
 
 /// Like [`assert_feasible_and_consistent`] but with a **relative** feasibility band,
-/// `FEAS_TOL·(1 + |scale|)`, where `scale` is the magnitude of the value and the bound
-/// it is compared against — mirroring the solver's own relative certification bar
-/// (`Solver::bound_violation_tol`). Use this for **ill-conditioned or
-/// large-magnitude** LPs (e.g. the Vandermonde, row activities `~6700`), where an
-/// absolute `1e-6` band would itself falsely reject a genuinely feasible point — the
-/// very pitfall is about. The objective consistency check stays relative to the
-/// objective magnitude for the same reason.
+/// `FEAS_TOL·(1 + |scale|)`, where `scale` is the magnitude of the value and the bound it is
+/// compared against — mirroring the solver's own relative certification bar
+/// (`Solver::bound_violation_tol`). Use this for **ill-conditioned or large-magnitude** LPs (e.g.
+/// the 12×12 Vandermonde fixture, row activities `~6700`), where an absolute `1e-6` band would
+/// itself falsely reject a genuinely feasible point — the very pitfall this helper exists for. The
+/// objective consistency check stays relative to the objective magnitude for the same reason.
 #[track_caller]
 pub fn assert_feasible_and_consistent_rel(lp: &Lp, sol: &Solution) {
     // Relative policy: the band scales with the magnitude of what is being compared,
@@ -234,15 +233,18 @@ pub enum FeasBand {
     Relative,
 }
 
-/// **The same-optimum correctness oracle** — the shared gate for any lever that may change
-/// the *answer path* but must never change the *answer*, i.e. a **non-bit-identical** flip
-/// (it reorders pivots / reassociates floating-point, so the exact-`==` reachable-set
-/// gate does not apply). The guarantee is the Benchmarking methodology — how raw runs are turned into trustworthy comparisons. "Correctness oracle"
-/// (REQ-CORRECT-01 (When Einheit reports OPTIMAL, the returned solution is feasible and its objective equals the proven optimum within tolerances.)/05): the reported optimum is a property of the *instance*, not the run —
-/// so the lever may change iteration count, search path, even *which* optimal vertex is
-/// returned, but `challenger` must reach the **same objective** as the `oracle` (the
-/// lever-off carry) within [`OPT_TOL`], and both points must be feasible + objective-consistent
-/// in the original variable space.
+/// **The same-optimum correctness oracle** — the shared gate for any lever that may change the
+/// *answer path* but must never change the *answer*, i.e. a **non-bit-identical** flip (it reorders
+/// pivots / reassociates floating-point, so the exact-`==` reachable-set gate does not apply). The
+/// guarantee (REQ-CORRECT-01 (When Einheit reports OPTIMAL, the returned solution is feasible and
+/// its objective equals the proven optimum within tolerances.) and
+/// REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode —
+/// timing, search path, and which optimal solution is returned may vary run to run, but the
+/// reported optimal objective value is always the true optimum.)): the reported optimum is a
+/// property of the *instance*, not the run — so the lever may change iteration count, search path,
+/// even *which* optimal vertex is returned, but `challenger` must reach the **same objective** as
+/// the `oracle` (the lever-off carry) within [`OPT_TOL`], and both points must be feasible +
+/// objective-consistent in the original variable space.
 ///
 /// Decoupled from *how* each arm is produced: the caller passes the two already-computed
 /// [`Solution`]s (the routing-flip consumer toggles a basis flag and runs `solve_with_basis`; the

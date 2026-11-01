@@ -1,4 +1,4 @@
-//! **index-driven dual CHUZR — correctness gate.** With [`Options::chuzr_set`] on, the
+//! **Index-driven dual CHUZR — correctness gate.** With [`Options::chuzr_set`] on, the
 //! dual leaving-row choice scans a maintained candidate set (superset of the infeasible rows,
 //! ascending, compacted in place) instead of sweeping all `m` rows. The lever's whole claim is
 //! **byte-identity**: members re-check the sweep's exact predicate on the same floats in the same
@@ -10,7 +10,7 @@
 //!
 //! Non-vacuity is the guard-only counter [`Solution::chuzr_set_scans`] (`on > 0 && off == 0`) —
 //! a bit-equal pass with the lever silently unrouted would be two identical carries agreeing.
-//! Wall says nothing here — the Sprint ABBA lives in the `chuzr-infeasible-set-1163` experiment.
+//! Wall time is not measured here; the wall benchmark runs separately.
 
 use crate::common;
 

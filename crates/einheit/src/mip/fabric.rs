@@ -453,7 +453,7 @@ impl<'a> Shared<'a> {
     pub(crate) fn withdraw_proof(&self, who: &str) {
         let mut c = self.credits();
         if c.withdrawn.is_none() {
-            eprintln!(
+            crate::mip::reporter::note!(
                 "einheit-mip: a verified point violates a row of the separator `{who}`: the row \
                  is not valid, and the search claims no proof"
             );
@@ -866,8 +866,9 @@ impl<'a> Shared<'a> {
         }
         if verified.is_none() {
             self.postsolve_rejects.fetch_add(1, Ordering::Relaxed);
-            eprintln!(
-                "einheit-mip: a candidate verified on the presolved model FAILED verification on                  the original model once postsolved (correctness alarm); it was rejected"
+            crate::mip::reporter::note!(
+                "einheit-mip: a candidate verified on the presolved model FAILED verification on \
+                 the original model once postsolved (correctness alarm); it was rejected"
             );
         }
         verified

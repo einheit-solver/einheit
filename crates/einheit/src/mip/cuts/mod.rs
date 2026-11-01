@@ -1,8 +1,8 @@
-//! Root cutting planes (Cutting planes — valid inequalities added to tighten the LP relaxation: constraints that cut off the current fractional solution without excluding any integer feasible point. · Cut management — the component that separates and manages cutting planes to strengthen the LP relaxation. · ADR
-//! ADR 0056 (the node LP view is (original model + global cut pool by reference))): tighten the root The LP relaxation of a MIP — drops the integrality requirement, so every MIP optimum is bounded by its LP relaxation's optimum. with **globally
-//! valid** inequalities before the tree starts — the field-proven lever on the curated Sprint's
-//! weak-root cells (the scoping's measured table: SCIP's cut loop alone takes b-ball's root
-//! gap 20.0% → 2.3% and carries binkar10_1 inside the 2% band at the root).
+//! Root cutting planes (ADR 0056 (the node LP view is (original model + global cut pool by
+//! reference))): tighten the root LP relaxation with **globally valid** inequalities before the
+//! tree starts — the field-proven lever on the curated Sprint's weak-root cells (the scoping's
+//! measured table: SCIP's cut loop alone takes b-ball's root gap 20.0% → 2.3% and carries
+//! binkar10_1 inside the 2% band at the root).
 //!
 //! The pieces: the MIR core ([`mir`]); three candidate sources through it — single-row c-MIR over
 //! the original rows ([`separate_cmir`]), c-MIR over aggregations of the original rows with

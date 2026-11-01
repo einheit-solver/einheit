@@ -1,4 +1,4 @@
-//! **increment 2 — the node-shape selector, correctness + carry-tax gate.** With
+//! **The node-shape selector — correctness + carry-tax gate.** With
 //! [`Options::node_shape_select`] on, the [`solve`] entry classifies the model with
 //! [`node_shape_route`] (2-entry-column share ≥ 0.70 AND max constraint-row degree ≤ 10, on the RAW
 //! pre-presolve model) and routes a network-like model to **primal + start-crash**, everything else to
@@ -199,10 +199,10 @@ fn selector_routing_to_carry_holds_the_optimum() {
     assert_same_optimum("star-96", &lp, &car, &sel, FeasBand::Absolute);
 }
 
-/// **The carry-tax guard.** On the Netlib cross-section fixtures — the sparse/dense/degenerate legs of
-/// the Sprint/Cruise suites — the detector MUST route to `Carry`. A `Crash` route on any of these is a
-/// false-positive carry-tax (the charter's parking condition). Runs the O(nnz) detector directly, so
-/// even greenbea/25fv47/80bau3b are fast (no solve).
+/// **The carry-tax guard.** On the Netlib cross-section fixtures — the sparse/dense/degenerate legs
+/// of the Sprint/Cruise suites — the detector MUST route to `Carry`. A `Crash` route on any of
+/// these is a false-positive carry-tax (the condition that would park the selector). Runs the
+/// O(nnz) detector directly, so even greenbea/25fv47/80bau3b are fast (no solve).
 #[test]
 fn carry_tax_guard_netlib_cross_section_all_route_to_carry() {
     // The real Sprint/Cruise cross-section instances (sparse/dense/degenerate legs). NOT the tiny

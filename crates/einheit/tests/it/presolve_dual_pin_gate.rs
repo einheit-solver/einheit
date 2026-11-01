@@ -13,7 +13,7 @@
 //! shows up as a **wrong optimum**, not a wrong shape. Hence the oracle is the no-presolve solve of
 //! the original model and never a hardcoded number or the lever's own arm.
 //!
-//! Arms (`lever-gate`):
+//! Arms:
 //!
 //! * **Same-optimum** — ON vs the no-presolve oracle, on the crafted fixture and across the
 //!   fixture roster (which includes instances the rule never touches, so a broad regression
@@ -23,9 +23,8 @@
 //!   as an original-space row violation.
 //! * **Non-vacuity** — `pinned_rows > 0` on the crafted fixture, where the certificate is
 //!   hand-checkable, and on the real 80bau3b, which has ZERO equality rows on input and is
-//!   therefore completely inert to every equality-gated rule we ship
-//!   (2026-08-04-presolve-depth-attribution (Attribute the presolve-depth gap on greenbea and 80bau3b, per rule, on both sides)). An oracle that never triggers the rule proves
-//!   nothing.
+//!   therefore completely inert to every equality-gated rule we ship. An oracle that never triggers
+//!   the rule proves nothing.
 //! * **Downstream effect** — on the crafted fixture the converted row must go on to be
 //!   *substituted*, since manufacturing equations that nothing consumes would be a no-op dressed
 //!   as a reduction.

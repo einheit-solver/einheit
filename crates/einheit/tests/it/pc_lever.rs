@@ -1,7 +1,7 @@
-//! Lever gate for pseudocost branching (The lever-gate protocol — the correctness gate every non-bit-identical lever needs: a same-optimum oracle plus a non-vacuity arm proving the lever actually fired.): a branching rule reshapes the
-//! tree, never the answer — the same-optimum oracle vs the most-fractional carry is arm 1; the
-//! non-vacuity arm proves the rule actually learned (observations flowed through the driver's
-//! observe hook) and actually steered. Determinism rides along (fixed everything, no wall-clock).
+//! Lever gate for pseudocost branching: a branching rule reshapes the tree, never the answer — the
+//! same-optimum oracle vs the most-fractional carry is arm 1; the non-vacuity arm proves the rule
+//! actually learned (observations flowed through the driver's observe hook) and actually steered.
+//! Determinism rides along (fixed everything, no wall-clock).
 
 #![cfg(feature = "mip")]
 

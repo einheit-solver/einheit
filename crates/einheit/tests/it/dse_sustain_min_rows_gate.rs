@@ -1,7 +1,8 @@
-//! **sustain size-gate override — correctness gate.** The `sustain_min_rows` Option seam
-//! (`lp.simplex.method.dual.pricing.steepest.sustain_min_rows = N`) overrides `DSE_SUSTAIN_MIN_ROWS` (600). The arm: non-vacuity (bar=0 activates sustain on a sub-600 solve —
-//! the public `dse_recomputes` counter drops) + same-optimum. The lever's verdict is DEAD
-//! (`sustain-min-rows-1122`); the seam ships default-`None` as a constructible axis.
+//! **Sustain size-gate override — correctness gate.** The `sustain_min_rows` Option seam
+//! (`lp.simplex.method.dual.pricing.steepest.sustain_min_rows = N`) overrides
+//! `DSE_SUSTAIN_MIN_ROWS` (600). The arm: non-vacuity (bar=0 activates sustain on a sub-600 solve —
+//! the public `dse_recomputes` counter drops) + same-optimum. The lever itself was measured and
+//! refused; the seam ships default-`None` as a constructible axis.
 
 use einheit::lp::simplex::{Options, PresolveMode, solve};
 use einheit::lp::solution::Status;

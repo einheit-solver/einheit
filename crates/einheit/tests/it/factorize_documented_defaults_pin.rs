@@ -1,7 +1,7 @@
 //! **The factorization flags' documented-default pin**.
 //!
-//! Two CLI doc statements about the factorization drifted from the code and cost two invalid
-//! experiments in one session. Prose cannot be trusted to stay true, so the facts the help text
+//! Two CLI doc statements about the factorization drifted from the code and invalidated two
+//! experiments. Prose cannot be trusted to stay true, so the facts the help text
 //! asserts are pinned here against what the resolver actually returns. Changing a default stays
 //! allowed — it just cannot happen silently: the pin and the help text move in the same PR, the
 //! same discipline as [`carry_composition_pin`].
@@ -13,29 +13,29 @@
 //! "to select the default" therefore selected a superseded lineage measured **6–8× slower** on a
 //! large forge instance. [`default_backend_is_bump`] pins the shipped resolution.
 //!
-//! **`lp.simplex.factorization.markowitz_limit`** was documented as defaulting to "the math-signed cap-8, matching the
-//! HiGHS default" while the code shipped `search_limit: None` (the exact bucketed search) — the
-//! help text had promoted an aspirational constant into a claimed default, and this pin held the
-//! line at no-flag ≡ `exact`. Since the 2026-08-20 promotion (Cruise 0.9401 same-binary ABBA;
-//! the exact search is fill-adverse on dense bumps — maros-r7 fill 219,810 exact vs 139,581
-//! capped) the compiled default IS `DEFAULT_SEARCH_LIMIT = 8`, and
-//! [`default_markowitz_search_is_cap8`] pins that no-flag ≡ `lp.simplex.factorization.markowitz_limit = 8`, with `exact`
-//! remaining the reachable oracle arm.
+//! **`lp.simplex.factorization.markowitz_limit`** was once documented as defaulting to a cap of 8
+//! while the code shipped the exact bucketed search (`search_limit: None`) — the help text had
+//! promoted an aspirational constant into a claimed default. The compiled default is now the
+//! cap-8 search, `DEFAULT_SEARCH_LIMIT = 8`, promoted on 2026-08-20 because the exact search is
+//! fill-adverse on dense bumps (maros-r7 fill 219,810 exact vs 139,581 capped).
+//! [`default_markowitz_search_is_cap8`] pins no-flag ≡
+//! `lp.simplex.factorization.markowitz_limit = 8`; `exact` stays reachable as the oracle arm.
 //!
 //! ## And the knob is NOT inert, contrary to an earlier verdict
 //!
-//! `2026-08-12-factorize-backend-knob-trap (Hypothesis — is the rebuild's cost the Markowitz search, or its data layout?)` concluded that `search_limit` "appears only in
-//! `BumpInvert::invert`'s signature, never in its body", making the knob inert under the shipped
-//! kernel. That is wrong: the body forwards it to `markowitz_eliminate_flat`, which forwards it to
-//! `choose_pivot_flat`, which uses it as the candidate cap. The non-vacuity arm of
-//! [`default_markowitz_search_is_exact_not_capped`] is the standing proof — it asserts a tight cap
-//! **moves an observable**, so the pin above can only be green because the default really is
-//! `exact` rather than because nothing responds to the knob at all.
+//! An earlier study of whether the rebuild's cost is the Markowitz search or its data layout
+//! concluded that `search_limit` "appears only in `BumpInvert::invert`'s signature, never in its
+//! body", making the knob inert under the shipped kernel. That is wrong: the body forwards it to
+//! `markowitz_eliminate_flat`, which forwards it to `choose_pivot_flat`, which uses it as the
+//! candidate cap. The non-vacuity arm of [`default_markowitz_search_is_cap8`] is the standing
+//! proof — it asserts a tight cap **moves an observable**, so the pin above can only be green
+//! because the default really is the cap-8 search rather than because nothing responds to the knob
+//! at all.
 //!
 //! Its wall effect is small, which is a separate fact and not the same as inert: the arithmetic-free
 //! triangular peel takes 95%+ of the elimination steps and performs no pivot search, so the cap only
-//! reaches the few percent of steps that reach the bump
-//! (`2026-08-12-bump-invert-setup-cost (Hypothesis — how much of an LU rebuild is setup, not elimination?)/verdict`).
+//! reaches the few percent of steps that reach the bump (measured by a study of how much of an LU
+//! rebuild is setup rather than elimination).
 
 use crate::common;
 

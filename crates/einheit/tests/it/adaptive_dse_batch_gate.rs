@@ -1,5 +1,5 @@
 //! **The instance-adaptive DSE-recompute lever gate** — same-optimum + non-vacuity for the first
-//! instance-adaptive unit (the lever-gate skill's two arms).
+//! instance-adaptive unit.
 //!
 //! The predictor only *chooses between* the two already-gated kernel paths (both are
 //! shipped-correct), so the correctness question is narrow: arming `adaptive_dse_batch` must not

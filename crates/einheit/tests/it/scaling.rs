@@ -1,11 +1,14 @@
-//! End-to-end **scaling** behaviour via the opt-in `solve_with_scaler` (`crate::scaling`,
-//! part 2). Scaling is **off by default** (`solve` does not scale); these tests drive it explicitly.
+//! End-to-end **scaling** behaviour via `solve_with_scaler` (`crate::scaling`), which applies an
+//! explicit scaler. The default `solve` also scales — `Options::scale` defaults to `true`, behind
+//! the residual-conditioning gate — but these tests drive the scaler explicitly.
 //!
 //! They assert that geometric-mean scaling (a) is correct — a scaled solve reaches the same
 //! hand-known optimum and returns a primal point feasible in the *original* coordinates after
 //! unscaling — and (b) actually engages on badly-scaled input while staying out of the way on
-//! well-scaled input. Correctness only, never the pivot path (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.));
-//! Scaling — multiplies each row and column of the constraint matrix by a positive factor before solving, to improve numerical conditioning., Numerical stability — MIP solving is done in floating point, so "exact" really means "exact within tolerances"; getting the tolerances and the arithmetic order right is what keeps that honest..
+//! well-scaled input. Correctness only, never the pivot path
+//! (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode —
+//! timing, search path, and which optimal solution is returned may vary run to run, but the
+//! reported optimal objective value is always the true optimum.)).
 
 use crate::common;
 

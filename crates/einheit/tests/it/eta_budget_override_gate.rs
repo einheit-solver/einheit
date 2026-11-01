@@ -1,9 +1,8 @@
-//! **eta-budget override — correctness gate.** The chainable
-//! [`SparseLu::eta_budget`] combinator (+ `lp.simplex.factorization.eta_budget = K`) makes the refactorize-vs-drift axis
-//! constructible below the 200 default (only ever measured upward). The override changes the
-//! refactorize cadence → different FT-update chains → a different (legitimately moving) pivot
-//! path, so it earns the two-arm same-optimum + non-vacuity gate; the wall verdict lives in the
-//! experiment's Sprint ABBA, never here.
+//! **Eta-budget override — correctness gate.** The chainable [`SparseLu::eta_budget`] combinator (+
+//! `lp.simplex.factorization.eta_budget = K`) makes the refactorize-vs-drift axis constructible
+//! below the 200 default (only ever measured upward). The override changes the refactorize cadence
+//! → different FT-update chains → a different (legitimately moving) pivot path, so it earns the
+//! two-arm same-optimum + non-vacuity gate; the wall verdict is measured separately, never here.
 
 use einheit::lp::basis::SparseLu;
 use einheit::lp::simplex::{Options, PresolveMode, solve_with_basis};

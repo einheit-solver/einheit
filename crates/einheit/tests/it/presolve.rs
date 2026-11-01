@@ -1,11 +1,10 @@
 //! Reversible-presolve tests for [`einheit::lp::presolve`].
 //!
-//! Presolve is correct iff **solving the reduced model and postsolving** lands a
-//! point that is feasible and objective-consistent **against the original model**
-//! and reaches the original's optimum (`Presolve — Transformations applied before search to shrink and tighten the model; often the single biggest lever on wall time.`: "Presolve must
-//! be reversible … must preserve correctness"). Every test therefore checks the
-//! postsolved point against the *untouched* input, never against the reduced one —
-//! the reduction is invisible to the answer.
+//! Presolve is correct iff **solving the reduced model and postsolving** lands a point that is
+//! feasible and objective-consistent **against the original model** and reaches the original's
+//! optimum (presolve must be reversible and must preserve correctness). Every test therefore checks
+//! the postsolved point against the *untouched* input, never against the reduced one — the
+//! reduction is invisible to the answer.
 //!
 //! Layers, mirroring `solve_known_optima.rs`:
 //!
@@ -559,7 +558,7 @@ fn dependent_equality_dropped_inequality_untouched() {
     assert_feasible_and_consistent(&lp, &sol);
 }
 
-// --- Doubleton equality substitution: the new reduction added in. ---
+// --- Doubleton equality substitution. ---
 
 /// A doubleton equality substitutes one variable out.
 /// min x + y  s.t.  x + 2y = 4,  x >= 0, y >= 0.
@@ -824,7 +823,7 @@ fn implied_free_bounded_pivot_substituted() {
     assert_feasible_and_consistent(&lp, &sol);
 }
 
-// --- Dominated constraint removal: the second new reduction added in. ---
+// --- Dominated constraint removal. ---
 
 /// A row whose full activity is always inside [lo, hi] is dropped.
 /// max x  s.t.  0 <= x <= 3,   x <= 5  (dominated: act_max=3 <= 5).

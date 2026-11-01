@@ -125,7 +125,7 @@ fn pilot87_reaches_the_reference() {
         assert_eq!(
             sol.status,
             Status::Optimal,
-            "pilot87 {presolve:?} must converge "
+            "pilot87 {presolve:?} must converge"
         );
         let rel = (sol.objective - REFERENCE).abs() / REFERENCE;
         assert!(

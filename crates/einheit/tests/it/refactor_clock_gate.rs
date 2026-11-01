@@ -1,10 +1,11 @@
-//! **synthetic-clock refactorize trigger — correctness gate.** The clock (eta-nnz vs
-//! base-fill rebuild condition beside the eta-count budget) is **the compiled default at α = 2**
-//! since ADR 0017 (The refactorize trigger is the synthetic clock (α = 2) by default); [`SparseLu::refactor_clock_off`] / `lp.simplex.factorization.refactor_clock = "off"` reach the disarmed
-//! pre-carry (the A arm of history). More/earlier rebuilds change the FT-update chains → a
-//! different (legitimately moving) pivot path, so the flip earned the two-arm same-optimum +
-//! non-vacuity gate + the Sprint ABBA (B/A 0.9362); the wall verdict lives in the experiment,
-//! never here.
+//! **The synthetic-clock refactorize trigger — correctness gate.** The clock (eta-nnz vs base-fill
+//! rebuild condition beside the eta-count budget) is **the compiled default at α = 2** since
+//! ADR 0017 (The refactorize trigger is the synthetic clock (α = 2) by default);
+//! [`SparseLu::refactor_clock_off`] / `lp.simplex.factorization.refactor_clock = "off"` reach the
+//! disarmed pre-clock carry (the A arm of history). More/earlier rebuilds change the FT-update
+//! chains → a different (legitimately moving) pivot path, so the flip earned the two-arm
+//! same-optimum + non-vacuity gate + the Sprint ABBA (B/A 0.9362); the wall verdict is measured
+//! separately, never here.
 
 use crate::common;
 
@@ -15,8 +16,9 @@ use einheit::lp::solution::{Solution, Status};
 use einheit::model::mps::parse_mps;
 use einheit::model::{Lp, Sense};
 
-/// The three arms: `None` = the no-flag default (clocked at α=2 since ADR 0017 (The refactorize trigger is the synthetic clock (α = 2) by default)),
-/// `Some(Some(a))` = an explicit ratio, `Some(None)` = disarmed (the pre-carry).
+/// The three arms: `None` = the no-flag default (clocked at α=2 since ADR 0017 (The refactorize
+/// trigger is the synthetic clock (α = 2) by default)), `Some(Some(a))` = an explicit ratio,
+/// `Some(None)` = disarmed (the pre-clock carry).
 fn solve_arm(lp: &Lp, clock: Option<Option<f64>>) -> Solution {
     let opts = Options {
         presolve: PresolveMode::Off,
@@ -65,7 +67,7 @@ fn band_lp(n: usize) -> Lp {
 }
 
 /// **Non-vacuity + same-optimum.** A tight clock (α = 0.05: rebuild once the eta file carries 5%
-/// of the base fill) must force strictly more rebuilds than the DISARMED pre-carry — the
+/// of the base fill) must force strictly more rebuilds than the DISARMED pre-clock carry — the
 /// public `refactorizes` counter is the observable — while the objective stays that carry's
 /// optimum.
 #[test]
@@ -86,7 +88,7 @@ fn tight_clock_fires_and_holds_the_optimum() {
     assert_same_optimum("band-60", &lp, &disarmed, &clocked, FeasBand::Absolute);
 }
 
-/// **Same-optimum, fast roster**: the shipped clocked default vs the disarmed pre-carry.
+/// **Same-optimum, fast roster**: the shipped clocked default vs the disarmed pre-clock carry.
 #[test]
 fn clock_reaches_same_optimum_on_the_fast_roster() {
     for name in ["afiro.mps", "adlittle.mps", "maximize.mps"] {

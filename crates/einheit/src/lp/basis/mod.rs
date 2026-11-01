@@ -37,10 +37,10 @@ pub use sparse_lu::SparseLu;
 
 /// A vector held in **dual form**: a dense `values` array (length `m`, O(1) random access) plus a
 /// compact `index` list of its support — the positions where `values` is (logically) nonzero. This
-/// is the HiGHS a reusable sparse workspace analog (hyper-sparsity): the dense side keeps scatter/gather and the next
-/// consumer's random reads O(1), while `index` lets a caller iterate *only* the nonzeros when the
-/// result is far sparser than `m` (the hyper-sparse case the Devex pivot row hits on the large LPs
-/// — `ρ` is 98–99 % zeros on `80bau3b`/`greenbea`).
+/// is the same approach as HiGHS's reusable sparse workspace: the dense side keeps scatter/gather
+/// and the next consumer's random reads O(1), while `index` lets a caller iterate *only* the
+/// nonzeros when the result is far sparser than `m` (the hyper-sparse case the Devex pivot row hits
+/// on the large LPs — `ρ` is 98–99 % zeros on `80bau3b`/`greenbea`).
 ///
 /// ## The contract (and the trap)
 ///
@@ -206,7 +206,7 @@ pub(crate) const K_HYPER_COL_INPUT: f64 = 0.05;
 /// `col_aq`-class **result**-density ceiling, the class-EWMA half of the two-signal gate
 /// (the same class-EWMA gate HiGHS applies): more permissive than the τ-class [`K_HYPER_FTRAN`] because
 /// the strict per-call input gate above carries half the protection. The offline gate
-/// simulation (`ftran-class-routing-1144`) measured this pair at ≤0.1% regret across the
+/// simulation measured this pair at ≤0.1% regret across the
 /// heavy cells, where the τ-shape single-threshold gate left a third of the oracle win unclaimed.
 pub(crate) const K_HYPER_COL_CLASS: f64 = 0.15;
 
@@ -783,7 +783,7 @@ pub trait Basis {
 
 /// Explicit dense `B⁻¹`, row-major `m×m`, with a product-form (eta) update each pivot.
 ///
-/// The *simplest correct* factorization (basis-factorization baseline): `O(m²)` storage and
+/// The *simplest correct* factorization (the baseline): `O(m²)` storage and
 /// per-pivot work. Kept as the reference implementation behind [`Basis`] — [`SparseLu`] is the
 /// performance path; this stands as an oracle and a fallback for tiny `m`.
 pub struct DenseInverse {

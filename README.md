@@ -6,7 +6,8 @@
 einheit is a linear-programming solver written in Rust. It solves an LP to a proven optimum, or
 proves it infeasible or unbounded — a sparse dual simplex with steepest-edge pricing, an aggressive
 presolve, a Markowitz-pivoting sparse LU with Forrest–Tomlin-style updates, and residual-gated
-scaling. A primal simplex is available as a second driver.
+scaling. A primal simplex is available as a second driver, and an interior-point method with
+crossover as a third (`--set lp.ipm.enabled=true`).
 
 einheit also solves mixed-integer models, as a **preview**: a branch-and-bound search over the LP
 engine that races its work across cores, with presolve, propagation, root cuts and primal
