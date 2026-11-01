@@ -302,6 +302,13 @@ pub struct Options {
     /// ([`RootLp::Race`]). Default [`RootLp::Race`] (ADR 0199, the root LP races the dual simplex
     /// against the interior-point method).
     pub root_lp: RootLp,
+    /// The dual simplex's head start in the raced root LP ([`RootLp::Race`]), in seconds: the
+    /// interior-point method starts only once the root LP has run this long, so a root the dual
+    /// simplex solves within it keeps the dual simplex's basis. Default `1` (ADR 0205, the
+    /// interior-point method joins the root LP race after a one-second head start): an
+    /// interior-point root won by milliseconds can start the cut loop from a vertex whose tree is
+    /// many times larger.
+    pub root_ipm_head_start: f64,
     /// Run the **root separation loop** ([`cuts::root`]) after the root LP is optimal and before
     /// branching: separate globally valid cuts at the root point, append the selected ones, and
     /// re-solve warm, until a round adds nothing, the bound stops moving, or the round cap binds.
@@ -656,6 +663,7 @@ impl Default for Options {
             fixprop_repair: false,
             fixprop_before_cuts: false,
             root_lp: RootLp::Race,
+            root_ipm_head_start: 1.0,
             root_lp_yields: true,
             probing_both_orders: true,
             root_cuts: true,
@@ -746,6 +754,7 @@ impl std::fmt::Debug for Options {
             .field("fixprop_repair", &self.fixprop_repair)
             .field("fixprop_before_cuts", &self.fixprop_before_cuts)
             .field("root_lp", &self.root_lp)
+            .field("root_ipm_head_start", &self.root_ipm_head_start)
             .field("root_lp_yields", &self.root_lp_yields)
             .field("probing_both_orders", &self.probing_both_orders)
             .field("root_cuts", &self.root_cuts)

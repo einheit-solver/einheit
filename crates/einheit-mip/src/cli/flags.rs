@@ -604,6 +604,23 @@ pub static FLAGS: &[Flag] = &[
         },
     },
     Flag {
+        name: "--root-ipm-head-start",
+        value: Value::Text {
+            metavar: "SECS",
+            needs: "a number",
+        },
+        group: Group::Cuts,
+        help: "In the raced root LP, start the interior-point method only once the root LP has \
+               run this many seconds.",
+        default: Some(|o| o.root_ipm_head_start.to_string()),
+        setting: None,
+        fields: &[field!(root_ipm_head_start)],
+        apply: |p, v| {
+            p.opts.root_ipm_head_start = stop_rule("--root-ipm-head-start", v, true)?;
+            Ok(())
+        },
+    },
+    Flag {
         name: "--root-cuts",
         value: Value::Optional(&["on", "off"]),
         group: Group::Cuts,
@@ -1527,7 +1544,7 @@ mod tests {
     const USAGE_BEFORE_THE_TABLE: &str = "usage: einheit-mip <instance.mps|instance.lp> \
 [--mps-format free|fixed|auto] \
 [--time-limit SECS] [--node-limit N] [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--fix-propagate on|off] [--sub-mip on|off] [--sub-mip-rate fixed|adaptive] [--closed-root on|off] [--closed-root-ladder on|off] [--closed-root-loop on|off] [--fixprop-flips N] [--fixprop-backtrack on|off] [--fixprop-repair on|off] \
-[--fixprop-before-cuts on|off] [--root-lp dual|ipm|race] [--root-cuts [on|off]] [--root-cut-rounds N] [--root-cut-per-round N] [--root-cut-tailoff F] [--root-cut-pool-share S] \
+[--fixprop-before-cuts on|off] [--root-lp dual|ipm|race] [--root-ipm-head-start SECS] [--root-cuts [on|off]] [--root-cut-rounds N] [--root-cut-per-round N] [--root-cut-tailoff F] [--root-cut-pool-share S] \
 [--root-cut-freeze binding|dual] [--root-cut-effort LPS] [--root-cut-floor SECS] [--root-cut-time-share F] \
 [--cut-aggregation on|off] [--cut-aggregation-rules nearest|signed] [--clique-cuts on|off] [--zero-half-cuts on|off] [--cmir-f0-max F] [--node-handle on|off] [--propagation on|off] [--reduced-cost-fixing on|off] [--restart on|off] [--restart-share F] [--heur-queue on|off] [--heur-time thread|idle] [--feasibility-jump on|off] [--crossover on|off] [--proximity on|off] [--feasible-rounding on|off] [--feasible-rounding-equalities on|off] [--local-mip on|off] \
 [--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet] [--sb-budget QUOT] [--sb-chain on|off] [--sb-parallel-root on|off] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] \

@@ -4,6 +4,7 @@
 //! * the interior-point root reaches the dual simplex root's optimum, on a model that branches;
 //! * non-vacuity: the interior-point route reports its iterations, and the dual route none;
 //! * the raced root (`root_lp: Race`) reaches the same optimum and root bound, whichever wins.
+//! * an infinite head start for the dual simplex keeps the interior-point method from starting.
 
 use einheit_lp::{Lp, Sense, VarType};
 use einheit_mip as mip;
@@ -106,6 +107,8 @@ fn the_raced_root_reaches_the_dual_roots_optimum() {
             &lp,
             &mip::Options {
                 racers,
+                // No head start: the interior-point method races from the start and can win.
+                root_ipm_head_start: 0.0,
                 ..opts(mip::RootLp::Race)
             },
         );
@@ -122,5 +125,30 @@ fn the_raced_root_reaches_the_dual_roots_optimum() {
             dual.root_lp_bound,
             race.root_lp_bound
         );
+    }
+}
+
+/// An infinite head start (`root_ipm_head_start`) never starts the interior-point method: the
+/// dual simplex finishes first every time, its thread wakes the waiting one, and the root is the
+/// dual simplex's.
+#[test]
+fn an_infinite_head_start_keeps_the_dual_roots_basis() {
+    let lp = two_knapsacks();
+    let dual = mip::solve(&lp, &opts(mip::RootLp::Dual));
+    for _ in 0..20 {
+        let race = mip::solve(
+            &lp,
+            &mip::Options {
+                root_ipm_head_start: f64::INFINITY,
+                ..opts(mip::RootLp::Race)
+            },
+        );
+        assert_eq!(race.status, mip::Status::Optimal);
+        assert!((dual.objective - race.objective).abs() <= 1e-9);
+        assert_eq!(
+            race.root_ipm.iters, 0,
+            "the interior-point method never ran"
+        );
+        assert!(!race.root_ipm.converged);
     }
 }

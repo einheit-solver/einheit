@@ -5250,6 +5250,10 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     /// and never waited for). A dual simplex stopped for another reason (the search halted,
     /// racing probing restarts it, the time limit) calls the interior-point method off and stands
     /// as the root's result, as it would without the race.
+    ///
+    /// The interior-point method starts only after the dual simplex's head start
+    /// ([`Options::root_ipm_head_start`]); a dual simplex done within it wakes the waiting thread,
+    /// which then never starts.
     fn race_root_lp(&self, model: &Lp, o: einheit_lp::Options) -> LpSolution {
         const DUAL: u8 = 1;
         const IPM: u8 = 2;
@@ -5260,7 +5264,10 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         o_ipm
             .callbacks
             .add_controller(Arc::new(CalledOff(Arc::clone(&called_off))));
-        {
+        let head_start = Instant::now().checked_add(
+            Duration::try_from_secs_f64(self.opts.root_ipm_head_start).unwrap_or(Duration::MAX),
+        );
+        let ipm_thread = {
             let (lp, off, won, kept) = (
                 model.clone(),
                 Arc::clone(&called_off),
@@ -5270,6 +5277,18 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             let spawned = std::thread::Builder::new()
                 .name("einheit-root-ipm".to_owned())
                 .spawn(move || {
+                    // The dual simplex's head start: wait it out unless the race is already
+                    // decided. No deadline (an infinite head start) waits for the decision.
+                    while !off.load(Ordering::Acquire) {
+                        match head_start.map(|t| t.saturating_duration_since(Instant::now())) {
+                            Some(Duration::ZERO) => break,
+                            Some(left) => std::thread::park_timeout(left),
+                            None => std::thread::park(),
+                        }
+                    }
+                    if off.load(Ordering::Acquire) {
+                        return;
+                    }
                     let sol = einheit_lp::ipm::solve(
                         &lp,
                         &o_ipm,
@@ -5285,11 +5304,21 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                         }
                     }
                 });
-            if spawned.is_err() {
-                // No thread for the interior-point method: the dual simplex runs alone.
-                winner.store(DUAL, Ordering::Release);
+            match spawned {
+                Ok(h) => Some(h.thread().clone()),
+                Err(_) => {
+                    // No thread for the interior-point method: the dual simplex runs alone.
+                    winner.store(DUAL, Ordering::Release);
+                    None
+                }
             }
-        }
+        };
+        let call_off = || {
+            called_off.store(true, Ordering::Release);
+            if let Some(t) = &ipm_thread {
+                t.unpark();
+            }
+        };
         let mut o_dual = o;
         o_dual
             .callbacks
@@ -5305,7 +5334,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 .compare_exchange(0, DUAL, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
         {
-            called_off.store(true, Ordering::Release);
+            call_off();
             return dual;
         }
         if winner.load(Ordering::Acquire) == IPM
@@ -5313,7 +5342,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         {
             return sol;
         }
-        called_off.store(true, Ordering::Release);
+        call_off();
         dual
     }
 }
