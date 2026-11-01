@@ -44,6 +44,7 @@ use crate::indicator::Sides;
 use crate::level2::SharedIncumbent;
 use crate::live::{LiveRows, Version};
 use crate::memory::{MemoryWatch, Pressure};
+use crate::orbitope::PackingOrbitope;
 use crate::plugin::HeurTime;
 use crate::probing::ProbeReport;
 use crate::propagate::{Infeasible, RowView};
@@ -160,6 +161,9 @@ pub(crate) struct Shared<'a> {
     /// column appended per indicator side ([`crate::indicator`]), and a candidate is carried back
     /// to [`Self::orig`] by dropping the slacks and checked against every indicator.
     sides: Option<&'a Sides>,
+    /// The packing orbitopes symmetry handling found on the searched model, which node
+    /// propagation fixes by ([`crate::orbitope`]).
+    orbitopes: &'a [PackingOrbitope],
     /// Candidates that held on the searched model and broke an indicator — expected from a
     /// heuristic, which does not know the indicators, and never installed.
     indicator_rejects: AtomicU64,
@@ -361,6 +365,7 @@ impl<'a> Shared<'a> {
             post,
             postsolve_rejects: AtomicU64::new(0),
             sides: None,
+            orbitopes: &[],
             indicator_rejects: AtomicU64::new(0),
             opts,
             dir,
@@ -845,6 +850,18 @@ impl<'a> Shared<'a> {
     #[inline]
     pub(crate) fn sides(&self) -> Option<&'a Sides> {
         self.sides
+    }
+
+    /// The same state for a search whose node propagation fixes by `orbitopes`.
+    pub(crate) fn with_orbitopes(mut self, orbitopes: &'a [PackingOrbitope]) -> Self {
+        self.orbitopes = orbitopes;
+        self
+    }
+
+    /// The packing orbitopes of the searched model.
+    #[inline]
+    pub(crate) fn orbitopes(&self) -> &'a [PackingOrbitope] {
+        self.orbitopes
     }
 
     /// Candidates rejected for breaking an indicator.

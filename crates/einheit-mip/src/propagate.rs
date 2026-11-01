@@ -51,6 +51,7 @@ use einheit_lp::Lp;
 use einheit_lp::compensated::Compensated;
 
 use crate::indicator::{IndicatorKind, Sides};
+use crate::orbitope::{OrbitopeKind, PackingOrbitope};
 
 /// Bounds beyond this magnitude are never derived: a residual large enough to produce one came
 /// through a tiny coefficient and holds no reliable digits, and such a bound cannot tighten an
@@ -972,6 +973,8 @@ pub struct Propagator<'r> {
     pub linear_on: bool,
     /// The model's indicators, when it has any.
     pub indicators: Option<IndicatorKind<'r>>,
+    /// The packing orbitopes symmetry handling found, when it found any.
+    pub orbitopes: Option<OrbitopeKind<'r>>,
 }
 
 impl<'r> Propagator<'r> {
@@ -983,7 +986,18 @@ impl<'r> Propagator<'r> {
             linear: LinearRows::new(lp, rows),
             linear_on: true,
             indicators: None,
+            orbitopes: None,
         }
+    }
+
+    /// The same, with orbitopal fixing over `orbitopes` ([`crate::orbitope`]) as a kind, when
+    /// there are any.
+    #[must_use]
+    pub fn with_orbitopes(mut self, orbitopes: &'r [PackingOrbitope], n: usize) -> Self {
+        if !orbitopes.is_empty() {
+            self.orbitopes = Some(OrbitopeKind::new(orbitopes, n));
+        }
+        self
     }
 
     /// The same, with the indicators `sides` as a kind, and the linear rows on or off.
@@ -1035,6 +1049,9 @@ impl<'r> Propagator<'r> {
         if let Some(ind) = &mut self.indicators {
             ind.skip_changes(&self.nb);
         }
+        if let Some(orb) = &mut self.orbitopes {
+            orb.skip_changes(&self.nb);
+        }
     }
 
     /// Propagate from column `j`'s rows ([`NodeBox::touch`]).
@@ -1050,27 +1067,51 @@ impl<'r> Propagator<'r> {
         if let Some(ind) = &mut self.indicators {
             ind.seed_all();
         }
+        if let Some(orb) = &mut self.orbitopes {
+            orb.seed_all();
+        }
     }
 
     /// Run every kind until none moves the box or `work` row nonzeros are spent; the box stays
     /// valid at the cap, just not at a fixed point. An indicator's slack is fixed whatever the
     /// budget ([`IndicatorKind`]): the indicators run first, and again after every linear pass
-    /// that moved the box.
+    /// that moved the box. Orbitopal fixing ([`OrbitopeKind`]) runs after them, and the round
+    /// repeats while it moves the box.
     ///
     /// # Errors
     /// [`Infeasible`] when a kind proves the box holds no feasible point.
     pub fn propagate(&mut self, lp: &Lp, tol: Tolerances, work: u64) -> Result<(), Infeasible> {
         let mut left = work;
+        loop {
+            self.propagate_rows(lp, tol, &mut left)?;
+            let Some(orb) = &mut self.orbitopes else {
+                return Ok(());
+            };
+            let mark = self.nb.changed().len();
+            orb.propagate(&mut self.nb, tol)?;
+            if self.nb.changed().len() == mark || left == 0 {
+                return Ok(());
+            }
+        }
+    }
+
+    /// The indicators and the linear rows, as [`propagate`](Self::propagate) runs them.
+    fn propagate_rows(
+        &mut self,
+        lp: &Lp,
+        tol: Tolerances,
+        left: &mut u64,
+    ) -> Result<(), Infeasible> {
         let Some(ind) = &mut self.indicators else {
-            return self.linear.propagate(lp, &mut self.nb, tol, &mut left);
+            return self.linear.propagate(lp, &mut self.nb, tol, left);
         };
         loop {
-            ind.propagate(lp, &mut self.nb, tol, &mut left)?;
+            ind.propagate(lp, &mut self.nb, tol, left)?;
             if !self.linear_on {
                 return Ok(());
             }
             let mark = self.nb.changed().len();
-            self.linear.propagate(lp, &mut self.nb, tol, &mut left)?;
+            self.linear.propagate(lp, &mut self.nb, tol, left)?;
             if self.nb.changed().len() == mark {
                 return Ok(());
             }

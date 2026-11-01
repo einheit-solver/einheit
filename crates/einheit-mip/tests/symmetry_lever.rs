@@ -1,6 +1,7 @@
 //! Symmetry handling (`mip::Options::symmetry`): on models whose columns come in interchangeable
-//! blocks, the search finds the symmetry, adds its Schreier–Sims cuts, and proves the same optimum
-//! as without them, at one racer and several; the point it returns is feasible for the model as
+//! blocks, the search finds the symmetry, adds its Schreier–Sims cuts or, where the blocks form a
+//! full orbitope (`symmetry_orbitopes`), fixes its packing rows, and proves the same optimum as
+//! without them, at one racer and several; the point it returns is feasible for the model as
 //! given.
 
 use einheit_lp::{Lp, VarType};
@@ -77,6 +78,14 @@ fn opts(racers: usize, symmetry: bool) -> mip::Options {
     }
 }
 
+/// Symmetry on with the Schreier–Sims chain alone, the orbitope fixing off.
+fn chain_only(racers: usize) -> mip::Options {
+    mip::Options {
+        symmetry_orbitopes: false,
+        ..opts(racers, true)
+    }
+}
+
 fn check(lp: &Lp, optimum: f64) {
     for racers in [1, 3] {
         let off = mip::solve(
@@ -87,7 +96,11 @@ fn check(lp: &Lp, optimum: f64) {
             lp,
             &opts(racers, true).with_brancher(mip::BranchingRule::most_fractional()),
         );
-        for (arm, sol) in [("off", &off), ("on", &on)] {
+        let chain = mip::solve(
+            lp,
+            &chain_only(racers).with_brancher(mip::BranchingRule::most_fractional()),
+        );
+        for (arm, sol) in [("off", &off), ("on", &on), ("chain", &chain)] {
             assert_eq!(sol.status, mip::Status::Optimal, "{arm}, {racers} racers");
             assert!(
                 (sol.objective - optimum).abs() < 1e-9,
@@ -100,7 +113,13 @@ fn check(lp: &Lp, optimum: f64) {
             );
         }
         assert!(on.symmetry.generators >= 1, "{:?}", on.symmetry);
-        assert!(on.symmetry.fixed >= 1, "{:?}", on.symmetry);
+        // The interchangeable bins and colours form a full orbitope: its packing rows are fixed,
+        // and the chain takes nothing.
+        assert_eq!(on.symmetry.orbitopes, 1, "{:?}", on.symmetry);
+        assert!(on.symmetry.orbitope_fixed >= 1, "{:?}", on.symmetry);
+        assert_eq!(on.symmetry.cuts, 0, "{:?}", on.symmetry);
+        assert!(chain.symmetry.fixed >= 1, "{:?}", chain.symmetry);
+        assert_eq!(chain.symmetry.orbitopes, 0);
         assert_eq!(off.symmetry.generators, 0);
     }
 }
@@ -128,6 +147,8 @@ fn the_fixings_move_the_root_bound() {
             &lp,
             &mip::Options {
                 node_limit: Some(1),
+                // The chain's fixings are under test: the orbitope fixing would replace them.
+                symmetry_orbitopes: false,
                 ..opts(1, symmetry)
             }
             .with_brancher(mip::BranchingRule::most_fractional()),

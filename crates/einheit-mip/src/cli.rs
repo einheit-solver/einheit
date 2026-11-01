@@ -320,6 +320,9 @@
 //!   the generators found, the columns they move, the leaders, cuts and fixings, and the seconds
 //!   spent.
 //!
+//! - `--symmetry-orbitopes on|off`: with `--symmetry on`, generators that swap a matrix's
+//!   columns whole form a full orbitope, whose packing rows get the lexicographic root fixing in
+//!   place of Schreier–Sims cuts ([`Options::symmetry_orbitopes`]). Default `on`.
 //! - `--set KEY=VALUE`, `--config FILE.toml`, `--plugin PATH`: the settings tree (see
 //!   `settings.rs`). Its slots select the search's components by name from the plugin
 //!   registry — `mip.branching.use`, `mip.heuristics.use`, `mip.cuts.separators.use`,
@@ -776,6 +779,11 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         println!("stats.symmetry_leaders={}", sol.symmetry.leaders);
         println!("stats.symmetry_cuts={}", sol.symmetry.cuts);
         println!("stats.symmetry_fixed={}", sol.symmetry.fixed);
+        println!("stats.symmetry_orbitopes={}", sol.symmetry.orbitopes);
+        println!(
+            "stats.symmetry_orbitope_fixed={}",
+            sol.symmetry.orbitope_fixed
+        );
         println!("stats.symmetry_secs={}", sol.symmetry.secs);
         // Objective pinned to the BIT, printed DECIMAL — the one base-10 form shared with the LP
         // binary (`fp.obj_bits`); the gate decodes base-10 first and only refines when it agrees.

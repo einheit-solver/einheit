@@ -42,6 +42,7 @@ pub mod indicator;
 pub mod level2;
 mod live;
 mod memory;
+pub mod orbitope;
 pub mod parity;
 pub mod plugin;
 pub mod probing;
@@ -532,6 +533,11 @@ pub struct Options {
     /// search spending its whole time budget on models it does not speed up.
     /// [`Solution::symmetry`] reports what it found.
     pub symmetry: bool,
+    /// With [`symmetry`](Self::symmetry): generators that swap the columns of a matrix whole,
+    /// row by row, form a full orbitope, and its packing rows take the orbitope's root fixing
+    /// (columns sorted lexicographically decreasing) in place of Schreier–Sims cuts. Default **on**
+    /// under `symmetry`.
+    pub symmetry_orbitopes: bool,
     /// On a model with indicators ([`solve_model`]), couple each indicator side's slack to its
     /// binary: the row `s ≤ M·(1 − z)` (or `s ≤ M·z` for a side active at 0), with `M` the side's
     /// largest violation over the bounds the model's rows imply (its bounds tightened by
@@ -694,6 +700,7 @@ impl Default for Options {
             feasible_rounding_equalities: false,
             local_mip: false,
             symmetry: false,
+            symmetry_orbitopes: true,
             indicator_coupling: false,
             indicator_big_m_rows: false,
             indicator_cuts: false,
@@ -774,6 +781,7 @@ impl std::fmt::Debug for Options {
             .field("clique_cuts", &self.clique_cuts)
             .field("zero_half_cuts", &self.zero_half_cuts)
             .field("symmetry", &self.symmetry)
+            .field("symmetry_orbitopes", &self.symmetry_orbitopes)
             .field("racers", &self.racers)
             .finish()
     }

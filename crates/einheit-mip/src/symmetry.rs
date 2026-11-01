@@ -36,6 +36,7 @@ use einheit_lp::Lp;
 use std::time::{Duration, Instant};
 
 use crate::cuts::{self, Cut};
+use crate::orbitope::PackingOrbitope;
 
 /// The share of the solve's time limit the search may spend. Provisional, not fitted.
 pub const TIME_SHARE: f64 = 0.05;
@@ -103,6 +104,9 @@ pub struct SymmetryReport {
     pub cuts: usize,
     /// Columns fixed to 0, where a cut and a row forbidding the pair at 1 together imply it.
     pub fixed: usize,
+    /// Packing orbitopes found among the generators, and the columns their root fixing set to 0.
+    pub orbitopes: usize,
+    pub orbitope_fixed: usize,
     /// Wall seconds of detection and cut generation.
     pub secs: f64,
 }
@@ -116,6 +120,8 @@ impl SymmetryReport {
         leaders: 0,
         cuts: 0,
         fixed: 0,
+        orbitopes: 0,
+        orbitope_fixed: 0,
         secs: 0.0,
     };
 }
@@ -885,13 +891,220 @@ fn stabilizer(
     next
 }
 
+/// A full orbitope among the generators: a matrix of columns, `cols[c][r]` the column at row `r`
+/// of matrix column `c`, such that a set of the generators swaps whole matrix columns, row by row,
+/// and those swaps connect every matrix column. They generate every permutation of the matrix
+/// columns.
+struct Orbitope {
+    cols: Vec<Vec<u32>>,
+}
+
+/// A generator's 2-cycles `(a, b)`, `a < b`, when it is an involution; `None` otherwise.
+fn two_cycles(g: &[u32]) -> Option<Vec<(u32, u32)>> {
+    let mut out = Vec::new();
+    for (a, &b) in g.iter().enumerate() {
+        if g[b as usize] as usize != a {
+            return None;
+        }
+        if (a as u32) < b {
+            out.push((a as u32, b));
+        }
+    }
+    Some(out)
+}
+
+/// The full orbitopes the generators can form, at most one per component of generators that
+/// share moved columns, with the component's generators. Within a component, a matrix is grown
+/// from one involution's 2-cycles (its two matrix columns, one row per cycle): a generator joins
+/// when it swaps a known matrix column with a new one row by row, and is passed over otherwise
+/// (it may permute rows, as identical items or a graph's automorphisms do). The joined generators
+/// swap matrix columns along a connected tree, so they generate every permutation of the columns.
+/// Every involution in the component is tried as the start, and the matrix `score` rates highest
+/// is kept. (The construction follows the symmetry handling literature's orbitope detection,
+/// e.g. Pfetsch & Rehn 2019.)
+fn find_orbitopes(
+    gens: &[Vec<u32>],
+    score: &dyn Fn(&Orbitope) -> usize,
+) -> Vec<(Orbitope, Vec<usize>)> {
+    let Some(n) = gens.first().map(Vec::len) else {
+        return Vec::new();
+    };
+    let cycles: Vec<Option<Vec<(u32, u32)>>> = gens.iter().map(|g| two_cycles(g)).collect();
+    // Components of generators: union-find over generators through the columns they move.
+    let mut owner = vec![usize::MAX; n];
+    let mut parent: Vec<usize> = (0..gens.len()).collect();
+    fn find(p: &mut [usize], mut v: usize) -> usize {
+        while p[v] != v {
+            p[v] = p[p[v]];
+            v = p[v];
+        }
+        v
+    }
+    for (t, g) in gens.iter().enumerate() {
+        for (j, &k) in g.iter().enumerate() {
+            if j == k as usize {
+                continue;
+            }
+            if owner[j] == usize::MAX {
+                owner[j] = t;
+            } else {
+                let (a, b) = (find(&mut parent, owner[j]), find(&mut parent, t));
+                if a != b {
+                    parent[a.max(b)] = a.min(b);
+                }
+            }
+        }
+    }
+    let mut components: Vec<Vec<usize>> = Vec::new();
+    let mut slot = vec![usize::MAX; gens.len()];
+    for t in 0..gens.len() {
+        let r = find(&mut parent, t);
+        if slot[r] == usize::MAX {
+            slot[r] = components.len();
+            components.push(Vec::new());
+        }
+        components[slot[r]].push(t);
+    }
+    let mut out = Vec::new();
+    let mut at = vec![(u32::MAX, u32::MAX); n];
+    for comp in components {
+        let mut best: Option<(usize, Orbitope)> = None;
+        for &start in &comp {
+            let Some(first) = cycles[start].as_ref().filter(|c| !c.is_empty()) else {
+                continue;
+            };
+            let o = grow(first, &comp, &cycles, &mut at);
+            let s = score(&o);
+            if s > 0 && best.as_ref().is_none_or(|(b, _)| s > *b) {
+                best = Some((s, o));
+            }
+        }
+        if let Some((_, o)) = best {
+            out.push((o, comp));
+        }
+    }
+    out
+}
+
+/// The matrix grown from `first`'s 2-cycles by the component's generators that fit (see
+/// [`find_orbitopes`]). `at` holds no placement on entry and on return.
+fn grow(
+    first: &[(u32, u32)],
+    comp: &[usize],
+    cycles: &[Option<Vec<(u32, u32)>>],
+    at: &mut [(u32, u32)],
+) -> Orbitope {
+    let rows = first.len();
+    let mut cols: Vec<Vec<u32>> = vec![
+        first.iter().map(|&(a, _)| a).collect(),
+        first.iter().map(|&(_, b)| b).collect(),
+    ];
+    for (r, &(a, b)) in first.iter().enumerate() {
+        at[a as usize] = (0, r as u32);
+        at[b as usize] = (1, r as u32);
+    }
+    let mut pending: Vec<&[(u32, u32)]> = comp
+        .iter()
+        .filter_map(|&t| cycles[t].as_deref())
+        .filter(|c| c.len() == rows)
+        .collect();
+    loop {
+        let before = pending.len();
+        let mut later = Vec::new();
+        for cyc in pending {
+            let known = |j: u32| at[j as usize].0 != u32::MAX;
+            if cyc.iter().all(|&(a, b)| !known(a) && !known(b)) {
+                later.push(cyc);
+                continue;
+            }
+            if !cyc.iter().all(|&(a, b)| known(a) != known(b)) {
+                continue; // it swaps known columns, or rows: nothing new
+            }
+            // A known matrix column swapped with a new one, row by row, or a misfit.
+            let old = |&(a, b): &(u32, u32)| if known(a) { (a, b) } else { (b, a) };
+            let c = at[old(&cyc[0]).0 as usize].0;
+            let mut new = vec![u32::MAX; rows];
+            let fits = cyc.iter().all(|e| {
+                let (o, fresh) = old(e);
+                let (oc, or) = at[o as usize];
+                let free = oc == c && new[or as usize] == u32::MAX;
+                if free {
+                    new[or as usize] = fresh;
+                }
+                free
+            });
+            if fits {
+                let nc = cols.len() as u32;
+                for (r, &j) in new.iter().enumerate() {
+                    at[j as usize] = (nc, r as u32);
+                }
+                cols.push(new);
+            }
+        }
+        if later.is_empty() || later.len() == before {
+            break;
+        }
+        pending = later;
+    }
+    for col in &cols {
+        for &j in col {
+            at[j as usize] = (u32::MAX, u32::MAX);
+        }
+    }
+    Orbitope { cols }
+}
+
+/// The packing orbitope of `o`: its matrix rows whose columns some model row bounds by `Σ x ≤ 1`
+/// (a packing row), in order. Sorting the matrix columns lexicographically decreasing on those
+/// rows keeps a member of every orbit, since the generators permute the columns freely
+/// ([`crate::orbitope`]). `None` when no row is a packing row.
+fn packing_orbitope(
+    lp: &Lp,
+    rows: &crate::propagate::RowView,
+    o: &Orbitope,
+) -> Option<PackingOrbitope> {
+    let height = o.cols[0].len();
+    let mut out = Vec::new();
+    for r in 0..height {
+        let members: Vec<usize> = o.cols.iter().map(|c| c[r] as usize).collect();
+        if !members.iter().all(|&j| binary(lp, j)) {
+            continue;
+        }
+        // A model row through the first member whose every entry is a binary at one coefficient
+        // `a > 0`, with upper side `a`, and that holds every member: it bounds their sum by 1.
+        let j0 = members[0];
+        let bounded = (lp.col_ptr[j0]..lp.col_ptr[j0 + 1]).any(|e| {
+            let i = lp.row_idx[e];
+            let (cols, vals) = rows.row(i);
+            let a = vals.first().copied().unwrap_or(0.0);
+            a > 0.0
+                && lp.row_upper[i] == a
+                && cols
+                    .iter()
+                    .zip(vals)
+                    .all(|(&j, &v)| v == a && binary(lp, j as usize))
+                && members.iter().all(|&j| cols.contains(&(j as u32)))
+        });
+        if bounded {
+            out.push(members.iter().map(|&j| j as u32).collect());
+        }
+    }
+    (!out.is_empty()).then_some(PackingOrbitope { rows: out })
+}
+
 /// Find the model's symmetries within `time` seconds and return the model with its Schreier–Sims
 /// cuts appended as rows and its fixings applied as upper bounds of 0, or `None` when it found
 /// neither. The chain after the search may take another `time / 2`. `report` says what was found.
 /// The returned model's feasible set holds a member of every orbit of the original's feasible
 /// points, at the same objective.
 #[must_use]
-pub fn handle(lp: &Lp, time: f64, report: &mut SymmetryReport) -> Option<Lp> {
+pub fn handle(
+    lp: &Lp,
+    time: f64,
+    orbitopes: bool,
+    report: &mut SymmetryReport,
+    found_orbitopes: &mut Vec<PackingOrbitope>,
+) -> Option<Lp> {
     let started = Instant::now();
     let mut stop = SymmetryStop::Done;
     let gens = generators(lp, time, &mut stop);
@@ -900,6 +1113,37 @@ pub fn handle(lp: &Lp, time: f64, report: &mut SymmetryReport) -> Option<Lp> {
     report.moved_columns = (0..lp.num_cols())
         .filter(|&j| gens.iter().any(|p| p[j] as usize != j))
         .count();
+    // Components of the generators that form full orbitopes take the orbitope's root fixing;
+    // the rest go to the Schreier–Sims chain. Components move disjoint columns, so the two
+    // reductions combine.
+    let row_view = crate::propagate::RowView::new(lp);
+    let found = if orbitopes {
+        find_orbitopes(&gens, &|o| {
+            packing_orbitope(lp, &row_view, o).map_or(0, |p| p.root_fixing().len())
+        })
+    } else {
+        Vec::new()
+    };
+    let mut orbitope_fixed: Vec<usize> = Vec::new();
+    let mut taken = vec![false; gens.len()];
+    for (o, comp) in &found {
+        let Some(packing) = packing_orbitope(lp, &row_view, o) else {
+            continue;
+        };
+        let fixed = packing.root_fixing();
+        found_orbitopes.push(packing);
+        report.orbitopes += 1;
+        orbitope_fixed.extend(fixed);
+        for &t in comp {
+            taken[t] = true;
+        }
+    }
+    report.orbitope_fixed = orbitope_fixed.len();
+    let gens: Vec<Vec<u32>> = gens
+        .into_iter()
+        .zip(&taken)
+        .filter_map(|(g, &t)| (!t).then_some(g))
+        .collect();
     let chain = if gens.is_empty() {
         Chain {
             cuts: Vec::new(),
@@ -914,11 +1158,11 @@ pub fn handle(lp: &Lp, time: f64, report: &mut SymmetryReport) -> Option<Lp> {
     report.cuts = chain.cuts.len();
     report.fixed = chain.fixed.len();
     report.secs = started.elapsed().as_secs_f64();
-    if chain.cuts.is_empty() && chain.fixed.is_empty() {
+    if chain.cuts.is_empty() && chain.fixed.is_empty() && orbitope_fixed.is_empty() {
         return None;
     }
     let mut out = cuts::with_cuts(lp, &chain.cuts);
-    for &j in &chain.fixed {
+    for &j in chain.fixed.iter().chain(&orbitope_fixed) {
         out.col_upper[j] = 0.0;
     }
     Some(out)
@@ -969,7 +1213,8 @@ mod tests {
     fn interchangeable_machines_are_found_cut_and_fixed() {
         let lp = machines();
         let mut report = SymmetryReport::OFF;
-        let cut = handle(&lp, 10.0, &mut report).expect("the machines are symmetric");
+        let cut = handle(&lp, 10.0, false, &mut report, &mut Vec::new())
+            .expect("the machines are symmetric");
         assert!(report.generators >= 2, "{report:?}");
         assert_eq!(report.moved_columns, 9);
         assert_eq!(
@@ -992,6 +1237,46 @@ mod tests {
             (6..9).all(|j| cut.col_upper[j] == 1.0),
             "no machine column is fixed"
         );
+    }
+
+    /// The machine swaps exchange whole matrix columns (`x0k`, `x1k`, `yk`), so they form one full
+    /// orbitope of three columns. Its packing rows are the two job rows: the first job keeps one
+    /// machine and the second two, three columns fixed in all, and no Schreier–Sims cut is taken.
+    #[test]
+    fn interchangeable_machines_form_an_orbitope() {
+        let lp = machines();
+        let gens = generators(&lp, 10.0, &mut SymmetryStop::NotRun);
+        let rows = crate::propagate::RowView::new(&lp);
+        let found = find_orbitopes(&gens, &|o| {
+            packing_orbitope(&lp, &rows, o).map_or(0, |p| p.root_fixing().len())
+        });
+        assert_eq!(found.len(), 1);
+        let o = &found[0].0;
+        assert_eq!((o.cols.len(), o.cols[0].len()), (3, 3));
+        let mut report = SymmetryReport::OFF;
+        let fixed = handle(&lp, 10.0, true, &mut report, &mut Vec::new())
+            .expect("the machines are symmetric");
+        assert_eq!(
+            (report.orbitopes, report.orbitope_fixed, report.cuts),
+            (1, 3, 0)
+        );
+        let free = |job: usize| {
+            (0..3)
+                .filter(|&k| fixed.col_upper[job * 3 + k] == 1.0)
+                .count()
+        };
+        assert_eq!((free(0), free(1)), (1, 2), "{:?}", fixed.col_upper);
+        assert!(
+            (6..9).all(|j| fixed.col_upper[j] == 1.0),
+            "no machine column is fixed"
+        );
+    }
+
+    /// A generator that is not an involution (a 3-cycle of machines) forms no orbitope.
+    #[test]
+    fn a_three_cycle_is_no_orbitope() {
+        let rotate: Vec<u32> = vec![1, 2, 0, 4, 5, 3, 7, 8, 6];
+        assert!(find_orbitopes(&[rotate], &|o| o.cols.len()).is_empty());
     }
 
     /// `3a + 4b + 5c ≤ 8` forbids `b` and `c` together and nothing else; `−a − b ≥ −1` is
@@ -1051,7 +1336,7 @@ mod tests {
         let mut lp = machines();
         lp.obj[6] = 1.5;
         let mut report = SymmetryReport::OFF;
-        let cut = handle(&lp, 10.0, &mut report);
+        let cut = handle(&lp, 10.0, false, &mut report, &mut Vec::new());
         let gens = generators(&lp, 10.0, &mut SymmetryStop::NotRun);
         assert!(!gens.is_empty());
         for generator in &gens {
@@ -1076,7 +1361,7 @@ mod tests {
             lp.obj[k] = 0.5; // job 1 costs more than job 0 on every machine
         }
         let mut report = SymmetryReport::OFF;
-        assert!(handle(&lp, 10.0, &mut report).is_none());
+        assert!(handle(&lp, 10.0, false, &mut report, &mut Vec::new()).is_none());
         assert_eq!(report.generators, 0);
         assert_eq!(report.cuts, 0);
     }

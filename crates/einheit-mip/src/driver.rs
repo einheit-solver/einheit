@@ -30,6 +30,7 @@ use crate::incumbent::{self, Incumbent};
 use crate::indicator::{self, Model, Sides};
 use crate::live::Version;
 use crate::memory::{MemoryWatch, Pressure};
+use crate::orbitope::{Entry, PackingOrbitope};
 use crate::parity::{self, ParityOutcome, ParityReport};
 use crate::plugin::{self, Call, HeurTime, Heuristic, LpService, Placement, Separator};
 use crate::probing::{self, ProbeBudget, ProbeReport};
@@ -446,7 +447,7 @@ fn race_model<Br: Brancher, R: Reporter>(
             lp,
             None,
             None,
-            Vec::new(),
+            Carried::default(),
             opts.probing_race,
             opts,
             brancher,
@@ -521,7 +522,7 @@ fn race_presolved<Br: Brancher, R: Reporter>(
         lp,
         Some(post),
         None,
-        Vec::new(),
+        Carried::default(),
         opts.probing_race,
         opts,
         &mut *brancher,
@@ -545,7 +546,7 @@ fn race_presolved<Br: Brancher, R: Reporter>(
         lp,
         None,
         None,
-        Vec::new(),
+        Carried::default(),
         opts.probing_race,
         &as_given,
         &mut *brancher,
@@ -574,7 +575,7 @@ fn race_restarting<Br: Brancher, R: Reporter>(
     orig: &Lp,
     post: Option<Postsolve<'_>>,
     seed: Option<Incumbent>,
-    carried: Vec<(u32, u32)>,
+    carried: Carried,
     probe_race: bool,
     opts: &Options,
     brancher: Br,
@@ -610,7 +611,7 @@ fn race_restarting<Br: Brancher, R: Reporter>(
     if seeded {
         proven_by_seed(&mut sol);
     }
-    let (Some((model, fixed, conflicts, closed)), Some(next)) = (restart, next) else {
+    let (Some((model, fixed, conflicts, closed, orbitopes)), Some(next)) = (restart, next) else {
         return sol;
     };
     // A search whose root adopted the closed-root loop ([`Options::closed_root_loop`]) restarts
@@ -649,7 +650,11 @@ fn race_restarting<Br: Brancher, R: Reporter>(
                 None => y,
             }
         };
-        let carried = carry_conflicts(&conflicts, &presolved.reductions.reduced_columns());
+        let map = presolved.reductions.reduced_columns();
+        let carried = Carried {
+            conflicts: carry_conflicts(&conflicts, &map),
+            orbitopes: carry_orbitopes(&orbitopes, &map, &model),
+        };
         race_restarting(
             &presolved.model,
             orig,
@@ -671,7 +676,10 @@ fn race_restarting<Br: Brancher, R: Reporter>(
             orig,
             post,
             seed,
-            conflicts,
+            Carried {
+                conflicts,
+                orbitopes,
+            },
             false,
             opts,
             next,
@@ -697,7 +705,40 @@ fn outer_halted(outer: Option<&AtomicU8>) -> bool {
 /// A search's request to restart: the model to restart on, the integer columns the root fixing
 /// fixed, and the pairs of literals probing proved conflicting, for the restarted search's clique
 /// table.
-type Restarting = (Lp, usize, Vec<(u32, u32)>, bool);
+type Restarting = (Lp, usize, Vec<(u32, u32)>, bool, Vec<PackingOrbitope>);
+
+/// What a restarted search carries from the search it restarts: probing's conflicts
+/// ([`carry_conflicts`]) and the packing orbitopes node propagation fixed by
+/// ([`carry_orbitopes`]).
+#[derive(Debug, Default)]
+struct Carried {
+    conflicts: Vec<(u32, u32)>,
+    orbitopes: Vec<PackingOrbitope>,
+}
+
+/// The packing orbitopes carried to a presolved model: each entry mapped through `map`
+/// ([`einheit_lp::presolve::Reductions::reduced_columns`]), and an entry presolve removed kept as
+/// the value `model` fixes it at. An orbitope with an entry removed and not fixed is dropped. The
+/// restarted search keeps the same sorted points the search it restarts kept, so it fixes by the
+/// same orbitopes and finds no symmetry of its own ([`race_on`]).
+fn carry_orbitopes(
+    orbitopes: &[PackingOrbitope],
+    map: &[Option<usize>],
+    model: &Lp,
+) -> Vec<PackingOrbitope> {
+    orbitopes
+        .iter()
+        .filter_map(|o| {
+            o.mapped(|j| match map.get(j).copied().flatten() {
+                Some(k) => Some(Entry::Column(k)),
+                None if model.col_lower[j] == model.col_upper[j] => {
+                    Some(Entry::Fixed(model.col_lower[j] > 0.5))
+                }
+                None => None,
+            })
+        })
+        .collect()
+}
 
 /// Probing's conflicts carried to a presolved model: each literal's column mapped through `map`
 /// ([`einheit_lp::presolve::Reductions::reduced_columns`]), a pair dropped when either column has
@@ -819,6 +860,7 @@ fn race_on_indicators<Br: Brancher, R: Reporter>(
         orig,
         None,
         Some(sides),
+        &[],
         Vec::new(),
         None,
         false,
@@ -846,7 +888,7 @@ fn race_on<Br: Brancher, R: Reporter>(
     orig: &Lp,
     post: Option<Postsolve<'_>>,
     seed: Option<Incumbent>,
-    carried: Vec<(u32, u32)>,
+    carried: Carried,
     allow_restart: bool,
     probe_race: bool,
     opts: &Options,
@@ -859,7 +901,11 @@ fn race_on<Br: Brancher, R: Reporter>(
     // Probing before the racers start: they all search the model with its bounds, and incumbents
     // are still verified on `orig`.
     let mut probe = ProbeReport::OFF;
-    let mut conflicts = carried;
+    let Carried {
+        conflicts: carried_conflicts,
+        orbitopes: carried_orbitopes,
+    } = carried;
+    let mut conflicts = carried_conflicts;
     let probed;
     // With one racer there is no racer to probe beside the root: it probes before the search.
     let probe_first = opts.probing || (probe_race && opts.racers <= 1);
@@ -911,12 +957,15 @@ fn race_on<Br: Brancher, R: Reporter>(
     // appended, whose feasible set keeps a member of every orbit at the same objective. The cuts
     // are rows: the columns, and so the conflicts carried for the clique table, are unchanged.
     let mut sym = SymmetryReport::OFF;
+    // A restarted search keeps the orbitopes it carries, and looks for no symmetry of its own: a
+    // reduction of another group could drop the sorted points the carried fixing keeps.
+    let mut orbitopes: Vec<PackingOrbitope> = carried_orbitopes;
     let symmetric;
-    let lp = if opts.symmetry {
+    let lp = if opts.symmetry && orbitopes.is_empty() {
         let time = opts.time_limit.map_or(symmetry::TIME_CAP, |t| {
             (t * symmetry::TIME_SHARE).min(symmetry::TIME_CAP)
         });
-        match symmetry::handle(lp, time, &mut sym) {
+        match symmetry::handle(lp, time, opts.symmetry_orbitopes, &mut sym, &mut orbitopes) {
             Some(model) => {
                 symmetric = model;
                 &symmetric
@@ -931,6 +980,7 @@ fn race_on<Br: Brancher, R: Reporter>(
         orig,
         post,
         None,
+        &orbitopes,
         conflicts,
         seed,
         allow_restart,
@@ -1140,6 +1190,7 @@ fn race_shared<Br: Brancher, R: Reporter>(
     orig: &Lp,
     post: Option<Postsolve<'_>>,
     sides: Option<&Sides>,
+    orbitopes: &[PackingOrbitope],
     conflicts: Vec<(u32, u32)>,
     seed: Option<Incumbent>,
     allow_restart: bool,
@@ -1188,6 +1239,7 @@ fn race_shared<Br: Brancher, R: Reporter>(
         Some(sides) => shared.with_indicators(sides),
         None => shared,
     }
+    .with_orbitopes(orbitopes)
     .with_restart(allow_restart)
     .with_heur_queue(queue, opts.heur_time)
     .with_conflicts(conflicts)
@@ -1278,6 +1330,7 @@ fn race_shared<Br: Brancher, R: Reporter>(
             fixed,
             shared.conflicts().to_vec(),
             shared.closed_shape(),
+            shared.orbitopes().to_vec(),
         )
     });
     (finish(shared, outcome), restart)
@@ -2896,7 +2949,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     where
         'a: 'r,
     {
-        let prop = Propagator::new(model, rows);
+        let prop =
+            Propagator::new(model, rows).with_orbitopes(self.shared.orbitopes(), model.num_cols());
         match self.slack_sides() {
             Some(sides) => prop.with_indicators(sides, self.opts.propagation),
             None => prop,
@@ -5453,7 +5507,10 @@ mod tests {
                 &lp,
                 None,
                 None,
-                carried,
+                Carried {
+                    conflicts: carried,
+                    orbitopes: Vec::new(),
+                },
                 false,
                 &opts,
                 MostFractional,
@@ -5743,6 +5800,8 @@ mod tests {
             leaders: 3,
             cuts: 9,
             fixed: 7,
+            orbitopes: 1,
+            orbitope_fixed: 3,
             secs: 1e-4,
         };
         let mut later = solution();
@@ -5775,7 +5834,7 @@ mod tests {
             &orig,
             None,
             Some(seed),
-            Vec::new(),
+            Carried::default(),
             false,
             &opts,
             MostFractional,
@@ -5809,7 +5868,7 @@ mod tests {
             &lp,
             Some(&corrupt),
             None,
-            Vec::new(),
+            Carried::default(),
             false,
             false,
             &opts,
@@ -5835,7 +5894,7 @@ mod tests {
             &lp,
             Some(&identity),
             None,
-            Vec::new(),
+            Carried::default(),
             false,
             false,
             &opts,
