@@ -558,6 +558,13 @@ pub struct Options {
     /// presolved away. Default **on** (ADR 0206, dual aggregation sets gated binaries equal to
     /// their switch after presolve).
     pub dual_aggregation: bool,
+    /// With one racer, run the heuristics queue on the racer itself: before its next node it runs
+    /// feasibility jump once and then every point the queue holds (the deferred root heuristics,
+    /// a sub-MIP and crossover from each new incumbent), as the worker of a search with more
+    /// racers does. A sub-MIP, which the worker runs on one thread, keeps no queue. Default **on**
+    /// (ADR 0207, a one-racer search runs the heuristics queue on its racer): a one-racer solve
+    /// otherwise runs no sub-MIP and no crossover at all.
+    pub heur_one_racer: bool,
     /// On a model with indicators ([`solve_model`]), couple each indicator side's slack to its
     /// binary: the row `s ≤ M·(1 − z)` (or `s ≤ M·z` for a side active at 0), with `M` the side's
     /// largest violation over the bounds the model's rows imply (its bounds tightened by
@@ -724,6 +731,7 @@ impl Default for Options {
             symmetry_orbitopes: true,
             coefficient_strengthening: false,
             dual_aggregation: true,
+            heur_one_racer: true,
             indicator_coupling: false,
             indicator_big_m_rows: false,
             indicator_cuts: false,
@@ -808,6 +816,7 @@ impl std::fmt::Debug for Options {
             .field("symmetry_orbitopes", &self.symmetry_orbitopes)
             .field("coefficient_strengthening", &self.coefficient_strengthening)
             .field("dual_aggregation", &self.dual_aggregation)
+            .field("heur_one_racer", &self.heur_one_racer)
             .field("racers", &self.racers)
             .finish()
     }

@@ -88,6 +88,9 @@ fn opts(racers: usize) -> mip::Options {
         // Propagation off: these models are small enough that root propagation fixes them before
         // any branching, and the tests count what branching does with probed children.
         propagation: false,
+        // No heuristics queue on a lone racer: its jobs find these tiny models' points and
+        // prune before branching does, and the tests count what branching does.
+        heur_one_racer: false,
         // Presolve off: it reduces these models before branching, for the same reason.
         presolve: false,
         // Root cuts off: the loop closes these roots before any branching, for the same reason.

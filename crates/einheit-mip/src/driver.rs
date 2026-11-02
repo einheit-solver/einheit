@@ -1263,8 +1263,9 @@ fn race_shared<Br: Brancher, R: Reporter>(
     // The heuristics queue runs with more than one racer. A worker of its own takes the last
     // racer's thread: it runs beside the racers and never searches the tree. On the racers' idle
     // time every racer searches.
-    let queue = opts.heur_queue && racers > 1;
-    let worker = if queue && opts.heur_time == HeurTime::Thread {
+    // With one racer and `heur_one_racer`, the queue runs on the racer itself, between nodes.
+    let queue = opts.heur_queue && (racers > 1 || opts.heur_one_racer);
+    let worker = if queue && racers > 1 && opts.heur_time == HeurTime::Thread {
         racers -= 1;
         forks.pop()
     } else {
@@ -1281,6 +1282,7 @@ fn race_shared<Br: Brancher, R: Reporter>(
     .with_orbitopes(orbitopes)
     .with_restart(allow_restart)
     .with_heur_queue(queue, opts.heur_time)
+    .with_queue_on_racer(queue && worker.is_none() && racers == 1)
     .with_conflicts(conflicts)
     .within(outer);
     if let Some(inc) = seed {
@@ -2219,6 +2221,9 @@ struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
     /// Whether the racer runs a point of the heuristics queue: the queue's worker always, a
     /// racer on the queue's idle time while it does.
     on_job: bool,
+    /// With one racer and [`Options::heur_one_racer`], the racer runs the heuristics queue's
+    /// jobs itself, before its next node. `None` otherwise.
+    interleave: Option<Interleave>,
     /// Crossover's place in the solution pool ([`Options::crossover`]): the incumbent it is
     /// pairing (the count of installs), and how many pooled points it has crossed it with.
     crossed: (u64, usize),
@@ -2376,6 +2381,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             fixing_rate: submip::FixingRate::default(),
             closed_loop_ran: false,
             on_job: false,
+            interleave: None,
             crossed: (0, 0),
             root_sol: None,
             root_fix_key: f64::INFINITY,
@@ -2731,7 +2737,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     /// in name only: it holds no tree, publishes no bound and takes no donated node.
     fn serve_heuristics(mut self) -> Outcome {
         if self.opts.feasibility_jump {
-            self.feasibility_jump();
+            self.feasibility_jump(true);
         }
         if !self.opts.local_mip {
             while let Some(job) = self.shared.wait_job() {
@@ -2796,10 +2802,10 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
 
     /// Feasibility jump on the searched model ([`Options::feasibility_jump`]), from the moment the
     /// worker starts, for as long as it has nothing else to do: no point is queued for it, no
-    /// incumbent exists and the search runs. A search that ends without a point starts again from
-    /// a new seed. Its point is verified and offered like any heuristic's, and marked as one that
+    /// incumbent exists and the search runs. With `reseed`, a search that ends without a point
+    /// starts again from a new seed. Its point is verified and offered like any heuristic's, and marked as one that
     /// reads no objective, so the root heuristics still look for a first point of their own.
-    fn feasibility_jump(&mut self) {
+    fn feasibility_jump(&mut self, reseed: bool) {
         let shared = self.shared;
         let rows = RowView::new(self.lp);
         let mut seed = fj::SEED;
@@ -2822,7 +2828,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 }
                 return;
             }
-            if out.stop != fj::FjStop::Work
+            if !reseed
+                || out.stop != fj::FjStop::Work
                 || shared.halted()
                 || shared.incumbent_key().is_finite()
                 || shared.job_waiting()
@@ -2857,6 +2864,31 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         }
         self.run_plugin_heuristics(basis, x, Placement::Defer);
         self.maybe_sub_mip(x);
+    }
+
+    /// One racer running the heuristics queue itself ([`Options::heur_one_racer`]): before its
+    /// next node it runs feasibility jump once, and then every point the queue holds, as the
+    /// worker of a search with more racers would. Each job's own budget bounds it.
+    fn interleave_job(&mut self) {
+        if self.interleave.is_none() {
+            if !self.shared.queue_on_racer() {
+                return;
+            }
+            self.interleave = Some(Interleave {
+                jumped: !self.opts.feasibility_jump,
+            });
+        }
+        let Some(il) = self.interleave.as_mut() else {
+            return;
+        };
+        if !il.jumped {
+            il.jumped = true;
+            // One search from the jump's seed: the worker re-seeds until a point is found, which
+            // on a racer would hold up the tree.
+            self.feasibility_jump(false);
+        } else if let Some(job) = self.shared.take_job() {
+            self.run_job(&job);
+        }
     }
 
     /// Run heuristics from a point the heuristics queue held: the deferred root heuristics from
@@ -3729,6 +3761,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             // A neighbourhood is searched for a point, not a proof.
             cutoff_probing: false,
             heur_queue: false,
+            // A sub-MIP is not a one-racer search of the user's: it runs no queue of its own.
+            heur_one_racer: false,
             presolve: true,
             heuristics: Vec::new(),
             separators: Vec::new(),
@@ -4004,6 +4038,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                     }
                 }
             }
+            self.interleave_job();
             let id = match self.plunge.take().or_else(|| self.tree.pop_best()) {
                 Some(id) => id,
                 None => match self.find_work() {
@@ -5388,6 +5423,12 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     }
 }
 
+/// A one-racer search that runs the heuristics queue itself ([`Racer::interleave_job`]).
+struct Interleave {
+    /// Whether feasibility jump, the worker's first job, has run.
+    jumped: bool,
+}
+
 /// The controller that calls off the loser of the root LP's race ([`RootLp::Race`]).
 struct CalledOff(Arc<AtomicBool>);
 
@@ -5931,6 +5972,9 @@ mod tests {
         };
         let opts = Options {
             racers: 1, // one racer: the rejected leaves and the node count are then exact
+            // No queue on the racer: feasibility jump's point x = 0 is one the corrupt postsolve
+            // maps to a feasible point, and the test needs every candidate to fail.
+            heur_one_racer: false,
             ..Options::default()
         };
         let (sol, _) = race_on(

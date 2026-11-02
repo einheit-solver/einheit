@@ -290,6 +290,61 @@ fn the_search_with_probing_racing_the_root_proves_the_enumerated_optimum() {
 /// queue) and on the racers' idle time ([`HeurTime::Idle`]): deferring the root heuristics and
 /// running the sub-MIP from promoted nodes may not change an answer, and a restart decided in
 /// the tree keeps it.
+/// One racer running the queue itself ([`mip::Options::heur_one_racer`]) proves the enumerated
+/// optimum (or infeasibility) on 200 random pure-integer models, with presolve and restarts on
+/// and off, and runs the queue's jobs: its sub-MIPs and crossover may not change an answer.
+#[test]
+fn one_racer_running_the_queue_proves_the_enumerated_optimum() {
+    let mut rng = Lcg(2811);
+    let mut jobs = 0u64;
+    for model in 0..200 {
+        let n = rng.int(3, 7) as usize;
+        let m = rng.int(2, 5) as usize;
+        let lp = integer_mip(&mut rng, n, m);
+        let want = enumerated_optimum(&lp);
+        for (presolve, restart) in [(true, false), (true, true), (false, true)] {
+            let got = mip::solve(
+                &lp,
+                &mip::Options {
+                    racers: 1,
+                    presolve,
+                    restart,
+                    heur_queue: true,
+                    heur_one_racer: true,
+                    restart_share: 1e-9,
+                    node_limit: Some(50_000),
+                    ..mip::Options::default()
+                },
+            );
+            let what = format!("model {model}, presolve {presolve}, restart {restart}");
+            match want {
+                None => assert_eq!(got.status, mip::Status::Infeasible, "{what}"),
+                Some(z) => {
+                    assert_eq!(got.status, mip::Status::Optimal, "{what}");
+                    assert!(
+                        (got.objective - z).abs() <= 1e-6 * z.abs().max(1.0),
+                        "{what}: {} against the enumerated {z}",
+                        got.objective
+                    );
+                }
+            }
+            jobs += got.heur_jobs;
+        }
+    }
+    // Non-vacuity: the racer ran the queue's jobs; without `heur_one_racer` it runs none.
+    assert!(jobs > 0, "no job ran");
+    let lp = integer_mip(&mut Lcg(2811), 6, 4);
+    let off = mip::solve(
+        &lp,
+        &mip::Options {
+            racers: 1,
+            heur_queue: true,
+            ..mip::Options::default()
+        },
+    );
+    assert_eq!(off.heur_jobs, 0);
+}
+
 #[test]
 fn the_search_with_the_heuristics_queue_proves_the_enumerated_optimum() {
     for time in [HeurTime::Thread, HeurTime::Idle] {
