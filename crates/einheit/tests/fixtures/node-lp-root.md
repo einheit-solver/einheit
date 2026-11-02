@@ -4,8 +4,7 @@ Three MIPLIB-2017 **root LP relaxations** that einheit fails to solve (it hits t
 cap, `Status::IterationLimit`) while HiGHS, GLOP, and CBC all solve them — the first
 einheit-vs-field *robustness* gap surfaced by the node-LP tier, a benchmark of the LP relaxations a
 branch-and-bound search solves at its nodes.
-They drive the RED-on-`main` regression `tests/root_lp_convergence_721.rs`, which the
-math fix flips GREEN.
+They drive the regression `tests/it/root_lp_convergence_gate.rs`.
 
 | fixture                                  | instance              | rows×cols (root) | LP-relaxation optimum       |
 | ---------------------------------------- | --------------------- | ---------------- | --------------------------- |
@@ -19,7 +18,7 @@ Each is the MIP's **continuous relaxation** with **all integrality stripped** (a
 **no branching bound-changes** (the depth-0 *root* node) — exactly the LP the node-LP gate
 solves presolve-off on every backend. They are the `s0_d0.mps` output of the node-LP generator:
 load the model, strip every column's integrality to continuous, and write it back out —
-HiGHS as the single canonical, solver-independent generator. `einheit-lp`'s own
+HiGHS as the single canonical, solver-independent generator. einheit's own
 simplex never reads integrality markers, so for this crate's tests the stripping step is a
 no-op — the raw MIPLIB MPS *is* the root relaxation (see `examples/fetch_test_instances`, which
 downloads `seymour`/`uct-subprob` this same way for the crash-safety gate).
@@ -41,18 +40,6 @@ value asserted here: these are the **LP-relaxation** optima of the root node.
 
 ## Regeneration (deterministic)
 
-From a local MIPLIB-2017 cache holding `<inst>.mps` for each instance, the benchmark harness's
-node-LP generator can regenerate these:
-
-```bash
-node_lp_gen --mip-dir <miplib-cache> --out-dir <out> \
-  --instances neos-5107597-kakapo,qap10,sct2 \
-  --depth 1 --seeds 1
-# then take each <out>/<inst>/s0_d0.mps (the depth-0 root) as the fixture.
-```
-
-`s0_d0.mps` is byte-identical across `--seeds`/`--depth` (the root carries no bound-changes), so
-`--depth 1 --seeds 1` is the minimal regeneration. The committed copies were lifted from the
-gate's own working cache (pueue 747) — equivalently, they are just the raw MIPLIB `.mps` with
-integrality markers stripped (a no-op for this crate's solver — see above), so a fresh copy of
-`neos-5107597-kakapo.mps` / `qap10.mps` / `sct2.mps` from MIPLIB works too.
+Each fixture is the raw MIPLIB-2017 `.mps` of its instance with the integrality markers
+stripped. To regenerate one, take a fresh copy of `neos-5107597-kakapo.mps` / `qap10.mps` /
+`sct2.mps` from MIPLIB and remove its `'MARKER'` / `'INTORG'` / `'INTEND'` lines.

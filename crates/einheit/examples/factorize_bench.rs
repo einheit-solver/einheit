@@ -3,7 +3,7 @@
 //! and the fill `nnz(L)+nnz(U)`. Self-contained (no `.bas` needed) — the reusable before/after
 //! harness for any factorize-kernel change (the dual-store rewrite, the column
 //! store, a hyper-sparse routing tweak, …). Min-of-N (not average) so a ~10% kernel change clears
-//! the scheduler-noise floor on the single-slot pueue box.
+//! the scheduler-noise floor on a machine that runs one benchmark at a time.
 //!
 //! Usage: `cargo run --release --example factorize_bench -- <instance.mps> [name]`
 //!

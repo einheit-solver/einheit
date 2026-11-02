@@ -43,13 +43,13 @@
 #     string appears or disappears with it. Compile-checked only; its non-vacuity is the `0` — a
 #     `hoist_scalar=0` in a run that reports `alloc_scalar>0` means the probe was not built.
 #
-# NOT MIRRORED IN PREK, deliberately. Eleven `cargo check`s plus two link steps is minutes, not
-# seconds — the same reason the heavy test jobs are CI-only (`ci-workflows` §"Mirror the fast ones").
-# Run it locally through pueue when you touch gated code: `just gated-features` (see the justfile),
-# never bare — it recompiles the workspace and would contaminate a teammate's timing run.
+# NOT A PRE-COMMIT HOOK, deliberately. Eleven `cargo check`s plus two link steps is minutes, not
+# seconds — the same reason the heavy test jobs are CI-only. Run it locally when you touch gated
+# code: `just gated-features` (see the justfile). It recompiles the workspace, so keep it off a
+# machine that is timing a benchmark.
 #
-# Phase 2 builds are DEBUG on purpose: they never write `target/release/`, which is the slot
-# teammates copy timing binaries out of.
+# Phase 2 builds are DEBUG on purpose: they never write `target/release/`, so a release binary
+# that is being timed is never overwritten underneath its run.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 64
 
@@ -177,7 +177,7 @@ else
       f="${entry%%=*}"; marker="${entry#*=}"
       # `grep -F` on a FILE, never on a pipe: `grep -q` on a producer exits at the first match and
       # SIGPIPEs the producer, which `pipefail` then reports as a failed pipeline — a guard that
-      # fires on success (the `pueue` skill's pitfall table).
+      # fires on success.
       if grep -qF -- "$marker" /tmp/gated-strings-all.txt; then
         note "ok   $f present with the feature on"
       else

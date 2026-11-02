@@ -1,8 +1,6 @@
 //! Root cutting planes (ADR 0056 (the node LP view is (original model + global cut pool by
 //! reference))): tighten the root LP relaxation with **globally valid** inequalities before the
-//! tree starts — the field-proven lever on the curated Sprint's weak-root cells (the scoping's
-//! measured table: SCIP's cut loop alone takes b-ball's root gap 20.0% → 2.3% and carries
-//! binkar10_1 inside the 2% band at the root).
+//! tree starts — the standard remedy for a model whose root relaxation leaves a wide gap.
 //!
 //! The pieces: the MIR core ([`mir`]); three candidate sources through it — single-row c-MIR over
 //! the original rows ([`separate_cmir`]), c-MIR over aggregations of the original rows with

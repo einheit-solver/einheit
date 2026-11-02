@@ -22,7 +22,7 @@ How it works (thin, MPS-bridged): the model is written to a temporary MPS file w
 ``symbolic_solver_labels=True``; einheit parses and solves it; the primal solution
 ``x[j]`` is mapped back to the Pyomo ``Var`` via ``Lp.col_names[j]`` and the writer's
 symbol map (the MPS column label, e.g. ``x(1)`` for ``x[1]``, is the bridge — not the
-raw Pyomo name). See ``crates/einheit-py`` and the einheit wiki.
+raw Pyomo name).
 
 **Integer variables:** a model with integer or binary variables is solved by branch and
 bound, which is a preview: the first such solve in a process issues
