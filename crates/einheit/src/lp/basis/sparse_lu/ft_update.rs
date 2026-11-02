@@ -181,13 +181,19 @@ impl SparseLu {
     /// keyed by `bk` (base — π-invariant). Fill lands in `acc` and is tracked in
     /// `acc_support`; `shifted_meta` collects the `(dest, diag)` pairs the commit rewrites.
     ///
-    /// **`RIDES` is's selector and is a const, not a flag.** When true the walk also records
-    /// the shifted rows' spike nonzeros into `shift_nz`, so the commit's append pass can read them
-    /// instead of gathering this same window a second time. When false that recording — including
-    /// the `sv != 0.0` test feeding it — does not exist in the monomorphization at all, so the
-    /// default path executes exactly the carry's instructions. A runtime `bool` tested per position
-    /// would have taxed the carry for a lever that ships off, and would have taxed it *equally in
-    /// both arms* of a same-binary ABBA, where it cancels and is therefore invisible.
+    /// **`RIDES` is a const selector, not a flag.** When true the walk also records the shifted
+    /// rows' spike nonzeros into `shift_nz`, so the commit's append pass can read them instead of
+    /// gathering this same window a second time. When false that recording — including the `sv !=
+    /// 0.0` test feeding it — does not exist in the monomorphization at all, so the default path
+    /// executes exactly the instructions it would without the option. A runtime `bool` tested per
+    /// position would cost the default path for an option that ships off.
+    // **`RIDES` is's selector and is a const, not a flag.** When true the walk also records
+    // the shifted rows' spike nonzeros into `shift_nz`, so the commit's append pass can read them
+    // instead of gathering this same window a second time. When false that recording — including
+    // the `sv != 0.0` test feeding it — does not exist in the monomorphization at all, so the
+    // default path executes exactly the carry's instructions. A runtime `bool` tested per position
+    // would have taxed the carry for a lever that ships off, and would have taxed it *equally in
+    // both arms* of a same-binary ABBA, where it cancels and is therefore invisible.
     #[inline]
     #[allow(clippy::too_many_arguments)]
     fn eliminate_bump_window<const RIDES: bool>(

@@ -26,10 +26,14 @@ const AUG_PRIMAL_REG: f64 = 1e-10;
 /// Dual regularization of the augmented system.
 const AUG_DUAL_REG: f64 = 1e-10;
 /// The primal and dual regularization of an augmented system whose iterations failed under the
-/// static ones ([`KktSolver::escalate_regularization`]). Fitted on a forge LP corpus as a static
-/// value (flat from `1e-10` to `1e-6`, slower from `1e-5`, failing from `1e-4`); as a static value
-/// it held some suite models' primal residual above the tolerance, so it is taken only by a run
-/// that has already failed.
+/// static ones ([`KktSolver::escalate_regularization`]). As a static value it is flat in cost from
+/// `1e-10` to `1e-6`, slower from `1e-5` and failing from `1e-4`, and it held some models' primal
+/// residual above the tolerance, so it is taken only by a run that has already failed.
+// The primal and dual regularization of an augmented system whose iterations failed under the
+// static ones ([`KktSolver::escalate_regularization`]). Fitted on a forge LP corpus as a static
+// value (flat from `1e-10` to `1e-6`, slower from `1e-5`, failing from `1e-4`); as a static value
+// it held some suite models' primal residual above the tolerance, so it is taken only by a run
+// that has already failed.
 const AUG_ESCALATED_REG: f64 = 1e-6;
 /// An augmented pivot cancelled below this fraction of its diagonal entry is regularized ...
 const AUG_PIVOT_REL: f64 = 1e-6;

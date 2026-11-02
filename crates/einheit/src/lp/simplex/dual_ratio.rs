@@ -10,11 +10,15 @@
 
 use super::*;
 
-/// Router ceiling: the BFRT takes the lazy-heap arm while the consumed-fraction EWMA
-/// sits at or below this (the tail-dominated regime, measured 1.5–3.4% consumed on the Sprint
-/// heavies); above it, one bulk sort wins (csched007's ~72%-consumed long-flip regime — its
-/// heap-always ABBA cell read 1.13). Both arms are bit-identical in output, so this only routes
-/// wall cost.
+/// Router ceiling: the BFRT takes the lazy-heap path while the consumed-fraction EWMA sits at or
+/// below this (the tail-dominated regime, where only a few percent of breakpoints are consumed);
+/// above it, one bulk sort is faster (the long-flip regime). Both paths are bit-identical in
+/// output, so this only routes cost.
+// Router ceiling: the BFRT takes the lazy-heap arm while the consumed-fraction EWMA
+// sits at or below this (the tail-dominated regime, measured 1.5–3.4% consumed on the Sprint
+// heavies); above it, one bulk sort wins (csched007's ~72%-consumed long-flip regime — its
+// heap-always ABBA cell read 1.13). Both arms are bit-identical in output, so this only routes
+// wall cost.
 const K_BFRT_HEAP_FRAC_MAX: f64 = 0.25;
 /// The pre-heap absorption stop's coverage margin ([`DualRatioConfig::g1_absorb_skip`]): the
 /// first group's `Σ |α|·width` summed in array order must cover `total_delta` by this relative
@@ -29,10 +33,14 @@ const K_BFRT_G1_ABSORB_MARGIN: f64 = 1e-8;
 const K_BFRT_FRAC_DECAY: f64 = 0.8;
 use crate::lp::unchecked::IndexUnchecked;
 
-/// The tie width from which the crossing cap applies (`lp.simplex.method.dual.ratio_test.crossing_cap`): the number of
-/// breakpoints inside the carry's tie band at the smallest ratio. Sixteen is a mechanism
-/// constant — the tied-candidate storm is ~100-way, a generic degenerate vertex two- or
-/// four-way — chosen before any suite cell was read and not tuned on one.
+/// The tie width from which the crossing cap applies
+/// (`lp.simplex.method.dual.ratio_test.crossing_cap`): the number of breakpoints inside the default
+/// tie band at the smallest ratio. Sixteen is a mechanism constant — a tied-candidate storm is
+/// ~100-way, a generic degenerate vertex two- or four-way — and was not tuned.
+// The tie width from which the crossing cap applies (`lp.simplex.method.dual.ratio_test.crossing_cap`): the number of
+// breakpoints inside the carry's tie band at the smallest ratio. Sixteen is a mechanism
+// constant — the tied-candidate storm is ~100-way, a generic degenerate vertex two- or
+// four-way — chosen before any suite cell was read and not tuned on one.
 pub(super) const CROSSING_CAP_TIE_WIDTH: usize = 16;
 
 /// Below this absolute pivot magnitude the relative small-pivot floor scans the row for its
@@ -41,14 +49,20 @@ pub(super) const CROSSING_CAP_TIE_WIDTH: usize = 16;
 pub(crate) const SMALL_PIVOT_SCAN_BAR: f64 = 1e-2;
 
 impl<'a> Solver<'a> {
-    /// **The dual ratio test's pivot tolerance** (HiGHS's candidate-admission step's
-    /// `Ta`): a candidate's `|α_pj|` must exceed it to bound the step. Escalates with the number
-    /// of updates since the last refactorize — `1e-9` under 10, `3e-8` under 20, `1e-6` beyond —
-    /// because a long eta chain makes the projected row less trustworthy and a near-zero pivot
-    /// taken late in it is how a basis goes singular (dano3mip: `α_pq = −1.02e-7` at update ~180
-    /// against the carry's flat `1e-7` guard, a singular basis, and a 275 s repair). With
-    /// wrong-signed reduced costs now entering first at breakpoint 0, the flat guard was no
-    /// longer enough: the ratio-0 group is exactly where tiny pivots collect.
+    /// **The dual ratio test's pivot tolerance** (`Ta`): a candidate's `|α_pj|` must exceed it to
+    /// bound the step. Escalates with the number of updates since the last refactorize — `1e-9`
+    /// under 10, `3e-8` under 20, `1e-6` beyond — because a long eta chain makes the projected row
+    /// less trustworthy and a near-zero pivot taken late in it is how a basis goes singular. With
+    /// wrong-signed reduced costs entering first at breakpoint 0, a flat guard is not enough: the
+    /// ratio-0 group is exactly where tiny pivots collect.
+    // **The dual ratio test's pivot tolerance** (HiGHS's candidate-admission step's
+    // `Ta`): a candidate's `|α_pj|` must exceed it to bound the step. Escalates with the number
+    // of updates since the last refactorize — `1e-9` under 10, `3e-8` under 20, `1e-6` beyond —
+    // because a long eta chain makes the projected row less trustworthy and a near-zero pivot
+    // taken late in it is how a basis goes singular (dano3mip: `α_pq = −1.02e-7` at update ~180
+    // against the carry's flat `1e-7` guard, a singular basis, and a 275 s repair). With
+    // wrong-signed reduced costs now entering first at breakpoint 0, the flat guard was no
+    // longer enough: the ratio-0 group is exactly where tiny pivots collect.
     fn dual_pivot_tolerance(&self) -> f64 {
         let updates = self.core.basis_fact.eta_count();
         let ta: f64 = if updates < 10 {
@@ -330,14 +344,24 @@ impl<'a> Solver<'a> {
     /// 1. **Find `t_min` and `maxα`** — the global minimum breakpoint ratio and the largest pivot
     ///    magnitude among eligible candidates.
     /// 2. **Pick the largest pivot inside the Harris band.** Among candidates whose ratio is within
-    ///    `tau·(1 + t_min)` of `t_min` (a *bounded* dual-infeasibility, Harris's relaxation), enter the
-    ///    one with the largest `|α_pj|` **provided** it clears the stable-pivot floor `min(0.1·maxα, 1)`
-    ///    (the same stability floor HiGHS applies in its own Harris band). A near-zero pivot is never chosen even if it has the smallest
-    ///    ratio — exactly the trade the lever exists to make on degenerate rows.
+    ///    `tau·(1 + t_min)` of `t_min` (a *bounded* dual-infeasibility, Harris's relaxation), enter
+    ///    the one with the largest `|α_pj|` **provided** it clears the stable-pivot floor
+    ///    `min(0.1·maxα, 1)`. A near-zero pivot is never chosen even if it has the smallest ratio —
+    ///    exactly the trade this option exists to make on degenerate rows.
     ///
-    /// Returns `None` when the band's best pivot is the same column the exact test would pick (the floor
-    /// admits nothing larger), so the relaxation is a strict *option*, never a regression: the caller
-    /// keeps its exact path and the result is bit-identical when the lever finds no better pivot.
+    /// Returns `None` when the band's best pivot is the same column the exact test would pick (the
+    /// floor admits nothing larger), so the relaxation is a strict *option*, never a regression:
+    /// the caller keeps its exact path and the result is bit-identical when the band finds no
+    /// better pivot.
+    // 2. **Pick the largest pivot inside the Harris band.** Among candidates whose ratio is within
+    //    `tau·(1 + t_min)` of `t_min` (a *bounded* dual-infeasibility, Harris's relaxation), enter the
+    //    one with the largest `|α_pj|` **provided** it clears the stable-pivot floor `min(0.1·maxα, 1)`
+    //    (the same stability floor HiGHS applies in its own Harris band). A near-zero pivot is never chosen even if it has the smallest
+    //    ratio — exactly the trade the lever exists to make on degenerate rows.
+    //
+    // Returns `None` when the band's best pivot is the same column the exact test would pick (the floor
+    // admits nothing larger), so the relaxation is a strict *option*, never a regression: the caller
+    // keeps its exact path and the result is bit-identical when the lever finds no better pivot.
     fn dual_choose_entering_large_alpha(
         &self,
         s: f64,

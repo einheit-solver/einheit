@@ -1,9 +1,9 @@
 //! Pricing — the pluggable entering-variable rule (ADR 0002 (Pluggable strategies)).
 //!
-//! Each [`simplex`](crate::lp::simplex) iteration must choose which nonbasic variable **enters** the
-//! basis. The rule trades per-iteration cost against iteration count and is one of the biggest
-//! levers on simplex speed (pricing). The driver depends on the [`Pricing`] trait, not a fixed
-//! rule, and is **statically dispatched** over it on the hot path.
+//! Each [`simplex`](crate::lp::simplex) iteration must choose which nonbasic variable **enters**
+//! the basis. The rule trades per-iteration cost against iteration count and is one of the biggest
+//! factors in simplex speed. The driver depends on the [`Pricing`] trait, not a fixed rule, and is
+//! **statically dispatched** over it on the hot path.
 //!
 //! Two rules ship:
 //! - [`Dantzig`] — most-improving reduced cost. Cheap per step, many steps; the milestone 1–2
@@ -19,6 +19,10 @@
 //! how many iterations, never the optimum itself (correctness REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)). Anti-cycling
 //! (Bland's rule after repeated degenerate steps) lives in the driver and overrides the rule when
 //! engaged, so termination is guaranteed regardless of the pricer.
+// Each [`simplex`](crate::lp::simplex) iteration must choose which nonbasic variable **enters** the
+// basis. The rule trades per-iteration cost against iteration count and is one of the biggest
+// levers on simplex speed (pricing). The driver depends on the [`Pricing`] trait, not a fixed
+// rule, and is **statically dispatched** over it on the hot path.
 
 /// Which bound a nonbasic variable sits at, mirrored from the driver so a pricer can read the
 /// improving direction without depending on the driver's internals.

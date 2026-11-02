@@ -42,9 +42,13 @@ pub const TIME_SHARE: f64 = 0.1;
 pub const TIME_CAP: f64 = 10.0;
 
 /// The share of the remaining solve time the closed-root phase's cut loop may spend
-/// ([`Options::closed_root`](crate::mip::Options::closed_root)). Provisional, not fitted: on the
-/// MILP Marathon's piperout-d20 the loop needs about 15 s of a 60 s cap to bring the root point
-/// close enough to an integer one for RENS.
+/// ([`Options::closed_root`](crate::mip::Options::closed_root)). Provisional, not fitted: on some
+/// models the loop needs about a quarter of the time limit to bring the root point close enough to
+/// an integer one for RENS.
+// The share of the remaining solve time the closed-root phase's cut loop may spend
+// ([`Options::closed_root`](crate::mip::Options::closed_root)). Provisional, not fitted: on the
+// MILP Marathon's piperout-d20 the loop needs about 15 s of a 60 s cap to bring the root point
+// close enough to an integer one for RENS.
 pub const CLOSED_ROOT_TIME_SHARE: f64 = 0.25;
 
 /// The closed-root phase's cut loop budget in root-LP solve times, within

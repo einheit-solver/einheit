@@ -13,13 +13,17 @@
 //!   verified on the original model before it counts, and `x` is reported in original space.
 //! * **Branching** is a component of the plugin registry (ADR 0002 (Pluggable strategies)):
 //!   [`solve`] runs the rule [`Options::brancher`] names, and without one the command line's
-//!   default rule, reliability branching; `most-fractional` is the stateless baseline (the
-//!   lever-gate oracle arm). Best-bound + local plunge node selection.
+//!   default rule, reliability branching; `most-fractional` is the stateless baseline. Best-bound +
+//!   local plunge node selection.
 //! * **Never-over-prune** ([`prune`]): the one invariant. We may fail to prune (extra work) but
 //!   never cut the subtree holding the true optimum beyond the documented tolerance band.
 //! * Cuts only at the root, and only behind [`Options::root_cuts`] (default off): no
 //!   in-tree separation, no conflict analysis — each is a later, measurement-pulled ingredient
 //!   (2026-07-10-einheit-mip-build-plan (einheit-mip build plan)).
+// * **Branching** is a component of the plugin registry (ADR 0002 (Pluggable strategies)):
+//   [`solve`] runs the rule [`Options::brancher`] names, and without one the command line's
+//   default rule, reliability branching; `most-fractional` is the stateless baseline (the
+//   lever-gate oracle arm). Best-bound + local plunge node selection.
 
 /// The MIP command line: what `einheit model.mps` runs on a model with integer columns and what
 /// `einheit mip` runs on any model.
@@ -90,7 +94,13 @@ pub use reporter::{Familiar, Fancy, Reporter, ReporterObserver, SearchEvent, Sil
 /// ([`settings::default_brancher`], reliability branching on one pseudocost table the racers
 /// share): on [`Options::default()`] it is the search `einheit mip` runs, and at the same
 /// [`racers`](Options::racers) it walks the same tree. `most-fractional`
-/// ([`BranchingRule::builtin`]) is the stateless baseline and the lever-gate oracle arm.
+/// ([`BranchingRule::builtin`]) is the stateless baseline.
+// Solve `lp` as a MIP with the components `opts` selects. Without a
+// [`brancher`](Options::brancher) it branches with the default rule
+// ([`settings::default_brancher`], reliability branching on one pseudocost table the racers
+// share): on [`Options::default()`] it is the search `einheit mip` runs, and at the same
+// [`racers`](Options::racers) it walks the same tree. `most-fractional`
+// ([`BranchingRule::builtin`]) is the stateless baseline and the lever-gate oracle arm.
 #[must_use]
 pub fn solve(lp: &crate::lp::Lp, opts: &Options) -> Solution {
     solve_reported(lp, opts, &mut Silent)
@@ -172,30 +182,44 @@ pub struct Options {
     /// search stops with [`Status::MemLimit`]. The limit it ran under is
     /// [`Solution::memory_limit`]. Linux only; elsewhere no limit is known.
     pub memory_limit: Option<u64>,
-    /// Relative MIP gap limit: stop as soon as
-    /// `(incumbent − best open bound) / max(1, |incumbent|) ≤ mip_gap`, reporting
-    /// [`Status::GapLimit`] with the honest residual gap. `0.0` (the default) means
-    /// solve to the **exact** proof — the search behaves exactly as without the parameter. A
-    /// native solver config, mirroring the field's own relative-gap stop condition (HiGHS, SCIP,
-    /// and CBC each expose one under their own name), never an external kill. The stop is a *global* check beside
-    /// the time/node budgets; pruning (never-over-prune) is untouched.
+    /// Relative MIP gap limit: stop as soon as `(incumbent − best open bound) / max(1, |incumbent|)
+    /// ≤ mip_gap`, reporting [`Status::GapLimit`] with the honest residual gap. `0.0` (the default)
+    /// means solve to the **exact** proof — the search behaves exactly as without the parameter. A
+    /// native solver setting, like the relative-gap stop condition other MILP solvers expose, never
+    /// an external kill. The stop is a *global* check beside the time/node budgets; pruning
+    /// (never-over-prune) is untouched.
+    // Relative MIP gap limit: stop as soon as
+    // `(incumbent − best open bound) / max(1, |incumbent|) ≤ mip_gap`, reporting
+    // [`Status::GapLimit`] with the honest residual gap. `0.0` (the default) means
+    // solve to the **exact** proof — the search behaves exactly as without the parameter. A
+    // native solver config, mirroring the field's own relative-gap stop condition (HiGHS, SCIP,
+    // and CBC each expose one under their own name), never an external kill. The stop is a *global* check beside
+    // the time/node budgets; pruning (never-over-prune) is untouched.
     pub mip_gap: f64,
-    /// Run the root **feasibility pump** ([`fp`]) when the root LP is fractional and no
-    /// incumbent exists yet — the no-incumbent breaker (without one the cutoff stays `+inf` and
-    /// nothing prunes). Default **off** (lever-promotion protocol: default-off until the
-    /// ship-gate says otherwise). A pump incumbent is verified on the original model exactly like
+    /// Run the root **feasibility pump** ([`fp`]) when the root LP is fractional and no incumbent
+    /// exists yet — the no-incumbent breaker (without one the cutoff stays `+inf` and nothing
+    /// prunes). Default **off**. A pump incumbent is verified on the original model exactly like
     /// any other; it can only tighten the cutoff, never change the answer.
+    // Run the root **feasibility pump** ([`fp`]) when the root LP is fractional and no
+    // incumbent exists yet — the no-incumbent breaker (without one the cutoff stays `+inf` and
+    // nothing prunes). Default **off** (lever-promotion protocol: default-off until the
+    // ship-gate says otherwise). A pump incumbent is verified on the original model exactly like
+    // any other; it can only tighten the cutoff, never change the answer.
     pub heur_fp: bool,
     /// A variable within this distance of an integer counts as integral (branching + snapping).
     pub int_tol: f64,
     /// Feasibility tolerance for verifying a candidate incumbent against the ORIGINAL model
     /// (bounds and row activities; see [`incumbent`]).
     pub feas_tol: f64,
-    /// Enable the inline rounding dive — the first primal heuristic, DEFAULT OFF (the
-    /// carry is untouched until the lever wins its gate). While no incumbent exists, a bounded
-    /// most-roundable fixing walk probes for one from the root (and periodically thereafter), so
-    /// pruning can start before the tree happens to bottom out integral on its own. Candidates go
-    /// through the same original-model verification as any leaf.
+    /// Enable the inline rounding dive — a primal heuristic, default **off**. While no incumbent
+    /// exists, a bounded most-roundable fixing walk probes for one from the root (and periodically
+    /// thereafter), so pruning can start before the tree happens to bottom out integral on its own.
+    /// Candidates go through the same original-model verification as any leaf.
+    // Enable the inline rounding dive — the first primal heuristic, DEFAULT OFF (the
+    // carry is untouched until the lever wins its gate). While no incumbent exists, a bounded
+    // most-roundable fixing walk probes for one from the root (and periodically thereafter), so
+    // pruning can start before the tree happens to bottom out integral on its own. Candidates go
+    // through the same original-model verification as any leaf.
     pub dive: bool,
     /// Run **fix-and-propagate** at the root ([`fixprop`]) when the root LP is fractional and no
     /// incumbent exists: fix every integer column in turn, most-integral first, propagate the
@@ -207,17 +231,28 @@ pub struct Options {
     /// Run a **sub-MIP at the root** ([`submip`]) after the root heuristics, over a neighbourhood
     /// of the root LP point: RINS around their incumbent when they found one (fix the integer
     /// columns where it agrees with the LP point, require an improvement), RENS otherwise (fix the
-    /// integral LP values, box the rest to their roundings). The sub-model is solved as a MIP
-    /// under a node and time budget, racing every racer, with presolve on and the parent's probing
-    /// and root cut loop; its point is verified like any other.
-    /// Default **off** until the MILP gate decides (lever-promotion protocol).
+    /// integral LP values, box the rest to their roundings). The sub-model is solved as a MIP under
+    /// a node and time budget, racing every racer, with presolve on and the parent's probing and
+    /// root cut loop; its point is verified like any other. Default **off**.
+    // Run a **sub-MIP at the root** ([`submip`]) after the root heuristics, over a neighbourhood
+    // of the root LP point: RINS around their incumbent when they found one (fix the integer
+    // columns where it agrees with the LP point, require an improvement), RENS otherwise (fix the
+    // integral LP values, box the rest to their roundings). The sub-model is solved as a MIP
+    // under a node and time budget, racing every racer, with presolve on and the parent's probing
+    // and root cut loop; its point is verified like any other.
+    // Default **off** until the MILP gate decides (lever-promotion protocol).
     pub sub_mip: bool,
-    /// Adapt the sub-MIP's **fixing rate** from one sub-MIP to the next
-    /// ([`submip::FixingRate`]): a neighbourhood that holds no point makes the next fix fewer
-    /// integer columns and drops RENS's rounding box; one whose budget runs out without a point
-    /// makes the next fix more. It matters where one racer runs many sub-MIPs, the heuristics
-    /// queue's worker. `false` fixes at most [`submip::MAX_FIXED_SHARE`] every time.
-    /// Default **off** until the MILP gate decides (lever-promotion protocol).
+    /// Adapt the sub-MIP's **fixing rate** from one sub-MIP to the next ([`submip::FixingRate`]): a
+    /// neighbourhood that holds no point makes the next fix fewer integer columns and drops RENS's
+    /// rounding box; one whose budget runs out without a point makes the next fix more. It matters
+    /// where one racer runs many sub-MIPs, the heuristics queue's worker. `false` fixes at most
+    /// [`submip::MAX_FIXED_SHARE`] every time. Default **off**.
+    // Adapt the sub-MIP's **fixing rate** from one sub-MIP to the next
+    // ([`submip::FixingRate`]): a neighbourhood that holds no point makes the next fix fewer
+    // integer columns and drops RENS's rounding box; one whose budget runs out without a point
+    // makes the next fix more. It matters where one racer runs many sub-MIPs, the heuristics
+    // queue's worker. `false` fixes at most [`submip::MAX_FIXED_SHARE`] every time.
+    // Default **off** until the MILP gate decides (lever-promotion protocol).
     pub sub_mip_adaptive: bool,
     /// The **closed-root phase**: when the root heuristics leave no incumbent and the root cut
     /// loop left the bound where the root LP had it, the lead separates again from the root's
@@ -265,11 +300,17 @@ pub struct Options {
     /// fix-and-propagate backtracking).
     pub fixprop_backtrack: bool,
     /// Where root fix-and-propagate ([`fix_propagate`](Self::fix_propagate)) walks from: the root
-    /// LP's own point and basis, before the root cut loop and before the root is branched
-    /// (`true`, `--fixprop-before-cuts on`), or the cut loop's point, after the root is processed
-    /// (`false`). Before the loop, a point that prunes the root ends the search there without the
-    /// loop, and a walk that finds no point walks again from the cut loop's point. Default **off**: on the MILP ladder's Tempo gate the earlier walk was slower overall
-    /// (B/A 1.0346), where a root that the cut loop makes integral now pays for a walk.
+    /// LP's own point and basis, before the root cut loop and before the root is branched (`true`,
+    /// `--fixprop-before-cuts on`), or the cut loop's point, after the root is processed (`false`).
+    /// Before the loop, a point that prunes the root ends the search there without the loop, and a
+    /// walk that finds no point walks again from the cut loop's point. Default **off**: a root that
+    /// the cut loop makes integral would otherwise pay for a walk it does not need.
+    // Where root fix-and-propagate ([`fix_propagate`](Self::fix_propagate)) walks from: the root
+    // LP's own point and basis, before the root cut loop and before the root is branched
+    // (`true`, `--fixprop-before-cuts on`), or the cut loop's point, after the root is processed
+    // (`false`). Before the loop, a point that prunes the root ends the search there without the
+    // loop, and a walk that finds no point walks again from the cut loop's point. Default **off**: on the MILP ladder's Tempo gate the earlier walk was slower overall
+    // (B/A 1.0346), where a root that the cut loop makes integral now pays for a walk.
     pub fixprop_before_cuts: bool,
     /// Whether the lead's root LP stops once probing that races it
     /// ([`probing_race`](Self::probing_race)) has a result that restarts the search, so the
@@ -288,7 +329,11 @@ pub struct Options {
     /// The method the root LP is solved by: the dual simplex ([`RootLp::Dual`]), or the
     /// interior-point method with crossover to an optimal basis ([`RootLp::Ipm`]), whose basis the
     /// cut loop and the tree then warm-start from with the dual simplex as before. Default
-    /// [`RootLp::Dual`] until the MILP gate decides (lever-promotion protocol).
+    /// [`RootLp::Dual`].
+    // The method the root LP is solved by: the dual simplex ([`RootLp::Dual`]), or the
+    // interior-point method with crossover to an optimal basis ([`RootLp::Ipm`]), whose basis the
+    // cut loop and the tree then warm-start from with the dual simplex as before. Default
+    // [`RootLp::Dual`] until the MILP gate decides (lever-promotion protocol).
     pub root_lp: RootLp,
     /// Run the **root separation loop** ([`cuts::root`]) after the root LP is optimal and before
     /// branching: separate globally valid cuts at the root point, append the selected ones, and
@@ -350,11 +395,15 @@ pub struct Options {
     /// a rebuilt column store and a cold factorization. Default **on** (ADR 0140, the node
     /// handle runs by default); `false` is the control.
     pub node_handle: bool,
-    /// At the root, a branching rule that solves child LPs to decide (reliability branching)
-    /// posts them to the racers waiting for the root's first nodes, which solve them on their own
-    /// handles while it reads the outcomes in order ([`brancher::ProbeHelpers`]). The decision is
-    /// the one the rule takes alone. Default **off** until the MILP gate decides
-    /// (lever-promotion protocol); no effect with one racer.
+    /// At the root, a branching rule that solves child LPs to decide (reliability branching) posts
+    /// them to the racers waiting for the root's first nodes, which solve them on their own handles
+    /// while it reads the outcomes in order ([`brancher::ProbeHelpers`]). The decision is the one
+    /// the rule takes alone. Default **off**; no effect with one racer.
+    // At the root, a branching rule that solves child LPs to decide (reliability branching)
+    // posts them to the racers waiting for the root's first nodes, which solve them on their own
+    // handles while it reads the outcomes in order ([`brancher::ProbeHelpers`]). The decision is
+    // the one the rule takes alone. Default **off** until the MILP gate decides
+    // (lever-promotion protocol); no effect with one racer.
     pub sb_parallel_root: bool,
     /// **Domain propagation** ([`propagate`]): before the root LP, tighten the model's bounds by
     /// activity-based propagation over all rows; before each node's LP, propagate from the rows
@@ -374,7 +423,12 @@ pub struct Options {
     /// incumbent, fix columns from the root LP's reduced costs and the rows, and when at least
     /// [`restart_share`](Self::restart_share) of the free integer columns are fixed, start the
     /// search over on that model presolved again, keeping the incumbent and the root's cuts.
-    /// Default **off** until the MILP gate decides (lever-promotion protocol).
+    /// Default **off**.
+    // **Root restarts** ([`restart`]): after the root's cut loop and heuristics, with an
+    // incumbent, fix columns from the root LP's reduced costs and the rows, and when at least
+    // [`restart_share`](Self::restart_share) of the free integer columns are fixed, start the
+    // search over on that model presolved again, keeping the incumbent and the root's cuts.
+    // Default **off** until the MILP gate decides (lever-promotion protocol).
     pub restart: bool,
     /// The share of the root's free integer columns the fixing must fix for a restart
     /// ([`restart::SHARE`] by default).
@@ -517,14 +571,24 @@ pub struct Options {
     /// cliques of binary literals from its set-packing, set-partitioning, two-literal and
     /// implication rows, merged into larger ones — and separate clique cuts over it in the root
     /// loop ([`cuts::clique`]). With [`probing`](Self::probing), the pairs of literals probing
-    /// proves conflicting join the table too ([`probing::probe_conflicts`]). Default **off** until the MILP gate decides (lever-promotion
-    /// protocol). [`Solution::root_cuts_clique`] counts the cuts, [`Solution::clique_table`]
-    /// describes the table.
+    /// proves conflicting join the table too ([`probing::probe_conflicts`]). Default **off**.
+    /// [`Solution::root_cuts_clique`] counts the cuts, [`Solution::clique_table`] describes the
+    /// table.
+    // With [`root_cuts`](Self::root_cuts), build the model's **clique table** ([`clique`]) —
+    // cliques of binary literals from its set-packing, set-partitioning, two-literal and
+    // implication rows, merged into larger ones — and separate clique cuts over it in the root
+    // loop ([`cuts::clique`]). With [`probing`](Self::probing), the pairs of literals probing
+    // proves conflicting join the table too ([`probing::probe_conflicts`]). Default **off** until the MILP gate decides (lever-promotion
+    // protocol). [`Solution::root_cuts_clique`] counts the cuts, [`Solution::clique_table`]
+    // describes the table.
     pub clique_cuts: bool,
     /// With [`root_cuts`](Self::root_cuts), also separate **zero-half cuts** from combinations of
-    /// the relaxation's rows ([`cuts::zerohalf`]; Caprara & Fischetti 1996). Default **off** until
-    /// the MILP gate decides (lever-promotion protocol). [`Solution::root_cuts_zerohalf`]
-    /// counts them.
+    /// the relaxation's rows ([`cuts::zerohalf`]; Caprara & Fischetti 1996). Default **off**.
+    /// [`Solution::root_cuts_zerohalf`] counts them.
+    // With [`root_cuts`](Self::root_cuts), also separate **zero-half cuts** from combinations of
+    // the relaxation's rows ([`cuts::zerohalf`]; Caprara & Fischetti 1996). Default **off** until
+    // the MILP gate decides (lever-promotion protocol). [`Solution::root_cuts_zerohalf`]
+    // counts them.
     pub zero_half_cuts: bool,
     /// Racers in the search, each on its own thread: they share the incumbent, and a racer that
     /// runs out of nodes is fed nodes the others donate. The default is [`physical_cores`], one
@@ -752,10 +816,14 @@ pub struct Solution {
     /// Total DSE weight recomputes across the root + node + dive LP stream (either kernel) —
     /// summed from each LP [`Solution`](crate::lp::Solution)'s `dse_recomputes`.
     pub lp_dse_recomputes: u64,
-    /// Of [`lp_dse_recomputes`](Self::lp_dse_recomputes), how many the batched kernel
-    /// serviced. The public non-vacuity observable for the narrow-reopt DSE routing bar
-    /// (`LpOptions::dse_reopt_per_row_below`): with the bar armed and the model below it, every
-    /// re-solve recompute takes the per-row carry kernel, pinning this to the root solve's share.
+    /// Of [`lp_dse_recomputes`](Self::lp_dse_recomputes), how many the batched kernel serviced. The
+    /// public counter for the narrow-reopt DSE routing bar (`LpOptions::dse_reopt_per_row_below`):
+    /// with the bar armed and the model below it, every re-solve recompute takes the per-row
+    /// kernel, pinning this to the root solve's share.
+    // Of [`lp_dse_recomputes`](Self::lp_dse_recomputes), how many the batched kernel
+    // serviced. The public non-vacuity observable for the narrow-reopt DSE routing bar
+    // (`LpOptions::dse_reopt_per_row_below`): with the bar armed and the model below it, every
+    // re-solve recompute takes the per-row carry kernel, pinning this to the root solve's share.
     pub lp_dse_batched_recomputes: u64,
     /// From-scratch factorizations across the root and node LPs. With
     /// [`Options::node_handle`] a plunged child re-solves on its parent's factorization, so
@@ -793,8 +861,10 @@ pub struct Solution {
     /// model without indicators.
     pub indicator_branches: u64,
     /// Incumbents installed by a primal **heuristic** (the feasibility pump today) rather than a
-    /// node LP — the non-vacuity observable for the heuristic lever gates; `0` on a
-    /// heuristics-off run.
+    /// node LP; `0` on a heuristics-off run.
+    // Incumbents installed by a primal **heuristic** (the feasibility pump today) rather than a
+    // node LP — the non-vacuity observable for the heuristic lever gates; `0` on a
+    // heuristics-off run.
     pub heur_incumbents: u64,
     /// Points of the heuristics queue run, on its worker or on the racers' idle time
     /// ([`Options::heur_queue`]); `0` without the queue.
@@ -804,9 +874,11 @@ pub struct Solution {
     pub cutoff_probes: u64,
     /// Pump LP re-solves the feasibility pump performed (diagnostic; `0` when off).
     pub fp_pumps: u64,
-    /// LP reoptimizations spent by the rounding dive; `0` when the dive is off (or never
-    /// fired). The lever's public non-vacuity observable — kept out of `nodes`, which stays the
-    /// tree-size diagnostic (a dive is a probe, not search).
+    /// LP reoptimizations spent by the rounding dive; `0` when the dive is off (or never fired).
+    /// Kept out of `nodes`, which stays the tree-size diagnostic (a dive is a probe, not search).
+    // LP reoptimizations spent by the rounding dive; `0` when the dive is off (or never
+    // fired). The lever's public non-vacuity observable — kept out of `nodes`, which stays the
+    // tree-size diagnostic (a dive is a probe, not search).
     pub dive_solves: u64,
     /// Fix-and-propagate walks run ([`Options::fix_propagate`]); `0` when it is off or an
     /// incumbent existed at the root.

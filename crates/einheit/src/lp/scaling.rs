@@ -32,18 +32,25 @@ const NO_SCALE_RANGE: f64 = 5.0;
 /// uses 6 fixed passes with no inter-pass convergence test; geometric-mean converges fast.
 const GEOMETRIC_MEAN_PASSES: usize = 6;
 
-/// **residual-conditioning gate.** Keep a computed scaling only if it lands the scaled
-/// coefficient spread `max|a|/min|a|` at or below this bar. Scaling is a same-optimum pivot-path
-/// change (never bit-identical when it fires); it pays off only when it actually delivers a
-/// well-conditioned matrix. Measured on the Sprint cross-section (presolve on *and* off, identical
-/// residuals): the instances where scaling wins or is neutral land the residual **≤ 23.4**
-/// (csched007 15.75 → ~4× wall win; the node-LP members 4.0–23.4 → neutral, same optimum), while
-/// the instances where scaling only perturbs the path for a still-ill-conditioned residual land
-/// **≥ 268.75** (25fv47 268.75, scfxm2 499, greenbea ~1e3 — the measured wall *losers/flats*). The
-/// bar sits in that 17× gap with ~2.7×/4.2× margin either side, so the gate fires exactly on the
-/// scaling-beneficial class and leaves the rest byte-identical to the unscaled carry. It is a
-/// *conditioning* bar, not a curated instance list — it generalizes to any future matrix by whether
-/// diagonal scaling can well-condition it.
+/// **residual-conditioning gate.** Keep a computed scaling only if it lands the scaled coefficient
+/// spread `max|a|/min|a|` at or below this bar. Scaling changes the pivot path (never bit-identical
+/// when it fires) while keeping the optimum; it pays off only when it actually delivers a
+/// well-conditioned matrix. Models where scaling helps or is neutral land well below the bar;
+/// models where it only perturbs the path for a still-ill-conditioned matrix land an order of
+/// magnitude above it. It is a *conditioning* bar, not a curated instance list — it generalizes to
+/// any future matrix by whether diagonal scaling can well-condition it.
+// **residual-conditioning gate.** Keep a computed scaling only if it lands the scaled
+// coefficient spread `max|a|/min|a|` at or below this bar. Scaling is a same-optimum pivot-path
+// change (never bit-identical when it fires); it pays off only when it actually delivers a
+// well-conditioned matrix. Measured on the Sprint cross-section (presolve on *and* off, identical
+// residuals): the instances where scaling wins or is neutral land the residual **≤ 23.4**
+// (csched007 15.75 → ~4× wall win; the node-LP members 4.0–23.4 → neutral, same optimum), while
+// the instances where scaling only perturbs the path for a still-ill-conditioned residual land
+// **≥ 268.75** (25fv47 268.75, scfxm2 499, greenbea ~1e3 — the measured wall *losers/flats*). The
+// bar sits in that 17× gap with ~2.7×/4.2× margin either side, so the gate fires exactly on the
+// scaling-beneficial class and leaves the rest byte-identical to the unscaled carry. It is a
+// *conditioning* bar, not a curated instance list — it generalizes to any future matrix by whether
+// diagonal scaling can well-condition it.
 const WELL_CONDITIONED_RESIDUAL_BAR: f64 = 64.0;
 
 /// Row and column scale factors for an [`Lp`]: `A[i][j] → row[i] · A[i][j] · col[j]`. All strictly
@@ -408,14 +415,14 @@ mod tests {
         );
     }
 
-    /// **residual-conditioning gate.** The gate keeps a computed scaling only when it lands the
-    /// residual coefficient spread at or below the bar — so a bar *below* the residual the factors
-    /// actually achieve declines (identity → the solve stays byte-identical to the unscaled carry),
-    /// and a bar *above* it keeps the scaling. Self-calibrating: it measures the achieved residual
-    /// from the same factors the gate compares against, then checks the decision on both sides of it
-    /// (no fragile hard-coded expected value). This is the greenbea-vs-csched007 split in miniature —
-    /// scaling that cannot bring the residual under the bar is not worth the pivot-path perturbation,
-    /// while scaling that can is kept.
+    // **residual-conditioning gate.** The gate keeps a computed scaling only when it lands the
+    // residual coefficient spread at or below the bar — so a bar *below* the residual the factors
+    // actually achieve declines (identity → the solve stays byte-identical to the unscaled carry),
+    // and a bar *above* it keeps the scaling. Self-calibrating: it measures the achieved residual
+    // from the same factors the gate compares against, then checks the decision on both sides of it
+    // (no fragile hard-coded expected value). This is the greenbea-vs-csched007 split in miniature —
+    // scaling that cannot bring the residual under the bar is not worth the pivot-path perturbation,
+    // while scaling that can is kept.
     #[test]
     fn residual_gate_keeps_or_declines_by_the_bar() {
         let lp = unbalanced_lp(); // a strongly separable 1e9-spread 2×2 — the factors DO narrow it

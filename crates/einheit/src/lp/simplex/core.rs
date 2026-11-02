@@ -85,9 +85,13 @@ pub(super) struct SimplexCore<'a> {
     /// `basis_fact` factors `basis` as it stands (a persisted handle's factorization, or a solve
     /// that has refactorized at least once). False on a fresh solver until the first factorize.
     pub(super) lu_valid: bool,
-    /// The pluggable **per-pivot solve orchestrator** (ADR 0007 (Structural-approach seam (the swap framework that gates parallel structural builds)), Seam O): how the FTRAN/BTRAN
-    /// solves are dispatched against [`Basis`]. The carry [`Serial`]
+    /// The pluggable **per-pivot solve orchestrator**
+    /// (ADR 0007 (Structural-approach seam (the swap framework that gates parallel structural builds)),
+    /// Seam O): how the FTRAN/BTRAN solves are dispatched against [`Basis`]. The default [`Serial`]
     /// is a zero-sized pass-through, so the default composition is byte-identical to a direct call.
+    // The pluggable **per-pivot solve orchestrator** (ADR 0007 (Structural-approach seam (the swap framework that gates parallel structural builds)), Seam O): how the FTRAN/BTRAN
+    // solves are dispatched against [`Basis`]. The carry [`Serial`]
+    // is a zero-sized pass-through, so the default composition is byte-identical to a direct call.
     pub(super) orchestrator: Box<dyn SolveOrchestrator + Send>,
     /// Dense scratch RHS for FTRAN/BTRAN, length `m`; reused to avoid per-iteration allocation.
     pub(super) rhs_buf: Vec<f64>,
@@ -117,14 +121,21 @@ pub(super) struct SimplexCore<'a> {
     /// mismatch (a rebuild is exactly today's full sweep — graceful degradation, never wrong).
     /// Monotone; wrap is unreachable (`u64`).
     pub(super) xb_epoch: u64,
-    /// class-routed entering-column FTRAN scratch: the sparse seed built from `a_q`'s
-    /// `(row, val)` pairs. Reused across pivots — no per-pivot allocation on the routed path.
-    /// **Pooled BFRT flip buffers.** `apply_bound_flips` allocated two fresh `vec![0.0; m]`
-    /// on *every* call — two mallocs plus two `O(m)` memsets per bound-flip step, on a path HiGHS
-    /// runs out of a reused a reusable sparse workspace. `bfrt_rhs` is kept zero between calls by clearing exactly the
-    /// rows the last call touched (`bfrt_touched`); `bfrt_col` needs no clearing at all, because the
-    /// dense FTRAN overwrites all `m` entries.
-    /// seam: route the BFRT flip FTRAN sparsely. Default `false` — the carry.
+    /// class-routed entering-column FTRAN scratch: the sparse seed built from `a_q`'s `(row, val)`
+    /// pairs. Reused across pivots — no per-pivot allocation on the routed path.
+    /// **Pooled BFRT flip buffers.** Fresh `vec![0.0; m]` buffers on every call would cost two
+    /// mallocs plus two `O(m)` memsets per bound-flip step. `bfrt_rhs` is kept zero between calls
+    /// by clearing exactly the rows the last call touched (`bfrt_touched`); `bfrt_col` needs no
+    /// clearing at all, because the dense FTRAN overwrites all `m` entries.
+    /// seam: route the BFRT flip FTRAN sparsely. Default `false`.
+    // class-routed entering-column FTRAN scratch: the sparse seed built from `a_q`'s
+    // `(row, val)` pairs. Reused across pivots — no per-pivot allocation on the routed path.
+    // **Pooled BFRT flip buffers.** `apply_bound_flips` allocated two fresh `vec![0.0; m]`
+    // on *every* call — two mallocs plus two `O(m)` memsets per bound-flip step, on a path HiGHS
+    // runs out of a reused a reusable sparse workspace. `bfrt_rhs` is kept zero between calls by clearing exactly the
+    // rows the last call touched (`bfrt_touched`); `bfrt_col` needs no clearing at all, because the
+    // dense FTRAN overwrites all `m` entries.
+    // seam: route the BFRT flip FTRAN sparsely. Default `false` — the carry.
     pub(super) bfrt_flip_sparse: bool,
     pub(super) bfrt_rhs: Vec<f64>,
     pub(super) bfrt_col: Vec<f64>,
@@ -194,11 +205,16 @@ pub(super) struct SimplexCore<'a> {
     /// `O(ntot/64 + touched)` order the ratio test needs, where a sort would be `O(t log t)`.
     /// All-zero between projections (the walk clears each word it reads).
     pub(super) alpha_bits: Vec<u64>,
-    /// **`Options::price_accumulate` firing observable** — projections the row-wise accumulate arms
-    /// served (hyper-sparse tracked + medium untracked). `0` under the carry (its arms are the
-    /// rank-ordered scatter and the sweep), so a same-optimum gate can prove the lever engaged.
-    /// One `+= 1` on the lever's own branch — nothing when off. Surfaced on
+    /// **`Options::price_accumulate` firing counter** — projections the row-wise accumulate paths
+    /// served (hyper-sparse tracked + medium untracked). `0` with the option off (its paths are
+    /// then the rank-ordered scatter and the sweep), so a same-optimum test can prove the option
+    /// engaged. One `+= 1` on the option's own branch — nothing when off. Surfaced on
     /// [`Solution::price_accumulate_projections`].
+    // **`Options::price_accumulate` firing observable** — projections the row-wise accumulate arms
+    // served (hyper-sparse tracked + medium untracked). `0` under the carry (its arms are the
+    // rank-ordered scatter and the sweep), so a same-optimum gate can prove the lever engaged.
+    // One `+= 1` on the lever's own branch — nothing when off. Surfaced on
+    // [`Solution::price_accumulate_projections`].
     pub(super) price_accumulate_projections: u64,
     /// `alpha_buf` currently holds a full dense-sweep write (every entry live, no touched
     /// record), so the next scatter must clear it wholesale before relying on zeros-off-support.
@@ -233,13 +249,19 @@ pub(super) struct SimplexCore<'a> {
     /// **How sparse the pivot row actually is** (measurement-only, `iter-profile`) — `nnz(α)`
     /// summed over projections, against `proj_alpha_ntot_sum` (the `ntot` each was taken over).
     ///
-    /// The row-wise arm that runs when `ρ` is between the hyper-sparse bar and
-    /// `PRICE_COL_DENSITY` **asserts** that "the result touches most columns, so tracking them
-    /// buys the ratio test nothing", and drops the touched record on that basis. That assertion
-    /// has never been measured, and it is the hinge of the wide-form pivot question: if `α` is
-    /// sparse on a wide model, the ratio-test collect and the dual update can both run over its
-    /// support instead of over all `n`, which is 1.21 ms of support10's 2.6 ms pivot. If `α` is
-    /// genuinely dense, the sweep IS the work and the lever is per-entry cost instead.
+    /// The row-wise path that runs when `ρ` is between the hyper-sparse bar and `PRICE_COL_DENSITY`
+    /// **asserts** that "the result touches most columns, so tracking them buys the ratio test
+    /// nothing", and drops the touched record on that basis. That assertion has never been
+    /// measured, and it decides the wide-form pivot question: if `α` is sparse on a wide model, the
+    /// ratio-test collect and the dual update can both run over its support instead of over all
+    /// `n`. If `α` is genuinely dense, the sweep is the work and the remaining cost is per entry.
+    // The row-wise arm that runs when `ρ` is between the hyper-sparse bar and
+    // `PRICE_COL_DENSITY` **asserts** that "the result touches most columns, so tracking them
+    // buys the ratio test nothing", and drops the touched record on that basis. That assertion
+    // has never been measured, and it is the hinge of the wide-form pivot question: if `α` is
+    // sparse on a wide model, the ratio-test collect and the dual update can both run over its
+    // support instead of over all `n`, which is 1.21 ms of support10's 2.6 ms pivot. If `α` is
+    // genuinely dense, the sweep IS the work and the lever is per-entry cost instead.
     #[cfg(feature = "iter-profile")]
     pub(super) proj_alpha_nnz_sum: u64,
     #[cfg(feature = "iter-profile")]
@@ -318,11 +340,16 @@ pub(super) struct SimplexCore<'a> {
     /// requested the next pivot's rebuild. Surfaced on [`Solution::drift_refactorizes`].
     pub(super) drift_refactorizes: u64,
     /// How many times the factorization's threshold-pivoting tolerance was **escalated** on
-    /// numerical trouble (`Options::pivot_threshold_escalation`, the same escalation HiGHS
-    /// runs): the α cross-check fired within
+    /// numerical trouble (`Options::pivot_threshold_escalation`): the α cross-check fired within
     /// `PIVOT_ESCALATION_UPDATE_WINDOW` etas of a rebuild, and the next rebuild was built at a
-    /// larger τ. Guard-only: `0` under the carry. Surfaced on
+    /// larger τ. Guard-only: `0` with the option off. Surfaced on
     /// [`Solution::pivot_threshold_escalations`].
+    // How many times the factorization's threshold-pivoting tolerance was **escalated** on
+    // numerical trouble (`Options::pivot_threshold_escalation`, the same escalation HiGHS
+    // runs): the α cross-check fired within
+    // `PIVOT_ESCALATION_UPDATE_WINDOW` etas of a rebuild, and the next rebuild was built at a
+    // larger τ. Guard-only: `0` under the carry. Surfaced on
+    // [`Solution::pivot_threshold_escalations`].
     pub(super) pivot_threshold_escalations: u64,
     /// How many **eta-budget / singular-update** refactorizes fired (the post-pivot
     /// `!updated || needs_refactorize()` path). Surfaced on [`Solution::eta_budget_refactorizes`];
@@ -363,9 +390,12 @@ pub(super) struct SimplexCore<'a> {
     /// cadence is off, and neither is read there.
     pub(super) xb_lc_skip_run: u32,
     pub(super) xb_lc_skips_left: u32,
-    /// How many long-chain firing opportunities the adaptive cadence **passed over** — the lever's
-    /// firing observable, and `0` under the positional carry by construction. Surfaced on
+    /// How many long-chain firing opportunities the adaptive cadence **passed over** — the option's
+    /// firing counter, and `0` under the positional cadence by construction. Surfaced on
     /// [`Solution::xb_adaptive_skips`]. Diagnostics only.
+    // How many long-chain firing opportunities the adaptive cadence **passed over** — the lever's
+    // firing observable, and `0` under the positional carry by construction. Surfaced on
+    // [`Solution::xb_adaptive_skips`]. Diagnostics only.
     pub(super) xb_adaptive_skips: u64,
     /// **Adaptive periodic cadence state** ([`Options::xb_periodic_adaptive`]) — the same pair as
     /// the long-chain one above, kept apart because the two triggers fire at different rates and
@@ -374,8 +404,11 @@ pub(super) struct SimplexCore<'a> {
     pub(super) xb_pp_skip_run: u32,
     pub(super) xb_pp_skips_left: u32,
     /// How many periodic firing opportunities the adaptive periodic cadence **passed over** — its
-    /// firing observable, `0` under the carry by construction. Surfaced on
+    /// firing counter, `0` under the default cadence by construction. Surfaced on
     /// [`Solution::xb_periodic_skips`]. Diagnostics only.
+    // How many periodic firing opportunities the adaptive periodic cadence **passed over** — its
+    // firing observable, `0` under the carry by construction. Surfaced on
+    // [`Solution::xb_periodic_skips`]. Diagnostics only.
     pub(super) xb_periodic_skips: u64,
     /// **Drift measured at the last [`recompute_basic_values`](Self::recompute_basic_values)**:
     /// `max_i |x_B_maintained[i] − x_B_recomputed[i]|` over the `m` basic rows,
@@ -428,12 +461,16 @@ pub(super) struct SimplexCore<'a> {
     /// overlay on those triggers, not a partition member — see [`Self::refactorizes`].) Surfaced on
     /// [`Solution::other_refactorizes`]. Diagnostics only.
     pub(super) other_refactorizes: u64,
-    /// **Entering-column FTRAN wall — greenbea LANE-2 sizing (feature `ftran-profile`).**
-    /// Total nanoseconds spent in the per-pivot entering-column FTRAN `col = B⁻¹ a_q`
-    /// (`ftran_col`, timed at the dual phase-2 spine call site). This is the genuine
-    /// per-pivot solve to which a samply profile attributed ~13% of greenbea's presolve-on wall —
-    /// direct-timed here so the per-op cost (÷ [`entering_ftran_calls`]) can be compared to
-    /// HiGHS's own per-solve FTRAN timing counter to size the LANE-2 ~2× per-op kernel gap. Printed at solve end.
+    /// **Entering-column FTRAN time (feature `ftran-profile`).** Total nanoseconds spent in the
+    /// per-pivot entering-column FTRAN `col = B⁻¹ a_q` (`ftran_col`, timed at the dual phase-2 call
+    /// site), so the per-op cost (÷ [`entering_ftran_calls`]) can be read directly. Printed at
+    /// solve end.
+    // **Entering-column FTRAN wall — greenbea LANE-2 sizing (feature `ftran-profile`).**
+    // Total nanoseconds spent in the per-pivot entering-column FTRAN `col = B⁻¹ a_q`
+    // (`ftran_col`, timed at the dual phase-2 spine call site). This is the genuine
+    // per-pivot solve to which a samply profile attributed ~13% of greenbea's presolve-on wall —
+    // direct-timed here so the per-op cost (÷ [`entering_ftran_calls`]) can be compared to
+    // HiGHS's own per-solve FTRAN timing counter to size the LANE-2 ~2× per-op kernel gap. Printed at solve end.
     #[cfg(any(feature = "ftran-profile", feature = "lane2-profile"))]
     pub(super) entering_ftran_nanos: u64,
     /// Number of entering-column FTRANs — the divisor for the per-op entering-FTRAN cost above.
@@ -441,10 +478,15 @@ pub(super) struct SimplexCore<'a> {
     pub(super) entering_ftran_calls: u64,
     /// **col_aq-class result-density probe (feature `ftran-profile`).** Histogram of the
     /// entering-column FTRAN's result density `support/m` in 20 buckets of width 0.05 — the sizing
-    /// probe for per-class hyper-sparse routing (the same per-class density estimate HiGHS keeps): `ftran_col` is
-    /// always-dense in the carry, so this measures how often its result was hyper-sparse enough
-    /// (`< K_HYPER_FTRAN`) for the reachability path the router never offered it. Printed at solve
-    /// end alongside the τ-class `ftran-profile` histogram.
+    /// probe for per-class hyper-sparse routing: with routing off `ftran_col` is always dense, so
+    /// this measures how often its result was hyper-sparse enough (`< K_HYPER_FTRAN`) for the
+    /// reachability path. Printed at solve end alongside the τ-class `ftran-profile` histogram.
+    // **col_aq-class result-density probe (feature `ftran-profile`).** Histogram of the
+    // entering-column FTRAN's result density `support/m` in 20 buckets of width 0.05 — the sizing
+    // probe for per-class hyper-sparse routing (the same per-class density estimate HiGHS keeps): `ftran_col` is
+    // always-dense in the carry, so this measures how often its result was hyper-sparse enough
+    // (`< K_HYPER_FTRAN`) for the reachability path the router never offered it. Printed at solve
+    // end alongside the τ-class `ftran-profile` histogram.
     #[cfg(feature = "ftran-profile")]
     pub(super) col_ftran_result_hist: [u64; 20],
     /// Of the entering-column FTRANs, how many had result density `< K_HYPER_FTRAN`.
@@ -458,13 +500,17 @@ pub(super) struct SimplexCore<'a> {
     /// are simulated against this recorded sequence before any router is built.
     #[cfg(feature = "ftran-profile")]
     pub(super) col_ftran_seq: Vec<(u32, u32)>,
-    /// **Factorize (from-scratch LU rebuild) wall — greenbea LANE-2 sizing (feature
-    /// `ftran-profile`).** Total nanoseconds spent in the from-scratch LU factorization
-    /// (`BasisFactorization::refactorize`, timed at the single choke point [`refactorize_basis`]). The
-    /// same samply profile attributed ~21% of greenbea's presolve-on wall to this fresh,
-    /// un-explored bucket (~23 rebuilds); direct-timing it here gives the per-rebuild cost (÷
-    /// [`refactorizes`]) to compare to HiGHS's own refactorization timing counter. Printed at solve end with the sum and the
-    /// per-rebuild distribution ([`factorize_samples`]).
+    /// **Factorize (from-scratch LU rebuild) time (feature `ftran-profile`).** Total nanoseconds
+    /// spent in the from-scratch LU factorization (`BasisFactorization::refactorize`, timed at the
+    /// single choke point [`refactorize_basis`]), giving the per-rebuild cost (÷ [`refactorizes`]).
+    /// Printed at solve end with the sum and the per-rebuild distribution ([`factorize_samples`]).
+    // **Factorize (from-scratch LU rebuild) wall — greenbea LANE-2 sizing (feature
+    // `ftran-profile`).** Total nanoseconds spent in the from-scratch LU factorization
+    // (`BasisFactorization::refactorize`, timed at the single choke point [`refactorize_basis`]). The
+    // same samply profile attributed ~21% of greenbea's presolve-on wall to this fresh,
+    // un-explored bucket (~23 rebuilds); direct-timing it here gives the per-rebuild cost (÷
+    // [`refactorizes`]) to compare to HiGHS's own refactorization timing counter. Printed at solve end with the sum and the
+    // per-rebuild distribution ([`factorize_samples`]).
     #[cfg(any(feature = "ftran-profile", feature = "lane2-profile"))]
     pub(super) factorize_nanos: u64,
     /// Per-rebuild factorize nanos in call order (feature `ftran-profile`) — the distribution behind the
@@ -484,13 +530,20 @@ pub(super) struct SimplexCore<'a> {
     /// immediately triggers a refactorize, caught here too). The all-logical startup refactorize in
     /// `run()` is guarded by a hard `assert!` instead — `B = −I` is never singular.
     pub(super) singular_basis: bool,
-    /// **crash non-vacuity counter.** How many structural columns the primal
-    /// start-construction crash ([`construct_crash_start`](crate::lp::simplex)) seated into the starting
-    /// basis (displacing their pivot-row logical). `0` on every solve where the crash did not run
-    /// (the dual carry, the no-crash primal) — a guard-only observable the correctness gate reads to
-    /// prove the crash actually fired (`> 0` with `lp.simplex.method.primal.start_crash`, `0` without). Set **once** at
-    /// solve start, never per-pivot; surfaced on [`Solution::crash_seated`]. Algorithm-essential (the
-    /// gate asserts on it), so un-gated per the instrumentation rule.
+    /// **crash counter.** How many structural columns the primal start-construction crash
+    /// ([`construct_crash_start`](crate::lp::simplex)) seated into the starting basis (displacing
+    /// their pivot-row logical). `0` on every solve where the crash did not run (the default dual,
+    /// the no-crash primal) — a guard-only counter a correctness test reads to prove the crash
+    /// actually fired (`> 0` with `lp.simplex.method.primal.start_crash`, `0` without). Set
+    /// **once** at solve start, never per-pivot; surfaced on [`Solution::crash_seated`].
+    /// Algorithm-essential (the test asserts on it), so un-gated per the instrumentation rule.
+    // **crash non-vacuity counter.** How many structural columns the primal
+    // start-construction crash ([`construct_crash_start`](crate::lp::simplex)) seated into the starting
+    // basis (displacing their pivot-row logical). `0` on every solve where the crash did not run
+    // (the dual carry, the no-crash primal) — a guard-only observable the correctness gate reads to
+    // prove the crash actually fired (`> 0` with `lp.simplex.method.primal.start_crash`, `0` without). Set **once** at
+    // solve start, never per-pivot; surfaced on [`Solution::crash_seated`]. Algorithm-essential (the
+    // gate asserts on it), so un-gated per the instrumentation rule.
     pub(super) crash_seated: usize,
     /// **startup no-repair guard.** When `true`, a singular basis reported by `refactorize`
     /// skips the O(m³) rank-completion repair and sets `singular_basis` directly, so a startup
@@ -624,7 +677,12 @@ impl SimplexCore<'_> {
     /// a periodic firing that replaced a quiet drift doubles the run of periodic opportunities the
     /// cadence passes over, one that did not collapses it. Independent of the long-chain run above
     /// — the two triggers fire at different rates, and the flags are separate so each cadence can
-    /// be measured against the carry on its own.
+    /// be switched on its own.
+    // The same rule for the periodic trigger ([`Options::xb_periodic_adaptive`]), on its own run:
+    // a periodic firing that replaced a quiet drift doubles the run of periodic opportunities the
+    // cadence passes over, one that did not collapses it. Independent of the long-chain run above
+    // — the two triggers fire at different rates, and the flags are separate so each cadence can
+    // be measured against the carry on its own.
     pub(super) fn note_periodic_drift(&mut self) {
         self.xb_pp_skip_run = self.next_skip_run(self.xb_pp_skip_run);
         self.xb_pp_skips_left = self.xb_pp_skip_run;
@@ -1120,15 +1178,21 @@ impl SimplexCore<'_> {
 
     /// FTRAN: solve `B d = a_q`, returning `d = B⁻¹ a_q` (the entering column in the basis).
     ///
-    /// **Routing:** with [`Options::ftran_col_routing`] on, the solve goes through the
-    /// basis's class-routed sparse entry ([`Basis::ftran_sparse_col`]) — seeded straight from
-    /// `a_q`'s `(row, val)` pairs, routed hyper-sparse/dense on the `col_aq` class's own
-    /// result-density estimate (the same per-class density estimate HiGHS keeps). The returned image is the
-    /// dual-form dense `values`, so the callers' dense consumption (the pivot read, the DSE
-    /// Forrest–Goldfarb sweep) is unchanged. Default-off: the carry is the always-dense solve
-    /// below, byte-identical when the flag is off.
+    /// **Routing:** with [`Options::ftran_col_routing`] on, the solve goes through the basis's
+    /// class-routed sparse entry ([`Basis::ftran_sparse_col`]) — seeded straight from `a_q`'s
+    /// `(row, val)` pairs, routed hyper-sparse/dense on the `col_aq` class's own result-density
+    /// estimate. The returned image is the dual-form dense `values`, so the callers' dense
+    /// consumption (the pivot read, the DSE Forrest–Goldfarb sweep) is unchanged. With the flag off
+    /// the solve is the always-dense one below.
     ///
     /// [`Basis::ftran_sparse_col`]: crate::lp::basis::Basis::ftran_sparse_col
+    // **Routing:** with [`Options::ftran_col_routing`] on, the solve goes through the
+    // basis's class-routed sparse entry ([`Basis::ftran_sparse_col`]) — seeded straight from
+    // `a_q`'s `(row, val)` pairs, routed hyper-sparse/dense on the `col_aq` class's own
+    // result-density estimate (the same per-class density estimate HiGHS keeps). The returned image is the
+    // dual-form dense `values`, so the callers' dense consumption (the pivot read, the DSE
+    // Forrest–Goldfarb sweep) is unchanged. Default-off: the carry is the always-dense solve
+    // below, byte-identical when the flag is off.
     pub(super) fn ftran_col(&mut self, q: usize) -> Vec<f64> {
         // this is the one solve whose pre-U intermediate the FT update needs. Arm the stash
         // so the dense route hands it over instead of letting `ft_update` rebuild it from the raw

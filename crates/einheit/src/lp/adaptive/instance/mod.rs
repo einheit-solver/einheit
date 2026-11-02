@@ -1,23 +1,36 @@
 //! **Instance-adaptive units** — a knob's value chosen **once per solve** from the model's own
-//! shape, by a small decision tree fitted offline on a
-//! forge synthetic corpus and exported here as **generated Rust**. The solver binary carries no
-//! inference dependency, and a decision costs a handful of integer reads and comparisons.
+//! shape, by a small decision tree fitted offline on a synthetic corpus and exported here as
+//! **generated Rust**. The solver binary carries no inference dependency, and a decision costs a
+//! handful of integer reads and comparisons.
 //!
 //! Two contracts every unit holds:
 //!
 //! - **Feature identity.** Features are computed in-process at the point the knob is set, from the
 //!   same quantities the training rows recorded (the solver's own `stats.*` output) — one
 //!   implementation of the truth, so training and inference cannot drift.
-//! - **Fit on forge, promote on the committed public suites** (ADR 0025 (`forge`: a standalone synthetic-instance library, calibrated against einheit's own wall, that may never be a gate)). A unit ships default-off
-//!   and becomes an einheit default only by the lever-promotion protocol: held-out falsification in
-//!   every routing direction (zero false positives on the tuning set is not upside
-//!   validation) plus the ship-gate at the unit's pre-registered prize tier (ADR 0027 (an instance-adaptive unit ships at its pre-registered prize tier, with Sprint no-regression)).
+//! - **Fitted on a synthetic corpus, never on the benchmark sets.** A unit ships default off and
+//!   becomes an einheit default only when it is measured faster than the default on held-out models
+//!   in every routing direction.
 //!
-//! The units are [`dse_batch`], routing the DSE-weight recompute through the batched B⁻ᵀ
-//! row-norms kernel or the per-row BTRAN carry (its own crossover); [`refactor_clock`],
-//! choosing the synthetic refactorize clock's α per instance; [`slipstream`], deciding
-//! whether the slipstream configuration's members clear their size crossover; and [`compound`]
-//! choosing the dual pricer — steepest-edge or Devex — before the first pivot.
+//! The units are [`dse_batch`], routing the DSE-weight recompute through the batched B⁻ᵀ row-norms
+//! kernel or the per-row BTRAN recompute (its own crossover); [`refactor_clock`], choosing the
+//! synthetic refactorize clock's α per instance; [`slipstream`], deciding whether the slipstream
+//! configuration's members clear their size crossover; and [`compound`] choosing the dual pricer —
+//! steepest-edge or Devex — before the first pivot.
+// The units are [`dse_batch`], routing the DSE-weight recompute through the batched B⁻ᵀ
+// row-norms kernel or the per-row BTRAN carry (its own crossover); [`refactor_clock`],
+// choosing the synthetic refactorize clock's α per instance; [`slipstream`], deciding
+// whether the slipstream configuration's members clear their size crossover; and [`compound`]
+// choosing the dual pricer — steepest-edge or Devex — before the first pivot.
+// **Instance-adaptive units** — a knob's value chosen **once per solve** from the model's own
+// shape, by a small decision tree fitted offline on a
+// forge synthetic corpus and exported here as **generated Rust**. The solver binary carries no
+// inference dependency, and a decision costs a handful of integer reads and comparisons.
+//
+// - **Fit on forge, promote on the committed public suites** (ADR 0025 (`forge`: a standalone synthetic-instance library, calibrated against einheit's own wall, that may never be a gate)). A unit ships default-off
+//   and becomes an einheit default only by the lever-promotion protocol: held-out falsification in
+//   every routing direction (zero false positives on the tuning set is not upside
+//   validation) plus the ship-gate at the unit's pre-registered prize tier (ADR 0027 (an instance-adaptive unit ships at its pre-registered prize tier, with Sprint no-regression)).
 
 mod compound_tree;
 mod dse_batch_tree;
@@ -29,26 +42,35 @@ mod slipstream_tree;
 use crate::lp::basis::DEFAULT_REFACTOR_CLOCK_ALPHA;
 
 /// **Whether [`dse_batch`] is on by default** — the one place einheit's default for this knob is
-/// stated. `false`: the unit is a parked investment (the verdict — every ship-gate refused
-/// under the current gate; too challenging for now, standing for the future) and is reachable only
-/// through its explicit option, so experiments and re-races can still run it. Flips to `true` by an
-/// ADR recording a ship-gate win, exactly as any other lever earns its default.
+/// stated. `false`: the unit is reachable only through its explicit option. It becomes `true` only
+/// by an ADR recording that it is faster than the default.
+// **Whether [`dse_batch`] is on by default** — the one place einheit's default for this knob is
+// stated. `false`: the unit is a parked investment (the verdict — every ship-gate refused
+// under the current gate; too challenging for now, standing for the future) and is reachable only
+// through its explicit option, so experiments and re-races can still run it. Flips to `true` by an
+// ADR recording a ship-gate win, exactly as any other lever earns its default.
 pub const DSE_BATCH_DEFAULT: bool = false;
 
-/// **Whether [`refactor_clock`] is on by default** — the same contract as
-/// [`DSE_BATCH_DEFAULT`]. `false` until an ADR records a ship-gate win at the unit's pre-registered
-/// prize tier (Cruise, ADR 0027 (an instance-adaptive unit ships at its pre-registered prize tier, with Sprint no-regression)) **and** Sprint no-regression.
+/// **Whether [`refactor_clock`] is on by default** — the same contract as [`DSE_BATCH_DEFAULT`].
+// **Whether [`refactor_clock`] is on by default** — the same contract as
+// [`DSE_BATCH_DEFAULT`]. `false` until an ADR records a ship-gate win at the unit's pre-registered
+// prize tier (Cruise, ADR 0027 (an instance-adaptive unit ships at its pre-registered prize tier, with Sprint no-regression)) **and** Sprint no-regression.
 pub const REFACTOR_CLOCK_DEFAULT: bool = false;
 
-/// **Whether [`compound`] is on by default** — the same contract as
-/// [`REFACTOR_CLOCK_DEFAULT`]. `false` until an ADR records a ship-gate win at the unit's
-/// pre-registered prize tier (Cruise, ADR 0027 (an instance-adaptive unit ships at its pre-registered prize tier, with Sprint no-regression)) **and** Sprint no-regression.
+/// **Whether [`compound`] is on by default** — the same contract as [`REFACTOR_CLOCK_DEFAULT`].
+// **Whether [`compound`] is on by default** — the same contract as
+// [`REFACTOR_CLOCK_DEFAULT`]. `false` until an ADR records a ship-gate win at the unit's
+// pre-registered prize tier (Cruise, ADR 0027 (an instance-adaptive unit ships at its pre-registered prize tier, with Sprint no-regression)) **and** Sprint no-regression.
 pub const COMPOUND_DEFAULT: bool = false;
-/// The compiled default of the **FT-chain route** ([`ft_chain`]) — `false`: the carry runs the
-/// shipped clock and scheme on every instance. A race arm until the ship-gate says otherwise.
+/// The compiled default of the **FT-chain route** ([`ft_chain`]) — `false`: every instance runs the
+/// shipped clock and scheme.
+// The compiled default of the **FT-chain route** ([`ft_chain`]) — `false`: the carry runs the
+// shipped clock and scheme on every instance. A race arm until the ship-gate says otherwise.
 pub const FT_CHAIN_DEFAULT: bool = false;
-/// The compiled default of the **dualize route** ([`dualize`]) — `false`: the carry solves every
-/// model as given. A race arm until the ship-gate says otherwise.
+/// The compiled default of the **dualize route** ([`dualize`]) — `false`: every model is solved as
+/// given.
+// The compiled default of the **dualize route** ([`dualize`]) — `false`: the carry solves every
+// model as given. A race arm until the ship-gate says otherwise.
 pub const DUALIZE_DEFAULT: bool = false;
 /// Whether [`dualize`]'s tree is a fitted artifact (`true`) or the pre-fit placeholder that
 /// routes every instance to the primal (`false`). The CLI refuses to arm the route while it is
@@ -312,11 +334,14 @@ impl ModelDims {
         }
     }
 
-    /// Mean nonzeros per column `nnz / cols`; `0.0` for a columnless model. The mechanism-true
-    /// routing axis for [`dse_batch`]: the batched-vs-per-row DSE recompute trade rides
-    /// on BTRAN fill, which column depth tracks where raw density does not — the suite's
-    /// ~1%-density industrial LPs carry 4–15 nnz/col, forge's network flows 2–3 at the same
-    /// density.
+    /// Mean nonzeros per column `nnz / cols`; `0.0` for a columnless model. The routing axis for
+    /// [`dse_batch`]: the batched-vs-per-row DSE recompute trade rides on BTRAN fill, which column
+    /// depth tracks where raw density does not.
+    // Mean nonzeros per column `nnz / cols`; `0.0` for a columnless model. The mechanism-true
+    // routing axis for [`dse_batch`]: the batched-vs-per-row DSE recompute trade rides
+    // on BTRAN fill, which column depth tracks where raw density does not — the suite's
+    // ~1%-density industrial LPs carry 4–15 nnz/col, forge's network flows 2–3 at the same
+    // density.
     #[must_use]
     pub fn col_nnz_mean(&self) -> f64 {
         if self.cols == 0 {
@@ -352,22 +377,29 @@ fn within<const N: usize>(v: &[f64; N], lo: &[f64; N], hi: &[f64; N]) -> bool {
 ///
 /// A generated tree honors a deviation from the shipped constant only when this holds — evidence
 /// generalizes around each contributing family's observed region, the gaps between families stay
-/// silence, and outside every box the unit ships the constant rather than extrapolate (the
-/// v4 ship-gate misroutes were exactly such extrapolations on the `col_nnz_mean` axis).
+/// silence, and outside every box the unit ships the constant rather than extrapolate.
 ///
 /// Every axis of the fitted feature vector is fenced although not all are algebraically
 /// independent: on a bounding box the determined axes carry the evidence set's correlation
 /// structure and can alone exclude a point every independent axis admits, so dropping them would
 /// *widen* the fence.
+// A generated tree honors a deviation from the shipped constant only when this holds — evidence
+// generalizes around each contributing family's observed region, the gaps between families stay
+// silence, and outside every box the unit ships the constant rather than extrapolate (the
+// v4 ship-gate misroutes were exactly such extrapolations on the `col_nnz_mean` axis).
 fn within_any<const N: usize>(v: &[f64; N], boxes: &[([f64; N], [f64; N])]) -> bool {
     boxes.iter().any(|(lo, hi)| within(v, lo, hi))
 }
 
-/// `true` routes the DSE-weight recompute through the batched B⁻ᵀ row-norms kernel (the
-/// shipped default), `false` through the per-row BTRAN carry. The decision is the fitted tree in
-/// `dse_batch_tree` (generated — see its provenance header); the prize is reclaiming the
-/// tiny-instance regression the static default pays while keeping the batched win everywhere it is
-/// real.
+/// `true` routes the DSE-weight recompute through the batched B⁻ᵀ row-norms kernel (the shipped
+/// default), `false` through the per-row BTRAN recompute. The decision is the fitted tree in
+/// `dse_batch_tree` (generated — see its provenance header); the aim is to avoid the slowdown the
+/// batched kernel causes on tiny instances while keeping it everywhere it helps.
+// `true` routes the DSE-weight recompute through the batched B⁻ᵀ row-norms kernel (the
+// shipped default), `false` through the per-row BTRAN carry. The decision is the fitted tree in
+// `dse_batch_tree` (generated — see its provenance header); the prize is reclaiming the
+// tiny-instance regression the static default pays while keeping the batched win everywhere it is
+// real.
 #[must_use]
 pub fn dse_batch(features: &ModelDims) -> bool {
     dse_batch_tree::route(features)
@@ -375,23 +407,28 @@ pub fn dse_batch(features: &ModelDims) -> bool {
 
 /// The α an instance is routed to by [`refactor_clock`].
 ///
-/// Three classes, exactly the arms the corpus measured and the per-instance oracle audit
-/// scored: the shipped constant, a twice-as-eager clock, and the clock disarmed. Audit 3 measured
-/// a 0.9173 per-instance oracle over these three on the Cruise cross-section — 25fv47 −22% and
-/// greenbea −10% at α = 1.0; sctap2 −11%, roll3000 −9% and degen3 −7.5% disarmed; 80bau3b and
-/// csched007 keeping the constant. No single α collects that.
+/// Three classes: the shipped constant, a twice-as-eager clock, and the clock disarmed. Different
+/// models are fastest under different classes, so no single α serves them all.
+// Three classes, exactly the arms the corpus measured and the per-instance oracle audit
+// scored: the shipped constant, a twice-as-eager clock, and the clock disarmed. Audit 3 measured
+// a 0.9173 per-instance oracle over these three on the Cruise cross-section — 25fv47 −22% and
+// greenbea −10% at α = 1.0; sctap2 −11%, roll3000 −9% and degen3 −7.5% disarmed; 80bau3b and
+// csched007 keeping the constant. No single α collects that.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RefactorClockRoute {
     /// Disarm the synthetic clock: the eta-count budget and the residual trigger alone.
     Off,
-    /// The eager arm, α = [`EAGER_REFACTOR_CLOCK_ALPHA`].
+    /// The eager setting, α = [`EAGER_REFACTOR_CLOCK_ALPHA`].
+    // The eager arm, α = [`EAGER_REFACTOR_CLOCK_ALPHA`].
     Alpha1,
     /// The shipped constant, α = the compiled `DEFAULT_REFACTOR_CLOCK_ALPHA`.
     Carry,
 }
 
-/// The eager arm's α — the value the training corpus measured as the `alpha1` class, named here so
-/// the generated tree carries no magic number and the arm cannot drift from what was measured.
+/// The eager setting's α — the value the training corpus measured as the `alpha1` class, named here
+/// so the generated tree carries no magic number and the value cannot drift from what was measured.
+// The eager arm's α — the value the training corpus measured as the `alpha1` class, named here so
+// the generated tree carries no magic number and the arm cannot drift from what was measured.
 pub const EAGER_REFACTOR_CLOCK_ALPHA: f64 = 1.0;
 
 impl RefactorClockRoute {
@@ -415,18 +452,28 @@ pub fn refactor_clock(features: &ModelDims) -> RefactorClockRoute {
     refactor_clock_tree::route(features)
 }
 
-/// Whether the **slipstream configuration's members engage** on this instance (increment 6) —
-/// `true` runs the sparse CHUZR and the sparse `x_B` fold, `false` runs the carry.
+/// Whether the **slipstream configuration's members engage** on this instance — `true` runs the
+/// sparse CHUZR and the sparse `x_B` fold, `false` runs the defaults.
 ///
 /// The mechanism the route keys on is a size crossover, not a family: both members replace a
 /// declared-dense `0..m` pass with work proportional to a sparse support, and both pay a fixed
 /// per-pivot maintenance cost for the privilege (the CHUZR infeasibility set's insert/erase, the
-/// fold's support walk). The saving grows with `m`; the cost does not. Below the crossing the arm
-/// is a tax — which is exactly what the 20-cycle gate measured as formal LOSSes on the small-model
-/// legs while the node leg won at both tiers.
+/// fold's support walk). The saving grows with `m`; the cost does not. Below the crossing the
+/// members cost more than they save.
 ///
-/// Routing OUT restores the compiled member defaults, so a routed-out solve *is* the carry — see
-/// [`crate::lp::simplex::Options::slipstream_route`].
+/// Routing out restores the compiled member defaults, so a routed-out solve is a default solve —
+/// see [`crate::lp::simplex::Options::slipstream_route`].
+// The mechanism the route keys on is a size crossover, not a family: both members replace a
+// declared-dense `0..m` pass with work proportional to a sparse support, and both pay a fixed
+// per-pivot maintenance cost for the privilege (the CHUZR infeasibility set's insert/erase, the
+// fold's support walk). The saving grows with `m`; the cost does not. Below the crossing the arm
+// is a tax — which is exactly what the 20-cycle gate measured as formal LOSSes on the small-model
+// legs while the node leg won at both tiers.
+// Whether the **slipstream configuration's members engage** on this instance (increment 6) —
+// `true` runs the sparse CHUZR and the sparse `x_B` fold, `false` runs the carry.
+//
+// Routing OUT restores the compiled member defaults, so a routed-out solve *is* the carry — see
+// [`crate::lp::simplex::Options::slipstream_route`].
 #[must_use]
 pub fn slipstream(features: &ModelDims) -> bool {
     slipstream_tree::route(features)
@@ -443,25 +490,37 @@ pub fn slipstream(features: &ModelDims) -> bool {
 /// (τ-FTRAN tax removed per pivot)  >  (extra pivots Devex takes) × (per-pivot cost)
 /// ```
 ///
-/// and the two sides are separately observable. The mid-solve affordability criterion scores
-/// **only the first term** — its inputs are result-density EWMAs, all of them measures of how
-/// expensive the `τ` solve is relative to the other two solves. That is why it fires correctly on
-/// fastxgemm-n2r6s0t2 and CMS750_4, where Devex from pivot 0 wins 0.83× and 0.648×, and **also**
-/// fires on seymour, where Devex loses 1.98×: seymour has the big tax *and* the big penalty, and a
-/// tax-only criterion cannot tell it from the other two. This pre-solve route exists to score the
-/// second term as well — the penalty is a property of `A`, `c` and the bounds (objective ties and
-/// starting degeneracy), all readable before the first pivot.
+/// and the two sides are separately observable. The mid-solve affordability criterion scores **only
+/// the first term** — its inputs are result-density EWMAs, all of them measures of how expensive
+/// the `τ` solve is relative to the other two solves. So it cannot tell a model where switching to
+/// Devex helps from one where the switch costs more than it saves, when both have an expensive `τ`
+/// solve. This pre-solve route exists to score the second term as well — the penalty is a property
+/// of `A`, `c` and the bounds (objective ties and starting degeneracy), all readable before the
+/// first pivot.
 ///
-/// **Decided once and held.** Not a preference for a coarse cadence: a measurement establishes that
-/// a reference-framework pricer *cannot* be entered mid-solve — entering Devex at pivot 525 on
-/// fastxgemm-n2r6s0t2 costs 11.2× the carry's wall while entering it at pivot 0 wins at 0.80×. The
-/// grid is the only place this choice can be made, so it is made there and never revisited.
+/// **Decided once and held**, because a reference-framework pricer cannot be entered mid-solve:
+/// switching to Devex partway through a solve can cost far more than starting on it. The route is
+/// therefore chosen before the solve and never revisited.
+// and the two sides are separately observable. The mid-solve affordability criterion scores
+// **only the first term** — its inputs are result-density EWMAs, all of them measures of how
+// expensive the `τ` solve is relative to the other two solves. That is why it fires correctly on
+// fastxgemm-n2r6s0t2 and CMS750_4, where Devex from pivot 0 wins 0.83× and 0.648×, and **also**
+// fires on seymour, where Devex loses 1.98×: seymour has the big tax *and* the big penalty, and a
+// tax-only criterion cannot tell it from the other two. This pre-solve route exists to score the
+// second term as well — the penalty is a property of `A`, `c` and the bounds (objective ties and
+// starting degeneracy), all readable before the first pivot.
+// **Decided once and held.** Not a preference for a coarse cadence: a measurement establishes that
+// a reference-framework pricer *cannot* be entered mid-solve — entering Devex at pivot 525 on
+// fastxgemm-n2r6s0t2 costs 11.2× the carry's wall while entering it at pivot 0 wins at 0.80×. The
+// grid is the only place this choice can be made, so it is made there and never revisited.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompoundRoute {
     /// The **hard** compound — [`EdgeWeightMode::DualSteepestEdge`], einheit's shipped pricer and
-    /// this unit's carry class. Costly per pivot, holds its accuracy.
+    /// this unit's default class. Costly per pivot, holds its accuracy.
     ///
     /// [`EdgeWeightMode::DualSteepestEdge`]: crate::lp::simplex::EdgeWeightMode::DualSteepestEdge
+    // The **hard** compound — [`EdgeWeightMode::DualSteepestEdge`], einheit's shipped pricer and
+    // this unit's carry class. Costly per pivot, holds its accuracy.
     Hard,
     /// The **soft** compound — [`EdgeWeightMode::DualDevex`]. Cheap per pivot (no `τ` solve, no
     /// exact recompute), weights degrade and the framework restarts instead of repairing them.
@@ -488,12 +547,16 @@ impl CompoundRoute {
 /// *this* model. The tax side scales with the model's size and fill; the penalty side is what the
 /// density-only criterion is blind to.
 ///
-/// **No mechanism is claimed for which axis carries the penalty side.** The pre-registered candidate
-/// — start-infeasibility, on the argument that CHUZR ranks exactly the primal-infeasible rows — was
-/// *measured and refuted*: `seymour` and forge's `crew-pairing` both sit at
-/// `infeas_start_row_share = 1.000` with opposite verdicts, and the corpus's worst Devex loser sits
-/// at `0.000`. The axes below are candidates the fit may split on, and the decision is the fitted
-/// tree in `compound_tree` — see its provenance header.
+/// **No mechanism is claimed for which axis carries the penalty side.** Start-infeasibility was the
+/// obvious candidate, on the argument that CHUZR ranks exactly the primal-infeasible rows, but
+/// models at the same start-infeasibility go both ways. The axes below are candidates the fit may
+/// split on, and the decision is the fitted tree in `compound_tree` — see its provenance header.
+// **No mechanism is claimed for which axis carries the penalty side.** The pre-registered candidate
+// — start-infeasibility, on the argument that CHUZR ranks exactly the primal-infeasible rows — was
+// *measured and refuted*: `seymour` and forge's `crew-pairing` both sit at
+// `infeas_start_row_share = 1.000` with opposite verdicts, and the corpus's worst Devex loser sits
+// at `0.000`. The axes below are candidates the fit may split on, and the decision is the fitted
+// tree in `compound_tree` — see its provenance header.
 #[must_use]
 pub fn compound(features: &ModelDims) -> CompoundRoute {
     compound_tree::route(features)
@@ -505,7 +568,8 @@ pub fn compound(features: &ModelDims) -> CompoundRoute {
 /// supportcase40, so a decision the model's shape has to take per instance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DualizeRoute {
-    /// Solve the model as given — the shipped carry.
+    /// Solve the model as given — the shipped default.
+    // Solve the model as given — the shipped carry.
     Primal,
     /// Solve the LP dual and map back.
     Dual,
@@ -524,10 +588,16 @@ pub fn dualize(features: &ModelDims) -> DualizeRoute {
 ///
 /// Both knobs act on the same object, the Forrest-Tomlin eta chain between refactorizations: the
 /// clock bounds how long the chain may grow before a from-scratch factorization resets it, the
-/// scheme decides what each link costs to apply. Measured as constants against the shipped carry,
-/// each split the goal tier the same way — the node-shaped leg wins, the dense leg loses — which is
-/// the shape an instance-adaptive decision is for. `Carry` is the shipped pair and resolves to the
-/// compiled defaults themselves, never to a copy of their values.
+/// scheme decides what each link costs to apply. As constants, each alternative is faster on
+/// node-shaped models and slower on dense ones, which is the shape an instance-adaptive decision is
+/// for. `Carry` is the shipped pair and resolves to the compiled defaults themselves, never to a
+/// copy of their values.
+// Both knobs act on the same object, the Forrest-Tomlin eta chain between refactorizations: the
+// clock bounds how long the chain may grow before a from-scratch factorization resets it, the
+// scheme decides what each link costs to apply. Measured as constants against the shipped carry,
+// each split the goal tier the same way — the node-shaped leg wins, the dense leg loses — which is
+// the shape an instance-adaptive decision is for. `Carry` is the shipped pair and resolves to the
+// compiled defaults themselves, never to a copy of their values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FtChainRoute {
     /// The shipped pair: the synthetic clock at the compiled default α (`2.0`) and the
@@ -621,12 +691,11 @@ mod tests {
 
     /// The distinction `infeas_start_rows` exists to draw: two models that
     /// `degen_start_rows` cannot tell apart, because neither has a single row *on* a bound.
-    ///
-    /// A set covering starts maximally primal-infeasible — the regime where an exact edge weight
-    /// governs which row leaves and Devex mis-prices. A `<=` model with positive right-hand sides
-    /// starts strictly feasible — the trivial case. Both read `degen_start_row_share == 0`, and
-    /// six of forge's eleven families emit the second shape, so a route splitting on that axis
-    /// alone would put the hard regime and the trivial one on the same side.
+    // A set covering starts maximally primal-infeasible — the regime where an exact edge weight
+    // governs which row leaves and Devex mis-prices. A `<=` model with positive right-hand sides
+    // starts strictly feasible — the trivial case. Both read `degen_start_row_share == 0`, and
+    // six of forge's eleven families emit the second shape, so a route splitting on that axis
+    // alone would put the hard regime and the trivial one on the same side.
     #[test]
     fn infeasible_and_degenerate_starts_are_told_apart() {
         // A set covering: `y + z >= 1` with both columns at 0 — activity 0, strictly below.
@@ -700,12 +769,12 @@ mod tests {
         assert_eq!(d.zero_obj_col_share(), 0.0);
     }
 
-    /// **anti-drift pin — the hard compound IS the shipped pricer.** [`CompoundRoute::Hard`]
-    /// is the unit's carry class, so a model routed to it must run exactly what a no-flag binary
-    /// runs. Should the shipped `edge_weight` ever be promoted to something else without this arm
-    /// moving with it, the unit's carry branch silently becomes a second lever and a "routed to the
-    /// carry" solve stops being the carry — the same trap the members' `false` defaults are
-    /// pinned against in `carry_identity_is_pinned`.
+    // **anti-drift pin — the hard compound IS the shipped pricer.** [`CompoundRoute::Hard`]
+    // is the unit's carry class, so a model routed to it must run exactly what a no-flag binary
+    // runs. Should the shipped `edge_weight` ever be promoted to something else without this arm
+    // moving with it, the unit's carry branch silently becomes a second lever and a "routed to the
+    // carry" solve stops being the carry — the same trap the members' `false` defaults are
+    // pinned against in `carry_identity_is_pinned`.
     #[test]
     fn the_hard_compound_is_the_shipped_edge_weight() {
         assert_eq!(

@@ -24,305 +24,294 @@
 //! The options are declared in `cli::flags`; `einheit lp --help` lists every one with its
 //! default. The notes below record why the less obvious ones exist and what reads them.
 //!
-//! **Every flag below defaults to the shipped carry, not to a hardcoded value.** The CLI seeds its
-//! defaults from `Options::default()` (see `cli::flags::Settings`), so `einheit lp <file>` with no flags runs exactly
-//! the compiled carry — today dual + DSE + bound-flip phase 1 + presolve-on. A flag only
-//! ever *overrides* that. Do not read a variant's `#[derive(Default)]` to learn what runs: those are
-//! the historical baselines each knob was introduced against, and `Options::default()` overrides
-//! them (see `simplex::options`).
+//! **Every flag below defaults to the shipped default, not to a hardcoded value.** The CLI seeds
+//! its defaults from `Options::default()` (see `cli::flags::Settings`), so `einheit lp <file>` with
+//! no flags runs exactly the compiled default — today dual + DSE + bound-flip phase 1 +
+//! presolve-on. A flag only ever *overrides* that. Do not read a variant's `#[derive(Default)]` to
+//! learn what runs: those are the historical baselines each knob was introduced against, and
+//! `Options::default()` overrides them (see `simplex::options`).
 //!
-//! - `lp.simplex.method.primal.pricing.use = "devex" | "dantzig"`: entering-variable rule (ADR 0002 (Pluggable strategies)); carry `devex`.
-//! - `lp.simplex.method.use = "primal" | "dual"`: which simplex driver runs the solve (ADR 0002); **carry `dual`**.
+//! - `lp.simplex.method.primal.pricing.use = "devex" | "dantzig"`: entering-variable rule
+//!   (ADR 0002 (Pluggable strategies)); default `devex`.
+//! - `lp.simplex.method.use = "primal" | "dual"`: which simplex driver runs the solve (ADR 0002);
+//!   **default `dual`**.
 //!   `primal` selects the cross-check driver.
-//! - `lp.simplex.method.primal.start_crash`: **primal start-construction** — replace the all-logical start with a
-//!   nonsingular structural crash basis (a network spanning forest + Hellerman–Rarick singleton
-//!   cascade) before the first factorization. Default-off race component (the node-shape method
-//!   race); meaningful only under `lp.simplex.method.use = "primal"`, ignored by the dual carry. `lp.simplex.method.primal.start_crash = false`
-//!   is the OFF arm.
-//! - `lp.simplex.node_shape_select`: **increment 2** — the node-shape method selector. Scans the
-//!   post-presolve model for network-likeness (2-entry-column share + max row degree) and routes a
-//!   network-like model to primal+crash, everything else to the dual carry. Default-off; when on it
-//!   OVERRIDES `lp.simplex.method.use`/`lp.simplex.method.primal.start_crash` per instance (it is the routing policy). The route is on
-//!   `stats.node_shape_route` (off|carry|crash). `lp.simplex.node_shape_select = false` is the OFF arm.
-//! - `lp.simplex.method.dual.slipstream.enabled`: **the slipstream configuration — NOT the default since ADR 0088 (the sparse x_B fold is unconditional and the slipstream size route is not carried).** The
-//!   cross-phase per-iteration-sparsity configuration (build-gate charter
-//!   `2026-08-12-racing-charter-slipstream-1545 (The build-gate charter for slipstream — the cross-phase per-iteration-sparsity configuration (chuzr-set regime routing, sparse x_B fold with INVERT-anchored resync, per-role density sensor, dual Devex, DSE abandonment) raced as one whole configuration against the dense-sweep carry. Rung 1; debt owner: the LP specialist.)`), raced as ONE configuration against the carry and
-//!   never lever-swapped in piecewise. The member set is the sparse CHUZR (`lp.simplex.method.dual.slipstream.candidate_set`) and
-//!   the sparse `x_B` fold (`lp.simplex.method.dual.slipstream.sparse_x_fold`), and the shipped configuration is **arm + route**: the
-//!   solve entry decides from the post-presolve model's shape whether the members engage, because
-//!   both replace a dense `0..m` pass with a sparse one and only repay their per-pivot maintenance
-//!   above a size crossover. A default solve is therefore already route-armed and this flag merely
-//!   restates it (it still re-arms the route after an earlier `lp.simplex.method.dual.slipstream.enabled = false`). Naming a member
-//!   knob directly pins it and disarms the route; `lp.simplex.method.dual.slipstream.force` runs the unrouted arm;
-//!   **`lp.simplex.method.dual.slipstream.enabled = false` is the off-switch — it disarms the route and returns both members to their
-//!   compiled defaults, which is the pre-flip carry wholesale.** The resolved arm is echoed on
-//!   `stats.slipstream` (`0` off · `1` engaged · `2` armed but routed to the carry); member
-//!   non-vacuity rides the members' own counters (`stats.chuzr_set_scans`,
-//!   `stats.xfold_sparse_folds`). The DSE abandonment switch (`lp.simplex.method.dual.pricing.steepest.abandon`) was built as a
-//!   candidate member and is deliberately NOT in the set — see its own bullet.
-//! - `lp.simplex.method.dual.slipstream.force`: **the unrouted slipstream arm** — every member engaged whatever the
-//!   model's size, i.e. `lp.simplex.method.dual.slipstream.enabled` as increments 1-5 measured it. The A/B arm for re-racing the
-//!   route itself, and the arm the size route's training corpus is drawn against.
-//! - `lp.simplex.method.dual.slipstream.sparse_x_fold`: **slipstream member 2** — the pivot commit's `x_B` fold rides the
-//!   entering column's armed support instead of the dense `0..m` scan (the pattern; falls
-//!   back to the dense fold on pivots with no armed support). Its compiled default is `false`; on
-//!   the shipped configuration the slipstream route turns it on per solve, and naming this flag
-//!   pins it and disarms that route. `lp.simplex.method.dual.slipstream.sparse_x_fold = false` is the OFF arm; fired-count on
-//!   `stats.xfold_sparse_folds`.
-//! - `lp.simplex.method.dual.pricing.steepest.abandon`: **the DSE→Devex abandonment switch** — maintain a per-role
-//!   solve-density sensor and, once steepest-edge's `tau = B^-1 rho` FTRAN is measurably not paying
-//!   for itself on this instance, abandon it for the Devex reference framework for the rest of the
-//!   solve (one-way; a fresh framework is initialised at the switch). The criterion carries a ratio
-//!   term and an absolute term, and **its constants are provisional pending a forge fitting**.
-//!   No-op under any pricer but steepest-edge. `lp.simplex.method.dual.pricing.steepest.abandon = false` is the OFF arm; firing
-//!   observables `stats.dse_abandoned` (0/1) and `stats.dse_abandon_iter` (the pivot it fired on,
-//!   0 if never).
+//! - `lp.simplex.method.primal.start_crash`: **primal start-construction** — replace the
+//!   all-logical start with a nonsingular structural crash basis (a network spanning forest +
+//!   Hellerman–Rarick singleton cascade) before the first factorization. Default off; meaningful
+//!   only under `lp.simplex.method.use = "primal"`, ignored by the default dual.
+//!   `lp.simplex.method.primal.start_crash = false` turns it off.
+//! - `lp.simplex.node_shape_select`: the **node-shape method selector**. Scans the post-presolve
+//!   model for network-likeness (2-entry-column share + max row degree) and routes a network-like
+//!   model to primal+crash, everything else to the default dual. Default off; when on it OVERRIDES
+//!   `lp.simplex.method.use`/`lp.simplex.method.primal.start_crash` per instance (it is the routing
+//!   policy). The route is on `stats.node_shape_route` (off|carry|crash).
+//!   `lp.simplex.node_shape_select = false` turns it off.
+//! - `lp.simplex.method.dual.slipstream.enabled`: **the slipstream configuration — not the default
+//!   since
+//!   ADR 0088 (the sparse x_B fold is unconditional and the slipstream size route is not carried).**
+//!   A cross-phase per-iteration-sparsity configuration, switched as one unit. Its members are the
+//!   sparse CHUZR (`lp.simplex.method.dual.slipstream.candidate_set`) and the sparse `x_B` fold
+//!   (`lp.simplex.method.dual.slipstream.sparse_x_fold`), and it runs as **arm + route**: the solve
+//!   entry decides from the post-presolve model's shape whether the members engage, because both
+//!   replace a dense `0..m` pass with a sparse one and only repay their per-pivot maintenance above
+//!   a size crossover. Setting this flag re-arms the route after an earlier
+//!   `lp.simplex.method.dual.slipstream.enabled = false`. Naming a member knob directly pins it and
+//!   disarms the route; `lp.simplex.method.dual.slipstream.force` runs the unrouted configuration;
+//!   **`lp.simplex.method.dual.slipstream.enabled = false` disarms the route and returns both
+//!   members to their compiled defaults.** The resolved state is echoed on `stats.slipstream` (`0`
+//!   off · `1` engaged · `2` armed but routed off); each member reports its own counters
+//!   (`stats.chuzr_set_scans`, `stats.xfold_sparse_folds`). The DSE abandonment switch
+//!   (`lp.simplex.method.dual.pricing.steepest.abandon`) is not a member — see its own bullet.
+//! - `lp.simplex.method.dual.slipstream.force`: **the unrouted slipstream configuration** — every
+//!   member engaged whatever the model's size.
+//! - `lp.simplex.method.dual.slipstream.sparse_x_fold`: **slipstream member 2** — the pivot
+//!   commit's `x_B` fold rides the entering column's armed support instead of the dense `0..m` scan
+//!   (falls back to the dense fold on pivots with no armed support). Its compiled default is
+//!   `false`; on the shipped configuration the slipstream route turns it on per solve, and naming
+//!   this flag pins it and disarms that route. `lp.simplex.method.dual.slipstream.sparse_x_fold =
+//!   false` turns it off; fired-count on `stats.xfold_sparse_folds`.
+//! - `lp.simplex.method.dual.pricing.steepest.abandon`: **the DSE→Devex abandonment switch** —
+//!   maintain a per-role solve-density sensor and, once steepest-edge's `tau = B^-1 rho` FTRAN is
+//!   measurably not paying for itself on this instance, abandon it for the Devex reference
+//!   framework for the rest of the solve (one-way; a fresh framework is initialised at the switch).
+//!   The criterion carries a ratio term and an absolute term, and **its constants are
+//!   provisional**. No-op under any pricer but steepest-edge.
+//!   `lp.simplex.method.dual.pricing.steepest.abandon = false` turns it off; it reports
+//!   `stats.dse_abandoned` (0/1) and `stats.dse_abandon_iter` (the pivot it fired on, 0 if never).
 //!
-//!   **Default-off and NOT a `lp.simplex.method.dual.slipstream.enabled` member.** The criterion picks the right instances, but
-//!   the mid-solve delivery does not: measured on fastxgemm-n2r6s0t2, entering Devex at pivot 525
-//!   costs 11.2x the carry's wall while entering it at pivot 0 (`lp.simplex.method.dual.pricing.use = "devex"`) *wins* at
-//!   0.80x. It is kept in-tree as a parallel investment; the run page
-//!   `2026-08-12-dse-abandonment-switch-increment-5 (Slipstream increment 5 — the per-role density sensor and the DSE→Devex abandonment switch land as `--dse-abandon`, default-off. The criterion works: it fires on exactly the cells where Devex is the better pricer and stays silent on the controls. The mid-solve DELIVERY does not: on fastxgemm-n2r6s0t2 entering Devex at pivot 525 costs 11.16x the carry while entering it at pivot 0 WINS at 0.80x. The switch is therefore NOT a slipstream member; the destination is, and the follow-up is an instance-adaptive route.)` holds the numbers.
-//! - `lp.simplex.method.dual.pricing.steepest.exact_on_accept` / `lp.simplex.method.dual.pricing.steepest.exact_on_accept = false`: **ADR 0052 (the accepted leaving row's exact DSE weight feeds the recurrence) — the accepted leaving row's
-//!   DSE weight is replaced by its exact `ρᵀρ` before the Forrest–Goldfarb recurrence consumes it**
-//!   (the same choice HiGHS makes in its own row-choice step: the exact weight is written on every candidate; the
-//!   pre-flip carry wrote it back only on a reject, so the recurrence consumed an approximation the
-//!   one-sided accept test bounds only from below and propagated its error to every touched row).
-//!   **Default ON** (Cruise ship-gate 0.8670, Sprint 0.8095, 22/22 same optimum); `--no-…` is the
-//!   pre-flip carry, the A arm of any re-race. Firing observable `stats.dse_exact_writes` (one per
-//!   accepted DSE CHUZR; 0 under `--no-…`); mechanism readout `stats.dse_rechooses` /
-//!   `stats.dse_recomputes`, which fall to 0 on the large-m cells (seymour 415/19 → 0/0).
-//! - `lp.simplex.method.dual.price_accumulate` / `lp.simplex.method.dual.price_accumulate = false`: **ADR 0055 (row-wise PRICE by plain accumulation, the column sweep only above 0.75) — row-wise PRICE by plain
-//!   accumulation** (the same row-wise PRICE shape HiGHS runs): the pivot row `α = ρᵀ[A | −I]` is folded row-wise
-//!   into the dense `α` — a touched bitset while ρ is hyper-sparse (≤ 12.5%), an untracked fold up
-//!   to 0.75 ρ density (HiGHS's own switch point), the column sweep above. The
-//!   pre-flip carry's row-wise arm was a rank-ordered scatter kept bit-identical to the sweep, and
-//!   switched to the sweep at 12.5%. **Default ON** (Cruise 0.9241, Sprint 0.9456, 22/22 same
-//!   optimum; PRICE 249 → 30 µs/iter on neos-662469); `--no-…` is the pre-flip carry. Firing
-//!   observable `stats.price_accumulate_projections` (0 under `--no-…`).
-//! - `lp.simplex.adaptive.dse_batch`: **instance-adaptive DSE recompute** — decide, per instance, whether the
-//!   batched B⁻ᵀ DSE recompute or the per-row carry runs, from the solve-time model dimensions
-//!   (a decision tree fitted on a forge tuning corpus,; the crossover). Default-off
-//!   race arm; `lp.simplex.adaptive.dse_batch = false` is the OFF arm, and an explicit
-//!   `lp.simplex.method.dual.pricing.steepest.recompute_batched` always wins over the predictor. The routed decision is on
-//!   `stats.adaptive.dse_batch` (1 = batched, 0 = per-row; absent when the predictor did not run).
-//! - `lp.simplex.adaptive.refactor_clock`: **instance-adaptive refactorize clock** — decide, per instance, which
-//!   synthetic refactorize clock α this model runs under (the shipped constant, the eager α=1.0
-//!   arm, or the clock disarmed), from the same solve-time model dimensions. Default-off race arm;
-//!   `lp.simplex.adaptive.refactor_clock = false` is the OFF arm, and an explicit `lp.simplex.factorization.refactor_clock` always wins
-//!   over the predictor. The routed α is on `stats.adaptive.refactor_clock` — the α itself, with
-//!   `0` meaning DISARMED (α is floored at `f64::MIN_POSITIVE`, so `0` is unambiguous and the
-//!   stats block stays numeric throughout).
+//!   **Default off, and not a `lp.simplex.method.dual.slipstream.enabled` member.** Switching to
+//!   Devex mid-solve can cost far more than starting the solve on Devex
+//!   (`lp.simplex.method.dual.pricing.use = "devex"`), so the switch is kept as an option rather
+//!   than a default.
+//! - `lp.simplex.method.dual.pricing.steepest.exact_on_accept` /
+//!   `lp.simplex.method.dual.pricing.steepest.exact_on_accept = false`:
+//!   **ADR 0052 (the accepted leaving row's exact DSE weight feeds the recurrence) — the accepted
+//!   leaving row's DSE weight is replaced by its exact `ρᵀρ` before the Forrest–Goldfarb recurrence
+//!   consumes it**, so the recurrence never propagates the error of an approximate weight to the
+//!   rows it touches. **Default on**; `--no-…` writes the exact weight back only on a reject. It
+//!   reports `stats.dse_exact_writes` (one per accepted DSE CHUZR; 0 under `--no-…`), and
+//!   `stats.dse_rechooses` / `stats.dse_recomputes` show its effect.
+//! - `lp.simplex.method.dual.price_accumulate` / `lp.simplex.method.dual.price_accumulate = false`:
+//!   **ADR 0055 (row-wise PRICE by plain accumulation, the column sweep only above 0.75) — row-wise
+//!   PRICE by plain accumulation**: the pivot row `α = ρᵀ[A | −I]` is folded row-wise into the
+//!   dense `α` — a touched bitset while ρ is hyper-sparse (≤ 12.5%), an untracked fold up to 0.75 ρ
+//!   density, the column sweep above. **Default on**; `--no-…` uses a rank-ordered row-wise scatter
+//!   that switches to the sweep at 12.5%. It reports `stats.price_accumulate_projections` (0 under
+//!   `--no-…`).
+//! - `lp.simplex.adaptive.dse_batch`: **instance-adaptive DSE recompute** — decide, per instance,
+//!   whether the batched B⁻ᵀ DSE recompute or the per-row recompute runs, from the solve-time model
+//!   dimensions (a fitted decision tree). Default off; `lp.simplex.adaptive.dse_batch = false`
+//!   turns it off, and an explicit `lp.simplex.method.dual.pricing.steepest.recompute_batched`
+//!   always wins over the predictor. The routed decision is on `stats.adaptive.dse_batch` (1 =
+//!   batched, 0 = per-row; absent when the predictor did not run).
+//! - `lp.simplex.adaptive.refactor_clock`: **instance-adaptive refactorize clock** — decide, per
+//!   instance, which synthetic refactorize clock α this model runs under (the shipped constant, the
+//!   eager α=1.0, or the clock disarmed), from the same solve-time model dimensions. Default off;
+//!   `lp.simplex.adaptive.refactor_clock = false` turns it off, and an explicit
+//!   `lp.simplex.factorization.refactor_clock` always wins over the predictor. The routed α is on
+//!   `stats.adaptive.refactor_clock` — the α itself, with `0` meaning DISARMED (α is floored at
+//!   `f64::MIN_POSITIVE`, so `0` is unambiguous and the stats block stays numeric throughout).
 //! - `lp.simplex.adaptive.ft_chain`: **instance-adaptive FT chain** — decide, per instance, which
 //!   refactor-clock × FT-update-scheme pair this model runs under (the shipped pair, the clock
-//!   disarmed, or the append scheme), from the same solve-time model dimensions. Default-off race
-//!   arm; `lp.simplex.adaptive.ft_chain = false` is the OFF arm, and an explicit `lp.simplex.factorization.refactor_clock` or
-//!   `lp.simplex.factorization.update_scheme` — a pin on a routed knob itself — always wins over the route. The routed pair is
-//!   on `stats.adaptive.ft_chain` (`0` carry, `1` clock off, `2` append; absent when the route did
+//!   disarmed, or the append scheme), from the same solve-time model dimensions. Default off;
+//!   `lp.simplex.adaptive.ft_chain = false` turns it off, and an explicit
+//!   `lp.simplex.factorization.refactor_clock` or `lp.simplex.factorization.update_scheme` — a pin
+//!   on a routed knob itself — always wins over the route. The routed pair is on
+//!   `stats.adaptive.ft_chain` (`0` default, `1` clock off, `2` append; absent when the route did
 //!   not run); it is a firing canary only — pair `1` with `stats.refactorizes` and `2` with
 //!   `stats.append_updates` to prove the knob actually moved.
-//! - `lp.simplex.adaptive.compound`: **instance-adaptive dual pricer** — the `compound` unit: decide,
-//!   per instance, which pricer the whole solve runs under, the **hard** compound (steepest edge,
-//!   the default) or the **soft** one (Devex), from the same solve-time model dimensions. Chosen
-//!   once before the solve and kept for all of it, because a reference-framework pricer cannot be entered
-//!   mid-solve (`2026-08-12-a-reference-framework-pricer-cannot-be-entered-mid-solve (Devex from pivot 0 wins 0.80x on fastxgemm; Devex entered at pivot 525 of the same solve costs 11.16x — 14x worse than the constant it was reaching for, with a fresh framework initialised at the switch. A reference-framework pricer's quality depends on the pivot path that produced its anchor basis, so a clean entry is not enough to make it switchable mid-solve.)`): the prize is
-//!   the spread increment 5 measured, Devex from pivot 0 winning 0.83× on fastxgemm-n2r6s0t2
-//!   and 0.648× on CMS750_4 while losing 1.98× on seymour. Default-off race arm;
-//!   `lp.simplex.adaptive.compound = false` is the OFF arm, and an explicit `lp.simplex.method.dual.pricing.use` — a pin on the routed
-//!   knob itself — always wins over the route. The routed compound is on `stats.adaptive.compound`
-//!   (`hard`|`soft`; absent when the route did not run), and it is a **firing canary only**: `hard`
-//!   IS the carry pricer, so pair it with `stats.devex_iters` to prove the pricer actually changed.
-//!   **The routing tree is still the placeholder** — it answers `hard` for every model, so an
-//!   armed unit is a no-op against the carry until the forge fit lands.
-//! - `lp.simplex.method.dual.pricing.use = "dantzig" | "steepest" | "devex"`: the **dual** leaving-row rule, ignored by the
-//!   primal driver; **carry `steepest`** (dual steepest-edge). `dantzig` is the spine / DSE
-//!   oracle. `devex` is the reference-framework rule — the same `Δ²/w` selection with weights
-//!   maintained from data the pivot already computed, so no `τ` FTRAN and no exact recompute.
-//! - `lp.simplex.method.dual.phase1.use = "costshift" | "boundflip"`: how the dual reaches dual feasibility from a cold root
-//!   **carry `boundflip`**, the synthetic-bound phase 1. `costshift` is the spine, and
-//!   the fallback `boundflip` drops to on a degenerate root.
-//! - `lp.simplex.method.dual.phase1.strategy = "conservative" | "adaptive"`: how aggressively `boundflip` phase 1 abandons a
-//!   degenerate-grinding post-handoff loop to the cost-shift fallback. `adaptive`
-//!   (default) is the `max(ntot, 5000)` window; `conservative` widens the floor to `20000` (the
-//!   pre-behaviour). Both are byte-identical on the broad-9; the floor only bites on degenerate
-//!   roots. Ignored unless `lp.simplex.method.dual.phase1.use = "boundflip"`.
-//! - `lp.simplex.method.dual.phase1.cost_shift_strip = false`: — disable the dual-side strip on the cost-shift phase-1
-//!   path (the bounded strip → flip/re-shift → re-solve rounds that remove the phase-1 cost shift
-//!   AND the perturbation/in-loop shifts on the dual's own terms), reverting to the pre-
-//!   one-shot strip whose exposed wrong signs all land on the Devex primal cleanup. The A arm of
-//!   any strip re-race; no effect on the bound-flip carry, which returns before this seam.
-//! - `lp.simplex.method.primal.fixed_screen = false`: disable the primal pricing's movability screen — a fixed
-//!   nonbasic (`lo == hi`) is never priced as an entering candidate (it cannot move and carries
-//!   no dual sign condition), so the perturbation cleanup after a dual solve stops "flipping"
-//!   every equality-row slack whose reduced cost is wrong-signed for its arbitrary seat at zero
-//!   step (dfl001: 781 such pivots on an already-optimal basis). **The carry default since ADR
-//!   0076 (the primal pricing screens fixed nonbasics)** (Tempo ship-gate 0.9905 at 16 cycles,
-//!   Sprint 0.9884); `--no-…` reaches the pre-flip A arm. Same-optimum path change, math-gated.
-//! - `lp.simplex.adaptive.dualize`: **the instance-adaptive dualize route** — decide per instance, from the
-//!   presolved model's dimensions, whether to solve the LP dual (`lp.simplex.dualize = "on"`) or the model as
-//!   given; `lp.simplex.adaptive.dualize = false` is the OFF arm, and an explicit `lp.simplex.dualize` pins the knob and
-//!   stands the route down. Refused while the tree is the pre-fit placeholder. The decision is on
-//!   `stats.adaptive.dualize` (`primal|dual`).
-//! - `lp.simplex.dualize = "on" | "off"`: **the dualizer** — solve the LP dual of the presolved model and map
-//!   the solution back; the basis is one row per primal column, the mechanism GLOP's dualizer uses.
-//!   Default `off` (a rung-1 static variant, measured per cell); `stats.dualized` echoes the arm.
-//! - `lp.simplex.dualize_loop = "dual" | "primal"`: with `lp.simplex.dualize = "on"` (or the route), **which loop solves the
-//!   dual form**. `dual` (default): the dual simplex from the form's slack basis, which needs a
-//!   dual phase 1 — on a form with nothing to flip the bound-flip method is abandoned after tens
-//!   of thousands of pivots (support10). `primal`: the small-basis child's maintained primal loop
-//!   from the `z` basis (one `z` column per dual row, primal feasible by construction — the
-//!   shipped root's slack-basis start seen from the other side), so no phase 1 runs; a `z` basis
-//!   the form cannot seat falls back to `dual`. Default `dual` — a rung-0 read of the dualizer's
-//!   root, measured on istanbul-no-cutoff and support10 (the 2026-09-19 dual-form-root experiment).
-//! - `lp.simplex.presolve.implied_lone_infinite = "on" | "off"`: with the implied column-bound layer on, record a
-//!   member's implied bound even when that member is its row's one unbounded contributor on
-//!   that side (HiGHS's single-infinite-contributor rule), in the layer only — never
-//!   materialized. `on` since ADR 0082 (gen1's aggregator stack ships: lone-infinite implied bounds, and the aggregator's fill discipline is the field's; Tempo 0.9151); `off` is the
-//!   pre-flip carry. Why: a `[0, ∞)` column whose lower bound is implied by its own row was never
-//!   admitted as implied free, because the carry's residual reads `−∞` the moment any member —
-//!   itself included — is unbounded; on gen1 that is every row's sole negative doubleton, the 251
-//!   substitutions that take it from 2.4 s to 0.14 s. The same ADR set the aggregator's fill
-//!   discipline to the field's: net cap 10, no per-row cap (`lp.simplex.presolve.fill_cap = 5
-//!   lp.simplex.presolve.row_fill = 20` is the pre-flip pair).
+//! - `lp.simplex.adaptive.compound`: **instance-adaptive dual pricer** — the `compound` unit:
+//!   decide, per instance, which pricer the whole solve runs under, the **hard** compound (steepest
+//!   edge, the default) or the **soft** one (Devex), from the same solve-time model dimensions.
+//!   Chosen once before the solve and kept for all of it, because a reference-framework pricer
+//!   cannot be entered mid-solve. Default off; `lp.simplex.adaptive.compound = false` turns it off,
+//!   and an explicit `lp.simplex.method.dual.pricing.use` — a pin on the routed knob itself —
+//!   always wins over the route. The routed compound is on `stats.adaptive.compound`
+//!   (`hard`|`soft`; absent when the route did not run). `hard` is the default pricer, so pair it
+//!   with `stats.devex_iters` to see whether the pricer actually changed. **The routing tree is a
+//!   placeholder** — it answers `hard` for every model, so turning the unit on changes nothing yet.
+//! - `lp.simplex.method.dual.pricing.use = "dantzig" | "steepest" | "devex"`: the **dual**
+//!   leaving-row rule, ignored by the primal driver; **default `steepest`** (dual steepest-edge).
+//!   `dantzig` is the simplest rule and the DSE oracle. `devex` is the reference-framework rule —
+//!   the same `Δ²/w` selection with weights maintained from data the pivot already computed, so no
+//!   `τ` FTRAN and no exact recompute.
+//! - `lp.simplex.method.dual.phase1.use = "costshift" | "boundflip"`: how the dual reaches dual
+//!   feasibility from a cold root; **default `boundflip`**, the synthetic-bound phase 1.
+//!   `costshift` is the fallback `boundflip` drops to on a degenerate root.
+//! - `lp.simplex.method.dual.phase1.strategy = "conservative" | "adaptive"`: how aggressively
+//!   `boundflip` phase 1 abandons a degenerate-grinding post-handoff loop to the cost-shift
+//!   fallback. `adaptive` (default) is the `max(ntot, 5000)` window; `conservative` widens the
+//!   floor to `20000`. The floor only bites on degenerate roots. Ignored unless
+//!   `lp.simplex.method.dual.phase1.use = "boundflip"`.
+//! - `lp.simplex.method.dual.phase1.cost_shift_strip = false`: disable the dual-side strip on the
+//!   cost-shift phase-1 path (the bounded strip → flip/re-shift → re-solve rounds that remove the
+//!   phase-1 cost shift and the perturbation/in-loop shifts on the dual's own terms), reverting to
+//!   a one-shot strip whose exposed wrong signs all land on the Devex primal cleanup. No effect on
+//!   the bound-flip phase 1, which returns before this point.
+//! - `lp.simplex.method.primal.fixed_screen = false`: disable the primal pricing's movability
+//!   screen — a fixed nonbasic (`lo == hi`) is never priced as an entering candidate (it cannot
+//!   move and carries no dual sign condition), so the perturbation cleanup after a dual solve stops
+//!   "flipping" every equality-row slack whose reduced cost is wrong-signed for its arbitrary seat
+//!   at zero step. **The default since ADR 0076 (the primal pricing screens fixed nonbasics)**;
+//!   `--no-…` restores the unscreened pricing. It changes the pivot path, not the optimum.
+//! - `lp.simplex.adaptive.dualize`: **the instance-adaptive dualize route** — decide per instance,
+//!   from the presolved model's dimensions, whether to solve the LP dual (`lp.simplex.dualize =
+//!   "on"`) or the model as given; `lp.simplex.adaptive.dualize = false` turns it off, and an
+//!   explicit `lp.simplex.dualize` pins the knob and stands the route down. Refused while the tree
+//!   is the pre-fit placeholder. The decision is on `stats.adaptive.dualize` (`primal|dual`).
+//! - `lp.simplex.dualize = "on" | "off"`: **the dualizer** — solve the LP dual of the presolved
+//!   model and map the solution back; the basis is one row per primal column. Default `off`;
+//!   `stats.dualized` echoes the setting.
+//! - `lp.simplex.dualize_loop = "dual" | "primal"`: with `lp.simplex.dualize = "on"` (or the
+//!   route), **which loop solves the dual form**. `dual` (default): the dual simplex from the
+//!   form's slack basis, which needs a dual phase 1 — on a form with nothing to flip, the
+//!   bound-flip method can be abandoned after tens of thousands of pivots. `primal`: the
+//!   small-basis child's maintained primal loop from the `z` basis (one `z` column per dual row,
+//!   primal feasible by construction), so no phase 1 runs; a `z` basis the form cannot seat falls
+//!   back to `dual`.
+//! - `lp.simplex.presolve.implied_lone_infinite = "on" | "off"`: with the implied column-bound
+//!   layer on, record a member's implied bound even when that member is its row's one unbounded
+//!   contributor on that side, in the layer only — never materialized. `on` since
+//!   ADR 0082 (gen1's aggregator stack ships: lone-infinite implied bounds, and the aggregator's fill discipline is the field's).
+//!   Without it, a `[0, ∞)` column whose lower bound is implied by its own row is never admitted as
+//!   implied free, because the residual reads `−∞` the moment any member — itself included — is
+//!   unbounded. The same ADR set the aggregator's fill discipline: net cap 10, no per-row cap
+//!   (`lp.simplex.presolve.fill_cap = 5 lp.simplex.presolve.row_fill = 20` is the earlier pair).
 //! - `--presolve-dump PATH`: diagnostic — write the PRESOLVED model (the exact reduced LP the
 //!   simplex walks) as free-format MPS to PATH before solving, so another solver can be handed it.
 //! - `lp.simplex.method.dual.perturbation.bound_flip`: probe — apply the perturbation on the bound-flip phase-1
 //!   path too (the default path never perturbs; only the cost-shift fallback does). Off by default.
-//! - `lp.simplex.method.dual.perturbation.before_phase1`: race arm — apply the cost perturbation before the synthetic
-//!   phase-1 subproblem (the published timing) and carry it through the handoff; the carry
-//!   perturbs at the handoff. Off by default; `lp.simplex.method.dual.perturbation.before_phase1 = false` is the carry.
-//! - `lp.simplex.method.dual.perturbation.warm_entry`: race arm — perturb a WARM re-solve at entry unconditionally.
-//!   The carry gates the entry-time perturbation on the child's distance from optimality, so a
-//!   near-optimal child declines it and pays neither the strip nor the primal cleanup; a wrong
-//!   decline is repaired at the first recompute that exposes the drift. Off by default;
-//!   `lp.simplex.method.dual.perturbation.warm_entry = false` is the carry.
+//! - `lp.simplex.method.dual.perturbation.before_phase1`: apply the cost perturbation before the
+//!   synthetic phase-1 subproblem (the published timing) and carry it through the handoff; by
+//!   default the solver perturbs at the handoff. Off by default.
+//! - `lp.simplex.method.dual.perturbation.warm_entry`: perturb a WARM re-solve at entry
+//!   unconditionally. By default the entry-time perturbation is gated on the child's distance from
+//!   optimality, so a near-optimal child declines it and pays neither the strip nor the primal
+//!   cleanup; a wrong decline is repaired at the first recompute that exposes the drift. Off by
+//!   default.
 //! - `lp.simplex.method.dual.perturbation.enabled`: enable the anti-degeneracy dual cost perturbation (off by default); the
 //!   directed-sign perturbation is applied when not near-optimal and stripped at cleanup.
-//! - `lp.simplex.method.dual.perturbation.scope = "nonbasic" | "all"`: which costs the perturbation touches. `nonbasic` (the
-//!   carry) perturbs nonbasic variables only, toward their seat; `all` is the published form
-//!   (Koberstein 2005; Huangfu & Hall 2018) — every structural by bound type, basic included,
-//!   boxed toward `sign(c)`, logicals at a `1e-12` base — so the ties on columns basic at the
-//!   perturbation instant are broken too. Same-optimum path change, math-gated; firing
-//!   observable `stats.perturb_basic_applied`.
-//! - `lp.simplex.method.dual.ratio_test.g1_absorb_skip = false`: the carry's BFRT walk on every first-group absorption stop.
-//!   The default (ADR 0100 (the first group's stop is decided before the heap is built)) is the walk-skip pre-check also deciding the first group's absorption
-//!   stop from the unsorted breakpoints (the group all boxed, its `Σ|α|·width` covering the step
-//!   by a `1e-8` margin) and skipping the heapify and the walk as the non-boxed skip does.
-//!   Byte-identical picks; `stats.bfrt_g1_absorb_skips` counts the calls it decided.
+//! - `lp.simplex.method.dual.perturbation.scope = "nonbasic" | "all"`: which costs the perturbation
+//!   touches. `nonbasic` (the default) perturbs nonbasic variables only, toward their seat; `all`
+//!   is the published form (Koberstein 2005; Huangfu & Hall 2018) — every structural by bound type,
+//!   basic included, boxed toward `sign(c)`, logicals at a `1e-12` base — so the ties on columns
+//!   basic at the perturbation instant are broken too. Changes the pivot path, not the optimum;
+//!   firing observable `stats.perturb_basic_applied`.
+//! - `lp.simplex.method.dual.ratio_test.g1_absorb_skip = false`: run the BFRT walk on every
+//!   first-group absorption stop. The default
+//!   (ADR 0100 (the first group's stop is decided before the heap is built)) is the walk-skip
+//!   pre-check also deciding the first group's absorption stop from the unsorted breakpoints (the
+//!   group all boxed, its `Σ|α|·width` covering the step by a `1e-8` margin) and skipping the
+//!   heapify and the walk as the non-boxed skip does. Both pick the same candidates;
+//!   `stats.bfrt_g1_absorb_skips` counts the calls it decided.
 //!   `lp.simplex.method.dual.ratio_test.g1_absorb_skip` is the explicit on.
-//! - `lp.simplex.method.dual.ratio_test.crossing_cap`: RACE ARM (default off) — on a WIDE tie in the BFRT collect (sixteen
-//!   or more breakpoints inside the tie band at the smallest ratio, the tied-candidate storm's
-//!   kind), a candidate the ratio test passes may cross its sign by at most what remains of the
-//!   feasibility tolerance after what it has already crossed, instead of a full tolerance per
-//!   pivot; a narrower tie keeps the carry's rule. The unconditional form won Tempo 0.83 and was
-//!   refused on gen4's optimum (2026-09-02); this is its second form. Observables:
-//!   `stats.crossing_cap_wide_ties` (collects that ran the budgeted pass) and
-//!   `stats.crossing_cap_clamps` (candidates budgeted below a full tolerance).
-//! - `lp.simplex.method.dual.ratio_test.absorb_gate = "always" | "storm"`: RACE ARM (default `always`) — when the absorption below
-//!   is live. `storm` leaves boxed crossings to the recompute until one recompute flips more of
-//!   them than the pivots since the previous recompute (the storm signature: neos-957323's tied
-//!   nodes flip ~1,000 a call, support10 flips 13), then absorbs for the rest of the solve;
-//!   `stats.absorb_armed_at` says the pivot it armed at, or `never`. Why: on support10 the
-//!   always-on absorption shifts the same boxed columns 700k times over 54k pivots and the
-//!   accumulated shifts cost 57% more pivots, where the recompute would have flipped 2,691.
-//! - `lp.simplex.method.dual.ratio_test.absorb_once`: RACE ARM (default off) — absorb each boxed column at most once per
-//!   recompute interval; a second crossing of the same column since the last from-scratch
-//!   recompute is left standing for the recompute to flip (the column wants its other bound).
-//!   Why: the absorption's named loss is re-absorption — support10 shifts the same columns 700k
-//!   times over 54k pivots and pays 57% more pivots for the accumulated shifts. Constant-free;
-//!   `stats.absorb_once_deferred` counts the crossings left to the recompute.
-//! - `lp.simplex.method.dual.ratio_test.absorb_bounded`: RACE ARM (default off) — absorb a boxed column only while its
-//!   accumulated absorbed shift stays within `optimality_tol`; past it the column is genuinely
-//!   infeasible at the true costs and its crossing is left to the recompute's flip. The bound is
-//!   the tolerance the crossings are already judged by — no new constant.
+//! - `lp.simplex.method.dual.ratio_test.crossing_cap`: (default off) — on a WIDE tie in the BFRT
+//!   collect (sixteen or more breakpoints inside the tie band at the smallest ratio), a candidate
+//!   the ratio test passes may cross its sign by at most what remains of the feasibility tolerance
+//!   after what it has already crossed, instead of a full tolerance per pivot; a narrower tie keeps
+//!   the default rule. Observables: `stats.crossing_cap_wide_ties` (collects that ran the budgeted
+//!   pass) and `stats.crossing_cap_clamps` (candidates budgeted below a full tolerance).
+//! - `lp.simplex.method.dual.ratio_test.absorb_gate = "always" | "storm"`: (default `always`) —
+//!   when the absorption below is live. `storm` leaves boxed crossings to the recompute until one
+//!   recompute flips more of them than the pivots since the previous recompute (the signature of a
+//!   tied-candidate storm), then absorbs for the rest of the solve; `stats.absorb_armed_at` says
+//!   the pivot it armed at, or `never`. Why: always-on absorption can shift the same boxed columns
+//!   many times, and the accumulated shifts cost pivots where the recompute would have flipped them
+//!   once.
+//! - `lp.simplex.method.dual.ratio_test.absorb_once`: (default off) — absorb each boxed column at
+//!   most once per recompute interval; a second crossing of the same column since the last
+//!   from-scratch recompute is left standing for the recompute to flip (the column wants its other
+//!   bound). Why: repeated re-absorption of the same columns accumulates shifts that cost pivots.
+//!   Constant-free; `stats.absorb_once_deferred` counts the crossings left to the recompute.
+//! - `lp.simplex.method.dual.ratio_test.absorb_bounded`: (default off) — absorb a boxed column only
+//!   while its accumulated absorbed shift stays within `optimality_tol`; past it the column is
+//!   genuinely infeasible at the true costs and its crossing is left to the recompute's flip. The
+//!   bound is the tolerance the crossings are already judged by — no new constant.
 //!   `stats.absorb_bounded_deferred` counts the crossings left to the recompute.
-//! - `lp.simplex.method.dual.ratio_test.absorb_collect_sparse = false`: the carry's absorption walks — the whole touched support
-//!   on every sparse-α pass, the whole support again on a zero dual step. The default (ADR 0101 (the absorption walks only what can have crossed))
-//!   has the sparse update collect the absorption's candidates as it writes them, and on a zero
-//!   dual step walks a standing-candidate list (the recompute's candidates, the flipped columns,
-//!   the leaving variables) against the row. Byte-identical; `stats.absorb_sparse_candidate_walks`
-//!   and `stats.absorb_standing_walks` count the passes it served. `lp.simplex.method.dual.ratio_test.absorb_collect_sparse`
-//!   is the explicit on.
-//! - `lp.simplex.method.dual.ratio_test.absorb_crossings = false`: the pre-promotion carry — a boxed candidate's sign crossing
-//!   is left standing until the next recompute flips it. The default since 2026-09-03 (ADR 0080 (a boxed candidate's sign crossing is absorbed at the pass, not flipped at the recompute))
+//! - `lp.simplex.method.dual.ratio_test.absorb_collect_sparse = false`: the absorption walks the
+//!   whole touched support on every sparse-α pass, and the whole support again on a zero dual step.
+//!   The default (ADR 0101 (the absorption walks only what can have crossed)) has the sparse update
+//!   collect the absorption's candidates as it writes them, and on a zero dual step walks a
+//!   standing-candidate list (the recompute's candidates, the flipped columns, the leaving
+//!   variables) against the row. Both give the same result; `stats.absorb_sparse_candidate_walks`
+//!   and `stats.absorb_standing_walks` count the passes it served.
+//!   `lp.simplex.method.dual.ratio_test.absorb_collect_sparse` is the explicit on.
+//! - `lp.simplex.method.dual.ratio_test.absorb_crossings = false`: a boxed candidate's sign
+//!   crossing is left standing until the next recompute flips it. The default
+//!   (ADR 0080 (a boxed candidate's sign crossing is absorbed at the pass, not flipped at the recompute))
 //!   absorbs it at the pass: after each dual update, a boxed nonbasic in the pivot row's support
 //!   whose reduced cost has crossed its sign by at most the tolerance is cost-shifted back to
-//!   exactly zero (the recorded shift, stripped at the end with the perturbation), so no
-//!   crossing accumulates across a tie and the recompute has nothing to flip. Non-boxed
-//!   crossings stay the recompute's; the entering choice is the carry's. Tempo ABBA 0.8571 at the
-//!   same optimum on every cell (neos-957323's dive 50.9 s → 1.1 s). Observables:
-//!   `stats.absorbed_crossings` and `stats.dual_recompute_flips`.
-//! - `lp.simplex.method.dual.perturbation.multiplier = F`: PROBE — scale the dual cost perturbation's magnitude (HiGHS's
-//!   `5e-7` base times `F`; `1.0` is the carry). Firing observable `stats.perturb_nonbasic_applied`
-//!   (nonbasic costs moved; `0` = the near-optimal gate declined every application).
+//!   exactly zero (the recorded shift, stripped at the end with the perturbation), so no crossing
+//!   accumulates across a tie and the recompute has nothing to flip. Non-boxed crossings stay the
+//!   recompute's; the entering choice is unchanged. Observables: `stats.absorbed_crossings` and
+//!   `stats.dual_recompute_flips`.
+//! - `lp.simplex.method.dual.perturbation.multiplier = F`: diagnostic — scale the dual cost
+//!   perturbation's magnitude (a `5e-7` base times `F`; `1.0` is the default). It reports
+//!   `stats.perturb_nonbasic_applied` (nonbasic costs moved; `0` = the near-optimal gate declined
+//!   every application).
 //! - `lp.simplex.solves.btran_cost_model`: route each hyper-sparse BTRAN sparse-vs-dense by a per-call cost estimate
 //!   instead of the fixed `K_HYPER_BTRAN` density threshold; off by default. NOT
 //!   bit-identical (re-routing changes ‖ρ‖² → pivot order), so math-gated; only bites under
 //!   `lp.simplex.method.dual.pricing.use = "steepest"` (the DSE validation-BTRAN storm).
-//! - `lp.simplex.solves.ftran_col_routing`: route the entering-column FTRAN through the hyper-sparse machinery on
-//!   the entering-column class's own result-density estimate (the same per-class density
-//!   estimate HiGHS keeps) instead
-//!   of the always-dense sweep; **the carry default since ADR 0019 (the class-routed entering-column FTRAN is the default)** (promoted on the post-
-//!   re-race, Sprint ship-gate 0.9955/0.9945). NOT bit-identical (the reachability solve reorders
-//!   the triangular arithmetic → same-optimum path change), so math-gated.
-//!   `lp.simplex.solves.ftran_col_routing = false` reaches the pre-flip always-dense A-arm (A-arm discipline).
+//! - `lp.simplex.solves.ftran_col_routing`: route the entering-column FTRAN through the
+//!   hyper-sparse machinery on the entering-column class's own result-density estimate instead of
+//!   the always-dense sweep; **the default since
+//!   ADR 0019 (the class-routed entering-column FTRAN is the default)**. The reachability solve
+//!   reorders the triangular arithmetic, so the pivot path can differ while the optimum does not.
+//!   `lp.simplex.solves.ftran_col_routing = false` restores the always-dense sweep.
 //! - `lp.simplex.solves.col_obs_sampled`: feed the entering-column class's density estimator on EVERY dense-routed
 //!   solve from a strided sample of the result, instead of on every eighth solve from all of it.
 //!   Identical scan budget; what changes is that a parked class observes a sparse regime when it
 //!   turns rather than up to eight dense-routed solves later. Default off (`lp.simplex.solves.col_obs_sampled = false`).
-//! - `lp.simplex.solves.drift_check_alpha`: the dual spine's per-pivot drift signal is the same scalar alpha
-//!   cross-check HiGHS runs (— compare the pivot element row-wise vs column-wise,
-//!   `||α_col|−|α_row|| > 1e-7·min`) instead of the pre-flip O(nnz B) FTRAN-residual sweep;
-//!   **the carry default since ADR 0020 (the alpha cross-check is the dual spine's drift signal)** (Sprint ship-gate B/A 0.9609, all ten cells < 1). NOT
-//!   bit-identical on instances where either signal fires (refactorize timing moves →
-//!   same-optimum path change), so math-gated. `lp.simplex.solves.drift_check_alpha = false` reaches the residual-sweep
-//!   A-arm (A-arm discipline). Dual-only; the primal loops keep the residual sweep either way.
-//! - `lp.simplex.factorization.markowitz_limit = N | "exact"`: cap the bucketed Markowitz pivot-candidate scan to `N` entries;
-//!   `exact` pins the exhaustive-equivalent order. **The default is the cap at
-//!   `DEFAULT_SEARCH_LIMIT = 8`** (the same cap HiGHS applies to its own candidate count; promoted 2026-08-20 — Cruise 0.9401
-//!   same-binary ABBA, the exact search is fill-adverse on dense bumps: maros-r7 fill 219,810
-//!   exact vs 139,581 capped, wall 1.49×) — `SparseLu::new` sets `search_limit: Some(8)`, so
-//!   no-flag and `lp.simplex.factorization.markowitz_limit = 8` are the same run and `lp.simplex.factorization.markowitz_limit = "exact"` reaches the
-//!   pre-promotion oracle arm. (History: pinned that cap-8 was NOT the default after the
-//!   help text claimed it aspirationally; the 2026-06-15 refusal was re-raced and superseded
-//!   on the flat_csc carry, where 25fv47's old 3.6× fill explosion no longer reproduces.) The cap **does** reach the shipped
-//!   `bump` kernel: `BumpInvert::invert` forwards it to `markowitz_eliminate_flat` →
-//!   `choose_pivot_flat`, and tightening it measurably moves the pivot sequence, `lu_fill_*` and the
-//!   iteration count. Its **wall** effect is small, which is not the same as inert — the
-//!   arithmetic-free triangular peel takes 95%+ of the elimination steps and performs no pivot search
-//!   at all, so the cap only reaches the few percent of steps that reach the bump. Pinned by
+//! - `lp.simplex.solves.drift_check_alpha`: the dual simplex's per-pivot drift signal is a scalar
+//!   alpha cross-check (compare the pivot element row-wise vs column-wise, `||α_col|−|α_row|| >
+//!   1e-7·min`) instead of an O(nnz B) FTRAN-residual sweep; **the default since
+//!   ADR 0020 (the alpha cross-check is the dual spine's drift signal)**. Where either signal
+//!   fires, refactorize timing moves, so the pivot path can differ while the optimum does not.
+//!   `lp.simplex.solves.drift_check_alpha = false` restores the residual sweep. Dual only; the
+//!   primal loops keep the residual sweep either way.
+//! - `lp.simplex.factorization.markowitz_limit = N | "exact"`: cap the bucketed Markowitz
+//!   pivot-candidate scan to `N` entries; `exact` pins the exhaustive-equivalent order. **The
+//!   default is the cap at `DEFAULT_SEARCH_LIMIT = 8`**, because the exact search causes more fill
+//!   on dense bumps — `SparseLu::new` sets `search_limit: Some(8)`, so no flag and
+//!   `lp.simplex.factorization.markowitz_limit = 8` are the same run. The cap **does** reach the
+//!   shipped `bump` kernel: `BumpInvert::invert` forwards it to `markowitz_eliminate_flat` →
+//!   `choose_pivot_flat`, and tightening it moves the pivot sequence, `lu_fill_*` and the iteration
+//!   count. Its effect on solve time is small, because the arithmetic-free triangular peel takes
+//!   95%+ of the elimination steps and performs no pivot search at all. Pinned by
 //!   `factorize_documented_defaults_pin`.
-//! - `lp.simplex.factorization.use = "bump" | "markowitz" | "flat_csc"`: which from-scratch INVERT kernel factorizes the
-//!   basis (ADR 0002 (Pluggable strategies)'s pluggable seam). **The shipped default is `bump`** — the peel+bump
-//!   kernel, promoted by ADR 0016 (The default INVERT backend is the peel+bump kernel) after winning the Sprint ship-gate. `markowitz` (the pre-
-//!   bucketed-Markowitz lineage) and `flat_csc` (byte-identical to `markowitz`) are
-//!   **superseded lineages retained as measurement seams**, and they are slow: on a large forge
-//!   instance the same binary reads 0.72 s with no flag against 5.43 s (`markowitz`) and 4.51 s
-//!   (`flat_csc`) — **6–8× slower**. So passing this flag "to select the default" silently selects a
-//!   much slower kernel, and **neither superseded lineage is a valid A-arm for a carry comparison**:
-//!   the A arm of a carry ABBA is the no-flag path. To check which kernel ran, read
-//!   `SparseLu::invert_backend_name` — **`stats.composition` does NOT name the INVERT kernel** (it
-//!   reports the basis *type* plus the pricer / ratio-test / phase-1 tuple, so it reads identically
-//!   under all three backends). Pinned by `factorize_documented_defaults_pin`.
+//! - `lp.simplex.factorization.use = "bump" | "markowitz" | "flat_csc"`: which from-scratch INVERT
+//!   kernel factorizes the basis (ADR 0002 (Pluggable strategies)'s pluggable seam). **The default
+//!   is `bump`** — the peel+bump kernel
+//!   (ADR 0016 (The default INVERT backend is the peel+bump kernel)). `markowitz` and `flat_csc`
+//!   (byte-identical to `markowitz`) are **older kernels kept for comparison**, and they are much
+//!   slower on large models. Passing this flag "to select the default" therefore selects a slower
+//!   kernel unless it names `bump`. To check which kernel ran, read `SparseLu::invert_backend_name`
+//!   — **`stats.composition` does NOT name the INVERT kernel** (it reports the basis *type* plus
+//!   the pricer / ratio-test / phase-1 tuple, so it reads identically under all three backends).
+//!   Pinned by `factorize_documented_defaults_pin`.
 //! - `lp.simplex.factorization.eta_drift_rebuild = true|false`: **the drift-triggered rebuild** — the periodic
 //!   `x_B` resync (every 64 pivots) requests the next pivot's refactorize when the drift it measured
 //!   is above the quiet bar (`feasibility_tol / 64`), and the eta-count cap rises to a memory guard
 //!   (4000) so a chain on a near-diagonal factor is no longer cut every 200 pivots. Default `false`;
 //!   an explicit `lp.simplex.factorization.eta_budget` wins over the guard. `stats.drift_refactorizes` counts
 //!   the rebuilds it asked for.
-//! - `lp.simplex.factorization.eta_work_clock = RHO|off`: **the eta-walk work clock** — every hyper-sparse
-//!   solve leg ticks the nodes its reach visited (a dense leg ticks `m`) and the basis is rebuilt
-//!   once the ticks since the last rebuild exceed `RHO` times the fresh factor's nonzeros: both sides
-//!   of the refactorize trade in deterministic counts, one constant fitted on the forge. Default
-//!   `off`; while armed the eta-count cap is the memory guard (4000) unless set explicitly.
+//! - `lp.simplex.factorization.eta_work_clock = RHO|off`: **the eta-walk work clock** — every
+//!   hyper-sparse solve leg ticks the nodes its reach visited (a dense leg ticks `m`) and the basis
+//!   is rebuilt once the ticks since the last rebuild exceed `RHO` times the fresh factor's
+//!   nonzeros: both sides of the refactorize trade in deterministic counts, under one constant.
+//!   Default `off`; while armed the eta-count cap is the memory guard (4000) unless set explicitly.
 //!   `stats.work_clock_refactorizes` counts the rebuilds it ordered.
 //! - `lp.simplex.factorization.eta_budget = K`: the eta-count backstop at which a rebuild is forced regardless of the
 //!   residual trigger; compiled default **200** (`DEFAULT_ETA_BUDGET`). Below the default is
 //!   the direction never measured.
-//! - `lp.simplex.factorization.refactor_clock = A | "off"`: the synthetic-clock refactorize trigger — additionally rebuild
-//!   once the accumulated eta-file nnz exceeds `A × base_fill`. Compiled default **α = 2.0**
-//!   (`DEFAULT_REFACTOR_CLOCK_ALPHA`, ADR 0017 (The refactorize trigger is the synthetic clock (α = 2) by default)); `off` disarms it to the pre-count-budget-only
-//!   carry. Work units, not wall clocks, so the trigger stays deterministic.
+//! - `lp.simplex.factorization.refactor_clock = A | "off"`: the synthetic-clock refactorize trigger
+//!   — additionally rebuild once the accumulated eta-file nnz exceeds `A × base_fill`. Compiled
+//!   default **α = 2.0** (`DEFAULT_REFACTOR_CLOCK_ALPHA`,
+//!   ADR 0017 (The refactorize trigger is the synthetic clock (α = 2) by default)); `off` disarms
+//!   it and leaves only the count budget. Work units, not wall clocks, so the trigger stays
+//!   deterministic.
 //! - `--max-iters N` / `--time-limit SECS`: the benchmark guard rails. Cap the solve at `N`
 //!   simplex iterations (default 1,000,000) and/or `SECS` wall seconds (default unlimited);
 //!   exceeding either exits with `Model status: Iteration limit` — a resource-cap exit, never a
@@ -357,40 +346,42 @@
 //!   dive.resolve_wall_secs=0.004910
 //!   dive.stopped_at=4                  only when the dive ended before the last node
 //!   ```
-//! - `lp.simplex.warm_start.handle = false`: with `--dive`, replay through the stateless `reoptimize` entry instead
-//!   of the **persistent warm-start handle** (`LpReopt`, the default since 2026-09-02 — Tempo
-//!   0.906, node leg 0.792 at the same optimum on every cell). The handle keeps one solver alive
-//!   across the chain: every child is re-solved on its parent's LU and edge weights with no
-//!   `[A|−I]` rebuild and no cold factorize. `dive.reopt_handle=1|0` says which ran, and a child
-//!   on the handle reports `refactorizes=0` unless the solve's own refactorize triggers fire.
-//!   The stateless replay is the A/A control, kept for exactly that.
+//! - `lp.simplex.warm_start.handle = false`: with `--dive`, replay through the stateless
+//!   `reoptimize` entry instead of the **persistent warm-start handle** (`LpReopt`, the default).
+//!   The handle keeps one solver alive across the chain: every child is re-solved on its parent's
+//!   LU and edge weights with no `[A|−I]` rebuild and no cold factorize. `dive.reopt_handle=1|0`
+//!   says which ran, and a child on the handle reports `refactorizes=0` unless the solve's own
+//!   refactorize triggers fire.
 //! - `lp.simplex.warm_start.pivot_budget = "on" | "off"`: with `--dive` on the handle, a Devex child gets a pivot
 //!   budget equal to the root's own pivot count; a child that spends it is aborted and re-entered
 //!   on the same node from the parent's basis on exact steepest-edge weights, and the handle
 //!   prices every later child on steepest-edge. `dive.node.K.budget_abort=<pivots discarded>` on
 //!   the child it fired on; `dive.budget_aborts` sums them. Off by default.
-//! - `lp.simplex.warm_start.pivot_budget_ratio = F`: how much of the root's pivot count that budget is (default
-//!   the forge-fitted constant). `1.0` is one whole root — what ADR 0085 (a Devex child that spends the root's pivots re-enters on steepest-edge) shipped `on` with;
-//!   `0.0` aborts the first Devex child on entry, so the dive prices steepest-edge from its
+//! - `lp.simplex.warm_start.pivot_budget_ratio = F`: how much of the root's pivot count that budget
+//!   is (default: a fitted constant). `1.0` is one whole root — what
+//!   ADR 0085 (a Devex child that spends the root's pivots re-enters on steepest-edge) shipped `on`
+//!   with; `0.0` aborts the first Devex child on entry, so the dive prices steepest-edge from its
 //!   second node. Read only when `lp.simplex.warm_start.pivot_budget = "on"`.
-//! - `lp.simplex.warm_start.tau_guard = "on" | "off"`: with `--dive` on the handle, a child priced on its parent's
-//!   inherited steepest-edge weights (`lp.simplex.warm_start.edge_weight = "inherit"`) watches what its `τ = B⁻¹ρ`
-//!   solve costs — the abandonment switch's own affordability criterion — and once that has held
-//!   on more than 5 % of the pivots evaluated after the sensor's settle, the child is aborted and
-//!   re-entered on the same node from the parent's basis on a fresh Devex framework; the handle
-//!   prices every later child on Devex. `dive.node.K.tau_abort=<pivots discarded>` on the child it
-//!   fired on; `dive.tau_aborts` sums them. **Off by default** — a race arm: measured per node on
-//!   twenty-two dives, no density criterion separates the one dive it exists for from the dives
-//!   inherited steepest-edge wins by 2–5× at the same τ densities. Inert on a Devex child.
-//! - `lp.simplex.warm_start.edge_weight = "inherit" | "devex" | "auto"`: the pricer a warm child re-solved on the handle
-//!   runs (default `inherit`, ADR 0093: a warm child inherits its parent's steepest-edge weights
-//!   — carried on the handle's own basis, re-established exactly by one recompute on a restored
-//!   entry, the field's rule). `devex` is the off-switch: ADR 0081 (a warm child re-solved on the handle prices on a fresh Devex framework)'s fresh Devex framework on
-//!   every child, which ADR 0085 (a Devex child that spends the root's pivots re-enters on steepest-edge)'s pivot budget rides. `auto` (a refused race arm, kept for the read)
-//!   picks Devex only when the parent's τ-density sensor read steepest-edge's `τ = B⁻¹ρ` solve
-//!   dense (at or above 0.10 with at least 2,000 rows, the abandonment switch's own bar). A child
-//!   is a new solve entered from pivot 0, so this is not the mid-solve switch a reference
-//!   framework cannot take. `dive.node.K.pricer` says what each child ran.
+//! - `lp.simplex.warm_start.tau_guard = "on" | "off"`: with `--dive` on the handle, a child priced
+//!   on its parent's inherited steepest-edge weights (`lp.simplex.warm_start.edge_weight =
+//!   "inherit"`) watches what its `τ = B⁻¹ρ` solve costs — the abandonment switch's own
+//!   affordability criterion — and once that has held on more than 5 % of the pivots evaluated
+//!   after the sensor's settle, the child is aborted and re-entered on the same node from the
+//!   parent's basis on a fresh Devex framework; the handle prices every later child on Devex.
+//!   `dive.node.K.tau_abort=<pivots discarded>` on the child it fired on; `dive.tau_aborts` sums
+//!   them. **Off by default**: no density criterion reliably separates the dives it helps from the
+//!   dives where inherited steepest-edge is faster. Inert on a Devex child.
+//! - `lp.simplex.warm_start.edge_weight = "inherit" | "devex" | "auto"`: the pricer a warm child
+//!   re-solved on the handle runs (default `inherit`, ADR 0093: a warm child inherits its parent's
+//!   steepest-edge weights — carried on the handle's own basis, re-established exactly by one
+//!   recompute on a restored entry). `devex` is the off-switch:
+//!   ADR 0081 (a warm child re-solved on the handle prices on a fresh Devex framework)'s fresh
+//!   Devex framework on every child, which
+//!   ADR 0085 (a Devex child that spends the root's pivots re-enters on steepest-edge)'s pivot
+//!   budget rides. `auto` picks Devex only when the parent's τ-density sensor read steepest-edge's
+//!   `τ = B⁻¹ρ` solve dense (at or above 0.10 with at least 2,000 rows, the abandonment switch's
+//!   own bar). A child is a new solve entered from pivot 0, so this is not the mid-solve switch a
+//!   reference framework cannot take. `dive.node.K.pricer` says what each child ran.
 //! - `lp.simplex.warm_start.dual_long_step = "on" | "off"`: with `lp.simplex.warm_start.dual_form = "on"`, whether the small-basis child
 //!   runs the primal driver's **long-step ratio test** over its `z±` pairs — the mirror of the
 //!   bound-flipping dual ratio test: a basic pair member driven to zero hands its row to its
@@ -402,44 +393,41 @@
 //!   mirror of the shipped child's inherited steepest-edge weights) or starts every child on a
 //!   unit frame. Default `on`; `off` is the read of what the inherited frame is worth. Inert
 //!   without `lp.simplex.warm_start.dual_form = "on"`.
-//! - `lp.simplex.warm_start.dual_perturb = "on" | "off"`: with `lp.simplex.warm_start.dual_form = "on"`, whether the small-basis child
-//!   perturbs its dual form's right-hand sides at entry by the carry's cost-perturbation formula —
-//!   the mirror of the shipped child's warm-entry cost perturbation, which is what keeps its
-//!   degenerate pivots at 5–28% where the unperturbed dual-form child read 76–99%. Default `on`;
-//!   `off` is the read of what it is worth. Inert without `lp.simplex.warm_start.dual_form = "on"`. Each node prints
-//!   `dive.node.N.rhs_perturbed`.
-//! - `lp.simplex.warm_start.dual_steepest_edge = "on" | "off"`: with `lp.simplex.warm_start.dual_form = "on"`, whether the small-basis
-//!   child prices on **the mirror of the shipped child's dual steepest edge** — the
-//!   Forrest–Goldfarb recurrence on the dual form, the norm restricted to the basic positions the
-//!   `y` columns hold (which is the primal's dual steepest-edge weight of the row the column's
-//!   counterpart is basic in), seeded from the root's dual steepest-edge weights — or on the Devex
-//!   frame. Default `off`: the full-norm frame was refused at rung 0 on the three tall dives
-//!   (fewer pivots on one, 30–60% more on two, a costlier pivot on all); the restricted frame
-//!   halves sorrell3 and loses istanbul-no-cutoff and rahue on wall, a race arm. Inert without
+//! - `lp.simplex.warm_start.dual_perturb = "on" | "off"`: with `lp.simplex.warm_start.dual_form =
+//!   "on"`, whether the small-basis child perturbs its dual form's right-hand sides at entry by the
+//!   default cost-perturbation formula — the mirror of the shipped child's warm-entry cost
+//!   perturbation, which keeps the share of degenerate pivots low. Default `on`. Inert without
+//!   `lp.simplex.warm_start.dual_form = "on"`. Each node prints `dive.node.N.rhs_perturbed`.
+//! - `lp.simplex.warm_start.dual_steepest_edge = "on" | "off"`: with
+//!   `lp.simplex.warm_start.dual_form = "on"`, whether the small-basis child prices on **the mirror
+//!   of the shipped child's dual steepest edge** — the Forrest–Goldfarb recurrence on the dual
+//!   form, the norm restricted to the basic positions the `y` columns hold (which is the primal's
+//!   dual steepest-edge weight of the row the column's counterpart is basic in), seeded from the
+//!   root's dual steepest-edge weights — or on the Devex frame. Default `off`. Inert without
 //!   `lp.simplex.warm_start.dual_form = "on"`.
 //! - `lp.simplex.warm_start.dual_steepest_unit_seed = "on" | "off"`: with `lp.simplex.warm_start.dual_steepest_edge = "on"`, start the
 //!   mirror's frame from unit weights (projected steepest edge, the first child's basis as the
 //!   reference frame) instead of the root's dual steepest-edge weights — the honest seed where the
 //!   root solved scaled and the children solve the model as given. Default `off`.
-//! - `lp.simplex.method.primal.price_maintained = "on" | "off"`: the primal driver prices from **maintained reduced
-//!   costs** and an infeasibility list instead of recomputing every reduced cost (and BTRANning
-//!   twice) per pivot. Default `off` on the carry; the small-basis child arms it for its own
-//!   solves. Exposed so the cold primal driver can be read with it (`lp.simplex.method.use = "primal"`).
-//! - `lp.simplex.warm_start.dual_form = "on" | "off" | "auto"`: **the small-basis child** — with `--dive` on the handle, every
-//!   warm child is re-solved on the model's **LP dual** (one row per primal column) from the
-//!   parent's basis carried onto that form by complementarity; a primal bound change is a cost
-//!   change there, so the child is a primal simplex phase 2 on a basis of `n` rows — the
-//!   mechanism SoPlex's row representation and GLOP's dualizer win the tall cells with. Default
-//!   `auto` (the route, ADR 0105 (a warm child on a tall model is raced onto the dual form); `off`
-//!   is the off-switch). `auto` is
-//!   the route: on a model with more rows than columns (the dual form's basis is the smaller one)
-//!   the first child is **raced** — the two forms interleaved in rounds of equal work (the
-//!   deterministic count `stats.work` reports): the shipped child's first 32 pivots set the first
-//!   round's work, each arm then runs until its work reaches the round's, the target doubling each
-//!   round, each arm re-entering on the basis its round left it at — and the dive continues on
-//!   the form that concluded first (the node prints `race_other_iters` and `race_other_work`, the
-//!   losing arm's pivots and work; the pivots are pooled into the totals); a wider model takes the
-//!   shipped child without asking. Each node prints its `work`, and
+//! - `lp.simplex.method.primal.price_maintained = "on" | "off"`: the primal driver prices from
+//!   **maintained reduced costs** and an infeasibility list instead of recomputing every reduced
+//!   cost (and BTRANning twice) per pivot. Default `off`; the small-basis child turns it on for its
+//!   own solves. Exposed so the cold primal driver can run with it (`lp.simplex.method.use =
+//!   "primal"`).
+//! - `lp.simplex.warm_start.dual_form = "on" | "off" | "auto"`: **the small-basis child** — with
+//!   `--dive` on the handle, every warm child is re-solved on the model's **LP dual** (one row per
+//!   primal column) from the parent's basis carried onto that form by complementarity; a primal
+//!   bound change is a cost change there, so the child is a primal simplex phase 2 on a basis of
+//!   `n` rows, which is much smaller on a tall model. Default `auto` (the route,
+//!   ADR 0105 (a warm child on a tall model is raced onto the dual form); `off` is the off-switch).
+//!   `auto` is the route: on a model with more rows than columns (the dual form's basis is the
+//!   smaller one) the first child is **raced** — the two forms interleaved in rounds of equal work
+//!   (the deterministic count `stats.work` reports): the shipped child's first 32 pivots set the
+//!   first round's work, each form then runs until its work reaches the round's, the target
+//!   doubling each round, each form re-entering on the basis its round left it at — and the dive
+//!   continues on the form that concluded first (the node prints `race_other_iters` and
+//!   `race_other_work`, the losing form's pivots and work; the pivots are pooled into the totals);
+//!   a wider model takes the shipped child without asking. Each node prints its `work`, and
 //!   `dive.node.N.form=dual|primal`; a node the dual form cannot carry (a bound that turns finite,
 //!   a statement the map cannot seat) falls back to the shipped child and reads `primal`.
 //! - `--stats`: after the solve, append a `stats.*=value` block to **stdout** (one key per line).
@@ -499,12 +487,10 @@
 //!
 //! - `--fingerprint`: after the solve, append the full **behavior fingerprint** — the objective
 //!   pinned to the bit plus FNV-1a hashes of the vertex and basis — as a `fp.*=value` block on
-//!   **stdout** (independent of `--stats`), so the cross-binary campaign gate
-//!   (the benchmark harness's campaign gate) can compare a carry binary against a lever binary
-//!   field-for-field. Keys: `fp.status`, `fp.obj_bits`, `fp.x_fnv`, `fp.bv_fnv`, `fp.x_len`,
-//!   `fp.bv_len`. Intended for `lp.simplex.presolve.mode = "off"` (the ABBA engine config): under presolve the
-//!   reported `x` is post-solved while `basic_vars` is the reduced basis, so the pair is only
-//!   coherent with presolve off.
+//!   **stdout** (independent of `--stats`), so two builds can be compared field-for-field. Keys:
+//!   `fp.status`, `fp.obj_bits`, `fp.x_fnv`, `fp.bv_fnv`, `fp.x_len`, `fp.bv_len`. Intended for
+//!   `lp.simplex.presolve.mode = "off"`: under presolve the reported `x` is post-solved while
+//!   `basic_vars` is the reduced basis, so the pair is only coherent with presolve off.
 //! - `--solution`: print the returned primal point, one `sol.NAME=value` line per column, in the
 //!   ORIGINAL model's space (post-postsolve).
 //!
@@ -513,6 +499,402 @@
 //! frequency that Forrest–Tomlin reduces (it measures full from-scratch rebuilds forced by
 //! eta-budget exhaustion or a singular update). Use it as the FT before/after headline in
 //! benchmark studies.
+// **Every flag below defaults to the shipped carry, not to a hardcoded value.** The CLI seeds its
+// defaults from `Options::default()` (see `cli::flags::Settings`), so `einheit lp <file>` with no flags runs exactly
+// the compiled carry — today dual + DSE + bound-flip phase 1 + presolve-on. A flag only
+// ever *overrides* that. Do not read a variant's `#[derive(Default)]` to learn what runs: those are
+// the historical baselines each knob was introduced against, and `Options::default()` overrides
+// them (see `simplex::options`).
+//
+// - `lp.simplex.method.primal.pricing.use = "devex" | "dantzig"`: entering-variable rule (ADR 0002 (Pluggable strategies)); carry `devex`.
+//
+// - `lp.simplex.method.use = "primal" | "dual"`: which simplex driver runs the solve (ADR 0002); **carry `dual`**.
+//   `primal` selects the cross-check driver.
+//
+// - `lp.simplex.method.primal.start_crash`: **primal start-construction** — replace the all-logical start with a
+//   nonsingular structural crash basis (a network spanning forest + Hellerman–Rarick singleton
+//   cascade) before the first factorization. Default-off race component (the node-shape method
+//   race); meaningful only under `lp.simplex.method.use = "primal"`, ignored by the dual carry. `lp.simplex.method.primal.start_crash = false`
+//   is the OFF arm.
+//
+// - `lp.simplex.node_shape_select`: **increment 2** — the node-shape method selector. Scans the
+//   post-presolve model for network-likeness (2-entry-column share + max row degree) and routes a
+//   network-like model to primal+crash, everything else to the dual carry. Default-off; when on it
+//   OVERRIDES `lp.simplex.method.use`/`lp.simplex.method.primal.start_crash` per instance (it is the routing policy). The route is on
+//   `stats.node_shape_route` (off|carry|crash). `lp.simplex.node_shape_select = false` is the OFF arm.
+//
+// - `lp.simplex.method.dual.slipstream.sparse_x_fold`: **slipstream member 2** — the pivot commit's `x_B` fold rides the
+//   entering column's armed support instead of the dense `0..m` scan (the pattern; falls
+//   back to the dense fold on pivots with no armed support). Its compiled default is `false`; on
+//   the shipped configuration the slipstream route turns it on per solve, and naming this flag
+//   pins it and disarms that route. `lp.simplex.method.dual.slipstream.sparse_x_fold = false` is the OFF arm; fired-count on
+//   `stats.xfold_sparse_folds`.
+//
+// - `lp.simplex.adaptive.ft_chain`: **instance-adaptive FT chain** — decide, per instance, which
+//   refactor-clock × FT-update-scheme pair this model runs under (the shipped pair, the clock
+//   disarmed, or the append scheme), from the same solve-time model dimensions. Default-off race
+//   arm; `lp.simplex.adaptive.ft_chain = false` is the OFF arm, and an explicit `lp.simplex.factorization.refactor_clock` or
+//   `lp.simplex.factorization.update_scheme` — a pin on a routed knob itself — always wins over the route. The routed pair is
+//   on `stats.adaptive.ft_chain` (`0` carry, `1` clock off, `2` append; absent when the route did
+//   not run); it is a firing canary only — pair `1` with `stats.refactorizes` and `2` with
+//   `stats.append_updates` to prove the knob actually moved.
+//
+// - `lp.simplex.method.dual.pricing.use = "dantzig" | "steepest" | "devex"`: the **dual** leaving-row rule, ignored by the
+//   primal driver; **carry `steepest`** (dual steepest-edge). `dantzig` is the spine / DSE
+//   oracle. `devex` is the reference-framework rule — the same `Δ²/w` selection with weights
+//   maintained from data the pivot already computed, so no `τ` FTRAN and no exact recompute.
+//
+// - `lp.simplex.method.dual.phase1.use = "costshift" | "boundflip"`: how the dual reaches dual feasibility from a cold root
+//   **carry `boundflip`**, the synthetic-bound phase 1. `costshift` is the spine, and
+//   the fallback `boundflip` drops to on a degenerate root.
+//
+// - `lp.simplex.adaptive.dualize`: **the instance-adaptive dualize route** — decide per instance, from the
+//   presolved model's dimensions, whether to solve the LP dual (`lp.simplex.dualize = "on"`) or the model as
+//   given; `lp.simplex.adaptive.dualize = false` is the OFF arm, and an explicit `lp.simplex.dualize` pins the knob and
+//   stands the route down. Refused while the tree is the pre-fit placeholder. The decision is on
+//   `stats.adaptive.dualize` (`primal|dual`).
+//
+// - `lp.simplex.method.dual.perturbation.scope = "nonbasic" | "all"`: which costs the perturbation touches. `nonbasic` (the
+//   carry) perturbs nonbasic variables only, toward their seat; `all` is the published form
+//   (Koberstein 2005; Huangfu & Hall 2018) — every structural by bound type, basic included,
+//   boxed toward `sign(c)`, logicals at a `1e-12` base — so the ties on columns basic at the
+//   perturbation instant are broken too. Same-optimum path change, math-gated; firing
+//   observable `stats.perturb_basic_applied`.
+//
+// - `lp.simplex.factorization.refactor_clock = A | "off"`: the synthetic-clock refactorize trigger — additionally rebuild
+//   once the accumulated eta-file nnz exceeds `A × base_fill`. Compiled default **α = 2.0**
+//   (`DEFAULT_REFACTOR_CLOCK_ALPHA`, ADR 0017 (The refactorize trigger is the synthetic clock (α = 2) by default)); `off` disarms it to the pre-count-budget-only
+//   carry. Work units, not wall clocks, so the trigger stays deterministic.
+//
+// - `lp.simplex.warm_start.dual_form = "on" | "off" | "auto"`: **the small-basis child** — with `--dive` on the handle, every
+//   warm child is re-solved on the model's **LP dual** (one row per primal column) from the
+//   parent's basis carried onto that form by complementarity; a primal bound change is a cost
+//   change there, so the child is a primal simplex phase 2 on a basis of `n` rows — the
+//   mechanism SoPlex's row representation and GLOP's dualizer win the tall cells with. Default
+//   `auto` (the route, ADR 0105 (a warm child on a tall model is raced onto the dual form); `off`
+//   is the off-switch). `auto` is
+//   the route: on a model with more rows than columns (the dual form's basis is the smaller one)
+//   the first child is **raced** — the two forms interleaved in rounds of equal work (the
+//   deterministic count `stats.work` reports): the shipped child's first 32 pivots set the first
+//   round's work, each arm then runs until its work reaches the round's, the target doubling each
+//   round, each arm re-entering on the basis its round left it at — and the dive continues on
+//   the form that concluded first (the node prints `race_other_iters` and `race_other_work`, the
+//   losing arm's pivots and work; the pivots are pooled into the totals); a wider model takes the
+//   shipped child without asking. Each node prints its `work`, and
+//   `dive.node.N.form=dual|primal`; a node the dual form cannot carry (a bound that turns finite,
+//   a statement the map cannot seat) falls back to the shipped child and reads `primal`.
+// - `lp.simplex.method.dual.slipstream.enabled`: **the slipstream configuration — NOT the default since ADR 0088 (the sparse x_B fold is unconditional and the slipstream size route is not carried).** The
+//   cross-phase per-iteration-sparsity configuration (build-gate charter
+//   `2026-08-12-racing-charter-slipstream-1545 (The build-gate charter for slipstream — the cross-phase per-iteration-sparsity configuration (chuzr-set regime routing, sparse x_B fold with INVERT-anchored resync, per-role density sensor, dual Devex, DSE abandonment) raced as one whole configuration against the dense-sweep carry. Rung 1; debt owner: the LP specialist.)`), raced as ONE configuration against the carry and
+//   never lever-swapped in piecewise. The member set is the sparse CHUZR (`lp.simplex.method.dual.slipstream.candidate_set`) and
+//   the sparse `x_B` fold (`lp.simplex.method.dual.slipstream.sparse_x_fold`), and the shipped configuration is **arm + route**: the
+//   solve entry decides from the post-presolve model's shape whether the members engage, because
+//   both replace a dense `0..m` pass with a sparse one and only repay their per-pivot maintenance
+//   above a size crossover. A default solve is therefore already route-armed and this flag merely
+//   restates it (it still re-arms the route after an earlier `lp.simplex.method.dual.slipstream.enabled = false`). Naming a member
+//   knob directly pins it and disarms the route; `lp.simplex.method.dual.slipstream.force` runs the unrouted arm;
+//   **`lp.simplex.method.dual.slipstream.enabled = false` is the off-switch — it disarms the route and returns both members to their
+//   compiled defaults, which is the pre-flip carry wholesale.** The resolved arm is echoed on
+//   `stats.slipstream` (`0` off · `1` engaged · `2` armed but routed to the carry); member
+//   non-vacuity rides the members' own counters (`stats.chuzr_set_scans`,
+//   `stats.xfold_sparse_folds`). The DSE abandonment switch (`lp.simplex.method.dual.pricing.steepest.abandon`) was built as a
+//   candidate member and is deliberately NOT in the set — see its own bullet.
+//
+// - `lp.simplex.method.dual.slipstream.force`: **the unrouted slipstream arm** — every member engaged whatever the
+//   model's size, i.e. `lp.simplex.method.dual.slipstream.enabled` as increments 1-5 measured it. The A/B arm for re-racing the
+//   route itself, and the arm the size route's training corpus is drawn against.
+//
+// - `lp.simplex.method.dual.pricing.steepest.abandon`: **the DSE→Devex abandonment switch** — maintain a per-role
+//   solve-density sensor and, once steepest-edge's `tau = B^-1 rho` FTRAN is measurably not paying
+//   for itself on this instance, abandon it for the Devex reference framework for the rest of the
+//   solve (one-way; a fresh framework is initialised at the switch). The criterion carries a ratio
+//   term and an absolute term, and **its constants are provisional pending a forge fitting**.
+//   No-op under any pricer but steepest-edge. `lp.simplex.method.dual.pricing.steepest.abandon = false` is the OFF arm; firing
+//   observables `stats.dse_abandoned` (0/1) and `stats.dse_abandon_iter` (the pivot it fired on,
+//   0 if never).
+//
+//   **Default-off and NOT a `lp.simplex.method.dual.slipstream.enabled` member.** The criterion picks the right instances, but
+//   the mid-solve delivery does not: measured on fastxgemm-n2r6s0t2, entering Devex at pivot 525
+//   costs 11.2x the carry's wall while entering it at pivot 0 (`lp.simplex.method.dual.pricing.use = "devex"`) *wins* at
+//   0.80x. It is kept in-tree as a parallel investment; the run page
+//   `2026-08-12-dse-abandonment-switch-increment-5 (Slipstream increment 5 — the per-role density sensor and the DSE→Devex abandonment switch land as `--dse-abandon`, default-off. The criterion works: it fires on exactly the cells where Devex is the better pricer and stays silent on the controls. The mid-solve DELIVERY does not: on fastxgemm-n2r6s0t2 entering Devex at pivot 525 costs 11.16x the carry while entering it at pivot 0 WINS at 0.80x. The switch is therefore NOT a slipstream member; the destination is, and the follow-up is an instance-adaptive route.)` holds the numbers.
+//
+// - `lp.simplex.method.dual.pricing.steepest.exact_on_accept` / `lp.simplex.method.dual.pricing.steepest.exact_on_accept = false`: **ADR 0052 (the accepted leaving row's exact DSE weight feeds the recurrence) — the accepted leaving row's
+//   DSE weight is replaced by its exact `ρᵀρ` before the Forrest–Goldfarb recurrence consumes it**
+//   (the same choice HiGHS makes in its own row-choice step: the exact weight is written on every candidate; the
+//   pre-flip carry wrote it back only on a reject, so the recurrence consumed an approximation the
+//   one-sided accept test bounds only from below and propagated its error to every touched row).
+//   **Default ON** (Cruise ship-gate 0.8670, Sprint 0.8095, 22/22 same optimum); `--no-…` is the
+//   pre-flip carry, the A arm of any re-race. Firing observable `stats.dse_exact_writes` (one per
+//   accepted DSE CHUZR; 0 under `--no-…`); mechanism readout `stats.dse_rechooses` /
+//   `stats.dse_recomputes`, which fall to 0 on the large-m cells (seymour 415/19 → 0/0).
+//
+// - `lp.simplex.method.dual.price_accumulate` / `lp.simplex.method.dual.price_accumulate = false`: **ADR 0055 (row-wise PRICE by plain accumulation, the column sweep only above 0.75) — row-wise PRICE by plain
+//   accumulation** (the same row-wise PRICE shape HiGHS runs): the pivot row `α = ρᵀ[A | −I]` is folded row-wise
+//   into the dense `α` — a touched bitset while ρ is hyper-sparse (≤ 12.5%), an untracked fold up
+//   to 0.75 ρ density (HiGHS's own switch point), the column sweep above. The
+//   pre-flip carry's row-wise arm was a rank-ordered scatter kept bit-identical to the sweep, and
+//   switched to the sweep at 12.5%. **Default ON** (Cruise 0.9241, Sprint 0.9456, 22/22 same
+//   optimum; PRICE 249 → 30 µs/iter on neos-662469); `--no-…` is the pre-flip carry. Firing
+//   observable `stats.price_accumulate_projections` (0 under `--no-…`).
+//
+// - `lp.simplex.adaptive.dse_batch`: **instance-adaptive DSE recompute** — decide, per instance, whether the
+//   batched B⁻ᵀ DSE recompute or the per-row carry runs, from the solve-time model dimensions
+//   (a decision tree fitted on a forge tuning corpus,; the crossover). Default-off
+//   race arm; `lp.simplex.adaptive.dse_batch = false` is the OFF arm, and an explicit
+//   `lp.simplex.method.dual.pricing.steepest.recompute_batched` always wins over the predictor. The routed decision is on
+//   `stats.adaptive.dse_batch` (1 = batched, 0 = per-row; absent when the predictor did not run).
+//
+// - `lp.simplex.adaptive.refactor_clock`: **instance-adaptive refactorize clock** — decide, per instance, which
+//   synthetic refactorize clock α this model runs under (the shipped constant, the eager α=1.0
+//   arm, or the clock disarmed), from the same solve-time model dimensions. Default-off race arm;
+//   `lp.simplex.adaptive.refactor_clock = false` is the OFF arm, and an explicit `lp.simplex.factorization.refactor_clock` always wins
+//   over the predictor. The routed α is on `stats.adaptive.refactor_clock` — the α itself, with
+//   `0` meaning DISARMED (α is floored at `f64::MIN_POSITIVE`, so `0` is unambiguous and the
+//   stats block stays numeric throughout).
+//
+// - `lp.simplex.adaptive.compound`: **instance-adaptive dual pricer** — the `compound` unit: decide,
+//   per instance, which pricer the whole solve runs under, the **hard** compound (steepest edge,
+//   the default) or the **soft** one (Devex), from the same solve-time model dimensions. Chosen
+//   once before the solve and kept for all of it, because a reference-framework pricer cannot be entered
+//   mid-solve (`2026-08-12-a-reference-framework-pricer-cannot-be-entered-mid-solve (Devex from pivot 0 wins 0.80x on fastxgemm; Devex entered at pivot 525 of the same solve costs 11.16x — 14x worse than the constant it was reaching for, with a fresh framework initialised at the switch. A reference-framework pricer's quality depends on the pivot path that produced its anchor basis, so a clean entry is not enough to make it switchable mid-solve.)`): the prize is
+//   the spread increment 5 measured, Devex from pivot 0 winning 0.83× on fastxgemm-n2r6s0t2
+//   and 0.648× on CMS750_4 while losing 1.98× on seymour. Default-off race arm;
+//   `lp.simplex.adaptive.compound = false` is the OFF arm, and an explicit `lp.simplex.method.dual.pricing.use` — a pin on the routed
+//   knob itself — always wins over the route. The routed compound is on `stats.adaptive.compound`
+//   (`hard`|`soft`; absent when the route did not run), and it is a **firing canary only**: `hard`
+//   IS the carry pricer, so pair it with `stats.devex_iters` to prove the pricer actually changed.
+//   **The routing tree is still the placeholder** — it answers `hard` for every model, so an
+//   armed unit is a no-op against the carry until the forge fit lands.
+//
+// - `lp.simplex.method.dual.phase1.strategy = "conservative" | "adaptive"`: how aggressively `boundflip` phase 1 abandons a
+//   degenerate-grinding post-handoff loop to the cost-shift fallback. `adaptive`
+//   (default) is the `max(ntot, 5000)` window; `conservative` widens the floor to `20000` (the
+//   pre-behaviour). Both are byte-identical on the broad-9; the floor only bites on degenerate
+//   roots. Ignored unless `lp.simplex.method.dual.phase1.use = "boundflip"`.
+//
+// - `lp.simplex.method.dual.phase1.cost_shift_strip = false`: — disable the dual-side strip on the cost-shift phase-1
+//   path (the bounded strip → flip/re-shift → re-solve rounds that remove the phase-1 cost shift
+//   AND the perturbation/in-loop shifts on the dual's own terms), reverting to the pre-
+//   one-shot strip whose exposed wrong signs all land on the Devex primal cleanup. The A arm of
+//   any strip re-race; no effect on the bound-flip carry, which returns before this seam.
+//
+// - `lp.simplex.method.primal.fixed_screen = false`: disable the primal pricing's movability screen — a fixed
+//   nonbasic (`lo == hi`) is never priced as an entering candidate (it cannot move and carries
+//   no dual sign condition), so the perturbation cleanup after a dual solve stops "flipping"
+//   every equality-row slack whose reduced cost is wrong-signed for its arbitrary seat at zero
+//   step (dfl001: 781 such pivots on an already-optimal basis). **The carry default since ADR
+//   0076 (the primal pricing screens fixed nonbasics)** (Tempo ship-gate 0.9905 at 16 cycles,
+//   Sprint 0.9884); `--no-…` reaches the pre-flip A arm. Same-optimum path change, math-gated.
+//
+// - `lp.simplex.dualize = "on" | "off"`: **the dualizer** — solve the LP dual of the presolved model and map
+//   the solution back; the basis is one row per primal column, the mechanism GLOP's dualizer uses.
+//   Default `off` (a rung-1 static variant, measured per cell); `stats.dualized` echoes the arm.
+//
+// - `lp.simplex.dualize_loop = "dual" | "primal"`: with `lp.simplex.dualize = "on"` (or the route), **which loop solves the
+//   dual form**. `dual` (default): the dual simplex from the form's slack basis, which needs a
+//   dual phase 1 — on a form with nothing to flip the bound-flip method is abandoned after tens
+//   of thousands of pivots (support10). `primal`: the small-basis child's maintained primal loop
+//   from the `z` basis (one `z` column per dual row, primal feasible by construction — the
+//   shipped root's slack-basis start seen from the other side), so no phase 1 runs; a `z` basis
+//   the form cannot seat falls back to `dual`. Default `dual` — a rung-0 read of the dualizer's
+//   root, measured on istanbul-no-cutoff and support10 (the 2026-09-19 dual-form-root experiment).
+//
+// - `lp.simplex.presolve.implied_lone_infinite = "on" | "off"`: with the implied column-bound layer on, record a
+//   member's implied bound even when that member is its row's one unbounded contributor on
+//   that side (HiGHS's single-infinite-contributor rule), in the layer only — never
+//   materialized. `on` since ADR 0082 (gen1's aggregator stack ships: lone-infinite implied bounds, and the aggregator's fill discipline is the field's; Tempo 0.9151); `off` is the
+//   pre-flip carry. Why: a `[0, ∞)` column whose lower bound is implied by its own row was never
+//   admitted as implied free, because the carry's residual reads `−∞` the moment any member —
+//   itself included — is unbounded; on gen1 that is every row's sole negative doubleton, the 251
+//   substitutions that take it from 2.4 s to 0.14 s. The same ADR set the aggregator's fill
+//   discipline to the field's: net cap 10, no per-row cap (`lp.simplex.presolve.fill_cap = 5
+//   lp.simplex.presolve.row_fill = 20` is the pre-flip pair).
+//
+// - `lp.simplex.method.dual.perturbation.before_phase1`: race arm — apply the cost perturbation before the synthetic
+//   phase-1 subproblem (the published timing) and carry it through the handoff; the carry
+//   perturbs at the handoff. Off by default; `lp.simplex.method.dual.perturbation.before_phase1 = false` is the carry.
+//
+// - `lp.simplex.method.dual.perturbation.warm_entry`: race arm — perturb a WARM re-solve at entry unconditionally.
+//   The carry gates the entry-time perturbation on the child's distance from optimality, so a
+//   near-optimal child declines it and pays neither the strip nor the primal cleanup; a wrong
+//   decline is repaired at the first recompute that exposes the drift. Off by default;
+//   `lp.simplex.method.dual.perturbation.warm_entry = false` is the carry.
+//
+// - `lp.simplex.method.dual.ratio_test.g1_absorb_skip = false`: the carry's BFRT walk on every first-group absorption stop.
+//   The default (ADR 0100 (the first group's stop is decided before the heap is built)) is the walk-skip pre-check also deciding the first group's absorption
+//   stop from the unsorted breakpoints (the group all boxed, its `Σ|α|·width` covering the step
+//   by a `1e-8` margin) and skipping the heapify and the walk as the non-boxed skip does.
+//   Byte-identical picks; `stats.bfrt_g1_absorb_skips` counts the calls it decided.
+//   `lp.simplex.method.dual.ratio_test.g1_absorb_skip` is the explicit on.
+//
+// - `lp.simplex.method.dual.ratio_test.crossing_cap`: RACE ARM (default off) — on a WIDE tie in the BFRT collect (sixteen
+//   or more breakpoints inside the tie band at the smallest ratio, the tied-candidate storm's
+//   kind), a candidate the ratio test passes may cross its sign by at most what remains of the
+//   feasibility tolerance after what it has already crossed, instead of a full tolerance per
+//   pivot; a narrower tie keeps the carry's rule. The unconditional form won Tempo 0.83 and was
+//   refused on gen4's optimum (2026-09-02); this is its second form. Observables:
+//   `stats.crossing_cap_wide_ties` (collects that ran the budgeted pass) and
+//   `stats.crossing_cap_clamps` (candidates budgeted below a full tolerance).
+//
+// - `lp.simplex.method.dual.ratio_test.absorb_gate = "always" | "storm"`: RACE ARM (default `always`) — when the absorption below
+//   is live. `storm` leaves boxed crossings to the recompute until one recompute flips more of
+//   them than the pivots since the previous recompute (the storm signature: neos-957323's tied
+//   nodes flip ~1,000 a call, support10 flips 13), then absorbs for the rest of the solve;
+//   `stats.absorb_armed_at` says the pivot it armed at, or `never`. Why: on support10 the
+//   always-on absorption shifts the same boxed columns 700k times over 54k pivots and the
+//   accumulated shifts cost 57% more pivots, where the recompute would have flipped 2,691.
+//
+// - `lp.simplex.method.dual.ratio_test.absorb_once`: RACE ARM (default off) — absorb each boxed column at most once per
+//   recompute interval; a second crossing of the same column since the last from-scratch
+//   recompute is left standing for the recompute to flip (the column wants its other bound).
+//   Why: the absorption's named loss is re-absorption — support10 shifts the same columns 700k
+//   times over 54k pivots and pays 57% more pivots for the accumulated shifts. Constant-free;
+//   `stats.absorb_once_deferred` counts the crossings left to the recompute.
+//
+// - `lp.simplex.method.dual.ratio_test.absorb_bounded`: RACE ARM (default off) — absorb a boxed column only while its
+//   accumulated absorbed shift stays within `optimality_tol`; past it the column is genuinely
+//   infeasible at the true costs and its crossing is left to the recompute's flip. The bound is
+//   the tolerance the crossings are already judged by — no new constant.
+//   `stats.absorb_bounded_deferred` counts the crossings left to the recompute.
+//
+// - `lp.simplex.method.dual.ratio_test.absorb_collect_sparse = false`: the carry's absorption walks — the whole touched support
+//   on every sparse-α pass, the whole support again on a zero dual step. The default (ADR 0101 (the absorption walks only what can have crossed))
+//   has the sparse update collect the absorption's candidates as it writes them, and on a zero
+//   dual step walks a standing-candidate list (the recompute's candidates, the flipped columns,
+//   the leaving variables) against the row. Byte-identical; `stats.absorb_sparse_candidate_walks`
+//   and `stats.absorb_standing_walks` count the passes it served. `lp.simplex.method.dual.ratio_test.absorb_collect_sparse`
+//   is the explicit on.
+//
+// - `lp.simplex.method.dual.ratio_test.absorb_crossings = false`: the pre-promotion carry — a boxed candidate's sign crossing
+//   is left standing until the next recompute flips it. The default since 2026-09-03 (ADR 0080 (a boxed candidate's sign crossing is absorbed at the pass, not flipped at the recompute))
+//   absorbs it at the pass: after each dual update, a boxed nonbasic in the pivot row's support
+//   whose reduced cost has crossed its sign by at most the tolerance is cost-shifted back to
+//   exactly zero (the recorded shift, stripped at the end with the perturbation), so no
+//   crossing accumulates across a tie and the recompute has nothing to flip. Non-boxed
+//   crossings stay the recompute's; the entering choice is the carry's. Tempo ABBA 0.8571 at the
+//   same optimum on every cell (neos-957323's dive 50.9 s → 1.1 s). Observables:
+//   `stats.absorbed_crossings` and `stats.dual_recompute_flips`.
+//
+// - `lp.simplex.method.dual.perturbation.multiplier = F`: PROBE — scale the dual cost perturbation's magnitude (HiGHS's
+//   `5e-7` base times `F`; `1.0` is the carry). Firing observable `stats.perturb_nonbasic_applied`
+//   (nonbasic costs moved; `0` = the near-optimal gate declined every application).
+//
+// - `lp.simplex.solves.ftran_col_routing`: route the entering-column FTRAN through the hyper-sparse machinery on
+//   the entering-column class's own result-density estimate (the same per-class density
+//   estimate HiGHS keeps) instead
+//   of the always-dense sweep; **the carry default since ADR 0019 (the class-routed entering-column FTRAN is the default)** (promoted on the post-
+//   re-race, Sprint ship-gate 0.9955/0.9945). NOT bit-identical (the reachability solve reorders
+//   the triangular arithmetic → same-optimum path change), so math-gated.
+//   `lp.simplex.solves.ftran_col_routing = false` reaches the pre-flip always-dense A-arm (A-arm discipline).
+//
+// - `lp.simplex.solves.drift_check_alpha`: the dual spine's per-pivot drift signal is the same scalar alpha
+//   cross-check HiGHS runs (— compare the pivot element row-wise vs column-wise,
+//   `||α_col|−|α_row|| > 1e-7·min`) instead of the pre-flip O(nnz B) FTRAN-residual sweep;
+//   **the carry default since ADR 0020 (the alpha cross-check is the dual spine's drift signal)** (Sprint ship-gate B/A 0.9609, all ten cells < 1). NOT
+//   bit-identical on instances where either signal fires (refactorize timing moves →
+//   same-optimum path change), so math-gated. `lp.simplex.solves.drift_check_alpha = false` reaches the residual-sweep
+//   A-arm (A-arm discipline). Dual-only; the primal loops keep the residual sweep either way.
+//
+// - `lp.simplex.factorization.markowitz_limit = N | "exact"`: cap the bucketed Markowitz pivot-candidate scan to `N` entries;
+//   `exact` pins the exhaustive-equivalent order. **The default is the cap at
+//   `DEFAULT_SEARCH_LIMIT = 8`** (the same cap HiGHS applies to its own candidate count; promoted 2026-08-20 — Cruise 0.9401
+//   same-binary ABBA, the exact search is fill-adverse on dense bumps: maros-r7 fill 219,810
+//   exact vs 139,581 capped, wall 1.49×) — `SparseLu::new` sets `search_limit: Some(8)`, so
+//   no-flag and `lp.simplex.factorization.markowitz_limit = 8` are the same run and `lp.simplex.factorization.markowitz_limit = "exact"` reaches the
+//   pre-promotion oracle arm. (History: pinned that cap-8 was NOT the default after the
+//   help text claimed it aspirationally; the 2026-06-15 refusal was re-raced and superseded
+//   on the flat_csc carry, where 25fv47's old 3.6× fill explosion no longer reproduces.) The cap **does** reach the shipped
+//   `bump` kernel: `BumpInvert::invert` forwards it to `markowitz_eliminate_flat` →
+//   `choose_pivot_flat`, and tightening it measurably moves the pivot sequence, `lu_fill_*` and the
+//   iteration count. Its **wall** effect is small, which is not the same as inert — the
+//   arithmetic-free triangular peel takes 95%+ of the elimination steps and performs no pivot search
+//   at all, so the cap only reaches the few percent of steps that reach the bump. Pinned by
+//   `factorize_documented_defaults_pin`.
+//
+// - `lp.simplex.factorization.use = "bump" | "markowitz" | "flat_csc"`: which from-scratch INVERT kernel factorizes the
+//   basis (ADR 0002 (Pluggable strategies)'s pluggable seam). **The shipped default is `bump`** — the peel+bump
+//   kernel, promoted by ADR 0016 (The default INVERT backend is the peel+bump kernel) after winning the Sprint ship-gate. `markowitz` (the pre-
+//   bucketed-Markowitz lineage) and `flat_csc` (byte-identical to `markowitz`) are
+//   **superseded lineages retained as measurement seams**, and they are slow: on a large forge
+//   instance the same binary reads 0.72 s with no flag against 5.43 s (`markowitz`) and 4.51 s
+//   (`flat_csc`) — **6–8× slower**. So passing this flag "to select the default" silently selects a
+//   much slower kernel, and **neither superseded lineage is a valid A-arm for a carry comparison**:
+//   the A arm of a carry ABBA is the no-flag path. To check which kernel ran, read
+//   `SparseLu::invert_backend_name` — **`stats.composition` does NOT name the INVERT kernel** (it
+//   reports the basis *type* plus the pricer / ratio-test / phase-1 tuple, so it reads identically
+//   under all three backends). Pinned by `factorize_documented_defaults_pin`.
+//
+// - `lp.simplex.factorization.eta_work_clock = RHO|off`: **the eta-walk work clock** — every hyper-sparse
+//   solve leg ticks the nodes its reach visited (a dense leg ticks `m`) and the basis is rebuilt
+//   once the ticks since the last rebuild exceed `RHO` times the fresh factor's nonzeros: both sides
+//   of the refactorize trade in deterministic counts, one constant fitted on the forge. Default
+//   `off`; while armed the eta-count cap is the memory guard (4000) unless set explicitly.
+//   `stats.work_clock_refactorizes` counts the rebuilds it ordered.
+//
+// - `lp.simplex.warm_start.handle = false`: with `--dive`, replay through the stateless `reoptimize` entry instead
+//   of the **persistent warm-start handle** (`LpReopt`, the default since 2026-09-02 — Tempo
+//   0.906, node leg 0.792 at the same optimum on every cell). The handle keeps one solver alive
+//   across the chain: every child is re-solved on its parent's LU and edge weights with no
+//   `[A|−I]` rebuild and no cold factorize. `dive.reopt_handle=1|0` says which ran, and a child
+//   on the handle reports `refactorizes=0` unless the solve's own refactorize triggers fire.
+//   The stateless replay is the A/A control, kept for exactly that.
+//
+// - `lp.simplex.warm_start.pivot_budget_ratio = F`: how much of the root's pivot count that budget is (default
+//   the forge-fitted constant). `1.0` is one whole root — what ADR 0085 (a Devex child that spends the root's pivots re-enters on steepest-edge) shipped `on` with;
+//   `0.0` aborts the first Devex child on entry, so the dive prices steepest-edge from its
+//   second node. Read only when `lp.simplex.warm_start.pivot_budget = "on"`.
+//
+// - `lp.simplex.warm_start.tau_guard = "on" | "off"`: with `--dive` on the handle, a child priced on its parent's
+//   inherited steepest-edge weights (`lp.simplex.warm_start.edge_weight = "inherit"`) watches what its `τ = B⁻¹ρ`
+//   solve costs — the abandonment switch's own affordability criterion — and once that has held
+//   on more than 5 % of the pivots evaluated after the sensor's settle, the child is aborted and
+//   re-entered on the same node from the parent's basis on a fresh Devex framework; the handle
+//   prices every later child on Devex. `dive.node.K.tau_abort=<pivots discarded>` on the child it
+//   fired on; `dive.tau_aborts` sums them. **Off by default** — a race arm: measured per node on
+//   twenty-two dives, no density criterion separates the one dive it exists for from the dives
+//   inherited steepest-edge wins by 2–5× at the same τ densities. Inert on a Devex child.
+//
+// - `lp.simplex.warm_start.edge_weight = "inherit" | "devex" | "auto"`: the pricer a warm child re-solved on the handle
+//   runs (default `inherit`, ADR 0093: a warm child inherits its parent's steepest-edge weights
+//   — carried on the handle's own basis, re-established exactly by one recompute on a restored
+//   entry, the field's rule). `devex` is the off-switch: ADR 0081 (a warm child re-solved on the handle prices on a fresh Devex framework)'s fresh Devex framework on
+//   every child, which ADR 0085 (a Devex child that spends the root's pivots re-enters on steepest-edge)'s pivot budget rides. `auto` (a refused race arm, kept for the read)
+//   picks Devex only when the parent's τ-density sensor read steepest-edge's `τ = B⁻¹ρ` solve
+//   dense (at or above 0.10 with at least 2,000 rows, the abandonment switch's own bar). A child
+//   is a new solve entered from pivot 0, so this is not the mid-solve switch a reference
+//   framework cannot take. `dive.node.K.pricer` says what each child ran.
+//
+// - `lp.simplex.warm_start.dual_perturb = "on" | "off"`: with `lp.simplex.warm_start.dual_form = "on"`, whether the small-basis child
+//   perturbs its dual form's right-hand sides at entry by the carry's cost-perturbation formula —
+//   the mirror of the shipped child's warm-entry cost perturbation, which is what keeps its
+//   degenerate pivots at 5–28% where the unperturbed dual-form child read 76–99%. Default `on`;
+//   `off` is the read of what it is worth. Inert without `lp.simplex.warm_start.dual_form = "on"`. Each node prints
+//   `dive.node.N.rhs_perturbed`.
+//
+// - `lp.simplex.warm_start.dual_steepest_edge = "on" | "off"`: with `lp.simplex.warm_start.dual_form = "on"`, whether the small-basis
+//   child prices on **the mirror of the shipped child's dual steepest edge** — the
+//   Forrest–Goldfarb recurrence on the dual form, the norm restricted to the basic positions the
+//   `y` columns hold (which is the primal's dual steepest-edge weight of the row the column's
+//   counterpart is basic in), seeded from the root's dual steepest-edge weights — or on the Devex
+//   frame. Default `off`: the full-norm frame was refused at rung 0 on the three tall dives
+//   (fewer pivots on one, 30–60% more on two, a costlier pivot on all); the restricted frame
+//   halves sorrell3 and loses istanbul-no-cutoff and rahue on wall, a race arm. Inert without
+//   `lp.simplex.warm_start.dual_form = "on"`.
+//
+// - `lp.simplex.method.primal.price_maintained = "on" | "off"`: the primal driver prices from **maintained reduced
+//   costs** and an infeasibility list instead of recomputing every reduced cost (and BTRANning
+//   twice) per pivot. Default `off` on the carry; the small-basis child arms it for its own
+//   solves. Exposed so the cold primal driver can be read with it (`lp.simplex.method.use = "primal"`).
+//
+// - `--fingerprint`: after the solve, append the full **behavior fingerprint** — the objective
+//   pinned to the bit plus FNV-1a hashes of the vertex and basis — as a `fp.*=value` block on
+//   **stdout** (independent of `--stats`), so the cross-binary campaign gate
+//   (the benchmark harness's campaign gate) can compare a carry binary against a lever binary
+//   field-for-field. Keys: `fp.status`, `fp.obj_bits`, `fp.x_fnv`, `fp.bv_fnv`, `fp.x_len`,
+//   `fp.bv_len`. Intended for `lp.simplex.presolve.mode = "off"` (the ABBA engine config): under presolve the
+//   reported `x` is post-solved while `basic_vars` is the reduced basis, so the pair is only
+//   coherent with presolve off.
 
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
@@ -547,11 +929,15 @@ pub(crate) struct PresolveFlags {
     pub(crate) multi_sub: bool,
     pub(crate) agg_gate: Option<f64>,
     pub(crate) doubleton_uncapped: bool,
-    /// ADR 0047 (the doubleton exemption (HiGHS rule 9) is the shipped presolve default): `lp.simplex.presolve.doubleton_capped` — the pre-flip carry (doubletons under the net-fill
-    /// cap), the A arm of the exemption's re-race.
+    /// ADR 0047 (the doubleton exemption (HiGHS rule 9) is the shipped presolve default):
+    /// `lp.simplex.presolve.doubleton_capped` — doubletons stay under the net-fill cap.
+    // ADR 0047 (the doubleton exemption (HiGHS rule 9) is the shipped presolve default): `lp.simplex.presolve.doubleton_capped` — the pre-flip carry (doubletons under the net-fill
+    // cap), the A arm of the exemption's re-race.
     pub(crate) doubleton_capped: bool,
-    /// Per-side implied-free admission (`lp.simplex.presolve.implied_free_per_side`) and its pre-flip
-    /// carry (`lp.simplex.presolve.implied_free_two_sided`, the A arm of the flip's re-race).
+    /// Per-side implied-free admission (`lp.simplex.presolve.implied_free_per_side`) and its
+    /// two-sided alternative (`lp.simplex.presolve.implied_free_two_sided`).
+    // Per-side implied-free admission (`lp.simplex.presolve.implied_free_per_side`) and its pre-flip
+    // carry (`lp.simplex.presolve.implied_free_two_sided`, the A arm of the flip's re-race).
     pub(crate) implied_free_per_side: bool,
     pub(crate) implied_free_two_sided: bool,
     pub(crate) implied_width_bar: Option<f64>,
@@ -560,8 +946,10 @@ pub(crate) struct PresolveFlags {
     pub(crate) parallel_rows: Option<bool>,
     pub(crate) dup_cols: Option<bool>,
     pub(crate) absorb_slack: Option<bool>,
-    /// The dominated-column rule (`lp.simplex.presolve.dominated_cols = "on" | "off"`; `off` is the pre-flip
-    /// carry). Chained only when passed.
+    /// The dominated-column rule (`lp.simplex.presolve.dominated_cols = "on" | "off"`). Chained
+    /// only when passed.
+    // The dominated-column rule (`lp.simplex.presolve.dominated_cols = "on" | "off"`; `off` is the pre-flip
+    // carry). Chained only when passed.
     pub(crate) dominated_cols: Option<bool>,
     /// The implied-free singleton rule (`lp.simplex.presolve.free_singleton = "on" | "off"`). Chained only when
     /// passed.
@@ -575,9 +963,13 @@ pub(crate) struct PresolveFlags {
 
 impl PresolveFlags {
     /// Map the parsed flags onto a presolver. The module-doc contract ("every flag defaults to the
-    /// shipped carry") holds only if a field is applied **when its flag was passed** — an
+    /// shipped default") holds only if a field is applied **when its flag was passed** — an
     /// unconditional setter call re-applies the CLI's local default over whatever the library
     /// ships, so every override below chains on `Some`/`true`.
+    // Map the parsed flags onto a presolver. The module-doc contract ("every flag defaults to the
+    // shipped carry") holds only if a field is applied **when its flag was passed** — an
+    // unconditional setter call re-applies the CLI's local default over whatever the library
+    // ships, so every override below chains on `Some`/`true`.
     fn build(&self) -> DefaultPresolve {
         // / ADR 0011 (The presolve default regime (auto@2000 vs presolve-ON + aggregator)): the base is the shipped aggressive config (`DefaultPresolve::shipped()` —
         // fill 5/20 + multi-sub + gate 0.20 + parallel-rows + dup-cols, identical to
@@ -2089,19 +2481,19 @@ fn run_dive(
 mod tests {
     use super::*;
 
-    /// The lever-gate CLI pin: the no-flag invocation IS the shipped carry, field for
-    /// field. This is the arm the library-side `shipped_default_matches_measured_b_arm` cannot
-    /// see — the CLI's own mapping used to clobber the flipped `parallel_rows` default back to
-    /// off, so the shipped default existed only at the library layer while every no-flag run
-    /// (the standings included) measured the pre-flip carry.
+    // The lever-gate CLI pin: the no-flag invocation IS the shipped carry, field for
+    // field. This is the arm the library-side `shipped_default_matches_measured_b_arm` cannot
+    // see — the CLI's own mapping used to clobber the flipped `parallel_rows` default back to
+    // off, so the shipped default existed only at the library layer while every no-flag run
+    // (the standings included) measured the pre-flip carry.
     #[test]
     fn no_flag_presolver_is_the_shipped_default() {
         assert_eq!(PresolveFlags::default().build(), DefaultPresolve::shipped());
     }
 
-    /// `off` must reach the equality-only A arm (the default-flip drift rule: an off-switch is
-    /// the only route back to a pre-flip carry once a default ships ON) and must differ from the
-    /// shipped default — which proves the flag is genuinely applied, not swallowed.
+    // `off` must reach the equality-only A arm (the default-flip drift rule: an off-switch is
+    // the only route back to a pre-flip carry once a default ships ON) and must differ from the
+    // shipped default — which proves the flag is genuinely applied, not swallowed.
     #[test]
     fn parallel_rows_off_reaches_the_a_arm() {
         let off = PresolveFlags {
@@ -2113,14 +2505,13 @@ mod tests {
         assert_ne!(off, DefaultPresolve::shipped());
     }
 
-    /// **— the aggregator family AMENDS the carry, it does not replace it.**
-    ///
     /// `lp.simplex.presolve.fill_cap` used to route through `with_aggregator_fill`, a preset that predates
     /// `shipped()` and switches `parallel_rows` / `dup_cols` / `multi_substitution` OFF. So the
     /// arm meant to loosen one cap silently measured a weaker presolve, and `CMS750_4`'s
     /// post-presolve row count went **up** — 14875 → 16377, exactly HiGHS's parallel-rows-off
     /// figure. A rule that only removes rows cannot raise a row count, and that impossibility is
     /// what caught it; the 7% wall difference alone read as a plausible fill penalty.
+    // **— the aggregator family AMENDS the carry, it does not replace it.**
     #[test]
     fn a_fill_cap_override_keeps_the_rest_of_the_carry() {
         let capped = PresolveFlags {

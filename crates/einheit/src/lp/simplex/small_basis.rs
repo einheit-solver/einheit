@@ -3,17 +3,17 @@
 //!
 //! On a tall model (rows several times columns) the column-form dual simplex pays `O(m)` on every
 //! pivot whatever the factorization holds: the steepest-edge `τ` solve's result is dense and the
-//! `x_B` fold, the weight update and the flip fold walk it. The field's answer on those cells is
-//! a basis the size of the **column** count — SoPlex's row representation, GLOP's dualizer — and
-//! this module is that answer for a dive's children, where the standing's node cells score.
+//! `x_B` fold, the weight update and the flip fold walk it. The standard answer is a basis the size
+//! of the **column** count — a row representation of the simplex, or solving the dual — and this
+//! module is that answer for a dive's children.
 //!
 //! The child is solved on the dual form ([`dual_form`]): one equality row per primal column, a
 //! column `y±_i` per finite row bound (a free `y_i` for an equality), a column `z±_j` per finite
 //! column bound (a free `s_j` for a fixed column). A primal **bound** change is a **cost** change
-//! there (`−l_j` on `z⁺_j`, `u_j` on `z⁻_j`), so the parent's dual-form basis stays primal
-//! feasible and the child is a primal simplex phase 2 from it — the mirror of the shipped child's
-//! dual re-solve, on a basis of `n` rows. Cold solves on the dual form are not this lever: measured
-//! 5–30x the warm child's pivots (the 2026-09-18 tall-cells read).
+//! there (`−l_j` on `z⁺_j`, `u_j` on `z⁻_j`), so the parent's dual-form basis stays primal feasible
+//! and the child is a primal simplex phase 2 from it — the mirror of the shipped child's dual
+//! re-solve, on a basis of `n` rows. Cold solves on the dual form take several times the warm
+//! child's pivots, so they are not this mechanism.
 //!
 //! **The basis map** is complementary slackness, statement to statement, no numbers involved: a
 //! primal column nonbasic at its lower bound is `z⁺_j` basic (at its upper, `z⁻_j`; a fixed
@@ -30,11 +30,27 @@
 //! singular, a dual-form `Infeasible` (primal infeasible *or* unbounded — the dual form cannot
 //! tell), and a map back that does not yield exactly `m` primal basics.
 //!
-//! The child prices from maintained reduced costs (`Options::primal_price_maintained`): the
-//! carry's primal driver recomputes every reduced cost and BTRANs twice per pivot, three passes
-//! the size of the wide dual form, and that was the whole pivot on the tall dives (increment 1 of
-//! the 2026-09-18 small-basis-child experiment: 0.98 ms a pivot on sorrell3's form against the
-//! dual driver's 0.095).
+//! The child prices from maintained reduced costs (`Options::primal_price_maintained`): the default
+//! primal driver recomputes every reduced cost and BTRANs twice per pivot, three passes the size of
+//! the wide dual form, and on a tall model that is most of the pivot.
+// On a tall model (rows several times columns) the column-form dual simplex pays `O(m)` on every
+// pivot whatever the factorization holds: the steepest-edge `τ` solve's result is dense and the
+// `x_B` fold, the weight update and the flip fold walk it. The field's answer on those cells is
+// a basis the size of the **column** count — SoPlex's row representation, GLOP's dualizer — and
+// this module is that answer for a dive's children, where the standing's node cells score.
+// The child is solved on the dual form ([`dual_form`]): one equality row per primal column, a
+// column `y±_i` per finite row bound (a free `y_i` for an equality), a column `z±_j` per finite
+// column bound (a free `s_j` for a fixed column). A primal **bound** change is a **cost** change
+// there (`−l_j` on `z⁺_j`, `u_j` on `z⁻_j`), so the parent's dual-form basis stays primal
+// feasible and the child is a primal simplex phase 2 from it — the mirror of the shipped child's
+// dual re-solve, on a basis of `n` rows. Cold solves on the dual form are not this lever: measured
+// 5–30x the warm child's pivots (the 2026-09-18 tall-cells read).
+//
+// The child prices from maintained reduced costs (`Options::primal_price_maintained`): the
+// carry's primal driver recomputes every reduced cost and BTRANs twice per pivot, three passes
+// the size of the wide dual form, and that was the whole pivot on the tall dives (increment 1 of
+// the 2026-09-18 small-basis-child experiment: 0.98 ms a pivot on sorrell3's form against the
+// dual driver's 0.095).
 
 use super::dualize::{DualCol, DualForm, dual_form};
 use super::*;
@@ -64,9 +80,12 @@ pub(super) struct DualDive {
     /// The `z⁺_j`/`z⁻_j` pairs as the primal driver's pair map (`PrimalSimplex::pair`), handed to
     /// the solver on a fresh seed and carried on the persisted parts after.
     pairs: Vec<u32>,
-    /// The carry's cost-perturbation base, computed from the primal as the carry computes it
-    /// (`PERTURB_SCALE · base_cost`, the cost damped and capped by the boxed share; the
-    /// multiplier applied at the child); the dual-form child perturbs its right-hand sides by it.
+    /// The default cost-perturbation base, computed from the primal as the default computes it
+    /// (`PERTURB_SCALE · base_cost`, the cost damped and capped by the boxed share; the multiplier
+    /// applied at the child); the dual-form child perturbs its right-hand sides by it.
+    // The carry's cost-perturbation base, computed from the primal as the carry computes it
+    // (`PERTURB_SCALE · base_cost`, the cost damped and capped by the boxed share; the
+    // multiplier applied at the child); the dual-form child perturbs its right-hand sides by it.
     perturb_base: f64,
     /// The dual-form solver's parts left by the previous child, the next child's fast path.
     persist: Option<Persist>,
@@ -743,8 +762,8 @@ mod tests {
         }
     }
 
-    /// The carry is statement to statement: a primal statement mapped onto the dual form and
-    /// back is itself, with exactly `n` dual basics in between.
+    // The carry is statement to statement: a primal statement mapped onto the dual form and
+    // back is itself, with exactly `n` dual basics in between.
     #[test]
     fn the_basis_map_round_trips_the_roots_statement() {
         let lp = branching_lp();

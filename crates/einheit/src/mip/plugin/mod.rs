@@ -118,11 +118,13 @@ impl BranchingRule {
         brancher(&registry, name).map_err(|e| e.to_string())
     }
 
-    /// `most-fractional`: branch on the integer column whose value is furthest from an integer.
-    /// The stateless baseline, and the oracle arm of a lever gate.
+    /// `most-fractional`: branch on the integer column whose value is furthest from an integer. The
+    /// stateless baseline.
     ///
     /// # Panics
     /// Only when einheit's own registry does not hold the rule, a defect of the build.
+    // `most-fractional`: branch on the integer column whose value is furthest from an integer.
+    // The stateless baseline, and the oracle arm of a lever gate.
     #[must_use]
     pub fn most_fractional() -> Self {
         Self::builtin("most-fractional", &[]).expect("einheit's own most-fractional rule resolves")

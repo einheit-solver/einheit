@@ -9,23 +9,20 @@
 //! `col_rows` over-approximation).
 //!
 //! **What Phase 1 changes is the row store, and only that.** The active submatrix moves into one
-//! flat CSR arena ([`FlatRows`]) that the elimination rewrites in place, so the pointer-chase and the
-//! per-step allocation churn are gone and the column probe — still O(rowlen) — scans contiguous
-//! memory instead of a heap box. The column side is untouched: `col_rows` stays a `Vec<Vec<usize>>`.
-//! Flattening it to a true column-major CSC view, the one that would let the pivot column be read
-//! directly instead of probed, is the byte-identical follow-up, and it is also the data-structure
-//! prerequisite for the Phase-2 nucleus/Bump kernel (the ~m^0.9 scaling). Phase 1 on its own is a
-//! **byte-identical** constant-factor layout change; whether it cashes to wall is the Sprint B/A's
-//! question, not a claim made here.
+//! flat CSR arena ([`FlatRows`]) that the elimination rewrites in place, so the pointer-chase and
+//! the per-step allocation churn are gone and the column probe — still O(rowlen) — scans contiguous
+//! memory instead of a heap box. The column side is untouched: `col_rows` stays a
+//! `Vec<Vec<usize>>`. Flattening it to a true column-major CSC view, the one that would let the
+//! pivot column be read directly instead of probed, is the byte-identical follow-up, and it is also
+//! the data-structure prerequisite for the Phase-2 nucleus/Bump kernel (the ~m^0.9 scaling). Phase
+//! 1 on its own is a **byte-identical** constant-factor layout change.
 //!
 //! **The bar: byte-identical** (order-preserving) output to the shipped kernel, which every
-//! factorization-backend rewrite must clear. The flat kernel reproduces the incumbent's exact
-//! pivot sequence + elimination arithmetic + stored order, so the refactor fingerprint and the
-//! bit-identical-LU differential test hold and the ship-gate scores it as a pure speed lever — no
-//! racing charter, no pivot-order change. It was
-//! gated in **exact** Markowitz mode (`search_limit = None`), which was the shipped search when
-//! this kernel was built; the candidate cap of 8 that ships today is layout-dependent and was out
-//! of that gate's scope.
+//! factorization-backend rewrite must clear. The flat kernel reproduces the exact pivot sequence +
+//! elimination arithmetic + stored order of the Markowitz kernel, so the refactor fingerprint and
+//! the bit-identical-LU differential test hold. It was tested in **exact** Markowitz mode
+//! (`search_limit = None`), which was the shipped search when this kernel was built; the candidate
+//! cap of 8 that ships today is layout-dependent and was outside that test's scope.
 //!
 //! **Not the default, and never was.** Selected at basis construction via `EINHEIT_FACTORIZE`
 //! (`markowitz` / `flat_csc` / `bump`). The shipped backend is `bump`, the peel+bump kernel that
@@ -36,6 +33,24 @@
 //! (ADR 0004 (Hot-path zero-overhead policy)).
 //!
 //! [`FlatRows`]: super::FlatRows
+// **What Phase 1 changes is the row store, and only that.** The active submatrix moves into one
+// flat CSR arena ([`FlatRows`]) that the elimination rewrites in place, so the pointer-chase and the
+// per-step allocation churn are gone and the column probe — still O(rowlen) — scans contiguous
+// memory instead of a heap box. The column side is untouched: `col_rows` stays a `Vec<Vec<usize>>`.
+// Flattening it to a true column-major CSC view, the one that would let the pivot column be read
+// directly instead of probed, is the byte-identical follow-up, and it is also the data-structure
+// prerequisite for the Phase-2 nucleus/Bump kernel (the ~m^0.9 scaling). Phase 1 on its own is a
+// **byte-identical** constant-factor layout change; whether it cashes to wall is the Sprint B/A's
+// question, not a claim made here.
+//
+// **The bar: byte-identical** (order-preserving) output to the shipped kernel, which every
+// factorization-backend rewrite must clear. The flat kernel reproduces the incumbent's exact
+// pivot sequence + elimination arithmetic + stored order, so the refactor fingerprint and the
+// bit-identical-LU differential test hold and the ship-gate scores it as a pure speed lever — no
+// racing charter, no pivot-order change. It was
+// gated in **exact** Markowitz mode (`search_limit = None`), which was the shipped search when
+// this kernel was built; the candidate cap of 8 that ships today is layout-dependent and was out
+// of that gate's scope.
 
 use super::factorize::{BumpInvert, FactorArrays, InvertKernel, MarkowitzInvert, flat_csc_invert};
 use crate::lp::basis::BasisColumns;
@@ -45,26 +60,35 @@ use std::sync::OnceLock;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum FactorizeBackend {
     /// The Markowitz lineage — bucketed exact Markowitz on the `Vec<Vec>` active submatrix. The
-    /// pre-carry, kept selectable (the A arm of everything measured under it, and the
-    /// byte-identity reference of the `flat_csc` contract).
+    /// earlier default, kept selectable as the byte-identity reference of the `flat_csc` contract.
+    // The Markowitz lineage — bucketed exact Markowitz on the `Vec<Vec>` active submatrix. The
+    // pre-carry, kept selectable (the A arm of everything measured under it, and the
+    // byte-identity reference of the `flat_csc` contract).
     Markowitz,
     /// The Phase-1 flat-CSC store swap, byte-identical to [`Markowitz`], selectable.
     ///
     /// [`Markowitz`]: FactorizeBackend::Markowitz
     FlatCsc,
-    /// The peel+bump kernel (the same two-phase build shape) — **the shipped default** since ADR 0016 (The default INVERT backend is the peel+bump kernel)
-    /// (ship-gate won: Sprint-ON B/A 0.9076). Same-optimum vs the Markowitz lineage (NOT
-    /// byte-identical: the peel reorders singleton pivots).
+    /// The peel+bump kernel (the same two-phase build shape) — **the shipped default** since
+    /// ADR 0016 (The default INVERT backend is the peel+bump kernel). Same optimum as the Markowitz
+    /// lineage, but not byte-identical: the peel reorders singleton pivots.
+    // The peel+bump kernel (the same two-phase build shape) — **the shipped default** since ADR 0016 (The default INVERT backend is the peel+bump kernel)
+    // (ship-gate won: Sprint-ON B/A 0.9076). Same-optimum vs the Markowitz lineage (NOT
+    // byte-identical: the peel reorders singleton pivots).
     Bump,
 }
 
 impl FactorizeBackend {
-    /// The process-wide backend, read once from `EINHEIT_FACTORIZE` (default [`Bump`] — ADR 0016 (The default INVERT backend is the peel+bump kernel)
-    /// flipped the compiled default after the ship-gate win; `markowitz` selects the previous
-    /// carry lineage). The env override is how a cross-process cert selects each arm and how a
-    /// racing ABBA flips the lever — one binary, cold read at the first basis construction, cached.
+    /// The process-wide backend, read once from `EINHEIT_FACTORIZE` (default [`Bump`] —
+    /// ADR 0016 (The default INVERT backend is the peel+bump kernel); `markowitz` selects the
+    /// earlier kernel). The env override selects a kernel without a rebuild — one binary, cold read
+    /// at the first basis construction, cached.
     ///
     /// [`Bump`]: FactorizeBackend::Bump
+    // The process-wide backend, read once from `EINHEIT_FACTORIZE` (default [`Bump`] — ADR 0016 (The default INVERT backend is the peel+bump kernel)
+    // flipped the compiled default after the ship-gate win; `markowitz` selects the previous
+    // carry lineage). The env override is how a cross-process cert selects each arm and how a
+    // racing ABBA flips the lever — one binary, cold read at the first basis construction, cached.
     pub(super) fn from_env() -> Self {
         static BACKEND: OnceLock<FactorizeBackend> = OnceLock::new();
         *BACKEND.get_or_init(|| match std::env::var("EINHEIT_FACTORIZE") {
@@ -106,11 +130,17 @@ pub(super) fn kernel_by_name(name: &str) -> Option<Box<dyn InvertKernel + Send>>
 /// The flat-CSC INVERT backend (Phase 1).
 ///
 /// A self-contained [`InvertKernel`] backend: `FlatCscInvert::invert` factors the basis on its own
-/// flat CSR arena (`flat_csc_invert`), **byte-identical** to the [`MarkowitzInvert`] carry (the same
-/// pivot sequence, elimination arithmetic, and off-diagonal split) and selected **default-off**
-/// via `EINHEIT_FACTORIZE=flat_csc`. It owns its working store; it writes only the `FactorArrays`
-/// output view. Correctness is proved by bit-identical output to the shipped carry (the `diff_gate`
-/// below + the two-arm refactor-gate).
+/// flat CSR arena (`flat_csc_invert`), **byte-identical** to [`MarkowitzInvert`] (the same pivot
+/// sequence, elimination arithmetic, and off-diagonal split) and selected **default-off** via
+/// `EINHEIT_FACTORIZE=flat_csc`. It owns its working store; it writes only the `FactorArrays`
+/// output view. Correctness is proved by bit-identical output to the Markowitz kernel (the
+/// `diff_gate` below + the two-kernel refactor test).
+// A self-contained [`InvertKernel`] backend: `FlatCscInvert::invert` factors the basis on its own
+// flat CSR arena (`flat_csc_invert`), **byte-identical** to the [`MarkowitzInvert`] carry (the same
+// pivot sequence, elimination arithmetic, and off-diagonal split) and selected **default-off**
+// via `EINHEIT_FACTORIZE=flat_csc`. It owns its working store; it writes only the `FactorArrays`
+// output view. Correctness is proved by bit-identical output to the shipped carry (the `diff_gate`
+// below + the two-arm refactor-gate).
 #[derive(Debug, Default)]
 pub(super) struct FlatCscInvert {
     _private: (),
@@ -286,11 +316,16 @@ mod diff_gate {
         offdiag_nnz: usize,
     }
 
-    /// Run **both** kernels on `basis` in exact Markowitz mode (`search_limit = None`, the shipped
-    /// carry) and assert every factor-array output is bit-identical. `search_limit = None` is
-    /// deliberate: byte-identity is layout-independent only in exact mode (the cap-8 pick depends on
-    /// bucket order, — out of scope). Returns a [`Verdict`] so the caller can prove the corpus is
+    /// Run **both** kernels on `basis` in exact Markowitz mode (`search_limit = None`) and assert
+    /// every factor-array output is bit-identical. `search_limit = None` is deliberate:
+    /// byte-identity is layout-independent only in exact mode (the cap-8 pick depends on bucket
+    /// order — out of scope). Returns a [`Verdict`] so the caller can prove the corpus is
     /// non-vacuous (exercises both singular and nonsingular paths, with real fill).
+    // Run **both** kernels on `basis` in exact Markowitz mode (`search_limit = None`, the shipped
+    // carry) and assert every factor-array output is bit-identical. `search_limit = None` is
+    // deliberate: byte-identity is layout-independent only in exact mode (the cap-8 pick depends on
+    // bucket order, — out of scope). Returns a [`Verdict`] so the caller can prove the corpus is
+    // non-vacuous (exercises both singular and nonsingular paths, with real fill).
     #[track_caller]
     fn assert_kernels_agree(basis: &DenseBasis, what: &str) -> Verdict {
         let m = basis.len();

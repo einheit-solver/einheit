@@ -52,13 +52,23 @@ use crate::model::{Lp, Sense};
 const REFACTOR_RESIDUAL_TOL: f64 = 1e-7;
 
 /// How often (in pivots) to measure the FTRAN residual. **Every pivot** — on ill-conditioned bases
-/// (greenbea) the eta chain can drift past tolerance within a handful of pivots, and a stale `col`
-/// then misfires the ratio test into a *wrong* status (false infeasible/unbounded). Correctness is
+/// the eta chain can drift past tolerance within a handful of pivots, and a stale `col` then
+/// misfires the ratio test into a *wrong* status (false infeasible/unbounded). Correctness is
 /// existential, so we check every iteration; the residual is a sparse `B·col` product (cost on the
 /// order of one FTRAN), and skipped entirely while the eta chain is too short to have drifted (see
-/// [`Solver::refactorize_if_drifted`]). Since ADR 0020 (the alpha cross-check is the dual spine's drift signal) the **dual spine defaults away from this
-/// sweep** to the O(1) alpha cross-check ([`Options::drift_check_alpha`], [`NUMERICAL_TROUBLE_TOL`]);
-/// the residual sweep remains the primal loops' guard and the dual's `lp.simplex.solves.drift_check_alpha = false` A-arm.
+/// [`Solver::refactorize_if_drifted`]). Since
+/// ADR 0020 (the alpha cross-check is the dual spine's drift signal) the **dual simplex defaults
+/// away from this sweep** to the O(1) alpha cross-check ([`Options::drift_check_alpha`],
+/// [`NUMERICAL_TROUBLE_TOL`]); the residual sweep remains the primal loops' guard and the dual's
+/// `lp.simplex.solves.drift_check_alpha = false` setting.
+// How often (in pivots) to measure the FTRAN residual. **Every pivot** — on ill-conditioned bases
+// (greenbea) the eta chain can drift past tolerance within a handful of pivots, and a stale `col`
+// then misfires the ratio test into a *wrong* status (false infeasible/unbounded). Correctness is
+// existential, so we check every iteration; the residual is a sparse `B·col` product (cost on the
+// order of one FTRAN), and skipped entirely while the eta chain is too short to have drifted (see
+// [`Solver::refactorize_if_drifted`]). Since ADR 0020 (the alpha cross-check is the dual spine's drift signal) the **dual spine defaults away from this
+// sweep** to the O(1) alpha cross-check ([`Options::drift_check_alpha`], [`NUMERICAL_TROUBLE_TOL`]);
+// the residual sweep remains the primal loops' guard and the dual's `lp.simplex.solves.drift_check_alpha = false` A-arm.
 const RESIDUAL_CHECK_EVERY: u64 = 1;
 
 /// Don't bother measuring the residual until the eta chain is at least this long — a freshly
@@ -123,43 +133,67 @@ const DSE_ACCEPT_RATIO: f64 = 0.25;
 /// it catches the *broad* rot (many rows drifted at once) the lazy per-row write-back cannot, which is
 /// what storms `greenbea`/`25fv47`.
 ///
-/// **9 → 30 (ADR 0029 (relax the DSE divergence trigger 9 → 30)).** The `3² = 9` derivation above matches HiGHS's *Devex* ratio bound squared,
-/// but HiGHS pairs that bound with a schedule that **never recomputes at all** — the trigger there
-/// selects a Devex fallback, not an `m`-BTRAN sweep. Ours fires
-/// a full recompute, so the same threshold buys a far more expensive reaction, and 9 turned out to
-/// be twitchy: on `degen3` it drove **43 re-chooses and 8 recomputes** where 30 needs **10 and 6**.
-/// Ship-gate Sprint **0.9643**, Cruise **0.9716**, same-optimum every cell.
+/// **9 → 30 (ADR 0029 (relax the DSE divergence trigger 9 → 30)).** The `3² = 9` derivation above
+/// matches a Devex ratio bound squared, but there that bound selects a Devex fallback, not an
+/// `m`-BTRAN sweep. Ours fires a full recompute, so the same threshold buys a far more expensive
+/// reaction, and 9 is twitchy: it drives several times more re-chooses and recomputes than 30.
 ///
-/// The value is a measured plateau, not a fitted point. `20` does not win (Cruise 1.0054), `30` and
-/// `45` both do (0.9716 / 0.9679), and at `30` vs `60` degen3's counters are **identical** — a
-/// threshold effect, not a pivot-path roll. `60` is past the plateau: `25fv47` regresses there
-/// (13 → 16 recomputes, 2767 → 2927 iterations), because over-relaxing lets rot accumulate until it
-/// triggers anyway, more expensively. 30 is the conservative end of the flat region.
-/// `lp.simplex.method.dual.pricing.steepest.divergence_max = 9` reaches the pre-flip carry.
+/// The value sits on a measured plateau, not a fitted point: around `30` the counters do not
+/// change, and well above it over-relaxing lets rot accumulate until it triggers anyway, more
+/// expensively. 30 is the conservative end of the flat region.
+/// `lp.simplex.method.dual.pricing.steepest.divergence_max = 9` restores the earlier value.
 ///
-/// **Off since ADR 0083 (the DSE divergence reset is removed: the field's weight schedule), 2026-09-04: the reset never fires.** HiGHS never recomputes its DSE
-/// weights mid-solve — its recurrence is ours byte for byte and its escape from a diverged weight
-/// is a Devex fallback, not a sweep — so the divergence reset was our own rot guard, and on woodw
-/// it was 85% of the solve: 189 all-row recomputes in 1,090 pivots on a 703-row model. With it
-/// gone woodw solves in 0.040 s from 0.291 s at 3% more pivots; pilot87, where its 28 firings were
-/// paying, takes 7% longer (the filed debt). Tempo ABBA 0.9920 against the run's own null
-/// [0.9946, 1.0056], obj_ok 39/39, 37 of 39 cells pivot-identical. The per-CHUZR exact write and
-/// the refactorize sweep are the whole schedule. `lp.simplex.method.dual.pricing.steepest.divergence_max = 30` reaches the pre-flip
-/// carry; the constant stays a sweep seam.
+/// **Off since ADR 0083 (the DSE divergence reset is removed: the field's weight schedule): the
+/// reset never fires.** The recurrence is the standard one, and the standard escape from a diverged
+/// weight is a Devex fallback, not a sweep; the divergence reset was our own rot guard, and on some
+/// models it dominated the solve with all-row recomputes. The per-CHUZR exact write and the
+/// refactorize sweep are the whole schedule.
+/// `lp.simplex.method.dual.pricing.steepest.divergence_max = 30` restores the reset; the constant
+/// stays a seam.
+// **9 → 30 (ADR 0029 (relax the DSE divergence trigger 9 → 30)).** The `3² = 9` derivation above matches HiGHS's *Devex* ratio bound squared,
+// but HiGHS pairs that bound with a schedule that **never recomputes at all** — the trigger there
+// selects a Devex fallback, not an `m`-BTRAN sweep. Ours fires
+// a full recompute, so the same threshold buys a far more expensive reaction, and 9 turned out to
+// be twitchy: on `degen3` it drove **43 re-chooses and 8 recomputes** where 30 needs **10 and 6**.
+// Ship-gate Sprint **0.9643**, Cruise **0.9716**, same-optimum every cell.
+//
+// The value is a measured plateau, not a fitted point. `20` does not win (Cruise 1.0054), `30` and
+// `45` both do (0.9716 / 0.9679), and at `30` vs `60` degen3's counters are **identical** — a
+// threshold effect, not a pivot-path roll. `60` is past the plateau: `25fv47` regresses there
+// (13 → 16 recomputes, 2767 → 2927 iterations), because over-relaxing lets rot accumulate until it
+// triggers anyway, more expensively. 30 is the conservative end of the flat region.
+// `lp.simplex.method.dual.pricing.steepest.divergence_max = 9` reaches the pre-flip carry.
+//
+// **Off since ADR 0083 (the DSE divergence reset is removed: the field's weight schedule), 2026-09-04: the reset never fires.** HiGHS never recomputes its DSE
+// weights mid-solve — its recurrence is ours byte for byte and its escape from a diverged weight
+// is a Devex fallback, not a sweep — so the divergence reset was our own rot guard, and on woodw
+// it was 85% of the solve: 189 all-row recomputes in 1,090 pivots on a 703-row model. With it
+// gone woodw solves in 0.040 s from 0.291 s at 3% more pivots; pilot87, where its 28 firings were
+// paying, takes 7% longer (the filed debt). Tempo ABBA 0.9920 against the run's own null
+// [0.9946, 1.0056], obj_ok 39/39, 37 of 39 cells pivot-identical. The per-CHUZR exact write and
+// the refactorize sweep are the whole schedule. `lp.simplex.method.dual.pricing.steepest.divergence_max = 30` reaches the pre-flip
+// carry; the constant stays a sweep seam.
 const DSE_DIVERGENCE_RATIO_MAX: f64 = f64::INFINITY;
 
 /// **sustain — minimum row count to arm the trusted-recurrence schedule.** The burden sustain
-/// removes is the exact recompute's `m` BTRANs per reset, so the prize scales with `m`: below a few
-/// hundred rows the whole carry recompute schedule costs ~nothing (csched007, `m = 347`: 31
-/// recomputes ≈ 10.8k tiny BTRANs) while the risk — path perturbation on a knife-edge degenerate
-/// bound-flip phase 1 (measured: csched007-ON phase-1 2637 → 6685 iters under sustain, the same
-/// lottery every DSE-adjacent lever loses there) — is size-independent. So a small-`m` solve arms
-/// pure risk for no prize; below this bar sustain leaves the solve byte-identical to the carry.
-/// Placed between the largest measured no-prize members (csched007 `m = 347` lottery-loss; neos17
-/// `m = 486` a STABLE +6.3% ABBA regression on a ~3k-BTRAN prize; scfxm2 `m = 542` a wash) and the
-/// smallest measured beneficiary (25fv47 `m = 738`, ABBA 0.823 ON) — margins 58 below / 138 above,
-/// not a knife-edge fit. Static and per-instance provable (the certification's zero-fire guarantee
-/// needs no runtime counterfactual). Re-examine on the longer tiers.
+/// removes is the exact recompute's `m` BTRANs per reset, so the saving scales with `m`: below a
+/// few hundred rows the whole recompute schedule costs almost nothing, while the risk — path
+/// perturbation on a knife-edge degenerate bound-flip phase 1 — is size-independent. So a small-`m`
+/// solve would arm pure risk for no saving; below this bar sustain leaves the solve byte-identical
+/// to the default. Static and per-instance provable (the zero-fire guarantee needs no runtime
+/// counterfactual).
+// **sustain — minimum row count to arm the trusted-recurrence schedule.** The burden sustain
+// removes is the exact recompute's `m` BTRANs per reset, so the prize scales with `m`: below a few
+// hundred rows the whole carry recompute schedule costs ~nothing (csched007, `m = 347`: 31
+// recomputes ≈ 10.8k tiny BTRANs) while the risk — path perturbation on a knife-edge degenerate
+// bound-flip phase 1 (measured: csched007-ON phase-1 2637 → 6685 iters under sustain, the same
+// lottery every DSE-adjacent lever loses there) — is size-independent. So a small-`m` solve arms
+// pure risk for no prize; below this bar sustain leaves the solve byte-identical to the carry.
+// Placed between the largest measured no-prize members (csched007 `m = 347` lottery-loss; neos17
+// `m = 486` a STABLE +6.3% ABBA regression on a ~3k-BTRAN prize; scfxm2 `m = 542` a wash) and the
+// smallest measured beneficiary (25fv47 `m = 738`, ABBA 0.823 ON) — margins 58 below / 138 above,
+// not a knife-edge fit. Static and per-instance provable (the certification's zero-fire guarantee
+// needs no runtime counterfactual). Re-examine on the longer tiers.
 const DSE_SUSTAIN_MIN_ROWS: usize = 600;
 
 /// **DSE weight-rot guard — periodic-reset floor** (a *rare* safety net, **not** the primary cadence).
@@ -180,14 +214,21 @@ const DSE_SUSTAIN_MIN_ROWS: usize = 600;
 /// was the in-code justification for this constant, so an implementer reading only the source would
 /// conclude our schedule matches the field winner's when it is the opposite of it.
 ///
-/// What is true of *our* carry: [`refactorize_basis`](Self::refactorize_basis) recomputes the weights on
-/// every from-scratch rebuild (~every `DEFAULT_ETA_BUDGET` pivots) — but only while `sustain` is
-/// inactive, i.e. below [`DSE_SUSTAIN_MIN_ROWS`]. The periodic floor here is set well **above** that
-/// rebuild cadence, so in a normal sub-`DSE_SUSTAIN_MIN_ROWS` solve the refactorize-tied recompute
-/// resets the clock before this floor is reached, and the floor only fires if the basis runs an
-/// unusually long stretch between refactorizes. Above the sustain bar both are off and the **divergence
-/// trigger is the only reset** — which is what fires the 22 ms recomputes measured at `m = 5998`.
-/// The actual period is `max(this, m / RLV_DIVISOR)`.
+/// What is true by default: [`refactorize_basis`](Self::refactorize_basis) recomputes the weights
+/// on every from-scratch rebuild (~every `DEFAULT_ETA_BUDGET` pivots) — but only while `sustain` is
+/// inactive, i.e. below [`DSE_SUSTAIN_MIN_ROWS`]. The periodic floor here is set well **above**
+/// that rebuild cadence, so in a normal sub-`DSE_SUSTAIN_MIN_ROWS` solve the refactorize-tied
+/// recompute resets the clock before this floor is reached, and the floor only fires if the basis
+/// runs an unusually long stretch between refactorizes. Above the sustain bar both are off and the
+/// **divergence trigger is the only reset**. The actual period is `max(this, m / RLV_DIVISOR)`.
+// What is true of *our* carry: [`refactorize_basis`](Self::refactorize_basis) recomputes the weights on
+// every from-scratch rebuild (~every `DEFAULT_ETA_BUDGET` pivots) — but only while `sustain` is
+// inactive, i.e. below [`DSE_SUSTAIN_MIN_ROWS`]. The periodic floor here is set well **above** that
+// rebuild cadence, so in a normal sub-`DSE_SUSTAIN_MIN_ROWS` solve the refactorize-tied recompute
+// resets the clock before this floor is reached, and the floor only fires if the basis runs an
+// unusually long stretch between refactorizes. Above the sustain bar both are off and the **divergence
+// trigger is the only reset** — which is what fires the 22 ms recomputes measured at `m = 5998`.
+// The actual period is `max(this, m / RLV_DIVISOR)`.
 const DSE_RECOMPUTE_PERIOD_MIN: u64 = 250;
 
 /// **DSE weight-rot guard — relative-period divisor.** The periodic-reset cadence is
@@ -239,18 +280,28 @@ const DSE_MAX_RECHOOSE_PER_M: u32 = 2;
 /// taken at 1e-7. `Solution::xb_lc_drift_max` and `xb_lc_drift_buckets` (feature `stats`) are the
 /// measurement; a conditional cadence is the open follow-up.
 ///
-/// **50 → 10 (ADR 0024 (route node-root LPs by structural shape (raw 2-entry share + max row degree))).** The margin and [`crate::lp::basis::sparse_lu`]'s eta budget were
-/// picked independently, and nobody had measured the *ratio* they form — which is the guard's firing
-/// rate. At 50/200 it fired on **25% of every pivot**, each call an `O(nnz(A))` nonbasic sweep plus a
-/// dense FTRAN, and the 2026-08-02 cost anatomy measured that costing 6–14% of wall on the four
-/// Cruise cells carrying 84% of the excess over HiGHS. At 10 the window still covers the drift-worst
-/// pivots at a fifth of the rate. Ship-gate: Sprint B/A **0.9160**, Cruise **0.9256**, same-optimum
-/// on every cell.
+/// **50 → 10
+/// (ADR 0024 (route node-root LPs by structural shape (raw 2-entry share + max row degree))).** The
+/// margin and [`crate::lp::basis::sparse_lu`]'s eta budget were picked independently, and the
+/// *ratio* they form is the guard's firing rate. At 50/200 it fired on **25% of every pivot**, each
+/// call an `O(nnz(A))` nonbasic sweep plus a dense FTRAN. At 10 the window still covers the
+/// drift-worst pivots at a fifth of the rate.
 ///
-/// The response is flat between 5 and 25 rather than a knife edge (Sprint 0.9246 at 5, per-iteration
-/// 0.945 at 25), and **0 is worse than 10** — the window is not pure overhead, it also saves the
-/// iterations that drift would otherwise cost. `lp.simplex.resync.margin = N` overrides it; `50` reaches the
-/// pre-flip carry.
+/// The response is flat between 5 and 25 rather than a knife edge, and **0 is worse than 10** — the
+/// window is not pure overhead, it also saves the iterations that drift would otherwise cost.
+/// `lp.simplex.resync.margin = N` overrides it; `50` restores the earlier value.
+// **50 → 10 (ADR 0024 (route node-root LPs by structural shape (raw 2-entry share + max row degree))).** The margin and [`crate::lp::basis::sparse_lu`]'s eta budget were
+// picked independently, and nobody had measured the *ratio* they form — which is the guard's firing
+// rate. At 50/200 it fired on **25% of every pivot**, each call an `O(nnz(A))` nonbasic sweep plus a
+// dense FTRAN, and the 2026-08-02 cost anatomy measured that costing 6–14% of wall on the four
+// Cruise cells carrying 84% of the excess over HiGHS. At 10 the window still covers the drift-worst
+// pivots at a fifth of the rate. Ship-gate: Sprint B/A **0.9160**, Cruise **0.9256**, same-optimum
+// on every cell.
+//
+// The response is flat between 5 and 25 rather than a knife edge (Sprint 0.9246 at 5, per-iteration
+// 0.945 at 25), and **0 is worse than 10** — the window is not pure overhead, it also saves the
+// iterations that drift would otherwise cost. `lp.simplex.resync.margin = N` overrides it; `50` reaches the
+// pre-flip carry.
 const XB_RESYNC_MARGIN: usize = 10;
 
 /// **Periodic short-chain `x_B` resync period.** Off the margin window above, the basic values are
@@ -266,26 +317,39 @@ const XB_RESYNC_PERIOD: u64 = 64;
 /// quiet model can back off: at `1024` a model whose drift never wakes the guard settles at
 /// roughly one firing in a thousand.
 ///
-/// The cap is what bounds how stale the *decision* can get, not how stale `x_B` can get — a
-/// skipped firing leaves the refactorize-time recompute at the end of the eta chain untouched, so
-/// a skip's exposure is exactly the exposure of `xb_resync_margin = 0`, which reached the same
-/// optimum on 39 Tempo cells, 150 greenbea configurations and nine ill-conditioned Netlib models
-/// (2026-09-10). The adaptive form is strictly tighter than that arm: it still fires on every
-/// pivot of the window once a measurement says the drift is not quiet.
+/// The cap is what bounds how stale the *decision* can get, not how stale `x_B` can get — a skipped
+/// firing leaves the refactorize-time recompute at the end of the eta chain untouched, so a skip's
+/// exposure is exactly the exposure of `xb_resync_margin = 0`, which reaches the same optimum. The
+/// adaptive form is strictly tighter than that setting: it still fires on every pivot of the window
+/// once a measurement says the drift is not quiet.
 ///
-/// **Fitted on forge, 2026-09-12**, at the band the cadence's wins actually sit in (`climb`) rather
-/// than the default one — a cadence constant's optimum is a function of solve length. The first
-/// grid ran `1 … 1024` and was monotone to its own ceiling, which locates no optimum; extending it
-/// found the turn. Against an in-run identity null of 0.11% (three spellings of the same
-/// configuration), the response is flat over `[1024, 4096]` and worse on both sides — 16384 and
-/// 10^6 by 0.19% and 0.26%, and the previous value `64` by 0.5–0.65%, five times the null.
+/// **Fitted on a synthetic corpus**, at the solve length where the cadence matters, because a
+/// cadence constant's optimum is a function of solve length. The response is flat over `[1024,
+/// 4096]` and worse on both sides.
 ///
 /// `1024` over the equally-good `4096` on two tie-breaks that are arguments rather than
 /// measurements: it sits on the plateau in both sweeps where `4096` has one reading, and a smaller
 /// cap bounds how stale a decision can get — the risk a single-band corpus is least able to see.
-/// Confirmed on the held-out stream at `climb`: **8 of 9 instances** favour it over `64`, aggregate
-/// 0.63%. The `haul` rung does not separate the two (three instances of one family, signs mixed) —
-/// it confirms the cadence itself, at 0.83 against the carry.
+// The cap is what bounds how stale the *decision* can get, not how stale `x_B` can get — a
+// skipped firing leaves the refactorize-time recompute at the end of the eta chain untouched, so
+// a skip's exposure is exactly the exposure of `xb_resync_margin = 0`, which reached the same
+// optimum on 39 Tempo cells, 150 greenbea configurations and nine ill-conditioned Netlib models
+// (2026-09-10). The adaptive form is strictly tighter than that arm: it still fires on every
+// pivot of the window once a measurement says the drift is not quiet.
+//
+// **Fitted on forge, 2026-09-12**, at the band the cadence's wins actually sit in (`climb`) rather
+// than the default one — a cadence constant's optimum is a function of solve length. The first
+// grid ran `1 … 1024` and was monotone to its own ceiling, which locates no optimum; extending it
+// found the turn. Against an in-run identity null of 0.11% (three spellings of the same
+// configuration), the response is flat over `[1024, 4096]` and worse on both sides — 16384 and
+// 10^6 by 0.19% and 0.26%, and the previous value `64` by 0.5–0.65%, five times the null.
+//
+// `1024` over the equally-good `4096` on two tie-breaks that are arguments rather than
+// measurements: it sits on the plateau in both sweeps where `4096` has one reading, and a smaller
+// cap bounds how stale a decision can get — the risk a single-band corpus is least able to see.
+// Confirmed on the held-out stream at `climb`: **8 of 9 instances** favour it over `64`, aggregate
+// 0.63%. The `haul` rung does not separate the two (three instances of one family, signs mixed) —
+// it confirms the cadence itself, at 0.83 against the carry.
 const XB_ADAPTIVE_SKIP_CAP: u32 = 1024;
 
 /// **What counts as a quiet drift**, as a fraction of [`Options::feasibility_tol`]: a firing that
@@ -293,13 +357,17 @@ const XB_ADAPTIVE_SKIP_CAP: u32 = 1024;
 /// the skip run grows. The margin below the tolerance is the whole safety story — the guard decides
 /// on the *last* measurement, so the bar has to leave room for drift to grow between checks.
 ///
-/// Measured 2026-09-10: the models where the guard is expensive replace `1.3e-11` and below
-/// (ken-18, stormg2-125, degen3), and the models where it is not replace `1e-4` and above (25fv47,
-/// greenbea, pilot87). The two populations are separated by seven orders of magnitude, so this bar
-/// is nowhere near either of them and its exact value is not delicate — which is why `1/64` of the
-/// tolerance is a defensible starting point and still a **fitted value owed to the forge**
-/// (ADR 0025 (`forge`: a standalone synthetic-instance library, calibrated against einheit's own wall, that may never be a gate) — values are fitted there, never on a benchmark suite), not to the
-/// six models that motivated it.
+/// The models where the guard is expensive replace `1.3e-11` and below, and the models where it is
+/// not replace `1e-4` and above. The two populations are separated by seven orders of magnitude, so
+/// this bar is nowhere near either of them and its exact value is not delicate — which is why
+/// `1/64` of the tolerance is a defensible starting point, though still a value to be fitted.
+// Measured 2026-09-10: the models where the guard is expensive replace `1.3e-11` and below
+// (ken-18, stormg2-125, degen3), and the models where it is not replace `1e-4` and above (25fv47,
+// greenbea, pilot87). The two populations are separated by seven orders of magnitude, so this bar
+// is nowhere near either of them and its exact value is not delicate — which is why `1/64` of the
+// tolerance is a defensible starting point and still a **fitted value owed to the forge**
+// (ADR 0025 (`forge`: a standalone synthetic-instance library, calibrated against einheit's own wall, that may never be a gate) — values are fitted there, never on a benchmark suite), not to the
+// six models that motivated it.
 const XB_ADAPTIVE_QUIET_FRACTION: f64 = 1.0 / 64.0;
 
 /// **cost-perturbation** constants (HiGHS's cost-perturbation step and its near-optimality gate). The
@@ -354,26 +422,40 @@ const POSITIVE_EDGE_CADENCE: u64 = 100;
 /// `dual_positive_edge: true` alone actually steers (the bit-identical-to-off config is `psi ≥ 1`).
 const POSITIVE_EDGE_DEFAULT_PSI: f64 = 0.5;
 
-/// **bound-flip post-handoff early-abandon floor.** The minimum post-handoff iteration budget
-/// the bound-flip true-bounds `dual_phase2` is given before it abandons to the cost-shifting phase-1
-/// fallback (`dual_phase1_bound_flip` arms `bound_flip_handoff_cap = max(ntot, this)`). Set well above
-/// the entire broad-9's healthy post-handoff convergence envelope (the slowest healthy case is
-/// `80bau3b` at ~6.6k post-handoff iters, measured across the broad-9 roots) with a wide margin, so a
-/// converging bound-flip run is NEVER abandoned on the carry; only the degenerate-grind pathology
-/// (assignment / QAP roots that run far past it) trips it. Larger instances get the proportional
-/// `ntot` term instead. Tuned once against the measured grind / healthy split, not per-run.
+/// **bound-flip post-handoff early-abandon floor.** The minimum post-handoff iteration budget the
+/// bound-flip true-bounds `dual_phase2` is given before it abandons to the cost-shifting phase-1
+/// fallback (`dual_phase1_bound_flip` arms `bound_flip_handoff_cap = max(ntot, this)`). Set well
+/// above the healthy post-handoff convergence envelope with a wide margin, so a converging
+/// bound-flip run is never abandoned; only the degenerate-grind pathology (assignment / QAP roots
+/// that run far past it) trips it. Larger instances get the proportional `ntot` term instead.
+// **bound-flip post-handoff early-abandon floor.** The minimum post-handoff iteration budget
+// the bound-flip true-bounds `dual_phase2` is given before it abandons to the cost-shifting phase-1
+// fallback (`dual_phase1_bound_flip` arms `bound_flip_handoff_cap = max(ntot, this)`). Set well above
+// the entire broad-9's healthy post-handoff convergence envelope (the slowest healthy case is
+// `80bau3b` at ~6.6k post-handoff iters, measured across the broad-9 roots) with a wide margin, so a
+// converging bound-flip run is NEVER abandoned on the carry; only the degenerate-grind pathology
+// (assignment / QAP roots that run far past it) trips it. Larger instances get the proportional
+// `ntot` term instead. Tuned once against the measured grind / healthy split, not per-run.
 const HANDOFF_ABANDON_FLOOR: u64 = 20_000;
 
 /// **ADAPTIVE bound-flip abandon floor** — the tighter small-instance floor used by
-/// [`Phase1Strategy::Adaptive`](options::Phase1Strategy::Adaptive) in place of [`HANDOFF_ABANDON_FLOOR`].
-/// Set just above the broad-9's *measured* healthy post-handoff envelope (the slowest healthy case is
-/// `greenbea` at 3322 post-handoff iters; the only case whose post-handoff count exceeds its own `ntot`
-/// is `25fv47`, 2833 > 2392) — so every `Flats` bound-flip post-handoff loop still converges below the
-/// `max(ntot, this)` window and is **never** abandoned (the fingerprint is identical to the
-/// `Conservative` carry), while the small-`ntot` degenerate roots (`csched007` `ntot` 2109, `qap10`
-/// 5970) hand off to cost-shift far sooner than the carry's 20000. The ~1.5× margin over 3322 guards
-/// the byte-identity against carry drift; the fingerprint gate is the hard backstop. Tuned once
-/// against the measured Flats / degenerate split, not per-run.
+/// [`Phase1Strategy::Adaptive`](options::Phase1Strategy::Adaptive) in place of
+/// [`HANDOFF_ABANDON_FLOOR`]. Set just above the measured healthy post-handoff envelope (about 3.3k
+/// post-handoff iterations), so a healthy bound-flip post-handoff loop still converges below the
+/// `max(ntot, this)` window and is never abandoned (the fingerprint is identical to
+/// `Conservative`), while small-`ntot` degenerate roots hand off to cost-shift far sooner than
+/// under the 20000 floor. The ~1.5× margin guards that byte-identity; the fingerprint test is the
+/// hard backstop.
+// **ADAPTIVE bound-flip abandon floor** — the tighter small-instance floor used by
+// [`Phase1Strategy::Adaptive`](options::Phase1Strategy::Adaptive) in place of [`HANDOFF_ABANDON_FLOOR`].
+// Set just above the broad-9's *measured* healthy post-handoff envelope (the slowest healthy case is
+// `greenbea` at 3322 post-handoff iters; the only case whose post-handoff count exceeds its own `ntot`
+// is `25fv47`, 2833 > 2392) — so every `Flats` bound-flip post-handoff loop still converges below the
+// `max(ntot, this)` window and is **never** abandoned (the fingerprint is identical to the
+// `Conservative` carry), while the small-`ntot` degenerate roots (`csched007` `ntot` 2109, `qap10`
+// 5970) hand off to cost-shift far sooner than the carry's 20000. The ~1.5× margin over 3322 guards
+// the byte-identity against carry drift; the fingerprint gate is the hard backstop. Tuned once
+// against the measured Flats / degenerate split, not per-run.
 const ADAPTIVE_ABANDON_FLOOR: u64 = 5_000;
 
 /// **crash pivot-stability floor.** A structural column is only seated basic in a free row
@@ -396,16 +478,23 @@ const CRASH_PIVOT_TOL: f64 = 1e-7;
 /// 28× crash *loss*, which is why the second clause ([`NODE_SHAPE_MAX_ROW_DEGREE`]) is required.
 const NODE_SHAPE_MIN_2ENTRY_SHARE: f64 = 0.70;
 
-/// **increment-2 node-shape selector — maximum constraint-row degree.** The detector routes to
-/// primal+crash only when **every** constraint row has at most this many structural nonzeros — i.e.
-/// the matrix is uniformly sparse, a genuine network where the spanning-forest crash lands a
-/// near-optimal vertex. The **true max** (not a percentile) is load-bearing: `rmatr100-p10` has
-/// 2-entry share 0.97 and 99th-percentile row degree 3, yet a single degree-100 coupling row makes
-/// its crash a 28× loss — one dense row is enough to break the forest. Every crash winner has
-/// max row degree ≤ 6; the losers and crash-hostile shapes (including the two wedge instances
-/// `seymour`/`uct-subprob`) all exceed it or fail the share clause, so `10` clears the winners with
-/// margin and rejects every validated loser/wedge with **zero false positives** across the node
-/// corpus + the Sprint/Cruise cross-section.
+/// **node-shape selector — maximum constraint-row degree.** The detector routes to primal+crash
+/// only when **every** constraint row has at most this many structural nonzeros — i.e. the matrix
+/// is uniformly sparse, a genuine network where the spanning-forest crash lands a near-optimal
+/// vertex. The **true max** (not a percentile) is what matters: a model with a 0.97 2-entry share
+/// and a 99th-percentile row degree of 3 can still carry one degree-100 coupling row that makes its
+/// crash far slower — one dense row is enough to break the forest. Models where the crash helps
+/// have max row degree ≤ 6, so `10` admits them with margin.
+// **increment-2 node-shape selector — maximum constraint-row degree.** The detector routes to
+// primal+crash only when **every** constraint row has at most this many structural nonzeros — i.e.
+// the matrix is uniformly sparse, a genuine network where the spanning-forest crash lands a
+// near-optimal vertex. The **true max** (not a percentile) is load-bearing: `rmatr100-p10` has
+// 2-entry share 0.97 and 99th-percentile row degree 3, yet a single degree-100 coupling row makes
+// its crash a 28× loss — one dense row is enough to break the forest. Every crash winner has
+// max row degree ≤ 6; the losers and crash-hostile shapes (including the two wedge instances
+// `seymour`/`uct-subprob`) all exceed it or fail the share clause, so `10` clears the winners with
+// margin and rejects every validated loser/wedge with **zero false positives** across the node
+// corpus + the Sprint/Cruise cross-section.
 const NODE_SHAPE_MAX_ROW_DEGREE: u32 = 10;
 
 /// Solve configuration: the pluggable-strategy selectors and the [`Options`] tunables struct.
@@ -519,14 +608,24 @@ pub use callbacks::{Callbacks, Control, Controller, Observer, SearchEvent, Solve
 ///
 /// Runs the built-in simplex with the components the run-time selectors on `opts` name: the dual
 /// pricer (`edge_weight`), the dual ratio test (`dual.ratio.*`) and dual phase 1 (`dual_phase1`)
-/// are resolved once, before the first pivot, and under `Options::default()` they are the carry's
-/// own ([`carry_composition`] names them). [`Solution::composition`] reports what ran.
+/// are resolved once, before the first pivot, and under `Options::default()` they are the defaults
+/// ([`carry_composition`] names them). [`Solution::composition`] reports what ran.
 ///
-/// Honours [`Options::presolve`] and [`Options::scale`]: when set (the carry default) the presolved
-/// model is scaled through [`solve_scaled`] with the residual-gated [`GeometricMean`] before the
-/// inner solve — the same composition the CLI runs, so the library `solve` *is* the shipped carry.
-/// The scaler declines (identity, no clone, byte-identical path) wherever scaling would not deliver
-/// a well-conditioned matrix; when it fires, [`Solution::scaling_applied`] says so.
+/// Honours [`Options::presolve`] and [`Options::scale`]: when set (the default) the presolved model
+/// is scaled through [`solve_scaled`] with the residual-gated [`GeometricMean`] before the inner
+/// solve — the same composition the CLI runs, so the library `solve` is the shipped default. The
+/// scaler declines (identity, no clone, byte-identical path) wherever scaling would not deliver a
+/// well-conditioned matrix; when it fires, [`Solution::scaling_applied`] says so.
+// Runs the built-in simplex with the components the run-time selectors on `opts` name: the dual
+// pricer (`edge_weight`), the dual ratio test (`dual.ratio.*`) and dual phase 1 (`dual_phase1`)
+// are resolved once, before the first pivot, and under `Options::default()` they are the carry's
+// own ([`carry_composition`] names them). [`Solution::composition`] reports what ran.
+//
+// Honours [`Options::presolve`] and [`Options::scale`]: when set (the carry default) the presolved
+// model is scaled through [`solve_scaled`] with the residual-gated [`GeometricMean`] before the
+// inner solve — the same composition the CLI runs, so the library `solve` *is* the shipped carry.
+// The scaler declines (identity, no clone, byte-identical path) wherever scaling would not deliver
+// a well-conditioned matrix; when it fires, [`Solution::scaling_applied`] says so.
 #[must_use]
 pub fn solve(lp: &Lp, opts: &Options) -> Solution {
     solve_pipeline(lp, opts, |model, use_opts| {
@@ -607,21 +706,32 @@ pub(crate) fn solve_pipeline(
     sol
 }
 
-/// **increment-2 node-shape detector.** Classify `lp` as **network-like** (route to the primal +
-/// start-construction crash) or not (route to the dual carry) from a cheap structural scan — the
-/// static shape selector of the node-shape method race.
-/// One O(nnz) pass over the CSC matrix: the **2-entry-column share** (network-edge fraction) and the
-/// **max constraint-row degree**. Network-like ⟺ share ≥ `NODE_SHAPE_MIN_2ENTRY_SHARE` (0.70) **and**
-/// every row degree ≤ `NODE_SHAPE_MAX_ROW_DEGREE` (10).
+/// **node-shape detector.** Classify `lp` as **network-like** (route to the primal +
+/// start-construction crash) or not (route to the default dual) from a cheap structural scan. One
+/// O(nnz) pass over the CSC matrix: the **2-entry-column share** (network-edge fraction) and the
+/// **max constraint-row degree**. Network-like ⟺ share ≥ `NODE_SHAPE_MIN_2ENTRY_SHARE` (0.70)
+/// **and** every row degree ≤ `NODE_SHAPE_MAX_ROW_DEGREE` (10).
 ///
-/// Both clauses are load-bearing (the predictor validation): high 2-entry share is the
-/// network-edge signal (necessary — a spanning-forest crash needs forest-edge columns), but it is **not
-/// sufficient** — a random matrix (`rmatr100-p10`, share 0.97) is network-like by share alone yet a 28×
-/// crash *loss*, distinguished only by its one dense coupling row (max degree 100 vs every winner ≤ 6).
-/// Validated to route the network-like node roots to the crash and **everything else** — the
-/// Sprint/Cruise cross-section, the non-network node LPs, the crash-hostile shapes (including the wedge
-/// instances) — to the carry, with zero false positives. Returns [`NodeShapeRoute::Carry`] or
-/// [`NodeShapeRoute::Crash`] (never `Off`); a caller stamps `Off` when the selector is disarmed.
+/// Both clauses are needed: high 2-entry share is the network-edge signal (necessary — a
+/// spanning-forest crash needs forest-edge columns), but it is **not sufficient** — a random matrix
+/// can be network-like by share alone yet a large crash *loss*, distinguished only by one dense
+/// coupling row. Network-like node roots route to the crash and **everything else** to the default
+/// dual. Returns [`NodeShapeRoute::Carry`] or [`NodeShapeRoute::Crash`] (never `Off`); a caller
+/// stamps `Off` when the selector is disarmed.
+// **increment-2 node-shape detector.** Classify `lp` as **network-like** (route to the primal +
+// start-construction crash) or not (route to the dual carry) from a cheap structural scan — the
+// static shape selector of the node-shape method race.
+// One O(nnz) pass over the CSC matrix: the **2-entry-column share** (network-edge fraction) and the
+// **max constraint-row degree**. Network-like ⟺ share ≥ `NODE_SHAPE_MIN_2ENTRY_SHARE` (0.70) **and**
+// every row degree ≤ `NODE_SHAPE_MAX_ROW_DEGREE` (10).
+// Both clauses are load-bearing (the predictor validation): high 2-entry share is the
+// network-edge signal (necessary — a spanning-forest crash needs forest-edge columns), but it is **not
+// sufficient** — a random matrix (`rmatr100-p10`, share 0.97) is network-like by share alone yet a 28×
+// crash *loss*, distinguished only by its one dense coupling row (max degree 100 vs every winner ≤ 6).
+// Validated to route the network-like node roots to the crash and **everything else** — the
+// Sprint/Cruise cross-section, the non-network node LPs, the crash-hostile shapes (including the wedge
+// instances) — to the carry, with zero false positives. Returns [`NodeShapeRoute::Carry`] or
+// [`NodeShapeRoute::Crash`] (never `Off`); a caller stamps `Off` when the selector is disarmed.
 #[must_use]
 pub fn node_shape_route(lp: &Lp) -> NodeShapeRoute {
     let (share, max_deg) = node_shape_metrics(lp);
@@ -717,20 +827,33 @@ fn presolve_then<F: Fn(&Lp) -> Solution>(
     }
 }
 
-/// The composition the **shipped carry** names: the seven per-pivot components `Options::default()`
-/// is meant to run, written down here rather than resolved from the defaults. Compare it against
-/// [`Solution::composition`], which the solve fills in from the components that actually ran.
+/// The composition the **shipped default** names: the seven per-pivot components
+/// `Options::default()` is meant to run, written down here rather than resolved from the defaults.
+/// Compare it against [`Solution::composition`], which the solve fills in from the components that
+/// actually ran.
 ///
-/// This is the second half of the carry guardrail, and the two halves catch different mistakes:
-/// the `carry_identity_is_pinned` golden pins the default [`Options`] **values** (a moved
-/// tolerance, a flipped bool), while this pins the default **component identity** (a pricer, ratio
-/// test, or phase-1 rule quietly swapped). Either can move without the other noticing — the
-/// `EdgeWeightMode` selector and the component it resolves to are different things — so both are
-/// pinned.
+/// This is the second half of the default-configuration guardrail, and the two halves catch
+/// different mistakes: the `carry_identity_is_pinned` golden pins the default [`Options`]
+/// **values** (a moved tolerance, a flipped bool), while this pins the default **component
+/// identity** (a pricer, ratio test, or phase-1 rule quietly swapped). Either can move without the
+/// other noticing — the `EdgeWeightMode` selector and the component it resolves to are different
+/// things — so both are pinned.
 ///
-/// Changing the carry is of course allowed; it just cannot happen *silently*. A deliberate promotion
-/// updates this name in the same PR as the default it promotes, exactly as a lever promotion
-/// re-captures the fingerprint.
+/// Changing the default is allowed; it just cannot happen *silently*. A change that moves the
+/// default updates this name in the same PR.
+// The composition the **shipped carry** names: the seven per-pivot components `Options::default()`
+// is meant to run, written down here rather than resolved from the defaults. Compare it against
+// [`Solution::composition`], which the solve fills in from the components that actually ran.
+// This is the second half of the carry guardrail, and the two halves catch different mistakes:
+// the `carry_identity_is_pinned` golden pins the default [`Options`] **values** (a moved
+// tolerance, a flipped bool), while this pins the default **component identity** (a pricer, ratio
+// test, or phase-1 rule quietly swapped). Either can move without the other noticing — the
+// `EdgeWeightMode` selector and the component it resolves to are different things — so both are
+// pinned.
+//
+// Changing the carry is of course allowed; it just cannot happen *silently*. A deliberate promotion
+// updates this name in the same PR as the default it promotes, exactly as a lever promotion
+// re-captures the fingerprint.
 #[must_use]
 pub fn carry_composition() -> &'static str {
     static CARRY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -837,8 +960,11 @@ fn construct_and_run<'a>(
 }
 
 /// What the instance-adaptive routing decided for one solve: the amended `Options` copy (only when
-/// a unit that decides an `Options` member fired — the carry path never clones) and the per-unit
+/// a unit that decides an `Options` member fired — the default path never clones) and the per-unit
 /// routes to stamp on the [`Solution`].
+// What the instance-adaptive routing decided for one solve: the amended `Options` copy (only when
+// a unit that decides an `Options` member fired — the carry path never clones) and the per-unit
+// routes to stamp on the [`Solution`].
 struct InstanceRouting {
     opts: Option<Options>,
     dse_batch: Option<bool>,
@@ -863,11 +989,17 @@ impl InstanceRouting {
 /// Features are the solve-time model dimensions — the model this entry was handed, the same model
 /// whose basis the routed kernel factors. The resolver decides whether each route is armed at all
 /// (a pin on the routed knob > the unit's own flag > the compiled default); with nothing armed this
-/// costs a handful of bool tests and the carry is byte-identical. The warm-start `reoptimize` path
-/// does NOT route (the MILP tiny-reopt question is measured separately).
+/// costs a handful of bool tests and the default path is byte-identical. The warm-start
+/// `reoptimize` path does NOT route.
 ///
 /// Every armed unit reads the same solve-time dimensions, so the `O(nnz + n log n)` derivation
 /// happens once; with no unit armed it does not happen at all.
+// The instance-adaptive routing every composition funnels through, decided BEFORE the solve.
+// Features are the solve-time model dimensions — the model this entry was handed, the same model
+// whose basis the routed kernel factors. The resolver decides whether each route is armed at all
+// (a pin on the routed knob > the unit's own flag > the compiled default); with nothing armed this
+// costs a handful of bool tests and the carry is byte-identical. The warm-start `reoptimize` path
+// does NOT route (the MILP tiny-reopt question is measured separately).
 fn route_instance(lp: &Lp, opts: &Options, basis: &dyn Basis) -> InstanceRouting {
     let compound_armed = opts.adaptive_compound_enabled();
     let dims = (opts.adaptive_dse_batch_enabled()
@@ -1307,21 +1439,32 @@ enum VarStatus {
 /// — both orders of magnitude beyond any LP we load (`u32` indices elsewhere).
 const RANK_BITS: u32 = 24;
 
-/// ρ-density switch for the projection: take the scatter path only while `|supp ρ| · DENSITY_DEN
-/// ≤ m`, else the dense column sweep. Both paths are bit-identical (see [`RowView`]), so this is
+/// ρ-density switch for the projection: take the scatter path only while `|supp ρ| · DENSITY_DEN ≤
+/// m`, else the dense column sweep. Both paths are bit-identical (see [`RowView`]), so this is
 /// **pure perf tuning**, not a numerics dial: the scatter does `O(T)` work plus an `O(T log T)`
-/// sort (`T` = touched entries), which loses to the branch-predictable dense sweep once ρ's
-/// support stops being sparse — e.g. `25fv47`, whose ρ comes back dense, stays on the sweep.
-/// `8` (≤ 12.5% support) measured well on the hard tier; revisit with data, not vibes.
+/// sort (`T` = touched entries), which loses to the branch-predictable dense sweep once ρ's support
+/// stops being sparse. `8` (≤ 12.5% support) measured well; revisit with data.
+// ρ-density switch for the projection: take the scatter path only while `|supp ρ| · DENSITY_DEN
+// ≤ m`, else the dense column sweep. Both paths are bit-identical (see [`RowView`]), so this is
+// **pure perf tuning**, not a numerics dial: the scatter does `O(T)` work plus an `O(T log T)`
+// sort (`T` = touched entries), which loses to the branch-predictable dense sweep once ρ's
+// support stops being sparse — e.g. `25fv47`, whose ρ comes back dense, stays on the sweep.
+// `8` (≤ 12.5% support) measured well on the hard tier; revisit with data, not vibes.
 const DENSITY_DEN: usize = 8;
 
-/// ρ-density switch for the **accumulate** PRICE arm (`Options::price_accumulate`): row-wise while
-/// `|supp ρ| / m ≤ PRICE_COL_DENSITY_NUM / PRICE_COL_DENSITY_DEN` (= 0.75, HiGHS's
-/// `density_for_column_price_switch`, its PRICE technique choice), the column sweep above it.
-/// Row-wise visits `≈ density(ρ) · nnz(A)` entries against the sweep's `nnz(A)`, so with a
+/// ρ-density switch for the **accumulate** PRICE path (`Options::price_accumulate`): row-wise while
+/// `|supp ρ| / m ≤ PRICE_COL_DENSITY_NUM / PRICE_COL_DENSITY_DEN` (= 0.75), the column sweep above
+/// it. Row-wise visits `≈ density(ρ) · nnz(A)` entries against the sweep's `nnz(A)`, so with a
 /// per-product cost near the sweep's per-visit cost the crossover sits high — unlike the
-/// rank-ordered scatter's `DENSITY_DEN`. **Provisional**: HiGHS's constant, adopted as the starting
-/// point (their arm and ours differ in the touched-list emission); a fit is a forge step.
+/// rank-ordered scatter's `DENSITY_DEN`. **Provisional**: a published constant, adopted as the
+/// starting point and not yet fitted.
+// ρ-density switch for the **accumulate** PRICE arm (`Options::price_accumulate`): row-wise while
+// `|supp ρ| / m ≤ PRICE_COL_DENSITY_NUM / PRICE_COL_DENSITY_DEN` (= 0.75, HiGHS's
+// `density_for_column_price_switch`, its PRICE technique choice), the column sweep above it.
+// Row-wise visits `≈ density(ρ) · nnz(A)` entries against the sweep's `nnz(A)`, so with a
+// per-product cost near the sweep's per-visit cost the crossover sits high — unlike the
+// rank-ordered scatter's `DENSITY_DEN`. **Provisional**: HiGHS's constant, adopted as the starting
+// point (their arm and ours differ in the touched-list emission); a fit is a forge step.
 const PRICE_COL_DENSITY_NUM: usize = 3;
 const PRICE_COL_DENSITY_DEN: usize = 4;
 
@@ -2410,12 +2553,19 @@ impl<'a> Solver<'a> {
     }
 
     /// True when the solve has exhausted a resource cap: the [`Options::max_iters`] iteration cap
-    /// or the [`Options::time_limit`] wall-clock deadline, or the internal bound-flip
-    /// post-handoff budget ([`bound_flip_handoff_cap`](DualSimplex::bound_flip_handoff_cap)) when armed.
-    /// All exit with [`Status::IterationLimit`] — "cap hit, no answer", never a false status. The
-    /// clock is read only when a deadline is armed (`None` short-circuits), and only once per simplex
-    /// iteration (the loop tops), so the unlimited path pays one branch. The internal budget is `None`
-    /// on every non-fallback path (the entire broad-9), so it costs one extra branch there.
+    /// or the [`Options::time_limit`] wall-clock deadline, or the internal bound-flip post-handoff
+    /// budget ([`bound_flip_handoff_cap`](DualSimplex::bound_flip_handoff_cap)) when armed. All
+    /// exit with [`Status::IterationLimit`] — "cap hit, no answer", never a false status. The clock
+    /// is read only when a deadline is armed (`None` short-circuits), and only once per simplex
+    /// iteration (the loop tops), so the unlimited path pays one branch. The internal budget is
+    /// `None` on every non-fallback path, so it costs one extra branch there.
+    // True when the solve has exhausted a resource cap: the [`Options::max_iters`] iteration cap
+    // or the [`Options::time_limit`] wall-clock deadline, or the internal bound-flip
+    // post-handoff budget ([`bound_flip_handoff_cap`](DualSimplex::bound_flip_handoff_cap)) when armed.
+    // All exit with [`Status::IterationLimit`] — "cap hit, no answer", never a false status. The
+    // clock is read only when a deadline is armed (`None` short-circuits), and only once per simplex
+    // iteration (the loop tops), so the unlimited path pays one branch. The internal budget is `None`
+    // on every non-fallback path (the entire broad-9), so it costs one extra branch there.
     fn hit_resource_limit(&self) -> bool {
         self.core.iters >= self.core.opts.max_iters
             || (self.core.work_cap != u64::MAX && self.core.work_done() >= self.core.work_cap)
@@ -2457,22 +2607,38 @@ impl<'a> Solver<'a> {
 ///
 /// A **wrong-signed** `d̄_j` beyond the dual-feasibility tolerance is a dual infeasibility: it has
 /// *already* crossed zero, so its breakpoint is **0** — it blocks the step at once and is the first
-/// candidate to enter, which is what repairs it (the same admission test HiGHS runs: `relax = dual·move + Td`,
-/// negative ⇒ the candidate's breakpoint is `≤ 0` ⇒ the first group). The carry reflected it with `|d̄_j / s·α_pj|`
-/// instead, reading a dual-infeasible candidate as a feasible one the same distance on the
-/// *other* side: the step could pass it, and each pass **doubled** its infeasibility
-/// (`−ε → −ε − θ|α| ≥ −2ε`). On dano3mip's presolved shape that amplified 1e-7 seeds to `0.17`
-/// across thousands of columns within a few hundred pivots, the "dual" loop walked a
-/// dual-infeasible basis with no monotone objective, and the 13× blowup of followed.
+/// candidate to enter, which is what repairs it (`relax = dual·move + Td`, negative ⇒ the
+/// candidate's breakpoint is `≤ 0` ⇒ the first group). Reflecting it with `|d̄_j / s·α_pj|` instead
+/// would read a dual-infeasible candidate as a feasible one the same distance on the *other* side:
+/// the step could pass it, and each pass **doubles** its infeasibility (`−ε → −ε − θ|α| ≥ −2ε`),
+/// which can spread tiny seeds across thousands of columns within a few hundred pivots and leave
+/// the dual loop walking a dual-infeasible basis.
 ///
-/// A wrong sign **inside** the tolerance is not an infeasibility (HiGHS prices it at the relaxed
-/// `(dual·move + Td)/α > 0`, never forcing it first) and keeps the carry's reflected `|d̄_j|/|s·α|`
-/// — a small positive breakpoint. Forcing those too was measured a pure cost: traininstance6
-/// 182 → 519 pivots, 25fv47 2833 → 3077, fastxgemm 1450 → 1533, every step then a zero-step entry
-/// of a tolerance-level overshoot the BFRT band had just made. The doubling an inside-tolerance
-/// reflection can still do is capped: four passes and it is past `tol`, forced, entered, gone.
-/// A free nonbasic (`Zero`, eligible in both directions) keeps `|d̄_j|`: its sign condition is
-/// `d̄_j = 0`, which either direction can hit.
+/// A wrong sign **inside** the tolerance is not an infeasibility (priced at the relaxed
+/// `(dual·move + Td)/α > 0`, never forced first) and keeps the reflected `|d̄_j|/|s·α|` — a small positive
+/// breakpoint. Forcing those too costs pivots: every step then becomes a zero-step entry of a
+/// tolerance-level overshoot the BFRT band had just made. The doubling an inside-tolerance
+/// reflection can still do is capped: four passes and it is past `tol`, forced, entered, gone. A
+/// free nonbasic (`Zero`, eligible in both directions) keeps `|d̄_j|`: its sign condition is `d̄_j
+/// = 0`, which either direction can hit.
+// A **wrong-signed** `d̄_j` beyond the dual-feasibility tolerance is a dual infeasibility: it has
+// *already* crossed zero, so its breakpoint is **0** — it blocks the step at once and is the first
+// candidate to enter, which is what repairs it (the same admission test HiGHS runs: `relax = dual·move + Td`,
+// negative ⇒ the candidate's breakpoint is `≤ 0` ⇒ the first group). The carry reflected it with `|d̄_j / s·α_pj|`
+// instead, reading a dual-infeasible candidate as a feasible one the same distance on the
+// *other* side: the step could pass it, and each pass **doubled** its infeasibility
+// (`−ε → −ε − θ|α| ≥ −2ε`). On dano3mip's presolved shape that amplified 1e-7 seeds to `0.17`
+// across thousands of columns within a few hundred pivots, the "dual" loop walked a
+// dual-infeasible basis with no monotone objective, and the 13× blowup of followed.
+//
+// A wrong sign **inside** the tolerance is not an infeasibility (HiGHS prices it at the relaxed
+// `(dual·move + Td)/α > 0`, never forcing it first) and keeps the carry's reflected `|d̄_j|/|s·α|`
+// — a small positive breakpoint. Forcing those too was measured a pure cost: traininstance6
+// 182 → 519 pivots, 25fv47 2833 → 3077, fastxgemm 1450 → 1533, every step then a zero-step entry
+// of a tolerance-level overshoot the BFRT band had just made. The doubling an inside-tolerance
+// reflection can still do is capped: four passes and it is past `tol`, forced, entered, gone.
+// A free nonbasic (`Zero`, eligible in both directions) keeps `|d̄_j|`: its sign condition is
+// `d̄_j = 0`, which either direction can hit.
 #[inline(always)]
 fn dual_breakpoint_ratio(at: NonbasicAt, dj: f64, sa: f64, tol: f64) -> f64 {
     let dist = dual_sign_distance(at, dj);
@@ -2494,9 +2660,12 @@ fn dual_sign_distance(at: NonbasicAt, dj: f64) -> f64 {
     }
 }
 
-/// The crossing allowance a candidate carries into the tie windows: a full tolerance under the
-/// carry, and under the cap what remains of it after the distance it has already crossed
-/// (never below zero — a candidate past the tolerance is forced first anyway).
+/// The crossing allowance a candidate carries into the tie windows: a full tolerance by default,
+/// and under the cap what remains of it after the distance it has already crossed (never below zero
+/// — a candidate past the tolerance is forced first anyway).
+// The crossing allowance a candidate carries into the tie windows: a full tolerance under the
+// carry, and under the cap what remains of it after the distance it has already crossed
+// (never below zero — a candidate past the tolerance is forced first anyway).
 #[inline(always)]
 fn dual_crossing_margin(dist: f64, feas: f64, cap: bool, clamps: &mut u64) -> f64 {
     if cap && dist < 0.0 {
@@ -2508,17 +2677,28 @@ fn dual_crossing_margin(dist: f64, feas: f64, cap: bool, clamps: &mut u64) -> f6
 }
 
 /// The dual ratio test's **tie windows** around an incumbent `(best_ratio, best_pivot)` for a
-/// candidate with pivot magnitude `pivot`: `below` is how far under the incumbent's ratio
-/// the candidate may sit and still count as tied (the incumbent enters, the candidate is passed
-/// and overshoots by `pivot·(best_ratio − ratio)`); `above` how far over (the candidate enters,
-/// the incumbent is passed and overshoots by `best_pivot·(ratio − best_ratio)`). The carry's band
-/// was the relative `feas·(1 + best_ratio)` on the ratio axis on both sides, which on the
-/// reduced-cost axis is `feas·(1 + ratio)·|α|` — past the dual tolerance by orders of magnitude
-/// whenever the ratio or the pivot is large, so the test itself *manufactured* dual
-/// infeasibilities the repairs then had to flip or force out (traininstance2's node: 1484
-/// recompute flips and 924 zero-step entries in 2294 pivots). Each window is now capped at
-/// `feas / <pivot of the one that would overshoot>`, so the passed candidate crosses its sign by
-/// at most `feas` (the same `Td`-bounded tie-group idea from HiGHS's own long-step ratio test, in our tie form).
+/// candidate with pivot magnitude `pivot`: `below` is how far under the incumbent's ratio the
+/// candidate may sit and still count as tied (the incumbent enters, the candidate is passed and
+/// overshoots by `pivot·(best_ratio − ratio)`); `above` how far over (the candidate enters, the
+/// incumbent is passed and overshoots by `best_pivot·(ratio − best_ratio)`). A relative `feas·(1 +
+/// best_ratio)` band on the ratio axis on both sides is, on the reduced-cost axis, `feas·(1 +
+/// ratio)·|α|` — past the dual tolerance by orders of magnitude whenever the ratio or the pivot is
+/// large, so the test itself would *manufacture* dual infeasibilities the repairs then had to flip
+/// or force out. Each window is therefore capped at `feas / <pivot of the one that would
+/// overshoot>`, so the passed candidate crosses its sign by at most `feas` (a `Td`-bounded tie
+/// group, in our tie form).
+// The dual ratio test's **tie windows** around an incumbent `(best_ratio, best_pivot)` for a
+// candidate with pivot magnitude `pivot`: `below` is how far under the incumbent's ratio
+// the candidate may sit and still count as tied (the incumbent enters, the candidate is passed
+// and overshoots by `pivot·(best_ratio − ratio)`); `above` how far over (the candidate enters,
+// the incumbent is passed and overshoots by `best_pivot·(ratio − best_ratio)`). The carry's band
+// was the relative `feas·(1 + best_ratio)` on the ratio axis on both sides, which on the
+// reduced-cost axis is `feas·(1 + ratio)·|α|` — past the dual tolerance by orders of magnitude
+// whenever the ratio or the pivot is large, so the test itself *manufactured* dual
+// infeasibilities the repairs then had to flip or force out (traininstance2's node: 1484
+// recompute flips and 924 zero-step entries in 2294 pivots). Each window is now capped at
+// `feas / <pivot of the one that would overshoot>`, so the passed candidate crosses its sign by
+// at most `feas` (the same `Td`-bounded tie-group idea from HiGHS's own long-step ratio test, in our tie form).
 #[inline(always)]
 fn dual_tie_windows(
     best_ratio: f64,
@@ -2532,11 +2712,15 @@ fn dual_tie_windows(
     (band.min(margin / pivot), band.min(best_margin / best_pivot))
 }
 
-/// One dual-ratio-test candidate evaluation — shared verbatim by the dense sweep and the
-/// support walk in [`Solver::dual_ratio_test`], so the two paths cannot drift apart. A free
-/// function (not a closure) and `#[inline(always)]`: the dense sweep runs it `ntot` times per
-/// pivot, and a non-inlined call there measurably taxed the dense-ρ instances (degen3/25fv47
-/// ABBA cluster, ~+2%) for zero benefit.
+/// One dual-ratio-test candidate evaluation — shared verbatim by the dense sweep and the support
+/// walk in [`Solver::dual_ratio_test`], so the two paths cannot drift apart. A free function (not a
+/// closure) and `#[inline(always)]`: the dense sweep runs it `ntot` times per pivot, and a
+/// non-inlined call there measurably slows dense-ρ models for zero benefit.
+// One dual-ratio-test candidate evaluation — shared verbatim by the dense sweep and the
+// support walk in [`Solver::dual_ratio_test`], so the two paths cannot drift apart. A free
+// function (not a closure) and `#[inline(always)]`: the dense sweep runs it `ntot` times per
+// pivot, and a non-inlined call there measurably taxed the dense-ρ instances (degen3/25fv47
+// ABBA cluster, ~+2%) for zero benefit.
 #[inline(always)]
 #[allow(clippy::too_many_arguments)] // the flattened captures of the former closure
 fn dual_consider_entering(
@@ -2766,14 +2950,21 @@ mod positive_edge_buffer_tests {
 
 #[cfg(test)]
 mod dual_breakpoint_tests {
-    //! **A wrong-signed reduced cost is a ZERO breakpoint, never a reflected one.** The
-    //! dual ratio test's breakpoint for an eligible candidate is the signed distance of `d̄_j` to
-    //! its sign boundary over `|s·α_pj|`. The carry took `|d̄_j / s·α_pj|`, which read a
-    //! dual-infeasible candidate (sign already wrong) as a feasible one the same distance on the
-    //! other side; a step passing it doubled the infeasibility, and on dano3mip's presolved shape
-    //! that amplified 1e-7 seeds to 0.17 across thousands of columns. These pin the mechanism:
-    //! right-signed candidates keep their ratio bit-for-bit, wrong-signed ones block at once, a
-    //! free nonbasic keeps `|d̄_j|`.
+    //! **A wrong-signed reduced cost is a ZERO breakpoint, never a reflected one.** The dual ratio
+    //! test's breakpoint for an eligible candidate is the signed distance of `d̄_j` to its sign
+    //! boundary over `|s·α_pj|`. Taking `|d̄_j / s·α_pj|` would read a dual-infeasible candidate
+    //! (sign already wrong) as a feasible one the same distance on the other side, and a step
+    //! passing it would double the infeasibility. These pin the mechanism: right-signed candidates
+    //! keep their ratio bit-for-bit, wrong-signed ones block at once, a free nonbasic keeps
+    //! `|d̄_j|`.
+    // **A wrong-signed reduced cost is a ZERO breakpoint, never a reflected one.** The
+    // dual ratio test's breakpoint for an eligible candidate is the signed distance of `d̄_j` to
+    // its sign boundary over `|s·α_pj|`. The carry took `|d̄_j / s·α_pj|`, which read a
+    // dual-infeasible candidate (sign already wrong) as a feasible one the same distance on the
+    // other side; a step passing it doubled the infeasibility, and on dano3mip's presolved shape
+    // that amplified 1e-7 seeds to 0.17 across thousands of columns. These pin the mechanism:
+    // right-signed candidates keep their ratio bit-for-bit, wrong-signed ones block at once, a
+    // free nonbasic keeps `|d̄_j|`.
 
     use super::*;
 

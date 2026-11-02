@@ -1336,16 +1336,25 @@ impl<'a> Solver<'a> {
         self.drift_refactorize_and_resolve(q, col)
     }
 
-    /// **dual-spine drift guard** — routes between the carry's per-pivot FTRAN-residual
-    /// sweep ([`refactorize_if_drifted`](Self::refactorize_if_drifted)) and the same scalar alpha
-    /// cross-check HiGHS runs. The cross-check compares the pivot element
-    /// computed two independent ways — `α_row = alpha[q]` from the pivot-row projection
-    /// (`ρᵀa_q`, read back from `alpha_buf`) and `α_col = col[p]` from the entering FTRAN — and
-    /// declares eta-chain drift when they disagree past [`NUMERICAL_TROUBLE_TOL`] (relative,
-    /// multiply form; ≥1 eta since the last rebuild, the same precondition HiGHS guards its own check with). Zero extra
-    /// linear algebra vs the residual sweep's O(nnz B) `B·col` product per pivot. Dual-only:
-    /// the primal loops FTRAN before the leaving row exists, so they call
-    /// `refactorize_if_drifted` directly.
+    /// **dual-simplex drift guard** — routes between the per-pivot FTRAN-residual sweep
+    /// ([`refactorize_if_drifted`](Self::refactorize_if_drifted)) and a scalar alpha cross-check.
+    /// The cross-check compares the pivot element computed two independent ways — `α_row =
+    /// alpha[q]` from the pivot-row projection (`ρᵀa_q`, read back from `alpha_buf`) and `α_col =
+    /// col[p]` from the entering FTRAN — and declares eta-chain drift when they disagree past
+    /// [`NUMERICAL_TROUBLE_TOL`] (relative, multiply form; ≥1 eta since the last rebuild). Zero
+    /// extra linear algebra vs the residual sweep's O(nnz B) `B·col` product per pivot. Dual-only:
+    /// the primal loops FTRAN before the leaving row exists, so they call `refactorize_if_drifted`
+    /// directly.
+    // **dual-spine drift guard** — routes between the carry's per-pivot FTRAN-residual
+    // sweep ([`refactorize_if_drifted`](Self::refactorize_if_drifted)) and the same scalar alpha
+    // cross-check HiGHS runs. The cross-check compares the pivot element
+    // computed two independent ways — `α_row = alpha[q]` from the pivot-row projection
+    // (`ρᵀa_q`, read back from `alpha_buf`) and `α_col = col[p]` from the entering FTRAN — and
+    // declares eta-chain drift when they disagree past [`NUMERICAL_TROUBLE_TOL`] (relative,
+    // multiply form; ≥1 eta since the last rebuild, the same precondition HiGHS guards its own check with). Zero extra
+    // linear algebra vs the residual sweep's O(nnz B) `B·col` product per pivot. Dual-only:
+    // the primal loops FTRAN before the leaving row exists, so they call
+    // `refactorize_if_drifted` directly.
     pub(super) fn dual_drift_guard(&mut self, p: usize, q: usize, col: Vec<f64>) -> Vec<f64> {
         if !self.core.opts.drift_check_alpha {
             return self.refactorize_if_drifted(q, col);

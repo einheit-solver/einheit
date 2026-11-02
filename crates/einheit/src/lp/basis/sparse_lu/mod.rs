@@ -49,11 +49,16 @@ mod solve;
 /// Byte-identical move.
 mod basis_impl;
 
-/// The **append FT-update scheme** (dual-store phase 3) — the raced challenger
-/// beside the carry's bump retriangularization: delete the pivotal row/column, append the spike
-/// column at the sequence end, `pivot·α` as the new pivot, ρ̂ = `U⁻ᵀe_p` as a product-form eta.
-/// Zero U fill per update. Default-off ([`FtScheme::Carry`]); its own solve arms (sequence-order
-/// U legs), sharing L, the seed, and the eta-application loop shapes with the carry.
+/// The **append FT-update scheme** — an alternative to the default bump retriangularization: delete
+/// the pivotal row/column, append the spike column at the sequence end, `pivot·α` as the new pivot,
+/// ρ̂ = `U⁻ᵀe_p` as a product-form eta. Zero U fill per update. Default off ([`FtScheme::Carry`]);
+/// its own solve legs (sequence-order U legs), sharing L, the seed, and the eta-application loop
+/// shapes with the default scheme.
+// The **append FT-update scheme** (dual-store phase 3) — the raced challenger
+// beside the carry's bump retriangularization: delete the pivotal row/column, append the spike
+// column at the sequence end, `pivot·α` as the new pivot, ρ̂ = `U⁻ᵀe_p` as a product-form eta.
+// Zero U fill per update. Default-off ([`FtScheme::Carry`]); its own solve arms (sequence-order
+// U legs), sharing L, the seed, and the eta-application loop shapes with the carry.
 mod append;
 
 /// The **packed FT-update scheme** — the append scheme's sequence-end semantics on a
@@ -85,42 +90,68 @@ const ZERO_PIVOT: f64 = 1e-12;
 
 /// Default eta-budget cap: the count at which the eta chain is force-rebuilt regardless of the
 /// driver's residual trigger. The residual-triggered refactorize is the primary *correctness*
-/// control, but the cap is **not** a free backstop — it is load-bearing for *speed* on
-/// ill-conditioned bases. Measured: raising it 200→500 is a 29.6% broad-9 wall LOSS. A longer chain
-/// drifts `B^-1` harder, so the dual ratio-test takes worse pivots — greenbea +28% iters, 25fv47
-/// +59% iters with its residual trigger thrashing on the drifted dense LU (the residual check
-/// catches the drift only *after* the bad pivots are taken, so the cap, not the residual trigger,
-/// is what bounds the drift early). Well-conditioned bases do amortize the factorize bucket at a
-/// higher cap, but the ill-conditioned tier sinks the geomean. Raising this is therefore a
-/// conditioning-aware / per-instance change, not a global bump.
+/// control, but the cap is **not** a free backstop — it matters for *speed* on ill-conditioned
+/// bases. A longer chain drifts `B^-1` harder, so the dual ratio test takes worse pivots, and the
+/// residual check catches the drift only *after* the bad pivots are taken; the cap is what bounds
+/// the drift early. Well-conditioned bases do amortize the factorize at a higher cap, so raising
+/// this is a conditioning-aware / per-instance change, not a global bump.
+// Default eta-budget cap: the count at which the eta chain is force-rebuilt regardless of the
+// driver's residual trigger. The residual-triggered refactorize is the primary *correctness*
+// control, but the cap is **not** a free backstop — it is load-bearing for *speed* on
+// ill-conditioned bases. Measured: raising it 200→500 is a 29.6% broad-9 wall LOSS. A longer chain
+// drifts `B^-1` harder, so the dual ratio-test takes worse pivots — greenbea +28% iters, 25fv47
+// +59% iters with its residual trigger thrashing on the drifted dense LU (the residual check
+// catches the drift only *after* the bad pivots are taken, so the cap, not the residual trigger,
+// is what bounds the drift early). Well-conditioned bases do amortize the factorize bucket at a
+// higher cap, but the ill-conditioned tier sinks the geomean. Raising this is therefore a
+// conditioning-aware / per-instance change, not a global bump.
 const DEFAULT_ETA_BUDGET: usize = 200;
 
-/// Default synthetic-clock ratio (ADR 0017 (The refactorize trigger is the synthetic clock (α = 2) by default)): refactorize when the eta file's accumulated
-/// multiplier nnz exceeds `α ×` the base fill. Promoted by the ship-gate (Sprint-ON B/A 0.9362 at
-/// α=2; the sweep's aggregate-best — 25fv47 −16% iterations at zero extra rebuilds). The count
-/// budget above and the residual trigger stay as the safety layers; `refactor_clock_off` disarms
-/// back to the pre-count-only carry (the A arm of history).
+/// Default synthetic-clock ratio
+/// (ADR 0017 (The refactorize trigger is the synthetic clock (α = 2) by default)): refactorize when
+/// the eta file's accumulated multiplier nnz exceeds `α ×` the base fill. The count budget above
+/// and the residual trigger stay as the safety layers; `refactor_clock_off` disarms the clock and
+/// leaves the count budget alone.
+// Default synthetic-clock ratio (ADR 0017 (The refactorize trigger is the synthetic clock (α = 2) by default)): refactorize when the eta file's accumulated
+// multiplier nnz exceeds `α ×` the base fill. Promoted by the ship-gate (Sprint-ON B/A 0.9362 at
+// α=2; the sweep's aggregate-best — 25fv47 −16% iterations at zero extra rebuilds). The count
+// budget above and the residual trigger stay as the safety layers; `refactor_clock_off` disarms
+// back to the pre-count-only carry (the A arm of history).
 pub(crate) const DEFAULT_REFACTOR_CLOCK_ALPHA: f64 = 2.0;
 
-/// Default Markowitz candidate cap — the same cap of 8 HiGHS uses (the `min` against the live
-/// candidate count is implicit: fewer than 8 live candidates just exhausts the buckets). Math-signed as the Part 2 default:
-/// stability is byte-identical to the exact search (the τ-threshold predicate and the
-/// largest-magnitude fallback are unchanged — the cap only stops the *fill-merit* search early
-/// among already-threshold-passing pivots), it is HiGHS's shipped form, and the exact mode's
-/// full-bucket level scans lose at large `m` (brazil3: ~2.22 ms/iter exact vs ~0.78 capped).
-/// Measured: 3-Netlib SGM ×0.711 vs the pre-sweep (exact mode: ×0.848).
+/// Default Markowitz candidate cap of 8 (the `min` against the live candidate count is implicit:
+/// fewer than 8 live candidates just exhausts the buckets). Stability is byte-identical to the
+/// exact search (the τ-threshold predicate and the largest-magnitude fallback are unchanged — the
+/// cap only stops the *fill-merit* search early among already-threshold-passing pivots), and the
+/// exact mode's full-bucket level scans are slow at large `m`.
+// Default Markowitz candidate cap — the same cap of 8 HiGHS uses (the `min` against the live
+// candidate count is implicit: fewer than 8 live candidates just exhausts the buckets). Math-signed as the Part 2 default:
+// stability is byte-identical to the exact search (the τ-threshold predicate and the
+// largest-magnitude fallback are unchanged — the cap only stops the *fill-merit* search early
+// among already-threshold-passing pivots), it is HiGHS's shipped form, and the exact mode's
+// full-bucket level scans lose at large `m` (brazil3: ~2.22 ms/iter exact vs ~0.78 capped).
+// Measured: 3-Netlib SGM ×0.711 vs the pre-sweep (exact mode: ×0.848).
 const DEFAULT_SEARCH_LIMIT: usize = 8;
 
-/// **U-row relocation growth factor** (ADR 0031 (U-row growth 2 and the sparse BFRT flip route become the carry)). When an FT update grows a `U` row past its arena
-/// slot the row relocates to the arena tail and claims `growth ×` the needed capacity. At `1` that
-/// is an exact fit, so the row is full again immediately and the *next* append relocates too —
-/// every append copies the whole row and the arena accrues `O(k²)` garbage over `k` appends. At
-/// `2` the row claims geometric headroom: relocations fall to `O(log k)` and both the copying and
-/// the garbage go linear. 25fv47 pays 78154 relocations over 2767 updates at `1`, and 10751 at `2`.
+/// **U-row relocation growth factor.** When an FT update grows a `U` row past its arena slot the
+/// row relocates to the arena tail and claims `growth ×` the needed capacity. At `1` that is an
+/// exact fit, so the row is full again immediately and the *next* append relocates too — every
+/// append copies the whole row and the arena accrues `O(k²)` garbage over `k` appends. At `2` the
+/// row claims geometric headroom: relocations fall to `O(log k)` and both the copying and the
+/// garbage go linear.
 ///
 /// Purely a layout choice — entry values and order are untouched, so every setting is
-/// **bit-identical** in results. Promoted from the `1` carry on Sprint 0.9965 / Cruise 0.9939
-/// wall ratios, with the same optimum on every cell.
+/// **bit-identical** in results.
+// **U-row relocation growth factor** (ADR 0031 (U-row growth 2 and the sparse BFRT flip route become the carry)). When an FT update grows a `U` row past its arena
+// slot the row relocates to the arena tail and claims `growth ×` the needed capacity. At `1` that
+// is an exact fit, so the row is full again immediately and the *next* append relocates too —
+// every append copies the whole row and the arena accrues `O(k²)` garbage over `k` appends. At
+// `2` the row claims geometric headroom: relocations fall to `O(log k)` and both the copying and
+// the garbage go linear. 25fv47 pays 78154 relocations over 2767 updates at `1`, and 10751 at `2`.
+//
+// Purely a layout choice — entry values and order are untouched, so every setting is
+// **bit-identical** in results. Promoted from the `1` carry on Sprint 0.9965 / Cruise 0.9939
+// wall ratios, with the same optimum on every cell.
 const U_ROW_GROWTH_DEFAULT: u32 = 2;
 
 /// The **Forrest–Tomlin row-eta file** — the "R matrix" of the FT [`update`](Basis::update) chain,
@@ -280,9 +311,12 @@ struct FlatRows {
     /// HiGHS's own row-space relocation does the latter (relocate with doubled space), and the FT update is
     /// where it shows: our `pivot_ftupd` measures 11–42× its own per-call growth budget.
     ///
-    /// **The default is `2` — geometric headroom, the shipped carry since ADR 0031 (U-row growth 2 and the sparse BFRT flip route become the carry).** Purely a
-    /// layout choice: entry values and order are untouched, so every setting is bit-identical in
-    /// results; `1` recovers the pre-ADR-0031 exact-fit behaviour byte-for-byte.
+    /// **The default is `2` — geometric headroom.** Purely a layout choice: entry values and order
+    /// are untouched, so every setting is bit-identical in results; `1` gives the exact-fit
+    /// behaviour.
+    // **The default is `2` — geometric headroom, the shipped carry since ADR 0031 (U-row growth 2 and the sparse BFRT flip route become the carry).** Purely a
+    // layout choice: entry values and order are untouched, so every setting is bit-identical in
+    // results; `1` recovers the pre-ADR-0031 exact-fit behaviour byte-for-byte.
     growth: u32,
     /// Relocation count — the non-vacuity canary for [`growth`](Self::growth), and the direct
     /// measure of the mechanism. Pure measurement: the field does not exist in a default release
@@ -764,19 +798,18 @@ impl FlatLists {
 /// Which **FT-update scheme** a [`SparseLu`] runs (dual-store phase 3) — the pluggable
 /// racing seam for the per-pivot basis update, selected at construction and fixed for the solve.
 ///
-/// - [`Carry`](FtScheme::Carry) (a raw `SparseLu`'s construction default; `lp.simplex.factorization.update_scheme = "carry"`
-///   at the solver level): the bump retriangularization
-///   ([`ft_update`](SparseLu::ft_update)) — cyclic `[s, t]` column permutation, single-row
-///   elimination, row-eta file, `u_perm` frame reconciliation. Its updates inject the
-///   chain-monotone U fill the probes measured as the whole U-leg premium.
-/// - [`Append`](FtScheme::Append): the append-form FT update, as in HiGHS —
-///   delete the pivotal row/column from the U stores, append the spike column at the **end of the
-///   pivot sequence** (append-only positions + tombstones, no rotation), new pivot `pivot·α`,
-///   and the pivotal row's partial BTRAN `ρ̂ = U⁻ᵀe_p` externalized as a product-form eta
-///   (`−ρ̂·pivot`). **Zero U fill per update**; the trade is a growing eta stream, bounded by the
-///   same eta budget / synthetic clock. NOT bit-identical to the carry even at a fresh factor
-///   (its U legs run sequence-order column/row scatters — a different FP association), so it is
-///   same-optimum-gated, never fingerprint-gated.
+/// - [`Carry`](FtScheme::Carry) (a raw `SparseLu`'s construction default;
+///   `lp.simplex.factorization.update_scheme = "carry"` at the solver level): the bump
+///   retriangularization ([`ft_update`](SparseLu::ft_update)) — cyclic `[s, t]` column permutation,
+///   single-row elimination, row-eta file, `u_perm` frame reconciliation. Its updates inject
+///   chain-monotone U fill.
+/// - [`Append`](FtScheme::Append): the append-form FT update — delete the pivotal row/column from
+///   the U stores, append the spike column at the **end of the pivot sequence** (append-only
+///   positions + tombstones, no rotation), new pivot `pivot·α`, and the pivotal row's partial BTRAN
+///   `ρ̂ = U⁻ᵀe_p` externalized as a product-form eta (`−ρ̂·pivot`). **Zero U fill per update**;
+///   the trade is a growing eta stream, bounded by the same eta budget / synthetic clock. Not
+///   bit-identical to the default scheme even at a fresh factor (its U legs run sequence-order
+///   column/row scatters — a different FP association), but it reaches the same optimum.
 /// - [`Packed`](FtScheme::Packed): the same update algebra and sequence bookkeeping as `Append`,
 ///   on a **packed** column store (`pk_cols`) that is built once per refactorize and only ever
 ///   swap-deleted from or appended to — no sorted-insert maintenance — with the spike taken from
@@ -785,9 +818,23 @@ impl FlatLists {
 ///   `Append`; see the `packed` module. **The shipped default** at the `Options` level since
 ///   ADR 0074 (the packed FT-update scheme is the shipped default);
 ///   a raw `SparseLu` still constructs as `Carry` and is switched by `set_ft_scheme_packed`.
+// - [`Carry`](FtScheme::Carry) (a raw `SparseLu`'s construction default; `lp.simplex.factorization.update_scheme = "carry"`
+//   at the solver level): the bump retriangularization
+//   ([`ft_update`](SparseLu::ft_update)) — cyclic `[s, t]` column permutation, single-row
+//   elimination, row-eta file, `u_perm` frame reconciliation. Its updates inject the
+//   chain-monotone U fill the probes measured as the whole U-leg premium.
+// - [`Append`](FtScheme::Append): the append-form FT update, as in HiGHS —
+//   delete the pivotal row/column from the U stores, append the spike column at the **end of the
+//   pivot sequence** (append-only positions + tombstones, no rotation), new pivot `pivot·α`,
+//   and the pivotal row's partial BTRAN `ρ̂ = U⁻ᵀe_p` externalized as a product-form eta
+//   (`−ρ̂·pivot`). **Zero U fill per update**; the trade is a growing eta stream, bounded by the
+//   same eta budget / synthetic clock. NOT bit-identical to the carry even at a fresh factor
+//   (its U legs run sequence-order column/row scatters — a different FP association), so it is
+//   same-optimum-gated, never fingerprint-gated.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum FtScheme {
-    /// The shipped bump-retriangularization Forrest–Tomlin update (the carry).
+    /// The shipped bump-retriangularization Forrest–Tomlin update (the default).
+    // The shipped bump-retriangularization Forrest–Tomlin update (the carry).
     Carry,
     /// The append scheme (the same Forrest-Tomlin update HiGHS runs): sequence-end delete/append + product-form
     /// pivotal-row etas.
@@ -859,11 +906,15 @@ pub struct SparseLu {
     /// Scratch cursors for [`FlatAdj`]'s two-pass rebuild (one per column-step) — retained here so
     /// the rebuild allocates nothing at steady state.
     u_col_adj_cur: std::cell::RefCell<Vec<u32>>,
-    /// Consumption signal for the incremental commit patch: `true` iff a sparse FTRAN
-    /// read `u_col_adj` since the last FT commit. The patch pays per **update**, the lazy rebuild
-    /// per **consumption** — patching a structure nothing will read before the next update is
-    /// pure loss (measured +10–17% wall on the rare-consumption cells when patched
-    /// unconditionally), so the commit patches only a hot structure and invalidates otherwise.
+    /// Consumption signal for the incremental commit patch: `true` iff a sparse FTRAN read
+    /// `u_col_adj` since the last FT commit. The patch pays per **update**, the lazy rebuild per
+    /// **consumption** — patching a structure nothing will read before the next update is pure
+    /// loss, so the commit patches only a hot structure and invalidates otherwise.
+    // Consumption signal for the incremental commit patch: `true` iff a sparse FTRAN
+    // read `u_col_adj` since the last FT commit. The patch pays per **update**, the lazy rebuild
+    // per **consumption** — patching a structure nothing will read before the next update is
+    // pure loss (measured +10–17% wall on the rare-consumption cells when patched
+    // unconditionally), so the commit patches only a hot structure and invalidates otherwise.
     u_col_adj_hot: std::cell::Cell<bool>,
     /// Opt-in: run the dense FTRAN U-back-solve as a column-scatter instead of the
     /// shipped row dot-product over `u_rows` — the same shape HiGHS's own FTRAN U-solve uses, which pipelines
@@ -924,12 +975,16 @@ pub struct SparseLu {
     /// per-pivot update to [`ap_update`](Self::ap_update) and the four solves to the sequence-order
     /// arms in the `append` module.
     ft_scheme: FtScheme,
-    /// **Commit B** — when `true`, the carry FT update ([`ft_update`](Self::ft_update)) drops
-    /// the leaving column from the above-bump rows by enumerating the maintained column store
+    /// **Commit B** — when `true`, the default FT update ([`ft_update`](Self::ft_update)) drops the
+    /// leaving column from the above-bump rows by enumerating the maintained column store
     /// (`u_col_adj[bump_base]`) instead of scanning every above-window row. Default `false` (the
     /// row-driven scan ships); byte-identical when on. Set via [`set_ft_update_column_u`].
     ///
     /// [`set_ft_update_column_u`]: crate::lp::basis::Basis::set_ft_update_column_u
+    // **Commit B** — when `true`, the carry FT update ([`ft_update`](Self::ft_update)) drops
+    // the leaving column from the above-bump rows by enumerating the maintained column store
+    // (`u_col_adj[bump_base]`) instead of scanning every above-window row. Default `false` (the
+    // row-driven scan ships); byte-identical when on. Set via [`set_ft_update_column_u`].
     ft_update_column_u: bool,
     /// **The ANCHORED column store** (increment 1) — when `true`, `u_col_adj`'s per-column
     /// lists carry **base row ids** (*anchors*) instead of U-positions, are **unordered**, and delete
@@ -941,29 +996,46 @@ pub struct SparseLu {
     /// degen3's updates. With the sweep gone the patch is width-independent and always runs, so the
     /// store never goes cold and the column-driven pass fires every update.
     ///
-    /// **Bit-identical when on.** The store's *contents* are unchanged (same edge set, same values);
-    /// only the label frame and the intra-list order move, and neither reaches the arithmetic: the
-    /// colscatter U back-solve scatters to distinct rows (order-independent), and the sparse U
-    /// reachability sorts `topo` before the numeric pass, so only the reachable *set* matters.
-    /// Default `false`; the incumbent sorted U-position store stays the shipped carry.
-    /// The same U-position lookup indirection HiGHS keeps.
+    /// **Bit-identical when on.** The store's *contents* are unchanged (same edge set, same
+    /// values); only the label frame and the intra-list order move, and neither reaches the
+    /// arithmetic: the colscatter U back-solve scatters to distinct rows (order-independent), and
+    /// the sparse U reachability sorts `topo` before the numeric pass, so only the reachable *set*
+    /// matters. Default `false`; the sorted U-position store stays the default.
+    // **Bit-identical when on.** The store's *contents* are unchanged (same edge set, same values);
+    // only the label frame and the intra-list order move, and neither reaches the arithmetic: the
+    // colscatter U back-solve scatters to distinct rows (order-independent), and the sparse U
+    // reachability sorts `topo` before the numeric pass, so only the reachable *set* matters.
+    // Default `false`; the incumbent sorted U-position store stays the shipped carry.
+    // The same U-position lookup indirection HiGHS keeps.
     u_anchor: bool,
-    /// Cumulative count of FT updates that committed under the anchored discipline — the lever's
-    /// **public non-vacuity observable**, present in a default release build (`> 0` only when
+    /// Cumulative count of FT updates that committed under the anchored discipline — a **public
+    /// firing counter**, present in a default release build (`> 0` only when
     /// [`u_anchor`](Self::u_anchor) is on and the update reached the commit).
+    // Cumulative count of FT updates that committed under the anchored discipline — the lever's
+    // **public non-vacuity observable**, present in a default release build (`> 0` only when
+    // [`u_anchor`](Self::u_anchor) is on and the update reached the commit).
     anchor_updates: std::cell::Cell<u64>,
-    /// **consumption-aware adjacency guard** — when `true` AND [`ft_update_column_u`] is on,
-    /// the FT commit's patch-vs-invalidate decision uses the relaxed live-nnz guard
-    /// (`window_nnz × [ADJ_GUARD_CONSUMPTION_NUM/DEN] ≤ live nnz(U)`) instead of the shipped
-    /// `window_nnz × 3 ≤ arena idx.len()`. Rationale (probe): under the column-driven delete
-    /// the store is consumed *every* update, so a wide-bump decline forces a per-update fallback (not
-    /// just an occasional rebuild) — patch far more aggressively, and trade on **live** nnz so the
-    /// guard is self-capping (the arena inflates with insert headroom under patching → a multiple on
-    /// it runs away). Default `false`; **no effect** unless [`ft_update_column_u`] is also on, so the
-    /// carry path stays byte-for-byte the shipped guard. Set via [`set_adj_guard_consumption`].
+    /// **consumption-aware adjacency guard** — when `true` AND [`ft_update_column_u`] is on, the FT
+    /// commit's patch-vs-invalidate decision uses the relaxed live-nnz guard (`window_nnz ×
+    /// [ADJ_GUARD_CONSUMPTION_NUM/DEN] ≤ live nnz(U)`) instead of the shipped `window_nnz × 3 ≤
+    /// arena idx.len()`. Rationale: under the column-driven delete the store is consumed *every*
+    /// update, so a wide-bump decline forces a per-update fallback (not just an occasional rebuild)
+    /// — patch far more aggressively, and trade on **live** nnz so the guard is self-capping (the
+    /// arena inflates with insert headroom under patching → a multiple on it runs away). Default
+    /// `false`; **no effect** unless [`ft_update_column_u`] is also on, so the default path stays
+    /// byte-for-byte the shipped guard. Set via [`set_adj_guard_consumption`].
     ///
     /// [`ft_update_column_u`]: Self::ft_update_column_u
     /// [`set_adj_guard_consumption`]: crate::lp::basis::Basis::set_adj_guard_consumption
+    // **consumption-aware adjacency guard** — when `true` AND [`ft_update_column_u`] is on,
+    // the FT commit's patch-vs-invalidate decision uses the relaxed live-nnz guard
+    // (`window_nnz × [ADJ_GUARD_CONSUMPTION_NUM/DEN] ≤ live nnz(U)`) instead of the shipped
+    // `window_nnz × 3 ≤ arena idx.len()`. Rationale (probe): under the column-driven delete
+    // the store is consumed *every* update, so a wide-bump decline forces a per-update fallback (not
+    // just an occasional rebuild) — patch far more aggressively, and trade on **live** nnz so the
+    // guard is self-capping (the arena inflates with insert headroom under patching → a multiple on
+    // it runs away). Default `false`; **no effect** unless [`ft_update_column_u`] is also on, so the
+    // carry path stays byte-for-byte the shipped guard. Set via [`set_adj_guard_consumption`].
     adj_guard_consumption: bool,
     /// Scratch for the Commit B column-driven drop: the leaving column's row list, captured
     /// from `u_col_adj[bump_base]` before the commit empties it. Pooled.
@@ -1008,9 +1080,12 @@ pub struct SparseLu {
     /// the scheme's deletions keep both stores exact, and no update ever rewrites a value
     /// (zero-fill: delete + append only).
     ap_spike_cols: FlatRows,
-    /// Count of committed append updates — the scheme gate's non-vacuity observable
+    /// Count of committed append updates — the scheme's firing counter
     /// ([`append_update_count`](Self::append_update_count): `> 0` only when the scheme actually
-    /// took an update; the carry never bumps it).
+    /// took an update; the default scheme never bumps it).
+    // Count of committed append updates — the scheme gate's non-vacuity observable
+    // ([`append_update_count`](Self::append_update_count): `> 0` only when the scheme actually
+    // took an update; the carry never bumps it).
     ap_updates: std::cell::Cell<u64>,
     // --- the packed FT-update scheme (active only under `FtScheme::Packed`; shares the
     //     `ap_seq_rows` / `ap_seq_pivots` / `ap_row_pos` sequence arrays and `u_rows` as its row
@@ -1078,12 +1153,19 @@ pub struct SparseLu {
     /// expensive one, so the honest default is the one that measures best here — which nobody had
     /// checked. Set via [`hyper_ftran`](Self::hyper_ftran) / [`hyper_btran`](Self::hyper_btran).
     hyper_ftran: f64,
-    /// **Reuse the entering FTRAN's pre-U intermediate in the FT update.** The update needs
-    /// `R^-1 L^-1 P a_q`, which the entering FTRAN has already computed on its way to `B^-1 a_q`;
-    /// the carry throws it away and redoes the L solve and the eta pass from the raw column. HiGHS
-    /// never does: the FT update receives `aq` already solved. **Default `true` since ADR 0030 (the FT update reuses the entering FTRAN's intermediate instead of recomputing it)** —
-    /// promoted on a verified Sprint 0.9777 / Cruise 0.9850, every leg winning, results
-    /// bit-identical. `lp.simplex.factorization.spike_reuse = false` restores the recompute.
+    /// **Reuse the entering FTRAN's pre-U intermediate in the FT update.** The update needs `R^-1
+    /// L^-1 P a_q`, which the entering FTRAN has already computed on its way to `B^-1 a_q`; without
+    /// reuse the update redoes the L solve and the eta pass from the raw column. **Default `true`
+    /// since
+    /// ADR 0030 (the FT update reuses the entering FTRAN's intermediate instead of recomputing it)**;
+    /// results are bit-identical. `lp.simplex.factorization.spike_reuse = false` restores the
+    /// recompute.
+    // **Reuse the entering FTRAN's pre-U intermediate in the FT update.** The update needs
+    // `R^-1 L^-1 P a_q`, which the entering FTRAN has already computed on its way to `B^-1 a_q`;
+    // the carry throws it away and redoes the L solve and the eta pass from the raw column. HiGHS
+    // never does: the FT update receives `aq` already solved. **Default `true` since ADR 0030 (the FT update reuses the entering FTRAN's intermediate instead of recomputing it)** —
+    // promoted on a verified Sprint 0.9777 / Cruise 0.9850, every leg winning, results
+    // bit-identical. `lp.simplex.factorization.spike_reuse = false` restores the recompute.
     ft_spike_reuse: bool,
     /// The stashed intermediate, and whether it is live. `armed` is set by
     /// [`Basis::arm_spike_stash`] before the entering solve; the dense FTRAN consumes the arm,
@@ -1097,22 +1179,32 @@ pub struct SparseLu {
     spike_stash_sparse: std::cell::RefCell<Vec<(u32, f64)>>,
     /// Which of the two stashes is live.
     spike_stash_is_sparse: std::cell::Cell<bool>,
-    /// **Also stash from the SPARSE-routed entering FTRAN.** Default `false`: measured at
-    /// Sprint **1.0073** against the ADR 0030 (the FT update reuses the entering FTRAN's intermediate instead of recomputing it) carry and refused. It takes the hit rate to 100% on
-    /// every cell (80bau3b 0% -> 100%), but a sparse-routed solve's recompute was already cheap —
-    /// its `L` walk covers only the reachable set — while `ft_update` still pays the `O(m)` clear
-    /// to stage the scatter. Kept as a seam; the node leg wants it (0.9424 Sprint / 0.9604 Cruise).
+    /// **Also stash from the SPARSE-routed entering FTRAN.** Default `false`: a sparse-routed
+    /// solve's recompute is already cheap — its `L` walk covers only the reachable set — while
+    /// `ft_update` still pays the `O(m)` clear to stage the scatter, so the stash does not pay for
+    /// itself on its own.
+    // **Also stash from the SPARSE-routed entering FTRAN.** Default `false`: measured at
+    // Sprint **1.0073** against the ADR 0030 (the FT update reuses the entering FTRAN's intermediate instead of recomputing it) carry and refused. It takes the hit rate to 100% on
+    // every cell (80bau3b 0% -> 100%), but a sparse-routed solve's recompute was already cheap —
+    // its `L` walk covers only the reachable set — while `ft_update` still pays the `O(m)` clear
+    // to stage the scatter. Kept as a seam; the node leg wants it (0.9424 Sprint / 0.9604 Cruise).
     ft_spike_reuse_sparse: bool,
-    /// **The positions currently nonzero in [`ft_spike`](Self::ft_spike).** The update
-    /// stages its scatter by zeroing the pooled spike buffer, which the carry does with an `O(m)`
-    /// `clear` + `resize`. When the previous support is known, zeroing exactly those positions is
-    /// `O(nnz)` — and that is the half named as the reason the sparse stash alone lost: it removes
-    /// the `L` walk but still pays the clear, so *"the real fix is to clear only the previous
-    /// support and make the whole update path `O(nnz)`"*. The two are therefore raced as a
-    /// **pair**, never separately.
+    /// **The positions currently nonzero in [`ft_spike`](Self::ft_spike).** The update stages its
+    /// scatter by zeroing the pooled spike buffer, which by default is an `O(m)` `clear` +
+    /// `resize`. When the previous support is known, zeroing exactly those positions is `O(nnz)`.
+    /// The sparse stash removes the `L` walk but still pays the clear, so clearing only the
+    /// previous support is what makes the whole update path `O(nnz)`; the two options are therefore
+    /// switched as a **pair**, never separately.
     ///
     /// Invalid means "unknown" — the dense-swap and recompute paths leave the buffer's support
     /// untracked and the clear falls back to `O(m)`. Never read empty as "already zero".
+    // **The positions currently nonzero in [`ft_spike`](Self::ft_spike).** The update
+    // stages its scatter by zeroing the pooled spike buffer, which the carry does with an `O(m)`
+    // `clear` + `resize`. When the previous support is known, zeroing exactly those positions is
+    // `O(nnz)` — and that is the half named as the reason the sparse stash alone lost: it removes
+    // the `L` walk but still pays the clear, so *"the real fix is to clear only the previous
+    // support and make the whole update path `O(nnz)`"*. The two are therefore raced as a
+    // **pair**, never separately.
     ft_spike_prev_support: std::cell::RefCell<Vec<u32>>,
     /// Whether [`ft_spike_prev_support`](Self::ft_spike_prev_support) describes the pooled spike.
     ft_spike_prev_valid: std::cell::Cell<bool>,
@@ -1127,61 +1219,99 @@ pub struct SparseLu {
     /// `u_perm_inv` visits exactly the nonzeros. Same coverage as the ADR 0033 (the FT update's spike path rides the support, and the sparse stash is un-refused) pair — the support
     /// is only known on the sparse-stash arm — so 97% of 80bau3b's updates and ~15–20% elsewhere.
     ft_spike_scan_sparse: bool,
-    /// **seam — rebuild `u_col_adj` at update entry when it is stale**, so the cheap
-    /// column-driven above-window path is actually taken. Measured on the ADR 0034 (the FT update's two remaining spike scans ride the support) carry, one
-    /// declined wide bump leaves the store cold for **22-50 updates** (degen3: 41 declines produce
-    /// 2038 cold updates), and every cold update pays the row-driven rewrite of all `s` above-window
-    /// rows to edit ~2% of them. `abover` is 39-43% of the FT update on the three heavies whose
-    /// store goes cold, against **15%** on 80bau3b, whose sparse solves keep it warm. One rebuild
-    /// costs 7.1-31.8 us against a row scan of 4.2-11.5 us per update — break-even ~3 updates,
-    /// measured warm run 8-20.
+    /// **seam — rebuild `u_col_adj` at update entry when it is stale**, so the cheap column-driven
+    /// above-window path is actually taken. One declined wide bump can leave the store cold for
+    /// tens of updates, and every cold update pays the row-driven rewrite of all `s` above-window
+    /// rows to edit ~2% of them. One rebuild costs about as much as three row scans, so a rebuild
+    /// pays off when the store would otherwise stay cold longer than that.
+    // **seam — rebuild `u_col_adj` at update entry when it is stale**, so the cheap
+    // column-driven above-window path is actually taken. Measured on the ADR 0034 (the FT update's two remaining spike scans ride the support) carry, one
+    // declined wide bump leaves the store cold for **22-50 updates** (degen3: 41 declines produce
+    // 2038 cold updates), and every cold update pays the row-driven rewrite of all `s` above-window
+    // rows to edit ~2% of them. `abover` is 39-43% of the FT update on the three heavies whose
+    // store goes cold, against **15%** on 80bau3b, whose sparse solves keep it warm. One rebuild
+    // costs 7.1-31.8 us against a row scan of 4.2-11.5 us per update — break-even ~3 updates,
+    // measured warm run 8-20.
     adj_warm_on_cold: bool,
-    /// **seam — the row-driven above-window pass writes only the rows that change.** The carry
-    /// rebuilds every above-window row element by element to edit **2.8%** of them (degen3: 49 785 of
-    /// 1 764 551 rows visited; greenbea **1.2%**), so 97%+ of the pass is a row copied back onto
-    /// itself. Locating the leaving column with a read-only scan and removing it with one
-    /// `copy_within` leaves the untouched rows read-only. Bit-identical: removing one element while
-    /// preserving order is what the compaction loop computes, and `truncate_row` to an unchanged
-    /// length is a no-op. Unlike [`adj_warm_on_cold`](Self::adj_warm_on_cold) — measured a 1.6-2.2x
-    /// FT-update regression — this needs no `u_col_adj` at all.
+    /// **seam — the row-driven above-window pass writes only the rows that change.** By default the
+    /// pass rebuilds every above-window row element by element, though only a few percent of them
+    /// change, so most of the pass copies a row back onto itself. Locating the leaving column with
+    /// a read-only scan and removing it with one `copy_within` leaves the untouched rows read-only.
+    /// Bit-identical: removing one element while preserving order is what the compaction loop
+    /// computes, and `truncate_row` to an unchanged length is a no-op. Unlike
+    /// [`adj_warm_on_cold`](Self::adj_warm_on_cold), this needs no `u_col_adj` at all.
+    // **seam — the row-driven above-window pass writes only the rows that change.** The carry
+    // rebuilds every above-window row element by element to edit **2.8%** of them (degen3: 49 785 of
+    // 1 764 551 rows visited; greenbea **1.2%**), so 97%+ of the pass is a row copied back onto
+    // itself. Locating the leaving column with a read-only scan and removing it with one
+    // `copy_within` leaves the untouched rows read-only. Bit-identical: removing one element while
+    // preserving order is what the compaction loop computes, and `truncate_row` to an unchanged
+    // length is a no-op. Unlike [`adj_warm_on_cold`](Self::adj_warm_on_cold) — measured a 1.6-2.2x
+    // FT-update regression — this needs no `u_col_adj` at all.
     abover_touched_only: bool,
-    /// pooled scratch: the injection's `(U-position, anchor, value)` triples, sorted ascending
-    /// by U-position so the appends and the class-2 adjacency inserts land in exactly the carry's
+    /// pooled scratch: the injection's `(U-position, anchor, value)` triples, sorted ascending by
+    /// U-position so the appends and the class-2 adjacency inserts land in exactly the default
     /// order. The anchor rides along because the column store's label frame may want either.
+    // pooled scratch: the injection's `(U-position, anchor, value)` triples, sorted ascending
+    // by U-position so the appends and the class-2 adjacency inserts land in exactly the carry's
+    // order. The anchor rides along because the column store's label frame may want either.
     ft_inject_buf: std::cell::RefCell<Vec<(u32, u32, f64)>>,
-    /// **seam — the shifted-row append rides the elimination's own walk.** The FT update walks
-    /// the bump window `[s+1, t]` twice: the elimination reads `spike[u_perm[k]]` at every position,
-    /// and the append pass then re-gathers the identical positions to test one nonzero. The spike is
-    /// **0.3–2.0% dense**, so the second walk reads structural zero 98%+ of the time — and unlike the
-    /// [`ft_spike_scan_sparse`](Self::ft_spike_scan_sparse) pair it needs no support to be armed,
-    /// because elim runs on **every** update. Default `false`; the window gather stays the carry.
+    /// **seam — the shifted-row append rides the elimination's own walk.** The FT update walks the
+    /// bump window `[s+1, t]` twice: the elimination reads `spike[u_perm[k]]` at every position,
+    /// and the append pass then re-gathers the identical positions to test one nonzero. The spike
+    /// is typically **0.3–2.0% dense**, so the second walk reads structural zero 98%+ of the time —
+    /// and unlike the [`ft_spike_scan_sparse`](Self::ft_spike_scan_sparse) pair it needs no support
+    /// to be armed, because elim runs on **every** update. Default `false`; the window gather stays
+    /// the default.
+    // **seam — the shifted-row append rides the elimination's own walk.** The FT update walks
+    // the bump window `[s+1, t]` twice: the elimination reads `spike[u_perm[k]]` at every position,
+    // and the append pass then re-gathers the identical positions to test one nonzero. The spike is
+    // **0.3–2.0% dense**, so the second walk reads structural zero 98%+ of the time — and unlike the
+    // [`ft_spike_scan_sparse`](Self::ft_spike_scan_sparse) pair it needs no support to be armed,
+    // because elim runs on **every** update. Default `false`; the window gather stays the carry.
     ft_shift_rides_elim: bool,
-    /// pooled scratch: the shifted rows' `(U-position, anchor, value)` triples, collected by
-    /// the elimination in ascending U-position — the carry's exact append and class-2 insert order.
+    /// pooled scratch: the shifted rows' `(U-position, anchor, value)` triples, collected by the
+    /// elimination in ascending U-position — the default's exact append and class-2 insert order.
+    // pooled scratch: the shifted rows' `(U-position, anchor, value)` triples, collected by
+    // the elimination in ascending U-position — the carry's exact append and class-2 insert order.
     ft_shift_nz: Vec<(u32, u32, f64)>,
-    /// Cumulative count of FT updates whose shifted-row append read elim's list — the lever's
-    /// **public non-vacuity observable**, present in a default release build (`> 0` only when
+    /// Cumulative count of FT updates whose shifted-row append read elim's list — a **public firing
+    /// counter**, present in a default release build (`> 0` only when
     /// [`ft_shift_rides_elim`](Self::ft_shift_rides_elim) is on and the update reached the commit).
+    // Cumulative count of FT updates whose shifted-row append read elim's list — the lever's
+    // **public non-vacuity observable**, present in a default release build (`> 0` only when
+    // [`ft_shift_rides_elim`](Self::ft_shift_rides_elim) is on and the update reached the commit).
     shift_elim_updates: std::cell::Cell<u64>,
-    /// Cumulative shifted-row spike nonzeros appended off elim's list. The update counter
-    /// above proves the *branch* ran; this proves it had something to do — an FT chain whose bumps
-    /// are all one position wide would fire the branch on every update and still cover nothing.
-    /// Accumulated once per update (`+= len`), never per entry, so the timed arm pays one add.
+    /// Cumulative shifted-row spike nonzeros appended off elim's list. The update counter above
+    /// proves the *branch* ran; this proves it had something to do — an FT chain whose bumps are
+    /// all one position wide would fire the branch on every update and still cover nothing.
+    /// Accumulated once per update (`+= len`), never per entry, so the cost is one add per update.
+    // Cumulative shifted-row spike nonzeros appended off elim's list. The update counter
+    // above proves the *branch* ran; this proves it had something to do — an FT chain whose bumps
+    // are all one position wide would fire the branch on every update and still cover nothing.
+    // Accumulated once per update (`+= len`), never per entry, so the timed arm pays one add.
     shift_elim_entries: std::cell::Cell<u64>,
-    /// non-vacuity: sparse clears taken, positions zeroed, and the `m` the carry would have
+    /// Firing counters: sparse clears taken, positions zeroed, and the `m` the default would have
     /// zeroed instead. Pure measurement — absent from a default release build.
+    // non-vacuity: sparse clears taken, positions zeroed, and the `m` the carry would have
+    // zeroed instead. Pure measurement — absent from a default release build.
     #[cfg(feature = "iter-profile")]
     spike_clear_sparse_hits: std::cell::Cell<u64>,
     #[cfg(feature = "iter-profile")]
     spike_clear_zeroed: std::cell::Cell<u64>,
     #[cfg(feature = "iter-profile")]
     spike_clear_would_zero: std::cell::Cell<u64>,
-    /// **The consumption guard's ratio, seamed.** `window_nnz × num ≤ live × den` decides
-    /// whether an FT commit *patches* the column adjacency or *invalidates* it; an invalidation
-    /// forces the next update onto the `abover` above-window scan, which the sub-split measures at
-    /// **1.9–4.6% of wall** touching 350–550 rows to edit 8–17. The shipped `7/5` (K = 1.4) is a
-    /// hand-picked pair from whose *firing rate* was never swept. Defaults keep the integer
-    /// comparison byte-for-byte.
+    /// **The consumption guard's ratio, seamed.** `window_nnz × num ≤ live × den` decides whether
+    /// an FT commit *patches* the column adjacency or *invalidates* it; an invalidation forces the
+    /// next update onto the `abover` above-window scan, which touches hundreds of rows to edit a
+    /// handful. The shipped `7/5` (K = 1.4) is a hand-picked pair whose firing rate was never
+    /// swept. Defaults keep the integer comparison byte-for-byte.
+    // **The consumption guard's ratio, seamed.** `window_nnz × num ≤ live × den` decides
+    // whether an FT commit *patches* the column adjacency or *invalidates* it; an invalidation
+    // forces the next update onto the `abover` above-window scan, which the sub-split measures at
+    // **1.9–4.6% of wall** touching 350–550 rows to edit 8–17. The shipped `7/5` (K = 1.4) is a
+    // hand-picked pair from whose *firing rate* was never swept. Defaults keep the integer
+    // comparison byte-for-byte.
     adj_guard_num: usize,
     adj_guard_den: usize,
     spike_stash_armed: std::cell::Cell<bool>,
@@ -1192,17 +1322,23 @@ pub struct SparseLu {
     #[cfg(feature = "iter-profile")]
     spike_reuse_misses: std::cell::Cell<u64>,
     hyper_btran: f64,
-    /// **synthetic clock** (compiled default `Some(DEFAULT_REFACTOR_CLOCK_ALPHA)` — ADR
-    /// 0017): `Some(α)` additionally refactorizes when the accumulated eta-file nnz exceeds
-    /// `α × base_fill` — work units, not wall clocks, so the trigger is deterministic. `None`
-    /// (via [`refactor_clock_off`](Self::refactor_clock_off)) is the pre-count-budget-only
-    /// carry. Dense instances hit the clock early (frequent refreshes); hyper-sparse chains hit
-    /// it late (long chains).
+    /// **synthetic clock** (compiled default `Some(DEFAULT_REFACTOR_CLOCK_ALPHA)` — ADR 0017 (The refactorize trigger is the synthetic clock (α = 2) by default)):
+    /// `Some(α)` additionally refactorizes when the accumulated eta-file nnz exceeds `α ×
+    /// base_fill` — work units, not wall clocks, so the trigger is deterministic. `None` (via
+    /// [`refactor_clock_off`](Self::refactor_clock_off)) leaves only the count budget. Dense
+    /// instances hit the clock early (frequent refreshes); hyper-sparse chains hit it late (long
+    /// chains).
     ///
     /// A `Cell` because the **instance-adaptive refactorize-clock** seam
     /// ([`Basis::set_refactor_clock_hint`](crate::lp::basis::Basis::set_refactor_clock_hint)) writes it
     /// through `&self` at the solve entry, exactly as the DSE-batch hint writes its own. `Cell` is
     /// `repr(transparent)`, so `needs_refactorize`'s read is the same load it was as a plain field.
+    // **synthetic clock** (compiled default `Some(DEFAULT_REFACTOR_CLOCK_ALPHA)` — ADR
+    // 0017): `Some(α)` additionally refactorizes when the accumulated eta-file nnz exceeds
+    // `α × base_fill` — work units, not wall clocks, so the trigger is deterministic. `None`
+    // (via [`refactor_clock_off`](Self::refactor_clock_off)) is the pre-count-budget-only
+    // carry. Dense instances hit the clock early (frequent refreshes); hyper-sparse chains hit
+    // it late (long chains).
     refactor_clock_alpha: std::cell::Cell<Option<f64>>,
     /// `nnz(L)+nnz(U)` cached at the end of the last successful from-scratch factorization — the
     /// synthetic clock's denominator (a fresh-rebuild cost estimate in the same work units).
@@ -1225,12 +1361,19 @@ pub struct SparseLu {
     /// a `Cell` because the driver escalates through `&self` on the `Basis` seam. Never lowered
     /// within a solve; each `SparseLu` starts a solve at the default.
     pivot_threshold: std::cell::Cell<f64>,
-    /// The pluggable **from-scratch INVERT kernel** (Phase 0, ADR 0002 (Pluggable strategies)). Default
-    /// [`MarkowitzInvert`](factorize::MarkowitzInvert) — the shipped carry. A **cold** seam:
-    /// `refactorize` dispatches through it once per rebuild, filling the elimination-order factor
-    /// arrays; the FTRAN/BTRAN hot path never touches the kernel, so the trait object costs nothing
-    /// where it matters ([`InvertKernel`](factorize::InvertKernel); byte-identical by the
-    /// factorize-byte-identity contract). `+ Send` so a factored basis can still move between workers.
+    /// The pluggable **from-scratch INVERT kernel** (Phase 0, ADR 0002 (Pluggable strategies)).
+    /// Default [`MarkowitzInvert`](factorize::MarkowitzInvert) for a raw `SparseLu`. A **cold**
+    /// seam: `refactorize` dispatches through it once per rebuild, filling the elimination-order
+    /// factor arrays; the FTRAN/BTRAN hot path never touches the kernel, so the trait object costs
+    /// nothing where it matters ([`InvertKernel`](factorize::InvertKernel); byte-identical by the
+    /// factorize-byte-identity contract). `+ Send` so a factored basis can still move between
+    /// workers.
+    // The pluggable **from-scratch INVERT kernel** (Phase 0, ADR 0002 (Pluggable strategies)). Default
+    // [`MarkowitzInvert`](factorize::MarkowitzInvert) — the shipped carry. A **cold** seam:
+    // `refactorize` dispatches through it once per rebuild, filling the elimination-order factor
+    // arrays; the FTRAN/BTRAN hot path never touches the kernel, so the trait object costs nothing
+    // where it matters ([`InvertKernel`](factorize::InvertKernel); byte-identical by the
+    // factorize-byte-identity contract). `+ Send` so a factored basis can still move between workers.
     kernel: Box<dyn InvertKernel + Send>,
 
     // --- scratch buffers, reused across solves to avoid hot-path allocation ---
@@ -1269,9 +1412,11 @@ pub struct SparseLu {
     /// The class-routing gate's non-vacuity observable: `> 0` only when the col router actually
     /// took the reachability path.
     sparse_col_ftran_hits: std::cell::Cell<u64>,
-    /// Dense-FTRAN U back-solves that took the column-scatter arm (over the maintained
-    /// dual store). The colscatter gate's non-vacuity observable: `> 0` only when the opt-in
-    /// actually routed.
+    /// Dense-FTRAN U back-solves that took the column-scatter path (over the maintained dual
+    /// store). The colscatter firing counter: `> 0` only when the opt-in actually routed.
+    // Dense-FTRAN U back-solves that took the column-scatter arm (over the maintained
+    // dual store). The colscatter gate's non-vacuity observable: `> 0` only when the opt-in
+    // actually routed.
     colscatter_ftran_hits: std::cell::Cell<u64>,
     /// Dense-routed col-class solve counter — drives the [`K_COL_OBS_STRIDE`] subsampled
     /// estimator observation in [`Basis::observe_col_result`].
@@ -1281,13 +1426,19 @@ pub struct SparseLu {
 
     /// Observe the col-class density estimator on EVERY dense-routed solve, from a strided sample
     /// of the result, rather than on every [`K_COL_OBS_STRIDE`]-th solve from all of it. Same scan
-    /// budget (`m/K_COL_OBS_STRIDE` positions per call either way); `false` — the default — is the
-    /// carry.
+    /// budget (`m/K_COL_OBS_STRIDE` positions per call either way); `false` is the default.
+    // Observe the col-class density estimator on EVERY dense-routed solve, from a strided sample
+    // of the result, rather than on every [`K_COL_OBS_STRIDE`]-th solve from all of it. Same scan
+    // budget (`m/K_COL_OBS_STRIDE` positions per call either way); `false` — the default — is the
+    // carry.
     col_obs_sampled: bool,
 
-    /// Times the col-class density estimator was actually fed from a dense-routed solve. The
-    /// non-vacuity observable for both observation schemes: under the carry it is
+    /// Times the col-class density estimator was actually fed from a dense-routed solve — the
+    /// firing counter for both observation schemes: under the default strided scheme it is
     /// `dense_routed / K_COL_OBS_STRIDE`, under the sampled scheme it is `dense_routed`.
+    // Times the col-class density estimator was actually fed from a dense-routed solve. The
+    // non-vacuity observable for both observation schemes: under the carry it is
+    // `dense_routed / K_COL_OBS_STRIDE`, under the sampled scheme it is `dense_routed`.
     col_obs_feeds: std::cell::Cell<u64>,
 
     /// **FMA-count probe (feature `solve-fma-count`).** Running count of the multiply-adds the
@@ -1302,10 +1453,15 @@ pub struct SparseLu {
     // --- result-density estimators (the comment's "Phase-2 refinement") ---
     /// EWMA of the FTRAN **result** density (`support / m`), updated after every `ftran_sparse`
     /// regardless of path. A long FT chain inflates the result support toward dense even for a
-    /// 1-nnz RHS — where the reachability bookkeeping costs more than the dense sweep it replaces
-    /// (measured ×1.32 SGM without this guard) — and only the *result* sees that, not the input.
-    /// Chained solves take the sparse path only while this predicts a sparse result; the no-chain
-    /// path is ungated (its win is established).
+    /// 1-nnz RHS — where the reachability bookkeeping costs more than the dense sweep it replaces —
+    /// and only the *result* sees that, not the input. Chained solves take the sparse path only
+    /// while this predicts a sparse result; the no-chain path is ungated.
+    // EWMA of the FTRAN **result** density (`support / m`), updated after every `ftran_sparse`
+    // regardless of path. A long FT chain inflates the result support toward dense even for a
+    // 1-nnz RHS — where the reachability bookkeeping costs more than the dense sweep it replaces
+    // (measured ×1.32 SGM without this guard) — and only the *result* sees that, not the input.
+    // Chained solves take the sparse path only while this predicts a sparse result; the no-chain
+    // path is ungated (its win is established).
     ftran_density: std::cell::Cell<f64>,
     /// Same for the BTRAN result density.
     btran_density: std::cell::Cell<f64>,
@@ -1318,16 +1474,24 @@ pub struct SparseLu {
     /// [`Basis::ftran_sparse_col`]: crate::lp::basis::Basis::ftran_sparse_col
     col_density: std::cell::Cell<f64>,
 
-    /// **STEP-1 profiling (feature `btran-profile`).** Per-call BTRAN result-density histogram +
-    /// the routing decision, to characterize the carry's BTRAN density distribution and how often the
-    /// fixed `K_HYPER_BTRAN = 0.15` mis-routes (chose dense when the result was actually sparse).
+    /// **BTRAN profiling (feature `btran-profile`).** Per-call BTRAN result-density histogram + the
+    /// routing decision, to characterize the BTRAN density distribution and how often the fixed
+    /// `K_HYPER_BTRAN = 0.15` mis-routes (chose dense when the result was actually sparse).
+    // **STEP-1 profiling (feature `btran-profile`).** Per-call BTRAN result-density histogram +
+    // the routing decision, to characterize the carry's BTRAN density distribution and how often the
+    // fixed `K_HYPER_BTRAN = 0.15` mis-routes (chose dense when the result was actually sparse).
     #[cfg(feature = "btran-profile")]
     btran_profile: std::cell::RefCell<BtranProfile>,
 
     /// **τ-FTRAN profiling (feature `ftran-profile`).** Per-call τ=B⁻¹ρ result-density histogram +
-    /// the routing decision — the symmetric sibling of [`btran_profile`](Self::btran_profile) for the
-    /// DSE `dse_form_tau` → `ftran_sparse` leg. Sizes the per-pivot τ-tax: how dense τ actually is on the
-    /// hard tier, and how often the `K_HYPER_FTRAN` FT-chain guard mis-routes a sparse τ dense.
+    /// the routing decision — the symmetric sibling of [`btran_profile`](Self::btran_profile) for
+    /// the DSE `dse_form_tau` → `ftran_sparse` leg. Sizes the per-pivot τ cost: how dense τ
+    /// actually is on hard models, and how often the `K_HYPER_FTRAN` FT-chain guard mis-routes a
+    /// sparse τ dense.
+    // **τ-FTRAN profiling (feature `ftran-profile`).** Per-call τ=B⁻¹ρ result-density histogram +
+    // the routing decision — the symmetric sibling of [`btran_profile`](Self::btran_profile) for the
+    // DSE `dse_form_tau` → `ftran_sparse` leg. Sizes the per-pivot τ-tax: how dense τ actually is on the
+    // hard tier, and how often the `K_HYPER_FTRAN` FT-chain guard mis-routes a sparse τ dense.
     #[cfg(feature = "ftran-profile")]
     ftran_profile: std::cell::RefCell<BtranProfile>,
 
@@ -1390,12 +1554,18 @@ pub struct SparseLu {
     ft_alloc_nanos: std::cell::Cell<u64>,
 
     /// **FT-update phase decomposition (feature `iter-profile`).** Total nanoseconds per
-    /// `ft_update` phase, printed at drop — sizes which phase owns the per-pivot FT-update cost
-    /// (12.5–16% of wall) before any lever is built: the spike solve
-    /// (L-solve + `u_perm` gather + R-eta application), the bump extent+elimination, the
-    /// row-store commit (adjacency patches + row compaction/relabel + descriptor rotation), the
-    /// permutation relabels (the loop-split target), the bump-row write, and the prior-eta
-    /// π-relabel + push (`ftp_eta_idx` counts the relabeled indices — the O(chain-nnz) suspicion).
+    /// `ft_update` phase, printed at drop — sizes which phase owns the per-pivot FT-update cost:
+    /// the spike solve (L-solve + `u_perm` gather + R-eta application), the bump
+    /// extent+elimination, the row-store commit (adjacency patches + row compaction/relabel +
+    /// descriptor rotation), the permutation relabels (the loop-split target), the bump-row write,
+    /// and the prior-eta π-relabel + push (`ftp_eta_idx` counts the relabeled indices).
+    // **FT-update phase decomposition (feature `iter-profile`).** Total nanoseconds per
+    // `ft_update` phase, printed at drop — sizes which phase owns the per-pivot FT-update cost
+    // (12.5–16% of wall) before any lever is built: the spike solve
+    // (L-solve + `u_perm` gather + R-eta application), the bump extent+elimination, the
+    // row-store commit (adjacency patches + row compaction/relabel + descriptor rotation), the
+    // permutation relabels (the loop-split target), the bump-row write, and the prior-eta
+    // π-relabel + push (`ftp_eta_idx` counts the relabeled indices — the O(chain-nnz) suspicion).
     #[cfg(feature = "iter-profile")]
     ftp_spike_nanos: std::cell::Cell<u64>,
     /// The two halves of the shifted-row block, which `commit` bundles: the spike appends
@@ -1444,22 +1614,36 @@ pub struct SparseLu {
     /// coverage ceiling for riding the support instead of scanning.
     #[cfg(feature = "iter-profile")]
     ftp_support_avail: std::cell::Cell<u64>,
-    /// non-vacuity: updates that actually took the support-driven branch. Zero with the lever
-    /// off; a gate that reads only the timings cannot tell a fast path from an unentered one.
+    /// Firing counter: updates that actually took the support-driven branch. Zero with the option
+    /// off; timings alone cannot tell a fast path from an unentered one.
+    // non-vacuity: updates that actually took the support-driven branch. Zero with the lever
+    // off; a gate that reads only the timings cannot tell a fast path from an unentered one.
     #[cfg(feature = "iter-profile")]
     ftp_scan_sparse_hits: std::cell::Cell<u64>,
     /// **sizing probe** — on-demand `u_col_adj` rebuilds and what they cost. The column-driven
-    /// above-window path is only taken when the store is valid at update entry, so this is the price
-    /// of the alternative to the row-driven scan (`abover`) it replaces.
+    /// above-window path is only taken when the store is valid at update entry, so this is the
+    /// price of the alternative to the row-driven scan (`abover`) it replaces.
     /// updates entering `ft_update` with the store stale (they pay the row-driven scan) and
     /// invalidations the guard caused while the store was valid (a declined wide bump). Every cold
     /// run starts at a decline or a refactorize, so `cold_entry / declines` is how many updates one
     /// rebuild would buy — the number that decides between a forced rebuild and an amortized one.
-    /// non-vacuity: above-window rows whose **compaction rewrite** the touched-only pass
-    /// avoided — i.e. rows holding no leaving-column entry. A few percent of them still take a spike
-    /// append, which the carry also did; what is skipped is the element-by-element rebuild, not
-    /// every write. Zero with the lever off. `abover_edited` alone cannot prove the seam ran — it
-    /// counts the same rows either way.
+    /// Firing counter: above-window rows whose **compaction rewrite** the touched-only pass avoided
+    /// — i.e. rows holding no leaving-column entry. A few percent of them still take a spike
+    /// append, as they do by default; what is skipped is the element-by-element rebuild, not every
+    /// write. Zero with the option off. `abover_edited` alone cannot prove the seam ran — it counts
+    /// the same rows either way.
+    // **sizing probe** — on-demand `u_col_adj` rebuilds and what they cost. The column-driven
+    // above-window path is only taken when the store is valid at update entry, so this is the price
+    // of the alternative to the row-driven scan (`abover`) it replaces.
+    // updates entering `ft_update` with the store stale (they pay the row-driven scan) and
+    // invalidations the guard caused while the store was valid (a declined wide bump). Every cold
+    // run starts at a decline or a refactorize, so `cold_entry / declines` is how many updates one
+    // rebuild would buy — the number that decides between a forced rebuild and an amortized one.
+    // non-vacuity: above-window rows whose **compaction rewrite** the touched-only pass
+    // avoided — i.e. rows holding no leaving-column entry. A few percent of them still take a spike
+    // append, which the carry also did; what is skipped is the element-by-element rebuild, not
+    // every write. Zero with the lever off. `abover_edited` alone cannot prove the seam ran — it
+    // counts the same rows either way.
     #[cfg(feature = "iter-profile")]
     ftp_abover_skipped: std::cell::Cell<u64>,
     #[cfg(feature = "iter-profile")]
@@ -1467,8 +1651,12 @@ pub struct SparseLu {
     #[cfg(feature = "iter-profile")]
     ftp_adj_declines: std::cell::Cell<u64>,
     /// Σ window nonzeros the anchored store did **not** relabel — the class-3 sweep's exact edge
-    /// count, measured on the arm that skips it. This is the mechanism's own size: `0` under the
-    /// carry, and under the lever it is the number of binary-searched label rewrites deleted.
+    /// count, measured on the configuration that skips it. This is the mechanism's own size: `0` by
+    /// default, and with the anchored store on it is the number of binary-searched label rewrites
+    /// deleted.
+    // Σ window nonzeros the anchored store did **not** relabel — the class-3 sweep's exact edge
+    // count, measured on the arm that skips it. This is the mechanism's own size: `0` under the
+    // carry, and under the lever it is the number of binary-searched label rewrites deleted.
     #[cfg(feature = "iter-profile")]
     ftp_class3_skipped: std::cell::Cell<u64>,
     #[cfg(feature = "iter-profile")]
@@ -1641,39 +1829,67 @@ pub struct SparseLu {
     /// pivot-order impact is handshaked with the math engineer; toggled in tests + the PROVE harness.
     btran_cost_model: std::cell::Cell<bool>,
     /// **The hyper-sparse cancel** (`Some(fraction)`): every input-sparse FTRAN/BTRAN attempts the
-    /// reachability pass under a budget of `fraction · m` marked steps and falls back to the
-    /// dense sweep when its closure turns out dense, and the chain/class density estimates stop
-    /// gating the sparse path. `None` (the carry) keeps the estimate-gated routing with no
-    /// budget. The same per-triangle device the field applies, at its published 0.05.
+    /// reachability pass under a budget of `fraction · m` marked steps and falls back to the dense
+    /// sweep when its closure turns out dense, and the chain/class density estimates stop gating
+    /// the sparse path. `None` (the default) keeps the estimate-gated routing with no budget. The
+    /// published value of the fraction is 0.05.
+    // **The hyper-sparse cancel** (`Some(fraction)`): every input-sparse FTRAN/BTRAN attempts the
+    // reachability pass under a budget of `fraction · m` marked steps and falls back to the
+    // dense sweep when its closure turns out dense, and the chain/class density estimates stop
+    // gating the sparse path. `None` (the carry) keeps the estimate-gated routing with no
+    // budget. The same per-triangle device the field applies, at its published 0.05.
     hyper_cancel: std::cell::Cell<Option<f64>>,
-    /// Solves the cancel sent to the dense sweep — the lever's firing observable.
+    /// Solves the cancel sent to the dense sweep — the option's firing counter.
+    // Solves the cancel sent to the dense sweep — the lever's firing observable.
     hyper_cancels: std::cell::Cell<u64>,
-    /// **Per-triangle routing.** `Some(f)`: every input-sparse solve takes the reachability
-    /// path for its first triangle (FTRAN's `L`, BTRAN's `Uᵀ`) and decides the second on what
-    /// that leg found — the base-frame dense sweep when the first leg's support exceeds `f·m`,
-    /// the reachability pass otherwise — the way the field routes each triangle on its own
-    /// count. The chain and class density estimates that route a whole solve dense are dropped
-    /// while it is armed; the input-density gates stay. `None` is the carry.
+    /// **Per-triangle routing.** `Some(f)`: every input-sparse solve takes the reachability path
+    /// for its first triangle (FTRAN's `L`, BTRAN's `Uᵀ`) and decides the second on what that leg
+    /// found — the base-frame dense sweep when the first leg's support exceeds `f·m`, the
+    /// reachability pass otherwise. The chain and class density estimates that route a whole solve
+    /// dense are dropped while it is armed; the input-density gates stay. `None` is the default.
+    // **Per-triangle routing.** `Some(f)`: every input-sparse solve takes the reachability
+    // path for its first triangle (FTRAN's `L`, BTRAN's `Uᵀ`) and decides the second on what
+    // that leg found — the base-frame dense sweep when the first leg's support exceeds `f·m`,
+    // the reachability pass otherwise — the way the field routes each triangle on its own
+    // count. The chain and class density estimates that route a whole solve dense are dropped
+    // while it is armed; the input-density gates stay. `None` is the carry.
     hyper_triangle: std::cell::Cell<Option<f64>>,
-    /// Second legs the per-triangle routing sent dense — the lever's firing observable.
+    /// Second legs the per-triangle routing sent dense — the option's firing counter.
+    // Second legs the per-triangle routing sent dense — the lever's firing observable.
     hyper_triangle_dense_legs: std::cell::Cell<u64>,
     /// **seam — the packed sparse solves order their reached set by a mark-walk** instead of a
-    /// sort: each reached key (a step for an L leg, a sequence position for a U leg) is marked in
-    /// a two-level bitset and the set words are walked upward, which emits exactly the sequence
-    /// `sort_unstable_by_key` would — keys are unique — at `O(reached + keys / 4096)` against
-    /// the sort's `O(n log n)`. Byte-identical: the numeric passes run in the same order.
-    /// **Default `true`** — ADR 0095 (the packed sparse solves order their reached set by a
-    /// mark-walk and reach in place): promoted 2026-09-14 on a Tempo cross-section of 0.9855
-    /// at identical pivot paths on 39/39 cells. `lp.simplex.solves.mark_walk = false` /
-    /// [`set_solve_mark_walk`](Self::set_solve_mark_walk) reaches the sort.
+    /// sort: each reached key (a step for an L leg, a sequence position for a U leg) is marked in a
+    /// two-level bitset and the set words are walked upward, which emits exactly the sequence
+    /// `sort_unstable_by_key` would — keys are unique — at `O(reached + keys / 4096)` against the
+    /// sort's `O(n log n)`. Byte-identical: the numeric passes run in the same order. **Default
+    /// `true`** —
+    /// ADR 0095 (the packed sparse solves order their reached set by a mark-walk and reach in place).
+    /// `lp.simplex.solves.mark_walk = false` / [`set_solve_mark_walk`](Self::set_solve_mark_walk)
+    /// restores the sort.
+    // **seam — the packed sparse solves order their reached set by a mark-walk** instead of a
+    // sort: each reached key (a step for an L leg, a sequence position for a U leg) is marked in
+    // a two-level bitset and the set words are walked upward, which emits exactly the sequence
+    // `sort_unstable_by_key` would — keys are unique — at `O(reached + keys / 4096)` against
+    // the sort's `O(n log n)`. Byte-identical: the numeric passes run in the same order.
+    // **Default `true`** — ADR 0095 (the packed sparse solves order their reached set by a
+    // mark-walk and reach in place): promoted 2026-09-14 on a Tempo cross-section of 0.9855
+    // at identical pivot paths on 39/39 cells. `lp.simplex.solves.mark_walk = false` /
+    // [`set_solve_mark_walk`](Self::set_solve_mark_walk) reaches the sort.
     solve_mark_walk: std::cell::Cell<bool>,
-    /// **seam — the packed sparse solves' reach DFS walks each node's packed run in place**
-    /// through a cursor instead of copying the run into a scratch buffer per frame. The reached
-    /// set is identical (same children, same order), and its finish order feeds the same sort
-    /// or mark-walk. **Default `true`** — ADR 0095 (the packed sparse solves order their reached
-    /// set by a mark-walk and reach in place), promoted with the mark-walk.
-    /// `lp.simplex.solves.reach_in_place = false` / [`set_solve_reach_in_place`](Self::set_solve_reach_in_place)
-    /// reaches the copying pass.
+    /// **seam — the packed sparse solves' reach DFS walks each node's packed run in place** through
+    /// a cursor instead of copying the run into a scratch buffer per frame. The reached set is
+    /// identical (same children, same order), and its finish order feeds the same sort or
+    /// mark-walk. **Default `true`** —
+    /// ADR 0095 (the packed sparse solves order their reached set by a mark-walk and reach in place),
+    /// together with the mark-walk. `lp.simplex.solves.reach_in_place = false` /
+    /// [`set_solve_reach_in_place`](Self::set_solve_reach_in_place) restores the copying pass.
+    // **seam — the packed sparse solves' reach DFS walks each node's packed run in place**
+    // through a cursor instead of copying the run into a scratch buffer per frame. The reached
+    // set is identical (same children, same order), and its finish order feeds the same sort
+    // or mark-walk. **Default `true`** — ADR 0095 (the packed sparse solves order their reached
+    // set by a mark-walk and reach in place), promoted with the mark-walk.
+    // `lp.simplex.solves.reach_in_place = false` / [`set_solve_reach_in_place`](Self::set_solve_reach_in_place)
+    // reaches the copying pass.
     solve_reach_in_place: std::cell::Cell<bool>,
     /// **seam — the packed sparse FTRAN and BTRAN solve each leg in the order it is reached**
     /// ([`solve_in_key_order`](Self::solve_in_key_order)): the reached nodes wait in a key-ordered
@@ -1686,43 +1902,73 @@ pub struct SparseLu {
     /// Legs the mark-walk ordered (a reached set of at least `MARK_WALK_MIN_NODES` under
     /// [`solve_mark_walk`](Self::solve_mark_walk)) — the seam's firing observable, `0` disarmed.
     solve_mark_walk_emits: std::cell::Cell<u64>,
-    /// **seam — the inversion's single-pass build** (the bump kernel's; see its doc): the
-    /// flat build reads the basis columns' stored runs, the peel finds a column singleton's
-    /// row by the xor of its live rows and reads the column store as its adjacency. Handed to
-    /// the kernel on every refactorize. **Default `true`** — ADR 0096 (the inversion builds its
-    /// working set in one pass and keeps it across inverts): promoted 2026-09-14 on a Tempo
-    /// cross-section of 0.9964 at identical pivot paths on 39/39 cells.
-    /// `lp.simplex.factorization.invert_single_pass = false` / [`set_invert_single_pass`](Self::set_invert_single_pass)
-    /// reaches the callback build.
+    /// **seam — the inversion's single-pass build** (the bump kernel's; see its doc): the flat
+    /// build reads the basis columns' stored runs, the peel finds a column singleton's row by the
+    /// xor of its live rows and reads the column store as its adjacency. Handed to the kernel on
+    /// every refactorize. **Default `true`** —
+    /// ADR 0096 (the inversion builds its working set in one pass and keeps it across inverts).
+    /// `lp.simplex.factorization.invert_single_pass = false` /
+    /// [`set_invert_single_pass`](Self::set_invert_single_pass) restores the callback build.
+    // **seam — the inversion's single-pass build** (the bump kernel's; see its doc): the
+    // flat build reads the basis columns' stored runs, the peel finds a column singleton's
+    // row by the xor of its live rows and reads the column store as its adjacency. Handed to
+    // the kernel on every refactorize. **Default `true`** — ADR 0096 (the inversion builds its
+    // working set in one pass and keeps it across inverts): promoted 2026-09-14 on a Tempo
+    // cross-section of 0.9964 at identical pivot paths on 39/39 cells.
+    // `lp.simplex.factorization.invert_single_pass = false` / [`set_invert_single_pass`](Self::set_invert_single_pass)
+    // reaches the callback build.
     invert_single_pass: std::cell::Cell<bool>,
-    /// **seam — the inversion's working set persists across inverts** (the bump kernel's; see
-    /// its doc): sized in place instead of allocated, first-touched and freed per call.
-    /// **Default `true`** — ADR 0096 (the inversion builds its working set in one pass and keeps
-    /// it across inverts), promoted with the single-pass build. `lp.simplex.factorization.invert_persist = false` /
-    /// [`set_invert_persist`](Self::set_invert_persist) reaches the per-call allocation.
+    /// **seam — the inversion's working set persists across inverts** (the bump kernel's; see its
+    /// doc): sized in place instead of allocated, first-touched and freed per call. **Default
+    /// `true`** —
+    /// ADR 0096 (the inversion builds its working set in one pass and keeps it across inverts),
+    /// together with the single-pass build. `lp.simplex.factorization.invert_persist = false` /
+    /// [`set_invert_persist`](Self::set_invert_persist) restores the per-call allocation.
+    // **seam — the inversion's working set persists across inverts** (the bump kernel's; see
+    // its doc): sized in place instead of allocated, first-touched and freed per call.
+    // **Default `true`** — ADR 0096 (the inversion builds its working set in one pass and keeps
+    // it across inverts), promoted with the single-pass build. `lp.simplex.factorization.invert_persist = false` /
+    // [`set_invert_persist`](Self::set_invert_persist) reaches the per-call allocation.
     invert_persist: std::cell::Cell<bool>,
-    /// **seam — the elimination's column-statistics repair reads the live column mirror** (the
-    /// bump kernel's `ColMirror`; see its doc): a dirty column's max from its own contiguous
-    /// values, `O(count)`, instead of every row flag and every live row per dirty step (the row
-    /// walk) or a row lookup per listed row (the first form of the seam, whose presence check
-    /// was 73–89 % of every dense-basis rebuild). **Default `true`** — ADR 0098 (the
-    /// elimination's column-statistics repair walks the dirty columns' adjacency): promoted
-    /// 2026-09-14 on a Tempo cross-section of 0.9945 at identical pivot paths on 39/39 cells; the
-    /// live mirror keeps the seam's bits. `lp.simplex.factorization.invert_col_repair = false` /
-    /// [`set_invert_col_repair`](Self::set_invert_col_repair) reaches the row walk.
+    /// **seam — the elimination's column-statistics repair reads the live column mirror** (the bump
+    /// kernel's `ColMirror`; see its doc): a dirty column's max from its own contiguous values,
+    /// `O(count)`, instead of every row flag and every live row per dirty step (the row walk).
+    /// **Default `true`** —
+    /// ADR 0098 (the elimination's column-statistics repair walks the dirty columns' adjacency);
+    /// the results are bit-identical to the row walk. `lp.simplex.factorization.invert_col_repair =
+    /// false` / [`set_invert_col_repair`](Self::set_invert_col_repair) restores the row walk.
+    // **seam — the elimination's column-statistics repair reads the live column mirror** (the
+    // bump kernel's `ColMirror`; see its doc): a dirty column's max from its own contiguous
+    // values, `O(count)`, instead of every row flag and every live row per dirty step (the row
+    // walk) or a row lookup per listed row (the first form of the seam, whose presence check
+    // was 73–89 % of every dense-basis rebuild). **Default `true`** — ADR 0098 (the
+    // elimination's column-statistics repair walks the dirty columns' adjacency): promoted
+    // 2026-09-14 on a Tempo cross-section of 0.9945 at identical pivot paths on 39/39 cells; the
+    // live mirror keeps the seam's bits. `lp.simplex.factorization.invert_col_repair = false` /
+    // [`set_invert_col_repair`](Self::set_invert_col_repair) reaches the row walk.
     invert_col_repair: std::cell::Cell<bool>,
     /// **seam — the dense FTRAN touches only what carries a value** (`pk_lu_ftran`): the `L`
-    /// forward pass visits the rows that hold entries (`l_nonempty`, built once per
-    /// factorization — the FT update never changes `L`), and the `U` back pass writes each result
-    /// once, straight into the caller's output at `piv_col[r]`, instead of into the accumulator
-    /// (never read again at `r`) and a work buffer copied out at the end. Every arithmetic
-    /// operation stays in its order, so the result is the carry's bits. **Default `true`** —
-    /// ADR 0099 (the dense FTRAN touches only what carries a value): promoted 2026-09-14 on a
-    /// Tempo cross-section of 0.9889 at identical pivot paths on 39/39 cells.
-    /// `lp.simplex.solves.dense_lean = false` / [`set_dense_solve_lean`](Self::set_dense_solve_lean) reaches
-    /// the carry's two-store form with its final copy and the listing fallback.
+    /// forward pass visits the rows that hold entries (`l_nonempty`, built once per factorization —
+    /// the FT update never changes `L`), and the `U` back pass writes each result once, straight
+    /// into the caller's output at `piv_col[r]`, instead of into the accumulator (never read again
+    /// at `r`) and a work buffer copied out at the end. Every arithmetic operation stays in its
+    /// order, so the result is bit-identical. **Default `true`** —
+    /// ADR 0099 (the dense FTRAN touches only what carries a value). `lp.simplex.solves.dense_lean
+    /// = false` / [`set_dense_solve_lean`](Self::set_dense_solve_lean) restores the two-store form
+    /// with its final copy and the listing fallback.
+    // **seam — the dense FTRAN touches only what carries a value** (`pk_lu_ftran`): the `L`
+    // forward pass visits the rows that hold entries (`l_nonempty`, built once per
+    // factorization — the FT update never changes `L`), and the `U` back pass writes each result
+    // once, straight into the caller's output at `piv_col[r]`, instead of into the accumulator
+    // (never read again at `r`) and a work buffer copied out at the end. Every arithmetic
+    // operation stays in its order, so the result is the carry's bits. **Default `true`** —
+    // ADR 0099 (the dense FTRAN touches only what carries a value): promoted 2026-09-14 on a
+    // Tempo cross-section of 0.9889 at identical pivot paths on 39/39 cells.
+    // `lp.simplex.solves.dense_lean = false` / [`set_dense_solve_lean`](Self::set_dense_solve_lean) reaches
+    // the carry's two-store form with its final copy and the listing fallback.
     dense_solve_lean: std::cell::Cell<bool>,
-    /// Dense FTRANs the lean path ran (the seam's firing observable; `0` under the carry).
+    /// Dense FTRANs the lean path ran (the seam's firing counter; `0` with the seam off).
+    // Dense FTRANs the lean path ran (the seam's firing observable; `0` under the carry).
     dense_solve_lean_solves: std::cell::Cell<u64>,
     /// Dense FTRANs the lean path seeded from a **sparse right-hand side** — the entering column's
     /// few nonzeros, the τ solve's sparse ρ — scattered into the work vector instead of gathered
@@ -1754,12 +2000,18 @@ pub struct SparseLu {
     /// `1 / diag[i]` per U-position, valid only while `recip_pivots` is set (see there).
     inv_diag: std::cell::RefCell<Vec<f64>>,
 
-    /// **batched DSE-recompute routing.** When set, [`recompute_dse_weights`] refreshes every
-    /// exact edge weight through the one-pass blocked [`btran_row_norms_batched`](Self::btran_row_norms_batched)
-    /// kernel instead of `m` sequential single-RHS BTRANs. **Default `true`** (the Sprint-ON flip)
-    /// — a raw `SparseLu` is armed; the per-row carry is the explicit opt-out. The blocked pass
-    /// reassociates each RHS's `‖ρ‖²` (≤1 ulp), so it is NOT bit-identical — gated same-optimum +
-    /// Sprint ABBA, not the fingerprint.
+    /// **batched DSE-recompute routing.** When set, [`recompute_dse_weights`] refreshes every exact
+    /// edge weight through the one-pass blocked
+    /// [`btran_row_norms_batched`](Self::btran_row_norms_batched) kernel instead of `m` sequential
+    /// single-RHS BTRANs. **Default `true`** — a raw `SparseLu` is armed; the per-row recompute is
+    /// the explicit opt-out. The blocked pass reassociates each RHS's `‖ρ‖²` (≤1 ulp), so it is not
+    /// bit-identical, but it reaches the same optimum.
+    // **batched DSE-recompute routing.** When set, [`recompute_dse_weights`] refreshes every
+    // exact edge weight through the one-pass blocked [`btran_row_norms_batched`](Self::btran_row_norms_batched)
+    // kernel instead of `m` sequential single-RHS BTRANs. **Default `true`** (the Sprint-ON flip)
+    // — a raw `SparseLu` is armed; the per-row carry is the explicit opt-out. The blocked pass
+    // reassociates each RHS's `‖ρ‖²` (≤1 ulp), so it is NOT bit-identical — gated same-optimum +
+    // Sprint ABBA, not the fingerprint.
     dse_recompute_batched: std::cell::Cell<bool>,
     /// Reusable `m·`[`DSE_BATCH_LANES`] working block for [`btran_row_norms_batched`](Self::btran_row_norms_batched)
     /// (allocated on first batched recompute; empty and free when the routing is off).
@@ -1780,11 +2032,16 @@ pub struct SparseLu {
 /// solves re-learns the regime after a refactorize clears the chain.
 const K_DENSITY_DECAY: f64 = 0.95;
 
-/// Dense-routed col-class observation stride: the core-level dense route feeds the
-/// `col_density` estimator only every this-many dense-routed solves, because the O(m) support
-/// count it needs is 10–20% of a dense solve's cost — paid on every call it would re-create the
-/// fallback tax the core-level route exists to remove (the first ABBA: +3–11% wall on the
-/// never-firing cells). Sparse-routed solves observe on every call (their support is free).
+/// Dense-routed col-class observation stride: the core-level dense route feeds the `col_density`
+/// estimator only every this-many dense-routed solves, because the O(m) support count it needs is
+/// 10–20% of a dense solve's cost — paid on every call it would re-create the fallback cost the
+/// core-level route exists to remove. Sparse-routed solves observe on every call (their support is
+/// free).
+// Dense-routed col-class observation stride: the core-level dense route feeds the
+// `col_density` estimator only every this-many dense-routed solves, because the O(m) support
+// count it needs is 10–20% of a dense solve's cost — paid on every call it would re-create the
+// fallback tax the core-level route exists to remove (the first ABBA: +3–11% wall on the
+// never-firing cells). Sparse-routed solves observe on every call (their support is free).
 const K_COL_OBS_STRIDE: u64 = 8;
 
 /// **batched DSE-recompute default tile width** — the number of unit-`e_i` RHS solved together
@@ -1795,10 +2052,12 @@ const K_COL_OBS_STRIDE: u64 = 8;
 /// the tile-size sweep; re-measure if the cache changes. The runtime knob dispatches over
 /// {4, 8, 16, 32, 64}; any other value falls back here.
 ///
-/// **Tuned to 32** by the sweep (per-call recompute p50, batched ON, the Sprint heavies): 32 cut the
-/// kernel 3.6–5.1× vs the per-row carry and beat 16 and 64 on all three (25fv47 / greenbea / degen3)
-/// — at `m ≈ 1–1.5k` the `m·32` f64 block (~360 KB) stays L2-resident while streaming the factor
-/// ~⌈m/32⌉× instead of `m`×; 64 spills and gives it back.
+/// **32 lanes**: at `m ≈ 1–1.5k` the `m·32` f64 block (~360 KB) stays L2-resident while streaming
+/// the factor ~⌈m/32⌉× instead of `m`×; 64 spills out of L2.
+// **Tuned to 32** by the sweep (per-call recompute p50, batched ON, the Sprint heavies): 32 cut the
+// kernel 3.6–5.1× vs the per-row carry and beat 16 and 64 on all three (25fv47 / greenbea / degen3)
+// — at `m ≈ 1–1.5k` the `m·32` f64 block (~360 KB) stays L2-resident while streaming the factor
+// ~⌈m/32⌉× instead of `m`×; 64 spills and gives it back.
 const DSE_BATCH_LANES: usize = 32;
 
 /// Near-empty BTRAN input threshold (STEP-2): an `rhs` with `nnz ≤ K_NEAR_EMPTY` is the
@@ -1807,25 +2066,35 @@ const DSE_BATCH_LANES: usize = 32;
 /// the measured misroute without touching the genuinely-dense regime.
 const K_NEAR_EMPTY_BTRAN: usize = 1;
 
-/// **STEP-2 — per-call BTRAN routing override.** Returns `true` to route the **dense** `0..m`
-/// sweep, `false` to take the hyper-sparse Gilbert–Peierls reachability path. `carry_dense` is the
-/// routing the **shipped carry** would choose for this call (the fixed `K_HYPER_BTRAN` threshold +
-/// FT-chain guard); this override only changes it for the **near-empty** input class.
+/// **Per-call BTRAN routing override.** Returns `true` to route the **dense** `0..m` sweep, `false`
+/// to take the hyper-sparse Gilbert–Peierls reachability path. `carry_dense` is the routing the
+/// **default** would choose for this call (the fixed `K_HYPER_BTRAN` threshold + FT-chain guard);
+/// this override only changes it for the **near-empty** input class.
 ///
-/// **The override is surgical: it only reroutes the near-empty seeds.** The measured finding is
-/// that the dense-route waste is the FT-chain blanket-force sweeping the unit-`e_p` DSE-validation
-/// BTRANs (`rhs_nnz = 1`, near-empty *result*) dense once the running result-density EWMA passes
-/// 0.15 — greenbea 25.3% of all BTRANs. A 1-nnz seed's reachability frontier is genuinely tight on
-/// the hard tier (PROVE-verified), so it belongs on the sparse path regardless of the EWMA. Above
-/// the near-empty class we **defer to the carry's EWMA decision** — the first STEP-2 attempt
-/// replaced that with a pure input-nnz cost model and regressed `25fv47` 1.37× wall (its
-/// genuinely-dense BTRANs have modest input nnz but ~70%-dense results; the EWMA correctly routes
-/// them dense, the input-nnz predictor wrongly routed them sparse). Restoring the carry decision
-/// above the threshold keeps `25fv47` on its correct dense routing while still cashing the greenbea
-/// near-empty win (broad-9 ABBA: greenbea 0.857×).
+/// **The override is surgical: it only reroutes the near-empty seeds.** Without it, the FT-chain
+/// blanket-force sweeps the unit-`e_p` DSE-validation BTRANs (`rhs_nnz = 1`, near-empty *result*)
+/// dense once the running result-density EWMA passes 0.15. A 1-nnz seed's reachability frontier is
+/// genuinely tight, so it belongs on the sparse path regardless of the EWMA. Above the near-empty
+/// class we **defer to the EWMA decision**: a pure input-nnz cost model misroutes BTRANs whose
+/// input is modest but whose result is dense, which the EWMA routes correctly.
 ///
 /// Gated behind `SparseLu::btran_cost_model` (default off); NOT bit-identical (re-routing changes the
 /// FP reassociation of `‖ρ‖²` → DSE accept/reject → pivot order), so opt-in and math-gated.
+// **STEP-2 — per-call BTRAN routing override.** Returns `true` to route the **dense** `0..m`
+// sweep, `false` to take the hyper-sparse Gilbert–Peierls reachability path. `carry_dense` is the
+// routing the **shipped carry** would choose for this call (the fixed `K_HYPER_BTRAN` threshold +
+// FT-chain guard); this override only changes it for the **near-empty** input class.
+// **The override is surgical: it only reroutes the near-empty seeds.** The measured finding is
+// that the dense-route waste is the FT-chain blanket-force sweeping the unit-`e_p` DSE-validation
+// BTRANs (`rhs_nnz = 1`, near-empty *result*) dense once the running result-density EWMA passes
+// 0.15 — greenbea 25.3% of all BTRANs. A 1-nnz seed's reachability frontier is genuinely tight on
+// the hard tier (PROVE-verified), so it belongs on the sparse path regardless of the EWMA. Above
+// the near-empty class we **defer to the carry's EWMA decision** — the first STEP-2 attempt
+// replaced that with a pure input-nnz cost model and regressed `25fv47` 1.37× wall (its
+// genuinely-dense BTRANs have modest input nnz but ~70%-dense results; the EWMA correctly routes
+// them dense, the input-nnz predictor wrongly routed them sparse). Restoring the carry decision
+// above the threshold keeps `25fv47` on its correct dense routing while still cashing the greenbea
+// near-empty win (broad-9 ABBA: greenbea 0.857×).
 #[inline]
 #[must_use]
 fn btran_route_dense(rhs_nnz: usize, carry_dense: bool, m: usize) -> bool {
@@ -2335,35 +2604,65 @@ impl Drop for SparseLu {
 /// [`Reach::child_buf`]. The cursor is what makes the traversal true `O(nnz)`: a node's child list
 /// is materialized **once** (when the node is pushed) and then walked left-to-right via `cursor`,
 /// rather than re-scanned from the start on every descent (the former `O(deg²)`-per-node cost).
-/// The U-column adjacency as a slotted descriptor arena (the [`FlatRows`] pattern,
-/// index-only): `row(s)` lists the steps `k` with `s ∈ u_rows[k]`, ascending `k`. Two maintenance
-/// modes: the full two-pass rebuild (refactorize / stale fallback) and the **incremental commit
-/// patch** — five bounded edge-class updates the FT commit applies so the structure stays valid
-/// across updates and the per-(update, sparse-window) rebuild (79–95% of the whole sparse path's
-/// cost before) never runs on the hot path. Per-column `len`/`cap` descriptors let a
-/// mid-list insert/remove shift within the slot (lists average 3–8 entries, so shifts are
-/// trivially cheap) and grow by tail relocation, exactly like [`FlatRows::append_entry`].
+/// The U-column adjacency as a slotted descriptor arena (the [`FlatRows`] pattern, index-only):
+/// `row(s)` lists the steps `k` with `s ∈ u_rows[k]`, ascending `k`. Two maintenance modes: the
+/// full two-pass rebuild (refactorize / stale fallback) and the **incremental commit patch** — five
+/// bounded edge-class updates the FT commit applies so the structure stays valid across updates and
+/// the per-(update, sparse-window) rebuild never runs on the hot path. Per-column `len`/`cap`
+/// descriptors let a mid-list insert/remove shift within the slot (lists average 3–8 entries, so
+/// shifts are trivially cheap) and grow by tail relocation, exactly like
+/// [`FlatRows::append_entry`].
 /// **(dual-store phase 1)**: the arena carries a parallel **value lane** — `val[i]` is
-/// `U[idx[i]][s]` for the entry at arena position `i`, i.e. `row(s)`/`row_vals(s)` together are
-/// the **column `s` of U** (off-diagonals; the diagonal lives in `diag[]`). One descriptor
-/// set (`off`/`len`/`cap`) indexes both lanes; label rewrites (`decrement`) and descriptor moves
+/// `U[idx[i]][s]` for the entry at arena position `i`, i.e. `row(s)`/`row_vals(s)` together are the
+/// **column `s` of U** (off-diagonals; the diagonal lives in `diag[]`). One descriptor set
+/// (`off`/`len`/`cap`) indexes both lanes; label rewrites (`decrement`) and descriptor moves
 /// (`rotate_cols`) never touch payloads, so only insert/remove/rebuild move the value lane. The
 /// solves still consume the index lane only — the value lane's consumer is phase 2.
-/// **consumption-aware adjacency guard** ratio `K = NUM/DEN = 1.4`: when the column-driven
-/// delete consumes `u_col_adj` every update ([`ft_update_column_u`](SparseLu::ft_update_column_u) +
-/// [`adj_guard_consumption`](SparseLu::adj_guard_consumption)), patch a bump iff
-/// `window_nnz × 1.4 ≤ live nnz(U)`, i.e. `window_nnz × NUM ≤ live × DEN`. Patches up to `wOL ≈ 0.71`
-/// (the break-even band) and declines only the near-full bumps — a wash to patch and the
-/// arena-bloat source. Integer form keeps the guard exact and branch-cheap; `1.4` is central in the
-/// probe's per-instance break-even (rebuild ns/edge ÷ patch ns/edge ∈ [1.1, 1.4] on the heavies,
-/// `< 1` on the small dense cells).
+/// **consumption-aware adjacency guard** ratio `K = NUM/DEN = 1.4`: when the column-driven delete
+/// consumes `u_col_adj` every update ([`ft_update_column_u`](SparseLu::ft_update_column_u) +
+/// [`adj_guard_consumption`](SparseLu::adj_guard_consumption)), patch a bump iff `window_nnz × 1.4
+/// ≤ live nnz(U)`, i.e. `window_nnz × NUM ≤ live × DEN`. Patches up to `wOL ≈ 0.71` (the break-even
+/// band) and declines only the near-full bumps — a wash to patch and the arena-bloat source.
+/// Integer form keeps the guard exact and branch-cheap.
 /// **U-column-adjacency relocation growth factor.** When an insert/append outgrows a column's arena
-/// slot the list relocates to the tail and claims `ADJ_GROWTH ×` its new length — the geometric
-/// policy [`FlatRows`] took for U rows in ADR 0031 (U-row growth 2 and the sparse BFRT flip route become the carry) (`U_ROW_GROWTH_DEFAULT`). The exact-fit-plus-one
-/// policy it replaces (`cap = n + 2`) relocated on every second insert into the same column, so `k`
-/// consecutive edges into one column cost `O(k²)` copies — the mechanism behind the anchored store's
-/// 205 ms `shiftapp` on mushroom-best's 8124-nnz spike column (measured via profiling). Layout only:
-/// values and order untouched, bit-identical results.
+/// slot the list relocates to the tail and claims `ADJ_GROWTH ×` its new length — the same
+/// geometric policy `U_ROW_GROWTH_DEFAULT` sets for U rows. An exact-fit-plus-one policy (`cap = n + 2`)
+/// would relocate on every second insert into the same column, so `k` consecutive edges into
+/// one column would cost `O(k²)` copies. Layout only: values and order untouched, bit-identical
+/// results.
+// One in-progress DFS frame: a node on the stack plus a **cursor** into its child run in
+// [`Reach::child_buf`]. The cursor is what makes the traversal true `O(nnz)`: a node's child list
+// is materialized **once** (when the node is pushed) and then walked left-to-right via `cursor`,
+// rather than re-scanned from the start on every descent (the former `O(deg²)`-per-node cost).
+// The U-column adjacency as a slotted descriptor arena (the [`FlatRows`] pattern,
+// index-only): `row(s)` lists the steps `k` with `s ∈ u_rows[k]`, ascending `k`. Two maintenance
+// modes: the full two-pass rebuild (refactorize / stale fallback) and the **incremental commit
+// patch** — five bounded edge-class updates the FT commit applies so the structure stays valid
+// across updates and the per-(update, sparse-window) rebuild (79–95% of the whole sparse path's
+// cost before) never runs on the hot path. Per-column `len`/`cap` descriptors let a
+// mid-list insert/remove shift within the slot (lists average 3–8 entries, so shifts are
+// trivially cheap) and grow by tail relocation, exactly like [`FlatRows::append_entry`].
+// **(dual-store phase 1)**: the arena carries a parallel **value lane** — `val[i]` is
+// `U[idx[i]][s]` for the entry at arena position `i`, i.e. `row(s)`/`row_vals(s)` together are
+// the **column `s` of U** (off-diagonals; the diagonal lives in `diag[]`). One descriptor
+// set (`off`/`len`/`cap`) indexes both lanes; label rewrites (`decrement`) and descriptor moves
+// (`rotate_cols`) never touch payloads, so only insert/remove/rebuild move the value lane. The
+// solves still consume the index lane only — the value lane's consumer is phase 2.
+// **consumption-aware adjacency guard** ratio `K = NUM/DEN = 1.4`: when the column-driven
+// delete consumes `u_col_adj` every update ([`ft_update_column_u`](SparseLu::ft_update_column_u) +
+// [`adj_guard_consumption`](SparseLu::adj_guard_consumption)), patch a bump iff
+// `window_nnz × 1.4 ≤ live nnz(U)`, i.e. `window_nnz × NUM ≤ live × DEN`. Patches up to `wOL ≈ 0.71`
+// (the break-even band) and declines only the near-full bumps — a wash to patch and the
+// arena-bloat source. Integer form keeps the guard exact and branch-cheap; `1.4` is central in the
+// probe's per-instance break-even (rebuild ns/edge ÷ patch ns/edge ∈ [1.1, 1.4] on the heavies,
+// `< 1` on the small dense cells).
+// **U-column-adjacency relocation growth factor.** When an insert/append outgrows a column's arena
+// slot the list relocates to the tail and claims `ADJ_GROWTH ×` its new length — the geometric
+// policy [`FlatRows`] took for U rows in ADR 0031 (U-row growth 2 and the sparse BFRT flip route become the carry) (`U_ROW_GROWTH_DEFAULT`). The exact-fit-plus-one
+// policy it replaces (`cap = n + 2`) relocated on every second insert into the same column, so `k`
+// consecutive edges into one column cost `O(k²)` copies — the mechanism behind the anchored store's
+// 205 ms `shiftapp` on mushroom-best's 8124-nnz spike column (measured via profiling). Layout only:
+// values and order untouched, bit-identical results.
 const ADJ_GROWTH: usize = 2;
 
 const ADJ_GUARD_CONSUMPTION_NUM: usize = 7;
@@ -2533,9 +2832,12 @@ impl FlatAdj {
         self.live += 1;
     }
 
-    /// Remove label `k` from column `s`'s list by moving the **last** entry into its place. Order is
-    /// not preserved — that is the point: the carry's order-preserving `copy_within` exists only to
-    /// keep the sorted invariant the anchored store does not have.
+    /// Remove label `k` from column `s`'s list by moving the **last** entry into its place. Order
+    /// is not preserved — that is the point: the default store's order-preserving `copy_within`
+    /// exists only to keep the sorted invariant the anchored store does not have.
+    // Remove label `k` from column `s`'s list by moving the **last** entry into its place. Order is
+    // not preserved — that is the point: the carry's order-preserving `copy_within` exists only to
+    // keep the sorted invariant the anchored store does not have.
     fn remove_swap(&mut self, s: usize, k: u32) {
         let off = self.off[s] as usize;
         let n = self.len[s] as usize;
@@ -2706,15 +3008,21 @@ impl SparseLu {
     /// ceiling on the eta chain (memory + a hard stop if the residual check somehow lags).
     ///
     /// The Markowitz pivot search runs in **capped bucketed** mode (`search_limit =
-    /// Some(DEFAULT_SEARCH_LIMIT)` = 8, the same cap HiGHS applies to its own candidate count) — promoted
-    /// 2026-08-20 after winning the Cruise gate 0.9401 as a same-binary ABBA: on dense bumps the
-    /// exact search is fill-ADVERSE (maros-r7: fill peak 219,810 exact vs 139,581 capped, wall
-    /// 1.49×), and the June-2026 counter-evidence (25fv47 3.6× fill explosion) died with
-    /// the pre-ADR-0016 (The default INVERT backend is the peel+bump kernel) bump kernel — on the flat_csc carry 25fv47 reads ~1.01–1.07× with FEWER
-    /// iterations. The **exact** bucketed mode ([`with_exact_search`](Self::with_exact_search),
-    /// `lp.simplex.factorization.markowitz_limit = "exact"`) remains the oracle/debug configuration and the A arm of any
-    /// re-race; both modes pick threshold-stable pivots — they differ only in fill-merit
+    /// Some(DEFAULT_SEARCH_LIMIT)` = 8): on dense bumps the exact search causes more fill. The
+    /// **exact** bucketed mode ([`with_exact_search`](Self::with_exact_search),
+    /// `lp.simplex.factorization.markowitz_limit = "exact"`) remains the oracle/debug
+    /// configuration; both modes pick threshold-stable pivots — they differ only in fill-merit
     /// tie-break, never in stability.
+    // The Markowitz pivot search runs in **capped bucketed** mode (`search_limit =
+    // Some(DEFAULT_SEARCH_LIMIT)` = 8, the same cap HiGHS applies to its own candidate count) — promoted
+    // 2026-08-20 after winning the Cruise gate 0.9401 as a same-binary ABBA: on dense bumps the
+    // exact search is fill-ADVERSE (maros-r7: fill peak 219,810 exact vs 139,581 capped, wall
+    // 1.49×), and the June-2026 counter-evidence (25fv47 3.6× fill explosion) died with
+    // the pre-ADR-0016 (The default INVERT backend is the peel+bump kernel) bump kernel — on the flat_csc carry 25fv47 reads ~1.01–1.07× with FEWER
+    // iterations. The **exact** bucketed mode ([`with_exact_search`](Self::with_exact_search),
+    // `lp.simplex.factorization.markowitz_limit = "exact"`) remains the oracle/debug configuration and the A arm of any
+    // re-race; both modes pick threshold-stable pivots — they differ only in fill-merit
+    // tie-break, never in stability.
     #[must_use]
     pub fn new(m: usize) -> Self {
         Self::with_eta_budget(m, DEFAULT_ETA_BUDGET)
@@ -3129,8 +3437,10 @@ impl SparseLu {
         self.sparse_ftran_hits.get()
     }
 
-    /// Cumulative count of dense FTRAN U back-solves that took the column-scatter arm
-    /// — the colscatter gate's non-vacuity observable (`> 0` only when the opt-in routed).
+    /// Cumulative count of dense FTRAN U back-solves that took the column-scatter path — the
+    /// colscatter firing counter (`> 0` only when the opt-in routed).
+    // Cumulative count of dense FTRAN U back-solves that took the column-scatter arm
+    // — the colscatter gate's non-vacuity observable (`> 0` only when the opt-in routed).
     #[must_use]
     pub fn colscatter_ftran_count(&self) -> u64 {
         self.colscatter_ftran_hits.get()
@@ -3145,7 +3455,9 @@ impl SparseLu {
     }
 
     /// **Anchored column store** — cumulative count of FT updates committed under the anchored
-    /// discipline (the lever's non-vacuity observable: `> 0` only when `u_anchor` is on).
+    /// discipline (the option's firing counter: `> 0` only when `u_anchor` is on).
+    // **Anchored column store** — cumulative count of FT updates committed under the anchored
+    // discipline (the lever's non-vacuity observable: `> 0` only when `u_anchor` is on).
     #[must_use]
     pub fn anchor_update_count(&self) -> u64 {
         self.anchor_updates.get()
@@ -3164,19 +3476,28 @@ impl SparseLu {
         self.sparse_btran_hits.get()
     }
 
-    /// **STEP-2 seam.** Enable the per-call BTRAN sparse-vs-dense cost model in place of the
+    /// **Cost-model seam.** Enable the per-call BTRAN sparse-vs-dense cost model in place of the
     /// fixed `K_HYPER_BTRAN` density threshold. **Default off** — the shipped path is byte-for-byte
-    /// unchanged. Enabling it changes the routing decision, which can change `‖ρ‖²` → pivot order, so
-    /// it is NOT bit-identical and stays math-gated; this seam exists for tests and the PROVE harness
-    /// (and, eventually, a driver flag) — see the private `btran_route_dense` for the per-call decision.
-    /// Arm (`Some(fraction)`) or disarm (`None`, the carry) the hyper-sparse cancel — see the
+    /// unchanged. Enabling it changes the routing decision, which can change `‖ρ‖²` → pivot order,
+    /// so it is not bit-identical; this seam exists for tests — see the private `btran_route_dense`
+    /// for the per-call decision.
+    /// Arm (`Some(fraction)`) or disarm (`None`, the default) the hyper-sparse cancel — see the
     /// field's doc. The budget floors at 16 marked steps so a tiny `m` still gets a real attempt.
+    // **STEP-2 seam.** Enable the per-call BTRAN sparse-vs-dense cost model in place of the
+    // fixed `K_HYPER_BTRAN` density threshold. **Default off** — the shipped path is byte-for-byte
+    // unchanged. Enabling it changes the routing decision, which can change `‖ρ‖²` → pivot order, so
+    // it is NOT bit-identical and stays math-gated; this seam exists for tests and the PROVE harness
+    // (and, eventually, a driver flag) — see the private `btran_route_dense` for the per-call decision.
+    // Arm (`Some(fraction)`) or disarm (`None`, the carry) the hyper-sparse cancel — see the
+    // field's doc. The budget floors at 16 marked steps so a tiny `m` still gets a real attempt.
     pub fn set_hyper_cancel(&self, fraction: Option<f64>) {
         self.hyper_cancel.set(fraction);
     }
 
-    /// Arm (`Some(fraction)`) or disarm (`None`, the carry) the per-triangle routing — see the
+    /// Arm (`Some(fraction)`) or disarm (`None`, the default) the per-triangle routing — see the
     /// field's doc.
+    // Arm (`Some(fraction)`) or disarm (`None`, the carry) the per-triangle routing — see the
+    // field's doc.
     pub fn set_hyper_triangle(&self, fraction: Option<f64>) {
         self.hyper_triangle.set(fraction);
     }
@@ -3313,10 +3634,13 @@ impl SparseLu {
         next
     }
 
-    /// **seam.** Route the DSE-weight recompute through the blocked
-    /// `btran_row_norms_batched` kernel instead of `m` per-row
-    /// BTRANs. **Default off** — the shipped per-row path is unchanged. The blocked pass reassociates
-    /// each RHS's `‖ρ‖²` (≤1 ulp) → NOT bit-identical; stays same-optimum-gated + Sprint-ABBA'd.
+    /// **seam.** Route the DSE-weight recompute through the blocked `btran_row_norms_batched`
+    /// kernel instead of `m` per-row BTRANs. The blocked pass reassociates each RHS's `‖ρ‖²` (≤1
+    /// ulp), so it is not bit-identical, but it reaches the same optimum.
+    // **seam.** Route the DSE-weight recompute through the blocked
+    // `btran_row_norms_batched` kernel instead of `m` per-row
+    // BTRANs. **Default off** — the shipped per-row path is unchanged. The blocked pass reassociates
+    // each RHS's `‖ρ‖²` (≤1 ulp) → NOT bit-identical; stays same-optimum-gated + Sprint-ABBA'd.
     pub fn set_dse_recompute_batched(&self, on: bool) {
         self.dse_recompute_batched.set(on);
     }
@@ -3358,10 +3682,13 @@ impl SparseLu {
     /// - `depth ≈ m` — the chain is genuinely serial; the loop's order is forced and there is no
     ///   parallelism to recover.
     /// - `depth ≪ m` — the serial loop leaves up to `m / depth` unexploited. That ratio is an
-    ///   **upper bound on the mechanism**, not on wall: a wavefront pays scheduling overhead and
-    ///   loses locality, and the measured per-row cost is already ~one dependent miss latency.
+    ///   **upper bound on the mechanism**, not on solve time: a wavefront pays scheduling overhead
+    ///   and loses locality, and the measured per-row cost is already ~one dependent miss latency.
     ///
     /// Read-only `O(nnz(L))`; tooling only, never on a solve path.
+    // - `depth ≪ m` — the serial loop leaves up to `m / depth` unexploited. That ratio is an
+    //   **upper bound on the mechanism**, not on wall: a wavefront pays scheduling overhead and
+    //   loses locality, and the measured per-row cost is already ~one dependent miss latency.
     #[must_use]
     pub fn l_level_depth(&self) -> usize {
         let m = self.m;
@@ -3555,17 +3882,23 @@ impl SparseLu {
     }
 
     /// **Chainable anchored column store** (default `false`) — see [`u_anchor`](Self::u_anchor).
-    /// Bit-identical when on; the incumbent sorted U-position store stays the carry.
+    /// Bit-identical when on; the sorted U-position store stays the default.
+    // **Chainable anchored column store** (default `false`) — see [`u_anchor`](Self::u_anchor).
+    // Bit-identical when on; the incumbent sorted U-position store stays the carry.
     #[must_use]
     pub fn u_anchor(mut self, on: bool) -> Self {
         self.u_anchor = on;
         self
     }
 
-    /// **Chainable shifted-row append off elim's walk** (default `false`). The elimination
-    /// already visits every U-position in the bump window and already loads the spike entry there;
-    /// this makes the append pass read that result instead of gathering the window a second time.
-    /// Bit-identical: elim collects in ascending U-position, which is the carry's append order.
+    /// **Chainable shifted-row append off elim's walk** (default `false`). The elimination already
+    /// visits every U-position in the bump window and already loads the spike entry there; this
+    /// makes the append pass read that result instead of gathering the window a second time.
+    /// Bit-identical: elim collects in ascending U-position, which is the default append order.
+    // **Chainable shifted-row append off elim's walk** (default `false`). The elimination
+    // already visits every U-position in the bump window and already loads the spike entry there;
+    // this makes the append pass read that result instead of gathering the window a second time.
+    // Bit-identical: elim collects in ascending U-position, which is the carry's append order.
     #[must_use]
     pub fn ft_shift_rides_elim(mut self, on: bool) -> Self {
         self.ft_shift_rides_elim = on;
@@ -3586,18 +3919,26 @@ impl SparseLu {
         self.shift_elim_entries.get()
     }
 
-    /// **Chainable support-driven spike scans** (default `true` since ADR 0034 (the FT update's two remaining spike scans ride the support)). Replaces the update's two
-    /// remaining `O(m)` gathers over `spike[u_perm[·]]` — the bump-extent scan and the column-driven
-    /// injection — with a walk of the spike's own support. Bit-identical: the injection's pairs are
-    /// sorted back into ascending U-position, so both `u_rows` and the class-2 adjacency inserts see
-    /// the carry's exact sequence. Inert unless the sparse spike stash armed the support.
+    /// **Chainable support-driven spike scans** (default `true` since
+    /// ADR 0034 (the FT update's two remaining spike scans ride the support)). Replaces the
+    /// update's two remaining `O(m)` gathers over `spike[u_perm[·]]` — the bump-extent scan and the
+    /// column-driven injection — with a walk of the spike's own support. Bit-identical: the
+    /// injection's pairs are sorted back into ascending U-position, so both `u_rows` and the
+    /// class-2 adjacency inserts see the same sequence. Inert unless the sparse spike stash armed
+    /// the support.
+    // **Chainable support-driven spike scans** (default `true` since ADR 0034 (the FT update's two remaining spike scans ride the support)). Replaces the update's two
+    // remaining `O(m)` gathers over `spike[u_perm[·]]` — the bump-extent scan and the column-driven
+    // injection — with a walk of the spike's own support. Bit-identical: the injection's pairs are
+    // sorted back into ascending U-position, so both `u_rows` and the class-2 adjacency inserts see
+    // the carry's exact sequence. Inert unless the sparse spike stash armed the support.
     #[must_use]
     pub fn ft_spike_scan_sparse(mut self, on: bool) -> Self {
         self.ft_spike_scan_sparse = on;
         self
     }
 
-    /// **Chainable sparse-route spike stash** (default `false`, refused at Sprint 1.0073).
+    /// **Chainable sparse-route spike stash** (default `false`).
+    // **Chainable sparse-route spike stash** (default `false`, refused at Sprint 1.0073).
     #[must_use]
     pub fn ft_spike_reuse_sparse(mut self, on: bool) -> Self {
         self.ft_spike_reuse_sparse = on;
@@ -3607,21 +3948,26 @@ impl SparseLu {
     /// **Chainable FT-update spike reuse** (default `true` since ADR 0030 (the FT update reuses the entering FTRAN's intermediate instead of recomputing it)).
     ///
     /// The FT update needs `R^-1 L^-1 P a_q`. The entering FTRAN computes exactly that vector on
-    /// its way to `B^-1 a_q` and then discards it, so the carry pays the L solve and the eta pass
-    /// twice per pivot — plus an `O(m)` zeroing to stage the second one. With this on, the dense
-    /// entering FTRAN stashes its pre-U intermediate and the update swaps it in.
+    /// its way to `B^-1 a_q` and then discards it, so without this option the update pays the L
+    /// solve and the eta pass twice per pivot — plus an `O(m)` zeroing to stage the second one.
+    /// With this on, the dense entering FTRAN stashes its pre-U intermediate and the update swaps
+    /// it in.
     ///
     /// Not a shape change: the same vector by the same arithmetic in the same order (both walk `L`
     /// ascending and the etas in file order). Only the sparse-routed entering solves still
     /// recompute, and they fall back safely.
+    // The FT update needs `R^-1 L^-1 P a_q`. The entering FTRAN computes exactly that vector on
+    // its way to `B^-1 a_q` and then discards it, so the carry pays the L solve and the eta pass
+    // twice per pivot — plus an `O(m)` zeroing to stage the second one. With this on, the dense
+    // entering FTRAN stashes its pre-U intermediate and the update swaps it in.
     #[must_use]
     pub fn ft_spike_reuse(mut self, on: bool) -> Self {
         self.ft_spike_reuse = on;
         self
     }
 
-    /// **Chainable U-row relocation growth factor** (default `2`, the
-    /// `U_ROW_GROWTH_DEFAULT` constant — the shipped carry since ADR 0031 (U-row growth 2 and the sparse BFRT flip route become the carry)).
+    /// **Chainable U-row relocation growth factor** (default `2`, the `U_ROW_GROWTH_DEFAULT`
+    /// constant).
     ///
     /// When an FT update grows a `U` row past its arena slot, the row relocates to the arena tail.
     /// At `1` it claims an exact fit, so it is full again immediately and the *next* append
@@ -3631,7 +3977,12 @@ impl SparseLu {
     /// same way, and its factor update measures 11-42x cheaper than our `pivot_ftupd` per call.
     ///
     /// Purely a layout choice — entry values and order are untouched, so every setting is
-    /// bit-identical in results. Clamped to `[1, 8]`; `1` leaves the carry byte-for-byte.
+    /// bit-identical in results. Clamped to `[1, 8]`.
+    // **Chainable U-row relocation growth factor** (default `2`, the
+    // `U_ROW_GROWTH_DEFAULT` constant — the shipped carry since ADR 0031 (U-row growth 2 and the sparse BFRT flip route become the carry)).
+    //
+    // Purely a layout choice — entry values and order are untouched, so every setting is
+    // bit-identical in results. Clamped to `[1, 8]`; `1` leaves the carry byte-for-byte.
     #[must_use]
     pub fn u_row_growth(mut self, factor: u32) -> Self {
         self.u_rows.growth = factor.clamp(1, 8);
@@ -3650,9 +4001,13 @@ impl SparseLu {
         self
     }
 
-    /// **Disarm the synthetic clock** — the count-budget-only pre-carry, the A arm of
-    /// everything measured before ADR 0017 (The refactorize trigger is the synthetic clock (α = 2) by default) (gate wiring: the only way to reach that arm now that
-    /// the clock is the default — the `--no-*`-family rule).
+    /// **Disarm the synthetic clock** — refactorize on the count budget and the residual trigger
+    /// only, as before
+    /// ADR 0017 (The refactorize trigger is the synthetic clock (α = 2) by default). Now that the
+    /// clock is the default, this is the only way to reach that behaviour.
+    // **Disarm the synthetic clock** — the count-budget-only pre-carry, the A arm of
+    // everything measured before ADR 0017 (The refactorize trigger is the synthetic clock (α = 2) by default) (gate wiring: the only way to reach that arm now that
+    // the clock is the default — the `--no-*`-family rule).
     #[must_use]
     pub fn refactor_clock_off(self) -> Self {
         self.set_refactor_clock_alpha(None);
@@ -3670,12 +4025,20 @@ impl SparseLu {
     /// **Chainable explicit INVERT-backend selection**, bypassing the process-wide
     /// `EINHEIT_FACTORIZE` selector (a measurement/test seam beside
     /// [`markowitz_cap`](Self::markowitz_cap)/[`eta_budget`](Self::eta_budget)). The env selector
-    /// is read **once per process** (`OnceLock`), so a harness that wants the matched-basis
-    /// discipline — find the basis under the shipped carry, then time a challenger kernel at that
-    /// SAME basis — cannot express both arms through the env; this combinator pins the kernel per
-    /// instance. `name` speaks the selector's vocabulary (`markowitz` / `flat_csc` / `bump`,
-    /// ASCII-case-insensitive); `None` on an unknown name so a typo fails loudly instead of
-    /// silently timing the carry.
+    /// is read **once per process** (`OnceLock`), so a harness that wants to find a basis under the
+    /// default kernel and then time another kernel at that same basis cannot express both through
+    /// the env; this combinator pins the kernel per instance. `name` speaks the selector's
+    /// vocabulary (`markowitz` / `flat_csc` / `bump`, ASCII-case-insensitive); `None` on an unknown
+    /// name so a typo fails loudly instead of silently running the default.
+    // **Chainable explicit INVERT-backend selection**, bypassing the process-wide
+    // `EINHEIT_FACTORIZE` selector (a measurement/test seam beside
+    // [`markowitz_cap`](Self::markowitz_cap)/[`eta_budget`](Self::eta_budget)). The env selector
+    // is read **once per process** (`OnceLock`), so a harness that wants the matched-basis
+    // discipline — find the basis under the shipped carry, then time a challenger kernel at that
+    // SAME basis — cannot express both arms through the env; this combinator pins the kernel per
+    // instance. `name` speaks the selector's vocabulary (`markowitz` / `flat_csc` / `bump`,
+    // ASCII-case-insensitive); `None` on an unknown name so a typo fails loudly instead of
+    // silently timing the carry.
     #[must_use]
     pub fn invert_backend(mut self, name: &str) -> Option<Self> {
         self.kernel = flat_csc::kernel_by_name(name)?;
@@ -3683,20 +4046,28 @@ impl SparseLu {
     }
 
     /// The selector name of the INVERT backend this instance carries (`markowitz` / `flat_csc` /
-    /// `bump`) — the two-arm certs' non-vacuity observable: a gate asserts the arm it built really
-    /// holds the kernel it asked for (and that the no-flag default is still the carry, the
-    /// default-pinning arm). Cold reflection; never on a solve path.
+    /// `bump`) — what a test reads to assert that an instance really holds the kernel it asked for,
+    /// and that the no-flag default is still the default. Cold reflection; never on a solve path.
+    // The selector name of the INVERT backend this instance carries (`markowitz` / `flat_csc` /
+    // `bump`) — the two-arm certs' non-vacuity observable: a gate asserts the arm it built really
+    // holds the kernel it asked for (and that the no-flag default is still the carry, the
+    // default-pinning arm). Cold reflection; never on a solve path.
     #[must_use]
     pub fn invert_backend_name(&self) -> &'static str {
         self.kernel.name()
     }
 
     /// **Chainable FT-update scheme selection** by name (`carry` / `append`,
-    /// ASCII-case-insensitive; `None` on an unknown name so a typo fails loudly instead of
-    /// silently timing the carry — the [`invert_backend`](Self::invert_backend) discipline).
-    /// The scheme is fixed at construction: it swaps the per-pivot update kernel AND the four
-    /// solves' U legs together (a whole-configuration race arm, ADR 0009 (Racing an approach: the build-gate vs the ship-gate)), so mid-solve switching
-    /// is not a thing.
+    /// ASCII-case-insensitive; `None` on an unknown name so a typo fails loudly instead of silently
+    /// running the default — the [`invert_backend`](Self::invert_backend) discipline). The scheme
+    /// is fixed at construction: it swaps the per-pivot update kernel and the four solves' U legs
+    /// together, so it cannot be switched mid-solve.
+    // **Chainable FT-update scheme selection** by name (`carry` / `append`,
+    // ASCII-case-insensitive; `None` on an unknown name so a typo fails loudly instead of
+    // silently timing the carry — the [`invert_backend`](Self::invert_backend) discipline).
+    // The scheme is fixed at construction: it swaps the per-pivot update kernel AND the four
+    // solves' U legs together (a whole-configuration race arm, ADR 0009 (Racing an approach: the build-gate vs the ship-gate)), so mid-solve switching
+    // is not a thing.
     #[must_use]
     pub fn ft_scheme_by_name(mut self, name: &str) -> Option<Self> {
         self.ft_scheme = if name.eq_ignore_ascii_case("carry") {
@@ -3730,9 +4101,11 @@ impl SparseLu {
         self.pk_updates.get()
     }
 
-    /// Cumulative count of committed **append-scheme** updates — the scheme gate's
-    /// non-vacuity observable: `> 0` only when the append scheme actually took an update
-    /// (the carry never bumps it), the guard-only counter shape.
+    /// Cumulative count of committed **append-scheme** updates — the scheme's firing counter: `> 0`
+    /// only when the append scheme actually took an update (the default scheme never bumps it).
+    // Cumulative count of committed **append-scheme** updates — the scheme gate's
+    // non-vacuity observable: `> 0` only when the append scheme actually took an update
+    // (the carry never bumps it), the guard-only counter shape.
     #[must_use]
     pub fn append_update_count(&self) -> u64 {
         self.ap_updates.get()
@@ -3749,14 +4122,21 @@ impl SparseLu {
 
 #[cfg(test)]
 mod btran_cost_model_tests {
-    //! STEP-2 — unit tests for the surgical BTRAN routing override [`btran_route_dense`]. The
-    //! contract: a **near-empty** input (`rhs_nnz ≤ K_NEAR_EMPTY_BTRAN`, the unit-`e_p` class the carry
-    //! blanket-forces dense) is rerouted SPARSE unconditionally; **every other call defers to the
-    //! carry's decision** (`carry_dense`) so the genuinely-dense regime — `25fv47`'s ~70%-dense BTRANs
-    //! — stays on its correct dense routing. The crux test is
-    //! `near_empty_seed_routes_sparse_regardless_of_carry`: the misrouted seed flips to sparse even
-    //! when the carry says dense; `dense_call_defers_to_carry` is its guard — a non-near-empty call is
-    //! routed exactly as the carry would.
+    //! Unit tests for the surgical BTRAN routing override [`btran_route_dense`]. The contract: a
+    //! **near-empty** input (`rhs_nnz ≤ K_NEAR_EMPTY_BTRAN`, the unit-`e_p` class the EWMA would
+    //! blanket-force dense) is rerouted SPARSE unconditionally; **every other call defers to the
+    //! EWMA decision** (`carry_dense`) so a genuinely-dense BTRAN stays on its dense routing. The
+    //! crux test is `near_empty_seed_routes_sparse_regardless_of_carry`: the misrouted seed flips
+    //! to sparse even when the EWMA says dense; `dense_call_defers_to_carry` is its guard — a
+    //! non-near-empty call is routed exactly as the EWMA would route it.
+    // STEP-2 — unit tests for the surgical BTRAN routing override [`btran_route_dense`]. The
+    // contract: a **near-empty** input (`rhs_nnz ≤ K_NEAR_EMPTY_BTRAN`, the unit-`e_p` class the carry
+    // blanket-forces dense) is rerouted SPARSE unconditionally; **every other call defers to the
+    // carry's decision** (`carry_dense`) so the genuinely-dense regime — `25fv47`'s ~70%-dense BTRANs
+    // — stays on its correct dense routing. The crux test is
+    // `near_empty_seed_routes_sparse_regardless_of_carry`: the misrouted seed flips to sparse even
+    // when the carry says dense; `dense_call_defers_to_carry` is its guard — a non-near-empty call is
+    // routed exactly as the carry would.
     use super::{K_NEAR_EMPTY_BTRAN, btran_route_dense};
 
     #[test]

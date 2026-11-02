@@ -1,11 +1,11 @@
 //! Ratio test — the pluggable leaving-variable rule (ADR 0002 (Pluggable strategies)).
 //!
-//! Once [`pricing`](crate::lp::pricing) has chosen the **entering** variable `q` and its direction, the
-//! ratio test decides how far `q` can move before a basic variable hits a bound — the **step
+//! Once [`pricing`](crate::lp::pricing) has chosen the **entering** variable `q` and its direction,
+//! the ratio test decides how far `q` can move before a basic variable hits a bound — the **step
 //! length** — and which basic variable **leaves** the basis (or whether `q` simply flips to its own
-//! opposite bound, a no-pivot bound flip). It is, with pricing, one of the two levers on iteration
-//! count, and the main source of numerical trouble: pivoting on a tiny `|α_i|` compounds into a
-//! near-singular basis the [`basis`](crate::lp::basis) factorization can no longer rebuild.
+//! opposite bound, a no-pivot bound flip). It is, with pricing, one of the two main factors in
+//! iteration count, and the main source of numerical trouble: pivoting on a tiny `|α_i|` compounds
+//! into a near-singular basis the [`basis`](crate::lp::basis) factorization can no longer rebuild.
 //!
 //! The driver depends on the [`RatioTest`] trait, not a fixed rule, and is **statically dispatched**
 //! over it on the hot path (ADR 0002 (Pluggable strategies), zero-cost), mirroring the [`Pricing`](crate::lp::pricing::Pricing)
@@ -15,16 +15,16 @@
 //!   blocking step `t_max`; pass 2 picks, among the rows tied within a tiny relative slack of
 //!   `t_max`, the one with the biggest `|α_i|`. This is the prior milestone 1–3 behaviour, now
 //!   behind the seam, and the correctness **oracle** (any min-ratio row is a valid leave, so the
-//!   tiebreak never changes the optimum). The **compiled default** (ADR 0003 (Benchmark harness orchestration): no default change
-//!   without a measured win — [`Harris`] is iteration-flat on our current tier, so it stays opt-in).
+//!   tiebreak never changes the optimum). The **compiled default**: [`Harris`] in this form rarely
+//!   changes the iteration count, so it stays opt-in.
 //! - [`Harris`] — the **Harris two-pass** test (Harris 1973). Pass 1 finds the largest step
 //!   admissible when every bound is **expanded** by the feasibility tolerance; pass 2 picks, among
 //!   the rows whose *true* breakpoint is `≤ θ_relax`, the largest `|α_i|`. Trading a
 //!   tolerance-sized bound violation for a bigger pivot lets the method step *through*
 //!   near-degenerate vertices — a correct, stable foundation. Selectable via
-//!   [`solve_with_ratio_test`](crate::lp::simplex::solve_with_ratio_test); the larger-than-feasibility
-//!   expansion that turns it into a real iteration lever is the EXPAND scheme (a separate,
-//!   numerics-policy change tracked off this seam).
+//!   [`solve_with_ratio_test`](crate::lp::simplex::solve_with_ratio_test); a
+//!   larger-than-feasibility expansion (the EXPAND scheme) would be a separate numerics-policy
+//!   change on this seam.
 //!
 //! ## Semantics, not policy
 //!
@@ -33,6 +33,27 @@
 //! entering variable's own opposite-bound flip (a bound *cap*, not a basic breakpoint) is handled
 //! here; long-step bound flipping through *basic* breakpoints is a separate, later technique and is
 //! **not** done here.
+// - [`Standard`] — exact minimum ratio with a **largest-pivot tiebreak**: pass 1 finds the minimum
+//   blocking step `t_max`; pass 2 picks, among the rows tied within a tiny relative slack of
+//   `t_max`, the one with the biggest `|α_i|`. This is the prior milestone 1–3 behaviour, now
+//   behind the seam, and the correctness **oracle** (any min-ratio row is a valid leave, so the
+//   tiebreak never changes the optimum). The **compiled default** (ADR 0003 (Benchmark harness orchestration): no default change
+//   without a measured win — [`Harris`] is iteration-flat on our current tier, so it stays opt-in).
+// Once [`pricing`](crate::lp::pricing) has chosen the **entering** variable `q` and its direction, the
+// ratio test decides how far `q` can move before a basic variable hits a bound — the **step
+// length** — and which basic variable **leaves** the basis (or whether `q` simply flips to its own
+// opposite bound, a no-pivot bound flip). It is, with pricing, one of the two levers on iteration
+// count, and the main source of numerical trouble: pivoting on a tiny `|α_i|` compounds into a
+// near-singular basis the [`basis`](crate::lp::basis) factorization can no longer rebuild.
+//
+// - [`Harris`] — the **Harris two-pass** test (Harris 1973). Pass 1 finds the largest step
+//   admissible when every bound is **expanded** by the feasibility tolerance; pass 2 picks, among
+//   the rows whose *true* breakpoint is `≤ θ_relax`, the largest `|α_i|`. Trading a
+//   tolerance-sized bound violation for a bigger pivot lets the method step *through*
+//   near-degenerate vertices — a correct, stable foundation. Selectable via
+//   [`solve_with_ratio_test`](crate::lp::simplex::solve_with_ratio_test); the larger-than-feasibility
+//   expansion that turns it into a real iteration lever is the EXPAND scheme (a separate,
+//   numerics-policy change tracked off this seam).
 
 /// The bound a leaving variable is snapped to as it goes nonbasic. Mirrors the driver's notion so a
 /// ratio-test rule can report the leaving side without depending on the driver's internals.
@@ -225,9 +246,8 @@ fn largest_pivot_within(view: &RatioView, t_max: f64, slack: f64) -> Option<(usi
 // Harris — two-pass: expanded-tolerance relaxed pass, then largest-pivot tight pass.
 // ---------------------------------------------------------------------------------------------
 
-/// The **Harris two-pass ratio test** (Harris 1973). Selectable behind the seam; [`Standard`] is the
-/// compiled default (ADR 0003 (Benchmark harness orchestration) — Harris is iteration-flat on our current tier, so no default change
-/// without a measured win).
+/// The **Harris two-pass ratio test** (Harris 1973). Selectable behind the seam; [`Standard`] is
+/// the compiled default, because Harris in this form rarely changes the iteration count.
 ///
 /// Pass 1 (**relaxed**): expand every basic variable's bound *outward* by the feasibility tolerance
 /// and find the largest step `θ_relax` any row then allows. This is deliberately a touch farther
@@ -246,10 +266,18 @@ fn largest_pivot_within(view: &RatioView, t_max: f64, slack: f64) -> Option<(usi
 /// approximation).
 ///
 /// Note: the relaxation here equals `ε_feas`, which keeps the returned solution feasible to within
-/// `ε_feas` but only opens a narrow candidate window — on our current tier this is iteration-flat
-/// versus [`Standard`]'s tiebreak. The larger-than-feasibility expansion (plus a bounded feasibility
-/// shift) that makes Harris a real iteration lever is the EXPAND scheme, a separate numerics-policy
-/// change that plugs into this same seam.
+/// `ε_feas` but only opens a narrow candidate window, so it rarely changes the iteration count
+/// compared with [`Standard`]'s tiebreak. A larger-than-feasibility expansion (plus a bounded
+/// feasibility shift) is the EXPAND scheme, a separate numerics-policy change that plugs into this
+/// same seam.
+// The **Harris two-pass ratio test** (Harris 1973). Selectable behind the seam; [`Standard`] is the
+// compiled default (ADR 0003 (Benchmark harness orchestration) — Harris is iteration-flat on our current tier, so no default change
+// without a measured win).
+// Note: the relaxation here equals `ε_feas`, which keeps the returned solution feasible to within
+// `ε_feas` but only opens a narrow candidate window — on our current tier this is iteration-flat
+// versus [`Standard`]'s tiebreak. The larger-than-feasibility expansion (plus a bounded feasibility
+// shift) that makes Harris a real iteration lever is the EXPAND scheme, a separate numerics-policy
+// change that plugs into this same seam.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Harris;
 

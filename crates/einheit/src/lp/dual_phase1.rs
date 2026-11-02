@@ -9,9 +9,10 @@
 //! - [`CostShiftPhase1`] — the spine: shift the wrong-signed nonbasic costs to synthesize a
 //!   dual-feasible problem, solve it, then strip the shift. Robust; the safe default until BoundFlip
 //!   proves out. No config.
-//! - [`BoundFlipPhase1`] — the structural start: flip nonbasics across a synthetic-bound
-//!   subproblem to reach a dual-feasible handoff without a primal cleanup. The shipped carry; its
-//!   abandon-window policy (Conservative/Adaptive — [`Phase1Strategy`](crate::lp::simplex::Phase1Strategy)) is its tuning.
+//! - [`BoundFlipPhase1`] — the structural start: flip nonbasics across a synthetic-bound subproblem
+//!   to reach a dual-feasible handoff without a primal cleanup. The default; its abandon-window
+//!   policy (Conservative/Adaptive — [`Phase1Strategy`](crate::lp::simplex::Phase1Strategy)) is its
+//!   tuning.
 //!
 //! ## A cold seat
 //!
@@ -27,6 +28,9 @@
 //! lands on); the choice changes the phase-1 pivot path, never the optimum (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)). On a
 //! degenerate root BoundFlip may fall back to the cost-shift path — that fallback is internal to the
 //! carry and unaffected by this seam.
+// - [`BoundFlipPhase1`] — the structural start: flip nonbasics across a synthetic-bound
+//   subproblem to reach a dual-feasible handoff without a primal cleanup. The shipped carry; its
+//   abandon-window policy (Conservative/Adaptive — [`Phase1Strategy`](crate::lp::simplex::Phase1Strategy)) is its tuning.
 
 /// The dual phase-1 rule (ADR 0002 (Pluggable strategies)) — reach dual feasibility from a cold
 /// root. Its capability is read once per solve and dispatched once per solve.
@@ -46,7 +50,10 @@ impl DualPhase1 for CostShiftPhase1 {
 }
 
 /// The bound-flipping dual phase-1: reach a dual-feasible handoff through a synthetic-bound
-/// subproblem, no primal cleanup. The shipped carry; its abandon window is [`Phase1Strategy`](crate::lp::simplex::Phase1Strategy).
+/// subproblem, no primal cleanup. The default; its abandon window is
+/// [`Phase1Strategy`](crate::lp::simplex::Phase1Strategy).
+// The bound-flipping dual phase-1: reach a dual-feasible handoff through a synthetic-bound
+// subproblem, no primal cleanup. The shipped carry; its abandon window is [`Phase1Strategy`](crate::lp::simplex::Phase1Strategy).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct BoundFlipPhase1;
 

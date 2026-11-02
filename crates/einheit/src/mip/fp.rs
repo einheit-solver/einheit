@@ -10,8 +10,8 @@
 //! incumbent — however mediocre — turns the prune rule on.
 //!
 //! Shape notes (v1, deliberate):
-//! * **Root-only, default-off** (the lever-promotion protocol; the driver fires it once after the
-//!   root LP when no incumbent exists). Periodic in-tree re-fires are a measured follow-up.
+//! * **Root-only, default off** (the driver fires it once after the root LP when no incumbent
+//!   exists). Periodic in-tree re-fires are a possible follow-up.
 //! * The distance objective is the standard cheap linearization: an integer variable rounded to
 //!   its **lower** bound gets coefficient `+1`, to its **upper** bound `-1`, to an **interior**
 //!   integer value `0` (exact for binaries — the workhorse case; interior general integers simply
@@ -27,6 +27,8 @@
 //! * The pump LPs are **cold `solve` calls on a clone with a swapped objective** — presolve OFF
 //!   and dual simplex, matching the v1 node-LP contract. Warm-starting successive pump LPs from
 //!   the previous pump basis is an obvious follow-up once this earns its place.
+// * **Root-only, default-off** (the lever-promotion protocol; the driver fires it once after the
+//   root LP when no incumbent exists). Periodic in-tree re-fires are a measured follow-up.
 
 use crate::lp::{
     Driver, Lp, Options as LpOptions, PresolveMode, Sense, Status as LpStatus, solve as lp_solve,

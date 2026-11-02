@@ -157,13 +157,18 @@ pub(super) mod invert_profile {
     /// and never by the dimension. Measured on the staircase ladder it is ~3 levels per search, flat
     /// in `m`.
     pub(super) static SEARCH_LEVELS: AtomicU64 = AtomicU64::new(0);
-    /// The largest single-search level count — the tail check, since a mean of 3 could hide occasional
-    /// searches that walk `m`. Measured max is 5 at every rung of the ladder.
+    /// The largest single-search level count — the tail check, since a mean of 3 could hide
+    /// occasional searches that walk `m`.
+    // The largest single-search level count — the tail check, since a mean of 3 could hide occasional
+    // searches that walk `m`. Measured max is 5 at every rung of the ladder.
     pub(super) static SEARCH_LEVELS_MAX: AtomicU64 = AtomicU64::new(0);
-    /// Σ bucket candidates inspected — the search's own `examined`: one per live column of count `k`
-    /// walked, one per live row of count `k`. **This is where the search's cost actually is:** exact
-    /// mode caps nothing, so it walks a constant fraction of the live bump per step (~44 → ~222
-    /// candidates across the ladder) at a flat ~5 ns each.
+    /// Σ bucket candidates inspected — the search's own `examined`: one per live column of count
+    /// `k` walked, one per live row of count `k`. **This is where the search's cost actually is:**
+    /// exact mode caps nothing, so it walks a constant fraction of the live bump per step.
+    // Σ bucket candidates inspected — the search's own `examined`: one per live column of count `k`
+    // walked, one per live row of count `k`. **This is where the search's cost actually is:** exact
+    // mode caps nothing, so it walks a constant fraction of the live bump per step (~44 → ~222
+    // candidates across the ladder) at a flat ~5 ns each.
     pub(super) static SEARCH_CANDS: AtomicU64 = AtomicU64::new(0);
     /// Σ entries those candidate walks touched: adjacency slots for a column candidate, payload
     /// entries for a row candidate.
@@ -2260,10 +2265,15 @@ pub(super) struct FactorArrays<'a> {
 /// backend that never touches the solves**.
 ///
 /// **Cold seam.** `invert` runs once per refactorize, never on the FTRAN/BTRAN hot path, so the
-/// backend is selected through a trait object at **zero hot-path cost** (the hot path never dispatches
-/// through it) — the ADR 0004 (Hot-path zero-overhead policy) bar holds by construction.
-/// The shipped default is [`MarkowitzInvert`]; the flat-CSC INVERT plugs in default-off,
-/// byte-identical: it must produce bit-identical factor arrays to the shipped carry.
+/// backend is selected through a trait object at **zero hot-path cost** (the hot path never
+/// dispatches through it) — the ADR 0004 (Hot-path zero-overhead policy) bar holds by construction.
+/// The reference is [`MarkowitzInvert`]; the flat-CSC INVERT plugs in default-off, byte-identical:
+/// it must produce bit-identical factor arrays to it.
+// **Cold seam.** `invert` runs once per refactorize, never on the FTRAN/BTRAN hot path, so the
+// backend is selected through a trait object at **zero hot-path cost** (the hot path never dispatches
+// through it) — the ADR 0004 (Hot-path zero-overhead policy) bar holds by construction.
+// The shipped default is [`MarkowitzInvert`]; the flat-CSC INVERT plugs in default-off,
+// byte-identical: it must produce bit-identical factor arrays to the shipped carry.
 pub(super) trait InvertKernel {
     /// Arm or disarm the **single-pass build** seam (the flat build reads the basis columns'
     /// stored runs and the peel finds a column singleton's row by the xor of its live rows,
@@ -2282,9 +2292,13 @@ pub(super) trait InvertKernel {
         0
     }
     /// Factor `cols` (the `m` basis columns) into the pre-cleared `out`, using the Markowitz
-    /// `search_limit` (`None` = exact bucketed — the shipped carry). Returns `false` on a **singular**
-    /// basis (no usable pivot); the caller ([`SparseLu::refactorize`]) then runs the
-    /// exact-retry / repair. The kernel owns its working submatrix and scratch; it writes only `out`.
+    /// `search_limit` (`None` = exact bucketed). Returns `false` on a **singular** basis (no usable
+    /// pivot); the caller ([`SparseLu::refactorize`]) then runs the exact-retry / repair. The
+    /// kernel owns its working submatrix and scratch; it writes only `out`.
+    // Factor `cols` (the `m` basis columns) into the pre-cleared `out`, using the Markowitz
+    // `search_limit` (`None` = exact bucketed — the shipped carry). Returns `false` on a **singular**
+    // basis (no usable pivot); the caller ([`SparseLu::refactorize`]) then runs the
+    // exact-retry / repair. The kernel owns its working submatrix and scratch; it writes only `out`.
     fn invert(
         &mut self,
         m: usize,
@@ -2300,10 +2314,14 @@ pub(super) trait InvertKernel {
     fn name(&self) -> &'static str;
 }
 
-/// The incumbent **bucketed-Markowitz** INVERT — the shipped carry (exact `search_limit = None` by
-/// default). A zero-sized marker: it owns no persistent state, allocating its working submatrix per
-/// call exactly as the pre-seam `factorize_with` did (byte-identical). The flat-CSC kernel is
-/// where the persistent row/column store + cache layout live (perf, Phase 1).
+/// The **bucketed-Markowitz** INVERT (exact `search_limit = None` by default). A zero-sized marker:
+/// it owns no persistent state, allocating its working submatrix per call exactly as the pre-seam
+/// `factorize_with` did (byte-identical). The flat-CSC kernel is where the persistent row/column
+/// store + cache layout live (perf, Phase 1).
+// The incumbent **bucketed-Markowitz** INVERT — the shipped carry (exact `search_limit = None` by
+// default). A zero-sized marker: it owns no persistent state, allocating its working submatrix per
+// call exactly as the pre-seam `factorize_with` did (byte-identical). The flat-CSC kernel is
+// where the persistent row/column store + cache layout live (perf, Phase 1).
 #[derive(Debug, Default, Clone, Copy)]
 pub(super) struct MarkowitzInvert;
 
@@ -2591,17 +2609,28 @@ impl InvertKernel for MarkowitzInvert {
 /// triangular part is typically the large majority, so the peel removes most steps' bookkeeping
 /// and, more importantly, `ColStats` is built only over the bump's remainder.
 ///
-/// **Not byte-identical to the carry** — the peel pivots singletons in worklist order, not the
-/// incumbent's `(score, row, col)` tie-break order, so the pivot sequence differs (same LU up to
-/// permutation, same solve semantics). Gated **same-optimum** (`invert_kernel_bump_gate` — the
-/// dense `Bᵨ = L·U` reconstruction check + the cross-kernel solver arms), never fingerprinted.
-/// The whole kernel lives on the flat arenas ([`FlatRows`]/[`FlatLists`], the store — no
-/// per-row heap allocation, half-width indices): the peel drops entries by in-slot swap-remove,
-/// and the bump phase runs the ONE proven flat elimination loop ([`markowitz_eliminate_flat`],
-/// shared with `flat_csc_invert`) over the remainder.
-/// Size a scratch vector to `m` entries of `fill`: **in place** under `persist` (the buffer
-/// keeps its capacity across inverts and is re-filled — an `O(m)` write, no allocation once it
-/// has grown to the largest `m` seen), or as the carry's fresh allocation otherwise.
+/// **Not byte-identical to the Markowitz kernel** — the peel pivots singletons in worklist order,
+/// not the `(score, row, col)` tie-break order, so the pivot sequence differs (same LU up to
+/// permutation, same solve semantics). Tested for the same optimum (`invert_kernel_bump_gate` — the
+/// dense `Bᵨ = L·U` reconstruction check + the cross-kernel solver tests), never for identical
+/// bits. The whole kernel lives on the flat arenas ([`FlatRows`]/[`FlatLists`], the store — no
+/// per-row heap allocation, half-width indices): the peel drops entries by in-slot swap-remove, and
+/// the bump phase runs the one flat elimination loop ([`markowitz_eliminate_flat`], shared with
+/// `flat_csc_invert`) over the remainder.
+/// Size a scratch vector to `m` entries of `fill`: **in place** under `persist` (the buffer keeps
+/// its capacity across inverts and is re-filled — an `O(m)` write, no allocation once it has grown
+/// to the largest `m` seen), or as a fresh allocation otherwise.
+// **Not byte-identical to the carry** — the peel pivots singletons in worklist order, not the
+// incumbent's `(score, row, col)` tie-break order, so the pivot sequence differs (same LU up to
+// permutation, same solve semantics). Gated **same-optimum** (`invert_kernel_bump_gate` — the
+// dense `Bᵨ = L·U` reconstruction check + the cross-kernel solver arms), never fingerprinted.
+// The whole kernel lives on the flat arenas ([`FlatRows`]/[`FlatLists`], the store — no
+// per-row heap allocation, half-width indices): the peel drops entries by in-slot swap-remove,
+// and the bump phase runs the ONE proven flat elimination loop ([`markowitz_eliminate_flat`],
+// shared with `flat_csc_invert`) over the remainder.
+// Size a scratch vector to `m` entries of `fill`: **in place** under `persist` (the buffer
+// keeps its capacity across inverts and is re-filled — an `O(m)` write, no allocation once it
+// has grown to the largest `m` seen), or as the carry's fresh allocation otherwise.
 #[inline]
 fn scratch_vec<T: Copy>(v: &mut Vec<T>, m: usize, fill: T, persist: bool) {
     if persist {
@@ -2613,8 +2642,11 @@ fn scratch_vec<T: Copy>(v: &mut Vec<T>, m: usize, fill: T, persist: bool) {
 }
 
 /// [`BumpInvert`]'s working set — every buffer an inversion builds, owned by the kernel so that
-/// under the persist seam it is re-sized in place instead of allocated, first-touched and freed
-/// per invert. Without the seam each site allocates it afresh exactly as the carry did.
+/// under the persist seam it is re-sized in place instead of allocated, first-touched and freed per
+/// invert. Without the seam each site allocates it afresh.
+// [`BumpInvert`]'s working set — every buffer an inversion builds, owned by the kernel so that
+// under the persist seam it is re-sized in place instead of allocated, first-touched and freed
+// per invert. Without the seam each site allocates it afresh exactly as the carry did.
 #[derive(Default)]
 struct BumpScratch {
     /// Nonzeros per row and per column of the basis (the column count is the peel's live count).
@@ -2649,17 +2681,29 @@ struct BumpScratch {
 
 #[derive(Default)]
 pub(super) struct BumpInvert {
-    /// **seam — the single-pass build.** The flat build reads each basis column's stored
-    /// `(rows, values)` run ([`BasisColumns::column_slices`]) instead of visiting it through the
-    /// per-entry callback, keeps beside each column's live count the **xor of its live row ids**
-    /// — a column whose count reaches 1 names its sole live row in `O(1)` — and reads the
-    /// column store itself as the row-singleton adjacency, so the column→rows arena and its
-    /// build pass are not made. The peel's pivot sequence is the carry's exactly (the same
-    /// worklists, the same pops, the rows of a row singleton's column visited ascending — the
-    /// store's order where it ascends, sorted into `sort_scratch` where it does not), so `L`,
-    /// `U` and every solve are byte-identical. The default since ADR 0096 (the inversion builds
-    /// its working set in one pass and keeps it across inverts), handed down by the
-    /// factorization on every refactorize; inert on a source without stored runs.
+    /// **seam — the single-pass build.** The flat build reads each basis column's stored `(rows,
+    /// values)` run ([`BasisColumns::column_slices`]) instead of visiting it through the per-entry
+    /// callback, keeps beside each column's live count the **xor of its live row ids** — a column
+    /// whose count reaches 1 names its sole live row in `O(1)` — and reads the column store itself
+    /// as the row-singleton adjacency, so the column→rows arena and its build pass are not made.
+    /// The peel's pivot sequence is unchanged (the same worklists, the same pops, the rows of a row
+    /// singleton's column visited ascending — the store's order where it ascends, sorted into
+    /// `sort_scratch` where it does not), so `L`, `U` and every solve are byte-identical. The
+    /// default since
+    /// ADR 0096 (the inversion builds its working set in one pass and keeps it across inverts),
+    /// handed down by the factorization on every refactorize; inert on a source without stored
+    /// runs.
+    // **seam — the single-pass build.** The flat build reads each basis column's stored
+    // `(rows, values)` run ([`BasisColumns::column_slices`]) instead of visiting it through the
+    // per-entry callback, keeps beside each column's live count the **xor of its live row ids**
+    // — a column whose count reaches 1 names its sole live row in `O(1)` — and reads the
+    // column store itself as the row-singleton adjacency, so the column→rows arena and its
+    // build pass are not made. The peel's pivot sequence is the carry's exactly (the same
+    // worklists, the same pops, the rows of a row singleton's column visited ascending — the
+    // store's order where it ascends, sorted into `sort_scratch` where it does not), so `L`,
+    // `U` and every solve are byte-identical. The default since ADR 0096 (the inversion builds
+    // its working set in one pass and keeps it across inverts), handed down by the
+    // factorization on every refactorize; inert on a source without stored runs.
     single_pass: bool,
     /// Inversions the seam ran.
     single_pass_inverts: u64,
@@ -3260,15 +3304,24 @@ impl BumpInvert {
     }
 }
 
-/// [`choose_pivot`] for the flat-CSC kernel: the identical bucketed Markowitz search, reading
-/// the active submatrix from the flat CSR arena (`rows: &FlatRows`) instead of the `Vec<Vec>`
-/// incumbent. Every candidate visited, every score computed, and every `(score, row, col)` tie-break
-/// is byte-for-byte the incumbent's — the only change is that `rows[i].len()` becomes
+/// [`choose_pivot`] for the flat-CSC kernel: the identical bucketed Markowitz search, reading the
+/// active submatrix from the flat CSR arena (`rows: &FlatRows`) instead of the `Vec<Vec>`
+/// reference. Every candidate visited, every score computed, and every `(score, row, col)`
+/// tie-break is byte-for-byte the reference's — the only change is that `rows[i].len()` becomes
 /// [`FlatRows::row_len`] and the `rows[i].iter().find(c == j)` column probe becomes
 /// [`FlatRows::get`] (a contiguous scan of the row's arena slice, not a pointer-chased `Vec`). In
-/// exact mode (`limit = None`, the gated carry) the pick is the layout-independent global argmin, so
-/// this returns the same pivot the incumbent does — the byte-identity contract's core claim, which
+/// exact mode (`limit = None`) the pick is the layout-independent global argmin, so this returns
+/// the same pivot the reference does — the byte-identity contract's core claim, which
 /// [`assert_exact_pick_flat`] certifies per step in debug builds.
+// [`choose_pivot`] for the flat-CSC kernel: the identical bucketed Markowitz search, reading
+// the active submatrix from the flat CSR arena (`rows: &FlatRows`) instead of the `Vec<Vec>`
+// incumbent. Every candidate visited, every score computed, and every `(score, row, col)` tie-break
+// is byte-for-byte the incumbent's — the only change is that `rows[i].len()` becomes
+// [`FlatRows::row_len`] and the `rows[i].iter().find(c == j)` column probe becomes
+// [`FlatRows::get`] (a contiguous scan of the row's arena slice, not a pointer-chased `Vec`). In
+// exact mode (`limit = None`, the gated carry) the pick is the layout-independent global argmin, so
+// this returns the same pivot the incumbent does — the byte-identity contract's core claim, which
+// [`assert_exact_pick_flat`] certifies per step in debug builds.
 #[allow(clippy::too_many_arguments)]
 fn choose_pivot_flat(
     rows: &FlatRows,
@@ -4628,10 +4681,10 @@ mod bump_tests {
         }
     }
 
-    /// The two inversion seams — the single-pass build and the persistent working set — give
-    /// the carry's bits on random bases, sorted and scrambled column runs, over repeated
-    /// inverts on one kernel (the persist seam reusing what the last invert left), and are
-    /// inert on a source without stored runs.
+    // The two inversion seams — the single-pass build and the persistent working set — give
+    // the carry's bits on random bases, sorted and scrambled column runs, over repeated
+    // inverts on one kernel (the persist seam reusing what the last invert left), and are
+    // inert on a source without stored runs.
     #[test]
     fn the_inversion_seams_are_bit_identical_to_the_carry() {
         let mut rng = Rng(0x5eed_1234_9abc_def1);
@@ -4676,10 +4729,10 @@ mod bump_tests {
         );
     }
 
-    /// The column-wise statistics repair gives the carry's bits: the same pivot sequence,
-    /// `L`, `U` and diagonal on random bases — dense enough for fill, drops and refills — with
-    /// the debug build's per-step consistency assertion (a fresh `ColStats` against the
-    /// maintained one) running on every step of both arms.
+    // The column-wise statistics repair gives the carry's bits: the same pivot sequence,
+    // `L`, `U` and diagonal on random bases — dense enough for fill, drops and refills — with
+    // the debug build's per-step consistency assertion (a fresh `ColStats` against the
+    // maintained one) running on every step of both arms.
     #[test]
     fn the_column_wise_repair_is_bit_identical_to_the_row_walk() {
         let mut rng = Rng(0x0c0f_fee5_1234_abcd);
@@ -4880,8 +4933,8 @@ mod bump_tests {
         }
     }
 
-    /// A row singleton whose column's stored run does not ascend takes the sorted path and
-    /// still pivots in the carry's order.
+    // A row singleton whose column's stored run does not ascend takes the sorted path and
+    // still pivots in the carry's order.
     #[test]
     fn a_scrambled_row_singleton_column_is_walked_ascending() {
         // Rows 0..3 hold column 0 (a row singleton once column 4's singleton peels nothing);

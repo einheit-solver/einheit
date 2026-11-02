@@ -102,11 +102,16 @@ fn fresh_lu(lp: &Lp, opts: &Options) -> SparseLu {
 }
 
 /// narrow-reopt DSE routing: below the bar, this re-solve's DSE recomputes take the per-row
-/// hyper-sparse carry kernel — on tiny warm solves the batched pass's fixed setup never amortizes
-/// (measured as a node-leg regression). One compare per re-solve, before
-/// the solve begins; `None` (the default) leaves the basis untouched — byte-identical carry. NOT
-/// per-instance prediction (the entry stays prediction-free — is rung 2): the bar is a hand-picked
-/// constant, so this belongs to plain einheit.
+/// hyper-sparse kernel — on tiny warm solves the batched pass's fixed setup never amortizes. One
+/// compare per re-solve, before the solve begins; `None` (the default) leaves the basis untouched —
+/// byte-identical. Not per-instance prediction (the entry stays prediction-free): the bar is a
+/// hand-picked constant.
+// narrow-reopt DSE routing: below the bar, this re-solve's DSE recomputes take the per-row
+// hyper-sparse carry kernel — on tiny warm solves the batched pass's fixed setup never amortizes
+// (measured as a node-leg regression). One compare per re-solve, before
+// the solve begins; `None` (the default) leaves the basis untouched — byte-identical carry. NOT
+// per-instance prediction (the entry stays prediction-free — is rung 2): the bar is a hand-picked
+// constant, so this belongs to plain einheit.
 fn narrow_reopt_hint(basis: &dyn Basis, lp: &Lp, opts: &Options) {
     if opts
         .dse_reopt_per_row_below

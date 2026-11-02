@@ -1167,12 +1167,18 @@ impl<'a> Solver<'a> {
 
     // --- The right-hand-side perturbation (`Options::primal_rhs_perturb_base`) ----------------
 
-    /// Perturb the rows whose basic variable is one of a `±` pair, toward that variable's
-    /// feasible side, by the carry's formula and generator — gated as the carry gates its
-    /// warm-entry cost perturbation: declined when the dual infeasibilities are few
+    /// Perturb the rows whose basic variable is one of a `±` pair, toward that variable's feasible
+    /// side, by the default formula and generator — gated as the default warm-entry cost
+    /// perturbation is gated: declined when the dual infeasibilities are few
     /// (`PERTURB_NEAR_OPTIMAL_COUNT`) and small (`PERTURB_NEAR_OPTIMAL_MAX`). Writes the rows'
-    /// logicals' bounds and parked values; the caller recomputes the basics. `true` when any
-    /// row was perturbed.
+    /// logicals' bounds and parked values; the caller recomputes the basics. `true` when any row
+    /// was perturbed.
+    // Perturb the rows whose basic variable is one of a `±` pair, toward that variable's
+    // feasible side, by the carry's formula and generator — gated as the carry gates its
+    // warm-entry cost perturbation: declined when the dual infeasibilities are few
+    // (`PERTURB_NEAR_OPTIMAL_COUNT`) and small (`PERTURB_NEAR_OPTIMAL_MAX`). Writes the rows'
+    // logicals' bounds and parked values; the caller recomputes the basics. `true` when any
+    // row was perturbed.
     fn primal_apply_rhs_perturbation(&mut self) -> bool {
         let base = self.core.opts.primal_rhs_perturb_base;
         if base <= 0.0 || self.primal.pair.is_empty() {

@@ -1,8 +1,7 @@
-//! **The append FT-update scheme** (dual-store phase 3) — the raced challenger
-//! beside the carry's bump retriangularization. It implements the Forrest–Tomlin update (Forrest &
-//! Tomlin 1972) in an append-only form, the same approach HiGHS takes. It adopts sequence-end
-//! semantics — an append-only pivot sequence + tombstone lookup — rather than a hand-derived
-//! bounded-window hybrid.
+//! **The append FT-update scheme** — an alternative to the default bump retriangularization. It
+//! implements the Forrest–Tomlin update (Forrest & Tomlin 1972) in an append-only form. It adopts
+//! sequence-end semantics — an append-only pivot sequence + tombstone lookup — rather than a
+//! hand-derived bounded-window hybrid.
 //!
 //! ## The scheme
 //!
@@ -12,20 +11,18 @@
 //! 1. **Delete** the pivotal row `r` from every column store and the pivotal column (pivot row
 //!    `r`) from every row store — pure removals, no elimination arithmetic.
 //! 2. **Append** the spike `s = F⁻¹L⁻¹a_q` (the entering column pushed through `L` and the
-//!    accumulated eta file — the same partial FTRAN the carry's `ft_update` computes) as a new
-//!    column at the **end of the pivot sequence**, pivot value `d_p·α`, off-pivot entries `s_j`
-//!    (`j ≠ r`; `s_r` is absorbed by the eta below).
+//!    accumulated eta file — the same partial FTRAN the default `ft_update` computes) as a new
+//!    column at the **end of the pivot sequence**, pivot value `d_p·α`, off-pivot entries `s_j` (`j
+//!    ≠ r`; `s_r` is absorbed by the eta below).
 //! 3. **Externalize** the pivotal row as a product-form eta: with `ρ̂ = U⁻ᵀe_r` (the *partial*
-//!    BTRAN — after the `Uᵀ` leg only, the same partial-BTRAN pack HiGHS forms mid-solve), append the eta
-//!    `target = r`, multipliers `f_j = −ρ̂_j·d_p` to the shared [`FtEtaFile`]. Its application
-//!    loops are **identical** to the carry's (HiGHS's FT apply loops ≡ our forward / reversed-
-//!    transposed eta loops); only what fills the eta differs.
+//!    BTRAN — after the `Uᵀ` leg only), append the eta `target = r`, multipliers `f_j = −ρ̂_j·d_p`
+//!    to the shared [`FtEtaFile`]. Its application loops are **identical** to the default scheme's
+//!    forward / reversed-transposed eta loops; only what fills the eta differs.
 //!
 //! The identity `E·U' = Û` (elementary row-eta `E = I + e_r gᵀ`, `g_j = −d_p·ρ̂_j`; `U'` the
 //! deleted-and-appended factor; `Û` the column-replaced one) makes this exact — **U never gains
-//! fill from an update**. The carry's bump retriangularization is what injects the chain-monotone
-//! fill the probes measured as the entire U-leg premium (1.76×/2.49×/3.6× at K=1/25/~170);
-//! the trade is a growing eta stream, bounded by the same eta budget / synthetic clock.
+//! fill from an update**. The default bump retriangularization is what injects chain-monotone fill
+//! into U; the trade is a growing eta stream, bounded by the same eta budget / synthetic clock.
 //!
 //! ## Frames (what stays frozen)
 //!
@@ -34,10 +31,10 @@
 //! only **sequence positions** grow (`m + updates`, tombstones marking the dead ones). Nothing is
 //! ever relabelled: `piv_row`/`piv_col`/`row_step`/`col_step` stay frozen, `u_perm` stays identity
 //! (never composed), and the entering variable keeps the leaving variable's basis identity exactly
-//! as the carry's bookkeeping does. The **column stores** are the maintained dual store
-//! (`u_col_adj` + value lane) for base positions and [`SparseLu::ap_spike_cols`] for appended
-//! ones; the **row store** is `u_rows` itself, its entry ids readable as *column pivot-row ids*
-//! (base column `s` has pivot row `s`, so the base entries are already in that vocabulary — the
+//! as the default scheme's bookkeeping does. The **column stores** are the maintained dual store
+//! (`u_col_adj` + value lane) for base positions and [`SparseLu::ap_spike_cols`] for appended ones;
+//! the **row store** is `u_rows` itself, its entry ids readable as *column pivot-row ids* (base
+//! column `s` has pivot row `s`, so the base entries are already in that vocabulary — the
 //! live-column bijection keeps the id space unambiguous).
 //!
 //! ## ρ̂ is computed at update time (a deliberate design deviation from HiGHS's own approach)
@@ -52,9 +49,46 @@
 //! reach it with no driver plumbing). The BTRAN-pack form is the recorded follow-up optimization
 //! once the micro-gate sizes the update's cost.
 //!
-//! NOT bit-identical to the carry even at a fresh factor (the U legs run sequence-order
-//! column/row scatters — a different FP association), so the scheme is same-optimum-gated
-//! (`ft_scheme_append_gate`), never fingerprint-gated.
+//! Not bit-identical to the default scheme even at a fresh factor (the U legs run sequence-order
+//! column/row scatters — a different FP association), so the scheme is tested for the same optimum
+//! (`ft_scheme_append_gate`), never for identical bits.
+// **The append FT-update scheme** (dual-store phase 3) — the raced challenger
+// beside the carry's bump retriangularization. It implements the Forrest–Tomlin update (Forrest &
+// Tomlin 1972) in an append-only form, the same approach HiGHS takes. It adopts sequence-end
+// semantics — an append-only pivot sequence + tombstone lookup — rather than a hand-derived
+// bounded-window hybrid.
+//
+// 2. **Append** the spike `s = F⁻¹L⁻¹a_q` (the entering column pushed through `L` and the
+//    accumulated eta file — the same partial FTRAN the carry's `ft_update` computes) as a new
+//    column at the **end of the pivot sequence**, pivot value `d_p·α`, off-pivot entries `s_j`
+//    (`j ≠ r`; `s_r` is absorbed by the eta below).
+//
+// 3. **Externalize** the pivotal row as a product-form eta: with `ρ̂ = U⁻ᵀe_r` (the *partial*
+//    BTRAN — after the `Uᵀ` leg only, the same partial-BTRAN pack HiGHS forms mid-solve), append the eta
+//    `target = r`, multipliers `f_j = −ρ̂_j·d_p` to the shared [`FtEtaFile`]. Its application
+//    loops are **identical** to the carry's (HiGHS's FT apply loops ≡ our forward / reversed-
+//    transposed eta loops); only what fills the eta differs.
+//
+// The identity `E·U' = Û` (elementary row-eta `E = I + e_r gᵀ`, `g_j = −d_p·ρ̂_j`; `U'` the
+// deleted-and-appended factor; `Û` the column-replaced one) makes this exact — **U never gains
+// fill from an update**. The carry's bump retriangularization is what injects the chain-monotone
+// fill the probes measured as the entire U-leg premium (1.76×/2.49×/3.6× at K=1/25/~170);
+// the trade is a growing eta stream, bounded by the same eta budget / synthetic clock.
+//
+// Row ids are **base elimination steps** (`0..m`) forever: a deleted pivot row re-enters as the
+// appended column's pivot, so the live columns' pivot rows are always a bijection onto `0..m` and
+// only **sequence positions** grow (`m + updates`, tombstones marking the dead ones). Nothing is
+// ever relabelled: `piv_row`/`piv_col`/`row_step`/`col_step` stay frozen, `u_perm` stays identity
+// (never composed), and the entering variable keeps the leaving variable's basis identity exactly
+// as the carry's bookkeeping does. The **column stores** are the maintained dual store
+// (`u_col_adj` + value lane) for base positions and [`SparseLu::ap_spike_cols`] for appended
+// ones; the **row store** is `u_rows` itself, its entry ids readable as *column pivot-row ids*
+// (base column `s` has pivot row `s`, so the base entries are already in that vocabulary — the
+// live-column bijection keeps the id space unambiguous).
+//
+// NOT bit-identical to the carry even at a fresh factor (the U legs run sequence-order
+// column/row scatters — a different FP association), so the scheme is same-optimum-gated
+// (`ft_scheme_append_gate`), never fingerprint-gated.
 
 use super::*;
 use crate::lp::unchecked::IndexUnchecked;
@@ -62,7 +96,10 @@ use crate::lp::unchecked::IndexUnchecked;
 impl SparseLu {
     /// Reset the scheme's sequence state after a successful from-scratch factorization: positions
     /// `0..m` are the base factor (identity sequence, pivots = `diag`), no appended columns, no
-    /// tombstones. No-op under the carry scheme (the `ap_*` state stays empty).
+    /// tombstones. No-op under the default scheme (the `ap_*` state stays empty).
+    // Reset the scheme's sequence state after a successful from-scratch factorization: positions
+    // `0..m` are the base factor (identity sequence, pivots = `diag`), no appended columns, no
+    // tombstones. No-op under the carry scheme (the `ap_*` state stays empty).
     pub(super) fn ap_reset_after_refactorize(&mut self) {
         if self.ft_scheme != FtScheme::Append {
             return;
@@ -90,15 +127,25 @@ impl SparseLu {
         }
     }
 
-    /// One **append-scheme** basis update: replace the basis column of the variable
-    /// leaving at row `leaving` with the raw entering column, by sequence-end delete/append plus a
-    /// product-form pivotal-row eta — zero U fill, no elimination arithmetic. Returns `false`
-    /// (factorization untouched) when the new pivot `d_p·α` is numerically unusable; the driver
-    /// then refactorizes, exactly as with the carry.
+    /// One **append-scheme** basis update: replace the basis column of the variable leaving at row
+    /// `leaving` with the raw entering column, by sequence-end delete/append plus a product-form
+    /// pivotal-row eta — zero U fill, no elimination arithmetic. Returns `false` (factorization
+    /// untouched) when the new pivot `d_p·α` is numerically unusable; the driver then refactorizes,
+    /// exactly as with the default scheme.
     ///
     /// `ftran_col` is the entering column's full FTRAN image (`α = ftran_col[leaving]`);
-    /// `aq_rows`/`aq_vals` the raw `a_q` — the same input surface as the carry's `ft_update`, so the
-    /// scheme slots behind the unchanged [`Basis::update`](crate::lp::basis::Basis::update) seam.
+    /// `aq_rows`/`aq_vals` the raw `a_q` — the same input surface as the default `ft_update`, so
+    /// the scheme slots behind the unchanged [`Basis::update`](crate::lp::basis::Basis::update)
+    /// seam.
+    // One **append-scheme** basis update: replace the basis column of the variable
+    // leaving at row `leaving` with the raw entering column, by sequence-end delete/append plus a
+    // product-form pivotal-row eta — zero U fill, no elimination arithmetic. Returns `false`
+    // (factorization untouched) when the new pivot `d_p·α` is numerically unusable; the driver
+    // then refactorizes, exactly as with the carry.
+    //
+    // `ftran_col` is the entering column's full FTRAN image (`α = ftran_col[leaving]`);
+    // `aq_rows`/`aq_vals` the raw `a_q` — the same input surface as the carry's `ft_update`, so the
+    // scheme slots behind the unchanged [`Basis::update`](crate::lp::basis::Basis::update) seam.
     pub(super) fn ap_update(
         &mut self,
         leaving: usize,

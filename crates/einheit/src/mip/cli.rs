@@ -100,18 +100,17 @@
 //!   with `status=gaplimit` + the honest `stats.gap` — the native equivalent of the field's gap
 //!   parameters, and deliberately NOT `optimal` (that token stays reserved for the exact proof).
 //!   Default `0` = solve to the exact proof.
-//! - `--heur-fp`: run the root feasibility pump when the root LP is fractional and no
-//!   incumbent exists — the no-incumbent breaker (an early verified incumbent turns pruning on).
-//!   Default off (lever-promotion protocol); a pump incumbent is verified on the original model
-//!   like any other. `--stats` reports `stats.heur_incumbents` / `stats.fp_pumps`.
-//! - `--brancher NAME`: the branching rule, `mip.branching.use` in the settings tree: einheit's
-//!   own `most-fractional`, `pseudocost` or `reliability`, or a plugin's. Default `reliability`
-//!   (ADR 0141, reliability branching is the default; MILP Tempo B/A 0.9563 at the 60 s cap):
-//!   strong-branches the candidates whose pseudocosts are unreliable (Achterberg, Koch & Martin
-//!   2005); `stats.sb_probes` counts the child LPs it solved. `pseudocost` is the control: it
-//!   learns per-column per-side LP-bound degradations from every solved child and ranks
-//!   candidates by the product rule, with no strong branching. `most-fractional` is the
-//!   stateless baseline arm.
+//! - `--heur-fp`: run the root feasibility pump when the root LP is fractional and no incumbent
+//!   exists — the no-incumbent breaker (an early verified incumbent turns pruning on). Default off;
+//!   a pump incumbent is verified on the original model like any other. `--stats` reports
+//!   `stats.heur_incumbents` / `stats.fp_pumps`.
+//! - `--brancher NAME`: the branching rule, `mip.branching.use` in the settings tree: einheit's own
+//!   `most-fractional`, `pseudocost` or `reliability`, or a plugin's. Default `reliability` (ADR
+//!   0141, reliability branching is the default): strong-branches the candidates whose pseudocosts
+//!   are unreliable (Achterberg, Koch & Martin 2005); `stats.sb_probes` counts the child LPs it
+//!   solved. `pseudocost` learns per-column per-side LP-bound degradations from every solved child
+//!   and ranks candidates by the product rule, with no strong branching. `most-fractional` is the
+//!   stateless baseline.
 //! - `--pseudocost-table racer|fleet`: where the pseudocost and reliability rules keep their
 //!   statistics, the setting `table` of either rule. `fleet` (the default, ADR 0145, the CLI
 //!   shares one pseudocost table across the racers) gives the search one table that every racer
@@ -130,9 +129,8 @@
 //! - `--sb-chain on|off`: with `--brancher reliability`, start each strong-branching probe from
 //!   the previous probe's final basis of the same node instead of the node's own, which skips
 //!   the restore's refactorization. Default `off` until the MILP gate decides.
-//! - `--dive`: enable the inline rounding-dive primal heuristic (default OFF — the carry
-//!   is most-fractional B&B alone until the lever wins its gate). `stats.dive_solves` reports the
-//!   LP solves it spent — the non-vacuity observable.
+//! - `--dive`: enable the inline rounding-dive primal heuristic (default off). `stats.dive_solves`
+//!   reports the LP solves it spent.
 //! - `--fix-propagate on|off`: at the root, when the LP point is fractional and no incumbent
 //!   exists, fix every integer column in turn (most-integral first) and propagate the rows after
 //!   each fixing, flipping a fixing propagation proves impossible, then solve one LP over the
@@ -246,12 +244,11 @@
 //!   racer can spare runs the queued point instead, one point at a time (the root's point always);
 //!   `thread` gives the worker one racer's thread.
 //! - `--restart-share F`: with `--restart on`, the share of the root's free integer columns the
-//!   fixings must fix, in `(0, 1]`. Default `0.2`, provisional until its forge fit.
-//! - `--dse-reopt-per-row-below M`: route the DSE recompute of node **re-solves** to the
-//!   per-row carry kernel when the model has fewer than `M` rows (the batched pass's fixed setup
-//!   never amortizes on tiny warm solves). Default OFF — the shipped batched default stands
-//!   everywhere until the MILP per-lever gate says otherwise. Non-vacuity reads off
-//!   `stats.lp_dse_batched_recomputes` (pinned to the root solve's share when the bar fires).
+//!   fixings must fix, in `(0, 1]`. Default `0.2`, provisional.
+//! - `--dse-reopt-per-row-below M`: route the DSE recompute of node **re-solves** to the per-row
+//!   kernel when the model has fewer than `M` rows (the batched pass's fixed setup never amortizes
+//!   on tiny warm solves). Default off — the batched default applies everywhere. Read the effect
+//!   off `stats.lp_dse_batched_recomputes` (pinned to the root solve's share when the bar fires).
 //! - `--racers N|auto`: race `N` searchers on `N` threads over one tree (default `auto`); `auto`
 //!   is one racer per physical core the process may run on (its CPU affinity, SMT siblings
 //!   counted once), and `1` is the deterministic single racer. Racers share the incumbent, and
@@ -339,6 +336,32 @@
 //! `einheit` runs this parser ([`run_with`](crate::mip::cli::run_with) with
 //! [`Entry::EINHEIT`](crate::mip::cli::Entry::EINHEIT)), which prints the preview notice unless
 //! `mip.preview_notice = false`.
+// - `--heur-fp`: run the root feasibility pump when the root LP is fractional and no
+//   incumbent exists — the no-incumbent breaker (an early verified incumbent turns pruning on).
+//   Default off (lever-promotion protocol); a pump incumbent is verified on the original model
+//   like any other. `--stats` reports `stats.heur_incumbents` / `stats.fp_pumps`.
+//
+// - `--brancher NAME`: the branching rule, `mip.branching.use` in the settings tree: einheit's
+//   own `most-fractional`, `pseudocost` or `reliability`, or a plugin's. Default `reliability`
+//   (ADR 0141, reliability branching is the default; MILP Tempo B/A 0.9563 at the 60 s cap):
+//   strong-branches the candidates whose pseudocosts are unreliable (Achterberg, Koch & Martin
+//   2005); `stats.sb_probes` counts the child LPs it solved. `pseudocost` is the control: it
+//   learns per-column per-side LP-bound degradations from every solved child and ranks
+//   candidates by the product rule, with no strong branching. `most-fractional` is the
+//   stateless baseline arm.
+//
+// - `--dive`: enable the inline rounding-dive primal heuristic (default OFF — the carry
+//   is most-fractional B&B alone until the lever wins its gate). `stats.dive_solves` reports the
+//   LP solves it spent — the non-vacuity observable.
+//
+// - `--restart-share F`: with `--restart on`, the share of the root's free integer columns the
+//   fixings must fix, in `(0, 1]`. Default `0.2`, provisional until its forge fit.
+//
+// - `--dse-reopt-per-row-below M`: route the DSE recompute of node **re-solves** to the
+//   per-row carry kernel when the model has fewer than `M` rows (the batched pass's fixed setup
+//   never amortizes on tiny warm solves). Default OFF — the shipped batched default stands
+//   everywhere until the MILP per-lever gate says otherwise. Non-vacuity reads off
+//   `stats.lp_dse_batched_recomputes` (pinned to the root solve's share when the bar fires).
 
 use crate::mip::cuts::AggregationRules;
 use crate::mip::driver::{search_reported, search_with};

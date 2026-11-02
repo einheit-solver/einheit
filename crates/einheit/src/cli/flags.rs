@@ -16,11 +16,15 @@
 //! lives inside the library's construction (a basis or presolve knob the CLI only overrides when
 //! named) prints no `[default]`; with no flag it runs the compiled default.
 //!
-//! **The flag surface is a contract.** Benchmark arms and correctness gates spell these flags
-//! out, and a flag that is renamed, dropped or quietly re-defaulted turns a gate vacuous without
-//! failing it. Several options exist only as the off-switch of a shipped default (`--no-…`),
-//! because once a lever is the default that switch is the only way back to the previous
-//! configuration.
+//! **The flag surface is a contract.** Scripts and correctness tests spell these flags out, and a
+//! flag that is renamed, dropped or quietly re-defaulted can make such a test pass without testing
+//! anything. Several options exist only as the off-switch of a shipped default (`--no-…`), because
+//! once a change is the default that switch is the only way back to the previous configuration.
+// **The flag surface is a contract.** Benchmark arms and correctness gates spell these flags
+// out, and a flag that is renamed, dropped or quietly re-defaulted turns a gate vacuous without
+// failing it. Several options exist only as the off-switch of a shipped default (`--no-…`),
+// because once a lever is the default that switch is the only way back to the previous
+// configuration.
 
 use std::fmt::Write as _;
 use std::sync::LazyLock;

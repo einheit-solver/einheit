@@ -24,17 +24,17 @@
 //! Three ship, matching the three [`EdgeWeightMode`](crate::lp::simplex::EdgeWeightMode) values:
 //! - [`DualDantzig`] — the largest raw infeasibility `Δᵢ`. No state, nothing requested.
 //! - [`DualSteepestEdge`] — `Δᵢ² / wᵢ` against edge weights `wᵢ ≈ ‖B⁻ᵀeᵢ‖²`, maintained by the
-//!   Forrest–Goldfarb update (Forrest & Goldfarb 1992), which needs `τ`. The shipped carry.
+//!   Forrest–Goldfarb update (Forrest & Goldfarb 1992), which needs `τ`. The default.
 //! - [`DualDevex`] — the same scoring against reference-framework weights (Forrest & Goldfarb's
 //!   dual Devex), which need no extra solve.
 //!
 //! The dual simplex in this crate recognizes its own three pricers and runs each as part of its
-//! loop: the carry's steepest edge validates a chosen row's weight against the exact `‖ρ‖²`
-//! before accepting it, recomputes weights after a refactorization, keeps candidate lists, and may
-//! switch to Devex when steepest edge stops paying, all of which reach state only the loop holds.
-//! Their [`choose_leaving`](DualPricer::choose_leaving) and [`update`](DualPricer::update) methods
-//! implement the textbook rules over this interface and are what a solve runs when the same rule
-//! is wrapped as a component of its own; the reported optimum is the same either way.
+//! loop: the default steepest edge validates a chosen row's weight against the exact `‖ρ‖²` before
+//! accepting it, recomputes weights after a refactorization, keeps candidate lists, and may switch
+//! to Devex when steepest edge stops paying, all of which reach state only the loop holds. Their
+//! [`choose_leaving`](DualPricer::choose_leaving) and [`update`](DualPricer::update) methods
+//! implement the textbook rules over this interface and are what a solve runs when the same rule is
+//! wrapped as a component of its own; the reported optimum is the same either way.
 //!
 //! ## Semantics, not policy
 //!
@@ -43,6 +43,15 @@
 //! The loop keeps correctness: dual Bland after enough degenerate steps overrides the pricer, and a
 //! pick that is not a row that may leave — or no pick while one exists — is replaced by the
 //! largest infeasibility.
+// - [`DualSteepestEdge`] — `Δᵢ² / wᵢ` against edge weights `wᵢ ≈ ‖B⁻ᵀeᵢ‖²`, maintained by the
+//   Forrest–Goldfarb update (Forrest & Goldfarb 1992), which needs `τ`. The shipped carry.
+// The dual simplex in this crate recognizes its own three pricers and runs each as part of its
+// loop: the carry's steepest edge validates a chosen row's weight against the exact `‖ρ‖²`
+// before accepting it, recomputes weights after a refactorization, keeps candidate lists, and may
+// switch to Devex when steepest edge stops paying, all of which reach state only the loop holds.
+// Their [`choose_leaving`](DualPricer::choose_leaving) and [`update`](DualPricer::update) methods
+// implement the textbook rules over this interface and are what a solve runs when the same rule
+// is wrapped as a component of its own; the reported optimum is the same either way.
 
 use std::any::Any;
 
@@ -173,7 +182,10 @@ impl DualPricer for DualDantzig {
 
 /// Dual steepest edge: score each row by `Δᵢ² / wᵢ` with `wᵢ ≈ ‖B⁻ᵀeᵢ‖²`, the edge weights the
 /// Forrest–Goldfarb update keeps from `τ`. Far fewer iterations than Dantzig for one extra FTRAN
-/// per pivot. The shipped carry; tuned by [`DseConfig`](crate::lp::simplex::DseConfig).
+/// per pivot. The default; tuned by [`DseConfig`](crate::lp::simplex::DseConfig).
+// Dual steepest edge: score each row by `Δᵢ² / wᵢ` with `wᵢ ≈ ‖B⁻ᵀeᵢ‖²`, the edge weights the
+// Forrest–Goldfarb update keeps from `τ`. Far fewer iterations than Dantzig for one extra FTRAN
+// per pivot. The shipped carry; tuned by [`DseConfig`](crate::lp::simplex::DseConfig).
 #[derive(Debug, Default, Clone)]
 pub struct DualSteepestEdge {
     weight: Vec<f64>,

@@ -73,10 +73,14 @@ pub(super) struct PrimalSimplex {
     pub(super) flip_col: Vec<f64>,
     /// Pair flips this solve took (a firing observable, `Solution::primal_pair_flips`).
     pub(super) pair_flips: u64,
-    /// **The right-hand-side perturbation** (`Options::primal_rhs_perturb_base`), per row: what
-    /// was added to the row's logical's bounds (and its parked value) at phase-2 entry, stripped
-    /// at optimality. Empty when none is live. On the dual form this is the carry's cost
-    /// perturbation seen from the other side: the same numbers on the same quantities.
+    /// **The right-hand-side perturbation** (`Options::primal_rhs_perturb_base`), per row: what was
+    /// added to the row's logical's bounds (and its parked value) at phase-2 entry, stripped at
+    /// optimality. Empty when none is live. On the dual form this is the default cost perturbation
+    /// seen from the other side: the same numbers on the same quantities.
+    // **The right-hand-side perturbation** (`Options::primal_rhs_perturb_base`), per row: what
+    // was added to the row's logical's bounds (and its parked value) at phase-2 entry, stripped
+    // at optimality. Empty when none is live. On the dual form this is the carry's cost
+    // perturbation seen from the other side: the same numbers on the same quantities.
     pub(super) rhs_perturb: Vec<f64>,
     /// Rows this solve perturbed (a firing observable, `Solution::primal_rhs_perturbed`).
     pub(super) rhs_perturbed: u64,

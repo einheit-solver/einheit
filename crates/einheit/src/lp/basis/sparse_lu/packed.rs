@@ -26,22 +26,36 @@
 //!
 //! ## The solves
 //!
-//! FTRAN: the permutation seed, the `L` forward solve and the eta file forward are the carry's
-//! loops; the U back-solve walks the **sequence positions descending**, finalizes `x_r =
-//! y_r / d_pos` and, **only when `x_r ≠ 0`**, scatters the packed column down — the zero test
-//! is what the row-oriented dot-product U leg cannot have, and on a dense-factor cell it skips the
-//! ~80 % of columns whose `x` is zero. BTRAN: `Uᵀ` forward over the sequence ascending with the
-//! same zero test over `u_rows`, the etas reversed and transposed, the `Lᵀ` back-solve. The
-//! hyper-sparse arms reach over the packed columns (FTRAN) and the row store (BTRAN), keep the
-//! carry's cancel budget and per-triangle routing, and sort their reach by sequence position.
+//! FTRAN: the permutation seed, the `L` forward solve and the eta file forward are the default
+//! scheme's loops; the U back-solve walks the **sequence positions descending**, finalizes `x_r =
+//! y_r / d_pos` and, **only when `x_r ≠ 0`**, scatters the packed column down — the zero test is
+//! what the row-oriented dot-product U leg cannot have, and on a dense factor it skips the columns
+//! whose `x` is zero. BTRAN: `Uᵀ` forward over the sequence ascending with the same zero test over
+//! `u_rows`, the etas reversed and transposed, the `Lᵀ` back-solve. The hyper-sparse arms reach
+//! over the packed columns (FTRAN) and the row store (BTRAN), keep the default cancel budget and
+//! per-triangle routing, and sort their reach by sequence position.
 //!
-//! NOT bit-identical to the carry even at a fresh factor (column scatters reassociate the sums),
-//! so the scheme is same-optimum-gated (`ft_scheme_packed_gate`), never fingerprint-gated. The
-//! shipped default since ADR 0074 (the packed FT-update scheme is the shipped default):
-//! promoted on a verified Tempo B/A 0.9340 / Sprint 0.8994 with every leg winning and the same
-//! optimum on every cell; `lp.simplex.factorization.update_scheme = "carry"` is the pre-flip carry.
+//! Not bit-identical to the bump scheme even at a fresh factor (column scatters reassociate the
+//! sums), so the scheme is tested for the same optimum (`ft_scheme_packed_gate`), never for
+//! identical bits. The shipped default since
+//! ADR 0074 (the packed FT-update scheme is the shipped default);
+//! `lp.simplex.factorization.update_scheme = "carry"` selects the bump scheme.
 //!
 //! [`Basis::arm_pivot_row_stash`]: crate::lp::basis::Basis::arm_pivot_row_stash
+// FTRAN: the permutation seed, the `L` forward solve and the eta file forward are the carry's
+// loops; the U back-solve walks the **sequence positions descending**, finalizes `x_r =
+// y_r / d_pos` and, **only when `x_r ≠ 0`**, scatters the packed column down — the zero test
+// is what the row-oriented dot-product U leg cannot have, and on a dense-factor cell it skips the
+// ~80 % of columns whose `x` is zero. BTRAN: `Uᵀ` forward over the sequence ascending with the
+// same zero test over `u_rows`, the etas reversed and transposed, the `Lᵀ` back-solve. The
+// hyper-sparse arms reach over the packed columns (FTRAN) and the row store (BTRAN), keep the
+// carry's cancel budget and per-triangle routing, and sort their reach by sequence position.
+//
+// NOT bit-identical to the carry even at a fresh factor (column scatters reassociate the sums),
+// so the scheme is same-optimum-gated (`ft_scheme_packed_gate`), never fingerprint-gated. The
+// shipped default since ADR 0074 (the packed FT-update scheme is the shipped default):
+// promoted on a verified Tempo B/A 0.9340 / Sprint 0.8994 with every leg winning and the same
+// optimum on every cell; `lp.simplex.factorization.update_scheme = "carry"` is the pre-flip carry.
 
 use super::solve::MARK_WALK_MIN_NODES;
 use super::*;
@@ -160,7 +174,8 @@ impl PackedCols {
 /// The right-hand side a lean dense FTRAN starts from — see
 /// [`SparseLu::pk_lu_ftran_lean_from`].
 pub(super) enum LeanSeed<'a> {
-    /// A dense row-space vector, gathered through `piv_row` into step space (the carry's seed).
+    /// A dense row-space vector, gathered through `piv_row` into step space (the default seed).
+    // A dense row-space vector, gathered through `piv_row` into step space (the carry's seed).
     Dense(&'a [f64]),
     /// `(row, value)` pairs — the right-hand side's nonzeros, scattered into an all-zero work
     /// vector.

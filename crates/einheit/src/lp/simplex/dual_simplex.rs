@@ -1,10 +1,10 @@
 //! The **dual simplex backend** — the dual driver's own components and state (Phase 4).
 //!
 //! [`DualSimplex`] is the half of a dual pivot that the [`SimplexCore`] deliberately does not know
-//! about. Its three components — the leaving-row rule (the dual pricer: steepest edge for the
-//! carry), the leaving step (the dual ratio test: the screened bound-flipping test for the carry)
-//! and the route to dual feasibility (dual phase 1: the bound-flip phase 1 for the carry) — are
-//! resolved once per solve into [`DualCaps`], the flags the loop reads.
+//! about. Its three components — the leaving-row rule (the dual pricer: steepest edge by default),
+//! the leaving step (the dual ratio test: the screened bound-flipping test by default) and the
+//! route to dual feasibility (dual phase 1: the bound-flip phase 1 by default) — are resolved once
+//! per solve into [`DualCaps`], the flags the loop reads.
 //!
 //! Alongside them sits the state those strategies maintain and nothing else reads: the steepest-edge
 //! reference weights and their refresh schedule, the positive-edge compatibility partition, the
@@ -24,6 +24,11 @@
 //! The dual driver's methods still live on `impl Solver` (`dual.rs`, `dual_ratio.rs`, `dse.rs`) and
 //! reach this state through `self.dual`, so no floating-point operation moves and the split is
 //! byte-identical by construction (refactor-gate).
+// [`DualSimplex`] is the half of a dual pivot that the [`SimplexCore`] deliberately does not know
+// about. Its three components — the leaving-row rule (the dual pricer: steepest edge for the
+// carry), the leaving step (the dual ratio test: the screened bound-flipping test for the carry)
+// and the route to dual feasibility (dual phase 1: the bound-flip phase 1 for the carry) — are
+// resolved once per solve into [`DualCaps`], the flags the loop reads.
 
 use super::*;
 
@@ -64,20 +69,32 @@ pub(super) struct DualSimplex {
     /// [`dse_rechooses`](Self::dse_rechooses) to show the storm-vs-refresh tradeoff.
     pub(super) dse_recomputes: u64,
     /// **batched-recompute firing counter** — of the [`dse_recomputes`](Self::dse_recomputes)
-    /// above, how many were serviced by the blocked B⁻ᵀ row-norms kernel (`lp.simplex.method.dual.pricing.steepest.recompute_batched`)
-    /// rather than the `m`-BTRAN per-row carry. Guard-only: `0` under the carry, `> 0` only when the
-    /// batched path fired — the *discriminating* non-vacuity observable for the same-optimum gate and
-    /// the Sprint ABBA (`dse_recomputes` counts the event for either kernel, so it can't tell them
-    /// apart). Decision-point state, kept in release like the other recompute counters.
+    /// above, how many were serviced by the blocked B⁻ᵀ row-norms kernel
+    /// (`lp.simplex.method.dual.pricing.steepest.recompute_batched`) rather than the `m`-BTRAN
+    /// per-row path. Guard-only: `0` on the per-row path, `> 0` only when the batched path fired
+    /// (`dse_recomputes` counts the event for either kernel, so it can't tell them apart).
+    /// Decision-point state, kept in release like the other recompute counters.
+    // **batched-recompute firing counter** — of the [`dse_recomputes`](Self::dse_recomputes)
+    // above, how many were serviced by the blocked B⁻ᵀ row-norms kernel (`lp.simplex.method.dual.pricing.steepest.recompute_batched`)
+    // rather than the `m`-BTRAN per-row carry. Guard-only: `0` under the carry, `> 0` only when the
+    // batched path fired — the *discriminating* non-vacuity observable for the same-optimum gate and
+    // the Sprint ABBA (`dse_recomputes` counts the event for either kernel, so it can't tell them
+    // apart). Decision-point state, kept in release like the other recompute counters.
     pub(super) dse_batched_recomputes: u64,
     /// **smart trigger** — the iteration index of the last exact weight recompute, for the
     /// periodic-reset layer (`iters - last_dse_recompute_iter ≥ period`). Reset on every recompute and on
     /// a fresh factorization. `0` unless [`DseConfig::smart_refresh`] is armed.
     pub(super) last_dse_recompute_iter: u64,
     /// **smart trigger** — the worst weight-divergence ratio `max(updated/exact, exact/updated)`
-    /// observed at CHUZR *this pivot* (computed free from the accept-threshold's `exact` vs `updated`).
-    /// The dual loop fires a recompute when this exceeds [`DSE_DIVERGENCE_RATIO_MAX`] — `∞` since
-    /// ADR 0083 (the DSE divergence reset is removed: the field's weight schedule), so under the carry it never does; reset to `1.0` at the start of each CHUZR. `1.0` (no divergence) unless [`DseConfig::smart_refresh`] is armed.
+    /// observed at CHUZR *this pivot* (computed free from the accept-threshold's `exact` vs
+    /// `updated`). The dual loop fires a recompute when this exceeds [`DSE_DIVERGENCE_RATIO_MAX`] —
+    /// `∞` since ADR 0083 (the DSE divergence reset is removed: the field's weight schedule), so by
+    /// default it never does; reset to `1.0` at the start of each CHUZR. `1.0` (no divergence)
+    /// unless [`DseConfig::smart_refresh`] is armed.
+    // **smart trigger** — the worst weight-divergence ratio `max(updated/exact, exact/updated)`
+    // observed at CHUZR *this pivot* (computed free from the accept-threshold's `exact` vs `updated`).
+    // The dual loop fires a recompute when this exceeds [`DSE_DIVERGENCE_RATIO_MAX`] — `∞` since
+    // ADR 0083 (the DSE divergence reset is removed: the field's weight schedule), so under the carry it never does; reset to `1.0` at the start of each CHUZR. `1.0` (no divergence) unless [`DseConfig::smart_refresh`] is armed.
     pub(super) dse_max_divergence: f64,
     /// **per-role density instrumentation (measure-first).** How many DSE leaving-row validation
     /// BTRANs (`btran_leaving_row` in [`dual_choose_leaving_validated`](Solver::dual_choose_leaving_validated))
@@ -141,13 +158,20 @@ pub(super) struct DualSimplex {
     /// Measurement only; compiles out.
     #[cfg(feature = "stats")]
     pub(super) bfrt_fixed_won: std::cell::Cell<u64>,
-    /// **walk-skip probe (feature `stats`).** BFRT walks that stopped at the FIRST group
-    /// because it held a non-boxed member — the class a pre-sort O(k) check could answer without
-    /// the sort+walk (the predicate is order-independent, unlike the absorption sum). Sizes the
-    /// walk-skip lever against [`bfrt_g1_absorb`](Self::bfrt_g1_absorb) (first-group stop by
-    /// absorption — NOT skippable byte-identically: the walk sums `Σ|α|·width` in sorted order)
-    /// and [`bfrt_multi_group`](Self::bfrt_multi_group) (walked past group 1 or exhausted — the
-    /// sort is genuinely needed). Measurement only; compiles out.
+    /// **walk-skip probe (feature `stats`).** BFRT walks that stopped at the FIRST group because it
+    /// held a non-boxed member — the class a pre-sort O(k) check could answer without the sort+walk
+    /// (the predicate is order-independent, unlike the absorption sum). Compared against
+    /// [`bfrt_g1_absorb`](Self::bfrt_g1_absorb) (first-group stop by absorption — NOT skippable
+    /// byte-identically: the walk sums `Σ|α|·width` in sorted order) and
+    /// [`bfrt_multi_group`](Self::bfrt_multi_group) (walked past group 1 or exhausted — the sort is
+    /// genuinely needed). Measurement only; compiles out.
+    // **walk-skip probe (feature `stats`).** BFRT walks that stopped at the FIRST group
+    // because it held a non-boxed member — the class a pre-sort O(k) check could answer without
+    // the sort+walk (the predicate is order-independent, unlike the absorption sum). Sizes the
+    // walk-skip lever against [`bfrt_g1_absorb`](Self::bfrt_g1_absorb) (first-group stop by
+    // absorption — NOT skippable byte-identically: the walk sums `Σ|α|·width` in sorted order)
+    // and [`bfrt_multi_group`](Self::bfrt_multi_group) (walked past group 1 or exhausted — the
+    // sort is genuinely needed). Measurement only; compiles out.
     #[cfg(feature = "stats")]
     pub(super) bfrt_g1_nonboxed: std::cell::Cell<u64>,
     #[cfg(feature = "stats")]
@@ -159,10 +183,14 @@ pub(super) struct DualSimplex {
     #[cfg(feature = "stats")]
     pub(super) validation_btran_support_sum: u64,
     /// How many validation BTRANs had a result density **below [`K_HYPER_BTRAN`]** — i.e. their
-    /// `ρ=B⁻ᵀe_p` result is sparse enough to route hyper-sparse, yet the shared `btran_density` EWMA may
-    /// be forcing them dense. This is the lever-sizing number: a large fraction sparse-routable ⇒ the
-    /// per-role estimator split (step 2) is worth the math-gated pivot-order risk; near-zero ⇒ the
-    /// hard-tier ρ is genuinely dense and the lever is a no-op there. Observation only.
+    /// `ρ=B⁻ᵀe_p` result is sparse enough to route hyper-sparse, yet the shared `btran_density`
+    /// EWMA may be forcing them dense. A large sparse-routable fraction means a per-role estimator
+    /// split would pay; near zero means ρ is genuinely dense. Observation only.
+    // How many validation BTRANs had a result density **below [`K_HYPER_BTRAN`]** — i.e. their
+    // `ρ=B⁻ᵀe_p` result is sparse enough to route hyper-sparse, yet the shared `btran_density` EWMA may
+    // be forcing them dense. This is the lever-sizing number: a large fraction sparse-routable ⇒ the
+    // per-role estimator split (step 2) is worth the math-gated pivot-order risk; near-zero ⇒ the
+    // hard-tier ρ is genuinely dense and the lever is a no-op there. Observation only.
     #[cfg(feature = "stats")]
     pub(super) validation_btran_sparse_routable: u64,
     /// How many validation BTRANs the router actually sent down the **sparse** path.
@@ -218,9 +246,12 @@ pub(super) struct DualSimplex {
     /// Iterations on which the measure was evaluated at all (all three densities seeded),
     /// i.e. the denominator of both costly counts.
     pub(super) dse_cost_eval_iters: u64,
-    /// The largest DSE-affordability measure seen, so a cell that never clears the bar still
+    /// The largest DSE-affordability measure seen, so a solve that never clears the bar still
     /// reports *how far* it was from clearing it — a bare zero count cannot distinguish "nowhere
     /// near" from "just under".
+    // The largest DSE-affordability measure seen, so a cell that never clears the bar still
+    // reports *how far* it was from clearing it — a bare zero count cannot distinguish "nowhere
+    // near" from "just under".
     pub(super) dse_cost_measure_max: f64,
     /// **DSE abandonment — the arm.** `true` when `lp.simplex.method.dual.pricing.steepest.abandon` is set *and* the running
     /// pricer is steepest-edge under the dual driver. It is the runtime flag that turns the per-role
@@ -262,36 +293,62 @@ pub(super) struct DualSimplex {
     /// re-enter the node on Devex. One-way, like the abandonment latch.
     pub(super) reopt_tau_guard_tripped: bool,
     /// **CHUZR scan-share probe** — how many times the O(m) leaving-row sweep
-    /// ([`dual_choose_leaving`](Solver::dual_choose_leaving)) ran across the solve. Each call visits every
-    /// `i in 0..m`, so total row-visits are `chuzr_sweep_calls · m`; the ratio `chuzr_sweep_calls / iters`
-    /// is the re-choose storm amplification (≥ 1, since the validated wrapper re-runs the sweep on each
-    /// DSE write-back re-choose). This sizes whether an incremental infeasibility list (HiGHS
-    /// its maintained candidate set) would cut a measurable hard-tier scan — the prerequisite the maps set before
-    /// building that lever. Observation only — never changes the solve; gated behind
-    /// `#[cfg(feature = "stats")]` so the recording compiles out of a default release build (the sweep
-    /// runs every CHUZR under the dual+DSE carry, so a counter on it must not be always-on).
+    /// ([`dual_choose_leaving`](Solver::dual_choose_leaving)) ran across the solve. Each call
+    /// visits every `i in 0..m`, so total row-visits are `chuzr_sweep_calls · m`; the ratio
+    /// `chuzr_sweep_calls / iters` is the re-choose storm amplification (≥ 1, since the validated
+    /// wrapper re-runs the sweep on each DSE write-back re-choose). This sizes whether an
+    /// incremental infeasibility list would cut a measurable scan. Observation only — never changes
+    /// the solve; gated behind `#[cfg(feature = "stats")]` so the recording compiles out of a
+    /// default release build (the sweep runs every CHUZR under dual steepest edge, so a counter on
+    /// it must not be always-on).
+    // **CHUZR scan-share probe** — how many times the O(m) leaving-row sweep
+    // ([`dual_choose_leaving`](Solver::dual_choose_leaving)) ran across the solve. Each call visits every
+    // `i in 0..m`, so total row-visits are `chuzr_sweep_calls · m`; the ratio `chuzr_sweep_calls / iters`
+    // is the re-choose storm amplification (≥ 1, since the validated wrapper re-runs the sweep on each
+    // DSE write-back re-choose). This sizes whether an incremental infeasibility list (HiGHS
+    // its maintained candidate set) would cut a measurable hard-tier scan — the prerequisite the maps set before
+    // building that lever. Observation only — never changes the solve; gated behind
+    // `#[cfg(feature = "stats")]` so the recording compiles out of a default release build (the sweep
+    // runs every CHUZR under the dual+DSE carry, so a counter on it must not be always-on).
     #[cfg(feature = "stats")]
     pub(super) chuzr_sweep_calls: u64,
-    /// **CHUZR scan-share probe — wall attribution.** Total nanoseconds spent inside the
-    /// `dual_choose_leaving` O(m) sweep loop across the solve (one `Instant` pair per call). Divided by
-    /// the solve wall it is the *fraction of wall* the leaving-row scan consumes — the decisive number
-    /// the maps ask for (is the scan a **material** hard-tier share now?). The two clock reads
-    /// per sweep are themselves measurement overhead, so this is gated with the counter and never ships.
+    /// **CHUZR scan-share probe — time attribution.** Total nanoseconds spent inside the
+    /// `dual_choose_leaving` O(m) sweep loop across the solve (one `Instant` pair per call).
+    /// Divided by the solve time it is the *fraction of the solve* the leaving-row scan consumes.
+    /// The two clock reads per sweep are themselves measurement overhead, so this is gated with the
+    /// counter and never ships.
+    // **CHUZR scan-share probe — wall attribution.** Total nanoseconds spent inside the
+    // `dual_choose_leaving` O(m) sweep loop across the solve (one `Instant` pair per call). Divided by
+    // the solve wall it is the *fraction of wall* the leaving-row scan consumes — the decisive number
+    // the maps ask for (is the scan a **material** hard-tier share now?). The two clock reads
+    // per sweep are themselves measurement overhead, so this is gated with the counter and never ships.
     #[cfg(feature = "stats")]
     pub(super) chuzr_sweep_nanos: u64,
-    /// **τ-tax wall attribution (feature `ftran-profile`).** Total nanoseconds spent in
-    /// [`dse_form_tau`](Solver::dse_form_tau) (the DSE `τ = B⁻¹ρ` FTRAN) across the solve. Divided by the
-    /// solve wall it is the τ-FTRAN's *fraction of wall* — the prize-size the routing density profile
-    /// can't give: a dense τ that is a small wall slice is not worth a reroute even where
-    /// recoverable. Printed to stderr at solve end alongside the `ftran-profile` histogram.
+    /// **τ-solve time attribution (feature `ftran-profile`).** Total nanoseconds spent in
+    /// [`dse_form_tau`](Solver::dse_form_tau) (the DSE `τ = B⁻¹ρ` FTRAN) across the solve. Divided
+    /// by the solve time it is the τ-FTRAN's *share of the solve* — what the routing density
+    /// profile can't give: a dense τ that is a small share of the solve is not worth a reroute even
+    /// where recoverable. Printed to stderr at solve end alongside the `ftran-profile` histogram.
+    // **τ-tax wall attribution (feature `ftran-profile`).** Total nanoseconds spent in
+    // [`dse_form_tau`](Solver::dse_form_tau) (the DSE `τ = B⁻¹ρ` FTRAN) across the solve. Divided by the
+    // solve wall it is the τ-FTRAN's *fraction of wall* — the prize-size the routing density profile
+    // can't give: a dense τ that is a small wall slice is not worth a reroute even where
+    // recoverable. Printed to stderr at solve end alongside the `ftran-profile` histogram.
     #[cfg(any(feature = "ftran-profile", feature = "iter-profile"))]
     pub(super) tau_ftran_nanos: u64,
-    /// **τ-tax wall attribution — the second DSE leg (feature `ftran-profile`).** Total nanoseconds
-    /// spent in the **per-pivot CHUZR-validation BTRAN** (`btran_leaving_row` inside
-    /// [`dual_choose_leaving_validated`](Solver::dual_choose_leaving_validated)) — `ρ = B⁻ᵀe_p` + the exact
-    /// `ρᵀρ`, the other half of the DSE per-pivot τ-tax alongside [`tau_ftran_nanos`](Self::tau_ftran_nanos).
-    /// Breaking the ~2.96× per-pivot factor into its two DSE legs tells us which leg owns the tax (and
-    /// whether either is a hyper-sparse-routable vs genuinely-dense cost). Printed at solve end.
+    /// **τ-solve time attribution — the second DSE leg (feature `ftran-profile`).** Total
+    /// nanoseconds spent in the **per-pivot CHUZR-validation BTRAN** (`btran_leaving_row` inside
+    /// [`dual_choose_leaving_validated`](Solver::dual_choose_leaving_validated)) — `ρ = B⁻ᵀe_p` +
+    /// the exact `ρᵀρ`, the other half of the DSE per-pivot cost alongside
+    /// [`tau_ftran_nanos`](Self::tau_ftran_nanos). Splitting the DSE per-pivot cost into its two
+    /// legs shows which leg owns it (and whether either is a hyper-sparse-routable vs
+    /// genuinely-dense cost). Printed at solve end.
+    // **τ-tax wall attribution — the second DSE leg (feature `ftran-profile`).** Total nanoseconds
+    // spent in the **per-pivot CHUZR-validation BTRAN** (`btran_leaving_row` inside
+    // [`dual_choose_leaving_validated`](Solver::dual_choose_leaving_validated)) — `ρ = B⁻ᵀe_p` + the exact
+    // `ρᵀρ`, the other half of the DSE per-pivot τ-tax alongside [`tau_ftran_nanos`](Self::tau_ftran_nanos).
+    // Breaking the ~2.96× per-pivot factor into its two DSE legs tells us which leg owns the tax (and
+    // whether either is a hyper-sparse-routable vs genuinely-dense cost). Printed at solve end.
     #[cfg(feature = "ftran-profile")]
     pub(super) validation_btran_nanos: u64,
     /// **DSE m-BTRAN recompute wall attribution (feature `ftran-profile`).** Total nanoseconds spent in
@@ -308,22 +365,38 @@ pub(super) struct DualSimplex {
     pub(super) dse_recompute_nanos: u64,
     /// **Per-recompute nanos DISTRIBUTION (feature `ftran-profile`).** Each individual
     /// [`recompute_dse_weights`](Solver::recompute_dse_weights) pass's wall, in call order — so a
-    /// per-call histogram (p50/p90/p99/max) can test whether the recompute cost is a FAT TAIL (a few
-    /// late recomputes, on rotted weights → denser ρ → costly `eᵢ` BTRANs, dominate) vs. uniform. The
-    /// sustain lever removes the periodic/refactorize recomputes but keeps the divergence net, so
-    /// "which recomputes does it remove — the cheap ones or the tail?" decides the realized greenbea
-    /// prize. Printed to stderr at solve end alongside the sum.
+    /// per-call histogram (p50/p90/p99/max) can test whether the recompute cost is a FAT TAIL (a
+    /// few late recomputes, on rotted weights → denser ρ → costly `eᵢ` BTRANs, dominate) vs.
+    /// uniform. The sustain schedule removes the periodic/refactorize recomputes but keeps the
+    /// divergence net, so which recomputes it removes — the cheap ones or the tail — decides what
+    /// it saves. Printed to stderr at solve end alongside the sum.
+    // **Per-recompute nanos DISTRIBUTION (feature `ftran-profile`).** Each individual
+    // [`recompute_dse_weights`](Solver::recompute_dse_weights) pass's wall, in call order — so a
+    // per-call histogram (p50/p90/p99/max) can test whether the recompute cost is a FAT TAIL (a few
+    // late recomputes, on rotted weights → denser ρ → costly `eᵢ` BTRANs, dominate) vs. uniform. The
+    // sustain lever removes the periodic/refactorize recomputes but keeps the divergence net, so
+    // "which recomputes does it remove — the cheap ones or the tail?" decides the realized greenbea
+    // prize. Printed to stderr at solve end alongside the sum.
     #[cfg(feature = "ftran-profile")]
     pub(super) dse_recompute_samples: Vec<u64>,
     /// **per-pivot decomposition (feature `iter-profile`).** Total nanoseconds per dual phase-2
-    /// component, accumulated across the solve and printed at solve end — the direct µs-by-component
-    /// split for a per-iteration-cost cell (csched007). `Cell` because the BFRT sites record from
-    /// `&self` (the [`bfrt_frac_ewma`](Self::bfrt_frac_ewma) pattern). Components: CHUZR (the
-    /// validated leaving choice incl. its BTRAN), the pivot-row projection, the BFRT breakpoint
-    /// collect, the BFRT walk (heap/sort + group logic), the empty-flip fallback re-test (+ its call
-    /// count), the flip fold (`apply_bound_flips`: one FTRAN + O(m) fold), the pivot commit
-    /// (`apply_step`: FT update + basis swap), the reduced-cost update, and the DSE rank-1 sweep.
-    /// τ-FTRAN and entering-FTRAN ride the existing `ftran-profile`/`lane2-profile` timers.
+    /// component, accumulated across the solve and printed at solve end — the direct
+    /// µs-by-component split for a model whose cost is per iteration. `Cell` because the BFRT sites
+    /// record from `&self` (the [`bfrt_frac_ewma`](Self::bfrt_frac_ewma) pattern). Components:
+    /// CHUZR (the validated leaving choice incl. its BTRAN), the pivot-row projection, the BFRT
+    /// breakpoint collect, the BFRT walk (heap/sort + group logic), the empty-flip fallback re-test
+    /// (+ its call count), the flip fold (`apply_bound_flips`: one FTRAN + O(m) fold), the pivot
+    /// commit (`apply_step`: FT update + basis swap), the reduced-cost update, and the DSE rank-1
+    /// sweep. τ-FTRAN and entering-FTRAN ride the existing `ftran-profile`/`lane2-profile` timers.
+    // **per-pivot decomposition (feature `iter-profile`).** Total nanoseconds per dual phase-2
+    // component, accumulated across the solve and printed at solve end — the direct µs-by-component
+    // split for a per-iteration-cost cell (csched007). `Cell` because the BFRT sites record from
+    // `&self` (the [`bfrt_frac_ewma`](Self::bfrt_frac_ewma) pattern). Components: CHUZR (the
+    // validated leaving choice incl. its BTRAN), the pivot-row projection, the BFRT breakpoint
+    // collect, the BFRT walk (heap/sort + group logic), the empty-flip fallback re-test (+ its call
+    // count), the flip fold (`apply_bound_flips`: one FTRAN + O(m) fold), the pivot commit
+    // (`apply_step`: FT update + basis swap), the reduced-cost update, and the DSE rank-1 sweep.
+    // τ-FTRAN and entering-FTRAN ride the existing `ftran-profile`/`lane2-profile` timers.
     #[cfg(feature = "iter-profile")]
     pub(super) ip_chuzr_nanos: std::cell::Cell<u64>,
     #[cfg(feature = "iter-profile")]
@@ -402,28 +475,42 @@ pub(super) struct DualSimplex {
     pub(super) ip_ftupd_nanos: std::cell::Cell<u64>,
     #[cfg(feature = "iter-profile")]
     pub(super) ip_ptail_nanos: std::cell::Cell<u64>,
-    /// **`pivot_tail` split.** The tail wraps a three-way mutually exclusive branch, and the
-    /// ladder showed it is the **superlinear** sub-leg (9.9× against m's 8.3×, 54% of `pivot` at
-    /// m=7000). Cadence and per-event cost imply *opposite* levers, so they must be separated: these
-    /// three time the branches while `eta_budget_refactorizes` / `xb_resyncs` /
+    /// **`pivot_tail` split.** The tail wraps a three-way mutually exclusive branch and grows
+    /// superlinearly with `m`. Cadence and per-event cost call for opposite remedies, so they must
+    /// be separated: these three time the branches while `eta_budget_refactorizes` / `xb_resyncs` /
     /// `xb_periodic_resyncs` already count their events. Time ÷ count is the per-event cost.
+    // **`pivot_tail` split.** The tail wraps a three-way mutually exclusive branch, and the
+    // ladder showed it is the **superlinear** sub-leg (9.9× against m's 8.3×, 54% of `pivot` at
+    // m=7000). Cadence and per-event cost imply *opposite* levers, so they must be separated: these
+    // three time the branches while `eta_budget_refactorizes` / `xb_resyncs` /
+    // `xb_periodic_resyncs` already count their events. Time ÷ count is the per-event cost.
     #[cfg(feature = "iter-profile")]
     pub(super) ip_ptail_rebuild_nanos: std::cell::Cell<u64>,
     #[cfg(feature = "iter-profile")]
     pub(super) ip_ptail_longchain_nanos: std::cell::Cell<u64>,
     #[cfg(feature = "iter-profile")]
     pub(super) ip_ptail_periodic_nanos: std::cell::Cell<u64>,
-    /// **BFRT flip-step policy probe (feature `iter-profile`, measurement only).** Sizes *why* our
-    /// `bound_flip_steps` runs 2–8× HiGHS's own BFRT-solve count on the Cruise heavies. The
-    /// counterfactual replays HiGHS's **group-0 band** on our own breakpoint list: its candidate-admission step
-    /// sets `work_theta = minⱼ (|d̄ⱼ| + Td)/|αⱼ|` — a Harris relaxation
-    /// whose slack is the tolerance divided by *each candidate's own pivot* — and
-    /// forms group 0 as `{j : rⱼ ≤ work_theta}`. HiGHS's own long-step selection
-    /// forming only one group leaves the flip range **empty** — no BFRT solve. Our band is in *ratio* space (`rⱼ ≤ t_min +
-    /// feas·(1+t_min)`), i.e. `|αⱼ|` times narrower. `hb_g0_stop` counts the calls HiGHS's band
-    /// alone would have ended; `flip_hb_stop` is the overlap with our own non-empty flip sets — the
-    /// removable flip-step excess. Every field is a pure counter behind the feature gate, and the
-    /// scans that feed them compile out with it.
+    /// **BFRT flip-step policy probe (feature `iter-profile`, measurement only).** Sizes why
+    /// `bound_flip_steps` can run several times more BFRT solves than a group-0 band would. The
+    /// counterfactual replays a **group-0 band** on our own breakpoint list: it sets `work_theta =
+    /// minⱼ (|d̄ⱼ| + Td)/|αⱼ|` — a Harris relaxation whose slack is the tolerance divided by *each
+    /// candidate's own pivot* — and forms group 0 as `{j : rⱼ ≤ work_theta}`. Forming only one
+    /// group leaves the flip range **empty** — no BFRT solve. Our band is in *ratio* space (`rⱼ ≤
+    /// t_min + feas·(1+t_min)`), i.e. `|αⱼ|` times narrower. `hb_g0_stop` counts the calls that
+    /// band alone would have ended; `flip_hb_stop` is the overlap with our own non-empty flip sets
+    /// — the removable flip-step excess. Every field is a pure counter behind the feature gate, and
+    /// the scans that feed them compile out with it.
+    // **BFRT flip-step policy probe (feature `iter-profile`, measurement only).** Sizes *why* our
+    // `bound_flip_steps` runs 2–8× HiGHS's own BFRT-solve count on the Cruise heavies. The
+    // counterfactual replays HiGHS's **group-0 band** on our own breakpoint list: its candidate-admission step
+    // sets `work_theta = minⱼ (|d̄ⱼ| + Td)/|αⱼ|` — a Harris relaxation
+    // whose slack is the tolerance divided by *each candidate's own pivot* — and
+    // forms group 0 as `{j : rⱼ ≤ work_theta}`. HiGHS's own long-step selection
+    // forming only one group leaves the flip range **empty** — no BFRT solve. Our band is in *ratio* space (`rⱼ ≤ t_min +
+    // feas·(1+t_min)`), i.e. `|αⱼ|` times narrower. `hb_g0_stop` counts the calls HiGHS's band
+    // alone would have ended; `flip_hb_stop` is the overlap with our own non-empty flip sets — the
+    // removable flip-step excess. Every field is a pure counter behind the feature gate, and the
+    // scans that feed them compile out with it.
     #[cfg(feature = "iter-profile")]
     pub(super) ip_hb_calls: std::cell::Cell<u64>,
     #[cfg(feature = "iter-profile")]
@@ -501,12 +588,18 @@ pub(super) struct DualSimplex {
     pub(super) strip_flips: u64,
     pub(super) strip_reshifts: u64,
     /// Set when a phase-1 strip changes a cost and the maintained reduced costs stay marked valid
-    /// (the carry); cleared by the next from-scratch recompute. A loop that starts while it is set
-    /// prices on reduced costs of the costs before the strip.
+    /// (the default); cleared by the next from-scratch recompute. A loop that starts while it is
+    /// set prices on reduced costs of the costs before the strip.
+    // Set when a phase-1 strip changes a cost and the maintained reduced costs stay marked valid
+    // (the carry); cleared by the next from-scratch recompute. A loop that starts while it is set
+    // prices on reduced costs of the costs before the strip.
     pub(super) d_predates_strip: bool,
-    /// Phase-1 rounds and handoff phase 2s that started while `d_predates_strip` was set (the
-    /// carry's stale entries; `0` with `Options::phase1_strip_recompute` on), and the strips the
-    /// lever answered by marking the reduced costs stale. The lever's observables.
+    /// Phase-1 rounds and handoff phase 2s that started while `d_predates_strip` was set (`0` with
+    /// `Options::phase1_strip_recompute` on), and the strips the option answered by marking the
+    /// reduced costs stale.
+    // Phase-1 rounds and handoff phase 2s that started while `d_predates_strip` was set (the
+    // carry's stale entries; `0` with `Options::phase1_strip_recompute` on), and the strips the
+    // lever answered by marking the reduced costs stale. The lever's observables.
     pub(super) phase1_stale_entries: u64,
     pub(super) phase1_strip_recomputes: u64,
 
@@ -580,13 +673,20 @@ pub(super) struct DualSimplex {
     /// config). Maintained **unconditionally** (not behind a profiling feature) so the oracle test reads
     /// it in a plain `--release` build.
     pub(super) positive_edge_overrides: u64,
-    /// **Bland arming — non-vacuity counter (surfaced on [`Solution::dual_bland_picks`]).**
-    /// How many **accepted** dual CHUZR leaving-row picks were made by the Bland anti-cycling rule
-    /// (lowest-index; [`Solver::dual_bland_active`] true at the pick). `> 0` proves the Bland regime
-    /// actually chose pivots — the pure-Bland pin's non-vacuity arm reads it, because a forced
-    /// `Optimal` with this at `0` would be the carry's answer wearing Bland's label. Maintained
-    /// **unconditionally** (not behind a profiling feature) so the gate reads it in a plain
+    /// **Bland arming — firing counter (surfaced on [`Solution::dual_bland_picks`]).** How many
+    /// **accepted** dual CHUZR leaving-row picks were made by the Bland anti-cycling rule
+    /// (lowest-index; [`Solver::dual_bland_active`] true at the pick). `> 0` proves the Bland
+    /// regime actually chose pivots — a test of pure Bland reads it, because a forced `Optimal`
+    /// with this at `0` would be the default answer wearing Bland's label. Maintained
+    /// **unconditionally** (not behind a profiling feature) so the test reads it in a plain
     /// `--release` build; one branch + increment per CHUZR accept, off the per-candidate loop.
+    // **Bland arming — non-vacuity counter (surfaced on [`Solution::dual_bland_picks`]).**
+    // How many **accepted** dual CHUZR leaving-row picks were made by the Bland anti-cycling rule
+    // (lowest-index; [`Solver::dual_bland_active`] true at the pick). `> 0` proves the Bland regime
+    // actually chose pivots — the pure-Bland pin's non-vacuity arm reads it, because a forced
+    // `Optimal` with this at `0` would be the carry's answer wearing Bland's label. Maintained
+    // **unconditionally** (not behind a profiling feature) so the gate reads it in a plain
+    // `--release` build; one branch + increment per CHUZR accept, off the per-candidate loop.
     pub(super) bland_picks: u64,
     /// **The [`bland_picks`](Self::bland_picks) complement (surfaced on
     /// [`Solution::dual_ordinary_picks`]).** Accepted dual CHUZR picks made by the ordinary rule
@@ -600,37 +700,66 @@ pub(super) struct DualSimplex {
     /// so the rank-1 sweep reads `τ[i]` directly). Reused so the weight update never allocates.
     pub(super) dse_tau: SparseVec,
     /// **sustain** — did the *most recent* basis-changing pivot's Forrest–Tomlin eta update get
-    /// **rejected** (`SparseLu::update` returned `false` — a numerically unstable spike/pivot), forcing
-    /// the from-scratch rebuild? Written unconditionally at the `apply_step` update site; read by the
-    /// sustain sweep decision: a rejected update is a numerical red flag on exactly the quantities the
-    /// rank-1 sweep would consume (`γ_new = w_p/α_p²` with an ugly pivot injects garbage weights), so
-    /// sustain keeps the carry's sweep-skip for those pivots and sweeps only across *representational*
-    /// (eta-budget) rebuilds. Untouched (stale) on bound-flip pivots, which never reach the sweep.
+    /// **rejected** (`SparseLu::update` returned `false` — a numerically unstable spike/pivot),
+    /// forcing the from-scratch rebuild? Written unconditionally at the `apply_step` update site;
+    /// read by the sustain sweep decision: a rejected update is a numerical red flag on exactly the
+    /// quantities the rank-1 sweep would consume (`γ_new = w_p/α_p²` with an ugly pivot injects
+    /// garbage weights), so sustain keeps the default sweep-skip for those pivots and sweeps only
+    /// across *representational* (eta-budget) rebuilds. Untouched (stale) on bound-flip pivots,
+    /// which never reach the sweep.
+    // **sustain** — did the *most recent* basis-changing pivot's Forrest–Tomlin eta update get
+    // **rejected** (`SparseLu::update` returned `false` — a numerically unstable spike/pivot), forcing
+    // the from-scratch rebuild? Written unconditionally at the `apply_step` update site; read by the
+    // sustain sweep decision: a rejected update is a numerical red flag on exactly the quantities the
+    // rank-1 sweep would consume (`γ_new = w_p/α_p²` with an ugly pivot injects garbage weights), so
+    // sustain keeps the carry's sweep-skip for those pivots and sweeps only across *representational*
+    // (eta-budget) rebuilds. Untouched (stale) on bound-flip pivots, which never reach the sweep.
     pub(super) ft_update_rejected: bool,
-    /// **sustain — the armed decision:** [`DseConfig::sustain`] AND `m ≥`
-    /// [`DSE_SUSTAIN_MIN_ROWS`] (the size-scaled economics gate — see the constant). Resolved once at
-    /// construction; every sustain read (layer-3 gate, τ re-form, sweep-skip, periodic floor) uses
-    /// this, so a below-bar solve is byte-identical to the carry with the flag on.
+    /// **sustain — the armed decision:** [`DseConfig::sustain`] AND `m ≥` [`DSE_SUSTAIN_MIN_ROWS`]
+    /// (the size-scaled economics gate — see the constant). Resolved once at construction; every
+    /// sustain read (layer-3 gate, τ re-form, sweep-skip, periodic floor) uses this, so a below-bar
+    /// solve is byte-identical to the default with the flag on.
+    // **sustain — the armed decision:** [`DseConfig::sustain`] AND `m ≥`
+    // [`DSE_SUSTAIN_MIN_ROWS`] (the size-scaled economics gate — see the constant). Resolved once at
+    // construction; every sustain read (layer-3 gate, τ re-form, sweep-skip, periodic floor) uses
+    // this, so a below-bar solve is byte-identical to the carry with the flag on.
     pub(super) dse_sustain_active: bool,
-    /// **sustain — sweeps across rebuilds.** How many refactorized pivots ran the full rank-1
-    /// sweep where the carry would have skipped it (sustain change *a*; change *b* is the recompute
-    /// drop, observable on [`Solution::dse_recomputes`]). The cert's non-vacuity observable for the
-    /// sweep half of the lever: `0` under the carry and below the m-bar, ≈ the DSE-phase rebuild
-    /// count when sustain is armed. Surfaced on [`Solution::dse_refactor_sweeps`].
+    /// **sustain — sweeps across rebuilds.** How many refactorized pivots ran the full rank-1 sweep
+    /// where the default would have skipped it (sustain change *a*; change *b* is the recompute
+    /// drop, observable on [`Solution::dse_recomputes`]). The firing counter for the sweep half of
+    /// sustain: `0` with it off and below the m-bar, ≈ the DSE-phase rebuild count when sustain is
+    /// armed. Surfaced on [`Solution::dse_refactor_sweeps`].
+    // **sustain — sweeps across rebuilds.** How many refactorized pivots ran the full rank-1
+    // sweep where the carry would have skipped it (sustain change *a*; change *b* is the recompute
+    // drop, observable on [`Solution::dse_recomputes`]). The cert's non-vacuity observable for the
+    // sweep half of the lever: `0` under the carry and below the m-bar, ≈ the DSE-phase rebuild
+    // count when sustain is armed. Surfaced on [`Solution::dse_refactor_sweeps`].
     pub(super) dse_refactor_sweeps: u64,
     /// **Exact-on-accept writes** — accepted DSE CHUZR rows whose stored weight was replaced by the
-    /// exact norm before the recurrence consumed it (`DseConfig::exact_on_accept`). `0` under the
-    /// carry; the lever's guard-only firing observable. Surfaced on [`Solution::dse_exact_writes`].
+    /// exact norm before the recurrence consumed it (`DseConfig::exact_on_accept`). `0` with the
+    /// option off; its guard-only firing counter. Surfaced on [`Solution::dse_exact_writes`].
+    // **Exact-on-accept writes** — accepted DSE CHUZR rows whose stored weight was replaced by the
+    // exact norm before the recurrence consumed it (`DseConfig::exact_on_accept`). `0` under the
+    // carry; the lever's guard-only firing observable. Surfaced on [`Solution::dse_exact_writes`].
     pub(super) dse_exact_writes: u64,
     /// **Bound-flip perturbation — costs perturbed at the phase-1→2 handoff**
-    /// (`DualConfig::perturb_bound_flip`, ADR 0053 (the bound-flip handoff is perturbed like every HiGHS dual solve)). `0` when the lever is off or the near-optimal
-    /// gate skipped it; the count of nonbasic costs the perturbation touched otherwise. The
-    /// lever's firing observable. Surfaced on [`Solution::perturb_bound_flip_applied`].
+    /// (`DualConfig::perturb_bound_flip`,
+    /// ADR 0053 (the bound-flip handoff is perturbed like every HiGHS dual solve)). `0` when the
+    /// option is off or the near-optimal gate skipped it; the count of nonbasic costs the
+    /// perturbation touched otherwise. Surfaced on [`Solution::perturb_bound_flip_applied`].
+    // **Bound-flip perturbation — costs perturbed at the phase-1→2 handoff**
+    // (`DualConfig::perturb_bound_flip`, ADR 0053 (the bound-flip handoff is perturbed like every HiGHS dual solve)). `0` when the lever is off or the near-optimal
+    // gate skipped it; the count of nonbasic costs the perturbation touched otherwise. The
+    // lever's firing observable. Surfaced on [`Solution::perturb_bound_flip_applied`].
     pub(super) perturb_bound_flip_applied: u64,
     /// **Perturb-before-phase-1 — costs perturbed at the bound-flip phase-1 entry**
-    /// (`DualConfig::perturb_before_phase1`). `0` when the lever is off or the near-optimal gate
-    /// skipped it; the count of costs the entry perturbation touched otherwise. The lever's
-    /// guard-only firing observable. Surfaced on [`Solution::perturb_before_phase1_applied`].
+    /// (`DualConfig::perturb_before_phase1`). `0` when the option is off or the near-optimal gate
+    /// skipped it; the count of costs the entry perturbation touched otherwise. Surfaced on
+    /// [`Solution::perturb_before_phase1_applied`].
+    // **Perturb-before-phase-1 — costs perturbed at the bound-flip phase-1 entry**
+    // (`DualConfig::perturb_before_phase1`). `0` when the lever is off or the near-optimal gate
+    // skipped it; the count of costs the entry perturbation touched otherwise. The lever's
+    // guard-only firing observable. Surfaced on [`Solution::perturb_before_phase1_applied`].
     pub(super) perturb_before_phase1_applied: u64,
     /// **Warm re-solve entries whose cost perturbation was APPLIED** — one per `reoptimize`
     /// entry that perturbed, on either arm. Paired with
@@ -639,24 +768,40 @@ pub(super) struct DualSimplex {
     /// [`Solution::perturb_warm_entry_applied`].
     pub(super) perturb_warm_entry_applied: u64,
     /// **Warm re-solve entries whose cost perturbation was DECLINED by the near-optimal gate**
-    /// (`DualConfig::perturb_warm_at_entry` off — the carry). This is exactly the set of entries
-    /// the ungated arm would perturb and the carry does not, so the pair says whether the two arms
-    /// can differ at all on a workload. `0` under the ungated arm by construction. Surfaced on
-    /// [`Solution::perturb_warm_entry_declined`].
+    /// (`DualConfig::perturb_warm_at_entry` off — the default). This is exactly the set of entries
+    /// the ungated setting would perturb and the default does not, so it says whether the two
+    /// settings can differ at all on a workload. `0` under the ungated setting by construction.
+    /// Surfaced on [`Solution::perturb_warm_entry_declined`].
+    // **Warm re-solve entries whose cost perturbation was DECLINED by the near-optimal gate**
+    // (`DualConfig::perturb_warm_at_entry` off — the carry). This is exactly the set of entries
+    // the ungated arm would perturb and the carry does not, so the pair says whether the two arms
+    // can differ at all on a workload. `0` under the ungated arm by construction. Surfaced on
+    // [`Solution::perturb_warm_entry_declined`].
     pub(super) perturb_warm_entry_declined: u64,
     /// **Published perturbation scope — basic variables whose cost the perturbation touched**
-    /// (`DualConfig::perturb_scope == All`). `0` under the carry scope by construction (it skips
-    /// every basic variable); the scope's guard-only firing observable. Surfaced on
+    /// (`DualConfig::perturb_scope == All`). `0` under the default scope by construction (it skips
+    /// every basic variable); the scope's guard-only firing counter. Surfaced on
     /// [`Solution::perturb_basic_applied`].
+    // **Published perturbation scope — basic variables whose cost the perturbation touched**
+    // (`DualConfig::perturb_scope == All`). `0` under the carry scope by construction (it skips
+    // every basic variable); the scope's guard-only firing observable. Surfaced on
+    // [`Solution::perturb_basic_applied`].
     pub(super) perturb_basic_applied: u64,
-    /// **Nonbasic costs the carry-scope perturbation moved**, summed over every application in
+    /// **Nonbasic costs the default-scope perturbation moved**, summed over every application in
     /// this solve — `0` when the near-optimal gate declined every time. Measurement only; see
     /// [`Solution::perturb_nonbasic_applied`].
+    // **Nonbasic costs the carry-scope perturbation moved**, summed over every application in
+    // this solve — `0` when the near-optimal gate declined every time. Measurement only; see
+    // [`Solution::perturb_nonbasic_applied`].
     pub(super) perturb_nonbasic_applied: u64,
-    /// **non-vacuity + prize instruments.** `hits` counts sweeps that took the support path;
-    /// `visited` / `scanned` are the rows actually touched vs the rows the carry's `0..m` scan
-    /// would have touched, so `1 - visited/scanned` is the measured dead fraction removed. Pure
-    /// measurement — absent from a default release build (`instrumentation-gating`).
+    /// **firing and sizing counters.** `hits` counts sweeps that took the support path; `visited` /
+    /// `scanned` are the rows actually touched vs the rows a `0..m` scan would have touched, so `1 - visited/scanned`
+    /// is the measured dead fraction removed. Pure measurement — absent from a
+    /// default release build.
+    // **non-vacuity + prize instruments.** `hits` counts sweeps that took the support path;
+    // `visited` / `scanned` are the rows actually touched vs the rows the carry's `0..m` scan
+    // would have touched, so `1 - visited/scanned` is the measured dead fraction removed. Pure
+    // measurement — absent from a default release build (`instrumentation-gating`).
     #[cfg(feature = "iter-profile")]
     pub(super) dse_sweep_sparse_hits: u64,
     #[cfg(feature = "iter-profile")]
@@ -672,21 +817,32 @@ pub(super) struct DualSimplex {
     pub(super) bound_flip_phase1_fell_back: bool,
     /// **handoff observable.** The bound-flip **post-handoff** dual-loop iteration count — how many
     /// true-bounds dual pivots the loop ran before it either converged or tripped the early-abandon
-    /// window. Equal to the abandon window ([`Phase1Strategy::abandon_window`]) when the loop *abandoned*
-    /// (`bound_flip_phase1_fell_back == true`), or to the convergence count when it converged. Recorded
-    /// once, just after the post-handoff loop, **before** any cost-shift retry overwrites
-    /// `phases.primal2`. The [`Phase1Strategy`] non-vacuity observable: on a degenerate root it reads the
-    /// abandon window, so an `Adaptive` solve (5000 / `ntot`) reads strictly below a `Conservative` solve
-    /// (20000), proving the lever cut the wasted bound-flip pass. `0` when bound-flip never reached the
-    /// post-handoff loop (synthetic-only conclusion, the primal driver, a warm dual root). Diagnostics /
-    /// gate observable only — it never changes the solve.
+    /// window. Equal to the abandon window ([`Phase1Strategy::abandon_window`]) when the loop
+    /// *abandoned* (`bound_flip_phase1_fell_back == true`), or to the convergence count when it
+    /// converged. Recorded once, just after the post-handoff loop, **before** any cost-shift retry
+    /// overwrites `phases.primal2`. On a degenerate root it reads the abandon window, so an
+    /// `Adaptive` solve (5000 / `ntot`) reads strictly below a `Conservative` solve (20000). `0`
+    /// when bound-flip never reached the post-handoff loop (synthetic-only conclusion, the primal
+    /// driver, a warm dual root). Diagnostics only — it never changes the solve.
+    // **handoff observable.** The bound-flip **post-handoff** dual-loop iteration count — how many
+    // true-bounds dual pivots the loop ran before it either converged or tripped the early-abandon
+    // window. Equal to the abandon window ([`Phase1Strategy::abandon_window`]) when the loop *abandoned*
+    // (`bound_flip_phase1_fell_back == true`), or to the convergence count when it converged. Recorded
+    // once, just after the post-handoff loop, **before** any cost-shift retry overwrites
+    // `phases.primal2`. The [`Phase1Strategy`] non-vacuity observable: on a degenerate root it reads the
+    // abandon window, so an `Adaptive` solve (5000 / `ntot`) reads strictly below a `Conservative` solve
+    // (20000), proving the lever cut the wasted bound-flip pass. `0` when bound-flip never reached the
+    // post-handoff loop (synthetic-only conclusion, the primal driver, a warm dual root). Diagnostics /
+    // gate observable only — it never changes the solve.
     pub(super) bound_flip_handoff_iters: u64,
     /// Armed only while the SYNTHETIC phase-1 loop runs, so the budget cannot abandon a
     /// real phase-2 solve. `Some(cap)` inside `dual_phase1_bound_flip`'s round, `None` everywhere
     /// else — the same arm/disarm shape as `bound_flip_handoff_cap`.
     pub(super) phase1_stall_cap: Option<u64>,
-    /// How many times the stall budget fired. The two-sided non-vacuity observable: `> 0` in the
-    /// lever arm on a grinding cell, `== 0` in the carry arm on the same cell.
+    /// How many times the stall budget fired: `> 0` on a grinding model with the budget on, `== 0`
+    /// on the same model with it off.
+    // How many times the stall budget fired. The two-sided non-vacuity observable: `> 0` in the
+    // lever arm on a grinding cell, `== 0` in the carry arm on the same cell.
     pub(super) phase1_stall_abandons: u64,
     /// **abandoned-attempt observables — the pair that survives the reset.** When the
     /// bound-flip phase 1 abandons, the retry sets `core.iters = 0` and re-takes every phase
@@ -700,18 +856,24 @@ pub(super) struct DualSimplex {
     /// [`bound_flip_phase1_fell_back`](Self::bound_flip_phase1_fell_back) to tell "did not abandon"
     /// from "abandoned instantly".
     ///
-    /// **Measured: `_iters` reads `0` on both cells that abandon.**'s probe counted ~8576
-    /// extra *projections* on `mushroom-best`; the *committed* count is zero, so those two
-    /// observables disagree by three orders of magnitude and what consumes the 1.12 s is not
-    /// settled. The zero is itself the diagnostic — the grind is not made of committed pivots — and
-    /// it is why a work-priced abandon budget cannot be triggered by counting them. The count stays
-    /// first-class because a budget must read the attempt's own count at run time rather than
-    /// difference two other counters, and a pivot-driven abandon would show up here.
+    /// **`_iters` can read `0` on a solve that abandons.** A probe can count thousands of extra
+    /// *projections* while the *committed* count is zero, so those two observables can disagree by
+    /// orders of magnitude. The zero is itself the diagnostic — the grind is not made of committed
+    /// pivots — and it is why a work-priced abandon budget cannot be triggered by counting them.
+    /// The count stays first-class because a budget must read the attempt's own count at run time
+    /// rather than difference two other counters, and a pivot-driven abandon would show up here.
     ///
     /// Ungated, like the siblings above: both values are already computed by the solver for
     /// its own use, so recording them adds **no scan and no hot-path work** — two moves on a cold
     /// branch taken at most once per solve (`instrumentation-gating` §3). A gated version could not
     /// serve the purpose, since every future census would need a special build to see it.
+    // **Measured: `_iters` reads `0` on both cells that abandon.**'s probe counted ~8576
+    // extra *projections* on `mushroom-best`; the *committed* count is zero, so those two
+    // observables disagree by three orders of magnitude and what consumes the 1.12 s is not
+    // settled. The zero is itself the diagnostic — the grind is not made of committed pivots — and
+    // it is why a work-priced abandon budget cannot be triggered by counting them. The count stays
+    // first-class because a budget must read the attempt's own count at run time rather than
+    // difference two other counters, and a pivot-driven abandon would show up here.
     pub(super) phase1_abandoned_wall_secs: f64,
     pub(super) phase1_abandoned_iters: u64,
     /// **grind attribution (measurement-only, `iter-profile`).** Where
@@ -754,22 +916,40 @@ pub(super) struct DualSimplex {
     #[cfg(feature = "iter-profile")]
     pub(super) p1bf_flips: std::cell::Cell<u64>,
     /// **bound-flip post-handoff non-convergence budget.** When `Some(cap)`, the simplex loops
-    /// treat `iters >= cap` as a resource limit *in addition to* the user's [`Options::max_iters`] —
-    /// an **internal** early-abandon budget armed only around the bound-flip true-bounds `dual_phase2`
-    /// (the post-handoff loop). On some severely primal-degenerate LPs (assignment / QAP roots —
-    /// `qap10`, `sct2`, `neos-5107597-kakapo`) the bound-restore injects a large primal infeasibility
-    /// that loop degenerate-grinds without converging, while the robust cost-shifting phase 1
-    /// solves the same LP in far fewer iterations. Tripping this budget abandons bound-flip *early*
-    /// (before the user's cap / wall deadline is spent) so the [`run`](Solver::run) dispatch can fall
-    /// back to cost-shift with a fair budget. `None` everywhere else (the entire broad-9, where
-    /// bound-flip converges far below the budget), so the carry path is unchanged.
+    /// treat `iters >= cap` as a resource limit *in addition to* the user's [`Options::max_iters`]
+    /// — an **internal** early-abandon budget armed only around the bound-flip true-bounds
+    /// `dual_phase2` (the post-handoff loop). On some severely primal-degenerate LPs (assignment /
+    /// QAP roots — `qap10`, `sct2`, `neos-5107597-kakapo`) the bound-restore injects a large primal
+    /// infeasibility that loop degenerate-grinds without converging, while the robust cost-shifting
+    /// phase 1 solves the same LP in far fewer iterations. Tripping this budget abandons bound-flip
+    /// *early* (before the user's cap / wall deadline is spent) so the [`run`](Solver::run)
+    /// dispatch can fall back to cost-shift with a fair budget. `None` everywhere else, so the
+    /// default path is unchanged.
+    // **bound-flip post-handoff non-convergence budget.** When `Some(cap)`, the simplex loops
+    // treat `iters >= cap` as a resource limit *in addition to* the user's [`Options::max_iters`] —
+    // an **internal** early-abandon budget armed only around the bound-flip true-bounds `dual_phase2`
+    // (the post-handoff loop). On some severely primal-degenerate LPs (assignment / QAP roots —
+    // `qap10`, `sct2`, `neos-5107597-kakapo`) the bound-restore injects a large primal infeasibility
+    // that loop degenerate-grinds without converging, while the robust cost-shifting phase 1
+    // solves the same LP in far fewer iterations. Tripping this budget abandons bound-flip *early*
+    // (before the user's cap / wall deadline is spent) so the [`run`](Solver::run) dispatch can fall
+    // back to cost-shift with a fair budget. `None` everywhere else (the entire broad-9, where
+    // bound-flip converges far below the budget), so the carry path is unchanged.
     pub(super) bound_flip_handoff_cap: Option<u64>,
-    /// **post-handoff pace check** ([`Options::phase1_pace_check`](super::Options::phase1_pace_check)).
-    /// Armed alongside [`bound_flip_handoff_cap`](Self::bound_flip_handoff_cap): `pace_armed_at` is
-    /// the `core.iters` reading when the window was armed, `pace_samples` the basic-value
-    /// primal-infeasibility counts sampled every `PACE_CHECK_PERIOD` committed pivots since (cleared
-    /// at every arm). Both idle (`0` / empty) when the option is off or outside the post-handoff
-    /// loop — the census scan never runs there, so the carry path pays one bool test per commit.
+    /// **post-handoff pace check**
+    /// ([`Options::phase1_pace_check`](super::Options::phase1_pace_check)). Armed alongside
+    /// [`bound_flip_handoff_cap`](Self::bound_flip_handoff_cap): `pace_armed_at` is the
+    /// `core.iters` reading when the window was armed, `pace_samples` the basic-value
+    /// primal-infeasibility counts sampled every `PACE_CHECK_PERIOD` committed pivots since
+    /// (cleared at every arm). Both idle (`0` / empty) when the option is off or outside the
+    /// post-handoff loop — the census scan never runs there, so the default path pays one bool test
+    /// per commit.
+    // **post-handoff pace check** ([`Options::phase1_pace_check`](super::Options::phase1_pace_check)).
+    // Armed alongside [`bound_flip_handoff_cap`](Self::bound_flip_handoff_cap): `pace_armed_at` is
+    // the `core.iters` reading when the window was armed, `pace_samples` the basic-value
+    // primal-infeasibility counts sampled every `PACE_CHECK_PERIOD` committed pivots since (cleared
+    // at every arm). Both idle (`0` / empty) when the option is off or outside the post-handoff
+    // loop — the census scan never runs there, so the carry path pays one bool test per commit.
     pub(super) pace_armed_at: u64,
     pub(super) pace_samples: Vec<u32>,
     /// Consecutive judged samples reading "cannot finish" — the trip needs `PACE_CHECK_STREAK` of
@@ -782,24 +962,38 @@ pub(super) struct DualSimplex {
     /// end); a mid-loop rise moves the peak forward and judgment self-postpones. Reset on arm.
     pub(super) pace_peak: u32,
     pub(super) pace_peak_at: u64,
-    /// **non-vacuity observable.** The post-handoff pivot count at which the pace check
-    /// tripped the abandon cap (`0` = never tripped). Surfaced as `stats.pace_check_trip_iter`:
-    /// `> 0` in the lever arm on a grinding cell, `0` in the carry arm on the same cell.
+    /// **firing counter.** The post-handoff pivot count at which the pace check tripped the abandon
+    /// cap (`0` = never tripped). Surfaced as `stats.pace_check_trip_iter`: `> 0` on a grinding
+    /// model with the check on, `0` with it off.
+    // **non-vacuity observable.** The post-handoff pivot count at which the pace check
+    // tripped the abandon cap (`0` = never tripped). Surfaced as `stats.pace_check_trip_iter`:
+    // `> 0` in the lever arm on a grinding cell, `0` in the carry arm on the same cell.
     pub(super) pace_check_trip_iter: u64,
     /// **Cold-start dual-infeasibility census** (`Solver::phase1_coldstart_census`): at the
-    /// all-logical basis `y = 0`, so `d̄_j = c_j` — the wrong-signed nonbasic structurals split into
-    /// those a bound flip fixes for free (a finite opposite bound) and those only a cost shift or an
-    /// artificial bound can reach (one-sided / free). The share of the latter is what separates
-    /// the cells where the shifted-cost phase 1 lands next to the true optimum (a handful of
-    /// shifted columns, a short primal cleanup: neos-662469) from those where its post-strip primal
-    /// cleanup grinds (mcsched's 1263 zero-cost one-sided columns). Read once per solve,
-    /// before phase 1; surfaced as `stats.phase1_coldstart_flippable` /
-    /// `stats.phase1_coldstart_shiftable`.
+    /// all-logical basis `y = 0`, so `d̄_j = c_j` — the wrong-signed nonbasic structurals split
+    /// into those a bound flip fixes for free (a finite opposite bound) and those only a cost shift
+    /// or an artificial bound can reach (one-sided / free). The share of the latter separates the
+    /// models where the shifted-cost phase 1 lands next to the true optimum (a handful of shifted
+    /// columns, a short primal cleanup) from those where its post-strip primal cleanup grinds (many
+    /// zero-cost one-sided columns). Read once per solve, before phase 1; surfaced as
+    /// `stats.phase1_coldstart_flippable` / `stats.phase1_coldstart_shiftable`.
+    // **Cold-start dual-infeasibility census** (`Solver::phase1_coldstart_census`): at the
+    // all-logical basis `y = 0`, so `d̄_j = c_j` — the wrong-signed nonbasic structurals split into
+    // those a bound flip fixes for free (a finite opposite bound) and those only a cost shift or an
+    // artificial bound can reach (one-sided / free). The share of the latter is what separates
+    // the cells where the shifted-cost phase 1 lands next to the true optimum (a handful of
+    // shifted columns, a short primal cleanup: neos-662469) from those where its post-strip primal
+    // cleanup grinds (mcsched's 1263 zero-cost one-sided columns). Read once per solve,
+    // before phase 1; surfaced as `stats.phase1_coldstart_flippable` /
+    // `stats.phase1_coldstart_shiftable`.
     pub(super) phase1_coldstart_flippable: u64,
     pub(super) phase1_coldstart_shiftable: u64,
     /// **`Options::phase1_route_shift_share` firing observable** — `true` iff the route sent this
-    /// solve to the cost-shift phase 1 instead of the bound-flip carry. Surfaced as
+    /// solve to the cost-shift phase 1 instead of the default bound-flip phase 1. Surfaced as
     /// `stats.phase1_routed_costshift`.
+    // **`Options::phase1_route_shift_share` firing observable** — `true` iff the route sent this
+    // solve to the cost-shift phase 1 instead of the bound-flip carry. Surfaced as
+    // `stats.phase1_routed_costshift`.
     pub(super) phase1_routed_costshift: bool,
     /// **safeguard.** True immediately after a from-scratch refactorize while the dual loop has
     /// taken **no** pivot since — i.e. the basic values / reduced costs the no-entering branch sees
@@ -838,8 +1032,10 @@ pub(super) struct DualSimplex {
     /// The [`SimplexCore::xb_epoch`] this set was built against; mismatch ⇒ rebuild
     /// (`u64::MAX` = never built).
     pub(super) chuzr_set_epoch: u64,
-    /// Resolved once at construction: `Options::chuzr_set && Driver::Dual`. Gates the
-    /// apply_step touches and the CHUZR set arm together — `false` is the byte-for-byte carry.
+    /// Resolved once at construction: `Options::chuzr_set && Driver::Dual`. Gates the apply_step
+    /// touches and the CHUZR candidate set together — `false` is byte-for-byte the default.
+    // Resolved once at construction: `Options::chuzr_set && Driver::Dual`. Gates the
+    // apply_step touches and the CHUZR set arm together — `false` is the byte-for-byte carry.
     pub(super) chuzr_set_enabled: bool,
     /// **the merit-cutoff CHUZR list** ([`Options::chuzr_cutoff_list`]), resolved once at
     /// construction with the dual driver. Yields to an explicitly armed candidate set (the
@@ -887,13 +1083,20 @@ pub(super) struct DualSimplex {
     pub(super) chuzr_list_cutoff_rebuilds: u64,
     /// Lean list: epoch changes served by a refresh under the current cutoff.
     pub(super) chuzr_list_refreshes: u64,
-    /// How many CHUZR scans ran on the set arm (the gate's guard-only non-vacuity
-    /// observable: `0` whenever the lever is off). Surfaced on [`Solution::chuzr_set_scans`].
+    /// How many CHUZR scans ran on the candidate set (guard-only firing counter: `0` whenever the
+    /// option is off). Surfaced on [`Solution::chuzr_set_scans`].
+    // How many CHUZR scans ran on the set arm (the gate's guard-only non-vacuity
+    // observable: `0` whenever the lever is off). Surfaced on [`Solution::chuzr_set_scans`].
     pub(super) chuzr_set_scans: u64,
     /// **the violation cache is live.** `chuzr_set_enabled || chuzr_sweep_maintained`, resolved
-    /// once at construction: gates every `x_B` touch site's [`chuzr_note_row`](Solver::chuzr_note_row)
-    /// call, so [`chuzr_viol`](Self::chuzr_viol) is current for whichever CHUZR arm reads it.
-    /// `false` is the byte-for-byte carry: no touch site does any work.
+    /// once at construction: gates every `x_B` touch site's
+    /// [`chuzr_note_row`](Solver::chuzr_note_row) call, so [`chuzr_viol`](Self::chuzr_viol) is
+    /// current for whichever CHUZR form reads it. `false` is byte-for-byte the plain sweep: no
+    /// touch site does any work.
+    // **the violation cache is live.** `chuzr_set_enabled || chuzr_sweep_maintained`, resolved
+    // once at construction: gates every `x_B` touch site's [`chuzr_note_row`](Solver::chuzr_note_row)
+    // call, so [`chuzr_viol`](Self::chuzr_viol) is current for whichever CHUZR arm reads it.
+    // `false` is the byte-for-byte carry: no touch site does any work.
     pub(super) chuzr_viol_enabled: bool,
     /// **the maintained full-scan sweep** ([`ChuzrSweep::Maintained`](super::ChuzrSweep::Maintained)),
     /// resolved once at construction with the dual driver. Read by
@@ -907,8 +1110,10 @@ pub(super) struct DualSimplex {
     /// re-gather of `basis/x/lo/hi`, no bitset), and the separate `chuzr_note_row` pass is skipped
     /// for those folds. The candidate-set member keeps its own separate pass untouched.
     pub(super) chuzr_gap_fused: bool,
-    /// How many CHUZR scans ran on the maintained sweep (the gate's guard-only non-vacuity
-    /// observable: `0` whenever the arm is off). Surfaced on [`Solution::chuzr_maintained_scans`].
+    /// How many CHUZR scans ran on the maintained sweep (guard-only firing counter: `0` whenever it
+    /// is off). Surfaced on [`Solution::chuzr_maintained_scans`].
+    // How many CHUZR scans ran on the maintained sweep (the gate's guard-only non-vacuity
+    // observable: `0` whenever the arm is off). Surfaced on [`Solution::chuzr_maintained_scans`].
     pub(super) chuzr_maintained_scans: u64,
     /// How many maintained-sweep scans found their winner **masked** (a taboo or
     /// cycle-taboo row) and fell back to the per-row-checked scan — the hoisted taboo test's own

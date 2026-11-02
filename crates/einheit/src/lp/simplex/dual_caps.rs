@@ -114,7 +114,8 @@ impl DualCaps {
         )
     }
 
-    /// The shipped carry's dual components.
+    /// The shipped default dual components.
+    // The shipped carry's dual components.
     #[must_use]
     pub(crate) fn carry() -> Self {
         Self::of::<DualBfrtScreenedRatio, BoundFlipPhase1>(NativePricer::SteepestEdge)
@@ -210,8 +211,8 @@ mod tests {
         check!(Se, false, true, CostShift => SteepestEdge, DualTextbookRatio, CostShiftPhase1);
     }
 
-    /// The default `Options` resolve to the carry, and every one of the 18 settings to a distinct
-    /// set of components.
+    // The default `Options` resolve to the carry, and every one of the 18 settings to a distinct
+    // set of components.
     #[test]
     fn the_default_resolves_to_the_carry_and_settings_stay_distinct() {
         assert_eq!(

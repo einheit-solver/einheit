@@ -10,9 +10,9 @@
 //! [`DualRatioConfig::bound_flip`](crate::lp::simplex::DualRatioConfig):
 //! - [`DualTextbookRatio`] — the exact smallest-ratio test (with the large-alpha stabilization
 //!   band). A single pivot per iteration; the spine baseline and the BFRT oracle. No config.
-//! - [`DualBfrtRatio`] — the **bound-flipping ratio test**: the dual *long step* that flips
-//!   boxed nonbasics across their range in one iteration, plus the pivot-growth guard. The
-//!   shipped carry; its tuning ([`DualRatioConfig`](crate::lp::simplex::DualRatioConfig) — `pivot_growth`,
+//! - [`DualBfrtRatio`] — the **bound-flipping ratio test**: the dual *long step* that flips boxed
+//!   nonbasics across their range in one iteration, plus the pivot-growth guard. The default; its
+//!   tuning ([`DualRatioConfig`](crate::lp::simplex::DualRatioConfig) — `pivot_growth`,
 //!   `dual_pivot_growth`, …) lives on this type.
 //!
 //! ## How a rule reaches the loop
@@ -28,6 +28,10 @@
 //! Both rules pick an eligible entering variable that keeps the dual step dual-feasible; BFRT only
 //! *lengthens* a step through bound flips it can prove valid. Neither changes the optimum, only the
 //! pivot path and count (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)).
+// - [`DualBfrtRatio`] — the **bound-flipping ratio test**: the dual *long step* that flips
+//   boxed nonbasics across their range in one iteration, plus the pivot-growth guard. The
+//   shipped carry; its tuning ([`DualRatioConfig`](crate::lp::simplex::DualRatioConfig) — `pivot_growth`,
+//   `dual_pivot_growth`, …) lives on this type.
 
 /// The dual leaving-step (CHUZC) rule (ADR 0002 (Pluggable strategies)): the capabilities a rule
 /// asks of the dual loop, read once per solve. See the module docs.
@@ -63,9 +67,12 @@ impl DualRatioTest for DualTextbookRatio {
     const USES_BOUND_FLIP: bool = false;
 }
 
-/// The/bound-flipping ratio test — the dual long step that flips boxed nonbasics across
-/// their range in one iteration (plus the pivot-growth guard). The shipped carry; tuned by
+/// The bound-flipping ratio test — the dual long step that flips boxed nonbasics across their range
+/// in one iteration (plus the pivot-growth guard). The default; tuned by
 /// [`DualRatioConfig`](crate::lp::simplex::DualRatioConfig).
+// The/bound-flipping ratio test — the dual long step that flips boxed nonbasics across
+// their range in one iteration (plus the pivot-growth guard). The shipped carry; tuned by
+// [`DualRatioConfig`](crate::lp::simplex::DualRatioConfig).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct DualBfrtRatio;
 
@@ -73,13 +80,18 @@ impl DualRatioTest for DualBfrtRatio {
     const USES_BOUND_FLIP: bool = true;
 }
 
-/// **The BFRT with the movability screen.** Identical to [`DualBfrtRatio`] in every respect
-/// except that fixed nonbasics (`lo == hi`) are refused candidacy in the dual ratio test, because a
-/// variable that cannot move imposes no dual sign condition and so cannot legitimately bound the dual
-/// step. The carry's dual ratio test since ADR 0039 (fixed nonbasics are refused dual ratio-test
-/// candidacy (the movability screen)).
+/// **The BFRT with the movability screen.** Identical to [`DualBfrtRatio`] in every respect except
+/// that fixed nonbasics (`lo == hi`) are refused candidacy in the dual ratio test, because a
+/// variable that cannot move imposes no dual sign condition and so cannot legitimately bound the
+/// dual step. The default dual ratio test since
+/// ADR 0039 (fixed nonbasics are refused dual ratio-test candidacy (the movability screen)).
 ///
 /// Selected by `lp.simplex.method.dual.ratio_test.movability_screen = "on"`.
+// **The BFRT with the movability screen.** Identical to [`DualBfrtRatio`] in every respect
+// except that fixed nonbasics (`lo == hi`) are refused candidacy in the dual ratio test, because a
+// variable that cannot move imposes no dual sign condition and so cannot legitimately bound the dual
+// step. The carry's dual ratio test since ADR 0039 (fixed nonbasics are refused dual ratio-test
+// candidacy (the movability screen)).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct DualBfrtScreenedRatio;
 

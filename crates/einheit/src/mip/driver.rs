@@ -1446,8 +1446,10 @@ struct RacerStats {
     lp_dse_batched_recomputes: u64,
     /// From-scratch factorizations across the root and node LPs — what the node handle saves.
     lp_refactorizes: u64,
-    /// LP reoptimizations spent by the rounding dive — the lever's public non-vacuity
-    /// observable. Kept OUT of `nodes` (the tree-size diagnostic): a dive is a probe, not search.
+    /// LP reoptimizations spent by the rounding dive — a public counter. Kept OUT of `nodes` (the
+    /// tree-size diagnostic): a dive is a probe, not search.
+    // LP reoptimizations spent by the rounding dive — the lever's public non-vacuity
+    // observable. Kept OUT of `nodes` (the tree-size diagnostic): a dive is a probe, not search.
     dive_solves: u64,
     /// Fix-and-propagate walks run, and the incumbents they installed.
     fixprop_walks: u64,
@@ -1481,7 +1483,8 @@ struct RacerStats {
     /// Nodes solved again as their own only child because their own bounds cut off their LP
     /// point ([`Racer::resolve_as_child`]).
     node_resolves: u64,
-    /// Incumbents installed by a primal heuristic — the lever's non-vacuity observable.
+    /// Incumbents installed by a primal heuristic.
+    // Incumbents installed by a primal heuristic — the lever's non-vacuity observable.
     heur_incumbents: u64,
     /// Points this racer took from the heuristics queue and ran heuristics from.
     heur_jobs: u64,
@@ -2112,10 +2115,14 @@ const SNAPSHOT_CHECK_NODES: u64 = 64;
 /// observers see and when a controller is asked, never the search path.
 const SNAPSHOT_SECS: f64 = 0.1;
 
-/// While no incumbent exists, re-dive every this-many tree nodes — the root dive is the
-/// main weapon; this is the cheap periodic retry as the tree's LP points drift. Small enough to
-/// re-fire within the Sprint cap even at slow-node rates, large enough to stay noise on fast-node
+/// While no incumbent exists, re-dive every this-many tree nodes — the root dive is the main
+/// weapon; this is the cheap periodic retry as the tree's LP points drift. Small enough to re-fire
+/// within a short time limit even at slow-node rates, large enough to stay noise on fast-node
 /// instances (a dive is ≤ #integer-columns LP solves, run only while the cutoff is +inf).
+// While no incumbent exists, re-dive every this-many tree nodes — the root dive is the
+// main weapon; this is the cheap periodic retry as the tree's LP points drift. Small enough to
+// re-fire within the Sprint cap even at slow-node rates, large enough to stay noise on fast-node
+// instances (a dive is ≤ #integer-columns LP solves, run only while the cutoff is +inf).
 const DIVE_RETRY_NODES: u64 = 5_000;
 
 impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
@@ -5766,9 +5773,9 @@ mod tests {
         lp
     }
 
-    /// The lever gates' oracle arm is `most-fractional` named on the options: it must walk the
-    /// tree the rule's own type walks, node for node, or every gate would be judged against a
-    /// different search than the one it names.
+    // The lever gates' oracle arm is `most-fractional` named on the options: it must walk the
+    // tree the rule's own type walks, node for node, or every gate would be judged against a
+    // different search than the one it names.
     #[test]
     fn most_fractional_by_name_walks_the_tree_its_type_walks() {
         let lp = knapsack();
@@ -5871,8 +5878,8 @@ mod tests {
         lp
     }
 
-    /// The pseudocost lever's non-vacuity arm: the search's observe hook must feed the rule on
-    /// every solved child. The rule is lent to the search and read after it.
+    // The pseudocost lever's non-vacuity arm: the search's observe hook must feed the rule on
+    // every solved child. The rule is lent to the search and read after it.
     #[test]
     fn observations_flow_and_the_pseudocosts_learn() {
         let lp = deeper();
@@ -5892,8 +5899,8 @@ mod tests {
         );
     }
 
-    /// The reliability lever gate's 40-item, 4-row 0/1 multi-knapsack (seed `0x1052`): a tree of
-    /// hundreds of nodes.
+    // The reliability lever gate's 40-item, 4-row 0/1 multi-knapsack (seed `0x1052`): a tree of
+    // hundreds of nodes.
     fn reliability_knapsack() -> Lp {
         let mut b = LpBuilder::new();
         b.sense(Sense::Maximize);
@@ -5918,8 +5925,8 @@ mod tests {
         lp
     }
 
-    /// The reliability lever's non-vacuity arm: strong branching solves child LPs, the search
-    /// counts the ones the rule counts, and they seed the pseudocosts.
+    // The reliability lever's non-vacuity arm: strong branching solves child LPs, the search
+    // counts the ones the rule counts, and they seed the pseudocosts.
     #[test]
     fn strong_branching_fires_and_seeds_the_pseudocosts() {
         let lp = reliability_knapsack();

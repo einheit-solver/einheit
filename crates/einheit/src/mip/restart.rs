@@ -19,7 +19,9 @@
 //! integer columns the fixing fixes is at least [`SHARE`], at most [`MAX_RESTARTS`] times.
 
 /// The share of the root's free integer columns the root fixing must fix for a restart.
-/// Provisional, not fitted: the forge fit decides it before the default can change.
+/// Provisional, not fitted.
+// The share of the root's free integer columns the root fixing must fix for a restart.
+// Provisional, not fitted: the forge fit decides it before the default can change.
 pub const SHARE: f64 = 0.2;
 
 /// Restarts per search at most. Provisional, not fitted: it bounds the work spent on root

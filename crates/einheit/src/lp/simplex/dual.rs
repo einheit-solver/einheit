@@ -10,12 +10,18 @@ use crate::lp::unchecked::IndexUnchecked;
 /// A maintained-sweep argmax: the winning `(row, score)`, or `None` when no row scored.
 type ScanBest = Option<(usize, f64)>;
 
-/// **The merit-cutoff CHUZR list's thresholds** ([`Options::chuzr_cutoff_list`]) — the same values
-/// as HiGHS's leaving-row list, carried as constants until a forge fit says otherwise (ADR 0025 (`forge`: a standalone synthetic-instance library, calibrated against einheit's own wall, that may never be a gate)).
-/// The list goes sparse only when at least `max(CHUZR_LIST_MIN_INFEAS, m/100)` rows are
-/// infeasible — below that the exact infeasible set is short enough to scan whole — and then keeps
-/// the top `max(CHUZR_LIST_MIN_KEEP, infeasible/1000)` rows by merit. A list longer than
-/// `CHUZR_LIST_DENSE_FRACTION · m` is not worth maintaining: the sweep runs until the next rebuild.
+/// **The merit-cutoff CHUZR list's thresholds** ([`Options::chuzr_cutoff_list`]) — published
+/// values, carried as constants until fitted. The list goes sparse only when at least
+/// `max(CHUZR_LIST_MIN_INFEAS, m/100)` rows are infeasible — below that the exact infeasible set is
+/// short enough to scan whole — and then keeps the top `max(CHUZR_LIST_MIN_KEEP, infeasible/1000)`
+/// rows by merit. A list longer than `CHUZR_LIST_DENSE_FRACTION · m` is not worth maintaining: the
+/// sweep runs until the next rebuild.
+// **The merit-cutoff CHUZR list's thresholds** ([`Options::chuzr_cutoff_list`]) — the same values
+// as HiGHS's leaving-row list, carried as constants until a forge fit says otherwise (ADR 0025 (`forge`: a standalone synthetic-instance library, calibrated against einheit's own wall, that may never be a gate)).
+// The list goes sparse only when at least `max(CHUZR_LIST_MIN_INFEAS, m/100)` rows are
+// infeasible — below that the exact infeasible set is short enough to scan whole — and then keeps
+// the top `max(CHUZR_LIST_MIN_KEEP, infeasible/1000)` rows by merit. A list longer than
+// `CHUZR_LIST_DENSE_FRACTION · m` is not worth maintaining: the sweep runs until the next rebuild.
 const CHUZR_LIST_MIN_INFEAS: usize = 500;
 const CHUZR_LIST_MIN_KEEP: usize = 500;
 const CHUZR_LIST_DENSE_FRACTION: f64 = 0.2;
@@ -46,25 +52,38 @@ pub(super) fn chuzr_gap(x: f64, lo: f64, hi: f64, feas: f64) -> f64 {
 #[cfg(feature = "phase1-probe")]
 static PROBE_DEGEN_STEPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// **pace check** (`Options::phase1_pace_check`) — the post-handoff loop samples its
-/// basic-value primal-infeasibility count every `PACE_CHECK_PERIOD` committed pivots (an O(m) scan,
-/// ~1% of a pivot's own work amortized). The first `PACE_CHECK_WARMUP` post-handoff pivots are never
-/// judged: the bound restore makes the count RISE before the loop can drive it down (greenbea
-/// 5 → 699 over its first ~260 post-handoff pivots), so a rate read across the injection would
-/// misfire on healthy cells. From `WARMUP + WINDOW` on, the trailing `PACE_CHECK_WINDOW`-pivot
-/// removal rate projects the pivots still needed; see the check in [`Solver::dual_phase2`]'s commit
-/// epilogue. Traced: atrato removes ~0.07 infeasibilities/pivot where traininstance6 does
-/// 0.7 and 80bau3b 0.24 — an order of magnitude, so the projection separates them with margin.
+/// **pace check** (`Options::phase1_pace_check`) — the post-handoff loop samples its basic-value
+/// primal-infeasibility count every `PACE_CHECK_PERIOD` committed pivots (an O(m) scan, ~1% of a
+/// pivot's own work amortized). The first `PACE_CHECK_WARMUP` post-handoff pivots are never judged:
+/// the bound restore makes the count RISE before the loop can drive it down, so a rate read across
+/// the injection would misfire on healthy solves. From `WARMUP + WINDOW` on, the trailing
+/// `PACE_CHECK_WINDOW`-pivot removal rate projects the pivots still needed; see the check in
+/// [`Solver::dual_phase2`]'s commit epilogue. Grinding and healthy loops differ in removal rate by
+/// about an order of magnitude, so the projection separates them with margin.
+// **pace check** (`Options::phase1_pace_check`) — the post-handoff loop samples its
+// basic-value primal-infeasibility count every `PACE_CHECK_PERIOD` committed pivots (an O(m) scan,
+// ~1% of a pivot's own work amortized). The first `PACE_CHECK_WARMUP` post-handoff pivots are never
+// judged: the bound restore makes the count RISE before the loop can drive it down (greenbea
+// 5 → 699 over its first ~260 post-handoff pivots), so a rate read across the injection would
+// misfire on healthy cells. From `WARMUP + WINDOW` on, the trailing `PACE_CHECK_WINDOW`-pivot
+// removal rate projects the pivots still needed; see the check in [`Solver::dual_phase2`]'s commit
+// epilogue. Traced: atrato removes ~0.07 infeasibilities/pivot where traininstance6 does
+// 0.7 and 80bau3b 0.24 — an order of magnitude, so the projection separates them with margin.
 const PACE_CHECK_PERIOD: u64 = 100;
 const PACE_CHECK_WARMUP: u64 = 1000;
 const PACE_CHECK_WINDOW: u64 = 1000;
 /// Consecutive judged samples that must ALL read "cannot finish" before the trip fires. A single
 /// sample is not enough: the census sawtooths (transient mid-loop infeasibility rises appear in
-/// every healthy trace, and read as `rate ≤ 0` for one window), and the forge validation measured
-/// exactly that — 4/24 tuning and 4/16 held-out cells with 3.5–5.5k-pivot *converging* loops
-/// tripped on a single bad sample. A genuine grinder's deficit persists (atrato's projection reads
-/// ≥ 2× the remaining budget from pivot 2000 to the cap); a transient rise heals within a sample
+/// every healthy trace, and read as `rate ≤ 0` for one window), so a single bad sample would trip
+/// converging loops. A genuine grinder's deficit persists; a transient rise heals within a sample
 /// or two.
+// Consecutive judged samples that must ALL read "cannot finish" before the trip fires. A single
+// sample is not enough: the census sawtooths (transient mid-loop infeasibility rises appear in
+// every healthy trace, and read as `rate ≤ 0` for one window), and the forge validation measured
+// exactly that — 4/24 tuning and 4/16 held-out cells with 3.5–5.5k-pivot *converging* loops
+// tripped on a single bad sample. A genuine grinder's deficit persists (atrato's projection reads
+// ≥ 2× the remaining budget from pivot 2000 to the cap); a transient rise heals within a sample
+// or two.
 const PACE_CHECK_STREAK: u32 = 3;
 /// **dual-side strip** ([`Solver::dual_strip_shift_rounds`]) — how many strip → repair →
 /// re-solve rounds the cost-shift path may take before conceding the residual to the primal
@@ -73,15 +92,21 @@ const PACE_CHECK_STREAK: u32 = 3;
 /// mcsched 296 988 primal pivots to the cap; the rounds converge it). A residual that persists
 /// past the budget is exactly the pre-case and takes the pre-path.
 const MAX_STRIP_ROUNDS: u32 = 6;
-/// **peak-armed window** (`Options::phase1_pace_peak_arming`, default off): instead of the
-/// fixed `PACE_CHECK_WARMUP`, the judged region opens once the census peak has not risen for
+/// **peak-armed window** (`Options::phase1_pace_peak_arming`, default off): instead of the fixed
+/// `PACE_CHECK_WARMUP`, the judged region opens once the census peak has not risen for
 /// `PACE_CHECK_WINDOW_PEAK` pivots — the bound-restore injection's END is an observable event, so
-/// the probing tax before a trip shrinks to what the cell actually needs. Traced: the new
-/// trip cells peak immediately (neos-662469 at pivot 63, loue at 0, mcsched at 2; atrato's ~800 is
-/// the outlier), while v1's fixed warmup made them pay 2200-3300 probing pivots. A mid-loop rise
-/// moves the peak forward and judgment self-postpones — the forge mcf class's rising phases gate
-/// themselves. The shorter window sharpens the trip at the cost of a noisier trailing rate; the
-/// streak is unchanged.
+/// the probing cost before a trip shrinks to what the model actually needs. A mid-loop rise moves
+/// the peak forward and judgment self-postpones. The shorter window sharpens the trip at the cost
+/// of a noisier trailing rate; the streak is unchanged.
+// **peak-armed window** (`Options::phase1_pace_peak_arming`, default off): instead of the
+// fixed `PACE_CHECK_WARMUP`, the judged region opens once the census peak has not risen for
+// `PACE_CHECK_WINDOW_PEAK` pivots — the bound-restore injection's END is an observable event, so
+// the probing tax before a trip shrinks to what the cell actually needs. Traced: the new
+// trip cells peak immediately (neos-662469 at pivot 63, loue at 0, mcsched at 2; atrato's ~800 is
+// the outlier), while v1's fixed warmup made them pay 2200-3300 probing pivots. A mid-loop rise
+// moves the peak forward and judgment self-postpones — the forge mcf class's rising phases gate
+// themselves. The shorter window sharpens the trip at the cost of a noisier trailing rate; the
+// streak is unchanged.
 const PACE_CHECK_WINDOW_PEAK: u64 = 500;
 
 // LANE-1 probe: boxed re-seat census (boxed, upper, sum|x|, max|x|, thin-margin-upper).
@@ -157,8 +182,12 @@ impl<'a> Solver<'a> {
 
     /// **`Options::phase1_route_shift_share`** — route this solve to the cost-shift phase 1 iff the
     /// census's shiftable share `shiftable / (flippable + shiftable)` is at most the bar (an empty
-    /// census routes too: nothing to shift, the cost-shift path is the plain dual). `None` = the
-    /// carry, never routes.
+    /// census routes too: nothing to shift, the cost-shift path is the plain dual). `None` (the
+    /// default) never routes.
+    // **`Options::phase1_route_shift_share`** — route this solve to the cost-shift phase 1 iff the
+    // census's shiftable share `shiftable / (flippable + shiftable)` is at most the bar (an empty
+    // census routes too: nothing to shift, the cost-shift path is the plain dual). `None` = the
+    // carry, never routes.
     pub(super) fn phase1_route_costshift(&self) -> bool {
         let Some(bar) = self.core.opts.phase1_route_shift_share else {
             return false;
@@ -235,10 +264,9 @@ impl<'a> Solver<'a> {
     /// the dual's own terms instead of handing the stripped basis to the primal cleanup wholesale.
     ///
     /// The one-shot strip re-prices every nonbasic at the true costs at once, and on a massively
-    /// degenerate cell the exposed wrong-sign set is huge even when the *phase-1 shift* was tiny:
-    /// the census measured mcsched shifting **one** column yet grinding 296 988 primal
-    /// pivots to the cap — the cleanup is the *perturbation* strip's tail,
-    /// a degenerate Devex primal walk with no
+    /// degenerate model the exposed wrong-sign set is huge even when the *phase-1 shift* was tiny:
+    /// shifting a single column can still leave a primal cleanup that grinds to its iteration cap —
+    /// the cleanup is the *perturbation* strip's tail, a degenerate Devex primal walk with no
     /// anti-degeneracy story. The repair mirrors the recompute-time dual-infeasibility correction
     /// ([`dual_correct_infeasibilities_at_recompute`](Self::dual_correct_infeasibilities_at_recompute))
     /// split, one bounded round at a time:
@@ -258,6 +286,14 @@ impl<'a> Solver<'a> {
     /// Every successful exit leaves `shift` all-zero and `perturb` empty. Observables:
     /// [`strip_rounds`](DualSimplex::strip_rounds) / [`strip_flips`](DualSimplex::strip_flips) /
     /// [`strip_reshifts`](DualSimplex::strip_reshifts).
+    // The one-shot strip re-prices every nonbasic at the true costs at once, and on a massively
+    // degenerate cell the exposed wrong-sign set is huge even when the *phase-1 shift* was tiny:
+    // the census measured mcsched shifting **one** column yet grinding 296 988 primal
+    // pivots to the cap — the cleanup is the *perturbation* strip's tail,
+    // a degenerate Devex primal walk with no
+    // anti-degeneracy story. The repair mirrors the recompute-time dual-infeasibility correction
+    // ([`dual_correct_infeasibilities_at_recompute`](Self::dual_correct_infeasibilities_at_recompute))
+    // split, one bounded round at a time:
     pub(super) fn dual_strip_shift_rounds(&mut self, shift: &mut [f64]) -> Status {
         let opt = self.core.opts.optimality_tol;
         for _ in 0..MAX_STRIP_ROUNDS {
@@ -778,11 +814,16 @@ impl<'a> Solver<'a> {
         self.dual.absorbed_shift.clear();
     }
 
-    /// The bound-flip phase 1's strip, where the dual loop re-enters afterwards (the next round,
-    /// or the true-bounds phase 2 after the handoff). A strip that changes a cost while the
-    /// maintained reduced costs are marked valid leaves them describing the costs before the
-    /// strip. Under [`Options::phase1_strip_recompute`] they are marked stale, so the next loop
-    /// recomputes them from scratch; the carry keeps them and records that they predate the strip.
+    /// The bound-flip phase 1's strip, where the dual loop re-enters afterwards (the next round, or
+    /// the true-bounds phase 2 after the handoff). A strip that changes a cost while the maintained
+    /// reduced costs are marked valid leaves them describing the costs before the strip. Under
+    /// [`Options::phase1_strip_recompute`] they are marked stale, so the next loop recomputes them
+    /// from scratch; by default they are kept, with a record that they predate the strip.
+    // The bound-flip phase 1's strip, where the dual loop re-enters afterwards (the next round,
+    // or the true-bounds phase 2 after the handoff). A strip that changes a cost while the
+    // maintained reduced costs are marked valid leaves them describing the costs before the
+    // strip. Under [`Options::phase1_strip_recompute`] they are marked stale, so the next loop
+    // recomputes them from scratch; the carry keeps them and records that they predate the strip.
     fn dual_strip_perturbation_in_phase1(&mut self) {
         let changes_a_cost = self.dual.perturb.iter().any(|&p| p != 0.0);
         self.dual_strip_perturbation();
@@ -809,14 +850,13 @@ impl<'a> Solver<'a> {
     /// of the [`dual_phase1`](Self::dual_phase1) cost-shift that strands the basis and pays a primal
     /// cleanup.
     ///
-    /// Opt-in behind [`DualPhase1Mode::BoundFlip`] (default [`DualPhase1Mode::CostShift`]). Correct on the full
-    /// broad-9; eliminates greenbea's ~44 % primal cleanup (5.82 s → 3.24 s).
-    /// The bound swap **alone** does nothing — at the raw
-    /// synthetic start `x_B = 0` lies inside every synthetic box, so the primal-infeasibility CHUZR finds
-    /// no leaving row (afiro → 0); the
-    /// load-bearing step is the bound-flip dual-infeasibility correction (see
-    /// [`bound_flip_correct_dual_infeasibilities`](Self::bound_flip_correct_dual_infeasibilities)) that
-    /// injects each nonbasic dual infeasibility into `x_B`.
+    /// Opt-in behind [`DualPhase1Mode::BoundFlip`] (default [`DualPhase1Mode::CostShift`]). It can
+    /// eliminate most of a model's primal cleanup. The bound swap **alone** does nothing — at the
+    /// raw synthetic start `x_B = 0` lies inside every synthetic box, so the primal-infeasibility
+    /// CHUZR finds no leaving row; the essential step is the bound-flip dual-infeasibility
+    /// correction (see
+    /// [`bound_flip_correct_dual_infeasibilities`](Self::bound_flip_correct_dual_infeasibilities))
+    /// that injects each nonbasic dual infeasibility into `x_B`.
     ///
     /// Construction (costs are **never** touched — they stay the true LP costs throughout). Replace the
     /// box of **every** variable (structural *and* logical) by a synthetic one chosen **by its true
@@ -844,6 +884,14 @@ impl<'a> Solver<'a> {
     /// out the (genuine, small) primal infeasibility the bound-value restore introduced. **No cost
     /// shift to remove, no handoff distance** — the ~44% greenbea primal cleanup is gone structurally.
     /// Returns the **true-problem** status.
+    // Opt-in behind [`DualPhase1Mode::BoundFlip`] (default [`DualPhase1Mode::CostShift`]). Correct on the full
+    // broad-9; eliminates greenbea's ~44 % primal cleanup (5.82 s → 3.24 s).
+    // The bound swap **alone** does nothing — at the raw
+    // synthetic start `x_B = 0` lies inside every synthetic box, so the primal-infeasibility CHUZR finds
+    // no leaving row (afiro → 0); the
+    // load-bearing step is the bound-flip dual-infeasibility correction (see
+    // [`bound_flip_correct_dual_infeasibilities`](Self::bound_flip_correct_dual_infeasibilities)) that
+    // injects each nonbasic dual infeasibility into `x_B`.
     pub(super) fn dual_phase1_bound_flip(&mut self) -> Status {
         // attribution: term A, the entry setup (two O(ntot) clones + the synthetic seat loop).
         #[cfg(feature = "iter-profile")]
@@ -2429,10 +2477,10 @@ impl<'a> Solver<'a> {
     /// The selection metric depends on [`Options::edge_weight`]:
     /// - [`EdgeWeightMode::DualDantzig`] — the **most primal-infeasible** row (raw `|Δ|`). Cheap, the
     ///   spine's rule.
-    /// - [`EdgeWeightMode::DualSteepestEdge`] — the row maximizing `Δ² / wᵢ`, where
-    ///   `wᵢ ≈ ‖B⁻ᵀeᵢ‖²` is the reference edge weight: infeasibility **per unit edge norm**, the dual
-    ///   steepest-edge rule. Fewer pivots on the hard tier. Picking the score as
-    ///   `Δ²/wᵢ` (not `|Δ|/√wᵢ`) keeps the comparison division-and-multiply-only — no per-row `sqrt`.
+    /// - [`EdgeWeightMode::DualSteepestEdge`] — the row maximizing `Δ² / wᵢ`, where `wᵢ ≈ ‖B⁻ᵀeᵢ‖²`
+    ///   is the reference edge weight: infeasibility **per unit edge norm**, the dual steepest-edge
+    ///   rule. Fewer pivots on hard models. Picking the score as `Δ²/wᵢ` (not `|Δ|/√wᵢ`) keeps the
+    ///   comparison division-and-multiply-only — no per-row `sqrt`.
     ///
     /// Both gate a row on its raw violation exceeding `feasibility_tol`, so the candidate set is
     /// identical; only the tiebreak/preference among infeasible rows differs.
@@ -2443,6 +2491,10 @@ impl<'a> Solver<'a> {
     ///
     /// Whether row `i` is currently cycle-tabooed by the visited-basis detector. `false` off
     /// the dual path (the mask is empty), so CHUZR's skip check is panic-free everywhere.
+    // - [`EdgeWeightMode::DualSteepestEdge`] — the row maximizing `Δ² / wᵢ`, where
+    //   `wᵢ ≈ ‖B⁻ᵀeᵢ‖²` is the reference edge weight: infeasibility **per unit edge norm**, the dual
+    //   steepest-edge rule. Fewer pivots on the hard tier. Picking the score as
+    //   `Δ²/wᵢ` (not `|Δ|/√wᵢ`) keeps the comparison division-and-multiply-only — no per-row `sqrt`.
     #[inline]
     pub(super) fn dual_cycle_tabooed(&self, i: usize) -> bool {
         self.dual.dual_cycle_taboo.get(i).copied().unwrap_or(false)
@@ -2685,14 +2737,23 @@ impl<'a> Solver<'a> {
     /// the positive-edge compatibility mask), no per-row gathers and no per-row mask reads.
     ///
     /// **Why the hoisted taboo test is exact.** The gather sweep is the strict-`>` argmax over the
-    /// *unmasked* rows. This scan takes the argmax over *all* rows; if that winner is unmasked,
-    /// its score is the maximum over the unmasked rows too, and no earlier index reaches that
-    /// score (strict `>` would have kept it), so it is the same first-index pick. The same holds
-    /// for the best *compatible* row the positive-edge preference tracks, and the preference then
-    /// compares the same two scores. Only when a winner IS masked can the two scans differ — that
-    /// case falls back to the per-row-checked scan, whose semantics are the carry's by definition.
-    /// Bland's rule (lowest-index, per-row masked) takes the carry's scan outright: it is rare and
-    /// its contract is order, not score.
+    /// *unmasked* rows. This scan takes the argmax over *all* rows; if that winner is unmasked, its
+    /// score is the maximum over the unmasked rows too, and no earlier index reaches that score
+    /// (strict `>` would have kept it), so it is the same first-index pick. The same holds for the
+    /// best *compatible* row the positive-edge preference tracks, and the preference then compares
+    /// the same two scores. Only when a winner IS masked can the two scans differ — that case falls
+    /// back to the per-row-checked scan, whose semantics are the reference by definition. Bland's
+    /// rule (lowest-index, per-row masked) takes the per-row scan outright: it is rare and its
+    /// contract is order, not score.
+    // **Why the hoisted taboo test is exact.** The gather sweep is the strict-`>` argmax over the
+    // *unmasked* rows. This scan takes the argmax over *all* rows; if that winner is unmasked,
+    // its score is the maximum over the unmasked rows too, and no earlier index reaches that
+    // score (strict `>` would have kept it), so it is the same first-index pick. The same holds
+    // for the best *compatible* row the positive-edge preference tracks, and the preference then
+    // compares the same two scores. Only when a winner IS masked can the two scans differ — that
+    // case falls back to the per-row-checked scan, whose semantics are the carry's by definition.
+    // Bland's rule (lowest-index, per-row masked) takes the carry's scan outright: it is rare and
+    // its contract is order, not score.
     fn dual_choose_leaving_maintained(&mut self) -> Option<(usize, NonbasicAt, f64, bool)> {
         if self.dual_bland_active() {
             return self.dual_choose_leaving_sweep();
@@ -2735,11 +2796,16 @@ impl<'a> Solver<'a> {
         self.chuzr_finish(best, comp, pe_psi)
     }
 
-    /// The maintained shapes' shared tail: a masked winner falls back to the per-row-checked
-    /// sweep (the carry's semantics exactly), the positive-edge preference chooses between the
+    /// The maintained shapes' shared tail: a masked winner falls back to the per-row-checked sweep
+    /// (the reference semantics exactly), the positive-edge preference chooses between the
     /// compatible best and the base best, and the sweep's `(row, side, Δ)` triple is derived from
     /// the cached gap — the sign is the side, `|d|` the violation, `d` the snap delta, bit-for-bit
     /// the gather sweep's.
+    // The maintained shapes' shared tail: a masked winner falls back to the per-row-checked
+    // sweep (the carry's semantics exactly), the positive-edge preference chooses between the
+    // compatible best and the base best, and the sweep's `(row, side, Δ)` triple is derived from
+    // the cached gap — the sign is the side, `|d|` the violation, `d` the snap delta, bit-for-bit
+    // the gather sweep's.
     fn chuzr_finish(
         &mut self,
         best: ScanBest,
@@ -3371,9 +3437,13 @@ impl<'a> Solver<'a> {
         best_row.map(|(i, at, delta)| (i, at, delta, false))
     }
 
-    /// The full-`0..m` **gather** sweep CHUZR (the shipped carry; the set arm and the maintained
-    /// sweep above are the opt-ins, and the maintained sweep's Bland and masked-winner cases come
-    /// back here). Per row: the two taboo masks, then `basis[i] → x[b], lo[b], hi[b]`.
+    /// The full-`0..m` **gather** sweep CHUZR (the reference shape; the candidate set and the
+    /// maintained sweep above are the alternatives, and the maintained sweep's Bland and
+    /// masked-winner cases come back here). Per row: the two taboo masks, then `basis[i] → x[b],
+    /// lo[b], hi[b]`.
+    // The full-`0..m` **gather** sweep CHUZR (the shipped carry; the set arm and the maintained
+    // sweep above are the opt-ins, and the maintained sweep's Bland and masked-winner cases come
+    // back here). Per row: the two taboo masks, then `basis[i] → x[b], lo[b], hi[b]`.
     fn dual_choose_leaving_sweep(&self) -> Option<(usize, NonbasicAt, f64, bool)> {
         let feas = self.core.opts.feasibility_tol;
 
@@ -3847,23 +3917,42 @@ impl<'a> Solver<'a> {
     /// - the **leaving** variable (basic in row `p`, `α = 1`) gets exactly `−delta`;
     /// - the **entering** `q` gets exactly `0` (that is how `delta` was chosen).
     ///
-    /// O(|pivot-row support|) via `alpha_touched` when the sparse scatter filled it, O(ntot)
-    /// after a dense sweep — either way no BTRAN and no per-column dots.
-    /// `lp.simplex.method.dual.ratio_test.absorb_crossings`: walk the pivot row's support the update just touched and shift
-    /// every nonbasic whose reduced cost now sits on the wrong side of its bound by at most the
-    /// tolerance back to exactly zero — the recorded shift `record_cost_shift` keeps, stripped at
-    /// the end with the perturbation. A crossing is what the ratio test's tie window allows a
-    /// passed candidate per pivot; left standing it accumulates across a tie until the recompute
-    /// flips or shifts it, and on the all-boxed tied nodes the flips are the storm. Beyond the
-    /// tolerance nothing is touched here (that stays the recompute's repair). The entering `q`
-    /// (now basic) and the leaving variable (its reduced cost is `-delta`, right-signed by the
-    /// ratio test) are skipped; fixed columns carry no sign condition.
-    /// `absorb_collect_sparse`'s standing-candidate machinery is live only under the carry's
-    /// absorption arms: every pass absorbing (`AbsorbGate::Always`), no deferral (`absorb_once`,
-    /// `absorb_bounded` off) — under a deferral arm a deferred crossing's re-encounter is what
-    /// the arm counts, and under a gate a non-absorbing pass leaves candidates nobody collected.
-    /// Put `j` on the standing-candidate list unless it is there already (the mark keeps the
-    /// list a set). Sized on first use — the recompute's rebuild runs before any push.
+    /// O(|pivot-row support|) via `alpha_touched` when the sparse scatter filled it, O(ntot) after
+    /// a dense sweep — either way no BTRAN and no per-column dots.
+    /// `lp.simplex.method.dual.ratio_test.absorb_crossings`: walk the pivot row's support the
+    /// update just touched and shift every nonbasic whose reduced cost now sits on the wrong side
+    /// of its bound by at most the tolerance back to exactly zero — the recorded shift
+    /// `record_cost_shift` keeps, stripped at the end with the perturbation. A crossing is what the
+    /// ratio test's tie window allows a passed candidate per pivot; left standing it accumulates
+    /// across a tie until the recompute flips or shifts it, and on all-boxed tied nodes the flips
+    /// become a storm. Beyond the tolerance nothing is touched here (that stays the recompute's
+    /// repair). The entering `q` (now basic) and the leaving variable (its reduced cost is
+    /// `-delta`, right-signed by the ratio test) are skipped; fixed columns carry no sign
+    /// condition.
+    /// `absorb_collect_sparse`'s standing-candidate machinery is live only under the default
+    /// absorption settings: every pass absorbing (`AbsorbGate::Always`), no deferral
+    /// (`absorb_once`, `absorb_bounded` off) — under a deferral option a deferred crossing's
+    /// re-encounter is what the option counts, and under a gate a non-absorbing pass leaves
+    /// candidates nobody collected.
+    /// Put `j` on the standing-candidate list unless it is there already (the mark keeps the list a
+    /// set). Sized on first use — the recompute's rebuild runs before any push.
+    // O(|pivot-row support|) via `alpha_touched` when the sparse scatter filled it, O(ntot)
+    // after a dense sweep — either way no BTRAN and no per-column dots.
+    // `lp.simplex.method.dual.ratio_test.absorb_crossings`: walk the pivot row's support the update just touched and shift
+    // every nonbasic whose reduced cost now sits on the wrong side of its bound by at most the
+    // tolerance back to exactly zero — the recorded shift `record_cost_shift` keeps, stripped at
+    // the end with the perturbation. A crossing is what the ratio test's tie window allows a
+    // passed candidate per pivot; left standing it accumulates across a tie until the recompute
+    // flips or shifts it, and on the all-boxed tied nodes the flips are the storm. Beyond the
+    // tolerance nothing is touched here (that stays the recompute's repair). The entering `q`
+    // (now basic) and the leaving variable (its reduced cost is `-delta`, right-signed by the
+    // ratio test) are skipped; fixed columns carry no sign condition.
+    // `absorb_collect_sparse`'s standing-candidate machinery is live only under the carry's
+    // absorption arms: every pass absorbing (`AbsorbGate::Always`), no deferral (`absorb_once`,
+    // `absorb_bounded` off) — under a deferral arm a deferred crossing's re-encounter is what
+    // the arm counts, and under a gate a non-absorbing pass leaves candidates nobody collected.
+    // Put `j` on the standing-candidate list unless it is there already (the mark keeps the
+    // list a set). Sized on first use — the recompute's rebuild runs before any push.
     #[inline]
     fn absorb_standing_push(&mut self, j: usize) {
         if self.dual.absorb_standing_mark.len() != self.core.ntot {
@@ -3909,7 +3998,9 @@ impl<'a> Solver<'a> {
     }
 
     /// The absorption's own predicate on one column, for the differential net: what
-    /// `dual_absorb_crossings`'s closure absorbs under the carry's arms (no deferral).
+    /// `dual_absorb_crossings`'s closure absorbs under the default settings (no deferral).
+    // The absorption's own predicate on one column, for the differential net: what
+    // `dual_absorb_crossings`'s closure absorbs under the carry's arms (no deferral).
     #[cfg(debug_assertions)]
     fn absorb_would_fire(&self, j: usize, q: usize, leaving_var: usize) -> bool {
         if j == q || j == leaving_var {
@@ -4126,11 +4217,15 @@ impl<'a> Solver<'a> {
         self.core.alpha_buf = alpha;
     }
 
-    /// `collect_crossings`: gather the columns the absorption might want while updating them, so
-    /// it does not walk all `n` a second time. Only the dense-α path needs it — the sparse path's
-    /// absorption already walks `alpha_touched` rather than the whole buffer, which is why the
-    /// scan only ever cost the dense-α cells (measured: air05 1.128, supportcase6 1.244, both
-    /// bit-identical paths absorbing 0 and 3 crossings).
+    /// `collect_crossings`: gather the columns the absorption might want while updating them, so it
+    /// does not walk all `n` a second time. Only the dense-α path needs it — the sparse path's
+    /// absorption already walks `alpha_touched` rather than the whole buffer, so the extra scan
+    /// only ever costs dense-α solves.
+    // `collect_crossings`: gather the columns the absorption might want while updating them, so
+    // it does not walk all `n` a second time. Only the dense-α path needs it — the sparse path's
+    // absorption already walks `alpha_touched` rather than the whole buffer, which is why the
+    // scan only ever cost the dense-α cells (measured: air05 1.128, supportcase6 1.244, both
+    // bit-identical paths absorbing 0 and 3 crossings).
     fn dual_update_reduced_costs(&mut self, q: usize, leaving_var: usize, collect_crossings: bool) {
         let alpha = std::mem::take(&mut self.core.alpha_buf);
         let delta = self.dual.dual_d[q] / alpha[q];

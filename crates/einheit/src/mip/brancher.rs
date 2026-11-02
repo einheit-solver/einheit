@@ -370,8 +370,9 @@ impl Pseudocost<FleetTable> {
 }
 
 impl<T: PseudocostTable> Pseudocost<T> {
-    /// Total observations absorbed — the lever's non-vacuity observable. On a [`FleetTable`],
-    /// every racer's.
+    /// Total observations absorbed. On a [`FleetTable`], every racer's.
+    // Total observations absorbed — the lever's non-vacuity observable. On a [`FleetTable`],
+    // every racer's.
     #[must_use]
     pub fn observations(&self) -> u64 {
         self.table.observations()

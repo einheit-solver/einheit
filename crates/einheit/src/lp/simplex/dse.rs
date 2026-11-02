@@ -21,11 +21,14 @@
 use super::*;
 use crate::lp::unchecked::IndexUnchecked;
 
-/// **cost criterion, ratio term — the bar** (the same bar HiGHS holds its own affordability
-/// ratio to). `(τ density / densest unavoidable solve density)²` above this declares DSE
-/// disproportionate: its extra solve is ~31× denser than the solves pivoting forces anyway.
-/// **Provisional** — HiGHS's constant, adopted unfitted (their fallback and ours differ, so their
-/// bar carries their assumptions). Fitting is a forge step, not a suite step.
+/// **cost criterion, ratio term — the bar.** `(τ density / densest unavoidable solve density)²`
+/// above this declares DSE disproportionate: its extra solve is ~31× denser than the solves
+/// pivoting forces anyway. **Provisional** — a published constant, not fitted for this solver.
+// **cost criterion, ratio term — the bar** (the same bar HiGHS holds its own affordability
+// ratio to). `(τ density / densest unavoidable solve density)²` above this declares DSE
+// disproportionate: its extra solve is ~31× denser than the solves pivoting forces anyway.
+// **Provisional** — HiGHS's constant, adopted unfitted (their fallback and ours differ, so their
+// bar carries their assumptions). Fitting is a forge step, not a suite step.
 const DSE_ABANDON_MEASURE_LIMIT: f64 = 1000.0;
 
 /// **cost criterion, ratio term — the density floor** (the same floor HiGHS holds its own ratio to). Stops
@@ -33,19 +36,27 @@ const DSE_ABANDON_MEASURE_LIMIT: f64 = 1000.0;
 /// between two tiny numbers says nothing about cost. **Provisional**, HiGHS's value.
 const DSE_ABANDON_MIN_TAU_DENSITY: f64 = 0.01;
 
-/// **cost criterion, absolute term — the density floor.** Ours, not HiGHS's, and the reason
-/// the criterion is not a pure ratio: a ratio answers *"is this disproportionate?"* and is blind to
-/// an instance where everything is dense, which is exactly where the absolute time is
-/// (fastxgemm scored 3.5 against a bar of 1000 while dropping DSE there won 2.02×).
-/// **Provisional**: an order-of-magnitude starting point read off the measured cells, never a fit.
+/// **cost criterion, absolute term — the density floor.** The reason the criterion is not a pure
+/// ratio: a ratio answers *"is this disproportionate?"* and is blind to an instance where
+/// everything is dense, which is exactly where the absolute time is. **Provisional**: an
+/// order-of-magnitude starting point, not a fit.
+// **cost criterion, absolute term — the density floor.** Ours, not HiGHS's, and the reason
+// the criterion is not a pure ratio: a ratio answers *"is this disproportionate?"* and is blind to
+// an instance where everything is dense, which is exactly where the absolute time is
+// (fastxgemm scored 3.5 against a bar of 1000 while dropping DSE there won 2.02×).
+// **Provisional**: an order-of-magnitude starting point read off the measured cells, never a fit.
 pub(super) const DSE_ABANDON_ABS_MIN_TAU_DENSITY: f64 = 0.10;
 
 /// **cost criterion, absolute term — the support floor.** `τ` must touch this many entries per
 /// pivot, in absolute units (`density · m`), before its cost counts as large rather than merely
-/// disproportionate. **Provisional**: the measured cells put fastxgemm at ≈5900 and CMS750_4 at
-/// ≈2367 on the firing side against greenbea ≈1608 and degen3 ≈1350 on the other, so a bar here
-/// separates them — but neos-3024952-loue sits at ≈1990, half a percent under, and a margin that
-/// thin is not a calibration. It is the first constant the forge fitting must replace.
+/// disproportionate. **Provisional**: the margin between the models it should and should not fire
+/// on is thin, so this is not yet a calibration.
+// **cost criterion, absolute term — the support floor.** `τ` must touch this many entries per
+// pivot, in absolute units (`density · m`), before its cost counts as large rather than merely
+// disproportionate. **Provisional**: the measured cells put fastxgemm at ≈5900 and CMS750_4 at
+// ≈2367 on the firing side against greenbea ≈1608 and degen3 ≈1350 on the other, so a bar here
+// separates them — but neos-3024952-loue sits at ≈1990, half a percent under, and a margin that
+// thin is not a calibration. It is the first constant the forge fitting must replace.
 pub(super) const DSE_ABANDON_ABS_MIN_TAU_SUPPORT: f64 = 2000.0;
 
 /// **sustained guard — the costly fraction** (HiGHS's `0.05`). The criterion must hold on more
@@ -166,21 +177,34 @@ impl<'a> Solver<'a> {
     /// something.
     ///
     /// **Two criteria are counted, deliberately.**
-    /// [`dse_cost_costly_iters`](DualSimplex::dse_cost_costly_iters) stays HiGHS's ratio-only test so
-    /// its readings remain comparable with the 2026-08-11 sensor table;
+    /// [`dse_cost_costly_iters`](DualSimplex::dse_cost_costly_iters) stays the ratio-only test so
+    /// its readings remain comparable over time;
     /// [`dse_abandon_costly_iters`](DualSimplex::dse_abandon_costly_iters) is the one the switch
-    /// reads, and it fires on **either** the ratio term or an **absolute** term. The absolute term is
-    /// not a refinement — it is a correction:
-    /// the ratio alone was measured scoring fastxgemm at 3.5 against a bar of 1000 while dropping
-    /// DSE there wins 2.02×, because a ratio asks "is this disproportionate?" and can never ask "is
-    /// this expensive?".
+    /// reads, and it fires on **either** the ratio term or an **absolute** term. The absolute term
+    /// is not a refinement — it is a correction: a ratio asks "is this disproportionate?" and can
+    /// never ask "is this expensive?", so on a uniformly dense model the ratio stays low while
+    /// dropping DSE would be much faster.
     ///
-    /// **The denominator is HiGHS's whole one**: the max of the pivotal-row, entering-column and
-    /// PRICE-row densities. The PRICE term was omitted until the warm child's τ-cost guard read
-    /// the two-term ratio on `neos-4413714-turia` — a wide-row model whose ρ and entering column
-    /// are hyper-sparse while every projection touches hundreds of columns — and declared a τ
-    /// solve costly that priced the whole dive at a third of Devex's wall. HiGHS compares the
-    /// three densities directly, each over its own vector's length, and so does this.
+    /// **The denominator is the max of the pivotal-row, entering-column and PRICE-row densities.**
+    /// Without the PRICE term, a wide-row model whose ρ and entering column are hyper-sparse while
+    /// every projection touches hundreds of columns reads as having a costly τ solve when it does
+    /// not. The three densities are compared directly, each over its own vector's length.
+    // **Two criteria are counted, deliberately.**
+    // [`dse_cost_costly_iters`](DualSimplex::dse_cost_costly_iters) stays HiGHS's ratio-only test so
+    // its readings remain comparable with the 2026-08-11 sensor table;
+    // [`dse_abandon_costly_iters`](DualSimplex::dse_abandon_costly_iters) is the one the switch
+    // reads, and it fires on **either** the ratio term or an **absolute** term. The absolute term is
+    // not a refinement — it is a correction:
+    // the ratio alone was measured scoring fastxgemm at 3.5 against a bar of 1000 while dropping
+    // DSE there wins 2.02×, because a ratio asks "is this disproportionate?" and can never ask "is
+    // this expensive?".
+    //
+    // **The denominator is HiGHS's whole one**: the max of the pivotal-row, entering-column and
+    // PRICE-row densities. The PRICE term was omitted until the warm child's τ-cost guard read
+    // the two-term ratio on `neos-4413714-turia` — a wide-row model whose ρ and entering column
+    // are hyper-sparse while every projection touches hundreds of columns — and declared a τ
+    // solve costly that priced the whole dive at a third of Devex's wall. HiGHS compares the
+    // three densities directly, each over its own vector's length, and so does this.
     pub(super) fn dse_cost_observe_iteration(&mut self) {
         let denom = self
             .dual
@@ -222,18 +246,24 @@ impl<'a> Solver<'a> {
     /// the fraction stops a momentary dense patch from abandoning a pricer for a whole solve, the
     /// iteration precondition stops a switch being taken off two EWMA samples.
     ///
-    /// **Entering Devex cleanly is part of the mechanism, not tidiness.** A fresh reference framework
-    /// is initialised here — reference set from the *current* basics, every weight back to `1` — so
-    /// the new pricer starts from its own well-defined state rather than inheriting a vector of
-    /// steepest-edge norms that mean nothing to it.
-    /// A measurement shows what the other choice costs: suppressing the DSE recompute *mid-solve*
-    /// turned a 0.847 win into a 7.50× loss precisely because the switch left the weights in a
-    /// regime neither policy was adapted to. That refused lever had **no** clean entry available —
-    /// it dropped a maintenance policy and kept riding the same rotted vector. This one hands the
-    /// next pivot a framework built from scratch, which is the condition that learning names as the
-    /// way the class might still be viable.
+    /// **Entering Devex cleanly is part of the mechanism, not tidiness.** A fresh reference
+    /// framework is initialised here — reference set from the *current* basics, every weight back
+    /// to `1` — so the new pricer starts from its own well-defined state rather than inheriting a
+    /// vector of steepest-edge norms that mean nothing to it. Switching pricing policy mid-solve
+    /// while keeping the old weights leaves them in a regime neither policy is adapted to, which
+    /// can cost far more than the switch saves.
     ///
     /// One-way by construction: see [`dse_abandoned`](DualSimplex::dse_abandoned).
+    // **Entering Devex cleanly is part of the mechanism, not tidiness.** A fresh reference framework
+    // is initialised here — reference set from the *current* basics, every weight back to `1` — so
+    // the new pricer starts from its own well-defined state rather than inheriting a vector of
+    // steepest-edge norms that mean nothing to it.
+    // A measurement shows what the other choice costs: suppressing the DSE recompute *mid-solve*
+    // turned a 0.847 win into a 7.50× loss precisely because the switch left the weights in a
+    // regime neither policy was adapted to. That refused lever had **no** clean entry available —
+    // it dropped a maintenance policy and kept riding the same rotted vector. This one hands the
+    // next pivot a framework built from scratch, which is the condition that learning names as the
+    // way the class might still be viable.
     pub(super) fn dse_abandon_check(&mut self) {
         #[allow(clippy::cast_precision_loss)]
         let iters = self.core.iters as f64;
@@ -269,15 +299,17 @@ impl<'a> Solver<'a> {
     /// ```
     /// `τ = B⁻¹ρ` was cached in `dse_tau` by the capture.
     ///
-    /// **Input weight is the exact `ρᵀρ` (ADR 0052 (the accepted leaving row's exact DSE weight feeds the recurrence)).** Under the carry's `exact_on_accept`,
-    /// [`dual_choose_leaving_validated`](Self::dual_choose_leaving_validated) overwrites the leaving
-    /// row's `w[p]` with the exact norm from its own BTRAN before returning — on accept and reject
-    /// alike, the same write HiGHS makes in its own row-choice step — so `γ_new = w[p]/α_p²` is formed from the exact value every
-    /// pivot and the recurrence's only error input is the round-off in `τ` and `α`. (Under
-    /// `lp.simplex.method.dual.pricing.steepest.exact_on_accept = false` the pre-flip behaviour returns: the value is written back only on
-    /// a reject, and an accepted approximation — bounded from below by the 0.25 test, unbounded
-    /// above — is consumed as-is and propagated to every touched row.) Either way there is no
-    /// post-pivot honest check and no failure counting here: the only weight validation is at
+    /// **Input weight is the exact `ρᵀρ`
+    /// (ADR 0052 (the accepted leaving row's exact DSE weight feeds the recurrence)).** Under the
+    /// default `exact_on_accept`,
+    /// [`dual_choose_leaving_validated`](Self::dual_choose_leaving_validated) overwrites the
+    /// leaving row's `w[p]` with the exact norm from its own BTRAN before returning — on accept and
+    /// reject alike — so `γ_new = w[p]/α_p²` is formed from the exact value every pivot and the
+    /// recurrence's only error input is the round-off in `τ` and `α`. (Under
+    /// `lp.simplex.method.dual.pricing.steepest.exact_on_accept = false` the value is written back
+    /// only on a reject, and an accepted approximation — bounded from below by the 0.25 test,
+    /// unbounded above — is consumed as-is and propagated to every touched row.) Either way there
+    /// is no post-pivot check and no failure counting here: the only weight validation is at
     /// selection time.
     ///
     /// **Refactorize guard:** a refactorize rebuilds the *factorization* of the **same** basis `B`, so
@@ -287,6 +319,16 @@ impl<'a> Solver<'a> {
     /// set only the pivotal row's new weight `w[p] = w[p] / α_p²` (the same `γ_new` the sweep would have
     /// produced for row `p`). The other rows keep their last good weights — the next time any of them is
     /// a leaving candidate, CHUZR re-validates it against the exact norm anyway.
+    // **Input weight is the exact `ρᵀρ` (ADR 0052 (the accepted leaving row's exact DSE weight feeds the recurrence)).** Under the carry's `exact_on_accept`,
+    // [`dual_choose_leaving_validated`](Self::dual_choose_leaving_validated) overwrites the leaving
+    // row's `w[p]` with the exact norm from its own BTRAN before returning — on accept and reject
+    // alike, the same write HiGHS makes in its own row-choice step — so `γ_new = w[p]/α_p²` is formed from the exact value every
+    // pivot and the recurrence's only error input is the round-off in `τ` and `α`. (Under
+    // `lp.simplex.method.dual.pricing.steepest.exact_on_accept = false` the pre-flip behaviour returns: the value is written back only on
+    // a reject, and an accepted approximation — bounded from below by the 0.25 test, unbounded
+    // above — is consumed as-is and propagated to every touched row.) Either way there is no
+    // post-pivot honest check and no failure counting here: the only weight validation is at
+    // selection time.
     pub(super) fn dse_update(&mut self, p: usize, col: &[f64], refactorized: bool) {
         // `col` is â_q = B⁻¹a_q — the same entering-column solve HiGHS tracks as its own other
         // denominator term (work pivoting performs anyway). The support count is an O(m) scan, so
@@ -419,11 +461,17 @@ impl<'a> Solver<'a> {
     /// stop storming. **Expensive (m BTRANs) — fire rarely**, on a divergence trigger, so
     /// the amortized cost is well below the storm it removes. No-op under Dantzig (`dse_weight` empty).
     ///
-    /// Returns `true` iff the blocked B⁻ᵀ kernel serviced the refresh (`lp.simplex.method.dual.pricing.steepest.recompute_batched`);
-    /// the per-row carry path (and the Dantzig no-op) return `false`. This is the discriminating firing
-    /// observable the caller folds into [`dse_batched_recomputes`](DualSimplex::dse_batched_recomputes) — the
-    /// event counter [`dse_recomputes`](DualSimplex::dse_recomputes) bumps for either kernel, so it cannot tell
-    /// the batched path apart (it is a vacuous non-vacuity signal for this lever).
+    /// Returns `true` iff the blocked B⁻ᵀ kernel serviced the refresh
+    /// (`lp.simplex.method.dual.pricing.steepest.recompute_batched`); the per-row path (and the
+    /// Dantzig no-op) return `false`. The caller folds this into
+    /// [`dse_batched_recomputes`](DualSimplex::dse_batched_recomputes), because the event counter
+    /// [`dse_recomputes`](DualSimplex::dse_recomputes) bumps for either kernel and so cannot tell
+    /// the batched path apart.
+    // Returns `true` iff the blocked B⁻ᵀ kernel serviced the refresh (`lp.simplex.method.dual.pricing.steepest.recompute_batched`);
+    // the per-row carry path (and the Dantzig no-op) return `false`. This is the discriminating firing
+    // observable the caller folds into [`dse_batched_recomputes`](DualSimplex::dse_batched_recomputes) — the
+    // event counter [`dse_recomputes`](DualSimplex::dse_recomputes) bumps for either kernel, so it cannot tell
+    // the batched path apart (it is a vacuous non-vacuity signal for this lever).
     pub(super) fn recompute_dse_weights(&mut self) -> bool {
         // exact `‖B⁻ᵀeᵢ‖²` is only the right answer when the weights are meant to BE that norm.
         // Devex weights are reference-framework bounds, so overwriting them with edge norms would not

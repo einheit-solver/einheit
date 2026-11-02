@@ -75,10 +75,13 @@ use crate::mip::clique::CliqueTable;
 use crate::mip::indicator::Sides;
 use std::time::{Duration, Instant};
 
-/// Round cap: a safety bound. The loop's stop rules were fitted together on a synthetic forge
-/// corpus (the 2026-09-30 root cut stop-rule fit; ADR 0144, the root cut loop ends on its
-/// tail-off), and the fit ends the loop on [`TAILOFF`]; the round, pool and wall budgets are set
-/// loose enough that they do not end it first.
+/// Round cap: a safety bound. The loop's stop rules were fitted together on a synthetic corpus (ADR
+/// 0144, the root cut loop ends on its tail-off), and the fit ends the loop on [`TAILOFF`]; the
+/// round, pool and wall budgets are set loose enough that they do not end it first.
+// Round cap: a safety bound. The loop's stop rules were fitted together on a synthetic forge
+// corpus (the 2026-09-30 root cut stop-rule fit; ADR 0144, the root cut loop ends on its
+// tail-off), and the fit ends the loop on [`TAILOFF`]; the round, pool and wall budgets are set
+// loose enough that they do not end it first.
 const MAX_ROUNDS: u32 = 100;
 
 /// Tail-off: stop once a round raises the root bound by less than this, relative to

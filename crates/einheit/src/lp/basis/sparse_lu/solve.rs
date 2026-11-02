@@ -60,14 +60,13 @@ impl RunIdx for usize {
 /// A machine cost crossover, not a solver parameter — the order emitted is the same either way.
 pub(super) const MARK_WALK_MIN_NODES: usize = 32;
 
-/// **hot-path bounds-check elision (ADR 0004 (Hot-path zero-overhead policy)).** Read `solution[i]` with the bounds check
-/// elided in a release build, kept in a debug build. The L/U triangular-solve inner loops
-/// (`lu_ftran`/`lu_btran` and their sparse variants) index the working solution vector by a *factor
-/// step* `i` read out of `l_cols`/`u_rows`/`diag` — a data-dependent index LLVM cannot prove
-/// in-bounds, so the bounds check **survives** and runs **per FMA** in the solver's single hottest
-/// loop (the dense back-solve, 43–57 % of dense-solve wall). This is the lever an audit proved
-/// by disassembly. Profiled under the lever-promotion protocol; bit-identical (same value, no
-/// reassociation), gated by the `DenseInverse` oracle + the solve-property tests.
+/// **hot-path bounds-check elision (ADR 0004 (Hot-path zero-overhead policy)).** Read `solution[i]`
+/// with the bounds check elided in a release build, kept in a debug build. The L/U triangular-solve
+/// inner loops (`lu_ftran`/`lu_btran` and their sparse variants) index the working solution vector
+/// by a *factor step* `i` read out of `l_cols`/`u_rows`/`diag` — a data-dependent index LLVM cannot
+/// prove in-bounds, so the bounds check **survives** and runs **per FMA** in the solver's hottest
+/// loop (the dense back-solve). Bit-identical (same value, no reassociation), checked by the
+/// `DenseInverse` oracle + the solve-property tests.
 ///
 /// # Safety
 /// `i` MUST be `< solution.len()`. Every step index stored in the factor (`l_cols`/`u_rows` column
@@ -76,6 +75,14 @@ pub(super) const MARK_WALK_MIN_NODES: usize = 32;
 /// always the `m`-length working buffer. The debug build re-checks this on every access; the
 /// `#[cfg(debug_assertions)]` structural invariant guards the factor itself. (The writer-side
 /// invariant is reviewed; ADR 0004 (Hot-path zero-overhead policy) records the contract.)
+// **hot-path bounds-check elision (ADR 0004 (Hot-path zero-overhead policy)).** Read `solution[i]` with the bounds check
+// elided in a release build, kept in a debug build. The L/U triangular-solve inner loops
+// (`lu_ftran`/`lu_btran` and their sparse variants) index the working solution vector by a *factor
+// step* `i` read out of `l_cols`/`u_rows`/`diag` — a data-dependent index LLVM cannot prove
+// in-bounds, so the bounds check **survives** and runs **per FMA** in the solver's single hottest
+// loop (the dense back-solve, 43–57 % of dense-solve wall). This is the lever an audit proved
+// by disassembly. Profiled under the lever-promotion protocol; bit-identical (same value, no
+// reassociation), gated by the `DenseInverse` oracle + the solve-property tests.
 #[inline(always)]
 fn solve_get(solution: &[f64], i: usize) -> f64 {
     // route the accessor through the crate-wide `IndexUnchecked` trait — byte-identical
@@ -474,25 +481,42 @@ impl SparseLu {
         }
     }
 
-    /// **batched DSE-recompute kernel.** Compute all `m` squared row-norms of `B⁻¹`
-    /// (`norms[i] = ‖B⁻ᵀ e_i‖²`, the exact DSE reference weights) in ONE cache-blocked transposed
-    /// solve per tile of [`DSE_BATCH_LANES`] unit RHS — the factor is streamed once per tile instead
-    /// of once per row. Replaces the `m` sequential single-RHS `btran_leaving_row` BTRANs (the
-    /// DSE-recompute storm, ~21–28% of ON wall on the Sprint heavies) with `⌈m/B⌉` passes whose
-    /// `B`-lane inner loops vectorize.
+    /// **batched DSE-recompute kernel.** Compute all `m` squared row-norms of `B⁻¹` (`norms[i] =
+    /// ‖B⁻ᵀ e_i‖²`, the exact DSE reference weights) in ONE cache-blocked transposed solve per tile
+    /// of [`DSE_BATCH_LANES`] unit RHS — the factor is streamed once per tile instead of once per
+    /// row. Replaces the `m` sequential single-RHS `btran_leaving_row` BTRANs with `⌈m/B⌉` passes
+    /// whose `B`-lane inner loops vectorize.
     ///
     /// Mechanically the dense [`lu_btran`](Self::lu_btran) run over `B` lanes: `(LU)ᵀ = UᵀLᵀ`,
     /// forward `Uᵀ s = Qᵀ e_i` then back `Lᵀ w = s`, the FT row etas transposed+reversed and the
     /// `u_perm` U→base scatter between them. The squared norm is **permutation-invariant**, so the
     /// pass never un-permutes step→original: `‖ρ‖² = Σ_k block[k][lane]²` over the step-indexed
-    /// solution — cheaper than the per-call carry, which un-permutes every RHS.
+    /// solution — cheaper than the per-row path, which un-permutes every RHS.
     ///
-    /// **NOT bit-identical to the per-row carry** (the shipped default, [`SparseLu::set_dse_recompute_batched`]):
-    /// the carry routes each near-empty unit-`e_i` BTRAN via the hyper-sparse Gilbert–Peierls path
-    /// (or dense, per the density EWMA); the blocked pass reassociates every RHS into one dense
-    /// traversal order → `‖ρ‖²` differs by ≤1 ulp. Benign: the weights
-    /// carry a `DSE_MIN_WEIGHT` floor and are recompute-to-exact. Gated same-optimum + Sprint ABBA,
-    /// not the fingerprint. Writes the **raw** `‖ρ‖²` (the caller applies `DSE_MIN_WEIGHT`).
+    /// **Not bit-identical to the per-row recompute** ([`SparseLu::set_dse_recompute_batched`]):
+    /// the per-row path routes each near-empty unit-`e_i` BTRAN via the hyper-sparse
+    /// Gilbert–Peierls path (or dense, per the density EWMA); the blocked pass reassociates every
+    /// RHS into one dense traversal order → `‖ρ‖²` differs by ≤1 ulp. Benign: the weights carry a
+    /// `DSE_MIN_WEIGHT` floor and are recompute-to-exact, and the optimum is the same. Writes the
+    /// **raw** `‖ρ‖²` (the caller applies `DSE_MIN_WEIGHT`).
+    // Mechanically the dense [`lu_btran`](Self::lu_btran) run over `B` lanes: `(LU)ᵀ = UᵀLᵀ`,
+    // forward `Uᵀ s = Qᵀ e_i` then back `Lᵀ w = s`, the FT row etas transposed+reversed and the
+    // `u_perm` U→base scatter between them. The squared norm is **permutation-invariant**, so the
+    // pass never un-permutes step→original: `‖ρ‖² = Σ_k block[k][lane]²` over the step-indexed
+    // solution — cheaper than the per-call carry, which un-permutes every RHS.
+    // **batched DSE-recompute kernel.** Compute all `m` squared row-norms of `B⁻¹`
+    // (`norms[i] = ‖B⁻ᵀ e_i‖²`, the exact DSE reference weights) in ONE cache-blocked transposed
+    // solve per tile of [`DSE_BATCH_LANES`] unit RHS — the factor is streamed once per tile instead
+    // of once per row. Replaces the `m` sequential single-RHS `btran_leaving_row` BTRANs (the
+    // DSE-recompute storm, ~21–28% of ON wall on the Sprint heavies) with `⌈m/B⌉` passes whose
+    // `B`-lane inner loops vectorize.
+    //
+    // **NOT bit-identical to the per-row carry** (the shipped default, [`SparseLu::set_dse_recompute_batched`]):
+    // the carry routes each near-empty unit-`e_i` BTRAN via the hyper-sparse Gilbert–Peierls path
+    // (or dense, per the density EWMA); the blocked pass reassociates every RHS into one dense
+    // traversal order → `‖ρ‖²` differs by ≤1 ulp. Benign: the weights
+    // carry a `DSE_MIN_WEIGHT` floor and are recompute-to-exact. Gated same-optimum + Sprint ABBA,
+    // not the fingerprint. Writes the **raw** `‖ρ‖²` (the caller applies `DSE_MIN_WEIGHT`).
     pub(super) fn btran_row_norms_batched(&self, norms: &mut [f64]) {
         // Dispatch to the const-generic kernel on the runtime tile width (`lp.simplex.method.dual.pricing.steepest.batch_tile`,
         // default [`DSE_BATCH_LANES`]) — the const-generic `B` keeps the inner lane loops on
@@ -792,13 +816,20 @@ impl SparseLu {
     /// `children(k)` (a callback yielding each successor step). Seeds the DFS from `seeds` and fills
     /// `reach.topo` with the set of reachable steps (order unspecified — the numeric caller sorts).
     ///
-    /// **Cursor-based, true `O(nnz)`.** Each pushed node materializes its child list **once**
-    /// into [`Reach::child_buf`] and is then walked left-to-right via a per-frame cursor, so every
-    /// edge is examined exactly once. (The previous form re-ran `children(node)` from the start on
-    /// every descent — the closure could not early-out — costing `O(deg(node)²)` per node, which bit
-    /// on the denser hard-tier frontiers the cost model wants to route sparse.) The traversal order
-    /// is **identical** to the old code: still "descend the first not-yet-seen child," so `topo`'s
+    /// **Cursor-based, true `O(nnz)`.** Each pushed node materializes its child list **once** into
+    /// [`Reach::child_buf`] and is then walked left-to-right via a per-frame cursor, so every edge
+    /// is examined exactly once. (The previous form re-ran `children(node)` from the start on every
+    /// descent — the closure could not early-out — costing `O(deg(node)²)` per node, which hurt on
+    /// the denser frontiers the cost model wants to route sparse.) The traversal order is
+    /// **identical** to the old code: still "descend the first not-yet-seen child," so `topo`'s
     /// finish order is byte-for-byte the same, not merely the same set.
+    // **Cursor-based, true `O(nnz)`.** Each pushed node materializes its child list **once**
+    // into [`Reach::child_buf`] and is then walked left-to-right via a per-frame cursor, so every
+    // edge is examined exactly once. (The previous form re-ran `children(node)` from the start on
+    // every descent — the closure could not early-out — costing `O(deg(node)²)` per node, which bit
+    // on the denser hard-tier frontiers the cost model wants to route sparse.) The traversal order
+    // is **identical** to the old code: still "descend the first not-yet-seen child," so `topo`'s
+    // finish order is byte-for-byte the same, not merely the same set.
     pub(super) fn reach_dfs(
         reach: &mut Reach,
         seeds: impl Iterator<Item = usize>,

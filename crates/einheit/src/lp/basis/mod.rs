@@ -24,10 +24,15 @@
 
 mod sparse_lu;
 
-/// The shipped synthetic-clock α (ADR 0017 (The refactorize trigger is the synthetic clock (α = 2) by default)). Re-exported crate-internally so
-/// [`crate::lp::adaptive::instance::RefactorClockRoute::Carry`] resolves to *the compiled default itself* rather
-/// than to a copy of its number — if the default ever moves, the router's carry class moves with
-/// it instead of silently becoming a lever.
+/// The shipped synthetic-clock α
+/// (ADR 0017 (The refactorize trigger is the synthetic clock (α = 2) by default)). Re-exported
+/// crate-internally so [`crate::lp::adaptive::instance::RefactorClockRoute::Carry`] resolves to
+/// *the compiled default itself* rather than to a copy of its number — if the default ever moves,
+/// the router's default class moves with it.
+// The shipped synthetic-clock α (ADR 0017 (The refactorize trigger is the synthetic clock (α = 2) by default)). Re-exported crate-internally so
+// [`crate::lp::adaptive::instance::RefactorClockRoute::Carry`] resolves to *the compiled default itself* rather
+// than to a copy of its number — if the default ever moves, the router's carry class moves with
+// it instead of silently becoming a lever.
 pub(crate) use sparse_lu::DEFAULT_REFACTOR_CLOCK_ALPHA;
 pub use sparse_lu::SparseLu;
 
@@ -203,11 +208,15 @@ pub(crate) const K_HYPER_BTRAN: f64 = 0.15;
 /// reachability path is offered only when the seed itself is this sparse (the same input-density
 /// gate HiGHS applies — the strict half of the class's two-signal gate).
 pub(crate) const K_HYPER_COL_INPUT: f64 = 0.05;
-/// `col_aq`-class **result**-density ceiling, the class-EWMA half of the two-signal gate
-/// (the same class-EWMA gate HiGHS applies): more permissive than the τ-class [`K_HYPER_FTRAN`] because
-/// the strict per-call input gate above carries half the protection. The offline gate
-/// simulation measured this pair at ≤0.1% regret across the
-/// heavy cells, where the τ-shape single-threshold gate left a third of the oracle win unclaimed.
+/// `col_aq`-class **result**-density ceiling, the class-EWMA half of the two-signal gate: more
+/// permissive than the τ-class [`K_HYPER_FTRAN`] because the strict per-call input gate above
+/// carries half the protection. An offline simulation of this pair routed almost every solve the
+/// way an oracle would.
+// `col_aq`-class **result**-density ceiling, the class-EWMA half of the two-signal gate
+// (the same class-EWMA gate HiGHS applies): more permissive than the τ-class [`K_HYPER_FTRAN`] because
+// the strict per-call input gate above carries half the protection. The offline gate
+// simulation measured this pair at ≤0.1% regret across the
+// heavy cells, where the τ-shape single-threshold gate left a third of the oracle win unclaimed.
 pub(crate) const K_HYPER_COL_CLASS: f64 = 0.15;
 
 /// The default sparse solve: gather `rhs` to a dense buffer, run `solve` (the implementation's dense
@@ -316,15 +325,24 @@ pub trait Basis {
         0.0
     }
 
-    /// **instance-adaptive DSE-recompute hint.** Route the DSE-weight recompute through the
-    /// batched B⁻ᵀ row-norms kernel (`true`, the shipped default) or the per-row BTRAN carry
-    /// (`false`) — the seam [`crate::lp::adaptive::instance::dse_batch`] applies its per-instance
-    /// decision through here when the unit is armed
+    /// **instance-adaptive DSE-recompute hint.** Route the DSE-weight recompute through the batched
+    /// B⁻ᵀ row-norms kernel (`true`, the shipped default) or the per-row BTRAN recompute (`false`)
+    /// — the seam [`crate::lp::adaptive::instance::dse_batch`] applies its per-instance decision
+    /// through here when the unit is armed
     /// ([`Options::adaptive_dse_batch_enabled`](crate::lp::simplex::Options::adaptive_dse_batch_enabled)).
-    /// A *hint* because only an implementation with the batched kernel has anything to route:
-    /// the default is a no-op, so impls without the kernel ([`DenseInverse`]) honestly ignore it
-    /// rather than emulate a knob they don't have. [`SparseLu`] forwards to its
+    /// A *hint* because only an implementation with the batched kernel has anything to route: the
+    /// default is a no-op, so impls without the kernel ([`DenseInverse`]) honestly ignore it rather
+    /// than emulate a knob they don't have. [`SparseLu`] forwards to its
     /// `set_dse_recompute_batched` setter.
+    // **instance-adaptive DSE-recompute hint.** Route the DSE-weight recompute through the
+    // batched B⁻ᵀ row-norms kernel (`true`, the shipped default) or the per-row BTRAN carry
+    // (`false`) — the seam [`crate::lp::adaptive::instance::dse_batch`] applies its per-instance
+    // decision through here when the unit is armed
+    // ([`Options::adaptive_dse_batch_enabled`](crate::lp::simplex::Options::adaptive_dse_batch_enabled)).
+    // A *hint* because only an implementation with the batched kernel has anything to route:
+    // the default is a no-op, so impls without the kernel ([`DenseInverse`]) honestly ignore it
+    // rather than emulate a knob they don't have. [`SparseLu`] forwards to its
+    // `set_dse_recompute_batched` setter.
     fn set_dse_recompute_batched_hint(&self, batched: bool) {
         let _ = batched;
     }
@@ -429,13 +447,20 @@ pub trait Basis {
     fn update(&mut self, leaving: usize, ftran_col: &[f64], entering_col: &[(usize, f64)]) -> bool;
 
     /// [`update`](Self::update) with the **pivotal row's BTRAN image** `ρ = B⁻ᵀe_leaving` when the
-    /// caller has it (the dual spine — CHUZR's selection BTRAN leaves ρ live, so this is
-    /// free). The append scheme (the same Forrest-Tomlin update HiGHS runs) consumes `(aq-image, ρ)` — the PF eta is ρ itself —
-    /// while the carry's bump-retriangularization scheme ignores ρ; a factorization that
-    /// implements only the carry scheme (or a caller without a valid ρ, e.g. the primal loops)
-    /// routes through plain `update`. `ρ` must be the pivotal row of `B⁻¹` for the **same basis
-    /// `B` the update is applied to** — valid across a mid-iteration refactorize (same `B`,
-    /// fresh factors), never across a pivot.
+    /// caller has it (the dual simplex — CHUZR's selection BTRAN leaves ρ live, so this is free).
+    /// The append scheme consumes `(aq-image, ρ)` — the PF eta is ρ itself — while the default
+    /// bump-retriangularization scheme ignores ρ; a factorization that implements only the default
+    /// scheme (or a caller without a valid ρ, e.g. the primal loops) routes through plain `update`.
+    /// `ρ` must be the pivotal row of `B⁻¹` for the **same basis `B` the update is applied to** —
+    /// valid across a mid-iteration refactorize (same `B`, fresh factors), never across a pivot.
+    // [`update`](Self::update) with the **pivotal row's BTRAN image** `ρ = B⁻ᵀe_leaving` when the
+    // caller has it (the dual spine — CHUZR's selection BTRAN leaves ρ live, so this is
+    // free). The append scheme (the same Forrest-Tomlin update HiGHS runs) consumes `(aq-image, ρ)` — the PF eta is ρ itself —
+    // while the carry's bump-retriangularization scheme ignores ρ; a factorization that
+    // implements only the carry scheme (or a caller without a valid ρ, e.g. the primal loops)
+    // routes through plain `update`. `ρ` must be the pivotal row of `B⁻¹` for the **same basis
+    // `B` the update is applied to** — valid across a mid-iteration refactorize (same `B`,
+    // fresh factors), never across a pivot.
     fn update_with_pivot_row(
         &mut self,
         leaving: usize,
@@ -532,42 +557,62 @@ pub trait Basis {
         0
     }
 
-    /// The eta-chain budget: the maximum number of product-form updates before
-    /// `needs_refactorize` forces a rebuild. The driver uses it to set the x_B long-chain
-    /// resync threshold relative to the budget instead of as a fixed constant — so the guard
-    /// fires only in the last few pivots before a forced rebuild (where drift is worst), not
-    /// halfway through the chain. Defaults to `usize::MAX` for factorizations without a count
-    /// cap (e.g. the dense inverse), which keeps their threshold effectively infinite (the guard
-    /// never fires, since `eta_count` always returns 0 for those).
-    /// How many hyper-sparse solves the **cancel** sent to the dense sweep (the reachability
-    /// pass overran its budget). `0` for an implementation without the device, and for the
-    /// carry, which never arms it.
+    /// The eta-chain budget: the maximum number of product-form updates before `needs_refactorize`
+    /// forces a rebuild. The driver uses it to set the x_B long-chain resync threshold relative to
+    /// the budget instead of as a fixed constant — so the guard fires only in the last few pivots
+    /// before a forced rebuild (where drift is worst), not halfway through the chain. Defaults to
+    /// `usize::MAX` for factorizations without a count cap (e.g. the dense inverse), which keeps
+    /// their threshold effectively infinite (the guard never fires, since `eta_count` always
+    /// returns 0 for those).
+    /// How many hyper-sparse solves the **cancel** sent to the dense sweep (the reachability pass
+    /// overran its budget). `0` for an implementation without the device, and by default, since the
+    /// default never arms it.
+    // The eta-chain budget: the maximum number of product-form updates before
+    // `needs_refactorize` forces a rebuild. The driver uses it to set the x_B long-chain
+    // resync threshold relative to the budget instead of as a fixed constant — so the guard
+    // fires only in the last few pivots before a forced rebuild (where drift is worst), not
+    // halfway through the chain. Defaults to `usize::MAX` for factorizations without a count
+    // cap (e.g. the dense inverse), which keeps their threshold effectively infinite (the guard
+    // never fires, since `eta_count` always returns 0 for those).
+    // How many hyper-sparse solves the **cancel** sent to the dense sweep (the reachability
+    // pass overran its budget). `0` for an implementation without the device, and for the
+    // carry, which never arms it.
     fn hyper_cancels(&self) -> u64 {
         0
     }
 
     /// Second triangles the per-triangle routing sent dense (`0` without the device or with it
-    /// disarmed, which is the carry).
+    /// disarmed, which is the default).
+    // Second triangles the per-triangle routing sent dense (`0` without the device or with it
+    // disarmed, which is the carry).
     fn hyper_triangle_dense_legs(&self) -> u64 {
         0
     }
 
-    /// Solve legs the packed sparse kernels ordered by the mark-walk emit (`0` without the
-    /// seam or with it disarmed, which is the carry).
+    /// Solve legs the packed sparse kernels ordered by the mark-walk emit (`0` without the seam or
+    /// with it disarmed, which is the default).
+    // Solve legs the packed sparse kernels ordered by the mark-walk emit (`0` without the
+    // seam or with it disarmed, which is the carry).
     fn solve_mark_walk_emits(&self) -> u64 {
         0
     }
 
-    /// Inversions the single-pass build ran (`0` without the seam or with it disarmed, which is
-    /// the carry).
+    /// Inversions the single-pass build ran (`0` without the seam or with it disarmed, which is the
+    /// default).
+    // Inversions the single-pass build ran (`0` without the seam or with it disarmed, which is
+    // the carry).
     fn invert_single_pass_inverts(&self) -> u64 {
         0
     }
 
-    /// Dense FTRANs the lean dense path ran (`0` without the seam or with it disarmed, which is
-    /// the carry).
+    /// Dense FTRANs the lean dense path ran (`0` without the seam or with it disarmed, which is the
+    /// default).
     /// Dense FTRANs seeded from a sparse right-hand side by [`ftran_seeded`](Basis::ftran_seeded)'s
-    /// direct path (the non-vacuity observable); `0` where the default scatter-then-solve ran.
+    /// direct path; `0` where the default scatter-then-solve ran.
+    // Dense FTRANs the lean dense path ran (`0` without the seam or with it disarmed, which is
+    // the carry).
+    // Dense FTRANs seeded from a sparse right-hand side by [`ftran_seeded`](Basis::ftran_seeded)'s
+    // direct path (the non-vacuity observable); `0` where the default scatter-then-solve ran.
     fn dense_solve_seeded_solves(&self) -> u64 {
         0
     }
@@ -594,12 +639,19 @@ pub trait Basis {
     /// so this re-allocates the same cost rather than adding one.
     ///
     /// It exists because striding *in time* is what makes the class gate sticky. The estimator
-    /// rises by halving the gap and falls by a 0.95 decay, so one dense result parks the class in
-    /// a single step and 37 consecutive sparse observations are needed to return — which the carry
-    /// can only collect over 296 consecutive dense-routed solves, and observing every call
-    /// collects over 37.
+    /// rises by halving the gap and falls by a 0.95 decay, so one dense result parks the class in a
+    /// single step and 37 consecutive sparse observations are needed to return — which the default
+    /// strided observation can only collect over 296 consecutive dense-routed solves, and observing
+    /// every call collects over 37.
     ///
-    /// Default no-op, and `false` is byte-identical to the carry.
+    /// Default no-op, and `false` gives bit-identical results to the default.
+    // It exists because striding *in time* is what makes the class gate sticky. The estimator
+    // rises by halving the gap and falls by a 0.95 decay, so one dense result parks the class in
+    // a single step and 37 consecutive sparse observations are needed to return — which the carry
+    // can only collect over 296 consecutive dense-routed solves, and observing every call
+    // collects over 37.
+    //
+    // Default no-op, and `false` is byte-identical to the carry.
     fn set_col_obs_sampled(&mut self, on: bool) {
         let _ = on;
     }
@@ -612,26 +664,42 @@ pub trait Basis {
         let _ = on;
     }
 
-    /// Opt into the append FT-update scheme (the same Forrest-Tomlin update HiGHS runs: sequence-end delete/append +
-    /// product-form pivotal-row etas — zero U fill per update) in place of the carry's bump
-    /// retriangularization. Swaps the per-pivot update kernel AND the four solves' U legs together
-    /// (a whole-configuration race arm, ADR 0009 (Racing an approach: the build-gate vs the ship-gate)). Default no-op (only [`SparseLu`] carries both
-    /// schemes); the driver calls it once from [`Options`](crate::lp::simplex::Options) at
-    /// construction. NOT bit-identical when on, even at a fresh factor (sequence-order scatter U
-    /// legs reassociate the FP sums) — same-optimum-gated, default off, carry sacrosanct.
+    /// Opt into the append FT-update scheme (sequence-end delete/append + product-form pivotal-row
+    /// etas — zero U fill per update) in place of the default bump retriangularization. Swaps the
+    /// per-pivot update kernel and the four solves' U legs together. Default no-op (only
+    /// [`SparseLu`] carries both schemes); the driver calls it once from
+    /// [`Options`](crate::lp::simplex::Options) at construction. When on, results are not
+    /// bit-identical even at a fresh factor (sequence-order scatter U legs reassociate the FP
+    /// sums), but the optimum is the same. Default off.
+    // Opt into the append FT-update scheme (the same Forrest-Tomlin update HiGHS runs: sequence-end delete/append +
+    // product-form pivotal-row etas — zero U fill per update) in place of the carry's bump
+    // retriangularization. Swaps the per-pivot update kernel AND the four solves' U legs together
+    // (a whole-configuration race arm, ADR 0009 (Racing an approach: the build-gate vs the ship-gate)). Default no-op (only [`SparseLu`] carries both
+    // schemes); the driver calls it once from [`Options`](crate::lp::simplex::Options) at
+    // construction. NOT bit-identical when on, even at a fresh factor (sequence-order scatter U
+    // legs reassociate the FP sums) — same-optimum-gated, default off, carry sacrosanct.
     fn set_ft_scheme_append(&mut self, on: bool) {
         let _ = on;
     }
 
     /// **Packed FT-update scheme** — arm the packed-store Forrest–Tomlin update (the append
-    /// scheme's sequence-end algebra on a column-wise U packed once per refactorize, the spike
-    /// and the pivotal-row partial BTRAN taken from the solves that already computed them).
-    /// Swaps the update kernel AND the four solves' U legs together. Default no-op (only
-    /// [`SparseLu`] carries it); the driver calls it once from
-    /// [`Options`](crate::lp::simplex::Options) at construction, after the append setter; it lands
-    /// only on a scheme nothing else claimed, so an explicitly named `append` keeps precedence.
-    /// NOT bit-identical to the carry — same-optimum-gated. The shipped default since
+    /// scheme's sequence-end algebra on a column-wise U packed once per refactorize, the spike and
+    /// the pivotal-row partial BTRAN taken from the solves that already computed them). Swaps the
+    /// update kernel and the four solves' U legs together. Default no-op (only [`SparseLu`] carries
+    /// it); the driver calls it once from [`Options`](crate::lp::simplex::Options) at construction,
+    /// after the append setter; it lands only on a scheme nothing else claimed, so an explicitly
+    /// named `append` keeps precedence. Not bit-identical to the bump scheme, but reaches the same
+    /// optimum. The shipped default since
     /// ADR 0074 (the packed FT-update scheme is the shipped default).
+    // **Packed FT-update scheme** — arm the packed-store Forrest–Tomlin update (the append
+    // scheme's sequence-end algebra on a column-wise U packed once per refactorize, the spike
+    // and the pivotal-row partial BTRAN taken from the solves that already computed them).
+    // Swaps the update kernel AND the four solves' U legs together. Default no-op (only
+    // [`SparseLu`] carries it); the driver calls it once from
+    // [`Options`](crate::lp::simplex::Options) at construction, after the append setter; it lands
+    // only on a scheme nothing else claimed, so an explicitly named `append` keeps precedence.
+    // NOT bit-identical to the carry — same-optimum-gated. The shipped default since
+    // ADR 0074 (the packed FT-update scheme is the shipped default).
     fn set_ft_scheme_packed(&mut self, on: bool) {
         let _ = on;
     }
@@ -645,48 +713,74 @@ pub trait Basis {
         let _ = row;
     }
 
-    /// **Commit B** — arm the column-driven FT-update delete bookkeeping (drop the leaving
-    /// column via the maintained `u_col_adj` instead of scanning every above-window row). Default
-    /// no-op (only [`SparseLu`] carries the variant); the driver calls it once from
-    /// [`Options`](crate::lp::simplex::Options) at construction. **Byte-identical** when on (per-row
-    /// content preserved); default off, carry sacrosanct.
+    /// **Commit B** — arm the column-driven FT-update delete bookkeeping (drop the leaving column
+    /// via the maintained `u_col_adj` instead of scanning every above-window row). Default no-op
+    /// (only [`SparseLu`] carries the variant); the driver calls it once from
+    /// [`Options`](crate::lp::simplex::Options) at construction. **Byte-identical** when on
+    /// (per-row content preserved); default off.
+    // **Commit B** — arm the column-driven FT-update delete bookkeeping (drop the leaving
+    // column via the maintained `u_col_adj` instead of scanning every above-window row). Default
+    // no-op (only [`SparseLu`] carries the variant); the driver calls it once from
+    // [`Options`](crate::lp::simplex::Options) at construction. **Byte-identical** when on (per-row
+    // content preserved); default off, carry sacrosanct.
     fn set_ft_update_column_u(&mut self, on: bool) {
         let _ = on;
     }
 
-    /// **consumption-aware adjacency guard** — arm the relaxed live-nnz patch guard used by the
-    /// FT commit when [`set_ft_update_column_u`](Self::set_ft_update_column_u) is also on (the
+    /// **consumption-aware adjacency guard** — arm the relaxed live-nnz patch guard used by the FT
+    /// commit when [`set_ft_update_column_u`](Self::set_ft_update_column_u) is also on (the
     /// column-driven delete is the every-update consumer it is tuned for). Default no-op (only
     /// [`SparseLu`] carries the guard); the driver calls it once from
-    /// [`Options`](crate::lp::simplex::Options) at construction. **No effect** unless the column-driven
-    /// delete is on, so the carry path keeps the shipped `× 3` guard byte-for-byte; default off.
+    /// [`Options`](crate::lp::simplex::Options) at construction. **No effect** unless the
+    /// column-driven delete is on, so the default path keeps the shipped `× 3` guard byte-for-byte;
+    /// default off.
+    // **consumption-aware adjacency guard** — arm the relaxed live-nnz patch guard used by the
+    // FT commit when [`set_ft_update_column_u`](Self::set_ft_update_column_u) is also on (the
+    // column-driven delete is the every-update consumer it is tuned for). Default no-op (only
+    // [`SparseLu`] carries the guard); the driver calls it once from
+    // [`Options`](crate::lp::simplex::Options) at construction. **No effect** unless the column-driven
+    // delete is on, so the carry path keeps the shipped `× 3` guard byte-for-byte; default off.
     fn set_adj_guard_consumption(&mut self, on: bool) {
         let _ = on;
     }
 
-    /// **The anchored column store** — label the maintained `u_col_adj` by base row id
-    /// instead of U-position, so the FT commit's class-3 relabel sweep disappears and the patch
-    /// becomes width-independent. Default no-op (only [`SparseLu`] carries the store); the driver
-    /// calls it once from [`Options`](crate::lp::simplex::Options) at construction. **Bit-identical**
-    /// when on; default off, carry sacrosanct.
+    /// **The anchored column store** — label the maintained `u_col_adj` by base row id instead of
+    /// U-position, so the FT commit's class-3 relabel sweep disappears and the patch becomes
+    /// width-independent. Default no-op (only [`SparseLu`] carries the store); the driver calls it
+    /// once from [`Options`](crate::lp::simplex::Options) at construction. **Bit-identical** when
+    /// on; default off.
+    // **The anchored column store** — label the maintained `u_col_adj` by base row id
+    // instead of U-position, so the FT commit's class-3 relabel sweep disappears and the patch
+    // becomes width-independent. Default no-op (only [`SparseLu`] carries the store); the driver
+    // calls it once from [`Options`](crate::lp::simplex::Options) at construction. **Bit-identical**
+    // when on; default off, carry sacrosanct.
     fn set_u_anchor(&mut self, on: bool) {
         let _ = on;
     }
 
-    /// **The shifted-row append rides the elimination's walk** — the FT update gathers the
-    /// bump window twice (elim reads `spike[u_perm[k]]` at every position, then the append pass
-    /// re-reads the same positions to test one nonzero); this collects the nonzeros in the first
-    /// walk and deletes the second. Default no-op (only [`SparseLu`] runs an FT update); the driver
-    /// calls it once from [`Options`](crate::lp::simplex::Options) at construction. **Bit-identical**
-    /// when on; default off, carry sacrosanct.
+    /// **The shifted-row append rides the elimination's walk** — the FT update gathers the bump
+    /// window twice (elim reads `spike[u_perm[k]]` at every position, then the append pass re-reads
+    /// the same positions to test one nonzero); this collects the nonzeros in the first walk and
+    /// deletes the second. Default no-op (only [`SparseLu`] runs an FT update); the driver calls it
+    /// once from [`Options`](crate::lp::simplex::Options) at construction. **Bit-identical** when
+    /// on; default off.
+    // **The shifted-row append rides the elimination's walk** — the FT update gathers the
+    // bump window twice (elim reads `spike[u_perm[k]]` at every position, then the append pass
+    // re-reads the same positions to test one nonzero); this collects the nonzeros in the first
+    // walk and deletes the second. Default no-op (only [`SparseLu`] runs an FT update); the driver
+    // calls it once from [`Options`](crate::lp::simplex::Options) at construction. **Bit-identical**
+    // when on; default off, carry sacrosanct.
     fn set_ft_shift_rides_elim(&mut self, on: bool) {
         let _ = on;
     }
 
-    /// How many FT updates took the shifted-row append off elim's list. Defaults to `0`
-    /// for implementations without an FT update — the guard-only counter shape the lever gate's
-    /// non-vacuity arm asserts on (`on > 0 && off == 0`). Surfaced on
-    /// [`Solution::shift_elim_updates`](crate::lp::solution::Solution).
+    /// How many FT updates took the shifted-row append off elim's list. Defaults to `0` for
+    /// implementations without an FT update, so a test can check the option fired (`on > 0 && off
+    /// == 0`). Surfaced on [`Solution::shift_elim_updates`](crate::lp::solution::Solution).
+    // How many FT updates took the shifted-row append off elim's list. Defaults to `0`
+    // for implementations without an FT update — the guard-only counter shape the lever gate's
+    // non-vacuity arm asserts on (`on > 0 && off == 0`). Surfaced on
+    // [`Solution::shift_elim_updates`](crate::lp::solution::Solution).
     fn shift_elim_update_count(&self) -> u64 {
         0
     }
@@ -704,10 +798,15 @@ pub trait Basis {
     /// Surfaced on [`Solution::col_ftran_sparse_routes`](crate::lp::solution::Solution).
     ///
     /// [`ftran_sparse_col`]: Basis::ftran_sparse_col
-    /// How many per-pivot updates ran the append the FT update scheme. Defaults to `0`
-    /// (the carry, and any factorization without the scheme) — the guard-only counter shape the
-    /// scheme gate's non-vacuity arm asserts on (`on > 0 && off == 0`). Surfaced on
+    /// How many per-pivot updates ran the append FT update scheme. Defaults to `0` (the default
+    /// scheme, and any factorization without the append scheme), so a test can check the scheme
+    /// fired (`on > 0 && off == 0`). Surfaced on
     /// [`Solution::append_updates`](crate::lp::solution::Solution).
+    // [`ftran_sparse_col`]: Basis::ftran_sparse_col
+    // How many per-pivot updates ran the append the FT update scheme. Defaults to `0`
+    // (the carry, and any factorization without the scheme) — the guard-only counter shape the
+    // scheme gate's non-vacuity arm asserts on (`on > 0 && off == 0`). Surfaced on
+    // [`Solution::append_updates`](crate::lp::solution::Solution).
     fn append_update_count(&self) -> u64 {
         0
     }
@@ -748,30 +847,45 @@ pub trait Basis {
         0
     }
 
-    /// How many FT commits the consumption-aware guard patched where the shipped `× 3`
-    /// guard would have declined (the paired-config non-vacuity observable). Defaults to `0` (the
-    /// carry, and any factorization without the guard); `> 0` only when the paired
-    /// `ft_update_column_u + adj_guard_consumption` config actually rescued a wide bump. Surfaced on
+    /// How many FT commits the consumption-aware guard patched where the shipped `× 3` guard would
+    /// have declined (the paired config's firing counter). Defaults to `0` (the default guard, and
+    /// any factorization without the guard); `> 0` only when the paired `ft_update_column_u +
+    /// adj_guard_consumption` config actually rescued a wide bump. Surfaced on
     /// [`Solution::adj_guard_relaxed_patches`](crate::lp::solution::Solution).
+    // How many FT commits the consumption-aware guard patched where the shipped `× 3`
+    // guard would have declined (the paired-config non-vacuity observable). Defaults to `0` (the
+    // carry, and any factorization without the guard); `> 0` only when the paired
+    // `ft_update_column_u + adj_guard_consumption` config actually rescued a wide bump. Surfaced on
+    // [`Solution::adj_guard_relaxed_patches`](crate::lp::solution::Solution).
     fn adj_guard_relaxed_count(&self) -> u64 {
         0
     }
 
-    /// Core-level route query for the entering-column class: would a col-class solve
-    /// with an `rhs_nnz`-nonzero seed take the sparse reachability path? Lets the caller keep the
-    /// **dense** route on the carry's exact shape (no dual-form scatter, no extra copy — the first
-    /// ABBA measured that fallback overhead at +3–11% wall on the never-firing cells) and enter
-    /// [`ftran_sparse_col`](Basis::ftran_sparse_col) only when it will actually route sparse.
-    /// Must agree with `ftran_sparse_col`'s internal predicate. Defaults to `false` (no router).
+    /// Core-level route query for the entering-column class: would a col-class solve with an
+    /// `rhs_nnz`-nonzero seed take the sparse reachability path? Lets the caller keep the **dense**
+    /// route on its exact default shape (no dual-form scatter, no extra copy, which would cost time
+    /// on models where the sparse path never fires) and enter
+    /// [`ftran_sparse_col`](Basis::ftran_sparse_col) only when it will actually route sparse. Must
+    /// agree with `ftran_sparse_col`'s internal predicate. Defaults to `false` (no router).
+    // Core-level route query for the entering-column class: would a col-class solve
+    // with an `rhs_nnz`-nonzero seed take the sparse reachability path? Lets the caller keep the
+    // **dense** route on the carry's exact shape (no dual-form scatter, no extra copy — the first
+    // ABBA measured that fallback overhead at +3–11% wall on the never-firing cells) and enter
+    // [`ftran_sparse_col`](Basis::ftran_sparse_col) only when it will actually route sparse.
+    // Must agree with `ftran_sparse_col`'s internal predicate. Defaults to `false` (no router).
     fn col_route_sparse(&self, rhs_nnz: usize) -> bool {
         let _ = rhs_nnz;
         false
     }
 
-    /// Estimator feed for a **dense-routed** col-class solve: give the class's
-    /// result-density estimator the dense image so a parked class can still observe its regime
-    /// (and un-park when results turn sparse). Implementations subsample the O(m) support count so
-    /// the dense route stays carry-cheap. Default no-op.
+    /// Estimator feed for a **dense-routed** col-class solve: give the class's result-density
+    /// estimator the dense image so a parked class can still observe its regime (and un-park when
+    /// results turn sparse). Implementations subsample the O(m) support count so the dense route
+    /// stays cheap. Default no-op.
+    // Estimator feed for a **dense-routed** col-class solve: give the class's
+    // result-density estimator the dense image so a parked class can still observe its regime
+    // (and un-park when results turn sparse). Implementations subsample the O(m) support count so
+    // the dense route stays carry-cheap. Default no-op.
     fn observe_col_result(&self, result: &[f64]) {
         let _ = result;
     }
