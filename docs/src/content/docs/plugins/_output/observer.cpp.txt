@@ -1,4 +1,4 @@
-Running einheit-lp 0.6.0-rc.16
+Running einheit-lp 0.6.0-rc.17
 cpp-counter: 4 progress reports, objective -12
 Model status: Optimal
 Objective value: -12.000000000000
