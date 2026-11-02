@@ -1,4 +1,4 @@
-//! The pinned `einheit-mip` CLI contract, exercised on the real binary (`CARGO_BIN_EXE`) — the
+//! The pinned `einheit mip` CLI contract, exercised on the real binary (`CARGO_BIN_EXE`) — the
 //! same surface QA's independent gate (the benchmark harness's MIP gate) parses: `status=`/`objective=`
 //! always, `--stats` adds `stats.*` + a DECIMAL `fp.obj_bits`, `--solution` dumps name-keyed
 //! `sol.<var>=` lines in original-model space.
@@ -11,6 +11,13 @@
 use std::collections::HashMap;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// `einheit mip`: the MIP command line on the real binary.
+fn einheit_mip() -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_einheit"));
+    cmd.arg("mip");
+    cmd
+}
 
 /// min −3x − 2y  s.t.  3x + 4y ≤ 6,  x, y integer in [0, 1] (MARKER block + explicit UP bounds).
 /// LP relaxation −4.5 (x=1, y=3/4); MIP optimum −3 at (1, 0).
@@ -53,7 +60,7 @@ fn write_instance() -> std::path::PathBuf {
 fn run(args: &[&str]) -> HashMap<String, String> {
     let path = write_instance();
 
-    let out = Command::new(env!("CARGO_BIN_EXE_einheit-mip"))
+    let out = einheit_mip()
         .arg(&path)
         .args(args)
         .output()
@@ -74,7 +81,7 @@ fn run(args: &[&str]) -> HashMap<String, String> {
 /// Raw stdout/stderr + success, for the cases that must assert on a REJECTION.
 fn raw(args: &[&str]) -> (bool, String) {
     let path = write_instance();
-    let out = Command::new(env!("CARGO_BIN_EXE_einheit-mip"))
+    let out = einheit_mip()
         .arg(&path)
         .args(args)
         .output()
@@ -256,7 +263,7 @@ fn dse_reopt_bar_flag_is_parsed_not_swallowed() {
         &["--dse-reopt-per-row-below", "0"][..],
         &["--dse-reopt-per-row-below", "abc"][..],
     ] {
-        let out = Command::new(env!("CARGO_BIN_EXE_einheit-mip"))
+        let out = einheit_mip()
             .arg(&path)
             .args(bad)
             .output()
@@ -272,7 +279,7 @@ fn dse_reopt_bar_flag_is_parsed_not_swallowed() {
 fn mip_gap_flag_rejects_out_of_range_values() {
     let path = write_instance();
     for bad in ["1.5", "-0.1", "1.0", "nan"] {
-        let out = Command::new(env!("CARGO_BIN_EXE_einheit-mip"))
+        let out = einheit_mip()
             .arg(&path)
             .args(["--mip-gap", bad])
             .output()
@@ -296,7 +303,7 @@ fn mps_format_is_parsed_not_swallowed() {
     let path = write_instance();
 
     let attempt = |value: &str| {
-        Command::new(env!("CARGO_BIN_EXE_einheit-mip"))
+        einheit_mip()
             .arg(&path)
             .args(["--mps-format", value])
             .output()
@@ -571,7 +578,7 @@ fn memory_limit_flag_rejects_a_non_count() {
 fn the_settings_tree_refuses_before_the_model_is_read() {
     let missing = std::env::temp_dir().join("einheit-mip-no-such-model.mps");
     let refuse = |args: &[&str]| {
-        let out = Command::new(env!("CARGO_BIN_EXE_einheit-mip"))
+        let out = einheit_mip()
             .arg(&missing)
             .args(args)
             .output()

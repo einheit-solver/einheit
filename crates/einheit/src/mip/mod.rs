@@ -22,7 +22,7 @@
 //!   (2026-07-10-einheit-mip-build-plan (einheit-mip build plan)).
 
 /// The MIP command line: what `einheit model.mps` runs on a model with integer columns and what
-/// `einheit mip` runs on any model, and the `einheit-mip` development binary.
+/// `einheit mip` runs on any model.
 pub mod cli;
 
 pub mod brancher;

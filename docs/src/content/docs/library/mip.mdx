@@ -14,7 +14,7 @@ import output from './_output/mip-knapsack.rust.txt?raw';
 release, including a patch release.
 :::
 
-The [MILP solver](/milp/) is the crate `einheit-mip`, re-exported by the `einheit` crate as `einheit::mip`.
+The [MILP solver](/milp/) is the module `einheit::mip` of the `einheit` crate, behind the default `mip` feature.
 
 `einheit::solve` solves a model with integer columns by branch and bound: the search the `einheit`
 command runs by default. Use it unless you need to report progress or solve a model with

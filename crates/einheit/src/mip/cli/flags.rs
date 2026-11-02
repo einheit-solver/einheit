@@ -202,7 +202,7 @@ pub fn flag(name: &str) -> Option<&'static Flag> {
     FLAGS.iter().find(|f| f.name == name)
 }
 
-/// The usage line, with `command` (`einheit-mip`, `einheit mip`) as the command it names: every
+/// The usage line, with `command` (`einheit mip`) as the command it names: every
 /// option in the table, in its order.
 ///
 /// The MILP benchmark harness probes a candidate binary by running it with no arguments and
@@ -1592,7 +1592,7 @@ mod tests {
 
     /// The usage line the parser printed before it read its options from the table. The MILP
     /// benchmark harness matches this text, so the table's order and spellings must reproduce it.
-    const USAGE_BEFORE_THE_TABLE: &str = "usage: einheit-mip <instance.mps|instance.lp> \
+    const USAGE_BEFORE_THE_TABLE: &str = "usage: einheit mip <instance.mps|instance.lp> \
 [--mps-format free|fixed|auto] \
 [--time-limit SECS] [--node-limit N] [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--fix-propagate on|off] [--sub-mip on|off] [--sub-mip-rate fixed|adaptive] [--closed-root on|off] [--closed-root-ladder on|off] [--closed-root-loop on|off] [--fixprop-flips N] [--fixprop-backtrack on|off] \
 [--fixprop-before-cuts on|off] [--root-lp dual|ipm] [--root-cuts [on|off]] [--root-cut-rounds N] [--root-cut-per-round N] [--root-cut-tailoff F] [--root-cut-pool-share S] \
@@ -1604,7 +1604,7 @@ mod tests {
 
     #[test]
     fn the_usage_line_is_the_one_the_harness_matches() {
-        assert_eq!(usage("einheit-mip"), USAGE_BEFORE_THE_TABLE);
+        assert_eq!(usage("einheit mip"), USAGE_BEFORE_THE_TABLE);
     }
 
     #[test]

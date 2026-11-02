@@ -60,8 +60,8 @@ stats.chuzr_sweep_calls=…        # CHUZR sweeps run (× m = total row visits)
 stats.chuzr_sweep_nanos=…        # and their wall share
 ```
 
-On a model with integer columns it also switches on `einheit-mip`'s own `stats` feature, which
-adds what the root fix-and-propagate walks cost:
+On a model with integer columns the same feature also adds what the root fix-and-propagate walks
+cost:
 
 ```text
 stats.fixprop_secs=…             # the walks' wall, their final LPs included

@@ -208,7 +208,7 @@ pub(crate) const INSTANCES: &[InstanceSpec] = &[
         sha256: "ecb539938284a6453b8b94f47dfdd88d635e47cfd2977365f7246bb62ed562c7",
         transform: Transform::Gunzip,
         used_by: "einheit-mip propagation.rs (gr4x6_proves_its_optimum_with_propagation); einheit \
-                  mip_cli.rs (einheit_and_einheit_mip_run_the_same_search)",
+                  mip_cli.rs (the_detected_and_the_forced_mip_run_the_same_search)",
     },
     // The compound route's two `soft` acceptance cells. The route was measured on a re-serialised
     // root capture of each (the same relaxation written back out by the generator that produced

@@ -7,8 +7,7 @@ repository.workspace = true
 license.workspace = true
 description = "Einheit — a linear and mixed-integer programming solver: the LP and MILP engines, the model readers, the plugin host, the einheit_form modeling layer, and the `einheit` CLI."
 readme = "README.md"
-# `cargo run -p einheit` runs the command line; the package also builds the `einheit-mip`
-# development binary (`--bin einheit-mip`).
+# `cargo run -p einheit` runs the command line.
 default-run = "einheit"
 keywords = ["linear-programming", "milp", "solver", "optimization", "simplex"]
 categories = ["mathematics", "science", "algorithms", "command-line-utilities"]
@@ -25,14 +24,6 @@ include = ["/src/**", "/build.rs", "/README.md", "/LICENSE"]
 name = "einheit"
 path = "src/main.rs"
 required-features = ["cli"]
-
-# The DEVELOPMENT binary: the same branch and bound without `einheit`'s preview notice, which the
-# benchmark harness drives by name. Behind `dev-bin` (on by default, so a workspace build has it);
-# the `einheit-cli` wheel builds without it.
-[[bin]]
-name = "einheit-mip"
-path = "src/bin/einheit-mip.rs"
-required-features = ["mip", "dev-bin"]
 
 # Prints the docs site's CLI option reference; `just docs` runs it.
 [[example]]
@@ -177,7 +168,7 @@ tracing = { version = "0.1", default-features = false, features = ["std"] }
 all-features = true
 
 [features]
-default = ["cli", "mip", "form", "dev-bin"]
+default = ["cli", "mip", "form"]
 cli = ["dep:clap", "dep:toml", "dep:anstream"]
 # The MILP engine (a preview): `einheit::mip`, and branch and bound in the CLI. Without it the CLI
 # refuses an integer model and says this build has no `mip` feature.
@@ -186,8 +177,6 @@ mip = ["dep:toml", "dep:num-rational", "dep:num-traits", "dep:num-bigint"]
 # problem, and `einheit form` in the CLI. Its models are solved by branch and bound, so it needs
 # `mip`.
 form = ["mip", "dep:sha2"]
-# The `einheit-mip` development binary (its bin target is declared above).
-dev-bin = []
 # The good_lp backend: `einheit::good_lp::einheit` solves a good_lp model with the LP solver.
 good_lp = ["dep:good_lp", "dep:lp-solvers"]
 # The built-in observer `tracing`, which re-emits every observer event as a `tracing` event.

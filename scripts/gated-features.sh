@@ -75,7 +75,7 @@ FEATURES=(
 
 # Features the manifests declare that are NOT measurement gates, so phase 0 does not ask for them
 # in FEATURES. `cli` builds the `einheit` binary and its argument parser (on by default, off for a
-# library user); `default` is the list that turns it on; `dev-bin` builds the `einheit-mip` development binary; `mip` adds the MILP engine
+# library user); `default` is the list that turns it on; `mip` adds the MILP engine
 # (`einheit::mip` and the CLI's branch and bound, on by default); `form` adds the einheit_form
 # modeling layer (`einheit::form` and `einheit form`, on by default); `good_lp` adds the good_lp
 # backend (`einheit::good_lp`); `tracing` adds the built-in `einheit.tracing` observer. Named one by one: a new feature still has to be classified here or in FEATURES, or
@@ -83,7 +83,6 @@ FEATURES=(
 NOT_GATES=(
   cli
   default
-  dev-bin
   form
   good_lp
   mip

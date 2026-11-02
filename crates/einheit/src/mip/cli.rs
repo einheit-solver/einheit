@@ -336,10 +336,9 @@
 //! format, anything else (incl. `.mps`) as MPS — both honor integrality markers. Those same
 //! markers are what `einheit` reads to send a model here.
 //!
-//! Two binaries run this parser: `einheit` ([`run_with`](crate::mip::cli::run_with) with
-//! [`Entry::EINHEIT`](crate::mip::cli::Entry::EINHEIT), which prints the preview notice unless
-//! `mip.preview_notice = false`) and the `einheit-mip` development binary
-//! ([`run`](crate::mip::cli::run)). The solve, the flags and the output are the same in both.
+//! `einheit` runs this parser ([`run_with`](crate::mip::cli::run_with) with
+//! [`Entry::EINHEIT`](crate::mip::cli::Entry::EINHEIT)), which prints the preview notice unless
+//! `mip.preview_notice = false`.
 
 use crate::mip::cuts::AggregationRules;
 use crate::mip::driver::{search_reported, search_with};
@@ -356,12 +355,12 @@ pub mod flags;
 /// to see whether it has integer columns, and hands it over so it is read once.
 pub type Preloaded<'a> = Option<(&'a str, Lp)>;
 
-/// Which binary runs the parser: the name its messages carry, and the preview notice it prints.
+/// How `einheit` runs the parser: the name its messages carry, and the preview notice it prints.
 #[derive(Debug, Clone, Copy)]
 pub struct Entry {
-    /// The program name messages carry (`einheit-mip: …`).
+    /// The program name messages carry (`einheit: …`).
     pub program: &'static str,
-    /// The command the usage line names (`einheit-mip`, `einheit mip`).
+    /// The command the usage line names (`einheit mip`).
     pub command: &'static str,
     /// The line printed on stderr before the solve, unless `mip.preview_notice = false`.
     pub preview_notice: Option<&'static str>,
@@ -371,14 +370,6 @@ pub struct Entry {
 }
 
 impl Entry {
-    /// The `einheit-mip` development binary: no notice.
-    pub const DEVELOPMENT: Entry = Entry {
-        program: "einheit-mip",
-        command: "einheit-mip",
-        preview_notice: None,
-        colour: true,
-    };
-
     /// The shipped `einheit` binary.
     pub const EINHEIT: Entry = Entry {
         program: "einheit",
@@ -392,7 +383,7 @@ impl Entry {
 /// solution and statistics contract.
 pub const PREVIEW_NOTICE: &str = "einheit: MILP is a preview — interfaces and defaults may change.";
 
-/// The usage line with `command` (`einheit-mip`, `einheit mip`) as the command it names, printed
+/// The usage line with `command` (`einheit mip`) as the command it names, printed
 /// for `-h` and cited when no instance path was given. It names every option in [`flags::FLAGS`].
 ///
 /// The MILP benchmark harness probes a candidate binary by running it with no arguments and
@@ -441,15 +432,9 @@ fn mps_format_from_args(args: &[String]) -> Result<mps::MpsFormat, String> {
     Ok(mps::MpsFormat::Auto)
 }
 
-/// Run the `einheit-mip` development binary over `argv` (the arguments without `argv[0]`).
-/// `preloaded` is a model the caller already parsed — used only when it names the same path this
-/// parser resolved.
-pub fn run(argv: &[String], preloaded: Preloaded<'_>) -> ExitCode {
-    run_with(argv, preloaded, Entry::DEVELOPMENT)
-}
-
 /// Run the MIP command line as `entry` over `argv` (the arguments after `einheit mip`, or the
-/// whole command line when `einheit` chose the MIP engine from the model).
+/// whole command line when `einheit` chose the MIP engine from the model). `preloaded` is a model
+/// the caller already parsed — used only when it names the same path this parser resolved.
 pub fn run_with(argv: &[String], preloaded: Preloaded<'_>, entry: Entry) -> ExitCode {
     match solve(argv, preloaded, entry) {
         Ok(()) => ExitCode::SUCCESS,

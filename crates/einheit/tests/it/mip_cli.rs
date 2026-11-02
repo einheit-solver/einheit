@@ -1,6 +1,7 @@
 //! **The MILP preview through `einheit`**, on the real binary: the MIP search's own options with
 //! no subcommand, the preview notice and its suppression, `einheit mip --help`, `einheit config`'s
-//! `mip.*` keys, and the same search as the `einheit-mip` development binary.
+//! `mip.*` keys, and the same search whether `einheit` detects the integer model or `einheit mip`
+//! is asked for.
 
 #![cfg(feature = "mip")]
 
@@ -322,15 +323,12 @@ fn cached(rel: &str) -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.is_file())
 }
 
-/// `einheit model.mps` runs the same search as the `einheit-mip` development binary: on gr4x6
-/// (MIPLIB 2017, optimum 202.35) at one racer, the same status, objective, node count and
-/// simplex iterations. The default MIP search is the one `einheit-mip` ships; `einheit` adds
-/// only the notice.
-///
-/// `einheit-mip` is the sibling binary in the same target directory, which a workspace build
-/// (`cargo nextest run --workspace`, as CI runs) builds; `cargo test -p einheit` alone does not.
+/// `einheit model.mps` on an integer model runs the same search as `einheit mip model.mps`: on
+/// gr4x6 (MIPLIB 2017, optimum 202.35) at one racer, the same status, objective, node count and
+/// simplex iterations. The first reads the model to choose the engine and hands it over; the
+/// second reads it in the MIP parser.
 #[test]
-fn einheit_and_einheit_mip_run_the_same_search() {
+fn the_detected_and_the_forced_mip_run_the_same_search() {
     let Some(path) = cached("node-lp-work/gr4x6.mps") else {
         let note = "node-lp-work/gr4x6.mps not found in the test instance cache — run `cargo run \
                     -p einheit --example fetch_test_instances` (or set EINHEIT_TEST_CACHE)";
@@ -341,17 +339,11 @@ fn einheit_and_einheit_mip_run_the_same_search() {
         eprintln!("SKIPPED: {note}");
         return;
     };
-    let dev = Path::new(env!("CARGO_BIN_EXE_einheit"))
-        .with_file_name(format!("einheit-mip{}", std::env::consts::EXE_SUFFIX));
-    assert!(
-        dev.is_file(),
-        "{} is not built: build the workspace (`cargo build -p einheit`) first",
-        dev.display()
-    );
     // One racer: with several, the node count varies run to run.
     let argv = [arg(&path), "--racers", "1", "--stats"];
     let (ours, _) = ok(&einheit(&argv));
-    let (theirs, _) = ok(&run(&dev, &argv));
+    let forced: Vec<&str> = std::iter::once("mip").chain(argv).collect();
+    let (theirs, _) = ok(&einheit(&forced));
     for key in [
         "status",
         "objective",

@@ -24,6 +24,6 @@ build-backend = "maturin"
 # The binary, not a Python extension: the wheel carries `einheit` as a script.
 bindings = "bin"
 manifest-path = "Cargo.toml"
-# The `einheit` binary only: without `dev-bin`, the `einheit-mip` development binary is not built.
+# The CLI with its MILP and einheit_form parts, without the library-only features.
 no-default-features = true
 features = ["cli", "mip", "form"]

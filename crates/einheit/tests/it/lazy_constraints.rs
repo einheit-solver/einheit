@@ -27,6 +27,13 @@ use einheit::model::LpBuilder;
 use einheit_plugin_sdk::mip::{AtRoot, Ctx, LazyCheck, MipItems, Rows};
 use einheit_plugin_sdk::{Error, Plugin};
 
+/// `einheit mip`: the MIP command line on the real binary.
+fn einheit_mip() -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_einheit"));
+    cmd.arg("mip");
+    cmd
+}
+
 /// A symmetric TSP over `n` cities placed by a fixed generator: a binary column per edge and a
 /// degree row per city. Returns the model and each column's endpoints.
 fn tsp(n: usize, seed: u64) -> (Lp, Vec<(usize, usize)>) {
@@ -307,7 +314,7 @@ fn a_loaded_lazy_plugin_solves_the_tour_from_the_command_line() {
     std::fs::create_dir_all(&dir).unwrap();
     let model = dir.join("tour.mps");
     std::fs::write(&model, einheit::model::mps::write_mps(&lp)).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_einheit-mip"))
+    let out = einheit_mip()
         .arg(&model)
         .arg("--plugin")
         .arg(library())
@@ -347,7 +354,7 @@ fn a_loaded_lazy_plugin_solves_the_tour_from_the_command_line() {
 fn the_documented_six_city_tour_solves_as_the_docs_say() {
     let model = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/tsp-plugin/tsp6.lp");
     let run = |lazy: bool| {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_einheit-mip"));
+        let mut cmd = einheit_mip();
         cmd.arg(&model);
         if lazy {
             cmd.arg("--plugin")
