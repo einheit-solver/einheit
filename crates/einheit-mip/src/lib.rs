@@ -558,11 +558,12 @@ pub struct Options {
     /// presolved away. Default **on** (ADR 0206, dual aggregation sets gated binaries equal to
     /// their switch after presolve).
     pub dual_aggregation: bool,
-    /// With one racer, run the heuristics queue on the racer itself: before its next node it runs
-    /// feasibility jump once and then every point the queue holds (the deferred root heuristics,
-    /// a sub-MIP and crossover from each new incumbent), as the worker of a search with more
-    /// racers does. A sub-MIP, which the worker runs on one thread, keeps no queue. Default **on**
-    /// (ADR 0207, a one-racer search runs the heuristics queue on its racer): a one-racer solve
+    /// With one racer, run the heuristics worker's work on the racer itself, as there is no
+    /// queue: feasibility jump once before the first node, then, before each next node, the
+    /// deferred root heuristics from the root's point and a sub-MIP and crossover from a node LP
+    /// point kept at branching. A search run as a heuristic inside
+    /// another runs none of them. Default **on**
+    /// (ADR 0207, a one-racer search runs the worker's heuristics itself): a one-racer solve
     /// otherwise runs no sub-MIP and no crossover at all.
     pub heur_one_racer: bool,
     /// On a model with indicators ([`solve_model`]), couple each indicator side's slack to its

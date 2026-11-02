@@ -164,8 +164,6 @@ pub(crate) struct Shared<'a> {
     /// The packing orbitopes symmetry handling found on the searched model, which node
     /// propagation fixes by ([`crate::orbitope`]).
     orbitopes: &'a [PackingOrbitope],
-    /// Whether the lone racer runs the heuristics queue's jobs ([`Self::with_queue_on_racer`]).
-    queue_on_racer: bool,
     /// Candidates that held on the searched model and broke an indicator — expected from a
     /// heuristic, which does not know the indicators, and never installed.
     indicator_rejects: AtomicU64,
@@ -368,7 +366,6 @@ impl<'a> Shared<'a> {
             postsolve_rejects: AtomicU64::new(0),
             sides: None,
             orbitopes: &[],
-            queue_on_racer: false,
             indicator_rejects: AtomicU64::new(0),
             opts,
             dir,
@@ -567,18 +564,6 @@ impl<'a> Shared<'a> {
 
     /// The same state for a search with the heuristics queue, when `on`, its points run on the
     /// time `time` names.
-    /// The same state for a search whose lone racer runs the queue's jobs itself
-    /// ([`crate::Options::heur_one_racer`]): there is no worker.
-    pub(crate) fn with_queue_on_racer(mut self, on: bool) -> Self {
-        self.queue_on_racer = on;
-        self
-    }
-
-    /// Whether the lone racer runs the queue's jobs itself.
-    pub(crate) fn queue_on_racer(&self) -> bool {
-        self.queue_on_racer
-    }
-
     pub(crate) fn with_heur_queue(mut self, on: bool, time: HeurTime) -> Self {
         self.heur_queue = on;
         self.heur_idle = on && time == HeurTime::Idle;
@@ -590,6 +575,12 @@ impl<'a> Shared<'a> {
     pub(crate) fn within(mut self, outer: Option<&'a AtomicU8>) -> Self {
         self.outer = outer;
         self
+    }
+
+    /// Whether this search runs as a heuristic inside another ([`Shared::within`]). Such a search
+    /// runs none of a lone racer's heuristics.
+    pub(crate) fn nested(&self) -> bool {
+        self.outer.is_some()
     }
 
     /// This search's halt code, for a search run inside it to stop on ([`Shared::within`]).
@@ -787,15 +778,6 @@ impl<'a> Shared<'a> {
     pub(crate) fn end_job(&self) {
         self.heur_running.store(false, Ordering::Release);
         self.end_side_work();
-    }
-
-    /// The queue's point, if one is posted, without waiting: for a racer that runs the queue
-    /// itself between nodes.
-    pub(crate) fn take_job(&self) -> Option<HeurJob> {
-        let mut slot = self.heur_job.try_lock().ok()?;
-        let job = slot.take()?;
-        self.heur_posted.store(false, Ordering::Release);
-        Some(job)
     }
 
     /// The heuristics worker's next point when one is posted within one idle poll

@@ -953,7 +953,7 @@ pub static FLAGS: &[Flag] = &[
         name: "--heur-one-racer",
         value: ON_OFF,
         group: Group::Heuristics,
-        help: "With one racer, run the heuristics queue's jobs on the racer between nodes.",
+        help: "With one racer, run the heuristics worker's work on the racer between nodes.",
         default: Some(|o| on_off(o.heur_one_racer)),
         setting: None,
         fields: &[field!(heur_one_racer)],

@@ -1262,9 +1262,9 @@ fn race_shared<Br: Brancher, R: Reporter>(
     };
     // The heuristics queue runs with more than one racer. A worker of its own takes the last
     // racer's thread: it runs beside the racers and never searches the tree. On the racers' idle
-    // time every racer searches.
-    // With one racer and `heur_one_racer`, the queue runs on the racer itself, between nodes.
-    let queue = opts.heur_queue && (racers > 1 || opts.heur_one_racer);
+    // time every racer searches. One racer has no queue: it runs the same heuristics itself
+    // ([`Racer::local_heuristics`]).
+    let queue = opts.heur_queue && racers > 1;
     let worker = if queue && racers > 1 && opts.heur_time == HeurTime::Thread {
         racers -= 1;
         forks.pop()
@@ -1282,7 +1282,6 @@ fn race_shared<Br: Brancher, R: Reporter>(
     .with_orbitopes(orbitopes)
     .with_restart(allow_restart)
     .with_heur_queue(queue, opts.heur_time)
-    .with_queue_on_racer(queue && worker.is_none() && racers == 1)
     .with_conflicts(conflicts)
     .within(outer);
     if let Some(inc) = seed {
@@ -2221,9 +2220,9 @@ struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
     /// Whether the racer runs a point of the heuristics queue: the queue's worker always, a
     /// racer on the queue's idle time while it does.
     on_job: bool,
-    /// With one racer and [`Options::heur_one_racer`], the racer runs the heuristics queue's
-    /// jobs itself, before its next node. `None` otherwise.
-    interleave: Option<Interleave>,
+    /// The heuristics a lone racer runs itself ([`Options::heur_one_racer`]), set up before its
+    /// first node.
+    local: Option<LocalHeur>,
     /// Crossover's place in the solution pool ([`Options::crossover`]): the incumbent it is
     /// pairing (the count of installs), and how many pooled points it has crossed it with.
     crossed: (u64, usize),
@@ -2381,7 +2380,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             fixing_rate: submip::FixingRate::default(),
             closed_loop_ran: false,
             on_job: false,
-            interleave: None,
+            local: None,
             crossed: (0, 0),
             root_sol: None,
             root_fix_key: f64::INFINITY,
@@ -2669,7 +2668,10 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                         // rounding dive if there is STILL no incumbent. Every candidate goes
                         // through the same original-model verification and only tightens the
                         // cutoff.
-                        let worker = self.queues_heuristics();
+                        // A lone racer defers the root heuristics to itself, as a queue defers
+                        // them to the worker.
+                        let local = self.local_heuristics_on();
+                        let worker = self.queues_heuristics() || local;
                         self.root_heuristics(&root.var_status, &root.x, worker);
                         if self.opts.closed_root
                             && self.lead()
@@ -2681,12 +2683,17 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                         if worker {
                             // The deferred heuristics run from the root's point on the queue's
                             // time, and the tree starts at once.
-                            self.shared.post_root(HeurJob {
+                            let job = HeurJob {
                                 basis: root.var_status.clone(),
                                 x: root.x.clone(),
                                 root: true,
                                 root_lp_iters: self.root_iter_bound(),
-                            });
+                            };
+                            if local {
+                                self.local = Some(LocalHeur::new(self.opts, Some(job)));
+                            } else {
+                                self.shared.post_root(job);
+                            }
                             if self.opts.restart {
                                 self.root_sol = Some((root.row_duals.clone(), root.x.clone()));
                             }
@@ -2866,29 +2873,37 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         self.maybe_sub_mip(x);
     }
 
-    /// One racer running the heuristics queue itself ([`Options::heur_one_racer`]): before its
-    /// next node it runs feasibility jump once, and then every point the queue holds, as the
-    /// worker of a search with more racers would. Each job's own budget bounds it.
-    fn interleave_job(&mut self) {
-        if self.interleave.is_none() {
-            if !self.shared.queue_on_racer() {
-                return;
-            }
-            self.interleave = Some(Interleave {
-                jumped: !self.opts.feasibility_jump,
-            });
+    /// The heuristics of a search with one racer and no queue ([`Options::heur_one_racer`]): the
+    /// racer runs what a worker would, itself, before its next node. Feasibility jump runs once,
+    /// before the first node; then the root's point runs the deferred root heuristics, and each
+    /// node LP point kept at branching the sub-MIP and crossover, as queued points do. A search
+    /// run inside another runs none of them ([`Shared::nested`]).
+    fn local_heuristics(&mut self) {
+        if self.local.is_none() && self.local_heuristics_on() {
+            self.local = Some(LocalHeur::new(self.opts, None));
         }
-        let Some(il) = self.interleave.as_mut() else {
+        let Some(local) = self.local.as_mut() else {
             return;
         };
-        if !il.jumped {
-            il.jumped = true;
+        if !local.jumped {
+            local.jumped = true;
             // One search from the jump's seed: the worker re-seeds until a point is found, which
-            // on a racer would hold up the tree.
+            // here would hold up the tree.
             self.feasibility_jump(false);
-        } else if let Some(job) = self.shared.take_job() {
+        } else if let Some(job) = local.job.take() {
             self.run_job(&job);
         }
+    }
+
+    /// Whether this search's racer runs the worker's heuristics itself: one racer, the queue
+    /// option on but no queue, and not run inside another search.
+    fn local_heuristics_on(&self) -> bool {
+        let shared = self.shared;
+        self.opts.heur_queue
+            && self.opts.heur_one_racer
+            && shared.racers() == 1
+            && !shared.heur_queue()
+            && !shared.nested()
     }
 
     /// Run heuristics from a point the heuristics queue held: the deferred root heuristics from
@@ -3749,7 +3764,11 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         // removes them and what their rows imply, and the search runs on what is left. It runs
         // the parent's probing and root cut loop as the parent has them set: a neighbourhood is a
         // smaller MIP, and the same machinery that tightens the parent's root tightens its root.
-        // It does not nest: the sub-MIP runs no sub-MIP of its own.
+        // It runs no sub-MIP from its root and no heuristics between its nodes
+        // ([`Shared::nested`]). Its closed-root phase still runs a RENS, whose own search runs no
+        // closed-root phase: two levels at most. That second level finds the points of
+        // neos-1171448's neighbourhoods: without it the search ends a 120 s cap at −198 to −216,
+        // with it at −290 to −309.
         let sub_opts = Options {
             time_limit: Some(budget),
             node_limit: Some(submip::NODE_BUDGET),
@@ -3761,8 +3780,6 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             // A neighbourhood is searched for a point, not a proof.
             cutoff_probing: false,
             heur_queue: false,
-            // A sub-MIP is not a one-racer search of the user's: it runs no queue of its own.
-            heur_one_racer: false,
             presolve: true,
             heuristics: Vec::new(),
             separators: Vec::new(),
@@ -4038,7 +4055,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                     }
                 }
             }
-            self.interleave_job();
+            self.local_heuristics();
             let id = match self.plunge.take().or_else(|| self.tree.pop_best()) {
                 Some(id) => id,
                 None => match self.find_work() {
@@ -4595,13 +4612,22 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             (branching, _) => branching,
         };
         let learn = !matches!(branching, Branching::Indicator { .. });
-        if matches!(branching, Branching::On { .. }) && self.queues_heuristics() {
-            self.shared.try_post(|| HeurJob {
-                basis: Vec::new(),
-                x: sol.x.clone(),
-                root: false,
-                root_lp_iters: 0,
-            });
+        if matches!(branching, Branching::On { .. }) {
+            if self.queues_heuristics() {
+                self.shared.try_post(|| HeurJob {
+                    basis: Vec::new(),
+                    x: sol.x.clone(),
+                    root: false,
+                    root_lp_iters: 0,
+                });
+            } else if let Some(local) = self.local.as_mut().filter(|l| l.job.is_none()) {
+                local.job = Some(HeurJob {
+                    basis: Vec::new(),
+                    x: sol.x.clone(),
+                    root: false,
+                    root_lp_iters: 0,
+                });
+            }
         }
         let (col, val, keep) = match branching {
             Branching::On { col, val } => (col, val, None),
@@ -5423,10 +5449,21 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     }
 }
 
-/// A one-racer search that runs the heuristics queue itself ([`Racer::interleave_job`]).
-struct Interleave {
+/// The heuristics a lone racer runs itself ([`Racer::local_heuristics`]).
+struct LocalHeur {
     /// Whether feasibility jump, the worker's first job, has run.
     jumped: bool,
+    /// The point kept for the next run, as the queue keeps one: the root's, then node LP points.
+    job: Option<HeurJob>,
+}
+
+impl LocalHeur {
+    fn new(opts: &Options, job: Option<HeurJob>) -> Self {
+        Self {
+            jumped: !opts.feasibility_jump,
+            job,
+        }
+    }
 }
 
 /// The controller that calls off the loser of the root LP's race ([`RootLp::Race`]).
@@ -5839,6 +5876,61 @@ mod tests {
         thread.donate(donated());
         assert!(matches!(thread.wait_for_work(0), Some(Work::Node(_))));
         assert!(thread.wait_job().is_some_and(|j| j.root));
+    }
+
+    /// The knapsack the closed-root phase finds a point on: a fractional root whose integral
+    /// columns sit at 0 or 1, so RENS around it has room for an integer point.
+    fn fractional_knapsack() -> Lp {
+        let mut b = LpBuilder::new();
+        b.sense(einheit_lp::Sense::Maximize);
+        let w = [3.0, 4.0, 5.0, 6.0, 7.0, 3.0, 2.0, 5.0];
+        let v = [4.0, 5.0, 7.0, 8.0, 9.0, 3.0, 2.0, 6.0];
+        let x: Vec<_> = (0..w.len())
+            .map(|i| b.add_var(format!("x{i}"), v[i], 0.0, 1.0))
+            .collect();
+        let row: Vec<_> = x.iter().zip(&w).map(|(&c, &a)| (c, a)).collect();
+        b.add_constraint("cap", &row, f64::NEG_INFINITY, 17.0);
+        b.add_constraint(
+            "pick",
+            &[(x[0], 1.0), (x[2], 1.0), (x[4], 1.0)],
+            f64::NEG_INFINITY,
+            2.0,
+        );
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; w.len()];
+        lp
+    }
+
+    /// A lone racer runs the worker's heuristics itself, and a search run inside another runs
+    /// none of them: a sub-MIP starts no sub-MIP of its own ([`Shared::nested`]).
+    #[test]
+    fn a_search_run_inside_another_runs_no_heuristics_of_a_lone_racer() {
+        let lp = fractional_knapsack();
+        let opts = Options {
+            racers: 1,
+            presolve: false,
+            // No root walk and no root cuts: the root stays fractional and the tree branches.
+            fix_propagate: false,
+            root_cuts: false,
+            closed_root: false,
+            heur_queue: true,
+            heur_one_racer: true,
+            feasibility_jump: true,
+            ..Options::default()
+        };
+        let top = search_with(&lp, &opts, Pseudocost::default());
+        assert_eq!(top.status, Status::Optimal);
+        assert!(top.nodes > 1, "the tree must branch: {} nodes", top.nodes);
+        assert!(top.fj_runs > 0, "the lone racer ran feasibility jump");
+        let outer = Shared::new(&lp, None, &opts, -1.0, 1, MemoryWatch::none());
+        let inner = solve_within(&lp, &opts, Pseudocost::default(), outer.halt_code());
+        assert_eq!(inner.status, Status::Optimal);
+        assert!(
+            inner.nodes > 1,
+            "the tree must branch: {} nodes",
+            inner.nodes
+        );
+        assert_eq!((inner.fj_runs, inner.heur_jobs), (0, 0));
     }
 
     /// A search run inside another ([`solve_within`]) stops once that search halts.
@@ -6398,6 +6490,9 @@ mod tests {
             // Reduced-cost fixing off: it proves this tree inside the node limit, and the test
             // needs nodes left open there.
             reduced_cost_fixing: false,
+            // No sub-MIP between nodes: its early incumbent prunes one child of most branchings,
+            // and the test needs pairs of open siblings.
+            heur_one_racer: false,
             ..Options::default()
         };
         let shared = Shared::new(&lp, None, &opts, -1.0, 1, MemoryWatch::none());

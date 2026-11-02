@@ -249,8 +249,8 @@
 //!   root's point and runs the sub-MIP from each node point the racers promote while the queue is
 //!   empty. Default `on` (ADR 0194, the heuristics queue runs on a worker thread by default);
 //!   `stats.heur_jobs` counts the points the worker took.
-//! - `--heur-one-racer on|off`: with one racer, the racer runs the heuristics queue's jobs itself
-//!   between nodes ([`Options::heur_one_racer`]). Default `on`.
+//! - `--heur-one-racer on|off`: with one racer, the racer runs the heuristics worker's work
+//!   itself between nodes, with no queue ([`Options::heur_one_racer`]). Default `on`.
 //! - `--heur-time thread|idle`: with `--heur-queue on`, where the queue's work gets its time.
 //!   `thread` (the default) gives the worker one racer's thread; `idle` keeps every racer
 //!   searching, and a racer that waits for a node no other racer can spare runs the queued point
