@@ -111,8 +111,8 @@ ${cOut}`} />
 </TabItem>
 </Tabs>
 
-Columns are numbered from 0 in the order the model declares them, so the first decision, column 4,
-is `camera`, the item worth 15. A run selects one brancher; it replaces the default rule.
+Columns are numbered from 0 in the order the model declares them, so the first decision, column 1,
+is `stove`, the item worth 9. A run selects one brancher; it replaces the default rule.
 
 From Python, pass `brancher="einheit-example-plugin.max-cost"` to `einheit.solve`. From Rust,
 resolve it with `einheit::mip::plugin::brancher(&registry, "einheit-example-plugin.max-cost")?`

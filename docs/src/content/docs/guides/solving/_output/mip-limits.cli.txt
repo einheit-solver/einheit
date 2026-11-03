@@ -1,5 +1,5 @@
 status=nodelimit
-objective=27
+objective=25
 stats.nodes=3
-stats.gap=0.08333333333333333
-stats.dual_bound=29.25
+stats.gap=0.18
+stats.dual_bound=29.5

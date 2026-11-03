@@ -89,7 +89,7 @@ default rule.
 | `root_cuts` | `--root-cuts [on\|off]` | <B k="carry">true</B> | Run the root cut loop. |
 | `cut_cmir` | `mip.cuts.separators.use` (`cmir`) | <B k="carry">true</B> | Single-row c-MIR cuts. |
 | `cut_aggregation` | `--cut-aggregation`, `mip.cuts.separators.use` (`aggregation`) | <B k="carry">true</B> | c-MIR cuts from aggregated rows. |
-| `cover_cuts` | `--cover-cuts on\|off` | <B k="carry">false</B> | Lifted knapsack and flow cover cuts as candidates beside c-MIR. |
+| `cover_cuts` | `--cover-cuts on\|off` | <B k="carry">true</B> | Lifted knapsack and flow cover cuts as candidates beside c-MIR. |
 | `cut_gmi` | `mip.cuts.separators.use` (`gmi`) | <B k="carry">true</B> | Gomory mixed-integer cuts. |
 | `clique_cuts` | `--clique-cuts`, `mip.cuts.separators.use` (`clique`) | <B k="off">false</B> | Clique cuts over a clique table. |
 | `zero_half_cuts` | `--zero-half-cuts`, `mip.cuts.separators.use` (`zero-half`) | <B k="off">false</B> | Zero-half cuts. |

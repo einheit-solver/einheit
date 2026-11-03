@@ -40,8 +40,8 @@ with a limit of 3 nodes. `--stats` adds the dual bound and the gap:
     | grep -E '^(status|objective|stats\\.(dual_bound|gap|nodes))='
 ${cliOut}`} />
 
-The search stopped at 3 nodes with the point 27. No point is better than 29.25, so the point is at
-most 8.3% from the optimum.
+The search stopped at 3 nodes with the point 25. No point is better than 29.5, so the point is at
+most 18% from the optimum.
 
 ## Step 2: Set a limit from a Rust program
 
@@ -77,7 +77,7 @@ $$
 \text{gap} = \frac{|\text{objective} - \text{dual bound}|}{\max(1, |\text{objective}|)}
 $$
 
-In the node-limit run above, that is $|27 - 29.25| / 27 = 0.0833$. The gap is infinite when the
+In the node-limit run above, that is $|25 - 29.5| / 25 = 0.18$. The gap is infinite when the
 search has no point yet. A stopped search with no point reports no objective; increase the limit,
 or check the model for infeasibility.
 

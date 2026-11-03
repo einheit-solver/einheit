@@ -645,6 +645,7 @@ fn race_restarting<Br: Brancher, R: Reporter>(
         o.zero_half_cuts = true;
         o.root_cut_freeze = cuts::Freeze::Binding;
         o.root_cut_stops.tailoff = 0.0;
+        o.cover_cuts = false;
         closed_opts = o;
         &closed_opts
     } else {
@@ -3125,7 +3126,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             mir: cuts::MirParams {
                 cmir_f0_max: self.opts.cmir_f0_max,
                 rounding_min_slack: self.opts.feas_tol,
-                cover_cuts: self.opts.cover_cuts,
+                // The closed-root shape separates without cover cuts: its own families decide its rounds.
+                cover_cuts: self.opts.cover_cuts && !closed,
                 ..cuts::MirParams::default()
             },
             cmir: self.opts.cut_cmir,
@@ -3266,7 +3268,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             mir: cuts::MirParams {
                 cmir_f0_max: self.opts.cmir_f0_max,
                 rounding_min_slack: self.opts.feas_tol,
-                cover_cuts: self.opts.cover_cuts,
+                cover_cuts: false,
                 ..cuts::MirParams::default()
             },
             cmir: self.opts.cut_cmir,

@@ -397,7 +397,9 @@ pub struct Options {
     /// c-MIR derives from (single rows and aggregations), as a candidate beside its c-MIR cut: a
     /// knapsack cover lifted sequence-independently (Gu, Nemhauser and Savelsbergh 2000)
     /// for a row of binaries, the lifted flow cover of Louveaux and Wolsey (2003) for one with a
-    /// continuous part. Default **off**.
+    /// continuous part. The closed-root loop, its phase and a search restarted in its shape
+    /// separate without them. Default **on** (ADR 0211, lifted cover cuts run outside the
+    /// closed root).
     pub cover_cuts: bool,
     /// With [`cut_aggregation`](Self::cut_aggregation), how the aggregation complements and
     /// eliminates continuous columns ([`cuts::AggregationRules`]): `Nearest` lets a variable bound
@@ -766,7 +768,7 @@ impl Default for Options {
             cut_cmir: true,
             cut_gmi: true,
             cut_aggregation: true,
-            cover_cuts: false,
+            cover_cuts: true,
             cut_aggregation_rules: cuts::AggregationRules::Signed,
             cmir_f0_max: cuts::MirParams::default().cmir_f0_max,
             node_handle: true,

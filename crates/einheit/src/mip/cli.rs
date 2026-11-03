@@ -211,7 +211,8 @@
 //! - `--cover-cuts on|off`: with `--root-cuts`, also derive the lifted cover cut of every base
 //!   row c-MIR derives from, as a candidate beside the c-MIR cut: a knapsack cover lifted
 //!   sequence-independently (Gu, Nemhauser and Savelsbergh 2000) or the lifted flow cover of
-//!   Louveaux and Wolsey (2003). Default `off`.
+//!   Louveaux and Wolsey (2003); never in the closed-root shape. Default `on` (ADR 0211, lifted
+//!   cover cuts run outside the closed root).
 //! - `--cut-aggregation-rules nearest|signed`: how that aggregation complements and eliminates
 //!   continuous variables. `signed` (default, ADR 0177, aggregated c-MIR uses the signed rules by
 //!   default) breaks a tie toward the side that keeps the variable's coefficient nonnegative and
