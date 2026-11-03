@@ -52,7 +52,7 @@ Rows that only give strong cuts in combination with others are the
 Run the single-row c-MIR separator. On the command line, leave `cmir` out of the separator list to
 turn it off.
 
-### `cmir_f0_max` <B k="carry">0.999</B> · `--cmir-f0-max F`
+### `cmir_f0_max` <B k="carry">0.999</B> · `mip.cuts.cmir.f0_max=F`
 
 The largest fractional part `f0` of the scaled right-hand side a c-MIR cut may have, single-row and
 aggregated, in `(0.5, 1)`. The least is `0.01`. A cut with `f0` near 1 is weak in general, but on a
@@ -69,7 +69,7 @@ mixed-integer cuts keep their own window, `[0.01, 0.99]`.
     $ einheit mip model.mps --set mip.cuts.separators.use=cmir,gmi
 
     # A tighter f0 window.
-    $ einheit mip model.mps --cmir-f0-max 0.95
+    $ einheit mip model.mps --set mip.cuts.cmir.f0_max=0.95
     ```
   </TabItem>
   <TabItem label="Rust">

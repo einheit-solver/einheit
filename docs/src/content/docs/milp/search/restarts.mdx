@@ -29,12 +29,12 @@ kept, and the tree is then built on the smaller model. When the root fixes littl
 
 ## Options
 
-### `restart` <B k="off">false</B> · `--restart on|off`
+### `restart` <B k="off">false</B> · `mip.search.restart.enabled=true|false`
 
 Restart after the root when the fixings reach the share. Skipped on a search with a plugin separator
 or lazy-constraint check.
 
-### `restart_share` <B k="carry">0.2</B> · `--restart-share F`
+### `restart_share` <B k="carry">0.2</B> · `mip.search.restart.share=F`
 
 The share of the free integer columns that must be fixed, in `(0, 1]`. Read by the probing race too.
 Provisional and not fitted.
@@ -48,7 +48,7 @@ Restarts per search at most. A `mip::Options` field only.
 <Tabs>
   <TabItem label="CLI">
     ```console
-    $ einheit mip model.mps --restart on --restart-share 0.1
+    $ einheit mip model.mps --set mip.search.restart.enabled=true --set mip.search.restart.share=0.1
     ```
   </TabItem>
   <TabItem label="Rust">

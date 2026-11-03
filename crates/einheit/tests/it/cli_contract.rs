@@ -94,33 +94,44 @@ fn raw(args: &[&str]) -> (bool, String) {
     (out.status.success(), merged)
 }
 
-/// **`--brancher` is load-bearing for gates, not ergonomics** (milp): it is the lever-OFF
+/// **`mip.branching.use` is load-bearing for gates, not ergonomics** (milp): it is the lever-OFF
 /// oracle arm of the pseudocost correctness gate and the A arm of the reliability-branching
 /// ABBA. Renamed, dropped, or quietly re-defaulted, both go vacuous **and print green**. So pin all
 /// three of the ways it could rot:
 ///
-/// 1. **both values are accepted** and reach a correct optimum — the flag is not dropped;
-/// 2. **an invalid value is rejected** — the flag is really parsed, not silently swallowed into the
-///    instance path (which is how a *renamed* flag would fail: quietly, as a "cannot read" much
-///    later, or worse, not at all);
-/// 3. **the no-flag default is `reliability`** — the carry (ADR 0141, reliability
+/// 1. **every value is accepted** and reaches a correct optimum — the setting is not dropped;
+/// 2. **an invalid value is rejected** — the setting is really read, and the flag it replaced is
+///    refused with the setting named rather than swallowed into the instance path;
+/// 3. **the default is `reliability`** — the carry (ADR 0141, reliability
 ///    branching is the default). This is the re-default
 ///    guard: the ABBA's A arm is the default, so a silent flip to another rule would compare that
 ///    rule against itself and report a beautiful 1.00×.
 #[test]
-fn brancher_flag_survives_intact() {
+fn branching_rule_setting_survives_intact() {
     // (1) every documented value accepted, each correct; only reliability solves child LPs to
     // decide (its root is fractional, so it strong-branches there). Root cuts off: the loop's
     // c-MIR cut closes this root, which would leave no branching decision to probe.
     let mf = run(&[
-        "--brancher",
-        "most-fractional",
-        "--root-cuts",
-        "off",
+        "--set",
+        "mip.branching.use=most-fractional",
+        "--set",
+        "mip.cuts.root.enabled=false",
         "--stats",
     ]);
-    let pc = run(&["--brancher", "pseudocost", "--root-cuts", "off", "--stats"]);
-    let rel = run(&["--brancher", "reliability", "--root-cuts", "off", "--stats"]);
+    let pc = run(&[
+        "--set",
+        "mip.branching.use=pseudocost",
+        "--set",
+        "mip.cuts.root.enabled=false",
+        "--stats",
+    ]);
+    let rel = run(&[
+        "--set",
+        "mip.branching.use=reliability",
+        "--set",
+        "mip.cuts.root.enabled=false",
+        "--stats",
+    ]);
     for (name, kv) in [
         ("most-fractional", &mf),
         ("pseudocost", &pc),
@@ -133,31 +144,42 @@ fn brancher_flag_survives_intact() {
         assert_eq!(probes > 0, name == "reliability", "{name}: {probes} probes");
     }
 
-    // (2) the flag is genuinely parsed — a bad value is a loud failure, not a swallowed argument.
+    // (2) the setting is genuinely read — a bad value is a loud failure, not a swallowed argument.
     for bad in ["strong", "most_fractional", ""] {
-        let (ok, out) = raw(&["--brancher", bad]);
-        assert!(!ok, "--brancher {bad:?} was accepted");
-        assert!(out.contains("--brancher"), "--brancher {bad:?}: {out}");
+        let set = format!("mip.branching.use={bad}");
+        let (ok, out) = raw(&["--set", &set]);
+        assert!(!ok, "{set:?} was accepted");
+        assert!(out.contains("mip.branching.use"), "{set:?}: {out}");
     }
-    let (ok, out) = raw(&["--brancher"]);
-    assert!(!ok && out.contains("--brancher"), "bare --brancher: {out}");
+    // The flag it replaced is refused, and the refusal names the setting.
+    let (ok, out) = raw(&["--brancher", "pseudocost"]);
+    assert!(
+        !ok && out.contains("--set mip.branching.use="),
+        "--brancher: {out}"
+    );
 
     // (3) the DEFAULT is reliability (the carry) — the re-default guard. Only reliability
     // strong-branches, so equal probe counts tell it from the other two. One racer on both
     // sides, so the two runs walk the same tree.
-    let dflt = run(&["--stats", "--racers", "1"]);
-    let rel = run(&["--brancher", "reliability", "--stats", "--racers", "1"]);
+    let dflt = run(&["--stats", "--set", "mip.racers=1"]);
+    let rel = run(&[
+        "--set",
+        "mip.branching.use=reliability",
+        "--stats",
+        "--set",
+        "mip.racers=1",
+    ]);
     assert_eq!(
         dflt["fp.obj_bits"], rel["fp.obj_bits"],
-        "the no-flag default no longer matches --brancher reliability"
+        "the default no longer matches mip.branching.use=reliability"
     );
     assert_eq!(
         dflt["stats.sb_probes"], rel["stats.sb_probes"],
-        "the no-flag default strong-branches differently from --brancher reliability"
+        "the default strong-branches differently from mip.branching.use=reliability"
     );
     assert_eq!(
         dflt["stats.nodes"], rel["stats.nodes"],
-        "the no-flag default explores a different tree than --brancher reliability — the carry \
+        "the default explores a different tree than mip.branching.use=reliability — the carry \
          default may have been silently flipped, which would make an ABBA compare an arm to itself"
     );
 }
@@ -249,29 +271,30 @@ fn stats_block_carries_the_node_stream_dse_counters() {
 }
 
 #[test]
-fn dse_reopt_bar_flag_is_parsed_not_swallowed() {
-    // The lever-gate flag-wiring rule: a valid value accepted, a missing/invalid one REJECTED —
-    // proving the flag is genuinely parsed (a renamed/dropped flag fails quietly otherwise).
-    let kv = run(&["--dse-reopt-per-row-below", "600", "--stats"]);
+fn dse_reopt_bar_setting_is_parsed_not_swallowed() {
+    // The lever-gate wiring rule: a valid value accepted, a missing/invalid one REJECTED —
+    // proving the setting is genuinely read (a renamed/dropped one fails quietly otherwise).
+    let kv = run(&[
+        "--set",
+        "mip.search.node_lp.dse_reopt_per_row_below=600",
+        "--stats",
+    ]);
     assert_eq!(kv["status"], "optimal");
     let obj: f64 = kv["objective"].parse().unwrap();
     assert!((obj - (-3.0)).abs() < 1e-9, "routing changed the answer");
 
     let path = write_instance();
     for bad in [
-        &["--dse-reopt-per-row-below"][..],
-        &["--dse-reopt-per-row-below", "0"][..],
-        &["--dse-reopt-per-row-below", "abc"][..],
+        &["--set", "mip.search.node_lp.dse_reopt_per_row_below="][..],
+        &["--set", "mip.search.node_lp.dse_reopt_per_row_below=0"][..],
+        &["--set", "mip.search.node_lp.dse_reopt_per_row_below=abc"][..],
     ] {
         let out = einheit_mip()
             .arg(&path)
             .args(bad)
             .output()
             .expect("binary runs");
-        assert!(
-            !out.status.success(),
-            "--dse-reopt-per-row-below {bad:?} must be rejected"
-        );
+        assert!(!out.status.success(), "{bad:?} must be rejected");
     }
 }
 
@@ -346,11 +369,11 @@ fn mps_format_is_parsed_not_swallowed() {
     );
 }
 
-/// `--racers auto` races one thread per physical core the process may run on, and says so on
+/// `--racers auto` (or `mip.racers=auto`) races one thread per physical core the process may run on, and says so on
 /// `stats.racers` and `stats.heur_worker` (a heuristics worker takes one racer's thread); a count
 /// is taken as given; zero and junk are refused.
 #[test]
-fn racers_flag_takes_a_count_or_auto() {
+fn racers_option_and_setting_take_a_count_or_auto() {
     let threads = |out: &std::collections::HashMap<String, String>| {
         let racers: usize = out["stats.racers"].parse().unwrap();
         racers + usize::from(out["stats.heur_worker"] == "on")
@@ -366,21 +389,36 @@ fn racers_flag_takes_a_count_or_auto() {
     assert_eq!(threads(&three), 3);
     assert_eq!(three["objective"], auto["objective"]);
     for bad in ["0", "many"] {
+        let set = format!("mip.racers={bad}");
+        let (ok, text) = raw(&["--set", &set]);
+        assert!(!ok, "{set} must be refused, got: {text}");
         let (ok, text) = raw(&["--racers", bad]);
         assert!(!ok, "--racers {bad} must be refused, got: {text}");
     }
 }
 
-/// `--root-cuts` reaches the solver: on the tiny instance the c-MIR cut `x + y ≤ 1` (divisor 4 on
-/// the complemented capacity row) closes the root to the optimum, and `--stats` reports the loop.
-/// The bare flag runs the loop as `--root-cuts on` does; with `--root-cuts off` it does not run
-/// and the two root bounds agree.
+/// `mip.cuts.root.enabled` reaches the solver: on the tiny instance the c-MIR cut `x + y ≤ 1`
+/// (divisor 4 on the complemented capacity row) closes the root to the optimum, and `--stats`
+/// reports the loop. `on` runs the loop as `true` does; with `false` it does not run and the two
+/// root bounds agree.
 #[test]
-fn root_cuts_flag_runs_the_loop_and_reports_it() {
-    let bare = run(&["--root-cuts", "--racers", "1", "--stats"]);
-    let on = run(&["--root-cuts", "on", "--racers", "1", "--stats"]);
-    assert_eq!(bare["stats.root_cut_bound"], on["stats.root_cut_bound"]);
-    assert_eq!(bare["stats.root_cuts"], on["stats.root_cuts"]);
+fn root_cuts_setting_runs_the_loop_and_reports_it() {
+    let word = run(&[
+        "--set",
+        "mip.cuts.root.enabled=on",
+        "--set",
+        "mip.racers=1",
+        "--stats",
+    ]);
+    let on = run(&[
+        "--set",
+        "mip.cuts.root.enabled=true",
+        "--set",
+        "mip.racers=1",
+        "--stats",
+    ]);
+    assert_eq!(word["stats.root_cut_bound"], on["stats.root_cut_bound"]);
+    assert_eq!(word["stats.root_cuts"], on["stats.root_cuts"]);
     assert_eq!(on["status"], "optimal");
     let obj: f64 = on["objective"].parse().unwrap();
     assert!((obj - (-3.0)).abs() < 1e-9, "objective = {obj}");
@@ -395,7 +433,13 @@ fn root_cuts_flag_runs_the_loop_and_reports_it() {
     assert!(on["stats.root_cut_rounds"].parse::<u32>().unwrap() >= 1);
     assert_eq!(on["stats.nodes"], "1", "the closed root needs no branching");
 
-    let off = run(&["--root-cuts", "off", "--racers", "1", "--stats"]);
+    let off = run(&[
+        "--set",
+        "mip.cuts.root.enabled=false",
+        "--set",
+        "mip.racers=1",
+        "--stats",
+    ]);
     assert_eq!(off["stats.root_cut_rounds"], "0");
     assert_eq!(off["stats.root_cuts"], "0");
     assert_eq!(off["stats.root_lp_bound"], off["stats.root_cut_bound"]);
@@ -405,16 +449,17 @@ fn root_cuts_flag_runs_the_loop_and_reports_it() {
 /// on the tiny instance it otherwise closes in one round, and a value no rule can take is
 /// refused rather than swallowed.
 #[test]
-fn root_cut_stop_flags_reach_the_loop() {
+fn root_cut_stop_settings_reach_the_loop() {
     // Presolve off: it closes the tiny instance before the root LP the loop works on.
     let capped = run(&[
-        "--presolve",
-        "off",
-        "--root-cuts",
-        "--root-cut-rounds",
-        "0",
-        "--racers",
-        "1",
+        "--set",
+        "mip.presolve.enabled=false",
+        "--set",
+        "mip.cuts.root.enabled=true",
+        "--set",
+        "mip.cuts.root.rounds=0",
+        "--set",
+        "mip.racers=1",
         "--stats",
     ]);
     assert_eq!(capped["status"], "optimal");
@@ -424,95 +469,111 @@ fn root_cut_stop_flags_reach_the_loop() {
         capped["stats.root_cut_bound"]
     );
     let open = run(&[
-        "--presolve",
-        "off",
-        "--root-cuts",
-        "--root-cut-pool-share",
-        "inf",
-        "--root-cut-effort",
-        "100",
-        "--root-cut-floor",
-        "1",
-        "--root-cut-time-share",
-        "0.5",
-        "--root-cut-tailoff",
-        "0",
-        "--racers",
-        "1",
+        "--set",
+        "mip.presolve.enabled=false",
+        "--set",
+        "mip.cuts.root.enabled=true",
+        "--set",
+        "mip.cuts.root.pool_share=inf",
+        "--set",
+        "mip.cuts.root.effort=100",
+        "--set",
+        "mip.cuts.root.floor=1",
+        "--set",
+        "mip.cuts.root.time_share=0.5",
+        "--set",
+        "mip.cuts.root.tailoff=0",
+        "--set",
+        "mip.racers=1",
         "--stats",
     ]);
     assert_eq!(open["status"], "optimal");
     assert!(open["stats.root_cut_rounds"].parse::<u32>().unwrap() >= 1);
     for bad in [
-        ["--root-cut-rounds", "-1"],
-        ["--root-cut-tailoff", "-0.1"],
-        ["--root-cut-effort", "inf"],
-        ["--root-cut-floor", "x"],
+        ["--set", "mip.cuts.root.rounds=-1"],
+        ["--set", "mip.cuts.root.tailoff=-0.1"],
+        ["--set", "mip.cuts.root.effort=inf"],
+        ["--set", "mip.cuts.root.floor=x"],
     ] {
         let (ok, text) = raw(&bad);
         assert!(!ok, "{bad:?} must be refused, got: {text}");
     }
 }
 
-/// `--cmir-f0-max` reaches the root loop's c-MIR limit and `--stats` reports it; a value outside
+/// `mip.cuts.cmir.f0_max` reaches the root loop's c-MIR limit and `--stats` reports it; a value outside
 /// `(0.5, 1)` or junk is refused.
 #[test]
-fn cmir_f0_max_flag_reaches_the_options_and_is_reported() {
-    let shipped = run(&["--root-cuts", "--racers", "1", "--stats"]);
+fn cmir_f0_max_setting_reaches_the_options_and_is_reported() {
+    let shipped = run(&[
+        "--set",
+        "mip.cuts.root.enabled=true",
+        "--set",
+        "mip.racers=1",
+        "--stats",
+    ]);
     let lowered = run(&[
-        "--root-cuts",
-        "--cmir-f0-max",
-        "0.99",
-        "--racers",
-        "1",
+        "--set",
+        "mip.cuts.root.enabled=true",
+        "--set",
+        "mip.cuts.cmir.f0_max=0.99",
+        "--set",
+        "mip.racers=1",
         "--stats",
     ]);
     assert_eq!(lowered["stats.cmir_f0_max"], "0.99");
     assert_eq!(lowered["objective"], shipped["objective"]);
     for bad in ["1", "0.4", "high"] {
-        let (ok, text) = raw(&["--cmir-f0-max", bad]);
-        assert!(!ok, "--cmir-f0-max {bad} must be refused, got: {text}");
+        let set = format!("mip.cuts.cmir.f0_max={bad}");
+        let (ok, text) = raw(&["--set", &set]);
+        assert!(!ok, "{set} must be refused, got: {text}");
     }
 }
 
-/// `--cut-aggregation-rules` reaches the options and `--stats` reports it: `nearest` and `signed`
+/// `mip.cuts.aggregation.rules` reaches the options and `--stats` reports it: `nearest` and `signed`
 /// as asked, the same optimum either way, anything else refused.
 #[test]
-fn cut_aggregation_rules_flag_reaches_the_options_and_is_reported() {
+fn cut_aggregation_rules_setting_reaches_the_options_and_is_reported() {
     let nearest = run(&[
-        "--root-cuts",
-        "--cut-aggregation-rules",
-        "nearest",
-        "--racers",
-        "1",
+        "--set",
+        "mip.cuts.root.enabled=true",
+        "--set",
+        "mip.cuts.aggregation.rules=nearest",
+        "--set",
+        "mip.racers=1",
         "--stats",
     ]);
     assert_eq!(nearest["stats.cut_aggregation_rules"], "nearest");
     let signed = run(&[
-        "--root-cuts",
-        "--cut-aggregation-rules",
-        "signed",
-        "--racers",
-        "1",
+        "--set",
+        "mip.cuts.root.enabled=true",
+        "--set",
+        "mip.cuts.aggregation.rules=signed",
+        "--set",
+        "mip.racers=1",
         "--stats",
     ]);
     assert_eq!(signed["stats.cut_aggregation_rules"], "signed");
     assert_eq!(signed["objective"], nearest["objective"]);
     for bad in ["sign", "on", ""] {
-        let (ok, text) = raw(&["--cut-aggregation-rules", bad]);
-        assert!(
-            !ok,
-            "--cut-aggregation-rules {bad} must be refused, got: {text}"
-        );
+        let set = format!("mip.cuts.aggregation.rules={bad}");
+        let (ok, text) = raw(&["--set", &set]);
+        assert!(!ok, "{set} must be refused, got: {text}");
     }
 }
 
-/// `--presolve on` runs the search on the presolved model and reports it; `off` searches the
-/// original; `default` is what no flag does; anything else is refused. The optimum and the
+/// `mip.presolve.enabled=on` runs the search on the presolved model and reports it; `off` searches
+/// the original; `default` is what an unset setting does; anything else is refused. The optimum and the
 /// name-keyed point do not change.
 #[test]
-fn presolve_flag_reaches_the_search_and_reports_it() {
-    let on = run(&["--presolve", "on", "--racers", "1", "--stats", "--solution"]);
+fn presolve_setting_reaches_the_search_and_reports_it() {
+    let on = run(&[
+        "--set",
+        "mip.presolve.enabled=true",
+        "--set",
+        "mip.racers=1",
+        "--stats",
+        "--solution",
+    ]);
     assert_eq!(on["status"], "optimal");
     let obj: f64 = on["objective"].parse().unwrap();
     assert!((obj - (-3.0)).abs() < 1e-9, "objective = {obj}");
@@ -521,13 +582,25 @@ fn presolve_flag_reaches_the_search_and_reports_it() {
     assert!(on["stats.presolve_cols"].starts_with("2>"));
     assert_eq!(on["stats.postsolve_rejects"], "0");
     assert_eq!(on["sol.X"], "1");
-    let off = run(&["--presolve", "off", "--racers", "1", "--stats"]);
+    let off = run(&[
+        "--set",
+        "mip.presolve.enabled=false",
+        "--set",
+        "mip.racers=1",
+        "--stats",
+    ]);
     assert_eq!(off["stats.presolve"], "off");
     assert!(!off.contains_key("stats.presolve_rows"));
     assert_eq!(off["objective"], on["objective"]);
-    // `default` is the no-flag behaviour, whichever way the default points.
-    let named = run(&["--presolve", "default", "--racers", "1", "--stats"]);
-    let unset = run(&["--racers", "1", "--stats"]);
+    // `default` is the unset behaviour, whichever way the default points.
+    let named = run(&[
+        "--set",
+        "mip.presolve.enabled=default",
+        "--set",
+        "mip.racers=1",
+        "--stats",
+    ]);
+    let unset = run(&["--set", "mip.racers=1", "--stats"]);
     assert_eq!(named["stats.presolve"], unset["stats.presolve"]);
     assert_eq!(
         named.get("stats.presolve_rows"),
@@ -535,8 +608,8 @@ fn presolve_flag_reaches_the_search_and_reports_it() {
     );
     assert_eq!(named["objective"], on["objective"]);
     assert_eq!(unset["objective"], on["objective"]);
-    let (ok, out) = raw(&["--presolve", "sometimes"]);
-    assert!(!ok, "--presolve sometimes must be refused: {out}");
+    let (ok, out) = raw(&["--set", "mip.presolve.enabled=sometimes"]);
+    assert!(!ok, "mip.presolve.enabled=sometimes must be refused: {out}");
 }
 
 /// `--memory-limit` reaches the search, and a search at its limit stops with the `memlimit` token
@@ -552,10 +625,10 @@ fn memory_limit_flag_stops_with_memlimit_and_reports_the_limit() {
     let kv = run(&[
         "--memory-limit",
         "1",
-        "--racers",
-        "1",
-        "--cutoff-probing",
-        "off",
+        "--set",
+        "mip.racers=1",
+        "--set",
+        "mip.probing.cutoff=false",
         "--stats",
     ]);
     assert_eq!(kv["status"], "memlimit");
@@ -615,32 +688,18 @@ fn the_settings_tree_refuses_before_the_model_is_read() {
     assert!(err.contains("could not be loaded"), "{err}");
 }
 
-/// The tree and the flags reach the same search: `mip.branching.use` is `--brancher`, a set
-/// separator list decides the separators, and a file sets what `--set` does.
+/// A file sets what `--set` does, and a set separator list decides the separators.
 #[test]
-fn the_settings_tree_selects_what_the_flags_select() {
-    // The dual-simplex root in both: their node counts are compared, and a raced root can take
-    // either method's basis.
-    let by_flag = run(&[
-        "--brancher",
-        "pseudocost",
-        "--racers",
-        "1",
-        "--root-lp",
-        "dual",
-        "--stats",
-    ]);
+fn a_settings_file_selects_what_set_selects() {
     let by_tree = run(&[
         "--set",
         "mip.branching.use=pseudocost",
-        "--racers",
-        "1",
-        "--root-lp",
-        "dual",
+        "--set",
+        "mip.racers=1",
+        "--set",
+        "mip.root_lp=dual",
         "--stats",
     ]);
-    assert_eq!(by_flag["stats.nodes"], by_tree["stats.nodes"]);
-    assert_eq!(by_flag["fp.obj_bits"], by_tree["fp.obj_bits"]);
     assert_eq!(by_tree["stats.sb_probes"], "0");
     let racer = run(&[
         "--set",

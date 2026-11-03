@@ -246,9 +246,9 @@ release.
 
 A MIP solve, by [`einheit mip`](/cli/mip/) or by `einheit` on a model with integer columns, reads
 the `mip.*` tree. Its slots select the search's components by name: the branching rule, the primal
-heuristics, the cut separators and the lazy-constraint checks. Its other keys hold the values of
-the search's [command-line options](/cli/reference/#mip-command-line-options), such as
-`mip.racers` for `--racers`. The limits and the output options are command-line options only.
+heuristics, the cut separators and the lazy-constraint checks. Its other keys configure the rest of
+the search, such as `mip.probing.mode`. The limits and the output options are
+[command-line options](/cli/reference/#mip-command-line-options) and have no setting.
 
 One settings file can hold both solvers' settings. A MIP solve ignores the file's `[lp]` table, and
 an LP solve ignores its `[mip]` table. A single `--set` for the other solver is refused: a MIP solve
@@ -257,11 +257,11 @@ solves at its nodes do not read the `lp.*` settings. `einheit config` prints the
 after the LP settings, commented out with their defaults, together with the names each slot
 accepts.
 
-### Option settings
+### Search settings
 
-Each search option's setting takes the values the option takes. A setting for an `on|off` option
-also takes `true` and `false`. The [option reference](/cli/reference/#mip-command-line-options)
-names each option's setting in its **Setting** column.
+The [setting reference](/cli/reference/#mip-settings) lists every search setting with the values
+it takes and its default. A setting that switches something on or off takes `true` or `false`,
+and also `on` or `off`.
 
 ```toml
 [mip]
@@ -280,13 +280,13 @@ cutoff = false
 $ einheit mip model.mps --set mip.cuts.root.rounds=10
 ```
 
-Options, `--config` files and `--set` settings apply from left to right, so the later one wins.
-`--racers 4 --set mip.racers=1` runs one racer, and `--set mip.racers=1 --racers 4` runs four.
+`--config` files and `--set` settings apply from left to right, so the later one wins.
+`-c tuned.toml --set mip.racers=1` runs one racer whatever `tuned.toml` says.
 
 ### The tree
 
 The tree's keys are `mip.branching.use`, `mip.heuristics.use`, `mip.cuts.separators.use`,
-`mip.lazy.use` and `mip.preview_notice`. The [option reference](/cli/reference/#mip-settings) lists
+`mip.lazy.use` and `mip.preview_notice`. The [setting reference](/cli/reference/#mip-settings) lists
 each one with the names it accepts and its default. `mip.preview_notice` is described in
 [The preview notice](/cli/mip/#the-preview-notice).
 
@@ -300,13 +300,13 @@ pump and turns fix-and-propagate off. With `--set`, separate the names of a list
 $ einheit mip model.mps --set mip.cuts.separators.use=cmir,gmi,clique
 ```
 
-A setting in the tree overrides the command-line option that switches the same component. For
-example, `--clique-cuts on` has no effect when `mip.cuts.separators.use` is set and does not list
+A slot that is set overrides the setting that switches the same component. For
+example, `mip.cuts.clique=true` has no effect when `mip.cuts.separators.use` is set and does not list
 `clique`.
 
 ### Built-in names
 
-The [option reference](/cli/reference/#mip-settings) lists the built-in names each slot accepts.
+The [setting reference](/cli/reference/#mip-settings) lists the built-in names each slot accepts.
 They are described on [Branching](/milp/branching/), [Primal heuristics](/milp/heuristics/) and
 [Cutting planes](/milp/cuts/). `indicator` applies to indicator constraints, which only the Rust
 library can build.

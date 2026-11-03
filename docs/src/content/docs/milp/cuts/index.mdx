@@ -40,7 +40,7 @@ Each round runs the selected separators in this order, then the [plugin separato
 | [`zero-half`](/milp/cuts/zero-half/) | `zero_half_cuts` | <B k="off">off</B> | Zero-half cuts. |
 
 The command line selects them with `mip.cuts.separators.use`; a list there replaces the default
-list. `--cut-aggregation`, `--clique-cuts` and `--zero-half-cuts` switch one separator when the list
+list. `mip.cuts.aggregation.enabled`, `mip.cuts.clique` and `mip.cuts.zero_half` switch one separator when the list
 is not set. See [MIP settings](/cli/config/#mip-settings).
 
 The separators work on the current relaxation, cuts included, so a cut from one round can feed a
@@ -48,9 +48,9 @@ cut in a later round.
 
 ## Options
 
-### `root_cuts` <B k="carry">true</B> · `--root-cuts [on|off]`
+### `root_cuts` <B k="carry">true</B> · `mip.cuts.root.enabled=true|false`
 
-Run the root cut loop. `--root-cuts` without a value means `on`.
+Run the root cut loop.
 
 ### Selection
 
@@ -64,7 +64,7 @@ pass them: the most efficacious first, none nearly parallel to a cut the separat
 that round, and at most `root_cut_per_round`. The exact derivation is the expensive part of a
 round, so a larger `root_cut_per_round` costs only the cuts a round can use.
 
-#### `root_cut_per_round` <B k="carry">50</B> · `--root-cut-per-round N`
+#### `root_cut_per_round` <B k="carry">50</B> · `mip.cuts.root.per_round=N`
 
 The most cuts one round accepts, over every separator together, and the most cuts each of `cmir`,
 `aggregation` and `gmi` derives in a round. Provisional and not fitted.
@@ -77,7 +77,7 @@ loop ends, the cuts binding at the final root are frozen into a pool. Every node
 original model plus the pool's rows, shared read-only by all racers. Every integer point is still
 checked against the original model alone.
 
-#### `root_cut_freeze` <B k="carry">Dual</B> · `--root-cut-freeze binding|dual`
+#### `root_cut_freeze` <B k="carry">Dual</B> · `mip.cuts.root.freeze=binding|dual`
 
 Which of the cuts binding at the final root the pool keeps. `dual`, the default, keeps only the
 cuts whose row dual at the final root is not zero, the cuts that carry the root bound. `binding`
@@ -107,12 +107,12 @@ the time limit, and never more than the time left. The stop rules were fitted to
 
 | Field | CLI | Default | What it does |
 | --- | --- | --- | --- |
-| `root_cut_stops.tailoff` | `--root-cut-tailoff F` | <B k="carry">1e-3</B> | The least relative bound gain per round. |
-| `root_cut_stops.max_rounds` | `--root-cut-rounds N` | <B k="carry">100</B> | The most rounds. |
-| `root_cut_stops.pool_nnz_share` | `--root-cut-pool-share S` | <B k="carry">inf</B> | The pool's nonzero budget as a share of the model's nonzeros. |
-| `root_cut_stops.effort_lps` | `--root-cut-effort LPS` | <B k="carry">1000.0</B> | The time budget in root-LP solve times. |
-| `root_cut_stops.effort_floor_secs` | `--root-cut-floor SECS` | <B k="carry">10.0</B> | The least time budget, in seconds. |
-| `root_cut_stops.time_share` | `--root-cut-time-share F` | <B k="carry">1.0</B> | The most of the time limit the loop may spend. |
+| `root_cut_stops.tailoff` | `mip.cuts.root.tailoff=F` | <B k="carry">1e-3</B> | The least relative bound gain per round. |
+| `root_cut_stops.max_rounds` | `mip.cuts.root.rounds=N` | <B k="carry">100</B> | The most rounds. |
+| `root_cut_stops.pool_nnz_share` | `mip.cuts.root.pool_share=S` | <B k="carry">inf</B> | The pool's nonzero budget as a share of the model's nonzeros. |
+| `root_cut_stops.effort_lps` | `mip.cuts.root.effort=LPS` | <B k="carry">1000.0</B> | The time budget in root-LP solve times. |
+| `root_cut_stops.effort_floor_secs` | `mip.cuts.root.floor=SECS` | <B k="carry">10.0</B> | The least time budget, in seconds. |
+| `root_cut_stops.time_share` | `mip.cuts.root.time_share=F` | <B k="carry">1.0</B> | The most of the time limit the loop may spend. |
 
 `stats.root_lp_bound` and `stats.root_cut_bound` report the bound before and after the loop, and
 `stats.root_cuts` the cuts kept.
@@ -123,10 +123,10 @@ the time limit, and never more than the time left. The stop rules were fitted to
   <TabItem label="CLI">
     ```console
     # A shorter loop.
-    $ einheit mip model.mps --root-cut-rounds 10 --root-cut-tailoff 1e-2 --stats
+    $ einheit mip model.mps --set mip.cuts.root.rounds=10 --set mip.cuts.root.tailoff=1e-2 --stats
 
     # No cuts.
-    $ einheit mip model.mps --root-cuts off
+    $ einheit mip model.mps --set mip.cuts.root.enabled=false
     ```
   </TabItem>
   <TabItem label="Rust">

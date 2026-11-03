@@ -38,7 +38,8 @@
 //!
 //! The built-in heuristics (`fix-propagate`, `pump`, `dive`, `sub-mip`) and separators (`cmir`,
 //! `aggregation`, `gmi`, `indicator`, `clique`, `zero-half`) in a list turn the same switches their
-//! flags do (`--fix-propagate`, `--clique-cuts`, …); a list that is set decides them all.
+//! value settings do (`mip.fix_propagate.enabled`, `mip.cuts.clique`, …); a list that is set
+//! decides them all.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -359,16 +360,6 @@ pub(crate) fn selected_names(tree: &Tree) -> impl Iterator<Item = &str> {
     tree.selections.values().flatten().map(String::as_str)
 }
 
-/// What the branching flags (`--brancher`, `--pseudocost-table`, `--sb-budget`, `--sb-chain`)
-/// said, applied beneath the tree's own settings.
-#[derive(Debug, Default, Clone)]
-pub(crate) struct BranchingFlags {
-    pub(crate) rule: Option<String>,
-    pub(crate) table: Option<&'static str>,
-    pub(crate) sb_budget: Option<f64>,
-    pub(crate) sb_chain: Option<bool>,
-}
-
 /// A run's resolved selection: the branching rule, with what `--stats` reports of it.
 pub(crate) struct Resolved {
     pub(crate) brancher: BranchingRule,
@@ -385,7 +376,6 @@ pub(crate) struct Resolved {
 pub(crate) fn resolve(
     registry: &mut Registry,
     tree: &Tree,
-    flags: &BranchingFlags,
     opts: &mut Options,
 ) -> Result<Resolved, String> {
     use crate::plugin::Kind;
@@ -398,16 +388,10 @@ pub(crate) fn resolve(
         .selected(BRANCHING)
         .and_then(<[String]>::first)
         .cloned()
-        .or_else(|| flags.rule.clone())
         .unwrap_or_else(|| DEFAULT_BRANCHING.to_owned());
-    let rule_key = if tree.selected(BRANCHING).is_none() && flags.rule.is_some() {
-        "--brancher".to_owned()
-    } else {
-        format!("`{BRANCHING}.use`")
-    };
     let rule = registry
         .resolve(Kind::Other(EH_KIND_MIP_BRANCHER), &rule_named)
-        .map_err(|e| format!("{rule_key}: {e}"))?;
+        .map_err(|e| format!("`{BRANCHING}.use`: {e}"))?;
     let heuristics: Vec<String> = match tree.selected(HEURISTICS) {
         Some(names) => names.to_vec(),
         None => switched_heuristics(opts),
@@ -461,22 +445,7 @@ pub(crate) fn resolve(
     let observer_items = qualify(registry, Kind::Observer, OBSERVERS, &observers, &[])?;
     let controller_items = qualify(registry, Kind::Controller, CONTROLLERS, &controllers, &[])?;
 
-    // The branching flags set the built-in rules' settings, beneath the tree's.
     let mut values: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
-    if rule == "pseudocost" || rule == "reliability" {
-        let flagged = values.entry(rule.clone()).or_default();
-        if let Some(table) = flags.table {
-            flagged.push(("table".to_owned(), table.to_owned()));
-        }
-        if rule == "reliability" {
-            if let Some(q) = flags.sb_budget {
-                flagged.push(("sb_budget".to_owned(), q.to_string()));
-            }
-            if let Some(chain) = flags.sb_chain {
-                flagged.push(("chain".to_owned(), chain.to_string()));
-            }
-        }
-    }
     // Every setting names a component its slot selects.
     for s in &tree.settings {
         let (selected, kind): (Vec<&String>, Kind) = match s.slot {
@@ -744,7 +713,7 @@ pub fn configure(
             text: text.clone(),
         });
     }
-    let resolved = resolve(registry, &tree, &BranchingFlags::default(), opts)?;
+    let resolved = resolve(registry, &tree, opts)?;
     opts.brancher = Some(resolved.brancher);
     Ok(())
 }
@@ -1053,13 +1022,7 @@ mod tests {
         };
         parsed.apply_settings().unwrap();
         let mut registry = plugin::registry();
-        resolve(
-            &mut registry,
-            &parsed.tree,
-            &BranchingFlags::default(),
-            &mut parsed.opts,
-        )
-        .unwrap();
+        resolve(&mut registry, &parsed.tree, &mut parsed.opts).unwrap();
         let defaults = Options::default();
         for flag in crate::mip::cli::flags::FLAGS
             .iter()
@@ -1081,14 +1044,9 @@ mod tests {
         let mut registry = plugin::registry();
         let mut tree = Tree::default();
         tree.set_text("mip.branching.use=nope").unwrap();
-        let err = resolve(
-            &mut registry,
-            &tree,
-            &BranchingFlags::default(),
-            &mut Options::default(),
-        )
-        .err()
-        .unwrap();
+        let err = resolve(&mut registry, &tree, &mut Options::default())
+            .err()
+            .unwrap();
         assert!(err.contains("`mip.branching.use`"), "{err}");
         assert!(
             err.contains("most-fractional, pseudocost, reliability"),
@@ -1096,14 +1054,9 @@ mod tests {
         );
         let mut tree = Tree::default();
         tree.set_text("mip.lazy.use=nope").unwrap();
-        let err = resolve(
-            &mut registry,
-            &tree,
-            &BranchingFlags::default(),
-            &mut Options::default(),
-        )
-        .err()
-        .unwrap();
+        let err = resolve(&mut registry, &tree, &mut Options::default())
+            .err()
+            .unwrap();
         assert!(err.contains("`mip.lazy.use`"), "{err}");
     }
 
@@ -1113,14 +1066,9 @@ mod tests {
         let mut tree = Tree::default();
         tree.set_text("mip.branching.pseudocost.table=racer")
             .unwrap();
-        let err = resolve(
-            &mut registry,
-            &tree,
-            &BranchingFlags::default(),
-            &mut Options::default(),
-        )
-        .err()
-        .unwrap();
+        let err = resolve(&mut registry, &tree, &mut Options::default())
+            .err()
+            .unwrap();
         assert!(err.contains("does not select"), "{err}");
         assert!(err.contains("`reliability`"), "{err}");
     }
@@ -1129,13 +1077,7 @@ mod tests {
     fn the_default_tree_is_the_default_search() {
         let mut registry = plugin::registry();
         let mut opts = Options::default();
-        let r = resolve(
-            &mut registry,
-            &Tree::default(),
-            &BranchingFlags::default(),
-            &mut opts,
-        )
-        .unwrap();
+        let r = resolve(&mut registry, &Tree::default(), &mut opts).unwrap();
         let d = Options::default();
         assert_eq!(r.brancher.name(), DEFAULT_BRANCHING);
         assert_eq!(r.sb_budget, "off", "no budget is set");

@@ -133,15 +133,15 @@ let opts = mip::Options {
 | `node_limit: Option<u64>` | `None` | `--node-limit` |
 | `memory_limit: Option<u64>` (bytes) | `None` | `--memory-limit` (MiB) |
 | `mip_gap: f64` | `0.0` | `--mip-gap` |
-| `racers: usize` | one per physical core | `--racers` |
+| `racers: usize` | one per physical core | `mip.racers` |
 | `int_tol: f64` | `1e-6` | none |
 | `feas_tol: f64` | `1e-6` | none |
-| `presolve: bool` | `true` | `--presolve` |
-| `root_cuts: bool` | `true` | `--root-cuts` |
-| `propagation: bool` | `true` | `--propagation` |
-| `reduced_cost_fixing: bool` | `true` | `--reduced-cost-fixing` |
-| `fix_propagate: bool` | `true` | `--fix-propagate` |
-| `symmetry: bool` | `false` | `--symmetry` |
+| `presolve: bool` | `true` | `mip.presolve.enabled` |
+| `root_cuts: bool` | `true` | `mip.cuts.root.enabled` |
+| `propagation: bool` | `true` | `mip.presolve.propagation` |
+| `reduced_cost_fixing: bool` | `true` | `mip.search.reduced_cost_fixing` |
+| `fix_propagate: bool` | `true` | `mip.fix_propagate.enabled` |
+| `symmetry: bool` | `false` | `mip.presolve.symmetry` |
 | `callbacks` | none | `observers.use`, `controllers.use` |
 | `heuristics`, `separators`, `lazy` | empty | plugin items of `mip.heuristics.use`, `mip.cuts.separators.use`, `mip.lazy.use` |
 

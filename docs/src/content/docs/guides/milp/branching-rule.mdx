@@ -130,7 +130,7 @@ einheit's built-in rules are `reliability` (the default), `pseudocost` and `most
 | You see | Cause | Fix |
 | --- | --- | --- |
 | The search branches as if the brancher were not there | einheit ignored the answer: `col` was not an integer column, or `value` was not fractional and strictly inside the column's bounds at the node. | Read the bounds from the node's bound changes, and check the value against `node.int_tol`. |
-| Column numbers that do not match your model | With only branchers and heuristics selected, presolve stays on, and the brancher sees the presolved model. | Run with `--presolve off` when the rule needs the model's own columns. |
+| Column numbers that do not match your model | With only branchers and heuristics selected, presolve stays on, and the brancher sees the presolved model. | Run with `mip.presolve.enabled=false` when the rule needs the model's own columns. |
 | An error message from the brancher | `branch` returned an error. | einheit reports it and branches as for the default. Fix the error. |
 
 ## Related pages

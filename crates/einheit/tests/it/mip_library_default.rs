@@ -69,10 +69,10 @@ fn the_library_default_walks_the_commands_tree() {
         .args([
             "mip",
             path.to_str().unwrap(),
-            "--racers",
-            "1",
-            "--root-lp",
-            "dual",
+            "--set",
+            "mip.racers=1",
+            "--set",
+            "mip.root_lp=dual",
             "--stats",
         ])
         .output()

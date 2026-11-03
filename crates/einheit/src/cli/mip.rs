@@ -23,9 +23,9 @@ const SUBCOMMANDS: [&str; 4] = ["lp", "mip", "config", "plugin"];
 /// without clap: a subcommand, `--help`/`--version`, or not exactly one positional.
 ///
 /// A flag's value is stepped over when the flag takes one in either parser — `einheit lp`'s
-/// table or the MIP search's [`FLAGS`](crate::mip::cli::flags::FLAGS) — and a MIP option whose
-/// value is optional (`--root-cuts`) steps over one of its words after it. A wrong guess costs nothing: the MIP parser and the LP path
-/// both find their own instance and use a model read here only when it is the same path.
+/// table or the MIP search's command-line options ([`flag`](crate::mip::cli::flags::flag)). A wrong
+/// guess costs nothing: the MIP parser and the LP path both find their own instance and use a
+/// model read here only when it is the same path.
 pub(super) fn instance(args: &[String]) -> Option<String> {
     let mut found: Option<&str> = None;
     let mut it = args.iter().peekable();
@@ -147,11 +147,12 @@ pub(super) fn subcommand(args: &[String], color: ColorChoice) -> ExitCode {
     run(args, None, color)
 }
 
-/// `einheit mip`'s help as a clap command, built from the MIP search's option table: one heading per
-/// [`Group`], each option with its help sentence and default. It only renders the help; the MIP
-/// search's own parser reads the command line.
+/// `einheit mip`'s help as a clap command, built from the MIP search's command-line options: one
+/// heading per [`Group`] that has any, each option with its help sentence and default. The search's
+/// settings are not options; the footer points to `einheit config`, which prints them. It only
+/// renders the help; the MIP search's own parser reads the command line.
 fn help_command() -> clap::Command {
-    use crate::mip::cli::flags::FLAGS;
+    use crate::mip::cli::flags::options;
     use clap::{Arg, ArgAction, Command};
 
     let defaults = crate::mip::Options::default();
@@ -175,12 +176,12 @@ fn help_command() -> clap::Command {
         .after_long_help(MIP_LONG_FOOTER);
     // clap orders the headings by their first option, so the options go in group order.
     for group in Group::ALL {
-        for flag in FLAGS.iter().filter(|f| f.group == group) {
+        for flag in options().filter(|f| f.group == group) {
             let mut help = flag.help.to_owned();
             if let Some(default) = flag.default {
                 help.push_str(&format!(" [default: {}]", default(&defaults)));
             }
-            if let Some(key) = flag.setting.map(|s| s.key).or(flag.key) {
+            if let Some(key) = flag.key {
                 help.push_str(&format!(" [setting: {key}]"));
             }
             let arg = Arg::new(flag.name)
@@ -202,21 +203,19 @@ fn help_command() -> clap::Command {
 
 /// The `einheit mip -h` footer.
 const MIP_SHORT_FOOTER: &str = "\
-Every search option is also a `mip.*` setting: put settings in a TOML file for -c/--config, or \
-change one with -s/--set. `einheit config` prints them with their defaults.";
+The search is configured by `mip.*` settings, not options: put them in a TOML file for \
+-c/--config, or change one with -s/--set. `einheit config` prints them with their defaults.";
 
 /// The `einheit mip --help` footer.
 const MIP_LONG_FOOTER: &str = "\
-Solver settings: every search option is also a `mip.*` setting, named beside it, and the \
-search's components (the branching rule, the heuristics, the cut separators, lazy constraints, \
-observers and controllers) are selected in the `mip.*` slots. Settings go in a TOML file read by \
--c/--config, or one at a time with -s/--set mip.key=value; `einheit config` prints them with \
-their defaults. Options and settings apply left to right, so a later one wins; a slot that is set \
-decides over the options that switch its components. A settings file may also hold `lp.*` \
-settings, which `einheit lp` reads and a MIP solve leaves alone.
-
-An option that takes on|off needs the value; --root-cuts alone means on. Its setting takes true \
-or false as well.";
+Solver settings: everything that configures the search is a `mip.*` setting, and the search's \
+components (the branching rule, the heuristics, the cut separators, lazy constraints, observers \
+and controllers) are selected in the `mip.*` slots. Settings go in a TOML file read by \
+-c/--config, or one at a time with -s/--set mip.key=value, for example \
+`--set mip.cuts.clique=true`; `einheit config` prints them with their defaults. Settings, and \
+--racers with its setting mip.racers, apply left to right, so a later one wins; a slot that is \
+set decides over the settings that switch its components. An on|off setting takes true or false. A settings file may also hold `lp.*` \
+settings, which `einheit lp` reads and a MIP solve leaves alone.";
 
 /// The `mip.*` settings `einheit config` prints after the LP tree, with the names `registry`
 /// offers for each slot.
@@ -228,7 +227,7 @@ pub(super) fn render(registry: &crate::plugin::Registry) -> String {
 /// on the docs site's reference page: one table per [`Group`] of the MIP option table, then the
 /// settings tree's keys and the built-in components' settings.
 pub(super) fn reference_markdown() -> String {
-    use crate::mip::cli::flags::FLAGS;
+    use crate::mip::cli::flags::{FLAGS, options};
     use crate::plugin::SettingKind;
     use std::fmt::Write as _;
 
@@ -236,39 +235,87 @@ pub(super) fn reference_markdown() -> String {
     let defaults = crate::mip::Options::default();
     let mut out = String::from(
         "\n## MIP command-line options\n\n`einheit mip` takes these options, and so does `einheit` \
-         on a model with integer columns. They are part of the MILP preview. `einheit mip --help` \
-         lists them under these headings. **Setting** is the `mip.*` setting a settings file or \
-         `--set` gives the same value under: an option and its setting apply left to right, so \
-         the later one wins. Where the setting is a slot (`….use`) that selects the option's \
-         component, the setting decides and the option has no effect.\n",
+         on a model with integer columns. They are part of the MILP preview. Everything that \
+         configures the search is a [MIP setting](#mip-settings) instead.\n\n\
+         | Option | Default | Description |\n| --- | --- | --- |\n",
+    );
+    for flag in options() {
+        let spelling = match flag.value.spelling() {
+            v if v.is_empty() => flag.name.to_owned(),
+            v => format!("{} {v}", flag.name),
+        };
+        let default = flag
+            .default
+            .map_or_else(|| "—".to_owned(), |d| format!("`{}`", d(&defaults)));
+        let _ = writeln!(
+            out,
+            "| `{}` | {default} | {} |",
+            cell(&spelling),
+            cell(flag.help)
+        );
+    }
+
+    out.push_str(
+        "\n## MIP settings\n\nA MIP solve reads the `mip.*` tree, from a `--config` file or one \
+         setting at a time with `--set mip.key=value`. Settings apply left to right, so a later \
+         one wins. **Flag** is the command-line option the setting replaced, which `einheit mip` \
+         no longer accepts.\n",
     );
     for group in Group::ALL {
+        let mut settings = FLAGS
+            .iter()
+            .filter(|f| f.group == group && f.key.is_some())
+            .peekable();
+        if settings.peek().is_none() {
+            continue;
+        }
         let _ = write!(
             out,
-            "\n### {}\n\n| Option | Default | Description | Setting |\n| --- | --- | --- | --- |\n",
+            "\n### {}\n\n| Setting | Values | Default | Description | Flag |\n\
+             | --- | --- | --- | --- | --- |\n",
             group.title()
         );
-        for flag in FLAGS.iter().filter(|f| f.group == group) {
-            let spelling = match flag.value.spelling() {
-                v if v.is_empty() => flag.name.to_owned(),
-                v => format!("{} {v}", flag.name),
+        for flag in settings {
+            let values = match flag.value {
+                Value::Optional(&["on", "off"]) | Value::Choice(&["on", "off"]) => {
+                    "`true` \\| `false`".to_owned()
+                }
+                Value::Optional(words) | Value::Choice(words) => words
+                    .iter()
+                    .map(|w| format!("`{w}`"))
+                    .collect::<Vec<_>>()
+                    .join(" \\| "),
+                Value::Text { metavar, .. } => format!("`{}`", cell(metavar)),
+                Value::None => "`true`".to_owned(),
             };
-            let default = flag
-                .default
-                .map_or_else(|| "—".to_owned(), |d| format!("`{}`", d(&defaults)));
-            let setting = match (flag.setting, flag.key) {
-                (Some(s), _) => match s.item {
-                    Some(item) => format!("`{}` (`{item}`)", s.key),
-                    None => format!("`{}`", s.key),
+            let default = flag.default.map_or_else(
+                || "—".to_owned(),
+                |d| match d(&defaults).as_str() {
+                    "on" if values.contains("true") => "`true`".to_owned(),
+                    "off" if values.contains("false") => "`false`".to_owned(),
+                    d => format!("`{d}`"),
                 },
-                (None, Some(key)) => format!("`{key}`"),
-                (None, None) => "—".to_owned(),
+            );
+            let mut description = flag.help.to_owned();
+            if let Some(slot) = flag.setting
+                && let Some(item) = slot.item
+            {
+                let _ = write!(
+                    description,
+                    " Decided by `{}` instead when that is set: there, the component is `{item}`.",
+                    slot.key
+                );
+            }
+            let former = match flag.name {
+                "" => "—".to_owned(),
+                name if flag.is_option() => format!("`{name}`, still an option"),
+                name => format!("`{name}`"),
             };
             let _ = writeln!(
                 out,
-                "| `{}` | {default} | {} | {setting} |",
-                cell(&spelling),
-                cell(flag.help)
+                "| `{}` | {values} | {default} | {} | {former} |",
+                flag.key.unwrap_or_default(),
+                cell(&description)
             );
         }
         let _ = writeln!(out, "\nSee {}.", see_also(group));
@@ -277,9 +324,9 @@ pub(super) fn reference_markdown() -> String {
     let registry = crate::mip::plugin::registry();
     let keys = crate::mip::settings::keys(&registry);
     out.push_str(
-        "\n## MIP settings\n\nA MIP solve reads the `mip.*` tree. Each `use` key is a slot that \
-         selects components by name; see [MIP settings](/cli/config/#mip-settings). A list \
-         replaces the default list.\n\n| Setting | Values | Default | Description |\n\
+        "\n### Slots\n\nEach `use` key is a slot that selects components by name; see \
+         [MIP settings](/cli/config/#mip-settings). A list replaces the default list. \
+         `mip.preview_notice` sits beside them.\n\n| Setting | Values | Default | Description |\n\
          | --- | --- | --- | --- |\n",
     );
     let names = |names: &[String]| {
@@ -379,8 +426,8 @@ mod tests {
             (&["--presolve-dump", "d.mps", "m.mps"], Some("m.mps")),
             (&["--set", "mip.branching.use=x", "m.mps"], Some("m.mps")),
             (&["-s", "a=b", "m.mps", "--stats"], Some("m.mps")),
-            (&["--root-cuts", "off", "m.mps"], Some("m.mps")),
-            (&["--root-cuts", "m.mps"], Some("m.mps")),
+            (&["--output", "familiar", "m.mps"], Some("m.mps")),
+            (&["--mip-gap", "0.01", "m.mps", "--stats"], Some("m.mps")),
             (&["--time-limit=5", "m.mps"], Some("m.mps")),
             (&["lp", "m.mps"], None),
             (&["config"], None),
@@ -394,7 +441,7 @@ mod tests {
     }
 
     #[test]
-    fn the_help_lists_every_option_under_its_group() {
+    fn the_help_lists_every_option_under_its_group_and_no_setting() {
         let help = help_command().render_long_help().to_string();
         assert!(
             help.starts_with("Solve the model by branch and bound"),
@@ -404,11 +451,24 @@ mod tests {
             help.contains("Usage: einheit mip [OPTIONS] <INSTANCE>"),
             "{help}"
         );
-        for flag in crate::mip::cli::flags::FLAGS {
-            assert!(help.contains(flag.name), "{} missing:\n{help}", flag.name);
+        for flag in crate::mip::cli::flags::FLAGS
+            .iter()
+            .filter(|f| !f.name.is_empty())
+        {
+            let listed = help.contains(&format!("{} ", flag.name))
+                || help.contains(&format!("{}\n", flag.name));
+            assert_eq!(
+                listed,
+                flag.is_option(),
+                "{}: an option is listed, a setting's former flag is not:\n{help}",
+                flag.name
+            );
         }
         let mut at = 0;
         for group in Group::ALL {
+            if !crate::mip::cli::flags::options().any(|f| f.group == group) {
+                continue;
+            }
             let heading = format!("\n{}:\n", group.title());
             let found = help[at..]
                 .find(&heading)
@@ -421,8 +481,11 @@ mod tests {
         );
         assert!(
             help.contains("[default: auto]"),
-            "the --racers default:\n{help}"
+            "the --output default:\n{help}"
         );
+        // The footer wraps, so its words are compared without the line breaks.
+        let words = help.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(words.contains("`einheit config`"), "the settings:\n{help}");
     }
 
     #[test]

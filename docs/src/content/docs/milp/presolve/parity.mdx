@@ -32,7 +32,7 @@ any other model it finds nothing and costs one pass over the integer equations.
 
 ## Options
 
-### `parity` <B k="carry">true</B> · `--parity on|off`
+### `parity` <B k="carry">true</B> · `mip.presolve.parity=true|false`
 
 Run the check. A result other than a contradiction leaves the search unchanged. `stats.parity`
 reports the outcome (`off`, `none`, `consistent`, `budget` or `infeasible`), and
@@ -43,7 +43,7 @@ reports the outcome (`off`, `none`, `consistent`, `budget` or `infeasible`), and
 <Tabs>
   <TabItem label="CLI">
     ```console
-    $ einheit mip model.mps --parity off
+    $ einheit mip model.mps --set mip.presolve.parity=false
     $ einheit mip model.mps --stats | grep parity
     ```
   </TabItem>

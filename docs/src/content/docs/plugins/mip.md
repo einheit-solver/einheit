@@ -49,7 +49,7 @@ point after the call returns, as below.
   columns the rows refer to.
 - **With only branchers and heuristics**, presolve stays on, and their model is the **presolved**
   model, whose columns can differ from the file's. einheit maps their points and decisions back. A
-  plugin that needs the original columns runs with `--presolve off`.
+  plugin that needs the original columns runs with `mip.presolve.enabled=false`.
 
 ## What einheit checks
 

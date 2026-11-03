@@ -236,7 +236,7 @@ pub struct Options {
     /// rows after each fixing, flip a fixing that propagation proves impossible, and solve one LP
     /// over the continuous columns at the end. Its candidate is verified on the original model
     /// like any other. Default **on** (ADR 0138, fix-and-propagate runs by
-    /// default); `false` (`--fix-propagate off`) skips it.
+    /// default); `false` (`mip.fix_propagate.enabled=false`) skips it.
     pub fix_propagate: bool,
     /// Run a **sub-MIP at the root** ([`submip`]) after the root heuristics, over a neighbourhood
     /// of the root LP point: RINS around their incumbent when they found one (fix the integer
@@ -315,13 +315,13 @@ pub struct Options {
     pub fixprop_repair: bool,
     /// Where root fix-and-propagate ([`fix_propagate`](Self::fix_propagate)) walks from: the root
     /// LP's own point and basis, before the root cut loop and before the root is branched (`true`,
-    /// `--fixprop-before-cuts on`), or the cut loop's point, after the root is processed (`false`).
+    /// `mip.fix_propagate.before_cuts=true`), or the cut loop's point, after the root is processed (`false`).
     /// Before the loop, a point that prunes the root ends the search there without the loop, and a
     /// walk that finds no point walks again from the cut loop's point. Default **off**: a root that
     /// the cut loop makes integral would otherwise pay for a walk it does not need.
     // Where root fix-and-propagate ([`fix_propagate`](Self::fix_propagate)) walks from: the root
     // LP's own point and basis, before the root cut loop and before the root is branched
-    // (`true`, `--fixprop-before-cuts on`), or the cut loop's point, after the root is processed
+    // (`true`, `mip.fix_propagate.before_cuts=true`), or the cut loop's point, after the root is processed
     // (`false`). Before the loop, a point that prunes the root ends the search there without the
     // loop, and a walk that finds no point walks again from the cut loop's point. Default **off**: on the MILP ladder's Tempo gate the earlier walk was slower overall
     // (B/A 1.0346), where a root that the cut loop makes integral now pays for a walk.
@@ -371,7 +371,7 @@ pub struct Options {
     /// final root is not zero, the cuts that carry the root bound, and the tree's relaxation
     /// leaves out the others. The root bound is the same under both. Default `Dual` (ADR 0175, the
     /// root cut loop's freeze keeps only the cuts that carry the root bound by default);
-    /// `--root-cut-freeze` sets it, and [`Solution::root_cuts_dual_free`] counts the cuts `Dual`
+    /// `mip.cuts.root.freeze` sets it, and [`Solution::root_cuts_dual_free`] counts the cuts `Dual`
     /// retires.
     pub root_cut_freeze: cuts::Freeze,
     /// The most cuts one round of the root cut loop adds, over every family together
@@ -379,7 +379,7 @@ pub struct Options {
     /// derive exactly (`cmir`, `aggregation`, `gmi`) derives in a round, after the round's
     /// selection ran on their screened estimates ([`cuts::manager`]). Default `1000`
     /// ([`cuts::ManagerParams`]'s, fitted on synthetic instances with the shipped separators;
-    /// ADR 0179, the root cut loop takes up to 1,000 cuts a round); `--root-cut-per-round` sets
+    /// ADR 0179, the root cut loop takes up to 1,000 cuts a round); `mip.cuts.root.per_round` sets
     /// it.
     pub root_cut_per_round: usize,
     /// With [`root_cuts`](Self::root_cuts), separate single-row c-MIR cuts from the model's rows
@@ -410,7 +410,7 @@ pub struct Options {
     pub cut_aggregation_rules: cuts::AggregationRules,
     /// With [`root_cuts`](Self::root_cuts), the largest `f0` a c-MIR cut may have, single-row
     /// and aggregated ([`cuts::MirParams::cmir_f0_max`]); GMI keeps its own symmetric window.
-    /// Default `0.999` ([`cuts::MirParams`]'s); `--cmir-f0-max` sets it.
+    /// Default `0.999` ([`cuts::MirParams`]'s); `mip.cuts.cmir.f0_max` sets it.
     pub cmir_f0_max: f64,
     /// Solve each racer's node LPs on one persistent warm-start handle
     /// ([`LpReopt`](crate::lp::LpReopt), ADR 0079 (the persistent warm-start handle moves its parts
@@ -436,14 +436,14 @@ pub struct Options {
     /// of the node's own branching column over the node's box. A node whose box a row proves
     /// empty is pruned without an LP solve; the tightenings are the node's own bound changes, so
     /// its LP and its children see them. Default **on** (ADR 0137, domain propagation
-    /// runs by default); `false` (`--propagation off`) skips it.
+    /// runs by default); `false` (`mip.presolve.propagation=false`) skips it.
     pub propagation: bool,
     /// **Reduced-cost fixing** ([`redcost`]): once an incumbent exists, the root LP's reduced
     /// costs bound every column for the whole search, re-derived each time the incumbent
     /// improves, and each node LP's reduced costs bound the columns of the node's subtree. The
     /// bounds are the node's own bound changes, so its children see them, and with
     /// [`propagation`](Self::propagation) on the rows propagate from them. Default **on** (ADR
-    /// 0151, reduced-cost fixing runs by default); `false` (`--reduced-cost-fixing off`) skips it.
+    /// 0151, reduced-cost fixing runs by default); `false` (`mip.search.reduced_cost_fixing=false`) skips it.
     pub reduced_cost_fixing: bool,
     /// **Root restarts** ([`restart`]): after the root's cut loop and heuristics, with an
     /// incumbent, fix columns from the root LP's reduced costs and the rows, and when at least
@@ -682,7 +682,7 @@ pub struct Options {
     /// More racers need a branching rule that can be copied for each of them; one that cannot
     /// runs alone. With more than one racer the search path, and which optimal point is
     /// returned, vary from run to run; the optimal value does not. [`physical_cores`] is the
-    /// count `--racers auto` uses: one racer per physical core the process may run on.
+    /// count `mip.racers=auto` uses: one racer per physical core the process may run on.
     pub racers: usize,
 }
 

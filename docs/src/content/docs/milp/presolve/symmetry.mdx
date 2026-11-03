@@ -40,7 +40,7 @@ spent on models it did not speed up outweighed its gains.
 
 ## Options
 
-### `symmetry` <B k="off">false</B> · `--symmetry on|off`
+### `symmetry` <B k="off">false</B> · `mip.presolve.symmetry=true|false`
 
 Detect symmetries and add the cuts and fixings. The detection spends at most 5 % of the time limit
 and at most 5 seconds. Skipped on a search with a plugin separator or lazy-constraint check.
@@ -52,7 +52,7 @@ the point returned can differ.
 <Tabs>
   <TabItem label="CLI">
     ```console
-    $ einheit mip model.mps --symmetry on --stats
+    $ einheit mip model.mps --set mip.presolve.symmetry=true --stats
     ```
   </TabItem>
   <TabItem label="Rust">

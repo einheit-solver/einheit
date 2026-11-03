@@ -37,16 +37,16 @@ models where fix-and-propagate already finds a point, it does not run.
 
 ## Options
 
-### `heur_fp` <B k="off">false</B> · `--heur-fp` · `mip.heuristics.use` (`pump`)
+### `heur_fp` <B k="off">false</B> · `mip.pump.enabled=true|false` · `mip.heuristics.use` (`pump`)
 
-Run the pump. `--heur-fp` takes no value.
+Run the pump.
 
 ## Examples
 
 <Tabs>
   <TabItem label="CLI">
     ```console
-    $ einheit mip model.mps --heur-fp
+    $ einheit mip model.mps --set mip.pump.enabled=true
     $ einheit mip model.mps --set mip.heuristics.use=fix-propagate,pump
     ```
   </TabItem>

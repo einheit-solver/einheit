@@ -46,26 +46,26 @@ expensive and the tree is shallow, `sb_budget` caps what they may spend.
 
 ## Options
 
-### `table` <B k="carry">fleet</B> · `--pseudocost-table fleet|racer` · `mip.branching.reliability.table`
+### `table` <B k="carry">fleet</B> · `mip.branching.reliability.table=fleet|racer`
 
 One pseudocost table for all racers, or one per racer. See
 [Branching](/milp/branching/#the-selector).
 
-### `sb_budget` <B k="off">off</B> · `--sb-budget QUOT` · `mip.branching.reliability.sb_budget`
+### `sb_budget` <B k="off">off</B> · `mip.branching.reliability.sb_budget=QUOT`
 
 Below the root, strong branching may spend at most `QUOT` simplex iterations per iteration of the
 racer's other LPs. Once a racer's budget is spent, its unreliable columns keep their pseudocost
 scores and the best score over all columns is taken. The root's probes are never counted. The value
 is `off` or a number of at least 0.
 
-### `chain` <B k="off">false</B> · `--sb-chain on|off` · `mip.branching.reliability.chain`
+### `chain` <B k="off">false</B> · `mip.branching.reliability.chain=true|false`
 
 Start each strong-branching probe at a node from the previous probe's final basis, which saves
 restoring and refactorizing the node's basis. The chain restarts at each node and after a probe
 that does not end optimal, infeasible or at its iteration limit. <B k="path">path change</B>: the
 probes can end at different bases, so the chosen column can differ.
 
-### `sb_parallel_root` <B k="off">false</B> · `--sb-parallel-root on|off`
+### `sb_parallel_root` <B k="off">false</B> · `mip.strong_branching.parallel_root=true|false`
 
 At the root, the other racers are waiting for the first nodes. With this on, the lead posts the
 probes of every unreliable column, the waiting racers solve them on their own LP handles, and the
@@ -78,7 +78,7 @@ rule.
 <Tabs>
   <TabItem label="CLI">
     ```console
-    $ einheit mip model.mps --sb-budget 0.5 --sb-chain on
+    $ einheit mip model.mps --set mip.branching.reliability.sb_budget=0.5 --set mip.branching.reliability.chain=true
     $ einheit mip model.mps --set mip.branching.reliability.sb_budget=0.5
     ```
   </TabItem>

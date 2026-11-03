@@ -87,7 +87,7 @@ fn threads(stdout: &str) -> usize {
 }
 
 /// The MIP search's own options reach its parser with no subcommand: `einheit lp`'s table has no
-/// `--node-limit`, `--racers` or `mip.*` keys, and an LP parse would refuse every one.
+/// `--node-limit` or `mip.*` keys, and an LP parse would refuse every one.
 #[test]
 fn the_search_options_work_without_a_subcommand() {
     let path = fixture("opts.mps", INTEGER_MPS);
@@ -95,8 +95,8 @@ fn the_search_options_work_without_a_subcommand() {
         "--node-limit",
         "1000",
         arg(&path),
-        "--racers",
-        "1",
+        "--set",
+        "mip.racers=1",
         "--set",
         "mip.branching.use=most-fractional",
         "--stats",
@@ -215,9 +215,11 @@ fn config_and_set_reach_the_mip_search() {
         vec![p, "-s", "mip.racers=3", "--stats"],
         vec!["mip", p, "-smip.racers=3", "--stats"],
         vec![p, "--set=mip.racers=3", "--stats"],
-        // An option and its setting apply left to right.
+        // Settings, and `--racers` with its setting, apply left to right.
         vec![p, "--racers", "1", "-s", "mip.racers=3", "--stats"],
         vec![p, "-s", "mip.racers=1", "--racers", "3", "--stats"],
+        vec![p, "--set", "mip.racers=1", "-s", "mip.racers=3", "--stats"],
+        vec![p, "-s", "mip.racers=1", "--set", "mip.racers=3", "--stats"],
     ] {
         let (stdout, _) = ok(&einheit(&argv));
         assert_eq!(value(&stdout, "status"), "optimal", "{argv:?}");
@@ -230,6 +232,32 @@ fn config_and_set_reach_the_mip_search() {
         "{}",
         text(&out.stderr)
     );
+}
+
+/// A flag a `mip.*` setting replaced is refused, with the setting to use named, both under
+/// `einheit mip` and when `einheit` picks the MIP search from the model: a command line from
+/// before the move stops on its first run instead of solving with the default.
+#[test]
+fn a_former_search_flag_is_refused_with_its_setting_named() {
+    let path = fixture("former.mps", INTEGER_MPS);
+    for argv in [
+        vec!["mip", arg(&path), "--presolve", "off"],
+        vec![arg(&path), "--probing", "off"],
+        vec!["mip", arg(&path), "--root-cuts", "off"],
+        vec!["mip", arg(&path), "--brancher", "pseudocost"],
+    ] {
+        let out = einheit(&argv);
+        assert!(!out.status.success(), "{argv:?} was accepted");
+        let err = text(&out.stderr);
+        assert!(
+            err.contains("is now the solver setting `mip.") && err.contains("--set mip."),
+            "{argv:?}: {err}"
+        );
+        assert!(
+            !err.contains("cannot read"),
+            "{argv:?} read the model: {err}"
+        );
+    }
 }
 
 /// One settings file holds both engines' settings: `einheit lp` reads its `lp.*` keys and leaves
@@ -378,7 +406,7 @@ fn the_detected_and_the_forced_mip_run_the_same_search() {
         return;
     };
     // One racer: with several, the node count varies run to run.
-    let argv = [arg(&path), "--racers", "1", "--stats"];
+    let argv = [arg(&path), "--set", "mip.racers=1", "--stats"];
     let (ours, _) = ok(&einheit(&argv));
     let forced: Vec<&str> = std::iter::once("mip").chain(argv).collect();
     let (theirs, _) = ok(&einheit(&forced));

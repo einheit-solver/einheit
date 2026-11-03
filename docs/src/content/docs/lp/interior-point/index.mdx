@@ -83,8 +83,8 @@ optimum as the simplex, possibly at a different vertex.
 
 ### The root LP of a MILP solve
 
-`einheit mip` solves the root LP by the IPM with `--root-lp ipm`, or the setting
-`mip.root_lp = "ipm"`. The cut loop and the branch-and-bound tree then warm-start the dual simplex
+`einheit mip` solves the root LP by the IPM with `--set mip.root_lp=ipm`, or
+`root_lp = "ipm"` under `[mip]` in a settings file. The cut loop and the branch-and-bound tree then warm-start the dual simplex
 from the crossover's basis. The root IPM always runs with the default `IpmOptions`: `einheit mip`
 does not read the `lp.*` settings, and rejects them. In Rust, set `root_lp: RootLp::Ipm` on
 `einheit::mip::Options`. See [Every option at a glance](/milp/options/).

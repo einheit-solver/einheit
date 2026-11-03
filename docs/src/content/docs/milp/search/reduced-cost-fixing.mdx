@@ -36,7 +36,7 @@ over the columns per LP, and the better the incumbent, the more it fixes.
 
 ## Options
 
-### `reduced_cost_fixing` <B k="carry">true</B> · `--reduced-cost-fixing on|off`
+### `reduced_cost_fixing` <B k="carry">true</B> · `mip.search.reduced_cost_fixing=true|false`
 
 Fix from reduced costs at the root and at nodes. `stats.rcf_root_tightenings`,
 `stats.rcf_tightenings`, `stats.rcf_prunes` and `stats.rcf_refusals` report what it did.
@@ -46,7 +46,7 @@ Fix from reduced costs at the root and at nodes. `stats.rcf_root_tightenings`,
 <Tabs>
   <TabItem label="CLI">
     ```console
-    $ einheit mip model.mps --reduced-cost-fixing off --stats
+    $ einheit mip model.mps --set mip.search.reduced_cost_fixing=false --stats
     ```
   </TabItem>
   <TabItem label="Rust">

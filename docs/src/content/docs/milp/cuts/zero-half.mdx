@@ -39,7 +39,7 @@ and the separator finds little. It is off by default until a measurement decides
 
 ## Options
 
-### `zero_half_cuts` <B k="off">false</B> · `--zero-half-cuts on|off` · `mip.cuts.separators.use` (`zero-half`)
+### `zero_half_cuts` <B k="off">false</B> · `mip.cuts.zero_half=true|false` · `mip.cuts.separators.use` (`zero-half`)
 
 Separate zero-half cuts in the root cut loop. `stats.root_cuts_zerohalf` counts them.
 
@@ -48,7 +48,7 @@ Separate zero-half cuts in the root cut loop. `stats.root_cuts_zerohalf` counts 
 <Tabs>
   <TabItem label="CLI">
     ```console
-    $ einheit mip model.mps --zero-half-cuts on --stats
+    $ einheit mip model.mps --set mip.cuts.zero_half=true --stats
     ```
   </TabItem>
   <TabItem label="Rust">

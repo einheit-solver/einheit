@@ -46,7 +46,7 @@ and is usually small next to a node LP.
 
 ## Options
 
-### `propagation` <B k="carry">true</B> · `--propagation on|off`
+### `propagation` <B k="carry">true</B> · `mip.presolve.propagation=true|false`
 
 Propagate at the root and at every node. The pass budgets (10 at the root, 1 at a node) are
 provisional and not options. `stats.prop_root_tightenings`, `stats.prop_tightenings` and
@@ -57,7 +57,7 @@ provisional and not options. `stats.prop_root_tightenings`, `stats.prop_tighteni
 <Tabs>
   <TabItem label="CLI">
     ```console
-    $ einheit mip model.mps --propagation off --stats
+    $ einheit mip model.mps --set mip.presolve.propagation=false --stats
     ```
   </TabItem>
   <TabItem label="Rust">

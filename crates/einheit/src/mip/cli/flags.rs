@@ -1,10 +1,17 @@
-//! **The option table of `einheit mip`**: every command-line option, the value it takes, its
-//! default, what it does, the setting it shares a component with, and the [`Options`] fields it
-//! sets.
+//! **The option table of `einheit mip`**: every command-line option and every `mip.*` value
+//! setting, the value it takes, its default, what it does, the slot it shares a component with,
+//! and the [`Options`] fields it sets.
 //!
-//! The parser reads options from this table, the usage line is printed from it, and the docs
-//! site's option reference is generated from it, so the three cannot disagree. Its order is the
-//! usage line's.
+//! An entry without a [`key`](Flag::key) is a command-line option: the input, the limits, the
+//! outputs and the settings inputs. An entry with one is a solver setting, given in a `--config`
+//! file or with `--set`; its [`name`](Flag::name) is the flag it replaced, which is no longer
+//! accepted, and a command line that still spells it is told the setting to use
+//! ([`former_flag_hint`]). `--racers` is both: a command-line option, and the setting
+//! `mip.racers` ([`OPTIONS_WITH_A_SETTING`]).
+//!
+//! The parser, the settings tree and `einheit config` read this table, the usage line is printed
+//! from it, and the docs site's reference is generated from it, so they cannot disagree. Its
+//! order is the usage line's.
 
 use std::iter::Peekable;
 use std::slice::Iter;
@@ -13,12 +20,15 @@ use crate::model::mps::MpsFormat;
 use crate::model::solution_file::SolutionFormat;
 
 use crate::mip::cuts::{AggregationRules, Freeze};
-use crate::mip::settings::{BranchingFlags, DEFAULT_BRANCHING, Tree};
+use crate::mip::settings::Tree;
 use crate::mip::{HeurTime, Options, RootLp};
 
-/// One command-line option.
+/// One command-line option, or one `mip.*` value setting.
 pub struct Flag {
-    /// The option as typed, `--time-limit`.
+    /// The option as typed, `--time-limit`. For a setting (a [`key`](Flag::key) is set) this is
+    /// the flag the setting replaced, no longer accepted: the reference lists it beside the
+    /// setting, and a command line that still spells it is told the setting to use. Empty for a
+    /// setting that never had a flag.
     pub name: &'static str,
     /// The value it takes.
     pub value: Value,
@@ -28,11 +38,11 @@ pub struct Flag {
     pub help: &'static str,
     /// Its default as the command line spells it, or `None` when it holds no value.
     pub default: Option<fn(&Options) -> String>,
-    /// The `mip.*` setting that selects the same component, where one does.
+    /// The `mip.*` slot that selects the same component, where one does.
     pub setting: Option<Setting>,
-    /// The `mip.*` setting that holds the option's value, where one does: a settings file or
-    /// `--set` gives it the value the option takes, and it is applied through the same setter as
-    /// the option. An `on|off` option's setting also takes `true` and `false`.
+    /// The `mip.*` setting that holds the value, or `None` for a command-line option that holds
+    /// none: a settings file or `--set` gives it a value, applied through the entry's own setter.
+    /// An `on|off` setting also takes `true` and `false`.
     pub key: Option<&'static str>,
     /// The [`Options`] fields it sets.
     pub fields: &'static [Field],
@@ -190,7 +200,6 @@ impl Output {
 #[derive(Default)]
 pub(crate) struct Parsed {
     pub(crate) opts: Options,
-    pub(crate) flags: BranchingFlags,
     pub(crate) tree: Tree,
     pub(crate) output: Output,
     pub(crate) stats: bool,
@@ -199,21 +208,39 @@ pub(crate) struct Parsed {
     pub(crate) solution_format: SolutionFormat,
 }
 
-/// The option named `name`, as typed (`--time-limit`).
-#[must_use]
-pub fn flag(name: &str) -> Option<&'static Flag> {
-    FLAGS.iter().find(|f| f.name == name)
+/// The command-line options that also hold a `mip.*` setting: run-level choices a user makes per
+/// solve, like a limit, that a settings file may also fix. `--racers` is the one.
+pub const OPTIONS_WITH_A_SETTING: [&str; 1] = ["--racers"];
+
+impl Flag {
+    /// Whether the entry is a command-line option rather than only a solver setting.
+    #[must_use]
+    pub fn is_option(&self) -> bool {
+        self.key.is_none() || OPTIONS_WITH_A_SETTING.contains(&self.name)
+    }
 }
 
-/// The usage line, with `command` (`einheit mip`) as the command it names: every
-/// option in the table, in its order.
+/// The command-line option named `name`, as typed (`--time-limit`). `None` for a name that is
+/// not an option, the former flag of a setting included.
+#[must_use]
+pub fn flag(name: &str) -> Option<&'static Flag> {
+    options().find(|f| f.name == name)
+}
+
+/// The command-line options, in the table's order.
+pub fn options() -> impl Iterator<Item = &'static Flag> {
+    FLAGS.iter().filter(|f| f.is_option())
+}
+
+/// The usage line, with `command` (`einheit mip`) as the command it names: every command-line
+/// option, in the table's order.
 ///
-/// The MILP benchmark harness probes a candidate binary by running it with no arguments and
-/// matching this text, so it must keep naming the binary, `--time-limit` and `--mip-gap`.
+/// Scripts that drive `einheit mip` match this text, so it must keep naming the command,
+/// `--time-limit` and `--mip-gap`.
 #[must_use]
 pub fn usage(command: &str) -> String {
     let mut line = format!("usage: {command} <instance.mps|instance.lp>");
-    for flag in FLAGS {
+    for flag in options() {
         line.push_str(" [");
         line.push_str(flag.name);
         let value = flag.value.spelling();
@@ -295,7 +322,13 @@ impl Flag {
             }
             return Err(format!("`{key}` takes {}, got `{text}`", takes.join(" | ")));
         }
-        (self.apply)(parsed, text).map_err(|why| format!("`{key}`: {why}"))
+        (self.apply)(parsed, text).map_err(|why| {
+            if why.contains(&format!("`{key}`")) {
+                why
+            } else {
+                format!("`{key}`: {why}")
+            }
+        })
     }
 }
 
@@ -318,9 +351,9 @@ pub fn by_key(key: &str) -> Option<&'static Flag> {
     FLAGS.iter().find(|f| f.key == Some(key))
 }
 
-/// The option an argument names and the value glued to it: `--racers=2` and `-s KEY=VALUE`'s short
-/// forms `-c` and `-s`, with their value glued on or not (`-sKEY=VALUE`). `None` for an argument
-/// that names no option.
+/// The command-line option an argument names and the value glued to it: `--time-limit=60` and
+/// `-s KEY=VALUE`'s short forms `-c` and `-s`, with their value glued on or not (`-sKEY=VALUE`).
+/// `None` for an argument that names no option, the former flag of a setting included.
 #[must_use]
 pub fn split(arg: &str) -> Option<(&'static Flag, Option<&str>)> {
     if let Some(long) = arg.strip_prefix("--") {
@@ -328,8 +361,7 @@ pub fn split(arg: &str) -> Option<(&'static Flag, Option<&str>)> {
             Some((name, value)) => (name, Some(value)),
             None => (long, None),
         };
-        return FLAGS
-            .iter()
+        return options()
             .find(|f| f.name.strip_prefix("--") == Some(name))
             .map(|f| (f, value));
     }
@@ -343,25 +375,62 @@ pub fn split(arg: &str) -> Option<(&'static Flag, Option<&str>)> {
     flag(long).map(|f| (f, value))
 }
 
+/// The branching flags that became settings of the branching slot rather than entries of this
+/// table, with the setting each is now.
+const FORMER_BRANCHING_FLAGS: [(&str, &str, &str); 4] = [
+    ("--brancher", "mip.branching.use", "NAME"),
+    (
+        "--pseudocost-table",
+        "mip.branching.reliability.table",
+        "racer|fleet",
+    ),
+    ("--sb-budget", "mip.branching.reliability.sb_budget", "QUOT"),
+    (
+        "--sb-chain",
+        "mip.branching.reliability.chain",
+        "true|false",
+    ),
+];
+
+/// The note for an argument that spells a flag a setting replaced, naming the setting to use;
+/// `None` for any other argument.
+#[must_use]
+pub fn former_flag_hint(arg: &str) -> Option<String> {
+    let spelling = arg.split('=').next().unwrap_or(arg);
+    if !spelling.starts_with("--") {
+        return None;
+    }
+    let (key, value) = FLAGS
+        .iter()
+        .filter(|f| f.name == spelling && !f.is_option())
+        .find_map(|f| {
+            let value = match f.value {
+                Value::None => "true".to_owned(),
+                Value::Optional(&["on", "off"]) | Value::Choice(&["on", "off"]) => {
+                    "true|false".to_owned()
+                }
+                Value::Optional(words) | Value::Choice(words) => words.join("|"),
+                Value::Text { metavar, .. } => metavar.to_owned(),
+            };
+            f.key.map(|key| (key, value))
+        })
+        .or_else(|| {
+            FORMER_BRANCHING_FLAGS
+                .iter()
+                .find(|(flag, ..)| *flag == spelling)
+                .map(|&(_, key, value)| (key, value.to_owned()))
+        })?;
+    Some(format!(
+        "note: `{spelling}` is now the solver setting `{key}`: pass `--set {key}={value}`, or put \
+         it in a --config file (`einheit config` lists every setting)"
+    ))
+}
+
 const ON_OFF: Value = Value::Choice(&["on", "off"]);
 
 /// `on` or `off`, as the command line spells a switch's state.
 fn on_off(on: bool) -> String {
     if on { "on" } else { "off" }.to_owned()
-}
-
-/// The default of a built-in branching rule's setting, as the command line spells it.
-fn rule_default(rule: &str, key: &str) -> String {
-    use crate::plugin::Value as V;
-    let registry = crate::mip::plugin::registry();
-    match registry.settings(rule).iter().find(|s| s.key == key) {
-        Some(spec) => match &spec.default {
-            V::Bool(b) => on_off(*b),
-            V::Str(s) => s.clone(),
-            other => other.to_toml(),
-        },
-        None => "—".to_owned(),
-    }
 }
 
 /// A count of `name`.
@@ -504,7 +573,7 @@ pub static FLAGS: &[Flag] = &[
     },
     Flag {
         name: "--heur-fp",
-        value: Value::None,
+        value: ON_OFF,
         group: Group::Heuristics,
         help: "Run the feasibility pump at the root when no integer point is known.",
         default: Some(|o| on_off(o.heur_fp)),
@@ -512,16 +581,16 @@ pub static FLAGS: &[Flag] = &[
             key: "mip.heuristics.use",
             item: Some("pump"),
         }),
-        key: None,
+        key: Some("mip.pump.enabled"),
         fields: &[field!(heur_fp)],
-        apply: |p, _| {
-            p.opts.heur_fp = true;
+        apply: |p, v| {
+            p.opts.heur_fp = v == "on";
             Ok(())
         },
     },
     Flag {
         name: "--dive",
-        value: Value::None,
+        value: ON_OFF,
         group: Group::Heuristics,
         help: "Run a rounding dive.",
         default: Some(|o| on_off(o.dive)),
@@ -529,10 +598,10 @@ pub static FLAGS: &[Flag] = &[
             key: "mip.heuristics.use",
             item: Some("dive"),
         }),
-        key: None,
+        key: Some("mip.dive"),
         fields: &[field!(dive)],
-        apply: |p, _| {
-            p.opts.dive = true;
+        apply: |p, v| {
+            p.opts.dive = v == "on";
             Ok(())
         },
     },
@@ -547,7 +616,7 @@ pub static FLAGS: &[Flag] = &[
             key: "mip.heuristics.use",
             item: Some("fix-propagate"),
         }),
-        key: None,
+        key: Some("mip.fix_propagate.enabled"),
         fields: &[field!(fix_propagate)],
         apply: |p, v| {
             p.opts.fix_propagate = v == "on";
@@ -564,7 +633,7 @@ pub static FLAGS: &[Flag] = &[
             key: "mip.heuristics.use",
             item: Some("sub-mip"),
         }),
-        key: None,
+        key: Some("mip.sub_mip.enabled"),
         fields: &[field!(sub_mip)],
         apply: |p, v| {
             p.opts.sub_mip = v == "on";
@@ -652,7 +721,7 @@ pub static FLAGS: &[Flag] = &[
         key: Some("mip.fix_propagate.flips"),
         fields: &[field!(fixprop_flips)],
         apply: |p, v| {
-            p.opts.fixprop_flips = count("--fixprop-flips", v)?;
+            p.opts.fixprop_flips = count("`mip.fix_propagate.flips`", v)?;
             Ok(())
         },
     },
@@ -741,7 +810,7 @@ pub static FLAGS: &[Flag] = &[
         key: Some("mip.root_ipm_head_start"),
         fields: &[field!(root_ipm_head_start)],
         apply: |p, v| {
-            p.opts.root_ipm_head_start = stop_rule("--root-ipm-head-start", v, true)?;
+            p.opts.root_ipm_head_start = stop_rule("`mip.root_ipm_head_start`", v, true)?;
             Ok(())
         },
     },
@@ -772,7 +841,7 @@ pub static FLAGS: &[Flag] = &[
         key: Some("mip.cuts.root.rounds"),
         fields: &[field!(root_cut_stops.max_rounds)],
         apply: |p, v| {
-            p.opts.root_cut_stops.max_rounds = count("--root-cut-rounds", v)?;
+            p.opts.root_cut_stops.max_rounds = count("`mip.cuts.root.rounds`", v)?;
             Ok(())
         },
     },
@@ -789,9 +858,9 @@ pub static FLAGS: &[Flag] = &[
         key: Some("mip.cuts.root.per_round"),
         fields: &[field!(root_cut_per_round)],
         apply: |p, v| {
-            let k: usize = count("--root-cut-per-round", v)?;
+            let k: usize = count("`mip.cuts.root.per_round`", v)?;
             if k == 0 {
-                return Err("--root-cut-per-round must be at least 1".into());
+                return Err("`mip.cuts.root.per_round` must be at least 1".into());
             }
             p.opts.root_cut_per_round = k;
             Ok(())
@@ -810,7 +879,7 @@ pub static FLAGS: &[Flag] = &[
         key: Some("mip.cuts.root.tailoff"),
         fields: &[field!(root_cut_stops.tailoff)],
         apply: |p, v| {
-            p.opts.root_cut_stops.tailoff = stop_rule("--root-cut-tailoff", v, false)?;
+            p.opts.root_cut_stops.tailoff = stop_rule("`mip.cuts.root.tailoff`", v, false)?;
             Ok(())
         },
     },
@@ -828,7 +897,8 @@ pub static FLAGS: &[Flag] = &[
         key: Some("mip.cuts.root.pool_share"),
         fields: &[field!(root_cut_stops.pool_nnz_share)],
         apply: |p, v| {
-            p.opts.root_cut_stops.pool_nnz_share = stop_rule("--root-cut-pool-share", v, true)?;
+            p.opts.root_cut_stops.pool_nnz_share =
+                stop_rule("`mip.cuts.root.pool_share`", v, true)?;
             Ok(())
         },
     },
@@ -864,7 +934,7 @@ pub static FLAGS: &[Flag] = &[
         key: Some("mip.cuts.root.effort"),
         fields: &[field!(root_cut_stops.effort_lps)],
         apply: |p, v| {
-            p.opts.root_cut_stops.effort_lps = stop_rule("--root-cut-effort", v, false)?;
+            p.opts.root_cut_stops.effort_lps = stop_rule("`mip.cuts.root.effort`", v, false)?;
             Ok(())
         },
     },
@@ -881,7 +951,7 @@ pub static FLAGS: &[Flag] = &[
         key: Some("mip.cuts.root.floor"),
         fields: &[field!(root_cut_stops.effort_floor_secs)],
         apply: |p, v| {
-            p.opts.root_cut_stops.effort_floor_secs = stop_rule("--root-cut-floor", v, false)?;
+            p.opts.root_cut_stops.effort_floor_secs = stop_rule("`mip.cuts.root.floor`", v, false)?;
             Ok(())
         },
     },
@@ -898,7 +968,7 @@ pub static FLAGS: &[Flag] = &[
         key: Some("mip.cuts.root.time_share"),
         fields: &[field!(root_cut_stops.time_share)],
         apply: |p, v| {
-            p.opts.root_cut_stops.time_share = stop_rule("--root-cut-time-share", v, false)?;
+            p.opts.root_cut_stops.time_share = stop_rule("`mip.cuts.root.time_share`", v, false)?;
             Ok(())
         },
     },
@@ -912,7 +982,7 @@ pub static FLAGS: &[Flag] = &[
             key: "mip.cuts.separators.use",
             item: Some("aggregation"),
         }),
-        key: None,
+        key: Some("mip.cuts.aggregation.enabled"),
         fields: &[field!(cut_aggregation)],
         apply: |p, v| {
             p.opts.cut_aggregation = v == "on";
@@ -967,7 +1037,7 @@ pub static FLAGS: &[Flag] = &[
             key: "mip.cuts.separators.use",
             item: Some("clique"),
         }),
-        key: None,
+        key: Some("mip.cuts.clique"),
         fields: &[field!(clique_cuts)],
         apply: |p, v| {
             p.opts.clique_cuts = v == "on";
@@ -984,7 +1054,7 @@ pub static FLAGS: &[Flag] = &[
             key: "mip.cuts.separators.use",
             item: Some("zero-half"),
         }),
-        key: None,
+        key: Some("mip.cuts.zero_half"),
         fields: &[field!(zero_half_cuts)],
         apply: |p, v| {
             p.opts.zero_half_cuts = v == "on";
@@ -1005,9 +1075,11 @@ pub static FLAGS: &[Flag] = &[
         key: Some("mip.cuts.cmir.f0_max"),
         fields: &[field!(cmir_f0_max)],
         apply: |p, v| {
-            let f: f64 = count("--cmir-f0-max", v)?;
+            let f: f64 = count("`mip.cuts.cmir.f0_max`", v)?;
             if !(f > 0.5 && f < 1.0) {
-                return Err(format!("--cmir-f0-max must be in (0.5, 1), got {v}"));
+                return Err(format!(
+                    "`mip.cuts.cmir.f0_max` must be in (0.5, 1), got {v}"
+                ));
             }
             p.opts.cmir_f0_max = f;
             Ok(())
@@ -1085,9 +1157,11 @@ pub static FLAGS: &[Flag] = &[
         key: Some("mip.search.restart.share"),
         fields: &[field!(restart_share)],
         apply: |p, v| {
-            let f: f64 = count("--restart-share", v)?;
+            let f: f64 = count("`mip.search.restart.share`", v)?;
             if !(f > 0.0 && f <= 1.0) {
-                return Err(format!("--restart-share must be in (0, 1], got {v}"));
+                return Err(format!(
+                    "`mip.search.restart.share` must be in (0, 1], got {v}"
+                ));
             }
             p.opts.restart_share = f;
             Ok(())
@@ -1238,87 +1312,6 @@ pub static FLAGS: &[Flag] = &[
         },
     },
     Flag {
-        name: "--brancher",
-        value: Value::Text {
-            metavar: "most-fractional|pseudocost|reliability",
-            needs: "a value (most-fractional|pseudocost|reliability, or a plugin's)",
-        },
-        group: Group::Branching,
-        help: "The branching rule: `reliability`, `pseudocost`, `most-fractional`, or a plugin's.",
-        default: Some(|_| DEFAULT_BRANCHING.to_owned()),
-        setting: Some(Setting {
-            key: "mip.branching.use",
-            item: None,
-        }),
-        key: None,
-        fields: &[],
-        apply: |p, v| {
-            p.flags.rule = Some(v.to_owned());
-            Ok(())
-        },
-    },
-    Flag {
-        name: "--pseudocost-table",
-        value: Value::Choice(&["racer", "fleet"]),
-        group: Group::Branching,
-        help: "Where `reliability` or `pseudocost` keeps its pseudocosts: one table all racers \
-               read and write (`fleet`), or one per racer (`racer`).",
-        default: Some(|_| rule_default(DEFAULT_BRANCHING, "table")),
-        setting: Some(Setting {
-            key: "mip.branching.<rule>.table",
-            item: None,
-        }),
-        key: None,
-        fields: &[],
-        apply: |p, v| {
-            p.flags.table = Some(if v == "racer" { "racer" } else { "fleet" });
-            Ok(())
-        },
-    },
-    Flag {
-        name: "--sb-budget",
-        value: Value::Text {
-            metavar: "QUOT",
-            needs: "a value (a quotient)",
-        },
-        group: Group::Branching,
-        help: "With `reliability`: below the root, strong branching may spend `QUOT` simplex \
-               iterations per iteration of the racer's other LPs.",
-        default: Some(|_| rule_default("reliability", "sb_budget")),
-        setting: Some(Setting {
-            key: "mip.branching.reliability.sb_budget",
-            item: None,
-        }),
-        key: None,
-        fields: &[],
-        apply: |p, v| {
-            let q: f64 = count("--sb-budget", v)?;
-            if !q.is_finite() || q < 0.0 {
-                return Err(format!("--sb-budget must be finite and >= 0, got {v}"));
-            }
-            p.flags.sb_budget = Some(q);
-            Ok(())
-        },
-    },
-    Flag {
-        name: "--sb-chain",
-        value: ON_OFF,
-        group: Group::Branching,
-        help: "With `reliability`: start each strong-branching LP from the previous one's final \
-               basis at the same node.",
-        default: Some(|_| rule_default("reliability", "chain")),
-        setting: Some(Setting {
-            key: "mip.branching.reliability.chain",
-            item: None,
-        }),
-        key: None,
-        fields: &[],
-        apply: |p, v| {
-            p.flags.sb_chain = Some(v == "on");
-            Ok(())
-        },
-    },
-    Flag {
         name: "--sb-parallel-root",
         value: ON_OFF,
         group: Group::Branching,
@@ -1353,9 +1346,9 @@ pub static FLAGS: &[Flag] = &[
                 p.opts.lp.dse_reopt_per_row_below = None;
                 return Ok(());
             }
-            let m: usize = count("--dse-reopt-per-row-below", v)?;
+            let m: usize = count("`mip.search.node_lp.dse_reopt_per_row_below`", v)?;
             if m == 0 {
-                return Err("--dse-reopt-per-row-below must be positive".into());
+                return Err("`mip.search.node_lp.dse_reopt_per_row_below` must be positive".into());
             }
             p.opts.lp.dse_reopt_per_row_below = Some(m);
             Ok(())
@@ -1393,11 +1386,11 @@ pub static FLAGS: &[Flag] = &[
             p.opts.racers = if v == "auto" {
                 crate::mip::physical_cores()
             } else {
-                let n: usize = v
-                    .parse()
-                    .map_err(|_| format!("bad --racers {v:?} (expected N or auto)"))?;
+                let n: usize = v.parse().map_err(|_| {
+                    format!("bad --racers / `mip.racers` {v:?} (expected N or auto)")
+                })?;
                 if n == 0 {
-                    return Err("--racers must be at least 1".into());
+                    return Err("--racers / `mip.racers` must be at least 1".into());
                 }
                 n
             };
@@ -1555,7 +1548,7 @@ pub static FLAGS: &[Flag] = &[
         key: Some("mip.probing.passes"),
         fields: &[field!(probing_budget.total_passes)],
         apply: |p, v| {
-            p.opts.probing_budget.total_passes = passes("--probing-passes", v)?;
+            p.opts.probing_budget.total_passes = passes("`mip.probing.passes`", v)?;
             Ok(())
         },
     },
@@ -1572,7 +1565,7 @@ pub static FLAGS: &[Flag] = &[
         key: Some("mip.probing.side_passes"),
         fields: &[field!(probing_budget.side_passes)],
         apply: |p, v| {
-            p.opts.probing_budget.side_passes = passes("--probing-side-passes", v)?;
+            p.opts.probing_budget.side_passes = passes("`mip.probing.side_passes`", v)?;
             Ok(())
         },
     },
@@ -1590,7 +1583,7 @@ pub static FLAGS: &[Flag] = &[
         key: Some("mip.probing.stall"),
         fields: &[field!(probing_budget.stall)],
         apply: |p, v| {
-            let k: usize = count("--probing-stall", v)?;
+            let k: usize = count("`mip.probing.stall`", v)?;
             p.opts.probing_budget.stall = (k > 0).then_some(k);
             Ok(())
         },
@@ -1842,29 +1835,29 @@ mod tests {
         assert_eq!(Output::Familiar.on(true, false), Output::Familiar);
     }
 
-    /// The usage line the parser printed before it read its options from the table. The MILP
-    /// benchmark harness matches this text, so the table's order and spellings must reproduce it.
-    const USAGE_BEFORE_THE_TABLE: &str = "usage: einheit mip <instance.mps|instance.lp> \
-[--mps-format free|fixed|auto] \
-[--time-limit SECS] [--node-limit N] [--memory-limit MIB] [--mip-gap FRAC] [--heur-fp] [--dive] [--fix-propagate on|off] [--sub-mip on|off] [--sub-mip-rate fixed|adaptive] [--closed-root on|off] [--closed-root-ladder on|off] [--closed-root-loop on|off] [--fixprop-flips N] [--fixprop-backtrack on|off] [--fixprop-repair on|off] \
-[--fixprop-before-cuts on|off] [--root-lp dual|ipm|race] [--root-ipm-head-start SECS] [--root-cuts [on|off]] [--root-cut-rounds N] [--root-cut-per-round N] [--root-cut-tailoff F] [--root-cut-pool-share S] \
-[--root-cut-freeze binding|dual] [--root-cut-effort LPS] [--root-cut-floor SECS] [--root-cut-time-share F] \
-[--cut-aggregation on|off] [--cover-cuts on|off] [--cut-aggregation-rules nearest|signed] [--clique-cuts on|off] [--zero-half-cuts on|off] [--cmir-f0-max F] [--node-handle on|off] [--propagation on|off] [--reduced-cost-fixing on|off] [--restart on|off] [--restart-share F] [--heur-queue on|off] [--heur-one-racer on|off] [--heur-time thread|idle] [--feasibility-jump on|off] [--crossover on|off] [--proximity on|off] [--feasible-rounding on|off] [--feasible-rounding-equalities on|off] [--local-mip on|off] \
-[--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet] [--sb-budget QUOT] [--sb-chain on|off] [--sb-parallel-root on|off] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] [--solution-file PATH] [--solution-format auto|sol|json] \
-[--presolve on|off|default] [--presolve-pairs on|off] [--parity on|off] [--probing on|off|race] [--probing-passes P] [--probing-side-passes S] [--probing-stall K] [--cutoff-probing on|off] [--probing-order most-rows|fewest-rows] [--probing-partitions on|off] [--probing-both-orders on|off] [--root-lp-yields on|off] [--symmetry on|off] [--dual-aggregation on|off] [--coefficient-strengthening on|off] [--symmetry-orbitopes on|off] [--output auto|silent|familiar|fancy] \
-[--set KEY=VALUE] [--config FILE.toml] [--plugin PATH]";
+    /// The usage line names the command-line options and nothing else: scripts that drive
+    /// `einheit mip` match the command, `--time-limit` and `--mip-gap` in it.
+    const USAGE: &str = "usage: einheit mip <instance.mps|instance.lp> \
+[--mps-format free|fixed|auto] [--time-limit SECS] [--node-limit N] [--memory-limit MIB] \
+[--mip-gap FRAC] [--racers N|auto] [--stats] [--solution] [--solution-file PATH] \
+[--solution-format auto|sol|json] [--output auto|silent|familiar|fancy] [--set KEY=VALUE] \
+[--config FILE.toml] [--plugin PATH]";
 
     #[test]
-    fn the_usage_line_is_the_one_the_harness_matches() {
-        assert_eq!(usage("einheit mip"), USAGE_BEFORE_THE_TABLE);
+    fn the_usage_line_names_the_command_line_options() {
+        assert_eq!(usage("einheit mip"), USAGE);
     }
 
     #[test]
     fn every_option_is_named_once() {
         for (i, f) in FLAGS.iter().enumerate() {
-            assert!(f.name.starts_with("--"), "{}", f.name);
             assert!(
-                FLAGS[..i].iter().all(|g| g.name != f.name),
+                f.name.starts_with("--") || (f.name.is_empty() && !f.is_option()),
+                "{:?}: an option is spelled `--…`; only a setting may have no flag",
+                f.name
+            );
+            assert!(
+                f.name.is_empty() || FLAGS[..i].iter().all(|g| g.name != f.name),
                 "{} is in the table twice",
                 f.name
             );
@@ -1907,10 +1900,11 @@ mod tests {
         }
     }
 
-    /// The options that are about the run rather than the search: the input, the limits, what
-    /// is printed, and the settings inputs themselves. They hold no `mip.*` setting, as `einheit
-    /// lp`'s run-level options hold no `lp.*` one.
-    const RUN_LEVEL: [&str; 13] = [
+    /// The options that are about the run rather than the search: the input, the limits, the
+    /// racer count, what is printed, and the settings inputs themselves. They are the only
+    /// command-line options, and only `--racers` also holds a `mip.*` setting.
+    const RUN_LEVEL: [&str; 14] = [
+        "--racers",
         "--mps-format",
         "--time-limit",
         "--node-limit",
@@ -1927,18 +1921,25 @@ mod tests {
     ];
 
     #[test]
-    fn every_search_option_is_a_setting() {
+    fn only_the_run_level_options_are_flags() {
         for f in FLAGS {
             let run_level = RUN_LEVEL.contains(&f.name);
             assert_eq!(
-                f.setting.is_some() || f.key.is_some(),
-                !run_level,
-                "{}: a search option needs a `mip.*` setting, a run-level one has none",
+                f.is_option(),
+                run_level,
+                "{}: every search option is a `mip.*` setting and no flag; a run-level option is \
+                 a flag with no setting",
                 f.name
             );
             assert!(
-                !(f.setting.is_some() && f.key.is_some()),
-                "{} has a slot and a key",
+                f.setting.is_none() || f.key.is_some(),
+                "{} shares a slot's component but has no key",
+                f.name
+            );
+            assert_eq!(
+                f.is_option() && f.key.is_some(),
+                OPTIONS_WITH_A_SETTING.contains(&f.name),
+                "{}: only the listed options also hold a setting",
                 f.name
             );
             if let Some(key) = f.key {
@@ -2043,8 +2044,12 @@ mod tests {
             name("--set=mip.racers=2"),
             Some(("--set", Some("mip.racers=2")))
         );
+        assert_eq!(name("--time-limit=60"), Some(("--time-limit", Some("60"))));
+        assert_eq!(name("--time-limit"), Some(("--time-limit", None)));
         assert_eq!(name("--racers=2"), Some(("--racers", Some("2"))));
-        assert_eq!(name("--racers"), Some(("--racers", None)));
+        // A setting's former flag is not an option.
+        assert_eq!(name("--root-cuts=off"), None);
+        assert_eq!(name("--root-cuts"), None);
         assert_eq!(name("--nope"), None);
         assert_eq!(name("-x"), None);
         assert_eq!(name("model.mps"), None);
@@ -2054,17 +2059,52 @@ mod tests {
             .parse_glued("x", &mut parsed)
             .unwrap_err();
         assert!(err.contains("takes no value"), "{err}");
-        let err = flag("--root-cuts")
+        let err = flag("--solution-format")
             .unwrap()
             .parse_glued("x", &mut parsed)
             .unwrap_err();
-        assert!(err.contains("on|off"), "{err}");
+        assert!(err.contains("auto|sol|json"), "{err}");
     }
 
-    /// A `--set` and a `--config` apply where they stand: a later option overrides them, and they
-    /// override an earlier one.
+    /// A command line that spells a setting's former flag is told the setting and how to give
+    /// it; any other argument gets no note.
     #[test]
-    fn options_and_settings_apply_left_to_right() {
+    fn a_former_flag_names_its_setting() {
+        let hint = |a: &str| former_flag_hint(a).unwrap_or_default();
+        assert!(
+            hint("--probing").contains("`--set mip.probing.mode=on|off|race`"),
+            "{}",
+            hint("--probing")
+        );
+        assert!(
+            hint("--root-cuts=off").contains("`--set mip.cuts.root.enabled=true|false`"),
+            "{}",
+            hint("--root-cuts=off")
+        );
+        assert!(
+            hint("--heur-fp").contains("`mip.pump.enabled`"),
+            "{}",
+            hint("--heur-fp")
+        );
+        assert!(
+            hint("--brancher").contains("`--set mip.branching.use=NAME`"),
+            "{}",
+            hint("--brancher")
+        );
+        for arg in ["--time-limit", "--racers", "--nope", "racers", "-s"] {
+            assert_eq!(former_flag_hint(arg), None, "{arg}");
+        }
+        for f in FLAGS
+            .iter()
+            .filter(|f| !f.is_option() && !f.name.is_empty())
+        {
+            assert!(former_flag_hint(f.name).is_some(), "{}", f.name);
+        }
+    }
+
+    /// Settings apply where they stand on the command line, so a later one wins.
+    #[test]
+    fn settings_apply_left_to_right() {
         let racers = |argv: &[&str]| {
             let args: Vec<String> = argv.iter().map(|a| (*a).to_owned()).collect();
             let mut parsed = Parsed::default();
@@ -2077,30 +2117,41 @@ mod tests {
             }
             parsed.opts.racers
         };
+        assert_eq!(racers(&["-s", "mip.racers=3", "-s", "mip.racers=2"]), 2);
+        assert_eq!(racers(&["-smip.racers=2", "--set", "mip.racers=3"]), 3);
+        assert_eq!(racers(&["--set=mip.racers=5"]), 5);
+        // `--racers` is an option and a setting: the later of the two wins.
         assert_eq!(racers(&["--racers", "3", "-s", "mip.racers=2"]), 2);
         assert_eq!(racers(&["-smip.racers=2", "--racers", "3"]), 3);
-        assert_eq!(racers(&["--set=mip.racers=5"]), 5);
     }
 
     #[test]
     fn a_choice_is_checked_before_it_is_applied() {
         let mut parsed = Parsed::default();
         let args = ["maybe".to_owned()];
-        let err = flag("--symmetry")
+        let err = flag("--output")
             .unwrap()
             .parse(&mut args.iter().peekable(), &mut parsed)
             .unwrap_err();
         assert!(
-            err.contains("--symmetry") && err.contains("on|off"),
+            err.contains("--output") && err.contains("auto|silent"),
             "{err}"
         );
         let none: Vec<String> = Vec::new();
-        let err = flag("--symmetry")
+        let err = flag("--output")
             .unwrap()
             .parse(&mut none.iter().peekable(), &mut parsed)
             .unwrap_err();
         assert!(
-            err.contains("--symmetry") && err.contains("on|off"),
+            err.contains("--output") && err.contains("auto|silent"),
+            "{err}"
+        );
+        let err = by_key("mip.presolve.symmetry")
+            .unwrap()
+            .set("maybe", &mut parsed)
+            .unwrap_err();
+        assert!(
+            err.contains("`mip.presolve.symmetry`") && err.contains("on | off"),
             "{err}"
         );
     }

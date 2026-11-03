@@ -30,7 +30,7 @@ form do not run in front of it. On a terminal, the Solve row names the backend a
 Solve    my-plugin.fast (my-plugin@0.1.0) · 27 iterations
 ```
 
-`--solution`, `--solution-file` and `--fingerprint` work with any backend. `--stats` and `--dive`
+`--solution`, `--solution-file` and `--fingerprint` work with any backend. `--stats` and `mip.dive`
 report the built-in simplex's internals and are refused with a plugin backend.
 
 ## Settings a backend does not read
@@ -64,7 +64,7 @@ $ einheit lp model.mps --set lp.simplex.method.dual.pricing.use=my-plugin.relati
 
 The pricer replaces only the choice of the leaving row: presolve, scaling, the ratio test and the
 rest of the built-in simplex run as before. It is used for every solve of the run, including the
-warm re-solves of `--dive`. The pricer owns the whole choice of the leaving row; the built-in pricers'
+warm re-solves of `mip.dive`. The pricer owns the whole choice of the leaving row; the built-in pricers'
 positive-edge preference does not apply to it. `--stats` names it in `stats.composition`.
 
 ## Add observers and controllers

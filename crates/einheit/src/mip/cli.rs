@@ -49,12 +49,12 @@
 //! stats.root_cuts=3         # --stats: cuts in the frozen pool (rows added to the model)
 //! stats.root_cuts_gmi=1     # --stats: of those, GMI cuts (the rest are c-MIR)
 //! stats.root_cuts_agg=0     # --stats: of those, c-MIR cuts over aggregated rows
-//! stats.root_cuts_clique=0  # --stats: of those, clique cuts (--clique-cuts)
-//! stats.root_cuts_zerohalf=0 # --stats: of those, zero-half cuts (--zero-half-cuts)
+//! stats.root_cuts_clique=0  # --stats: of those, clique cuts (mip.cuts.clique)
+//! stats.root_cuts_zerohalf=0 # --stats: of those, zero-half cuts (mip.cuts.zero_half)
 //! stats.root_cuts_dual_free=0 # --stats: binding cuts the freeze left out, row dual zero
-//!                           #          (--root-cut-freeze dual, the default)
+//!                           #          (mip.cuts.root.freeze=dual, the default)
 //! stats.clique_table=0/0/0/0/0 # --stats: the clique table's cliques/row cliques/extended/
-//!                           #          dominated/largest clique (all 0 without --clique-cuts)
+//!                           #          dominated/largest clique (all 0 without mip.cuts.clique)
 //! stats.clique_table_secs=0 # --stats: wall seconds building it took
 //! stats.last_root_cut_bound=-8.5 # --stats: the last root's cut bound (after restarts, the
 //!                           #          last restarted search's root; else the root's)
@@ -63,9 +63,9 @@
 //! stats.last_root_cuts_zerohalf=0 # --stats: zero-half cuts in its pool
 //! stats.last_clique_table=0/0/0/0/0/0/0 # --stats: its clique table's cliques/row cliques/
 //!                           #          conflicts/equivalent literals/extended/dominated/largest
-//! stats.cmir_f0_max=0.999   # --stats: the largest f0 a c-MIR cut may have (--cmir-f0-max)
-//! stats.cut_aggregation_rules=signed # --stats: the aggregation's rules (--cut-aggregation-rules)
-//! stats.root_cut_freeze=dual # --stats: which binding cuts the pool kept (--root-cut-freeze)
+//! stats.cmir_f0_max=0.999   # --stats: the largest f0 a c-MIR cut may have (mip.cuts.cmir.f0_max)
+//! stats.cut_aggregation_rules=signed # --stats: the aggregation's rules (mip.cuts.aggregation.rules)
+//! stats.root_cut_freeze=dual # --stats: which binding cuts the pool kept (mip.cuts.root.freeze)
 //! stats.root_cut_nnz=2      # --stats: nonzeros of those cuts
 //! stats.root_cut_secs=0.001 # --stats: wall seconds of the root cut loop
 //! stats.root_cut_stop=tailoff # --stats: why the loop ended (nocut|tailoff|rounds|time|poolfull|
@@ -73,14 +73,14 @@
 //! stats.root_lp_secs=0.0002 # --stats: wall seconds of the root LP (the loop's effort unit)
 //! stats.root_lp_iters=3     # --stats: its simplex iterations (a fix-and-propagate walk's
 //!                           #          final LP may take at most as many)
-//! stats.root_lp=race:dual   # --stats: the root LP's method (--root-lp; race:dual|race:ipm names the winner)
+//! stats.root_lp=race:dual   # --stats: the root LP's method (mip.root_lp; race:dual|race:ipm names the winner)
 //! stats.root_ipm_iters=0    # --stats: its interior-point iterations (0 on the dual simplex)
 //! stats.root_ipm=/0/0/0.000/0.000/0.000/0 # --stats: system/converged/fell back/analyze s/
 //!                           #          iterate s/crossover s/crossover iterations
 //! stats.memory_limit_mib=7168 # --stats: the memory limit the search ran under (0 = none known)
 //! stats.presolve=on         # --stats: whether the search ran on the presolved model
-//! stats.presolve_rows=233>210 # --stats: rows before>after presolve (only with --presolve on)
-//! stats.presolve_cols=2013>1980 # --stats: columns before>after presolve (only with --presolve on)
+//! stats.presolve_rows=233>210 # --stats: rows before>after presolve (only with mip.presolve.enabled=true)
+//! stats.presolve_cols=2013>1980 # --stats: columns before>after presolve (only with mip.presolve.enabled=true)
 //! stats.postsolve_rejects=0 # --stats: candidates the original model rejected once postsolved
 //! fp.obj_bits=13871086852301127680   # --stats: objective f64 bits, DECIMAL (LP-binary convention)
 //! sol.x1=1                  # --solution: one line per variable, NAME-keyed, ORIGINAL-model space
@@ -90,9 +90,13 @@
 //! JSON (`--solution-format`), whatever ended the search. Ctrl-C under `einheit` stops the search
 //! like a limit (`status=stopped`), so the result is still printed and the file still written.
 //!
-//! The options are the table in [`flags`](crate::mip::cli::flags): the parser reads them from it, the
-//! usage line ([`usage`](crate::mip::cli::usage)) is printed from it, and the docs site's option
-//! reference is generated from it.
+//! The options and the search's value settings are the table in [`flags`](crate::mip::cli::flags):
+//! the parser and the settings tree read them from it, the usage line
+//! ([`usage`](crate::mip::cli::usage)) is printed from it, and the docs site's reference is
+//! generated from it. The command line takes the run-level options; everything that configures the
+//! search is a `mip.*` setting, given in a `--config` file or with `--set KEY=VALUE`.
+//!
+//! The run-level options:
 //!
 //! - `--time-limit SECS` / `--node-limit N`: the benchmark guard rails; exceeding one exits with
 //!   `status=timelimit` / `status=nodelimit` and the best verified incumbent so far — a resource
@@ -108,167 +112,170 @@
 //!   with `status=gaplimit` + the honest `stats.gap` — the native equivalent of the field's gap
 //!   parameters, and deliberately NOT `optimal` (that token stays reserved for the exact proof).
 //!   Default `0` = solve to the exact proof.
-//! - `--heur-fp`: run the root feasibility pump when the root LP is fractional and no incumbent
+//!
+//! The search's settings, each written `key=value` as `--set` takes it:
+//!
+//! - `mip.pump.enabled=true|false`: run the root feasibility pump when the root LP is fractional and no incumbent
 //!   exists — the no-incumbent breaker (an early verified incumbent turns pruning on). Default off;
-//!   a pump incumbent is verified on the original model like any other. `--stats` reports
-//!   `stats.heur_incumbents` / `stats.fp_pumps`.
-//! - `--brancher NAME`: the branching rule, `mip.branching.use` in the settings tree: einheit's own
+//!   a pump incumbent is verified on the original model like any other. `stats.heur_incumbents` /
+//!   `stats.fp_pumps` report it.
+//! - `mip.branching.use=NAME`: the branching rule, the branching slot: einheit's own
 //!   `most-fractional`, `pseudocost` or `reliability`, or a plugin's. Default `reliability` (ADR
 //!   0141, reliability branching is the default): strong-branches the candidates whose pseudocosts
 //!   are unreliable (Achterberg, Koch & Martin 2005); `stats.sb_probes` counts the child LPs it
 //!   solved. `pseudocost` learns per-column per-side LP-bound degradations from every solved child
 //!   and ranks candidates by the product rule, with no strong branching. `most-fractional` is the
 //!   stateless baseline.
-//! - `--pseudocost-table racer|fleet`: where the pseudocost and reliability rules keep their
+//! - `mip.branching.reliability.table=racer|fleet`: where the pseudocost and reliability rules keep their
 //!   statistics, the setting `table` of either rule. `fleet` (the default, ADR 0145, the CLI
 //!   shares one pseudocost table across the racers) gives the search one table that every racer
 //!   reads and writes, so one racer's observations and strong branching are every racer's.
 //!   `racer` gives each racer its own table (`stats.pseudocost_table` reports which). With one
 //!   racer the two walk the same tree.
-//! - `--sb-parallel-root on|off`: at the root, reliability posts its child LPs to the racers
+//! - `mip.strong_branching.parallel_root=true|false`: at the root, reliability posts its child LPs to the racers
 //!   waiting for the root's first nodes, which solve them on their own handles while it reads the
 //!   outcomes in order; the decision is the one it takes alone. Default off;
 //!   `stats.sb_helped_probes` counts the child LPs they solved.
-//! - `--sb-budget QUOT`: with `--brancher reliability`, bound strong branching below the root to
+//! - `mip.branching.reliability.sb_budget=QUOT`: with `mip.branching.use=reliability`, bound strong branching below the root to
 //!   `QUOT` simplex iterations per iteration of the racer's other LPs, the root's included. Once
 //!   the budget is spent, unreliable candidates keep their pseudocost scores until the racer's LP
 //!   work earns more. Default off (no bound). `stats.sb_budget` reports the quotient and
 //!   `stats.sb_budget_skips` the candidates it left unevaluated.
-//! - `--sb-chain on|off`: with `--brancher reliability`, start each strong-branching probe from
+//! - `mip.branching.reliability.chain=true|false`: with `mip.branching.use=reliability`, start each strong-branching probe from
 //!   the previous probe's final basis of the same node instead of the node's own, which skips
 //!   the restore's refactorization. Default `off` until the MILP gate decides.
-//! - `--dive`: enable the inline rounding-dive primal heuristic (default off). `stats.dive_solves`
+//! - `mip.dive=true|false`: enable the inline rounding-dive primal heuristic (default off). `stats.dive_solves`
 //!   reports the LP solves it spent.
-//! - `--fix-propagate on|off`: at the root, when the LP point is fractional and no incumbent
+//! - `mip.fix_propagate.enabled=true|false`: at the root, when the LP point is fractional and no incumbent
 //!   exists, fix every integer column in turn (most-integral first) and propagate the rows after
 //!   each fixing, flipping a fixing propagation proves impossible, then solve one LP over the
 //!   continuous columns ([`crate::mip::fixprop`]); when that finds no point, walk again with the most
 //!   locked columns first, each fixed the way fewer rows forbid. Default `on` (ADR 0138,
 //!   fix-and-propagate runs by default). `stats.fixprop_*` report it; a build with the `stats`
 //!   feature also prints what the walks cost (`stats.fixprop_secs`, `stats.fixprop_lp_*`).
-//! - `--sub-mip on|off`: after the root heuristics, solve a sub-MIP under a node and time budget
+//! - `mip.sub_mip.enabled=true|false`: after the root heuristics, solve a sub-MIP under a node and time budget
 //!   over a neighbourhood of the root LP point ([`crate::mip::submip`]): RINS around their incumbent
 //!   (Danna, Rothberg & Le Pape 2005), RENS when there is none (Berthold 2014). Default `off`.
 //!   `stats.sub_mip_*` report it.
-//! - `--sub-mip-rate fixed|adaptive`: how much of the model a sub-MIP's neighbourhood fixes.
+//! - `mip.sub_mip.rate=fixed|adaptive`: how much of the model a sub-MIP's neighbourhood fixes.
 //!   `fixed` fixes at most the same share every time; `adaptive` lowers the share after a
 //!   neighbourhood that holds no point, and drops RENS's rounding box, and raises it after one
 //!   whose budget ran out without a point ([`crate::mip::submip::FixingRate`], after Hendel 2022's
 //!   adaptive large neighbourhood search). It matters on the heuristics queue, which runs
 //!   many. Default `fixed`. `stats.sub_mip_runs`, `stats.sub_mip_empty`, `stats.sub_mip_found` and
 //!   `stats.sub_mip_rate` report it.
-//! - `--closed-root on|off`: when the root heuristics leave no incumbent and the root cut loop
+//! - `mip.closed_root.enabled=true|false`: when the root heuristics leave no incumbent and the root cut loop
 //!   left the bound where the root LP had it, the lead cuts on from
 //!   the root's relaxation with clique and zero-half cuts, no bound tail-off and the binding
 //!   freeze, then solves RENS around that loop's point ([`Options::closed_root`]). Default `on`.
 //!   `stats.closed_root` reports the rounds its loop kept and whether RENS found a point.
-//! - `--closed-root-ladder on|off`: the closed-root phase cuts 1, 2, 4, ... rounds at a time and
+//! - `mip.closed_root.ladder=true|false`: the closed-root phase cuts 1, 2, 4, ... rounds at a time and
 //!   solves RENS after each stretch until it finds a point ([`Options::closed_root_ladder`]).
 //!   Default `on`.
-//! - `--closed-root-loop on|off`: when the root cut loop left the bound unmoved, run it again with
+//! - `mip.closed_root.loop=true|false`: when the root cut loop left the bound unmoved, run it again with
 //!   clique and zero-half cuts and the binding freeze, and keep that relaxation for the tree when
 //!   it moved the bound; a restart searches in the same shape ([`Options::closed_root_loop`]).
 //!   Default `on`. `stats.closed_root_loop` reports whether a root adopted it.
-//! - `--fixprop-backtrack on|off`: a fix-and-propagate walk whose column contradicts at both
+//! - `mip.fix_propagate.backtrack=true|false`: a fix-and-propagate walk whose column contradicts at both
 //!   values backtracks to the latest fixing with a value untried, instead of ending. Default
 //!   `on` with presolve (ADR 0142, presolve runs by default with fix-and-propagate
 //!   backtracking); `stats.fixprop_backtracks` counts them.
-//! - `--fixprop-repair on|off`: a fix-and-propagate walk first repairs a fixing that contradicts,
+//! - `mip.fix_propagate.repair=true|false`: a fix-and-propagate walk first repairs a fixing that contradicts,
 //!   shifting the columns already fixed until every row holds, before it undoes the fixing
 //!   (fix-propagate-repair). Default `off`; `stats.fixprop_repairs` and `stats.fixprop_repaired`
 //!   count the walks and their successes.
-//! - `--fixprop-before-cuts on|off`: walk fix-and-propagate from the root LP's own point, before the
+//! - `mip.fix_propagate.before_cuts=true|false`: walk fix-and-propagate from the root LP's own point, before the
 //!   root cut loop and before the root is branched, instead of from the cut loop's point after the
 //!   root is processed. Default `off`.
-//! - `--fixprop-flips N`: each fix-and-propagate walk's budget of undone contradictions, retries
+//! - `mip.fix_propagate.flips=N`: each fix-and-propagate walk's budget of undone contradictions, retries
 //!   and backtracks together (default 64, provisional).
-//! - `--root-cuts [on|off]`: run the root separation loop before branching — single-row c-MIR
+//! - `mip.cuts.root.enabled=true|false`: run the root separation loop before branching — single-row c-MIR
 //!   cuts (Marchand & Wolsey 2001) from the original rows and Gomory mixed-integer cuts (Gomory
 //!   1960) from the optimal tableau, re-solved warm round by round — and solve the tree on the
 //!   original model plus the cuts it kept. Default `on` (ADR 0143, the root cut loop runs by
-//!   default); the bare flag means `on`. Every cut is derived in exact arithmetic and valid for
+//!   default). Every cut is derived in exact arithmetic and valid for
 //!   every integer-feasible point; incumbents are still verified on the original model.
 //!   `stats.root_cut_*` report it.
-//! - `--root-cut-rounds N`, `--root-cut-tailoff F`, `--root-cut-pool-share S`,
-//!   `--root-cut-effort LPS`, `--root-cut-floor SECS`, `--root-cut-time-share F`: the root cut
+//! - `mip.cuts.root.rounds=N`, `mip.cuts.root.tailoff=F`, `mip.cuts.root.pool_share=S`,
+//!   `mip.cuts.root.effort=LPS`, `mip.cuts.root.floor=SECS`, `mip.cuts.root.time_share=F`: the root cut
 //!   loop's stop rules — its round cap, its tail-off, the pool's nonzero budget as a share of the
 //!   model's (`inf` lifts it), and its wall budget as root-LP solve times, a floor in seconds and
 //!   a share of the time limit. The defaults were fitted together (ADR 0144, the root cut loop
 //!   ends on its tail-off): a tail-off of 1e-3 ends the loop, and the round, pool and wall
 //!   budgets (100 rounds, no pool budget, 1000 root-LP times with a 10 s floor, the whole time
 //!   limit) are safety bounds.
-//! - `--root-cut-freeze binding|dual`: which of the cuts binding at the root cut loop's final
+//! - `mip.cuts.root.freeze=binding|dual`: which of the cuts binding at the root cut loop's final
 //!   root the pool keeps. `dual` (default, ADR 0175, the root cut loop's freeze keeps only the cuts that carry the root bound by default) keeps those whose row dual there is not zero,
 //!   the cuts that carry the root bound, and leaves the others out of the relaxation every node
 //!   solves; `binding` keeps all of them. The root bound is the same under both.
 //!   `stats.root_cuts_dual_free` counts the cuts `dual` leaves out.
-//! - `--root-cut-per-round N`: the most cuts one round of the root cut loop adds, over every
+//! - `mip.cuts.root.per_round=N`: the most cuts one round of the root cut loop adds, over every
 //!   family together. Default `50`, provisional and not fitted.
-//! - `--cut-aggregation on|off`: with `--root-cuts`, also separate c-MIR cuts from aggregations
+//! - `mip.cuts.aggregation.enabled=true|false`: with `mip.cuts.root.enabled`, also separate c-MIR cuts from aggregations
 //!   of the original rows, continuous variables complemented at their variable bounds where those
 //!   are nearer (Marchand & Wolsey 2001). Default `on` (ADR 0143, the root cut loop runs by
 //!   default); `stats.root_cuts_agg` counts them.
-//! - `--cover-cuts on|off`: with `--root-cuts`, also derive the lifted cover cut of every base
+//! - `mip.cuts.cover=true|false`: with `mip.cuts.root.enabled`, also derive the lifted cover cut of every base
 //!   row c-MIR derives from, as a candidate beside the c-MIR cut: a knapsack cover lifted
 //!   sequence-independently (Gu, Nemhauser and Savelsbergh 2000) or the lifted flow cover of
 //!   Louveaux and Wolsey (2003); never in the closed-root shape. Default `on` (ADR 0211, lifted
 //!   cover cuts run outside the closed root).
-//! - `--cut-aggregation-rules nearest|signed`: how that aggregation complements and eliminates
+//! - `mip.cuts.aggregation.rules=nearest|signed`: how that aggregation complements and eliminates
 //!   continuous variables. `signed` (default, ADR 0177, aggregated c-MIR uses the signed rules by
 //!   default) breaks a tie toward the side that keeps the variable's coefficient nonnegative and
 //!   eliminates any variable off all its bounds, the farthest with another row first; `nearest`
 //!   lets a variable bound win every tie with a simple bound and eliminates only the farthest
 //!   variable complemented at a simple bound.
 //!   `stats.cut_aggregation_rules` reports it.
-//! - `--clique-cuts on|off`: with `--root-cuts`, build the model's clique table — cliques of
+//! - `mip.cuts.clique=true|false`: with `mip.cuts.root.enabled`, build the model's clique table — cliques of
 //!   binary literals from its set-packing, set-partitioning, two-literal and implication rows,
 //!   merged into larger ones (Achterberg, Bixby, Gu, Rothberg & Weninger 2020), and with
-//!   `--probing on` the pairs of literals probing proves conflicting — and separate clique cuts
+//!   `mip.probing.mode=true` the pairs of literals probing proves conflicting — and separate clique cuts
 //!   over it. Default `off`; `stats.root_cuts_clique` counts the cuts and
 //!   `stats.clique_table` describes the table.
-//! - `--zero-half-cuts on|off`: with `--root-cuts`, also separate zero-half cuts from
+//! - `mip.cuts.zero_half=true|false`: with `mip.cuts.root.enabled`, also separate zero-half cuts from
 //!   combinations of the relaxation's rows (Caprara & Fischetti 1996; separated as Koster,
 //!   Zymolka & Kutschka 2009). Default `off`; `stats.root_cuts_zerohalf` counts them.
-//! - `--cmir-f0-max F`: with `--root-cuts`, the largest `f0` (the fractional part of the scaled
+//! - `mip.cuts.cmir.f0_max=F`: with `mip.cuts.root.enabled`, the largest `f0` (the fractional part of the scaled
 //!   right-hand side) a c-MIR cut may have, in `(0.5, 1)`. Default `0.999` (ADR 0143, the root cut
 //!   loop runs by default); GMI keeps its own window.
-//! - `--node-handle on|off`: solve each racer's node LPs on one persistent warm-start handle
+//! - `mip.search.node_handle=true|false`: solve each racer's node LPs on one persistent warm-start handle
 //!   (ADR 0079 (the persistent warm-start handle moves its parts through the solver, and keys the
 //!   fast path on the basis statement)) — a plunged child re-solves on its parent's
 //!   factorization instead of a rebuilt, cold-factorized one. Default `on` (ADR 0140, the node
 //!   handle runs by default); `off` is the control. `stats.lp_refactorizes` shows what it saves.
-//! - `--propagation on|off`: domain propagation — tighten the model's bounds from its rows before
+//! - `mip.presolve.propagation=true|false`: domain propagation — tighten the model's bounds from its rows before
 //!   the root LP, and each node's box from the rows of its branching column before the node's LP;
 //!   a node whose box a row proves empty is pruned without an LP solve. Default `on` (ADR 0137,
 //!   domain propagation runs by default); `stats.prop_*` report it.
-//! - `--reduced-cost-fixing on|off`: once an incumbent exists, bound columns by LP reduced costs
+//! - `mip.search.reduced_cost_fixing=true|false`: once an incumbent exists, bound columns by LP reduced costs
 //!   — globally from the root LP's, re-derived at every better incumbent, and for each node's
 //!   subtree from its own LP's. Default `on` (ADR 0151, reduced-cost fixing runs by default);
 //!   `stats.rcf_*` report it.
-//! - `--restart on|off`: after the root's cut loop and heuristics, with an incumbent, fix columns
+//! - `mip.search.restart.enabled=true|false`: after the root's cut loop and heuristics, with an incumbent, fix columns
 //!   from the root LP's reduced costs and the rows; when the fixings fix at least the restart
 //!   share of the free integer columns, start the search over on that model presolved again,
 //!   keeping the incumbent and the root's cuts, at most eight times. Default `off` until the MILP
 //!   gate decides; `stats.restarts` and `stats.restart_fixed` report it.
-//! - `--heur-queue on|off`: costly heuristics stop blocking the race. Inline heuristics
+//! - `mip.heuristic_queue.enabled=true|false`: costly heuristics stop blocking the race. Inline heuristics
 //!   (fix-and-propagate) still run on the lead after the root's cut loop; the deferred ones (the
 //!   pump, the dive, the sub-MIP) move to a worker on one racer's thread, which runs them from the
 //!   root's point and runs the sub-MIP from each node point the racers promote while the queue is
 //!   empty. Default `on` (ADR 0194, the heuristics queue runs on a worker thread by default);
 //!   `stats.heur_jobs` counts the points the worker took.
-//! - `--heur-one-racer on|off`: with one racer, the racer runs the heuristics worker's work
+//! - `mip.heuristic_queue.one_racer=true|false`: with one racer, the racer runs the heuristics worker's work
 //!   itself between nodes, with no queue ([`Options::heur_one_racer`]). Default `on`.
-//! - `--heur-time thread|idle`: with `--heur-queue on`, where the queue's work gets its time.
+//! - `mip.heuristic_queue.time=thread|idle`: with `mip.heuristic_queue.enabled=true`, where the queue's work gets its time.
 //!   `thread` (the default) gives the worker one racer's thread; `idle` keeps every racer
 //!   searching, and a racer that waits for a node no other racer can spare runs the queued point
 //!   instead, one point at a time (the root's point always).
-//! - `--restart-share F`: with `--restart on`, the share of the root's free integer columns the
+//! - `mip.search.restart.share=F`: with `mip.search.restart.enabled=true`, the share of the root's free integer columns the
 //!   fixings must fix, in `(0, 1]`. Default `0.2`, provisional.
-//! - `--dse-reopt-per-row-below M`: route the DSE recompute of node **re-solves** to the per-row
+//! - `mip.search.node_lp.dse_reopt_per_row_below=M`: route the DSE recompute of node **re-solves** to the per-row
 //!   kernel when the model has fewer than `M` rows (the batched pass's fixed setup never amortizes
 //!   on tiny warm solves). Default off — the batched default applies everywhere. Read the effect
 //!   off `stats.lp_dse_batched_recomputes` (pinned to the root solve's share when the bar fires).
-//! - `--racers N|auto`: race `N` searchers on `N` threads over one tree (default `auto`); `auto`
+//! - `--racers N|auto`, a command-line option that is also the setting `mip.racers`: race `N` searchers on `N` threads over one tree (default `auto`); `auto`
 //!   is one racer per physical core the process may run on (its CPU affinity, SMT siblings
 //!   counted once), and `1` is the deterministic single racer. Racers share the incumbent, and
 //!   a racer that runs out of nodes takes one another racer donates. With `N > 1` the search
@@ -282,22 +289,22 @@
 //!   HiGHS-flavored progress table; `fancy` is a live ANSI HUD (the racers, nodes per second, the
 //!   incumbent and the bound, and a plot of the two closing in since the solve began) for
 //!   understanding, not production.
-//! - `--presolve on|off|default`: `on` runs the whole search on the model einheit-lp's presolve
+//! - `mip.presolve.enabled=on|off|default`: `on` runs the whole search on the model einheit-lp's presolve
 //!   reduces in its MIP mode, which keeps the integer solutions ([`Options::presolve`]). Every
 //!   incumbent is postsolved and verified on the original model, and `sol.*` stays in original
 //!   space. `off` searches the original model; `default` is `on` (ADR 0142, presolve runs by
 //!   default with fix-and-propagate backtracking). `stats.presolve_rows` / `stats.presolve_cols` report the reduction and
 //!   `stats.postsolve_rejects` the candidates the original model rejected.
-//! - `--presolve-pairs on|off`: with `--presolve on`, also run the presolve's pairwise
+//! - `mip.presolve.dominated_pairs=true|false`: with `mip.presolve.enabled=true`, also run the presolve's pairwise
 //!   dominated-column rule ([`Options::presolve_dominated_pairs`]). Default `on`.
-//! - `--parity on|off`: before the search, prove the model infeasible when its equations
+//! - `mip.presolve.parity=true|false`: before the search, prove the model infeasible when its equations
 //!   contradict each other modulo 2 ([`crate::mip::parity`]): an equation whose columns, coefficients
 //!   and side are all integer implies a congruence over GF(2), and Gaussian elimination on those
 //!   finds `0 ≡ 1` or proves nothing. Default `on`; `off` skips it. `stats.parity`
 //!   reports `off`, `none`, `consistent`, `budget` or `infeasible`, and `stats.parity_rows`,
 //!   `stats.parity_cols` and `stats.parity_rank` the system it built, `stats.parity_tightened`
 //!   the columns whose parity it determines and whose bounds it moved.
-//! - `--probing on|off|race`: `on` probes every binary before the search ([`crate::mip::probing`]):
+//! - `mip.probing.mode=on|off|race`: `on` probes every binary before the search ([`crate::mip::probing`]):
 //!   fix it to 0 and to 1 in turn, propagate the rows from each, fix a binary whose one side is
 //!   impossible, and keep the union of both sides' bounds on every other column. The search starts
 //!   from those bounds; incumbents are verified on the model as given. `stats.probing_probed`,
@@ -308,47 +315,47 @@
 //!   global otherwise, and ends the search when it proves the model infeasible. Probing stops
 //!   when the search ends first (`stats.probing_stopped`). Default `race` (ADR 0150, probing
 //!   races the root by default); `off` turns probing off.
-//! - `--probing-passes P`, `--probing-side-passes S`, `--probing-stall K`: probing's work budget —
+//! - `mip.probing.passes=P`, `mip.probing.side_passes=S`, `mip.probing.stall=K`: probing's work budget —
 //!   the passes over the model's nonzeros all probes and one side may spend, and the probes in a
 //!   row that may find nothing before it stops (`0`, the default, never stops on that). The
-//!   defaults are provisional; the flags exist to fit them. `stats.probing_stalled` reports a
+//!   defaults are provisional; the settings exist to fit them. `stats.probing_stalled` reports a
 //!   stall stop.
-//! - `--cutoff-probing on|off`: on a thread beside the racers, each time the incumbent improves,
+//! - `mip.probing.cutoff=true|false`: on a thread beside the racers, each time the incumbent improves,
 //!   probe the binaries with the objective cutoff as a row; probes that leave no better point
 //!   prove the incumbent optimal ([`Options::cutoff_probing`]). Default `on`.
 //!   `stats.cutoff_probes` counts the probe sets run.
-//! - `--probing-order most-rows|fewest-rows`: probe the binaries in more rows first (the
+//! - `mip.probing.order=most-rows|fewest-rows`: probe the binaries in more rows first (the
 //!   default) or in fewer rows first ([`crate::mip::probing::ProbeBudget::fewest_rows_first`]).
-//! - `--probing-both-orders on|off`: when probing races the root, a second helper probes in the
+//! - `mip.probing.both_orders=true|false`: when probing races the root, a second helper probes in the
 //!   other order and publishes only a result that restarts the search
 //!   ([`Options::probing_both_orders`]). Default `on`.
-//! - `--root-ipm-head-start SECS`: in the raced root LP, the interior-point method starts only
+//! - `mip.root_ipm_head_start=SECS`: in the raced root LP, the interior-point method starts only
 //!   once the root LP has run this long ([`Options::root_ipm_head_start`]). Default `1`; `0`
 //!   starts it with the dual simplex, `inf` never starts it.
-//! - `--root-lp-yields on|off`: stop the lead's root LP once probing that races it has a result
+//! - `mip.probing.root_lp_yields=true|false`: stop the lead's root LP once probing that races it has a result
 //!   that restarts the search ([`Options::root_lp_yields`]). Default `on`.
-//! - `--dual-aggregation on|off`: after presolve, set binaries that a dual argument lets follow a
+//! - `mip.presolve.dual_aggregation=true|false`: after presolve, set binaries that a dual argument lets follow a
 //!   switch equal to it, and presolve the equations away ([`Options::dual_aggregation`]). Default
 //!   `on`. `stats.dual_aggregated` counts them.
-//! - `--coefficient-strengthening on|off`: before the search, shrink integer columns' coefficients
+//! - `mip.presolve.coefficient_strengthening=true|false`: before the search, shrink integer columns' coefficients
 //!   in one-sided rows to the row's excess ([`Options::coefficient_strengthening`]). Default `off`.
 //!   `stats.strengthened_coefficients` and `stats.strengthened_rows` report the pass.
-//! - `--symmetry on|off`: before the search, find the model's symmetries and add Schreier–Sims
+//! - `mip.presolve.symmetry=true|false`: before the search, find the model's symmetries and add Schreier–Sims
 //!   cuts ([`crate::mip::symmetry`]; Liberti & Ostrowski 2014, Salvagnin 2018), fixing to 0 a member a
 //!   row forbids at 1 together with its leader. The optimum value does not change; which optimal
 //!   point is returned may. Default `off` until the MILP gate decides. `stats.symmetry_*` report
 //!   the generators found, the columns they move, the leaders, cuts and fixings, and the seconds
 //!   spent.
-//! - `--symmetry-orbitopes on|off`: with `--symmetry on`, generators that swap a matrix's
+//! - `mip.presolve.symmetry_orbitopes=true|false`: with `mip.presolve.symmetry=true`, generators that swap a matrix's
 //!   columns whole form a full orbitope, whose packing rows get the lexicographic root fixing in
 //!   place of Schreier–Sims cuts ([`Options::symmetry_orbitopes`]). Default `on`.
 //!
 //! - `-s`/`--set KEY=VALUE`, `-c`/`--config FILE.toml`, `--plugin PATH`: the settings tree (see
-//!   `settings.rs`). Every option above but the run-level ones (`--mps-format`, the limits,
-//!   `--stats`, `--solution`, `--solution-file`, `--solution-format`, `--output`) holds a `mip.*` setting
-//!   ([`Flag::key`](crate::mip::cli::flags::Flag::key), `mip.racers`, `mip.cuts.root.rounds`), applied through the
-//!   option's own setter where its `--set` or `--config` stands, so options and these settings
-//!   apply left to right. A settings file's `[lp]` table is `einheit lp`'s and is left alone.
+//!   `settings.rs`). Each setting above ([`Flag::key`](crate::mip::cli::flags::Flag::key)) is
+//!   applied where its `--set` or `--config` stands, so settings apply left to right and a later
+//!   one wins. A flag that a setting replaced is refused with the setting named
+//!   ([`former_flag_hint`](crate::mip::cli::flags::former_flag_hint)). A settings file's `[lp]`
+//!   table is `einheit lp`'s and is left alone.
 //!   Its slots select the search's components by name from the plugin
 //!   registry — `mip.branching.use`, `mip.heuristics.use`, `mip.cuts.separators.use`,
 //!   `mip.lazy.use`, `observers.use`, `controllers.use` — and a component's settings sit under
@@ -356,8 +363,8 @@
 //!   `mip.lazy.<plugin>.<item>.<key>=…`). `--plugin` (and `plugins.path`, after
 //!   `EINHEIT_PLUGIN_PATH`) loads plugin libraries, or every library in a directory. A name the
 //!   registry does not know, a setting it does not declare, and a setting of a component its slot
-//!   does not select are refused before the model is read. The tree is applied after the flags,
-//!   so a set slot decides what its flags would. A solve that used a plugin's rows or points
+//!   does not select are refused before the model is read. A slot that is set decides over the
+//!   value settings that switch its components (`mip.pump.enabled`, `mip.cuts.clique`, …). A solve that used a plugin's rows or points
 //!   prints `plugins.contributed=` with each `<plugin>.<item>@<version>`, and
 //!   `plugins.trusted=` with the separators whose rows it took on trust.
 //!
@@ -368,13 +375,12 @@
 //! `einheit` runs this parser ([`run_with`](crate::mip::cli::run_with) with
 //! [`Entry::EINHEIT`](crate::mip::cli::Entry::EINHEIT)), which prints the preview notice unless
 //! `mip.preview_notice = false`.
-// - `--heur-fp`: run the root feasibility pump when the root LP is fractional and no
+// - `mip.pump.enabled=true|false`: run the root feasibility pump when the root LP is fractional and no
 //   incumbent exists — the no-incumbent breaker (an early verified incumbent turns pruning on).
 //   Default off (lever-promotion protocol); a pump incumbent is verified on the original model
 //   like any other. `--stats` reports `stats.heur_incumbents` / `stats.fp_pumps`.
 //
-// - `--brancher NAME`: the branching rule, `mip.branching.use` in the settings tree: einheit's
-//   own `most-fractional`, `pseudocost` or `reliability`, or a plugin's. Default `reliability`
+// - `mip.branching.use=NAME`: the branching rule, the branching slot: einheit's own `most-fractional`, `pseudocost` or `reliability`, or a plugin's. Default `reliability`
 //   (ADR 0141, reliability branching is the default; MILP Tempo B/A 0.9563 at the 60 s cap):
 //   strong-branches the candidates whose pseudocosts are unreliable (Achterberg, Koch & Martin
 //   2005); `stats.sb_probes` counts the child LPs it solved. `pseudocost` is the control: it
@@ -382,14 +388,14 @@
 //   candidates by the product rule, with no strong branching. `most-fractional` is the
 //   stateless baseline arm.
 //
-// - `--dive`: enable the inline rounding-dive primal heuristic (default OFF — the carry
+// - `mip.dive=true`: enable the inline rounding-dive primal heuristic (default OFF — the carry
 //   is most-fractional B&B alone until the lever wins its gate). `stats.dive_solves` reports the
 //   LP solves it spent — the non-vacuity observable.
 //
-// - `--restart-share F`: with `--restart on`, the share of the root's free integer columns the
+// - `mip.search.restart.share=F`: with `mip.search.restart.enabled=true`, the share of the root's free integer columns the
 //   fixings must fix, in `(0, 1]`. Default `0.2`, provisional until its forge fit.
 //
-// - `--dse-reopt-per-row-below M`: route the DSE recompute of node **re-solves** to the
+// - `mip.search.node_lp.dse_reopt_per_row_below=M`: route the DSE recompute of node **re-solves** to the
 //   per-row carry kernel when the model has fewer than `M` rows (the batched pass's fixed setup
 //   never amortizes on tiny warm solves). Default OFF — the shipped batched default stands
 //   everywhere until the MILP per-lever gate says otherwise. Non-vacuity reads off
@@ -441,12 +447,11 @@ impl Entry {
 /// solution and statistics contract.
 pub const PREVIEW_NOTICE: &str = "einheit: MILP is a preview — interfaces and defaults may change.";
 
-/// The usage line with `command` (`einheit mip`) as the command it names, printed
-/// for `-h` and cited when no instance path was given. It names every option in [`flags::FLAGS`].
+/// The usage line with `command` (`einheit mip`) as the command it names, cited when no instance
+/// path was given. It names every command-line option in [`flags::FLAGS`].
 ///
-/// The MILP benchmark harness probes a candidate binary by running it with no arguments and
-/// matching this text, so it is a CONTRACT rather than decoration: it must keep naming the
-/// binary, `--time-limit` and `--mip-gap`.
+/// Scripts that drive `einheit mip` match this text, so it must keep naming the command,
+/// `--time-limit` and `--mip-gap`.
 #[must_use]
 pub fn usage(command: &str) -> String {
     flags::usage(command)
@@ -506,7 +511,7 @@ pub fn run_with(argv: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Exit
 fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), String> {
     let mut path: Option<&str> = None;
     let mut parsed = Parsed::default();
-    // The project file's settings come first, so every flag, `--config` and `--set` overrides them.
+    // The project file's settings come first, so every `--config` and `--set` overrides them.
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     let project = crate::plugin::discover::find_project(&cwd)
         .map_err(|why| format!("the project file {why}"))?;
@@ -519,7 +524,12 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         match flags::split(a) {
             Some((flag, None)) => flag.parse(&mut it, &mut parsed)?,
             Some((flag, Some(value))) => flag.parse_glued(value, &mut parsed)?,
-            None if a.starts_with('-') => return Err(format!("unknown flag {a:?}")),
+            None if a.starts_with('-') => {
+                return Err(match flags::former_flag_hint(a) {
+                    Some(hint) => format!("unknown flag {a:?}\n{hint}"),
+                    None => format!("unknown flag {a:?}"),
+                });
+            }
             None => {
                 if path.replace(a).is_some() {
                     return Err("more than one instance path given".into());
@@ -529,7 +539,6 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
     }
     let Parsed {
         mut opts,
-        flags: branching,
         tree,
         output,
         stats,
@@ -555,7 +564,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         eprintln!("{}: warning: {warning}", entry.program);
     }
     loaded?;
-    let resolved = crate::mip::settings::resolve(&mut registry, &tree, &branching, &mut opts)?;
+    let resolved = crate::mip::settings::resolve(&mut registry, &tree, &mut opts)?;
     opts.interrupt = entry.interrupt;
 
     // Reuse auto-detection's parse when it read this same instance; otherwise load it here through

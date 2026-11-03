@@ -83,7 +83,7 @@ runs print the same lines. Both solve this knapsack with one racer, so the searc
 
 <Code code={knapsack} lang="text" title="knapsack.lp" />
 
-Columns are numbered from 0 in the order the model declares them, so column 1 is `stove`, the item worth 9. Presolve leaves this model's columns in place, and a run with `--presolve off` prints the same lines.
+Columns are numbered from 0 in the order the model declares them, so column 1 is `stove`, the item worth 9. Presolve leaves this model's columns in place, and a run with `mip.presolve.enabled=false` prints the same lines.
 
 There is no C++ example: `einheit/plugin.hpp` covers the four LP kinds only. A C++ plugin can
 implement a MIP kind against the C header `einheit_mip_plugin.h`.

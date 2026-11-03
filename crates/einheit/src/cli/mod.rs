@@ -5,7 +5,7 @@
 //! einheit afiro.mps                       # classify, then solve the LP
 //! einheit air03.mps --time-limit 60       # integer markers: branch and bound (`mip` feature)
 //! einheit lp air03.mps                    # force the LP engine: solve the relaxation
-//! einheit mip air03.mps --racers 1        # force branch and bound
+//! einheit mip air03.mps --racers 1        # force branch and bound, one racer
 //! einheit lp model.mps --set lp.simplex.presolve.mode=off --solution-file model.sol
 //! einheit model.mps --config tuned.toml   # solver settings from a file
 //! einheit config                          # every setting with its default, as TOML
@@ -363,11 +363,21 @@ fn exit_with(e: &clap::Error) -> ExitCode {
     if e.kind() == clap::error::ErrorKind::UnknownArgument
         && let Some(clap::error::ContextValue::String(arg)) =
             e.get(clap::error::ContextKind::InvalidArg)
-        && let Some(hint) = flags::former_flag_hint(arg)
+        && let Some(hint) = former_flag_hint(arg)
     {
         eprintln!("\n{hint}");
     }
     ExitCode::from(u8::try_from(e.exit_code()).unwrap_or(2))
+}
+
+/// The note for an argument that spells a flag a setting replaced, in either engine: an
+/// `einheit lp` flag, or an `einheit mip` one that reached clap because the instance could not be
+/// found before it.
+fn former_flag_hint(arg: &str) -> Option<String> {
+    let lp = flags::former_flag_hint(arg);
+    #[cfg(feature = "mip")]
+    let lp = lp.or_else(|| crate::mip::cli::flags::former_flag_hint(arg));
+    lp
 }
 
 fn auto(

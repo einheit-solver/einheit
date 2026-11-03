@@ -321,8 +321,8 @@ fn a_loaded_lazy_plugin_solves_the_tour_from_the_command_line() {
         .args([
             "--set",
             "mip.lazy.use=tsp.subtours",
-            "--racers",
-            "2",
+            "--set",
+            "mip.racers=2",
             "--stats",
         ])
         .output()

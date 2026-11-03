@@ -47,7 +47,7 @@ racer while it runs.
 
 ## Options
 
-### `--probing on|off|race` <B k="carry">race</B>
+### `mip.probing.mode=on|off|race` <B k="carry">race</B>
 
 | Value | `probing` | `probing_race` | What runs |
 | --- | --- | --- | --- |
@@ -57,14 +57,14 @@ racer while it runs.
 
 ### `probing_budget`
 
-The budget applies to `--probing on`. Race mode has no total budget and no stall stop; it reads only
+The budget applies to `mip.probing.mode=on`. Race mode has no total budget and no stall stop; it reads only
 the per-side budget. These values are provisional and not fitted.
 
 | Field | CLI | Default | What it does |
 | --- | --- | --- | --- |
-| `total_passes` | `--probing-passes P` | <B k="carry">100.0</B> | All probes together, in passes over the model's nonzeros, at least 100,000 visits. |
-| `side_passes` | `--probing-side-passes S` | <B k="carry">1.0</B> | One side of one probe, in passes over the model's nonzeros. |
-| `stall` | `--probing-stall K` | <B k="off">None</B> | Stop after `K` probes in a row that fix and tighten nothing. `0` on the command line is `None`. |
+| `total_passes` | `mip.probing.passes=P` | <B k="carry">100.0</B> | All probes together, in passes over the model's nonzeros, at least 100,000 visits. |
+| `side_passes` | `mip.probing.side_passes=S` | <B k="carry">1.0</B> | One side of one probe, in passes over the model's nonzeros. |
+| `stall` | `mip.probing.stall=K` | <B k="off">None</B> | Stop after `K` probes in a row that fix and tighten nothing. `0` on the command line is `None`. |
 
 `stats.probing_probed`, `stats.probing_fixed` and `stats.probing_tightened` report what it found, and
 `stats.probing_budget_spent` the work.
@@ -75,10 +75,10 @@ the per-side budget. These values are provisional and not fitted.
   <TabItem label="CLI">
     ```console
     # Probe before the search, within a smaller budget.
-    $ einheit mip model.mps --probing on --probing-passes 20 --stats
+    $ einheit mip model.mps --set mip.probing.mode=on --set mip.probing.passes=20 --stats
 
     # No probing.
-    $ einheit mip model.mps --probing off
+    $ einheit mip model.mps --set mip.probing.mode=false
     ```
   </TabItem>
   <TabItem label="Rust">

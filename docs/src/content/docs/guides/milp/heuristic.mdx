@@ -125,7 +125,7 @@ it the same way. einheit checks it after the call returns.
 | You see | Cause | Fix |
 | --- | --- | --- |
 | No `plugins.contributed=` line | No offered point was ever the best point: each was infeasible, or worse than a point the search already had. | Check the point against the model's rows and bounds. Run the heuristic earlier, or at nodes. |
-| Points that do not fit the model's columns | With only branchers and heuristics selected, presolve stays on, and the heuristic sees the presolved model. | Read the model from `ctx.lp()`, not from your own copy, or run with `--presolve off`. |
+| Points that do not fit the model's columns | With only branchers and heuristics selected, presolve stays on, and the heuristic sees the presolved model. | Read the model from `ctx.lp()`, not from your own copy, or run with `mip.presolve.enabled=false`. |
 | `offer_point` returns an error | The point does not have one finite value per column. | Offer exactly `ctx.lp().n_cols` finite values. |
 
 ## Related pages

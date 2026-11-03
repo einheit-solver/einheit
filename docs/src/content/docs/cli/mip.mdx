@@ -21,10 +21,9 @@ Parse an MPS or CPLEX LP file and solve it by branch and bound with the
 $ einheit mip [OPTIONS] <INSTANCE>
 ```
 
-`einheit mip --help` lists every option with its default, grouped by the part of the search it
-governs. The [option reference](/cli/reference/#mip-command-line-options) lists the same options.
-Every search option is also a [`mip.*` setting](/cli/config/#mip-settings), and the search's
-components are selected in the `mip.*` slots. Put settings in a TOML file and pass it with
+`einheit mip --help` lists every command-line option with its default. The options cover the
+input, the limits and the output. Everything that configures the search is a
+[`mip.*` setting](/cli/config/#mip-settings): put settings in a TOML file and pass it with
 `-c`/`--config`, or change one with `-s`/`--set`.
 
 ## Choose the solver
@@ -75,28 +74,50 @@ preview_notice = false
 
 ## Command-line options
 
-`einheit mip --help` lists every option with its default, grouped by the part of the search it
-governs. The [option reference](/cli/reference/#mip-command-line-options) lists the same options
-under the same headings and links to the page that describes each technique. Both are generated
-from the option table the parser reads, so they list exactly the options the binary accepts.
+`einheit mip --help` lists every option with its default. The
+[option reference](/cli/reference/#mip-command-line-options) lists the same options. Both are
+generated from the option table the parser reads, so they list exactly the options the binary
+accepts. An option's value can also follow an equals sign: `--time-limit=60`.
 
-An option that takes `on|off` needs the value. `--root-cuts` is the one exception: without a value
-it means `on`. An option's value can also follow an equals sign: `--racers=1`.
+The options are the input format (`--mps-format`), the limits (`--time-limit`, `--node-limit`,
+`--memory-limit`, `--mip-gap`), the number of racers (`--racers`), the output (`--stats`,
+`--solution`, `--solution-file`, `--solution-format`, `--output`) and the settings inputs
+(`--set`, `--config`, `--plugin`). `--racers` is also the setting `mip.racers`, so a settings file
+can fix it; the later of the two on a command line wins.
 
-Every option except the run-level ones (`--mps-format`, the limits, `--stats`, `--solution`,
-`--solution-file`, `--solution-format`, `--output`, `--set`, `--config` and `--plugin`) has a
-`mip.*` setting. `einheit mip --help` names
-it beside the option, as `[setting: mip.racers]`. The setting takes the option's values, and a
-setting for an `on|off` option also takes `true` and `false`. These two lines are the same:
+## Settings
+
+Everything else is a `mip.*` setting: presolve, probing, the cut loop, the heuristics,
+branching and the tree search. The [setting reference](/cli/reference/#mip-settings) lists every
+setting with its values, its default and the part of the search it governs, and
+`einheit config` prints them as a TOML file. Give one with `-s`/`--set`, or several in a file
+passed with `-c`/`--config`:
 
 ```console
-$ einheit mip model.mps --racers 1 --root-cuts off
-$ einheit mip model.mps -s mip.racers=1 -s mip.cuts.root.enabled=false
+$ einheit mip model.mps -s mip.probing.mode=off -s mip.cuts.root.enabled=false
 ```
 
-Options and settings apply from left to right, so the later one wins. The
-[slots](/cli/config/#the-tree) are the exception: a slot that is set decides over the options that
-switch its components, wherever they stand. Plugins are described in [MIP plugins](/plugins/mip/).
+```toml
+[mip.probing]
+mode = "off"
+
+[mip.cuts.root]
+enabled = false
+```
+
+A setting that switches something on or off takes `true` or `false`; `on` and `off` work as well.
+Settings apply from left to right, so the later one wins. The [slots](/cli/config/#the-tree) are
+the exception: a slot that is set decides over the settings that switch its components, wherever
+they stand. Plugins are described in [MIP plugins](/plugins/mip/).
+
+Earlier releases took each search setting as a flag, such as `--root-cuts off`. `einheit`
+refuses those flags and names the setting to use:
+
+```text
+$ einheit mip model.mps --root-cuts off
+einheit: unknown flag "--root-cuts"
+note: `--root-cuts` is now the solver setting `mip.cuts.root.enabled`: pass `--set mip.cuts.root.enabled=true|false`, or put it in a --config file (`einheit config` lists every setting)
+```
 
 ## Errors
 
@@ -120,7 +141,7 @@ $ einheit mip model.mps --stats --solution --set mip.preview_notice=false
 $ einheit model.mps --time-limit 600 --solution-file model.sol
 
 # Turn on the techniques that are off by default.
-$ einheit mip model.mps --clique-cuts on --zero-half-cuts on --sub-mip on --heur-fp
+$ einheit mip model.mps --set mip.cuts.clique=true --set mip.cuts.zero_half=true --set mip.sub_mip.enabled=true --set mip.pump.enabled=true
 
 # Settings from a file that also holds `einheit lp`'s settings.
 $ einheit mip model.mps -c tuned.toml

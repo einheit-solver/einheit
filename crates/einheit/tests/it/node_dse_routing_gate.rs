@@ -1,4 +1,4 @@
-//! **The narrow-reopt DSE routing gate, MILP level**: with `--dse-reopt-per-row-below` armed, every
+//! **The narrow-reopt DSE routing gate, MILP level**: with `mip.search.node_lp.dse_reopt_per_row_below` armed, every
 //! node **re-solve** below the bar recomputes DSE weights through the per-row carry kernel while
 //! the cold root keeps the batched default — the answer (status + objective) must not move, and the
 //! public node-stream counters (`mip::Solution::lp_dse_recomputes` / `lp_dse_batched_recomputes`)

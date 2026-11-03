@@ -11,8 +11,8 @@
 //!
 //! With `--check-options PAGE`, it instead checks the hand-written MILP options page against the
 //! MIP option table, and exits with an error naming each row that disagrees: a row for a
-//! `mip::Options` field that an option sets must show the field's default and name the option, and
-//! every such field must have a row.
+//! `mip::Options` field that a setting or an option sets must show the field's default and name the
+//! setting (or the option), and every such field must have a row.
 //!
 //! ```text
 //! cargo run -q -p einheit --example cli_reference -- --check-options docs/src/content/docs/milp/options.mdx
@@ -94,7 +94,8 @@ fn check_options(page: &str) -> ExitCode {
             if exact.is_empty() && !covered {
                 errors.push(format!(
                     "no row for `{}`, which {} sets",
-                    field.path, flag.name
+                    field.path,
+                    flag.key.unwrap_or(flag.name)
                 ));
             }
             for (_, option, default) in exact {
@@ -104,10 +105,11 @@ fn check_options(page: &str) -> ExitCode {
                         field.path
                     ));
                 }
-                if !option.contains(flag.name) {
+                let named = flag.key.unwrap_or(flag.name);
+                if !option.contains(named) {
                     errors.push(format!(
-                        "`{}`: the option cell does not name {}",
-                        field.path, flag.name
+                        "`{}`: the CLI cell does not name {named}",
+                        field.path
                     ));
                 }
             }

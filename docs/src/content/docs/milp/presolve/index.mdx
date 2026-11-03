@@ -69,12 +69,12 @@ with another solver's.
 
 ## Options
 
-### `presolve` <B k="carry">true</B> · `--presolve on|off|default`
+### `presolve` <B k="carry">true</B> · `mip.presolve.enabled=on|off|default`
 
 Search on the reduced model. `default` is the shipped value. `stats.presolve_rows` and
 `stats.presolve_cols` report the size before and after, as `before>after`.
 
-### `presolve_dominated_pairs` <B k="carry">true</B> · `--presolve-pairs on|off`
+### `presolve_dominated_pairs` <B k="carry">true</B> · `mip.presolve.dominated_pairs=true|false`
 
 Also run the pairwise dominated-column rule: a column that another column dominates is fixed where
 the dominating column's bound in the moving direction is infinite or implied by one row. It is read
@@ -87,10 +87,10 @@ individual models it can also make a solve slower. `off` turns it off. <B k="pat
   <TabItem label="CLI">
     ```console
     # The model as given.
-    $ einheit mip model.mps --presolve off --stats
+    $ einheit mip model.mps --set mip.presolve.enabled=false --stats
 
     # With the pairwise dominated-column rule.
-    $ einheit mip model.mps --presolve-pairs on
+    $ einheit mip model.mps --set mip.presolve.dominated_pairs=true
     ```
   </TabItem>
   <TabItem label="Rust">

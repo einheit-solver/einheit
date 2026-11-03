@@ -28,7 +28,7 @@ The heuristic declares when it runs, when it is added to its plugin:
 
 - **At the root**: **inline**, on the first racer after the root cut loop and before the tree
   starts; **deferred**, on the heuristics queue beside the racers when the queue is on (the
-  default), and inline with `--heur-queue off` or one racer; or **never**.
+  default), and inline with `mip.heuristic_queue.enabled=false` or one racer; or **never**.
 - **In the tree**: at every `node_every`-th node each racer solves, from the node's LP point. `0`
   means never.
 

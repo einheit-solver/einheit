@@ -44,11 +44,11 @@ row and length limits.
 
 ## Options
 
-### `cut_aggregation` <B k="carry">true</B> · `--cut-aggregation on|off` · `mip.cuts.separators.use` (`aggregation`)
+### `cut_aggregation` <B k="carry">true</B> · `mip.cuts.aggregation.enabled=true|false` · `mip.cuts.separators.use` (`aggregation`)
 
 Run the aggregation separator.
 
-### `cut_aggregation_rules` <B k="carry">Signed</B> · `--cut-aggregation-rules nearest|signed`
+### `cut_aggregation_rules` <B k="carry">Signed</B> · `mip.cuts.aggregation.rules=nearest|signed`
 
 | Value | Complementing | Elimination |
 | --- | --- | --- |
@@ -59,7 +59,7 @@ Run the aggregation separator.
 path. The fixed-limit constants (5 eliminations, 2,000 start rows, rows of at most 500 nonzeros) are
 provisional and not fitted.
 
-### `cmir_f0_max` <B k="carry">0.999</B> · `--cmir-f0-max F`
+### `cmir_f0_max` <B k="carry">0.999</B> · `mip.cuts.cmir.f0_max=F`
 
 Shared with single-row c-MIR; see [c-MIR cuts](/milp/cuts/cmir/#options).
 
@@ -68,8 +68,8 @@ Shared with single-row c-MIR; see [c-MIR cuts](/milp/cuts/cmir/#options).
 <Tabs>
   <TabItem label="CLI">
     ```console
-    $ einheit mip model.mps --cut-aggregation-rules nearest
-    $ einheit mip model.mps --cut-aggregation off
+    $ einheit mip model.mps --set mip.cuts.aggregation.rules=nearest
+    $ einheit mip model.mps --set mip.cuts.aggregation.enabled=false
     ```
   </TabItem>
   <TabItem label="Rust">

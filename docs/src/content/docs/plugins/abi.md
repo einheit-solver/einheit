@@ -140,7 +140,7 @@ calls it as follows:
    `ρ = B⁻ᵀe_r`, which costs one extra FTRAN per pivot. A pricer that asks for nothing does not
    pay for it.
 2. `start(state, n_rows)` once, before the first choice. On a warm re-solve through a persistent
-   warm-start handle (`LpReopt`, or `--dive`), einheit instead keeps the state the previous solve
+   warm-start handle (`LpReopt`, or `mip.dive`), einheit instead keeps the state the previous solve
    used and calls `resume(state, n_rows, same_basis)`. `same_basis` is 1 when the solve enters on
    the basis the previous solve left on, so weights kept for that basis are still current, and 0
    when the basis was restored from another statement. A table without `resume` gets `start`.

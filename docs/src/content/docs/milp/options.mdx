@@ -1,6 +1,6 @@
 ---
 title: Every option at a glance
-description: Every mip::Options field and mip.* setting with its default and command-line option, grouped by the part of the search it governs. A preview.
+description: Every mip::Options field and mip.* setting with its default and how the command line sets it, grouped by the part of the search it governs. A preview.
 sidebar:
   order: 2
 ---
@@ -15,8 +15,9 @@ Several defaults are provisional and not yet fitted.
 Every field of `einheit::mip::Options` and every `mip.*` setting, grouped by the part of the
 search it governs, each group linking to the page that explains it. The **Default** column is
 `mip::Options::default()`, which is what `einheit mip` runs. The **CLI** column is the
-[command-line option](/cli/reference/#mip-command-line-options) or [setting](/cli/config/#mip-settings) that
-sets it; `—` means only the library can set it. With `einheit::solve_with`, set the fields on `Options::mip`.
+[`mip.*` setting](/cli/config/#mip-settings) that sets it, given with `--set` or in a `--config`
+file, or for a limit the [command-line option](/cli/reference/#mip-command-line-options); `—` means
+only the library can set it. With `einheit::solve_with`, set the fields on `Options::mip`.
 
 ## The branching rule
 
@@ -27,11 +28,11 @@ default rule.
 
 | Setting | CLI | Default | What it does |
 | --- | --- | --- | --- |
-| the rule | `--brancher NAME`, `mip.branching.use` | <B k="carry">reliability</B> | `reliability`, `pseudocost` or `most-fractional`. In the library, the field `brancher`. |
-| `table` | `--pseudocost-table`, `mip.branching.<rule>.table` | <B k="carry">fleet</B> | One pseudocost table for all racers (`fleet`), or one per racer (`racer`). |
-| `sb_budget` | `--sb-budget`, `mip.branching.reliability.sb_budget` | <B k="off">off</B> | Strong-branching iterations below the root, per iteration of the racer's other LPs. |
-| `chain` | `--sb-chain`, `mip.branching.reliability.chain` | <B k="off">false</B> | Start each strong-branching LP from the previous one's basis. |
-| `sb_parallel_root` | `--sb-parallel-root` | <B k="off">false</B> | Solve the root's strong-branching LPs on waiting racers. |
+| the rule | `mip.branching.use` | <B k="carry">reliability</B> | `reliability`, `pseudocost` or `most-fractional`. In the library, the field `brancher`. |
+| `table` | `mip.branching.<rule>.table` | <B k="carry">fleet</B> | One pseudocost table for all racers (`fleet`), or one per racer (`racer`). |
+| `sb_budget` | `mip.branching.reliability.sb_budget` | <B k="off">off</B> | Strong-branching iterations below the root, per iteration of the racer's other LPs. |
+| `chain` | `mip.branching.reliability.chain` | <B k="off">false</B> | Start each strong-branching LP from the previous one's basis. |
+| `sb_parallel_root` | `mip.strong_branching.parallel_root` | <B k="off">false</B> | Solve the root's strong-branching LPs on waiting racers. |
 
 [Full detail →](/milp/branching/)
 
@@ -52,14 +53,14 @@ default rule.
 
 | Field | CLI | Default | What it does |
 | --- | --- | --- | --- |
-| `presolve` | `--presolve on\|off\|default` | <B k="carry">true</B> | Search on the model reduced by presolve's MIP mode. |
-| `presolve_dominated_pairs` | `--presolve-pairs on\|off` | <B k="carry">true</B> | Also run the pairwise dominated-column rule. |
-| `parity` | `--parity on\|off` | <B k="carry">true</B> | Prove infeasibility from the integer equations modulo 2. |
-| `cutoff_probing` | `--cutoff-probing on\|off` | <B k="carry">true</B> | Each time the incumbent improves, probe the binaries with the objective cutoff as a row; probes that leave no better point prove the incumbent optimal. |
-| `dual_aggregation` | `--dual-aggregation on\|off` | <B k="carry">true</B> | After presolve, set binaries that a dual argument lets follow a switch equal to it. |
-| `coefficient_strengthening` | `--coefficient-strengthening on\|off` | <B k="off">false</B> | Shrink integer columns' coefficients in one-sided rows to the row's excess. |
-| `symmetry` | `--symmetry on\|off` | <B k="off">false</B> | Add symmetry-breaking cuts and fixings. |
-| `symmetry_orbitopes` | `--symmetry-orbitopes on\|off` | <B k="carry">true</B> | With `symmetry`, fix a full orbitope's packing rows in place of Schreier–Sims cuts. |
+| `presolve` | `mip.presolve.enabled=on\|off\|default` | <B k="carry">true</B> | Search on the model reduced by presolve's MIP mode. |
+| `presolve_dominated_pairs` | `mip.presolve.dominated_pairs=true\|false` | <B k="carry">true</B> | Also run the pairwise dominated-column rule. |
+| `parity` | `mip.presolve.parity=true\|false` | <B k="carry">true</B> | Prove infeasibility from the integer equations modulo 2. |
+| `cutoff_probing` | `mip.probing.cutoff=true\|false` | <B k="carry">true</B> | Each time the incumbent improves, probe the binaries with the objective cutoff as a row; probes that leave no better point prove the incumbent optimal. |
+| `dual_aggregation` | `mip.presolve.dual_aggregation=true\|false` | <B k="carry">true</B> | After presolve, set binaries that a dual argument lets follow a switch equal to it. |
+| `coefficient_strengthening` | `mip.presolve.coefficient_strengthening=true\|false` | <B k="off">false</B> | Shrink integer columns' coefficients in one-sided rows to the row's excess. |
+| `symmetry` | `mip.presolve.symmetry=true\|false` | <B k="off">false</B> | Add symmetry-breaking cuts and fixings. |
+| `symmetry_orbitopes` | `mip.presolve.symmetry_orbitopes=true\|false` | <B k="carry">true</B> | With `symmetry`, fix a full orbitope's packing rows in place of Schreier–Sims cuts. |
 
 [Full detail →](/milp/presolve/)
 
@@ -67,16 +68,16 @@ default rule.
 
 | Field | CLI | Default | What it does |
 | --- | --- | --- | --- |
-| `propagation` | `--propagation on\|off` | <B k="carry">true</B> | Domain propagation at the root and at every node. |
-| `probing` | `--probing on` | <B k="off">false</B> | Probe every binary before the search. |
-| `probing_race` | `--probing race` | <B k="carry">true</B> | Probe on a racer of its own while the lead solves the root. |
-| `probing_budget.total_passes` | `--probing-passes P` | <B k="carry">100.0</B> | Probing's work budget, in passes over the nonzeros. Not read in race mode. |
-| `probing_budget.side_passes` | `--probing-side-passes S` | <B k="carry">1.0</B> | The budget of one side of one probe, in passes over the nonzeros. |
-| `probing_budget.stall` | `--probing-stall K` | <B k="off">None</B> | Stop after this many probes in a row that find nothing. Not read in race mode. |
-| `probing_budget.fewest_rows_first` | `--probing-order most-rows\|fewest-rows` | <B k="off">false</B> | Probe the binaries in fewer rows first. |
-| `probing_budget.partition_rows` | `--probing-partitions on\|off` | <B k="carry">true</B> | The second racing probe probes each set-partitioning row first, one branch per member. |
-| `probing_both_orders` | `--probing-both-orders on\|off` | <B k="carry">true</B> | When probing races the root, probe in both orders; the first result that restarts the search decides it. |
-| `root_lp_yields` | `--root-lp-yields on\|off` | <B k="carry">true</B> | Stop the root LP once racing probing has a result that restarts the search. |
+| `propagation` | `mip.presolve.propagation=true\|false` | <B k="carry">true</B> | Domain propagation at the root and at every node. |
+| `probing` | `mip.probing.mode=on` | <B k="off">false</B> | Probe every binary before the search. |
+| `probing_race` | `mip.probing.mode=race` | <B k="carry">true</B> | Probe on a racer of its own while the lead solves the root. |
+| `probing_budget.total_passes` | `mip.probing.passes=P` | <B k="carry">100.0</B> | Probing's work budget, in passes over the nonzeros. Not read in race mode. |
+| `probing_budget.side_passes` | `mip.probing.side_passes=S` | <B k="carry">1.0</B> | The budget of one side of one probe, in passes over the nonzeros. |
+| `probing_budget.stall` | `mip.probing.stall=K` | <B k="off">None</B> | Stop after this many probes in a row that find nothing. Not read in race mode. |
+| `probing_budget.fewest_rows_first` | `mip.probing.order=most-rows\|fewest-rows` | <B k="off">false</B> | Probe the binaries in fewer rows first. |
+| `probing_budget.partition_rows` | `mip.probing.partitions=true\|false` | <B k="carry">true</B> | The second racing probe probes each set-partitioning row first, one branch per member. |
+| `probing_both_orders` | `mip.probing.both_orders=true\|false` | <B k="carry">true</B> | When probing races the root, probe in both orders; the first result that restarts the search decides it. |
+| `root_lp_yields` | `mip.probing.root_lp_yields=true\|false` | <B k="carry">true</B> | Stop the root LP once racing probing has a result that restarts the search. |
 
 [Domain propagation →](/milp/propagation/) · [Probing →](/milp/propagation/probing/)
 
@@ -84,28 +85,28 @@ default rule.
 
 | Field | CLI | Default | What it does |
 | --- | --- | --- | --- |
-| `root_lp` | `--root-lp dual\|ipm\|race` | <B k="carry">Race</B> | Solve the root LP by the dual simplex, by the [interior-point method](/lp/interior-point/) crossed over to a basis, or by both raced. |
-| `root_ipm_head_start` | `--root-ipm-head-start SECS` | <B k="carry">1</B> | In the raced root LP, start the interior-point method only once the root LP has run this many seconds. |
-| `root_cuts` | `--root-cuts [on\|off]` | <B k="carry">true</B> | Run the root cut loop. |
+| `root_lp` | `mip.root_lp=dual\|ipm\|race` | <B k="carry">Race</B> | Solve the root LP by the dual simplex, by the [interior-point method](/lp/interior-point/) crossed over to a basis, or by both raced. |
+| `root_ipm_head_start` | `mip.root_ipm_head_start=SECS` | <B k="carry">1</B> | In the raced root LP, start the interior-point method only once the root LP has run this many seconds. |
+| `root_cuts` | `mip.cuts.root.enabled=true\|false` | <B k="carry">true</B> | Run the root cut loop. |
 | `cut_cmir` | `mip.cuts.separators.use` (`cmir`) | <B k="carry">true</B> | Single-row c-MIR cuts. |
-| `cut_aggregation` | `--cut-aggregation`, `mip.cuts.separators.use` (`aggregation`) | <B k="carry">true</B> | c-MIR cuts from aggregated rows. |
-| `cover_cuts` | `--cover-cuts on\|off` | <B k="carry">true</B> | Lifted knapsack and flow cover cuts as candidates beside c-MIR. |
+| `cut_aggregation` | `mip.cuts.aggregation.enabled`, `mip.cuts.separators.use` (`aggregation`) | <B k="carry">true</B> | c-MIR cuts from aggregated rows. |
+| `cover_cuts` | `mip.cuts.cover=true\|false` | <B k="carry">true</B> | Lifted knapsack and flow cover cuts as candidates beside c-MIR. |
 | `cut_gmi` | `mip.cuts.separators.use` (`gmi`) | <B k="carry">true</B> | Gomory mixed-integer cuts. |
-| `clique_cuts` | `--clique-cuts`, `mip.cuts.separators.use` (`clique`) | <B k="off">false</B> | Clique cuts over a clique table. |
-| `zero_half_cuts` | `--zero-half-cuts`, `mip.cuts.separators.use` (`zero-half`) | <B k="off">false</B> | Zero-half cuts. |
+| `clique_cuts` | `mip.cuts.clique`, `mip.cuts.separators.use` (`clique`) | <B k="off">false</B> | Clique cuts over a clique table. |
+| `zero_half_cuts` | `mip.cuts.zero_half`, `mip.cuts.separators.use` (`zero-half`) | <B k="off">false</B> | Zero-half cuts. |
 | `indicator_cuts` | `mip.cuts.separators.use` (`indicator`) | <B k="off">false</B> | Hull cuts for indicator constraints. |
 | `indicator_coupling` | — | <B k="off">false</B> | Couple each indicator side's slack to its binary with a bound row. |
 | `indicator_big_m_rows` | — | <B k="off">false</B> | With coupling, write each bounded indicator side as its big-M row. |
-| `cut_aggregation_rules` | `--cut-aggregation-rules` | <B k="carry">Signed</B> | How aggregation complements and eliminates continuous columns. |
-| `cmir_f0_max` | `--cmir-f0-max F` | <B k="carry">0.999</B> | The largest fractional right-hand side a c-MIR cut may have. |
-| `root_cut_per_round` | `--root-cut-per-round N` | <B k="carry">1000</B> | The most cuts one round adds, and the most each exact separator derives. |
-| `root_cut_freeze` | `--root-cut-freeze binding\|dual` | <B k="carry">Dual</B> | Which binding cuts the pool keeps: all of them, or those with a nonzero row dual at the final root. |
-| `root_cut_stops.max_rounds` | `--root-cut-rounds N` | <B k="carry">100</B> | The most rounds. |
-| `root_cut_stops.tailoff` | `--root-cut-tailoff F` | <B k="carry">1e-3</B> | End when a round raises the bound by less than this, relatively. |
-| `root_cut_stops.pool_nnz_share` | `--root-cut-pool-share S` | <B k="carry">inf</B> | The pool's nonzero budget as a share of the model's nonzeros. |
-| `root_cut_stops.effort_lps` | `--root-cut-effort LPS` | <B k="carry">1000.0</B> | The time budget, in root-LP solve times. |
-| `root_cut_stops.effort_floor_secs` | `--root-cut-floor SECS` | <B k="carry">10.0</B> | The least time budget, in seconds. |
-| `root_cut_stops.time_share` | `--root-cut-time-share F` | <B k="carry">1.0</B> | The most of the time limit the loop may spend. |
+| `cut_aggregation_rules` | `mip.cuts.aggregation.rules` | <B k="carry">Signed</B> | How aggregation complements and eliminates continuous columns. |
+| `cmir_f0_max` | `mip.cuts.cmir.f0_max=F` | <B k="carry">0.999</B> | The largest fractional right-hand side a c-MIR cut may have. |
+| `root_cut_per_round` | `mip.cuts.root.per_round=N` | <B k="carry">1000</B> | The most cuts one round adds, and the most each exact separator derives. |
+| `root_cut_freeze` | `mip.cuts.root.freeze=binding\|dual` | <B k="carry">Dual</B> | Which binding cuts the pool keeps: all of them, or those with a nonzero row dual at the final root. |
+| `root_cut_stops.max_rounds` | `mip.cuts.root.rounds=N` | <B k="carry">100</B> | The most rounds. |
+| `root_cut_stops.tailoff` | `mip.cuts.root.tailoff=F` | <B k="carry">1e-3</B> | End when a round raises the bound by less than this, relatively. |
+| `root_cut_stops.pool_nnz_share` | `mip.cuts.root.pool_share=S` | <B k="carry">inf</B> | The pool's nonzero budget as a share of the model's nonzeros. |
+| `root_cut_stops.effort_lps` | `mip.cuts.root.effort=LPS` | <B k="carry">1000.0</B> | The time budget, in root-LP solve times. |
+| `root_cut_stops.effort_floor_secs` | `mip.cuts.root.floor=SECS` | <B k="carry">10.0</B> | The least time budget, in seconds. |
+| `root_cut_stops.time_share` | `mip.cuts.root.time_share=F` | <B k="carry">1.0</B> | The most of the time limit the loop may spend. |
 | `separators` | `mip.cuts.separators.use` (plugin names) | <B k="off">[]</B> | Plugin separators. |
 
 [Full detail →](/milp/cuts/)
@@ -114,27 +115,27 @@ default rule.
 
 | Field | CLI | Default | What it does |
 | --- | --- | --- | --- |
-| `fix_propagate` | `--fix-propagate`, `mip.heuristics.use` (`fix-propagate`) | <B k="carry">true</B> | Fix-and-propagate at the root. |
-| `fixprop_flips` | `--fixprop-flips N` | <B k="carry">64</B> | Undone fixings, retries and backtracks per walk. |
-| `fixprop_backtrack` | `--fixprop-backtrack on\|off` | <B k="carry">true</B> | Backtrack when a column contradicts at both values. |
-| `fixprop_repair` | `--fixprop-repair on\|off` | <B k="off">false</B> | Repair a contradicting fixing by shifting the columns already fixed before undoing it. |
-| `fixprop_before_cuts` | `--fixprop-before-cuts on\|off` | <B k="off">false</B> | Walk from the root LP's point, before the root cut loop, and again after it when that walk finds nothing. |
-| `heur_fp` | `--heur-fp`, `mip.heuristics.use` (`pump`) | <B k="off">false</B> | The feasibility pump at the root. |
-| `dive` | `--dive`, `mip.heuristics.use` (`dive`) | <B k="off">false</B> | A rounding dive. |
-| `sub_mip` | `--sub-mip`, `mip.heuristics.use` (`sub-mip`) | <B k="off">false</B> | A sub-MIP (RINS or RENS) around the root LP point. |
-| `sub_mip_adaptive` | `--sub-mip-rate adaptive` | <B k="off">false</B> | Adapt the sub-MIP's fixing rate. |
-| `closed_root_ladder` | `--closed-root-ladder on\|off` | <B k="carry">true</B> | In the closed-root phase, cut 1, 2, 4, ... rounds at a time and solve RENS after each stretch until it finds a point. |
-| `closed_root_loop` | `--closed-root-loop on\|off` | <B k="carry">true</B> | When the root cut loop leaves the bound unmoved, run it again with clique and zero-half cuts and keep that relaxation if it moves the bound. |
-| `closed_root` | `--closed-root on\|off` | <B k="carry">true</B> | When the root heuristics find no point, cut on past the closed root bound and solve RENS around that point. |
-| `heur_queue` | `--heur-queue on\|off` | <B k="carry">true</B> | Run the costly heuristics beside the racers. |
-| `heur_one_racer` | `--heur-one-racer on\|off` | <B k="carry">true</B> | With one racer, run the heuristics worker's work (feasibility jump, sub-MIPs, crossover) on the racer between nodes. |
-| `heur_time` | `--heur-time thread\|idle` | <B k="carry">Thread</B> | Where the queue's work gets its time. |
-| `feasibility_jump` | `--feasibility-jump on\|off` | <B k="carry">true</B> | Search for a first point by feasibility jump on the heuristics worker, beside the root LP. |
-| `crossover` | `--crossover on\|off` | <B k="carry">true</B> | Cross the incumbent with earlier incumbents by a sub-MIP on the heuristics worker. |
-| `proximity` | `--proximity on\|off` | <B k="carry">false</B> | When a sub-MIP finds no point, search the whole model for a better point nearest the incumbent. |
-| `feasible_rounding` | `--feasible-rounding on\|off` | <B k="off">false</B> | At the root, round the optimum of the LP over the relaxation's inner parallel set, feasible on a granular model. |
-| `feasible_rounding_equalities` | `--feasible-rounding-equalities on\|off` | <B k="off">false</B> | With feasible rounding, eliminate the integer equalities first and round in the reduced space. |
-| `local_mip` | `--local-mip on\|off` | <B k="off">false</B> | While the heuristics worker is idle, improve the incumbent by an objective-driven local search. |
+| `fix_propagate` | `mip.fix_propagate.enabled`, `mip.heuristics.use` (`fix-propagate`) | <B k="carry">true</B> | Fix-and-propagate at the root. |
+| `fixprop_flips` | `mip.fix_propagate.flips=N` | <B k="carry">64</B> | Undone fixings, retries and backtracks per walk. |
+| `fixprop_backtrack` | `mip.fix_propagate.backtrack=true\|false` | <B k="carry">true</B> | Backtrack when a column contradicts at both values. |
+| `fixprop_repair` | `mip.fix_propagate.repair=true\|false` | <B k="off">false</B> | Repair a contradicting fixing by shifting the columns already fixed before undoing it. |
+| `fixprop_before_cuts` | `mip.fix_propagate.before_cuts=true\|false` | <B k="off">false</B> | Walk from the root LP's point, before the root cut loop, and again after it when that walk finds nothing. |
+| `heur_fp` | `mip.pump.enabled`, `mip.heuristics.use` (`pump`) | <B k="off">false</B> | The feasibility pump at the root. |
+| `dive` | `mip.dive`, `mip.heuristics.use` (`dive`) | <B k="off">false</B> | A rounding dive. |
+| `sub_mip` | `mip.sub_mip.enabled`, `mip.heuristics.use` (`sub-mip`) | <B k="off">false</B> | A sub-MIP (RINS or RENS) around the root LP point. |
+| `sub_mip_adaptive` | `mip.sub_mip.rate=adaptive` | <B k="off">false</B> | Adapt the sub-MIP's fixing rate. |
+| `closed_root_ladder` | `mip.closed_root.ladder=true\|false` | <B k="carry">true</B> | In the closed-root phase, cut 1, 2, 4, ... rounds at a time and solve RENS after each stretch until it finds a point. |
+| `closed_root_loop` | `mip.closed_root.loop=true\|false` | <B k="carry">true</B> | When the root cut loop leaves the bound unmoved, run it again with clique and zero-half cuts and keep that relaxation if it moves the bound. |
+| `closed_root` | `mip.closed_root.enabled=true\|false` | <B k="carry">true</B> | When the root heuristics find no point, cut on past the closed root bound and solve RENS around that point. |
+| `heur_queue` | `mip.heuristic_queue.enabled=true\|false` | <B k="carry">true</B> | Run the costly heuristics beside the racers. |
+| `heur_one_racer` | `mip.heuristic_queue.one_racer=true\|false` | <B k="carry">true</B> | With one racer, run the heuristics worker's work (feasibility jump, sub-MIPs, crossover) on the racer between nodes. |
+| `heur_time` | `mip.heuristic_queue.time=thread\|idle` | <B k="carry">Thread</B> | Where the queue's work gets its time. |
+| `feasibility_jump` | `mip.feasibility_jump=true\|false` | <B k="carry">true</B> | Search for a first point by feasibility jump on the heuristics worker, beside the root LP. |
+| `crossover` | `mip.crossover=true\|false` | <B k="carry">true</B> | Cross the incumbent with earlier incumbents by a sub-MIP on the heuristics worker. |
+| `proximity` | `mip.proximity=true\|false` | <B k="carry">false</B> | When a sub-MIP finds no point, search the whole model for a better point nearest the incumbent. |
+| `feasible_rounding` | `mip.feasible_rounding.enabled=true\|false` | <B k="off">false</B> | At the root, round the optimum of the LP over the relaxation's inner parallel set, feasible on a granular model. |
+| `feasible_rounding_equalities` | `mip.feasible_rounding.equalities=true\|false` | <B k="off">false</B> | With feasible rounding, eliminate the integer equalities first and round in the reduced space. |
+| `local_mip` | `mip.local_mip=true\|false` | <B k="off">false</B> | While the heuristics worker is idle, improve the incumbent by an objective-driven local search. |
 | `heuristics` | `mip.heuristics.use` (plugin names) | <B k="off">[]</B> | Plugin heuristics. |
 
 [Full detail →](/milp/heuristics/)
@@ -143,13 +144,13 @@ default rule.
 
 | Field | CLI | Default | What it does |
 | --- | --- | --- | --- |
-| `racers` | `--racers N\|auto` | <B k="carry">physical_cores()</B> | Racers, each on its own thread. |
-| `reduced_cost_fixing` | `--reduced-cost-fixing on\|off` | <B k="carry">true</B> | Tighten bounds from LP reduced costs once an integer point is known. |
-| `restart` | `--restart on\|off` | <B k="off">false</B> | Restart the search after the root when enough integer columns are fixed. |
-| `restart_share` | `--restart-share F` | <B k="carry">0.2</B> | The share of free integer columns a restart needs fixed. |
+| `racers` | `--racers N\|auto`, `mip.racers` | <B k="carry">physical_cores()</B> | Racers, each on its own thread. |
+| `reduced_cost_fixing` | `mip.search.reduced_cost_fixing=true\|false` | <B k="carry">true</B> | Tighten bounds from LP reduced costs once an integer point is known. |
+| `restart` | `mip.search.restart.enabled=true\|false` | <B k="off">false</B> | Restart the search after the root when enough integer columns are fixed. |
+| `restart_share` | `mip.search.restart.share=F` | <B k="carry">0.2</B> | The share of free integer columns a restart needs fixed. |
 | `max_restarts` | — | <B k="carry">8</B> | Restarts per search at most. |
-| `node_handle` | `--node-handle on\|off` | <B k="carry">true</B> | Solve node LPs on one persistent warm-start handle per racer. |
-| `lp` | `--dse-reopt-per-row-below M` sets `lp.dse_reopt_per_row_below` | <B k="carry">dual simplex, presolve off</B> | The node LPs' options. The search forces the dual simplex and no presolve. |
+| `node_handle` | `mip.search.node_handle=true\|false` | <B k="carry">true</B> | Solve node LPs on one persistent warm-start handle per racer. |
+| `lp` | `mip.search.node_lp.dse_reopt_per_row_below=M` sets `lp.dse_reopt_per_row_below` | <B k="carry">dual simplex, presolve off</B> | The node LPs' options. The search forces the dual simplex and no presolve. |
 | `lazy` | `mip.lazy.use` | <B k="off">[]</B> | Plugin lazy-constraint checks. |
 | `callbacks` | `observers.use`, `controllers.use` | <B k="off">none</B> | Observers and controllers of the search. |
 | `level2` | — | <B k="off">None</B> | An endpoint for searches of the same model on other machines. |
