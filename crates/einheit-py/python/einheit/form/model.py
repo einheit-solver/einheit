@@ -4,7 +4,7 @@ This is the only thing a modeler holds. Every method returns a symbolic handle o
 node; nothing here evaluates, stores instance data, or keeps a Python callable alive (R1, R6).
 
 Binders are **explicit** at this layer: ``m.sum(a, body)`` names the symbol it binds rather than
-inferring it from the body. The design epic's §5.3 decorator/lambda sugar (``@m.forall(N)``) lowers
+inferring it from the body. The decorator/lambda sugar (``@m.forall(N)``) lowers
 onto exactly these calls and is deliberately non-load-bearing, so the canonical form stays the one
 the serializer sees.
 

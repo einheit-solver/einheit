@@ -99,10 +99,9 @@ checksum = "72f5acc6cb2ba439de613abc23857ec3d78374d8ed5ac84e9d11336e87da8649"
 
 [[package]]
 name = "cargo-einheit"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
- "einheit-plugin-abi",
- "einheit-plugin-discover",
+ "einheit-plugin-sdk",
  "libloading",
  "serde_json",
  "toml 1.1.6+spec-1.1.0",
@@ -227,159 +226,47 @@ dependencies = [
 
 [[package]]
 name = "einheit"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
+ "anstream",
  "clap",
- "einheit-form",
- "einheit-form-sdk",
- "einheit-lp",
- "einheit-mip",
- "einheit-model",
- "einheit-plugin",
  "einheit-plugin-sdk",
- "toml 1.1.6+spec-1.1.0",
-]
-
-[[package]]
-name = "einheit-example-plugin"
-version = "0.5.0"
-dependencies = [
- "einheit",
- "einheit-mip-sdk",
- "einheit-plugin-sdk",
-]
-
-[[package]]
-name = "einheit-form"
-version = "0.5.0"
-dependencies = [
- "einheit-form-abi",
- "einheit-form-sdk",
- "einheit-mip",
- "einheit-model",
- "einheit-plugin",
- "einheit-plugin-abi",
- "einheit-plugin-sdk",
- "sha2",
-]
-
-[[package]]
-name = "einheit-form-abi"
-version = "0.5.0"
-dependencies = [
- "cbindgen",
- "einheit-plugin-abi",
-]
-
-[[package]]
-name = "einheit-form-sdk"
-version = "0.5.0"
-dependencies = [
- "einheit-form-abi",
- "einheit-plugin-abi",
- "einheit-plugin-sdk",
-]
-
-[[package]]
-name = "einheit-good-lp"
-version = "0.5.0"
-dependencies = [
- "einheit",
- "good_lp",
- "lp-solvers",
-]
-
-[[package]]
-name = "einheit-lp"
-version = "0.5.0"
-dependencies = [
- "einheit-model",
  "flate2",
+ "good_lp",
+ "libloading",
+ "lp-solvers",
+ "num-bigint",
+ "num-rational",
+ "num-traits",
+ "semver",
  "sha2",
+ "toml 1.1.6+spec-1.1.0",
+ "tracing",
  "ureq",
 ]
 
 [[package]]
-name = "einheit-mip"
-version = "0.5.0"
+name = "einheit-example-plugin"
+version = "0.6.0"
 dependencies = [
- "einheit-lp",
- "einheit-mip-abi",
- "einheit-mip-sdk",
- "einheit-model",
- "einheit-plugin",
- "einheit-plugin-abi",
+ "einheit",
  "einheit-plugin-sdk",
- "num-bigint",
- "num-rational",
- "num-traits",
- "toml 1.1.6+spec-1.1.0",
 ]
 
 [[package]]
-name = "einheit-mip-abi"
-version = "0.5.0"
+name = "einheit-plugin-sdk"
+version = "0.6.0"
 dependencies = [
  "cbindgen",
- "einheit-plugin-abi",
-]
-
-[[package]]
-name = "einheit-mip-sdk"
-version = "0.5.0"
-dependencies = [
- "einheit-mip-abi",
- "einheit-plugin-abi",
- "einheit-plugin-sdk",
-]
-
-[[package]]
-name = "einheit-model"
-version = "0.5.0"
-
-[[package]]
-name = "einheit-plugin"
-version = "0.5.0"
-dependencies = [
- "einheit-lp",
- "einheit-model",
- "einheit-plugin-abi",
- "einheit-plugin-discover",
- "einheit-plugin-sdk",
- "libloading",
- "semver",
- "toml 1.1.6+spec-1.1.0",
- "tracing",
-]
-
-[[package]]
-name = "einheit-plugin-abi"
-version = "0.5.0"
-dependencies = [
- "cbindgen",
-]
-
-[[package]]
-name = "einheit-plugin-discover"
-version = "0.5.0"
-dependencies = [
- "einheit-plugin-abi",
+ "inventory",
  "semver",
  "sha2",
  "toml 1.1.6+spec-1.1.0",
 ]
 
 [[package]]
-name = "einheit-plugin-sdk"
-version = "0.5.0"
-dependencies = [
- "einheit-plugin-abi",
- "inventory",
-]
-
-[[package]]
 name = "einheit-py"
-version = "0.5.0"
+version = "0.6.0"
 dependencies = [
  "einheit",
  "pyo3",

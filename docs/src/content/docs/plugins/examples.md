@@ -30,19 +30,19 @@ only. A C++ plugin can implement a MIP kind against the C header `einheit_mip_pl
 | Plugin | Language | Directory | Kinds |
 | --- | --- | --- | --- |
 | `einheit-example-plugin` | Rust | `crates/einheit-example-plugin` | LP backend, dual pricer, observer, controller, brancher, primal heuristic, cut separator |
-| `tsp` | Rust | `crates/einheit-mip/tests/tsp-plugin` | lazy-constraint check |
-| `c-counter` | C | `crates/einheit-plugin-abi/examples/c-counter` | observer, controller |
-| `c-box` | C | `crates/einheit-plugin-abi/examples/c-box` | LP backend, dual pricer |
-| `c-mip` | C | `crates/einheit-plugin-abi/examples/c-mip` | brancher, primal heuristic, cut separator, lazy-constraint check |
-| `cpp-counter` | C++ | `crates/einheit-plugin-abi/examples/cpp-counter` | observer, controller |
-| `cpp-box` | C++ | `crates/einheit-plugin-abi/examples/cpp-box` | LP backend, dual pricer |
+| `tsp` | Rust | `crates/einheit/tests/tsp-plugin` | lazy-constraint check |
+| `c-counter` | C | `crates/einheit-plugin-sdk/examples/c-counter` | observer, controller |
+| `c-box` | C | `crates/einheit-plugin-sdk/examples/c-box` | LP backend, dual pricer |
+| `c-mip` | C | `crates/einheit-plugin-sdk/examples/c-mip` | brancher, primal heuristic, cut separator, lazy-constraint check |
+| `cpp-counter` | C++ | `crates/einheit-plugin-sdk/examples/cpp-counter` | observer, controller |
+| `cpp-box` | C++ | `crates/einheit-plugin-sdk/examples/cpp-box` | LP backend, dual pricer |
 
 `c-counter` and `cpp-box` are also selected from Python once installed into a plugin folder; see
 [Building and packaging](/plugins/building/#install-the-plugin).
 
-The models the examples run on are in `crates/einheit-plugin-abi/examples/models` (`two-rows.mps`,
+The models the examples run on are in `crates/einheit-plugin-sdk/examples/models` (`two-rows.mps`,
 `box.mps`), `crates/einheit/examples/knapsack.lp`, and
-`crates/einheit-mip/tests/tsp-plugin/tsp6.lp`.
+`crates/einheit/tests/tsp-plugin/tsp6.lp`.
 
 ## Build and run them
 
@@ -52,23 +52,23 @@ Clone the repository and build `einheit` and the Rust plugins from its root:
 $ git clone https://github.com/einheit-solver/einheit
 $ cd einheit
 $ cargo build -p einheit -p einheit-example-plugin
-$ cargo build --manifest-path crates/einheit-mip/tests/tsp-plugin/Cargo.toml
+$ cargo build --manifest-path crates/einheit/tests/tsp-plugin/Cargo.toml
 ```
 
 The Rust libraries are `target/debug/libeinheit_example_plugin.so` and
-`crates/einheit-mip/tests/tsp-plugin/target/debug/libeinheit_tsp_plugin.so`. The `tsp` plugin is a
+`crates/einheit/tests/tsp-plugin/target/debug/libeinheit_tsp_plugin.so`. The `tsp` plugin is a
 workspace of its own, so it has its own `target` directory.
 
 The C and C++ plugins build with the SDK's CMake project, which builds its examples when it is
 the top-level project. It needs CMake 3.25 or newer, a C11 compiler and a C++20 compiler:
 
 ```console
-$ cmake -S crates/einheit-plugin-abi -B build
+$ cmake -S crates/einheit-plugin-sdk -B build
 $ cmake --build build
 ```
 
 Each library is then `build/examples/<plugin>/<plugin>.so`. To build the examples against an
-installed SDK instead, as a plugin author does, configure `crates/einheit-plugin-abi/examples`
+installed SDK instead, as a plugin author does, configure `crates/einheit-plugin-sdk/examples`
 with `CMAKE_PREFIX_PATH` set to the install prefix; see
 [Building and packaging](/plugins/building/).
 

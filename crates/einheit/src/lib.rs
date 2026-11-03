@@ -1,10 +1,11 @@
 //! # Einheit
 //!
-//! The **umbrella crate** and the supported entry point to Einheit. [`solve`] solves any model:
-//! by the simplex when it is an LP, by branch and bound when it has integer columns. The engines
-//! live in sibling crates and are re-exported here: [`einheit::lp`](lp), the sparse LP solver, and
-//! `einheit::mip`, the branch-and-bound MILP solver. Each has its own `solve` for a caller who wants
-//! that engine's options and result in full.
+//! Einheit, a linear and mixed-integer programming solver. [`solve`] solves any model: by the
+//! simplex when it is an LP, by branch and bound when it has integer columns. The engines are
+//! modules of this crate: [`lp`], the sparse LP solver, and `mip`, the branch-and-bound MILP
+//! solver. Each has its own `solve` for a caller who wants that engine's options and result in
+//! full. [`model`] holds the model both read, [`plugin`] the registry of the parts a run selects by
+//! name, and `form` the einheit_form modeling layer.
 //!
 //! **The MILP solver is a preview**: its interfaces and defaults may change between releases. It
 //! sits behind the `mip` feature, on by default; a build without it is the LP solver alone, and
@@ -128,48 +129,35 @@ pub mod cli;
 #[cfg(feature = "form")]
 pub mod form;
 
+#[cfg(feature = "good_lp")]
+pub mod good_lp;
+
+pub mod lp;
+
+#[cfg(feature = "mip")]
+pub mod mip;
+
+pub mod model;
+
+pub mod plugin;
+
 mod solve;
 pub use solve::{Options, Solution, Solvable, Status, solve, solve_with};
 
-/// Plugins — the [`einheit-plugin`](einheit_plugin) crate, re-exported as `einheit::plugin`: the
-/// registry of LP backends, observers, controllers and other named parts a caller selects at run
-/// time.
-#[doc(inline)]
-pub use einheit_plugin as plugin;
-
-/// Einheit's MILP solver — the `einheit-mip` crate, re-exported as `einheit::mip`: branch and
-/// bound over [`lp`]'s dual warm start, racing several searchers over one tree. **A preview**: its
-/// interfaces and defaults may change between releases. Behind the `mip` feature.
-#[cfg(feature = "mip")]
-#[doc(inline)]
-pub use einheit_mip as mip;
-
-/// Einheit's LP solver — the [`einheit-lp`](einheit_lp) crate, re-exported as `einheit::lp` so it
-/// is reachable through the umbrella. Solves the LP relaxation at every node of the racing search.
-#[doc(inline)]
-pub use einheit_lp as lp;
-
-/// The model both solvers read and the ways to get one — the [`einheit-model`](einheit_model)
-/// crate's readers, builder and model types at the umbrella's root. An LP and a MILP are the same
-/// [`Lp`]; a column's [`VarType`] is what makes it integer.
-pub use einheit_model::{
+pub use model::{
     BuildError, Lp, LpBuilder, LpError, MpsError, MpsFormat, Sense, VarRef, VarType, lp_format,
     mps, parse_lp, parse_mps,
 };
-
-/// The [`einheit-model`](einheit_model) crate, re-exported as `einheit::model` beside `einheit::lp`
-/// and `einheit::mip`. Its readers and builder are also at the root above.
-#[doc(inline)]
-pub use einheit_model as model;
 
 /// The crate version, as reported by Cargo at build time.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The source this build was compiled from (`git describe --tags --long --dirty --always`, or
 /// `unknown`) and its full commit hash. [`VERSION`] is written once per release and so cannot tell
-/// two builds of one release cycle apart; these can. Printed by `einheit --version` and exposed to
-/// Python as `einheit.__build__` / `einheit.__build_commit__`.
-pub use einheit_lp::{BUILD, BUILD_COMMIT};
+/// two builds of one release cycle apart; these can. [`BUILD_PROFILE`] is the Cargo profile the
+/// build used (`dist` for a shipped binary). Printed by `einheit --version` and exposed to Python
+/// as `einheit.__build__` / `einheit.__build_commit__` / `einheit.__build_profile__`.
+pub use lp::{BUILD, BUILD_COMMIT, BUILD_PROFILE};
 
 #[cfg(test)]
 mod tests {
@@ -178,6 +166,7 @@ mod tests {
         // One probe, one stamp: the umbrella never carries a second, possibly different, one.
         assert_eq!(super::BUILD, super::lp::BUILD);
         assert_eq!(super::BUILD_COMMIT, super::lp::BUILD_COMMIT);
+        assert_eq!(super::BUILD_PROFILE, super::lp::BUILD_PROFILE);
         assert!(!super::BUILD.is_empty());
     }
 }

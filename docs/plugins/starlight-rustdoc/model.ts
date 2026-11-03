@@ -6,12 +6,11 @@
  * ~765 files for this workspace, most of them a signature and two lines, and
  * would put a struct and the module explaining it in different search results.
  *
- * CRATES ARE STITCHED, because the JSON does not do it. `einheit` re-exports
- * `einheit_lp as lp`, and rustdoc's HTML inlines that; its JSON does not — the
- * umbrella crate's index holds the `use` and nothing behind it. So each crate is
- * read separately and mounted at the path the umbrella gives it, which is also
- * what makes `einheit::lp::Options` the name on the page rather than
- * `einheit_lp::Options`.
+ * A MOUNT IS A MODULE: `einheit::lp` is the `lp` module of the `einheit` crate's
+ * JSON, walked from that module and titled by its path. A mount may also name a
+ * whole crate's JSON with no `module`, which walks from that crate's root. Ids are
+ * keyed by the JSON file, so every mount read from one file shares one id space
+ * and an intra-doc link from `lp` to `model` resolves to the page it landed on.
  */
 
 import { readFileSync } from "node:fs";
@@ -22,10 +21,12 @@ import { fnSignature, generics, type } from "./signature.ts";
 export const FORMAT_VERSION = 60;
 
 export interface Mount {
-	/** The path segment the crate is mounted at — `lp` for `einheit::lp`. */
+	/** The path segment the module is mounted at — `lp` for `einheit::lp`. */
 	name: string;
 	/** Path to the crate's rustdoc JSON. */
 	json: string;
+	/** The module of the crate's root the walk starts at; the crate root when absent. */
+	module?: string;
 }
 
 export interface Member {
@@ -205,7 +206,9 @@ export function build(mounts: Mount[], rootTitle: string, base: string): Page[] 
 			);
 		}
 		const index = crate.index;
-		const key = (id: number) => `${mount.name}:${id}`;
+		/** The id space: one per JSON file, shared by every mount read from it. */
+		const ns = mount.json;
+		const key = (id: number) => `${ns}:${id}`;
 		const get = (id: number): Item | undefined => index[String(id)];
 
 		/** `use` items, resolved after every module has been walked. */
@@ -258,15 +261,15 @@ export function build(mounts: Mount[], rootTitle: string, base: string): Page[] 
 					};
 					children.push(child);
 					// The summary is a sentence of the module's docs, links and all.
-					summaryFixups.push({ child, links: item.links, mount: mount.name });
+					summaryFixups.push({ child, links: item.links, mount: ns });
 					walk(id, [...path, item.name]);
 					continue;
 				}
 
-				const entry = entryOf(kind, item, data, get, fixups, mount.name);
+				const entry = entryOf(kind, item, data, get, fixups, ns);
 				if (!entry) continue;
 				entries.push(entry);
-				place(mount.name, id, slug, entry);
+				place(ns, id, slug, entry);
 			}
 
 			entries.sort(
@@ -286,10 +289,24 @@ export function build(mounts: Mount[], rootTitle: string, base: string): Page[] 
 			pages.push(page);
 			if (uses.length) pendingUses.push({ page, uses });
 
-			fixups.push({ holder: page, links: mod.links, mount: mount.name });
+			fixups.push({ holder: page, links: mod.links, mount: ns });
 		};
 
-		walk(crate.root, [mount.name]);
+		let start = crate.root;
+		if (mount.module) {
+			const root = get(crate.root);
+			const rootBody = (root?.inner as { module?: { items: number[] } } | undefined)?.module;
+			const found = rootBody?.items.find((id) => {
+				const item = get(id);
+				if (!item || item.name !== mount.module) return false;
+				return !!(item.inner as { module?: unknown }).module;
+			});
+			if (found == null) {
+				throw new Error(`no module \`${mount.module}\` at the root of ${mount.json}`);
+			}
+			start = found;
+		}
+		walk(start, [mount.name]);
 
 		// Every module now exists, so "is this already on a page?" has a true
 		// answer — which decides whether a re-export is rendered here or linked to
@@ -311,10 +328,10 @@ export function build(mounts: Mount[], rootTitle: string, base: string): Page[] 
 					}
 					const parsed = inner(item);
 					if (!parsed) continue;
-					const entry = entryOf(parsed[0], item, parsed[1], get, fixups, mount.name);
+					const entry = entryOf(parsed[0], item, parsed[1], get, fixups, ns);
 					if (!entry) continue;
 					page.entries.push(entry);
-					place(mount.name, targetId, page.slug, entry);
+					place(ns, targetId, page.slug, entry);
 				}
 			}
 			page.entries.sort(

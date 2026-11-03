@@ -1,0 +1,182 @@
+---
+title: Cholesky factorization
+description: The supernodal multifrontal factorization behind every interior-point step. The ordering, LLᵀ and LDLᵀ, pivot treatment, regularization and refinement.
+sidebar:
+  order: 4
+---
+
+import { Tabs, TabItem } from '@astrojs/starlight/components';
+
+Every interior-point iteration factors its step system once. The normal equations and the
+column-space system are positive definite and are factored as `LLᵀ`. The augmented system is
+quasi-definite and is factored as `LDLᵀ`, the square-root-free form of the Cholesky factorization.
+One supernodal multifrontal code does both. It is separate from the sparse LU the simplex uses
+([Factorization](/lp/factorization/)). There are no settings for it.
+
+## Analysis, once per solve
+
+The analysis reads the pattern alone, before the first iteration:
+
+1. **Ordering.** An approximate minimum degree ordering (Amestoy, Davis & Duff 1996) permutes the
+   matrix to reduce fill. A node of degree above `max(16, 10√n)` is taken out before the elimination
+   and ordered last.
+2. **Elimination tree** (Liu 1986), relabeled in postorder.
+3. **Column counts** of `L` (Gilbert, Ng & Peyton 1994).
+4. **Supernodes.** Columns with the same structure form fundamental supernodes. Small supernodes are
+   merged into their parents when the merge adds few explicit zeros (Ashcraft & Grimes 1989).
+5. **Layout.** Every dense block, the assembly maps and the peak size of the update matrices are
+   laid out, so a numeric factorization allocates only while its buffer pool warms up.
+
+`stats.ipm.analyze_secs` includes this analysis, and the choice of the system.
+
+## Factorization, once per iteration
+
+The numeric factorization is multifrontal (Duff & Reid 1983; Liu 1992). Each supernode's front is
+assembled from the matrix entries in its columns and its children's update matrices. Its columns are
+factored densely, in blocks of 32, and its update matrix is handed to its parent without a copy.
+
+The dense work goes through one kernel, a symmetric rank-`k` update with an 8 × 4 tile of the result
+in registers and panels of 256 rows. On x86-64 the kernel is compiled twice, for the baseline target
+and with AVX2 and FMA, and the processor's features choose one at run time. Other targets run the
+baseline build. The factorization runs on one thread.
+
+## Pivots
+
+**`LLᵀ`.** A pivot that is not finite, or not above `1e-14` times its column's diagonal entry in the
+matrix, is replaced by `1e128`, which zeroes its component of every solve. Near the optimum, the
+normal equations become nearly singular as `Θ` spreads over many orders of magnitude, and this
+replacement is the standard treatment (Wright 1999).
+
+**`LDLᵀ`.** Every pivot has a known sign: negative for a column of the form, positive for a row. A
+pivot with the wrong sign, or with a signed value at most `1e-6` times its column's diagonal entry,
+becomes `sign · max(abs(d), 1e-8)` (Altman & Gondzio 1999).
+
+`IpmReport::regularized_pivots` records the most pivots one factorization replaced. `--stats` does
+not print it.
+
+## Regularization
+
+| Term | Normal equations, column-space system | Augmented system |
+| --- | --- | --- |
+| Dual, on the rows | `δ = 1e-12` | `δ = 1e-10` |
+| Primal, on the columns | none | `ρ_j = 1e-10/(1 + abs(x_j))` |
+| Free column's `Θ⁻¹` | `1e-10` | `1e-10` |
+
+The primal term shrinks on a large coordinate because, on a column that drifts along the optimal
+face, it leaves a dual residual of `ρ_j·Δx_j`.
+
+A run that breaks down on the augmented system, and would otherwise fall back to the dual simplex,
+is repeated once from the starting point with both terms raised: `δ = 1e-6` and
+`ρ_j = 1e-6/(1 + abs(x_j))`. `stats.ipm.regularization_escalated=1` reports the repeat. A run that
+stalls is not repeated, and the normal equations and the column-space system are never escalated
+([Termination and fallback](/lp/interior-point/fallback/#breakdown-and-divergence)).
+
+## Refinement
+
+Every solve is iteratively refined, for at most 8 steps. Refinement stops when the residual's
+largest entry is at most `1e-12 · (1 + ‖rhs‖∞)`, or when a step fails to halve it. A step that does
+not reduce the residual is undone.
+
+For the normal equations and the column-space system, the residual is the unregularized system's,
+so refinement removes `δ` and the dense-row term. For the augmented system the residual keeps `ρ`
+and `δ`, which act as proximal terms centered at the current iterate (Altman & Gondzio 1999;
+Friedlander & Orban 2012). There, refinement removes rounding error and the error of the replaced
+pivots.
+
+## When it matters
+
+On a large model the factorization takes most of each iteration's time, and `factor_flops` times the
+iteration count approximates the arithmetic of a solve. A factor much denser than its matrix is the
+signal to compare the systems ([Linear systems](/lp/interior-point/linear-systems/)).
+
+## Reading the counters
+
+```text
+stats.ipm.factor_nnz=36                # nonzeros of the factor, for the system first chosen
+stats.ipm.factor_flops=9.100e1         # operations of one factorization
+stats.ipm.regularization_escalated=0   # 1: the run was repeated under raised regularization
+```
+
+`factor_nnz` and `factor_flops` are read before the first iteration. After a switch to the
+augmented system they still describe the system the run started on.
+
+## Examples
+
+<Tabs>
+  <TabItem label="CLI">
+    ```console
+    $ einheit lp afiro.mps --set lp.ipm.enabled=true --stats | grep -E 'ipm\.(system|factor_nnz|factor_flops)='
+    stats.ipm.system=normal
+    stats.ipm.factor_nnz=36
+    stats.ipm.factor_flops=9.100e1
+
+    $ einheit lp afiro.mps --set lp.ipm.enabled=true --set lp.ipm.system=augmented --stats | grep -E 'ipm\.(system|factor_nnz|factor_flops)='
+    stats.ipm.system=augmented
+    stats.ipm.factor_nnz=146
+    stats.ipm.factor_flops=5.740e2
+    ```
+  </TabItem>
+  <TabItem label="Rust">
+    ```rust
+    use einheit::lp::ipm::{IpmOptions, solve};
+    use einheit::lp::simplex::Options;
+    use einheit::lp::solution::Status;
+    use einheit::mps::parse_mps;
+
+    let lp = parse_mps(&std::fs::read_to_string("model.mps").unwrap()).unwrap();
+    let sol = solve(&lp, &Options::default(), &IpmOptions::default());
+    assert_eq!(sol.status, Status::Optimal);
+    let r = sol.ipm.as_ref().unwrap();
+    println!(
+        "{}: {} factor nonzeros, {:.3e} operations, {} pivots replaced",
+        r.system, r.factor_nnz, r.factor_flops, r.regularized_pivots
+    );
+    ```
+  </TabItem>
+  <TabItem label="Python">
+    Not exposed through the Python bindings yet. Use the CLI tab or the Rust tab.
+  </TabItem>
+</Tabs>
+
+## Reference
+
+```rust
+pub struct IpmReport {
+    pub factor_nnz: usize,               // stats.ipm.factor_nnz
+    pub factor_flops: f64,               // stats.ipm.factor_flops
+    pub regularized_pivots: usize,       // not printed by --stats
+    pub regularization_escalated: bool,  // stats.ipm.regularization_escalated
+    // …
+}
+```
+
+## References
+
+- P. R. Amestoy, T. A. Davis, I. S. Duff, *An approximate minimum degree ordering algorithm*, SIAM
+  Journal on Matrix Analysis and Applications 17 (1996), doi:10.1137/S0895479894278952 — the
+  fill-reducing ordering.
+- J. W. H. Liu, *A compact row storage scheme for Cholesky factors using elimination trees*, ACM
+  Transactions on Mathematical Software 12 (1986), doi:10.1145/6497.6499 — the elimination tree.
+- J. R. Gilbert, E. G. Ng, B. W. Peyton, *An efficient algorithm to compute row and column counts
+  for sparse Cholesky factorization*, SIAM Journal on Matrix Analysis and Applications 15 (1994),
+  doi:10.1137/S0895479892236921 — the column counts.
+- C. Ashcraft, R. Grimes, *The influence of relaxed supernode partitions on the multifrontal
+  method*, ACM Transactions on Mathematical Software 15 (1989), doi:10.1145/76909.76910 — merging
+  small supernodes.
+- I. S. Duff, J. K. Reid, *The multifrontal solution of indefinite sparse symmetric linear
+  equations*, ACM Transactions on Mathematical Software 9 (1983), doi:10.1145/356044.356047 — the
+  multifrontal method.
+- J. W. H. Liu, *The multifrontal method for sparse matrix solution: theory and practice*, SIAM
+  Review 34 (1992), doi:10.1137/1034004 — the multifrontal method's assembly and update stack.
+- R. J. Vanderbei, *Symmetric quasidefinite matrices*, SIAM Journal on Optimization 5 (1995),
+  doi:10.1137/0805005 — `LDLᵀ` without pivoting under any symmetric ordering.
+- A. Altman, J. Gondzio, *Regularized symmetric indefinite systems in interior point methods for
+  linear and quadratic optimization*, Optimization Methods and Software 11 (1999),
+  doi:10.1080/10556789908805754 — the regularized pivots and the proximal view of the
+  regularization.
+- M. P. Friedlander, D. Orban, *A primal–dual regularized interior-point method for convex quadratic
+  programs*, Mathematical Programming Computation 4 (2012), doi:10.1007/s12532-012-0035-2 — the
+  regularization as proximal terms.
+- S. J. Wright, *Modified Cholesky factorizations in interior-point algorithms for linear
+  programming*, SIAM Journal on Optimization 9 (1999), doi:10.1137/S1052623496304712 — the
+  treatment of the small pivots of the normal equations.

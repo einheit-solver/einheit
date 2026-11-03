@@ -25,6 +25,7 @@
   },
   "devDependencies": {
     "@astrojs/check": "^0.9.4",
+    "starlight-sidebar-topics": "0.8.0",
     "typescript": "^5.9.3",
     "wrangler": "4.121.0"
   },

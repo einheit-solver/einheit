@@ -1,7 +1,7 @@
 # Einheit task runner — the PUBLIC entrypoint. This file mirrors verbatim into the public
 # repo (einheit-solver/einheit) and must work standalone against the mirrored tree: crates/,
 # docs/, Cargo.toml/.lock, rust-toolchain.toml, rustfmt.toml, deny.toml, .config/nextest.toml,
-# scripts/gated-features.sh — nothing else. Install just: https://github.com/casey/just
+# scripts/gated-features.sh, scripts/einheit-py-module.sh — nothing else. Install just: https://github.com/casey/just
 #
 # Run `just` (or `just --list`) to see every recipe.
 # `just code-hygiene` reproduces the public CI pipeline locally; each of its jobs
@@ -45,10 +45,10 @@ rust-build:
     #!/usr/bin/env bash
     set -euo pipefail
     if command -v sccache >/dev/null 2>&1; then export RUSTC_WRAPPER=sccache; fi
-    cargo build --workspace -F einheit-good-lp/good_lp
+    cargo build --workspace -F einheit/good_lp
 
 # Run the einheit CLI (`einheit [lp|mip] <instance>`). Forwards ARGS.
-# e.g. `just rust-run lp crates/einheit-lp/tests/fixtures/afiro.mps --stats`
+# e.g. `just rust-run lp crates/einheit/tests/fixtures/afiro.mps --stats`
 rust-run *ARGS:
     cargo run -p einheit -- {{ARGS}}
 
@@ -65,22 +65,21 @@ rust-formatting:
     taplo fmt --check
 
 # CI job "rust-linting": clippy (deny warnings) + unused-dep + rustdoc.
-# `-F einheit-good-lp/good_lp` instead of `--all-features` — see rust-build comment.
+# `-F einheit/good_lp` instead of `--all-features` — see rust-build comment.
 # sccache used when present, never required — see rust-build comment. `cargo machete` doesn't
 # invoke rustc, so it's left unwrapped either way.
 rust-linting:
     #!/usr/bin/env bash
     set -euo pipefail
     if command -v sccache >/dev/null 2>&1; then export RUSTC_WRAPPER=sccache; fi
-    cargo clippy --all-targets -F einheit-good-lp/good_lp -- -D warnings
-    # The same lint over the profile that ships, into an ISOLATED target dir: the default
-    # `target/release/` is the slot a live benchmark binary occupies, and a lint run must never
-    # clobber it. The dev profile above has `debug_assertions` on, so a `cfg(debug_assertions)`
+    cargo clippy --all-targets -F einheit/good_lp -- -D warnings
+    # The same lint with debug assertions off, into an ISOLATED target dir so it never invalidates
+    # the everyday `target/release/` build. The dev profile above has `debug_assertions` on, so a `cfg(debug_assertions)`
     # caller keeps its callee alive and `dead_code` cannot fire there.
     CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target}-release-lint" \
-      cargo clippy --release --all-targets -F einheit-good-lp/good_lp -- -D warnings
+      cargo clippy --release --all-targets -F einheit/good_lp -- -D warnings
     cargo machete
-    RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -F einheit-good-lp/good_lp --workspace
+    RUSTDOCFLAGS="-D warnings" cargo doc --no-deps -F einheit/good_lp --workspace
 
 # CI job "rust-gated-features": compile every gated measurement feature on its own, then
 # prove the gates gate — each feature's output marker present in an all-features binary and
@@ -91,14 +90,14 @@ gated-features:
     scripts/gated-features.sh
 
 # CI job "rust-testing": tests and doctests, default nextest profile.
-# `-F einheit-good-lp/good_lp` instead of `--all-features` — see rust-build comment.
+# `-F einheit/good_lp` instead of `--all-features` — see rust-build comment.
 # sccache used when present, never required — see rust-build comment.
 rust-testing:
     #!/usr/bin/env bash
     set -euo pipefail
     if command -v sccache >/dev/null 2>&1; then export RUSTC_WRAPPER=sccache; fi
-    cargo nextest run --workspace -F einheit-good-lp/good_lp
-    cargo test --doc --workspace -F einheit-good-lp/good_lp
+    cargo nextest run --workspace -F einheit/good_lp
+    cargo test --doc --workspace -F einheit/good_lp
 
 # CI job "rust-dependencies": advisories, licenses, and bans.
 rust-dependencies:
@@ -145,11 +144,11 @@ python-build:
 python-test: python-build
     cd crates/einheit-py && uv run --no-sync pytest
 
-# Build a release wheel (bundled Rust + Python) via maturin. The wheel lands in
+# Build a release wheel (bundled Rust + Python) via maturin, with the shipping `dist` profile. The wheel lands in
 # crates/einheit-py/target/wheels/ and can be installed with `pip install --find-links`.
 python-wheel:
     cd crates/einheit-py && uv sync --no-install-project --inexact -q
-    cd crates/einheit-py && uv run --no-sync maturin build --release --features extension-module
+    cd crates/einheit-py && uv run --no-sync maturin build --profile dist --features extension-module
 
 # Run the public CI pipeline locally, in CI order.
 code-hygiene: rust-formatting rust-linting rust-testing gated-features rust-dependencies einheit-py-linting einheit-py-typing
@@ -183,30 +182,21 @@ code-hygiene: rust-formatting rust-linting rust-testing gated-features rust-depe
 docs-install:
     pnpm install --dir docs
 
-# Emit rustdoc's JSON for the crate the reference is built from.
-#
-# The engine crate, not the umbrella: rustdoc does not follow a re-export ACROSS crates in its
-# JSON, so `einheit`'s own JSON is a handful of items of which the interesting one is
-# `pub use einheit_lp`. The plugin mounts the crate where the umbrella publishes it, which is what
-# makes the pages say `einheit::lp::Options`.
+# Emit rustdoc's JSON for the crate the reference is built from. The plugin mounts the `lp`,
+# `model`, `mip` and `plugin` modules of `einheit`'s JSON, which is what makes the pages say
+# `einheit::lp::Options`.
 docs-api-json:
     #!/bin/sh
     set -e
     toolchain=$(cat {{justfile_directory()}}/docs/rustdoc-toolchain)
     out={{justfile_directory()}}/target/rustdoc-json
     mkdir -p "$out"
-    for crate in einheit-lp einheit-model einheit-plugin einheit-mip; do
-        cargo "+$toolchain" rustdoc -p "$crate" --lib -- \
-            -Z unstable-options --output-format json
-    done
+    cargo "+$toolchain" rustdoc -p einheit --lib -- -Z unstable-options --output-format json
     # OUT OF `target/doc/`, deliberately. rustdoc writes the JSON there, and `cargo doc` -- which
     # `rust-linting` runs -- owns that directory and clears it. Leaving the JSON where it lands
     # means an ordinary lint deletes the docs site's input, and the site then fails at startup with
     # an ENOENT that reads like a docs error. The site reads it from `target/rustdoc-json/`.
-    mv {{justfile_directory()}}/target/doc/einheit_lp.json \
-       {{justfile_directory()}}/target/doc/einheit_model.json \
-       {{justfile_directory()}}/target/doc/einheit_plugin.json \
-       {{justfile_directory()}}/target/doc/einheit_mip.json "$out/"
+    mv {{justfile_directory()}}/target/doc/einheit.json "$out/"
 
 # Generate the CLI option reference page from the option tables `einheit lp` and `einheit mip`
 # parse with, so the published page lists exactly the options the binary accepts. Build output
@@ -224,7 +214,7 @@ docs-check-mip-options:
 #
 # WHY THIS EXISTS. The pages under docs/src/content/docs/guides/modeling/ do not contain code -- they
 # render the example FILES verbatim (`?raw` imports of crates/einheit-py/examples/ and
-# crates/einheit-good-lp/examples/) next to a transcript of what those files printed. That keeps
+# crates/einheit/examples/) next to a transcript of what those files printed. That keeps
 # the snippet and the file from drifting, but nothing stops the OUTPUT going stale when a default
 # changes: the page would then show code that is current beside an answer that is not. This is the
 # check that catches it. Each example also asserts its own answer, so a wrong number fails here
@@ -243,7 +233,7 @@ docs-examples: docs-plugin-examples
     trap 'rm -rf "$tmp"' EXIT
 
     for m in product_mix diet transportation blending; do
-        cargo run -q -p einheit-good-lp --example "$m" > "$tmp/$m.good-lp.txt"
+        cargo run -q -p einheit --features good_lp --example "good_lp_$m" > "$tmp/$m.good-lp.txt"
     done
 
     bash "$root/scripts/einheit-py-module.sh" --debug
@@ -266,7 +256,18 @@ docs-examples: docs-plugin-examples
     diff -u "$out/transportation.good-lp.txt" "$tmp/transportation.good-lp.txt"
     diff -u "$out/transportation.pyomo.txt" "$tmp/transportation.pyomo.txt"
 
-    echo "modeling examples: 8 runs, output matches the published transcripts"
+    # The three integer models run in Pyomo and PuLP, because the good_lp backend solves linear
+    # programs only. Each one's data has a unique integer optimum and the examples print nothing
+    # that depends on the search's path, so both layers print the same bytes on every run, and
+    # their pages say so.
+    for m in staff_scheduling facility_location project_selection; do
+        uv run --no-sync python "examples/$m.py" > "$tmp/$m.pyomo.txt"
+        uv run --no-sync python "examples/${m}_pulp.py" > "$tmp/$m.pulp.txt"
+        diff -u "$tmp/$m.pyomo.txt" "$tmp/$m.pulp.txt"
+        diff -u "$out/${m//_/-}.txt" "$tmp/$m.pyomo.txt"
+    done
+
+    echo "modeling examples: 14 runs, output matches the published transcripts"
 
     # The MILP pages: the command line on the knapsack model (the preview notice included, so
     # stderr is captured too), and the Rust example. The knapsack's optimum is unique, so the
@@ -340,15 +341,15 @@ docs-plugin-examples mode="check":
 
     cd "$root"
     cargo build -q -p einheit -p einheit-example-plugin
-    cargo build -q --manifest-path crates/einheit-mip/tests/tsp-plugin/Cargo.toml \
+    cargo build -q --manifest-path crates/einheit/tests/tsp-plugin/Cargo.toml \
         --target-dir target/tsp-plugin
-    cmake -S crates/einheit-plugin-abi -B target/plugin-examples -DCMAKE_BUILD_TYPE=Debug >/dev/null
+    cmake -S crates/einheit-plugin-sdk -B target/plugin-examples -DCMAKE_BUILD_TYPE=Debug >/dev/null
     cmake --build target/plugin-examples >/dev/null
 
     einheit="$root/target/debug/einheit"
-    models="$root/crates/einheit-plugin-abi/examples/models"
+    models="$root/crates/einheit-plugin-sdk/examples/models"
     knapsack="$root/crates/einheit/examples/knapsack.lp"
-    tsp6="$root/crates/einheit-mip/tests/tsp-plugin/tsp6.lp"
+    tsp6="$root/crates/einheit/tests/tsp-plugin/tsp6.lp"
     rust="plugins.path=$root/target/debug/libeinheit_example_plugin.$so"
     tsp="plugins.path=$root/target/tsp-plugin/debug/libeinheit_tsp_plugin.$so"
     ex="$root/target/plugin-examples/examples"
@@ -439,14 +440,11 @@ docs-check: docs-api-json docs-cli-reference docs-check-mip-options
 #
 # WHY: this is a targeted rebuild-forcer, not a contamination fix. Dependencies are expensive to
 # rebuild and rarely the problem, so `cargo clean` on the whole target dir is the wrong hammer;
-# this cleans only einheit-lp (the solver), einheit (the CLI binary), and einheit-mip where the
-# checkout has it.
+# this cleans only the `einheit` crate (the solvers and both binaries).
 #
 # WHEN: a solve/test behaves as though an old binary is running and you want to rule the build
 # out before diagnosing further.
 clean-lp:
-    cargo clean -p einheit-lp
-    cargo clean -p einheit-lp --release
-    if [ -d crates/einheit-mip ]; then cargo clean -p einheit-mip && cargo clean -p einheit-mip --release; fi
     cargo clean -p einheit
     cargo clean -p einheit --release
+    cargo clean -p einheit --profile dist

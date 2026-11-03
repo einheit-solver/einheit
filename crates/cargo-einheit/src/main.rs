@@ -25,7 +25,7 @@ mod source;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use einheit_plugin_discover::{self as discover, Manifest};
+use einheit_plugin_sdk::discover::{self as discover, Manifest};
 
 use crate::source::Source;
 

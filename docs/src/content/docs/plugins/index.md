@@ -8,8 +8,7 @@ sidebar:
 A plugin is a shared library that adds parts to einheit. einheit loads it at run time, so a plugin
 works with the `einheit` command and with the libraries as they are installed, without rebuilding
 them. A plugin can be written in [Rust](/plugins/writing/) with the
-[`einheit-plugin-sdk`](https://docs.rs/einheit-plugin-sdk) and
-[`einheit-mip-sdk`](https://docs.rs/einheit-mip-sdk) crates, in [C](/plugins/c/) or
+[`einheit-plugin-sdk`](https://docs.rs/einheit-plugin-sdk) crate, in [C](/plugins/c/) or
 [C++](/plugins/cpp/) with the SDK's [CMake package](/plugins/building/), or in any language that can
 export C functions, against the [plugin ABI](/plugins/abi/). The C++ layer covers the four LP
 kinds.

@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use einheit_form_sdk::{Elem, FormItems, Oracle, OracleRequest, OracleResponse, PortValues};
+use einheit_plugin_sdk::form::{Elem, FormItems, Oracle, OracleRequest, OracleResponse, PortValues};
 use einheit_plugin_sdk::{Error, Plugin};
 
 struct Greedy;

@@ -4,8 +4,8 @@
 
 use std::path::PathBuf;
 
-use einheit_lp::simplex::Callbacks;
-use einheit_plugin::Registry;
+use crate::lp::simplex::Callbacks;
+use crate::plugin::Registry;
 
 use super::flags::Settings;
 
@@ -19,7 +19,7 @@ pub(crate) struct Selection {
     /// The observers and controllers `observers.enabled` and `controllers.enabled` named.
     pub(crate) callbacks: Callbacks,
     /// The plugin dual pricer `lp.simplex.method.dual.pricing.use` named, if it named one.
-    pub(crate) dual_pricer: Option<einheit_lp::DualPricerFactory>,
+    pub(crate) dual_pricer: Option<crate::lp::DualPricerFactory>,
 }
 
 impl Selection {
@@ -33,7 +33,7 @@ impl Selection {
 /// Load the plugin libraries `EINHEIT_PLUGIN_PATH` lists, in order. Refused with the path named
 /// when one cannot be loaded or is not a plugin.
 pub(crate) fn load_env(registry: &mut Registry) -> Result<(), String> {
-    load_paths(registry, &einheit_plugin::plugin_path_var())
+    load_paths(registry, &crate::plugin::plugin_path_var())
 }
 
 /// Load the plugin libraries `plugins.path` lists, in order.
@@ -44,7 +44,7 @@ pub(crate) fn load_settings(registry: &mut Registry, s: &Settings) -> Result<(),
 
 fn load_paths(registry: &mut Registry, paths: &[PathBuf]) -> Result<(), String> {
     for path in paths {
-        for library in einheit_plugin::libraries(path) {
+        for library in crate::plugin::libraries(path) {
             registry.load(&library).map_err(|e| e.to_string())?;
         }
     }
@@ -58,7 +58,7 @@ pub(crate) fn offer_installed(registry: &mut Registry, s: &Settings) {
     if !s.plugin_discover {
         return;
     }
-    if let Some(dir) = einheit_plugin::discover::plugin_dir() {
+    if let Some(dir) = crate::plugin::discover::plugin_dir() {
         registry.offer_folder(&dir);
     }
     registry.withdraw(&s.plugin_disable);
@@ -69,7 +69,7 @@ pub(crate) fn offer_installed(registry: &mut Registry, s: &Settings) {
 pub(crate) fn load_selected<'n>(
     registry: &mut Registry,
     names: impl IntoIterator<Item = &'n str>,
-    project: Option<&einheit_plugin::discover::Project>,
+    project: Option<&crate::plugin::discover::Project>,
     prefix: &str,
 ) -> Result<(), String> {
     let loaded = registry.load_for(names).map_err(|e| e.to_string());
@@ -106,7 +106,7 @@ fn reads_key(reads: &[String], key: &str) -> bool {
 /// Configure every plugin the settings name and resolve the selection. Refused with a message
 /// naming the key when a plugin, a setting, a part or a combination is not valid.
 pub(crate) fn select(registry: &mut Registry, s: &Settings) -> Result<Selection, String> {
-    use einheit_plugin::Kind;
+    use crate::plugin::Kind;
     let names = s
         .backend
         .iter()
@@ -225,10 +225,10 @@ mod tests {
     use super::{BUILTIN_BACKEND, reads_key, select};
     use crate::cli::config;
     use crate::cli::flags::Settings;
-    use einheit_lp::{Options, Sense, Status};
-    use einheit_model::LpBuilder;
-    use einheit_plugin::Registry;
-    use einheit_plugin::sdk::{
+    use crate::lp::{Options, Sense, Status};
+    use crate::model::LpBuilder;
+    use crate::plugin::Registry;
+    use crate::plugin::sdk::{
         Config, DualPricer, Error, LpBackend, LpView, Observer, Plugin, Setting, SolutionOut,
         SolveCtx, Status as SdkStatus, StopReason, Value,
     };
@@ -293,7 +293,7 @@ mod tests {
             ))
     }
 
-    einheit_plugin::sdk::plugin_entry!(fn test_entry = test_plugin);
+    crate::plugin::sdk::plugin_entry!(fn test_entry = test_plugin);
 
     fn registry() -> Registry {
         Registry::builtin().with(test_entry()).unwrap()
@@ -496,7 +496,7 @@ mod tests {
         ] {
             std::fs::write(dir.join(name), b"").unwrap();
         }
-        let found = einheit_plugin::libraries(&dir);
+        let found = crate::plugin::libraries(&dir);
         let names: Vec<String> = found
             .iter()
             .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
@@ -533,7 +533,7 @@ mod tests {
         b.add_constraint("c1", &[(x, 1.0), (y, 1.0)], f64::NEG_INFINITY, 4.0);
         b.add_constraint("c2", &[(x, 1.0), (y, 3.0)], f64::NEG_INFINITY, 6.0);
         let lp = b.build().unwrap();
-        let sol = einheit_lp::solve(
+        let sol = crate::lp::solve(
             &lp,
             &Options {
                 dual_pricer: Some(pricer),
@@ -573,7 +573,7 @@ mod tests {
         )
         .unwrap();
         assert!(s.dual_pricer.is_none());
-        assert_eq!(s.opts.edge_weight, einheit_lp::EdgeWeightMode::DualDantzig);
+        assert_eq!(s.opts.edge_weight, crate::lp::EdgeWeightMode::DualDantzig);
         config::apply_set(
             &mut s,
             "lp.simplex.method.dual.pricing.test.lowest.floor=1",

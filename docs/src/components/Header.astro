@@ -1,0 +1,125 @@
+---
+/**
+ * Starlight's header with the sidebar topics as tabs, placed where the landing puts its page links:
+ * at the right, before the GitHub icon. The sidebar below shows the current tab's tree only.
+ *
+ * The rest is Starlight's own header, without the language picker the site has no use for: one
+ * language. Below 50rem the right group is hidden, and the topics are listed at the top of the
+ * menu's sidebar instead.
+ */
+// The concrete components, not Starlight's `virtual:` modules, which a site component cannot
+// type-check against. ThemeSelect is the site's own override, so it is imported from here.
+import Search from '@astrojs/starlight/components/Search.astro';
+import SiteTitle from '@astrojs/starlight/components/SiteTitle.astro';
+import SocialIcons from '@astrojs/starlight/components/SocialIcons.astro';
+import ThemeSelect from './ThemeSelect.astro';
+
+const { topics } = Astro.locals.starlightSidebarTopics;
+---
+
+<div class="header">
+  <div class="title-wrapper sl-flex">
+    <SiteTitle />
+  </div>
+  <div class="sl-flex print:hidden">
+    <Search />
+  </div>
+  <div class="sl-hidden md:sl-flex print:hidden right-group">
+    <nav class="topic-tabs" aria-label="Sections">
+      {
+        topics.map((topic) => (
+          <a href={topic.link} aria-current={topic.isCurrent ? 'page' : undefined}>
+            {topic.label}
+          </a>
+        ))
+      }
+    </nav>
+    <div class="sl-flex social-icons">
+      <SocialIcons />
+    </div>
+    <ThemeSelect />
+  </div>
+</div>
+
+<style>
+  @layer starlight.core {
+    .header {
+      display: flex;
+      gap: var(--sl-nav-gap);
+      justify-content: space-between;
+      align-items: center;
+      height: 100%;
+    }
+
+    .title-wrapper {
+      overflow: clip;
+      padding: 0.25rem;
+      margin: -0.25rem;
+      min-width: 0;
+    }
+
+    .right-group,
+    .social-icons {
+      gap: 1rem;
+      align-items: center;
+    }
+    .social-icons::before {
+      content: '';
+      height: 2rem;
+      border-inline-start: 1px solid var(--sl-color-gray-5);
+    }
+    .social-icons::after {
+      content: '';
+      height: 2rem;
+      border-inline-end: 1px solid var(--sl-color-gray-5);
+    }
+
+    @media (min-width: 50rem) {
+      :global(:root[data-has-sidebar]) {
+        --__sidebar-pad: calc(2 * var(--sl-nav-pad-x));
+      }
+      :global(:root:not([data-has-toc])) {
+        --__toc-width: 0rem;
+      }
+      .header {
+        --__sidebar-width: max(0rem, var(--sl-content-inline-start, 0rem) - var(--sl-nav-pad-x));
+        --__main-column-fr: calc(
+          (
+              100% + var(--__sidebar-pad, 0rem) - var(--__toc-width, var(--sl-sidebar-width)) -
+                (2 * var(--__toc-width, var(--sl-nav-pad-x))) - var(--sl-content-inline-start, 0rem) -
+                var(--sl-content-width)
+            ) / 2
+        );
+        display: grid;
+        grid-template-columns:
+          minmax(calc(var(--__sidebar-width) + max(0rem, var(--__main-column-fr) - var(--sl-nav-gap))), auto)
+          1fr
+          auto;
+        align-content: center;
+      }
+    }
+  }
+
+  /* The landing's page links: Satoshi in the muted ink, darkening and underlined on hover. The
+     current tab is set in ink, underlined. */
+  .topic-tabs {
+    display: flex;
+    gap: 1.5rem;
+    font-family: var(--ein-brand);
+    font-size: 0.875rem;
+    white-space: nowrap;
+  }
+
+  .topic-tabs a {
+    color: var(--sl-color-gray-3);
+    text-decoration: none;
+    text-underline-offset: 0.3em;
+    text-decoration-thickness: 1px;
+  }
+
+  .topic-tabs a:hover,
+  .topic-tabs a[aria-current='page'] {
+    color: var(--sl-color-white);
+    text-decoration-line: underline;
+  }
+</style>

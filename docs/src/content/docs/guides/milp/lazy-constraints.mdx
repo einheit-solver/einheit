@@ -8,10 +8,10 @@ sidebar:
 ---
 
 import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
-import rustPlugin from '../../../../../../crates/einheit-mip/tests/tsp-plugin/src/lib.rs?raw';
-import rustCheck from '../../../../../../crates/einheit-mip/tests/tsp-plugin/src/subtours.rs?raw';
-import cCheck from '../../../../../../crates/einheit-plugin-abi/examples/c-mip/subtours.c?raw';
-import tsp6 from '../../../../../../crates/einheit-mip/tests/tsp-plugin/tsp6.lp?raw';
+import rustPlugin from '../../../../../../crates/einheit/tests/tsp-plugin/src/lib.rs?raw';
+import rustCheck from '../../../../../../crates/einheit/tests/tsp-plugin/src/subtours.rs?raw';
+import cCheck from '../../../../../../crates/einheit-plugin-sdk/examples/c-mip/subtours.c?raw';
+import tsp6 from '../../../../../../crates/einheit/tests/tsp-plugin/tsp6.lp?raw';
 import noneOut from '../../plugins/_output/lazy.none.txt?raw';
 import rustOut from '../../plugins/_output/lazy.rust.txt?raw';
 import cOut from '../../plugins/_output/lazy.c.txt?raw';
@@ -28,7 +28,7 @@ solution or writes the rows it violates.
 
 This guide builds a check for the traveling salesman problem (TSP), loads it into a solve, and
 confirms that it worked. The finished check is the `tsp` plugin in the einheit repository, under
-`crates/einheit-mip/tests/tsp-plugin`.
+`crates/einheit/tests/tsp-plugin`.
 
 ## When to use a lazy constraint
 
@@ -78,10 +78,10 @@ crates:
 ```sh
 cargo new --lib einheit-tsp-plugin
 cd einheit-tsp-plugin
-cargo add einheit-plugin-sdk einheit-mip-sdk
+cargo add einheit-plugin-sdk
 ```
 
-`einheit-plugin-sdk` describes a plugin and exports it. `einheit-mip-sdk` adds the MILP kinds, of
+`einheit-plugin-sdk` describes a plugin and exports it. Its `mip` module adds the MILP kinds, of
 which the lazy-constraint check is one. In `Cargo.toml`, build the crate as a `cdylib`, the kind of
 library einheit loads:
 
@@ -135,7 +135,7 @@ The subtour check, in `src/subtours.rs`:
 <Code code={rustCheck} lang="rust" title="src/subtours.rs" />
 </TabItem>
 <TabItem label="C">
-<Code code={cCheck} lang="c" title="crates/einheit-plugin-abi/examples/c-mip/subtours.c" />
+<Code code={cCheck} lang="c" title="crates/einheit-plugin-sdk/examples/c-mip/subtours.c" />
 
 The C check is the item `subtours` of the plugin `c-mip`. The plugin registers it in its item list
 as the kind `EH_KIND_MIP_LAZY`, and builds with the SDK's CMake package. See

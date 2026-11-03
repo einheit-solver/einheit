@@ -40,6 +40,8 @@ export interface RustdocOptions {
 	base?: string;
 	/** Sidebar label for the generated group. */
 	label?: string;
+	/** Start the generated group collapsed; it still opens on its own pages. Default `false`. */
+	collapsed?: boolean;
 }
 
 /**
@@ -101,6 +103,7 @@ export default function starlightRustdoc(
 
 				const group = {
 					label: options.label ?? rustdocSidebarGroup.label,
+					collapsed: options.collapsed ?? false,
 					items: sidebarItems(pages),
 				};
 				// ANYWHERE IN THE TREE, not just at the top level. The placeholder's

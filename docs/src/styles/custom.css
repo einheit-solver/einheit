@@ -188,7 +188,7 @@ samp {
 .sl-markdown-content h2 > a,
 .right-sidebar h2 {
   font-family: var(--ein-cond);
-  font-weight: 600;
+  font-weight: 500;
   letter-spacing: 0.005em;
 }
 
@@ -245,6 +245,29 @@ header.header {
 }
 
 /*
+ * The topics. From 50rem they are tabs in the header (Header.astro), so the list the topics plugin
+ * puts at the top of the sidebar is hidden there; below it, in the menu, that list is the only way
+ * between topics, and it takes the sidebar's own Satoshi labels: ink for the current topic, never
+ * the accent.
+ */
+@media (min-width: 50rem) {
+  ul.starlight-sidebar-topics {
+    display: none;
+  }
+}
+
+ul.starlight-sidebar-topics li a {
+  font-family: var(--ein-brand);
+  font-weight: 400;
+  color: var(--sl-color-gray-3);
+}
+
+ul.starlight-sidebar-topics li a.starlight-sidebar-topics-current {
+  color: var(--sl-color-white);
+  font-weight: 500;
+}
+
+/*
  * Starlight's banner defaults to a solid accent fill. That would spend the bright channel — which
  * this system reserves for "the value that actually runs" — on a site-wide notice, and the
  * configuration reference stops being scannable the moment it means two things. Quiet it to a panel
@@ -272,11 +295,18 @@ header.header {
 .sidebar-content summary,
 .sidebar-content > ul > li > span {
   font-family: var(--ein-cond);
-  font-weight: 600;
+  font-weight: 700;
   font-size: 0.94rem;
   letter-spacing: 0.02em;
   text-transform: uppercase;
   color: var(--ein-dim);
+}
+
+/* Only a topic's main sections are set in capitals; a group nested inside one (Dual simplex,
+   Interior-point method) keeps its own case, so the two levels read apart. */
+.sidebar-content ul ul summary {
+  text-transform: none;
+  letter-spacing: 0;
 }
 
 .sidebar-content a {
@@ -296,7 +326,7 @@ header.header {
   color: var(--sl-color-accent-high);
   border-left: 2px solid var(--ein-signal);
   margin-left: -2px;
-  font-weight: 600;
+  font-weight: 500;
 }
 
 /* Starlight's badge variants ship their own hues; fold them into the two-hue system. */
@@ -326,10 +356,10 @@ header.header {
 
 /* -------------------------------------------------------------- the hero
  *
- * The landing page: the real sparsity pattern of `afiro` beside the name and the two ways in.
+ * The docs home page: the polytope beside the name and the two ways in.
  */
 
-.spy {
+.home-hero {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: clamp(2rem, 5vw, 4.5rem);
@@ -340,77 +370,28 @@ header.header {
 }
 
 @media (max-width: 62rem) {
-  .spy {
+  .home-hero {
     grid-template-columns: minmax(0, 1fr);
     gap: 2.5rem;
   }
-  .spy-plot {
+  .home-hero-mark {
     order: 2;
+    max-width: 22rem;
   }
 }
 
-.spy-plot svg {
+/* The drawing's lines are `currentColor`, so the ink is the page's text colour in both themes. */
+.home-hero-mark {
+  color: var(--sl-color-white);
+  justify-self: center;
+  width: 100%;
+  max-width: 26rem;
+}
+
+.home-hero-mark svg {
+  display: block;
   width: 100%;
   height: auto;
-  display: block;
-  overflow: visible;
-}
-
-.spy-plot {
-  margin: 0;
-}
-
-.spy-frame path {
-  fill: none;
-  stroke: var(--ein-rule);
-  stroke-width: 1.5;
-}
-
-/*
- * A nonzero. Filled in CSC order on load — column by column, exactly how the matrix is stored.
- * The colour is a real property: `edge` = a 2-entry column, `couple` = everything else.
- */
-.spy-plot .nz {
-  opacity: 0;
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: nz-in 0.4s cubic-bezier(0.2, 0.8, 0.3, 1) forwards;
-  /* Stagger by COLUMN, not by index — the sweep has to read as a column-major scan. */
-  animation-delay: calc(var(--col) * 32ms + 140ms);
-}
-
-.spy-plot .nz--edge {
-  fill: var(--ein-trace);
-}
-
-.spy-plot .nz--couple {
-  fill: var(--ein-signal);
-}
-
-@keyframes nz-in {
-  from {
-    opacity: 0;
-    transform: scale(0.3);
-  }
-  to {
-    opacity: 0.95;
-    transform: scale(1);
-  }
-}
-
-.spy-caption {
-  margin: 1.3rem 0 0;
-  font-family: var(--ein-font-mono);
-  font-size: 0.735rem;
-  line-height: 1.75;
-  color: var(--ein-dim);
-}
-
-.spy-caption code {
-  color: var(--sl-color-gray-2);
-  background: none;
-  border: 0;
-  padding: 0;
 }
 
 /*
@@ -418,7 +399,7 @@ header.header {
  * the hero's own column, so hide the template's heading VISUALLY (never `display:none`) — it stays the
  * document's one h1 for assistive tech while the panel it sits in collapses out of the layout.
  */
-main:has(.spy) h1#_top {
+main:has(.home-hero) h1#_top {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -429,34 +410,34 @@ main:has(.spy) h1#_top {
   white-space: nowrap;
 }
 
-main:has(.spy) .content-panel:first-of-type {
+/* The panel is picked by the title it holds, not by position: the MILP banner is the first div in
+   `main`, so a `:first-of-type` selector matched nothing and left an empty band between two rules. */
+main:has(.home-hero) .content-panel:has(h1#_top) {
   padding: 0;
   border: 0;
 }
 
-main:has(.spy) .content-panel:nth-of-type(2) {
+main:has(.home-hero) .content-panel:has(h1#_top) + .content-panel {
   padding-top: 0;
+  border-top: 0;
 }
 
 /*
- * The name, at hero scale — so it takes the brand voice below, not a weight of
- * its own. It misses that rule by construction: the element Starlight emits as
- * the page's `<h1>einheit</h1>` is hidden so this can stand in its place, and
- * this is a `<p>`, which neither `.site-title` nor the heading selector reaches.
- * Set at 600 it read visibly lighter than the same word in the header two inches
- * above it.
+ * The name, at hero scale: the landing cover's heading, Satoshi 300 with tight tracking. The element
+ * Starlight emits as the page's `<h1>einheit</h1>` is hidden so this can stand in its place, and this
+ * is a `<p>`, so the heading rule below does not reach it.
  */
-.spy-wordmark {
+.home-hero-wordmark {
   font-family: var(--ein-brand);
-  font-weight: 900;
-  font-size: clamp(3.2rem, 8vw, 5rem);
-  line-height: 0.92;
-  letter-spacing: -0.02em;
+  font-weight: 300;
+  font-size: clamp(3.6rem, 9vw, 6rem);
+  line-height: 0.85;
+  letter-spacing: -0.05em;
   margin: 0;
   color: var(--sl-color-white);
 }
 
-.spy-lede {
+.home-hero-lede {
   margin: 1.1rem 0 0;
   max-width: 34rem;
   font-size: 1.02rem;
@@ -464,7 +445,7 @@ main:has(.spy) .content-panel:nth-of-type(2) {
   color: var(--sl-color-gray-2);
 }
 
-.spy-actions {
+.home-hero-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 0.6rem;
@@ -480,7 +461,7 @@ main:has(.spy) .content-panel:nth-of-type(2) {
   background: var(--ein-panel);
   color: var(--sl-color-gray-1);
   font-family: var(--ein-cond);
-  font-weight: 600;
+  font-weight: 500;
   font-size: 0.94rem;
   letter-spacing: 0.01em;
   text-decoration: none;
@@ -495,7 +476,7 @@ main:has(.spy) .content-panel:nth-of-type(2) {
   color: var(--sl-color-white);
 }
 
-/* Ink on ground, both ways round — see Colour — einheit has no accent hue; emphasis is weight, size and rule, not colour.. The near-black and near-white
+/* Ink on ground, both ways round: einheit has no accent hue, so emphasis is weight, size and rule. The near-black and near-white
    these carried are cyan-era leftovers, and a near-black on a pure white button
    is exactly the off-ground the palette refuses. */
 .act-go {
@@ -567,7 +548,7 @@ main:has(.spy) .content-panel:nth-of-type(2) {
 
 .r-to {
   font-family: var(--ein-cond);
-  font-weight: 600;
+  font-weight: 500;
   font-size: 1.06rem;
   color: var(--sl-color-white);
   transition: color 0.14s ease;
@@ -724,7 +705,7 @@ main:has(.spy) .content-panel:nth-of-type(2) {
 
 .sl-markdown-content .starlight-aside__title {
   font-family: var(--ein-cond);
-  font-weight: 600;
+  font-weight: 500;
   letter-spacing: 0.01em;
 }
 
@@ -751,6 +732,15 @@ main:has(.spy) .content-panel:nth-of-type(2) {
   border-radius: var(--ein-r);
 }
 
+/* One frame, the square ink rule above. Expressive Code draws its own rounded border inside it,
+   which read as a second box; it is made square and transparent here. Setting `borderRadius` and
+   `borderWidth` in the Expressive Code config instead stopped its stylesheet being served by the
+   dev server. */
+:root .expressive-code {
+  --ec-brdRad: 0px;
+  --ec-brdCol: transparent;
+}
+
 .expressive-code pre {
   font-size: 0.845rem;
 }
@@ -758,14 +748,6 @@ main:has(.spy) .content-panel:nth-of-type(2) {
 /* ------------------------------------------------------------ motion off */
 
 @media (prefers-reduced-motion: reduce) {
-  .spy-plot .nz {
-    animation: none;
-    opacity: 1;
-    transform: none;
-  }
-  .spy-plot .nz {
-    opacity: 0.92;
-  }
   .act,
   .routes a,
   .r-to {
@@ -777,18 +759,27 @@ main:has(.spy) .content-panel:nth-of-type(2) {
 
 /*
  * Satoshi carries the name and the headings; Plex carries everything the reader
- * is actually reading. See the note at the top of this file, and Typefaces — which face is used where in Einheit's outward-facing surfaces, and why the registry holds more than are currently in use..
+ * is actually reading. See the note at the top of this file.
  *
  * Only these. Body copy, labels, tables and code stay on Plex — a docs site set
  * end-to-end in a display-weight geometric sans is harder to read for longer,
  * and the point of the shared face is recognition, not uniformity.
+ *
+ * The weights are the landing's: headings Satoshi 400 with -0.03em tracking, and
+ * the smaller titles (h3, the landing's route titles) 500. The language runs
+ * from 300 to 500; nothing on the landing is set heavier.
  */
 .site-title,
 :is(.sl-markdown-content h1, .sl-markdown-content h2, .sl-markdown-content h3),
 .content-panel h1 {
   font-family: var(--ein-brand);
-  font-weight: 900;
-  letter-spacing: -0.02em;
+  font-weight: 400;
+  letter-spacing: -0.03em;
+}
+
+.sl-markdown-content h3 {
+  font-weight: 500;
+  letter-spacing: -0.015em;
 }
 
 /* The lockup is the landing's: the name in Satoshi 500 beside the polytope mark. */

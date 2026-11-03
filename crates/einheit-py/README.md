@@ -1,11 +1,12 @@
 # einheit (Python)
 
-Python bindings for Einheit, a linear programming solver written in Rust. The solver runs as
-native code inside the package; Python builds the model and reads the result. The package also
-works as a solver backend for PuLP and Pyomo.
+Python bindings for Einheit, a linear and mixed-integer programming solver written in Rust. The
+solver runs as native code inside the package; Python builds the model and reads the result. The
+package also works as a solver backend for PuLP and Pyomo.
 
-Einheit solves linear programs today. Mixed-integer programming is in development: a
-branch-and-bound search that races its work across cores. It is not part of a release yet.
+A linear program is solved with the dual simplex. A model with integer variables is solved by a
+branch-and-bound search that races its work across cores. **MILP is a preview**: its interfaces
+and defaults may change between releases.
 
 ## Install
 
@@ -69,19 +70,31 @@ lp = b.build()                                   # raises ValueError on bad boun
 - `LpBuilder(name: str = "") -> LpBuilder` — programmatic model builder.
   - `.sense(sense: str)` — `"minimize"` (default) or `"maximize"`.
   - `.objective_offset(offset: float)` — constant term added to the objective.
-  - `.add_var(name, obj, lower, upper) -> VarRef` — add a variable; returns an opaque handle.
+  - `.add_var(name, obj, lower, upper, *, integer=False) -> VarRef` — add a variable; returns an
+    opaque handle. `integer=True` restricts it to integer values (binary when its bounds are
+    `[0, 1]`).
   - `.add_constraint(name, coeffs, lower, upper)` — add a ranged row; `coeffs` is a list of
     `(VarRef, float)` pairs.
   - `.build() -> Lp` — validate and pack; raises `ValueError` on bad bounds or foreign refs.
 - `VarRef` — opaque column handle; `.index` gives the column number.
-- `Lp` — `num_rows`, `num_cols`, `nnz`, `name`, `col_names`, `row_names` (all read-only).
-- `solve(lp, *, max_iters=None, driver=None, presolve=None, edge_weight=None) -> Solution`
-  — solve to optimum / infeasible / unbounded. Releases the GIL while the simplex runs.
-  All keyword args default to `None` (Rust `Options::default()`); pass explicit values to
-  override: `driver` (`"primal"` / `"dual"`), `presolve` (`True` / `False`), `edge_weight`
-  (`"dantzig"` / `"steepest"`). Raises `ValueError` on unknown strings.
-- `Solution` — `status` (`"optimal"` | `"infeasible"` | `"unbounded"` | `"iteration_limit"`),
-  `is_optimal`, `objective`, `x`, `iterations`.
+- `Lp` — `num_rows`, `num_cols`, `nnz`, `name`, `col_names`, `row_names`, `has_integer_vars`
+  (all read-only).
+- `solve(lp, *, time_limit=None, presolve=None, ...) -> Solution` — solve to optimum /
+  infeasible / unbounded. Releases the GIL while the solver runs. Every keyword defaults to
+  `None`, which keeps the Rust default. A model with integer variables is solved by branch and
+  bound; `relax=True` solves its continuous relaxation instead.
+  - LP only: `max_iters`, `driver` (`"primal"` / `"dual"`), `edge_weight` (`"dantzig"` /
+    `"steepest"`), `dual_pricer`, `backend`.
+  - MILP only: `node_limit`, `mip_gap`, `racers`, `brancher`, `heuristics`, `separators`,
+    `lazy`.
+  - Both: `time_limit`, `presolve`, `observers`, `controllers`, `plugin_settings`.
+
+  An argument for the other kind of model, or an unknown string, raises `ValueError`.
+  `help(einheit.solve)` describes each one.
+- `Solution` — `status`, `is_optimal`, `objective`, `x`, `iterations`, `wall_secs`, `stop_reason`.
+  An LP's `status` is `"optimal"`, `"infeasible"`, `"unbounded"` or `"iteration_limit"`; a
+  MILP's adds `"time_limit"`, `"node_limit"`, `"gap_limit"`, `"memory_limit"`, `"stopped"` and
+  `"unknown"`, and `nodes`, `dual_bound` and `gap` say how far the proof got (`None` on an LP).
 
 ## Modeling with einheit.form (preview)
 

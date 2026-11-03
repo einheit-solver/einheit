@@ -11,7 +11,7 @@ with items of the MILP kinds includes `einheit_mip_plugin.h` as well. Build it w
 the CMake package described in [Building and packaging](/plugins/building/).
 
 This page walks through the example plugin `c-counter`, in
-[`crates/einheit-plugin-abi/examples/c-counter`](https://github.com/einheit-solver/einheit/tree/main/crates/einheit-plugin-abi/examples/c-counter).
+[`crates/einheit-plugin-sdk/examples/c-counter`](https://github.com/einheit-solver/einheit/tree/main/crates/einheit-plugin-sdk/examples/c-counter).
 It has two parts:
 
 - the observer `count`, which counts a solve's progress reports and prints the count when the
@@ -174,7 +174,7 @@ $ einheit lp model.mps --set plugins.path=c-counter.so \
 An LP backend's table is an `EhLpBackendTable`: its `solve` reads the model from `EhLp` and
 writes the result through the `EhSolutionSink`. A dual pricer's table is an `EhDualPricerTable`:
 its `choose` writes the leaving row. The example plugin `c-box`, in
-[`crates/einheit-plugin-abi/examples/c-box`](https://github.com/einheit-solver/einheit/tree/main/crates/einheit-plugin-abi/examples/c-box),
+[`crates/einheit-plugin-sdk/examples/c-box`](https://github.com/einheit-solver/einheit/tree/main/crates/einheit-plugin-sdk/examples/c-box),
 has one of each; its code and a run are on the [LP backend](/plugins/kinds/lp-backend/#example)
 and [Dual pricer](/plugins/kinds/dual-pricer/#example) pages. The [plugin ABI](/plugins/abi/)
 lists every field.
@@ -204,7 +204,7 @@ Each item in the descriptor names its kind and points to its function table:
 | `EH_KIND_MIP_LAZY` | `EhMipLazyTable`: `create`, `destroy`, `calls`, `check` |
 
 The example plugin `c-mip`, in
-[`crates/einheit-plugin-abi/examples/c-mip`](https://github.com/einheit-solver/einheit/tree/main/crates/einheit-plugin-abi/examples/c-mip),
+[`crates/einheit-plugin-sdk/examples/c-mip`](https://github.com/einheit-solver/einheit/tree/main/crates/einheit-plugin-sdk/examples/c-mip),
 has one item of each kind, one source file each, and its descriptor in `plugin.c`. Each kind's page
 shows its file and a run: [Brancher](/plugins/kinds/brancher/#example),
 [Primal heuristic](/plugins/kinds/heuristic/#example),

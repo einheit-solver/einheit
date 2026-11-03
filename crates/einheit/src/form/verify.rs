@@ -32,12 +32,12 @@
 
 use std::collections::{HashMap, HashSet};
 
-use einheit_form::algorithms::Registry;
-use einheit_form::bind::{Bound, Input, Options};
-use einheit_form::data::Elem;
-use einheit_form::flatten::FlatModel;
-use einheit_form::gaps::BindMode;
-use einheit_form::ir::Model;
+use crate::form::algorithms::Registry;
+use crate::form::bind::{Bound, Input, Options};
+use crate::form::data::Elem;
+use crate::form::flatten::FlatModel;
+use crate::form::gaps::BindMode;
+use crate::form::ir::Model;
 
 use super::engine::{Engine, Outcome, Point};
 use super::loops::{ColumnLoop, CutLoop, INSTANCE, SolveError};
@@ -172,7 +172,7 @@ fn pin_bounds(flat: &FlatModel, pins: &[(u32, f64)]) -> FlatModel {
         let column = &mut out.columns[col as usize];
         // The window stays inside the column's own bounds: a pin narrows the model, never widens
         // it past a bound the formulation states.
-        let (lb, ub) = if column.vtype == einheit_lp::VarType::Continuous {
+        let (lb, ub) = if column.vtype == crate::lp::VarType::Continuous {
             let slack = PIN_TOL * value.abs().max(1.0);
             (
                 (value - slack).max(column.lb),
@@ -339,7 +339,7 @@ pub fn verify(
                 runs: &runs,
                 indicators: true,
             };
-            let bound = match einheit_form::bind::bind(model, input, &options)? {
+            let bound = match crate::form::bind::bind(model, input, &options)? {
                 (_, Some(bound)) => bound,
                 (report, None) => return Err(SolveError::Gap(Box::new(report))),
             };
@@ -468,7 +468,7 @@ impl Probe<'_> {
             objective.sort_unstable_by_key(|&(c, _)| c);
             aimed.objective = objective;
             aimed.offset = 0.0;
-            aimed.sense = einheit_lp::Sense::Minimize;
+            aimed.sense = crate::lp::Sense::Minimize;
             let pins: Vec<(u32, f64)> = fixed
                 .iter()
                 .filter_map(|(key, v)| columns.get(key).map(|&c| (c, *v)))
@@ -619,7 +619,7 @@ impl Probe<'_> {
                 let mut feasibility = first.clone();
                 feasibility.objective.clear();
                 feasibility.offset = 0.0;
-                feasibility.sense = einheit_lp::Sense::Minimize;
+                feasibility.sense = crate::lp::Sense::Minimize;
                 let reached = self.harness.run(
                     self.input,
                     target,
@@ -672,7 +672,7 @@ impl Probe<'_> {
             let (a, b) = (first[key], second[key]);
             let middle = f64::midpoint(a, b);
             let integral =
-                reference.columns[columns[key] as usize].vtype != einheit_lp::VarType::Continuous;
+                reference.columns[columns[key] as usize].vtype != crate::lp::VarType::Continuous;
             let value = if integral && middle.fract().abs() > 1e-9 {
                 a
             } else {

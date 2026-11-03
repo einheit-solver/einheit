@@ -1,0 +1,9 @@
+selected
+  platform        cost   75   value   80
+  dashboard       cost   40   value  115
+  sso             cost   55   value   85
+  total           cost  170   value  280   budget 180
+without one rule
+  dashboard_needs_platform  value  345   dashboard crm_replace sso app
+  one_crm_project           value  295   crm_upgrade crm_replace sso app
+  security_minimum          value  290   platform dashboard crm_replace

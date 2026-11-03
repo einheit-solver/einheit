@@ -22,7 +22,7 @@ from einheit.form.structure import Algorithm
 from plugin_home import install
 
 CRATES = Path(__file__).resolve().parents[3]
-FIXTURE = CRATES / "einheit-form" / "tests" / "fixture-plugin"
+FIXTURE = CRATES / "einheit" / "tests" / "form" / "fixture-plugin"
 TARGET = CRATES.parent / "target" / "form-plugin-fixture"
 
 

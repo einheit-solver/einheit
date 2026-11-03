@@ -25,12 +25,35 @@ use crate::form::{
 };
 use crate::mip;
 
+use super::color::{self, ColorChoice};
+
 const USAGE: &str = "usage:
   einheit form flatten <model.efm> <data.efd> [--select inst=form]... [--mps <out.mps>]
   einheit form solve   <model.efm> <data.efd> [--select inst=form]... [--time-limit <seconds>]";
 
-/// Run `einheit form` over the arguments after `form`.
-pub(super) fn subcommand(args: &[String]) -> ExitCode {
+/// `einheit form`'s subcommands.
+const SUBCOMMANDS: [&str; 2] = ["flatten", "solve"];
+
+/// Run `einheit form` over the arguments after `form`; `-h` or `--help` prints the help of
+/// `einheit form`, or of the `flatten` or `solve` it follows.
+pub(super) fn subcommand(args: &[String], color: ColorChoice) -> ExitCode {
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        let mut help = color::paint(help_command(), color);
+        // Built first, so a subcommand inherits the styles, the colour choice and `--color`.
+        help.build();
+        let sub = args
+            .first()
+            .map(String::as_str)
+            .filter(|a| SUBCOMMANDS.contains(a));
+        let _ = match sub {
+            Some(name) => help
+                .find_subcommand_mut(name)
+                .expect("a declared subcommand")
+                .print_help(),
+            None => help.print_help(),
+        };
+        return ExitCode::SUCCESS;
+    }
     match run(args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
@@ -38,6 +61,64 @@ pub(super) fn subcommand(args: &[String]) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// `einheit form`'s help as a clap command. It only renders the help; [`options`] reads the
+/// command line.
+fn help_command() -> clap::Command {
+    use clap::{Arg, ArgAction, Command};
+
+    let model_and_data = [
+        Arg::new("model")
+            .value_name("MODEL.efm")
+            .required(true)
+            .help("The einheit_form model file"),
+        Arg::new("data")
+            .value_name("DATA.efd")
+            .required(true)
+            .help("The data file the model is instantiated with"),
+        Arg::new("select")
+            .long("select")
+            .value_name("INSTANCE=FORMULATION")
+            .action(ArgAction::Append)
+            .help(
+                "The formulation an attached instance is flattened with; an instance not named \
+                 takes its default. Repeatable",
+            ),
+    ];
+    Command::new("form")
+        .bin_name("einheit form")
+        .about("Flatten or solve an einheit_form model file and its data (a preview)")
+        .disable_version_flag(true)
+        .disable_help_subcommand(true)
+        .subcommand_required(true)
+        .subcommand(
+            Command::new("flatten")
+                .about("Flatten the model and print its size: columns, rows and nonzeros")
+                .args(model_and_data.clone())
+                .arg(
+                    Arg::new("mps")
+                        .long("mps")
+                        .value_name("OUT.mps")
+                        .help("Also write the flat model as MPS, which holds no indicator"),
+                ),
+        )
+        .subcommand(
+            Command::new("solve")
+                .about(
+                    "Solve the model by branch and bound and print one JSON object: the status, \
+                     the objective, the formulation picked for every instance and every \
+                     column's value",
+                )
+                .args(model_and_data)
+                .arg(
+                    Arg::new("time-limit")
+                        .long("time-limit")
+                        .value_name("SECONDS")
+                        .help("Stop the search after this many seconds"),
+                ),
+        )
+        .arg(color::arg())
 }
 
 struct Options {
@@ -98,7 +179,7 @@ fn run(args: &[String]) -> Result<(), String> {
             summarize(&flattened.flat);
             if let Some(out) = &opts.mps {
                 let lp = flattened.flat.to_lp(&name).map_err(|e| e.to_string())?;
-                std::fs::write(out, einheit_model::mps::write_mps(&lp))
+                std::fs::write(out, crate::model::mps::write_mps(&lp))
                     .map_err(|e| format!("{out}: {e}"))?;
             }
             Ok(())
@@ -188,4 +269,32 @@ fn json_string(s: &str) -> String {
     }
     out.push('"');
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `einheit form`, `form flatten` and `form solve` each have a styled help listing their
+    /// options and `--color`.
+    #[test]
+    fn form_and_its_subcommands_have_a_styled_help() {
+        let mut help = color::paint(help_command(), ColorChoice::Always);
+        help.build();
+        let top = help.render_help().ansi().to_string();
+        assert!(top.contains("\x1b[1m\x1b[32mUsage:"), "{top}");
+        for (name, own) in [("flatten", "--mps"), ("solve", "--time-limit")] {
+            let sub = help.find_subcommand_mut(name).unwrap();
+            let text = sub.render_help().to_string();
+            assert!(
+                text.contains(&format!(
+                    "Usage: einheit form {name} [OPTIONS] <MODEL.efm> <DATA.efd>"
+                )),
+                "{text}"
+            );
+            for option in ["--select", own, "--color"] {
+                assert!(text.contains(option), "{name} lacks {option}:\n{text}");
+            }
+        }
+    }
 }

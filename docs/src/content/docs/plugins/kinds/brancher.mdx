@@ -10,7 +10,7 @@ sidebar:
 
 import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
 import rust from '../../../../../../crates/einheit-example-plugin/src/brancher.rs?raw';
-import c from '../../../../../../crates/einheit-plugin-abi/examples/c-mip/brancher.c?raw';
+import c from '../../../../../../crates/einheit-plugin-sdk/examples/c-mip/brancher.c?raw';
 import knapsack from '../../../../../../crates/einheit/examples/knapsack.lp?raw';
 import rustOut from '../_output/brancher.rust.txt?raw';
 import cOut from '../_output/brancher.c.txt?raw';
@@ -98,7 +98,7 @@ implement a MIP kind against the C header `einheit_mip_plugin.h`.
 ${rustOut}`} />
 </TabItem>
 <TabItem label="C">
-<Code code={c} lang="c" title="crates/einheit-plugin-abi/examples/c-mip/brancher.c" />
+<Code code={c} lang="c" title="crates/einheit-plugin-sdk/examples/c-mip/brancher.c" />
 <Code lang="console" code={`$ einheit mip knapsack.lp --racers 1 --set mip.preview_notice=false \\
     --set plugins.path=build/examples/c-mip/c-mip.so \\
     --set mip.branching.use=c-mip.max-cost --set mip.branching.c-mip.max-cost.log=true
@@ -107,7 +107,7 @@ ${cOut}`} />
 </Tabs>
 
 The descriptor that lists the C plugin's four items is in
-[`c-mip/plugin.c`](https://github.com/einheit-solver/einheit/tree/main/crates/einheit-plugin-abi/examples/c-mip/plugin.c);
+[`c-mip/plugin.c`](https://github.com/einheit-solver/einheit/tree/main/crates/einheit-plugin-sdk/examples/c-mip/plugin.c);
 the Rust plugin's is in
 [`src/lib.rs`](https://github.com/einheit-solver/einheit/tree/main/crates/einheit-example-plugin/src/lib.rs).
 See [Examples](/plugins/examples/) for both.

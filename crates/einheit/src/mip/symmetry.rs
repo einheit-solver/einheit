@@ -1,0 +1,1386 @@
+//! Symmetry handling at the root.
+//!
+//! A permutation of the columns and rows that maps the model onto itself — bounds, types, costs,
+//! row sides and every coefficient — maps feasible points to feasible points of equal objective.
+//! Such symmetries make a branch-and-bound search visit many equivalent subtrees, and they keep the
+//! LP relaxation's point at the barycentre of each orbit. This module finds generators of the
+//! model's symmetry group and adds **Schreier–Sims cuts** (Liberti & Ostrowski 2014; Salvagnin
+//! 2018): for a leader column `l` and its orbit `O` under the current group, `x_l ≥ x_j` for every
+//! other `j ∈ O`; the group is then replaced by (a subgroup of) the stabilizer of `l`, and the next
+//! leader is taken.
+//!
+//! **Fixings.** A symmetric LP relaxation has an optimum constant on every orbit, and that point
+//! satisfies every such cut with equality, so the cuts alone never move the root bound. Where a row
+//! forbids `x_j = x_l = 1`, the cut and the row together give `x_j = 0`, and that fixing does
+//! remove the symmetric point. The leader at each step is chosen to conflict with as many members
+//! of its orbit as it can, the same approach as SCIP's leader rule that counts conflicts in the
+//! orbit. On a packing or partitioning orbitope it fixes the entries above the staircase that
+//! orbitopal fixing does (Kaibel & Pfetsch 2008).
+//!
+//! **Validity.** For a feasible `x`, a group element moves the largest value of `O₁` onto `l₁`;
+//! an element of the stabilizer of `l₁` then moves the largest value of `O₂` onto `l₂` without
+//! touching `x_{l₁}` and permuting `O₁` within itself, and so on down the chain. Every orbit of
+//! feasible points therefore keeps a member satisfying all the cuts, at the same objective. The
+//! argument only needs each group in the chain to fix the previous leaders, so stabilizer
+//! generators that span a subgroup of the true stabilizer give fewer cuts, never an invalid one.
+//!
+//! **Detection** is partition refinement with individualization (McKay & Piperno 2014): colour
+//! refinement of the coloured column–row graph to an equitable partition, then a search that
+//! individualizes one vertex at a time along a first path to a discrete partition, and for each
+//! other vertex of each target cell looks for a leaf whose labelling, compared with the first
+//! leaf, is an automorphism. Every candidate is verified on the model before it is kept, so a
+//! generator is never wrong; a budget bounds the search, and a search cut short finds fewer
+//! generators.
+
+use crate::lp::Lp;
+use std::time::{Duration, Instant};
+
+use crate::mip::cuts::{self, Cut};
+use crate::mip::orbitope::PackingOrbitope;
+
+/// The share of the solve's time limit the search may spend. Provisional, not fitted.
+pub const TIME_SHARE: f64 = 0.05;
+
+/// The search's time cap in seconds, and its budget when the solve has no time limit.
+/// Provisional, not fitted.
+pub const TIME_CAP: f64 = 5.0;
+
+/// Refinements the generator search may spend. Provisional, not fitted.
+pub const SEARCH_BUDGET: u64 = 20_000;
+
+/// Schreier-generator candidates formed per leader, evenly spaced over the orbit's points and the
+/// group's generators. Provisional, not fitted: fewer give a subgroup of the stabilizer.
+pub const STAB_ATTEMPTS: usize = 4096;
+
+/// Leaders the cut chain may take. Provisional, not fitted.
+pub const MAX_LEADERS: usize = 200;
+
+/// Stabilizer generators kept at each step of the chain. Provisional, not fitted: fewer give a
+/// subgroup of the stabilizer, which stays valid and only yields fewer cuts.
+pub const MAX_STAB_GENERATORS: usize = 64;
+
+/// Why the symmetry search ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SymmetryStop {
+    /// It was off.
+    #[default]
+    NotRun,
+    /// The equitable partition is discrete: no symmetry to find.
+    Asymmetric,
+    /// The search finished.
+    Done,
+    /// The search ran out of its refinement budget.
+    Budget,
+    /// The search ran out of time.
+    Time,
+}
+
+impl SymmetryStop {
+    /// The token `--stats` prints.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SymmetryStop::NotRun => "not-run",
+            SymmetryStop::Asymmetric => "asymmetric",
+            SymmetryStop::Done => "done",
+            SymmetryStop::Budget => "budget",
+            SymmetryStop::Time => "time",
+        }
+    }
+}
+
+/// What the symmetry handling did.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct SymmetryReport {
+    /// Why the generator search ended.
+    pub stop: SymmetryStop,
+    /// Verified generators found.
+    pub generators: usize,
+    /// Columns some generator moves.
+    pub moved_columns: usize,
+    /// Leaders the cut chain took.
+    pub leaders: usize,
+    /// Schreier–Sims cuts added as rows.
+    pub cuts: usize,
+    /// Columns fixed to 0, where a cut and a row forbidding the pair at 1 together imply it.
+    pub fixed: usize,
+    /// Packing orbitopes found among the generators, and the columns their root fixing set to 0.
+    pub orbitopes: usize,
+    pub orbitope_fixed: usize,
+    /// Wall seconds of detection and cut generation.
+    pub secs: f64,
+}
+
+impl SymmetryReport {
+    /// The report of a solve that did not look for symmetry.
+    pub const OFF: SymmetryReport = SymmetryReport {
+        stop: SymmetryStop::NotRun,
+        generators: 0,
+        moved_columns: 0,
+        leaders: 0,
+        cuts: 0,
+        fixed: 0,
+        orbitopes: 0,
+        orbitope_fixed: 0,
+        secs: 0.0,
+    };
+}
+
+/// The model as a coloured bipartite graph: vertices `0..n` are columns, `n..n + m` rows, an
+/// edge per nonzero carrying its coefficient. Adjacency in one flat array per side.
+struct Graph {
+    n: usize,
+    /// `adj[off[v]..off[v + 1]]`: `(neighbour, coefficient bits)` of vertex `v`.
+    off: Vec<usize>,
+    adj: Vec<(u32, u64)>,
+    /// The initial colour of every vertex: equal exactly when type, bounds and cost (columns) or
+    /// sides (rows) are equal.
+    initial: Vec<u32>,
+}
+
+fn key(v: f64) -> u64 {
+    // -0.0 and 0.0 are the same coefficient or bound.
+    if v == 0.0 { 0 } else { v.to_bits() }
+}
+
+impl Graph {
+    fn new(lp: &Lp) -> Graph {
+        let (n, m) = (lp.num_cols(), lp.num_rows());
+        let mut deg = vec![0usize; n + m + 1];
+        for j in 0..n {
+            for k in lp.col_ptr[j]..lp.col_ptr[j + 1] {
+                deg[j + 1] += 1;
+                deg[n + lp.row_idx[k] + 1] += 1;
+            }
+        }
+        for v in 0..n + m {
+            deg[v + 1] += deg[v];
+        }
+        let off = deg;
+        let mut fill = off.clone();
+        let mut adj = vec![(0u32, 0u64); off[n + m]];
+        for j in 0..n {
+            for k in lp.col_ptr[j]..lp.col_ptr[j + 1] {
+                let (i, a) = (n + lp.row_idx[k], key(lp.val[k]));
+                adj[fill[j]] = (i as u32, a);
+                fill[j] += 1;
+                adj[fill[i]] = (j as u32, a);
+                fill[i] += 1;
+            }
+        }
+        // Initial colours: rank of the attribute tuple, columns before rows.
+        let mut attrs: Vec<(u8, u64, u64, u64, u64, u32)> = Vec::with_capacity(n + m);
+        for j in 0..n {
+            let t = u8::from(lp.is_integer(j));
+            attrs.push((
+                t,
+                key(lp.col_lower[j]),
+                key(lp.col_upper[j]),
+                key(lp.obj[j]),
+                0,
+                j as u32,
+            ));
+        }
+        for i in 0..m {
+            attrs.push((
+                2,
+                key(lp.row_lower[i]),
+                key(lp.row_upper[i]),
+                0,
+                0,
+                (n + i) as u32,
+            ));
+        }
+        let initial = ranks_by(&attrs, |a| (a.0, a.1, a.2, a.3, a.4), |a| a.5 as usize);
+        Graph {
+            n,
+            off,
+            adj,
+            initial,
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.initial.len()
+    }
+
+    fn edges(&self, v: usize) -> &[(u32, u64)] {
+        &self.adj[self.off[v]..self.off[v + 1]]
+    }
+
+    /// Whether `perm` (a vertex permutation) maps the graph onto itself: colours kept, every
+    /// edge to an edge with the same coefficient.
+    fn is_automorphism(&self, perm: &[u32]) -> bool {
+        let mut mapped: Vec<(u32, u64)> = Vec::new();
+        let mut target: Vec<(u32, u64)> = Vec::new();
+        for v in 0..self.len() {
+            let w = perm[v] as usize;
+            if self.initial[v] != self.initial[w] {
+                return false;
+            }
+            if v >= self.n {
+                continue; // every edge is checked from its column end
+            }
+            mapped.clear();
+            mapped.extend(self.edges(v).iter().map(|&(u, a)| (perm[u as usize], a)));
+            target.clear();
+            target.extend_from_slice(self.edges(w));
+            if mapped.len() != target.len() {
+                return false;
+            }
+            mapped.sort_unstable();
+            target.sort_unstable();
+            if mapped != target {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// Ranks of `items` by `sort_key`, equal keys sharing a rank, written at `index(item)`.
+fn ranks_by<T, K: Ord + Copy>(
+    items: &[T],
+    sort_key: impl Fn(&T) -> K,
+    index: impl Fn(&T) -> usize,
+) -> Vec<u32> {
+    let mut order: Vec<usize> = (0..items.len()).collect();
+    order.sort_by_key(|&p| sort_key(&items[p]));
+    let mut out = vec![0u32; items.len()];
+    let mut rank = 0u32;
+    for (q, &p) in order.iter().enumerate() {
+        if q > 0 && sort_key(&items[order[q - 1]]) != sort_key(&items[p]) {
+            rank += 1;
+        }
+        out[index(&items[p])] = rank;
+    }
+    out
+}
+
+fn mix(x: u64) -> u64 {
+    // SplitMix64's finalizer: a bijective scramble, so distinct inputs rarely sum to the same.
+    let mut z = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+/// Colour refinement to the coarsest equitable partition finer than `colours`. A vertex's new
+/// colour is the rank of (its colour, a multiset hash of its edges' coefficients and neighbour
+/// colours), so the result is invariant under every automorphism. A hash collision can only merge
+/// what refinement would split; the search then finds fewer automorphisms, never a wrong one.
+fn refine(g: &Graph, colours: &mut Vec<u32>, work: &mut u64) {
+    let v_count = g.len();
+    let mut count = distinct(colours);
+    let mut sig: Vec<(u32, u64, u32)> = vec![(0, 0, 0); v_count];
+    loop {
+        *work += 1;
+        for (v, s) in sig.iter_mut().enumerate() {
+            let mut h = 0u64;
+            for &(u, a) in g.edges(v) {
+                h = h.wrapping_add(mix(a ^ mix(u64::from(colours[u as usize]))));
+            }
+            *s = (colours[v], h, v as u32);
+        }
+        let next = ranks_by(&sig, |s| (s.0, s.1), |s| s.2 as usize);
+        let next_count = distinct(&next);
+        *colours = next;
+        if next_count == count {
+            return;
+        }
+        count = next_count;
+    }
+}
+
+fn distinct(colours: &[u32]) -> usize {
+    colours.iter().copied().max().map_or(0, |c| c as usize + 1)
+}
+
+/// `colours` with `v` split off its cell, placed just before the rest of it, renumbered.
+fn individualize(colours: &[u32], v: usize) -> Vec<u32> {
+    let c = colours[v];
+    let doubled: Vec<(u64, u32)> = colours
+        .iter()
+        .enumerate()
+        .map(|(x, &cx)| {
+            let bump = u64::from(x != v && cx == c);
+            (u64::from(cx) * 2 + bump, x as u32)
+        })
+        .collect();
+    ranks_by(&doubled, |d| d.0, |d| d.1 as usize)
+}
+
+/// Counts per colour: two partitions an automorphism maps onto each other have the same.
+fn counts(colours: &[u32]) -> Vec<u32> {
+    let mut c = vec![0u32; distinct(colours)];
+    for &x in colours {
+        c[x as usize] += 1;
+    }
+    c
+}
+
+/// The first non-singleton cell's colour, or `None` when the partition is discrete.
+fn target(counts: &[u32]) -> Option<u32> {
+    counts.iter().position(|&k| k > 1).map(|p| p as u32)
+}
+
+/// One level of the first path: the partition, its target cell, the vertex individualized.
+struct Level {
+    colours: Vec<u32>,
+    counts: Vec<u32>,
+    cell: u32,
+    chosen: usize,
+}
+
+struct Search<'g> {
+    g: &'g Graph,
+    work: u64,
+    deadline: Instant,
+    stop: SymmetryStop,
+}
+
+impl Search<'_> {
+    fn out_of_budget(&mut self) -> bool {
+        if self.work >= SEARCH_BUDGET {
+            self.stop = SymmetryStop::Budget;
+            return true;
+        }
+        if Instant::now() >= self.deadline {
+            self.stop = SymmetryStop::Time;
+            return true;
+        }
+        false
+    }
+
+    /// From `colours` at depth `depth` of the first path, descend to a leaf compatible with the
+    /// first path's partitions and return the automorphism it gives, trying every vertex of each
+    /// target cell in turn.
+    fn descend(
+        &mut self,
+        colours: Vec<u32>,
+        depth: usize,
+        path: &[Level],
+        leaf: &[u32],
+    ) -> Option<Vec<u32>> {
+        if depth == path.len() {
+            // A discrete partition: colour c holds one vertex in each leaf.
+            let mut first = vec![0u32; leaf.len()];
+            for (v, &c) in leaf.iter().enumerate() {
+                first[c as usize] = v as u32;
+            }
+            let mut perm = vec![0u32; leaf.len()];
+            for (v, &c) in colours.iter().enumerate() {
+                perm[first[c as usize] as usize] = v as u32;
+            }
+            return self.g.is_automorphism(&perm).then_some(perm);
+        }
+        let lvl = &path[depth];
+        let cell: Vec<usize> = (0..colours.len())
+            .filter(|&v| colours[v] == lvl.cell)
+            .collect();
+        for u in cell {
+            if self.out_of_budget() {
+                return None;
+            }
+            let mut next = individualize(&colours, u);
+            refine(self.g, &mut next, &mut self.work);
+            let expect = path
+                .get(depth + 1)
+                .map_or_else(|| leaf_counts(leaf), |l| l.counts.clone());
+            if counts(&next) != expect {
+                continue;
+            }
+            if let Some(perm) = self.descend(next, depth + 1, path, leaf) {
+                return Some(perm);
+            }
+        }
+        None
+    }
+}
+
+fn leaf_counts(leaf: &[u32]) -> Vec<u32> {
+    vec![1; leaf.len()]
+}
+
+/// Union–find over vertices, for the orbits of the generators found so far.
+struct Orbits(Vec<u32>);
+
+impl Orbits {
+    fn new(n: usize) -> Orbits {
+        Orbits((0..n as u32).collect())
+    }
+
+    fn find(&mut self, mut v: usize) -> usize {
+        while self.0[v] as usize != v {
+            let p = self.0[v] as usize;
+            self.0[v] = self.0[p];
+            v = p;
+        }
+        v
+    }
+
+    fn add(&mut self, perm: &[u32]) {
+        for (v, &w) in perm.iter().enumerate() {
+            let (a, b) = (self.find(v), self.find(w as usize));
+            if a != b {
+                self.0[a.max(b)] = a.min(b) as u32;
+            }
+        }
+    }
+}
+
+/// Verified generators of the model's symmetry group, as permutations of the columns, within
+/// [`SEARCH_BUDGET`] refinements and `time` seconds.
+fn generators(lp: &Lp, time: f64, stop: &mut SymmetryStop) -> Vec<Vec<u32>> {
+    let g = Graph::new(lp);
+    let mut search = Search {
+        g: &g,
+        work: 0,
+        deadline: Instant::now() + Duration::from_secs_f64(time.max(0.0)),
+        stop: SymmetryStop::Done,
+    };
+    let mut colours = g.initial.clone();
+    refine(&g, &mut colours, &mut search.work);
+    let root_counts = counts(&colours);
+    if target(&root_counts).is_none() {
+        *stop = SymmetryStop::Asymmetric;
+        return Vec::new();
+    }
+    // The first path: individualize the first vertex of the first non-singleton cell until the
+    // partition is discrete.
+    let mut path: Vec<Level> = Vec::new();
+    let mut current = colours;
+    loop {
+        let c = counts(&current);
+        let Some(cell) = target(&c) else { break };
+        let chosen = (0..current.len())
+            .find(|&v| current[v] == cell)
+            .unwrap_or(0);
+        let mut next = individualize(&current, chosen);
+        refine(&g, &mut next, &mut search.work);
+        path.push(Level {
+            colours: current,
+            counts: c,
+            cell,
+            chosen,
+        });
+        current = next;
+    }
+    let leaf = current;
+    // Deepest level first: a generator found at depth k fixes the first k chosen vertices, so
+    // every generator found so far lies in the stabilizer the shallower levels search in, and
+    // its orbits prune the vertices they would map onto each other.
+    let mut gens: Vec<Vec<u32>> = Vec::new();
+    let mut orbits = Orbits::new(g.len());
+    'levels: for depth in (0..path.len()).rev() {
+        let (cell, chosen) = (path[depth].cell, path[depth].chosen);
+        let members: Vec<usize> = (0..g.len())
+            .filter(|&v| path[depth].colours[v] == cell)
+            .collect();
+        for w in members {
+            if w == chosen || orbits.find(w) == orbits.find(chosen) {
+                continue;
+            }
+            if search.out_of_budget() {
+                break 'levels;
+            }
+            let mut next = individualize(&path[depth].colours, w);
+            refine(&g, &mut next, &mut search.work);
+            let expect = path
+                .get(depth + 1)
+                .map_or(vec![1; g.len()], |l| l.counts.clone());
+            if counts(&next) != expect {
+                continue;
+            }
+            if let Some(perm) = search.descend(next, depth + 1, &path, &leaf) {
+                orbits.add(&perm);
+                gens.push(perm);
+            }
+        }
+    }
+    *stop = search.stop;
+    gens.into_iter()
+        .map(|p| p[..g.n].to_vec())
+        .filter(|p| p.iter().enumerate().any(|(j, &k)| j != k as usize))
+        .collect()
+}
+
+/// Compose permutations: `(a ∘ b)(x) = a(b(x))`.
+fn compose(a: &[u32], b: &[u32]) -> Vec<u32> {
+    b.iter().map(|&x| a[x as usize]).collect()
+}
+
+fn inverse(p: &[u32]) -> Vec<u32> {
+    let mut q = vec![0u32; p.len()];
+    for (x, &y) in p.iter().enumerate() {
+        q[y as usize] = x as u32;
+    }
+    q
+}
+
+fn is_identity(p: &[u32]) -> bool {
+    p.iter().enumerate().all(|(x, &y)| x == y as usize)
+}
+
+/// The orbit of `l` under `gens`, with a transversal: `rep[x]` maps `l` to `x`.
+fn orbit(l: usize, gens: &[Vec<u32>]) -> Vec<(usize, Vec<u32>)> {
+    let n = gens.first().map_or(0, Vec::len);
+    let mut seen = vec![false; n];
+    seen[l] = true;
+    let identity: Vec<u32> = (0..n as u32).collect();
+    let mut out = vec![(l, identity)];
+    let mut at = 0;
+    while at < out.len() {
+        let (x, rep) = (out[at].0, out[at].1.clone());
+        for s in gens {
+            let y = s[x] as usize;
+            if !seen[y] {
+                seen[y] = true;
+                out.push((y, compose(s, &rep)));
+            }
+        }
+        at += 1;
+    }
+    out
+}
+
+/// Binary columns: integer, lower bound 0, upper bound 1.
+fn binary(lp: &Lp, j: usize) -> bool {
+    lp.is_integer(j) && lp.col_lower[j] == 0.0 && lp.col_upper[j] == 1.0
+}
+
+/// The pairs of binaries a row forbids at 1 together. Each finite row side is read as
+/// `Σ w_k x_k ≤ s` over its binaries: `w_k` is what `x_k = 1` adds to the side's least activity
+/// over all columns, and `s` the side's slack over that least activity. Binaries `j` and `l`
+/// conflict in a side when `w_j + w_l > s`. Sides where no pair can conflict are not kept, nor are
+/// entries that conflict with nothing in their side.
+struct Sides {
+    /// `col[col_off[j]..col_off[j + 1]]`: `(side, w_j)` for every kept side holding `j`.
+    col_off: Vec<usize>,
+    col: Vec<(u32, f64)>,
+    /// `side[side_off[s]..side_off[s + 1]]`: `(column, w)` of side `s`.
+    side_off: Vec<usize>,
+    side: Vec<(u32, f64)>,
+    slack: Vec<f64>,
+}
+
+/// The tolerance a pair's weight must exceed its side's slack by.
+fn conflict_tol(slack: f64) -> f64 {
+    1e-9 * slack.abs().max(1.0)
+}
+
+impl Sides {
+    fn new(lp: &Lp) -> Sides {
+        let (n, m) = (lp.num_cols(), lp.num_rows());
+        // Each row's least activity of `a·x` and of `−a·x` over the column bounds.
+        let mut least = vec![0.0f64; m];
+        let mut least_neg = vec![0.0f64; m];
+        let mut count = vec![0usize; m + 1];
+        for j in 0..n {
+            let (lo, hi) = (lp.col_lower[j], lp.col_upper[j]);
+            let is_bin = binary(lp, j);
+            for k in lp.col_ptr[j]..lp.col_ptr[j + 1] {
+                let (i, a) = (lp.row_idx[k], lp.val[k]);
+                if a == 0.0 {
+                    continue;
+                }
+                let (p, q) = (a * lo, a * hi);
+                least[i] += p.min(q);
+                least_neg[i] -= p.max(q);
+                if is_bin {
+                    count[i + 1] += 1;
+                }
+            }
+        }
+        // The binaries' entries row by row.
+        for i in 0..m {
+            count[i + 1] += count[i];
+        }
+        let mut fill = count.clone();
+        let mut rows = vec![(0u32, 0.0f64); count[m]];
+        for j in (0..n).filter(|&j| binary(lp, j)) {
+            for k in lp.col_ptr[j]..lp.col_ptr[j + 1] {
+                let i = lp.row_idx[k];
+                rows[fill[i]] = (j as u32, lp.val[k]);
+                fill[i] += 1;
+            }
+        }
+        let mut side_off = vec![0usize];
+        let mut side = Vec::new();
+        let mut slack = Vec::new();
+        let mut entries: Vec<(u32, f64)> = Vec::new();
+        for i in 0..m {
+            let row = &rows[count[i]..count[i + 1]];
+            // The `≤ upper` side with weights max(a, 0); the `≥ lower` side, negated, with
+            // weights max(−a, 0).
+            for (bound, least_act, sign) in [
+                (lp.row_upper[i], least[i], 1.0),
+                (-lp.row_lower[i], least_neg[i], -1.0),
+            ] {
+                if !bound.is_finite() || !least_act.is_finite() {
+                    continue;
+                }
+                let s = bound - least_act;
+                entries.clear();
+                entries.extend(
+                    row.iter()
+                        .map(|&(j, a)| (j, (sign * a).max(0.0)))
+                        .filter(|e| e.1 > 0.0),
+                );
+                if entries.len() < 2 {
+                    continue;
+                }
+                let tol = conflict_tol(s);
+                let (mut w1, mut w2) = (0.0f64, 0.0f64);
+                for &(_, w) in &entries {
+                    if w > w1 {
+                        w2 = w1;
+                        w1 = w;
+                    } else if w > w2 {
+                        w2 = w;
+                    }
+                }
+                if w1 + w2 <= s + tol {
+                    continue;
+                }
+                // An entry conflicts with something only if it does with the heaviest other.
+                let before = side.len();
+                for &(j, w) in &entries {
+                    let other = if w == w1 { w2 } else { w1 };
+                    if w + other > s + tol {
+                        side.push((j, w));
+                    }
+                }
+                if side.len() - before < 2 {
+                    side.truncate(before);
+                    continue;
+                }
+                side_off.push(side.len());
+                slack.push(s);
+            }
+        }
+        // Per column: the sides holding it.
+        let mut col_off = vec![0usize; n + 1];
+        for &(j, _) in &side {
+            col_off[j as usize + 1] += 1;
+        }
+        for j in 0..n {
+            col_off[j + 1] += col_off[j];
+        }
+        let mut at = col_off.clone();
+        let mut col = vec![(0u32, 0.0f64); side.len()];
+        for s in 0..slack.len() {
+            for &(j, w) in &side[side_off[s]..side_off[s + 1]] {
+                col[at[j as usize]] = (s as u32, w);
+                at[j as usize] += 1;
+            }
+        }
+        Sides {
+            col_off,
+            col,
+            side_off,
+            side,
+            slack,
+        }
+    }
+
+    /// The columns `j ≠ l` with `keep(j)` that conflict with `l` in some side, into `out`, each
+    /// once. `work` counts the entries visited.
+    fn conflicts(
+        &self,
+        l: usize,
+        keep: impl Fn(usize) -> bool,
+        seen: &mut [u32],
+        tag: u32,
+        out: &mut Vec<usize>,
+        work: &mut u64,
+    ) {
+        for &(s, wl) in &self.col[self.col_off[l]..self.col_off[l + 1]] {
+            let s = s as usize;
+            let room = self.slack[s] - wl + conflict_tol(self.slack[s]);
+            let entries = &self.side[self.side_off[s]..self.side_off[s + 1]];
+            *work += entries.len() as u64;
+            for &(j, wj) in entries {
+                let j = j as usize;
+                if j != l && wj > room && seen[j] != tag && keep(j) {
+                    seen[j] = tag;
+                    out.push(j);
+                }
+            }
+        }
+    }
+}
+
+/// Entries of the conflict table the leader rule may visit. Provisional, not fitted: past it the
+/// rule takes the largest orbit's lowest column, as it does where no leader conflicts.
+pub const CONFLICT_WORK: u64 = 50_000_000;
+
+/// A leader's rank: the columns it fixes, its orbit's free members, then the lower index.
+type LeaderKey = (usize, usize, std::cmp::Reverse<usize>);
+
+/// What the Schreier–Sims chain produced.
+struct Chain {
+    cuts: Vec<Cut>,
+    /// Columns fixed to 0.
+    fixed: Vec<usize>,
+    leaders: usize,
+}
+
+/// The Schreier–Sims chain of `gens` on `lp`'s integer columns, down to `deadline`.
+///
+/// At each step the current group's orbits of integer columns are read, and one leader `l` is
+/// taken. Each other free member `j` of its orbit then gets `x_j ≤ x_l`, and the group is replaced
+/// by Schreier generators of the stabilizer of `l` (Schreier's lemma), at most
+/// [`MAX_STAB_GENERATORS`] of them.
+///
+/// **Fixings.** Where `j` and `l` are binaries some row forbids at 1 together, `x_j ≤ x_l` and
+/// `x_j + x_l ≤ 1` give `x_j = 0`, and `j` is fixed instead of cut. The leader is chosen to fix
+/// the most: the free column with the most conflicts inside its orbit, then the larger orbit, then
+/// the lower index. An orbit holding a column already fixed to 0 takes that column as its leader,
+/// and its cuts fix every free member. The fixings remove the symmetric LP point the cuts cannot.
+///
+/// Any leader at any step gives a valid chain, and so does any prefix of it, so the deadline only
+/// shortens the chain.
+fn schreier_sims(lp: &Lp, gens: Vec<Vec<u32>>, deadline: Instant) -> Chain {
+    let n = lp.num_cols();
+    let sides = Sides::new(lp);
+    let mut seen = vec![0u32; n];
+    let mut tag = 0u32;
+    let mut work = 0u64;
+    let mut fixed = vec![false; n];
+    let mut out = Chain {
+        cuts: Vec::new(),
+        fixed: Vec::new(),
+        leaders: 0,
+    };
+    let mut group = gens;
+    let mut hits: Vec<usize> = Vec::new();
+    while !group.is_empty() && out.leaders < MAX_LEADERS && Instant::now() < deadline {
+        // Orbits of the integer columns under the current group.
+        let mut uf = Orbits::new(n);
+        for s in &group {
+            uf.add(s);
+        }
+        let root_of: Vec<usize> = (0..n).map(|j| uf.find(j)).collect();
+        let mut members: Vec<Vec<usize>> = vec![Vec::new(); n];
+        for j in (0..n).filter(|&j| lp.is_integer(j)) {
+            members[root_of[j]].push(j);
+        }
+        // The leader: (columns fixed, free members, lower index wins) and the column.
+        let mut best: Option<(LeaderKey, usize)> = None;
+        let mut consider = |key: LeaderKey, l: usize| {
+            if best.as_ref().is_none_or(|b| key > b.0) {
+                best = Some((key, l));
+            }
+        };
+        for orbit in members.iter().filter(|o| o.len() > 1) {
+            let free = orbit.iter().filter(|&&j| !fixed[j]).count();
+            if free == 0 {
+                continue;
+            }
+            if let Some(&z) = orbit.iter().find(|&&j| fixed[j]) {
+                consider((free, free, std::cmp::Reverse(z)), z);
+                continue;
+            }
+            if free < 2 {
+                continue;
+            }
+            // Every automorphism maps the model's rows onto themselves, and the conflicts are read
+            // from the model as given, so all members of an orbit with no fixed column conflict
+            // with the same number of others in it: its lowest column stands for all of them.
+            let l = orbit[0];
+            let mut c = 0;
+            if work < CONFLICT_WORK {
+                tag += 1;
+                hits.clear();
+                let root = root_of[l];
+                sides.conflicts(
+                    l,
+                    |j| root_of[j] == root,
+                    &mut seen,
+                    tag,
+                    &mut hits,
+                    &mut work,
+                );
+                c = hits.len();
+            }
+            consider((c, free, std::cmp::Reverse(l)), l);
+        }
+        let Some((_, l)) = best else { break };
+        let reps = orbit(l, &group);
+        if fixed[l] {
+            for &(j, _) in &reps {
+                if !fixed[j] {
+                    fixed[j] = true;
+                    out.fixed.push(j);
+                }
+            }
+        } else {
+            let root = root_of[l];
+            tag += 1;
+            hits.clear();
+            sides.conflicts(
+                l,
+                |j| !fixed[j] && root_of[j] == root,
+                &mut seen,
+                tag,
+                &mut hits,
+                &mut work,
+            );
+            for &j in &hits {
+                fixed[j] = true;
+                out.fixed.push(j);
+            }
+            for &(j, _) in &reps {
+                if j == l || fixed[j] {
+                    continue;
+                }
+                let (cols, coefs) = if j < l {
+                    (vec![j, l], vec![1.0, -1.0])
+                } else {
+                    (vec![l, j], vec![-1.0, 1.0])
+                };
+                out.cuts.push(Cut {
+                    cols,
+                    coefs,
+                    rhs: 0.0,
+                });
+            }
+        }
+        out.leaders += 1;
+        group = stabilizer(l, &group, &reps, deadline);
+    }
+    out
+}
+
+/// Schreier generators of the stabilizer of `l` in the group `group`, whose orbit of `l` with its
+/// transversal is `reps`: `rep[s(x)]⁻¹ · s · rep[x]`, formed for at most [`STAB_ATTEMPTS`] pairs
+/// `(x, s)` evenly spaced over all of them, the identity and repeats dropped, at most
+/// [`MAX_STAB_GENERATORS`] kept, and none past `deadline`. Fewer generate a subgroup of the
+/// stabilizer, which keeps the chain valid.
+fn stabilizer(
+    l: usize,
+    group: &[Vec<u32>],
+    reps: &[(usize, Vec<u32>)],
+    deadline: Instant,
+) -> Vec<Vec<u32>> {
+    let index: std::collections::HashMap<usize, usize> =
+        reps.iter().enumerate().map(|(k, (x, _))| (*x, k)).collect();
+    let inverses: Vec<Vec<u32>> = reps.iter().map(|(_, r)| inverse(r)).collect();
+    let mut kept: std::collections::HashSet<Vec<u32>> = std::collections::HashSet::new();
+    let mut next: Vec<Vec<u32>> = Vec::new();
+    // At most STAB_ATTEMPTS (orbit point, generator) pairs, evenly spaced over all of them.
+    let total = reps.len() * group.len();
+    let attempts = total.min(STAB_ATTEMPTS);
+    for k in 0..attempts {
+        if k % 16 == 0 && Instant::now() >= deadline {
+            break;
+        }
+        let pair = k * total / attempts;
+        let ((x, rep_x), s) = (&reps[pair / group.len()], &group[pair % group.len()]);
+        let y = s[*x] as usize;
+        let h = compose(&inverses[index[&y]], &compose(s, rep_x));
+        debug_assert_eq!(h[l] as usize, l, "a Schreier generator fixes the leader");
+        if !is_identity(&h) && kept.insert(h.clone()) {
+            next.push(h);
+            if next.len() >= MAX_STAB_GENERATORS {
+                break;
+            }
+        }
+    }
+    next
+}
+
+/// A full orbitope among the generators: a matrix of columns, `cols[c][r]` the column at row `r`
+/// of matrix column `c`, such that a set of the generators swaps whole matrix columns, row by row,
+/// and those swaps connect every matrix column. They generate every permutation of the matrix
+/// columns.
+struct Orbitope {
+    cols: Vec<Vec<u32>>,
+}
+
+/// A generator's 2-cycles `(a, b)`, `a < b`, when it is an involution; `None` otherwise.
+fn two_cycles(g: &[u32]) -> Option<Vec<(u32, u32)>> {
+    let mut out = Vec::new();
+    for (a, &b) in g.iter().enumerate() {
+        if g[b as usize] as usize != a {
+            return None;
+        }
+        if (a as u32) < b {
+            out.push((a as u32, b));
+        }
+    }
+    Some(out)
+}
+
+/// The full orbitopes the generators can form, at most one per component of generators that
+/// share moved columns, with the component's generators. Within a component, a matrix is grown
+/// from one involution's 2-cycles (its two matrix columns, one row per cycle): a generator joins
+/// when it swaps a known matrix column with a new one row by row, and is passed over otherwise
+/// (it may permute rows, as identical items or a graph's automorphisms do). The joined generators
+/// swap matrix columns along a connected tree, so they generate every permutation of the columns.
+/// Every involution in the component is tried as the start, and the matrix `score` rates highest
+/// is kept. (The construction follows the symmetry handling literature's orbitope detection,
+/// e.g. Pfetsch & Rehn 2019.)
+fn find_orbitopes(
+    gens: &[Vec<u32>],
+    score: &dyn Fn(&Orbitope) -> usize,
+) -> Vec<(Orbitope, Vec<usize>)> {
+    let Some(n) = gens.first().map(Vec::len) else {
+        return Vec::new();
+    };
+    let cycles: Vec<Option<Vec<(u32, u32)>>> = gens.iter().map(|g| two_cycles(g)).collect();
+    // Components of generators: union-find over generators through the columns they move.
+    let mut owner = vec![usize::MAX; n];
+    let mut parent: Vec<usize> = (0..gens.len()).collect();
+    fn find(p: &mut [usize], mut v: usize) -> usize {
+        while p[v] != v {
+            p[v] = p[p[v]];
+            v = p[v];
+        }
+        v
+    }
+    for (t, g) in gens.iter().enumerate() {
+        for (j, &k) in g.iter().enumerate() {
+            if j == k as usize {
+                continue;
+            }
+            if owner[j] == usize::MAX {
+                owner[j] = t;
+            } else {
+                let (a, b) = (find(&mut parent, owner[j]), find(&mut parent, t));
+                if a != b {
+                    parent[a.max(b)] = a.min(b);
+                }
+            }
+        }
+    }
+    let mut components: Vec<Vec<usize>> = Vec::new();
+    let mut slot = vec![usize::MAX; gens.len()];
+    for t in 0..gens.len() {
+        let r = find(&mut parent, t);
+        if slot[r] == usize::MAX {
+            slot[r] = components.len();
+            components.push(Vec::new());
+        }
+        components[slot[r]].push(t);
+    }
+    let mut out = Vec::new();
+    let mut at = vec![(u32::MAX, u32::MAX); n];
+    for comp in components {
+        let mut best: Option<(usize, Orbitope)> = None;
+        for &start in &comp {
+            let Some(first) = cycles[start].as_ref().filter(|c| !c.is_empty()) else {
+                continue;
+            };
+            let o = grow(first, &comp, &cycles, &mut at);
+            let s = score(&o);
+            if s > 0 && best.as_ref().is_none_or(|(b, _)| s > *b) {
+                best = Some((s, o));
+            }
+        }
+        if let Some((_, o)) = best {
+            out.push((o, comp));
+        }
+    }
+    out
+}
+
+/// The matrix grown from `first`'s 2-cycles by the component's generators that fit (see
+/// [`find_orbitopes`]). `at` holds no placement on entry and on return.
+fn grow(
+    first: &[(u32, u32)],
+    comp: &[usize],
+    cycles: &[Option<Vec<(u32, u32)>>],
+    at: &mut [(u32, u32)],
+) -> Orbitope {
+    let rows = first.len();
+    let mut cols: Vec<Vec<u32>> = vec![
+        first.iter().map(|&(a, _)| a).collect(),
+        first.iter().map(|&(_, b)| b).collect(),
+    ];
+    for (r, &(a, b)) in first.iter().enumerate() {
+        at[a as usize] = (0, r as u32);
+        at[b as usize] = (1, r as u32);
+    }
+    let mut pending: Vec<&[(u32, u32)]> = comp
+        .iter()
+        .filter_map(|&t| cycles[t].as_deref())
+        .filter(|c| c.len() == rows)
+        .collect();
+    loop {
+        let before = pending.len();
+        let mut later = Vec::new();
+        for cyc in pending {
+            let known = |j: u32| at[j as usize].0 != u32::MAX;
+            if cyc.iter().all(|&(a, b)| !known(a) && !known(b)) {
+                later.push(cyc);
+                continue;
+            }
+            if !cyc.iter().all(|&(a, b)| known(a) != known(b)) {
+                continue; // it swaps known columns, or rows: nothing new
+            }
+            // A known matrix column swapped with a new one, row by row, or a misfit.
+            let old = |&(a, b): &(u32, u32)| if known(a) { (a, b) } else { (b, a) };
+            let c = at[old(&cyc[0]).0 as usize].0;
+            let mut new = vec![u32::MAX; rows];
+            let fits = cyc.iter().all(|e| {
+                let (o, fresh) = old(e);
+                let (oc, or) = at[o as usize];
+                let free = oc == c && new[or as usize] == u32::MAX;
+                if free {
+                    new[or as usize] = fresh;
+                }
+                free
+            });
+            if fits {
+                let nc = cols.len() as u32;
+                for (r, &j) in new.iter().enumerate() {
+                    at[j as usize] = (nc, r as u32);
+                }
+                cols.push(new);
+            }
+        }
+        if later.is_empty() || later.len() == before {
+            break;
+        }
+        pending = later;
+    }
+    for col in &cols {
+        for &j in col {
+            at[j as usize] = (u32::MAX, u32::MAX);
+        }
+    }
+    Orbitope { cols }
+}
+
+/// The packing orbitope of `o`: its matrix rows whose columns some model row bounds by `Σ x ≤ 1`
+/// (a packing row), in order. Sorting the matrix columns lexicographically decreasing on those
+/// rows keeps a member of every orbit, since the generators permute the columns freely
+/// ([`crate::mip::orbitope`]). `None` when no row is a packing row.
+fn packing_orbitope(
+    lp: &Lp,
+    rows: &crate::mip::propagate::RowView,
+    o: &Orbitope,
+) -> Option<PackingOrbitope> {
+    let height = o.cols[0].len();
+    let mut out = Vec::new();
+    for r in 0..height {
+        let members: Vec<usize> = o.cols.iter().map(|c| c[r] as usize).collect();
+        if !members.iter().all(|&j| binary(lp, j)) {
+            continue;
+        }
+        // A model row through the first member whose every entry is a binary at one coefficient
+        // `a > 0`, with upper side `a`, and that holds every member: it bounds their sum by 1.
+        let j0 = members[0];
+        let bounded = (lp.col_ptr[j0]..lp.col_ptr[j0 + 1]).any(|e| {
+            let i = lp.row_idx[e];
+            let (cols, vals) = rows.row(i);
+            let a = vals.first().copied().unwrap_or(0.0);
+            a > 0.0
+                && lp.row_upper[i] == a
+                && cols
+                    .iter()
+                    .zip(vals)
+                    .all(|(&j, &v)| v == a && binary(lp, j as usize))
+                && members.iter().all(|&j| cols.contains(&(j as u32)))
+        });
+        if bounded {
+            out.push(members.iter().map(|&j| j as u32).collect());
+        }
+    }
+    (!out.is_empty()).then_some(PackingOrbitope { rows: out })
+}
+
+/// Find the model's symmetries within `time` seconds and return the model with its Schreier–Sims
+/// cuts appended as rows and its fixings applied as upper bounds of 0, or `None` when it found
+/// neither. The chain after the search may take another `time / 2`. `report` says what was found.
+/// The returned model's feasible set holds a member of every orbit of the original's feasible
+/// points, at the same objective.
+#[must_use]
+pub fn handle(
+    lp: &Lp,
+    time: f64,
+    orbitopes: bool,
+    report: &mut SymmetryReport,
+    found_orbitopes: &mut Vec<PackingOrbitope>,
+) -> Option<Lp> {
+    let started = Instant::now();
+    let mut stop = SymmetryStop::Done;
+    let gens = generators(lp, time, &mut stop);
+    report.stop = stop;
+    report.generators = gens.len();
+    report.moved_columns = (0..lp.num_cols())
+        .filter(|&j| gens.iter().any(|p| p[j] as usize != j))
+        .count();
+    // Components of the generators that form full orbitopes take the orbitope's root fixing;
+    // the rest go to the Schreier–Sims chain. Components move disjoint columns, so the two
+    // reductions combine.
+    let row_view = crate::mip::propagate::RowView::new(lp);
+    let found = if orbitopes {
+        find_orbitopes(&gens, &|o| {
+            packing_orbitope(lp, &row_view, o).map_or(0, |p| p.root_fixing().len())
+        })
+    } else {
+        Vec::new()
+    };
+    let mut orbitope_fixed: Vec<usize> = Vec::new();
+    let mut taken = vec![false; gens.len()];
+    for (o, comp) in &found {
+        let Some(packing) = packing_orbitope(lp, &row_view, o) else {
+            continue;
+        };
+        let fixed = packing.root_fixing();
+        found_orbitopes.push(packing);
+        report.orbitopes += 1;
+        orbitope_fixed.extend(fixed);
+        for &t in comp {
+            taken[t] = true;
+        }
+    }
+    report.orbitope_fixed = orbitope_fixed.len();
+    let gens: Vec<Vec<u32>> = gens
+        .into_iter()
+        .zip(&taken)
+        .filter_map(|(g, &t)| (!t).then_some(g))
+        .collect();
+    let chain = if gens.is_empty() {
+        Chain {
+            cuts: Vec::new(),
+            fixed: Vec::new(),
+            leaders: 0,
+        }
+    } else {
+        let deadline = Instant::now() + Duration::from_secs_f64((time * 0.5).max(0.0));
+        schreier_sims(lp, gens, deadline)
+    };
+    report.leaders = chain.leaders;
+    report.cuts = chain.cuts.len();
+    report.fixed = chain.fixed.len();
+    report.secs = started.elapsed().as_secs_f64();
+    if chain.cuts.is_empty() && chain.fixed.is_empty() && orbitope_fixed.is_empty() {
+        return None;
+    }
+    let mut out = cuts::with_cuts(lp, &chain.cuts);
+    for &j in chain.fixed.iter().chain(&orbitope_fixed) {
+        out.col_upper[j] = 0.0;
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lp::VarType;
+    use crate::model::LpBuilder;
+
+    /// Three identical machines, two jobs: `x[j][k] = 1` puts job `j` on machine `k`, each job on
+    /// one machine, each machine at most one job, opening machine `k` costs `y[k]`.
+    fn machines() -> Lp {
+        let mut b = LpBuilder::new();
+        let x: Vec<Vec<_>> = (0..2)
+            .map(|j| {
+                (0..3)
+                    .map(|k| b.add_var(format!("x{j}{k}"), 0.0, 0.0, 1.0))
+                    .collect()
+            })
+            .collect();
+        let y: Vec<_> = (0..3)
+            .map(|k| b.add_var(format!("y{k}"), 1.0, 0.0, 1.0))
+            .collect();
+        for (j, row) in x.iter().enumerate() {
+            let terms: Vec<_> = row.iter().map(|&v| (v, 1.0)).collect();
+            b.add_constraint(format!("job{j}"), &terms, 1.0, 1.0);
+        }
+        for k in 0..3 {
+            b.add_constraint(
+                format!("cap{k}"),
+                &[(x[0][k], 1.0), (x[1][k], 1.0), (y[k], -1.0)],
+                f64::NEG_INFINITY,
+                0.0,
+            );
+        }
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 9];
+        lp
+    }
+
+    /// The first leader is a job column `x_jk`. It conflicts with its job's other machines (the
+    /// job row) and with the other job on its machine (the capacity row), and those three are
+    /// fixed to 0; the other job's remaining machines are cut. The second leader, in the
+    /// stabilizer that swaps machines 1 and 2, fixes the other job's last machine.
+    #[test]
+    fn interchangeable_machines_are_found_cut_and_fixed() {
+        let lp = machines();
+        let mut report = SymmetryReport::OFF;
+        let cut = handle(&lp, 10.0, false, &mut report, &mut Vec::new())
+            .expect("the machines are symmetric");
+        assert!(report.generators >= 2, "{report:?}");
+        assert_eq!(report.moved_columns, 9);
+        assert_eq!(
+            (report.leaders, report.cuts, report.fixed),
+            (2, 2, 4),
+            "{report:?}"
+        );
+        assert_eq!(cut.num_rows(), lp.num_rows() + report.cuts);
+        // Every cut is `x_j − x_l ≤ 0` on two binaries of the same orbit.
+        for i in lp.num_rows()..cut.num_rows() {
+            assert_eq!(
+                (cut.row_lower[i], cut.row_upper[i]),
+                (f64::NEG_INFINITY, 0.0)
+            );
+        }
+        // Four job columns are fixed to 0: one job sits on one machine, the other on another.
+        let fixed: Vec<usize> = (0..6).filter(|&j| cut.col_upper[j] == 0.0).collect();
+        assert_eq!(fixed.len(), 4, "{:?}", cut.col_upper);
+        assert!(
+            (6..9).all(|j| cut.col_upper[j] == 1.0),
+            "no machine column is fixed"
+        );
+    }
+
+    /// The machine swaps exchange whole matrix columns (`x0k`, `x1k`, `yk`), so they form one full
+    /// orbitope of three columns. Its packing rows are the two job rows: the first job keeps one
+    /// machine and the second two, three columns fixed in all, and no Schreier–Sims cut is taken.
+    #[test]
+    fn interchangeable_machines_form_an_orbitope() {
+        let lp = machines();
+        let gens = generators(&lp, 10.0, &mut SymmetryStop::NotRun);
+        let rows = crate::mip::propagate::RowView::new(&lp);
+        let found = find_orbitopes(&gens, &|o| {
+            packing_orbitope(&lp, &rows, o).map_or(0, |p| p.root_fixing().len())
+        });
+        assert_eq!(found.len(), 1);
+        let o = &found[0].0;
+        assert_eq!((o.cols.len(), o.cols[0].len()), (3, 3));
+        let mut report = SymmetryReport::OFF;
+        let fixed = handle(&lp, 10.0, true, &mut report, &mut Vec::new())
+            .expect("the machines are symmetric");
+        assert_eq!(
+            (report.orbitopes, report.orbitope_fixed, report.cuts),
+            (1, 3, 0)
+        );
+        let free = |job: usize| {
+            (0..3)
+                .filter(|&k| fixed.col_upper[job * 3 + k] == 1.0)
+                .count()
+        };
+        assert_eq!((free(0), free(1)), (1, 2), "{:?}", fixed.col_upper);
+        assert!(
+            (6..9).all(|j| fixed.col_upper[j] == 1.0),
+            "no machine column is fixed"
+        );
+    }
+
+    /// A generator that is not an involution (a 3-cycle of machines) forms no orbitope.
+    #[test]
+    fn a_three_cycle_is_no_orbitope() {
+        let rotate: Vec<u32> = vec![1, 2, 0, 4, 5, 3, 7, 8, 6];
+        assert!(find_orbitopes(&[rotate], &|o| o.cols.len()).is_empty());
+    }
+
+    /// `3a + 4b + 5c ≤ 8` forbids `b` and `c` together and nothing else; `−a − b ≥ −1` is
+    /// `a + b ≤ 1`; `a + b ≥ 1` forbids nothing; and a continuous column's room counts.
+    #[test]
+    fn conflicts_are_the_pairs_a_row_forbids() {
+        let mut b = LpBuilder::new();
+        let a = b.add_var("a", 0.0, 0.0, 1.0);
+        let bb = b.add_var("b", 0.0, 0.0, 1.0);
+        let c = b.add_var("c", 0.0, 0.0, 1.0);
+        let d = b.add_var("d", 0.0, 0.0, 1.0);
+        let y = b.add_var("y", 0.0, 0.0, 2.0);
+        b.add_constraint(
+            "knap",
+            &[(a, 3.0), (bb, 4.0), (c, 5.0)],
+            f64::NEG_INFINITY,
+            8.0,
+        );
+        b.add_constraint("neg", &[(a, -1.0), (d, -1.0)], -1.0, f64::INFINITY);
+        b.add_constraint("cover", &[(bb, 1.0), (d, 1.0)], 1.0, f64::INFINITY);
+        // c + d − y ≤ 0 with y up to 2: c and d fit together.
+        b.add_constraint(
+            "room",
+            &[(c, 1.0), (d, 1.0), (y, -1.0)],
+            f64::NEG_INFINITY,
+            0.0,
+        );
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![
+            VarType::Binary,
+            VarType::Binary,
+            VarType::Binary,
+            VarType::Binary,
+            VarType::Continuous,
+        ];
+        let sides = Sides::new(&lp);
+        let mut seen = vec![0u32; lp.num_cols()];
+        let mut work = 0;
+        let mut of = |l: usize, tag: u32| {
+            let mut out = Vec::new();
+            sides.conflicts(l, |_| true, &mut seen, tag, &mut out, &mut work);
+            out.sort_unstable();
+            out
+        };
+        // Columns 0..4 are a, b, c, d.
+        assert_eq!(of(0, 1), vec![3]);
+        assert_eq!(of(1, 2), vec![2]);
+        assert_eq!(of(2, 3), vec![1]);
+        assert_eq!(of(3, 4), vec![0]);
+    }
+
+    /// With machine 0's opening cost raised, machines 1 and 2 still swap and so do the two
+    /// identical jobs, but nothing moves machine 0 onto another machine: `y0` is fixed by every
+    /// generator, and machine 0's job columns `x00`, `x10` map only onto each other.
+    #[test]
+    fn one_different_cost_breaks_the_symmetry() {
+        let mut lp = machines();
+        lp.obj[6] = 1.5;
+        let mut report = SymmetryReport::OFF;
+        let cut = handle(&lp, 10.0, false, &mut report, &mut Vec::new());
+        let gens = generators(&lp, 10.0, &mut SymmetryStop::NotRun);
+        assert!(!gens.is_empty());
+        for generator in &gens {
+            assert_eq!(generator[6], 6, "y0 is fixed by every generator");
+            for k in [0usize, 3] {
+                assert!(
+                    [0u32, 3].contains(&generator[k]),
+                    "machine 0's job columns stay on machine 0"
+                );
+            }
+        }
+        assert!(cut.is_some() && report.generators >= 1);
+    }
+
+    /// Distinct opening costs on all three machines and distinct job costs: no symmetry left.
+    #[test]
+    fn an_asymmetric_model_finds_nothing() {
+        let mut lp = machines();
+        lp.obj[6] = 1.5;
+        lp.obj[7] = 1.25;
+        for k in 3..6 {
+            lp.obj[k] = 0.5; // job 1 costs more than job 0 on every machine
+        }
+        let mut report = SymmetryReport::OFF;
+        assert!(handle(&lp, 10.0, false, &mut report, &mut Vec::new()).is_none());
+        assert_eq!(report.generators, 0);
+        assert_eq!(report.cuts, 0);
+    }
+
+    #[test]
+    fn a_non_automorphism_is_refused() {
+        let lp = machines();
+        let g = Graph::new(&lp);
+        let mut perm: Vec<u32> = (0..g.len() as u32).collect();
+        // Swap x00 and x01 alone: their machine rows are not swapped, so an edge breaks.
+        perm.swap(0, 1);
+        assert!(!g.is_automorphism(&perm));
+        // Swapping machines 0 and 1 whole (x00↔x01, x10↔x11, y0↔y1, cap0↔cap1) is one.
+        let mut whole: Vec<u32> = (0..g.len() as u32).collect();
+        whole.swap(0, 1);
+        whole.swap(3, 4);
+        whole.swap(6, 7);
+        let (cap0, cap1) = (lp.num_cols() + 2, lp.num_cols() + 3);
+        whole.swap(cap0, cap1);
+        assert!(g.is_automorphism(&whole));
+    }
+}

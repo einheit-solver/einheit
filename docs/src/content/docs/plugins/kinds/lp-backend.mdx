@@ -7,10 +7,10 @@ sidebar:
 
 import { Code, Tabs, TabItem } from '@astrojs/starlight/components';
 import rust from '../../../../../../crates/einheit-example-plugin/src/backend.rs?raw';
-import c from '../../../../../../crates/einheit-plugin-abi/examples/c-box/box.c?raw';
-import cpp from '../../../../../../crates/einheit-plugin-abi/examples/cpp-box/box.cpp?raw';
-import twoRows from '../../../../../../crates/einheit-plugin-abi/examples/models/two-rows.mps?raw';
-import box from '../../../../../../crates/einheit-plugin-abi/examples/models/box.mps?raw';
+import c from '../../../../../../crates/einheit-plugin-sdk/examples/c-box/box.c?raw';
+import cpp from '../../../../../../crates/einheit-plugin-sdk/examples/cpp-box/box.cpp?raw';
+import twoRows from '../../../../../../crates/einheit-plugin-sdk/examples/models/two-rows.mps?raw';
+import box from '../../../../../../crates/einheit-plugin-sdk/examples/models/box.mps?raw';
 import rustOut from '../_output/lp-backend.rust.txt?raw';
 import cOut from '../_output/lp-backend.c.txt?raw';
 import cppOut from '../_output/lp-backend.cpp.txt?raw';
@@ -108,14 +108,14 @@ How to build the examples is described in [Examples](/plugins/examples/).
 ${rustOut}`} />
 </TabItem>
 <TabItem label="C">
-<Code code={c} lang="c" title="crates/einheit-plugin-abi/examples/c-box/box.c" />
+<Code code={c} lang="c" title="crates/einheit-plugin-sdk/examples/c-box/box.c" />
 <Code lang="console" code={`$ einheit lp box.mps --solution \\
     --set plugins.path=build/examples/c-box/c-box.so \\
     --set lp.use=c-box.box --set lp.c-box.box.tie=upper
 ${cOut}`} />
 </TabItem>
 <TabItem label="C++">
-<Code code={cpp} lang="cpp" title="crates/einheit-plugin-abi/examples/cpp-box/box.cpp" />
+<Code code={cpp} lang="cpp" title="crates/einheit-plugin-sdk/examples/cpp-box/box.cpp" />
 <Code lang="console" code={`$ einheit lp box.mps --solution \\
     --set plugins.path=build/examples/cpp-box/cpp-box.so \\
     --set lp.use=cpp-box.box --set lp.cpp-box.box.tie=upper

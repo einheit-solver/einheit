@@ -8,7 +8,7 @@ use einheit::plugin::{Registry, RegistryError};
 
 fn fixture(name: &str) -> Lp {
     let path = format!(
-        "{}/../einheit-lp/tests/fixtures/{name}",
+        "{}/../einheit/tests/fixtures/{name}",
         env!("CARGO_MANIFEST_DIR")
     );
     parse_mps(&std::fs::read_to_string(path).unwrap()).unwrap()

@@ -1,0 +1,96 @@
+# The C header of Einheit's plugin ABI. `tests/headers/plugin.rs` regenerates it from `src/abi.rs` and
+# fails when `include/einheit_plugin.h` differs; run
+# `EINHEIT_BLESS=1 cargo test -p einheit-plugin-sdk --test headers` to rewrite it.
+language = "C"
+# The include guard is written here and in `trailer`, not with `include_guard`: cbindgen writes
+# the trailer after its own guard closes, which would leave the trailer unguarded.
+header = """/* The C ABI of Einheit's plugins. Generated from crates/einheit-plugin-sdk/src/abi.rs by cbindgen; do not edit. */
+
+#ifndef EINHEIT_PLUGIN_H
+#define EINHEIT_PLUGIN_H"""
+cpp_compat = true
+usize_is_size_t = true
+documentation = true
+documentation_style = "c99"
+style = "both"
+sort_by = "None"
+
+# Every type, listed: the crate exports no function, so cbindgen would otherwise emit only what
+# a function reaches, which is nothing. `tests/header.rs` fails when a public type is missing here.
+trailer = """
+/* The string constants, which cbindgen cannot emit; `tests/header.rs` checks them against the
+   crate. */
+#define EH_ENTRY_SYMBOL "einheit_plugin_entry"
+#define EH_KIND_LP_BACKEND "lp-backend"
+#define EH_KIND_OBSERVER "observer"
+#define EH_KIND_CONTROLLER "controller"
+#define EH_KIND_DUAL_PRICER "dual-pricer"
+
+/* A dual pricer's answer when no row may leave: `usize::MAX`, which cbindgen cannot write. */
+#define EH_NO_ROW SIZE_MAX
+
+/* Marks the one symbol a plugin exports. Build the plugin with hidden visibility, so nothing else
+   is exported. */
+#if defined(_WIN32)
+#define EH_PLUGIN_EXPORT __declspec(dllexport)
+#else
+#define EH_PLUGIN_EXPORT __attribute__((visibility("default")))
+#endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Defined by the plugin: its descriptor, valid for as long as the library is loaded. */
+EH_PLUGIN_EXPORT const EhPlugin *einheit_plugin_entry(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* EINHEIT_PLUGIN_H */"""
+
+[export]
+prefix = ""
+include = [
+  "EhEntry",
+  "EhStatus",
+  "EhStr",
+  "EhError",
+  "EhNative",
+  "EhValueKind",
+  "EhValue",
+  "EhSettingSpec",
+  "EhConfigEntry",
+  "EhConfig",
+  "EhPlugin",
+  "EhItem",
+  "EhCreate",
+  "EhDestroy",
+  "EhSense",
+  "EhColType",
+  "EhLp",
+  "EhSolveStatus",
+  "EhStopReason",
+  "EhSolution",
+  "EhSolutionSink",
+  "EhPhase",
+  "EhProgressEvent",
+  "EhProgress",
+  "EhSolveInfo",
+  "EhSearchEvent",
+  "EhSolveCtx",
+  "EhLpBackendTable",
+  "EhObserverTable",
+  "EhControllerTable",
+  "EhPricerRequests",
+  "EhLeavingView",
+  "EhDualPivot",
+  "EhDualPricerTable",
+]
+
+[const]
+allow_static_const = false
+
+[fn]
+args = "Vertical"

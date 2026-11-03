@@ -98,10 +98,10 @@ jobs:
       # `--all-features` omitted: einheit-py's `extension-module` feature leaves
       # libpython unresolved in a bare cargo build (only correct under maturin).
       # Enumerate the one non-default workspace feature that matters instead.
-      - run: cargo clippy --all-targets -F einheit-good-lp/good_lp -- -D warnings
+      - run: cargo clippy --all-targets -F einheit/good_lp -- -D warnings
       - run: cargo machete
       - name: rustdoc
-        run: cargo doc --no-deps -F einheit-good-lp/good_lp --workspace
+        run: cargo doc --no-deps -F einheit/good_lp --workspace
         env:
           RUSTDOCFLAGS: "-D warnings"
 
@@ -118,8 +118,8 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest
-      - run: cargo nextest run --workspace -F einheit-good-lp/good_lp
-      - run: cargo test --doc --workspace -F einheit-good-lp/good_lp
+      - run: cargo nextest run --workspace -F einheit/good_lp
+      - run: cargo test --doc --workspace -F einheit/good_lp
 
   # Compiles every gated measurement feature on its own, then proves the gates actually gate: each
   # feature's output marker present in an all-features binary and ABSENT from a default one.

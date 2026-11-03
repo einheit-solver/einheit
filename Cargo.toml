@@ -5,10 +5,10 @@ members = ["crates/*"]
 [workspace.package]
 # The ONE shared version for every workspace crate. Release-please owns this line — its
 # `extra-files` TOML updater targets `$.workspace.package.version` — and each crate inherits it
-# with `version.workspace = true`, so a release bumps all five (and Cargo.lock) in one edit.
+# with `version.workspace = true`, so a release bumps every crate (and Cargo.lock) in one edit.
 # Before this key did not exist, so the updater matched nothing and silently left every
 # crate pinned at 0.0.0 through a shipped v0.1.0 release.
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.96"
 repository = "https://github.com/einheit-solver/einheit"
@@ -29,19 +29,8 @@ license = "MIT"
 [workspace.dependencies]
 # Library users take `einheit` without its CLI (the `cli` feature pulls in clap); the umbrella
 # crate itself builds the binary with its default features.
-einheit = { path = "crates/einheit", version = "0.5.0", default-features = false }
-einheit-lp = { path = "crates/einheit-lp", version = "0.5.0" }
-einheit-model = { path = "crates/einheit-model", version = "0.5.0" }
-einheit-mip = { path = "crates/einheit-mip", version = "0.5.0" }
-einheit-mip-abi = { path = "crates/einheit-mip-abi", version = "0.5.0" }
-einheit-form = { path = "crates/einheit-form", version = "0.5.0" }
-einheit-form-abi = { path = "crates/einheit-form-abi", version = "0.5.0" }
-einheit-form-sdk = { path = "crates/einheit-form-sdk", version = "0.5.0" }
-einheit-mip-sdk = { path = "crates/einheit-mip-sdk", version = "0.5.0" }
-einheit-plugin = { path = "crates/einheit-plugin", version = "0.5.0" }
-einheit-plugin-abi = { path = "crates/einheit-plugin-abi", version = "0.5.0" }
-einheit-plugin-discover = { path = "crates/einheit-plugin-discover", version = "0.5.0" }
-einheit-plugin-sdk = { path = "crates/einheit-plugin-sdk", version = "0.5.0" }
+einheit = { path = "crates/einheit", version = "0.6.0", default-features = false }
+einheit-plugin-sdk = { path = "crates/einheit-plugin-sdk", version = "0.6.0" }
 
 # Lints applied to every workspace crate via `[lints] workspace = true`.
 # Kept at `warn` here; CI promotes them to errors with `clippy -- -D warnings`.
@@ -57,16 +46,25 @@ all = { level = "warn", priority = -1 }
 # Every `unsafe` block states why it is sound, in a `// SAFETY:` comment above it.
 undocumented_unsafe_blocks = "warn"
 
-# Release profile is tuned for a racing solver: nps is our frame rate, so the
-# release build trades compile time for the fastest possible runtime.
+# Two optimized profiles. `release` is the fast-building one: CI, tests, examples and local
+# development use it. `dist` is the shipping profile: every published binary and wheel, and every
+# binary a benchmark measures, is built with `--profile dist` (into `target/dist/`), and the
+# benchmark harness refuses a binary whose `--version` names another profile.
+#
+# `release`: optimized code in about a third of the shipping build's time (22 s against 69 s for
+# a clean build of the CLI on a 20-thread machine). Thin LTO and 16 codegen units let LLVM work in
+# parallel. On the LP and IPM benchmark tiers, 16 units under fat LTO run 0.3-0.7 % slower than
+# one unit with identical pivots, so this profile is never the measured binary.
+# `dist`: tuned for a racing solver, trading compile time for the fastest runtime.
 #   - opt-level = 3   : full optimization for the memory-bound simplex hot loops.
-#   - lto = "fat"     : cross-crate inlining — keeps the pluggable seams
-#                       (ADR 0002 (Pluggable strategies)) zero-cost and lets the linker collapse the
-#                       LP inner loop across crate boundaries.
-#   - codegen-units=1 : a single unit maximizes inlining and auto-vectorization.
-# `panic` is left at the default `unwind`: `panic = "abort"` here would break
-# release doctests and `#[should_panic]` tests, so we keep the Tester's suite
-# green (a faster wrong answer is a regression).
+#   - lto = "fat"     : whole-program inlining — keeps the pluggable seams
+#                       (ADR 0002 (Pluggable strategies)) zero-cost.
+#   - codegen-units=1 : a single unit maximizes inlining and auto-vectorization; more units cost
+#                       wall time even under fat LTO.
+# These are the settings `release` carried before the two were split, so a `dist` build is
+# byte-for-byte the binary that `--release` produced then.
+# `panic` is left at the default `unwind` in both: `panic = "abort"` would break release doctests
+# and `#[should_panic]` tests (a faster wrong answer is a regression).
 # Tests are integration solves: every gate test shells out to `CARGO_BIN_EXE_einheit` on a real
 # LP, and that binary is built in the test profile. At opt-level 0 a solve that takes seconds in
 # release took 15-25 minutes on CI (qap10's root LP, 2026-08-26), so the test profile is optimized —
@@ -76,14 +74,19 @@ opt-level = 3
 
 [profile.release]
 opt-level = 3
+lto = "thin"
+codegen-units = 16
+
+[profile.dist]
+inherits = "release"
 lto = "fat"
 codegen-units = 1
 
-# battle-map: a profiling profile that is byte-for-byte the release optimization (same opt-level,
-# fat LTO, single codegen unit — so the sampled cycle distribution matches what ships) BUT carries full
-# debug line info for symbolication under a sampling profiler (samply/Instruments). Builds to its own
-# `target/profiling/` dir, so it never clobbers the shipped `target/release/` slot. Pure measurement
-# infra; never the shipped binary.
+# battle-map: a profiling profile that is byte-for-byte the shipping optimization (`dist`:
+# same opt-level, fat LTO, single codegen unit — so the sampled cycle distribution matches what
+# ships) BUT carries full debug line info for symbolication under a sampling profiler
+# (samply/Instruments). Builds to its own `target/profiling/` dir. Pure measurement infra; never
+# the shipped binary.
 #
 # Frame pointers: `force-frame-pointers` is NOT a valid Cargo profile key (it's a rustc codegen flag)
 # — Cargo silently ignores unknown profile keys with just a build warning, so this line never actually
@@ -91,6 +94,6 @@ codegen-units = 1
 # them the correct way at build time: `RUSTFLAGS="-C force-frame-pointers=yes" cargo build --profile
 # profiling ...` (see the samply-wrapping profiling script's documented invocation).
 [profile.profiling]
-inherits = "release"
+inherits = "dist"
 debug = true
 strip = false

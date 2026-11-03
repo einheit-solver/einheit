@@ -9,6 +9,8 @@ description = "cargo-einheit — installs Einheit plugins: `cargo einheit instal
 readme = "README.md"
 keywords = ["linear-programming", "solver", "plugin", "cargo-subcommand"]
 categories = ["development-tools::cargo-plugins", "mathematics"]
+# What ships to crates.io: the source and the docs. The tests stay in the repository.
+include = ["/src/**", "/README.md", "/LICENSE"]
 
 [[bin]]
 name = "cargo-einheit"
@@ -17,8 +19,7 @@ path = "src/main.rs"
 # Kept small on purpose: installing it compiles no solver. It reads a built library's descriptor
 # through the ABI's types and loads nothing else of Einheit.
 [dependencies]
-einheit-plugin-abi.workspace = true
-einheit-plugin-discover.workspace = true
+einheit-plugin-sdk = { workspace = true, features = ["discover"] }
 # Opening a built library to read its descriptor.
 libloading = "0.9"
 # `cargo metadata` and `cargo build --message-format=json` speak JSON.

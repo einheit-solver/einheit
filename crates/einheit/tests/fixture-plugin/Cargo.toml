@@ -1,0 +1,15 @@
+# A plugin library the registry's load tests build and load (`tests/it/load_library.rs`). Its own
+# workspace, so the test can build it with a nested `cargo build` into a separate target directory.
+[package]
+name = "einheit-fixture-plugin"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+einheit-plugin-sdk = { path = "../../../einheit-plugin-sdk" }
+
+[workspace]

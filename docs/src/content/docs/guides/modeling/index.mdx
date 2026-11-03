@@ -50,7 +50,9 @@ The cost is that you have to express your problem in that shape. Some of the cra
 
 Many real decisions are discrete: you build four machines or five, not 4.3. Requiring a variable to take whole values makes the problem a **mixed-integer program**, which is a harder problem than the linear one — the corner argument above no longer applies.
 
-einheit solves mixed-integer programs with its [MILP solver](/milp/), which is a preview. Given a model with integer columns, `einheit <file>` solves it by branch and bound, and `einheit lp <file>` solves the **linear relaxation**: it drops the integrality requirement and solves the linear program underneath. Every model in this section is continuous.
+einheit solves mixed-integer programs with its [MILP solver](/milp/), which is a preview. Given a model with integer columns, `einheit <file>` solves it by branch and bound, and `einheit lp <file>` solves the **linear relaxation**: it drops the integrality requirement and solves the linear program underneath.
+
+The first four worked problems in this section are continuous. The next three are mixed-integer programs, and each shows one use of integer variables: whole-number quantities in [staff scheduling](/guides/modeling/staff-scheduling/), a yes/no decision that switches a quantity on in [facility location](/guides/modeling/facility-location/), and rules between yes/no decisions in [project selection](/guides/modeling/project-selection/).
 
 ## How the examples are laid out
 
@@ -58,7 +60,7 @@ Each page takes one classic problem through the same three steps:
 
 1. **The problem**, in words.
 2. **The formulation** — the variables, objective and constraints as mathematics.
-3. **The code**, in [Pyomo](/python/pyomo/) and [good_lp](/library/good-lp/), building the same model two ways.
+3. **The code**, building the same model in two modeling layers. The continuous models use [Pyomo](/python/pyomo/) and [good_lp](/library/good-lp/). The integer models use Pyomo and [PuLP](/python/pulp/), because einheit's good_lp backend solves linear programs only and drops integer requirements.
 
 | Page | What it introduces |
 | --- | --- |
@@ -66,6 +68,9 @@ Each page takes one classic problem through the same three steps:
 | [The diet problem](/guides/modeling/diet/) | Data-driven models, and why an optimum uses so few of the things on offer. |
 | [Transportation](/guides/modeling/transportation/) | Indexed variables, and models that grow with their data rather than their text. |
 | [Blending](/guides/modeling/blending/) | Turning a percentage requirement into a linear constraint. |
+| [Staff scheduling](/guides/modeling/staff-scheduling/) (preview) | Integer variables, the linear relaxation, and the dual bound and gap the integer solver proves. |
+| [Facility location](/guides/modeling/facility-location/) (preview) | A binary variable that switches a quantity on, tied to it by a linking row. |
+| [Project selection](/guides/modeling/project-selection/) (preview) | Rules between yes/no decisions written as linear rows. |
 
 Every snippet on those pages is a file in the repository that is run and checked, not prose about code. The output shown is that run's output.
 

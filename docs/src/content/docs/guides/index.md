@@ -20,6 +20,9 @@ How a real problem becomes a model einheit can solve.
 | [The diet problem](/guides/modeling/diet/) | A model whose data is kept apart from its formulation. |
 | [Transportation](/guides/modeling/transportation/) | Variables indexed over pairs. |
 | [Blending](/guides/modeling/blending/) | A percentage requirement written as a linear constraint. |
+| [Staff scheduling](/guides/modeling/staff-scheduling/) (preview) | Whole-number variables, the linear relaxation, the dual bound and the gap. |
+| [Facility location](/guides/modeling/facility-location/) (preview) | A yes/no decision that switches a quantity on. |
+| [Project selection](/guides/modeling/project-selection/) (preview) | Rules between yes/no decisions written as linear rows. |
 | [Model with einheit.form](/guides/modeling/einheit-form/) (preview) | A model written once with no data, bound to data for a solver, and solved with `einheit.solve`. |
 
 ## Solving

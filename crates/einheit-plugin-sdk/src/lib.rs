@@ -1,6 +1,6 @@
 //! **Write an Einheit plugin in Rust.** A plugin is a shared library that Einheit loads; this
-//! crate turns ordinary Rust types into the C ABI Einheit reads ([`einheit_plugin_abi`]), so a
-//! plugin author writes no `unsafe` code.
+//! crate turns ordinary Rust types into the C ABI Einheit reads ([`abi`]), so a plugin author writes
+//! no `unsafe` code. The MILP kinds are in [`mip`] and einheit_form's algorithms in [`form`].
 //!
 //! A plugin has a name, a version, and its items. An item is one of:
 //!
@@ -44,11 +44,15 @@
 
 #![warn(missing_docs)]
 
+pub mod abi;
+#[cfg(feature = "discover")]
+pub mod discover;
 mod export;
+pub mod form;
+pub mod mip;
 mod settings;
 mod views;
 
-pub use einheit_plugin_abi as abi;
 pub use export::{SolutionOut, SolveCtx, ffi};
 pub use settings::{Config, Kind as SettingKind, Setting, Value};
 pub use views::{
