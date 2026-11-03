@@ -67,6 +67,14 @@ required-features = ["mip"]
 name = "root_cut_validity"
 required-features = ["mip"]
 
+[[example]]
+name = "fj_seeds"
+required-features = ["mip"]
+
+[[example]]
+name = "fra_eq_read"
+required-features = ["mip"]
+
 # The good_lp backend's examples; the Modeling pages of the docs site render them.
 [[example]]
 name = "good_lp_blending"
