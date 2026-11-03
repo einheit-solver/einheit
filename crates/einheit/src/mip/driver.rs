@@ -3128,6 +3128,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 rounding_min_slack: self.opts.feas_tol,
                 // The closed-root shape separates without cover cuts: its own families decide its rounds.
                 cover_cuts: self.opts.cover_cuts && !closed,
+                cover_compete: self.opts.cover_compete,
                 ..cuts::MirParams::default()
             },
             cmir: self.opts.cut_cmir,

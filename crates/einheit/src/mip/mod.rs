@@ -401,6 +401,10 @@ pub struct Options {
     /// separate without them. Default **on** (ADR 0211, lifted cover cuts run outside the
     /// closed root).
     pub cover_cuts: bool,
+    /// With [`cover_cuts`](Self::cover_cuts), each base row gives one cut, the more efficacious
+    /// of its cover and its c-MIR cut, as SCIP and HiGHS decide; otherwise its cover is a
+    /// candidate beside its c-MIR cut. Default **off**.
+    pub cover_compete: bool,
     /// With [`cut_aggregation`](Self::cut_aggregation), how the aggregation complements and
     /// eliminates continuous columns ([`cuts::AggregationRules`]): `Nearest` lets a variable bound
     /// win every tie and eliminates only the farthest column complemented at a simple bound;
@@ -769,6 +773,7 @@ impl Default for Options {
             cut_gmi: true,
             cut_aggregation: true,
             cover_cuts: true,
+            cover_compete: false,
             cut_aggregation_rules: cuts::AggregationRules::Signed,
             cmir_f0_max: cuts::MirParams::default().cmir_f0_max,
             node_handle: true,
@@ -865,6 +870,7 @@ impl std::fmt::Debug for Options {
             .field("cut_gmi", &self.cut_gmi)
             .field("cut_aggregation", &self.cut_aggregation)
             .field("cover_cuts", &self.cover_cuts)
+            .field("cover_compete", &self.cover_compete)
             .field("cut_aggregation_rules", &self.cut_aggregation_rules)
             .field("cmir_f0_max", &self.cmir_f0_max)
             .field("node_handle", &self.node_handle)

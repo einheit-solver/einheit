@@ -394,6 +394,8 @@ pub fn separate_aggregated(
             break;
         }
         let mut best_cover: Option<(f64, Vec<(usize, f64)>)> = None;
+        // With covers competing, the start row's c-MIR estimate waits for its best cover.
+        let mut cmir: Option<(f64, Vec<usize>, Vec<f64>, Source)> = None;
         lambda.clear();
         lambda.push((start, sign));
         for step in 0..=MAX_AGGREGATIONS {
@@ -456,7 +458,16 @@ pub fn separate_aggregated(
                         est.estimate(&sc.terms, b, delta, params.cmir_band(), Some(rows))
                         && e >= min_efficacy
                     {
-                        screened.push(e, &est.cols, &est.coefs, (full.clone(), delta, flips));
+                        if params.cover_cuts && params.cover_compete {
+                            cmir = Some((
+                                e,
+                                est.cols.clone(),
+                                est.coefs.clone(),
+                                (full.clone(), delta, flips),
+                            ));
+                        } else {
+                            screened.push(e, &est.cols, &est.coefs, (full.clone(), delta, flips));
+                        }
                     }
                     break;
                 }
@@ -472,7 +483,13 @@ pub fn separate_aggregated(
             };
             lambda.push((i, -combo.alpha[j] / a_ij));
         }
-        cover_screen.extend(best_cover);
+        // One cut per start row when covers compete: the more efficacious estimate.
+        match (cmir, best_cover) {
+            (Some((e, cols, coefs, src)), cover) if cover.as_ref().is_none_or(|(c, _)| *c <= e) => {
+                screened.push(e, &cols, &coefs, src);
+            }
+            (_, cover) => cover_screen.extend(cover),
+        }
     }
 
     // The manager's selection on the estimates; only its survivors are derived exactly.

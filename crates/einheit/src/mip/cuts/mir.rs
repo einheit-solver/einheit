@@ -101,6 +101,10 @@ pub struct MirParams {
     /// Also derive the lifted cover cut of each base row c-MIR derives from, as a candidate
     /// beside the c-MIR cut (the `cover` module: lifted knapsack and flow covers).
     pub cover_cuts: bool,
+    /// With [`cover_cuts`](Self::cover_cuts), each base row gives one cut, the more efficacious
+    /// of its cover and its c-MIR cut, as SCIP's aggregation separator and HiGHS's cut
+    /// generation decide; otherwise its cover joins the round beside its c-MIR cut.
+    pub cover_compete: bool,
 }
 
 impl Default for MirParams {
@@ -113,6 +117,7 @@ impl Default for MirParams {
             max_rhs: 1e8,
             rounding_min_slack: 1e-6,
             cover_cuts: false,
+            cover_compete: false,
         }
     }
 }

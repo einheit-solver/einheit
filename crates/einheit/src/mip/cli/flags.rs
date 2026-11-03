@@ -1004,6 +1004,20 @@ pub static FLAGS: &[Flag] = &[
         },
     },
     Flag {
+        name: "--cover-compete",
+        value: ON_OFF,
+        group: Group::Cuts,
+        help: "One cut per base row: the more efficacious of its cover and its c-MIR cut.",
+        default: Some(|o| on_off(o.cover_compete)),
+        setting: None,
+        key: Some("mip.cuts.cover_compete"),
+        fields: &[field!(cover_compete)],
+        apply: |p, v| {
+            p.opts.cover_compete = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
         name: "--cut-aggregation-rules",
         value: Value::Choice(&["nearest", "signed"]),
         group: Group::Cuts,

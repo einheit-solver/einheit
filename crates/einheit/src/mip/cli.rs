@@ -220,6 +220,9 @@
 //!   sequence-independently (Gu, Nemhauser and Savelsbergh 2000) or the lifted flow cover of
 //!   Louveaux and Wolsey (2003); never in the closed-root shape. Default `on` (ADR 0211, lifted
 //!   cover cuts run outside the closed root).
+//! - `mip.cuts.cover_compete=true|false`: with `mip.cuts.cover`, each base row gives one cut, the
+//!   more efficacious of its cover and its c-MIR cut; otherwise the cover joins beside the c-MIR
+//!   cut. Default `false`.
 //! - `mip.cuts.aggregation.rules=nearest|signed`: how that aggregation complements and eliminates
 //!   continuous variables. `signed` (default, ADR 0177, aggregated c-MIR uses the signed rules by
 //!   default) breaks a tie toward the side that keeps the variable's coefficient nonnegative and

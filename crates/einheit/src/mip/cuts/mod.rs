@@ -183,6 +183,13 @@ pub fn separate_cmir(
                 let cover = cover::cover_cut(&base, lp, None, params, x_star, &[])
                     .filter(|cut| cut.violation(x_star) > 0.0);
                 match (mir, cover) {
+                    (Some(m), Some(c)) if params.cover_compete => {
+                        Some(if c.efficacy(x_star) > m.efficacy(x_star) {
+                            c
+                        } else {
+                            m
+                        })
+                    }
                     (Some(m), Some(c)) => {
                         covers.push(c);
                         Some(m)
