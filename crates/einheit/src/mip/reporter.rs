@@ -367,6 +367,19 @@ impl Fancy {
         let centre_row = scale
             .as_ref()
             .and_then(|s| s.centre.map(|c| (c, row_of(c) / 4)));
+        // The current incumbent and bound are labelled in their colours on the rows they fall in,
+        // over any other label there; the incumbent's wins a row both fall in.
+        let mut current: [Option<(f64, &str)>; PLOT_ROWS] = [None; PLOT_ROWS];
+        if let Some(latest) = latest.filter(|_| scale.is_some()) {
+            for (v, colour) in [
+                (latest.bound, BOUND_COLOUR),
+                (latest.incumbent, INCUMBENT_COLOUR),
+            ] {
+                if let Some(v) = v {
+                    current[row_of(v) / 4] = Some((v, colour));
+                }
+            }
+        }
         let mut lines = Vec::with_capacity(PLOT_ROWS + 2);
         for r in 0..PLOT_ROWS {
             let (label, tick) = match (&scale, centre_row) {
@@ -375,7 +388,14 @@ impl Fancy {
                 (_, Some((c, row))) if r == row => (fmt_axis(c), '┼'),
                 _ => (String::new(), '│'),
             };
-            let mut line = format!("\x1b[K  {label:>12} {tick}");
+            let (label, tick) = match current[r] {
+                Some((v, colour)) => (
+                    self.sgr(colour, &format!("{:>12}", fmt_axis(v))),
+                    if tick == '┼' { tick } else { '┤' },
+                ),
+                None => (format!("{label:>12}"), tick),
+            };
+            let mut line = format!("\x1b[K  {label} {tick}");
             for c in 0..PLOT_COLS {
                 let (a, b) = (incumbent_dots[r][c], bound_dots[r][c]);
                 let glyph = char::from_u32(0x2800 + u32::from(a | b)).unwrap_or(' ');
@@ -818,6 +838,29 @@ mod tests {
             axis.contains("incumbent") && axis.contains("dual bound"),
             "{axis}"
         );
+    }
+
+    #[test]
+    fn the_axis_ticks_the_current_incumbent_and_bound_in_their_colours() {
+        let mut hud = Fancy::new();
+        // At 18 s of 20 the incumbent is 110 and the bound 90.
+        let e = closing_to(&mut hud, 20.0, 18.0);
+        let lines = hud.lines(&e);
+        let text = plain(&lines);
+        for (value, colour) in [(110.0, INCUMBENT_COLOUR), (90.0, BOUND_COLOUR)] {
+            let r = (0..PLOT_ROWS)
+                .find(|&r| (label(&text[PLOT + r]) - value).abs() < 1e-6)
+                .unwrap_or_else(|| panic!("no row labelled {value}: {text:#?}"));
+            assert!(
+                lines[PLOT + r].starts_with(&format!("\x1b[K  \x1b[{colour}m")),
+                "{}",
+                lines[PLOT + r]
+            );
+            assert!(text[PLOT + r].contains('┤'), "{}", text[PLOT + r]);
+        }
+        // The run's extremes and the midpoint keep their rows.
+        assert!((label(&text[PLOT]) - 200.0).abs() < 2.0, "{}", text[PLOT]);
+        assert!(text.iter().any(|l| l.contains('┼')), "a centre row");
     }
 
     #[test]

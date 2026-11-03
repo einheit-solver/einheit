@@ -2583,7 +2583,9 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         self.stats.add_lp(&root);
         let stop = match root.status {
             LpStatus::Optimal => {
-                self.in_flight = f64::INFINITY;
+                // The root stays in flight until it is processed, now at its LP bound: an
+                // incumbent installed or reported before then must not stand in for the bound.
+                self.in_flight = self.key(root.objective);
                 assert_eq!(
                     root.var_status.len(),
                     self.lp.num_cols() + self.lp.num_rows(),
@@ -2646,6 +2648,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 } else {
                     (root, cut_relax)
                 };
+                // The cut loops raised the root's bound.
+                self.in_flight = self.key(root.objective);
                 if let Some(relax) = cut_relax.or(tightened) {
                     debug_assert_eq!(root.var_status.len(), relax.num_cols() + relax.num_rows());
                     self.shared.set_relaxation(relax);
@@ -2668,7 +2672,10 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 if let Some(point) = walked {
                     self.offer_walk(point);
                 }
-                match self.process_solved(None, 0, &[], &root, &[]) {
+                let processed = self.process_solved(None, 0, &[], &root, &[]);
+                // Processed: the root is closed or its children are stored.
+                self.in_flight = f64::INFINITY;
+                match processed {
                     Some(stop) => stop,
                     None => {
                         // With a fractional root and NO incumbent the cutoff is
@@ -6279,6 +6286,52 @@ mod tests {
             let o = merge(&shared, vec![racer.end_race(Stop::Gap)]);
             assert_eq!(o.status, want, "open bound {open}");
         }
+    }
+
+    /// The root event carries the root's LP bound when an incumbent came first: the root is in
+    /// flight until it is processed, so the incumbent does not stand in for the dual bound and
+    /// the gap is the root's, not zero.
+    #[test]
+    fn the_root_event_reports_the_root_bound_beside_an_earlier_incumbent() {
+        /// The dual bound and the gap the root event carried.
+        #[derive(Default)]
+        struct Root(Option<(Option<f64>, Option<f64>)>);
+        impl Reporter for Root {
+            const ACTIVE: bool = true;
+            fn on_root(&mut self, e: &SearchEvent) {
+                self.0 = Some((e.dual_bound, e.gap));
+            }
+        }
+        // min −3x − 2y  s.t.  3x + 4y ≤ 6,  x, y binary: the root LP is −4.5 at (1, 3/4), and the
+        // objective's floor, −5, is below the incumbent at 0, so the incumbent does not end the
+        // search before the root.
+        let mut b = LpBuilder::new();
+        let x = b.add_var("x", -3.0, 0.0, 1.0);
+        let y = b.add_var("y", -2.0, 0.0, 1.0);
+        b.add_constraint("cap", &[(x, 3.0), (y, 4.0)], f64::NEG_INFINITY, 6.0);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 2];
+        // No cuts: the root's bound is its LP's, the dual simplex's exactly.
+        let opts = Options {
+            racers: 1,
+            root_cuts: false,
+            root_lp: RootLp::Dual,
+            ..Options::default()
+        };
+        let shared = Shared::new(&lp, None, &opts, 1.0, 1, MemoryWatch::none());
+        // An incumbent found before the root, as a heuristic beside the root LP finds one.
+        assert!(shared.offer(
+            Incumbent {
+                x: vec![0.0, 0.0],
+                objective: 0.0,
+            },
+            false
+        ));
+        let mut root = Root::default();
+        let _ = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut root).run();
+        let (bound, gap) = root.0.expect("no root event");
+        assert_eq!(bound, Some(-4.5), "the root event's dual bound");
+        assert_eq!(gap, Some(4.5), "the root event's gap");
     }
 
     /// An incumbent at the objective's floor, the least key the column bounds allow, ends the
