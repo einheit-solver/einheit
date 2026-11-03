@@ -20,6 +20,7 @@
 
 pub mod aggregate;
 pub mod clique;
+mod cover;
 mod dyadic;
 pub mod gmi;
 pub mod indicator;
@@ -161,7 +162,8 @@ pub fn separate_cmir(
             side(&neg, -lp.row_lower[i], true);
         }
     }
-    let out = {
+    let mut covers: Vec<Cut> = Vec::new();
+    let mut out = {
         let view: &RowView = rows;
         screened.derive(
             select,
@@ -175,11 +177,24 @@ pub fn separate_cmir(
                     BaseRow::from_le_row(lp, cols, &neg, -lp.row_lower[i], x_star)
                 } else {
                     BaseRow::from_le_row(lp, cols, vals, lp.row_upper[i], x_star)
-                };
-                base?.mir_cut_scaled(lp, params, delta)
+                }?;
+                let mir = base.mir_cut_scaled(lp, params, delta);
+                if !params.cover_cuts {
+                    return mir;
+                }
+                let cover = cover::cover_cut(&base, lp, None, params, x_star, &[])
+                    .filter(|cut| cut.violation(x_star) > 0.0);
+                match (mir, cover) {
+                    (Some(m), Some(c)) => {
+                        covers.push(c);
+                        Some(m)
+                    }
+                    (m, c) => m.or(c),
+                }
             },
         )
     };
+    out.append(&mut covers);
     rows.neg = neg;
     out
 }

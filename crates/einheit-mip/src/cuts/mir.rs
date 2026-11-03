@@ -98,6 +98,9 @@ pub struct MirParams {
     pub min_coef: f64,
     /// Reject a derived cut whose RHS magnitude exceeds this.
     pub max_rhs: f64,
+    /// Also derive the lifted cover cut of each base row c-MIR derives from, as a candidate
+    /// beside the c-MIR cut (the `cover` module: lifted knapsack and flow covers).
+    pub cover_cuts: bool,
 }
 
 impl Default for MirParams {
@@ -109,6 +112,7 @@ impl Default for MirParams {
             min_coef: 1e-9,
             max_rhs: 1e8,
             rounding_min_slack: 1e-6,
+            cover_cuts: false,
         }
     }
 }
@@ -574,17 +578,17 @@ impl Estimator {
 
 /// One term of the complemented base row (exact).
 #[derive(Debug, Clone)]
-struct Term {
+pub(super) struct Term {
     /// The variable: a structural column `j < n`, or the logical `s_i = A_i·x` of row `i` as
     /// `n + i` (a row combination's base row carries logicals; a single row's never does).
-    col: usize,
+    pub(super) col: usize,
     /// Coefficient of the nonnegative variable in the complemented row — exact.
-    coef: Dyadic,
-    complement: Complement,
+    pub(super) coef: Dyadic,
+    pub(super) complement: Complement,
     /// Whether integrality may be EXPLOITED for this term. An integer variable whose chosen
     /// bound is non-integral is treated as continuous — exploiting less integrality than exists
     /// is always a valid relaxation; claiming more never is.
-    integral: bool,
+    pub(super) integral: bool,
 }
 
 /// A single base inequality `Σ terms ≤ rhs` in complemented (all-nonnegative) space, held
@@ -596,6 +600,16 @@ pub struct BaseRow {
 }
 
 impl BaseRow {
+    /// The complemented terms, `Σ terms ≤ rhs`.
+    pub(super) fn terms(&self) -> &[Term] {
+        &self.terms
+    }
+
+    /// The complemented right-hand side, exact.
+    pub(super) fn rhs(&self) -> &Dyadic {
+        &self.rhs
+    }
+
     /// Build the complemented base row for one `≤` inequality `Σ coefs[k]·x[cols[k]] ≤ rhs` of
     /// the original model, complementing each variable to the finite bound **nearer `x*`** (the
     /// standard bound-substitution heuristic — it keeps the complemented point small, which is
@@ -873,60 +887,7 @@ impl BaseRow {
             return None;
         }
 
-        // Un-complement into original space and substitute each logical through its row, still
-        // times D.
-        let n = lp.num_cols();
-        if rows.is_none() && c_terms.iter().any(|(col, _, _)| *col >= n) {
-            return None;
-        }
-        let mut rhs_d = q_b.mul(&d);
-        let mut acc: BTreeMap<usize, Dyadic> = BTreeMap::new();
-        for (col, c, complement) in c_terms {
-            let signed = match complement {
-                Complement::AtLower(l) => {
-                    rhs_d.add(&c.mul_f64(l));
-                    c
-                }
-                Complement::AtUpper(u) => {
-                    rhs_d.sub(&c.mul_f64(u));
-                    c.neg()
-                }
-            };
-            if col < n {
-                acc.entry(col).or_insert_with(Dyadic::zero).add(&signed);
-            } else if let Some(rows) = rows {
-                let (cols, vals) = rows.row(col - n);
-                for (&j, &a) in cols.iter().zip(vals) {
-                    acc.entry(j)
-                        .or_insert_with(Dyadic::zero)
-                        .add_scaled(&signed, a);
-                }
-            }
-        }
-
-        // Coefficients below min_coef (|c| < min_coef ⇔ |c·D| < min_coef·D) relax through their
-        // bound; one whose needed bound is infinite refuses the cut.
-        let min_coef_d = d.mul_f64(params.min_coef);
-        let mut exact: Vec<(usize, Dyadic)> = Vec::with_capacity(acc.len());
-        for (col, c) in acc {
-            if c.is_zero() {
-                continue;
-            }
-            if c.abs().compare(&min_coef_d) == Ordering::Less {
-                let (lo, hi) = (lp.col_lower[col], lp.col_upper[col]);
-                let bound = if c.is_positive() { lo } else { hi };
-                if !bound.is_finite() {
-                    return None;
-                }
-                rhs_d.sub(&c.mul_f64(bound));
-                continue;
-            }
-            exact.push((col, c));
-        }
-        if exact.is_empty() {
-            return None;
-        }
-        round_outward(lp, params, &exact, rhs_d, &d)
+        finish_cut(lp, rows, params, c_terms, q_b.mul(&d), &d)
     }
 
     /// [`mir_cut_with_rows`](Self::mir_cut_with_rows) derived in [`BigRational`]: the reference
@@ -1128,6 +1089,74 @@ impl BaseRow {
         }
         Some(Cut { cols, coefs, rhs })
     }
+}
+/// The tail every exact cut derivation shares: a cut held in complemented space and multiplied
+/// by `d` (`c_terms`, and `rhs_d` the right-hand side times `d`) is un-complemented into original
+/// space, each row logical substituted back through its row (`rows`, exact), coefficients below
+/// `min_coef` relaxed through their bound, and the result rounded outward ([`round_outward`]).
+/// `None` when a logical has no `rows`, the cut empties, or a rejection rule fires.
+pub(super) fn finish_cut(
+    lp: &Lp,
+    rows: Option<&RowView>,
+    params: &MirParams,
+    c_terms: Vec<(usize, Dyadic, Complement)>,
+    rhs_d: Dyadic,
+    d: &Dyadic,
+) -> Option<Cut> {
+    // Un-complement into original space and substitute each logical through its row, still
+    // times D.
+    let n = lp.num_cols();
+    if rows.is_none() && c_terms.iter().any(|(col, _, _)| *col >= n) {
+        return None;
+    }
+    let mut rhs_d = rhs_d;
+    let mut acc: BTreeMap<usize, Dyadic> = BTreeMap::new();
+    for (col, c, complement) in c_terms {
+        let signed = match complement {
+            Complement::AtLower(l) => {
+                rhs_d.add(&c.mul_f64(l));
+                c
+            }
+            Complement::AtUpper(u) => {
+                rhs_d.sub(&c.mul_f64(u));
+                c.neg()
+            }
+        };
+        if col < n {
+            acc.entry(col).or_insert_with(Dyadic::zero).add(&signed);
+        } else if let Some(rows) = rows {
+            let (cols, vals) = rows.row(col - n);
+            for (&j, &a) in cols.iter().zip(vals) {
+                acc.entry(j)
+                    .or_insert_with(Dyadic::zero)
+                    .add_scaled(&signed, a);
+            }
+        }
+    }
+
+    // Coefficients below min_coef (|c| < min_coef ⇔ |c·D| < min_coef·D) relax through their
+    // bound; one whose needed bound is infinite refuses the cut.
+    let min_coef_d = d.mul_f64(params.min_coef);
+    let mut exact: Vec<(usize, Dyadic)> = Vec::with_capacity(acc.len());
+    for (col, c) in acc {
+        if c.is_zero() {
+            continue;
+        }
+        if c.abs().compare(&min_coef_d) == Ordering::Less {
+            let (lo, hi) = (lp.col_lower[col], lp.col_upper[col]);
+            let bound = if c.is_positive() { lo } else { hi };
+            if !bound.is_finite() {
+                return None;
+            }
+            rhs_d.sub(&c.mul_f64(bound));
+            continue;
+        }
+        exact.push((col, c));
+    }
+    if exact.is_empty() {
+        return None;
+    }
+    round_outward(lp, params, &exact, rhs_d, d)
 }
 
 /// The outward rounding of a cut carried exactly as `Σ c_d·x ≤ rhs_d`, both multiplied by `d > 0`:

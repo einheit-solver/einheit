@@ -351,6 +351,12 @@ pub struct Options {
     /// are nearer ([`cuts::aggregate`]; Marchand & Wolsey 2001). Default **on** (ADR 0143, the
     /// root cut loop runs by default).
     pub cut_aggregation: bool,
+    /// With [`root_cuts`](Self::root_cuts), also derive the lifted cover cut of every base row
+    /// c-MIR derives from (single rows and aggregations), as a candidate beside its c-MIR cut: a
+    /// knapsack cover lifted sequence-independently (Gu, Nemhauser and Savelsbergh 2000)
+    /// for a row of binaries, the lifted flow cover of Louveaux and Wolsey (2003) for one with a
+    /// continuous part. Default **off**.
+    pub cover_cuts: bool,
     /// With [`cut_aggregation`](Self::cut_aggregation), how the aggregation complements and
     /// eliminates continuous columns ([`cuts::AggregationRules`]): `Nearest` lets a variable bound
     /// win every tie and eliminates only the farthest column complemented at a simple bound;
@@ -694,6 +700,7 @@ impl Default for Options {
             cut_cmir: true,
             cut_gmi: true,
             cut_aggregation: true,
+            cover_cuts: false,
             cut_aggregation_rules: cuts::AggregationRules::Signed,
             cmir_f0_max: cuts::MirParams::default().cmir_f0_max,
             node_handle: true,
@@ -788,6 +795,7 @@ impl std::fmt::Debug for Options {
             .field("cut_cmir", &self.cut_cmir)
             .field("cut_gmi", &self.cut_gmi)
             .field("cut_aggregation", &self.cut_aggregation)
+            .field("cover_cuts", &self.cover_cuts)
             .field("cut_aggregation_rules", &self.cut_aggregation_rules)
             .field("cmir_f0_max", &self.cmir_f0_max)
             .field("node_handle", &self.node_handle)

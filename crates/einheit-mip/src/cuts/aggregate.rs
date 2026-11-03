@@ -386,10 +386,14 @@ pub fn separate_aggregated(
     let signed = rules == AggregationRules::Signed;
     // The estimate of every start row's screened cut, and what it is derived from.
     let mut screened: Screened<Source> = Screened::new();
+    // With covers on, each start row's best cover estimate over its combinations, and the
+    // multipliers it is derived from.
+    let mut cover_screen: Vec<(f64, Vec<(usize, f64)>)> = Vec::new();
     for &(_, start, sign) in &starts {
         if past() {
             break;
         }
+        let mut best_cover: Option<(f64, Vec<(usize, f64)>)> = None;
         lambda.clear();
         lambda.push((start, sign));
         for step in 0..=MAX_AGGREGATIONS {
@@ -431,6 +435,13 @@ pub fn separate_aggregated(
             else {
                 break;
             };
+            if params.cover_cuts
+                && let Some(e) = super::cover::screen_cover(&sc.terms, b)
+                && e >= min_efficacy
+                && best_cover.as_ref().is_none_or(|(be, _)| e > *be)
+            {
+                best_cover = Some((e, full.clone()));
+            }
             // The complementation step starts from the best divisor whatever its efficacy: a
             // row whose cut only separates with some variables at their other bound is kept.
             if sc.terms.iter().any(|t| t.integral)
@@ -461,10 +472,11 @@ pub fn separate_aggregated(
             };
             lambda.push((i, -combo.alpha[j] / a_ij));
         }
+        cover_screen.extend(best_cover);
     }
 
     // The manager's selection on the estimates; only its survivors are derived exactly.
-    screened.derive(select, n, past, |(lam, delta, flips)| {
+    let mut out = screened.derive(select, n, past, |(lam, delta, flips)| {
         let mut base =
             BaseRow::from_combination(lp, rows, &lam, x_star, &s_star, &agg.row_integral, TINY)?;
         for col in flips {
@@ -472,7 +484,26 @@ pub fn separate_aggregated(
         }
         base.mir_cut_with_rows(lp, Some(rows), params, params.cmir_band(), delta)
             .filter(|cut| cut.violation(x_star) > 0.0)
-    })
+    });
+    // Cover cuts join the round's candidates beside the c-MIR cuts: the best estimates first,
+    // derived exactly, at most the round's cap of them.
+    cover_screen.sort_by(|p, q| q.0.total_cmp(&p.0));
+    for (_, lam) in cover_screen {
+        if past() || out.len() >= 2 * select.max_per_round {
+            break;
+        }
+        let Some(base) =
+            BaseRow::from_combination(lp, rows, &lam, x_star, &s_star, &agg.row_integral, TINY)
+        else {
+            continue;
+        };
+        if let Some(cut) = super::cover::cover_cut(&base, lp, Some(rows), params, x_star, &s_star)
+            .filter(|cut| cut.violation(x_star) > 0.0)
+        {
+            out.push(cut);
+        }
+    }
+    out
 }
 
 #[cfg(test)]

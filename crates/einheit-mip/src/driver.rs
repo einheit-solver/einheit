@@ -3108,6 +3108,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             mir: cuts::MirParams {
                 cmir_f0_max: self.opts.cmir_f0_max,
                 rounding_min_slack: self.opts.feas_tol,
+                cover_cuts: self.opts.cover_cuts,
                 ..cuts::MirParams::default()
             },
             cmir: self.opts.cut_cmir,
@@ -3248,6 +3249,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             mir: cuts::MirParams {
                 cmir_f0_max: self.opts.cmir_f0_max,
                 rounding_min_slack: self.opts.feas_tol,
+                cover_cuts: self.opts.cover_cuts,
                 ..cuts::MirParams::default()
             },
             cmir: self.opts.cut_cmir,
