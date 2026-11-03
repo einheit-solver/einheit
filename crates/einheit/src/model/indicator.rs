@@ -1,6 +1,6 @@
 //! **Indicator constraints**: `z = v ⇒ lo ≤ a·x ≤ hi` for a binary column `z`, a row that must hold
 //! only where `z` takes its active value. A [`Model`] is an [`Lp`] with its indicators; a MILP
-//! solver that enforces indicators natively reads it (einheit-mip does, by branching and
+//! solver that enforces indicators natively reads it (the MIP search does, by branching and
 //! propagation), and an [`Lp`] alone cannot hold one, because a row whose sides are unbounded over
 //! the domain has no big-M form.
 

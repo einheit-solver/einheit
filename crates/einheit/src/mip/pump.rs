@@ -48,7 +48,7 @@ impl EventPump {
             let callbacks = callbacks.clone();
             let stop = Arc::clone(&stop);
             std::thread::Builder::new()
-                .name("einheit-mip-events".into())
+                .name("einheit-events".into())
                 .spawn(move || drain(&rx, &callbacks, &stop))
                 .expect("spawn the event drain thread")
         };

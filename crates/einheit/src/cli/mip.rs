@@ -1,4 +1,4 @@
-//! The MIP side of the command line: branch and bound, run by einheit-mip's own parser.
+//! The MIP side of the command line: branch and bound, run by the MIP search's own parser.
 //!
 //! `einheit mip <args>` hands everything after the subcommand to that parser. With no subcommand
 //! the model decides: [`instance`] finds the instance on the command line before clap reads it,
@@ -147,7 +147,7 @@ pub(super) fn subcommand(args: &[String], color: ColorChoice) -> ExitCode {
     run(args, None, color)
 }
 
-/// `einheit mip`'s help as a clap command, built from einheit-mip's option table: one heading per
+/// `einheit mip`'s help as a clap command, built from the MIP search's option table: one heading per
 /// [`Group`], each option with its help sentence and default. It only renders the help; the MIP
 /// search's own parser reads the command line.
 fn help_command() -> clap::Command {

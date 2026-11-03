@@ -81,7 +81,7 @@ pub(crate) fn solve_within<Br: Brancher>(
 }
 
 /// Solve `lp` as a MIP with the rule `brancher`: the search [`solve`](crate::mip::solve) runs once it
-/// has created the rule [`Options::brancher`] names, and what einheit-mip's own searches (the
+/// has created the rule [`Options::brancher`] names, and what the MIP search's own callers (the
 /// command line, the feasibility probe) call with a rule they hold.
 #[must_use]
 pub(crate) fn search_with<Br: Brancher>(lp: &Lp, opts: &Options, brancher: Br) -> Solution {
@@ -155,7 +155,7 @@ fn refused(
     error: &impl std::fmt::Display,
 ) -> Solution {
     crate::mip::reporter::note!(
-        "einheit-mip: the branching rule `{}` could not be created: {error}",
+        "einheit mip: the branching rule `{}` could not be created: {error}",
         rule.name()
     );
     let memory = MemoryWatch::for_process(opts.memory_limit);
@@ -1257,7 +1257,7 @@ fn race_shared<Br: Brancher, R: Reporter>(
             .collect::<Option<Vec<_>>>()
             .unwrap_or_else(|| {
                 crate::mip::reporter::note!(
-                    "einheit-mip: the brancher cannot fork; running one racer"
+                    "einheit mip: the brancher cannot fork; running one racer"
                 );
                 racers = 1;
                 Vec::new()
@@ -1308,7 +1308,7 @@ fn race_shared<Br: Brancher, R: Reporter>(
                 .map(|(i, b)| {
                     let shared = &shared;
                     std::thread::Builder::new()
-                        .name(format!("einheit-mip-racer-{}", i + 1))
+                        .name(format!("einheit-racer-{}", i + 1))
                         .spawn_scoped(s, move || {
                             let _halt = HaltOnUnwind(shared);
                             // The first helper probes while the lead solves the root, then joins.
@@ -1328,7 +1328,7 @@ fn race_shared<Br: Brancher, R: Reporter>(
             let worker = worker.map(|b| {
                 let shared = &shared;
                 std::thread::Builder::new()
-                    .name("einheit-mip-heuristics".into())
+                    .name("einheit-heuristics".into())
                     .spawn_scoped(s, move || {
                         let _halt = HaltOnUnwind(shared);
                         let mut quiet = Silent;
@@ -1340,7 +1340,7 @@ fn race_shared<Br: Brancher, R: Reporter>(
             let prober = probes_cutoff.then(|| {
                 let shared = &shared;
                 std::thread::Builder::new()
-                    .name("einheit-mip-cutoff".into())
+                    .name("einheit-cutoff".into())
                     .spawn_scoped(s, move || {
                         let _halt = HaltOnUnwind(shared);
                         serve_cutoff_probes(lp, opts, shared);
@@ -1487,7 +1487,7 @@ impl Separation for SearchSeparation {
             if let Err(why) = sep.separate(&mut call, x, out, Some(&mut *round))
                 && !self.failed.iter().any(|f| f == sep.name())
             {
-                crate::mip::reporter::note!("einheit-mip: {why}");
+                crate::mip::reporter::note!("einheit mip: {why}");
                 self.failed.push(sep.name().to_owned());
             }
             let who = sep.credit();
@@ -2024,7 +2024,7 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
     }
     if o.stats.failed_verifications > 0 {
         crate::mip::reporter::note!(
-            "einheit-mip: {} incumbent candidate(s) failed re-verification",
+            "einheit mip: {} incumbent candidate(s) failed re-verification",
             o.stats.failed_verifications
         );
     }
@@ -3575,7 +3575,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             lp_iters: 0,
         };
         if let Err(why) = h.run(&mut call, x) {
-            crate::mip::reporter::note!("einheit-mip: {why}");
+            crate::mip::reporter::note!("einheit mip: {why}");
         }
         self.stats.lp_iters += call.lp_iters;
         let who = h.credit();
@@ -4228,7 +4228,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                     // Tightening bounds cannot unbound a bounded root relaxation; reaching this
                     // means something is deeply wrong — stop without a claim rather than guess.
                     crate::mip::reporter::note!(
-                        "einheit-mip: node LP reported Unbounded under a bounded root — stopping"
+                        "einheit mip: node LP reported Unbounded under a bounded root — stopping"
                     );
                     return Stop::Unknown;
                 }
@@ -4863,7 +4863,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 lp_iters: 0,
             };
             if let Err(why) = sep.separate(&mut call, &sol.x, &mut rows, None) {
-                crate::mip::reporter::note!("einheit-mip: {why}");
+                crate::mip::reporter::note!("einheit mip: {why}");
             }
             let who = sep.credit();
             self.offered
@@ -4989,7 +4989,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         }
         self.leave_unresolved(key);
         crate::mip::reporter::note!(
-            "einheit-mip: a node's LP point FAILED original-model verification with every integer \
+            "einheit mip: a node's LP point FAILED original-model verification with every integer \
              column fixed, again after a cold re-solve (correctness alarm) — the node is \
              unresolved and the search will not claim a proof"
         );
@@ -5056,7 +5056,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 lp_iters: 0,
             };
             if let Err(why) = lazy.check(&mut call, x, &mut rows) {
-                crate::mip::reporter::note!("einheit-mip: {why}; the point is rejected");
+                crate::mip::reporter::note!("einheit mip: {why}; the point is rejected");
                 failed = true;
             }
             let who = lazy.credit();

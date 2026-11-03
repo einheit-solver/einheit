@@ -1,6 +1,6 @@
-//! einheit-mip's own components, added to the plugin `einheit`: the branching rules and the root
+//! The MIP search's own components, added to the plugin `einheit`: the branching rules and the root
 //! cut loop's separators. They are written with the MIP SDK and enter the registry through the
-//! same function tables as any plugin's. Called by einheit-mip's search, they take the search's
+//! same function tables as any plugin's. Called by the search, they take the search's
 //! own node or round through the native token and run as the search would call them directly.
 
 use einheit_plugin_sdk::mip::{Branch, Brancher, Ctx, Dir, MipItems, Node, Rows, Separator};
@@ -11,7 +11,7 @@ use crate::mip::brancher::{BranchDir, MostFractional, Pseudocost, Reliability};
 use crate::mip::cuts::Family;
 
 einheit_plugin_sdk::plugin_entry!(
-    /// einheit-mip's own components, as items of the plugin `einheit`.
+    /// The MIP search's own components, as items of the plugin `einheit`.
     pub(super) fn entry = plugin
 );
 
@@ -120,7 +120,7 @@ impl Brancher for Builtin {
                 native.decide(&mut *self.0);
                 Ok(Branch::Default)
             }
-            None => Err("einheit's own branching rules run inside einheit-mip's search".into()),
+            None => Err("einheit's own branching rules run inside the MIP search".into()),
         }
     }
 
@@ -146,7 +146,7 @@ impl Separator for BuiltinSeparator {
     fn separate(&self, ctx: &Ctx<'_>, _x: &[f64], _rows: &mut Rows<'_>) -> Result<(), Error> {
         match native_separate(ctx).map(|native| native.run(self.0)) {
             Some(true) => Ok(()),
-            _ => Err("einheit's own separators run in einheit-mip's root cut loop".into()),
+            _ => Err("einheit's own separators run in the MIP search's root cut loop".into()),
         }
     }
 }

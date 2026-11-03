@@ -1,5 +1,5 @@
-//! einheit, as the loops call it: a flat model solved to integrality by einheit-mip, and its
-//! linear relaxation solved by einheit-lp with the row duals.
+//! einheit, as the loops call it: a flat model solved to integrality by the MIP search, and its
+//! linear relaxation solved by the LP solver with the row duals.
 //!
 //! - [`Engine::solve`] runs branch and bound on a flat model (indicator coupling on), with chosen
 //!   columns pinned. A solve einheit stops short of a proof is an error, never an incumbent passed

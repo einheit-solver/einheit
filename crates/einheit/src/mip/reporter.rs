@@ -119,7 +119,7 @@ impl Reporter for Familiar {
 
     fn on_root(&mut self, e: &SearchEvent) {
         eprintln!(
-            "einheit-mip: {} — {} rows, {} cols ({} integer)",
+            "einheit mip: {} — {} rows, {} cols ({} integer)",
             self.name, self.rows, self.cols, self.ints
         );
         eprintln!(
@@ -139,7 +139,7 @@ impl Reporter for Familiar {
 
     fn on_done(&mut self, sol: &Solution) {
         eprintln!(
-            "einheit-mip: {} — objective {}, bound {}, gap {:.4}%, {} nodes ({:.0} nps), \
+            "einheit mip: {} — objective {}, bound {}, gap {:.4}%, {} nodes ({:.0} nps), \
              {} LP iters, {:.1}s",
             sol.status.as_str(),
             sol.objective,
@@ -254,7 +254,7 @@ impl Fancy {
         };
         format!(
             "\x1b[K{}{racers}   t={:>7.1}s   {} nodes per second",
-            self.sgr("1", "einheit-mip"),
+            self.sgr("1", "einheit mip"),
             e.elapsed,
             self.sgr("1", &format!("{:>9.0}", e.nps()))
         )
@@ -1045,7 +1045,7 @@ mod tests {
         draw_note(
             &mut out,
             &live,
-            format_args!("einheit-mip: correctness alarm"),
+            format_args!("einheit mip: correctness alarm"),
         );
         hud.record(&e);
         draw_frame(&mut out, &mut live, hud.lines(&e));
@@ -1054,7 +1054,7 @@ mod tests {
         let frame = hud.lines(&e);
         let at = rows
             .iter()
-            .position(|r| r == "einheit-mip: correctness alarm")
+            .position(|r| r == "einheit mip: correctness alarm")
             .unwrap_or_else(|| panic!("the message is gone:\n{}", rows.join("\n")));
         let header = &screen(frame[0].as_bytes())[0];
         assert_eq!(
@@ -1074,7 +1074,7 @@ mod tests {
     #[test]
     fn a_message_with_no_live_frame_is_a_plain_line() {
         let mut out = Vec::new();
-        draw_note(&mut out, &[], format_args!("einheit-mip: note"));
-        assert_eq!(out, b"einheit-mip: note\n");
+        draw_note(&mut out, &[], format_args!("einheit mip: note"));
+        assert_eq!(out, b"einheit mip: note\n");
     }
 }

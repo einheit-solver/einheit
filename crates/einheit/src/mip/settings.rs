@@ -1,4 +1,4 @@
-//! **The settings tree of `einheit-mip`**: the search's slots, the components selected in them,
+//! **The settings tree of the MIP search**: the search's slots, the components selected in them,
 //! and each component's settings — from a TOML file (`--config`) and one at a time
 //! (`--set key=value`), checked against the plugin registry before the model is read.
 //!
@@ -86,11 +86,11 @@ const SLOTS: [&str; 6] = [
 /// default).
 pub(crate) const DEFAULT_BRANCHING: &str = "reliability";
 
-/// einheit-mip's own heuristics, which the search runs inside itself: their names turn their
+/// The search's own heuristics, which the search runs inside itself: their names turn their
 /// switches.
 pub(crate) const BUILTIN_HEURISTICS: [&str; 4] = ["fix-propagate", "pump", "dive", "sub-mip"];
 
-/// einheit-mip's own separators, in the order the root cut loop runs them.
+/// The search's own separators, in the order the root cut loop runs them.
 pub(crate) const BUILTIN_SEPARATORS: [&str; 6] = [
     "cmir",
     "aggregation",

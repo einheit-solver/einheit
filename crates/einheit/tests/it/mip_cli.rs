@@ -31,8 +31,9 @@ ENDATA
 ";
 
 /// A file under a directory of this test process's own, so parallel test binaries never share one.
+/// The progress table prints the path, so the directory's name must not say `einheit-mip`.
 fn fixture(name: &str, body: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("einheit-mip-cli-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("einheit-milp-cli-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(name);
     std::fs::write(&path, body).unwrap();
@@ -113,6 +114,36 @@ fn a_mip_solve_prints_the_preview_notice_on_stderr() {
         let (stdout, stderr) = ok(&einheit(&argv));
         assert_eq!(stderr.matches(NOTICE).count(), 1, "{argv:?}: {stderr}");
         assert!(!stdout.contains("preview"), "{argv:?}: {stdout}");
+    }
+}
+
+/// Nothing a MIP solve prints names `einheit-mip`, a binary the release no longer contains: not the
+/// notes, the progress table, its summary or the HUD. Each display is asked for by name, since with
+/// stderr on a pipe `auto` prints none, and each must name the command it ran under instead.
+#[test]
+fn no_output_names_the_deleted_einheit_mip_binary() {
+    let path = fixture("names.mps", INTEGER_MPS);
+    for (argv, says) in [
+        (
+            vec!["mip", arg(&path), "--output", "familiar"],
+            "einheit mip: optimal",
+        ),
+        (
+            vec![arg(&path), "--output", "familiar"],
+            "einheit mip: optimal",
+        ),
+        (
+            vec!["mip", arg(&path), "--output", "fancy", "--color", "never"],
+            "einheit mip",
+        ),
+    ] {
+        let (stdout, stderr) = ok(&einheit(&argv));
+        assert!(
+            stderr.contains(says),
+            "{argv:?} must say `{says}`: {stderr}"
+        );
+        assert!(!stderr.contains("einheit-mip"), "{argv:?}: {stderr}");
+        assert!(!stdout.contains("einheit-mip"), "{argv:?}: {stdout}");
     }
 }
 

@@ -1,8 +1,8 @@
 //! **The search's components, selected by name**: branching rules, primal heuristics, cut
 //! separators and lazy-constraint checks, all items of the plugin registry.
 //!
-//! Each is an item of one of the four kinds the ABI crate `einheit-mip-abi` defines, and
-//! the search calls every one through its kind's C function table, einheit-mip's own included:
+//! Each is an item of one of the four kinds the plugin ABI (`einheit_plugin_sdk::mip`) defines, and
+//! the search calls every one through its kind's C function table, the search's own included:
 //! [`registry`] holds the built-in branching rules (`most-fractional`, `pseudocost`,
 //! `reliability`) and the built-in separators (`cmir`, `aggregation`, `gmi`, `indicator`,
 //! `clique`, `zero-half`) beside any plugin a caller adds. A built-in exchanges the search's own
@@ -73,14 +73,14 @@ pub enum HeurTime {
 }
 
 /// The registry holding einheit's own parts, LP and MIP alike: [`Registry::builtin`] with
-/// einheit-mip's branching rules and separators added under the plugin `einheit`, named without a
+/// The MIP search's branching rules and separators added under the plugin `einheit`, named without a
 /// plugin. Add plugins to it with [`Registry::load`] or [`Registry::add`].
 #[must_use]
 pub fn registry() -> Registry {
     let mut registry = Registry::builtin();
     registry
         .extend_builtin(builtin::entry())
-        .expect("einheit-mip's own parts register cleanly");
+        .expect("the MIP search's own parts register cleanly");
     registry
 }
 

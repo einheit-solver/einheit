@@ -1,4 +1,4 @@
-//! # einheit-mip — the branch-and-bound core
+//! # `einheit::mip` — the branch-and-bound core
 //!
 //! The first working MILP solver: a racer walks the tree, and [`Options::racers`] races several
 //! over one tree on the racing fabric's level 1 (one per physical core by default). A node is a
@@ -86,7 +86,7 @@ pub struct LastRoot {
     /// What building its clique table did.
     pub clique_table: clique::CliqueStats,
 }
-/// The MILP plugin SDK — the [`einheit-mip-sdk`](einheit_plugin_sdk::mip) crate, re-exported as
+/// The MILP plugin SDK — [`einheit_plugin_sdk::mip`], re-exported as
 /// `einheit::mip::sdk`: the traits a plugin's branching rule, heuristic, separator and
 /// lazy-constraint check implement, and [`MipItems`](einheit_plugin_sdk::mip::MipItems), which adds them
 /// to a plugin.

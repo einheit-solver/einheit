@@ -1,5 +1,5 @@
 //! The host side of the search's four item kinds: reading an item's table, calling it, and taking
-//! back what it returns. Every `unsafe` block of einheit-mip is here; what it hands the rest of
+//! back what it returns. Every `unsafe` block of the MIP search is here; what it hands the rest of
 //! the crate is safe types.
 //!
 //! What is checked before an item is called: its table's size, its `create`, `destroy` and main
@@ -30,7 +30,7 @@ use std::ffi::c_void;
 use std::sync::Mutex;
 
 /// This crate's identity, as an [`EhNative::token`]: the address of a static only this binary
-/// has. einheit-mip's own items recognize it; a loaded library has its own copy elsewhere.
+/// has. The search's own items recognize it; a loaded library has its own copy elsewhere.
 static TOKEN: u8 = 0;
 
 /// [`TOKEN`]'s address.
@@ -721,7 +721,7 @@ impl NativeBranch {
     }
 }
 
-/// The native node of a brancher call einheit-mip made, for einheit's own branching rules.
+/// The native node of a brancher call the search made, for einheit's own branching rules.
 pub(crate) fn native_branch<'n>(
     node: &einheit_plugin_sdk::mip::Node<'n>,
 ) -> Option<&'n mut NativeBranch> {
@@ -731,7 +731,7 @@ pub(crate) fn native_branch<'n>(
         .map(|p| unsafe { &mut *p.cast_mut().cast::<NativeBranch>() })
 }
 
-/// The native state of a separator call einheit-mip made, for einheit's own separators.
+/// The native state of a separator call the search made, for einheit's own separators.
 pub(crate) fn native_separate<'n>(
     ctx: &einheit_plugin_sdk::mip::Ctx<'n>,
 ) -> Option<&'n mut NativeSeparate<'n, 'n>> {
@@ -809,7 +809,7 @@ impl TableBrancher {
         // SAFETY: the item's own function and its state, used by this racer alone.
         let status = unsafe { fork(self.state.ptr, &mut forked, &mut error) };
         if status != EH_OK || forked.is_null() {
-            crate::mip::reporter::note!("einheit-mip: {}", slot.message(&self.item));
+            crate::mip::reporter::note!("einheit mip: {}", slot.message(&self.item));
             return None;
         }
         Some(Self {
@@ -907,7 +907,7 @@ impl TableBrancher {
             if !self.warned {
                 self.warned = true;
                 crate::mip::reporter::note!(
-                    "einheit-mip: {}; branching on the most fractional column",
+                    "einheit mip: {}; branching on the most fractional column",
                     slot.message(&self.item)
                 );
             }
