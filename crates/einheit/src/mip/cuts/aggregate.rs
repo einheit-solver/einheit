@@ -493,7 +493,7 @@ pub fn separate_aggregated(
     }
 
     // The manager's selection on the estimates; only its survivors are derived exactly.
-    let mut out = screened.derive(select, n, past, |(lam, delta, flips)| {
+    let mut out = screened.derive(select, lp, past, |(lam, delta, flips)| {
         let mut base =
             BaseRow::from_combination(lp, rows, &lam, x_star, &s_star, &agg.row_integral, TINY)?;
         for col in flips {

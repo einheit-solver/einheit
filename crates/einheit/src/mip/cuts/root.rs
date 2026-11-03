@@ -744,7 +744,7 @@ pub(crate) fn root_cut_loop_with(
         candidates.extend(inactive.iter().map(|(c, _)| c.clone()));
         // Efficacy order, then the nonzero budget: a cut that would overrun it is passed over
         // for a smaller one.
-        let mut accepted = select_indices(&candidates, x, &params.manager);
+        let mut accepted = select_indices(&candidates, lp, x, &params.manager);
         let selected = !accepted.is_empty();
         let mut round_nnz = 0usize;
         accepted.retain(|&i| {

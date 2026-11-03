@@ -412,6 +412,12 @@ pub struct Options {
     /// eliminates any column off all its bounds, the farthest with a row first. Default `Signed`
     /// (ADR 0177, aggregated c-MIR uses the signed rules by default); `Nearest` stays selectable.
     pub cut_aggregation_rules: cuts::AggregationRules,
+    /// With [`root_cuts`](Self::root_cuts), how a round ranks its candidate cuts
+    /// ([`cuts::CutSelection`]): `Efficacy` by efficacy alone under one parallelism bar; `Hybrid`
+    /// by efficacy plus objective parallelism and integral support, the candidates that score well
+    /// held to a looser parallelism bar than the rest. The closed-root loop, its phase and a
+    /// search restarted in its shape rank by efficacy. Default **`Efficacy`**.
+    pub cut_selection: cuts::CutSelection,
     /// With [`root_cuts`](Self::root_cuts), the largest `f0` a c-MIR cut may have, single-row
     /// and aggregated ([`cuts::MirParams::cmir_f0_max`]); GMI keeps its own symmetric window.
     /// Default `0.999` ([`cuts::MirParams`]'s); `mip.cuts.cmir.f0_max` sets it.
@@ -775,6 +781,7 @@ impl Default for Options {
             cover_cuts: true,
             cover_compete: false,
             cut_aggregation_rules: cuts::AggregationRules::Signed,
+            cut_selection: cuts::CutSelection::Efficacy,
             cmir_f0_max: cuts::MirParams::default().cmir_f0_max,
             node_handle: true,
             sb_parallel_root: false,
@@ -872,6 +879,7 @@ impl std::fmt::Debug for Options {
             .field("cover_cuts", &self.cover_cuts)
             .field("cover_compete", &self.cover_compete)
             .field("cut_aggregation_rules", &self.cut_aggregation_rules)
+            .field("cut_selection", &self.cut_selection)
             .field("cmir_f0_max", &self.cmir_f0_max)
             .field("node_handle", &self.node_handle)
             .field("sb_parallel_root", &self.sb_parallel_root)

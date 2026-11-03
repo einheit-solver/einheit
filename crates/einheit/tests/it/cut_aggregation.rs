@@ -251,6 +251,7 @@ fn aggregated_cuts_never_remove_a_feasible_point() {
         min_efficacy: 1e-6,
         max_parallelism: 1.0,
         max_per_round: 50,
+        ..ManagerParams::default()
     };
     let (mut produced, mut separating) = ([0u32; 2], [0u32; 2]);
     for model in 0..300 {

@@ -230,6 +230,12 @@
 //!   lets a variable bound win every tie with a simple bound and eliminates only the farthest
 //!   variable complemented at a simple bound.
 //!   `stats.cut_aggregation_rules` reports it.
+//! - `mip.cuts.selection=efficacy|hybrid`: how a round of the root cut loop ranks its
+//!   candidates. `efficacy` (default) ranks by efficacy and drops a candidate more than 0.9
+//!   parallel to an accepted cut; `hybrid` adds a tenth of the candidate's objective parallelism
+//!   and a tenth of its integral support to its efficacy (Achterberg 2007; Wesselmann and Suhl
+//!   2012), and drops a candidate more than 0.5 parallel to an accepted cut when it scores within
+//!   90% of the best, more than 0.1 otherwise. The closed-root shape ranks by efficacy.
 //! - `mip.cuts.clique=true|false`: with `mip.cuts.root.enabled`, build the model's clique table — cliques of
 //!   binary literals from its set-packing, set-partitioning, two-literal and implication rows,
 //!   merged into larger ones (Achterberg, Bixby, Gu, Rothberg & Weninger 2020), and with

@@ -19,7 +19,7 @@ use std::slice::Iter;
 use crate::model::mps::MpsFormat;
 use crate::model::solution_file::SolutionFormat;
 
-use crate::mip::cuts::{AggregationRules, Freeze};
+use crate::mip::cuts::{AggregationRules, CutSelection, Freeze};
 use crate::mip::settings::Tree;
 use crate::mip::{HeurTime, Options, RootLp};
 
@@ -1037,6 +1037,31 @@ pub static FLAGS: &[Flag] = &[
                 AggregationRules::Signed
             } else {
                 AggregationRules::Nearest
+            };
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: Value::Choice(&["efficacy", "hybrid"]),
+        group: Group::Cuts,
+        help: "How a round ranks its cuts: by efficacy, or by efficacy, objective parallelism and \
+               integral support.",
+        default: Some(|o| {
+            match o.cut_selection {
+                CutSelection::Efficacy => "efficacy",
+                CutSelection::Hybrid => "hybrid",
+            }
+            .to_owned()
+        }),
+        setting: None,
+        key: Some("mip.cuts.selection"),
+        fields: &[field!(cut_selection)],
+        apply: |p, v| {
+            p.opts.cut_selection = if v == "hybrid" {
+                CutSelection::Hybrid
+            } else {
+                CutSelection::Efficacy
             };
             Ok(())
         },

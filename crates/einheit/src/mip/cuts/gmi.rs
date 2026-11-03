@@ -321,7 +321,7 @@ pub fn separate_gmi(
 
     // The manager's selection on the estimates; only its survivors are derived exactly.
     let past = || deadline.is_some_and(|d| Instant::now() >= d);
-    screened.derive(select, n, past, |lambda| match derivation {
+    screened.derive(select, lp, past, |lambda| match derivation {
         Derivation::Dyadic => gmi_cut(
             lp,
             rows,

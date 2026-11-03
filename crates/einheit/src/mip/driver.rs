@@ -3119,10 +3119,13 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             } else {
                 self.opts.root_cut_freeze
             },
-            manager: cuts::ManagerParams {
-                max_per_round: self.opts.root_cut_per_round,
-                ..cuts::ManagerParams::default()
-            },
+            // The closed-root shape ranks its cuts by efficacy: its own families decide its rounds.
+            manager: if closed {
+                cuts::CutSelection::Efficacy
+            } else {
+                self.opts.cut_selection
+            }
+            .params(self.opts.root_cut_per_round),
             mir: cuts::MirParams {
                 cmir_f0_max: self.opts.cmir_f0_max,
                 rounding_min_slack: self.opts.feas_tol,
@@ -4877,11 +4880,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             }
             source.resize(rows.len(), i);
         }
-        let manager = cuts::ManagerParams {
-            max_per_round: self.opts.root_cut_per_round,
-            ..cuts::ManagerParams::default()
-        };
-        let accepted = cuts::select_indices(&rows, &sol.x, &manager);
+        let manager = self.opts.cut_selection.params(self.opts.root_cut_per_round);
+        let accepted = cuts::select_indices(&rows, self.relax(), &sol.x, &manager);
         if accepted.is_empty() {
             return false;
         }
