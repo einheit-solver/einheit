@@ -146,8 +146,9 @@ pub enum Status {
     /// so the search stops rather than risk an unsound prune.
     Unknown,
     /// A [`Controller`](crate::lp::Controller) in [`Options::callbacks`] asked the search to
-    /// stop. Not a proof of anything; the best verified incumbent and the remaining gap are
-    /// reported, and [`Solution::stopped_by`] names the controller.
+    /// stop, or [`Options::interrupt`] was raised. Not a proof of anything; the best verified
+    /// incumbent and the remaining gap are reported, and [`Solution::stopped_by`] names the
+    /// controller when one asked.
     Stopped,
     /// The process reached its memory limit ([`Options::memory_limit`]) before the proof
     /// closed. Not a proof of anything; like a time-limit stop, the best verified incumbent and
@@ -466,6 +467,11 @@ pub struct Options {
     /// snapshot) and `on_search_end`, and `poll_search` on each snapshot. Called on a drain thread,
     /// never on the search's own; empty (the default) starts no thread.
     pub callbacks: crate::lp::Callbacks,
+    /// A flag raised from outside the search to stop it, such as by a Ctrl-C handler: the search
+    /// reads it where it reads a controller's request to stop, and ends with [`Status::Stopped`]
+    /// and its best verified incumbent. `einheit` raises it on Ctrl-C. `None` (the default)
+    /// reads nothing.
+    pub interrupt: Option<&'static std::sync::atomic::AtomicBool>,
     /// The branching rule, from the plugin registry ([`plugin::brancher`], or
     /// [`BranchingRule::builtin`] for one of einheit's own). `None` (the default) branches with
     /// the entry point's own rule: [`solve`] and [`solve_reported`] use reliability branching on
@@ -776,6 +782,7 @@ impl Default for Options {
                 ..LpOptions::default()
             },
             callbacks: crate::lp::Callbacks::new(),
+            interrupt: None,
             brancher: None,
             heuristics: Vec::new(),
             separators: Vec::new(),
@@ -867,6 +874,7 @@ impl std::fmt::Debug for Options {
             .field("max_restarts", &self.max_restarts)
             .field("lp", &self.lp)
             .field("callbacks", &self.callbacks)
+            .field("interrupt", &self.interrupt.is_some())
             .field("brancher", &self.brancher.as_ref().map(BranchingRule::name))
             .field("heuristics", &heuristics)
             .field("separators", &separators)

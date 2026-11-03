@@ -86,6 +86,10 @@
 //! sol.x1=1                  # --solution: one line per variable, NAME-keyed, ORIGINAL-model space
 //! ```
 //!
+//! `--solution-file PATH` writes the best verified incumbent to a file instead, as `.sol` text or
+//! JSON (`--solution-format`), whatever ended the search. Ctrl-C under `einheit` stops the search
+//! like a limit (`status=stopped`), so the result is still printed and the file still written.
+//!
 //! The options are the table in [`flags`](crate::mip::cli::flags): the parser reads them from it, the
 //! usage line ([`usage`](crate::mip::cli::usage)) is printed from it, and the docs site's option
 //! reference is generated from it.
@@ -340,7 +344,7 @@
 //!
 //! - `-s`/`--set KEY=VALUE`, `-c`/`--config FILE.toml`, `--plugin PATH`: the settings tree (see
 //!   `settings.rs`). Every option above but the run-level ones (`--mps-format`, the limits,
-//!   `--stats`, `--solution`, `--output`) holds a `mip.*` setting
+//!   `--stats`, `--solution`, `--solution-file`, `--solution-format`, `--output`) holds a `mip.*` setting
 //!   ([`Flag::key`](crate::mip::cli::flags::Flag::key), `mip.racers`, `mip.cuts.root.rounds`), applied through the
 //!   option's own setter where its `--set` or `--config` stands, so options and these settings
 //!   apply left to right. A settings file's `[lp]` table is `einheit lp`'s and is left alone.
@@ -417,6 +421,8 @@ pub struct Entry {
     /// Whether the `fancy` HUD is drawn in colour. `einheit` sets it from `--color` and the
     /// terminal; the cursor movement that redraws the HUD does not depend on it.
     pub colour: bool,
+    /// The flag that stops the search ([`Options::interrupt`]); `einheit` raises it on Ctrl-C.
+    pub interrupt: Option<&'static std::sync::atomic::AtomicBool>,
 }
 
 impl Entry {
@@ -426,6 +432,7 @@ impl Entry {
         command: "einheit mip",
         preview_notice: Some(PREVIEW_NOTICE),
         colour: true,
+        interrupt: None,
     };
 }
 
@@ -526,6 +533,8 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         output,
         stats,
         solution,
+        solution_file,
+        solution_format,
     } = parsed;
     let path = path.ok_or_else(|| usage(entry.command))?;
 
@@ -546,6 +555,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
     }
     loaded?;
     let resolved = crate::mip::settings::resolve(&mut registry, &tree, &branching, &mut opts)?;
+    opts.interrupt = entry.interrupt;
 
     // Reuse auto-detection's parse when it read this same instance; otherwise load it here through
     // the shared by-extension router.
@@ -846,6 +856,20 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         for (name, v) in lp.col_names.iter().zip(&sol.x) {
             println!("sol.{name}={v}");
         }
+    }
+    // The best verified incumbent, whatever ended the search: it is a feasible point of the
+    // original model even when a limit or Ctrl-C stopped the proof.
+    if let Some(file) = solution_file {
+        use crate::model::solution_file;
+        let report = solution_file::Report {
+            status: sol.status.as_str(),
+            objective: sol.objective,
+            iterations: sol.lp_iters,
+            x: (sol.x.len() == lp.num_cols() && !sol.x.is_empty()).then_some(&sol.x[..]),
+        };
+        let text =
+            solution_file::render(solution_file::resolve(solution_format, &file), &lp, &report);
+        std::fs::write(&file, text).map_err(|e| format!("--solution-file {file}: {e}"))?;
     }
     Ok(())
 }

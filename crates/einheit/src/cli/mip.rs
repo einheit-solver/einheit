@@ -6,6 +6,7 @@
 //! lp`'s and clap would refuse them. The model is read once and handed over.
 
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::mip::cli::flags::{Group, Value};
 use crate::mip::cli::{Entry, Preloaded};
@@ -96,9 +97,31 @@ pub(super) fn run(args: &[String], preloaded: Option<(&str, Lp)>, color: ColorCh
     let preloaded: Preloaded<'_> = preloaded;
     let entry = Entry {
         colour: color.on(&std::io::stderr()),
+        interrupt: interrupt(),
         ..Entry::EINHEIT
     };
     crate::mip::cli::run_with(args, preloaded, entry)
+}
+
+/// Raised by the first Ctrl-C of a MIP solve.
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+
+/// The flag a Ctrl-C raises, with the handler installed. The first Ctrl-C stops the search, which
+/// then prints its result and writes `--solution-file` with the best incumbent as a limit would;
+/// a second one exits at once with status 130, for a search that does not reach a stopping point
+/// soon. `None` when no handler could be installed, so Ctrl-C ends the process as it would without
+/// one.
+fn interrupt() -> Option<&'static AtomicBool> {
+    let installed = ctrlc::set_handler(|| {
+        if INTERRUPTED.swap(true, Ordering::Relaxed) {
+            std::process::exit(130);
+        }
+        eprintln!(
+            "einheit: interrupted, stopping the search and reporting its best solution \
+             (Ctrl-C again quits at once)"
+        );
+    });
+    installed.is_ok().then_some(&INTERRUPTED)
 }
 
 /// `einheit mip <args>`: the help for no arguments, `-h` or `--help`, else the solve.

@@ -1103,10 +1103,15 @@ impl<'a> Shared<'a> {
         self.nodes.load(Ordering::Relaxed)
     }
 
-    /// Whether a controller asked to stop, or the search this one runs inside halted.
+    /// Whether a controller asked to stop, [`Options::interrupt`] was raised, or the search this
+    /// one runs inside halted.
     #[inline]
     pub(crate) fn stop_requested(&self) -> bool {
         self.pump.as_ref().is_some_and(EventPump::stop_requested)
+            || self
+                .opts
+                .interrupt
+                .is_some_and(|f| f.load(Ordering::Relaxed))
             || self.outer.is_some_and(|h| h.load(Ordering::Relaxed) != 0)
     }
 

@@ -369,3 +369,192 @@ fn a_missing_instance_is_an_error_not_a_guess() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// The solution file of a MIP solve.
+// ---------------------------------------------------------------------------------------------
+
+/// The value a `.sol` file gives `name`.
+#[cfg(feature = "mip")]
+#[track_caller]
+fn sol_value(text: &str, name: &str) -> f64 {
+    text.lines()
+        .find_map(|l| l.strip_prefix(name)?.strip_prefix(' '))
+        .unwrap_or_else(|| panic!("no `{name}` line:\n{text}"))
+        .parse()
+        .expect("f64 value")
+}
+
+/// `--solution-file` reaches the MIP search wherever `einheit --help` lists it: before the
+/// instance, after it, and under `einheit mip`.
+///
+/// `einheit --help` is `einheit lp`'s option table, and an integer model is handed to the MIP
+/// search's own parser. That parser had no `--solution-file`, so `einheit --solution-file x.sol
+/// model.mps` on an integer model failed with `unknown flag "--solution-file"`.
+#[cfg(feature = "mip")]
+#[test]
+fn an_integer_model_writes_its_solution_file() {
+    let mip = write_fixture("sol-intg.mps", INTEGER_MPS);
+    for (i, shape) in ["flag first", "flag last", "mip subcommand"]
+        .iter()
+        .enumerate()
+    {
+        let file = write_fixture(&format!("intg-{i}.sol"), "");
+        let args: Vec<&str> = match i {
+            0 => vec!["--solution-file", arg(&file), arg(&mip)],
+            1 => vec![arg(&mip), "--solution-file", arg(&file)],
+            _ => vec!["mip", arg(&mip), "--solution-file", arg(&file)],
+        };
+        let out = stdout_of(&args);
+        assert!(out.contains("status=optimal"), "{shape}: {out}");
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(
+            text.contains("# Model status: optimal\n"),
+            "{shape}: {text}"
+        );
+        assert!(text.contains("# Objective value = -3\n"), "{shape}: {text}");
+        assert!(
+            (sol_value(&text, "X") - 1.0).abs() < 1e-6,
+            "{shape}: {text}"
+        );
+        assert!(sol_value(&text, "Y").abs() < 1e-6, "{shape}: {text}");
+    }
+}
+
+/// A `.json` path, or `--solution-format json`, gets the JSON form.
+#[cfg(feature = "mip")]
+#[test]
+fn an_integer_model_writes_a_json_solution_file() {
+    let mip = write_fixture("json-intg.mps", INTEGER_MPS);
+    let by_extension = write_fixture("intg.json", "");
+    let by_flag = write_fixture("intg-json.sol", "");
+    stdout_of(&[arg(&mip), "--solution-file", arg(&by_extension)]);
+    stdout_of(&[
+        arg(&mip),
+        "--solution-file",
+        arg(&by_flag),
+        "--solution-format",
+        "json",
+    ]);
+    for file in [by_extension, by_flag] {
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("\"status\": \"optimal\""), "{text}");
+        assert!(text.contains("\"objective\": -3,"), "{text}");
+        assert!(text.contains("\"columns\": {"), "{text}");
+    }
+}
+
+/// A market-split model (Cornuéjols & Dawande 1998) as an optimization: binaries `x` hit the
+/// targets `b` with the least total slack. `x = 0` is feasible, so the search has an incumbent
+/// at once, and the LP bound sits at `0` while no point reaches it, so the proof takes far longer
+/// than the test waits. The coefficients come from a fixed LCG.
+#[cfg(all(feature = "mip", unix))]
+fn market_split_mps(rows: usize, cols: usize) -> String {
+    let mut seed: u64 = 0x5eed;
+    let mut next = || {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) % 100
+    };
+    let a: Vec<Vec<u64>> = (0..rows)
+        .map(|_| (0..cols).map(|_| next()).collect())
+        .collect();
+    let mut mps = String::from("NAME msplit\nROWS\n N COST\n");
+    for i in 0..rows {
+        mps.push_str(&format!(" E R{i}\n"));
+    }
+    mps.push_str("COLUMNS\n M1 'MARKER' 'INTORG'\n");
+    for j in 0..cols {
+        for (i, row) in a.iter().enumerate() {
+            mps.push_str(&format!(" X{j} R{i} {}\n", row[j]));
+        }
+    }
+    mps.push_str(" M2 'MARKER' 'INTEND'\n");
+    for i in 0..rows {
+        mps.push_str(&format!(" SP{i} COST 1 R{i} 1\n SM{i} COST 1 R{i} -1\n"));
+    }
+    mps.push_str("RHS\n");
+    for (i, row) in a.iter().enumerate() {
+        mps.push_str(&format!(" B R{i} {}\n", row.iter().sum::<u64>() / 2));
+    }
+    mps.push_str("BOUNDS\n");
+    for j in 0..cols {
+        mps.push_str(&format!(" UP BND X{j} 1\n"));
+    }
+    mps.push_str("ENDATA\n");
+    mps
+}
+
+/// Ctrl-C stops the search the way a limit does: it prints the result with status `stopped` and
+/// writes the best incumbent to `--solution-file`. Without the handler SIGINT ended the process
+/// and the file was never written.
+#[cfg(all(feature = "mip", unix))]
+#[test]
+fn ctrl_c_writes_the_best_incumbent_to_the_solution_file() {
+    use std::io::Read as _;
+    use std::time::{Duration, Instant};
+
+    let model = write_fixture("msplit.mps", &market_split_mps(5, 40));
+    let file = write_fixture("msplit.sol", "");
+    std::fs::remove_file(&file).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_einheit"))
+        .args([arg(&model), "--solution-file", arg(&file)])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("the einheit binary runs");
+    // Long enough for the handler to be installed and the search to hold an incumbent.
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "the search ended before it was interrupted; the model is too easy"
+    );
+    let sent = Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .expect("kill runs");
+    assert!(sent.success());
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() > deadline {
+            child.kill().unwrap();
+            panic!("the search did not stop within 60 s of Ctrl-C");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    let (mut stdout, mut stderr) = (String::new(), String::new());
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut stdout)
+        .unwrap();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    assert!(status.success(), "{status:?}\nstderr:\n{stderr}");
+    assert!(
+        stdout.contains("status=stopped"),
+        "{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(stderr.contains("interrupted"), "{stderr}");
+    let objective = mip_objective(&stdout);
+    assert!(objective.is_finite(), "no incumbent: {stdout}");
+    let text = std::fs::read_to_string(&file).expect("the solution file was written");
+    assert!(text.contains("# Model status: stopped\n"), "{text}");
+    assert!(
+        text.contains(&format!("# Objective value = {objective}\n")),
+        "{text}"
+    );
+    for j in 0..40 {
+        let x = sol_value(&text, &format!("X{j}"));
+        assert!(x.abs() < 1e-6 || (x - 1.0).abs() < 1e-6, "X{j} = {x}");
+    }
+}

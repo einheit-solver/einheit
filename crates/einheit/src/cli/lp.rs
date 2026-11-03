@@ -2216,14 +2216,14 @@ fn write_outputs(lp: &Lp, sol: &Solution, status: &str, out: Outputs<'_>) -> Res
         }
     }
     if let Some(file) = out.solution_file {
-        let format = super::solution_file::resolve(out.solution_format, file);
-        let report = super::solution_file::Report {
+        let format = crate::model::solution_file::resolve(out.solution_format, file);
+        let report = crate::model::solution_file::Report {
             status,
             objective: sol.objective,
             iterations: sol.iters,
             x: point,
         };
-        let text = super::solution_file::render(format, lp, &report);
+        let text = crate::model::solution_file::render(format, lp, &report);
         if let Err(e) = std::fs::write(file, text) {
             eprintln!("einheit lp: --solution-file {file}: {e}");
             return Err(ExitCode::FAILURE);

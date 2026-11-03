@@ -10,6 +10,7 @@ use std::iter::Peekable;
 use std::slice::Iter;
 
 use crate::model::mps::MpsFormat;
+use crate::model::solution_file::SolutionFormat;
 
 use crate::mip::cuts::{AggregationRules, Freeze};
 use crate::mip::settings::{BranchingFlags, DEFAULT_BRANCHING, Tree};
@@ -194,6 +195,8 @@ pub(crate) struct Parsed {
     pub(crate) output: Output,
     pub(crate) stats: bool,
     pub(crate) solution: bool,
+    pub(crate) solution_file: Option<String>,
+    pub(crate) solution_format: SolutionFormat,
 }
 
 /// The option named `name`, as typed (`--time-limit`).
@@ -1430,6 +1433,44 @@ pub static FLAGS: &[Flag] = &[
         },
     },
     Flag {
+        name: "--solution-file",
+        value: Value::Text {
+            metavar: "PATH",
+            needs: "a path",
+        },
+        group: Group::InputOutput,
+        help: "Write the best point to `PATH` when the search ends, also on a limit or Ctrl-C: \
+               `.sol` text (`name value` per column), or JSON with row activities when `PATH` \
+               ends in `.json`.",
+        default: Some(|_| "none".to_owned()),
+        setting: None,
+        key: None,
+        fields: &[],
+        apply: |p, v| {
+            p.solution_file = Some(v.to_owned());
+            Ok(())
+        },
+    },
+    Flag {
+        name: "--solution-format",
+        value: Value::Choice(&["auto", "sol", "json"]),
+        group: Group::InputOutput,
+        help: "Format of --solution-file; `auto` picks JSON for a `.json` path and `.sol` \
+               otherwise.",
+        default: Some(|_| "auto".to_owned()),
+        setting: None,
+        key: None,
+        fields: &[],
+        apply: |p, v| {
+            p.solution_format = match v {
+                "sol" => SolutionFormat::Sol,
+                "json" => SolutionFormat::Json,
+                _ => SolutionFormat::Auto,
+            };
+            Ok(())
+        },
+    },
+    Flag {
         name: "--presolve",
         value: Value::Choice(&["on", "off", "default"]),
         group: Group::Presolve,
@@ -1809,7 +1850,7 @@ mod tests {
 [--fixprop-before-cuts on|off] [--root-lp dual|ipm|race] [--root-ipm-head-start SECS] [--root-cuts [on|off]] [--root-cut-rounds N] [--root-cut-per-round N] [--root-cut-tailoff F] [--root-cut-pool-share S] \
 [--root-cut-freeze binding|dual] [--root-cut-effort LPS] [--root-cut-floor SECS] [--root-cut-time-share F] \
 [--cut-aggregation on|off] [--cover-cuts on|off] [--cut-aggregation-rules nearest|signed] [--clique-cuts on|off] [--zero-half-cuts on|off] [--cmir-f0-max F] [--node-handle on|off] [--propagation on|off] [--reduced-cost-fixing on|off] [--restart on|off] [--restart-share F] [--heur-queue on|off] [--heur-one-racer on|off] [--heur-time thread|idle] [--feasibility-jump on|off] [--crossover on|off] [--proximity on|off] [--feasible-rounding on|off] [--feasible-rounding-equalities on|off] [--local-mip on|off] \
-[--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet] [--sb-budget QUOT] [--sb-chain on|off] [--sb-parallel-root on|off] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] \
+[--brancher most-fractional|pseudocost|reliability] [--pseudocost-table racer|fleet] [--sb-budget QUOT] [--sb-chain on|off] [--sb-parallel-root on|off] [--dse-reopt-per-row-below M] [--racers N|auto] [--stats] [--solution] [--solution-file PATH] [--solution-format auto|sol|json] \
 [--presolve on|off|default] [--presolve-pairs on|off] [--parity on|off] [--probing on|off|race] [--probing-passes P] [--probing-side-passes S] [--probing-stall K] [--cutoff-probing on|off] [--probing-order most-rows|fewest-rows] [--probing-partitions on|off] [--probing-both-orders on|off] [--root-lp-yields on|off] [--symmetry on|off] [--dual-aggregation on|off] [--coefficient-strengthening on|off] [--symmetry-orbitopes on|off] [--output auto|silent|familiar|fancy] \
 [--set KEY=VALUE] [--config FILE.toml] [--plugin PATH]";
 
@@ -1869,7 +1910,7 @@ mod tests {
     /// The options that are about the run rather than the search: the input, the limits, what
     /// is printed, and the settings inputs themselves. They hold no `mip.*` setting, as `einheit
     /// lp`'s run-level options hold no `lp.*` one.
-    const RUN_LEVEL: [&str; 11] = [
+    const RUN_LEVEL: [&str; 13] = [
         "--mps-format",
         "--time-limit",
         "--node-limit",
@@ -1877,6 +1918,8 @@ mod tests {
         "--mip-gap",
         "--stats",
         "--solution",
+        "--solution-file",
+        "--solution-format",
         "--output",
         "--set",
         "--config",

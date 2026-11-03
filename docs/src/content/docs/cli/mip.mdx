@@ -84,7 +84,8 @@ An option that takes `on|off` needs the value. `--root-cuts` is the one exceptio
 it means `on`. An option's value can also follow an equals sign: `--racers=1`.
 
 Every option except the run-level ones (`--mps-format`, the limits, `--stats`, `--solution`,
-`--output`, `--set`, `--config` and `--plugin`) has a `mip.*` setting. `einheit mip --help` names
+`--solution-file`, `--solution-format`, `--output`, `--set`, `--config` and `--plugin`) has a
+`mip.*` setting. `einheit mip --help` names
 it beside the option, as `[setting: mip.racers]`. The setting takes the option's values, and a
 setting for an `on|off` option also takes `true` and `false`. These two lines are the same:
 
@@ -114,6 +115,9 @@ $ einheit mip model.mps --racers 1
 
 # The statistics and the best point, without the preview notice.
 $ einheit mip model.mps --stats --solution --set mip.preview_notice=false
+
+# Save the best point, also when the time limit or Ctrl-C stops the search.
+$ einheit model.mps --time-limit 600 --solution-file model.sol
 
 # Turn on the techniques that are off by default.
 $ einheit mip model.mps --clique-cuts on --zero-half-cuts on --sub-mip on --heur-fp

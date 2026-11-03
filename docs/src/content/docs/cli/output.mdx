@@ -344,7 +344,8 @@ What each status claims:
   point found so far, if any. Nothing is proven.
 - `gaplimit`: the relative gap reached `--mip-gap`. The point is within that gap of the optimum, and
   no more is claimed.
-- `stopped`: a [controller](/plugins/kinds/controller/) stopped the search.
+- `stopped`: a [controller](/plugins/kinds/controller/) or Ctrl-C stopped the search. The objective
+  is the best point found so far, if any. Nothing is proven.
 - `unknown`: the search cannot make a claim, for example after a node LP failed to conclude or a
   lazy-constraint check failed.
 
@@ -359,6 +360,16 @@ model:
 
 The values are over the original model's columns, whatever presolve removed. A search stopped by a
 limit prints the best point it has.
+
+`--solution-file PATH` writes the same point to a file, in the
+[formats an LP solve writes](#--solution-file-path): `.sol` text, or JSON when `PATH` ends in
+`.json`, and `--solution-format sol|json` overrides the extension. The header's status is the
+`status=` token. A search stopped by a limit or by Ctrl-C writes the best point it has; a search
+that found no point writes the status alone.
+
+The first Ctrl-C stops the search the way a limit does: it prints the result lines with status
+`stopped` and writes `--solution-file`. The search stops at its next node, so a long root LP or
+root cut loop finishes first. A second Ctrl-C ends the process at once and writes nothing.
 
 ### Statistics
 

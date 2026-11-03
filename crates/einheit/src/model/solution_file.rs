@@ -23,25 +23,39 @@
 //!    "columns": {"X01": 80, "X02": 25.5, …}, "rows": {"R09": 0, "R10": 0, …}}
 //!   ```
 //!
-//! **Values are written only for an optimal solve.** Any other status has no solution to report:
-//! the point a limit-stopped solve holds is an unfinished iterate, and when presolve ran it is not
-//! even in the model's own coordinates. The status is still written, so a script can tell a solve
-//! that ended without a solution from one that never ran; in JSON the values are `null`.
+//! **Values are written only when the solve has a solution.** An LP solve has one only when it is
+//! optimal: the point a limit-stopped LP solve holds is an unfinished iterate, and when presolve
+//! ran it is not even in the model's own coordinates. A MIP solve has one whenever it found an
+//! incumbent, whatever stopped it (a limit, Ctrl-C), because every incumbent is verified feasible
+//! on the original model. The status is always written, so a script can tell a solve that ended
+//! without a solution from one that never ran; in JSON the values are `null`.
 
 use std::fmt::Write as _;
 
 use crate::lp::VERSION;
 use crate::model::Lp;
 
-use super::flags::SolutionFormat;
+/// How `--solution-file` writes the solution.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SolutionFormat {
+    /// Chosen by the file's extension: `.json` is JSON, anything else is `.sol` text.
+    #[default]
+    Auto,
+    /// One `name value` line per column under a `#` comment header.
+    Sol,
+    /// One JSON object: status, objective, column values and row activities.
+    Json,
+}
 
 /// What a solution file reports about one solve.
 pub(crate) struct Report<'a> {
-    /// The status as the report line prints it (`Optimal`, `Infeasible`, …).
+    /// The status as the solve's report prints it (`Optimal` for an LP, `timelimit` for a MIP).
     pub(crate) status: &'a str,
     pub(crate) objective: f64,
+    /// Simplex iterations: the LP solve's, or a MIP search's over all its LPs.
     pub(crate) iterations: u64,
-    /// The primal point in the model's own column space — `Some` only for an optimal solve.
+    /// The primal point in the model's own column space — `Some` only when the solve has a
+    /// solution (see the module docs).
     pub(crate) x: Option<&'a [f64]>,
 }
 

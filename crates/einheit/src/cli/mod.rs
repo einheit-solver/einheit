@@ -58,7 +58,6 @@ pub mod lp;
 mod mip;
 mod plugins;
 mod renamed;
-mod solution_file;
 
 /// Which solver the invocation runs — chosen by an explicit subcommand or by [`detect`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

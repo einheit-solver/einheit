@@ -42,6 +42,9 @@ pub mod lp_format;
 #[allow(clippy::module_inception)]
 mod model;
 pub mod mps;
+// `--solution-file`: the CLI's LP path and the MIP search's command line both write it.
+#[cfg(any(feature = "cli", feature = "mip"))]
+pub(crate) mod solution_file;
 
 pub use builder::{BuildError, LpBuilder, VarRef};
 pub use indicator::{Indicator, Model};

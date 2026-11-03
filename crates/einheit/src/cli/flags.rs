@@ -42,16 +42,7 @@ use super::color::{self, ColorChoice};
 use super::display::DisplayMode;
 use super::lp::PresolveFlags;
 
-/// How `--solution-file` writes the solution.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SolutionFormat {
-    /// Chosen by the file's extension: `.json` is JSON, anything else is `.sol` text.
-    Auto,
-    /// One `name value` line per column under a `#` comment header.
-    Sol,
-    /// One JSON object: status, objective, column values and row activities.
-    Json,
-}
+pub(crate) use crate::model::solution_file::SolutionFormat;
 
 /// One setting of a plugin item, as a file or `--set` gave it: `<slot>.<plugin>.<item>.<key>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
