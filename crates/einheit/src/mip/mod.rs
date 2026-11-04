@@ -221,6 +221,9 @@ pub struct Options {
     pub pump_variant: fp::PumpVariant,
     /// The most pump LPs one feasibility pump solves ([`fp::MAX_PUMPS`] by default).
     pub pump_rounds: usize,
+    /// How the feasibility pump rounds the LP point ([`fp::PumpRounding`]): to nearest (the
+    /// default) or by the feasibility pump 2.0's propagation rounding.
+    pub pump_rounding: fp::PumpRounding,
     /// A variable within this distance of an integer counts as integral (branching + snapping).
     pub int_tol: f64,
     /// Feasibility tolerance for verifying a candidate incumbent against the ORIGINAL model
@@ -760,6 +763,7 @@ impl Default for Options {
             heur_fp: false,
             pump_variant: fp::PumpVariant::Classic,
             pump_rounds: fp::MAX_PUMPS,
+            pump_rounding: fp::PumpRounding::Nearest,
             int_tol: 1e-6,
             feas_tol: 1e-6,
             dive: false,
@@ -860,6 +864,7 @@ impl std::fmt::Debug for Options {
             .field("heur_fp", &self.heur_fp)
             .field("pump_variant", &self.pump_variant)
             .field("pump_rounds", &self.pump_rounds)
+            .field("pump_rounding", &self.pump_rounding)
             .field("int_tol", &self.int_tol)
             .field("feas_tol", &self.feas_tol)
             .field("dive", &self.dive)

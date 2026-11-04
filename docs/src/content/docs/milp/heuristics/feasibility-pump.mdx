@@ -64,6 +64,17 @@ values:
   (`penalty-add`) or tenfold (`penalty-mul`), and the column is rounded again. The objective's weight
   `α` decays at those updates only.
 
+### Propagation rounding
+
+With `mip.pump.rounding=propagate`, the pump rounds as Fischetti and Salvagnin's feasibility pump
+2.0 does. It takes the integer columns binaries first, then by increasing distance of their LP value
+to the nearest integer. It fixes each at its LP value rounded into the domain the earlier fixings
+left it, and propagates the fixing over the rows before it takes the next column. A column whose
+domain the propagation already narrowed to `[8, 10]` with LP value 6.3 is fixed at 8, not 6. From
+the tenth round on, a tenth of the order is swapped at random each round, from a fixed seed. Once a
+propagation finds the domains empty, the remaining columns are rounded to nearest. The penalty pumps
+round by their weights and ignore this setting.
+
 It runs at the root, once, when the root point is fractional and no point is known.
 
 ## When it matters
@@ -88,6 +99,11 @@ or the [reweighted or penalty pump](#reweighted-and-penalty-pumps), `exp`, `pena
 
 The most rounds one pump runs. It has no option of its own; set it in a settings file or with
 `--set`.
+
+### `pump_rounding` <B k="carry">nearest</B> · `mip.pump.rounding`
+
+How the pump rounds: `nearest`, or `propagate`, the [propagation rounding](#propagation-rounding).
+It has no option of its own; set it in a settings file or with `--set`.
 
 ## Examples
 
@@ -136,3 +152,5 @@ The most rounds one pump runs. It has no option of its own; set it in a settings
 - B. Geißler, A. Morsi, L. Schewe, M. Schmidt, *Penalty alternating direction methods for
   mixed-integer optimization: a new view on feasibility pumps*, SIAM Journal on Optimization 27
   (2017), doi:10.1137/16M1069687 — the penalty pump and its weight updates.
+- M. Fischetti, D. Salvagnin, *Feasibility pump 2.0*, Mathematical Programming Computation 1
+  (2009), doi:10.1007/s12532-009-0007-3 — the propagation rounding and its column order.

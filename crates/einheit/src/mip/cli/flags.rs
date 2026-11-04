@@ -630,6 +630,27 @@ pub static FLAGS: &[Flag] = &[
         },
     },
     Flag {
+        name: "",
+        value: Value::Choice(&fp::PumpRounding::NAMES),
+        group: Group::Heuristics,
+        help: "How the feasibility pump rounds the LP point: each column to nearest, or the \
+               feasibility pump 2.0's rounding, which propagates each fixing over the rows before \
+               it rounds the next column.",
+        default: Some(|o| o.pump_rounding.name().to_owned()),
+        setting: None,
+        key: Some("mip.pump.rounding"),
+        fields: &[field!(pump_rounding)],
+        apply: |p, v| {
+            p.opts.pump_rounding = fp::PumpRounding::from_name(v).ok_or_else(|| {
+                format!(
+                    "`mip.pump.rounding` takes one of {:?}",
+                    fp::PumpRounding::NAMES
+                )
+            })?;
+            Ok(())
+        },
+    },
+    Flag {
         name: "--dive",
         value: ON_OFF,
         group: Group::Heuristics,

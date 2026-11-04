@@ -125,6 +125,7 @@ default rule.
 | `heur_fp` | `mip.pump.enabled`, `mip.heuristics.use` (`pump`) | <B k="off">false</B> | The feasibility pump at the root. |
 | `pump_variant` | `mip.pump.variant=classic\|dp2\|dp3\|dp4\|exp\|penalty-add\|penalty-mul` | <B k="carry">Classic</B> | Which pump runs: the classic one, a descent loss of the differentiable pump, the reweighted pump or the penalty pump. |
 | `pump_rounds` | `mip.pump.rounds=N` | <B k="carry">60</B> | The most rounds one pump runs. |
+| `pump_rounding` | `mip.pump.rounding=nearest\|propagate` | <B k="carry">Nearest</B> | How the pump rounds: to nearest, or the feasibility pump 2.0's propagation rounding. |
 | `dive` | `mip.dive`, `mip.heuristics.use` (`dive`) | <B k="off">false</B> | A rounding dive. |
 | `sub_mip` | `mip.sub_mip.enabled`, `mip.heuristics.use` (`sub-mip`) | <B k="off">false</B> | A sub-MIP (RINS or RENS) around the root LP point. |
 | `sub_mip_adaptive` | `mip.sub_mip.rate=adaptive` | <B k="off">false</B> | Adapt the sub-MIP's fixing rate. |

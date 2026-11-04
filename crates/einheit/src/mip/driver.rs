@@ -3995,8 +3995,11 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             root_x,
             self.opts.int_tol,
             self.opts.feas_tol,
-            self.opts.pump_variant,
-            self.opts.pump_rounds,
+            fp::PumpConfig {
+                variant: self.opts.pump_variant,
+                rounding: self.opts.pump_rounding,
+                rounds: self.opts.pump_rounds,
+            },
             remaining,
             &mut fp_stats,
         );

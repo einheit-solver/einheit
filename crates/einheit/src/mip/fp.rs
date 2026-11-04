@@ -45,13 +45,24 @@
 //!   on rounding each column down and up: the rounding takes the cheaper side, the distance pulls
 //!   by the weight, and at a cycle the weight of the side each still-fractional column was rounded
 //!   to grows, additively or tenfold, with the objective weight decaying only then.
+//! * [`PumpRounding`] picks how `x̃` is rounded. Beside rounding each column to nearest, the pump
+//!   offers the propagation rounding of Fischetti & Salvagnin's feasibility pump 2.0 (Math. Prog.
+//!   Comp. 2009): the integer columns are taken binaries first and then by increasing
+//!   fractionality, each is fixed at its LP value rounded into the domain the earlier fixings left
+//!   it, and the fixing is propagated over the rows before the next column is taken. From the
+//!   tenth pump on, a tenth of the order is swapped at random each round, against cycling. Where a
+//!   propagation proves the box empty, the remaining columns are rounded to nearest within their
+//!   model bounds; the paper instead keeps propagating with the failed rows ignored. The penalty
+//!   pump rounds by its weights and ignores this choice.
 // * **Root-only, default-off** (the lever-promotion protocol; the driver fires it once after the
 //   root LP when no incumbent exists). Periodic in-tree re-fires are a measured follow-up.
 
 use crate::lp::{
     Driver, Lp, Options as LpOptions, PresolveMode, Sense, Status as LpStatus, solve as lp_solve,
 };
+use crate::mip::fixprop::{PASSES_PER_FIX, WORK_FLOOR};
 use crate::mip::incumbent::{self, Incumbent};
+use crate::mip::propagate::{Propagator, RowView, Tolerances};
 
 /// The pump budget, in pump LPs: the default of [`Options::pump_rounds`](crate::mip::Options::pump_rounds).
 pub const MAX_PUMPS: usize = 60;
@@ -161,6 +172,129 @@ impl PumpVariant {
     }
 }
 
+/// How the pump rounds the LP point to `x̃`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PumpRounding {
+    /// Each integer column to its nearest integer within its bounds.
+    #[default]
+    Nearest,
+    /// The feasibility pump 2.0's rounding: column by column, each fixing propagated before the
+    /// next column is rounded into the domain it left.
+    Propagate,
+}
+
+impl PumpRounding {
+    /// The names the `mip.pump.rounding` setting takes, in declaration order.
+    pub const NAMES: [&'static str; 2] = ["nearest", "propagate"];
+
+    /// The setting's name for this rounding.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        Self::NAMES[self as usize]
+    }
+
+    /// The rounding a setting names, or `None` for a name that is not one.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        [Self::Nearest, Self::Propagate]
+            .into_iter()
+            .find(|r| r.name() == name)
+    }
+}
+
+/// The pump's settings: which pump, how it rounds, and its budget in pump LPs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PumpConfig {
+    /// Which pump runs.
+    pub variant: PumpVariant,
+    /// How it rounds the LP point.
+    pub rounding: PumpRounding,
+    /// The most pump LPs it solves.
+    pub rounds: usize,
+}
+
+/// The propagation rounding starts swapping its order at random from this pump on, the paper's
+/// "after the 10th iteration".
+const PROPAGATE_SWAP_FROM: usize = 10;
+
+/// The propagation rounding's state for one pump: the propagator over the model's rows, the
+/// undo mark of the propagated root box every rounding starts from, the column order, and the
+/// work budget of one propagation.
+struct PropagateRounding<'r> {
+    prop: Propagator<'r>,
+    root: usize,
+    order: Vec<usize>,
+    work: u64,
+    tol: Tolerances,
+}
+
+impl<'r> PropagateRounding<'r> {
+    /// `None` when the model's root box propagates empty: then no rounding can be feasible, and
+    /// the pump rounds to nearest.
+    fn new(lp: &Lp, rows: &'r RowView, ints: &[usize], tol: Tolerances) -> Option<Self> {
+        let work = ((PASSES_PER_FIX * rows.nnz() as f64).ceil() as u64).max(WORK_FLOOR);
+        let mut prop = Propagator::new(lp, rows);
+        prop.keep_undo();
+        prop.exact_activities(lp);
+        prop.load(&[]);
+        prop.seed_all_rows();
+        prop.propagate(lp, tol, work.saturating_mul(4)).ok()?;
+        let root = prop.undo_mark();
+        Some(PropagateRounding {
+            prop,
+            root,
+            order: ints.to_vec(),
+            work,
+            tol,
+        })
+    }
+
+    /// Round `x_star` into `x_round`'s integer coords, pump `pump` of the run.
+    fn round(
+        &mut self,
+        lp: &Lp,
+        x_star: &[f64],
+        x_round: &mut [f64],
+        pump: usize,
+        rng: &mut XorShift,
+    ) {
+        // Binaries first, then by increasing distance to the nearest integer; the index breaks
+        // ties so the order is deterministic.
+        let frac = |j: usize| (x_star[j] - x_star[j].round()).abs();
+        let binary = |j: usize| lp.col_lower[j] >= 0.0 && lp.col_upper[j] <= 1.0;
+        self.order.sort_by(|&a, &b| {
+            binary(b)
+                .cmp(&binary(a))
+                .then(frac(a).total_cmp(&frac(b)))
+                .then(a.cmp(&b))
+        });
+        if pump >= PROPAGATE_SWAP_FROM {
+            let n = self.order.len();
+            for _ in 0..n / 10 {
+                let (a, b) = (rng.next() as usize % n, rng.next() as usize % n);
+                self.order.swap(a, b);
+            }
+        }
+        self.prop.undo_to(self.root);
+        let mut empty = false;
+        for &j in &self.order {
+            let (lo, hi) = if empty {
+                (lp.col_lower[j], lp.col_upper[j])
+            } else {
+                (self.prop.lower()[j], self.prop.upper()[j])
+            };
+            let v = x_star[j].round().clamp(lo, hi.max(lo));
+            x_round[j] = v;
+            if !empty
+                && (self.prop.nb.tighten(j, v, v, self.tol).is_err()
+                    || self.prop.propagate(lp, self.tol, self.work).is_err())
+            {
+                empty = true;
+            }
+        }
+    }
+}
+
 /// The weights of one descent step `θ ← (1 − ηγ)θ + η(β∇f + λ∇g)`: `f` the squared integrality
 /// loss of the LP point, `g` the averaged normalized row violation of its rounding.
 #[derive(Debug, Clone, Copy)]
@@ -243,18 +377,21 @@ impl XorShift {
 ///
 /// `remaining` is the solve's remaining wall budget in seconds (`None` = unlimited); the pump
 /// hands it to every inner LP and re-checks it between pumps — the global time limit always wins.
-/// `variant` picks the pump and `rounds` caps the pump LPs.
-#[allow(clippy::too_many_arguments)]
+/// `config` picks the pump, its rounding and its budget.
 pub fn feasibility_pump(
     lp: &Lp,
     root_x: &[f64],
     int_tol: f64,
     feas_tol: f64,
-    variant: PumpVariant,
-    rounds: usize,
+    config: PumpConfig,
     remaining: impl Fn() -> Option<f64>,
     stats: &mut FpStats,
 ) -> Option<Incumbent> {
+    let PumpConfig {
+        variant,
+        rounding,
+        rounds,
+    } = config;
     let ints: Vec<usize> = (0..lp.num_cols()).filter(|&j| lp.is_integer(j)).collect();
     if ints.is_empty() {
         return None;
@@ -298,6 +435,17 @@ pub fn feasibility_pump(
     let grow = variant.penalty();
     let size = if grow.is_some() { lp.num_cols() } else { 0 };
     let (mut mu_down, mut mu_up) = (vec![1.0; size], vec![1.0; size]);
+    // The propagation rounding's rows and propagator, when it is chosen and the pump does not
+    // round by its weights.
+    let prop_rows =
+        (rounding == PumpRounding::Propagate && grow.is_none()).then(|| RowView::new(lp));
+    let tol = Tolerances {
+        feas: feas_tol,
+        int: int_tol,
+    };
+    let mut propagated = prop_rows
+        .as_ref()
+        .and_then(|r| PropagateRounding::new(lp, r, &ints, tol));
 
     for pump in 0..rounds {
         if remaining().is_some_and(|r| r <= 0.0) {
@@ -308,6 +456,8 @@ pub fn feasibility_pump(
         let mut x_round = x_star.clone();
         if grow.is_some() {
             round_weighted(&mut x_round, &x_star, &ints, lp, &mu_down, &mu_up);
+        } else if let Some(p) = propagated.as_mut() {
+            p.round(lp, &x_star, &mut x_round, pump, &mut rng);
         } else {
             for &j in &ints {
                 x_round[j] = x_round[j].round().clamp(lp.col_lower[j], lp.col_upper[j]);
@@ -706,6 +856,43 @@ mod tests {
     }
 
     #[test]
+    fn the_propagation_rounding_lets_a_fixing_settle_the_next_column() {
+        // x + y ≤ 1 with the LP point (0.6, 0.6): rounding to nearest gives (1, 1), which breaks
+        // the row. Propagated, x is fixed at 1 first (the tie on fractionality goes to the lower
+        // index), the row then forces y to 0, and the rounding holds.
+        let lp = one_row();
+        let rows = RowView::new(&lp);
+        let tol = Tolerances {
+            feas: 1e-6,
+            int: 1e-6,
+        };
+        let mut p = PropagateRounding::new(&lp, &rows, &[0, 1], tol).unwrap();
+        let mut x = vec![0.0; 2];
+        p.round(&lp, &[0.6, 0.6], &mut x, 0, &mut XorShift(SEED));
+        assert_eq!(x, vec![1.0, 0.0]);
+    }
+
+    #[test]
+    fn the_propagation_rounding_rounds_into_the_propagated_domain() {
+        // y integer in [0, 10] with y ≥ 7.5: the root box's propagation leaves y in [8, 10], so
+        // the LP value 6.3 is rounded to 8, where rounding to nearest would give 6.
+        let mut b = LpBuilder::new();
+        let y = b.add_var("y", 0.0, 0.0, 10.0);
+        b.add_constraint("floor", &[(y, 1.0)], 7.5, f64::INFINITY);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Integer];
+        let rows = RowView::new(&lp);
+        let tol = Tolerances {
+            feas: 1e-6,
+            int: 1e-6,
+        };
+        let mut p = PropagateRounding::new(&lp, &rows, &[0], tol).unwrap();
+        let mut x = vec![0.0];
+        p.round(&lp, &[6.3], &mut x, 0, &mut XorShift(SEED));
+        assert_eq!(x, vec![8.0]);
+    }
+
+    #[test]
     fn the_variant_names_round_trip() {
         for name in PumpVariant::NAMES {
             assert_eq!(PumpVariant::from_name(name).unwrap().name(), name);
@@ -713,6 +900,10 @@ mod tests {
         assert_eq!(PumpVariant::from_name("dp5"), None);
         assert!(PumpVariant::Classic.descent().is_none());
         assert!(PumpVariant::Classic.penalty().is_none());
+        for name in PumpRounding::NAMES {
+            assert_eq!(PumpRounding::from_name(name).unwrap().name(), name);
+        }
+        assert_eq!(PumpRounding::from_name("random"), None);
     }
 
     #[test]

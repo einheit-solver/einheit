@@ -232,3 +232,56 @@ fn the_round_budget_caps_the_pump_lps() {
         assert_eq!(sol.fp_pumps, 1, "{loss:?}");
     }
 }
+
+#[test]
+fn the_propagation_rounding_finds_the_knapsack_point_without_a_pump_lp() {
+    // The knapsack's root is (1, 3/4). Rounded to nearest, (1, 1) breaks the row and the pump
+    // needs LPs. Propagated, x = 1 leaves 4y ≤ 3, which fixes the binary y at 0, and the rounding
+    // (1, 0) is the optimum before any pump LP (non-vacuity of the setting).
+    let near = mip::solve(
+        &knapsack(),
+        &on().with_brancher(mip::BranchingRule::most_fractional()),
+    );
+    assert!(near.fp_pumps >= 1);
+    for variant in [mip::fp::PumpVariant::Classic, mip::fp::PumpVariant::Dp2] {
+        let sol = mip::solve(
+            &knapsack(),
+            &mip::Options {
+                pump_variant: variant,
+                pump_rounding: mip::fp::PumpRounding::Propagate,
+                ..on()
+            }
+            .with_brancher(mip::BranchingRule::most_fractional()),
+        );
+        assert_eq!(sol.status, mip::Status::Optimal, "{variant:?}");
+        assert_eq!(sol.fp_found, 1, "{variant:?}");
+        assert_eq!(sol.fp_pumps, 0, "{variant:?}");
+        assert!((sol.objective - 3.0).abs() < 1e-9, "{variant:?}");
+    }
+}
+
+#[test]
+fn the_propagation_rounding_never_changes_the_answer() {
+    // Same-optimum oracle on both models, the general-integer one included.
+    for lp in [knapsack(), general_integer()] {
+        let off = mip::solve(
+            &lp,
+            &mip::Options {
+                root_cuts: false,
+                feasibility_jump: false,
+                ..mip::Options::default()
+            }
+            .with_brancher(mip::BranchingRule::most_fractional()),
+        );
+        let on = mip::solve(
+            &lp,
+            &mip::Options {
+                pump_rounding: mip::fp::PumpRounding::Propagate,
+                ..on()
+            }
+            .with_brancher(mip::BranchingRule::most_fractional()),
+        );
+        assert_eq!(on.status, mip::Status::Optimal);
+        assert!((on.objective - off.objective).abs() < 1e-9);
+    }
+}
