@@ -104,6 +104,10 @@ pub struct RootCutStops {
     pub max_rounds: u32,
     /// Stop once a round raises the root bound by less than this, relative to `max(1, |bound|)`.
     pub tailoff: f64,
+    /// While the search holds an incumbent, stop once a round closes less than this share of the
+    /// gap between the bound and the incumbent, in place of [`tailoff`](Self::tailoff); `0`
+    /// keeps the tail-off throughout.
+    pub gap_share: f64,
     /// The pool's nonzero budget as a share of the model's nonzeros; `f64::INFINITY` lifts it.
     pub pool_nnz_share: f64,
     /// The loop's wall budget in root-LP solve times.
@@ -119,6 +123,7 @@ impl Default for RootCutStops {
         RootCutStops {
             max_rounds: MAX_ROUNDS,
             tailoff: TAILOFF,
+            gap_share: 0.0,
             pool_nnz_share: POOL_NNZ_SHARE,
             effort_lps: EFFORT_LPS,
             effort_floor_secs: EFFORT_FLOOR_SECS,
@@ -212,6 +217,16 @@ pub enum Family {
     Plugin(u16),
 }
 
+/// Reads the search's incumbent key (`+inf` while there is none) for the loop's gap-share stop.
+#[derive(Clone, Copy)]
+pub struct IncumbentKey<'a>(pub &'a (dyn Fn() -> f64 + Sync));
+
+impl std::fmt::Debug for IncumbentKey<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "IncumbentKey({})", (self.0)())
+    }
+}
+
 /// Parameters of the root loop. The defaults are provisional values, not fitted ones.
 #[derive(Debug, Clone, Copy)]
 pub struct RootCutParams<'a> {
@@ -219,6 +234,13 @@ pub struct RootCutParams<'a> {
     pub max_rounds: u32,
     /// Stop once a round's relative root-bound improvement falls below this.
     pub tailoff: f64,
+    /// While [`incumbent`](Self::incumbent) gives a finite key, stop once a round closes less
+    /// than this share of the gap between the bound and it, in place of
+    /// [`tailoff`](Self::tailoff); `0` keeps the tail-off throughout.
+    pub gap_share: f64,
+    /// The search's incumbent in minimization key space (`+inf` while there is none), read after
+    /// every round.
+    pub incumbent: Option<IncumbentKey<'a>>,
     /// Generation-side rejection rules of the MIR core.
     pub mir: MirParams,
     /// Per-round selection (efficacy floor, parallelism, cap).
@@ -259,6 +281,8 @@ impl Default for RootCutParams<'_> {
         RootCutParams {
             max_rounds: MAX_ROUNDS,
             tailoff: TAILOFF,
+            gap_share: 0.0,
+            incumbent: None,
             mir: MirParams::default(),
             manager: ManagerParams::default(),
             cmir: true,
@@ -815,6 +839,18 @@ pub(crate) fn root_cut_loop_with(
         run.separated += added as u64;
         let new_key = dir * sol.objective;
         let gain = (new_key - key) / key.abs().max(1.0);
+        // The share of the gap to the incumbent the round closed, when there is one.
+        let closed = (params.gap_share > 0.0)
+            .then(|| params.incumbent.map_or(f64::INFINITY, |f| (f.0)()))
+            .filter(|inc| inc.is_finite())
+            .map(|inc| {
+                let open = inc - key;
+                if open > 0.0 {
+                    (new_key - key) / open
+                } else {
+                    1.0
+                }
+            });
         key = new_key;
         let (relax, sol) = retire_slack_cuts(
             lp,
@@ -830,7 +866,11 @@ pub(crate) fn root_cut_loop_with(
         pool_nnz = cuts.iter().map(|c| c.cols.len()).sum();
         cur_rows = Some(RowView::new(&relax));
         cur = Some((relax, sol));
-        if gain < params.tailoff {
+        let tailed_off = match closed {
+            Some(share) => share < params.gap_share,
+            None => gain < params.tailoff,
+        };
+        if tailed_off {
             run.stop = LoopStop::Tailoff;
             break;
         }

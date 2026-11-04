@@ -94,7 +94,7 @@ default rule.
 | `cover_compete` | `mip.cuts.cover_compete=true\|false` | <B k="carry">false</B> | One cut per base row: the more efficacious of its cover and its c-MIR cut. |
 | `cover_choice` | `mip.cuts.cover_choice=value\|knapsack` | <B k="carry">Value</B> | How a cover is chosen: by the items' contribution to the row, or as the most violated cover of the knapsack relaxation. |
 | `cut_gmi` | `mip.cuts.separators.use` (`gmi`) | <B k="carry">true</B> | Gomory mixed-integer cuts. |
-| `gmi_rounds` | `mip.cuts.gmi.rounds=N\|all` | <B k="carry">all</B> | Separate GMI cuts in the root cut loop's first N rounds only. |
+| `gmi_rounds` | `mip.cuts.gmi.rounds=N\|all` | <B k="off">None</B> | Separate GMI cuts in the root cut loop's first N rounds only; `all` (`None`) separates them in every round. |
 | `clique_cuts` | `mip.cuts.clique`, `mip.cuts.separators.use` (`clique`) | <B k="off">false</B> | Clique cuts over a clique table. |
 | `zero_half_cuts` | `mip.cuts.zero_half`, `mip.cuts.separators.use` (`zero-half`) | <B k="off">false</B> | Zero-half cuts. |
 | `indicator_cuts` | `mip.cuts.separators.use` (`indicator`) | <B k="off">false</B> | Hull cuts for indicator constraints. |
@@ -107,6 +107,7 @@ default rule.
 | `root_cut_freeze` | `mip.cuts.root.freeze=binding\|dual` | <B k="carry">Dual</B> | Which binding cuts the pool keeps: all of them, or those with a nonzero row dual at the final root. |
 | `root_cut_stops.max_rounds` | `mip.cuts.root.rounds=N` | <B k="carry">100</B> | The most rounds. |
 | `root_cut_stops.tailoff` | `mip.cuts.root.tailoff=F` | <B k="carry">1e-3</B> | End when a round raises the bound by less than this, relatively. |
+| `root_cut_stops.gap_share` | `mip.cuts.root.gap_share=F` | <B k="carry">0</B> | While the search holds an incumbent, end when a round closes less than this share of the gap to it, in place of the tail-off. |
 | `root_cut_stops.pool_nnz_share` | `mip.cuts.root.pool_share=S` | <B k="carry">inf</B> | The pool's nonzero budget as a share of the model's nonzeros. |
 | `root_cut_stops.effort_lps` | `mip.cuts.root.effort=LPS` | <B k="carry">1000.0</B> | The time budget, in root-LP solve times. |
 | `root_cut_stops.effort_floor_secs` | `mip.cuts.root.floor=SECS` | <B k="carry">10.0</B> | The least time budget, in seconds. |

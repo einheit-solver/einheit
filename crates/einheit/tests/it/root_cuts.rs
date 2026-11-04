@@ -28,7 +28,8 @@ use einheit::lp::{Driver, Lp, Options, PresolveMode, Sense, Status, VarType, sol
 use einheit::mip;
 use einheit::mip::cuts::gmi::{gmi_cut, integral_rows};
 use einheit::mip::cuts::{
-    BaseRow, Derivation, Freeze, LoopStop, MirParams, RootCutParams, RowView, root_cut_loop,
+    BaseRow, Derivation, Freeze, IncumbentKey, LoopStop, MirParams, RootCutParams, RowView,
+    root_cut_loop,
 };
 use einheit::model::LpBuilder;
 use num_rational::BigRational;
@@ -586,6 +587,53 @@ fn root_cuts_prove_the_same_optimum_at_one_and_four_racers() {
         }
     }
     assert!(fired >= 12, "the loop kept cuts on only {fired} solves");
+}
+
+/// The gap-share stop reads the incumbent after every round: with an incumbent far from the bound
+/// no round closes twice the gap, so a loop that runs on without a tail-off stops after its first
+/// round; without an incumbent (`+inf`) the tail-off rules, and the loop runs as it would.
+#[test]
+fn the_gap_share_stop_reads_the_incumbent() {
+    let mut rng = Lcg(0x2856);
+    let mut long = 0u32;
+    fn far() -> f64 {
+        1e12
+    }
+    fn none() -> f64 {
+        f64::INFINITY
+    }
+    for case in 0..400 {
+        let lp = random_mip(&mut rng, 3 + (case % 3), 0);
+        let root = solve(&lp, &lp_opts());
+        if root.status != Status::Optimal {
+            continue;
+        }
+        let open = RootCutParams {
+            tailoff: 0.0,
+            ..unbudgeted()
+        };
+        let free = root_cut_loop(&lp, &root, &lp_opts(), &open, None, 0.0);
+        if free.rounds < 2 {
+            continue;
+        }
+        long += 1;
+        let with = |incumbent: &'static (dyn Fn() -> f64 + Sync)| RootCutParams {
+            gap_share: 2.0,
+            incumbent: Some(IncumbentKey(incumbent)),
+            ..open
+        };
+        let gapped = root_cut_loop(&lp, &root, &lp_opts(), &with(&far), None, 0.0);
+        assert_eq!(
+            gapped.rounds, 1,
+            "case {case}: the gap stop let the loop run on"
+        );
+        let without = root_cut_loop(&lp, &root, &lp_opts(), &with(&none), None, 0.0);
+        assert_eq!(
+            without.rounds, free.rounds,
+            "case {case}: with no incumbent the tail-off should rule"
+        );
+    }
+    assert!(long >= 10, "only {long} loops ran past one round");
 }
 
 /// Arm 4: the loop never exceeds its round cap — and the cap is not vacuous: with a cap of one,

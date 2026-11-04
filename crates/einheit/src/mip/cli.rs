@@ -207,6 +207,10 @@
 //!   ends on its tail-off): a tail-off of 1e-3 ends the loop, and the round, pool and wall
 //!   budgets (100 rounds, no pool budget, 1000 root-LP times with a 10 s floor, the whole time
 //!   limit) are safety bounds.
+//! - `mip.cuts.root.gap_share=F`: while the search holds an incumbent, the root cut loop stops
+//!   once a round closes less than this share of the gap between its bound and the incumbent, in
+//!   place of the tail-off; without an incumbent the tail-off stops it. `0` (default) keeps the
+//!   tail-off throughout. The closed-root shape stops on its tail-off.
 //! - `mip.cuts.root.freeze=binding|dual`: which of the cuts binding at the root cut loop's final
 //!   root the pool keeps. `dual` (default, ADR 0175, the root cut loop's freeze keeps only the cuts that carry the root bound by default) keeps those whose row dual there is not zero,
 //!   the cuts that carry the root bound, and leaves the others out of the relaxation every node

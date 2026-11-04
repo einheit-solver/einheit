@@ -915,21 +915,15 @@ pub static FLAGS: &[Flag] = &[
         },
         group: Group::Cuts,
         help: "Separate GMI cuts in the root cut loop's first N rounds only.",
-        default: Some(|o| {
-            if o.gmi_rounds == u32::MAX {
-                "all".to_owned()
-            } else {
-                o.gmi_rounds.to_string()
-            }
-        }),
+        default: Some(|o| o.gmi_rounds.map_or("all".to_owned(), |n| n.to_string())),
         setting: None,
         key: Some("mip.cuts.gmi.rounds"),
         fields: &[field!(gmi_rounds)],
         apply: |p, v| {
             p.opts.gmi_rounds = if v == "all" {
-                u32::MAX
+                None
             } else {
-                count("`mip.cuts.gmi.rounds`", v)?
+                Some(count("`mip.cuts.gmi.rounds`", v)?)
             };
             Ok(())
         },
@@ -969,6 +963,24 @@ pub static FLAGS: &[Flag] = &[
         fields: &[field!(root_cut_stops.tailoff)],
         apply: |p, v| {
             p.opts.root_cut_stops.tailoff = stop_rule("`mip.cuts.root.tailoff`", v, false)?;
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: Value::Text {
+            metavar: "F",
+            needs: "a number",
+        },
+        group: Group::Cuts,
+        help: "While the search holds an incumbent, end the loop when a round closes less than \
+               this share of the gap to it; 0 keeps the tail-off throughout.",
+        default: Some(|o| o.root_cut_stops.gap_share.to_string()),
+        setting: None,
+        key: Some("mip.cuts.root.gap_share"),
+        fields: &[field!(root_cut_stops.gap_share)],
+        apply: |p, v| {
+            p.opts.root_cut_stops.gap_share = stop_rule("`mip.cuts.root.gap_share`", v, false)?;
             Ok(())
         },
     },

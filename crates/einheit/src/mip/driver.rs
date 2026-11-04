@@ -3105,9 +3105,14 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         if let Some(t) = &table {
             self.root.clique_table = t.stats();
         }
+        let shared = self.shared;
+        let incumbent = move || shared.incumbent_key();
         let params = RootCutParams {
             max_rounds: stops.max_rounds,
             tailoff: stops.tailoff,
+            // The closed-root shape stops on its tail-off: its own families decide its rounds.
+            gap_share: if closed { 0.0 } else { stops.gap_share },
+            incumbent: Some(cuts::IncumbentKey(&incumbent)),
             pool_nnz_share: stops.pool_nnz_share,
             aggregation: self.opts.cut_aggregation,
             aggregation_rules: self.opts.cut_aggregation_rules,
@@ -3145,7 +3150,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             gmi_rounds: if closed {
                 u32::MAX
             } else {
-                self.opts.gmi_rounds
+                self.opts.gmi_rounds.unwrap_or(u32::MAX)
             },
             ..RootCutParams::default()
         };

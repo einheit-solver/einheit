@@ -393,9 +393,9 @@ pub struct Options {
     /// tableau (the separator `gmi`). Default **on**.
     pub cut_gmi: bool,
     /// With [`cut_gmi`](Self::cut_gmi), separate GMI cuts in the root loop's first this many
-    /// rounds only ([`cuts::RootCutParams::gmi_rounds`]); `u32::MAX` separates them in every
-    /// round. Default **every round**.
-    pub gmi_rounds: u32,
+    /// rounds only ([`cuts::RootCutParams::gmi_rounds`]); `None` separates them in every round.
+    /// Default **`None`**.
+    pub gmi_rounds: Option<u32>,
     /// With [`root_cuts`](Self::root_cuts), also separate c-MIR cuts from **aggregations** of
     /// the original rows, continuous variables complemented at their variable bounds where those
     /// are nearer ([`cuts::aggregate`]; Marchand & Wolsey 2001). Default **on** (ADR 0143, the
@@ -793,7 +793,7 @@ impl Default for Options {
             root_cut_per_round: cuts::ManagerParams::default().max_per_round,
             cut_cmir: true,
             cut_gmi: true,
-            gmi_rounds: u32::MAX,
+            gmi_rounds: None,
             cut_aggregation: true,
             cover_cuts: true,
             cover_compete: false,
