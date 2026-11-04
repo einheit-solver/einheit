@@ -60,6 +60,8 @@ fn same_optimum_oracle_pump_never_changes_the_answer() {
         let off = mip::solve(
             &lp,
             &mip::Options {
+                // The pump is on by default; the arm without it turns it off.
+                heur_fp: false,
                 root_cuts: false,
                 feasibility_jump: false,
                 ..mip::Options::default()
@@ -172,6 +174,8 @@ fn every_pump_variant_fires_and_never_changes_the_answer() {
         let off = mip::solve(
             &lp,
             &mip::Options {
+                // The pump is on by default; the arm without it turns it off.
+                heur_fp: false,
                 root_cuts: false,
                 feasibility_jump: false,
                 ..mip::Options::default()
@@ -267,6 +271,8 @@ fn the_propagation_rounding_never_changes_the_answer() {
         let off = mip::solve(
             &lp,
             &mip::Options {
+                // The pump is on by default; the arm without it turns it off.
+                heur_fp: false,
                 root_cuts: false,
                 feasibility_jump: false,
                 ..mip::Options::default()

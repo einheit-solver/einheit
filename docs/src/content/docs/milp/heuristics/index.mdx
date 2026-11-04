@@ -31,12 +31,12 @@ Fix-and-propagate, the pump and the dive run only while no point is known.
 | Name | Field | Default |
 | --- | --- | --- |
 | `fix-propagate` | `fix_propagate` | <B k="carry">on</B> |
-| `pump` | `heur_fp` | <B k="off">off</B> |
+| `pump` | `heur_fp` | <B k="carry">on</B> |
 | `dive` | `dive` | <B k="off">off</B> |
 | `sub-mip` | `sub_mip` | <B k="off">off</B> |
 
 The command line selects them with `mip.heuristics.use`, a list that replaces the default
-`["fix-propagate"]`; the switches on each page apply when the list is not set. See
+`["fix-propagate", "pump"]`; the switches on each page apply when the list is not set. See
 [MIP settings](/cli/config/#mip-settings).
 
 ## When it matters

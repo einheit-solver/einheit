@@ -208,13 +208,9 @@ pub struct Options {
     pub mip_gap: f64,
     /// Run the root **feasibility pump** ([`fp`]) when the root LP is fractional and no incumbent
     /// exists yet — the no-incumbent breaker (without one the cutoff stays `+inf` and nothing
-    /// prunes). Default **off**. A pump incumbent is verified on the original model exactly like
-    /// any other; it can only tighten the cutoff, never change the answer.
-    // Run the root **feasibility pump** ([`fp`]) when the root LP is fractional and no
-    // incumbent exists yet — the no-incumbent breaker (without one the cutoff stays `+inf` and
-    // nothing prunes). Default **off** (lever-promotion protocol: default-off until the
-    // ship-gate says otherwise). A pump incumbent is verified on the original model exactly like
-    // any other; it can only tighten the cutoff, never change the answer.
+    /// prunes). Default **on**; `mip.pump.enabled=false` turns it off. A pump incumbent is
+    /// verified on the original model exactly like any other; it can only tighten the cutoff,
+    /// never change the answer.
     pub heur_fp: bool,
     /// Which feasibility pump runs ([`fp::PumpVariant`]): the classic one (the default), one of
     /// the differentiable pump's descent losses, the reweighted pump or the penalty pump.
@@ -765,7 +761,7 @@ impl Default for Options {
             node_limit: None,
             memory_limit: None,
             mip_gap: 0.0,
-            heur_fp: false,
+            heur_fp: true,
             pump_variant: fp::PumpVariant::Classic,
             pump_rounds: fp::MAX_PUMPS,
             pump_rounding: fp::PumpRounding::Nearest,

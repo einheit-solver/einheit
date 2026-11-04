@@ -89,6 +89,8 @@ fn opts(sub_mip: bool, node_limit: Option<u64>) -> mip::Options {
         // Fix-and-propagate would find the optimum on its own; the test needs the poor point (or no
         // point) to be what the sub-MIP starts from.
         fix_propagate: false,
+        // The pump off too: on by default, it would supply a root point.
+        heur_fp: false,
         // Root cuts off for the same reason: the loop closes this model's root at its optimum.
         root_cuts: false,
         // The pairwise rule fixes every z_i, which x_i dominates, and [`Poor`] writes its point

@@ -44,6 +44,8 @@ fn opts(fix_propagate: bool, fixprop_before_cuts: bool) -> mip::Options {
         root_cuts: true,
         fix_propagate,
         fixprop_before_cuts,
+        // The pump off: on by default, it would supply a root point beside the walk's.
+        heur_fp: false,
         ..mip::Options::default()
     }
 }

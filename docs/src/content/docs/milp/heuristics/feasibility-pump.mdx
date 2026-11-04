@@ -1,6 +1,6 @@
 ---
 title: Feasibility pump
-description: Alternate between rounding the LP point and finding the LP point nearest the rounding, with the objective mixed in. Off by default. A preview.
+description: Alternate between rounding the LP point and finding the LP point nearest the rounding, with the objective mixed in. On by default. A preview.
 sidebar:
   order: 3
 ---
@@ -75,7 +75,8 @@ the tenth round on, a tenth of the order is swapped at random each round, from a
 propagation finds the domains empty, the remaining columns are rounded to nearest. The penalty pumps
 round by their weights and ignore this setting.
 
-It runs at the root, once, when the root point is fractional and no point is known.
+It runs at the root, once, when the root point is fractional and no point is known. It is on by
+default: the examples below turn it off, or change its variant.
 
 ## When it matters
 
@@ -85,7 +86,7 @@ models where fix-and-propagate already finds a point, it does not run.
 
 ## Options
 
-### `heur_fp` <B k="off">false</B> · `mip.pump.enabled=true|false` · `mip.heuristics.use` (`pump`)
+### `heur_fp` <B k="carry">true</B> · `mip.pump.enabled=true|false` · `mip.heuristics.use` (`pump`)
 
 Run the pump.
 
@@ -110,9 +111,9 @@ It has no option of its own; set it in a settings file or with `--set`.
 <Tabs>
   <TabItem label="CLI">
     ```console
-    $ einheit mip model.mps --set mip.pump.enabled=true
-    $ einheit mip model.mps --set mip.pump.enabled=true --set mip.pump.variant=dp2
-    $ einheit mip model.mps --set mip.heuristics.use=fix-propagate,pump
+    $ einheit mip model.mps --set mip.pump.enabled=false
+    $ einheit mip model.mps --set mip.pump.variant=dp2
+    $ einheit mip model.mps --set mip.heuristics.use=fix-propagate
     ```
   </TabItem>
   <TabItem label="Rust">
@@ -122,7 +123,7 @@ It has no option of its own; set it in a settings file or with `--set`.
 
     let lp = mps::parse_mps(&std::fs::read_to_string("model.mps")?)?;
     let mut opts = Options::default();
-    opts.mip.heur_fp = true;
+    opts.mip.heur_fp = false;
     let sol = einheit::solve_with(&lp, &opts);
     ```
   </TabItem>
@@ -131,7 +132,7 @@ It has no option of its own; set it in a settings file or with `--set`.
     import einheit
 
     lp = einheit.parse_mps(open("model.mps").read())
-    sol = einheit.solve(lp, heuristics=["fix-propagate", "pump"])
+    sol = einheit.solve(lp, heuristics=["fix-propagate"])
     ```
   </TabItem>
 </Tabs>

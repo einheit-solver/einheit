@@ -7,7 +7,7 @@
 //! | key | selects | |
 //! |---|---|---|
 //! | `mip.branching.use` | the branching rule | one name; `reliability` by default |
-//! | `mip.heuristics.use` | the primal heuristics | a list; `["fix-propagate"]` by default |
+//! | `mip.heuristics.use` | the primal heuristics | a list; `["fix-propagate", "pump"]` by default |
 //! | `mip.cuts.separators.use` | the root cut loop's separators | a list; `["cmir", "aggregation", "gmi"]` by default |
 //! | `mip.lazy.use` | the lazy-constraint checks | a list; none by default |
 //! | `observers.use`, `controllers.use` | the search's observers and controllers | lists |
@@ -745,7 +745,7 @@ pub struct Key {
     pub names: Vec<String>,
     /// Whether the slot takes a list of names rather than one.
     pub list: bool,
-    /// The default, as a settings-file literal: `true`, `"reliability"`, `["fix-propagate"]`.
+    /// The default, as a settings-file literal: `true`, `"reliability"`, `["fix-propagate", "pump"]`.
     pub default: String,
     /// One sentence on what it does.
     pub help: &'static str,

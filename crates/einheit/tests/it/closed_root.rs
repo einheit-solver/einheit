@@ -44,6 +44,8 @@ fn opts(closed_root: bool, heuristics: bool) -> mip::Options {
         // The phase runs only without an incumbent: these arms decide whether the root
         // heuristics leave one.
         fix_propagate: heuristics,
+        // The pump is a root heuristic too, and on by default.
+        heur_fp: heuristics,
         heur_queue: false,
         // The phase runs where the shipped loop left the root bound unmoved; without that loop
         // the bound is the root LP's.

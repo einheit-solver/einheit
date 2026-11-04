@@ -70,7 +70,7 @@ These keyword arguments apply to a MIP solve:
 | `racers` | `int \| None` | one per physical core | The number of racers. `1` is a deterministic search. |
 | `presolve` | `bool \| None` | `True` | Presolve the model before the search. |
 | `brancher` | `str \| None` | `"reliability"` | The branching rule, as `mip.branching.use`. |
-| `heuristics` | `list[str] \| None` | `["fix-propagate"]` | The primal heuristics, as `mip.heuristics.use`. |
+| `heuristics` | `list[str] \| None` | `["fix-propagate", "pump"]` | The primal heuristics, as `mip.heuristics.use`. |
 | `separators` | `list[str] \| None` | `["cmir", "aggregation", "gmi"]` | The cut separators, as `mip.cuts.separators.use`. |
 | `lazy` | `list[str] \| None` | `[]` | The lazy-constraint checks, as `mip.lazy.use`. |
 | `observers`, `controllers` | `list[str] \| None` | `[]` | Plugin observers and controllers by name. |

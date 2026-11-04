@@ -102,7 +102,7 @@ MILP settings:
 | Setting | Selects | Default |
 | --- | --- | --- |
 | `mip.branching.use` | the branching rule; one name | `"reliability"` |
-| `mip.heuristics.use` | the primal heuristics; a list | `["fix-propagate"]` |
+| `mip.heuristics.use` | the primal heuristics; a list | `["fix-propagate", "pump"]` |
 | `mip.cuts.separators.use` | the cut separators; a list | `["cmir", "aggregation", "gmi"]` |
 | `mip.lazy.use` | the lazy-constraint checks; a list | `[]` |
 

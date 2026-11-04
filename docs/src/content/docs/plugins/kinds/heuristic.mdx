@@ -91,8 +91,8 @@ When one of its points becomes the search's best point, the result names the heu
 | Python | `einheit.solve(lp, heuristics=["<plugin>.<item>"])` |
 | Rust | `mip::Options::heuristics`, from `einheit::mip::plugin::heuristic(&registry, "<plugin>.<item>")` |
 
-The list replaces the default, `["fix-propagate"]`. To keep fix-and-propagate, list it beside the
-plugin's heuristic. The item's own settings sit under `mip.heuristics.<plugin>.<item>.<key>`. With
+The list replaces the default, `["fix-propagate", "pump"]`. To keep fix-and-propagate and the pump, list them beside
+the plugin's heuristic. The item's own settings sit under `mip.heuristics.<plugin>.<item>.<key>`. With
 only branchers and heuristics selected, presolve stays on, and the heuristic sees the presolved
 model; see [MIP plugins](/plugins/mip/#the-model-a-plugin-sees).
 

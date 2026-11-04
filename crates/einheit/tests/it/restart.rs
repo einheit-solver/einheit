@@ -477,6 +477,8 @@ fn a_restart_from_the_optimum_answers_with_the_optimum() {
                 presolve: false,
                 root_cuts: false,
                 fix_propagate: false,
+                // The pump off too: on by default, it would supply a root point.
+                heur_fp: false,
                 heuristics: vec![propose(x)],
                 restart: true,
                 restart_share: 1e-9,

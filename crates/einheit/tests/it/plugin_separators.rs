@@ -266,6 +266,8 @@ fn an_invalid_row_a_verified_point_violates_withdraws_the_proof() {
             heuristics: vec![offer(x)],
             // Off so the offered point is the first incumbent.
             fix_propagate: false,
+            // The pump off too: on by default, it would supply a root point.
+            heur_fp: false,
             ..base()
         }
         .with_brancher(mip::BranchingRule::most_fractional()),
