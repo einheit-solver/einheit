@@ -119,6 +119,9 @@
 //!   exists — the no-incumbent breaker (an early verified incumbent turns pruning on). Default off;
 //!   a pump incumbent is verified on the original model like any other. `stats.heur_incumbents` /
 //!   `stats.fp_pumps` report it.
+//! - `mip.pump.variant=classic|dp2|dp3|dp4|exp|penalty-add|penalty-mul`: which pump runs, the
+//!   classic one by default, the differentiable pump's descent losses, the reweighted pump or the
+//!   penalty pump. `mip.pump.rounds=N`: the most pump LPs it solves, 60 by default.
 //! - `mip.branching.use=NAME`: the branching rule, the branching slot: einheit's own
 //!   `most-fractional`, `pseudocost` or `reliability`, or a plugin's. Default `reliability` (ADR
 //!   0141, reliability branching is the default): strong-branches the candidates whose pseudocosts
@@ -702,6 +705,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         println!("stats.dual_bound={}", sol.dual_bound);
         println!("stats.heur_incumbents={}", sol.heur_incumbents);
         println!("stats.fp_pumps={}", sol.fp_pumps);
+        println!("stats.fp_found={}", sol.fp_found);
         println!("stats.node_retries={}", sol.node_retries);
         println!("stats.unresolved_nodes={}", sol.unresolved_nodes);
         println!("stats.node_resolves={}", sol.node_resolves);

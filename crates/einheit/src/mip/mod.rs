@@ -216,6 +216,11 @@ pub struct Options {
     // ship-gate says otherwise). A pump incumbent is verified on the original model exactly like
     // any other; it can only tighten the cutoff, never change the answer.
     pub heur_fp: bool,
+    /// Which feasibility pump runs ([`fp::PumpVariant`]): the classic one (the default), one of
+    /// the differentiable pump's descent losses, the reweighted pump or the penalty pump.
+    pub pump_variant: fp::PumpVariant,
+    /// The most pump LPs one feasibility pump solves ([`fp::MAX_PUMPS`] by default).
+    pub pump_rounds: usize,
     /// A variable within this distance of an integer counts as integral (branching + snapping).
     pub int_tol: f64,
     /// Feasibility tolerance for verifying a candidate incumbent against the ORIGINAL model
@@ -753,6 +758,8 @@ impl Default for Options {
             memory_limit: None,
             mip_gap: 0.0,
             heur_fp: false,
+            pump_variant: fp::PumpVariant::Classic,
+            pump_rounds: fp::MAX_PUMPS,
             int_tol: 1e-6,
             feas_tol: 1e-6,
             dive: false,
@@ -851,6 +858,8 @@ impl std::fmt::Debug for Options {
             .field("memory_limit", &self.memory_limit)
             .field("mip_gap", &self.mip_gap)
             .field("heur_fp", &self.heur_fp)
+            .field("pump_variant", &self.pump_variant)
+            .field("pump_rounds", &self.pump_rounds)
             .field("int_tol", &self.int_tol)
             .field("feas_tol", &self.feas_tol)
             .field("dive", &self.dive)
@@ -1006,6 +1015,8 @@ pub struct Solution {
     pub cutoff_probes: u64,
     /// Pump LP re-solves the feasibility pump performed (diagnostic; `0` when off).
     pub fp_pumps: u64,
+    /// Feasibility pumps that ended on a verified point (diagnostic; `0` when off).
+    pub fp_found: u64,
     /// LP reoptimizations spent by the rounding dive; `0` when the dive is off (or never fired).
     /// Kept out of `nodes`, which stays the tree-size diagnostic (a dive is a probe, not search).
     // LP reoptimizations spent by the rounding dive; `0` when the dive is off (or never

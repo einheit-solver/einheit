@@ -1658,6 +1658,8 @@ struct RacerStats {
     cutoff_probes: u64,
     /// Feasibility-pump LP re-solves.
     fp_pumps: u64,
+    /// Feasibility pumps that ended on a verified point.
+    fp_found: u64,
     /// Node LPs re-solved cold after their warm start failed numerically ([`solve_node`]).
     node_retries: u64,
     /// Columns node propagation tightened, summed over nodes.
@@ -1953,6 +1955,7 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
         o.stats.fj_runs += h.stats.fj_runs;
         o.stats.cutoff_probes += h.stats.cutoff_probes;
         o.stats.fp_pumps += h.stats.fp_pumps;
+        o.stats.fp_found += h.stats.fp_found;
         o.stats.node_retries += h.stats.node_retries;
         o.stats.prop_tightenings += h.stats.prop_tightenings;
         o.stats.prop_prunes += h.stats.prop_prunes;
@@ -2080,6 +2083,7 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         fj_runs: o.stats.fj_runs,
         cutoff_probes: o.stats.cutoff_probes + shared.cutoff_probes(),
         fp_pumps: o.stats.fp_pumps,
+        fp_found: o.stats.fp_found,
         dive_solves: o.stats.dive_solves,
         fixprop_walks: o.stats.fixprop_walks,
         fixprop_found: o.stats.fixprop_found,
@@ -3991,10 +3995,13 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             root_x,
             self.opts.int_tol,
             self.opts.feas_tol,
+            self.opts.pump_variant,
+            self.opts.pump_rounds,
             remaining,
             &mut fp_stats,
         );
         self.stats.fp_pumps += fp_stats.pumps;
+        self.stats.fp_found += fp_stats.found;
         if let Some(inc) = found {
             // No incumbent existed (guard above), so the offer always installs.
             self.offer_incumbent(inc);

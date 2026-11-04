@@ -162,3 +162,73 @@ fn integer_infeasible_model_yields_no_pump_incumbent() {
     assert_eq!(sol.status, mip::Status::Infeasible);
     assert_eq!(sol.heur_incumbents, 0);
 }
+
+#[test]
+fn every_pump_variant_fires_and_never_changes_the_answer() {
+    // Each pump variant beside the classic one lands on the optimum the search without the pump
+    // proves (same-optimum oracle), and runs the pump on the knapsack, whose root it reaches
+    // fractional with no incumbent (non-vacuity).
+    for (lp, fires) in [(knapsack(), true), (general_integer(), false)] {
+        let off = mip::solve(
+            &lp,
+            &mip::Options {
+                root_cuts: false,
+                feasibility_jump: false,
+                ..mip::Options::default()
+            }
+            .with_brancher(mip::BranchingRule::most_fractional()),
+        );
+        for loss in [
+            mip::fp::PumpVariant::Dp2,
+            mip::fp::PumpVariant::Dp3,
+            mip::fp::PumpVariant::Dp4,
+            mip::fp::PumpVariant::Exp,
+            mip::fp::PumpVariant::PenaltyAdd,
+            mip::fp::PumpVariant::PenaltyMul,
+        ] {
+            let on = mip::solve(
+                &lp,
+                &mip::Options {
+                    pump_variant: loss,
+                    ..on()
+                }
+                .with_brancher(mip::BranchingRule::most_fractional()),
+            );
+            assert_eq!(on.status, mip::Status::Optimal, "{loss:?}");
+            assert!(
+                !fires || on.fp_pumps >= 1,
+                "{loss:?}: the pump never solved a pump LP"
+            );
+            assert!(
+                (on.objective - off.objective).abs() < 1e-9,
+                "{loss:?} changed the answer: {} vs {}",
+                on.objective,
+                off.objective
+            );
+        }
+    }
+}
+
+#[test]
+fn the_round_budget_caps_the_pump_lps() {
+    // On the knapsack the first pump LP reproduces the fractional root vertex (its blend weight
+    // is all objective), so a one-round pump solves exactly one LP; the default budget
+    // cracks it (`non_vacuity_pump_fires_and_installs_on_the_knapsack`).
+    for loss in [
+        mip::fp::PumpVariant::Classic,
+        mip::fp::PumpVariant::Dp4,
+        mip::fp::PumpVariant::PenaltyMul,
+    ] {
+        let sol = mip::solve(
+            &knapsack(),
+            &mip::Options {
+                pump_variant: loss,
+                pump_rounds: 1,
+                ..on()
+            }
+            .with_brancher(mip::BranchingRule::most_fractional()),
+        );
+        assert_eq!(sol.status, mip::Status::Optimal);
+        assert_eq!(sol.fp_pumps, 1, "{loss:?}");
+    }
+}

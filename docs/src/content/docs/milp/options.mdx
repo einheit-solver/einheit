@@ -123,6 +123,8 @@ default rule.
 | `fixprop_repair` | `mip.fix_propagate.repair=true\|false` | <B k="off">false</B> | Repair a contradicting fixing by shifting the columns already fixed before undoing it. |
 | `fixprop_before_cuts` | `mip.fix_propagate.before_cuts=true\|false` | <B k="off">false</B> | Walk from the root LP's point, before the root cut loop, and again after it when that walk finds nothing. |
 | `heur_fp` | `mip.pump.enabled`, `mip.heuristics.use` (`pump`) | <B k="off">false</B> | The feasibility pump at the root. |
+| `pump_variant` | `mip.pump.variant=classic\|dp2\|dp3\|dp4\|exp\|penalty-add\|penalty-mul` | <B k="carry">Classic</B> | Which pump runs: the classic one, a descent loss of the differentiable pump, the reweighted pump or the penalty pump. |
+| `pump_rounds` | `mip.pump.rounds=N` | <B k="carry">60</B> | The most rounds one pump runs. |
 | `dive` | `mip.dive`, `mip.heuristics.use` (`dive`) | <B k="off">false</B> | A rounding dive. |
 | `sub_mip` | `mip.sub_mip.enabled`, `mip.heuristics.use` (`sub-mip`) | <B k="off">false</B> | A sub-MIP (RINS or RENS) around the root LP point. |
 | `sub_mip_adaptive` | `mip.sub_mip.rate=adaptive` | <B k="off">false</B> | Adapt the sub-MIP's fixing rate. |

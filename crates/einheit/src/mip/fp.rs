@@ -27,6 +27,24 @@
 //! * The pump LPs are **cold `solve` calls on a clone with a swapped objective** — presolve OFF
 //!   and dual simplex, matching the v1 node-LP contract. Warm-starting successive pump LPs from
 //!   the previous pump basis is an obvious follow-up once this earns its place.
+//! * [`PumpVariant`] picks how the distance objective is built. Beside the classic one above, the
+//!   pump offers the three losses of the differentiable feasibility pump (Cacciola, Forel,
+//!   Frangioni & Lodi, IPCO 2025). That paper reads the pump as gradient descent on the LP's cost
+//!   vector `θ`, with minus the identity as the Jacobian of the LP's argmin: the classic pump is
+//!   the step `θ ← (1 − ηγ)θ + η∇f(x*)` with `ηγ = 1` and the integrality loss
+//!   `f = Σ min(x, 1 − x)`. The descent losses keep `θ` from pump to pump and step on the squared
+//!   integrality loss, on the rounded point's normalized row violations through a Gaussian soft
+//!   rounding, or on both, with the paper's step size `η` and regularization `γ`. They start from
+//!   the classic distance, so the first pump LP is the classic one, and a cycle flip turns `θ`
+//!   on the flipped coordinates toward their flipped rounding, the paper's counterpart of
+//!   flipping `x̃`.
+//! * Two more named pumps are variants beside them. The reweighted pump of De Santis, Lucidi &
+//!   Rinaldi (SIAM J. Optim. 2013) weights each column's distance by the slope of a concave
+//!   integrality merit at the LP point, here their exponential one. The penalty pump of Geißler,
+//!   Morsi, Schewe & Schmidt (SIAM J. Optim. 2017) replaces the random flips by penalty weights
+//!   on rounding each column down and up: the rounding takes the cheaper side, the distance pulls
+//!   by the weight, and at a cycle the weight of the side each still-fractional column was rounded
+//!   to grows, additively or tenfold, with the objective weight decaying only then.
 // * **Root-only, default-off** (the lever-promotion protocol; the driver fires it once after the
 //   root LP when no incumbent exists). Periodic in-tree re-fires are a measured follow-up.
 
@@ -35,8 +53,8 @@ use crate::lp::{
 };
 use crate::mip::incumbent::{self, Incumbent};
 
-/// Budget knobs, compiled constants first (tuning is measurement-pulled).
-const MAX_PUMPS: usize = 60;
+/// The pump budget, in pump LPs: the default of [`Options::pump_rounds`](crate::mip::Options::pump_rounds).
+pub const MAX_PUMPS: usize = 60;
 /// How many consecutive repeats of `x̃` count as a cycle (1 = immediate repeat).
 const CYCLE_HISTORY: usize = 3;
 /// Fixed RNG seed — determinism over wall-clock, always.
@@ -48,6 +66,156 @@ const SEED: u64 = 0x9E37_79B9_7F4A_7C15;
 /// an incumbent too weak to prune with or to pass the 2% standing band).
 const ALPHA_0: f64 = 1.0;
 const ALPHA_DECAY: f64 = 0.9;
+
+/// The descent losses' soft rounding: `x̃` is perturbed by `ε·Z`, `Z` standard Gaussian, so the
+/// rounding's derivative is the Gaussian density `φ((0.5 − frac(x)) / ε) / ε`. The paper's value.
+const SOFT_ROUNDING_EPS: f64 = 0.15;
+/// A row counts as violated by the rounded point when its normalized violation exceeds this. The
+/// paper's value; it only keeps rounding noise out of the loss.
+const VIOLATION_EPS: f64 = 1e-8;
+/// The slope parameter `α` of the reweighted pump's exponential merit `1 − exp(−α·d)`, `d` the
+/// distance to the nearer integer. The paper's value.
+const EXP_ALPHA: f64 = 0.5;
+
+/// Which pump runs: how it builds each pump LP's distance objective, and for the penalty pump
+/// also how it rounds and how it leaves a cycle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PumpVariant {
+    /// The classic distance toward `x̃`: `+1` at a lower bound, `-1` at an upper bound, `0` for
+    /// an interior integer value.
+    #[default]
+    Classic,
+    /// DP2: a descent step on the squared integrality loss `Σ min(x, 1 − x)²` of the LP point.
+    Dp2,
+    /// DP3: a descent step on the rounded point's row violations only.
+    Dp3,
+    /// DP4: a descent step on both losses.
+    Dp4,
+    /// The reweighted pump: the classic distance weighted per column by the slope
+    /// `α·exp(−α·d)` of the exponential integrality merit at the LP point.
+    Exp,
+    /// The penalty pump with additive weight growth, `μ ← μ + 1`.
+    PenaltyAdd,
+    /// The penalty pump with multiplicative weight growth, `μ ← 10μ`.
+    PenaltyMul,
+}
+
+impl PumpVariant {
+    /// The names the `mip.pump.variant` setting takes, in declaration order.
+    pub const NAMES: [&'static str; 7] = [
+        "classic",
+        "dp2",
+        "dp3",
+        "dp4",
+        "exp",
+        "penalty-add",
+        "penalty-mul",
+    ];
+
+    const ALL: [Self; 7] = [
+        Self::Classic,
+        Self::Dp2,
+        Self::Dp3,
+        Self::Dp4,
+        Self::Exp,
+        Self::PenaltyAdd,
+        Self::PenaltyMul,
+    ];
+
+    /// The setting's name for this variant.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        Self::NAMES[self as usize]
+    }
+
+    /// The variant a setting names, or `None` for a name that is not one.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|l| l.name() == name)
+    }
+
+    /// The descent step's weights, or `None` for a pump that does not descend. The paper's best
+    /// values from its grid search on 125 MIPLIB 2017 models (its table of methods).
+    fn descent(self) -> Option<Descent> {
+        let (eta, gamma, beta, lambda) = match self {
+            Self::Dp2 => (0.8, 0.1, 1.0, 0.0),
+            Self::Dp3 => (0.3, 1.0, 0.0, 1.0),
+            Self::Dp4 => (0.6, 0.1, 10.0, 1e-3),
+            _ => return None,
+        };
+        Some(Descent {
+            eta,
+            gamma,
+            beta,
+            lambda,
+        })
+    }
+
+    /// The penalty pump's weight growth, or `None` for a pump that flips.
+    fn penalty(self) -> Option<fn(f64) -> f64> {
+        match self {
+            Self::PenaltyAdd => Some(|mu| mu + 1.0),
+            Self::PenaltyMul => Some(|mu| 10.0 * mu),
+            _ => None,
+        }
+    }
+}
+
+/// The weights of one descent step `θ ← (1 − ηγ)θ + η(β∇f + λ∇g)`: `f` the squared integrality
+/// loss of the LP point, `g` the averaged normalized row violation of its rounding.
+#[derive(Debug, Clone, Copy)]
+struct Descent {
+    /// The step size `η`.
+    eta: f64,
+    /// The weight `γ` of the regularization `‖θ‖² / 2`.
+    gamma: f64,
+    /// The weight `β` of the integrality loss.
+    beta: f64,
+    /// The weight `λ` of the feasibility loss.
+    lambda: f64,
+}
+
+/// The rows' normalizers for the feasibility loss, computed once per pump: each finite side
+/// `A_r x ≤ u_r` (or `≥ l_r`) is scaled by `1 / ‖[A_r, u_r]‖₂`, and the loss averages over the
+/// finite sides, as the paper's `Ax ≤ b` form counts an equality row twice.
+struct RowScale {
+    /// `1 / ‖[A_r, u_r]‖₂`, `0` where `u_r` is infinite.
+    inv_upper: Vec<f64>,
+    /// `1 / ‖[A_r, l_r]‖₂`, `0` where `l_r` is infinite.
+    inv_lower: Vec<f64>,
+    /// `1 / (number of finite sides)`.
+    inv_sides: f64,
+}
+
+impl RowScale {
+    fn new(lp: &Lp) -> Self {
+        let m = lp.num_rows();
+        let mut sq = vec![0.0; m];
+        for (&r, &v) in lp.row_idx.iter().zip(&lp.val) {
+            sq[r] += v * v;
+        }
+        let inv = |a2: f64, b: f64| {
+            if b.is_finite() {
+                let n = (a2 + b * b).sqrt();
+                if n > 1e-16 { 1.0 / n } else { 1.0 }
+            } else {
+                0.0
+            }
+        };
+        let inv_upper: Vec<f64> = (0..m).map(|r| inv(sq[r], lp.row_upper[r])).collect();
+        let inv_lower: Vec<f64> = (0..m).map(|r| inv(sq[r], lp.row_lower[r])).collect();
+        let sides = (0..m)
+            .map(|r| {
+                usize::from(lp.row_upper[r].is_finite()) + usize::from(lp.row_lower[r].is_finite())
+            })
+            .sum::<usize>();
+        RowScale {
+            inv_upper,
+            inv_lower,
+            inv_sides: 1.0 / sides.max(1) as f64,
+        }
+    }
+}
 
 /// Outcome counters the driver reports under `--stats` (non-vacuity observables).
 #[derive(Debug, Default, Clone, Copy)]
@@ -75,11 +243,15 @@ impl XorShift {
 ///
 /// `remaining` is the solve's remaining wall budget in seconds (`None` = unlimited); the pump
 /// hands it to every inner LP and re-checks it between pumps — the global time limit always wins.
+/// `variant` picks the pump and `rounds` caps the pump LPs.
+#[allow(clippy::too_many_arguments)]
 pub fn feasibility_pump(
     lp: &Lp,
     root_x: &[f64],
     int_tol: f64,
     feas_tol: f64,
+    variant: PumpVariant,
+    rounds: usize,
     remaining: impl Fn() -> Option<f64>,
     stats: &mut FpStats,
 ) -> Option<Incumbent> {
@@ -112,16 +284,34 @@ pub fn feasibility_pump(
     let mut rng = XorShift(SEED);
     let mut x_star: Vec<f64> = root_x.to_vec();
     let mut history: Vec<u64> = Vec::with_capacity(CYCLE_HISTORY);
+    let mut flipped: Vec<usize> = Vec::new();
 
-    for _ in 0..MAX_PUMPS {
+    // The descent losses' state: `θ` on the integer columns, kept from pump to pump, and the
+    // feasibility loss's row normalizers and row-weight buffer when it has weight.
+    let descent = variant.descent();
+    let mut theta = vec![0.0; if descent.is_some() { lp.num_cols() } else { 0 }];
+    let rows = descent
+        .filter(|d| d.lambda > 0.0)
+        .map(|_| RowScale::new(lp));
+    let mut row_weight = vec![0.0; if rows.is_some() { lp.num_rows() } else { 0 }];
+    // The penalty pump's weights on rounding each column down and up.
+    let grow = variant.penalty();
+    let size = if grow.is_some() { lp.num_cols() } else { 0 };
+    let (mut mu_down, mut mu_up) = (vec![1.0; size], vec![1.0; size]);
+
+    for pump in 0..rounds {
         if remaining().is_some_and(|r| r <= 0.0) {
             return None;
         }
 
         // Integral side: round the integer coords of x* (clamped to their finite bounds).
         let mut x_round = x_star.clone();
-        for &j in &ints {
-            x_round[j] = x_round[j].round().clamp(lp.col_lower[j], lp.col_upper[j]);
+        if grow.is_some() {
+            round_weighted(&mut x_round, &x_star, &ints, lp, &mu_down, &mu_up);
+        } else {
+            for &j in &ints {
+                x_round[j] = x_round[j].round().clamp(lp.col_lower[j], lp.col_upper[j]);
+            }
         }
         // The rounded point itself is a free candidate — usually row-infeasible, but O(nnz) to
         // check and occasionally an instant win (verify snaps + re-checks everything).
@@ -130,10 +320,45 @@ pub fn feasibility_pump(
             return Some(inc);
         }
 
+        // Descent step on θ from the last pump LP's point and its rounding, before a cycle flip
+        // changes the rounding.
+        if let Some(d) = descent
+            && pump > 0
+        {
+            descent_step(
+                lp,
+                &ints,
+                &x_star,
+                &x_round,
+                d,
+                rows.as_ref(),
+                &mut row_weight,
+                &mut theta,
+            );
+        }
+
         // Cycle break: if this x̃ was seen recently, flip the most-fractional integer coords.
         let h = hash_rounded(&x_round, &ints);
+        flipped.clear();
         if history.contains(&h) {
-            flip_most_fractional(&mut x_round, &x_star, &ints, lp, &mut rng);
+            if let Some(grow) = grow {
+                // The penalty pump's way out: every column the LP point still disagrees with
+                // weighs more on the side it was rounded to, and the rounding is redone.
+                for &j in &ints {
+                    if (x_star[j] - x_round[j]).abs() > int_tol {
+                        if x_round[j] < x_star[j] {
+                            mu_down[j] = grow(mu_down[j]);
+                        } else {
+                            mu_up[j] = grow(mu_up[j]);
+                        }
+                    }
+                }
+                x_round.copy_from_slice(&x_star);
+                round_weighted(&mut x_round, &x_star, &ints, lp, &mu_down, &mu_up);
+                alpha *= ALPHA_DECAY;
+            } else {
+                flip_most_fractional(&mut x_round, &x_star, &ints, lp, &mut rng, &mut flipped);
+            }
         }
         if history.len() == CYCLE_HISTORY {
             history.remove(0);
@@ -153,10 +378,52 @@ pub fn feasibility_pump(
                 0.0
             };
         }
+        let mut d_norm = (dist_nnz.max(1) as f64).sqrt();
+        // The weighted distances: the penalty pump pulls by the weight of the side the column is
+        // rounded to, the reweighted pump by the merit's slope at the LP point, normalized to
+        // the 2-norm of its weights as the classic distance is to its own.
+        if grow.is_some() {
+            for &j in &ints {
+                pump_lp.obj[j] *= if pump_lp.obj[j] > 0.0 {
+                    mu_down[j]
+                } else {
+                    mu_up[j]
+                };
+            }
+        } else if variant == PumpVariant::Exp {
+            let mut sq = 0.0;
+            for &j in &ints {
+                let frac = x_star[j] - x_star[j].floor();
+                let w = EXP_ALPHA * (-EXP_ALPHA * frac.min(1.0 - frac)).exp();
+                pump_lp.obj[j] *= w;
+                sq += pump_lp.obj[j] * pump_lp.obj[j];
+            }
+            d_norm = if sq > 0.0 { sq.sqrt() } else { 1.0 };
+        }
+        // The descent losses replace Δ by θ, normalized: the first pump takes the classic
+        // distance as its θ, and a cycle flip turns θ toward the flipped rounding.
+        if descent.is_some() {
+            if pump == 0 {
+                for &j in &ints {
+                    theta[j] = pump_lp.obj[j];
+                }
+            } else {
+                steer_flipped(&mut theta, &ints, &flipped, &pump_lp.obj);
+            }
+            let norm = ints
+                .iter()
+                .map(|&j| theta[j] * theta[j])
+                .sum::<f64>()
+                .sqrt();
+            let scale = if norm > 0.0 { 1.0 / norm } else { 1.0 };
+            for &j in &ints {
+                pump_lp.obj[j] = theta[j] * scale;
+            }
+            d_norm = 1.0;
+        }
         // Objective-FP blend: (1−α)·Δ/‖Δ‖ + α·c_key/‖c‖ over ALL columns (continuous columns
         // carry only the objective term). α decays per pump — feasibility wins in the end.
         if alpha > 0.0 {
-            let d_norm = (dist_nnz.max(1) as f64).sqrt();
             let (wa, wb) = ((1.0 - alpha) / d_norm, alpha * dir / c_norm);
             for j in 0..lp.num_cols() {
                 let d = if lp.is_integer(j) {
@@ -166,7 +433,10 @@ pub fn feasibility_pump(
                 };
                 pump_lp.obj[j] = wa * d + wb * lp.obj[j];
             }
-            alpha *= ALPHA_DECAY;
+            // The penalty pump decays the objective's weight at each weight update instead.
+            if grow.is_none() {
+                alpha *= ALPHA_DECAY;
+            }
         }
         let mut o = lp_opts.clone();
         o.time_limit = remaining().map(|r| r.max(0.0));
@@ -190,6 +460,29 @@ pub fn feasibility_pump(
     None
 }
 
+/// The penalty pump's rounding: each integer coord of `x_star` goes to the side, down or up,
+/// whose weight times the distance to it is smaller, the upper side on a tie (equal weights
+/// round to nearest).
+fn round_weighted(
+    x_round: &mut [f64],
+    x_star: &[f64],
+    ints: &[usize],
+    lp: &Lp,
+    mu_down: &[f64],
+    mu_up: &[f64],
+) {
+    for &j in ints {
+        let x = x_star[j];
+        let (lo, hi) = (x.floor(), x.ceil());
+        let v = if mu_up[j] * (hi - x) <= mu_down[j] * (x - lo) {
+            hi
+        } else {
+            lo
+        };
+        x_round[j] = v.clamp(lp.col_lower[j], lp.col_upper[j]);
+    }
+}
+
 /// Order-independent hash of the rounded integer coords (cycle detection).
 fn hash_rounded(x: &[f64], ints: &[usize]) -> u64 {
     // FNV-1a over the integer coords' bit patterns — position-mixed, deterministic.
@@ -204,13 +497,15 @@ fn hash_rounded(x: &[f64], ints: &[usize]) -> u64 {
 }
 
 /// Classic perturbation: flip the T most-fractional integer coords of x̃ away from their
-/// rounding, T drawn from [n/20, n/5] (at least 1), deterministic RNG.
+/// rounding, T drawn from [n/20, n/5] (at least 1), deterministic RNG. The coords whose value
+/// changed are pushed onto `flipped`.
 fn flip_most_fractional(
     x_round: &mut [f64],
     x_star: &[f64],
     ints: &[usize],
     lp: &Lp,
     rng: &mut XorShift,
+    flipped: &mut Vec<usize>,
 ) {
     let mut frac: Vec<(f64, usize)> = ints
         .iter()
@@ -228,6 +523,208 @@ fn flip_most_fractional(
         } else {
             x_round[j] + 1.0
         };
-        x_round[j] = other.clamp(lp.col_lower[j], lp.col_upper[j]);
+        let other = other.clamp(lp.col_lower[j], lp.col_upper[j]);
+        if other != x_round[j] {
+            flipped.push(j);
+        }
+        x_round[j] = other;
+    }
+}
+
+/// The descent losses' cycle flip: each flipped coord's `θ` pulls toward its flipped rounding,
+/// whose classic coefficient `dist[j]` is `+1` at a lower bound and `-1` at an upper one. The
+/// paper negates `θ` there, which is the same move when `θ` pulled toward the old rounding; a
+/// descent step can already have turned it, and negating it then would undo the flip. The coord
+/// keeps its size, or takes `θ`'s largest when it has none. An interior general-integer value has
+/// no direction to pull in, and its `θ` is negated as in the paper.
+fn steer_flipped(theta: &mut [f64], ints: &[usize], flipped: &[usize], dist: &[f64]) {
+    if flipped.is_empty() {
+        return;
+    }
+    let size = ints.iter().map(|&j| theta[j].abs()).fold(0.0, f64::max);
+    let size = if size > 0.0 { size } else { 1.0 };
+    for &j in flipped {
+        let own = theta[j].abs();
+        let own = if own > 1e-12 * size { own } else { size };
+        theta[j] = if dist[j] == 0.0 {
+            -theta[j]
+        } else {
+            dist[j] * own
+        };
+    }
+}
+
+/// One descent step `θ ← (1 − ηγ)θ + η(β∇f + λ∇g)` on the integer coords, from the pump LP's
+/// point `x*` and its rounding `x̃`. The LP's argmin has minus the identity as its Jacobian, so
+/// both gradients are taken with respect to `x*`:
+/// * `f = Σ min(frac, 1 − frac)²` gives `2(x − ⌊x⌋)` below the midpoint and `2(x − ⌈x⌉)` above;
+/// * `g`, the averaged normalized violation of `x̃`'s rows, gives `Aᵀw` (`w` the signed row
+///   normalizers of the violated sides over the number of sides) times the soft rounding's
+///   derivative `φ((0.5 − frac) / ε) / ε`.
+#[allow(clippy::too_many_arguments)]
+fn descent_step(
+    lp: &Lp,
+    ints: &[usize],
+    x_star: &[f64],
+    x_round: &[f64],
+    d: Descent,
+    rows: Option<&RowScale>,
+    row_weight: &mut [f64],
+    theta: &mut [f64],
+) {
+    if let Some(rs) = rows {
+        // The rounded point's row activities, then each row's weight in the loss's gradient.
+        row_weight.fill(0.0);
+        for (j, &xj) in x_round.iter().enumerate() {
+            if xj != 0.0 {
+                for k in lp.col_ptr[j]..lp.col_ptr[j + 1] {
+                    row_weight[lp.row_idx[k]] += lp.val[k] * xj;
+                }
+            }
+        }
+        for (r, w) in row_weight.iter_mut().enumerate() {
+            let a = *w;
+            let mut g = 0.0;
+            if rs.inv_upper[r] > 0.0 && (a - lp.row_upper[r]) * rs.inv_upper[r] > VIOLATION_EPS {
+                g += rs.inv_upper[r];
+            }
+            if rs.inv_lower[r] > 0.0 && (lp.row_lower[r] - a) * rs.inv_lower[r] > VIOLATION_EPS {
+                g -= rs.inv_lower[r];
+            }
+            *w = g * rs.inv_sides;
+        }
+    }
+    let keep = 1.0 - d.eta * d.gamma;
+    let density = 1.0 / (SOFT_ROUNDING_EPS * (2.0 * std::f64::consts::PI).sqrt());
+    for &j in ints {
+        let x = x_star[j];
+        let frac = x - x.floor();
+        let mut grad = 0.0;
+        if d.beta > 0.0 {
+            grad += d.beta * 2.0 * if frac <= 0.5 { frac } else { frac - 1.0 };
+        }
+        if rows.is_some() {
+            let z = (0.5 - frac) / SOFT_ROUNDING_EPS;
+            let rho = density * (-0.5 * z * z).exp();
+            let mut at = 0.0;
+            for k in lp.col_ptr[j]..lp.col_ptr[j + 1] {
+                at += lp.val[k] * row_weight[lp.row_idx[k]];
+            }
+            grad += d.lambda * rho * at;
+        }
+        theta[j] = keep * theta[j] + d.eta * grad;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lp::VarType;
+    use crate::model::LpBuilder;
+
+    /// `x + y ≤ 1` over two binaries.
+    fn one_row() -> Lp {
+        let mut b = LpBuilder::new();
+        let x = b.add_var("x", 0.0, 0.0, 1.0);
+        let y = b.add_var("y", 0.0, 0.0, 1.0);
+        b.add_constraint("cap", &[(x, 1.0), (y, 1.0)], f64::NEG_INFINITY, 1.0);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 2];
+        lp
+    }
+
+    #[test]
+    fn the_squared_loss_pulls_each_coord_toward_its_nearer_integer() {
+        let lp = one_row();
+        let d = PumpVariant::Dp2.descent().unwrap();
+        let mut theta = vec![1.0, -1.0];
+        descent_step(
+            &lp,
+            &[0, 1],
+            &[0.25, 0.75],
+            &[0.0, 1.0],
+            d,
+            None,
+            &mut [],
+            &mut theta,
+        );
+        // θ ← (1 − 0.8·0.1)·θ + 0.8·∇f, with ∇f = 2·0.25 at x = 0.25 and 2·(0.75 − 1) at 0.75.
+        assert!((theta[0] - (0.92 + 0.8 * 0.5)).abs() < 1e-12, "{theta:?}");
+        assert!((theta[1] - (-0.92 - 0.8 * 0.5)).abs() < 1e-12, "{theta:?}");
+    }
+
+    #[test]
+    fn the_feasibility_loss_pushes_down_the_columns_of_a_violated_row() {
+        let lp = one_row();
+        let d = PumpVariant::Dp3.descent().unwrap();
+        let rows = RowScale::new(&lp);
+        let mut weight = vec![0.0; 1];
+        let mut theta = vec![0.0, 0.0];
+        // The rounding (1, 1) breaks x + y ≤ 1; the row's normalizer is 1/‖(1, 1, 1)‖.
+        descent_step(
+            &lp,
+            &[0, 1],
+            &[0.6, 0.6],
+            &[1.0, 1.0],
+            d,
+            Some(&rows),
+            &mut weight,
+            &mut theta,
+        );
+        let z: f64 = (0.5 - 0.6) / SOFT_ROUNDING_EPS;
+        let rho = (-0.5 * z * z).exp() / (SOFT_ROUNDING_EPS * (2.0 * std::f64::consts::PI).sqrt());
+        let want = 0.3 * rho / 3f64.sqrt();
+        for t in &theta {
+            // Positive: the pump LP minimizes θ·x, so both columns are pushed down.
+            assert!((t - want).abs() < 1e-12, "{theta:?} vs {want}");
+        }
+        // A rounding that satisfies the row adds nothing.
+        let mut theta = vec![0.0, 0.0];
+        descent_step(
+            &lp,
+            &[0, 1],
+            &[0.6, 0.4],
+            &[1.0, 0.0],
+            d,
+            Some(&rows),
+            &mut weight,
+            &mut theta,
+        );
+        assert_eq!(theta, vec![0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_cycle_flip_turns_theta_toward_the_flipped_rounding() {
+        let ints = [0, 1, 2, 3];
+        // Coord 0 pulled toward its old rounding (1, coefficient −1) and is flipped to 0 (+1);
+        // coord 1 was already turned toward its flipped rounding by a descent step; coord 2 has
+        // no θ; coord 3 is not flipped.
+        let mut theta = vec![-0.5, 0.25, 0.0, -2.0];
+        let dist = [1.0, 1.0, -1.0, -1.0];
+        steer_flipped(&mut theta, &ints, &[0, 1, 2], &dist);
+        assert_eq!(theta, vec![0.5, 0.25, -2.0, -2.0]);
+    }
+
+    #[test]
+    fn the_variant_names_round_trip() {
+        for name in PumpVariant::NAMES {
+            assert_eq!(PumpVariant::from_name(name).unwrap().name(), name);
+        }
+        assert_eq!(PumpVariant::from_name("dp5"), None);
+        assert!(PumpVariant::Classic.descent().is_none());
+        assert!(PumpVariant::Classic.penalty().is_none());
+    }
+
+    #[test]
+    fn the_penalty_rounding_takes_the_cheaper_side() {
+        let lp = one_row();
+        let mut x = vec![0.0; 2];
+        // Equal weights round to nearest.
+        round_weighted(&mut x, &[0.4, 0.6], &[0, 1], &lp, &[1.0, 1.0], &[1.0, 1.0]);
+        assert_eq!(x, vec![0.0, 1.0]);
+        // Rounding column 0 down weighs 2, so 0.4 · 2 > 0.6 · 1 and it goes up; rounding column 1
+        // up weighs 2, so 0.4 · 2 > 0.6 · 1 and it goes down.
+        round_weighted(&mut x, &[0.4, 0.6], &[0, 1], &lp, &[2.0, 1.0], &[1.0, 2.0]);
+        assert_eq!(x, vec![1.0, 0.0]);
     }
 }

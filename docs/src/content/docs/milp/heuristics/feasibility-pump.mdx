@@ -25,7 +25,44 @@ It stops when the two coincide, which is an integer point of the relaxation.
 - **Cycles.** When a rounding repeats within the last three rounds, the `T` most fractional integer
   columns flip their rounding, with `T` drawn between a twentieth and a fifth of their number from a
   fixed seed. The pump is deterministic.
-- **Budget.** At most 60 rounds, within the time left. Each round's LP is a cold solve.
+- **Budget.** At most 60 rounds by default, within the time left. Each round's LP is a cold solve.
+
+### Descent losses
+
+The pump can also build its distance objective by gradient descent, as in the differentiable
+feasibility pump of Cacciola, Forel, Frangioni and Lodi. That paper shows that the classic pump is a
+gradient step on the LP's cost vector `θ`. The descent losses keep `θ` from round to round and update
+it as `θ ← (1 − ηγ)·θ + η·(β·∇f + λ·∇g)`:
+
+- `f = Σ min(x, 1 − x)²` is the squared integrality loss of the LP point.
+- `g` is the average violation of the rounded point's rows, each row scaled by the norm of its
+  coefficients and right-hand side. Its gradient passes through a Gaussian soft rounding with
+  `ε = 0.15`.
+
+The first round uses the classic distance, and a cycle flip turns `θ` on the flipped columns toward
+their flipped rounding.
+`θ` is normalized before it is mixed with the objective. The three losses use the paper's
+values:
+
+| Loss | `η` | `γ` | `β` | `λ` |
+| --- | --- | --- | --- | --- |
+| `dp2` | 0.8 | 0.1 | 1 | 0 |
+| `dp3` | 0.3 | 1 | 0 | 1 |
+| `dp4` | 0.6 | 0.1 | 10 | 0.001 |
+
+### Reweighted and penalty pumps
+
+- **`exp`**, the reweighted pump of De Santis, Lucidi and Rinaldi. Each column's distance
+  coefficient is weighted by the slope `α·exp(−α·d)` of the exponential integrality merit at the LP
+  point, with `d` the column's distance to the nearer integer and `α = 0.5`. The weighted distance is
+  normalized by its 2-norm.
+- **`penalty-add`** and **`penalty-mul`**, the penalty pump of Geißler, Morsi, Schewe and Schmidt.
+  Each column carries a weight on rounding down and one on rounding up, both starting at 1. The
+  rounding takes the side whose weight times the distance to it is smaller, and the distance pulls
+  by the weight of the side taken. At a cycle there are no random flips. Instead, each column whose
+  LP value still differs from its rounding has the weight of that rounding's side raised, by 1
+  (`penalty-add`) or tenfold (`penalty-mul`), and the column is rounded again. The objective's weight
+  `α` decays at those updates only.
 
 It runs at the root, once, when the root point is fractional and no point is known.
 
@@ -41,12 +78,24 @@ models where fix-and-propagate already finds a point, it does not run.
 
 Run the pump.
 
+### `pump_variant` <B k="carry">classic</B> · `mip.pump.variant`
+
+Which pump runs: `classic`, one of the [descent losses](#descent-losses) `dp2`, `dp3` and `dp4`,
+or the [reweighted or penalty pump](#reweighted-and-penalty-pumps), `exp`, `penalty-add` and
+`penalty-mul`. It has no option of its own; set it in a settings file or with `--set`.
+
+### `pump_rounds` <B k="carry">60</B> · `mip.pump.rounds`
+
+The most rounds one pump runs. It has no option of its own; set it in a settings file or with
+`--set`.
+
 ## Examples
 
 <Tabs>
   <TabItem label="CLI">
     ```console
     $ einheit mip model.mps --set mip.pump.enabled=true
+    $ einheit mip model.mps --set mip.pump.enabled=true --set mip.pump.variant=dp2
     $ einheit mip model.mps --set mip.heuristics.use=fix-propagate,pump
     ```
   </TabItem>
@@ -78,3 +127,12 @@ Run the pump.
 - T. Achterberg, T. Berthold, *Improving the feasibility pump*, Discrete Optimization 4 (2007),
   doi:10.1016/j.disopt.2006.10.004 — the objective pump, mixing in the model's objective with a
   decaying weight.
+- M. Cacciola, A. Forel, A. Frangioni, A. Lodi, *The differentiable feasibility pump*, IPCO 2025,
+  doi:10.1007/978-3-031-93112-3_12 — the pump as gradient descent, the squared integrality loss,
+  the feasibility loss through soft rounding, and the values of `η`, `γ`, `β` and `λ`.
+- M. De Santis, S. Lucidi, F. Rinaldi, *A new class of functions for measuring solution integrality
+  in the feasibility pump approach*, SIAM Journal on Optimization 23 (2013),
+  doi:10.1137/110855351 — the reweighted pump and its exponential merit.
+- B. Geißler, A. Morsi, L. Schewe, M. Schmidt, *Penalty alternating direction methods for
+  mixed-integer optimization: a new view on feasibility pumps*, SIAM Journal on Optimization 27
+  (2017), doi:10.1137/16M1069687 — the penalty pump and its weight updates.
