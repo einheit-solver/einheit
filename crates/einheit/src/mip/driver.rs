@@ -3136,6 +3136,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 // The closed-root shape separates without cover cuts: its own families decide its rounds.
                 cover_cuts: self.opts.cover_cuts && !closed,
                 cover_compete: self.opts.cover_compete,
+                cover_choice: self.opts.cover_choice,
                 ..cuts::MirParams::default()
             },
             cmir: self.opts.cut_cmir,

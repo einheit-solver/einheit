@@ -34,7 +34,7 @@
 
 use super::RowView;
 use super::dyadic::Dyadic;
-use super::mir::{BaseRow, Complement, Cut, MirParams, ScreenTerm, finish_cut};
+use super::mir::{BaseRow, Complement, CoverChoice, Cut, MirParams, ScreenTerm, finish_cut};
 use crate::lp::Lp;
 use std::cmp::Ordering;
 
@@ -119,19 +119,10 @@ pub(super) fn cover_cut(
         return None;
     }
 
-    // The cover: items at their upper bound first, then by value, then by weight.
-    let mut order: Vec<usize> = (0..items.len())
-        .filter(|&i| items[i].v > AT_BOUND)
-        .collect();
-    let contribution: Vec<f64> = items.iter().map(|i| i.v * i.a.to_f64()).collect();
-    order.sort_by(|&p, &q| {
-        let (vp, vq) = (items[p].v, items[q].v);
-        let (up, uq) = (vp >= 1.0 - AT_BOUND, vq >= 1.0 - AT_BOUND);
-        uq.cmp(&up)
-            .then(contribution[q].total_cmp(&contribution[p]))
-            .then(items[q].a.compare(&items[p].a))
-            .then(items[p].term.cmp(&items[q].term))
-    });
+    // The cover, in the order `params.cover_choice` names (`cover_order`).
+    let weights: Vec<f64> = items.iter().map(|i| i.a.to_f64()).collect();
+    let values: Vec<f64> = items.iter().map(|i| i.v).collect();
+    let order = cover_order(&weights, &values, params.cover_choice);
     let mut cover: Vec<usize> = Vec::new();
     let mut weight = Dyadic::zero();
     for i in order {
@@ -175,6 +166,28 @@ pub(super) fn cover_cut(
         return None;
     }
     finish_cut(lp, rows, params, c_terms, rhs_d, &d)
+}
+
+/// The order a cover takes items in, over items of weight `a[i]` and value `v[i]` at the
+/// separation point: only items with a positive value, and ties by weight, heavier first, then
+/// by index. [`CoverChoice::Value`] takes items at their upper bound first, then by contribution
+/// `v·a`; [`CoverChoice::Knapsack`] takes them by `(1 − v)/a`, least first.
+fn cover_order(a: &[f64], v: &[f64], choice: CoverChoice) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..a.len()).filter(|&i| v[i] > AT_BOUND).collect();
+    let heavier = |p: usize, q: usize| a[q].total_cmp(&a[p]).then(p.cmp(&q));
+    match choice {
+        CoverChoice::Value => order.sort_by(|&p, &q| {
+            let (up, uq) = (v[p] >= 1.0 - AT_BOUND, v[q] >= 1.0 - AT_BOUND);
+            uq.cmp(&up)
+                .then((v[q] * a[q]).total_cmp(&(v[p] * a[p])))
+                .then(heavier(p, q))
+        }),
+        CoverChoice::Knapsack => order.sort_by(|&p, &q| {
+            let cost = |i: usize| (1.0 - v[i]).max(0.0) / a[i];
+            cost(p).total_cmp(&cost(q)).then(heavier(p, q))
+        }),
+    }
+    order
 }
 
 /// The cover inequality of a minimal cover lifted by the Gu–Nemhauser–Savelsbergh function
@@ -351,7 +364,7 @@ fn superadditive_g(big_a: &[Dyadic], lambda: &Dyadic, u: &Dyadic) -> Dyadic {
 /// [`cover_cut`], whose exact derivation decides the shipped cut. `None` when the row gives no
 /// cover.
 #[must_use]
-pub(super) fn screen_cover(terms: &[ScreenTerm], b: f64) -> Option<f64> {
+pub(super) fn screen_cover(terms: &[ScreenTerm], b: f64, choice: CoverChoice) -> Option<f64> {
     // (weight, value, term) per item; a negative binary at its other bound moves |a| to b.
     let mut b = b;
     let mut items: Vec<(f64, f64, usize)> = Vec::new();
@@ -374,15 +387,9 @@ pub(super) fn screen_cover(terms: &[ScreenTerm], b: f64) -> Option<f64> {
     if cont.is_empty() && b < 0.0 {
         return None;
     }
-    let mut order: Vec<usize> = (0..items.len())
-        .filter(|&i| items[i].1 > AT_BOUND)
-        .collect();
-    order.sort_by(|&p, &q| {
-        let (up, uq) = (items[p].1 >= 1.0 - AT_BOUND, items[q].1 >= 1.0 - AT_BOUND);
-        uq.cmp(&up)
-            .then((items[q].0 * items[q].1).total_cmp(&(items[p].0 * items[p].1)))
-            .then(items[q].0.total_cmp(&items[p].0))
-    });
+    let weights: Vec<f64> = items.iter().map(|i| i.0).collect();
+    let values: Vec<f64> = items.iter().map(|i| i.1).collect();
+    let order = cover_order(&weights, &values, choice);
     let mut cover: Vec<usize> = Vec::new();
     let mut weight = 0.0;
     for i in order {
@@ -510,6 +517,34 @@ mod tests {
     use super::*;
     use crate::lp::VarType;
     use crate::model::LpBuilder;
+
+    /// The knapsack choice takes the most violated cover where the value choice does not:
+    /// with `b = 9`, two items of weight 5 at 0.9 and five of weight 1 at 0.99, the value
+    /// choice covers with the two heavy items (`y_A + y_B ≤ 1`, violated by 0.8), the knapsack
+    /// choice with the five light ones and one heavy (`Σ ≤ 5`, violated by 0.85).
+    #[test]
+    fn the_knapsack_choice_takes_the_most_violated_cover() {
+        let a = [5.0, 5.0, 1.0, 1.0, 1.0, 1.0, 1.0];
+        let v = [0.9, 0.9, 0.99, 0.99, 0.99, 0.99, 0.99];
+        let cover = |choice: CoverChoice| {
+            let mut weight = 0.0;
+            let mut out = Vec::new();
+            for i in cover_order(&a, &v, choice) {
+                out.push(i);
+                weight += a[i];
+                if weight > 9.0 {
+                    break;
+                }
+            }
+            out
+        };
+        let violation = |c: &[usize]| c.iter().map(|&i| v[i]).sum::<f64>() - (c.len() - 1) as f64;
+        let by_value = cover(CoverChoice::Value);
+        let by_knapsack = cover(CoverChoice::Knapsack);
+        assert_eq!(by_value, vec![0, 1]);
+        assert_eq!(by_knapsack, vec![2, 3, 4, 5, 6, 0]);
+        assert!(violation(&by_knapsack) > violation(&by_value) + 0.04);
+    }
 
     fn knapsack(weights: &[f64], cap: f64) -> (Lp, Vec<usize>) {
         let mut b = LpBuilder::new();

@@ -12,7 +12,8 @@
 use einheit::lp::{Lp, Options, PresolveMode, Sense, Status, VarType, solve};
 use einheit::mip;
 use einheit::mip::cuts::{
-    AggregationRules, Aggregator, Cut, ManagerParams, MirParams, RowView, separate_aggregated,
+    AggregationRules, Aggregator, CoverChoice, Cut, ManagerParams, MirParams, RowView,
+    separate_aggregated,
 };
 use einheit::model::LpBuilder;
 
@@ -150,8 +151,10 @@ fn enumerated_optimum(lp: &Lp, k: usize) -> Option<f64> {
 #[test]
 fn cover_cuts_never_remove_a_feasible_point() {
     let mut rng = Lcg(3260);
-    let covers = MirParams {
+    // Both cover choices, alternating by point.
+    let covers = |choice: CoverChoice| MirParams {
         cover_cuts: true,
+        cover_choice: choice,
         ..MirParams::default()
     };
     // Validity is the arm under test: derive every candidate up to the cap, parallel ones too.
@@ -161,7 +164,7 @@ fn cover_cuts_never_remove_a_feasible_point() {
         max_per_round: 50,
         ..ManagerParams::default()
     };
-    let (mut produced, mut changed) = (0u32, 0u32);
+    let (mut produced, mut changed, mut knapsack) = (0u32, 0u32, 0u32);
     for model in 0..300 {
         let (lp, k) = flow_model(&mut rng);
         let rows = RowView::new(&lp);
@@ -177,9 +180,15 @@ fn cover_cuts_never_remove_a_feasible_point() {
                 .collect();
             points.push(p);
         }
-        for x in &points {
+        for (p, x) in points.iter().enumerate() {
             let rules = AggregationRules::Signed;
-            let cuts = separate_aggregated(&lp, &rows, &agg, x, &covers, rules, &select, None);
+            let choice = if (model + p) % 2 == 0 {
+                CoverChoice::Value
+            } else {
+                CoverChoice::Knapsack
+            };
+            let cuts =
+                separate_aggregated(&lp, &rows, &agg, x, &covers(choice), rules, &select, None);
             let plain = separate_aggregated(
                 &lp,
                 &rows,
@@ -191,6 +200,9 @@ fn cover_cuts_never_remove_a_feasible_point() {
                 None,
             );
             changed += u32::from(cuts != plain);
+            if choice == CoverChoice::Knapsack {
+                knapsack += u32::from(cuts != plain);
+            }
             for cut in &cuts {
                 produced += 1;
                 for ys in 0..(1u32 << k) {
@@ -213,6 +225,10 @@ fn cover_cuts_never_remove_a_feasible_point() {
     eprintln!("{produced} cuts with covers on, {changed} separations changed by them");
     assert!(produced >= 100, "battery vacuous: only {produced} cuts");
     assert!(changed >= 20, "covers changed only {changed} separations");
+    assert!(
+        knapsack >= 10,
+        "knapsack covers changed only {knapsack} separations"
+    );
 }
 
 /// Arm 3: the search with root cuts, aggregation and covers proves the enumerated optimum on

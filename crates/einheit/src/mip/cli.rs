@@ -226,6 +226,10 @@
 //! - `mip.cuts.cover_compete=true|false`: with `mip.cuts.cover`, each base row gives one cut, the
 //!   more efficacious of its cover and its c-MIR cut; otherwise the cover joins beside the c-MIR
 //!   cut. Default `false`.
+//! - `mip.cuts.cover_choice=value|knapsack`: with `mip.cuts.cover`, how a base row's cover is
+//!   chosen. `value` (default) takes items at their upper bound first, then by their contribution
+//!   to the row's activity; `knapsack` takes them by `(1 − v)/a`, least first, the greedy solution
+//!   of the knapsack relaxation for the most violated cover (Crowder, Johnson and Padberg 1983).
 //! - `mip.cuts.aggregation.rules=nearest|signed`: how that aggregation complements and eliminates
 //!   continuous variables. `signed` (default, ADR 0177, aggregated c-MIR uses the signed rules by
 //!   default) breaks a tie toward the side that keeps the variable's coefficient nonnegative and

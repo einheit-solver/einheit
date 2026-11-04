@@ -34,7 +34,7 @@ pub use gmi::Derivation;
 pub use gmi::separate_gmi;
 pub use indicator::separate_indicator;
 pub use manager::{CutSelection, ManagerParams, select, select_indices};
-pub use mir::{BaseRow, Cut, F0Band, MirParams, screen_cmir};
+pub use mir::{BaseRow, CoverChoice, Cut, F0Band, MirParams, screen_cmir};
 pub use pool::CutPool;
 pub use root::{
     Family, Freeze, LoopStop, POOL_NNZ_SHARE, RootCutParams, RootCutRun, RootCutStops,

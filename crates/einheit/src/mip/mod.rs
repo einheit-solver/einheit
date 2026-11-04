@@ -413,6 +413,11 @@ pub struct Options {
     /// of its cover and its c-MIR cut, as SCIP and HiGHS decide; otherwise its cover is a
     /// candidate beside its c-MIR cut. Default **off**.
     pub cover_compete: bool,
+    /// With [`cover_cuts`](Self::cover_cuts), how a base row's cover is chosen
+    /// ([`cuts::CoverChoice`]): `Value` takes items at their upper bound first, then by their
+    /// contribution to the row's activity; `Knapsack` solves the knapsack relaxation for the most
+    /// violated cover greedily. Default **`Value`**.
+    pub cover_choice: cuts::CoverChoice,
     /// With [`cut_aggregation`](Self::cut_aggregation), how the aggregation complements and
     /// eliminates continuous columns ([`cuts::AggregationRules`]): `Nearest` lets a variable bound
     /// win every tie and eliminates only the farthest column complemented at a simple bound;
@@ -791,6 +796,7 @@ impl Default for Options {
             cut_aggregation: true,
             cover_cuts: true,
             cover_compete: false,
+            cover_choice: cuts::CoverChoice::Value,
             cut_aggregation_rules: cuts::AggregationRules::Signed,
             cut_selection: cuts::CutSelection::Efficacy,
             cmir_f0_max: cuts::MirParams::default().cmir_f0_max,
@@ -892,6 +898,7 @@ impl std::fmt::Debug for Options {
             .field("cut_aggregation", &self.cut_aggregation)
             .field("cover_cuts", &self.cover_cuts)
             .field("cover_compete", &self.cover_compete)
+            .field("cover_choice", &self.cover_choice)
             .field("cut_aggregation_rules", &self.cut_aggregation_rules)
             .field("cut_selection", &self.cut_selection)
             .field("cmir_f0_max", &self.cmir_f0_max)

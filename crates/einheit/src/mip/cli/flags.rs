@@ -19,7 +19,7 @@ use std::slice::Iter;
 use crate::model::mps::MpsFormat;
 use crate::model::solution_file::SolutionFormat;
 
-use crate::mip::cuts::{AggregationRules, CutSelection, Freeze};
+use crate::mip::cuts::{AggregationRules, CoverChoice, CutSelection, Freeze};
 use crate::mip::fp;
 use crate::mip::settings::Tree;
 use crate::mip::{HeurTime, Options, RootLp};
@@ -1076,6 +1076,31 @@ pub static FLAGS: &[Flag] = &[
         fields: &[field!(cover_compete)],
         apply: |p, v| {
             p.opts.cover_compete = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: Value::Choice(&["value", "knapsack"]),
+        group: Group::Cuts,
+        help: "How a cover is chosen: by the items' contribution to the row, or as the most \
+               violated cover of the knapsack relaxation.",
+        default: Some(|o| {
+            match o.cover_choice {
+                CoverChoice::Value => "value",
+                CoverChoice::Knapsack => "knapsack",
+            }
+            .to_owned()
+        }),
+        setting: None,
+        key: Some("mip.cuts.cover_choice"),
+        fields: &[field!(cover_choice)],
+        apply: |p, v| {
+            p.opts.cover_choice = if v == "knapsack" {
+                CoverChoice::Knapsack
+            } else {
+                CoverChoice::Value
+            };
             Ok(())
         },
     },

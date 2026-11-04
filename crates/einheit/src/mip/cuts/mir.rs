@@ -105,6 +105,21 @@ pub struct MirParams {
     /// of its cover and its c-MIR cut, as SCIP's aggregation separator and HiGHS's cut
     /// generation decide; otherwise its cover joins the round beside its c-MIR cut.
     pub cover_compete: bool,
+    /// With [`cover_cuts`](Self::cover_cuts), how a base row's cover is chosen
+    /// ([`CoverChoice`]).
+    pub cover_choice: CoverChoice,
+}
+
+/// How a base row's cover is chosen from its knapsack items, at the separation point `v`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CoverChoice {
+    /// Items at their upper bound first, then by contribution `v_j·a_j`.
+    #[default]
+    Value,
+    /// Items by `(1 − v_j)/a_j`, least first: the greedy solution of the knapsack relaxation
+    /// `min Σ (1 − v_j)·z_j` subject to `Σ a_j·z_j > b`, which finds the most violated cover
+    /// inequality (Crowder, Johnson and Padberg 1983).
+    Knapsack,
 }
 
 impl Default for MirParams {
@@ -118,6 +133,7 @@ impl Default for MirParams {
             rounding_min_slack: 1e-6,
             cover_cuts: false,
             cover_compete: false,
+            cover_choice: CoverChoice::Value,
         }
     }
 }
