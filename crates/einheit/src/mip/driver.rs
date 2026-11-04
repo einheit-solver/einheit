@@ -3141,6 +3141,12 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             },
             cmir: self.opts.cut_cmir,
             gmi: self.opts.cut_gmi,
+            // The closed-root shape keeps GMI in every round: its own families decide its rounds.
+            gmi_rounds: if closed {
+                u32::MAX
+            } else {
+                self.opts.gmi_rounds
+            },
             ..RootCutParams::default()
         };
         // einheit's own separators the options turn on, then the plugins', each called through

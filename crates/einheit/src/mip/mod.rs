@@ -392,6 +392,10 @@ pub struct Options {
     /// With [`root_cuts`](Self::root_cuts), separate Gomory mixed-integer cuts from the optimal
     /// tableau (the separator `gmi`). Default **on**.
     pub cut_gmi: bool,
+    /// With [`cut_gmi`](Self::cut_gmi), separate GMI cuts in the root loop's first this many
+    /// rounds only ([`cuts::RootCutParams::gmi_rounds`]); `u32::MAX` separates them in every
+    /// round. Default **every round**.
+    pub gmi_rounds: u32,
     /// With [`root_cuts`](Self::root_cuts), also separate c-MIR cuts from **aggregations** of
     /// the original rows, continuous variables complemented at their variable bounds where those
     /// are nearer ([`cuts::aggregate`]; Marchand & Wolsey 2001). Default **on** (ADR 0143, the
@@ -789,6 +793,7 @@ impl Default for Options {
             root_cut_per_round: cuts::ManagerParams::default().max_per_round,
             cut_cmir: true,
             cut_gmi: true,
+            gmi_rounds: u32::MAX,
             cut_aggregation: true,
             cover_cuts: true,
             cover_compete: false,
@@ -891,6 +896,7 @@ impl std::fmt::Debug for Options {
             .field("root_cut_per_round", &self.root_cut_per_round)
             .field("cut_cmir", &self.cut_cmir)
             .field("cut_gmi", &self.cut_gmi)
+            .field("gmi_rounds", &self.gmi_rounds)
             .field("cut_aggregation", &self.cut_aggregation)
             .field("cover_cuts", &self.cover_cuts)
             .field("cover_compete", &self.cover_compete)

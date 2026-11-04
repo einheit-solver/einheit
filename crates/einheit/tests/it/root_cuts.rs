@@ -457,6 +457,32 @@ fn gmi_alone_tightens_a_general_integer_root() {
     );
 }
 
+/// `gmi_rounds` caps the rounds GMI separates in: at 0 the loop keeps no GMI cut and leaves the
+/// root where the LP had it, at 1 the first round's GMI cut tightens it as an uncapped loop does.
+#[test]
+fn gmi_separates_in_its_first_rounds_only() {
+    let mut b = LpBuilder::new();
+    b.sense(Sense::Maximize);
+    let x = b.add_var("x", 2.0, 0.0, 2.0);
+    let y = b.add_var("y", 1.0, 0.0, 2.0);
+    b.add_constraint("a", &[(x, 2.0), (y, 2.0)], f64::NEG_INFINITY, 3.0);
+    b.add_constraint("b", &[(x, -2.0), (y, 2.0)], f64::NEG_INFINITY, 1.0);
+    let mut lp = b.build().unwrap();
+    lp.col_type = vec![VarType::Integer; 2];
+    let root = solve(&lp, &lp_opts());
+    let gmi_for = |rounds: u32| RootCutParams {
+        cmir: false,
+        gmi_rounds: rounds,
+        ..unbudgeted()
+    };
+    let none = root_cut_loop(&lp, &root, &lp_opts(), &gmi_for(0), None, 0.0);
+    assert_eq!(none.pool_gmi, 0);
+    assert_eq!(none.bound_after, none.bound_before);
+    let first = root_cut_loop(&lp, &root, &lp_opts(), &gmi_for(1), None, 0.0);
+    assert!(first.pool_gmi >= 1, "the first round kept no GMI cut");
+    assert!(first.bound_after < first.bound_before - 1e-6);
+}
+
 /// A correlated 0-1 knapsack with `m` rows at half the row weight: a weak LP bound, so the proof
 /// branches and several racers really share work.
 fn correlated_knapsack(n: usize, m: usize, seed: u64) -> Lp {

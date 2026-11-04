@@ -233,6 +233,9 @@ pub struct RootCutParams<'a> {
     pub aggregation_rules: AggregationRules,
     /// Separate GMI cuts from the optimal tableau.
     pub gmi: bool,
+    /// With [`gmi`](Self::gmi), separate GMI cuts in the loop's first this many rounds only;
+    /// `u32::MAX` separates them in every round.
+    pub gmi_rounds: u32,
     /// The arithmetic GMI cuts are derived in; both give the same cuts.
     pub derivation: Derivation,
     /// The pool's nonzero budget as a share of the model's nonzeros ([`POOL_NNZ_SHARE`]);
@@ -262,6 +265,7 @@ impl Default for RootCutParams<'_> {
             aggregation: false,
             aggregation_rules: AggregationRules::Signed,
             gmi: true,
+            gmi_rounds: u32::MAX,
             derivation: Derivation::Dyadic,
             pool_nnz_share: POOL_NNZ_SHARE,
             indicators: None,
@@ -504,6 +508,8 @@ pub(crate) struct Round<'a> {
     pub(crate) params: &'a RootCutParams<'a>,
     /// When separation must stop to leave the round's re-solve its time.
     pub(crate) deadline: Option<Instant>,
+    /// The round's place in the loop, from 0.
+    pub(crate) index: u32,
 }
 
 impl Round<'_> {
@@ -535,7 +541,7 @@ impl Round<'_> {
                     self.deadline,
                 ));
             }
-            Family::Gmi => out.extend(separate_gmi(
+            Family::Gmi if self.index < p.gmi_rounds => out.extend(separate_gmi(
                 self.model,
                 self.relax_rows.unwrap_or(self.rows),
                 self.x,
@@ -579,7 +585,8 @@ impl Round<'_> {
                 max_per_round,
                 self.deadline,
             )),
-            Family::Plugin(_) => {}
+            // Past its rounds, GMI separates nothing.
+            Family::Gmi | Family::Plugin(_) => {}
         }
     }
 }
@@ -703,7 +710,7 @@ pub(crate) fn root_cut_loop_with(
     let mut reserve = Duration::from_secs_f64(root_lp_secs.max(0.0));
     let mut last_separation = Duration::ZERO;
 
-    for _ in 0..params.max_rounds {
+    for index in 0..params.max_rounds {
         if left(deadline) == Some(0.0) {
             run.stop = LoopStop::Time;
             break;
@@ -737,6 +744,7 @@ pub(crate) fn root_cut_loop_with(
             basis,
             params,
             deadline: separation_deadline,
+            index,
         };
         separation.separate(&mut round, &mut candidates, &mut families);
         debug_assert_eq!(families.len(), candidates.len());

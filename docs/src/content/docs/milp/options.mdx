@@ -94,6 +94,7 @@ default rule.
 | `cover_compete` | `mip.cuts.cover_compete=true\|false` | <B k="carry">false</B> | One cut per base row: the more efficacious of its cover and its c-MIR cut. |
 | `cover_choice` | `mip.cuts.cover_choice=value\|knapsack` | <B k="carry">Value</B> | How a cover is chosen: by the items' contribution to the row, or as the most violated cover of the knapsack relaxation. |
 | `cut_gmi` | `mip.cuts.separators.use` (`gmi`) | <B k="carry">true</B> | Gomory mixed-integer cuts. |
+| `gmi_rounds` | `mip.cuts.gmi.rounds=N\|all` | <B k="carry">all</B> | Separate GMI cuts in the root cut loop's first N rounds only. |
 | `clique_cuts` | `mip.cuts.clique`, `mip.cuts.separators.use` (`clique`) | <B k="off">false</B> | Clique cuts over a clique table. |
 | `zero_half_cuts` | `mip.cuts.zero_half`, `mip.cuts.separators.use` (`zero-half`) | <B k="off">false</B> | Zero-half cuts. |
 | `indicator_cuts` | `mip.cuts.separators.use` (`indicator`) | <B k="off">false</B> | Hull cuts for indicator constraints. |

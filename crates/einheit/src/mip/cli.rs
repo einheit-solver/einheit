@@ -230,6 +230,9 @@
 //!   chosen. `value` (default) takes items at their upper bound first, then by their contribution
 //!   to the row's activity; `knapsack` takes them by `(1 − v)/a`, least first, the greedy solution
 //!   of the knapsack relaxation for the most violated cover (Crowder, Johnson and Padberg 1983).
+//! - `mip.cuts.gmi.rounds=N|all`: separate GMI cuts in the root cut loop's first `N` rounds
+//!   only; `all` (default) separates them in every round. The other families run every round,
+//!   and the closed-root shape keeps GMI in every round.
 //! - `mip.cuts.aggregation.rules=nearest|signed`: how that aggregation complements and eliminates
 //!   continuous variables. `signed` (default, ADR 0177, aggregated c-MIR uses the signed rules by
 //!   default) breaks a tie toward the side that keeps the variable's coefficient nonnegative and

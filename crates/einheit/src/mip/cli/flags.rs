@@ -908,6 +908,33 @@ pub static FLAGS: &[Flag] = &[
         },
     },
     Flag {
+        name: "",
+        value: Value::Text {
+            metavar: "N|all",
+            needs: "a count or `all`",
+        },
+        group: Group::Cuts,
+        help: "Separate GMI cuts in the root cut loop's first N rounds only.",
+        default: Some(|o| {
+            if o.gmi_rounds == u32::MAX {
+                "all".to_owned()
+            } else {
+                o.gmi_rounds.to_string()
+            }
+        }),
+        setting: None,
+        key: Some("mip.cuts.gmi.rounds"),
+        fields: &[field!(gmi_rounds)],
+        apply: |p, v| {
+            p.opts.gmi_rounds = if v == "all" {
+                u32::MAX
+            } else {
+                count("`mip.cuts.gmi.rounds`", v)?
+            };
+            Ok(())
+        },
+    },
+    Flag {
         name: "--root-cut-per-round",
         value: Value::Text {
             metavar: "N",
