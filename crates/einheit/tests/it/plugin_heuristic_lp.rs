@@ -118,7 +118,7 @@ fn bare(heuristics: Vec<Heuristic>) -> mip::Options {
         presolve: false,
         root_cuts: false,
         fix_propagate: false,
-        heur_fp: false,
+        pumps: vec![],
         feasibility_jump: false,
         feasible_rounding: false,
         dive: false,

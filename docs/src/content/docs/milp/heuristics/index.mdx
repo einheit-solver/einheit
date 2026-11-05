@@ -26,14 +26,18 @@ The heuristics run at the root, after the cut loop, in this order:
 5. plugin heuristics placed deferred;
 6. the [sub-MIP](/milp/heuristics/sub-mip/).
 
-Fix-and-propagate, the pump and the dive run only while no point is known.
+Fix-and-propagate, the pumps and the dive run only while no point is known. A list may hold several
+pumps; they run in its order. `tempering` runs on the heuristics worker after feasibility jump, on
+pure-binary models.
 
 | Name | Field | Default |
 | --- | --- | --- |
 | `fix-propagate` | `fix_propagate` | <B k="carry">on</B> |
-| `pump` | `heur_fp` | <B k="carry">on</B> |
+| `pump` | `pumps` | <B k="carry">on</B> |
+| `pump-dp2`, `pump-dp3`, `pump-dp4`, `pump-exp`, `pump-penalty-add`, `pump-penalty-mul` | `pumps` | <B k="off">off</B> |
 | `dive` | `dive` | <B k="off">off</B> |
 | `sub-mip` | `sub_mip` | <B k="off">off</B> |
+| `tempering` | `tempering` | <B k="off">off</B> |
 
 The command line selects them with `mip.heuristics.use`, a list that replaces the default
 `["fix-propagate", "pump"]`; the switches on each page apply when the list is not set. See

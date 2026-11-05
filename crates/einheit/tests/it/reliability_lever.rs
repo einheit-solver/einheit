@@ -88,7 +88,7 @@ fn opts(racers: usize) -> mip::Options {
         // what branching does with probed children.
         fix_propagate: false,
         // The pump off too: on by default, it would supply a root point.
-        heur_fp: false,
+        pumps: vec![],
         // Propagation off: these models are small enough that root propagation fixes them before
         // any branching, and the tests count what branching does with probed children.
         propagation: false,

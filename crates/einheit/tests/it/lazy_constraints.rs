@@ -238,7 +238,7 @@ fn a_heuristics_subtour_is_never_installed() {
             // Off so the subtour is the first point offered.
             fix_propagate: false,
             // The pump off too: on by default, it would supply a root point.
-            heur_fp: false,
+            pumps: vec![],
             heuristics: vec![subtour_heuristic(x)],
             ..opts(1)
         }

@@ -47,6 +47,7 @@ use std::path::PathBuf;
 use crate::plugin::Registry;
 
 use crate::mip::Options;
+use crate::mip::fp;
 use crate::mip::plugin::{self, BranchingRule};
 
 /// The slot of the branching rule.
@@ -88,8 +89,21 @@ const SLOTS: [&str; 6] = [
 pub(crate) const DEFAULT_BRANCHING: &str = "reliability";
 
 /// The search's own heuristics, which the search runs inside itself: their names turn their
-/// switches.
-pub(crate) const BUILTIN_HEURISTICS: [&str; 4] = ["fix-propagate", "pump", "dive", "sub-mip"];
+/// switches. Each pump item is one pump ([`crate::mip::fp::PumpVariant::ITEMS`]), and a list may
+/// hold several.
+pub(crate) const BUILTIN_HEURISTICS: [&str; 11] = [
+    "fix-propagate",
+    "pump",
+    "pump-dp2",
+    "pump-dp3",
+    "pump-dp4",
+    "pump-exp",
+    "pump-penalty-add",
+    "pump-penalty-mul",
+    "dive",
+    "sub-mip",
+    "tempering",
+];
 
 /// The search's own separators, in the order the root cut loop runs them.
 pub(crate) const BUILTIN_SEPARATORS: [&str; 6] = [
@@ -490,7 +504,64 @@ pub(crate) fn resolve(
             .or_default()
             .push((s.key.clone(), s.text.clone()));
     }
+    // A pump item's own settings: `rounding` and `rounds`.
+    let mut pump_settings: BTreeMap<String, (Option<fp::PumpRounding>, Option<usize>)> =
+        BTreeMap::new();
     for (item, pairs) in &values {
+        if fp::PumpVariant::from_item(item).is_some() {
+            let entry = pump_settings.entry(item.clone()).or_default();
+            for (k, v) in pairs {
+                let v = v.trim_matches('"');
+                match k.as_str() {
+                    "rounding" => {
+                        entry.0 = Some(fp::PumpRounding::from_name(v).ok_or_else(|| {
+                            format!(
+                                "`{HEURISTICS}.{item}.rounding` takes one of {:?}, got `{v}`",
+                                fp::PumpRounding::NAMES
+                            )
+                        })?);
+                    }
+                    "rounds" => {
+                        entry.1 = Some(v.parse().map_err(|_| {
+                            format!("`{HEURISTICS}.{item}.rounds` takes a count, got `{v}`")
+                        })?);
+                    }
+                    _ => {
+                        return Err(format!(
+                            "`{HEURISTICS}.{item}` has the settings `rounding` and `rounds`, not \
+                             `{k}`"
+                        ));
+                    }
+                }
+            }
+            continue;
+        }
+        if item == "tempering" {
+            let t = &mut opts.tempering_params;
+            for (k, v) in pairs {
+                let v = v.trim_matches('"');
+                let x: f64 = v.parse().map_err(|_| {
+                    format!("`{HEURISTICS}.tempering.{k}` takes a number, got `{v}`")
+                })?;
+                if !(x.is_finite() && x > 0.0) {
+                    return Err(format!(
+                        "`{HEURISTICS}.tempering.{k}` takes a positive number, got `{v}`"
+                    ));
+                }
+                match k.as_str() {
+                    "temperature" => t.temperature = x,
+                    "penalty" => t.penalty = x,
+                    "passes" => t.passes = x,
+                    _ => {
+                        return Err(format!(
+                            "`{HEURISTICS}.tempering` has the settings `temperature`, `penalty` \
+                             and `passes`, not `{k}`"
+                        ));
+                    }
+                }
+            }
+            continue;
+        }
         if s_is_builtin_heuristic(item) {
             return Err(format!("`{HEURISTICS}.{item}` has no settings"));
         }
@@ -502,7 +573,19 @@ pub(crate) fn resolve(
     // The selections into the options; each component is created with its settings now, so one
     // that refuses its settings does so before the model is read.
     opts.fix_propagate = heuristic_items.iter().any(|n| n == "fix-propagate");
-    opts.heur_fp = heuristic_items.iter().any(|n| n == "pump");
+    opts.pumps = heuristic_items
+        .iter()
+        .filter_map(|n| {
+            let variant = fp::PumpVariant::from_item(n)?;
+            let mut config = fp::PumpConfig::of(variant);
+            if let Some(&(rounding, rounds)) = pump_settings.get(n) {
+                config.rounding = rounding.unwrap_or(config.rounding);
+                config.rounds = rounds.unwrap_or(config.rounds);
+            }
+            Some(config)
+        })
+        .collect();
+    opts.tempering = heuristic_items.iter().any(|n| n == "tempering");
     opts.dive = heuristic_items.iter().any(|n| n == "dive");
     opts.sub_mip = heuristic_items.iter().any(|n| n == "sub-mip");
     opts.heuristics = heuristic_items
@@ -568,16 +651,21 @@ fn s_is_builtin_heuristic(item: &str) -> bool {
 /// The built-in heuristics whose switches `opts` turns on: what `mip.heuristics.use` selects when
 /// it is not set.
 fn switched_heuristics(opts: &Options) -> Vec<String> {
-    [
-        ("fix-propagate", opts.fix_propagate),
-        ("pump", opts.heur_fp),
+    let mut names: Vec<String> = Vec::new();
+    if opts.fix_propagate {
+        names.push("fix-propagate".to_owned());
+    }
+    names.extend(opts.pumps.iter().map(|p| p.variant.item().to_owned()));
+    for (name, on) in [
         ("dive", opts.dive),
         ("sub-mip", opts.sub_mip),
-    ]
-    .into_iter()
-    .filter(|&(_, on)| on)
-    .map(|(name, _)| name.to_owned())
-    .collect()
+        ("tempering", opts.tempering),
+    ] {
+        if on {
+            names.push(name.to_owned());
+        }
+    }
+    names
 }
 
 /// The built-in separators whose switches `opts` turns on: what `mip.cuts.separators.use`
@@ -1074,6 +1162,47 @@ mod tests {
     }
 
     #[test]
+    fn the_heuristics_list_runs_several_pumps_each_with_its_own_settings() {
+        let mut registry = plugin::registry();
+        let mut tree = Tree::default();
+        tree.set_text("mip.heuristics.use=fix-propagate, pump-dp4, pump, tempering")
+            .unwrap();
+        tree.set_text("mip.heuristics.pump-dp4.rounding=propagate")
+            .unwrap();
+        tree.set_text("mip.heuristics.pump.rounds=7").unwrap();
+        let mut opts = Options::default();
+        resolve(&mut registry, &tree, &mut opts).unwrap();
+        assert_eq!(
+            opts.pumps,
+            vec![
+                fp::PumpConfig {
+                    rounding: fp::PumpRounding::Propagate,
+                    ..fp::PumpConfig::of(fp::PumpVariant::Dp4)
+                },
+                fp::PumpConfig {
+                    rounds: 7,
+                    ..fp::PumpConfig::default()
+                },
+            ]
+        );
+        assert!(opts.tempering && opts.fix_propagate && !opts.dive);
+        let mut tree = Tree::default();
+        tree.set_text("mip.heuristics.use=tempering").unwrap();
+        tree.set_text("mip.heuristics.tempering.temperature=0.5")
+            .unwrap();
+        let mut opts = Options::default();
+        resolve(&mut registry, &tree, &mut opts).unwrap();
+        assert_eq!(opts.tempering_params.temperature, 0.5);
+        assert!(opts.pumps.is_empty());
+        let mut tree = Tree::default();
+        tree.set_text("mip.heuristics.pump.speed=3").unwrap();
+        let err = resolve(&mut registry, &tree, &mut Options::default())
+            .err()
+            .unwrap();
+        assert!(err.contains("`rounding` and `rounds`"), "{err}");
+    }
+
+    #[test]
     fn the_default_tree_is_the_default_search() {
         let mut registry = plugin::registry();
         let mut opts = Options::default();
@@ -1082,8 +1211,20 @@ mod tests {
         assert_eq!(r.brancher.name(), DEFAULT_BRANCHING);
         assert_eq!(r.sb_budget, "off", "no budget is set");
         assert_eq!(
-            (opts.fix_propagate, opts.heur_fp, opts.dive, opts.sub_mip),
-            (d.fix_propagate, d.heur_fp, d.dive, d.sub_mip)
+            (
+                opts.fix_propagate,
+                opts.pumps.clone(),
+                opts.dive,
+                opts.sub_mip,
+                opts.tempering
+            ),
+            (
+                d.fix_propagate,
+                d.pumps.clone(),
+                d.dive,
+                d.sub_mip,
+                d.tempering
+            )
         );
         assert_eq!(
             (

@@ -66,7 +66,7 @@ values:
 
 ### Propagation rounding
 
-With `mip.pump.rounding=propagate`, the pump rounds as Fischetti and Salvagnin's feasibility pump
+With its `rounding` setting at `propagate`, a pump rounds as Fischetti and Salvagnin's feasibility pump
 2.0 does. It takes the integer columns binaries first, then by increasing distance of their LP value
 to the nearest integer. It fixes each at its LP value rounded into the domain the earlier fixings
 left it, and propagates the fixing over the rows before it takes the next column. A column whose
@@ -75,8 +75,17 @@ the tenth round on, a tenth of the order is swapped at random each round, from a
 propagation finds the domains empty, the remaining columns are rounded to nearest. The penalty pumps
 round by their weights and ignore this setting.
 
-It runs at the root, once, when the root point is fractional and no point is known. It is on by
-default: the examples below turn it off, or change its variant.
+### Choosing pumps
+
+Each pump is an item of `mip.heuristics.use`: `pump` (the classic one), `pump-dp2`, `pump-dp3`,
+`pump-dp4`, `pump-exp`, `pump-penalty-add` and `pump-penalty-mul`. A list may hold several, and they
+run at the root in the list's order, each only while no point is known. Each item takes two
+settings of its own under `mip.heuristics.<item>`:
+
+- `rounding`: `nearest` (the default) or `propagate`, the [propagation rounding](#propagation-rounding);
+- `rounds`: the most pump LPs it solves, 60 by default.
+
+The default list holds `pump`, so the classic pump runs by default.
 
 ## When it matters
 
@@ -86,25 +95,11 @@ models where fix-and-propagate already finds a point, it does not run.
 
 ## Options
 
-### `heur_fp` <B k="carry">true</B> · `mip.pump.enabled=true|false` · `mip.heuristics.use` (`pump`)
+### `pumps` <B k="carry">[classic]</B> · `mip.heuristics.use` (`pump`, `pump-dp2`, …) · `mip.pump.enabled=true|false`
 
-Run the pump.
-
-### `pump_variant` <B k="carry">classic</B> · `mip.pump.variant`
-
-Which pump runs: `classic`, one of the [descent losses](#descent-losses) `dp2`, `dp3` and `dp4`,
-or the [reweighted or penalty pump](#reweighted-and-penalty-pumps), `exp`, `penalty-add` and
-`penalty-mul`. It has no option of its own; set it in a settings file or with `--set`.
-
-### `pump_rounds` <B k="carry">60</B> · `mip.pump.rounds`
-
-The most rounds one pump runs. It has no option of its own; set it in a settings file or with
-`--set`.
-
-### `pump_rounding` <B k="carry">nearest</B> · `mip.pump.rounding`
-
-How the pump rounds: `nearest`, or `propagate`, the [propagation rounding](#propagation-rounding).
-It has no option of its own; set it in a settings file or with `--set`.
+The pumps to run, from the pump items of `mip.heuristics.use` and their settings. `mip.pump.enabled`
+is a switch over them: `true` adds the classic pump when no pump is listed, `false` removes every
+pump.
 
 ## Examples
 
@@ -112,8 +107,9 @@ It has no option of its own; set it in a settings file or with `--set`.
   <TabItem label="CLI">
     ```console
     $ einheit mip model.mps --set mip.pump.enabled=false
-    $ einheit mip model.mps --set mip.pump.variant=dp2
-    $ einheit mip model.mps --set mip.heuristics.use=fix-propagate
+    $ einheit mip model.mps --set mip.heuristics.use=fix-propagate,pump-dp2
+    $ einheit mip model.mps --set mip.heuristics.use=fix-propagate,pump-dp4,pump \
+        --set mip.heuristics.pump-dp4.rounding=propagate
     ```
   </TabItem>
   <TabItem label="Rust">
@@ -123,7 +119,7 @@ It has no option of its own; set it in a settings file or with `--set`.
 
     let lp = mps::parse_mps(&std::fs::read_to_string("model.mps")?)?;
     let mut opts = Options::default();
-    opts.mip.heur_fp = false;
+    opts.mip.pumps.clear();
     let sol = einheit::solve_with(&lp, &opts);
     ```
   </TabItem>

@@ -53,6 +53,7 @@ use crate::mip::restart;
 use crate::mip::strengthen;
 use crate::mip::submip;
 use crate::mip::symmetry::{self, SymmetryReport};
+use crate::mip::tempering;
 use crate::mip::tree::{Basis, BranchStep, NodeId, PackedBasis, Tree};
 use crate::mip::{Options, RootLp, Solution, Status};
 use std::borrow::Cow;
@@ -1654,6 +1655,9 @@ struct RacerStats {
     fj_stop: fj::FjStop,
     fj_moves: u64,
     fj_runs: u64,
+    /// Parallel tempering's rounds and the incumbents its points became.
+    tempering_rounds: u64,
+    tempering_points: u64,
     /// Probe sets run with the objective cutoff as a row ([`Racer::cutoff_probe`]).
     cutoff_probes: u64,
     /// Feasibility-pump LP re-solves.
@@ -1953,6 +1957,8 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
         }
         o.stats.fj_moves += h.stats.fj_moves;
         o.stats.fj_runs += h.stats.fj_runs;
+        o.stats.tempering_rounds += h.stats.tempering_rounds;
+        o.stats.tempering_points += h.stats.tempering_points;
         o.stats.cutoff_probes += h.stats.cutoff_probes;
         o.stats.fp_pumps += h.stats.fp_pumps;
         o.stats.fp_found += h.stats.fp_found;
@@ -2081,6 +2087,8 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         fj_stop: o.stats.fj_stop.as_str(),
         fj_moves: o.stats.fj_moves,
         fj_runs: o.stats.fj_runs,
+        tempering_rounds: o.stats.tempering_rounds,
+        tempering_points: o.stats.tempering_points,
         cutoff_probes: o.stats.cutoff_probes + shared.cutoff_probes(),
         fp_pumps: o.stats.fp_pumps,
         fp_found: o.stats.fp_found,
@@ -2768,6 +2776,9 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         if self.opts.feasibility_jump {
             self.feasibility_jump(true);
         }
+        if self.opts.tempering && tempering::applies(self.lp) {
+            self.tempering();
+        }
         if !self.opts.local_mip {
             while let Some(job) = self.shared.wait_job() {
                 self.run_job(&job);
@@ -2827,6 +2838,35 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             self.stats.local_mip_found += 1;
             self.stats.heur_incumbents += 1;
         }
+    }
+
+    /// Parallel tempering on the searched model ([`Options::tempering`]), once, after feasibility
+    /// jump: every feasible point that beats its best so far is verified and offered as it is
+    /// found, like any heuristic's. It stops at its work budget or when the search halts; points
+    /// queued for the worker meanwhile wait for it.
+    fn tempering(&mut self) {
+        let shared = self.shared;
+        let rows = RowView::new(self.lp);
+        let (lp, int_tol, feas_tol) = (self.lp, self.opts.int_tol, self.opts.feas_tol);
+        let mut installed = 0u64;
+        let out = tempering::tempering(
+            lp,
+            &rows,
+            feas_tol,
+            self.opts.tempering_params,
+            tempering::SEED,
+            &mut |x| {
+                if let Some(inc) = incumbent::verify(lp, x, int_tol, feas_tol)
+                    && let Offer::Taken { installed: true } = self.offer_incumbent(inc)
+                {
+                    installed += 1;
+                }
+            },
+            &|| shared.halted(),
+        );
+        self.stats.tempering_rounds += out.rounds;
+        self.stats.tempering_points += installed;
+        self.stats.heur_incumbents += installed;
     }
 
     /// Feasibility jump on the searched model ([`Options::feasibility_jump`]), from the moment the
@@ -3992,35 +4032,34 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         }
     }
 
-    /// Root feasibility pump: fires only when enabled AND no incumbent exists yet. The
-    /// pump proposes; [`incumbent::verify`] (inside [`fp`]) disposes — and the driver installs
-    /// through the same better-than-cached comparison as a node incumbent.
+    /// Root feasibility pumps ([`Options::pumps`]), in order, each only while no incumbent
+    /// exists. A pump proposes; [`incumbent::verify`] (inside [`fp`]) disposes — and the driver
+    /// installs through the same better-than-cached comparison as a node incumbent.
     fn maybe_pump_root(&mut self, root_x: &[f64]) {
-        if !self.opts.heur_fp || !self.wants_first_point() {
-            return;
-        }
-        let (start, time_limit) = (self.shared.start, self.opts.time_limit);
-        let remaining = move || time_limit.map(|t| t - start.elapsed().as_secs_f64());
-        let mut fp_stats = fp::FpStats::default();
-        let found = fp::feasibility_pump(
-            self.lp,
-            root_x,
-            self.opts.int_tol,
-            self.opts.feas_tol,
-            fp::PumpConfig {
-                variant: self.opts.pump_variant,
-                rounding: self.opts.pump_rounding,
-                rounds: self.opts.pump_rounds,
-            },
-            remaining,
-            &mut fp_stats,
-        );
-        self.stats.fp_pumps += fp_stats.pumps;
-        self.stats.fp_found += fp_stats.found;
-        if let Some(inc) = found {
-            // No incumbent existed (guard above), so the offer always installs.
-            self.offer_incumbent(inc);
-            self.stats.heur_incumbents += 1;
+        for i in 0..self.opts.pumps.len() {
+            if !self.wants_first_point() {
+                return;
+            }
+            let config = self.opts.pumps[i];
+            let (start, time_limit) = (self.shared.start, self.opts.time_limit);
+            let remaining = move || time_limit.map(|t| t - start.elapsed().as_secs_f64());
+            let mut fp_stats = fp::FpStats::default();
+            let found = fp::feasibility_pump(
+                self.lp,
+                root_x,
+                self.opts.int_tol,
+                self.opts.feas_tol,
+                config,
+                remaining,
+                &mut fp_stats,
+            );
+            self.stats.fp_pumps += fp_stats.pumps;
+            self.stats.fp_found += fp_stats.found;
+            if let Some(inc) = found {
+                // No incumbent existed (guard above), so the offer always installs.
+                self.offer_incumbent(inc);
+                self.stats.heur_incumbents += 1;
+            }
         }
     }
 

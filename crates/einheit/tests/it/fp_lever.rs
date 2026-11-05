@@ -37,7 +37,7 @@ fn general_integer() -> Lp {
 
 fn on() -> mip::Options {
     mip::Options {
-        heur_fp: true,
+        pumps: vec![mip::fp::PumpConfig::default()],
         // Fix-and-propagate off: it runs first at the root and would install the knapsack's
         // incumbent before the pump, and these tests count what the pump does.
         fix_propagate: false,
@@ -61,7 +61,7 @@ fn same_optimum_oracle_pump_never_changes_the_answer() {
             &lp,
             &mip::Options {
                 // The pump is on by default; the arm without it turns it off.
-                heur_fp: false,
+                pumps: vec![],
                 root_cuts: false,
                 feasibility_jump: false,
                 ..mip::Options::default()
@@ -112,13 +112,13 @@ fn non_vacuity_pump_fires_and_installs_on_the_knapsack() {
 
 #[test]
 fn off_is_inert() {
-    // Off (heur_fp = false): the observables are hard zero — the lever costs nothing off.
+    // Off (no pump): the observables are hard zero — the lever costs nothing off.
     // Fix-and-propagate and feasibility jump off: each installs an incumbent `heur_incumbents`
     // counts.
     let sol = mip::solve(
         &knapsack(),
         &mip::Options {
-            heur_fp: false,
+            pumps: vec![],
             fix_propagate: false,
             feasibility_jump: false,
             ..mip::Options::default()
@@ -134,7 +134,7 @@ fn pump_respects_an_expired_time_budget() {
     // A pump under an already-expired budget must return without claiming anything; the solve
     // exits as the honest TimeLimit it is.
     let opts = mip::Options {
-        heur_fp: true,
+        pumps: vec![mip::fp::PumpConfig::default()],
         time_limit: Some(1e-9),
         ..mip::Options::default()
     };
@@ -175,7 +175,7 @@ fn every_pump_variant_fires_and_never_changes_the_answer() {
             &lp,
             &mip::Options {
                 // The pump is on by default; the arm without it turns it off.
-                heur_fp: false,
+                pumps: vec![],
                 root_cuts: false,
                 feasibility_jump: false,
                 ..mip::Options::default()
@@ -193,7 +193,7 @@ fn every_pump_variant_fires_and_never_changes_the_answer() {
             let on = mip::solve(
                 &lp,
                 &mip::Options {
-                    pump_variant: loss,
+                    pumps: vec![mip::fp::PumpConfig::of(loss)],
                     ..on()
                 }
                 .with_brancher(mip::BranchingRule::most_fractional()),
@@ -226,8 +226,10 @@ fn the_round_budget_caps_the_pump_lps() {
         let sol = mip::solve(
             &knapsack(),
             &mip::Options {
-                pump_variant: loss,
-                pump_rounds: 1,
+                pumps: vec![mip::fp::PumpConfig {
+                    rounds: 1,
+                    ..mip::fp::PumpConfig::of(loss)
+                }],
                 ..on()
             }
             .with_brancher(mip::BranchingRule::most_fractional()),
@@ -251,8 +253,10 @@ fn the_propagation_rounding_finds_the_knapsack_point_without_a_pump_lp() {
         let sol = mip::solve(
             &knapsack(),
             &mip::Options {
-                pump_variant: variant,
-                pump_rounding: mip::fp::PumpRounding::Propagate,
+                pumps: vec![mip::fp::PumpConfig {
+                    rounding: mip::fp::PumpRounding::Propagate,
+                    ..mip::fp::PumpConfig::of(variant)
+                }],
                 ..on()
             }
             .with_brancher(mip::BranchingRule::most_fractional()),
@@ -272,7 +276,7 @@ fn the_propagation_rounding_never_changes_the_answer() {
             &lp,
             &mip::Options {
                 // The pump is on by default; the arm without it turns it off.
-                heur_fp: false,
+                pumps: vec![],
                 root_cuts: false,
                 feasibility_jump: false,
                 ..mip::Options::default()
@@ -282,7 +286,10 @@ fn the_propagation_rounding_never_changes_the_answer() {
         let on = mip::solve(
             &lp,
             &mip::Options {
-                pump_rounding: mip::fp::PumpRounding::Propagate,
+                pumps: vec![mip::fp::PumpConfig {
+                    rounding: mip::fp::PumpRounding::Propagate,
+                    ..mip::fp::PumpConfig::default()
+                }],
                 ..on()
             }
             .with_brancher(mip::BranchingRule::most_fractional()),

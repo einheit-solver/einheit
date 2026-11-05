@@ -45,7 +45,11 @@ fn opts(closed_root: bool, heuristics: bool) -> mip::Options {
         // heuristics leave one.
         fix_propagate: heuristics,
         // The pump is a root heuristic too, and on by default.
-        heur_fp: heuristics,
+        pumps: if heuristics {
+            vec![mip::fp::PumpConfig::default()]
+        } else {
+            vec![]
+        },
         heur_queue: false,
         // The phase runs where the shipped loop left the root bound unmoved; without that loop
         // the bound is the root LP's.

@@ -62,6 +62,7 @@ pub mod settings;
 pub mod strengthen;
 pub mod submip;
 pub mod symmetry;
+pub mod tempering;
 pub mod tree;
 
 pub use brancher::{
@@ -206,20 +207,14 @@ pub struct Options {
     // and CBC each expose one under their own name), never an external kill. The stop is a *global* check beside
     // the time/node budgets; pruning (never-over-prune) is untouched.
     pub mip_gap: f64,
-    /// Run the root **feasibility pump** ([`fp`]) when the root LP is fractional and no incumbent
-    /// exists yet — the no-incumbent breaker (without one the cutoff stays `+inf` and nothing
-    /// prunes). Default **on**; `mip.pump.enabled=false` turns it off. A pump incumbent is
-    /// verified on the original model exactly like any other; it can only tighten the cutoff,
-    /// never change the answer.
-    pub heur_fp: bool,
-    /// Which feasibility pump runs ([`fp::PumpVariant`]): the classic one (the default), one of
-    /// the differentiable pump's descent losses, the reweighted pump or the penalty pump.
-    pub pump_variant: fp::PumpVariant,
-    /// The most pump LPs one feasibility pump solves ([`fp::MAX_PUMPS`] by default).
-    pub pump_rounds: usize,
-    /// How the feasibility pump rounds the LP point ([`fp::PumpRounding`]): to nearest (the
-    /// default) or by the feasibility pump 2.0's propagation rounding.
-    pub pump_rounding: fp::PumpRounding,
+    /// The root **feasibility pumps** ([`fp`]), run in order when the root LP is fractional and no
+    /// incumbent exists yet — the no-incumbent breaker (without one the cutoff stays `+inf` and
+    /// nothing prunes); each runs only while no point is known. Default: the classic pump alone
+    /// ([`fp::PumpConfig::default`]); empty runs none. They are the pump items of
+    /// `mip.heuristics.use` (`pump`, `pump-dp2`, …), in their order. A pump incumbent is verified
+    /// on the original model exactly like any other; it can only tighten the cutoff, never change
+    /// the answer.
+    pub pumps: Vec<fp::PumpConfig>,
     /// A variable within this distance of an integer counts as integral (branching + snapping).
     pub int_tol: f64,
     /// Feasibility tolerance for verifying a candidate incumbent against the ORIGINAL model
@@ -596,6 +591,14 @@ pub struct Options {
     /// (ADR 0195, feasibility jump searches for a first point on the heuristics worker); `false`
     /// leaves the worker to the queue's points alone.
     pub feasibility_jump: bool,
+    /// **Parallel tempering** ([`tempering`]): on a pure-binary model the heuristics worker,
+    /// after feasibility jump, samples points at several constraint penalties at once and offers
+    /// every feasible point that beats the best it has seen. Runs only on a worker of its own
+    /// ([`HeurTime::Thread`]). Default **off**.
+    pub tempering: bool,
+    /// Parallel tempering's knobs ([`tempering::TemperingParams`]), the `temperature`, `penalty`
+    /// and `passes` settings of the `tempering` item under `mip.heuristics.tempering`.
+    pub tempering_params: tempering::TemperingParams,
     /// **Crossover** from a solution pool: the heuristics worker keeps the last few incumbents
     /// the search replaced, and after each point it takes, runs a sub-MIP that fixes the integer
     /// columns on which the incumbent and one pooled point agree. Default **on** (ADR 0198,
@@ -765,10 +768,7 @@ impl Default for Options {
             node_limit: None,
             memory_limit: None,
             mip_gap: 0.0,
-            heur_fp: true,
-            pump_variant: fp::PumpVariant::Classic,
-            pump_rounds: fp::MAX_PUMPS,
-            pump_rounding: fp::PumpRounding::Nearest,
+            pumps: vec![fp::PumpConfig::default()],
             int_tol: 1e-6,
             feas_tol: 1e-6,
             dive: false,
@@ -829,6 +829,8 @@ impl Default for Options {
             heur_queue: true,
             heur_time: HeurTime::Thread,
             feasibility_jump: true,
+            tempering: false,
+            tempering_params: tempering::TemperingParams::default(),
             crossover: true,
             proximity: false,
             feasible_rounding: false,
@@ -868,10 +870,7 @@ impl std::fmt::Debug for Options {
             .field("node_limit", &self.node_limit)
             .field("memory_limit", &self.memory_limit)
             .field("mip_gap", &self.mip_gap)
-            .field("heur_fp", &self.heur_fp)
-            .field("pump_variant", &self.pump_variant)
-            .field("pump_rounds", &self.pump_rounds)
-            .field("pump_rounding", &self.pump_rounding)
+            .field("pumps", &self.pumps)
             .field("int_tol", &self.int_tol)
             .field("feas_tol", &self.feas_tol)
             .field("dive", &self.dive)
@@ -933,6 +932,8 @@ impl std::fmt::Debug for Options {
             .field("coefficient_strengthening", &self.coefficient_strengthening)
             .field("dual_aggregation", &self.dual_aggregation)
             .field("heur_one_racer", &self.heur_one_racer)
+            .field("tempering", &self.tempering)
+            .field("tempering_params", &self.tempering_params)
             .field("racers", &self.racers)
             .finish()
     }
@@ -1024,6 +1025,10 @@ pub struct Solution {
     pub fj_moves: u64,
     /// Feasibility jump's runs: it starts again from a new seed while the worker is otherwise idle.
     pub fj_runs: u64,
+    /// Parallel tempering's rounds (one move offered per chain each); `0` when it did not run.
+    pub tempering_rounds: u64,
+    /// Feasible points parallel tempering offered that became the incumbent.
+    pub tempering_points: u64,
     /// Probe sets run with the objective cutoff as a row ([`Options::cutoff_probing`]); `0` when
     /// off.
     pub cutoff_probes: u64,

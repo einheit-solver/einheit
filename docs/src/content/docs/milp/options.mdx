@@ -125,10 +125,7 @@ default rule.
 | `fixprop_backtrack` | `mip.fix_propagate.backtrack=true\|false` | <B k="carry">true</B> | Backtrack when a column contradicts at both values. |
 | `fixprop_repair` | `mip.fix_propagate.repair=true\|false` | <B k="off">false</B> | Repair a contradicting fixing by shifting the columns already fixed before undoing it. |
 | `fixprop_before_cuts` | `mip.fix_propagate.before_cuts=true\|false` | <B k="off">false</B> | Walk from the root LP's point, before the root cut loop, and again after it when that walk finds nothing. |
-| `heur_fp` | `mip.pump.enabled`, `mip.heuristics.use` (`pump`) | <B k="carry">true</B> | The feasibility pump at the root. |
-| `pump_variant` | `mip.pump.variant=classic\|dp2\|dp3\|dp4\|exp\|penalty-add\|penalty-mul` | <B k="carry">Classic</B> | Which pump runs: the classic one, a descent loss of the differentiable pump, the reweighted pump or the penalty pump. |
-| `pump_rounds` | `mip.pump.rounds=N` | <B k="carry">60</B> | The most rounds one pump runs. |
-| `pump_rounding` | `mip.pump.rounding=nearest\|propagate` | <B k="carry">Nearest</B> | How the pump rounds: to nearest, or the feasibility pump 2.0's propagation rounding. |
+| `pumps` | `mip.heuristics.use` (`pump`, `pump-dp2`, …), `mip.pump.enabled` | <B k="carry">`[PumpConfig { variant: Classic, rounding: Nearest, rounds: 60 }]`</B> | The root feasibility pumps, in order; each pump item takes `rounding` and `rounds` settings. |
 | `dive` | `mip.dive`, `mip.heuristics.use` (`dive`) | <B k="off">false</B> | A rounding dive. |
 | `sub_mip` | `mip.sub_mip.enabled`, `mip.heuristics.use` (`sub-mip`) | <B k="off">false</B> | A sub-MIP (RINS or RENS) around the root LP point. |
 | `sub_mip_adaptive` | `mip.sub_mip.rate=adaptive` | <B k="off">false</B> | Adapt the sub-MIP's fixing rate. |
@@ -139,6 +136,7 @@ default rule.
 | `heur_one_racer` | `mip.heuristic_queue.one_racer=true\|false` | <B k="carry">true</B> | With one racer, run the heuristics worker's work (feasibility jump, sub-MIPs, crossover) on the racer between nodes. |
 | `heur_time` | `mip.heuristic_queue.time=thread\|idle` | <B k="carry">Thread</B> | Where the queue's work gets its time. |
 | `feasibility_jump` | `mip.feasibility_jump=true\|false` | <B k="carry">true</B> | Search for a first point by feasibility jump on the heuristics worker, beside the root LP. |
+| `tempering` | `mip.heuristics.use` (`tempering`) | <B k="off">false</B> | On a pure-binary model, after feasibility jump on the heuristics worker, sample points by parallel tempering over a ladder of constraint penalties. |
 | `crossover` | `mip.crossover=true\|false` | <B k="carry">true</B> | Cross the incumbent with earlier incumbents by a sub-MIP on the heuristics worker. |
 | `proximity` | `mip.proximity=true\|false` | <B k="carry">false</B> | When a sub-MIP finds no point, search the whole model for a better point nearest the incumbent. |
 | `feasible_rounding` | `mip.feasible_rounding.enabled=true\|false` | <B k="off">false</B> | At the root, round the optimum of the LP over the relaxation's inner parallel set, feasible on a granular model. |

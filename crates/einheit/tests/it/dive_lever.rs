@@ -17,7 +17,7 @@ fn dive_on() -> mip::Options {
         // dive is measured on.
         fix_propagate: false,
         // The pump off too: on by default, it would supply a root point.
-        heur_fp: false,
+        pumps: vec![],
         // Root cuts off: the loop closes the cover's root, leaving no fractional root to dive from.
         root_cuts: false,
         // The heuristics queue off: on it the dive runs beside the racers, and whether a racer
@@ -121,7 +121,7 @@ fn dive_delivers_the_first_incumbent_where_the_tree_alone_has_none() {
         node_limit: Some(1),
         fix_propagate: false,
         // The pump off too: on by default, it would supply a root point.
-        heur_fp: false,
+        pumps: vec![],
         root_cuts: false,
         heur_queue: false,
         // The closed-root phase off: this arm is the tree alone.
@@ -146,7 +146,7 @@ fn dive_delivers_the_first_incumbent_where_the_tree_alone_has_none() {
             node_limit: Some(1),
             fix_propagate: false,
             // The pump off too: on by default, it would supply a root point.
-            heur_fp: false,
+            pumps: vec![],
             root_cuts: false,
             heur_queue: false,
             ..mip::Options::default()

@@ -64,7 +64,8 @@ use crate::mip::fixprop::{PASSES_PER_FIX, WORK_FLOOR};
 use crate::mip::incumbent::{self, Incumbent};
 use crate::mip::propagate::{Propagator, RowView, Tolerances};
 
-/// The pump budget, in pump LPs: the default of [`Options::pump_rounds`](crate::mip::Options::pump_rounds).
+/// The pump budget, in pump LPs: the default of a pump's `rounds` setting
+/// ([`PumpConfig::rounds`]).
 pub const MAX_PUMPS: usize = 60;
 /// How many consecutive repeats of `x̃` count as a cycle (1 = immediate repeat).
 const CYCLE_HISTORY: usize = 3;
@@ -112,7 +113,7 @@ pub enum PumpVariant {
 }
 
 impl PumpVariant {
-    /// The names the `mip.pump.variant` setting takes, in declaration order.
+    /// The variants' short names, in declaration order.
     pub const NAMES: [&'static str; 7] = [
         "classic",
         "dp2",
@@ -133,16 +134,40 @@ impl PumpVariant {
         Self::PenaltyMul,
     ];
 
-    /// The setting's name for this variant.
+    /// The variant's short name.
     #[must_use]
     pub fn name(self) -> &'static str {
         Self::NAMES[self as usize]
     }
 
-    /// The variant a setting names, or `None` for a name that is not one.
+    /// The variant a short name names, or `None` for a name that is not one.
     #[must_use]
     pub fn from_name(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|l| l.name() == name)
+    }
+
+    /// The pumps' items in `mip.heuristics.use`, in declaration order: `pump` for the classic
+    /// one, `pump-<name>` for the others.
+    pub const ITEMS: [&'static str; 7] = [
+        "pump",
+        "pump-dp2",
+        "pump-dp3",
+        "pump-dp4",
+        "pump-exp",
+        "pump-penalty-add",
+        "pump-penalty-mul",
+    ];
+
+    /// The variant's item in `mip.heuristics.use`.
+    #[must_use]
+    pub fn item(self) -> &'static str {
+        Self::ITEMS[self as usize]
+    }
+
+    /// The variant a `mip.heuristics.use` item names, or `None` for an item that is no pump.
+    #[must_use]
+    pub fn from_item(item: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|l| l.item() == item)
     }
 
     /// The descent step's weights, or `None` for a pump that does not descend. The paper's best
@@ -184,7 +209,7 @@ pub enum PumpRounding {
 }
 
 impl PumpRounding {
-    /// The names the `mip.pump.rounding` setting takes, in declaration order.
+    /// The names a pump's `rounding` setting takes, in declaration order.
     pub const NAMES: [&'static str; 2] = ["nearest", "propagate"];
 
     /// The setting's name for this rounding.
@@ -202,7 +227,9 @@ impl PumpRounding {
     }
 }
 
-/// The pump's settings: which pump, how it rounds, and its budget in pump LPs.
+/// One pump of the search: which pump, how it rounds, and its budget in pump LPs. Each pump
+/// item in `mip.heuristics.use` is one, with its `rounding` and `rounds` settings under
+/// `mip.heuristics.<item>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PumpConfig {
     /// Which pump runs.
@@ -211,6 +238,25 @@ pub struct PumpConfig {
     pub rounding: PumpRounding,
     /// The most pump LPs it solves.
     pub rounds: usize,
+}
+
+impl PumpConfig {
+    /// The pump `variant` with rounding to nearest and the default budget.
+    #[must_use]
+    pub fn of(variant: PumpVariant) -> Self {
+        PumpConfig {
+            variant,
+            rounding: PumpRounding::Nearest,
+            rounds: MAX_PUMPS,
+        }
+    }
+}
+
+impl Default for PumpConfig {
+    /// The classic pump.
+    fn default() -> Self {
+        PumpConfig::of(PumpVariant::Classic)
+    }
 }
 
 /// The propagation rounding starts swapping its order at random from this pump on, the paper's

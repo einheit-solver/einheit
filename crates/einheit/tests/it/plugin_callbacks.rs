@@ -256,7 +256,7 @@ fn a_heuristic_proposal_is_verified_before_it_counts() {
         heuristics: vec![propose(vec![0.0, 1.0])],
         fix_propagate: false,
         // The pump off, as below: only the plugin's proposal may count.
-        heur_fp: false,
+        pumps: vec![],
         root_cuts: false,
         heur_queue: false,
         ..mip::Options::default()
@@ -278,7 +278,7 @@ fn a_heuristic_proposal_is_verified_before_it_counts() {
         heuristics: vec![propose(vec![1.0, 1.0])],
         fix_propagate: false,
         // The pump off: it would crack the knapsack, and only the plugin's proposal may count.
-        heur_fp: false,
+        pumps: vec![],
         // The queue off, as above: only the plugin's proposal may count.
         heur_queue: false,
         ..mip::Options::default()

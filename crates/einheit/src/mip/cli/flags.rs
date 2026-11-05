@@ -576,77 +576,23 @@ pub static FLAGS: &[Flag] = &[
         name: "--heur-fp",
         value: ON_OFF,
         group: Group::Heuristics,
-        help: "Run the feasibility pump at the root when no integer point is known.",
-        default: Some(|o| on_off(o.heur_fp)),
+        help: "Run the feasibility pump at the root when no integer point is known: on adds the classic \
+               pump when no pump is listed, off removes every pump.",
+        default: Some(|o| on_off(!o.pumps.is_empty())),
         setting: Some(Setting {
             key: "mip.heuristics.use",
             item: Some("pump"),
         }),
         key: Some("mip.pump.enabled"),
-        fields: &[field!(heur_fp)],
+        fields: &[field!(pumps)],
         apply: |p, v| {
-            p.opts.heur_fp = v == "on";
-            Ok(())
-        },
-    },
-    Flag {
-        name: "",
-        value: Value::Choice(&fp::PumpVariant::NAMES),
-        group: Group::Heuristics,
-        help: "Which feasibility pump runs: the classic one; the differentiable pump's descent on \
-               the squared integrality loss (dp2), on the rounding's row violations (dp3), or on \
-               both (dp4); the pump reweighted by an exponential integrality merit (exp); or the \
-               penalty pump, whose rounding weights grow by one or tenfold at a cycle \
-               (penalty-add, penalty-mul).",
-        default: Some(|o| o.pump_variant.name().to_owned()),
-        setting: None,
-        key: Some("mip.pump.variant"),
-        fields: &[field!(pump_variant)],
-        apply: |p, v| {
-            p.opts.pump_variant = fp::PumpVariant::from_name(v).ok_or_else(|| {
-                format!(
-                    "`mip.pump.variant` takes one of {:?}",
-                    fp::PumpVariant::NAMES
-                )
-            })?;
-            Ok(())
-        },
-    },
-    Flag {
-        name: "",
-        value: Value::Text {
-            metavar: "N",
-            needs: "a count",
-        },
-        group: Group::Heuristics,
-        help: "The most pump LPs one feasibility pump solves.",
-        default: Some(|o| o.pump_rounds.to_string()),
-        setting: None,
-        key: Some("mip.pump.rounds"),
-        fields: &[field!(pump_rounds)],
-        apply: |p, v| {
-            p.opts.pump_rounds = count("`mip.pump.rounds`", v)?;
-            Ok(())
-        },
-    },
-    Flag {
-        name: "",
-        value: Value::Choice(&fp::PumpRounding::NAMES),
-        group: Group::Heuristics,
-        help: "How the feasibility pump rounds the LP point: each column to nearest, or the \
-               feasibility pump 2.0's rounding, which propagates each fixing over the rows before \
-               it rounds the next column.",
-        default: Some(|o| o.pump_rounding.name().to_owned()),
-        setting: None,
-        key: Some("mip.pump.rounding"),
-        fields: &[field!(pump_rounding)],
-        apply: |p, v| {
-            p.opts.pump_rounding = fp::PumpRounding::from_name(v).ok_or_else(|| {
-                format!(
-                    "`mip.pump.rounding` takes one of {:?}",
-                    fp::PumpRounding::NAMES
-                )
-            })?;
+            if v == "on" {
+                if p.opts.pumps.is_empty() {
+                    p.opts.pumps.push(fp::PumpConfig::default());
+                }
+            } else {
+                p.opts.pumps.clear();
+            }
             Ok(())
         },
     },

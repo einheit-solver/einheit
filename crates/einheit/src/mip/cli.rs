@@ -116,12 +116,13 @@
 //! The search's settings, each written `key=value` as `--set` takes it:
 //!
 //! - `mip.pump.enabled=true|false`: run the root feasibility pump when the root LP is fractional and no incumbent
-//!   exists — the no-incumbent breaker (an early verified incumbent turns pruning on). Default off;
+//!   exists — the no-incumbent breaker (an early verified incumbent turns pruning on). Default on;
 //!   a pump incumbent is verified on the original model like any other. `stats.heur_incumbents` /
-//!   `stats.fp_pumps` report it.
-//! - `mip.pump.variant=classic|dp2|dp3|dp4|exp|penalty-add|penalty-mul`: which pump runs, the
-//!   classic one by default, the differentiable pump's descent losses, the reweighted pump or the
-//!   penalty pump. `mip.pump.rounds=N`: the most pump LPs it solves, 60 by default.
+//!   `stats.fp_pumps` report it. The pumps themselves are items of `mip.heuristics.use`: `pump`
+//!   (the classic one), `pump-dp2`, `pump-dp3`, `pump-dp4`, `pump-exp`, `pump-penalty-add` and
+//!   `pump-penalty-mul`, several in one list if wanted, each with the settings
+//!   `mip.heuristics.<item>.rounding=nearest|propagate` and `mip.heuristics.<item>.rounds=N`.
+//!   The item `tempering` runs parallel tempering on the heuristics worker.
 //! - `mip.branching.use=NAME`: the branching rule, the branching slot: einheit's own
 //!   `most-fractional`, `pseudocost` or `reliability`, or a plugin's. Default `reliability` (ADR
 //!   0141, reliability branching is the default): strong-branches the candidates whose pseudocosts
@@ -756,6 +757,8 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         println!("stats.fj_stop={}", sol.fj_stop);
         println!("stats.fj_moves={}", sol.fj_moves);
         println!("stats.fj_runs={}", sol.fj_runs);
+        println!("stats.tempering_rounds={}", sol.tempering_rounds);
+        println!("stats.tempering_points={}", sol.tempering_points);
         println!("stats.cutoff_probes={}", sol.cutoff_probes);
         println!("stats.restarts={}", sol.restarts);
         println!("stats.restart_fixed={}", sol.restart_fixed);
