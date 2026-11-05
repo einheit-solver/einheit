@@ -1848,12 +1848,23 @@ const DUAL_BOUND_TINY: f64 = 1e-14;
 // because reduction count ≠ wall win — equality substitution fills the LU factors (the dominant
 // per-pivot cost), which is why presolve regressed `ganges` before this guard.
 const SUBSTITUTION_FILL_CAP: isize = 0;
-/// Threshold-Markowitz stability factor for picking the pivot column of an equality substitution.
-/// A pivot's `|coeff|` must be at least this fraction of the row's largest `|coeff|`, so we never
-/// pivot on a near-cancelling small entry (mirrors the sparse-LU `threshold Markowitz` knob — ties
-/// sparsity against stability). Pivoting on a tiny coefficient amplifies round-off in every folded
-/// coefficient `b_k/a_p`.
+/// Threshold-Markowitz stability factor for the single-row eliminations — a free column singleton
+/// or an equation singleton substituted out through its one row. A pivot's `|coeff|` must be at
+/// least this fraction of the row's largest `|coeff|`, so we never pivot on a near-cancelling small
+/// entry (mirrors the sparse-LU `threshold Markowitz` knob — ties sparsity against stability).
+/// Pivoting on a tiny coefficient amplifies round-off in every folded coefficient `b_k/a_p`.
 const SUBST_PIVOT_STABILITY: f64 = 0.1;
+/// The stability bar of an **equality substitution**'s pivot: its `|coeff|` must be at least this
+/// fraction of the largest `|coeff|` on its **row** or on its **column** ([`column_admits_pivot`]),
+/// so it is never small on both lines. A pivot small in its row scales the folded coefficients
+/// `b_k/a_p` up, one small in its column the multipliers `c_r/a_p`; the substitution's growth is
+/// their product, and either line clearing the bar bounds it by the other's. `0.01` on either
+/// line is the rule and the default HiGHS's presolve applies to the same substitutions — the
+/// field's value, the way [`FillRules`] takes its fill cap, not one fitted here. A row-only bar of
+/// [`SUBST_PIVOT_STABILITY`] refused the free-column pivots of staircase equations whose column
+/// holds no larger entry (the Mészáros `misc` water models, where it left 13–20 % more rows than
+/// the field).
+const SUBST_PIVOT_THRESHOLD: f64 = 0.01;
 /// Maximum number of *new* nonzeros an equality substitution may add to **any single** row. The net
 /// matrix-fill cap ([`SUBSTITUTION_FILL_CAP`]) bounds total nonzeros, but a substitution can be
 /// net-sparsifying while making *one* row dense: a short equality row whose pivot lives in just one
@@ -4075,10 +4086,11 @@ fn reduce_one_substitution(
             continue; // stale nnz count; will be corrected by the next pass
         }
 
-        // Stability floor: never pivot on a coefficient much smaller than the
-        // row's largest (threshold Markowitz). Amplifies round-off otherwise.
+        // Stability floor on the row: never pivot on a coefficient much smaller than the row's
+        // largest (threshold Markowitz) — unless it clears the same bar on its column
+        // (`column_admits_pivot`, asked per candidate).
         let max_abs = entries.iter().fold(0.0f64, |m, &(_, a)| m.max(a.abs()));
-        let stability_floor = (SUBST_PIVOT_STABILITY * max_abs).max(PIVOT_TOL);
+        let stability_floor = (SUBST_PIVOT_THRESHOLD * max_abs).max(PIVOT_TOL);
 
         // **Memo census (measurement only).** `pivot_is_implied_free_rowlocal` decides essentially
         // every candidate on the measured cells (`rowlocal_calls ≈ cands`), and it reads only row
@@ -4087,7 +4099,10 @@ fn reduce_one_substitution(
         // candidate walk is repeatable work. This counts how often that would hold — it changes
         // nothing, it only measures whether the memo is worth building. A FINGERPRINT rather than
         // maintained stamps on purpose: it reads the same state the decision reads, so it cannot
-        // miss an invalidation site the way hand-placed stamps can.
+        // miss an invalidation site the way hand-placed stamps can. One exception: the column half
+        // of the stability bar (`column_admits_pivot`) reads each candidate column's live entries,
+        // which the fingerprint does not cover, so the census may count as repeatable a row whose
+        // candidate a column change would now admit.
         #[cfg(feature = "presolve-profile")]
         let _fp = pprof::row_memo_fingerprint(w, i, entries);
         #[cfg(feature = "presolve-profile")]
@@ -4831,6 +4846,19 @@ fn substitute_onto(w: &mut Working, skip: usize, k: usize, j: usize, intercept: 
 /// must be redundant given the deps, so dropping it loses no constraint. A
 /// doubleton pivot is always admissible (its box folds into the lone dep's bound).
 /// An integer pivot is admissible only at [`integral_pivot_magnitude`].
+/// Whether `a`, column `j`'s entry in the row being substituted, clears the stability bar on its
+/// **column**: `|a| ≥ SUBST_PIVOT_THRESHOLD · |c|` for every live entry `c` of the column (and
+/// `|a| ≥ PIVOT_TOL`). The second half of [`SUBST_PIVOT_THRESHOLD`]'s either-line rule, asked only
+/// when the row's own bar refused the pivot; the walk stops at the first entry that breaks it.
+fn column_admits_pivot(w: &Working, j: usize, a: f64) -> bool {
+    let a = a.abs();
+    a >= PIVOT_TOL
+        && w.cols[j].as_ref().is_some_and(|col| {
+            col.iter()
+                .all(|&(r, c)| !w.row_alive[r] || SUBST_PIVOT_THRESHOLD * c.abs() <= a)
+        })
+}
+
 fn choose_substitution_pivot(
     w: &Working,
     i: usize,
@@ -4860,7 +4888,7 @@ fn choose_substitution_pivot(
         {
             n_cands += 1;
         }
-        if cand_a.abs() < stability_floor {
+        if cand_a.abs() < stability_floor && !column_admits_pivot(w, cand_j, cand_a) {
             #[cfg(feature = "presolve-profile")]
             {
                 n_rej_stab += 1;

@@ -507,12 +507,15 @@ impl<'a> Solver<'a> {
         // fixed for the solve; read once here rather than through `self` per candidate.
         let screens_fixed = self.dual.caps.screens_fixed;
         let mut collect = |j: usize, a: f64| {
-            let VarStatus::Nonbasic(at) = self.core.status.iget(j) else {
-                return;
-            };
+            // The pivot-tolerance test reads the row already in hand and refuses most of a dense
+            // row's entries, so it runs before the status gather; both only return, so the order
+            // changes no candidate.
             if a.abs() <= pivot_tol {
                 return; // below the pivot tolerance (near-singular guard, `Ta`)
             }
+            let VarStatus::Nonbasic(at) = self.core.status.iget(j) else {
+                return;
+            };
             // census (feature `stats`): the pivot row's usable nonbasic support, and how much
             // of it is FIXED. Counted BEFORE the screen deliberately, so the census still reports the
             // population that was *present* even when the screen refuses it. That ordering is what
@@ -531,13 +534,6 @@ impl<'a> Solver<'a> {
                         .set(self.dual.bfrt_scanned_fixed.get() + 1);
                 }
             }
-            // movability screen: a FIXED nonbasic (`lo == hi`) cannot move, so it imposes no
-            // dual sign condition — its reduced cost may take any sign at optimality — and the ratio
-            // it would contribute bounds the step against a wall that is not there. The flag is
-            // fixed for the solve, so the branch is perfectly predicted.
-            if screens_fixed && self.core.lo.iget(j) == self.core.hi.iget(j) {
-                return;
-            }
             let sa = s * a;
             let eligible = match at {
                 NonbasicAt::Lower => sa < 0.0,
@@ -547,6 +543,14 @@ impl<'a> Solver<'a> {
             if !eligible {
                 return;
             }
+            // movability screen: a FIXED nonbasic (`lo == hi`) cannot move, so it imposes no
+            // dual sign condition — its reduced cost may take any sign at optimality — and the ratio
+            // it would contribute bounds the step against a wall that is not there. The flag is
+            // fixed for the solve, so the branch is perfectly predicted. It runs after the sign
+            // test, which needs no bound read and refuses about half the row; both only return.
+            if screens_fixed && self.core.lo.iget(j) == self.core.hi.iget(j) {
+                return;
+            }
             let ratio = dual_breakpoint_ratio(at, d.iget(j), sa, dual_tol);
             let pivot = a.abs();
             // the carry's full-tolerance crossing allowance; the cap re-budgets it in a second
@@ -554,12 +558,16 @@ impl<'a> Solver<'a> {
             let margin = feas;
             let take = match std_best {
                 None => true,
-                Some((_, best_ratio, best_pivot, best_margin)) => {
-                    let (below, above) =
-                        dual_tie_windows(best_ratio, best_pivot, pivot, feas, margin, best_margin);
-                    ratio < best_ratio - below
-                        || (ratio <= best_ratio + above && pivot > best_pivot)
-                }
+                Some((_, best_ratio, best_pivot, best_margin)) => dual_tie_take(
+                    ratio,
+                    pivot,
+                    margin,
+                    best_ratio,
+                    best_pivot,
+                    best_margin,
+                    feas,
+                    true,
+                ),
             };
             if take {
                 std_best = Some((j, ratio, pivot, margin));
@@ -674,16 +682,16 @@ impl<'a> Solver<'a> {
                             // (reduced margins only against a no-larger pivot) left gen4
                             // bit-identical to the carry AND left the storm standing (149k →
                             // 132k pivots) — the prize and the harm are one mechanism.
-                            let (below, above) = dual_tie_windows(
+                            dual_tie_take(
+                                ratio,
+                                pivot,
+                                margin,
                                 best_ratio,
                                 best_pivot,
-                                pivot,
-                                feas,
-                                margin,
                                 best_margin,
-                            );
-                            ratio < best_ratio - below
-                                || (ratio <= best_ratio + above && pivot > best_pivot)
+                                feas,
+                                true,
+                            )
                         }
                     };
                     if take {

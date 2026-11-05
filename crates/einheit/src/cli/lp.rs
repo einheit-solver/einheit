@@ -297,6 +297,12 @@
 //!   (4000) so a chain on a near-diagonal factor is no longer cut every 200 pivots. Default `false`;
 //!   an explicit `lp.simplex.factorization.eta_budget` wins over the guard. `stats.drift_refactorizes` counts
 //!   the rebuilds it asked for.
+//! - `lp.simplex.factorization.amortized_clock = true|false`: **the amortized refactorize clock** —
+//!   the forward solves tick the work spent in the update part (the Forrest–Tomlin etas and the
+//!   appended columns of `U`), and a chain that reaches the eta-count budget runs on while those
+//!   ticks are below the fresh factor's own build cost, up to the memory guard (4000): it only
+//!   lengthens a chain where the rebuild would not yet pay. Default `true`;
+//!   `stats.amortized_clock_refactorizes` counts the chains it lengthened.
 //! - `lp.simplex.factorization.eta_work_clock = RHO|off`: **the eta-walk work clock** — every
 //!   hyper-sparse solve leg ticks the nodes its reach visited (a dense leg ticks `m`) and the basis
 //!   is rebuilt once the ticks since the last rebuild exceed `RHO` times the fresh factor's
@@ -1669,6 +1675,10 @@ pub(crate) fn run(
         println!(
             "stats.work_clock_refactorizes={}",
             sol.work_clock_refactorizes
+        );
+        println!(
+            "stats.amortized_clock_refactorizes={}",
+            sol.amortized_clock_refactorizes
         );
         println!(
             "stats.pivot_threshold_escalations={}",

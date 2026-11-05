@@ -487,6 +487,8 @@ impl SparseLu {
         let mut work = self.work.borrow_mut();
         self.work_clean.set(false);
         let cols = &self.pk_cols;
+        // the amortized clock's update ticks, as the lean pass counts them.
+        let mut applied = 0usize;
         for pos in (0..self.ap_seq_rows.len()).rev() {
             let r = self.ap_seq_rows.iget(pos);
             if r == AP_TOMBSTONE {
@@ -500,6 +502,9 @@ impl SparseLu {
                 out.iset(r, x);
                 work.iset(self.piv_col.iget(r), x);
                 let (ix, vx) = cols.col(pos);
+                if pos >= m {
+                    applied += ix.len();
+                }
                 for (&j, &v) in ix.iter().zip(vx) {
                     *out.iget_mut(j as usize) -= v * x;
                 }
@@ -507,6 +512,12 @@ impl SparseLu {
                 work.iset(self.piv_col.iget(r), 0.0);
             }
         }
+        self.update_tick(
+            self.ft_etas.len(),
+            self.ft_etas.nnz(),
+            self.ap_seq_rows.len().saturating_sub(m),
+            applied,
+        );
         #[cfg(feature = "ftran-profile")]
         self.u_leg_nanos
             .set(self.u_leg_nanos.get() + u_t0.elapsed().as_nanos() as u64);
@@ -636,6 +647,9 @@ impl SparseLu {
         #[cfg(feature = "ftran-profile")]
         let u_t0 = std::time::Instant::now();
         let cols = &self.pk_cols;
+        // entries of the appended (update) columns walked under a nonzero multiplier — the
+        // amortized clock's tick; positions at or past `m` are the updates' appended columns.
+        let mut applied = 0usize;
         for pos in (0..self.ap_seq_rows.len()).rev() {
             let r = self.ap_seq_rows.iget(pos);
             if r == AP_TOMBSTONE {
@@ -650,6 +664,9 @@ impl SparseLu {
                 let x = x / self.ap_seq_pivots.iget(pos);
                 out.iset(self.piv_col.iget(r), x);
                 let (ix, vx) = cols.col(pos);
+                if pos >= m {
+                    applied += ix.len();
+                }
                 for (&j, &v) in ix.iter().zip(vx) {
                     *acc.iget_mut(j as usize) -= v * x;
                 }
@@ -657,6 +674,12 @@ impl SparseLu {
                 out.iset(self.piv_col.iget(r), 0.0);
             }
         }
+        self.update_tick(
+            self.ft_etas.len(),
+            self.ft_etas.nnz(),
+            self.ap_seq_rows.len().saturating_sub(m),
+            applied,
+        );
         debug_assert!(
             acc[..m].iter().all(|&a| a == 0.0),
             "the lean U pass must leave the work vector all-zero"
@@ -836,15 +859,14 @@ impl SparseLu {
                 |k| k,
                 budget,
                 |k, q| {
+                    // A node solved to an exact zero updates nothing below it, so its children
+                    // are not reached through it: a child no nonzero node reaches keeps its entry
+                    // value, zero off the seeds, and the values are those of the full closure.
                     let yk = out[k];
-                    let (ix, vx) = l_cols.row(k);
                     if yk != 0.0 {
+                        let (ix, vx) = l_cols.row(k);
                         for (&step, &mult) in ix.iter().zip(vx) {
                             *out.iget_mut(step as usize) -= mult * yk;
-                            q.push(step as usize);
-                        }
-                    } else {
-                        for &step in ix {
                             q.push(step as usize);
                         }
                     }
@@ -972,6 +994,10 @@ impl SparseLu {
         }
         // Per-triangle routing: a dense L support takes the dense U sweep (the dense arm's own
         // loop; `out` is zero off `l_support`, its entry state).
+        // entries of the appended (update) columns walked under a nonzero multiplier, for the
+        // amortized clock (positions at or past `m` are the updates' appended columns).
+        let mut applied = 0usize;
+        let appended = self.ap_seq_rows.len().saturating_sub(self.m);
         if let Some(frac) = self.hyper_triangle.get()
             && l_support.len() as f64 > frac * self.m as f64
         {
@@ -991,6 +1017,9 @@ impl SparseLu {
                     let x = x / self.ap_seq_pivots[pos];
                     out[r] = x;
                     let (ix, vx) = cols.col(pos);
+                    if pos >= self.m {
+                        applied += ix.len();
+                    }
                     for (&j, &v) in ix.iter().zip(vx) {
                         *out.iget_mut(j as usize) -= v * x;
                     }
@@ -998,6 +1027,7 @@ impl SparseLu {
             }
             support.clear();
             support.extend((0..self.m).filter(|&b| out[b] != 0.0));
+            self.update_tick(self.ft_etas.len(), self.ft_etas.nnz(), appended, applied);
             return true;
         }
         // U back-solve over the reached set, descending sequence order: fill propagates down a
@@ -1005,6 +1035,7 @@ impl SparseLu {
         // column's entries.
         let cols = &self.pk_cols;
         // Under the key-ordered solve the U leg is solved as it is reached, descending position.
+        let m_rows = self.m;
         let u_ok = if key_order {
             let (row_pos, seq_rows, pivots) =
                 (&self.ap_row_pos, &self.ap_seq_rows, &self.ap_seq_pivots);
@@ -1020,14 +1051,14 @@ impl SparseLu {
                     let pos = row_pos[r] as usize;
                     let x = out[r] / pivots[pos];
                     out[r] = x;
-                    let (ix, vx) = cols.col(pos);
+                    // an exact zero reaches nothing below it, as on the L leg.
                     if x != 0.0 {
+                        let (ix, vx) = cols.col(pos);
+                        if pos >= m_rows {
+                            applied += ix.len();
+                        }
                         for (&j, &v) in ix.iter().zip(vx) {
                             *out.iget_mut(j as usize) -= v * x;
-                            q.push(j as usize);
-                        }
-                    } else {
-                        for &j in ix {
                             q.push(j as usize);
                         }
                     }
@@ -1091,6 +1122,9 @@ impl SparseLu {
                 out[r] = x;
                 if x != 0.0 {
                     let (ix, vx) = cols.col(pos);
+                    if pos >= m_rows {
+                        applied += ix.len();
+                    }
                     for (&j, &v) in ix.iter().zip(vx) {
                         *out.iget_mut(j as usize) -= v * x;
                     }
@@ -1105,6 +1139,7 @@ impl SparseLu {
         }
         support.clear();
         support.extend_from_slice(&reach.topo);
+        self.update_tick(self.ft_etas.len(), self.ft_etas.nnz(), appended, applied);
         #[cfg(feature = "ftran-profile")]
         {
             let dt = pk_t.elapsed().as_nanos() as u64;

@@ -37,6 +37,11 @@
 //! 80bau3b 2012 → 1991 rows / 9155 → 9013 cols (fixed 571 → 713), sct2's root 1668 → 1606 rows,
 //! 25fv47 706 → 705 (nnz 9864 → 9535), afiro / adlittle / greenbea one or two columns each,
 //! sections folds entirely.
+//!
+//! Re-pinned 2026-11-03 for ADR 0213 (a substitution pivot clears the stability bar at 0.01 of
+//! its row's or its column's largest entry): the pivots the row-only 0.1 bar refused — 25fv47
+//! 679 → 678 rows (subst 94 → 95), greenbea 1126 → 1124 (908 → 913), sct2's root 1599 → 1598
+//! (nnz 20033 → 18916).
 
 use crate::common;
 
@@ -78,7 +83,7 @@ const PINNED: &[(&str, &str)] = &[
     ),
     (
         "25fv47.mps",
-        "rows=679 cols=1445 nnz=9542 fixed=28 subst=94 merged=0 absorbed=4 passes=3",
+        "rows=678 cols=1444 nnz=9540 fixed=28 subst=95 merged=0 absorbed=4 passes=3",
     ),
     (
         "80bau3b.mps",
@@ -86,7 +91,7 @@ const PINNED: &[(&str, &str)] = &[
     ),
     (
         "greenbea.mps",
-        "rows=1126 cols=3159 nnz=21514 fixed=1182 subst=908 merged=133 absorbed=23 passes=5",
+        "rows=1124 cols=3156 nnz=21513 fixed=1180 subst=913 merged=133 absorbed=23 passes=5",
     ),
     (
         "degen3.mps",
@@ -106,7 +111,7 @@ const PINNED: &[(&str, &str)] = &[
     ),
     (
         "node-lp-root-sct2.mps",
-        "rows=1599 cols=3580 nnz=20033 fixed=2276 subst=29 merged=0 absorbed=0 passes=3",
+        "rows=1598 cols=3579 nnz=18916 fixed=2276 subst=30 merged=0 absorbed=0 passes=3",
     ),
     (
         "node-lp-root-neos-5107597-kakapo.mps",

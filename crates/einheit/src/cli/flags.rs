@@ -1709,6 +1709,14 @@ pub(crate) static FLAGS: &[Flag] = &[
          bar, and raise the eta-count cap to a memory guard",
         opts.eta_drift_rebuild
     ),
+    toggle!(
+        "",
+        Some("lp.simplex.factorization.amortized_clock"),
+        group::FACTOR,
+        "Run an eta chain past the count budget while the update part's solve work since the \
+         last rebuild is below the rebuild's own cost, up to a memory guard",
+        opts.amortized_clock
+    ),
     Flag {
         long: "",
         key: Some("lp.simplex.factorization.eta_work_clock"),

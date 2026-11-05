@@ -539,6 +539,16 @@ pub trait Basis {
         0
     }
 
+    /// Arm the amortized refactorize clock (`Options::amortized_clock`): rebuild when the forward
+    /// solves' work in the update part of the factor reaches the rebuild's own work. A no-op for a
+    /// basis without update-part tick counts.
+    fn set_amortized_clock_hint(&self, _on: bool) {}
+
+    /// Rebuilds the amortized clock ordered (`0` when it is disarmed or unsupported).
+    fn amortized_clock_refactorizes(&self) -> u64 {
+        0
+    }
+
     /// The work the factorization has done since it was built, in deterministic units: each
     /// solve leg's visited nodes (a dense solve counts its `m` rows), each update's eta and spike
     /// entries, each rebuild's factor nonzeros plus `m`. Monotone and never reset, so a caller

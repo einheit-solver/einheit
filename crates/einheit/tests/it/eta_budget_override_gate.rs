@@ -49,6 +49,8 @@ fn band_lp(n: usize) -> Lp {
 fn solve_at(lp: &Lp, budget: Option<usize>) -> einheit::lp::solution::Solution {
     let opts = Options {
         presolve: PresolveMode::Off,
+        // the amortized clock defers whatever budget is set; this gate reads the budget itself.
+        amortized_clock: false,
         ..Options::default()
     };
     let basis = match budget {

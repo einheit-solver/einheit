@@ -2625,6 +2625,18 @@ pub struct Options {
     // `RHO` is fitted on the forge, never on a suite; `stats.work_clock_refactorizes` counts the
     // rebuilds it ordered.
     pub eta_work_clock: Option<f64>,
+    /// **The amortized refactorize clock** (`lp.simplex.factorization.amortized_clock`, default
+    /// `true`, ADR 0214 (a chain runs past the count budget while its updates cost less than a
+    /// rebuild)): a chain that reaches the eta-count budget runs on while the work the forward
+    /// solves have spent in the update part of the factor since the last rebuild — the FT row etas
+    /// and the `U` columns the updates appended — is below the rebuild's own work, up to the memory
+    /// guard (`ETA_CHAIN_GUARD`). It only lengthens a chain the budget would cut, so every chain the
+    /// budget never reaches keeps the pivot path it takes without the clock. Both sides are deterministic tick counts
+    /// with the weights HiGHS's dual simplex uses for its own amortized rule (a row eta 20 plus 5
+    /// per entry, an appended column 10 plus 15 per entry it applies; reading the basis 60 per
+    /// entry and 80 per row, storing the factor 80 per entry, finishing it 80 per row and 60 per
+    /// entry), so no constant is fitted here.
+    pub amortized_clock: bool,
     /// **The instance-adaptive DSE-recompute route.** When armed, the solve entry decides, per
     /// instance, whether the batched B⁻ᵀ row-norms DSE recompute should run or the per-row BTRAN
     /// recompute should — a decision tree fitted offline on a synthetic corpus (exported as
@@ -3103,6 +3115,7 @@ impl Default for Options {
             xb_periodic_adaptive: false,
             eta_drift_rebuild: false,
             eta_work_clock: None,
+            amortized_clock: true,
             // // the tri-state instance-adaptive units are UNSET — each takes its
             // compiled default constant, today `false` for all three, so the shipped build runs no
             // per-instance routing through them. `Some(_)` pins a unit explicitly either way.
@@ -3289,6 +3302,7 @@ mod tests {
             xb_periodic_adaptive,
             eta_drift_rebuild,
             eta_work_clock,
+            amortized_clock,
             adaptive_dse_batch,
             adaptive_refactor_clock,
             adaptive_compound,
@@ -3561,6 +3575,7 @@ mod tests {
         assert!(!xb_periodic_adaptive);
         assert!(!eta_drift_rebuild); // the drift-triggered rebuild is a default-off race arm
         assert!(eta_work_clock.is_none()); // the work clock's RHO is fitted on the forge first
+        assert!(amortized_clock); // ADR 0214 (a chain runs past the count budget while its updates cost less than a rebuild)
         // …and the pins that actually matter: the RESOLVED values the solve entry reads.
         assert!(!Options::default().adaptive_dse_batch_enabled());
         assert!(!Options::default().adaptive_refactor_clock_enabled());

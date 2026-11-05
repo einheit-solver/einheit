@@ -11,7 +11,11 @@
 //!   a cursor instead of copying it per frame; the same children in the same order.
 //! * `SparseLu::set_solve_key_order` — the FTRAN's legs take no reach pass and no ordering pass:
 //!   each node is solved as it is taken, least key first (or greatest), from a key-ordered
-//!   bitset, which is the sorted order of the same reached set.
+//!   bitset, which is the sorted order of the same reached set — less the downstream of a node
+//!   solved to an exact zero, which it does not walk (ADR 0215 (the forward solve stops below an
+//!   exact zero)). Every value is the full closure's (`ftran_exact_zero_stop_gate.rs` pins that
+//!   per solve), but the routing estimates read the shorter walk, so a whole solve under this
+//!   seam is held to the carry's optimum, not its bits.
 //!
 //! The lever's whole claim is **byte-identity**, so the gate asserts bit-equality — objective
 //! bits, iteration counts, refactorize counts — against the seam-off path, for each seam alone
@@ -87,6 +91,19 @@ fn assert_bit_identical(name: &str, carry: &Solution, lever: &Solution) {
     );
 }
 
+/// The key-ordered FTRAN walks less than the reach, so the routing it feeds may take another path:
+/// the same status and the same optimum to round-off.
+#[track_caller]
+fn assert_same_optimum(name: &str, carry: &Solution, lever: &Solution) {
+    assert_eq!(carry.status, lever.status, "{name}: status diverged");
+    assert!(
+        (carry.objective - lever.objective).abs() <= 1e-9 * (1.0 + carry.objective.abs()),
+        "{name}: objective {} against the carry's {}",
+        lever.objective,
+        carry.objective
+    );
+}
+
 fn load(name: &str) -> Lp {
     parse_mps(&fixture(name)).unwrap_or_else(|e| panic!("{name} must parse: {e:?}"))
 }
@@ -119,9 +136,9 @@ fn each_seam_is_bit_identical_to_the_carry() {
         let both = solve_arm(&lp, true, true, false, None);
         assert_bit_identical(&format!("{name} both seams"), &carry, &both);
         let keyed = solve_arm(&lp, false, false, true, None);
-        assert_bit_identical(&format!("{name} key order"), &carry, &keyed);
+        assert_same_optimum(&format!("{name} key order"), &carry, &keyed);
         let all = solve_arm(&lp, true, true, true, None);
-        assert_bit_identical(&format!("{name} all seams"), &carry, &all);
+        assert_same_optimum(&format!("{name} all seams"), &carry, &all);
         assert_eq!(
             walk.solve_mark_walk_emits, both.solve_mark_walk_emits,
             "{name}: the reach seam must not change which legs the walk orders"
@@ -137,16 +154,17 @@ fn each_seam_is_bit_identical_to_the_carry() {
     );
 }
 
-/// **SKS-3.** The in-place reach and the key-ordered solve give up exactly where the copying
-/// reach does under the hyper-sparse cancel: the same cancel count and the same bits, on a fixture where the cancel
-/// fires.
+/// **SKS-3.** The in-place reach gives up exactly where the copying reach does under the
+/// hyper-sparse cancel: the same cancel count and the same bits, on a fixture where the cancel
+/// fires. The key-ordered solve stops below exact zeros, so its budget counts a shorter walk and
+/// is not held to the copying reach's cancels.
 #[test]
 fn the_in_place_reach_honours_the_cancel_budget() {
     let mut fired = 0usize;
     for name in ["80bau3b.mps", "greenbea.mps", "degen3.mps"] {
         let lp = load(name);
         let carry = solve_arm(&lp, false, false, false, Some(0.02));
-        let both = solve_arm(&lp, true, true, true, Some(0.02));
+        let both = solve_arm(&lp, true, true, false, Some(0.02));
         assert_eq!(
             carry.status,
             Status::Optimal,
@@ -155,7 +173,7 @@ fn the_in_place_reach_honours_the_cancel_budget() {
         assert_bit_identical(&format!("{name} under the cancel"), &carry, &both);
         assert_eq!(
             carry.hyper_cancels, both.hyper_cancels,
-            "{name}: the in-place reach or the key order cancelled a different number of solves"
+            "{name}: the in-place reach cancelled a different number of solves"
         );
         if carry.hyper_cancels > 0 {
             fired += 1;

@@ -263,6 +263,10 @@ pub struct Solution {
     /// [`Options::eta_work_clock`]: crate::lp::simplex::Options::eta_work_clock
     // Refactorizes the eta-walk work clock ordered ([`Options::eta_work_clock`]); `0` on the carry.
     pub work_clock_refactorizes: u64,
+    /// Refactorizes the amortized clock ordered ([`Options::amortized_clock`]); `0` when it is off.
+    ///
+    /// [`Options::amortized_clock`]: crate::lp::simplex::Options::amortized_clock
+    pub amortized_clock_refactorizes: u64,
     /// **`Options::pivot_threshold_escalation` firing counter** — how many times the LU's
     /// threshold-pivoting tolerance was escalated on numerical trouble (the α cross-check firing
     /// within a few updates of a rebuild). `0` by default (the tolerance is the fixed 0.1).
@@ -1354,6 +1358,7 @@ impl Solution {
             residual_refactorizes: 0,
             drift_refactorizes: 0,
             work_clock_refactorizes: 0,
+            amortized_clock_refactorizes: 0,
             pivot_threshold_escalations: 0,
             eta_budget_refactorizes: 0,
             refactorizes: 0,

@@ -106,6 +106,9 @@ const ZERO_PIVOT: f64 = 1e-12;
 // higher cap, but the ill-conditioned tier sinks the geomean. Raising this is therefore a
 // conditioning-aware / per-instance change, not a global bump.
 const DEFAULT_ETA_BUDGET: usize = 200;
+/// The amortized refactorize clock's ceiling: it defers the count budget no further than the eta
+/// chain's memory guard.
+const ETA_CHAIN_GUARD: usize = crate::lp::simplex::ETA_CHAIN_GUARD;
 
 /// Default synthetic-clock ratio
 /// (ADR 0017 (The refactorize trigger is the synthetic clock (α = 2) by default)): refactorize when
@@ -191,6 +194,24 @@ impl SparseLu {
     pub(super) fn walk_tick(&self, nodes: usize) {
         self.walk_work.set(self.walk_work.get() + nodes as u64);
         self.work_tick(nodes);
+    }
+
+    /// One forward solve walked the update part of the factor: the row etas (`eta_count` of them
+    /// holding `eta_nnz` entries) and the appended `U` columns (`appended` of them, `applied`
+    /// entries walked under a nonzero multiplier). Ticked with the field's weights; counted only
+    /// while the amortized clock is armed.
+    #[inline]
+    pub(super) fn update_tick(
+        &self,
+        eta_count: usize,
+        eta_nnz: usize,
+        appended: usize,
+        applied: usize,
+    ) {
+        if self.amortized_clock.get() {
+            let t = 20 * eta_count + 5 * eta_nnz + 10 * appended + 15 * applied;
+            self.update_ticks.set(self.update_ticks.get() + t as u64);
+        }
     }
 
     /// Add `units` to the factorization's work count ([`Basis::work`]): one add, never reset.
@@ -1134,6 +1155,17 @@ pub struct SparseLu {
     /// counts `m`) — the work every solve pays on top of the base factor, in deterministic
     /// counts. One length read per leg; reset by the rebuild.
     walk_work: std::cell::Cell<u64>,
+    /// The amortized refactorize clock (`Options::amortized_clock`, on by default): armed, a
+    /// chain at the count budget runs on while [`update_ticks`](Self::update_ticks) is below
+    /// [`build_ticks`](Self::build_ticks), up to `ETA_CHAIN_GUARD`. Algorithm-essential decision
+    /// state.
+    amortized_clock: std::cell::Cell<bool>,
+    /// Ticks the forward solves spent in the update part of the factor since the last rebuild.
+    update_ticks: std::cell::Cell<u64>,
+    /// The last rebuild's own work in the same ticks.
+    build_ticks: std::cell::Cell<u64>,
+    /// Rebuilds that ended a chain the amortized clock had run past the count budget.
+    amortized_trips: std::cell::Cell<u64>,
     /// Rebuilds the work clock ordered (diagnostics; `stats.work_clock_refactorizes`).
     work_clock_trips: std::cell::Cell<u64>,
     /// **The work this factorization has done since it was built**, in deterministic units
@@ -3099,6 +3131,10 @@ impl SparseLu {
             drift_rebuild: std::cell::Cell::new(false),
             work_clock_rho: std::cell::Cell::new(None),
             walk_work: std::cell::Cell::new(0),
+            amortized_clock: std::cell::Cell::new(false),
+            update_ticks: std::cell::Cell::new(0),
+            build_ticks: std::cell::Cell::new(0),
+            amortized_trips: std::cell::Cell::new(0),
             work_clock_trips: std::cell::Cell::new(0),
             work_done: std::cell::Cell::new(0),
             hyper_ftran: K_HYPER_FTRAN,

@@ -306,6 +306,7 @@ impl<'a> Solver<'a> {
             residual_refactorizes: 0,
             drift_refactorizes: 0,
             work_clock_refactorizes: 0,
+            amortized_clock_refactorizes: 0,
             pivot_threshold_escalations: 0,
             eta_budget_refactorizes: 0,
             refactorizes: 0,
@@ -507,6 +508,7 @@ impl<'a> Solver<'a> {
             residual_refactorizes: self.core.residual_refactorizes,
             drift_refactorizes: self.core.drift_refactorizes,
             work_clock_refactorizes: self.core.basis_fact.work_clock_refactorizes(),
+            amortized_clock_refactorizes: self.core.basis_fact.amortized_clock_refactorizes(),
             pivot_threshold_escalations: self.core.pivot_threshold_escalations,
             eta_budget_refactorizes: self.core.eta_budget_refactorizes,
             refactorizes: self.core.refactorizes,
@@ -2011,6 +2013,10 @@ impl<'a> Solver<'a> {
                     residual_refactorizes: self.core.residual_refactorizes,
                     drift_refactorizes: self.core.drift_refactorizes,
                     work_clock_refactorizes: self.core.basis_fact.work_clock_refactorizes(),
+                    amortized_clock_refactorizes: self
+                        .core
+                        .basis_fact
+                        .amortized_clock_refactorizes(),
                     pivot_threshold_escalations: self.core.pivot_threshold_escalations,
                     eta_budget_refactorizes: self.core.eta_budget_refactorizes,
                     refactorizes: self.core.refactorizes,
@@ -2213,6 +2219,10 @@ impl<'a> Solver<'a> {
                     residual_refactorizes: self.core.residual_refactorizes,
                     drift_refactorizes: self.core.drift_refactorizes,
                     work_clock_refactorizes: self.core.basis_fact.work_clock_refactorizes(),
+                    amortized_clock_refactorizes: self
+                        .core
+                        .basis_fact
+                        .amortized_clock_refactorizes(),
                     pivot_threshold_escalations: self.core.pivot_threshold_escalations,
                     eta_budget_refactorizes: self.core.eta_budget_refactorizes,
                     refactorizes: self.core.refactorizes,

@@ -4248,6 +4248,26 @@ impl SparseLu {
         self.work_tick(self.base_fill + m);
         // the eta-walk work clock starts over on the fresh factor.
         self.walk_work.set(0);
+        // the amortized clock: the rebuild's own work in the field's ticks — reading the basis
+        // (an entry 60, a row 80), storing the factor (an entry 80) and finishing it (a row 80,
+        // an entry 60), the `m` diagonal entries counted as factor entries; the bump's search and
+        // elimination are not ticked. No update work is spent on the fresh factor yet.
+        if self.amortized_clock.get() {
+            let basis_nnz: usize = (0..m)
+                .map(|i| match cols.column_slices(i) {
+                    Some((ix, _)) => ix.len(),
+                    None => {
+                        let mut n = 0;
+                        cols.column(i, &mut |_, _| n += 1);
+                        n
+                    }
+                })
+                .sum();
+            let factor_nnz = self.base_fill + m;
+            self.build_ticks
+                .set((60 * basis_nnz + 160 * m + 140 * factor_nnz) as u64);
+        }
+        self.update_ticks.set(0);
         #[cfg(feature = "ftran-profile")]
         self.st_u_fill_reset();
         self.factorized = true;

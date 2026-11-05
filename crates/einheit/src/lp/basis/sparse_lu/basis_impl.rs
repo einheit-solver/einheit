@@ -548,8 +548,26 @@ impl Basis for SparseLu {
     }
 
     fn needs_refactorize(&self) -> bool {
-        if self.drift_rebuild.get() || self.ft_etas.len() >= self.eta_budget.get() {
+        let chain = self.ft_etas.len();
+        if self.drift_rebuild.get() {
             return true;
+        }
+        // the amortized clock (`Options::amortized_clock`) defers the count budget while the
+        // forward solves' work in the update part is still below the rebuild's own, up to the
+        // memory guard: it only ever lengthens a chain the budget would cut. Disarmed on the carry.
+        if chain >= self.eta_budget.get() {
+            // only the packed scheme's forward solves tick the update part, so another scheme
+            // keeps the fixed budget.
+            if !self.amortized_clock.get()
+                || !matches!(self.ft_scheme, FtScheme::Packed)
+                || chain >= ETA_CHAIN_GUARD
+                || self.update_ticks.get() >= self.build_ticks.get()
+            {
+                if chain > self.eta_budget.get() {
+                    self.amortized_trips.set(self.amortized_trips.get() + 1);
+                }
+                return true;
+            }
         }
         // the eta-walk work clock (`Options::eta_work_clock`): the nodes the solves' reaches
         // have visited since the rebuild against the fresh factor's fill — both sides of the
@@ -596,6 +614,14 @@ impl Basis for SparseLu {
 
     fn work_clock_refactorizes(&self) -> u64 {
         self.work_clock_trips.get()
+    }
+
+    fn set_amortized_clock_hint(&self, on: bool) {
+        self.amortized_clock.set(on);
+    }
+
+    fn amortized_clock_refactorizes(&self) -> u64 {
+        self.amortized_trips.get()
     }
 
     fn work(&self) -> u64 {

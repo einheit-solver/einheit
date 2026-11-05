@@ -1072,6 +1072,10 @@ fn route_instance(lp: &Lp, opts: &Options, basis: &dyn Basis) -> InstanceRouting
         basis.set_work_clock_hint(Some(rho));
         basis.set_eta_budget_hint(Some(ETA_CHAIN_GUARD));
     }
+    if opts.amortized_clock {
+        // the amortized clock runs a chain past the count budget while the rebuild would not pay.
+        basis.set_amortized_clock_hint(true);
+    }
     let predicted_chain =
         if let Some(dims) = dims.as_ref().filter(|_| opts.adaptive_ft_chain_enabled()) {
             let route = crate::lp::adaptive::instance::ft_chain(dims);
@@ -2699,6 +2703,7 @@ fn dual_crossing_margin(dist: f64, feas: f64, cap: bool, clamps: &mut u64) -> f6
 // recompute flips and 924 zero-step entries in 2294 pivots). Each window is now capped at
 // `feas / <pivot of the one that would overshoot>`, so the passed candidate crosses its sign by
 // at most `feas` (the same `Td`-bounded tie-group idea from HiGHS's own long-step ratio test, in our tie form).
+#[cfg(test)]
 #[inline(always)]
 fn dual_tie_windows(
     best_ratio: f64,
@@ -2710,6 +2715,49 @@ fn dual_tie_windows(
 ) -> (f64, f64) {
     let band = feas * (1.0 + best_ratio);
     (band.min(margin / pivot), band.min(best_margin / best_pivot))
+}
+
+/// Whether a candidate `(ratio, pivot, margin)` displaces the incumbent
+/// `(best_ratio, best_pivot, best_margin)` in the dual ratio test: exactly
+/// `ratio < best_ratio − below || (prefer_pivot && ratio ≤ best_ratio + above && pivot > best_pivot)`
+/// with `(below, above)` the [`dual_tie_windows`], evaluated so that a window's division runs
+/// only when the comparison could go either way. Both windows lie in `[0, band]`
+/// (`band = feas·(1 + best_ratio)`, every ratio is non-negative and every margin too), and a
+/// rounded subtraction or addition is monotone in its operand, so a candidate below
+/// `best_ratio − band` passes the first test whatever `below` is, one at or above `best_ratio`
+/// fails it, and the second test is settled the same way by `best_ratio` and
+/// `best_ratio + band`. The answer is the full expression's, bit for bit; most candidates are
+/// decided without the two divisions.
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn dual_tie_take(
+    ratio: f64,
+    pivot: f64,
+    margin: f64,
+    best_ratio: f64,
+    best_pivot: f64,
+    best_margin: f64,
+    feas: f64,
+    prefer_pivot: bool,
+) -> bool {
+    let band = feas * (1.0 + best_ratio);
+    let below_wins = if ratio < best_ratio - band {
+        true
+    } else if ratio >= best_ratio {
+        false
+    } else {
+        ratio < best_ratio - band.min(margin / pivot)
+    };
+    below_wins
+        || (prefer_pivot
+            && pivot > best_pivot
+            && if ratio <= best_ratio {
+                true
+            } else if ratio > best_ratio + band {
+                false
+            } else {
+                ratio <= best_ratio + band.min(best_margin / best_pivot)
+            })
 }
 
 /// One dual-ratio-test candidate evaluation — shared verbatim by the dense sweep and the support
@@ -2776,10 +2824,16 @@ fn dual_consider_entering(
             // larger pivot for numerical stability. The tie window is the relative band capped so
             // that whichever candidate does NOT enter crosses its sign by at most `feas` on the
             // reduced-cost axis (`dual_tie_windows`).
-            let (below, above) =
-                dual_tie_windows(best_ratio, best_pivot, pivot, feas, margin, best_margin);
-            ratio < best_ratio - below
-                || (!bland && ratio <= best_ratio + above && pivot > best_pivot)
+            dual_tie_take(
+                ratio,
+                pivot,
+                margin,
+                best_ratio,
+                best_pivot,
+                best_margin,
+                feas,
+                !bland,
+            )
         }
     };
     if take {
@@ -3527,5 +3581,84 @@ mod ftran_residual_scale_tests {
             "a miss of {absolute:e} on terms of order ten reads {past_floor:e} past the floor — \
              the check would leave a drifted column unrebuilt"
         );
+    }
+}
+
+#[cfg(test)]
+mod dual_tie_take_tests {
+    use super::{dual_tie_take, dual_tie_windows};
+
+    /// The lazily evaluated tie test answers exactly what the full expression over both windows
+    /// does, over ratios and pivots spanning the band's edges, zero and tolerance-sized margins,
+    /// and both settings of the pivot preference.
+    #[test]
+    fn the_lazy_tie_test_is_the_full_expression() {
+        let feas = 1e-7_f64;
+        let ratios = [
+            0.0,
+            1e-300,
+            1e-12,
+            1e-9,
+            1e-7,
+            0.5,
+            1.0,
+            1.0 + 1e-7,
+            2.0,
+            1e6,
+            1e300,
+        ];
+        let pivots = [1e-9, 1e-7, 1e-3, 0.5, 1.0, 2.0, 1e3, 1e9];
+        let margins = [0.0, 1e-12, feas * 0.5, feas];
+        let nudges = [0.0, -1.0, 1.0, -0.5, 0.5, -2.0, 2.0];
+        let mut checked = 0u64;
+        for &best_ratio in &ratios {
+            let band = feas * (1.0 + best_ratio);
+            for &nudge in &nudges {
+                // candidates around both edges of each window and at the incumbent itself
+                for ratio in [best_ratio + nudge * band, best_ratio + nudge * f64::EPSILON] {
+                    let ratio = ratio.max(0.0);
+                    for &pivot in &pivots {
+                        for &best_pivot in &pivots {
+                            for &margin in &margins {
+                                for &best_margin in &margins {
+                                    for prefer in [false, true] {
+                                        let (below, above) = dual_tie_windows(
+                                            best_ratio,
+                                            best_pivot,
+                                            pivot,
+                                            feas,
+                                            margin,
+                                            best_margin,
+                                        );
+                                        let full = ratio < best_ratio - below
+                                            || (prefer
+                                                && ratio <= best_ratio + above
+                                                && pivot > best_pivot);
+                                        let lazy = dual_tie_take(
+                                            ratio,
+                                            pivot,
+                                            margin,
+                                            best_ratio,
+                                            best_pivot,
+                                            best_margin,
+                                            feas,
+                                            prefer,
+                                        );
+                                        assert_eq!(
+                                            lazy, full,
+                                            "ratio {ratio:e} pivot {pivot:e} margin {margin:e} \
+                                             vs {best_ratio:e} {best_pivot:e} {best_margin:e} \
+                                             prefer {prefer}"
+                                        );
+                                        checked += 1;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(checked > 100_000);
     }
 }

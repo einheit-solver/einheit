@@ -2864,19 +2864,35 @@ impl<'a> Solver<'a> {
         let mut best_score = 0.0_f64;
         let mut comp: ScanBest = None;
         let mut comp_score = 0.0_f64;
-        for (i, &d) in viol.iter().enumerate() {
-            let score = if DSE { d * d / w.iget(i) } else { d.abs() };
-            if score > best_score {
-                best_score = score;
-                best = Some((i, score));
-            }
-            if PE {
-                let gated = score * f64::from(u8::from(compat.iget(i)));
-                if gated > comp_score {
-                    comp_score = gated;
-                    comp = Some((i, gated));
+        // A feasible row's cached gap is exactly `±0.0`, and its score `0·0/w` (or `|0|`) is
+        // `0.0`, `-0.0` or NaN — never `> best_score ≥ 0`, nor `> comp_score ≥ 0` once gated — so
+        // skipping it leaves both picks bit-identical and saves the division, the scan's whole
+        // cost. The skip is taken a block of rows at a time, on one OR of the gaps' magnitude
+        // bits, so a block holding any infeasible row is scored row by row exactly as before and
+        // the branch stays predictable whether the infeasible rows are sparse or crowded.
+        const BLOCK: usize = 8;
+        const MAG: u64 = !(1u64 << 63);
+        let mut i0 = 0usize;
+        for block in viol.chunks(BLOCK) {
+            let any = block.iter().fold(0u64, |a, &d| a | (d.to_bits() & MAG));
+            if any != 0 {
+                for (k, &d) in block.iter().enumerate() {
+                    let i = i0 + k;
+                    let score = if DSE { d * d / w.iget(i) } else { d.abs() };
+                    if score > best_score {
+                        best_score = score;
+                        best = Some((i, score));
+                    }
+                    if PE {
+                        let gated = score * f64::from(u8::from(compat.iget(i)));
+                        if gated > comp_score {
+                            comp_score = gated;
+                            comp = Some((i, gated));
+                        }
+                    }
                 }
             }
+            i0 += block.len();
         }
         (best, comp)
     }
@@ -4373,5 +4389,82 @@ mod absorb_predicate_tests {
             assert!(!crossed(f64::NAN, at, opt));
         }
         assert!(!crossing_candidate(f64::NAN, opt));
+    }
+}
+
+#[cfg(test)]
+mod maintained_scan_tests {
+    use super::{ScanBest, Solver};
+
+    /// The scan before it skipped feasible rows: every row scored, the strict-`>` argmax.
+    fn reference<const DSE: bool, const PE: bool>(
+        viol: &[f64],
+        w: &[f64],
+        compat: &[bool],
+    ) -> (ScanBest, ScanBest) {
+        let (mut best, mut best_score): (ScanBest, f64) = (None, 0.0);
+        let (mut comp, mut comp_score): (ScanBest, f64) = (None, 0.0);
+        for (i, &d) in viol.iter().enumerate() {
+            let score = if DSE { d * d / w[i] } else { d.abs() };
+            if score > best_score {
+                best_score = score;
+                best = Some((i, score));
+            }
+            if PE {
+                let gated = score * f64::from(u8::from(compat[i]));
+                if gated > comp_score {
+                    comp_score = gated;
+                    comp = Some((i, gated));
+                }
+            }
+        }
+        (best, comp)
+    }
+
+    fn same(a: (ScanBest, ScanBest), b: (ScanBest, ScanBest)) -> bool {
+        let eq = |x: ScanBest, y: ScanBest| match (x, y) {
+            (None, None) => true,
+            (Some((i, s)), Some((j, t))) => i == j && s.to_bits() == t.to_bits(),
+            _ => false,
+        };
+        eq(a.0, b.0) && eq(a.1, b.1)
+    }
+
+    /// Skipping a row whose cached gap is `0.0` must leave both picks bit-identical, including
+    /// against the weights that make `0·0/w` something other than `+0.0`: a zero weight (NaN), a
+    /// negative one (`-0.0`), an infinite one, and an all-feasible column (no pick at all).
+    #[test]
+    fn skipping_feasible_rows_keeps_the_pick() {
+        let gaps = [0.0, -0.0, 1e-9, -1e-9, 0.5, -2.0, 3.0, 0.0, -3.0];
+        let weights = [1.0, 0.0, -1.0, f64::INFINITY, 1e-300, 4.0, 0.25, 1e300, 9.0];
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..2000 {
+            let m = 1 + (next() % 24) as usize;
+            let viol: Vec<f64> = (0..m).map(|_| gaps[(next() % 9) as usize]).collect();
+            let w: Vec<f64> = (0..m).map(|_| weights[(next() % 9) as usize]).collect();
+            let compat: Vec<bool> = (0..m).map(|_| next() % 2 == 0).collect();
+            assert!(same(
+                Solver::maintained_scan::<true, true>(&viol, &w, &compat),
+                reference::<true, true>(&viol, &w, &compat)
+            ));
+            assert!(same(
+                Solver::maintained_scan::<true, false>(&viol, &w, &[]),
+                reference::<true, false>(&viol, &w, &[])
+            ));
+            assert!(same(
+                Solver::maintained_scan::<false, true>(&viol, &[], &compat),
+                reference::<false, true>(&viol, &[], &compat)
+            ));
+            assert!(same(
+                Solver::maintained_scan::<false, false>(&viol, &[], &[]),
+                reference::<false, false>(&viol, &[], &[])
+            ));
+        }
     }
 }

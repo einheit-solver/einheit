@@ -169,8 +169,11 @@ fn the_carry_reports_its_phases_and_solves_the_same() {
         sol.iters
     );
     // a dual-loop report reads the maintained reduced costs: the dual phase 2 ends dual feasible.
+    // The last one is read: a bound-flip handoff abandoned on its early-abandon budget reports its
+    // own phase-2 end, primal infeasible, before the cost-shifting retry solves the LP.
     let dual2_end = reports
         .iter()
+        .rev()
         .find(|p| p.event == ProgressEvent::PhaseEnd && p.phase == ProgressPhase::DualPhase2)
         .unwrap();
     assert!(dual2_end.primal_infeasibility == 0.0, "{dual2_end:?}");
