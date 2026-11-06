@@ -271,6 +271,14 @@ impl Default for PumpConfig {
     }
 }
 
+impl PumpConfig {
+    /// The pump that runs by default: the differentiable pump's dp4 loss, rounding to nearest.
+    #[must_use]
+    pub fn shipped() -> Self {
+        PumpConfig::of(PumpVariant::Dp4)
+    }
+}
+
 /// The propagation rounding starts swapping its order at random from this pump on, the paper's
 /// "after the 10th iteration".
 const PROPAGATE_SWAP_FROM: usize = 10;

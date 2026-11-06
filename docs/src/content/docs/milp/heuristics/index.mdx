@@ -33,14 +33,14 @@ pure-binary models.
 | Name | Field | Default |
 | --- | --- | --- |
 | `fix-propagate` | `fix_propagate` | <B k="carry">on</B> |
-| `pump` | `pumps` | <B k="carry">on</B> |
+| `pump-dp4` | `pumps` | <B k="carry">on</B> |
 | `pump-dp2`, `pump-dp3`, `pump-dp4`, `pump-exp`, `pump-penalty-add`, `pump-penalty-mul` | `pumps` | <B k="off">off</B> |
 | `dive` | `dive` | <B k="off">off</B> |
 | `sub-mip` | `sub_mip` | <B k="off">off</B> |
 | `tempering` | `tempering` | <B k="off">off</B> |
 
 The command line selects them with `mip.heuristics.use`, a list that replaces the default
-`["fix-propagate", "pump"]`; the switches on each page apply when the list is not set. See
+`["fix-propagate", "pump-dp4"]`; the switches on each page apply when the list is not set. See
 [MIP settings](/cli/config/#mip-settings).
 
 ## When it matters

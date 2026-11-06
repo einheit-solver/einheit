@@ -576,19 +576,19 @@ pub static FLAGS: &[Flag] = &[
         name: "--heur-fp",
         value: ON_OFF,
         group: Group::Heuristics,
-        help: "Run the feasibility pump at the root when no integer point is known: on adds the classic \
-               pump when no pump is listed, off removes every pump.",
+        help: "Run the feasibility pump at the root when no integer point is known: on adds the dp4 pump \
+               when no pump is listed, off removes every pump.",
         default: Some(|o| on_off(!o.pumps.is_empty())),
         setting: Some(Setting {
             key: "mip.heuristics.use",
-            item: Some("pump"),
+            item: Some("pump-dp4"),
         }),
         key: Some("mip.pump.enabled"),
         fields: &[field!(pumps)],
         apply: |p, v| {
             if v == "on" {
                 if p.opts.pumps.is_empty() {
-                    p.opts.pumps.push(fp::PumpConfig::default());
+                    p.opts.pumps.push(fp::PumpConfig::shipped());
                 }
             } else {
                 p.opts.pumps.clear();

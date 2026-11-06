@@ -209,8 +209,8 @@ pub struct Options {
     pub mip_gap: f64,
     /// The root **feasibility pumps** ([`fp`]), run in order when the root LP is fractional and no
     /// incumbent exists yet — the no-incumbent breaker (without one the cutoff stays `+inf` and
-    /// nothing prunes); each runs only while no point is known. Default: the classic pump alone
-    /// ([`fp::PumpConfig::default`]); empty runs none. They are the pump items of
+    /// nothing prunes); each runs only while no point is known. Default: the dp4 pump alone
+    /// ([`fp::PumpConfig::shipped`]); empty runs none. They are the pump items of
     /// `mip.heuristics.use` (`pump`, `pump-dp2`, …), in their order. A pump incumbent is verified
     /// on the original model exactly like any other; it can only tighten the cutoff, never change
     /// the answer.
@@ -768,7 +768,7 @@ impl Default for Options {
             node_limit: None,
             memory_limit: None,
             mip_gap: 0.0,
-            pumps: vec![fp::PumpConfig::default()],
+            pumps: vec![fp::PumpConfig::shipped()],
             int_tol: 1e-6,
             feas_tol: 1e-6,
             dive: false,

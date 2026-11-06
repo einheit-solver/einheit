@@ -86,7 +86,7 @@ settings of its own under `mip.heuristics.<item>`:
   classic `pump` propagates by default and the others round to nearest, as their papers ran them;
 - `rounds`: the most pump LPs it solves, 60 by default.
 
-The default list holds `pump`, so the classic pump runs by default.
+The default list holds `pump-dp4`, so the dp4 pump runs by default.
 
 ## When it matters
 
@@ -96,10 +96,10 @@ models where fix-and-propagate already finds a point, it does not run.
 
 ## Options
 
-### `pumps` <B k="carry">[classic]</B> · `mip.heuristics.use` (`pump`, `pump-dp2`, …) · `mip.pump.enabled=true|false`
+### `pumps` <B k="carry">[dp4]</B> · `mip.heuristics.use` (`pump`, `pump-dp2`, …) · `mip.pump.enabled=true|false`
 
 The pumps to run, from the pump items of `mip.heuristics.use` and their settings. `mip.pump.enabled`
-is a switch over them: `true` adds the classic pump when no pump is listed, `false` removes every
+is a switch over them: `true` adds the dp4 pump when no pump is listed, `false` removes every
 pump.
 
 ## Examples
