@@ -72,6 +72,14 @@ name = "fj_seeds"
 required-features = ["mip"]
 
 [[example]]
+name = "fj_from_start"
+required-features = ["mip"]
+
+[[example]]
+name = "propagate_round"
+required-features = ["mip"]
+
+[[example]]
 name = "fra_eq_read"
 required-features = ["mip"]
 

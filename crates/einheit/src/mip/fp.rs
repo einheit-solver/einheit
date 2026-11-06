@@ -361,6 +361,24 @@ impl<'r> PropagateRounding<'r> {
     }
 }
 
+/// The pump's propagation rounding applied once to the point `x_star`, as on its first round:
+/// integer columns are fixed binaries first and then by increasing distance to their nearest
+/// integer, each rounded within the bounds that propagating the earlier fixings left. Returns the
+/// rounded point (continuous columns as in `x_star`), or `None` when the model's root box
+/// propagates empty. Lets another method's fractional point be rounded the way the pump rounds.
+pub fn propagation_round(lp: &Lp, x_star: &[f64], feas_tol: f64, int_tol: f64) -> Option<Vec<f64>> {
+    let rows = RowView::new(lp);
+    let ints: Vec<usize> = (0..lp.num_cols()).filter(|&j| lp.is_integer(j)).collect();
+    let tol = Tolerances {
+        feas: feas_tol,
+        int: int_tol,
+    };
+    let mut p = PropagateRounding::new(lp, &rows, &ints, tol)?;
+    let mut x = x_star.to_vec();
+    p.round(lp, x_star, &mut x, 0, &mut XorShift(SEED));
+    Some(x)
+}
+
 /// The weights of one descent step `θ ← (1 − ηγ)θ + η(β∇f + λ∇g)`: `f` the squared integrality
 /// loss of the LP point, `g` the averaged normalized row violation of its rounding.
 #[derive(Debug, Clone, Copy)]
@@ -936,6 +954,17 @@ mod tests {
         let mut x = vec![0.0; 2];
         p.round(&lp, &[0.6, 0.6], &mut x, 0, &mut XorShift(SEED));
         assert_eq!(x, vec![1.0, 0.0]);
+    }
+
+    #[test]
+    fn propagation_round_rounds_a_foreign_point_as_the_pump_does() {
+        // The public entry point on the one-row model: (0.6, 0.6) rounds to (1, 0), as the
+        // pump's own first rounding does, where nearest rounding breaks the row.
+        let lp = one_row();
+        assert_eq!(
+            propagation_round(&lp, &[0.6, 0.6], 1e-6, 1e-6),
+            Some(vec![1.0, 0.0])
+        );
     }
 
     #[test]

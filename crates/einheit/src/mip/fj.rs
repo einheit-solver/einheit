@@ -481,11 +481,7 @@ pub fn feasibility_jump_within(
     passes: f64,
     stop: &dyn Fn() -> bool,
 ) -> FjOutcome {
-    let n = lp.num_cols();
-    let nnz = rows.nnz() as f64;
-    let budget = ((passes * nnz) as u64).max(WORK_FLOOR);
-    let stall = ((STALL_PASSES * nnz) as u64).max(WORK_FLOOR);
-    let x: Vec<f64> = (0..n)
+    let x: Vec<f64> = (0..lp.num_cols())
         .map(|j| {
             let (lo, hi) = (lp.col_lower[j], lp.col_upper[j]);
             if lo.is_finite() {
@@ -496,6 +492,29 @@ pub fn feasibility_jump_within(
                 0.0
             }
         })
+        .collect();
+    feasibility_jump_from(lp, rows, feas_tol, seed, passes, x, stop)
+}
+
+/// [`feasibility_jump_within`] from the point `start` instead of the bound nearest zero: one value
+/// per column, clamped into the column's bounds. A start another method produced (a rounding one
+/// row short of feasible, say) lets the jump repair it rather than search from scratch.
+pub fn feasibility_jump_from(
+    lp: &Lp,
+    rows: &RowView,
+    feas_tol: f64,
+    seed: u64,
+    passes: f64,
+    start: Vec<f64>,
+    stop: &dyn Fn() -> bool,
+) -> FjOutcome {
+    let nnz = rows.nnz() as f64;
+    let budget = ((passes * nnz) as u64).max(WORK_FLOOR);
+    let stall = ((STALL_PASSES * nnz) as u64).max(WORK_FLOOR);
+    let x: Vec<f64> = start
+        .into_iter()
+        .enumerate()
+        .map(|(j, v)| v.clamp(lp.col_lower[j], lp.col_upper[j]))
         .collect();
     let mut s = Search::new(lp, rows, feas_tol, seed, x, usize::MAX);
     let mut out = FjOutcome {
@@ -743,6 +762,36 @@ mod tests {
         assert_eq!(out.stop, FjStop::Found);
         let x = out.point.unwrap();
         assert!(incumbent::verify(&lp, &x, 1e-6, 1e-6).is_some());
+    }
+
+    /// From a feasible start the jump returns it with no move; from a start one row short it
+    /// repairs that row; a start outside the bounds is clamped into them.
+    #[test]
+    fn a_start_is_kept_repaired_or_clamped() {
+        let mut b = LpBuilder::new();
+        let v: Vec<_> = (0..6)
+            .map(|j| b.add_var(format!("x{j}"), 0.0, 0.0, 1.0))
+            .collect();
+        for r in 0..3 {
+            b.add_constraint(
+                format!("r{r}"),
+                &[(v[2 * r], 1.0), (v[2 * r + 1], 1.0)],
+                1.0,
+                1.0,
+            );
+        }
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 6];
+        let rows = RowView::new(&lp);
+        let from =
+            |start: Vec<f64>| feasibility_jump_from(&lp, &rows, 1e-6, 7, PASSES, start, &|| false);
+        let kept = from(vec![1.0, 0.0, 0.0, 1.0, 1.0, 0.0]);
+        assert_eq!((kept.stop, kept.moves), (FjStop::Found, 0));
+        assert_eq!(kept.point.unwrap(), vec![1.0, 0.0, 0.0, 1.0, 1.0, 0.0]);
+        let repaired = from(vec![1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+        assert_eq!((repaired.stop, repaired.moves), (FjStop::Found, 1));
+        let clamped = from(vec![3.0, -2.0, 0.0, 1.0, 1.0, 0.0]);
+        assert_eq!((clamped.stop, clamped.moves), (FjStop::Found, 0));
     }
 
     /// A knapsack-covering mix with general integers and a continuous column: every point the

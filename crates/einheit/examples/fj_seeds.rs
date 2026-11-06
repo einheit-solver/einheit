@@ -3,7 +3,7 @@
 //!
 //! `cargo run --release -p einheit-mip --example fj_seeds -- <model.mps> [seeds] [passes]`
 //! prints one line per seed: the stop, the moves, the fewest rows left violated, the time, and
-//! whether the point verifies.
+//! whether the point verifies, with its objective in the model's sense.
 use einheit::mip::fj::{SEED, feasibility_jump_within};
 use einheit::mip::propagate::RowView;
 use einheit::model::mps;
@@ -35,8 +35,11 @@ fn main() {
             .point
             .as_ref()
             .is_some_and(|x| einheit::mip::incumbent::verify(&lp, x, 1e-6, 1e-6).is_some());
+        let objective = out.point.as_ref().map_or(f64::NAN, |x| {
+            lp.obj.iter().zip(x).map(|(c, v)| c * v).sum::<f64>() + lp.obj_offset
+        });
         println!(
-            "seed {k}: {:?} moves {} fewest violated {} secs {:.2} verified {ok}",
+            "seed {k}: {:?} moves {} fewest violated {} secs {:.2} verified {ok} objective {objective}",
             out.stop,
             out.moves,
             out.fewest_violated,
