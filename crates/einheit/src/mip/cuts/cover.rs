@@ -20,10 +20,7 @@
 //! (2024, arXiv 2401.13773, §1) state it. With the cover sorted `a_1 ≥ … ≥ a_t`, `μ_h` its prefix
 //! sums and `ρ_h = max(0, a_{h+1} − (a_1 − λ))`: `g(z) = h` on `(μ_h − λ + ρ_h, μ_{h+1} − λ]`
 //! and `g(z) = h − (μ_h − λ + ρ_h − z)/ρ_1` on `(μ_h − λ, μ_h − λ + ρ_h]`. The cut is carried
-//! multiplied by `ρ_1` (or 1 when it is zero), so every coefficient stays dyadic. A weight that
-//! exceeds a step `μ_{h+1} − λ` by no more than the feasibility tolerance takes the value below
-//! the step (`lift`): `g` is nondecreasing, so the smaller coefficient is valid, and the margin
-//! is then the rounding of the row's data, which a point the search accepts does not respect.
+//! multiplied by `ρ_1` (or 1 when it is zero), so every coefficient stays dyadic.
 //!
 //! **With a continuous part** the row is a 0-1 knapsack set with a single continuous variable
 //! (Marchand and Wolsey 1999), and the cut is the lifted flow cover of Louveaux and Wolsey (2003,
@@ -122,9 +119,7 @@ pub(super) fn cover_cut(
         return None;
     }
 
-    // The cover, in the order `params.cover_choice` names (`cover_order`), exceeding `b` by
-    // at least the excess bar (`excess_bar`).
-    let bar = excess_bar(&b, params);
+    // The cover, in the order `params.cover_choice` names (`cover_order`).
     let weights: Vec<f64> = items.iter().map(|i| i.a.to_f64()).collect();
     let values: Vec<f64> = items.iter().map(|i| i.v).collect();
     let order = cover_order(&weights, &values, params.cover_choice);
@@ -133,17 +128,17 @@ pub(super) fn cover_cut(
     for i in order {
         cover.push(i);
         weight.add(&items[i].a);
-        if weight.compare(&bar) == Ordering::Greater {
+        if weight.compare(&b) == Ordering::Greater {
             break;
         }
     }
-    if weight.compare(&bar) != Ordering::Greater {
+    if weight.compare(&b) != Ordering::Greater {
         return None;
     }
 
     // The cut on the items' variables, times `d`: coefficients by item, and the right-hand side.
     let (coefs, rhs, d) = if cont.is_empty() {
-        knapsack_cover(&items, cover, weight, &b, &bar)?
+        knapsack_cover(&items, cover, weight, &b)?
     } else {
         flow_cover(&items, &cover, &weight, &b)?
     };
@@ -171,21 +166,6 @@ pub(super) fn cover_cut(
         return None;
     }
     finish_cut(lp, rows, params, c_terms, rhs_d, &d)
-}
-
-/// What a cover's weight must exceed: the knapsack's right-hand side `b` plus the feasibility
-/// tolerance relative to `max(1, |b|)` ([`MirParams::rounding_min_slack`]). A cover cuts off
-/// every point whose cover items are all at one, whose activity is at least `b + λ` for the
-/// excess `λ`; a point that violates the base row by no more than the tolerance is feasible to
-/// the search, so an excess below it is a rounding residue of the base row's derivation, not a
-/// cover. A combination whose exact right-hand side sits `6.7e-17` under a weight of `0.096`
-/// otherwise covers with that one item and fixes it.
-fn excess_bar(b: &Dyadic, params: &MirParams) -> Dyadic {
-    let mut bar = b.clone();
-    bar.add(&Dyadic::from_f64(
-        params.rounding_min_slack * b.to_f64().abs().max(1.0),
-    ));
-    bar
 }
 
 /// The order a cover takes items in, over items of weight `a[i]` and value `v[i]` at the
@@ -217,9 +197,8 @@ fn knapsack_cover(
     mut cover: Vec<usize>,
     mut weight: Dyadic,
     b: &Dyadic,
-    bar: &Dyadic,
 ) -> Option<(Vec<Dyadic>, Dyadic, Dyadic)> {
-    // Minimal: items of least value leave while the rest still exceeds the excess bar.
+    // Minimal: items of least value leave while the rest still exceeds b.
     let mut by_value = cover.clone();
     by_value.sort_by(|&p, &q| {
         items[p]
@@ -230,7 +209,7 @@ fn knapsack_cover(
     });
     for i in by_value {
         let rest = weight.minus(&items[i].a);
-        if rest.compare(bar) == Ordering::Greater {
+        if rest.compare(b) == Ordering::Greater {
             weight = rest;
             cover.retain(|&c| c != i);
         }
@@ -267,30 +246,12 @@ fn knapsack_cover(
         }
         m
     };
-    // The tolerance the excess bar adds to `b`. A weight within it above a step of the lifting
-    // function counts as at the step: with `b = 0.3` and a cover of weights 0.25 and 0.1, an item
-    // of weight 0.2 sits `2.8e-17` above the step `0.25 − λ` in binary floating point, and the
-    // value above the step would cut off the point that packs it with the 0.1, which the search
-    // accepts.
-    let tol = bar.minus(b);
     let lift = |z: &Dyadic| -> Dyadic {
-        if z.compare(b) == Ordering::Greater {
-            // Heavier than b: the item cannot be packed at all; no coefficient is claimed.
-            return Dyadic::zero();
-        }
-        let z_low = z.minus(&tol);
         for h in 0..t {
             let start = mu[h].minus(&lambda);
-            // F_h = (μ_h − λ + ρ_h, μ_{h+1} − λ], and the tolerance above its end: h. It is read
-            // before S_{h+1}, so a weight within the tolerance of the step stays below it.
+            // S_h = (μ_h − λ, μ_h − λ + ρ_h], h ≥ 1: h − (μ_h − λ + ρ_h − z)/ρ_1.
             let mut s_end = start.clone();
             s_end.add(&rho[h]);
-            let f_end = mu[h + 1].minus(&lambda);
-            if z.compare(&s_end) == Ordering::Greater && z_low.compare(&f_end) != Ordering::Greater
-            {
-                return Dyadic::from_f64(h as f64).mul(&d);
-            }
-            // S_h = (μ_h − λ, μ_h − λ + ρ_h], h ≥ 1: h − (μ_h − λ + ρ_h − z)/ρ_1.
             if h >= 1
                 && rho[h].is_positive()
                 && z.compare(&start) == Ordering::Greater
@@ -300,7 +261,13 @@ fn knapsack_cover(
                 g.sub(&s_end.minus(z));
                 return g;
             }
+            // F_h = (μ_h − λ + ρ_h, μ_{h+1} − λ]: h.
+            let f_end = mu[h + 1].minus(&lambda);
+            if z.compare(&s_end) == Ordering::Greater && z.compare(&f_end) != Ordering::Greater {
+                return Dyadic::from_f64(h as f64).mul(&d);
+            }
         }
+        // Heavier than b: the item cannot be packed at all; no coefficient is claimed.
         Dyadic::zero()
     };
     let coefs = items
@@ -394,15 +361,10 @@ fn superadditive_g(big_a: &[Dyadic], lambda: &Dyadic, u: &Dyadic) -> Dyadic {
 
 /// The efficacy of the cover cut of the complemented row `Σ terms ≤ b` at the screen point, in
 /// plain `f64` and in the complemented space: a ranking estimate only, by the same steps as
-/// [`cover_cut`], whose exact derivation decides the shipped cut, with the same excess bar
-/// (`excess_bar`, from `min_slack`). `None` when the row gives no cover.
+/// [`cover_cut`], whose exact derivation decides the shipped cut. `None` when the row gives no
+/// cover.
 #[must_use]
-pub(super) fn screen_cover(
-    terms: &[ScreenTerm],
-    b: f64,
-    choice: CoverChoice,
-    min_slack: f64,
-) -> Option<f64> {
+pub(super) fn screen_cover(terms: &[ScreenTerm], b: f64, choice: CoverChoice) -> Option<f64> {
     // (weight, value, term) per item; a negative binary at its other bound moves |a| to b.
     let mut b = b;
     let mut items: Vec<(f64, f64, usize)> = Vec::new();
@@ -425,7 +387,6 @@ pub(super) fn screen_cover(
     if cont.is_empty() && b < 0.0 {
         return None;
     }
-    let bar = b + min_slack * b.abs().max(1.0);
     let weights: Vec<f64> = items.iter().map(|i| i.0).collect();
     let values: Vec<f64> = items.iter().map(|i| i.1).collect();
     let order = cover_order(&weights, &values, choice);
@@ -434,11 +395,11 @@ pub(super) fn screen_cover(
     for i in order {
         cover.push(i);
         weight += items[i].0;
-        if weight > bar {
+        if weight > b {
             break;
         }
     }
-    if weight <= bar {
+    if weight <= b {
         return None;
     }
     let mut in_cover = vec![false; items.len()];
@@ -451,7 +412,7 @@ pub(super) fn screen_cover(
         let mut by_value = cover.clone();
         by_value.sort_by(|&p, &q| items[p].1.total_cmp(&items[q].1));
         for i in by_value {
-            if weight - items[i].0 > bar {
+            if weight - items[i].0 > b {
                 weight -= items[i].0;
                 in_cover[i] = false;
             }
@@ -472,20 +433,15 @@ pub(super) fn screen_cover(
             .map(|h| (sorted[h] - (sorted[0] - lambda)).max(0.0))
             .collect();
         let rho1 = if t >= 2 { rho[1] } else { 0.0 };
-        // As `knapsack_cover`'s `lift`: a weight within the tolerance above a step stays below it.
-        let tol = bar - b;
         let g = |z: f64| -> f64 {
-            if z > b {
-                return 0.0;
-            }
             for h in 0..t {
                 let start = mu[h] - lambda;
                 let s_end = start + rho[h];
-                if z > s_end && z - tol <= mu[h + 1] - lambda {
-                    return h as f64;
-                }
                 if h >= 1 && rho[h] > 0.0 && z > start && z <= s_end {
                     return h as f64 - (s_end - z) / rho1;
+                }
+                if z > s_end && z <= mu[h + 1] - lambda {
+                    return h as f64;
                 }
             }
             0.0
@@ -600,82 +556,6 @@ mod tests {
         let mut lp = b.build().unwrap();
         lp.col_type = vec![VarType::Binary; weights.len()];
         (lp, vars.iter().map(|v| v.index()).collect())
-    }
-
-    /// A cover must exceed its right-hand side by more than a rounding residue. On MIPLIB's
-    /// istanbul-no-cutoff an aggregated base row came out as `−0.096·y + (nonnegative terms) ≤
-    /// −6.7e-17`, exact over the model's `f64` data: complemented, the single item of weight
-    /// 0.096 "covers" the capacity `0.096 − 6.7e-17` and the cut `y ≥ 1` removed the optimum,
-    /// whose `y = 0` violates the row by 6.7e-17, far inside the feasibility tolerance. The
-    /// same row with a real excess still gives its cover, and so does a flow cover.
-    #[test]
-    fn a_cover_needs_an_excess_above_the_tolerance() {
-        let x = [0.444];
-        let cut = |cap: f64| {
-            let (lp, cols) = knapsack(&[-0.096], cap);
-            let base = BaseRow::from_le_row(&lp, &cols, &[-0.096], cap, &x).unwrap();
-            cover_cut(&base, &lp, None, &MirParams::default(), &x, &[])
-        };
-        assert!(cut(-6.661_338_147_750_939e-17).is_none());
-        let real = cut(-0.01).expect("an excess of 0.01 is a cover");
-        assert_eq!(
-            (real.cols.clone(), real.coefs.clone()),
-            (vec![0], vec![-1.0])
-        );
-        assert!((real.rhs + 1.0).abs() < 1e-12, "rhs {}", real.rhs);
-
-        // `y − 0.001·s ≤ cap` with `s ∈ [0, 1]` continuous: a flow cover of excess `1 − cap`,
-        // whose cut `(1 − cap)·y − 0.001·s ≤ 0` removes `y = 1, s = 0`, a point that violates
-        // the row by `1 − cap` alone.
-        let flow = |cap: f64| {
-            let mut b = LpBuilder::new();
-            let y = b.add_var("y", 0.0, 0.0, 1.0);
-            let s = b.add_var("s", 0.0, 0.0, 1.0);
-            b.add_constraint("row", &[(y, 1.0), (s, -0.001)], f64::NEG_INFINITY, cap);
-            let mut lp = b.build().unwrap();
-            lp.col_type = vec![VarType::Binary, VarType::Continuous];
-            let x = [0.9, 0.0];
-            let base = BaseRow::from_le_row(&lp, &[0, 1], &[1.0, -0.001], cap, &x).unwrap();
-            cover_cut(&base, &lp, None, &MirParams::default(), &x, &[])
-        };
-        assert!(flow(1.0 - 1e-8).is_none());
-        assert!(flow(0.5).is_some(), "an excess of 0.5 is a flow cover");
-    }
-
-    /// A lifted coefficient must not rest on a rounding residue either. In
-    /// `0.25a + 0.2b + 0.1c ≤ 0.3` the cover `{a, c}` has `λ = 0.05`, and on paper `b`'s weight
-    /// is the step `0.25 − λ` of the lifting function: `b` packs beside `c`, and its coefficient
-    /// is 0. In binary floating point 0.2 is `2.8e-17` above that step, and the value above the
-    /// step gave `a + b + c ≤ 1`, which removes `b = c = 1`, a point whose activity
-    /// `0.30000000000000004` the search accepts. A weight a real margin above the step still
-    /// takes the value above it.
-    #[test]
-    fn a_weight_a_rounding_above_a_lifting_step_takes_the_value_below() {
-        // The premise: in binary floating point the item does not fit beside `c`.
-        let (w_b, w_c, cap) = (0.2f64, 0.1f64, 0.3f64);
-        assert!(w_b > cap - w_c && w_b + w_c > cap);
-        let x = [0.8, 0.0, 1.0];
-        let cut = |w_b: f64| {
-            let w = [0.25, w_b, 0.1];
-            let (lp, cols) = knapsack(&w, 0.3);
-            let base = BaseRow::from_le_row(&lp, &cols, &w, 0.3, &x).unwrap();
-            cover_cut(&base, &lp, None, &MirParams::default(), &x, &[]).expect("a and c cover")
-        };
-        let coefs = |cut: &Cut| -> [f64; 3] {
-            std::array::from_fn(|j| {
-                cut.cols
-                    .iter()
-                    .position(|&k| k == j)
-                    .map_or(0.0, |p| cut.coefs[p])
-            })
-        };
-        let at_the_step = cut(0.2);
-        assert_eq!(coefs(&at_the_step), [1.0, 0.0, 1.0]);
-        assert!((at_the_step.rhs - 1.0).abs() < 1e-12, "{}", at_the_step.rhs);
-        // Non-vacuity: 0.21 cannot be packed beside `c`, and the lifting says so.
-        let above_it = cut(0.21);
-        assert_eq!(coefs(&above_it), [1.0, 1.0, 1.0]);
-        assert!((above_it.rhs - 1.0).abs() < 1e-12, "{}", above_it.rhs);
     }
 
     /// Prasad et al. (2024), §2.1, first example: the cover {1, 2, 3, 4} of

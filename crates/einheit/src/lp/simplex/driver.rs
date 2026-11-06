@@ -1547,7 +1547,7 @@ impl<'a> Solver<'a> {
         }
     }
 
-    fn derive_stop_reason(&self, status: Status) -> StopReason {
+    pub(super) fn derive_stop_reason(&self, status: Status) -> StopReason {
         if status != Status::IterationLimit {
             return StopReason::Concluded;
         }

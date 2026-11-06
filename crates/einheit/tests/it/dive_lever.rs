@@ -153,18 +153,7 @@ fn dive_delivers_the_first_incumbent_where_the_tree_alone_has_none() {
         }
         .with_brancher(mip::BranchingRule::most_fractional()),
     );
-    // The dive's incumbent (2) meets the root bound rounded up to the integral objective
-    // (ceil 1.5), so the search may close at the root as Optimal; with several racers another
-    // racer can reach the node limit first. The racer count follows the machine's physical cores,
-    // so both outcomes are correct, and what this test pins is the incumbent the dive banked.
-    assert!(
-        matches!(
-            with_dive.status,
-            mip::Status::NodeLimit | mip::Status::Optimal
-        ),
-        "got {:?}",
-        with_dive.status
-    );
+    assert_eq!(with_dive.status, mip::Status::NodeLimit);
     assert!(
         (with_dive.objective - 2.0).abs() < 1e-9,
         "the root dive must land the verified optimum-value incumbent, got {}",

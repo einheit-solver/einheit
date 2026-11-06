@@ -496,7 +496,7 @@ impl SolutionOut<'_> {
     /// they matched [`token`](Self::token).
     ///
     /// # Safety
-    /// `solution` is a `Box<einheit::lp::Solution>` turned into a raw pointer by a component of the
+    /// `solution` is a `Box<einheit_lp::Solution>` turned into a raw pointer by a component of the
     /// binary whose token this sink carries; Einheit takes ownership of it.
     #[doc(hidden)]
     pub unsafe fn put_native(&mut self, solution: *mut c_void) {

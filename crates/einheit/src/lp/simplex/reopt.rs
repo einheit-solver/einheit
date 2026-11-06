@@ -341,13 +341,17 @@ impl LpReopt {
     /// work are spent and both are reported (`Solution::reopt_race`,
     /// `Solution::reopt_race_work`); the decision reads counts, never a clock, so the same dive
     /// takes the same form every run.
-    fn race_forms(&mut self, lp: &Lp, warm: &WarmStart, opts: &Options) -> Solution {
+    fn race_forms<'s>(&mut self, lp: &'s Lp, warm: &WarmStart, opts: &'s Options) -> Solution {
         let (mut shipped_iters, mut dual_iters) = (0u64, 0u64);
         let (mut shipped_work, mut dual_work) = (0u64, 0u64);
         // the round's work target: unset until the shipped arm's first round measures it.
         let mut target: Option<u64> = None;
         // the shipped arm's own statement after its last round, for the re-entry.
         let mut shipped_basis: Option<Vec<BasisStatus>> = None;
+        // the shipped arm paused at its last round's cut, resumed in place by the next round.
+        let mut paused: Option<Box<PausedChild<'s>>> = None;
+        // the shipped arm has not run yet; a pausable plan then runs it on a paused solver.
+        let mut shipped_started = false;
         let mut dual_live = true;
         let mut dual_entered = false;
         loop {
@@ -362,26 +366,67 @@ impl LpReopt {
                     max_iters: round_iters,
                     ..opts.clone()
                 };
-                let entry = WarmStart {
-                    basis: shipped_basis.as_deref().unwrap_or(warm.basis),
-                    bound_changes: warm.bound_changes,
+                // The shipped arm's round: on its paused solver while it has one — the first
+                // round enters it, every later one resumes it where the last cut stopped it —
+                // and otherwise re-entered from the basis its last round left.
+                let first = !shipped_started;
+                shipped_started = true;
+                let pausing = if first {
+                    self.enter_paused(lp, warm, opts)
+                } else {
+                    paused.take()
                 };
-                let mut shipped = self.reoptimize_primal_form(lp, &entry, &round, round_cap);
-                shipped_iters += shipped.iters;
-                shipped_work += shipped.work;
-                if shipped.status != Status::IterationLimit || shipped_iters >= opts.max_iters {
-                    // the shipped child concluded (or the caller's cap is spent): the dive stays
-                    // on the shipped path.
-                    self.route_latch = Some(false);
-                    self.dual_dive = None;
-                    shipped.iters = shipped_iters;
-                    shipped.work = shipped_work;
-                    shipped.reopt_form = Some(crate::lp::solution::ReoptForm::Primal);
-                    shipped.reopt_race = Some(dual_iters);
-                    shipped.reopt_race_work = Some(dual_work);
-                    return shipped;
+                let shipped = if let Some(mut child) = pausing {
+                    match child.round(first, target) {
+                        Ok(()) => {
+                            // the cut: the paused solver holds the arm's whole spend so far.
+                            shipped_iters = child.solver.core.iters;
+                            shipped_work = child.solver.core.work_done();
+                            paused = Some(child);
+                            None
+                        }
+                        Err(status) => {
+                            // anything but a cut ends the paused solve, and a stop the race
+                            // cannot resume leaves the arm to the re-entering rounds.
+                            let PausedChild {
+                                solver,
+                                entered,
+                                plan,
+                            } = *child;
+                            let (mut sol, persist) = solver.warm_conclude(entered, status);
+                            self.persist = Some(persist);
+                            sol.reopt_pricer = Some(opts.edge_weight);
+                            // this round's share of the paused solve's totals, as a re-entering
+                            // round would report it.
+                            sol.iters -= shipped_iters;
+                            sol.work = sol.work.saturating_sub(shipped_work);
+                            Some(self.after_child(lp, warm, &round, &plan, sol, round_cap))
+                        }
+                    }
+                } else {
+                    let entry = WarmStart {
+                        basis: shipped_basis.as_deref().unwrap_or(warm.basis),
+                        bound_changes: warm.bound_changes,
+                    };
+                    Some(self.reoptimize_primal_form(lp, &entry, &round, round_cap))
+                };
+                if let Some(mut shipped) = shipped {
+                    shipped_iters += shipped.iters;
+                    shipped_work += shipped.work;
+                    if shipped.status != Status::IterationLimit || shipped_iters >= opts.max_iters {
+                        // the shipped child concluded (or the caller's cap is spent): the dive
+                        // stays on the shipped path.
+                        self.route_latch = Some(false);
+                        self.dual_dive = None;
+                        shipped.iters = shipped_iters;
+                        shipped.work = shipped_work;
+                        shipped.reopt_form = Some(crate::lp::solution::ReoptForm::Primal);
+                        shipped.reopt_race = Some(dual_iters);
+                        shipped.reopt_race_work = Some(dual_work);
+                        return shipped;
+                    }
+                    shipped_basis = Some(std::mem::take(&mut shipped.var_status));
                 }
-                shipped_basis = Some(std::mem::take(&mut shipped.var_status));
             }
             // never a zero target: a round with nothing to spend could not move either arm.
             let w = *target.get_or_insert(shipped_work.max(1));
@@ -412,6 +457,16 @@ impl LpReopt {
                     Some(mut dual) if dual.status == Status::Optimal => {
                         dual_iters += dual.iters;
                         dual_work += dual.work;
+                        // the shipped arm loses paused: it ends where its last cut stopped it,
+                        // and the handle keeps its parts as a re-entering round would leave them.
+                        if let Some(child) = paused.take() {
+                            let PausedChild {
+                                solver, entered, ..
+                            } = *child;
+                            let (_, persist) =
+                                solver.warm_conclude(entered, Status::IterationLimit);
+                            self.persist = Some(persist);
+                        }
                         self.route_latch = Some(true);
                         self.race_work = Some(shipped_work + dual_work);
                         dual.iters = dual_iters;
@@ -452,6 +507,70 @@ impl LpReopt {
         work_cap: Option<u64>,
     ) -> Solution {
         let ntot = lp.num_cols() + lp.num_rows();
+        let plan = self.child_plan(lp, opts);
+        let child_opts;
+        let child = if plan.devex_child && opts.edge_weight != EdgeWeightMode::DualDevex {
+            child_opts = Options {
+                edge_weight: EdgeWeightMode::DualDevex,
+                max_iters: plan.budget.unwrap_or(opts.max_iters),
+                ..opts.clone()
+            };
+            &child_opts
+        } else if let Some(b) = plan.budget {
+            child_opts = Options {
+                max_iters: b,
+                ..opts.clone()
+            };
+            &child_opts
+        } else {
+            opts
+        };
+        let seed = self.take_seed(lp, child, ntot);
+        let (mut sol, persist) = warm_dispatch(lp, child, seed, warm, plan.entry(work_cap));
+        self.persist = Some(persist);
+        sol.reopt_pricer = Some(child.edge_weight);
+        self.after_child(lp, warm, opts, &plan, sol, work_cap)
+    }
+
+    /// The race's shipped arm on a solver kept live between rounds: built on the handle's seed and
+    /// entered on `warm`, ready for its first round. `None` when the plan is not pausable (a
+    /// Devex child, or one under the pivot budget): that arm re-enters every round instead.
+    fn enter_paused<'s>(
+        &mut self,
+        lp: &'s Lp,
+        warm: &WarmStart,
+        opts: &'s Options,
+    ) -> Option<Box<PausedChild<'s>>> {
+        let plan = self.child_plan(lp, opts);
+        if !plan.pausable() {
+            return None;
+        }
+        let ntot = lp.num_cols() + lp.num_rows();
+        let seed = self.take_seed(lp, opts, ntot);
+        let mut solver = Solver::build(
+            lp,
+            opts,
+            seed,
+            Box::new(Devex::new()),
+            Box::new(Standard),
+            Box::new(Serial),
+            DualCaps::resolve(opts),
+        );
+        let Some(entered) = solver.warm_enter(warm, plan.entry(None)) else {
+            // a model without rows is never raced (it has no more rows than columns); the
+            // re-entering dispatch answers it.
+            self.persist = Some(solver.into_persist());
+            return None;
+        };
+        Some(Box::new(PausedChild {
+            solver,
+            entered,
+            plan,
+        }))
+    }
+
+    /// How the shipped child is priced and guarded: decided once, before its seed is taken.
+    fn child_plan(&self, lp: &Lp, opts: &Options) -> ChildPlan {
         // The child's pricer (`ReoptEdgeWeight`): decided from the parent's persisted τ regime
         // before the seed is consumed, and applied by dispatching this call with `edge_weight`
         // overridden — a fresh Devex framework on the parent's basis, never a mid-solve switch.
@@ -485,44 +604,32 @@ impl LpReopt {
             .flatten()
             .map(|root| scaled_budget(root, opts.reopt_pivot_budget_ratio))
             .filter(|&b| b < opts.max_iters);
-        let child_opts;
-        let child = if devex_child && opts.edge_weight != EdgeWeightMode::DualDevex {
-            child_opts = Options {
-                edge_weight: EdgeWeightMode::DualDevex,
-                max_iters: budget.unwrap_or(opts.max_iters),
-                ..opts.clone()
-            };
-            &child_opts
-        } else if let Some(b) = budget {
-            child_opts = Options {
-                max_iters: b,
-                ..opts.clone()
-            };
-            &child_opts
-        } else {
-            opts
-        };
-        let seed = self.take_seed(lp, child, ntot);
-        let entry = WarmEntry {
-            exact_dse_on_entry: false,
-            // A steepest-edge child entering on a RESTORED basis — the dive's first child on a
-            // fresh handle, or a backtrack to a basis the handle does not hold — would otherwise
-            // start on unit weights (`warm_run_persist` resets them on a restore). The parent's
-            // exact norms are what "inherit" means, so they are re-established for that basis;
-            // a child on the handle's own basis skips this and keeps the weights it holds.
-            exact_dse_on_restore: steepest_child,
+        ChildPlan {
+            devex_child,
+            steepest_child,
             tau_guard,
-            work_cap,
-        };
-        let (mut sol, persist) = warm_dispatch(lp, child, seed, warm, entry);
-        self.persist = Some(persist);
-        sol.reopt_pricer = Some(child.edge_weight);
+            budget,
+        }
+    }
 
+    /// The shipped child's dispatched solution, and the re-entries its guards order: the τ-cost
+    /// abort's on Devex and the budget abort's on steepest-edge, each from `warm` under what
+    /// `work_cap` leaves after the aborted dispatch's work.
+    fn after_child(
+        &mut self,
+        lp: &Lp,
+        warm: &WarmStart,
+        opts: &Options,
+        plan: &ChildPlan,
+        sol: Solution,
+        work_cap: Option<u64>,
+    ) -> Solution {
+        let ntot = lp.num_cols() + lp.num_rows();
         // The τ-cost abort: the steepest-edge child measured its `τ = B⁻¹ρ` solve unaffordable
         // over its first pivots (`Options::reopt_tau_guard`) and stopped. Re-enter the SAME node
         // from the parent's basis on a fresh Devex framework — the sound shape, never a mid-solve
         // switch — and latch the handle onto Devex for the rest of the dive.
-        if tau_guard && sol.stop_reason == StopReason::TauCostAbort {
+        if plan.tau_guard && sol.stop_reason == StopReason::TauCostAbort {
             let wasted = sol.iters;
             let wasted_work = sol.work;
             self.devex_latched = true;
@@ -550,7 +657,7 @@ impl LpReopt {
         // the handle onto steepest-edge for the rest of the dive. A cap the caller set (the time
         // limit, or a `max_iters` below the budget) is not the budget's signal and is returned as
         // it stands.
-        let aborted = budget.is_some_and(|b| {
+        let aborted = plan.budget.is_some_and(|b| {
             sol.status == Status::IterationLimit
                 && sol.stop_reason == StopReason::IterationCap
                 && sol.iters >= b
@@ -645,6 +752,84 @@ pub(super) struct WarmEntry {
     /// Stop the child at the first loop top past this much work ([`Solution::work`]) — the
     /// route's race round; `None`, every other entry, never stops on work.
     work_cap: Option<u64>,
+}
+
+/// How the handle dispatches a shipped child (`LpReopt::child_plan`): on a fresh Devex framework
+/// or the inherited steepest-edge weights, under the τ-cost guard or not, and under the Devex
+/// child's pivot budget or not.
+struct ChildPlan {
+    devex_child: bool,
+    steepest_child: bool,
+    tau_guard: bool,
+    budget: Option<u64>,
+}
+
+impl ChildPlan {
+    /// The child's warm entry under this plan, stopped at `work_cap` when the race sets one.
+    fn entry(&self, work_cap: Option<u64>) -> WarmEntry {
+        WarmEntry {
+            exact_dse_on_entry: false,
+            // A steepest-edge child entering on a RESTORED basis — the dive's first child on a
+            // fresh handle, or a backtrack to a basis the handle does not hold — would otherwise
+            // start on unit weights (`warm_run_persist` resets them on a restore). The parent's
+            // exact norms are what "inherit" means, so they are re-established for that basis;
+            // a child on the handle's own basis skips this and keeps the weights it holds.
+            exact_dse_on_restore: self.steepest_child,
+            tau_guard: self.tau_guard,
+            work_cap,
+        }
+    }
+
+    /// Whether the child runs on the caller's own options — no Devex override, no budget — so
+    /// the race can pause it at a round's cut and resume it in place.
+    fn pausable(&self) -> bool {
+        !self.devex_child && self.budget.is_none()
+    }
+}
+
+/// The route's race's shipped arm between rounds: its solver, live, paused at the last round's cut,
+/// what its entry left for the conclusion, and the plan it was dispatched under. Each round
+/// resumes the dual loop in place, so the arm pivots exactly as the unraced child would, wherever
+/// the cuts fall.
+struct PausedChild<'s> {
+    solver: Solver<'s>,
+    entered: WarmEntered,
+    plan: ChildPlan,
+}
+
+impl PausedChild<'_> {
+    /// Run one round: the first [`RACE_FIRST_CHUNK`] pivots, every later one until the arm's
+    /// whole work since its entry reaches `target`. `Ok` when the round's cut paused it, the
+    /// loop's status when it stopped for any other reason.
+    fn round(&mut self, first: bool, target: Option<u64>) -> Result<(), Status> {
+        let core = &mut self.solver.core;
+        match target {
+            None => {
+                core.round_iter_cap = core.iters + RACE_FIRST_CHUNK;
+                core.work_cap = u64::MAX;
+            }
+            Some(w) => {
+                core.round_iter_cap = u64::MAX;
+                core.work_cap = w.max(1);
+            }
+        }
+        let status = self.solver.warm_dual_loop(&mut self.entered, !first);
+        if self.solver.paused_at_round_cut(status) {
+            return Ok(());
+        }
+        // the conclusion runs the cleanup unbounded by the race, as the unraced child does.
+        self.solver.core.round_iter_cap = u64::MAX;
+        self.solver.core.work_cap = u64::MAX;
+        Err(status)
+    }
+}
+
+/// What [`Solver::warm_enter`] leaves for the conclusion of the solve: the phase-1 shifts, whether
+/// the entry perturbed the costs, and the dual loop's phase totals over every resumption.
+pub(super) struct WarmEntered {
+    shift: Vec<f64>,
+    perturbed: bool,
+    dual_loop: PhaseStats,
 }
 
 /// The one warm dispatch both entries share: resolve the dual seats from `opts` through the same
@@ -764,11 +949,27 @@ impl<'a> Solver<'a> {
     /// `entry.exact_dse_on_restore` does the same only when this entry restores the basis (the
     /// weights would otherwise be unit). `entry.tau_guard` arms the τ-cost guard. All three are
     /// no-ops under any pricer but steepest-edge.
+    ///
+    /// The three stages — [`warm_enter`](Self::warm_enter), [`warm_dual_loop`](Self::warm_dual_loop),
+    /// [`warm_conclude`](Self::warm_conclude) — are separate so the route's race can pause the
+    /// shipped child between its rounds and resume it in place.
     pub(super) fn warm_run_persist(
         mut self,
         warm: &WarmStart,
         entry: WarmEntry,
     ) -> (Solution, Persist) {
+        let Some(mut entered) = self.warm_enter(warm, entry) else {
+            let sol = self.solve_no_rows();
+            return (sol, self.into_persist());
+        };
+        let status = self.warm_dual_loop(&mut entered, false);
+        self.warm_conclude(entered, status)
+    }
+
+    /// The warm solve up to its dual loop: the node's bounds, the restored (or held) basis, the
+    /// parked nonbasics, the cost-shift phase 1 and the entry-time perturbation. `None` on a model
+    /// without rows, which [`solve_no_rows`](Self::solve_no_rows) answers.
+    pub(super) fn warm_enter(&mut self, warm: &WarmStart, entry: WarmEntry) -> Option<WarmEntered> {
         assert_eq!(
             warm.basis.len(),
             self.core.ntot,
@@ -791,8 +992,7 @@ impl<'a> Solver<'a> {
 
         // Trivial model (no rows): nothing to warm-start — same shortcut as the cold `run`.
         if self.core.m == 0 {
-            let sol = self.solve_no_rows();
-            return (sol, self.into_persist());
+            return None;
         }
 
         // 2. Restore the basis *selection* — surface 2, recipe step 1 — unless the solver was
@@ -947,9 +1147,54 @@ impl<'a> Solver<'a> {
             // the whole opportunity the ungated arm has, and under the arm it must be zero.
             self.dual.perturb_warm_entry_declined += 1;
         }
+        Some(WarmEntered {
+            shift,
+            perturbed,
+            dual_loop: PhaseStats::default(),
+        })
+    }
+
+    /// The warm solve's dual loop, from [`warm_enter`](Self::warm_enter) or — `resume` — from
+    /// where a race round's cut ([`SimplexCore::work_cap`], [`SimplexCore::round_iter_cap`])
+    /// paused it, with nothing in between re-entered: the perturbation, the shifts, the
+    /// maintained reduced costs and the visited-basis taboo carry on as the cut left them.
+    pub(super) fn warm_dual_loop(&mut self, entered: &mut WarmEntered, resume: bool) -> Status {
         let snap = self.phase_snap();
-        let status = self.dual_phase2();
-        self.core.phases.dual_loop = self.phase_delta(snap);
+        let status = if resume {
+            self.dual_phase2_loop()
+        } else {
+            self.dual_phase2()
+        };
+        let round = self.phase_delta(snap);
+        entered.dual_loop.iters += round.iters;
+        entered.dual_loop.wall_secs += round.wall_secs;
+        entered.dual_loop.refactorizes += round.refactorizes;
+        status
+    }
+
+    /// Whether the dual loop's `IterationLimit` is a race round's cut rather than any other stop
+    /// — the caller's caps, the deadline, the τ-cost guard, a singular basis: only a cut is
+    /// resumed in place.
+    pub(super) fn paused_at_round_cut(&self, status: Status) -> bool {
+        status == Status::IterationLimit
+            && self.derive_stop_reason(status) == StopReason::Unattributed
+            && (self.core.iters >= self.core.round_iter_cap
+                || self.core.work_done() >= self.core.work_cap)
+    }
+
+    /// The warm solve after its dual loop: strip the perturbation and the shifts, run the primal
+    /// cleanup they leave owed, and hand back the solution and the parts the handle keeps.
+    pub(super) fn warm_conclude(
+        mut self,
+        entered: WarmEntered,
+        status: Status,
+    ) -> (Solution, Persist) {
+        let WarmEntered {
+            shift,
+            perturbed,
+            dual_loop,
+        } = entered;
+        self.core.phases.dual_loop = dual_loop;
         if status != Status::Optimal {
             self.dual_strip_perturbation();
             return self.finish_persist(status);

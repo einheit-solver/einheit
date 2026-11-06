@@ -140,7 +140,7 @@ prefix of the subcommand, such as `einheit lp:`:
 
 ```text
 einheit lp: the plugin library `/opt/plugins/libold.so` could not be loaded: …
-einheit lp: the plugin `old` is refused: it was built for plugin ABI 0.3, and this einheit reads 0.4
+einheit lp: the plugin `old` is refused: it was built for plugin ABI 0.0, and this einheit reads 0.1
 einheit lp: two plugins are named `my-plugin`
 ```
 
@@ -156,15 +156,14 @@ plugins come from `EINHEIT_PLUGIN_PATH`:
 
 ```console
 $ EINHEIT_PLUGIN_PATH=/opt/einheit/plugins einheit --version
-einheit 0.7.0
+einheit 0.6.0
 build: …
 commit: …
 profile: dist
-plugin ABI: 0.4
 plugins: my-plugin@0.1.0
 ```
 
-`einheit -V` prints the one-line form, `einheit 0.7.0 (plugins: my-plugin@0.1.0)`.
+`einheit -V` prints the one-line form, `einheit 0.6.0 (plugins: my-plugin@0.1.0)`.
 
 `einheit config` lists the parts every loaded plugin offers and each part's settings. Every solve
 names the backend and its plugin on the Solve row.

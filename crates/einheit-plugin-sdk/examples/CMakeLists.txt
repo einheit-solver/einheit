@@ -113,12 +113,8 @@ set_tests_properties(c-box-prices-the-dual-simplex PROPERTIES
 set(knapsack "${CMAKE_CURRENT_SOURCE_DIR}/../../einheit/examples/knapsack.lp")
 set(tsp6 "${CMAKE_CURRENT_SOURCE_DIR}/../../einheit/tests/tsp-plugin/tsp6.lp")
 set(mip_common --racers 1 --set mip.preview_notice=false --set "plugins.path=$<TARGET_FILE:c-mip>")
-# No cuts and no heuristics, so the root is the plain LP relaxation, whose only fractional column is
-# column 4: the first branch shows the max-cost rule chose it. With either on, the root point
-# depends on what they find first.
 add_test(NAME c-mip-branches
     COMMAND "${EINHEIT_EXECUTABLE}" mip "${knapsack}" ${mip_common}
-        --set mip.cuts.separators.use= --set mip.heuristics.use=
         --set mip.branching.use=c-mip.max-cost --set mip.branching.c-mip.max-cost.log=true)
 set_tests_properties(c-mip-branches PROPERTIES
     PASS_REGULAR_EXPRESSION "max-cost: depth 0, branch on column 4.*objective=29")

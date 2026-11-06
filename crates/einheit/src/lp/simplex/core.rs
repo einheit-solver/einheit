@@ -310,6 +310,11 @@ pub(super) struct SimplexCore<'a> {
     /// `max_iters` at the top of every simplex loop. `u64::MAX` — the default, and every solve
     /// but a round of the small-basis route's race — never stops and skips the read.
     pub(super) work_cap: u64,
+    /// The pivot count at which the solve pauses with [`Status::IterationLimit`] — the first round
+    /// of the route's race, which the shipped child's paused solver runs in pivots rather than
+    /// work. `u64::MAX` on every other solve. Unlike `max_iters` it is the race's own cut: a
+    /// solve paused here resumes in place.
+    pub(super) round_iter_cap: u64,
     /// **stall budget.** Consecutive dual pivot ATTEMPTS that committed nothing — incremented
     /// once per attempt, reset to 0 on every commit. A healthy loop resets it constantly; a stalling
     /// one grows it monotonically, which is the discriminator every commit-keyed sensor misses.

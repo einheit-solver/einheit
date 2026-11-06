@@ -175,7 +175,7 @@ impl FlatModel {
         self.rows_lp(name).map_err(ToLpError::Build)
     }
 
-    /// The flat model as an `einheit::model` [`Model`](IndicatorModel): the rows as an [`Lp`], with
+    /// The flat model as an einheit-model [`Model`](IndicatorModel): the rows as an [`Lp`], with
     /// integrality, and the indicators over its columns, which a solver that enforces indicators
     /// reads.
     ///

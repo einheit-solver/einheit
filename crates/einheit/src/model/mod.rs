@@ -1,4 +1,4 @@
-//! # `einheit::model` — the model
+//! # einheit-model
 //!
 //! The optimization model every Einheit solver reads, and the ways to get one: a linear objective
 //! over bounded columns, two-sided ranged rows in sparse column-major form, and a declared
@@ -8,7 +8,7 @@
 //! A [`Model`] is an [`Lp`] with **indicator constraints** ([`Indicator`]), rows that hold only
 //! where a binary column takes its active value; a solver that enforces indicators reads it.
 //!
-//! The module holds no solver. `einheit::lp` and `einheit::mip` both read it, and the `einheit`
+//! The crate holds no solver. `einheit::lp` and `einheit::mip` both read it, and the `einheit`
 //! crate re-exports its parsers and builder at its root (`einheit::mps`, `einheit::lp_format`,
 //! `einheit::LpBuilder`) so a model is read the same way whichever solver runs it.
 //!

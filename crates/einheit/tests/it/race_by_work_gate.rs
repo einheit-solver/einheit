@@ -15,6 +15,8 @@
 //!   `m / n` pivots for each shipped one broke the first on every tall model whose dual-form pivot
 //!   is not `m / n` times cheaper;
 //! - **the race decides the same way every run**, on the same counts;
+//! - **the shipped arm pivots as if it had never been raced** — paused at each round's cut and
+//!   resumed in place, so where the cuts fall never moves its path;
 //! - **every node reaches the cold solve's optimum**, whichever form the race chose.
 //!
 //! The hard-tier arm replays the measured case: MIPLIB's `neos-1122047` (57,791 rows by 5,100
@@ -121,6 +123,43 @@ fn sparse_tall_lp(seed: u64, n: usize, m: usize) -> Lp {
     b.build().expect("the sparse tall model is valid")
 }
 
+/// A degenerate tall LP drawn from `seed`: `n` columns and `m` packing rows, each column in a row
+/// on one draw in twenty, with small integer costs, bounds, coefficients and right-hand sides, so
+/// the vertices tie and the dual simplex's path turns on its perturbation, its shifts and its
+/// maintained reduced costs — the state a re-entry drops.
+fn degenerate_tall_lp(seed: u64, n: usize, m: usize) -> Lp {
+    let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 11) as f64 / (1u64 << 53) as f64
+    };
+    let mut b = LpBuilder::new().named("RACE_BY_WORK_DEGENERATE");
+    b.sense(Sense::Maximize);
+    let vars: Vec<_> = (0..n)
+        .map(|j| {
+            let cost = 1.0 + (3.0 * next()).floor();
+            let upper = 1.0 + (3.0 * next()).floor();
+            b.add_var(format!("x{j}"), cost, 0.0, upper)
+        })
+        .collect();
+    for i in 0..m {
+        let mut terms = Vec::new();
+        for &v in &vars {
+            if next() < 0.05 {
+                terms.push((v, 1.0 + (3.0 * next()).floor()));
+            }
+        }
+        if terms.is_empty() {
+            terms.push((vars[i % n], 1.0));
+        }
+        let rhs = 2.0 + (10.0 * next()).floor();
+        b.add_constraint(format!("r{i}"), &terms, f64::NEG_INFINITY, rhs);
+    }
+    b.build().expect("the degenerate tall model is valid")
+}
+
 /// The dive the gate walks: the first child halves the value the root gives every column it
 /// leaves off its lower bound (an upper bound at half the root's value, so the child moves far
 /// from its parent and needs more than one round of pivots), the second also fixes the first such
@@ -153,6 +192,16 @@ fn cold(lp: &Lp, bounds: &[(usize, f64, f64)]) -> Solution {
 /// Walk `nodes` on a fresh handle under the route, the root's pivots and edge weights handed over
 /// as the CLI's `--dive` hands them.
 fn walk(lp: &Lp, root: &Solution, nodes: &[Vec<(usize, f64, f64)>]) -> Vec<Solution> {
+    walk_under(lp, root, nodes, &route_opts())
+}
+
+/// [`walk`] under `opts`.
+fn walk_under(
+    lp: &Lp,
+    root: &Solution,
+    nodes: &[Vec<(usize, f64, f64)>],
+    opts: &Options,
+) -> Vec<Solution> {
     let mut handle = LpReopt::new();
     handle.set_root_pivots(root.iters);
     if let Some(w) = &root.dse_weights {
@@ -165,7 +214,7 @@ fn walk(lp: &Lp, root: &Solution, nodes: &[Vec<(usize, f64, f64)>]) -> Vec<Solut
             basis: &parent,
             bound_changes: bounds,
         };
-        let sol = handle.reoptimize(lp, &warm, &route_opts());
+        let sol = handle.reoptimize(lp, &warm, opts);
         if sol.status == Status::Optimal {
             parent = sol.var_status.clone();
         }
@@ -319,6 +368,111 @@ fn the_race_gives_the_loser_no_more_work_than_its_rounds() {
         dual_wins > 0,
         "the dual form never won, so its branch of the bound is vacuous"
     );
+}
+
+/// A raced dive equals the unraced one node for node: the same pivots, the same basis statement,
+/// the same objective to the bit.
+fn assert_same_dive(raced: &[Solution], unraced: &[Solution], what: &str) {
+    assert_eq!(raced.len(), unraced.len(), "{what}: dive lengths");
+    for (k, (r, u)) in raced.iter().zip(unraced).enumerate() {
+        assert_eq!(r.status, u.status, "{what}, node {k}: status");
+        assert_eq!(
+            r.iters, u.iters,
+            "{what}, node {k}: the raced child took {} shipped pivots, the unraced one {}",
+            r.iters, u.iters
+        );
+        assert_eq!(
+            r.objective.to_bits(),
+            u.objective.to_bits(),
+            "{what}, node {k}: objective {} against the unraced {}",
+            r.objective,
+            u.objective
+        );
+        assert!(
+            r.var_status == u.var_status,
+            "{what}, node {k}: the raced child ends on another basis than the unraced one"
+        );
+    }
+}
+
+/// **The shipped arm pivots as if it had never been raced.** A shipped child that wins its race
+/// was paused at every round's cut and resumed in place, so the dive takes the path the unraced
+/// dive (`ReoptDualForm::Off`) takes, node for node, wherever the work count puts the cuts. A
+/// shipped arm that re-entered at each cut dropped its perturbation, its shifts and its maintained
+/// reduced costs there and walked another path, which moved with every change to the count: on
+/// this sweep it left the unraced path on five of ten first children.
+#[test]
+fn a_shipped_child_that_wins_its_race_pivots_as_the_unraced_child() {
+    let off = Options {
+        reopt_dual_form: ReoptDualForm::Off,
+        ..dual_opts()
+    };
+    let mut cut = 0;
+    for seed in 1..=10u64 {
+        let lp = degenerate_tall_lp(seed, 300, 900);
+        let root = solve(&lp, &dual_opts());
+        assert_eq!(root.status, Status::Optimal, "seed {seed}: root");
+        let nodes = dive_of(&lp, &root);
+        if nodes.is_empty() {
+            continue;
+        }
+        let raced = walk(&lp, &root, &nodes);
+        if raced[0].reopt_form != Some(ReoptForm::Primal) {
+            continue;
+        }
+        let unraced = walk_under(&lp, &root, &nodes, &off);
+        assert_same_dive(&raced, &unraced, &format!("seed {seed}"));
+        // the race cut the arm: it ran past its first round, and the dual form ran between.
+        if raced[0].iters > FIRST_ROUND_PIVOTS && raced[0].reopt_race.is_some_and(|p| p > 0) {
+            cut += 1;
+        }
+    }
+    assert!(
+        cut >= 2,
+        "the sweep cut {cut} shipped arms mid-solve, so the resumption is barely exercised"
+    );
+}
+
+/// The measured case of the resumption: `neos-1122047`'s seed-1 dive, whose first child the
+/// shipped arm wins after many rounds. The re-entering arm took 3,519 pivots on it before the
+/// forward solve's exact-zero stop and 4,327 after, against 3,051 unraced; resumed in place, it
+/// takes the unraced child's pivots and the dive's later children follow.
+#[test]
+#[ignore = "a 57,791-row MIPLIB root and its dive — nightly --run-ignored all"]
+fn the_shipped_arm_on_a_tall_root_pivots_as_the_unraced_child() {
+    let Some(path) = find_in_cache("node-lp-work", "neos-1122047.mps") else {
+        let note = "node-lp-work/neos-1122047.mps not found in the test instance cache — run \
+                    `cargo run -p einheit --example fetch_test_instances` (or set \
+                    EINHEIT_TEST_CACHE)";
+        assert!(
+            std::env::var_os("EINHEIT_GATE_ALLOW_MISSING_INSTANCES").is_some(),
+            "{note}"
+        );
+        eprintln!("SKIPPED: {note}");
+        return;
+    };
+    let lp = parse_mps(&std::fs::read_to_string(&path).expect("read")).expect("parse");
+    let root = solve(&lp, &dual_opts());
+    assert_eq!(root.status, Status::Optimal, "the root");
+    let first = vec![(5099usize, 1.0, 1.0)];
+    let second = vec![(5047usize, 1.0, 1.0), (5099, 1.0, 1.0)];
+    let nodes = vec![first, second];
+    let raced = walk(&lp, &root, &nodes);
+    assert_eq!(
+        raced[0].reopt_form,
+        Some(ReoptForm::Primal),
+        "the shipped arm wins this race"
+    );
+    assert!(
+        raced[0].reopt_race.is_some_and(|p| p > FIRST_ROUND_PIVOTS),
+        "the race ran past its first round, so the arm was cut"
+    );
+    let off = Options {
+        reopt_dual_form: ReoptDualForm::Off,
+        ..dual_opts()
+    };
+    let unraced = walk_under(&lp, &root, &nodes, &off);
+    assert_same_dive(&raced, &unraced, "neos-1122047");
 }
 
 /// The measured case: `neos-1122047`'s first child (column 5,099 fixed at 1, the seed-1 dive of

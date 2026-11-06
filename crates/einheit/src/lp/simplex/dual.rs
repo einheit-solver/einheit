@@ -1602,6 +1602,13 @@ impl<'a> Solver<'a> {
             .dual_visited_bases
             .insert(self.dual.dual_basis_hash);
         self.dual.dual_last_cycle_iter = None;
+        self.dual_phase2_loop()
+    }
+
+    /// The loop of [`dual_phase2`](Self::dual_phase2), entered without re-seeding the
+    /// visited-basis taboo: the route's race resumes a paused child here, so the loop goes on
+    /// from the state its round's cut left, as if it had never stopped.
+    pub(super) fn dual_phase2_loop(&mut self) -> Status {
         loop {
             if self.core.singular_basis {
                 return Status::IterationLimit; // mid-solve singular refactorize

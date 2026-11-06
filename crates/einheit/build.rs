@@ -1,13 +1,13 @@
 //! Stamps the build with the source it was compiled from.
 //!
-//! `einheit::BUILD` carries `git describe --tags --long --dirty --always` of the checkout at
-//! build time (for example `v0.5.0-rc.1-0-g707fb4d4`) and `einheit::BUILD_COMMIT` the full
+//! `einheit_lp::BUILD` carries `git describe --tags --long --dirty --always` of the checkout at
+//! build time (for example `v0.5.0-rc.1-0-g707fb4d4`) and `einheit_lp::BUILD_COMMIT` the full
 //! commit hash. The crate version alone cannot tell two builds apart: it is written once per
 //! release, so every commit of a release cycle reports the same number. A benchmark that checks
 //! a Python module against a binary, or a user reporting which build printed a result, needs the
 //! commit.
 //!
-//! `einheit::BUILD_PROFILE` names the Cargo profile the build used (`dist` for a shipped
+//! `einheit_lp::BUILD_PROFILE` names the Cargo profile the build used (`dist` for a shipped
 //! binary). The fast `release` profile and the shipping `dist` profile produce binaries of
 //! different speed from the same commit, so a benchmark reads this to refuse the wrong one.
 //!

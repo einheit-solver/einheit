@@ -438,12 +438,7 @@ pub fn separate_aggregated(
                 break;
             };
             if params.cover_cuts
-                && let Some(e) = super::cover::screen_cover(
-                    &sc.terms,
-                    b,
-                    params.cover_choice,
-                    params.rounding_min_slack,
-                )
+                && let Some(e) = super::cover::screen_cover(&sc.terms, b, params.cover_choice)
                 && e >= min_efficacy
                 && best_cover.as_ref().is_none_or(|(be, _)| e > *be)
             {

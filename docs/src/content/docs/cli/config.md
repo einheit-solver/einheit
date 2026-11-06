@@ -8,8 +8,9 @@ sidebar:
 Every choice about how the solver works — the simplex method, presolve, pricing, the ratio test,
 factorization, and for a MIP solve the branching rule, the heuristics and the cut separators — is a
 **setting**. Put settings in a TOML file and pass it with `-c`/`--config`, or change one with
-`-s`/`--set`. Neither `einheit lp` nor `einheit mip` takes a command-line flag for a setting. A MIP
-solve reads the `mip.*` settings; see [MIP settings](#mip-settings).
+`-s`/`--set`. `einheit lp` takes no command-line flags for settings. A MIP solve also takes
+command-line options for its techniques, and each one has a `mip.*` setting; see
+[MIP settings](#mip-settings).
 
 ```console
 $ einheit model.mps --config tuned.toml
@@ -53,7 +54,6 @@ The tree of the built-in simplex:
 | `lp.simplex.method.primal` | the primal simplex's settings |
 | `lp.simplex.method.primal.pricing.use` | the primal pricing rule: `devex` or `dantzig` |
 | `lp.simplex.factorization.use` | the factorization kernel: `bump`, `markowitz` or `flat_csc` |
-| `lp.ipm` | the [interior-point method](/lp/interior-point/)'s settings; `enabled = true` solves the LP with it in place of the simplex |
 
 The [option reference](/cli/reference/#solver-settings) lists every setting with its values and
 default. The MIP solver's settings are the `mip.*` tree, described in [MIP settings](#mip-settings).
@@ -178,14 +178,14 @@ $ einheit config > einheit.toml
 ```
 
 ```toml
-# einheit solver settings. A commented-out setting keeps the shipped default shown after it. Load a
-# file like this one with `einheit model.mps --config FILE`, or change one setting with `--set
-# section.key=value`.
+# einheit solver settings. A commented-out setting keeps the shipped default shown after it.
+# Load a file like this one with `einheit model.mps --config FILE`, or change one setting with
+# `--set section.key=value`.
 
-[lp.ipm]
+[lp.simplex.method]
 
-# Solve the LP by the interior-point method instead of the simplex method
-# enabled = false
+# Which simplex algorithm solves the LP; `primal` is the cross-check (primal | dual)
+# use = "dual"
 …
 ```
 
@@ -199,9 +199,6 @@ lines, so the output is a file that reproduces them:
 ```console
 $ einheit config --config base.toml --set lp.simplex.presolve.mode=off > run.toml
 ```
-
-This works for the `lp.*` settings only. `einheit config` refuses `--set mip.…`, and it leaves a
-file's `[mip]` table out of its output, so a MIP setting is printed commented out with its default.
 
 ## Order
 
@@ -340,7 +337,7 @@ components with their values and defaults.
 
 [Branching](/milp/branching/) describes what each one changes. The built-in heuristics and
 separators have no settings under their slots. Their budgets are
-[search settings](#search-settings), such as `mip.fix_propagate.flips` and
+[option settings](#option-settings), such as `mip.fix_propagate.flips` and
 `mip.cuts.cmir.f0_max`.
 
 A MIP setting is refused, before the model is read, when its key is unknown, its value does not

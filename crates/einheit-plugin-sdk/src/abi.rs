@@ -312,7 +312,7 @@ pub struct EhLp {
     pub row_upper: *const f64,
     /// Column types ([`EH_COL_CONTINUOUS`], …), `n_cols` entries.
     pub col_type: *const EhColType,
-    /// For a component of Einheit's binary: the model as `einheit::Lp`.
+    /// For a component of Einheit's binary: the model as `einheit_lp::Lp`.
     pub native: EhNative,
 }
 
@@ -364,7 +364,7 @@ pub struct EhSolution {
     pub n_row_duals: usize,
     /// The simplex iterations, or the backend's own count of steps.
     pub iterations: u64,
-    /// For a component of Einheit's binary: the solution as `einheit::lp::Solution`.
+    /// For a component of Einheit's binary: the solution as `einheit_lp::Solution`.
     pub native: EhNative,
 }
 
@@ -393,7 +393,7 @@ pub struct EhSolutionSink {
     /// Set the iteration count.
     pub set_iterations: Option<unsafe extern "C" fn(host: *mut c_void, iterations: u64)>,
     /// For a component of Einheit's binary only: hand over the whole solution as a boxed
-    /// `einheit::lp::Solution`, which Einheit takes ownership of. A component in a loaded library
+    /// `einheit_lp::Solution`, which Einheit takes ownership of. A component in a loaded library
     /// never calls it.
     pub put_native: Option<unsafe extern "C" fn(host: *mut c_void, solution: *mut c_void)>,
 }
@@ -506,7 +506,7 @@ pub struct EhSolveCtx {
     /// [`EH_CONTINUE`] or [`EH_STOP`]. A backend that stops on [`EH_STOP`] reports
     /// [`EH_STOP_CONTROLLER`].
     pub report: Option<unsafe extern "C" fn(host: *mut c_void, progress: *const EhProgress) -> u32>,
-    /// For a component of Einheit's binary: the run's options as `einheit::lp::Options`.
+    /// For a component of Einheit's binary: the run's options as `einheit_lp::Options`.
     pub native: EhNative,
 }
 

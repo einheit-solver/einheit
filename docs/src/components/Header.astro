@@ -100,9 +100,8 @@ const { topics } = Astro.locals.starlightSidebarTopics;
     }
   }
 
-  /* The landing's page links: Satoshi in the muted ink. The current tab is set in ink, underlined
-     in the accent (signal red, as the landing marks what is current); a tab on hover or focus takes
-     the landing's red ground behind black text. */
+  /* The landing's page links: Satoshi in the muted ink, darkening and underlined on hover. The
+     current tab is set in ink, underlined. */
   .topic-tabs {
     display: flex;
     gap: 1.5rem;
@@ -115,29 +114,12 @@ const { topics } = Astro.locals.starlightSidebarTopics;
     color: var(--sl-color-gray-3);
     text-decoration: none;
     text-underline-offset: 0.3em;
-    text-decoration-thickness: 2px;
-    padding: 2px 6px;
-    margin: -2px -6px;
-    background: linear-gradient(var(--ein-accent), var(--ein-accent)) no-repeat left / 0% 100%;
-    transition:
-      background-size 180ms cubic-bezier(0.3, 0.7, 0.2, 1),
-      color 180ms;
+    text-decoration-thickness: 1px;
   }
 
+  .topic-tabs a:hover,
   .topic-tabs a[aria-current='page'] {
     color: var(--sl-color-white);
     text-decoration-line: underline;
-    text-decoration-color: var(--ein-accent);
-  }
-
-  .topic-tabs a:not([aria-current='page']):is(:hover, :focus-visible) {
-    background-size: 100% 100%;
-    color: var(--ein-on-accent);
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .topic-tabs a {
-      transition: none;
-    }
   }
 </style>

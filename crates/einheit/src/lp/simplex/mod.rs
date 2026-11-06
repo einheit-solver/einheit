@@ -2073,6 +2073,7 @@ impl<'a> Solver<'a> {
                 work: build_work,
                 lu_work_base,
                 work_cap: u64::MAX,
+                round_iter_cap: u64::MAX,
                 stall_since_commit: 0,
                 max_stall_since_commit: 0,
                 deadline: opts
@@ -2572,6 +2573,7 @@ impl<'a> Solver<'a> {
     // on every non-fallback path (the entire broad-9), so it costs one extra branch there.
     fn hit_resource_limit(&self) -> bool {
         self.core.iters >= self.core.opts.max_iters
+            || self.core.iters >= self.core.round_iter_cap
             || (self.core.work_cap != u64::MAX && self.core.work_done() >= self.core.work_cap)
             || self
                 .dual

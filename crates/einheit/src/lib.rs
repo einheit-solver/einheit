@@ -40,8 +40,8 @@
 //!
 //! ## Building a model
 //!
-//! There are three ways to get a model into the solver, all re-exported at the crate root from
-//! [`model`]. All produce the same canonical [`Lp`], with integer columns marked in
+//! There are three ways to get a model into the solver, all at the crate root (they live in the
+//! `einheit-model` crate). All produce the same canonical [`Lp`], with integer columns marked in
 //! [`Lp::col_type`].
 //!
 //! ### Parse from MPS

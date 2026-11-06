@@ -141,7 +141,7 @@ $ einheit mip model.mps --stats --solution --set mip.preview_notice=false
 $ einheit model.mps --time-limit 600 --solution-file model.sol
 
 # Turn on the techniques that are off by default.
-$ einheit mip model.mps --set mip.cuts.clique=true --set mip.cuts.zero_half=true --set mip.sub_mip.enabled=true
+$ einheit mip model.mps --set mip.cuts.clique=true --set mip.cuts.zero_half=true --set mip.sub_mip.enabled=true --set mip.pump.enabled=true
 
 # Settings from a file that also holds `einheit lp`'s settings.
 $ einheit mip model.mps -c tuned.toml

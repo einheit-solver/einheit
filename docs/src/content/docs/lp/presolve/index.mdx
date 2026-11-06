@@ -23,21 +23,21 @@ aggressive** it is (the `DefaultPresolve` presolver object).
 | --- | --- |
 | `On` <B k="carry">default</B> | Always presolve. |
 | `Off` | Never presolve. The escape hatch for benchmarking and for correctness gating on the raw model. |
-| `Auto` | Presolve only when the model has ≥ **2 000** rows. The earlier default, kept for comparison. |
+| `Auto` | Presolve only when the model has ≥ **2 000** rows. The historical row-gated regime, superseded — the aggressive reduction set closed the medium-tier regression the gate existed to dodge. |
 
 ```console
 $ einheit lp model.mps --set lp.simplex.presolve.mode=off
 ```
 
 <Aside type="caution">
-`PresolveMode` has no `Default` of its own: the shipped value is `Options::default().presolve`,
-which is `On`. Also note that only the default `solve` entry point honours this field: the `solve_with*`
+`PresolveMode::default()` is `Auto` — the historical baseline. `Options::default().presolve` is
+`On`. Also note that only the default `solve` entry point honours this field: the `solve_with*`
 strategy entry points run the model they are handed, raw.
 </Aside>
 
 ## How aggressive it is
 
-With no `lp.simplex.presolve.*` settings, the CLI builds `DefaultPresolve::shipped()`:
+With no `--presolve-*` configuration flags, the CLI builds `DefaultPresolve::shipped()`:
 
 ```rust
 DefaultPresolve::with_aggregator_fill(10, usize::MAX) // net fill cap 10, NO per-row cap
@@ -59,10 +59,10 @@ That is the configuration the shipped binary runs. The fill limits are a net cap
 per-row cap at all. `lp.simplex.presolve.strict` forces the conservative `DefaultPresolve::default()`
 instead — doubletons only, strict fill rules.
 
-<Aside type="tip" title="Settings apply only when set">
-Every `lp.simplex.presolve.*` setting is applied **only if you set it**. An unconditional setter
-call would re-apply the CLI's own local default over the library's default, so a changed library
-default would never reach a run without settings.
+<Aside type="tip" title="Flags apply only when passed">
+Every `--presolve-*` override is chained **only if you passed it**. An unconditional setter call
+would re-apply the CLI's own local default over the library's default, so a changed library
+default would never reach a run without flags.
 </Aside>
 
 ## The reduction set
