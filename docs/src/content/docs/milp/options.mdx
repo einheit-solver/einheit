@@ -125,7 +125,7 @@ default rule.
 | `fixprop_backtrack` | `mip.fix_propagate.backtrack=true\|false` | <B k="carry">true</B> | Backtrack when a column contradicts at both values. |
 | `fixprop_repair` | `mip.fix_propagate.repair=true\|false` | <B k="off">false</B> | Repair a contradicting fixing by shifting the columns already fixed before undoing it. |
 | `fixprop_before_cuts` | `mip.fix_propagate.before_cuts=true\|false` | <B k="off">false</B> | Walk from the root LP's point, before the root cut loop, and again after it when that walk finds nothing. |
-| `pumps` | `mip.heuristics.use` (`pump`, `pump-dp2`, …), `mip.pump.enabled` | <B k="carry">`[PumpConfig { variant: Classic, rounding: Nearest, rounds: 60 }]`</B> | The root feasibility pumps, in order; each pump item takes `rounding` and `rounds` settings. |
+| `pumps` | `mip.heuristics.use` (`pump`, `pump-dp2`, …), `mip.pump.enabled` | <B k="carry">`[PumpConfig { variant: Classic, rounding: Propagate, rounds: 60 }]`</B> | The root feasibility pumps, in order; each pump item takes `rounding` and `rounds` settings. |
 | `dive` | `mip.dive`, `mip.heuristics.use` (`dive`) | <B k="off">false</B> | A rounding dive. |
 | `sub_mip` | `mip.sub_mip.enabled`, `mip.heuristics.use` (`sub-mip`) | <B k="off">false</B> | A sub-MIP (RINS or RENS) around the root LP point. |
 | `sub_mip_adaptive` | `mip.sub_mip.rate=adaptive` | <B k="off">false</B> | Adapt the sub-MIP's fixing rate. |

@@ -67,7 +67,7 @@ values:
 ### Propagation rounding
 
 With its `rounding` setting at `propagate`, a pump rounds as Fischetti and Salvagnin's feasibility pump
-2.0 does. It takes the integer columns binaries first, then by increasing distance of their LP value
+2.0 does. The classic pump rounds this way by default. It takes the integer columns binaries first, then by increasing distance of their LP value
 to the nearest integer. It fixes each at its LP value rounded into the domain the earlier fixings
 left it, and propagates the fixing over the rows before it takes the next column. A column whose
 domain the propagation already narrowed to `[8, 10]` with LP value 6.3 is fixed at 8, not 6. From
@@ -82,7 +82,8 @@ Each pump is an item of `mip.heuristics.use`: `pump` (the classic one), `pump-dp
 run at the root in the list's order, each only while no point is known. Each item takes two
 settings of its own under `mip.heuristics.<item>`:
 
-- `rounding`: `nearest` (the default) or `propagate`, the [propagation rounding](#propagation-rounding);
+- `rounding`: `nearest` or `propagate`, the [propagation rounding](#propagation-rounding). The
+  classic `pump` propagates by default and the others round to nearest, as their papers ran them;
 - `rounds`: the most pump LPs it solves, 60 by default.
 
 The default list holds `pump`, so the classic pump runs by default.

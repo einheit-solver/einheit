@@ -1185,6 +1185,8 @@ mod tests {
                 },
             ]
         );
+        // The classic pump propagates by default; the others round to nearest.
+        assert_eq!(opts.pumps[1].rounding, fp::PumpRounding::Propagate);
         assert!(opts.tempering && opts.fix_propagate && !opts.dive);
         let mut tree = Tree::default();
         tree.set_text("mip.heuristics.use=tempering").unwrap();

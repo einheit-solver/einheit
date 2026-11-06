@@ -37,7 +37,12 @@ fn general_integer() -> Lp {
 
 fn on() -> mip::Options {
     mip::Options {
-        pumps: vec![mip::fp::PumpConfig::default()],
+        // The classic pump rounding to nearest: the propagation rounding (its default) cracks the
+        // knapsack before any pump LP, and these tests count the pump LPs.
+        pumps: vec![mip::fp::PumpConfig {
+            rounding: mip::fp::PumpRounding::Nearest,
+            ..mip::fp::PumpConfig::default()
+        }],
         // Fix-and-propagate off: it runs first at the root and would install the knapsack's
         // incumbent before the pump, and these tests count what the pump does.
         fix_propagate: false,
@@ -226,8 +231,11 @@ fn the_round_budget_caps_the_pump_lps() {
         let sol = mip::solve(
             &knapsack(),
             &mip::Options {
+                // Rounding to nearest: the propagation rounding cracks the knapsack before any
+                // pump LP.
                 pumps: vec![mip::fp::PumpConfig {
                     rounds: 1,
+                    rounding: mip::fp::PumpRounding::Nearest,
                     ..mip::fp::PumpConfig::of(loss)
                 }],
                 ..on()

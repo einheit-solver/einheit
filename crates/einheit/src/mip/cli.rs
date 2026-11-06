@@ -121,7 +121,8 @@
 //!   `stats.fp_pumps` report it. The pumps themselves are items of `mip.heuristics.use`: `pump`
 //!   (the classic one), `pump-dp2`, `pump-dp3`, `pump-dp4`, `pump-exp`, `pump-penalty-add` and
 //!   `pump-penalty-mul`, several in one list if wanted, each with the settings
-//!   `mip.heuristics.<item>.rounding=nearest|propagate` and `mip.heuristics.<item>.rounds=N`.
+//!   `mip.heuristics.<item>.rounding=nearest|propagate` and `mip.heuristics.<item>.rounds=N`;
+//!   the classic pump propagates by default, the others round to nearest.
 //!   The item `tempering` runs parallel tempering on the heuristics worker.
 //! - `mip.branching.use=NAME`: the branching rule, the branching slot: einheit's own
 //!   `most-fractional`, `pseudocost` or `reliability`, or a plugin's. Default `reliability` (ADR

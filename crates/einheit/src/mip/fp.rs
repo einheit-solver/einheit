@@ -164,6 +164,17 @@ impl PumpVariant {
         Self::ITEMS[self as usize]
     }
 
+    /// The rounding a pump of this variant uses when its `rounding` setting is not given: the
+    /// propagation rounding for the classic pump, which makes it Fischetti & Salvagnin's
+    /// feasibility pump 2.0, and rounding to nearest for the others, as their papers ran them.
+    #[must_use]
+    pub fn default_rounding(self) -> PumpRounding {
+        match self {
+            Self::Classic => PumpRounding::Propagate,
+            _ => PumpRounding::Nearest,
+        }
+    }
+
     /// The variant a `mip.heuristics.use` item names, or `None` for an item that is no pump.
     #[must_use]
     pub fn from_item(item: &str) -> Option<Self> {
@@ -241,19 +252,20 @@ pub struct PumpConfig {
 }
 
 impl PumpConfig {
-    /// The pump `variant` with rounding to nearest and the default budget.
+    /// The pump `variant` with its default rounding ([`PumpVariant::default_rounding`]) and the
+    /// default budget.
     #[must_use]
     pub fn of(variant: PumpVariant) -> Self {
         PumpConfig {
             variant,
-            rounding: PumpRounding::Nearest,
+            rounding: variant.default_rounding(),
             rounds: MAX_PUMPS,
         }
     }
 }
 
 impl Default for PumpConfig {
-    /// The classic pump.
+    /// The classic pump, with the propagation rounding.
     fn default() -> Self {
         PumpConfig::of(PumpVariant::Classic)
     }
