@@ -119,7 +119,9 @@ pub(super) fn cover_cut(
         return None;
     }
 
-    // The cover, in the order `params.cover_choice` names (`cover_order`).
+    // The cover, in the order `params.cover_choice` names (`cover_order`), exceeding `b` by
+    // at least the excess bar (`excess_bar`).
+    let bar = excess_bar(&b, params);
     let weights: Vec<f64> = items.iter().map(|i| i.a.to_f64()).collect();
     let values: Vec<f64> = items.iter().map(|i| i.v).collect();
     let order = cover_order(&weights, &values, params.cover_choice);
@@ -128,17 +130,17 @@ pub(super) fn cover_cut(
     for i in order {
         cover.push(i);
         weight.add(&items[i].a);
-        if weight.compare(&b) == Ordering::Greater {
+        if weight.compare(&bar) == Ordering::Greater {
             break;
         }
     }
-    if weight.compare(&b) != Ordering::Greater {
+    if weight.compare(&bar) != Ordering::Greater {
         return None;
     }
 
     // The cut on the items' variables, times `d`: coefficients by item, and the right-hand side.
     let (coefs, rhs, d) = if cont.is_empty() {
-        knapsack_cover(&items, cover, weight, &b)?
+        knapsack_cover(&items, cover, weight, &b, &bar)?
     } else {
         flow_cover(&items, &cover, &weight, &b)?
     };
@@ -166,6 +168,21 @@ pub(super) fn cover_cut(
         return None;
     }
     finish_cut(lp, rows, params, c_terms, rhs_d, &d)
+}
+
+/// What a cover's weight must exceed: the knapsack's right-hand side `b` plus the feasibility
+/// tolerance relative to `max(1, |b|)` ([`MirParams::rounding_min_slack`]). A cover cuts off
+/// every point whose cover items are all at one, whose activity is at least `b + λ` for the
+/// excess `λ`; a point that violates the base row by no more than the tolerance is feasible to
+/// the search, so an excess below it is a rounding residue of the base row's derivation, not a
+/// cover. A combination whose exact right-hand side sits `6.7e-17` under a weight of `0.096`
+/// otherwise covers with that one item and fixes it.
+fn excess_bar(b: &Dyadic, params: &MirParams) -> Dyadic {
+    let mut bar = b.clone();
+    bar.add(&Dyadic::from_f64(
+        params.rounding_min_slack * b.to_f64().abs().max(1.0),
+    ));
+    bar
 }
 
 /// The order a cover takes items in, over items of weight `a[i]` and value `v[i]` at the
@@ -197,8 +214,9 @@ fn knapsack_cover(
     mut cover: Vec<usize>,
     mut weight: Dyadic,
     b: &Dyadic,
+    bar: &Dyadic,
 ) -> Option<(Vec<Dyadic>, Dyadic, Dyadic)> {
-    // Minimal: items of least value leave while the rest still exceeds b.
+    // Minimal: items of least value leave while the rest still exceeds the excess bar.
     let mut by_value = cover.clone();
     by_value.sort_by(|&p, &q| {
         items[p]
@@ -209,7 +227,7 @@ fn knapsack_cover(
     });
     for i in by_value {
         let rest = weight.minus(&items[i].a);
-        if rest.compare(b) == Ordering::Greater {
+        if rest.compare(bar) == Ordering::Greater {
             weight = rest;
             cover.retain(|&c| c != i);
         }
@@ -361,10 +379,15 @@ fn superadditive_g(big_a: &[Dyadic], lambda: &Dyadic, u: &Dyadic) -> Dyadic {
 
 /// The efficacy of the cover cut of the complemented row `Σ terms ≤ b` at the screen point, in
 /// plain `f64` and in the complemented space: a ranking estimate only, by the same steps as
-/// [`cover_cut`], whose exact derivation decides the shipped cut. `None` when the row gives no
-/// cover.
+/// [`cover_cut`], whose exact derivation decides the shipped cut, with the same excess bar
+/// (`excess_bar`, from `min_slack`). `None` when the row gives no cover.
 #[must_use]
-pub(super) fn screen_cover(terms: &[ScreenTerm], b: f64, choice: CoverChoice) -> Option<f64> {
+pub(super) fn screen_cover(
+    terms: &[ScreenTerm],
+    b: f64,
+    choice: CoverChoice,
+    min_slack: f64,
+) -> Option<f64> {
     // (weight, value, term) per item; a negative binary at its other bound moves |a| to b.
     let mut b = b;
     let mut items: Vec<(f64, f64, usize)> = Vec::new();
@@ -387,6 +410,7 @@ pub(super) fn screen_cover(terms: &[ScreenTerm], b: f64, choice: CoverChoice) ->
     if cont.is_empty() && b < 0.0 {
         return None;
     }
+    let bar = b + min_slack * b.abs().max(1.0);
     let weights: Vec<f64> = items.iter().map(|i| i.0).collect();
     let values: Vec<f64> = items.iter().map(|i| i.1).collect();
     let order = cover_order(&weights, &values, choice);
@@ -395,11 +419,11 @@ pub(super) fn screen_cover(terms: &[ScreenTerm], b: f64, choice: CoverChoice) ->
     for i in order {
         cover.push(i);
         weight += items[i].0;
-        if weight > b {
+        if weight > bar {
             break;
         }
     }
-    if weight <= b {
+    if weight <= bar {
         return None;
     }
     let mut in_cover = vec![false; items.len()];
@@ -412,7 +436,7 @@ pub(super) fn screen_cover(terms: &[ScreenTerm], b: f64, choice: CoverChoice) ->
         let mut by_value = cover.clone();
         by_value.sort_by(|&p, &q| items[p].1.total_cmp(&items[q].1));
         for i in by_value {
-            if weight - items[i].0 > b {
+            if weight - items[i].0 > bar {
                 weight -= items[i].0;
                 in_cover[i] = false;
             }
@@ -556,6 +580,46 @@ mod tests {
         let mut lp = b.build().unwrap();
         lp.col_type = vec![VarType::Binary; weights.len()];
         (lp, vars.iter().map(|v| v.index()).collect())
+    }
+
+    /// A cover must exceed its right-hand side by more than a rounding residue. On MIPLIB's
+    /// istanbul-no-cutoff an aggregated base row came out as `−0.096·y + (nonnegative terms) ≤
+    /// −6.7e-17`, exact over the model's `f64` data: complemented, the single item of weight
+    /// 0.096 "covers" the capacity `0.096 − 6.7e-17` and the cut `y ≥ 1` removed the optimum,
+    /// whose `y = 0` violates the row by 6.7e-17, far inside the feasibility tolerance. The
+    /// same row with a real excess still gives its cover, and so does a flow cover.
+    #[test]
+    fn a_cover_needs_an_excess_above_the_tolerance() {
+        let x = [0.444];
+        let cut = |cap: f64| {
+            let (lp, cols) = knapsack(&[-0.096], cap);
+            let base = BaseRow::from_le_row(&lp, &cols, &[-0.096], cap, &x).unwrap();
+            cover_cut(&base, &lp, None, &MirParams::default(), &x, &[])
+        };
+        assert!(cut(-6.661_338_147_750_939e-17).is_none());
+        let real = cut(-0.01).expect("an excess of 0.01 is a cover");
+        assert_eq!(
+            (real.cols.clone(), real.coefs.clone()),
+            (vec![0], vec![-1.0])
+        );
+        assert!((real.rhs + 1.0).abs() < 1e-12, "rhs {}", real.rhs);
+
+        // `y − 0.001·s ≤ cap` with `s ∈ [0, 1]` continuous: a flow cover of excess `1 − cap`,
+        // whose cut `(1 − cap)·y − 0.001·s ≤ 0` removes `y = 1, s = 0`, a point that violates
+        // the row by `1 − cap` alone.
+        let flow = |cap: f64| {
+            let mut b = LpBuilder::new();
+            let y = b.add_var("y", 0.0, 0.0, 1.0);
+            let s = b.add_var("s", 0.0, 0.0, 1.0);
+            b.add_constraint("row", &[(y, 1.0), (s, -0.001)], f64::NEG_INFINITY, cap);
+            let mut lp = b.build().unwrap();
+            lp.col_type = vec![VarType::Binary, VarType::Continuous];
+            let x = [0.9, 0.0];
+            let base = BaseRow::from_le_row(&lp, &[0, 1], &[1.0, -0.001], cap, &x).unwrap();
+            cover_cut(&base, &lp, None, &MirParams::default(), &x, &[])
+        };
+        assert!(flow(1.0 - 1e-8).is_none());
+        assert!(flow(0.5).is_some(), "an excess of 0.5 is a flow cover");
     }
 
     /// Prasad et al. (2024), §2.1, first example: the cover {1, 2, 3, 4} of
