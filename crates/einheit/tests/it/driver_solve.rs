@@ -47,8 +47,15 @@ fn assert_integral(x: &[f64]) {
 #[test]
 fn binary_knapsack_solves_to_proven_optimum() {
     // Root cuts off: the loop closes this knapsack's root, and the test is about branching.
+    // The root heuristics off too: whether one of them lands the optimum before the tree starts
+    // depends on thread timing (the heuristics worker shares one core with the racer on a
+    // one-core machine), and an incumbent at the optimum closes the root without a branch.
     let opts = mip::Options {
         root_cuts: false,
+        fix_propagate: false,
+        pumps: vec![],
+        heur_queue: false,
+        closed_root: false,
         ..mip::Options::default()
     };
     let sol = mip::solve(
@@ -157,8 +164,15 @@ fn time_limit_stops_cleanly_and_never_claims_optimal() {
 
 #[test]
 fn node_limit_stops_cleanly_and_never_claims_optimal() {
+    // The root closers off: with cuts or a root heuristic landing the optimum, the root can close
+    // as Optimal before the cap is reached, depending on thread timing on a one-core machine.
     let opts = mip::Options {
         node_limit: Some(1),
+        root_cuts: false,
+        fix_propagate: false,
+        pumps: vec![],
+        heur_queue: false,
+        closed_root: false,
         ..mip::Options::default()
     };
     let sol = mip::solve(
