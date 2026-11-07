@@ -30,6 +30,8 @@ struct Probe {
     roots: u32,
     incumbents: u32,
     progresses: u32,
+    /// Progress events before the root event: the root reporting while it runs.
+    root_rows: u32,
     dones: u32,
     /// Every incumbent event must carry an incumbent value (it was just installed).
     incumbent_payload_ok: bool,
@@ -51,8 +53,13 @@ impl Reporter for Probe {
         self.incumbent_payload_ok = e.incumbent.is_some();
     }
 
-    fn on_progress(&mut self, _e: &SearchEvent) {
-        self.progresses += 1;
+    fn on_progress(&mut self, e: &SearchEvent) {
+        if self.roots == 0 {
+            self.root_rows += 1;
+            assert_eq!(e.frontier, 0, "a root row comes before the tree");
+        } else {
+            self.progresses += 1;
+        }
     }
 
     fn on_done(&mut self, _sol: &einheit::mip::Solution) {
@@ -98,8 +105,10 @@ fn hooks_fire_and_answer_is_unchanged() {
     assert_eq!(reported.nodes, plain.nodes);
     assert_eq!(reported.lp_iters, plain.lp_iters);
 
-    // The hooks fired: one root, at least one installed incumbent (the optimum), progress ticks
-    // (progress_due always-true ⇒ one per post-root node), one done from the owner.
+    // The hooks fired: rows while the root ran (at least the root LP's), one root, at least one
+    // installed incumbent (the optimum), progress ticks (progress_due always-true ⇒ one per
+    // post-root node), one done from the owner.
+    assert!(probe.root_rows >= 1, "no progress row while the root ran");
     assert_eq!(probe.roots, 1);
     assert!(probe.incumbents >= 1, "no incumbent event on a solved MIP");
     assert!(

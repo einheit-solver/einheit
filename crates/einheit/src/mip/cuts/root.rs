@@ -534,6 +534,8 @@ pub(crate) struct Round<'a> {
     pub(crate) deadline: Option<Instant>,
     /// The round's place in the loop, from 0.
     pub(crate) index: u32,
+    /// The current relaxation's LP objective at `x`: the root's bound as the loop has raised it.
+    pub(crate) objective: f64,
 }
 
 impl Round<'_> {
@@ -753,9 +755,9 @@ pub(crate) fn root_cut_loop_with(
                 .unwrap_or(separation_start)
                 .max(separation_start)
         });
-        let (model, x, basis) = match &cur {
-            Some((r, s)) => (r, &s.x, &s.var_status),
-            None => (lp, &root.x, &root.var_status),
+        let (model, x, basis, objective) = match &cur {
+            Some((r, s)) => (r, &s.x, &s.var_status, s.objective),
+            None => (lp, &root.x, &root.var_status, root.objective),
         };
         let mut candidates = Vec::new();
         let mut families = Vec::new();
@@ -769,6 +771,7 @@ pub(crate) fn root_cut_loop_with(
             params,
             deadline: separation_deadline,
             index,
+            objective,
         };
         separation.separate(&mut round, &mut candidates, &mut families);
         debug_assert_eq!(families.len(), candidates.len());

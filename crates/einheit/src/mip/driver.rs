@@ -1453,7 +1453,26 @@ fn solve_cold(lp: &Lp, warm: &WarmStart, opts: &LpOptions, sol: &LpSolution) -> 
 /// A search's root cut loop separation: each round calls einheit's own separators the options
 /// turn on and then the plugins', all through the plugin registry. A plugin's row the incumbent
 /// violates is refused.
-struct SearchSeparation {
+/// The progress event of a root still being solved: its LP bound `objective` (the LP's own
+/// sense, raised by the cut loop as it runs) beside the shared incumbent. The tree has not begun,
+/// so the frontier is empty.
+fn root_event(shared: &Shared<'_>, dir: f64, objective: f64, elapsed: f64) -> SearchEvent {
+    let inc_key = shared.incumbent_key();
+    let bound = (dir * objective).min(inc_key);
+    let raw = inc_key - bound;
+    SearchEvent {
+        nodes: shared.nodes(),
+        frontier: 0,
+        incumbent: shared.incumbent_objective(),
+        dual_bound: bound.is_finite().then_some(dir * bound),
+        gap: (inc_key.is_finite() && bound.is_finite() && raw > 0.0)
+            .then(|| raw / inc_key.abs().max(1.0)),
+        lp_iters: 0,
+        elapsed,
+    }
+}
+
+struct SearchSeparation<'p> {
     separators: Vec<(Separator, Family)>,
     /// The incumbent in the searched space when the loop started, and its objective.
     incumbent: Option<(Arc<Vec<f64>>, f64)>,
@@ -1467,10 +1486,16 @@ struct SearchSeparation {
     refused: Vec<String>,
     /// Separators whose call failed, reported once each.
     failed: Vec<String>,
+    /// The reporter's view of the loop, handed each round's raised bound (`None` with a silent
+    /// reporter): the progress table follows the root while it runs, not only once it ends.
+    progress: Option<&'p mut dyn FnMut(f64)>,
 }
 
-impl Separation for SearchSeparation {
+impl Separation for SearchSeparation<'_> {
     fn separate(&mut self, round: &mut Round<'_>, out: &mut Vec<Cut>, families: &mut Vec<Family>) {
+        if let Some(progress) = self.progress.as_mut() {
+            progress(round.objective);
+        }
         let (model, x) = (round.model, round.x);
         for (sep, family) in &self.separators {
             let start = out.len();
@@ -2599,6 +2624,10 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 // The root stays in flight until it is processed, now at its LP bound: an
                 // incumbent installed or reported before then must not stand in for the bound.
                 self.in_flight = self.key(root.objective);
+                if R::ACTIVE && self.rep.progress_due(self.elapsed()) {
+                    let e = root_event(self.shared, self.dir, root.objective, self.elapsed());
+                    self.rep.on_progress(&e);
+                }
                 assert_eq!(
                     root.var_status.len(),
                     self.lp.num_cols() + self.lp.num_rows(),
@@ -3205,16 +3234,31 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             let i = u16::try_from(i).expect("fewer than 65536 separators");
             (s.clone(), Family::Plugin(i))
         }));
+        let (incumbent, remaining, nodes) = (
+            self.incumbent_point(),
+            self.remaining(),
+            self.shared.nodes(),
+        );
+        // The reporter follows the loop at its own cadence: each round's raised bound beside the
+        // shared incumbent, so a long root shows its progress (compiled out when silent).
+        let (shared, dir, rep) = (self.shared, self.dir, &mut *self.rep);
+        let mut follow = move |objective: f64| {
+            let elapsed = shared.elapsed();
+            if rep.progress_due(elapsed) {
+                rep.on_progress(&root_event(shared, dir, objective, elapsed));
+            }
+        };
         let mut separation = SearchSeparation {
             separators,
-            incumbent: self.incumbent_point(),
-            remaining: self.remaining(),
+            incumbent,
+            remaining,
             racer: self.me,
-            nodes: self.shared.nodes(),
+            nodes,
             feas_tol: self.opts.feas_tol,
             offered: Vec::new(),
             refused: Vec::new(),
             failed: Vec::new(),
+            progress: R::ACTIVE.then_some(&mut follow as &mut dyn FnMut(f64)),
         };
         let run = cuts::root::root_cut_loop_with(
             model,
@@ -3349,6 +3393,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             offered: Vec::new(),
             refused: Vec::new(),
             failed: Vec::new(),
+            progress: None,
         };
         // With the ladder ([`Options::closed_root_ladder`]) the loop runs 1, 2, 4, ... rounds at a
         // time, each stretch resuming from the last one's relaxation and point, and RENS runs after
@@ -6396,6 +6441,64 @@ mod tests {
         let (bound, gap) = root.0.expect("no root event");
         assert_eq!(bound, Some(-4.5), "the root event's dual bound");
         assert_eq!(gap, Some(4.5), "the root event's gap");
+    }
+
+    /// The progress table follows the root while it runs: a row once the root LP is solved and
+    /// one per cut round, before the root event, each with the root's bound and the shared
+    /// incumbent. Without them a long root printed nothing until it ended, and a trace read off
+    /// the table charged the whole root as a full gap.
+    #[test]
+    fn the_progress_table_reports_the_root_before_it_ends() {
+        /// Every progress event the reporter received before the root event, then the root's.
+        #[derive(Default)]
+        struct Rows {
+            before_root: Vec<(usize, Option<f64>, Option<f64>)>,
+            rooted: bool,
+        }
+        impl Reporter for Rows {
+            const ACTIVE: bool = true;
+            fn on_root(&mut self, _e: &SearchEvent) {
+                self.rooted = true;
+            }
+            fn on_progress(&mut self, e: &SearchEvent) {
+                if !self.rooted {
+                    self.before_root
+                        .push((e.frontier, e.dual_bound, e.incumbent));
+                }
+            }
+            fn progress_due(&mut self, _elapsed: f64) -> bool {
+                true
+            }
+        }
+        // The knapsack of the test above: the root LP is −4.5, the cut loop runs on it.
+        let mut b = LpBuilder::new();
+        let x = b.add_var("x", -3.0, 0.0, 1.0);
+        let y = b.add_var("y", -2.0, 0.0, 1.0);
+        b.add_constraint("cap", &[(x, 3.0), (y, 4.0)], f64::NEG_INFINITY, 6.0);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 2];
+        let opts = Options {
+            racers: 1,
+            root_lp: RootLp::Dual,
+            ..Options::default()
+        };
+        let shared = Shared::new(&lp, None, &opts, 1.0, 1, MemoryWatch::none());
+        assert!(shared.offer(
+            Incumbent {
+                x: vec![0.0, 0.0],
+                objective: 0.0,
+            },
+            false
+        ));
+        let mut rows = Rows::default();
+        let _ = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut rows).run();
+        let (frontier, bound, incumbent) = *rows
+            .before_root
+            .first()
+            .expect("no row before the root event");
+        assert_eq!(frontier, 0, "the tree has not begun");
+        assert_eq!(bound, Some(-4.5), "the root LP's bound");
+        assert_eq!(incumbent, Some(0.0), "the shared incumbent");
     }
 
     /// An incumbent at the objective's floor, the least key the column bounds allow, ends the
