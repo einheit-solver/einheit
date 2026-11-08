@@ -1246,6 +1246,10 @@ pub struct Solution {
     /// The memory limit the search ran under, in bytes: the smaller of its address-space and
     /// resident budgets ([`Options::memory_limit`]). `None` when no limit was known.
     pub memory_limit: Option<u64>,
+    /// The most the search trees held, field by field: each racer's high-water mark, read every
+    /// 1024 of its nodes and at its end, summed over racers. The racers' marks may come from
+    /// different moments, so the sum bounds what the trees held together from above.
+    pub tree_memory: tree::TreeMemory,
     /// Rows and columns before and after presolve, `((rows, cols), (rows, cols))`, when
     /// [`Options::presolve`] ran; `None` otherwise.
     pub presolved: Option<((usize, usize), (usize, usize))>,

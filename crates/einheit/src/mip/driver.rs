@@ -55,7 +55,7 @@ use crate::mip::strengthen;
 use crate::mip::submip;
 use crate::mip::symmetry::{self, SymmetryReport};
 use crate::mip::tempering;
-use crate::mip::tree::{Basis, BranchStep, NodeId, PackedBasis, Tree};
+use crate::mip::tree::{Basis, BranchStep, NodeId, PackedBasis, Tree, TreeMemory};
 use crate::mip::{ClosedRootTrigger, Options, RootLp, Solution, Status};
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -1735,6 +1735,8 @@ struct RacerStats {
     /// Entries of the chains recording nodes' own tightenings above their children — what a
     /// solved node adds to the tree beyond its children.
     chain_entries: u64,
+    /// The most the racer's tree held at any memory reading or at its end, field by field.
+    tree_peak: TreeMemory,
     /// Columns the root certificate bounds for the whole search, at this racer's last derivation.
     rcf_root_tightenings: u64,
     /// Bounds node LPs' reduced costs tightened.
@@ -2034,6 +2036,7 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
         o.stats.lexred_tightenings += h.stats.lexred_tightenings;
         o.stats.prop_prunes += h.stats.prop_prunes;
         o.stats.chain_entries += h.stats.chain_entries;
+        o.stats.tree_peak = o.stats.tree_peak.sum(h.stats.tree_peak);
         o.stats.rcf_root_tightenings = o
             .stats
             .rcf_root_tightenings
@@ -2239,6 +2242,7 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         root_ipm: o.root.ipm,
         root_cut_stop: o.root.cut_stop.map_or("off", cuts::LoopStop::as_str),
         memory_limit: shared.memory_limit(),
+        tree_memory: o.stats.tree_peak,
         presolved: None,
         postsolve_rejects: shared.postsolve_rejects(),
         parity: ParityReport::OFF,
@@ -2583,6 +2587,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             dual_key,
             stats: RacerStats {
                 sb_budget_skips: self.brancher.budget_skips(),
+                tree_peak: self.stats.tree_peak.max(self.tree.memory()),
                 ..self.stats
             },
             root: self.root,
@@ -4593,6 +4598,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         // a node's own tightenings (the mean so far stands in for the next nodes').
         let per_node = 2 + self.stats.chain_entries.div_ceil(self.nodes.max(1));
         let stores = usize::try_from(per_node * every).unwrap_or(usize::MAX);
+        self.stats.tree_peak = self.stats.tree_peak.max(self.tree.memory());
         self.shared.check_memory(self.tree.growth_bytes(stores)) == Pressure::Full
     }
 

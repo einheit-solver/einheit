@@ -79,6 +79,12 @@
 //! stats.root_ipm=/0/0/0.000/0.000/0.000/0 # --stats: system/converged/fell back/analyze s/
 //!                           #          iterate s/crossover s/crossover iterations
 //! stats.memory_limit_mib=7168 # --stats: the memory limit the search ran under (0 = none known)
+//! stats.tree_nodes=4120     # --stats: the most nodes the search trees held, summed over racers
+//! stats.tree_chain_nodes=1310 # --stats: of those, nodes recording a parent's own tightenings
+//! stats.tree_open=1880      # --stats: the most open nodes the trees held
+//! stats.tree_basis_bytes=96000 # --stats: the most bytes of stored warm-start bases
+//! stats.tree_bytes=371000   # --stats: the most bytes the trees held (nodes, open entries, bases)
+//! stats.tree_reserved_bytes=524000 # --stats: the most bytes the trees had reserved, used or not
 //! stats.presolve=on         # --stats: whether the search ran on the presolved model
 //! stats.presolve_rows=233>210 # --stats: rows before>after presolve (only with mip.presolve.enabled=true)
 //! stats.presolve_cols=2013>1980 # --stats: columns before>after presolve (only with mip.presolve.enabled=true)
@@ -837,6 +843,13 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
             "stats.memory_limit_mib={}",
             sol.memory_limit.map_or(0, |b| b >> 20)
         );
+        let tree = &sol.tree_memory;
+        println!("stats.tree_nodes={}", tree.nodes);
+        println!("stats.tree_chain_nodes={}", tree.chain_nodes);
+        println!("stats.tree_open={}", tree.open);
+        println!("stats.tree_basis_bytes={}", tree.basis_bytes);
+        println!("stats.tree_bytes={}", tree.bytes);
+        println!("stats.tree_reserved_bytes={}", tree.reserved_bytes);
         println!(
             "stats.presolve={}",
             if sol.presolved.is_some() { "on" } else { "off" }

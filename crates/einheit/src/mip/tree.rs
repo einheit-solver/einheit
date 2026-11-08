@@ -12,6 +12,7 @@ use crate::lp::solution::BasisStatus;
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
 
 /// Node id into the arena. u32 — 4 G nodes outlives any single-racer run we care to wait for.
 pub type NodeId = u32;
@@ -19,11 +20,17 @@ pub type NodeId = u32;
 /// Sentinel parent for the two root children (their trail is just their own delta).
 const NO_PARENT: NodeId = NodeId::MAX;
 
+/// The bit of [`Node`]'s reference count that marks a chain node ([`Tree::store_chain`]).
+const CHAIN: u32 = 1 << 31;
+
 /// A basis statement packed at two bits per variable — [`BasisStatus`] has four values — so an
 /// open node's warm start costs `(n + m) / 4` bytes instead of `n + m`.
 #[derive(Debug)]
 pub struct PackedBasis {
     len: u32,
+    /// Arena nodes holding this statement in the tree it is stored in: the tree counts its bytes
+    /// once, when the first of them stores it, and releases them when the last lets it go.
+    holders: AtomicU32,
     bits: Box<[u8]>,
 }
 
@@ -42,8 +49,16 @@ impl PackedBasis {
         }
         PackedBasis {
             len: u32::try_from(statuses.len()).expect("basis outgrew u32"),
+            holders: AtomicU32::new(0),
             bits,
         }
+    }
+
+    /// Bytes the statement takes behind its `Arc`: the shared counts, the struct, and the packed
+    /// statuses.
+    #[must_use]
+    pub fn bytes(&self) -> u64 {
+        (2 * size_of::<usize>() + size_of::<Self>() + self.bits.len()) as u64
     }
 
     /// The statement's length, `n + m`.
@@ -102,7 +117,8 @@ pub struct Node {
     pub bound_key: f64,
     pub depth: u32,
     /// Live references: one while the node itself is open or in flight, plus one per stored child
-    /// not yet released. At zero the slot is freed and reused ([`Tree::close`]).
+    /// not yet released. At zero the slot is freed and reused ([`Tree::close`]). The top bit
+    /// ([`CHAIN`]) marks a node recording its parent's own tightenings, and is not a reference.
     refs: u32,
     /// The parent's per-variable basis statement (`Solution::var_status`), packed — the warm
     /// start, shared by the siblings of one branching, and taken out when the node is picked up
@@ -152,6 +168,55 @@ pub struct Tree {
     free: Vec<NodeId>,
     /// Nodes stored so far: the heap's tie-break, independent of slot reuse.
     seq: u64,
+    /// Live nodes recording a parent's own tightenings ([`Tree::store_chain`]).
+    chain_live: usize,
+    /// Bytes of the distinct warm-start statements the arena holds.
+    basis_bytes: u64,
+}
+
+/// What a [`Tree`] holds, in counts and bytes ([`Tree::memory`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TreeMemory {
+    /// Live arena nodes: open, in flight, or an ancestor of one; chain nodes included.
+    pub nodes: u64,
+    /// Of those, the nodes recording a parent's own tightenings.
+    pub chain_nodes: u64,
+    /// Open nodes on the frontier.
+    pub open: u64,
+    /// Bytes of the distinct warm-start statements the arena holds.
+    pub basis_bytes: u64,
+    /// Bytes of the live nodes, the open entries and the statements: what the tree holds.
+    pub bytes: u64,
+    /// Bytes the tree's containers have reserved, used or not, plus the statements.
+    pub reserved_bytes: u64,
+}
+
+impl TreeMemory {
+    /// The larger of each field: a high-water mark over several readings.
+    #[must_use]
+    pub fn max(self, other: Self) -> Self {
+        TreeMemory {
+            nodes: self.nodes.max(other.nodes),
+            chain_nodes: self.chain_nodes.max(other.chain_nodes),
+            open: self.open.max(other.open),
+            basis_bytes: self.basis_bytes.max(other.basis_bytes),
+            bytes: self.bytes.max(other.bytes),
+            reserved_bytes: self.reserved_bytes.max(other.reserved_bytes),
+        }
+    }
+
+    /// The sum of each field: several racers' trees together.
+    #[must_use]
+    pub fn sum(self, other: Self) -> Self {
+        TreeMemory {
+            nodes: self.nodes + other.nodes,
+            chain_nodes: self.chain_nodes + other.chain_nodes,
+            open: self.open + other.open,
+            basis_bytes: self.basis_bytes + other.basis_bytes,
+            bytes: self.bytes + other.bytes,
+            reserved_bytes: self.reserved_bytes + other.reserved_bytes,
+        }
+    }
 }
 
 impl Tree {
@@ -162,6 +227,44 @@ impl Tree {
             open: BinaryHeap::new(),
             free: Vec::new(),
             seq: 0,
+            chain_live: 0,
+            basis_bytes: 0,
+        }
+    }
+
+    /// An arena node now holds `basis`: count its bytes if no other node of this tree does.
+    fn hold(&mut self, basis: &Basis) {
+        if let Some(b) = basis
+            && b.holders.fetch_add(1, AtomicOrdering::Relaxed) == 0
+        {
+            self.basis_bytes += b.bytes();
+        }
+    }
+
+    /// An arena node let `basis` go: release its bytes if no other node of this tree holds it.
+    fn release(&mut self, basis: &Basis) {
+        if let Some(b) = basis
+            && b.holders.fetch_sub(1, AtomicOrdering::Relaxed) == 1
+        {
+            self.basis_bytes -= b.bytes();
+        }
+    }
+
+    /// What the tree holds now. Constant time.
+    #[must_use]
+    pub fn memory(&self) -> TreeMemory {
+        let nodes = self.arena.len() - self.free.len();
+        let held = nodes * size_of::<Node>() + self.open.len() * size_of::<OpenEntry>();
+        let reserved = self.arena.capacity() * size_of::<Node>()
+            + self.open.capacity() * size_of::<OpenEntry>()
+            + self.free.capacity() * size_of::<NodeId>();
+        TreeMemory {
+            nodes: nodes as u64,
+            chain_nodes: self.chain_live as u64,
+            open: self.open.len() as u64,
+            basis_bytes: self.basis_bytes,
+            bytes: held as u64 + self.basis_bytes,
+            reserved_bytes: reserved as u64 + self.basis_bytes,
         }
     }
 
@@ -194,6 +297,7 @@ impl Tree {
         if let Some(p) = parent {
             self.arena[p as usize].refs += 1;
         }
+        self.hold(&node.basis);
         self.seq += 1;
         match self.free.pop() {
             Some(slot) => {
@@ -231,7 +335,9 @@ impl Tree {
     /// once — by the node's own solve, or by the racer it is donated to — so the racer takes it
     /// when it picks the node up, and a closed node keeps only its bound delta.
     pub fn take_basis(&mut self, id: NodeId) -> Basis {
-        self.arena[id as usize].basis.take()
+        let basis = self.arena[id as usize].basis.take();
+        self.release(&basis);
+        basis
     }
 
     /// The racer is done with node `id`: it was solved (and its children, if any, stored),
@@ -241,13 +347,17 @@ impl Tree {
         let mut cur = id;
         loop {
             let n = &mut self.arena[cur as usize];
-            debug_assert!(n.refs > 0, "closing a freed node");
+            debug_assert!(n.refs & !CHAIN > 0, "closing a freed node");
             n.refs -= 1;
-            if n.refs > 0 {
+            if n.refs & !CHAIN > 0 {
                 return;
             }
             let parent = n.parent;
-            n.basis = None;
+            let chain = n.refs & CHAIN != 0;
+            n.refs = 0;
+            let basis = n.basis.take();
+            self.release(&basis);
+            self.chain_live -= usize::from(chain);
             self.free.push(cur);
             if parent == NO_PARENT {
                 return;
@@ -324,7 +434,9 @@ impl Tree {
                 depth,
                 None,
             );
+            self.arena[last as usize].refs |= CHAIN;
         }
+        self.chain_live += deltas.len();
         last
     }
 
@@ -478,6 +590,35 @@ impl Tree {
         ptrs.sort_unstable();
         ptrs.dedup();
         (held.len(), ptrs.len())
+    }
+
+    /// [`memory`](Self::memory) recounted by a walk of the arena: every live node, the chain
+    /// nodes among them, and each distinct statement they hold once (test builds only).
+    #[cfg(test)]
+    pub(crate) fn walked_memory(&self) -> TreeMemory {
+        let freed: std::collections::HashSet<NodeId> = self.free.iter().copied().collect();
+        let live: Vec<&Node> = (0..self.arena.len())
+            .filter(|&i| !freed.contains(&NodeId::try_from(i).unwrap()))
+            .map(|i| &self.arena[i])
+            .collect();
+        let mut seen: Vec<*const PackedBasis> = Vec::new();
+        let mut basis_bytes = 0;
+        for b in live.iter().filter_map(|n| n.basis.as_ref()) {
+            if !seen.contains(&Arc::as_ptr(b)) {
+                seen.push(Arc::as_ptr(b));
+                basis_bytes += b.bytes();
+            }
+        }
+        let nodes = live.len();
+        TreeMemory {
+            nodes: nodes as u64,
+            chain_nodes: live.iter().filter(|n| n.refs & CHAIN != 0).count() as u64,
+            open: self.open.len() as u64,
+            basis_bytes,
+            bytes: (nodes * size_of::<Node>() + self.open.len() * size_of::<OpenEntry>()) as u64
+                + basis_bytes,
+            reserved_bytes: self.memory().reserved_bytes,
+        }
     }
 
     /// Open nodes currently on the frontier (the reporter's queue-depth readout; the plunge
@@ -772,5 +913,67 @@ mod tests {
         assert_eq!(t.live_nodes(), 1, "only b, still in flight");
         t.close(b);
         assert_eq!(t.live_nodes(), 0);
+    }
+
+    #[test]
+    fn memory_counts_live_nodes_chains_and_each_shared_basis_once() {
+        let mut t = Tree::new();
+        let s = BranchStep::default();
+        let basis = |n: usize| Some(Arc::new(PackedBasis::pack(&vec![BasisStatus::Basic; n])));
+        let a = t.store(None, 0, 0.0, 1.0, s, 1.0, 1, basis(40));
+        let a_basis = t.take_basis(a);
+        assert_eq!(t.memory().basis_bytes, 0, "a taken basis leaves the count");
+        drop(a_basis);
+        // a's two tightenings, then two children sharing one basis.
+        let last = t.store_chain(a, &[(3, 2.0, 5.0), (4, 0.0, 0.0)], 1.0, 1);
+        let shared = basis(100);
+        let down = t.push(Some(last), 3, 2.0, 3.0, s, 2.0, 2, shared.clone());
+        let up = t.push(Some(last), 3, 4.0, 5.0, s, 2.0, 2, shared);
+        t.close_chain(last, 2);
+        t.close(a);
+        let m = t.memory();
+        assert_eq!(m, t.walked_memory());
+        assert_eq!((m.nodes, m.chain_nodes, m.open), (5, 2, 2));
+        let one = t.node(down).basis.as_ref().unwrap().bytes();
+        assert_eq!(m.basis_bytes, one, "two siblings, one statement");
+        assert!(m.reserved_bytes >= m.bytes);
+
+        // One sibling's basis taken: the other still holds it.
+        let first = t.pop_best().unwrap();
+        assert_eq!(first, down);
+        let held = t.take_basis(first);
+        assert_eq!(t.memory().basis_bytes, one);
+        drop(held);
+        t.close(down);
+        assert_eq!(t.memory(), t.walked_memory());
+        // The last child closed: its basis, the chain and a are gone.
+        let up_id = t.pop_best().unwrap();
+        assert_eq!(up_id, up);
+        t.close(up_id);
+        let m = t.memory();
+        assert_eq!(
+            (m.nodes, m.chain_nodes, m.open, m.basis_bytes),
+            (0, 0, 0, 0)
+        );
+        assert_eq!(m, t.walked_memory());
+
+        // A donated basis counts in the tree that adopts it.
+        let donated = basis(8);
+        let bytes = donated.as_ref().unwrap().bytes();
+        let id = t.adopt(&[(1, 0.0, 1.0), (2, 1.0, 1.0)], s, 3.0, 2, donated);
+        assert_eq!(t.memory().basis_bytes, bytes);
+        assert_eq!(
+            t.memory().chain_nodes,
+            0,
+            "rebuilt ancestors are not chain nodes"
+        );
+        t.close(id);
+        assert_eq!(
+            t.memory(),
+            TreeMemory {
+                reserved_bytes: t.memory().reserved_bytes,
+                ..TreeMemory::default()
+            }
+        );
     }
 }
