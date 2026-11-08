@@ -292,6 +292,11 @@ pub struct Options {
     /// records its conflicts for the loop's clique table, and a restart searches in the same shape.
     /// Default **on** (ADR 0186, the closed-root loop runs by default).
     pub closed_root_loop: bool,
+    /// What the closed-root loop and phase read to decide whether they run
+    /// ([`ClosedRootTrigger`]): the shipped loop's first round leaving the bound unmoved (the
+    /// default, the condition of ADR 0186, the closed-root loop runs by default), or the shipped
+    /// loop ending on its stall rounds wherever its bound stands.
+    pub closed_root_trigger: ClosedRootTrigger,
     /// **Cutoff probing**: on a thread beside the racers (between nodes with one racer), each
     /// time the incumbent improves, probe the binaries of the relaxation with the objective cutoff
     /// added as a row (`key(cᵀx) ≤ cutoff`), within [`Options::probing_budget`]. A probe set that
@@ -361,10 +366,13 @@ pub struct Options {
     /// with [`cut_aggregation`](Self::cut_aggregation) and [`cmir_f0_max`](Self::cmir_f0_max)
     /// at `0.999` (ADR 0143, the root cut loop runs by default).
     pub root_cuts: bool,
-    /// The root cut loop's stop rules ([`cuts::RootCutStops`]): its round cap, tail-off, pool
-    /// budget, and the wall budget taken from the root LP's solve time. The defaults were fitted
-    /// together (ADR 0144, the root cut loop ends on its tail-off): the loop ends on a tail-off of
-    /// 1e-3, and the budgets are safety bounds.
+    /// The root cut loop's stop rules ([`cuts::RootCutStops`]): its round cap, tail-off, stall
+    /// rounds, pool budget, and the wall budget taken from the root LP's solve time. The defaults
+    /// were fitted together (ADR 0144, the root cut loop ends on its tail-off): the loop ends on
+    /// the first round below a tail-off of 1e-3, and the budgets are safety bounds. With
+    /// `stall_rounds` above 1 it ends once that many rounds in a row are stalled, and with
+    /// `stall_fracs` a round whose point lost a tenth of its fractional integer columns is not
+    /// stalled ([`cuts::round_stalled`]).
     pub root_cut_stops: cuts::RootCutStops,
     /// Which of the cuts binding at the final root the root cut loop's freeze keeps
     /// ([`cuts::Freeze`]): `Binding` keeps all of them; `Dual` keeps those whose row dual at the
@@ -720,6 +728,30 @@ pub struct Options {
     pub racers: usize,
 }
 
+/// What the closed-root loop and phase read in the shipped root cut loop to decide whether they
+/// run ([`Options::closed_root_trigger`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ClosedRootTrigger {
+    /// The loop's first round left the bound where the root LP had it: the shipped families
+    /// raised nothing on this root. The default.
+    #[default]
+    FirstRound,
+    /// The loop ended on its stall rounds, wherever its bound stands: the shipped families have
+    /// no more to give, and the closed shape's families take over.
+    Stalled,
+}
+
+impl ClosedRootTrigger {
+    /// The lowercase token the settings take and `--stats` prints.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ClosedRootTrigger::FirstRound => "first-round",
+            ClosedRootTrigger::Stalled => "stalled",
+        }
+    }
+}
+
 /// The method the root LP is solved by ([`Options::root_lp`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RootLp {
@@ -786,6 +818,7 @@ impl Default for Options {
             closed_root: true,
             closed_root_ladder: true,
             closed_root_loop: true,
+            closed_root_trigger: ClosedRootTrigger::FirstRound,
             cutoff_probing: true,
             fixprop_flips: fixprop::MAX_FLIPS,
             fixprop_backtrack: true,
@@ -889,6 +922,7 @@ impl std::fmt::Debug for Options {
             .field("closed_root", &self.closed_root)
             .field("closed_root_ladder", &self.closed_root_ladder)
             .field("closed_root_loop", &self.closed_root_loop)
+            .field("closed_root_trigger", &self.closed_root_trigger)
             .field("cutoff_probing", &self.cutoff_probing)
             .field("fixprop_flips", &self.fixprop_flips)
             .field("fixprop_backtrack", &self.fixprop_backtrack)

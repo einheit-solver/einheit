@@ -23,7 +23,7 @@ use crate::mip::cuts::{AggregationRules, CoverChoice, CutSelection, Freeze};
 use crate::mip::fp;
 use crate::mip::lexred::LexOrder;
 use crate::mip::settings::Tree;
-use crate::mip::{HeurTime, Options, RootLp};
+use crate::mip::{ClosedRootTrigger, HeurTime, Options, RootLp};
 
 /// One command-line option, or one `mip.*` value setting.
 pub struct Flag {
@@ -717,6 +717,25 @@ pub static FLAGS: &[Flag] = &[
         },
     },
     Flag {
+        name: "",
+        value: Value::Choice(&["first-round", "stalled"]),
+        group: Group::Cuts,
+        help: "What lets the closed-root loop and phase run: the root cut loop's first round \
+               leaving the bound unmoved, or the loop ending on its stall rounds wherever its \
+               bound stands.",
+        default: Some(|o| o.closed_root_trigger.as_str().to_owned()),
+        setting: None,
+        key: Some("mip.closed_root.trigger"),
+        fields: &[field!(closed_root_trigger)],
+        apply: |p, v| {
+            p.opts.closed_root_trigger = match v {
+                "stalled" => ClosedRootTrigger::Stalled,
+                _ => ClosedRootTrigger::FirstRound,
+            };
+            Ok(())
+        },
+    },
+    Flag {
         name: "--fixprop-flips",
         value: Value::Text {
             metavar: "N",
@@ -910,6 +929,45 @@ pub static FLAGS: &[Flag] = &[
         fields: &[field!(root_cut_stops.tailoff)],
         apply: |p, v| {
             p.opts.root_cut_stops.tailoff = stop_rule("`mip.cuts.root.tailoff`", v, false)?;
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: Value::Text {
+            metavar: "N",
+            needs: "a count",
+        },
+        group: Group::Cuts,
+        help: "End the loop once this many rounds in a row are stalled: below the tail-off, and \
+               under `mip.cuts.root.stall_fracs` without fewer fractional columns. 1 ends it on \
+               the first.",
+        default: Some(|o| o.root_cut_stops.stall_rounds.to_string()),
+        setting: None,
+        key: Some("mip.cuts.root.stall_rounds"),
+        fields: &[field!(root_cut_stops.stall_rounds)],
+        apply: |p, v| {
+            let k: u32 = count("`mip.cuts.root.stall_rounds`", v)?;
+            if k == 0 {
+                return Err("`mip.cuts.root.stall_rounds` must be at least 1".into());
+            }
+            p.opts.root_cut_stops.stall_rounds = k;
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: ON_OFF,
+        group: Group::Cuts,
+        help: "A stalled round also needs the number of fractional integer columns not to have \
+               fallen by a tenth (a tenth more per stalled round in a row); off, the bound alone \
+               decides.",
+        default: Some(|o| on_off(o.root_cut_stops.stall_fracs)),
+        setting: None,
+        key: Some("mip.cuts.root.stall_fracs"),
+        fields: &[field!(root_cut_stops.stall_fracs)],
+        apply: |p, v| {
+            p.opts.root_cut_stops.stall_fracs = v == "on";
             Ok(())
         },
     },

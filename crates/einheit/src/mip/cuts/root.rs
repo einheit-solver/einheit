@@ -32,6 +32,19 @@
 //! is valid for every integer-feasible point by construction (the exact derivation in [`mir`]),
 //! and incumbents are still verified against the original model alone.
 //!
+//! **Stops.** A round is **stalled** when it raised the bound by less than the tail-off
+//! ([`RootCutParams::tailoff`], relative to `max(1, |bound|)`; while an incumbent is known and a
+//! gap share is set, when it closed less than that share of the gap to it) and, under
+//! [`RootCutParams::stall_fracs`], when its point kept at least `0.9 − 0.1·streak` of the previous
+//! point's fractional integer columns ([`round_stalled`]). The loop ends once
+//! [`RootCutParams::stall_rounds`] rounds in a row are stalled; at the default of one, on the
+//! first. A dual-degenerate root can take several rounds that move the point and not the bound
+//! before a round moves both, which one stalled round cannot see; the fractionality clause and the
+//! streak are what let a loop run through them. A loop whose caller runs the closed-root loop on an
+//! unmoved root ends at once when its first round left the bound where the root LP had it
+//! ([`RootCutParams::stop_unmoved_first`]): the closed shape takes over there, and a streak that
+//! ran on would hand it a relaxation it cannot start from.
+//!
 //! **Budgets.** The caller's `deadline` bounds the loop's wall time (the driver derives it from
 //! the root LP's own solve time, see the driver's effort budget). Within a round, GMI derivation
 //! stops early enough to leave the round's re-solve its expected time — the previous re-solve's,
@@ -89,6 +102,19 @@ const MAX_ROUNDS: u32 = 100;
 /// the loop.
 const TAILOFF: f64 = 1e-3;
 
+/// Stall rounds: the loop ends once this many rounds in a row are stalled ([`round_stalled`]).
+/// `1` ends it on the first stalled round, the fitted rule (ADR 0144, the root cut loop ends on
+/// its tail-off); a larger count is provisional, not fitted.
+const STALL_ROUNDS: u32 = 1;
+
+/// Whether a stalled round also needs an unchanged number of fractional integer columns
+/// ([`round_stalled`]). Off reads the bound alone, the fitted rule (ADR 0144, the root cut loop
+/// ends on its tail-off).
+const STALL_FRACS: bool = false;
+
+/// The integrality tolerance the fractional count reads when the loop is run outside the search.
+const INT_TOL: f64 = 1e-6;
+
 /// The pool may carry at most this many nonzeros per nonzero of the model; `f64::INFINITY` lifts
 /// the budget, as the fit does (ADR 0144, the root cut loop ends on its tail-off). The pool is a
 /// per-node cost all the same: every node rebuilds and factorizes the matrix with its rows.
@@ -108,6 +134,12 @@ pub struct RootCutStops {
     /// gap between the bound and the incumbent, in place of [`tailoff`](Self::tailoff); `0`
     /// keeps the tail-off throughout.
     pub gap_share: f64,
+    /// Stop once this many rounds in a row are stalled ([`round_stalled`]); `1` stops on the
+    /// first.
+    pub stall_rounds: u32,
+    /// A stalled round also needs the number of fractional integer columns not to have fallen
+    /// ([`round_stalled`]); off, the bound alone decides.
+    pub stall_fracs: bool,
     /// The pool's nonzero budget as a share of the model's nonzeros; `f64::INFINITY` lifts it.
     pub pool_nnz_share: f64,
     /// The loop's wall budget in root-LP solve times.
@@ -124,6 +156,8 @@ impl Default for RootCutStops {
             max_rounds: MAX_ROUNDS,
             tailoff: TAILOFF,
             gap_share: 0.0,
+            stall_rounds: STALL_ROUNDS,
+            stall_fracs: STALL_FRACS,
             pool_nnz_share: POOL_NNZ_SHARE,
             effort_lps: EFFORT_LPS,
             effort_floor_secs: EFFORT_FLOOR_SECS,
@@ -149,7 +183,9 @@ const TIME_SHARE: f64 = 1.0;
 pub enum LoopStop {
     /// A round accepted no cut.
     NoCut,
-    /// A round raised the bound by less than the tail-off.
+    /// The stall rounds in a row ran out: each raised the bound by less than the tail-off (or
+    /// closed less than the gap share), and under the fractionality clause none lowered the
+    /// fractional count enough ([`round_stalled`]).
     Tailoff,
     /// The round cap bound.
     Rounds,
@@ -238,6 +274,17 @@ pub struct RootCutParams<'a> {
     /// than this share of the gap between the bound and it, in place of
     /// [`tailoff`](Self::tailoff); `0` keeps the tail-off throughout.
     pub gap_share: f64,
+    /// Stop once this many rounds in a row are stalled ([`round_stalled`]); `1` stops on the
+    /// first.
+    pub stall_rounds: u32,
+    /// A stalled round also needs the fractional count not to have fallen ([`round_stalled`]).
+    pub stall_fracs: bool,
+    /// End the loop at once when its first round left the bound where the root LP had it,
+    /// whatever the stall count: the caller runs the closed-root loop on such a root, and a
+    /// streak here would defer it to a relaxation the closed loop cannot start from.
+    pub stop_unmoved_first: bool,
+    /// The integrality tolerance the fractional count reads.
+    pub int_tol: f64,
     /// The search's incumbent in minimization key space (`+inf` while there is none), read after
     /// every round.
     pub incumbent: Option<IncumbentKey<'a>>,
@@ -282,6 +329,10 @@ impl Default for RootCutParams<'_> {
             max_rounds: MAX_ROUNDS,
             tailoff: TAILOFF,
             gap_share: 0.0,
+            stall_rounds: STALL_ROUNDS,
+            stall_fracs: STALL_FRACS,
+            stop_unmoved_first: false,
+            int_tol: INT_TOL,
             incumbent: None,
             mir: MirParams::default(),
             manager: ManagerParams::default(),
@@ -339,6 +390,12 @@ pub struct RootCutRun {
     pub secs: f64,
     /// Why the loop ended.
     pub stop: LoopStop,
+    /// The first kept round left the bound where the root LP had it (within `1e-9` relative), or
+    /// no round was kept: the condition under which the closed-root loop runs. Later rounds may
+    /// have moved it.
+    pub first_round_unmoved: bool,
+    /// Rounds the loop counted as stalled ([`round_stalled`]), over the whole loop.
+    pub stalled_rounds: u32,
 }
 
 impl RootCutRun {
@@ -652,6 +709,32 @@ impl RootCutParams<'_> {
     }
 }
 
+/// Integer columns of `lp` whose value in `x` is fractional beyond `int_tol`.
+fn fractional_count(lp: &Lp, x: &[f64], int_tol: f64) -> usize {
+    (0..lp.num_cols())
+        .filter(|&j| lp.is_integer(j) && (x[j] - x[j].round()).abs() > int_tol)
+        .count()
+}
+
+/// Whether a round is stalled: it made no gain (`no_gain`: its bound rose by less than the
+/// tail-off, or closed less than the gap share), and, under the fractionality clause (`fracs`),
+/// the number of fractional integer columns at its point (`nfracs`) did not fall below
+/// `(0.9 − 0.1·streak)` of the previous round's (`prev`), `streak` being the stalled rounds in a
+/// row before it. The second clause is the stall test of SCIP's separation loop: a round that
+/// moves the point towards integrality on a degenerate root is progress the bound does not show,
+/// and the bar tightens as the streak grows. Without the clause the bound alone decides, the
+/// fitted rule (ADR 0144, the root cut loop ends on its tail-off).
+#[must_use]
+pub fn round_stalled(no_gain: bool, fracs: bool, nfracs: usize, prev: usize, streak: u32) -> bool {
+    if !no_gain {
+        return false;
+    }
+    if !fracs {
+        return true;
+    }
+    nfracs as f64 >= (0.9 - 0.1 * f64::from(streak)) * prev as f64
+}
+
 /// Run the root separation loop on `lp` from its optimal root solution `root` (`var_status`
 /// `n + m` long). `lp_opts` are the node-LP options (dual driver, presolve off); `deadline`
 /// bounds the loop's wall time; `root_lp_secs` is the root LP's solve time, the first round's
@@ -715,6 +798,8 @@ pub(crate) fn root_cut_loop_with(
         bound_after: root.objective,
         secs: 0.0,
         stop: LoopStop::Rounds,
+        first_round_unmoved: true,
+        stalled_rounds: 0,
     };
     let mut rows = RowView::new(lp);
     let mut cuts: Vec<Cut> = Vec::new();
@@ -735,6 +820,10 @@ pub(crate) fn root_cut_loop_with(
     // The time the next re-solve is expected to take, and the last round's separation time.
     let mut reserve = Duration::from_secs_f64(root_lp_secs.max(0.0));
     let mut last_separation = Duration::ZERO;
+    // The stall streak, and the fractional count it compares a round against: the previous
+    // round's point, the root's before the first.
+    let mut stall = 0u32;
+    let mut stall_nfracs = fractional_count(lp, &root.x, params.int_tol);
 
     for index in 0..params.max_rounds {
         if left(deadline) == Some(0.0) {
@@ -854,7 +943,11 @@ pub(crate) fn root_cut_loop_with(
                     1.0
                 }
             });
+        if run.rounds == 1 {
+            run.first_round_unmoved = (new_key - key).abs() <= 1e-9 * key.abs().max(1.0);
+        }
         key = new_key;
+        let nfracs = fractional_count(lp, &sol.x, params.int_tol);
         let (relax, sol) = retire_slack_cuts(
             lp,
             relax,
@@ -869,11 +962,21 @@ pub(crate) fn root_cut_loop_with(
         pool_nnz = cuts.iter().map(|c| c.cols.len()).sum();
         cur_rows = Some(RowView::new(&relax));
         cur = Some((relax, sol));
-        let tailed_off = match closed {
+        let no_gain = match closed {
             Some(share) => share < params.gap_share,
             None => gain < params.tailoff,
         };
-        if tailed_off {
+        if round_stalled(no_gain, params.stall_fracs, nfracs, stall_nfracs, stall) {
+            stall += 1;
+            run.stalled_rounds += 1;
+        } else {
+            stall = 0;
+        }
+        stall_nfracs = nfracs;
+        // A first round that left the bound where the root LP had it hands the root to the
+        // closed-root loop at once ([`RootCutParams::stop_unmoved_first`]).
+        let hand_over = params.stop_unmoved_first && run.rounds == 1 && run.first_round_unmoved;
+        if stall >= params.stall_rounds || hand_over {
             run.stop = LoopStop::Tailoff;
             break;
         }
@@ -916,4 +1019,125 @@ pub(crate) fn root_cut_loop_with(
     run.relaxation = cur;
     run.secs = started.elapsed().as_secs_f64();
     run
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lp::{Driver, Options as LpOptions, PresolveMode, VarType, solve as lp_solve};
+    use crate::model::LpBuilder;
+
+    /// The stall test on its own: a round that gained is never stalled; without the
+    /// fractionality clause a round that did not gain always is; with it, a round whose point
+    /// lost a tenth of its fractional columns is progress, and the bar tightens by a tenth per
+    /// stalled round in a row.
+    #[test]
+    fn a_round_is_stalled_by_the_bound_and_by_the_fractional_count() {
+        assert!(!round_stalled(false, false, 10, 10, 0));
+        assert!(!round_stalled(false, true, 10, 10, 0));
+        assert!(round_stalled(true, false, 1, 10, 0));
+        // 9 of 10 fractional columns left: exactly the bar, stalled.
+        assert!(round_stalled(true, true, 9, 10, 0));
+        // 8 of 10: under the bar, progress.
+        assert!(!round_stalled(true, true, 8, 10, 0));
+        // After one stalled round the bar is 0.8: 8 of 10 is stalled now, 7 is not.
+        assert!(round_stalled(true, true, 8, 10, 1));
+        assert!(!round_stalled(true, true, 7, 10, 1));
+        // No fractional column before: no count can fall, so the round is stalled.
+        assert!(round_stalled(true, true, 0, 0, 0));
+    }
+
+    /// `max x0 + x1` over binaries with `x0 + x1 ≤ 1.5`: the LP optimum 1.5 is a face, and the
+    /// dual simplex sits at one of its vertices, `(1, 1/2)` or `(1/2, 1)`. The cut `2x0 + x1 ≤ 2`
+    /// is valid (the integer points are `(1, 0)`, `(0, 1)` and `(0, 0)`), cuts `(1, 1/2)` and keeps
+    /// `(1/2, 1)`; `x0 + 2x1 ≤ 2` is its mirror. A round that adds the one the point violates
+    /// moves the point along the face and leaves the bound at 1.5, with one fractional column as
+    /// before: a stalled round. The round after adds the mirror and the bound falls to 4/3.
+    fn degenerate_face() -> Lp {
+        let mut b = LpBuilder::new();
+        b.sense(Sense::Maximize);
+        let v: Vec<_> = (0..2)
+            .map(|j| b.add_var(format!("x{j}"), 1.0, 0.0, 1.0))
+            .collect();
+        b.add_constraint("face", &[(v[0], 1.0), (v[1], 1.0)], f64::NEG_INFINITY, 1.5);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 2];
+        lp
+    }
+
+    /// Each round offers the two face cuts; the loop's selection keeps the violated one.
+    struct FaceCuts;
+
+    impl Separation for FaceCuts {
+        fn separate(
+            &mut self,
+            _round: &mut Round<'_>,
+            out: &mut Vec<Cut>,
+            families: &mut Vec<Family>,
+        ) {
+            out.push(Cut {
+                cols: vec![0, 1],
+                coefs: vec![2.0, 1.0],
+                rhs: 2.0,
+            });
+            out.push(Cut {
+                cols: vec![0, 1],
+                coefs: vec![1.0, 2.0],
+                rhs: 2.0,
+            });
+            families.resize(out.len(), Family::Cmir);
+        }
+    }
+
+    fn lp_opts() -> LpOptions {
+        LpOptions {
+            driver: Driver::Dual,
+            presolve: PresolveMode::Off,
+            ..LpOptions::default()
+        }
+    }
+
+    /// One stall round (the default) ends the loop on the degenerate round with the bound where
+    /// the LP had it; two stall rounds run through it to the round that moves the bound. Either
+    /// way the first round is recorded as unmoved, which is what the closed-root loop reads.
+    #[test]
+    fn stall_rounds_run_through_a_degenerate_round() {
+        let lp = degenerate_face();
+        let root = lp_solve(&lp, &lp_opts());
+        assert_eq!(root.status, LpStatus::Optimal);
+        assert!((root.objective - 1.5).abs() < 1e-9, "{}", root.objective);
+        let params = |stall_rounds: u32| RootCutParams {
+            stall_rounds,
+            cmir: false,
+            gmi: false,
+            ..RootCutParams::default()
+        };
+        let one = root_cut_loop_with(&lp, &root, &lp_opts(), &params(1), None, 0.0, &mut FaceCuts);
+        assert_eq!(one.rounds, 1, "{:?}", one.stop);
+        assert_eq!(one.stop, LoopStop::Tailoff);
+        assert_eq!(one.stalled_rounds, 1);
+        assert!(one.first_round_unmoved);
+        assert!((one.bound_after - 1.5).abs() < 1e-9, "{}", one.bound_after);
+
+        let two = root_cut_loop_with(&lp, &root, &lp_opts(), &params(2), None, 0.0, &mut FaceCuts);
+        assert!(two.rounds >= 2, "{} rounds, {:?}", two.rounds, two.stop);
+        // Handing an unmoved first round over ends the loop there whatever the stall count.
+        let handed = RootCutParams {
+            stop_unmoved_first: true,
+            ..params(2)
+        };
+        let over = root_cut_loop_with(&lp, &root, &lp_opts(), &handed, None, 0.0, &mut FaceCuts);
+        assert_eq!(over.rounds, 1, "{:?}", over.stop);
+        assert!(over.first_round_unmoved);
+        assert_eq!(over.stop, LoopStop::Tailoff);
+        assert!(two.first_round_unmoved);
+        assert!(
+            (two.bound_after - 4.0 / 3.0).abs() < 1e-9,
+            "the second round left the root at {}",
+            two.bound_after
+        );
+        // The stalled first round reset the streak when the second gained, and the loop then
+        // ended as the default rule's would have: on a round that adds nothing.
+        assert_eq!(two.stop, LoopStop::NoCut);
+    }
 }

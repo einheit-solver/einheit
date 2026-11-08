@@ -56,7 +56,7 @@ use crate::mip::submip;
 use crate::mip::symmetry::{self, SymmetryReport};
 use crate::mip::tempering;
 use crate::mip::tree::{Basis, BranchStep, NodeId, PackedBasis, Tree};
-use crate::mip::{Options, RootLp, Solution, Status};
+use crate::mip::{ClosedRootTrigger, Options, RootLp, Solution, Status};
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -1473,6 +1473,24 @@ fn solve_cold(lp: &Lp, warm: &WarmStart, opts: &LpOptions, sol: &LpSolution) -> 
 /// The progress event of a root still being solved: its LP bound `objective` (the LP's own
 /// sense, raised by the cut loop as it runs) beside the shared incumbent. The tree has not begun,
 /// so the frontier is empty.
+/// Whether the closed-root loop and phase apply, from what the shipped root cut loop did
+/// ([`ClosedRootTrigger`]): its first round left the bound unmoved (`first_round_unmoved`), or,
+/// under [`ClosedRootTrigger::Stalled`], it ended on its stall rounds (`stop`). A loop that did
+/// not run (`stop` is `None`) left the bound where the root LP had it, so it applies under both.
+fn closed_root_applies(
+    trigger: ClosedRootTrigger,
+    first_round_unmoved: bool,
+    stop: Option<cuts::LoopStop>,
+) -> bool {
+    let Some(stop) = stop else {
+        return true;
+    };
+    match trigger {
+        ClosedRootTrigger::FirstRound => first_round_unmoved,
+        ClosedRootTrigger::Stalled => first_round_unmoved || stop == cuts::LoopStop::Tailoff,
+    }
+}
+
 fn root_event(shared: &Shared<'_>, dir: f64, objective: f64, elapsed: f64) -> SearchEvent {
     let inc_key = shared.incumbent_key();
     let bound = (dir * objective).min(inc_key);
@@ -1790,6 +1808,10 @@ struct RootStats {
     closed_found: bool,
     /// Why the cut loop ended; `None` when it did not run.
     cut_stop: Option<cuts::LoopStop>,
+    /// The shipped cut loop's first round left the bound where the root LP had it
+    /// ([`RootCutRun::first_round_unmoved`](cuts::RootCutRun::first_round_unmoved)); `false` when
+    /// the loop did not run.
+    first_round_unmoved: bool,
     /// Columns root propagation tightened before the root LP.
     prop_tightenings: u64,
     /// The root relaxation was unbounded with indicators undecided, so the search proved
@@ -1821,6 +1843,7 @@ impl Default for RootStats {
             closed_found: false,
             closed_loop: false,
             cut_stop: None,
+            first_round_unmoved: false,
             prop_tightenings: 0,
             unbounded: false,
         }
@@ -3210,6 +3233,12 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             tailoff: stops.tailoff,
             // The closed-root shape stops on its tail-off: its own families decide its rounds.
             gap_share: if closed { 0.0 } else { stops.gap_share },
+            stall_rounds: stops.stall_rounds,
+            stall_fracs: stops.stall_fracs,
+            // The shipped loop hands an unmoved first round to the closed-root loop at once;
+            // the closed loop itself runs its stall streak through.
+            stop_unmoved_first: !closed && self.opts.closed_root_loop,
+            int_tol: self.opts.int_tol,
             incumbent: Some(cuts::IncumbentKey(&incumbent)),
             pool_nnz_share: stops.pool_nnz_share,
             aggregation: self.opts.cut_aggregation,
@@ -3318,6 +3347,9 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             }
         }
         self.root.cut_stop = Some(run.stop);
+        if !closed {
+            self.root.first_round_unmoved = run.first_round_unmoved;
+        }
         if self.lead() {
             self.root_cliques = table;
         }
@@ -3344,13 +3376,17 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         }
     }
 
-    /// Whether the root cut loop left the bound where the root LP had it: the loop's tail-off
-    /// ended it at a bound no round raised, which is where the closed-root phase applies
-    /// ([`Options::closed_root`]). A loop that moved the bound is still closing its gap the
-    /// shipped way, and the phase stays out.
+    /// Whether the closed-root loop and phase apply to this root ([`Options::closed_root_loop`],
+    /// [`Options::closed_root`]; [`closed_root_applies`]): under the default trigger, the root
+    /// cut loop's first round left the bound where the root LP had it, which says the shipped
+    /// families cannot move this root, whatever later stall rounds added; with one stall round
+    /// (the default) that is the loop having left the bound where the root LP had it.
     fn root_loop_stalled(&self) -> bool {
-        let (lp, cut) = (self.root.lp_bound, self.root.cut_bound);
-        (cut - lp).abs() <= 1e-9 * lp.abs().max(1.0)
+        closed_root_applies(
+            self.opts.closed_root_trigger,
+            self.root.first_round_unmoved,
+            self.root.cut_stop,
+        )
     }
 
     /// The closed-root phase ([`Options::closed_root`]): from the root's relaxation and its optimal
@@ -5729,6 +5765,33 @@ fn with_bounds(lp: &Lp, bounds: &[(usize, f64, f64)]) -> Lp {
 
 #[cfg(test)]
 mod tests {
+    /// The closed-root trigger: under the default, only a first round that left the bound unmoved
+    /// lets the closed shape in; under `stalled`, so does a loop that ended on its stall rounds
+    /// with a moved bound; a loop that never ran left the bound where the root LP had it and lets
+    /// it in under both.
+    #[test]
+    fn the_closed_root_trigger_reads_the_first_round_or_the_stall() {
+        use super::closed_root_applies;
+        use crate::mip::ClosedRootTrigger::{FirstRound, Stalled};
+        use crate::mip::cuts::LoopStop;
+        assert!(closed_root_applies(
+            FirstRound,
+            true,
+            Some(LoopStop::Tailoff)
+        ));
+        assert!(closed_root_applies(FirstRound, true, Some(LoopStop::NoCut)));
+        assert!(!closed_root_applies(
+            FirstRound,
+            false,
+            Some(LoopStop::Tailoff)
+        ));
+        assert!(closed_root_applies(FirstRound, false, None));
+        assert!(closed_root_applies(Stalled, false, Some(LoopStop::Tailoff)));
+        assert!(closed_root_applies(Stalled, true, Some(LoopStop::NoCut)));
+        assert!(!closed_root_applies(Stalled, false, Some(LoopStop::Rounds)));
+        assert!(closed_root_applies(Stalled, false, None));
+    }
+
     use super::*;
     use crate::lp::VarType;
     use crate::model::LpBuilder;

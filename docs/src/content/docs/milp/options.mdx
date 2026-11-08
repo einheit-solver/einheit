@@ -109,6 +109,8 @@ default rule.
 | `root_cut_stops.max_rounds` | `mip.cuts.root.rounds=N` | <B k="carry">100</B> | The most rounds. |
 | `root_cut_stops.tailoff` | `mip.cuts.root.tailoff=F` | <B k="carry">1e-3</B> | End when a round raises the bound by less than this, relatively. |
 | `root_cut_stops.gap_share` | `mip.cuts.root.gap_share=F` | <B k="carry">0</B> | While the search holds an incumbent, end when a round closes less than this share of the gap to it, in place of the tail-off. |
+| `root_cut_stops.stall_rounds` | `mip.cuts.root.stall_rounds=N` | <B k="carry">1</B> | End once this many rounds in a row are stalled; 1 ends on the first. |
+| `root_cut_stops.stall_fracs` | `mip.cuts.root.stall_fracs=on\|off` | <B k="off">false</B> | A stalled round also needs the number of fractional integer columns not to have fallen by a tenth, a tenth more per stalled round in a row. |
 | `root_cut_stops.pool_nnz_share` | `mip.cuts.root.pool_share=S` | <B k="carry">inf</B> | The pool's nonzero budget as a share of the model's nonzeros. |
 | `root_cut_stops.effort_lps` | `mip.cuts.root.effort=LPS` | <B k="carry">1000.0</B> | The time budget, in root-LP solve times. |
 | `root_cut_stops.effort_floor_secs` | `mip.cuts.root.floor=SECS` | <B k="carry">10.0</B> | The least time budget, in seconds. |
@@ -131,7 +133,8 @@ default rule.
 | `sub_mip` | `mip.sub_mip.enabled`, `mip.heuristics.use` (`sub-mip`) | <B k="off">false</B> | A sub-MIP (RINS or RENS) around the root LP point. |
 | `sub_mip_adaptive` | `mip.sub_mip.rate=adaptive` | <B k="off">false</B> | Adapt the sub-MIP's fixing rate. |
 | `closed_root_ladder` | `mip.closed_root.ladder=true\|false` | <B k="carry">true</B> | In the closed-root phase, cut 1, 2, 4, ... rounds at a time and solve RENS after each stretch until it finds a point. |
-| `closed_root_loop` | `mip.closed_root.loop=true\|false` | <B k="carry">true</B> | When the root cut loop leaves the bound unmoved, run it again with clique and zero-half cuts and keep that relaxation if it moves the bound. |
+| `closed_root_loop` | `mip.closed_root.loop=true\|false` | <B k="carry">true</B> | When the root cut loop's first round leaves the bound unmoved, run it again with clique and zero-half cuts and keep that relaxation if it moves the bound. |
+| `closed_root_trigger` | `mip.closed_root.trigger=first-round\|stalled` | <B k="carry">first-round</B> | What lets the closed-root loop and phase run: the root cut loop's first round leaving the bound unmoved, or the loop ending on its stall rounds wherever its bound stands. |
 | `closed_root` | `mip.closed_root.enabled=true\|false` | <B k="carry">true</B> | When the root heuristics find no point, cut on past the closed root bound and solve RENS around that point. |
 | `heur_queue` | `mip.heuristic_queue.enabled=true\|false` | <B k="carry">true</B> | Run the costly heuristics beside the racers. |
 | `heur_one_racer` | `mip.heuristic_queue.one_racer=true\|false` | <B k="carry">true</B> | With one racer, run the heuristics worker's work (feasibility jump, sub-MIPs, crossover) on the racer between nodes. |
