@@ -61,6 +61,7 @@ default rule.
 | `coefficient_strengthening` | `mip.presolve.coefficient_strengthening=true\|false` | <B k="off">false</B> | Shrink integer columns' coefficients in one-sided rows to the row's excess. |
 | `symmetry` | `mip.presolve.symmetry=true\|false` | <B k="off">false</B> | Add symmetry-breaking cuts and fixings. |
 | `symmetry_orbitopes` | `mip.presolve.symmetry_orbitopes=true\|false` | <B k="carry">true</B> | With `symmetry`, fix a full orbitope's packing rows in place of Schreier–Sims cuts. |
+| `symmetry_lexred` | `mip.presolve.symmetry_lexred=off\|static\|dynamic` | <B k="off">None</B> | With `symmetry`, handle the generators no orbitope takes by lexicographic reduction at the nodes instead of Schreier–Sims cuts, compared in the permutation's column order or in the order the path branched. |
 
 [Full detail →](/milp/presolve/)
 

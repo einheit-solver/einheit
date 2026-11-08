@@ -21,6 +21,7 @@ use crate::model::solution_file::SolutionFormat;
 
 use crate::mip::cuts::{AggregationRules, CoverChoice, CutSelection, Freeze};
 use crate::mip::fp;
+use crate::mip::lexred::LexOrder;
 use crate::mip::settings::Tree;
 use crate::mip::{HeurTime, Options, RootLp};
 
@@ -1835,6 +1836,26 @@ pub static FLAGS: &[Flag] = &[
         fields: &[field!(symmetry_orbitopes)],
         apply: |p, v| {
             p.opts.symmetry_orbitopes = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: Value::Choice(&["off", "static", "dynamic"]),
+        group: Group::Presolve,
+        help: "With `mip.presolve.symmetry`, handle the generators no orbitope takes by \
+               lexicographic reduction at the nodes instead of Schreier-Sims cuts, comparing in \
+               the permutation's column order or in the order the path branched.",
+        default: Some(|o| o.symmetry_lexred.map_or("off", LexOrder::as_str).to_owned()),
+        setting: None,
+        key: Some("mip.presolve.symmetry_lexred"),
+        fields: &[field!(symmetry_lexred)],
+        apply: |p, v| {
+            p.opts.symmetry_lexred = match v {
+                "static" => Some(LexOrder::Static),
+                "dynamic" => Some(LexOrder::Dynamic),
+                _ => None,
+            };
             Ok(())
         },
     },

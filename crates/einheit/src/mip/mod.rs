@@ -45,6 +45,7 @@ pub mod fra_eq;
 pub mod incumbent;
 pub mod indicator;
 pub mod level2;
+pub mod lexred;
 mod live;
 mod memory;
 pub mod orbitope;
@@ -637,6 +638,13 @@ pub struct Options {
     /// (columns sorted lexicographically decreasing) in place of Schreier–Sims cuts. Default **on**
     /// under `symmetry`.
     pub symmetry_orbitopes: bool,
+    /// With [`symmetry`](Self::symmetry), handle the generators no orbitope takes by
+    /// **lexicographic reduction** at the nodes ([`lexred`]) instead of Schreier–Sims cuts at the
+    /// root: a propagation keeping only the points lexicographically at least their image under
+    /// each generator, compared in the permutation's column order (`Static`) or in the order the
+    /// path branched (`Dynamic`). `None` keeps the Schreier–Sims cuts. Default **off**.
+    // Default off until the MILP gate decides (lever-promotion protocol).
+    pub symmetry_lexred: Option<lexred::LexOrder>,
     /// Before the search, after probing and symmetry handling, shrink the coefficients of integer
     /// columns in every row with one finite side down to the row's excess over its side
     /// ([`strengthen`], Savelsbergh 1994): the integer points stay, the LP relaxation shrinks,
@@ -838,6 +846,7 @@ impl Default for Options {
             local_mip: false,
             symmetry: false,
             symmetry_orbitopes: true,
+            symmetry_lexred: None,
             coefficient_strengthening: false,
             dual_aggregation: true,
             heur_one_racer: true,
@@ -929,6 +938,7 @@ impl std::fmt::Debug for Options {
             .field("zero_half_cuts", &self.zero_half_cuts)
             .field("symmetry", &self.symmetry)
             .field("symmetry_orbitopes", &self.symmetry_orbitopes)
+            .field("symmetry_lexred", &self.symmetry_lexred)
             .field("coefficient_strengthening", &self.coefficient_strengthening)
             .field("dual_aggregation", &self.dual_aggregation)
             .field("heur_one_racer", &self.heur_one_racer)
@@ -986,6 +996,8 @@ pub struct Solution {
     pub prop_root_tightenings: u64,
     /// Bounds node propagation tightened, summed over nodes; `0` when it is off.
     pub prop_tightenings: u64,
+    /// Bounds lexicographic reduction tightened at the nodes ([`Options::symmetry_lexred`]).
+    pub lexred_tightenings: u64,
     /// Nodes pruned by propagation without an LP solve (counted in [`nodes`](Self::nodes)).
     pub prop_prunes: u64,
     /// Whether reduced-cost fixing ran ([`Options::reduced_cost_fixing`]).

@@ -42,6 +42,7 @@ use crate::mip::cuts::Cut;
 use crate::mip::incumbent::{self, Incumbent};
 use crate::mip::indicator::Sides;
 use crate::mip::level2::SharedIncumbent;
+use crate::mip::lexred::LexPerm;
 use crate::mip::live::{LiveRows, Version};
 use crate::mip::memory::{MemoryWatch, Pressure};
 use crate::mip::orbitope::PackingOrbitope;
@@ -164,6 +165,9 @@ pub(crate) struct Shared<'a> {
     /// The packing orbitopes symmetry handling found on the searched model, which node
     /// propagation fixes by ([`crate::mip::orbitope`]).
     orbitopes: &'a [PackingOrbitope],
+    /// The permutations lexicographic reduction propagates at the nodes
+    /// ([`crate::mip::lexred`]).
+    lexperms: &'a [LexPerm],
     /// Candidates that held on the searched model and broke an indicator — expected from a
     /// heuristic, which does not know the indicators, and never installed.
     indicator_rejects: AtomicU64,
@@ -366,6 +370,7 @@ impl<'a> Shared<'a> {
             postsolve_rejects: AtomicU64::new(0),
             sides: None,
             orbitopes: &[],
+            lexperms: &[],
             indicator_rejects: AtomicU64::new(0),
             opts,
             dir,
@@ -868,6 +873,18 @@ impl<'a> Shared<'a> {
     #[inline]
     pub(crate) fn orbitopes(&self) -> &'a [PackingOrbitope] {
         self.orbitopes
+    }
+
+    /// The same state for a search whose node propagation reduces by `lexperms`.
+    pub(crate) fn with_lexperms(mut self, lexperms: &'a [LexPerm]) -> Self {
+        self.lexperms = lexperms;
+        self
+    }
+
+    /// The permutations lexicographic reduction propagates.
+    #[inline]
+    pub(crate) fn lexperms(&self) -> &'a [LexPerm] {
+        self.lexperms
     }
 
     /// Candidates rejected for breaking an indicator.

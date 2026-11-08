@@ -31,6 +31,7 @@
 //! stats.propagation=on      # --stats: whether domain propagation ran
 //! stats.prop_root_tightenings=0 # --stats: bounds root propagation tightened
 //! stats.prop_tightenings=0  # --stats: bounds node propagation tightened, over all nodes
+//! stats.lexred_tightenings=0 # --stats: of those, bounds lexicographic reduction moved
 //! stats.prop_prunes=0       # --stats: nodes propagation pruned without an LP solve
 //! stats.reduced_cost_fixing=off # --stats: whether reduced-cost fixing ran
 //! stats.rcf_root_tightenings=0 # --stats: columns the root LP's reduced costs bound globally
@@ -374,6 +375,12 @@
 //! - `mip.presolve.symmetry_orbitopes=true|false`: with `mip.presolve.symmetry=true`, generators that swap a matrix's
 //!   columns whole form a full orbitope, whose packing rows get the lexicographic root fixing in
 //!   place of Schreier–Sims cuts ([`Options::symmetry_orbitopes`]). Default `on`.
+//! - `mip.presolve.symmetry_lexred=off|static|dynamic`: with `mip.presolve.symmetry=true`, the
+//!   generators no orbitope takes are handled by lexicographic reduction at the nodes
+//!   ([`crate::mip::lexred`]) instead of Schreier–Sims cuts, compared in the permutation's
+//!   column order or in the order the path branched ([`Options::symmetry_lexred`]). Default `off`.
+//!   `stats.symmetry_lexred` counts the permutations handed to it and
+//!   `stats.lexred_tightenings` the bounds it moved at the nodes.
 //!
 //! - `-s`/`--set KEY=VALUE`, `-c`/`--config FILE.toml`, `--plugin PATH`: the settings tree (see
 //!   `settings.rs`). Each setting above ([`Flag::key`](crate::mip::cli::flags::Flag::key)) is
@@ -878,6 +885,8 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
             "stats.symmetry_orbitope_fixed={}",
             sol.symmetry.orbitope_fixed
         );
+        println!("stats.symmetry_lexred={}", sol.symmetry.lexred);
+        println!("stats.lexred_tightenings={}", sol.lexred_tightenings);
         println!("stats.symmetry_secs={}", sol.symmetry.secs);
         println!(
             "stats.strengthened_coefficients={}",

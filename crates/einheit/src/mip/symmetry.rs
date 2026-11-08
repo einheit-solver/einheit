@@ -36,6 +36,7 @@ use crate::lp::Lp;
 use std::time::{Duration, Instant};
 
 use crate::mip::cuts::{self, Cut};
+use crate::mip::lexred::LexPerm;
 use crate::mip::orbitope::PackingOrbitope;
 
 /// The share of the solve's time limit the search may spend. Provisional, not fitted.
@@ -107,6 +108,8 @@ pub struct SymmetryReport {
     /// Packing orbitopes found among the generators, and the columns their root fixing set to 0.
     pub orbitopes: usize,
     pub orbitope_fixed: usize,
+    /// Generators handed to lexicographic reduction at the nodes ([`crate::mip::lexred`]).
+    pub lexred: usize,
     /// Wall seconds of detection and cut generation.
     pub secs: f64,
 }
@@ -122,6 +125,7 @@ impl SymmetryReport {
         fixed: 0,
         orbitopes: 0,
         orbitope_fixed: 0,
+        lexred: 0,
         secs: 0.0,
     };
 }
@@ -1096,14 +1100,19 @@ fn packing_orbitope(
 /// cuts appended as rows and its fixings applied as upper bounds of 0, or `None` when it found
 /// neither. The chain after the search may take another `time / 2`. `report` says what was found.
 /// The returned model's feasible set holds a member of every orbit of the original's feasible
-/// points, at the same objective.
+/// points, at the same objective. With `lexred`, the generators no orbitope takes go to
+/// `found_perms` for lexicographic reduction at the nodes ([`crate::mip::lexred`]) and no chain
+/// is built, so the model comes back `None` unless an orbitope fixed something.
 #[must_use]
+#[allow(clippy::too_many_arguments)]
 pub fn handle(
     lp: &Lp,
     time: f64,
     orbitopes: bool,
+    lexred: bool,
     report: &mut SymmetryReport,
     found_orbitopes: &mut Vec<PackingOrbitope>,
+    found_perms: &mut Vec<LexPerm>,
 ) -> Option<Lp> {
     let started = Instant::now();
     let mut stop = SymmetryStop::Done;
@@ -1145,6 +1154,14 @@ pub fn handle(
         .filter_map(|(g, &t)| (!t).then_some(g))
         .collect();
     let chain = if gens.is_empty() {
+        Chain {
+            cuts: Vec::new(),
+            fixed: Vec::new(),
+            leaders: 0,
+        }
+    } else if lexred {
+        found_perms.extend(gens.into_iter().filter_map(LexPerm::new));
+        report.lexred = found_perms.len();
         Chain {
             cuts: Vec::new(),
             fixed: Vec::new(),
@@ -1213,8 +1230,16 @@ mod tests {
     fn interchangeable_machines_are_found_cut_and_fixed() {
         let lp = machines();
         let mut report = SymmetryReport::OFF;
-        let cut = handle(&lp, 10.0, false, &mut report, &mut Vec::new())
-            .expect("the machines are symmetric");
+        let cut = handle(
+            &lp,
+            10.0,
+            false,
+            false,
+            &mut report,
+            &mut Vec::new(),
+            &mut Vec::new(),
+        )
+        .expect("the machines are symmetric");
         assert!(report.generators >= 2, "{report:?}");
         assert_eq!(report.moved_columns, 9);
         assert_eq!(
@@ -1254,8 +1279,16 @@ mod tests {
         let o = &found[0].0;
         assert_eq!((o.cols.len(), o.cols[0].len()), (3, 3));
         let mut report = SymmetryReport::OFF;
-        let fixed = handle(&lp, 10.0, true, &mut report, &mut Vec::new())
-            .expect("the machines are symmetric");
+        let fixed = handle(
+            &lp,
+            10.0,
+            true,
+            false,
+            &mut report,
+            &mut Vec::new(),
+            &mut Vec::new(),
+        )
+        .expect("the machines are symmetric");
         assert_eq!(
             (report.orbitopes, report.orbitope_fixed, report.cuts),
             (1, 3, 0)
@@ -1336,7 +1369,15 @@ mod tests {
         let mut lp = machines();
         lp.obj[6] = 1.5;
         let mut report = SymmetryReport::OFF;
-        let cut = handle(&lp, 10.0, false, &mut report, &mut Vec::new());
+        let cut = handle(
+            &lp,
+            10.0,
+            false,
+            false,
+            &mut report,
+            &mut Vec::new(),
+            &mut Vec::new(),
+        );
         let gens = generators(&lp, 10.0, &mut SymmetryStop::NotRun);
         assert!(!gens.is_empty());
         for generator in &gens {
@@ -1361,7 +1402,18 @@ mod tests {
             lp.obj[k] = 0.5; // job 1 costs more than job 0 on every machine
         }
         let mut report = SymmetryReport::OFF;
-        assert!(handle(&lp, 10.0, false, &mut report, &mut Vec::new()).is_none());
+        assert!(
+            handle(
+                &lp,
+                10.0,
+                false,
+                false,
+                &mut report,
+                &mut Vec::new(),
+                &mut Vec::new()
+            )
+            .is_none()
+        );
         assert_eq!(report.generators, 0);
         assert_eq!(report.cuts, 0);
     }

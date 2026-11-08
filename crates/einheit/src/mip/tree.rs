@@ -380,6 +380,26 @@ impl Tree {
         out.reverse(); // ancestor walk collects leaf→root; reoptimize needs root→leaf
     }
 
+    /// The columns branched on along the path to node `id`, root first, into `out` (cleared
+    /// first): the deltas whose node is deeper than its parent, so a chain of the parent's own
+    /// tightenings ([`store_chain`](Self::store_chain), stored at the parent's depth) is left
+    /// out. A column branched on twice appears twice.
+    pub fn branched_into(&self, id: NodeId, out: &mut Vec<u32>) {
+        out.clear();
+        let mut cur = id;
+        loop {
+            let n = &self.arena[cur as usize];
+            if n.parent == NO_PARENT || n.depth > self.arena[n.parent as usize].depth {
+                out.push(n.col);
+            }
+            if n.parent == NO_PARENT {
+                break;
+            }
+            cur = n.parent;
+        }
+        out.reverse();
+    }
+
     /// The effective bounds of `col` at node `id` (the deepest delta on that column along the
     /// trail, else the model's own bounds) — what branching tightens against.
     #[must_use]

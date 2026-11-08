@@ -38,6 +38,7 @@ use crate::mip::fra;
 use crate::mip::fra_eq;
 use crate::mip::incumbent::{self, Incumbent};
 use crate::mip::indicator::{self, Model, Sides};
+use crate::mip::lexred::LexPerm;
 use crate::mip::live::Version;
 use crate::mip::memory::{MemoryWatch, Pressure};
 use crate::mip::orbitope::{Entry, PackingOrbitope};
@@ -838,6 +839,7 @@ fn carry_first_race(later: &mut Solution, first: &Solution) {
     later.sb_probes += first.sb_probes;
     later.sb_iters += first.sb_iters;
     later.prop_tightenings += first.prop_tightenings;
+    later.lexred_tightenings += first.lexred_tightenings;
     later.rcf_refusals += first.rcf_refusals;
     later.postsolve_rejects += first.postsolve_rejects;
     later.root_lp_bound = first.root_lp_bound;
@@ -886,6 +888,7 @@ fn race_on_indicators<Br: Brancher, R: Reporter>(
         orig,
         None,
         Some(sides),
+        &[],
         &[],
         Vec::new(),
         None,
@@ -986,12 +989,23 @@ fn race_on<Br: Brancher, R: Reporter>(
     // A restarted search keeps the orbitopes it carries, and looks for no symmetry of its own: a
     // reduction of another group could drop the sorted points the carried fixing keeps.
     let mut orbitopes: Vec<PackingOrbitope> = carried_orbitopes;
+    // Lexicographic reduction's permutations are never carried: a restarted search's presolve
+    // need not keep the symmetry they state, so the restart searches without them.
+    let mut lexperms: Vec<LexPerm> = Vec::new();
     let symmetric;
     let lp = if opts.symmetry && orbitopes.is_empty() {
         let time = opts.time_limit.map_or(symmetry::TIME_CAP, |t| {
             (t * symmetry::TIME_SHARE).min(symmetry::TIME_CAP)
         });
-        match symmetry::handle(lp, time, opts.symmetry_orbitopes, &mut sym, &mut orbitopes) {
+        match symmetry::handle(
+            lp,
+            time,
+            opts.symmetry_orbitopes,
+            opts.symmetry_lexred.is_some(),
+            &mut sym,
+            &mut orbitopes,
+            &mut lexperms,
+        ) {
             Some(model) => {
                 symmetric = model;
                 &symmetric
@@ -1023,6 +1037,7 @@ fn race_on<Br: Brancher, R: Reporter>(
         post,
         None,
         &orbitopes,
+        &lexperms,
         conflicts,
         seed,
         allow_restart,
@@ -1234,6 +1249,7 @@ fn race_shared<Br: Brancher, R: Reporter>(
     post: Option<Postsolve<'_>>,
     sides: Option<&Sides>,
     orbitopes: &[PackingOrbitope],
+    lexperms: &[LexPerm],
     conflicts: Vec<(u32, u32)>,
     seed: Option<Incumbent>,
     allow_restart: bool,
@@ -1286,6 +1302,7 @@ fn race_shared<Br: Brancher, R: Reporter>(
         None => shared,
     }
     .with_orbitopes(orbitopes)
+    .with_lexperms(lexperms)
     .with_restart(allow_restart)
     .with_heur_queue(queue, opts.heur_time)
     .with_conflicts(conflicts)
@@ -1693,6 +1710,8 @@ struct RacerStats {
     node_retries: u64,
     /// Columns node propagation tightened, summed over nodes.
     prop_tightenings: u64,
+    /// Of those, the bounds lexicographic reduction moved ([`Options::symmetry_lexred`]).
+    lexred_tightenings: u64,
     /// Nodes propagation pruned without an LP solve.
     prop_prunes: u64,
     /// Entries of the chains recording nodes' own tightenings above their children — what a
@@ -1989,6 +2008,7 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
         o.stats.fp_found += h.stats.fp_found;
         o.stats.node_retries += h.stats.node_retries;
         o.stats.prop_tightenings += h.stats.prop_tightenings;
+        o.stats.lexred_tightenings += h.stats.lexred_tightenings;
         o.stats.prop_prunes += h.stats.prop_prunes;
         o.stats.chain_entries += h.stats.chain_entries;
         o.stats.rcf_root_tightenings = o
@@ -2098,6 +2118,7 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         propagation: shared.propagation(),
         prop_root_tightenings: o.root.prop_tightenings,
         prop_tightenings: o.stats.prop_tightenings,
+        lexred_tightenings: o.stats.lexred_tightenings,
         prop_prunes: o.stats.prop_prunes,
         reduced_cost_fixing: shared.reduced_cost_fixing(),
         rcf_root_tightenings: o.stats.rcf_root_tightenings,
@@ -2254,6 +2275,9 @@ struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
     /// The global bounds the root certificate implies at cutoff `root_fix_key`, as absolute
     /// `(col, lo, hi)` bound changes every node applies to its box.
     root_fixes: Vec<(usize, f64, f64)>,
+    /// Scratch: the columns branched on along the path to the node being prepared, for
+    /// lexicographic reduction's dynamic order ([`Options::symmetry_lexred`]).
+    branched: Vec<u32>,
     /// The model the lead restarts on and the integer columns it fixes, set when the tree walk
     /// stops for a restart ([`Stop::Restart`]).
     pending_restart: Option<(Lp, usize)>,
@@ -2424,6 +2448,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             prop: None,
             cert: Certificate::new(),
             root_fixes: Vec::new(),
+            branched: Vec::new(),
             pending_restart: None,
             fixing_rate: submip::FixingRate::default(),
             closed_loop_ran: false,
@@ -3128,8 +3153,12 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     where
         'a: 'r,
     {
-        let prop =
-            Propagator::new(model, rows).with_orbitopes(self.shared.orbitopes(), model.num_cols());
+        let n = model.num_cols();
+        let prop = Propagator::new(model, rows).with_orbitopes(self.shared.orbitopes(), n);
+        let prop = match self.opts.symmetry_lexred {
+            Some(order) => prop.with_lexred(self.shared.lexperms(), n, order),
+            None => prop,
+        };
         match self.slack_sides() {
             Some(sides) => prop.with_indicators(sides, self.opts.propagation),
             None => prop,
@@ -4377,8 +4406,12 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         if self.prop.is_none() {
             self.prop = Some(self.propagator(relax, rows));
         }
+        if self.opts.symmetry_lexred == Some(crate::mip::lexred::LexOrder::Dynamic) {
+            self.tree.branched_into(id, &mut self.branched);
+        }
         let prop = self.prop.as_mut().expect("the propagator was just made");
         prop.load(trail);
+        prop.set_branched(&self.branched);
         for &(j, lo, hi) in &self.root_fixes {
             if prop.nb.tighten(j, lo, hi, tol).is_err() {
                 self.stats.rcf_prunes += 1;
@@ -4393,6 +4426,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         }
         if propagates {
             let before = prop.nb.tightenings;
+            let before_lex = prop.lexred_tightenings();
             prop.seed_column(self.tree.node(id).col as usize);
             if prop
                 .propagate(relax, tol, prop_work(NODE_PROP_PASSES, rows.nnz()))
@@ -4402,6 +4436,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 return Err(Infeasible);
             }
             self.stats.prop_tightenings += prop.nb.tightenings - before;
+            self.stats.lexred_tightenings += prop.lexred_tightenings() - before_lex;
         }
         prop.own_tightenings(trail);
         Ok(())
@@ -4454,11 +4489,13 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         self.stats.rcf_tightenings += moved;
         if propagates {
             let before = prop.nb.tightenings;
+            let before_lex = prop.lexred_tightenings();
             let shared: &'s Shared<'a> = self.shared;
             let base = shared.relaxation().unwrap_or(self.lp);
             let rows = shared.row_view(base);
             prop.propagate(base, tol, prop_work(NODE_PROP_PASSES, rows.nnz()))?;
             self.stats.prop_tightenings += prop.nb.tightenings - before;
+            self.stats.lexred_tightenings += prop.lexred_tightenings() - before_lex;
         }
         trail.truncate(own_from);
         prop.own_tightenings(trail);
@@ -6128,6 +6165,7 @@ mod tests {
             fixed: 7,
             orbitopes: 1,
             orbitope_fixed: 3,
+            lexred: 0,
             secs: 1e-4,
         };
         let mut later = solution();

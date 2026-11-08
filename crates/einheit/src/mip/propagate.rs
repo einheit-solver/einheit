@@ -51,6 +51,7 @@ use crate::lp::Lp;
 use crate::lp::compensated::Compensated;
 
 use crate::mip::indicator::{IndicatorKind, Sides};
+use crate::mip::lexred::{LexOrder, LexPerm, LexRedKind};
 use crate::mip::orbitope::{OrbitopeKind, PackingOrbitope};
 
 /// Bounds beyond this magnitude are never derived: a residual large enough to produce one came
@@ -975,6 +976,8 @@ pub struct Propagator<'r> {
     pub indicators: Option<IndicatorKind<'r>>,
     /// The packing orbitopes symmetry handling found, when it found any.
     pub orbitopes: Option<OrbitopeKind<'r>>,
+    /// The permutations lexicographic reduction handles, when there are any.
+    pub lexred: Option<LexRedKind<'r>>,
 }
 
 impl<'r> Propagator<'r> {
@@ -987,7 +990,32 @@ impl<'r> Propagator<'r> {
             linear_on: true,
             indicators: None,
             orbitopes: None,
+            lexred: None,
         }
+    }
+
+    /// The same, with lexicographic reduction over `perms` ([`crate::mip::lexred`]) as a kind,
+    /// compared in `order`, when there are any.
+    #[must_use]
+    pub fn with_lexred(mut self, perms: &'r [LexPerm], n: usize, order: LexOrder) -> Self {
+        if !perms.is_empty() {
+            self.lexred = Some(LexRedKind::new(perms, n, order));
+        }
+        self
+    }
+
+    /// The columns the path to the node being propagated branched on, root first, for
+    /// lexicographic reduction's dynamic order ([`LexRedKind::set_branched`]).
+    pub fn set_branched(&mut self, branched: &[u32]) {
+        if let Some(lex) = &mut self.lexred {
+            lex.set_branched(branched);
+        }
+    }
+
+    /// Bounds lexicographic reduction tightened over this propagator's life.
+    #[must_use]
+    pub fn lexred_tightenings(&self) -> u64 {
+        self.lexred.as_ref().map_or(0, |lex| lex.tightenings)
     }
 
     /// The same, with orbitopal fixing over `orbitopes` ([`crate::mip::orbitope`]) as a kind, when
@@ -1052,6 +1080,9 @@ impl<'r> Propagator<'r> {
         if let Some(orb) = &mut self.orbitopes {
             orb.skip_changes(&self.nb);
         }
+        if let Some(lex) = &mut self.lexred {
+            lex.skip_changes(&self.nb);
+        }
     }
 
     /// Propagate from column `j`'s rows ([`NodeBox::touch`]).
@@ -1070,6 +1101,9 @@ impl<'r> Propagator<'r> {
         if let Some(orb) = &mut self.orbitopes {
             orb.seed_all();
         }
+        if let Some(lex) = &mut self.lexred {
+            lex.seed_all();
+        }
     }
 
     /// Run every kind until none moves the box or `work` row nonzeros are spent; the box stays
@@ -1084,11 +1118,16 @@ impl<'r> Propagator<'r> {
         let mut left = work;
         loop {
             self.propagate_rows(lp, tol, &mut left)?;
-            let Some(orb) = &mut self.orbitopes else {
+            if self.orbitopes.is_none() && self.lexred.is_none() {
                 return Ok(());
-            };
+            }
             let mark = self.nb.changed().len();
-            orb.propagate(&mut self.nb, tol)?;
+            if let Some(orb) = &mut self.orbitopes {
+                orb.propagate(&mut self.nb, tol)?;
+            }
+            if let Some(lex) = &mut self.lexred {
+                lex.propagate(&mut self.nb, tol)?;
+            }
             if self.nb.changed().len() == mark || left == 0 {
                 return Ok(());
             }
