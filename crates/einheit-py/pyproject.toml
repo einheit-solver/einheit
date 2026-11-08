@@ -1,6 +1,6 @@
 [project]
 name = "einheit"
-version = "0.7.0rc5"
+version = "0.7.0rc6"
 description = "Python bindings for Einheit, a linear and mixed-integer programming solver written in Rust."
 requires-python = ">=3.11"
 dependencies = []
@@ -19,7 +19,7 @@ Documentation = "https://docs.einheit.tech"
 [project.optional-dependencies]
 pyomo = ["pyomo>=6.8"]
 pulp = ["pulp>=2.7"]
-cli = ["einheit-cli==0.7.0rc5"]
+cli = ["einheit-cli==0.7.0rc6"]
 
 [build-system]
 # maturin builds the PyO3 extension (`crates/einheit-py`, the `_einheit` cdylib) and
