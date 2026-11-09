@@ -336,6 +336,10 @@ pub(crate) struct RacedProbe {
     /// Pairs of literals the probe proved conflicting, for the clique table; empty unless clique
     /// cuts asked for them ([`crate::mip::probing::probe_conflicts_until`]).
     pub(crate) conflicts: Vec<(u32, u32)>,
+    /// Binaries the probe's two sides fixed to opposite values, counted toward the restart's
+    /// share when the rounds on probing's results are on
+    /// ([`crate::mip::Options::implied_strengthening`]); zero otherwise.
+    pub(crate) equivalences: usize,
 }
 
 impl<'a> Shared<'a> {

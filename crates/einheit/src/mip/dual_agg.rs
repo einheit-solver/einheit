@@ -120,12 +120,22 @@ pub fn dual_aggregations(lp: &Lp) -> Vec<(usize, usize)> {
 /// `lp` with the equation `x − z = 0` appended for every pair.
 #[must_use]
 pub fn with_equations(lp: &Lp, pairs: &[(usize, usize)]) -> Lp {
+    let relations: Vec<(usize, usize, bool)> = pairs.iter().map(|&(x, z)| (x, z, false)).collect();
+    with_relations(lp, &relations)
+}
+
+/// `lp` with one equation appended per relation `(x, z, negated)`: `x − z = 0`, or `x + z = 1`
+/// when `negated` (the complement of a binary). The equations are what a presolve substitutes
+/// away, carrying the relation in its postsolve.
+#[must_use]
+pub fn with_relations(lp: &Lp, relations: &[(usize, usize, bool)]) -> Lp {
     let n = lp.num_cols();
     let m = lp.num_rows();
+    let pairs = relations;
     let mut per_col: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n];
-    for (t, &(x, z)) in pairs.iter().enumerate() {
+    for (t, &(x, z, negated)) in pairs.iter().enumerate() {
         per_col[x].push((m + t, 1.0));
-        per_col[z].push((m + t, -1.0));
+        per_col[z].push((m + t, if negated { 1.0 } else { -1.0 }));
     }
     let mut out = lp.clone();
     out.col_ptr = vec![0; n + 1];
@@ -142,9 +152,10 @@ pub fn with_equations(lp: &Lp, pairs: &[(usize, usize)]) -> Lp {
         }
         out.col_ptr[j + 1] = out.row_idx.len();
     }
-    for t in 0..pairs.len() {
-        out.row_lower.push(0.0);
-        out.row_upper.push(0.0);
+    for (t, &(_, _, negated)) in pairs.iter().enumerate() {
+        let side = if negated { 1.0 } else { 0.0 };
+        out.row_lower.push(side);
+        out.row_upper.push(side);
         if !lp.row_names.is_empty() {
             out.row_names.push(format!("dual_agg_{t}"));
         }

@@ -176,6 +176,54 @@ impl Status {
     }
 }
 
+/// What the rounds before the search do with probing's two-sided results
+/// (`mip.presolve.implied_strengthening`): nothing, or probing on every binary before the search
+/// (`probe`), then also the binaries both sides fix to opposite values substituted out
+/// (`aggregate`), then also the two coefficient passes (`full`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ImpliedStrengthening {
+    /// The racing probe as shipped; no rounds.
+    #[default]
+    Off,
+    /// Probing before the search, every binary, iterated while a round fixes something.
+    Probe,
+    /// `Probe`, and probing's equivalent binaries substituted out each round.
+    Aggregate,
+    /// `Aggregate`, and the coefficient passes each round.
+    Full,
+}
+
+impl ImpliedStrengthening {
+    /// The setting's spelling.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Probe => "probe",
+            Self::Aggregate => "aggregate",
+            Self::Full => "full",
+        }
+    }
+
+    /// Whether the rounds run at all.
+    #[must_use]
+    pub fn on(self) -> bool {
+        self != Self::Off
+    }
+
+    /// Whether the rounds substitute equivalent binaries out.
+    #[must_use]
+    pub fn aggregates(self) -> bool {
+        matches!(self, Self::Aggregate | Self::Full)
+    }
+
+    /// Whether the rounds run the coefficient passes.
+    #[must_use]
+    pub fn strengthens(self) -> bool {
+        self == Self::Full
+    }
+}
+
 /// Options for a MIP solve. LP-side knobs ride in [`Options::lp`]; the driver forces the two
 /// v1 invariants on it at entry (dual simplex, presolve off) rather than trusting the caller.
 #[derive(Clone)]
@@ -658,6 +706,19 @@ pub struct Options {
     /// ([`strengthen`], Savelsbergh 1994): the integer points stay, the LP relaxation shrinks,
     /// and a big-M row loses its slack. Default **off**.
     pub coefficient_strengthening: bool,
+    /// Rounds before the search on what probing's two sides derived
+    /// ([`ImpliedStrengthening`], `mip.presolve.implied_strengthening`): probing on every binary,
+    /// then by mode the binaries both sides fix to opposite values substituted out as equal to the
+    /// probed binary or its complement (equations a presolve carries in its postsolve), and
+    /// one-sided rows' coefficients tightened by the rows' maximum activities under the bounds
+    /// probing established ([`strengthen::strengthen`]) and by what each side implied
+    /// ([`strengthen::strengthen_implied`]); round after round until a round changes nothing or
+    /// [`strengthen::IMPLIED_ROUNDS`] ran. The rounds run where the model already holds a
+    /// probe's result: in a search the root restart ([`restart`](Self::restart),
+    /// [`restart_share`](Self::restart_share)) started on the racing probe's bounds, or in the
+    /// first search when [`probing`](Self::probing) asks for probing before it. A search that
+    /// substituted equivalences out does not restart again. Default off.
+    pub implied_strengthening: ImpliedStrengthening,
     /// After presolve, set every binary that a dual argument lets follow a switch equal to it
     /// ([`dual_agg`]): a binary whose one up-lock is a row `Σ a x − a_z z ≤ 0` that `z = 0` closes
     /// and `z = 1` can never bind, and whose cost never rewards it at 0. The equations are
@@ -881,6 +942,7 @@ impl Default for Options {
             symmetry_orbitopes: true,
             symmetry_lexred: None,
             coefficient_strengthening: false,
+            implied_strengthening: ImpliedStrengthening::Off,
             dual_aggregation: true,
             heur_one_racer: true,
             indicator_coupling: false,
@@ -974,6 +1036,7 @@ impl std::fmt::Debug for Options {
             .field("symmetry_orbitopes", &self.symmetry_orbitopes)
             .field("symmetry_lexred", &self.symmetry_lexred)
             .field("coefficient_strengthening", &self.coefficient_strengthening)
+            .field("implied_strengthening", &self.implied_strengthening)
             .field("dual_aggregation", &self.dual_aggregation)
             .field("heur_one_racer", &self.heur_one_racer)
             .field("tempering", &self.tempering)
@@ -1269,6 +1332,14 @@ pub struct Solution {
     /// What coefficient strengthening changed before the search ([`Options::coefficient_strengthening`]):
     /// a restarted search reports its own pass added to the first search's.
     pub strengthened: strengthen::Strengthened,
+    /// What strengthening by probing's implications changed ([`Options::implied_strengthening`]),
+    /// summed over the searches a restart chains.
+    pub implied_strengthened: strengthen::Strengthened,
+    /// Rounds of probing and strengthening by implications that ran ([`Options::implied_strengthening`]).
+    pub implied_rounds: usize,
+    /// Binaries the rounds substituted out as equal to another binary or its complement
+    /// ([`Options::implied_strengthening`]).
+    pub implied_aggregated: usize,
     /// Binaries dual aggregation set equal to their switch before the search
     /// ([`Options::dual_aggregation`]).
     pub dual_aggregated: usize,

@@ -110,6 +110,7 @@ mod hyper_sparse;
 mod hyper_triangle_gate;
 mod ill_conditioned_canary;
 mod implied_layer_certify_gate;
+mod implied_strengthening_lever;
 mod indicators;
 mod installed_plugins;
 mod installed_plugins_cli;

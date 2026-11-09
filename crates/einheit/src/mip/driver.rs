@@ -11,7 +11,7 @@
 //! `key(v) = v` for a `Minimize` model, `key(v) = -v` for `Maximize` — one comparator, no
 //! sense-branching on the hot path. Reported values are mapped back to the model's sense.
 
-use crate::lp::presolve::{DefaultPresolve, PresolveStatus, Presolver};
+use crate::lp::presolve::{DefaultPresolve, PresolveStatus, Presolver, Reductions};
 use crate::lp::simplex::ReoptDualForm;
 use crate::lp::solution::BasisStatus;
 use crate::lp::{
@@ -44,6 +44,7 @@ use crate::mip::memory::{MemoryWatch, Pressure};
 use crate::mip::orbitope::{Entry, PackingOrbitope};
 use crate::mip::parity::{self, ParityOutcome, ParityReport};
 use crate::mip::plugin::{self, Call, HeurTime, Heuristic, LpService, Placement, Separator};
+use crate::mip::probing::Implications;
 use crate::mip::probing::{self, ProbeBudget, ProbeReport};
 use crate::mip::propagate::{Infeasible, NodeBox, Propagator, RowView, Tolerances};
 use crate::mip::prune::PruneRule;
@@ -679,6 +680,7 @@ fn race_restarting<Br: Brancher, R: Reporter>(
         let carried = Carried {
             conflicts: carry_conflicts(&conflicts, &map),
             orbitopes: carry_orbitopes(&orbitopes, &map, &model),
+            restarted: true,
         };
         race_restarting(
             &presolved.model,
@@ -704,6 +706,7 @@ fn race_restarting<Br: Brancher, R: Reporter>(
             Carried {
                 conflicts,
                 orbitopes,
+                restarted: true,
             },
             false,
             opts,
@@ -739,6 +742,10 @@ type Restarting = (Lp, usize, Vec<(u32, u32)>, bool, Vec<PackingOrbitope>);
 struct Carried {
     conflicts: Vec<(u32, u32)>,
     orbitopes: Vec<PackingOrbitope>,
+    /// Whether this search restarts an earlier one: the rounds before the search
+    /// ([`Options::implied_strengthening`]) run in a restarted search, where the racing probe's
+    /// result that caused the restart is in the model, and not in the first.
+    restarted: bool,
 }
 
 /// The packing orbitopes carried to a presolved model: each entry mapped through `map`
@@ -868,6 +875,10 @@ fn carry_first_race(later: &mut Solution, first: &Solution) {
     later.symmetry = first.symmetry;
     later.strengthened.coefficients += first.strengthened.coefficients;
     later.strengthened.rows += first.strengthened.rows;
+    later.implied_strengthened.coefficients += first.implied_strengthened.coefficients;
+    later.implied_strengthened.rows += first.implied_strengthened.rows;
+    later.implied_rounds += first.implied_rounds;
+    later.implied_aggregated += first.implied_aggregated;
 }
 
 /// A search of `orig` with indicators `sides`, whose racers search `searched`: `orig` with the
@@ -932,56 +943,191 @@ fn race_on<Br: Brancher, R: Reporter>(
     let mut probe = ProbeReport::OFF;
     let Carried {
         conflicts: carried_conflicts,
-        orbitopes: carried_orbitopes,
+        orbitopes: mut carried_orbitopes,
+        restarted,
     } = carried;
+    // The rounds on probing's two-sided results ([`Options::implied_strengthening`]) run where
+    // the model already holds a probe's result: in a restarted search, or when probing before
+    // the search was asked for. The first search keeps the racing probe as shipped.
+    let rounds_on = opts.implied_strengthening.on() && (restarted || opts.probing);
     let mut conflicts = carried_conflicts;
-    let probed;
     // With one racer there is no racer to probe beside the root: it probes before the search.
-    let probe_first = opts.probing || (probe_race && opts.racers <= 1);
+    // Strengthening by probing's implications probes before the search, every binary, and
+    // iterates: each round's tightened rows let the next round's propagation reach further, as
+    // the field's presolve rounds do. The search then starts on the model the rounds leave.
+    let probe_first = opts.probing || rounds_on || (probe_race && opts.racers <= 1);
     let probe_race = probe_race && !probe_first;
+    let mut implied_done = strengthen::Strengthened::default();
+    let mut implied_rounds = 0usize;
+    let mut strengthened_in_rounds = strengthen::Strengthened::default();
+    let mut implied_aggregated = 0usize;
+    // The presolves the rounds ran to substitute probing's equivalent binaries out, latest last;
+    // a point of the searched model maps back through them, then through `post`.
+    let mut chained: Vec<Reductions> = Vec::new();
+    let probed: Lp;
     let lp = if probe_first {
         let tol = Tolerances {
             feas: opts.feas_tol,
             int: opts.int_tol,
         };
-        let mut budget = if opts.probing {
+        let mut budget = if opts.probing && !rounds_on {
             opts.probing_budget
         } else {
             race_budget(opts)
         };
         // Partition rows are probed only by the second racing probe, where the gate read them.
         budget.partition_rows = false;
-        // Probing stops when the search this one runs inside halts; the bounds it established
-        // until then hold. Clique cuts take probing's conflicts into the clique table.
-        let stop = || outer_halted(outer);
-        let probed_model = if opts.clique_cuts && opts.root_cuts {
-            let mut found = Vec::new();
-            let probed =
-                probing::probe_conflicts_until(lp, tol, &budget, &mut probe, &stop, &mut found);
-            conflicts.extend(found);
-            probed
-        } else {
-            probing::probe_until(lp, tol, &budget, &mut probe, &stop)
-        };
-        match probed_model {
-            Err(Infeasible) => {
-                let shared = Shared::new_at(orig, post, opts, 1.0, 1, memory, start);
-                if let Some(inc) = seed {
-                    shared.offer(inc, false);
-                }
-                let mut sol = finish(shared, Outcome::at_root(Status::Infeasible, f64::INFINITY));
-                sol.probing = probe;
-                return (sol, None);
+        // Probing stops when the search this one runs inside halts, or when the time limit is
+        // reached: the bounds it established until then hold. Clique cuts take probing's
+        // conflicts into the clique table.
+        // The rounds before the search ([`Options::implied_strengthening`]) stop early at a share
+        // of the time limit, so a model whose probing is slow (ex9) does not wait for them.
+        let deadline = opts.time_limit.map(|limit| {
+            if rounds_on {
+                limit * strengthen::ROUNDS_TIME_SHARE
+            } else {
+                limit
             }
-            Ok(Some(model)) => {
+        });
+        let stop = || {
+            outer_halted(outer)
+                || deadline.is_some_and(|limit| start.elapsed().as_secs_f64() >= limit)
+        };
+        // Conflicts go to the clique table of the root's clique cuts and of the closed-root
+        // loop, as the racing probe's do ([`race_probe`]).
+        let want_conflicts = (opts.clique_cuts || opts.closed_root_loop) && opts.root_cuts;
+        let rounds = if rounds_on {
+            strengthen::IMPLIED_ROUNDS
+        } else {
+            1
+        };
+        let mut current: Option<Lp> = None;
+        probe = ProbeReport {
+            ran: true,
+            ..ProbeReport::OFF
+        };
+        for _ in 0..rounds {
+            let mut implied = Implications::default();
+            let mut found = Vec::new();
+            let mut round = ProbeReport::OFF;
+            let probed_model = probing::probe_recording_until(
+                current.as_ref().unwrap_or(lp),
+                tol,
+                &budget,
+                &mut round,
+                &stop,
+                want_conflicts.then_some(&mut found),
+                rounds_on.then_some(&mut implied),
+            );
+            conflicts.extend(found);
+            merge_probe_reports(&mut probe, &round);
+            let mut changed = false;
+            match probed_model {
+                Err(Infeasible) => {
+                    let shared = Shared::new_at(orig, post, opts, 1.0, 1, memory, start);
+                    if let Some(inc) = seed {
+                        shared.offer(inc, false);
+                    }
+                    let mut sol =
+                        finish(shared, Outcome::at_root(Status::Infeasible, f64::INFINITY));
+                    sol.probing = probe;
+                    return (sol, None);
+                }
+                Ok(Some(model)) => {
+                    current = Some(model);
+                    changed = true;
+                }
+                Ok(None) => {}
+            }
+            if rounds_on {
+                implied_rounds += 1;
+            }
+            if rounds_on && opts.implied_strengthening.strengthens() {
+                // The bounds probing established first tighten the rows' maximum activities, so
+                // the activity pass shrinks the big-M coefficients the union of the two sides
+                // bounded; the implied pass then takes what one side alone bounds.
+                if let Some((model, done)) = strengthen::strengthen(current.as_ref().unwrap_or(lp))
+                {
+                    strengthened_in_rounds.coefficients += done.coefficients;
+                    strengthened_in_rounds.rows += done.rows;
+                    current = Some(model);
+                    changed = true;
+                }
+                if let Some((model, done)) =
+                    strengthen::strengthen_implied(current.as_ref().unwrap_or(lp), &implied)
+                {
+                    implied_done.coefficients += done.coefficients;
+                    implied_done.rows += done.rows;
+                    current = Some(model);
+                    changed = true;
+                }
+            }
+            if rounds_on && opts.implied_strengthening.aggregates() {
+                // Binaries the two sides of a probe fix to opposite values equal the probed
+                // binary or its complement: stated as equations, a presolve substitutes them out
+                // and carries them in its postsolve, as dual aggregation's pairs are.
+                if !implied.equivalences().is_empty() {
+                    let base = current.as_ref().unwrap_or(lp);
+                    let relations: Vec<(usize, usize, bool)> = implied
+                        .equivalences()
+                        .iter()
+                        .map(|&(j, k, negated)| (k as usize, j as usize, negated))
+                        .collect();
+                    let presolved = DefaultPresolve::shipped()
+                        .mip_mode(opts.int_tol, opts.feas_tol)
+                        .dominated_pairs(opts.presolve_dominated_pairs)
+                        .presolve(&dual_agg::with_relations(base, &relations));
+                    if presolved.status == PresolveStatus::Infeasible {
+                        let shared = Shared::new_at(orig, post, opts, 1.0, 1, memory, start);
+                        if let Some(inc) = seed {
+                            shared.offer(inc, false);
+                        }
+                        let mut sol =
+                            finish(shared, Outcome::at_root(Status::Infeasible, f64::INFINITY));
+                        sol.probing = probe;
+                        return (sol, None);
+                    }
+                    let map = presolved.reductions.reduced_columns();
+                    conflicts = carry_conflicts(&conflicts, &map);
+                    carried_orbitopes = carry_orbitopes(&carried_orbitopes, &map, base);
+                    implied_aggregated += relations.len();
+                    chained.push(presolved.reductions);
+                    current = Some(presolved.model);
+                    changed = true;
+                }
+            }
+            if !changed || round.stopped {
+                break;
+            }
+        }
+        match current {
+            Some(model) => {
                 probed = model;
                 &probed
             }
-            Ok(None) => lp,
+            None => lp,
         }
     } else {
         lp
     };
+    let post_chained = |x: &[f64]| {
+        let mut y = x.to_vec();
+        for r in chained.iter().rev() {
+            y = r.postsolve(&y);
+        }
+        match post {
+            Some(p) => p(&y),
+            None => y,
+        }
+    };
+    let post: Option<Postsolve<'_>> = if chained.is_empty() {
+        post
+    } else {
+        Some(&post_chained)
+    };
+    // A restart re-presolves and maps its points through the postsolve it was given, which is
+    // not this chain: a search that substituted equivalences out does not restart.
+    let allow_restart = allow_restart && chained.is_empty();
     // Symmetry handling after probing: the racers search the model with its Schreier–Sims cuts
     // appended, whose feasible set keeps a member of every orbit at the same objective. The cuts
     // are rows: the columns, and so the conflicts carried for the clique table, are unchanged.
@@ -1054,7 +1200,27 @@ fn race_on<Br: Brancher, R: Reporter>(
     }
     sol.symmetry = sym;
     sol.strengthened = strengthened;
+    sol.strengthened.coefficients += strengthened_in_rounds.coefficients;
+    sol.strengthened.rows += strengthened_in_rounds.rows;
+    sol.implied_strengthened.coefficients += implied_done.coefficients;
+    sol.implied_strengthened.rows += implied_done.rows;
+    sol.implied_rounds += implied_rounds;
+    sol.implied_aggregated += implied_aggregated;
     (sol, restart)
+}
+
+/// Add one probing round's report into the report of the rounds so far.
+fn merge_probe_reports(into: &mut ProbeReport, round: &ProbeReport) {
+    into.probed += round.probed;
+    into.fixed += round.fixed;
+    into.tightened += round.tightened;
+    into.partition_rows += round.partition_rows;
+    into.partition_found += round.partition_found;
+    into.budget_spent |= round.budget_spent;
+    into.stalled |= round.stalled;
+    into.infeasible |= round.infeasible;
+    into.stopped |= round.stopped;
+    into.micros += round.micros;
 }
 
 /// Probing's budget when it races the root ([`Options::probing_race`]): every binary, since
@@ -1187,11 +1353,21 @@ fn race_probe(lp: &Lp, opts: &Options, shared: &Shared<'_>, me: usize, second: b
         budget.partition_rows = false;
     }
     budget.partition_rows &= second;
-    let probed = if (opts.clique_cuts || opts.closed_root_loop) && opts.root_cuts {
-        probing::probe_conflicts_until(lp, tol, &budget, &mut report, &stop, &mut conflicts)
-    } else {
-        probing::probe_until(lp, tol, &budget, &mut report, &stop)
-    };
+    // With the rounds on probing's results on ([`Options::implied_strengthening`]), the probe
+    // also counts the binaries its two sides fix to opposite values: a restart on them is where
+    // the rounds substitute them out.
+    let want_conflicts = (opts.clique_cuts || opts.closed_root_loop) && opts.root_cuts;
+    let mut implications = Implications::default();
+    let probed = probing::probe_recording_until(
+        lp,
+        tol,
+        &budget,
+        &mut report,
+        &stop,
+        want_conflicts.then_some(&mut conflicts),
+        opts.implied_strengthening.on().then_some(&mut implications),
+    );
+    let equivalences = implications.equivalences().len();
     let bounds = probed.map(|probed| {
         probed.map_or_else(Vec::new, |m| {
             (0..lp.num_cols())
@@ -1211,7 +1387,7 @@ fn race_probe(lp: &Lp, opts: &Options, shared: &Shared<'_>, me: usize, second: b
                 .iter()
                 .filter(|&&(j, lo, hi)| free(j) && lo == hi)
                 .count();
-            restarts_on_probe(fixed, n_free, opts.restart_share, false)
+            restarts_on_probe(fixed + equivalences, n_free, opts.restart_share, false)
         }
     };
     // The second probe publishes only a result the lead will restart on.
@@ -1220,6 +1396,7 @@ fn race_probe(lp: &Lp, opts: &Options, shared: &Shared<'_>, me: usize, second: b
             bounds,
             report,
             conflicts,
+            equivalences,
         });
     if published && restarts {
         shared.probe_restarts().store(true, Ordering::Release);
@@ -2180,6 +2357,9 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         sub_mip_stop: o.stats.sub_mip_stop.as_str(),
         sub_mip_fixed_share: o.stats.sub_mip_fixed_share,
         sub_mip_nodes: o.stats.sub_mip_nodes,
+        implied_strengthened: strengthen::Strengthened::default(),
+        implied_rounds: 0,
+        implied_aggregated: 0,
         sub_mip_runs: o.stats.sub_mip_runs,
         sub_mip_empty: o.stats.sub_mip_empty,
         sub_mip_found: o.stats.sub_mip_found,
@@ -3109,8 +3289,15 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             model.col_lower[j] = l;
             model.col_upper[j] = h;
         }
+        // Binaries the probe proved equal to another count as fixings for the restart's share:
+        // the restarted search's rounds substitute them out ([`Options::implied_strengthening`]).
         if shared.restart_allowed()
-            && restarts_on_probe(fixed, n_free, self.opts.restart_share, missed)
+            && restarts_on_probe(
+                fixed + probe.equivalences,
+                n_free,
+                self.opts.restart_share,
+                missed,
+            )
         {
             return Some(Restart::On(Box::new(model), fixed));
         }
@@ -5887,6 +6074,7 @@ mod tests {
                 Carried {
                     conflicts: carried,
                     orbitopes: Vec::new(),
+                    restarted: false,
                 },
                 false,
                 &opts,
@@ -5912,6 +6100,7 @@ mod tests {
             bounds: Ok(Vec::new()),
             report: ProbeReport::OFF,
             conflicts,
+            equivalences: 0,
         };
         let shared = Shared::new(&lp, None, &opts, 1.0, 2, MemoryWatch::none());
         assert!(shared.conflicts().is_empty());

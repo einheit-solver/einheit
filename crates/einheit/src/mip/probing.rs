@@ -153,6 +153,121 @@ pub const CONFLICT_SHARE: f64 = 10.0;
 /// The least number of conflicts probing may record.
 pub const CONFLICT_FLOOR: usize = 1_000_000;
 
+/// Implications probing may record, as a multiple of the model's nonzeros, at least
+/// [`IMPLICATION_FLOOR`]. Provisional, not fitted: a bound on the memory the record takes,
+/// twenty-four bytes an entry.
+pub const IMPLICATION_SHARE: f64 = 10.0;
+
+/// The least number of implication entries probing may record.
+pub const IMPLICATION_FLOOR: usize = 1_000_000;
+
+/// What each side of a binary probed both ways implied: for `x_j = 0` and for `x_j = 1`, the
+/// columns that side's propagation tightened and the box it tightened each to. Every entry holds
+/// for every integer-feasible point of the model with the binary at that value, so a row may be
+/// tightened by it ([`crate::mip::strengthen::strengthen_implied`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Implications {
+    /// One per binary recorded: the binary, and the ranges of `entries` its two sides hold.
+    heads: Vec<ImplHead>,
+    /// `(column, lower, upper)`, the side's box for the column.
+    entries: Vec<(u32, f64, f64)>,
+    /// Binaries the two sides fix to opposite values: `(j, k, negated)` says every
+    /// integer-feasible point has `x_k = x_j`, or `x_k = 1 − x_j` when `negated`.
+    equivalences: Vec<(u32, u32, bool)>,
+}
+
+/// One side's entries in [`Implications`]: `(column, lower, upper)`.
+pub type Side<'a> = &'a [(u32, f64, f64)];
+
+/// One binary's record in [`Implications`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ImplHead {
+    binary: u32,
+    /// `entries[down.0..down.1]`: what `x_j = 0` implies.
+    down: (u32, u32),
+    /// `entries[up.0..up.1]`: what `x_j = 1` implies.
+    up: (u32, u32),
+}
+
+impl Implications {
+    /// Whether nothing is recorded.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.heads.is_empty()
+    }
+
+    /// Binaries recorded.
+    #[must_use]
+    pub fn binaries(&self) -> usize {
+        self.heads.len()
+    }
+
+    /// Entries recorded over both sides of every binary.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Record a binary's two sides, each the `(column, lower, upper)` its propagation derived, the
+    /// binary itself left out. Records nothing once `cap` entries are held.
+    pub fn record(
+        &mut self,
+        binary: usize,
+        down: &[(usize, f64, f64)],
+        up: &[(usize, f64, f64)],
+        cap: usize,
+    ) {
+        let add = down.len() + up.len();
+        if add == 0 || self.entries.len() + add > cap {
+            return;
+        }
+        let d0 = self.entries.len();
+        self.entries.extend(
+            down.iter()
+                .filter(|&&(k, _, _)| k != binary)
+                .map(|&(k, l, h)| (k as u32, l, h)),
+        );
+        let d1 = self.entries.len();
+        self.entries.extend(
+            up.iter()
+                .filter(|&&(k, _, _)| k != binary)
+                .map(|&(k, l, h)| (k as u32, l, h)),
+        );
+        let u1 = self.entries.len();
+        if u1 == d0 {
+            return;
+        }
+        self.heads.push(ImplHead {
+            binary: binary as u32,
+            down: (d0 as u32, d1 as u32),
+            up: (d1 as u32, u1 as u32),
+        });
+    }
+
+    /// The binaries the two sides of a probe fix to opposite values, `(j, k, negated)`: every
+    /// integer-feasible point has `x_k = x_j`, or `x_k = 1 − x_j` when `negated`.
+    #[must_use]
+    pub fn equivalences(&self) -> &[(u32, u32, bool)] {
+        &self.equivalences
+    }
+
+    /// Record that `x_k` equals `x_j`, or `1 − x_j` when `negated`.
+    pub fn record_equivalence(&mut self, j: usize, k: usize, negated: bool) {
+        self.equivalences.push((j as u32, k as u32, negated));
+    }
+
+    /// Each recorded binary with what its two sides imply: `(binary, down, up)`.
+    pub fn iter(&self) -> impl Iterator<Item = (usize, Side<'_>, Side<'_>)> {
+        self.heads.iter().map(move |h| {
+            (
+                h.binary as usize,
+                &self.entries[h.down.0 as usize..h.down.1 as usize],
+                &self.entries[h.up.0 as usize..h.up.1 as usize],
+            )
+        })
+    }
+}
+
 /// [`probe`], recording into `conflicts` each pair of literals (`2j` for `x_j = 1`, `2j + 1` for
 /// `x_j = 0`) that no integer-feasible point has both of: for every binary possible both ways, its
 /// literal at each side against the literal opposite to each binary that side fixes. At most
@@ -190,7 +305,32 @@ pub fn probe_conflicts_until(
         ..ProbeReport::OFF
     };
     let started = std::time::Instant::now();
-    let result = probe_with(lp, tol, budget, report, true, stop, Some(conflicts));
+    let result = probe_with(lp, tol, budget, report, true, stop, Some(conflicts), None);
+    report.micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
+    result
+}
+
+/// [`probe_conflicts_until`] that also records, into `implications`, what each side of every
+/// binary possible both ways implied ([`Implications`]); at most [`IMPLICATION_SHARE`] of the
+/// model's nonzeros are recorded. Either record may be left out.
+///
+/// # Errors
+/// As [`probe`].
+pub fn probe_recording_until(
+    lp: &Lp,
+    tol: Tolerances,
+    budget: &ProbeBudget,
+    report: &mut ProbeReport,
+    stop: &dyn Fn() -> bool,
+    conflicts: Option<&mut Vec<(u32, u32)>>,
+    implications: Option<&mut Implications>,
+) -> Result<Option<Lp>, Infeasible> {
+    *report = ProbeReport {
+        ran: true,
+        ..ProbeReport::OFF
+    };
+    let started = std::time::Instant::now();
+    let result = probe_with(lp, tol, budget, report, true, stop, conflicts, implications);
     report.micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
     result
 }
@@ -213,7 +353,7 @@ pub fn probe_until(
         ..ProbeReport::OFF
     };
     let started = std::time::Instant::now();
-    let result = probe_with(lp, tol, budget, report, true, stop, None);
+    let result = probe_with(lp, tol, budget, report, true, stop, None, None);
     report.micros = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX);
     result
 }
@@ -221,6 +361,7 @@ pub fn probe_until(
 /// [`probe`]'s body. `exact` keeps running exact activities of the integral rows
 /// ([`Propagator::exact_activities`]): it skips rows that cannot tighten and changes nothing
 /// probing derives, which the tests check against the plain scan.
+#[allow(clippy::too_many_arguments)]
 fn probe_with(
     lp: &Lp,
     tol: Tolerances,
@@ -229,10 +370,12 @@ fn probe_with(
     exact: bool,
     stop: &dyn Fn() -> bool,
     mut conflicts: Option<&mut Vec<(u32, u32)>>,
+    mut implications: Option<&mut Implications>,
 ) -> Result<Option<Lp>, Infeasible> {
     let rows = RowView::new(lp);
     let nnz = rows.nnz() as f64;
     let conflict_cap = ((CONFLICT_SHARE * nnz) as usize).max(CONFLICT_FLOOR);
+    let implication_cap = ((IMPLICATION_SHARE * nnz) as usize).max(IMPLICATION_FLOOR);
     let side_work = (budget.side_passes * nnz).ceil() as u64;
     let stall_limit = budget.stall;
     let fewest_rows_first = budget.fewest_rows_first;
@@ -361,8 +504,15 @@ fn probe_with(
                 }
             }
         }
+        // Both sides possible: each side's tightenings are what the binary at that value implies.
+        if let Some(out) = implications.as_deref_mut() {
+            out.record(j, &down, &up, implication_cap);
+        }
         // Both sides possible: a column both tightened keeps the union of its two boxes.
         let tightened_before = report.tightened;
+        let equivalences_before = implications
+            .as_deref()
+            .map_or(0, |i| i.equivalences().len());
         for (idx, &(k, _, _)) in down.iter().enumerate() {
             seen[k] = idx;
         }
@@ -372,6 +522,19 @@ fn probe_with(
                 continue;
             }
             let (_, l0, h0) = down[idx];
+            // Both sides fix a binary, to opposite values: it equals the probed binary or its
+            // complement at every integer-feasible point.
+            if let Some(out) = implications.as_deref_mut()
+                && k != j
+                && l0 == h0
+                && l1 == h1
+                && l0 != l1
+                && lo[k] == 0.0
+                && hi[k] == 1.0
+                && lp.is_integer(k)
+            {
+                out.record_equivalence(j, k, l1 == 0.0);
+            }
             let (l, h) = (l0.min(l1), h0.max(h1));
             if l > lo[k] || h < hi[k] {
                 let (l, h) = (l.max(lo[k]), h.min(hi[k]));
@@ -385,7 +548,12 @@ fn probe_with(
         for &(k, _, _) in &down {
             seen[k] = usize::MAX;
         }
-        if report.tightened == tightened_before {
+        // A probe that found an equivalence found something, as one that tightened a bound did.
+        let found_equivalence = implications
+            .as_deref()
+            .map_or(0, |i| i.equivalences().len())
+            > equivalences_before;
+        if report.tightened == tightened_before && !found_equivalence {
             stall += 1;
         } else {
             stall = 0;
@@ -578,6 +746,145 @@ mod tests {
         let mut report = ProbeReport::OFF;
         let r = probe(lp, TOL, &ProbeBudget::default(), &mut report);
         (r, report)
+    }
+
+    /// `x ∈ [0, 50]` with `x + 40·y ≤ 50`: `y = 1` implies `x ≤ 10`, `y = 0` implies nothing new.
+    /// The record holds the up side's bound and nothing for the down side.
+    #[test]
+    fn a_binary_possible_both_ways_records_what_each_side_implies() {
+        let mut b = LpBuilder::new();
+        let x = b.add_var("x", -1.0, 0.0, 50.0);
+        let y = b.add_var("y", 1.0, 0.0, 1.0);
+        b.add_constraint("cap", &[(x, 1.0), (y, 40.0)], f64::NEG_INFINITY, 50.0);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Continuous, VarType::Binary];
+        let mut report = ProbeReport::OFF;
+        let mut imp = Implications::default();
+        let r = probe_recording_until(
+            &lp,
+            TOL,
+            &ProbeBudget::default(),
+            &mut report,
+            &|| false,
+            None,
+            Some(&mut imp),
+        );
+        assert!(
+            r.unwrap().is_none(),
+            "both sides possible, nothing holds on both"
+        );
+        assert_eq!(imp.binaries(), 1);
+        let (j, down, up) = imp.iter().next().unwrap();
+        assert_eq!(j, 1);
+        assert!(down.is_empty(), "y = 0 leaves x at its box: {down:?}");
+        assert_eq!(up.len(), 1);
+        let (k, l, h) = up[0];
+        assert_eq!(k as usize, 0);
+        assert_eq!(l, 0.0);
+        assert!((h - 10.0).abs() < 1e-9, "x ≤ 10 under y = 1, got {h}");
+    }
+
+    /// `x = 1` forces `u = 1` (`x ≤ u`) and then `y = 1` (`u ≤ y`); `x = 0` forces `v = 1`
+    /// (`x + v ≥ 1`) and then `y = 0` (`v + y ≤ 1`): no row states `y = x`, probing finds it.
+    #[test]
+    fn opposite_fixings_on_the_two_sides_record_an_equivalence() {
+        let mut b = LpBuilder::new();
+        let x = b.add_var("x", 1.0, 0.0, 1.0);
+        let y = b.add_var("y", 1.0, 0.0, 1.0);
+        let u = b.add_var("u", 0.0, 0.0, 1.0);
+        let v = b.add_var("v", 0.0, 0.0, 1.0);
+        b.add_constraint("a", &[(x, 1.0), (u, -1.0)], f64::NEG_INFINITY, 0.0);
+        b.add_constraint("b", &[(u, 1.0), (y, -1.0)], f64::NEG_INFINITY, 0.0);
+        b.add_constraint("c", &[(x, 1.0), (v, 1.0)], 1.0, f64::INFINITY);
+        b.add_constraint("d", &[(v, 1.0), (y, 1.0)], f64::NEG_INFINITY, 1.0);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 4];
+        let mut report = ProbeReport::OFF;
+        let mut imp = Implications::default();
+        let r = probe_recording_until(
+            &lp,
+            TOL,
+            &ProbeBudget::default(),
+            &mut report,
+            &|| false,
+            None,
+            Some(&mut imp),
+        );
+        r.unwrap();
+        let eqs = imp.equivalences();
+        // Whichever binary was probed first records the others against itself: `x` and `y`
+        // are related directly, or both to `u`.
+        let related = |a: u32, b: u32| {
+            eqs.contains(&(a, b, false))
+                || eqs.contains(&(b, a, false))
+                || eqs.iter().any(|&(j, k, n)| {
+                    !n && (k == a || j == a)
+                        && eqs
+                            .iter()
+                            .any(|&(j2, k2, n2)| !n2 && j2 == j && (k2 == b || j2 == b))
+                })
+        };
+        assert!(related(0, 1), "y = x, got {eqs:?}");
+        assert!(
+            eqs.iter().any(|&(_, _, negated)| negated),
+            "v is the complement of x: {eqs:?}"
+        );
+    }
+
+    /// A chain through a general integer and a rounding: `w ∈ [0, 215]` with `w ≥ q`,
+    /// `215·y + w ≤ 215`, `x + y ≥ 1`, `x ≤ q`. `q = 1` gives `w ≥ 1`, then `215·y ≤ 214`, which
+    /// rounds to `y = 0`, then `x = 1`; `q = 0` gives `x = 0`, then `y = 1`, then `w = 0`. So
+    /// `x = q` and `y = 1 − q`, neither stated by a row and the second not implied by the LP.
+    #[test]
+    fn a_chain_through_a_general_integer_and_a_rounding_records_both_equivalences() {
+        let mut b = LpBuilder::new();
+        let x = b.add_var("x", 1.0, 0.0, 1.0);
+        let y = b.add_var("y", 1.0, 0.0, 1.0);
+        let q = b.add_var("q", 1.0, 0.0, 1.0);
+        let w = b.add_var("w", 1.0, 0.0, 215.0);
+        b.add_constraint("a", &[(w, 1.0), (q, -1.0)], 0.0, f64::INFINITY);
+        b.add_constraint("b", &[(y, 215.0), (w, 1.0)], f64::NEG_INFINITY, 215.0);
+        b.add_constraint("c", &[(x, 1.0), (y, 1.0)], 1.0, f64::INFINITY);
+        b.add_constraint("d", &[(x, 1.0), (q, -1.0)], f64::NEG_INFINITY, 0.0);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![
+            VarType::Binary,
+            VarType::Binary,
+            VarType::Binary,
+            VarType::Integer,
+        ];
+        let mut report = ProbeReport::OFF;
+        let mut imp = Implications::default();
+        // Eight nonzeros: the default side budget stops the chain at its second row, so the
+        // test gives each side the passes a model this small needs.
+        let budget = ProbeBudget {
+            side_passes: 100.0,
+            ..ProbeBudget::default()
+        };
+        probe_recording_until(
+            &lp,
+            TOL,
+            &budget,
+            &mut report,
+            &|| false,
+            None,
+            Some(&mut imp),
+        )
+        .unwrap();
+        let eqs = imp.equivalences();
+        let sides: Vec<_> = imp
+            .iter()
+            .map(|(j, d, u)| (j, d.to_vec(), u.to_vec()))
+            .collect();
+        let has = |a: u32, c: u32, n: bool| eqs.contains(&(a, c, n)) || eqs.contains(&(c, a, n));
+        assert!(
+            has(2, 0, false) || has(0, 1, true) && has(2, 1, true),
+            "x = q: {eqs:?}; sides {sides:?}; {report:?}"
+        );
+        assert!(
+            has(2, 1, true) || has(0, 1, true) && has(2, 0, false),
+            "y = 1 − q: {eqs:?}"
+        );
     }
 
     /// x₁ + x₂ + x₃ = 1 over binaries, and z ∈ [0, 10] with z + 6x_j ≤ 10 for each j: whichever
@@ -864,8 +1171,17 @@ mod tests {
             lp.col_type = types;
             let budget = ProbeBudget::default();
             let (mut with, mut without) = (ProbeReport::OFF, ProbeReport::OFF);
-            let a = probe_with(&lp, TOL, &budget, &mut with, true, &|| false, None);
-            let b = probe_with(&lp, TOL, &budget, &mut without, false, &|| false, None);
+            let a = probe_with(&lp, TOL, &budget, &mut with, true, &|| false, None, None);
+            let b = probe_with(
+                &lp,
+                TOL,
+                &budget,
+                &mut without,
+                false,
+                &|| false,
+                None,
+                None,
+            );
             match (&a, &b) {
                 (Ok(Some(x)), Ok(Some(y))) => {
                     assert_eq!(x.col_lower, y.col_lower, "case {case}");

@@ -372,6 +372,15 @@
 //! - `mip.presolve.coefficient_strengthening=true|false`: before the search, shrink integer columns' coefficients
 //!   in one-sided rows to the row's excess ([`Options::coefficient_strengthening`]). Default `off`.
 //!   `stats.strengthened_coefficients` and `stats.strengthened_rows` report the pass.
+//! - `mip.presolve.implied_strengthening=off|probe|aggregate|full`: in a search the root restart starts
+//!   on the racing probe's bounds, rounds on what probing's two sides derive
+//!   ([`Options::implied_strengthening`]): `probe` probes every binary before that search,
+//!   `aggregate` also substitutes out the binaries both sides fix to opposite values, `full` also
+//!   tightens one-sided rows' coefficients by the bounds probing established and implied; round
+//!   after round until nothing changes. The racing probe counts those binaries toward the restart
+//!   share. Default `off`.
+//!   `stats.implied_aggregated`, `stats.implied_coefficients`, `stats.implied_rows` and
+//!   `stats.implied_rounds` report it.
 //! - `mip.presolve.symmetry=true|false`: before the search, find the model's symmetries and add Schreier–Sims
 //!   cuts ([`crate::mip::symmetry`]; Liberti & Ostrowski 2014, Salvagnin 2018), fixing to 0 a member a
 //!   row forbids at 1 together with its leader. The optimum value does not change; which optimal
@@ -906,6 +915,13 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
             sol.strengthened.coefficients
         );
         println!("stats.strengthened_rows={}", sol.strengthened.rows);
+        println!(
+            "stats.implied_coefficients={}",
+            sol.implied_strengthened.coefficients
+        );
+        println!("stats.implied_rows={}", sol.implied_strengthened.rows);
+        println!("stats.implied_rounds={}", sol.implied_rounds);
+        println!("stats.implied_aggregated={}", sol.implied_aggregated);
         println!("stats.dual_aggregated={}", sol.dual_aggregated);
         // Objective pinned to the BIT, printed DECIMAL — the one base-10 form shared with the LP
         // binary (`fp.obj_bits`); the gate decodes base-10 first and only refines when it agrees.

@@ -23,7 +23,7 @@ use crate::mip::cuts::{AggregationRules, CoverChoice, CutSelection, Freeze};
 use crate::mip::fp;
 use crate::mip::lexred::LexOrder;
 use crate::mip::settings::Tree;
-use crate::mip::{ClosedRootTrigger, HeurTime, Options, RootLp};
+use crate::mip::{ClosedRootTrigger, HeurTime, ImpliedStrengthening, Options, RootLp};
 
 /// One command-line option, or one `mip.*` value setting.
 pub struct Flag {
@@ -1879,6 +1879,29 @@ pub static FLAGS: &[Flag] = &[
         fields: &[field!(coefficient_strengthening)],
         apply: |p, v| {
             p.opts.coefficient_strengthening = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
+        name: "--implied-strengthening",
+        value: Value::Choice(&["off", "probe", "aggregate", "full"]),
+        group: Group::Presolve,
+        help: "In a search the root restart starts on the racing probe's bounds, rounds on what \
+               probing's two sides derive: `probe` probes every binary before that search, \
+               `aggregate` also substitutes out the binaries both sides fix to opposite values, \
+               `full` also tightens one-sided rows' coefficients by the bounds probing established \
+               and implied. The racing probe counts those binaries toward the restart share.",
+        default: Some(|o| o.implied_strengthening.as_str().to_owned()),
+        setting: None,
+        key: Some("mip.presolve.implied_strengthening"),
+        fields: &[field!(implied_strengthening)],
+        apply: |p, v| {
+            p.opts.implied_strengthening = match v {
+                "probe" => ImpliedStrengthening::Probe,
+                "aggregate" => ImpliedStrengthening::Aggregate,
+                "full" => ImpliedStrengthening::Full,
+                _ => ImpliedStrengthening::Off,
+            };
             Ok(())
         },
     },

@@ -10,8 +10,20 @@
 //! with `d = |a_k| − δ`, `a_k > 0` becomes `a_k − d` with `b − d·u_k`, and `a_k < 0` becomes
 //! `a_k + d` with `b + d·l_k`. Every such change leaves `b − M` as it was, so the columns of a row
 //! are strengthened independently.
+//!
+//! **With probing's implications** ([`strengthen_implied`]; Savelsbergh 1994 §4, coefficient
+//! improvement with probing): for a binary `y` in the row, the maximum activity of the other
+//! columns is taken under the bounds probing derived with `y` at one value
+//! ([`crate::mip::probing::Implications`]). Written `Σ_{i≠y} a_i x_i + a_y y ≤ b` with `U_v` that
+//! maximum under `y = v`: when `U_1 < b − a_y`, the row is slack by the difference whenever
+//! `y = 1`, and `a_y` grows to `b − U_1`; when `U_0 < b`, it is slack whenever `y = 0`, and the
+//! side drops to `U_0` with `a_y − (b − U_0)` in place of `a_y`. Either rewrite keeps the row's
+//! two cases (`y = 0`, `y = 1`) over the integer points and tightens it for every fractional `y`.
+//! This is what takes the slack out of a big-M row whose M the column bounds alone do not shrink:
+//! `x ≤ M·y` with `x ≤ u` under `y = 1` becomes `x ≤ u·y`.
 
 use crate::lp::Lp;
+use crate::mip::probing::Implications;
 
 /// How much a change must move a coefficient, relative to it, to be made.
 const MIN_RELATIVE_CHANGE: f64 = 1e-6;
@@ -105,6 +117,174 @@ pub fn strengthen(lp: &Lp) -> Option<(Lp, Strengthened)> {
                 model.row_lower[i] = -side;
             }
             done.rows += 1;
+        }
+    }
+    out.map(|model| (model, done))
+}
+
+/// Row-nonzero visits [`strengthen_implied`] may spend, as a multiple of the model's nonzeros,
+/// at least [`IMPLIED_WORK_FLOOR`]. Provisional, not fitted.
+pub const IMPLIED_WORK_SHARE: f64 = 20.0;
+
+/// The least work [`strengthen_implied`] may spend.
+pub const IMPLIED_WORK_FLOOR: u64 = 1_000_000;
+
+/// Rounds of probing and [`strengthen_implied`] the search runs before it starts, at most
+/// ([`crate::mip::Options::implied_strengthening`]); a round that changes nothing ends them
+/// earlier. Provisional, not fitted.
+pub const IMPLIED_ROUNDS: usize = 8;
+
+/// The share of the time limit the rounds before the search may spend
+/// ([`crate::mip::Options::implied_strengthening`]); probing stops when it is reached and what it
+/// established until then holds. Provisional, not fitted.
+pub const ROUNDS_TIME_SHARE: f64 = 0.1;
+
+/// `lp` with its one-sided rows' coefficients on binaries tightened by what probing's two sides
+/// implied (module docs), or `None` when no coefficient changes. Every change holds for every
+/// integer-feasible point of `lp`; a side whose implications contradict the model's bounds is
+/// left alone (probing fixes such a binary itself).
+#[must_use]
+pub fn strengthen_implied(lp: &Lp, implications: &Implications) -> Option<(Lp, Strengthened)> {
+    if implications.is_empty() {
+        return None;
+    }
+    let (n, m) = (lp.num_cols(), lp.num_rows());
+    let nnz = lp.row_idx.len();
+    // Row-wise positions into the CSC arrays.
+    let mut count = vec![0usize; m + 1];
+    for &i in &lp.row_idx {
+        count[i + 1] += 1;
+    }
+    for i in 0..m {
+        count[i + 1] += count[i];
+    }
+    let mut fill = count.clone();
+    let mut entries = vec![(0usize, 0usize); nnz];
+    for j in 0..n {
+        for k in lp.col_ptr[j]..lp.col_ptr[j + 1] {
+            let i = lp.row_idx[k];
+            entries[fill[i]] = (j, k);
+            fill[i] += 1;
+        }
+    }
+    let heads: Vec<_> = implications.iter().collect();
+    let mut head_of = vec![u32::MAX; n];
+    for (h, &(j, _, _)) in heads.iter().enumerate() {
+        head_of[j] = h as u32;
+    }
+    let mut pos = vec![usize::MAX; n];
+    let mut contrib: Vec<f64> = Vec::new();
+    let mut budget = ((IMPLIED_WORK_SHARE * nnz as f64) as u64).max(IMPLIED_WORK_FLOOR);
+    let mut out: Option<Lp> = None;
+    let mut done = Strengthened::default();
+    'rows: for i in 0..m {
+        let (lo, hi) = (lp.row_lower[i], lp.row_upper[i]);
+        // The row as `Σ s·a_j x_j ≤ s·side`, with its one finite side.
+        let (sign, b) = match (lo.is_finite(), hi.is_finite()) {
+            (false, true) => (1.0, hi),
+            (true, false) => (-1.0, -lo),
+            _ => continue,
+        };
+        let row = &entries[count[i]..count[i + 1]];
+        let coef = |k: usize, out: &Option<Lp>| sign * out.as_ref().map_or(lp.val[k], |o| o.val[k]);
+        contrib.clear();
+        let mut max = 0.0f64;
+        for &(j, k) in row {
+            let a = coef(k, &out);
+            let c = a * if a > 0.0 {
+                lp.col_upper[j]
+            } else {
+                lp.col_lower[j]
+            };
+            contrib.push(c);
+            max += c;
+        }
+        if !max.is_finite() {
+            continue;
+        }
+        for (r, &(j, _)) in row.iter().enumerate() {
+            pos[j] = r;
+        }
+        let mut side = b;
+        let mut side_changed = false;
+        for (r, &(y, ky)) in row.iter().enumerate() {
+            if !lp.is_integer(y) || lp.col_lower[y] != 0.0 || lp.col_upper[y] != 1.0 {
+                continue;
+            }
+            let h = head_of[y];
+            if h == u32::MAX {
+                continue;
+            }
+            let (_, down, up) = heads[h as usize];
+            for (v, list) in [(0.0f64, down), (1.0f64, up)] {
+                if budget < list.len() as u64 {
+                    for &(j, _) in row {
+                        pos[j] = usize::MAX;
+                    }
+                    break 'rows;
+                }
+                budget -= list.len() as u64;
+                // The other columns' maximum activity with `y = v`.
+                let mut rest = max - contrib[r];
+                let mut contradicts = false;
+                for &(k, l, u) in list {
+                    let k = k as usize;
+                    let q = pos[k];
+                    if q == usize::MAX || q == r {
+                        continue;
+                    }
+                    let (l, u) = (l.max(lp.col_lower[k]), u.min(lp.col_upper[k]));
+                    if l > u {
+                        contradicts = true;
+                        break;
+                    }
+                    let a = coef(row[q].1, &out);
+                    rest -= contrib[q] - a * if a > 0.0 { u } else { l };
+                }
+                if contradicts || !rest.is_finite() {
+                    continue;
+                }
+                let a_y = coef(ky, &out);
+                // Slack of the row's `y = v` case: what the side may drop by in that case.
+                let slack = if v == 0.0 {
+                    side - rest
+                } else {
+                    (side - a_y) - rest
+                };
+                if slack <= MIN_RELATIVE_CHANGE * a_y.abs().max(1.0) {
+                    continue;
+                }
+                let new_a = if v == 0.0 {
+                    side -= slack;
+                    side_changed = true;
+                    a_y - slack
+                } else {
+                    a_y + slack
+                };
+                let model = out.get_or_insert_with(|| lp.clone());
+                model.val[ky] = sign * new_a;
+                let c = new_a.max(0.0);
+                max += c - contrib[r];
+                contrib[r] = c;
+                done.coefficients += 1;
+            }
+        }
+        for &(j, _) in row {
+            pos[j] = usize::MAX;
+        }
+        let changed = row
+            .iter()
+            .any(|&(_, k)| out.as_ref().is_some_and(|o| o.val[k] != lp.val[k]));
+        if changed {
+            done.rows += 1;
+            if side_changed {
+                let model = out.as_mut().expect("a change made the copy");
+                if sign > 0.0 {
+                    model.row_upper[i] = side;
+                } else {
+                    model.row_lower[i] = -side;
+                }
+            }
         }
     }
     out.map(|model| (model, done))
@@ -205,5 +385,179 @@ mod tests {
         let mut lp = b.build().unwrap();
         lp.col_type = vec![VarType::Binary, VarType::Continuous];
         assert!(strengthen(&lp).is_none());
+    }
+
+    /// `x ≤ 100·y` with `x ∈ [0, 50]`, and probing's up side saying `x ≤ 10` under `y = 1`: the
+    /// column bounds leave the M at 50, the implication takes it to 10.
+    #[test]
+    fn a_big_m_shrinks_to_the_bound_a_side_implies() {
+        let mut b = LpBuilder::new();
+        let x = b.add_var("x", 0.0, 0.0, 50.0);
+        let y = b.add_var("y", 0.0, 0.0, 1.0);
+        b.add_constraint("link", &[(x, 1.0), (y, -100.0)], f64::NEG_INFINITY, 0.0);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Continuous, VarType::Binary];
+        assert!(
+            strengthen(&lp).is_some(),
+            "the column bounds alone shrink 100 to 50"
+        );
+        let mut imp = Implications::default();
+        imp.record(1, &[], &[(0, 0.0, 10.0)], usize::MAX);
+        let (s, done) = strengthen_implied(&lp, &imp).expect("the implied bound is tighter");
+        assert_eq!(
+            done,
+            Strengthened {
+                coefficients: 1,
+                rows: 1
+            }
+        );
+        let ky = s.col_ptr[1];
+        assert!(
+            (s.val[ky] + 10.0).abs() < 1e-12,
+            "x ≤ 10·y, got {}",
+            s.val[ky]
+        );
+        assert_eq!(s.row_upper[0], 0.0);
+    }
+
+    /// `2x + 3y ≤ 10` with `x ∈ [0, 5]`, and `y = 0` implying `x ≤ 2`: the `y = 0` case is slack
+    /// by 6, so the side drops to 4 and `y`'s coefficient to −3. Both cases are kept: `y = 0`
+    /// gives `2x ≤ 4`, `y = 1` gives `2x ≤ 7` as before.
+    #[test]
+    fn the_down_side_moves_the_right_hand_side_with_the_coefficient() {
+        let mut b = LpBuilder::new();
+        let x = b.add_var("x", 0.0, 0.0, 5.0);
+        let y = b.add_var("y", 0.0, 0.0, 1.0);
+        b.add_constraint("row", &[(x, 2.0), (y, 3.0)], f64::NEG_INFINITY, 10.0);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Integer, VarType::Binary];
+        let mut imp = Implications::default();
+        imp.record(1, &[(0, 0.0, 2.0)], &[], usize::MAX);
+        let (s, done) = strengthen_implied(&lp, &imp).expect("the y = 0 case is slack");
+        assert_eq!(done.coefficients, 1);
+        let ky = s.col_ptr[1];
+        assert!((s.val[ky] + 3.0).abs() < 1e-12, "{}", s.val[ky]);
+        assert!((s.row_upper[0] - 4.0).abs() < 1e-12, "{}", s.row_upper[0]);
+    }
+
+    /// A `≥` row is the same rewrite on its negation: `x ≥ 100·(1 − y)`, written
+    /// `x + 100y ≥ 100`, with `y = 0` implying `x ≥ 40` ... the `y = 0` case `x ≥ 100` is not
+    /// slack (40 < 100), and the `y = 1` case `x ≥ 0` with `x ∈ [0, 50]` is not slack either, so
+    /// nothing changes; with `y = 0` implying `x ≥ 110` the model's bounds contradict and the
+    /// side is skipped.
+    #[test]
+    fn a_side_without_slack_or_with_a_contradiction_changes_nothing() {
+        let mut b = LpBuilder::new();
+        let x = b.add_var("x", 0.0, 0.0, 150.0);
+        let y = b.add_var("y", 0.0, 0.0, 1.0);
+        b.add_constraint("row", &[(x, 1.0), (y, 100.0)], 100.0, f64::INFINITY);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Continuous, VarType::Binary];
+        let mut imp = Implications::default();
+        imp.record(1, &[(0, 40.0, 150.0)], &[], usize::MAX);
+        assert!(strengthen_implied(&lp, &imp).is_none());
+        let mut imp = Implications::default();
+        imp.record(1, &[(0, 160.0, 170.0)], &[], usize::MAX);
+        assert!(strengthen_implied(&lp, &imp).is_none());
+    }
+
+    /// Every integer point of a random bounded model satisfies the rewritten rows: the
+    /// implications are read off exhaustive enumeration, so they are exact, and the rewrite must
+    /// keep every point the implications hold on.
+    #[test]
+    fn no_integer_point_is_cut_off() {
+        use crate::mip::probing::{ProbeBudget, ProbeReport, probe_recording_until};
+        use crate::mip::propagate::Tolerances;
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for _ in 0..200 {
+            let n = 4 + (next() % 3) as usize;
+            let m = 2 + (next() % 4) as usize;
+            let mut b = LpBuilder::new();
+            let cols: Vec<_> = (0..n)
+                .map(|j| {
+                    let hi = if j < n - 2 { 1.0 } else { 3.0 };
+                    b.add_var(format!("x{j}"), 0.0, 0.0, hi)
+                })
+                .collect();
+            for i in 0..m {
+                let mut terms = Vec::new();
+                for &c in &cols {
+                    if next() % 3 == 0 {
+                        continue;
+                    }
+                    let a = (next() % 9) as f64 - 4.0;
+                    if a != 0.0 {
+                        terms.push((c, a));
+                    }
+                }
+                if terms.len() < 2 {
+                    continue;
+                }
+                let rhs = (next() % 7) as f64 - 1.0;
+                b.add_constraint(format!("r{i}"), &terms, f64::NEG_INFINITY, rhs);
+            }
+            let mut lp = b.build().unwrap();
+            lp.col_type = vec![VarType::Integer; n];
+            if lp.num_rows() == 0 {
+                continue;
+            }
+            let mut report = ProbeReport::OFF;
+            let mut imp = Implications::default();
+            let tol = Tolerances {
+                feas: 1e-9,
+                int: 1e-9,
+            };
+            let probed = probe_recording_until(
+                &lp,
+                tol,
+                &ProbeBudget::default(),
+                &mut report,
+                &|| false,
+                None,
+                Some(&mut imp),
+            );
+            let Ok(probed) = probed else { continue };
+            let model = probed.unwrap_or_else(|| lp.clone());
+            let Some((tight, done)) = strengthen_implied(&model, &imp) else {
+                continue;
+            };
+            assert!(done.coefficients > 0);
+            // Every integer point in the box feasible for `lp` is feasible for `tight`.
+            let ranges: Vec<usize> = (0..n).map(|j| lp.col_upper[j] as usize + 1).collect();
+            let total: usize = ranges.iter().product();
+            for code in 0..total {
+                let mut c = code;
+                let x: Vec<f64> = ranges
+                    .iter()
+                    .map(|&r| {
+                        let v = (c % r) as f64;
+                        c /= r;
+                        v
+                    })
+                    .collect();
+                let holds = |l: &Lp| {
+                    (0..l.num_rows()).all(|i| {
+                        let mut act = 0.0;
+                        for (j, &xj) in x.iter().enumerate() {
+                            for k in l.col_ptr[j]..l.col_ptr[j + 1] {
+                                if l.row_idx[k] == i {
+                                    act += l.val[k] * xj;
+                                }
+                            }
+                        }
+                        act <= l.row_upper[i] + 1e-9 && act >= l.row_lower[i] - 1e-9
+                    })
+                };
+                if holds(&lp) {
+                    assert!(holds(&tight), "point {x:?} cut off by the implied rewrite");
+                }
+            }
+        }
     }
 }
