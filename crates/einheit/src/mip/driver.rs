@@ -3975,6 +3975,10 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             node_limit: Some(submip::NODE_BUDGET),
             racers: self.shared.racers(),
             sub_mip: false,
+            // A sub-search looks for no symmetry: it is a neighbourhood of a model whose symmetry the
+            // parent handled, and it would pay the whole detection budget per sub-MIP (decomp2's
+            // sub-MIP ran 1,465 refinement rounds for no generator).
+            symmetry: false,
             closed_root: false,
             // A neighbourhood is searched for a point, not a proof.
             cutoff_probing: false,
@@ -4345,6 +4349,10 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 node_limit: Some(submip::NODE_BUDGET),
                 racers: 1,
                 sub_mip: false,
+                // A sub-search looks for no symmetry: it is a neighbourhood of a model whose symmetry the
+                // parent handled, and it would pay the whole detection budget per sub-MIP (decomp2's
+                // sub-MIP ran 1,465 refinement rounds for no generator).
+                symmetry: false,
                 closed_root_ladder: false,
                 cutoff_probing: false,
                 heur_queue: false,
@@ -4427,6 +4435,10 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             // On the queue's time the sub-MIP runs on this racer's thread alone.
             racers: if on_worker { 1 } else { self.shared.racers() },
             sub_mip: false,
+            // A sub-search looks for no symmetry: it is a neighbourhood of a model whose symmetry the
+            // parent handled, and it would pay the whole detection budget per sub-MIP (decomp2's
+            // sub-MIP ran 1,465 refinement rounds for no generator).
+            symmetry: false,
             // The ladder is for the search's own root; a neighbourhood keeps the shipped phase.
             closed_root_ladder: false,
             // A neighbourhood is searched for a point, not a proof.
@@ -4517,6 +4529,10 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             node_limit: Some(submip::NODE_BUDGET),
             racers: 1,
             sub_mip: false,
+            // A sub-search looks for no symmetry: it is a neighbourhood of a model whose symmetry the
+            // parent handled, and it would pay the whole detection budget per sub-MIP (decomp2's
+            // sub-MIP ran 1,465 refinement rounds for no generator).
+            symmetry: false,
             closed_root_ladder: false,
             cutoff_probing: false,
             heur_queue: false,
@@ -6725,6 +6741,7 @@ mod tests {
             orbitopes_passed: 0,
             lexred: 0,
             orbital: 0,
+            sizing: symmetry::Sizing::default(),
             secs: 1e-4,
             read_secs: 0.0,
         };

@@ -929,6 +929,16 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         println!("stats.orbital_prunes={}", sol.orbital_prunes);
         println!("stats.symmetry_orbital={}", sol.symmetry.orbital);
         println!("stats.symmetry_read_secs={}", sol.symmetry.read_secs);
+        println!("stats.symmetry_vertices={}", sol.symmetry.sizing.vertices);
+        println!(
+            "stats.symmetry_path_depth={}",
+            sol.symmetry.sizing.path_depth
+        );
+        println!("stats.symmetry_rounds={}", sol.symmetry.sizing.rounds);
+        println!(
+            "stats.symmetry_candidates={}",
+            sol.symmetry.sizing.candidates
+        );
         println!("stats.symmetry_secs={}", sol.symmetry.secs);
         println!(
             "stats.strengthened_coefficients={}",

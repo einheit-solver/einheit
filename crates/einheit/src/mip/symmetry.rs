@@ -116,6 +116,8 @@ pub struct SymmetryReport {
     pub lexred: usize,
     /// Generators handed to orbital fixing at the nodes ([`crate::mip::orbital`]).
     pub orbital: usize,
+    /// The generator search's size: vertices, first-path depth, refinements, candidates.
+    pub sizing: Sizing,
     /// Wall seconds of detection and cut generation.
     pub secs: f64,
     /// Wall seconds of the root read that chose between the chain and orbital fixing (the
@@ -137,6 +139,12 @@ impl SymmetryReport {
         orbitopes_passed: 0,
         lexred: 0,
         orbital: 0,
+        sizing: Sizing {
+            vertices: 0,
+            path_depth: 0,
+            rounds: 0,
+            candidates: 0,
+        },
         secs: 0.0,
         read_secs: 0.0,
     };
@@ -281,69 +289,244 @@ fn mix(x: u64) -> u64 {
     z ^ (z >> 31)
 }
 
-/// Colour refinement to the coarsest equitable partition finer than `colours`. A vertex's new
-/// colour is the rank of (its colour, a multiset hash of its edges' coefficients and neighbour
-/// colours), so the result is invariant under every automorphism. A hash collision can only merge
-/// what refinement would split; the search then finds fewer automorphisms, never a wrong one.
-fn refine(g: &Graph, colours: &mut Vec<u32>, work: &mut u64) {
-    let v_count = g.len();
-    let mut count = distinct(colours);
-    let mut sig: Vec<(u32, u64, u32)> = vec![(0, 0, 0); v_count];
-    loop {
-        *work += 1;
-        for (v, s) in sig.iter_mut().enumerate() {
-            let mut h = 0u64;
-            for &(u, a) in g.edges(v) {
-                h = h.wrapping_add(mix(a ^ mix(u64::from(colours[u as usize]))));
+/// An ordered partition of the graph's vertices into cells, kept as the vertices in cell order
+/// with each cell a contiguous run. A vertex's colour is the start position of its cell, which
+/// is canonical: two partitions reached by the same sequence of individualisations and
+/// refinements from the same start have the same cell starts and sizes, whichever vertices they
+/// hold, so a branch's shape is compared to the first path's by its cell sizes in start order.
+#[derive(Clone, Debug)]
+struct Partition {
+    /// The vertices in cell order.
+    order: Vec<u32>,
+    /// `pos[v]`: where vertex `v` stands in `order`.
+    pos: Vec<u32>,
+    /// `start[v]`: the start position of the cell holding `v` — its colour.
+    start: Vec<u32>,
+    /// `end[s]`: one past the last position of the cell starting at `s`; meaningful at cell
+    /// starts only.
+    end: Vec<u32>,
+    /// `queued[s]`: whether the cell starting at `s` waits on the refinement queue.
+    queued: Vec<bool>,
+}
+
+impl Partition {
+    /// The partition whose cells are the vertices of equal initial colour, in colour order.
+    fn from_colours(colours: &[u32]) -> Partition {
+        let n = colours.len();
+        let mut order: Vec<u32> = (0..n as u32).collect();
+        order.sort_by_key(|&v| (colours[v as usize], v));
+        let mut p = Partition {
+            order,
+            pos: vec![0; n],
+            start: vec![0; n],
+            end: vec![0; n],
+            queued: vec![false; n],
+        };
+        let mut s = 0usize;
+        while s < n {
+            let c = colours[p.order[s] as usize];
+            let mut e = s;
+            while e < n && colours[p.order[e] as usize] == c {
+                e += 1;
             }
-            *s = (colours[v], h, v as u32);
+            p.set_cell(s, e);
+            s = e;
         }
-        let next = ranks_by(&sig, |s| (s.0, s.1), |s| s.2 as usize);
-        let next_count = distinct(&next);
-        *colours = next;
-        if next_count == count {
-            return;
+        p
+    }
+
+    /// Make `order[s..e]` one cell.
+    fn set_cell(&mut self, s: usize, e: usize) {
+        for k in s..e {
+            let v = self.order[k] as usize;
+            self.pos[v] = k as u32;
+            self.start[v] = s as u32;
         }
-        count = next_count;
+        self.end[s] = e as u32;
+    }
+
+    /// The vertices of the cell starting at `s`.
+    fn cell(&self, s: u32) -> &[u32] {
+        &self.order[s as usize..self.end[s as usize] as usize]
+    }
+
+    /// The cell sizes in start order.
+    fn counts(&self) -> Vec<u32> {
+        let n = self.order.len();
+        let mut out = Vec::new();
+        let mut s = 0usize;
+        while s < n {
+            let e = self.end[s] as usize;
+            out.push((e - s) as u32);
+            s = e;
+        }
+        out
+    }
+
+    /// The first non-singleton cell's start, or `None` when the partition is discrete.
+    fn target(&self) -> Option<u32> {
+        let n = self.order.len();
+        let mut s = 0usize;
+        while s < n {
+            let e = self.end[s] as usize;
+            if e - s > 1 {
+                return Some(s as u32);
+            }
+            s = e;
+        }
+        None
+    }
+
+    /// Split `v` off its cell, placed first, and return the singleton's start, the one cell to
+    /// refine by: the partition was equitable before, so every other cell's counts into the rest
+    /// of `v`'s cell are its counts into the old cell less its counts into the singleton, and
+    /// refining by the singleton alone splits what refining by both would (the rule that lets
+    /// refinement skip the largest piece of any split).
+    fn individualize(&mut self, v: usize) -> u32 {
+        let s = self.start[v] as usize;
+        let e = self.end[s] as usize;
+        debug_assert!(e - s > 1, "a singleton cannot be individualized");
+        let k = self.pos[v] as usize;
+        self.order.swap(s, k);
+        self.set_cell(s, s + 1);
+        self.set_cell(s + 1, e);
+        s as u32
+    }
+
+    /// Split the cell starting at `s` into runs of equal `key`, the runs in key order, and queue
+    /// the pieces to refine by: every piece when the cell itself waits on the queue (its entry
+    /// then stands for the first piece), otherwise every piece but the largest, whose counts the
+    /// others determine once the partition is equitable by the old cell. A cell whose keys are
+    /// all equal stays as it is.
+    fn split(&mut self, s: u32, key: &dyn Fn(u32) -> u64, queue: &mut Vec<u32>) -> bool {
+        let (s, e) = (s as usize, self.end[s as usize] as usize);
+        let cell = &mut self.order[s..e];
+        let first = key(cell[0]);
+        if cell.iter().all(|&v| key(v) == first) {
+            return false;
+        }
+        cell.sort_by_key(|&v| (key(v), v));
+        let parent_queued = self.queued[s];
+        let mut pieces: Vec<(usize, usize)> = Vec::new();
+        let mut k = s;
+        while k < e {
+            let kv = key(self.order[k]);
+            let mut r = k;
+            while r < e && key(self.order[r]) == kv {
+                r += 1;
+            }
+            self.set_cell(k, r);
+            pieces.push((k, r));
+            k = r;
+        }
+        let largest = pieces
+            .iter()
+            .enumerate()
+            .max_by_key(|(i, (a, b))| (b - a, usize::MAX - i))
+            .map_or(0, |(i, _)| i);
+        for (i, &(a, _)) in pieces.iter().enumerate() {
+            // The first piece keeps the old cell's start, and its place on the queue when the old
+            // cell had one; a cell that had none queues every piece but the largest, the first
+            // included.
+            if (a != s || !parent_queued) && (parent_queued || i != largest) {
+                self.push(a as u32, queue);
+            }
+        }
+        true
+    }
+
+    /// Queue the cell starting at `s` to refine by, once.
+    fn push(&mut self, s: u32, queue: &mut Vec<u32>) {
+        if !self.queued[s as usize] {
+            self.queued[s as usize] = true;
+            queue.push(s);
+        }
     }
 }
 
-fn distinct(colours: &[u32]) -> usize {
-    colours.iter().copied().max().map_or(0, |c| c as usize + 1)
-}
-
-/// `colours` with `v` split off its cell, placed just before the rest of it, renumbered.
-fn individualize(colours: &[u32], v: usize) -> Vec<u32> {
-    let c = colours[v];
-    let doubled: Vec<(u64, u32)> = colours
-        .iter()
-        .enumerate()
-        .map(|(x, &cx)| {
-            let bump = u64::from(x != v && cx == c);
-            (u64::from(cx) * 2 + bump, x as u32)
-        })
-        .collect();
-    ranks_by(&doubled, |d| d.0, |d| d.1 as usize)
-}
-
-/// Counts per colour: two partitions an automorphism maps onto each other have the same.
-fn counts(colours: &[u32]) -> Vec<u32> {
-    let mut c = vec![0u32; distinct(colours)];
-    for &x in colours {
-        c[x as usize] += 1;
+/// Colour refinement to the coarsest equitable partition finer than `p`, driven by `queue`: for
+/// each cell start on it, the splitter, every vertex gets the hash sum of the coefficients of its
+/// edges into the splitter, and every cell holding a vertex with a nonzero sum is split into runs
+/// of equal sum, in sum order, the new cells joining the queue. A call after one individualisation
+/// touches the neighbours of the two cells it made and the cells they split, and no other vertex.
+/// The sums are invariant under every automorphism, so the result is; a hash collision can only
+/// merge what refinement would split, so the search then finds fewer automorphisms, never a
+/// wrong one.
+fn refine(
+    g: &Graph,
+    p: &mut Partition,
+    queue: &mut Vec<u32>,
+    scratch: &mut Scratch,
+    work: &mut u64,
+) {
+    // One refinement, whatever the queue holds: the budget counts refinements, and a call after
+    // one individualisation is one.
+    *work += 1;
+    while let Some(s) = queue.pop() {
+        p.queued[s as usize] = false;
+        for &v in p.cell(s) {
+            for &(u, a) in g.edges(v as usize) {
+                let u = u as usize;
+                if !scratch.marked[u] {
+                    scratch.marked[u] = true;
+                    scratch.touched.push(u as u32);
+                }
+                scratch.hash[u] = scratch.hash[u].wrapping_add(mix(a));
+            }
+        }
+        // The cells the splitter reaches, each once, in start order.
+        scratch
+            .touched
+            .sort_unstable_by_key(|&u| p.start[u as usize]);
+        let mut k = 0;
+        while k < scratch.touched.len() {
+            let c = p.start[scratch.touched[k] as usize];
+            while k < scratch.touched.len() && p.start[scratch.touched[k] as usize] == c {
+                k += 1;
+            }
+            if p.end[c as usize] - c > 1 {
+                let hash = &scratch.hash;
+                let marked = &scratch.marked;
+                let key = |v: u32| {
+                    if marked[v as usize] {
+                        hash[v as usize] | 1
+                    } else {
+                        0
+                    }
+                };
+                p.split(c, &key, queue);
+            }
+        }
+        for &u in &scratch.touched {
+            scratch.hash[u as usize] = 0;
+            scratch.marked[u as usize] = false;
+        }
+        scratch.touched.clear();
     }
-    c
 }
 
-/// The first non-singleton cell's colour, or `None` when the partition is discrete.
-fn target(counts: &[u32]) -> Option<u32> {
-    counts.iter().position(|&k| k > 1).map(|p| p as u32)
+/// Refinement's per-vertex scratch: the hash sums, which vertices hold one, and those vertices.
+struct Scratch {
+    hash: Vec<u64>,
+    marked: Vec<bool>,
+    touched: Vec<u32>,
+}
+
+impl Scratch {
+    fn new(n: usize) -> Scratch {
+        Scratch {
+            hash: vec![0; n],
+            marked: vec![false; n],
+            touched: Vec::new(),
+        }
+    }
 }
 
 /// One level of the first path: the partition, its target cell, the vertex individualized.
 struct Level {
-    colours: Vec<u32>,
+    part: Partition,
     counts: Vec<u32>,
+    /// The target cell's start.
     cell: u32,
     chosen: usize,
 }
@@ -353,6 +536,8 @@ struct Search<'g> {
     work: u64,
     deadline: Instant,
     stop: SymmetryStop,
+    scratch: Scratch,
+    queue: Vec<u32>,
 }
 
 impl Search<'_> {
@@ -368,42 +553,35 @@ impl Search<'_> {
         false
     }
 
-    /// From `colours` at depth `depth` of the first path, descend to a leaf compatible with the
+    /// From `part` at depth `depth` of the first path, descend to a leaf compatible with the
     /// first path's partitions and return the automorphism it gives, trying every vertex of each
     /// target cell in turn.
     fn descend(
         &mut self,
-        colours: Vec<u32>,
+        part: Partition,
         depth: usize,
         path: &[Level],
-        leaf: &[u32],
+        leaf: &Partition,
     ) -> Option<Vec<u32>> {
         if depth == path.len() {
-            // A discrete partition: colour c holds one vertex in each leaf.
-            let mut first = vec![0u32; leaf.len()];
-            for (v, &c) in leaf.iter().enumerate() {
-                first[c as usize] = v as u32;
-            }
-            let mut perm = vec![0u32; leaf.len()];
-            for (v, &c) in colours.iter().enumerate() {
-                perm[first[c as usize] as usize] = v as u32;
+            // A discrete partition: position k holds one vertex in each leaf.
+            let mut perm = vec![0u32; leaf.order.len()];
+            for (k, &v) in leaf.order.iter().enumerate() {
+                perm[v as usize] = part.order[k];
             }
             return self.g.is_automorphism(&perm).then_some(perm);
         }
         let lvl = &path[depth];
-        let cell: Vec<usize> = (0..colours.len())
-            .filter(|&v| colours[v] == lvl.cell)
-            .collect();
+        let cell: Vec<u32> = part.cell(lvl.cell).to_vec();
         for u in cell {
             if self.out_of_budget() {
                 return None;
             }
-            let mut next = individualize(&colours, u);
-            refine(self.g, &mut next, &mut self.work);
+            let next = self.individualized(&part, u as usize);
             let expect = path
                 .get(depth + 1)
                 .map_or_else(|| leaf_counts(leaf), |l| l.counts.clone());
-            if counts(&next) != expect {
+            if next.counts() != expect {
                 continue;
             }
             if let Some(perm) = self.descend(next, depth + 1, path, leaf) {
@@ -412,10 +590,26 @@ impl Search<'_> {
         }
         None
     }
+
+    /// `part` with `v` individualized and refined.
+    fn individualized(&mut self, part: &Partition, v: usize) -> Partition {
+        let mut next = part.clone();
+        let a = next.individualize(v);
+        self.queue.clear();
+        next.push(a, &mut self.queue);
+        refine(
+            self.g,
+            &mut next,
+            &mut self.queue,
+            &mut self.scratch,
+            &mut self.work,
+        );
+        next
+    }
 }
 
-fn leaf_counts(leaf: &[u32]) -> Vec<u32> {
-    vec![1; leaf.len()]
+fn leaf_counts(leaf: &Partition) -> Vec<u32> {
+    vec![1; leaf.order.len()]
 }
 
 /// Union–find over vertices, for the orbits of the generators found so far.
@@ -447,36 +641,63 @@ impl Orbits {
 
 /// Verified generators of the model's symmetry group, as permutations of the columns, within
 /// [`SEARCH_BUDGET`] refinements and `time` seconds.
-fn generators(lp: &Lp, time: f64, stop: &mut SymmetryStop) -> Vec<Vec<u32>> {
+/// What the generator search did, for `stats.symmetry_*`: the graph's vertices, the first path's
+/// depth, the refinements run (one per individualisation, the root's included) and the candidate
+/// vertices tried.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Sizing {
+    pub vertices: usize,
+    pub path_depth: usize,
+    pub rounds: u64,
+    pub candidates: u64,
+}
+
+fn generators(lp: &Lp, time: f64, stop: &mut SymmetryStop, sizing: &mut Sizing) -> Vec<Vec<u32>> {
     let g = Graph::new(lp);
     let mut search = Search {
         g: &g,
         work: 0,
         deadline: Instant::now() + Duration::from_secs_f64(time.max(0.0)),
         stop: SymmetryStop::Done,
+        scratch: Scratch::new(g.len()),
+        queue: Vec::new(),
     };
-    let mut colours = g.initial.clone();
-    refine(&g, &mut colours, &mut search.work);
-    let root_counts = counts(&colours);
-    if target(&root_counts).is_none() {
+    let mut root = Partition::from_colours(&g.initial);
+    // Every cell refines the start.
+    let mut s = 0u32;
+    while (s as usize) < g.len() {
+        root.push(s, &mut search.queue);
+        s = root.end[s as usize];
+    }
+    search.queue.reverse();
+    refine(
+        &g,
+        &mut root,
+        &mut search.queue,
+        &mut search.scratch,
+        &mut search.work,
+    );
+    if root.target().is_none() {
         *stop = SymmetryStop::Asymmetric;
+        *sizing = Sizing {
+            vertices: g.len(),
+            path_depth: 0,
+            rounds: search.work,
+            candidates: 0,
+        };
         return Vec::new();
     }
     // The first path: individualize the first vertex of the first non-singleton cell until the
     // partition is discrete.
     let mut path: Vec<Level> = Vec::new();
-    let mut current = colours;
-    loop {
-        let c = counts(&current);
-        let Some(cell) = target(&c) else { break };
-        let chosen = (0..current.len())
-            .find(|&v| current[v] == cell)
-            .unwrap_or(0);
-        let mut next = individualize(&current, chosen);
-        refine(&g, &mut next, &mut search.work);
+    let mut current = root;
+    while let Some(cell) = current.target() {
+        let chosen = current.cell(cell)[0] as usize;
+        let next = search.individualized(&current, chosen);
+        let counts = current.counts();
         path.push(Level {
-            colours: current,
-            counts: c,
+            part: current,
+            counts,
             cell,
             chosen,
         });
@@ -488,10 +709,14 @@ fn generators(lp: &Lp, time: f64, stop: &mut SymmetryStop) -> Vec<Vec<u32>> {
     // its orbits prune the vertices they would map onto each other.
     let mut gens: Vec<Vec<u32>> = Vec::new();
     let mut orbits = Orbits::new(g.len());
+    let mut candidates = 0u64;
     'levels: for depth in (0..path.len()).rev() {
         let (cell, chosen) = (path[depth].cell, path[depth].chosen);
-        let members: Vec<usize> = (0..g.len())
-            .filter(|&v| path[depth].colours[v] == cell)
+        let members: Vec<usize> = path[depth]
+            .part
+            .cell(cell)
+            .iter()
+            .map(|&v| v as usize)
             .collect();
         for w in members {
             if w == chosen || orbits.find(w) == orbits.find(chosen) {
@@ -500,12 +725,12 @@ fn generators(lp: &Lp, time: f64, stop: &mut SymmetryStop) -> Vec<Vec<u32>> {
             if search.out_of_budget() {
                 break 'levels;
             }
-            let mut next = individualize(&path[depth].colours, w);
-            refine(&g, &mut next, &mut search.work);
+            candidates += 1;
+            let next = search.individualized(&path[depth].part, w);
             let expect = path
                 .get(depth + 1)
                 .map_or(vec![1; g.len()], |l| l.counts.clone());
-            if counts(&next) != expect {
+            if next.counts() != expect {
                 continue;
             }
             if let Some(perm) = search.descend(next, depth + 1, &path, &leaf) {
@@ -515,6 +740,12 @@ fn generators(lp: &Lp, time: f64, stop: &mut SymmetryStop) -> Vec<Vec<u32>> {
         }
     }
     *stop = search.stop;
+    *sizing = Sizing {
+        vertices: g.len(),
+        path_depth: path.len(),
+        rounds: search.work,
+        candidates,
+    };
     gens.into_iter()
         .map(|p| p[..g.n].to_vec())
         .filter(|p| p.iter().enumerate().any(|(j, &k)| j != k as usize))
@@ -1136,8 +1367,10 @@ pub fn handle(
 ) -> Option<Lp> {
     let started = Instant::now();
     let mut stop = SymmetryStop::Done;
-    let gens = generators(lp, time, &mut stop);
+    let mut sizing = Sizing::default();
+    let gens = generators(lp, time, &mut stop, &mut sizing);
     report.stop = stop;
+    report.sizing = sizing;
     report.generators = gens.len();
     report.moved_columns = (0..lp.num_cols())
         .filter(|&j| gens.iter().any(|p| p[j] as usize != j))
@@ -1317,7 +1550,7 @@ mod tests {
     #[test]
     fn interchangeable_machines_form_an_orbitope() {
         let lp = machines();
-        let gens = generators(&lp, 10.0, &mut SymmetryStop::NotRun);
+        let gens = generators(&lp, 10.0, &mut SymmetryStop::NotRun, &mut Sizing::default());
         let rows = crate::mip::propagate::RowView::new(&lp);
         let found = find_orbitopes(&gens, &|o| {
             packing_orbitope(&lp, &rows, o).map_or(0, |p| p.root_fixing().len())
@@ -1443,7 +1676,7 @@ mod tests {
     #[test]
     fn an_orbitope_that_fixes_no_less_than_its_chain_keeps_the_component() {
         let lp = one_job(3);
-        let gens = generators(&lp, 10.0, &mut SymmetryStop::NotRun);
+        let gens = generators(&lp, 10.0, &mut SymmetryStop::NotRun, &mut Sizing::default());
         let rows = crate::mip::propagate::RowView::new(&lp);
         let found = find_orbitopes(&gens, &|o| {
             packing_orbitope(&lp, &rows, o).map_or(0, |p| p.root_fixing().len())
@@ -1508,7 +1741,7 @@ mod tests {
             &mut Vec::new(),
             &mut None,
         );
-        let gens = generators(&lp, 10.0, &mut SymmetryStop::NotRun);
+        let gens = generators(&lp, 10.0, &mut SymmetryStop::NotRun, &mut Sizing::default());
         assert!(!gens.is_empty());
         for generator in &gens {
             assert_eq!(generator[6], 6, "y0 is fixed by every generator");
