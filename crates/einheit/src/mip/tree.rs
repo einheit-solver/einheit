@@ -10,9 +10,8 @@
 
 use crate::lp::solution::BasisStatus;
 use std::cmp::Ordering;
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, HashMap};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
 
 /// Node id into the arena. u32 — 4 G nodes outlives any single-racer run we care to wait for.
 pub type NodeId = u32;
@@ -28,9 +27,6 @@ const CHAIN: u32 = 1 << 31;
 #[derive(Debug)]
 pub struct PackedBasis {
     len: u32,
-    /// Arena nodes holding this statement in the tree it is stored in: the tree counts its bytes
-    /// once, when the first of them stores it, and releases them when the last lets it go.
-    holders: AtomicU32,
     bits: Box<[u8]>,
 }
 
@@ -49,7 +45,6 @@ impl PackedBasis {
         }
         PackedBasis {
             len: u32::try_from(statuses.len()).expect("basis outgrew u32"),
-            holders: AtomicU32::new(0),
             bits,
         }
     }
@@ -172,6 +167,12 @@ pub struct Tree {
     chain_live: usize,
     /// Bytes of the distinct warm-start statements the arena holds.
     basis_bytes: u64,
+    /// How many of this tree's arena nodes hold each basis statement it counts, by the
+    /// statement's address: a statement is counted once, when the first node of this tree stores
+    /// it, and released when the last lets it go. The count is the tree's own: one statement can
+    /// be held by nodes of several racers' trees (a donated node carries its basis), and each
+    /// tree counts and releases what its own nodes hold.
+    held: HashMap<usize, u32>,
 }
 
 /// What a [`Tree`] holds, in counts and bytes ([`Tree::memory`]).
@@ -229,24 +230,34 @@ impl Tree {
             seq: 0,
             chain_live: 0,
             basis_bytes: 0,
+            held: HashMap::new(),
         }
     }
 
     /// An arena node now holds `basis`: count its bytes if no other node of this tree does.
     fn hold(&mut self, basis: &Basis) {
-        if let Some(b) = basis
-            && b.holders.fetch_add(1, AtomicOrdering::Relaxed) == 0
-        {
-            self.basis_bytes += b.bytes();
+        if let Some(b) = basis {
+            let count = self.held.entry(Arc::as_ptr(b) as usize).or_insert(0);
+            *count += 1;
+            if *count == 1 {
+                self.basis_bytes += b.bytes();
+            }
         }
     }
 
     /// An arena node let `basis` go: release its bytes if no other node of this tree holds it.
     fn release(&mut self, basis: &Basis) {
-        if let Some(b) = basis
-            && b.holders.fetch_sub(1, AtomicOrdering::Relaxed) == 1
-        {
-            self.basis_bytes -= b.bytes();
+        if let Some(b) = basis {
+            let key = Arc::as_ptr(b) as usize;
+            let Some(count) = self.held.get_mut(&key) else {
+                debug_assert!(false, "a basis released that this tree never held");
+                return;
+            };
+            *count -= 1;
+            if *count == 0 {
+                self.held.remove(&key);
+                self.basis_bytes -= b.bytes();
+            }
         }
     }
 
@@ -913,6 +924,36 @@ mod tests {
         assert_eq!(t.live_nodes(), 1, "only b, still in flight");
         t.close(b);
         assert_eq!(t.live_nodes(), 0);
+    }
+
+    /// Two racers' trees hold one statement (a donated node carries its parent's basis): each
+    /// tree counts it once and releases it when its own last node lets it go, whichever tree
+    /// goes first. Before the count was the tree's own, the shared count reached zero in the
+    /// tree that released last and that tree subtracted bytes it had never added.
+    #[test]
+    fn a_basis_held_by_two_trees_is_released_by_each_without_underflow() {
+        let s = BranchStep::default();
+        let shared: Basis = Some(Arc::new(PackedBasis::pack(&[BasisStatus::Basic; 64])));
+        let bytes = shared.as_ref().unwrap().bytes();
+        let mut a = Tree::new();
+        let mut b = Tree::new();
+        let in_a = a.store(None, 0, 0.0, 1.0, s, 1.0, 1, shared.clone());
+        let in_b = b.store(None, 0, 0.0, 1.0, s, 1.0, 1, shared.clone());
+        let b2 = b.store(None, 1, 0.0, 1.0, s, 1.0, 1, shared);
+        assert_eq!(
+            (a.memory().basis_bytes, b.memory().basis_bytes),
+            (bytes, bytes)
+        );
+        // A lets go first: its count returns to zero, B's stands.
+        drop(a.take_basis(in_a));
+        assert_eq!((a.memory().basis_bytes, b.memory().basis_bytes), (0, bytes));
+        // B's first node lets go: B still holds it through its second.
+        drop(b.take_basis(in_b));
+        assert_eq!(b.memory().basis_bytes, bytes);
+        drop(b.take_basis(b2));
+        assert_eq!(b.memory().basis_bytes, 0);
+        assert_eq!(a.memory(), a.walked_memory());
+        assert_eq!(b.memory(), b.walked_memory());
     }
 
     #[test]
