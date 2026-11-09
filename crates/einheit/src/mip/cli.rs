@@ -389,7 +389,9 @@
 //!   spent.
 //! - `mip.presolve.symmetry_orbitopes=true|false`: with `mip.presolve.symmetry=true`, generators that swap a matrix's
 //!   columns whole form a full orbitope, whose packing rows get the lexicographic root fixing in
-//!   place of Schreier–Sims cuts ([`Options::symmetry_orbitopes`]). Default `on`.
+//!   place of Schreier–Sims cuts ([`Options::symmetry_orbitopes`]), unless the component's own
+//!   chain fixes more columns at the root, in which case the chain keeps the component
+//!   (`stats.symmetry_orbitopes_passed` counts those). Default `on`.
 //! - `mip.presolve.symmetry_lexred=off|static|dynamic`: with `mip.presolve.symmetry=true`, the
 //!   generators no orbitope takes are handled by lexicographic reduction at the nodes
 //!   ([`crate::mip::lexred`]) instead of Schreier–Sims cuts, compared in the permutation's
@@ -397,6 +399,15 @@
 //!   `stats.symmetry_lexred` counts the permutations handed to it and
 //!   `stats.lexred_tightenings` the bounds it moved at the nodes.
 //!
+//! - `mip.presolve.symmetry_orbital=true|false`: with `mip.presolve.symmetry=true`, the
+//!   generators no orbitope takes may be handled by orbital fixing at the nodes
+//!   ([`crate::mip::orbital`]; Ostrowski et al. 2011) in place of the Schreier–Sims chain: every
+//!   orbit of the stabiliser of the path's 1-branchings that holds a 0-branching is fixed to 0.
+//!   Which of the two handles them is read at the root: the chain when its cuts and fixings move
+//!   the root LP's bound, orbital fixing when they do not; a component is never handled by both.
+//!   `symmetry_lexred` wins when both are set. Default `off`. `stats.symmetry_orbital` reports
+//!   the generators handed to the nodes (0 when the chain was kept), `stats.orbital_fixings` the
+//!   columns fixed at the nodes and `stats.orbital_prunes` the nodes proved empty.
 //! - `-s`/`--set KEY=VALUE`, `-c`/`--config FILE.toml`, `--plugin PATH`: the settings tree (see
 //!   `settings.rs`). Each setting above ([`Flag::key`](crate::mip::cli::flags::Flag::key)) is
 //!   applied where its `--set` or `--config` stands, so settings apply left to right and a later
@@ -905,11 +916,19 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         println!("stats.symmetry_fixed={}", sol.symmetry.fixed);
         println!("stats.symmetry_orbitopes={}", sol.symmetry.orbitopes);
         println!(
+            "stats.symmetry_orbitopes_passed={}",
+            sol.symmetry.orbitopes_passed
+        );
+        println!(
             "stats.symmetry_orbitope_fixed={}",
             sol.symmetry.orbitope_fixed
         );
         println!("stats.symmetry_lexred={}", sol.symmetry.lexred);
         println!("stats.lexred_tightenings={}", sol.lexred_tightenings);
+        println!("stats.orbital_fixings={}", sol.orbital_fixings);
+        println!("stats.orbital_prunes={}", sol.orbital_prunes);
+        println!("stats.symmetry_orbital={}", sol.symmetry.orbital);
+        println!("stats.symmetry_read_secs={}", sol.symmetry.read_secs);
         println!("stats.symmetry_secs={}", sol.symmetry.secs);
         println!(
             "stats.strengthened_coefficients={}",

@@ -169,6 +169,8 @@ pub(crate) struct Shared<'a> {
     /// The permutations lexicographic reduction propagates at the nodes
     /// ([`crate::mip::lexred`]).
     lexperms: &'a [LexPerm],
+    /// The generators orbital fixing reads at the nodes ([`crate::mip::orbital`]).
+    orbital: &'a [Vec<u32>],
     /// Candidates that held on the searched model and broke an indicator — expected from a
     /// heuristic, which does not know the indicators, and never installed.
     indicator_rejects: AtomicU64,
@@ -384,6 +386,7 @@ impl<'a> Shared<'a> {
             sides: None,
             orbitopes: &[],
             lexperms: &[],
+            orbital: &[],
             indicator_rejects: AtomicU64::new(0),
             opts,
             dir,
@@ -898,6 +901,18 @@ impl<'a> Shared<'a> {
     #[inline]
     pub(crate) fn lexperms(&self) -> &'a [LexPerm] {
         self.lexperms
+    }
+
+    /// The same state for a search whose node propagation fixes by orbits of `orbital`.
+    pub(crate) fn with_orbital(mut self, orbital: &'a [Vec<u32>]) -> Self {
+        self.orbital = orbital;
+        self
+    }
+
+    /// The generators orbital fixing reads.
+    #[inline]
+    pub(crate) fn orbital(&self) -> &'a [Vec<u32>] {
+        self.orbital
     }
 
     /// Candidates rejected for breaking an indicator.

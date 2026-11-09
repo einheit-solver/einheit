@@ -1941,6 +1941,23 @@ pub static FLAGS: &[Flag] = &[
         },
     },
     Flag {
+        name: "",
+        value: ON_OFF,
+        group: Group::Presolve,
+        help: "With `mip.presolve.symmetry`, handle the generators no orbitope takes by orbital \
+               fixing at the nodes when the Schreier-Sims chain's cuts and fixings do not move \
+               the root LP's bound: every orbit of the stabiliser of the path's 1-branchings \
+               that holds a 0-branching is fixed to 0.",
+        default: Some(|o| on_off(o.symmetry_orbital)),
+        setting: None,
+        key: Some("mip.presolve.symmetry_orbital"),
+        fields: &[field!(symmetry_orbital)],
+        apply: |p, v| {
+            p.opts.symmetry_orbital = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
         name: "--output",
         value: Value::Choice(&["auto", "silent", "familiar", "fancy"]),
         group: Group::InputOutput,

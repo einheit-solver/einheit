@@ -115,11 +115,24 @@ fn check(lp: &Lp, optimum: f64) {
             );
         }
         assert!(on.symmetry.generators >= 1, "{:?}", on.symmetry);
-        // The interchangeable bins and colours form a full orbitope: its packing rows are fixed,
-        // and the chain takes nothing.
-        assert_eq!(on.symmetry.orbitopes, 1, "{:?}", on.symmetry);
-        assert!(on.symmetry.orbitope_fixed >= 1, "{:?}", on.symmetry);
-        assert_eq!(on.symmetry.cuts, 0, "{:?}", on.symmetry);
+        // The interchangeable bins and colours form a full orbitope. The component goes to the
+        // orbitope when its root fixing fixes at least as many columns as the component's own
+        // chain, and to the chain otherwise; on these models the chain fixes more (7 and 9
+        // against the orbitope's few), so the orbitope is passed over and the chain's fixings
+        // and cuts stand. Either way exactly one handling takes the component.
+        assert_eq!(
+            on.symmetry.orbitopes + on.symmetry.orbitopes_passed,
+            1,
+            "{:?}",
+            on.symmetry
+        );
+        if on.symmetry.orbitopes == 1 {
+            assert!(on.symmetry.orbitope_fixed >= 1, "{:?}", on.symmetry);
+            assert_eq!(on.symmetry.cuts, 0, "{:?}", on.symmetry);
+        } else {
+            assert_eq!(on.symmetry.orbitope_fixed, 0, "{:?}", on.symmetry);
+            assert!(on.symmetry.fixed >= 1, "{:?}", on.symmetry);
+        }
         assert!(chain.symmetry.fixed >= 1, "{:?}", chain.symmetry);
         assert_eq!(chain.symmetry.orbitopes, 0);
         assert_eq!(off.symmetry.generators, 0);

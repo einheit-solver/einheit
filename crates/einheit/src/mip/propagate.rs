@@ -52,6 +52,7 @@ use crate::lp::compensated::Compensated;
 
 use crate::mip::indicator::{IndicatorKind, Sides};
 use crate::mip::lexred::{LexOrder, LexPerm, LexRedKind};
+use crate::mip::orbital::OrbitalKind;
 use crate::mip::orbitope::{OrbitopeKind, PackingOrbitope};
 
 /// Bounds beyond this magnitude are never derived: a residual large enough to produce one came
@@ -978,6 +979,8 @@ pub struct Propagator<'r> {
     pub orbitopes: Option<OrbitopeKind<'r>>,
     /// The permutations lexicographic reduction handles, when there are any.
     pub lexred: Option<LexRedKind<'r>>,
+    /// Orbital fixing over the generators no orbitope took, when the search runs it.
+    pub orbital: Option<OrbitalKind<'r>>,
 }
 
 impl<'r> Propagator<'r> {
@@ -991,6 +994,7 @@ impl<'r> Propagator<'r> {
             indicators: None,
             orbitopes: None,
             lexred: None,
+            orbital: None,
         }
     }
 
@@ -1004,12 +1008,34 @@ impl<'r> Propagator<'r> {
         self
     }
 
+    /// The same, with orbital fixing over `gens` ([`crate::mip::orbital`]) as a kind, when there
+    /// are any.
+    #[must_use]
+    pub fn with_orbital(mut self, gens: &'r [Vec<u32>], n: usize) -> Self {
+        if !gens.is_empty() {
+            self.orbital = Some(OrbitalKind::new(gens, n));
+        }
+        self
+    }
+
     /// The columns the path to the node being propagated branched on, root first, for
-    /// lexicographic reduction's dynamic order ([`LexRedKind::set_branched`]).
+    /// lexicographic reduction's dynamic order ([`LexRedKind::set_branched`]) and for orbital
+    /// fixing's stabiliser ([`OrbitalKind::set_branched`]).
     pub fn set_branched(&mut self, branched: &[u32]) {
         if let Some(lex) = &mut self.lexred {
             lex.set_branched(branched);
         }
+        if let Some(orb) = &mut self.orbital {
+            orb.set_branched(branched);
+        }
+    }
+
+    /// Columns orbital fixing set to 0 and nodes it proved empty, over this propagator's life.
+    #[must_use]
+    pub fn orbital_counts(&self) -> (u64, u64) {
+        self.orbital
+            .as_ref()
+            .map_or((0, 0), |o| (o.fixings, o.prunes))
     }
 
     /// Bounds lexicographic reduction tightened over this propagator's life.
@@ -1083,6 +1109,9 @@ impl<'r> Propagator<'r> {
         if let Some(lex) = &mut self.lexred {
             lex.skip_changes(&self.nb);
         }
+        if let Some(orb) = &mut self.orbital {
+            orb.skip_changes(&self.nb);
+        }
     }
 
     /// Propagate from column `j`'s rows ([`NodeBox::touch`]).
@@ -1104,6 +1133,9 @@ impl<'r> Propagator<'r> {
         if let Some(lex) = &mut self.lexred {
             lex.seed_all();
         }
+        if let Some(orb) = &mut self.orbital {
+            orb.seed_all();
+        }
     }
 
     /// Run every kind until none moves the box or `work` row nonzeros are spent; the box stays
@@ -1118,7 +1150,7 @@ impl<'r> Propagator<'r> {
         let mut left = work;
         loop {
             self.propagate_rows(lp, tol, &mut left)?;
-            if self.orbitopes.is_none() && self.lexred.is_none() {
+            if self.orbitopes.is_none() && self.lexred.is_none() && self.orbital.is_none() {
                 return Ok(());
             }
             let mark = self.nb.changed().len();
@@ -1127,6 +1159,9 @@ impl<'r> Propagator<'r> {
             }
             if let Some(lex) = &mut self.lexred {
                 lex.propagate(&mut self.nb, tol)?;
+            }
+            if let Some(orb) = &mut self.orbital {
+                orb.propagate(&mut self.nb, tol)?;
             }
             if self.nb.changed().len() == mark || left == 0 {
                 return Ok(());

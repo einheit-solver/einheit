@@ -855,6 +855,8 @@ fn carry_first_race(later: &mut Solution, first: &Solution) {
     later.sb_iters += first.sb_iters;
     later.prop_tightenings += first.prop_tightenings;
     later.lexred_tightenings += first.lexred_tightenings;
+    later.orbital_fixings += first.orbital_fixings;
+    later.orbital_prunes += first.orbital_prunes;
     later.rcf_refusals += first.rcf_refusals;
     later.postsolve_rejects += first.postsolve_rejects;
     later.root_lp_bound = first.root_lp_bound;
@@ -908,6 +910,7 @@ fn race_on_indicators<Br: Brancher, R: Reporter>(
         orig,
         None,
         Some(sides),
+        &[],
         &[],
         &[],
         Vec::new(),
@@ -1149,7 +1152,11 @@ fn race_on<Br: Brancher, R: Reporter>(
     // Lexicographic reduction's permutations are never carried: a restarted search's presolve
     // need not keep the symmetry they state, so the restart searches without them.
     let mut lexperms: Vec<LexPerm> = Vec::new();
+    // Orbital fixing's generators are not carried either, for the same reason.
+    let mut orbital_gens: Vec<Vec<u32>> = Vec::new();
+    let mut without_chain: Option<(Lp, Vec<Cut>, Vec<usize>)> = None;
     let symmetric;
+    let symmetric_base;
     let lp = if opts.symmetry && orbitopes.is_empty() {
         let time = opts.time_limit.map_or(symmetry::TIME_CAP, |t| {
             (t * symmetry::TIME_SHARE).min(symmetry::TIME_CAP)
@@ -1159,9 +1166,12 @@ fn race_on<Br: Brancher, R: Reporter>(
             time,
             opts.symmetry_orbitopes,
             opts.symmetry_lexred.is_some(),
+            opts.symmetry_orbital,
             &mut sym,
             &mut orbitopes,
             &mut lexperms,
+            &mut orbital_gens,
+            &mut without_chain,
         ) {
             Some(model) => {
                 symmetric = model;
@@ -1171,6 +1181,68 @@ fn race_on<Br: Brancher, R: Reporter>(
         }
     } else {
         lp
+    };
+    // With orbital fixing on and a chain built, one handling is kept for the chain's components,
+    // read at the root: the chain when its cuts and fixings move the root LP's bound, the node
+    // handling when they do not (cod105's chain moves −18.29 to −12.60 and proves in 4 s where
+    // orbital fixing takes 194 s; neos-950242's chain fixes 210 columns the root point uses and
+    // moves its bound not at all, and orbital fixing proves it where the chain caps). The read
+    // is a cold dual solve of the model without the chain and a warm re-solve with it, each
+    // within the budget the symmetry search itself had; a read that runs out keeps the static
+    // handling. Its wall is `stats.symmetry_read_secs`; folding it into the search's own root
+    // LP and cut loop is the open follow-up.
+    let lp = match without_chain.take() {
+        Some((base, _, _)) if !orbital_gens.is_empty() => {
+            let read_started = Instant::now();
+            let dir = match lp.sense {
+                Sense::Minimize => 1.0,
+                Sense::Maximize => -1.0,
+            };
+            let budget = opts.time_limit.map_or(symmetry::TIME_CAP, |t| {
+                (t * symmetry::TIME_SHARE).min(symmetry::TIME_CAP)
+            });
+            let lp_opts = LpOptions {
+                driver: Driver::Dual,
+                presolve: PresolveMode::Off,
+                callbacks: crate::lp::Callbacks::new(),
+                time_limit: Some(budget),
+                ..opts.lp.clone()
+            };
+            let without = lp_solve(&base, &lp_opts);
+            let with = (without.status == LpStatus::Optimal).then(|| {
+                // The model with the chain re-solves dual from the base's basis, every cut
+                // row's slack basic, as a cut round does.
+                let mut basis = without.var_status.clone();
+                basis.resize(lp.num_cols() + lp.num_rows(), BasisStatus::Basic);
+                let warm = WarmStart {
+                    basis: &basis,
+                    bound_changes: &[],
+                };
+                reoptimize(lp, &warm, &lp_opts)
+            });
+            let chain_pays = match with {
+                Some(with) if with.status == LpStatus::Optimal => {
+                    chain_moves_the_root(dir, without.objective, with.objective)
+                }
+                // The chain's cuts cannot empty a feasible model, so an infeasible read says the
+                // model is; a read that ended short of an optimum says nothing, and the static
+                // handling stays.
+                _ => true,
+            };
+            sym.read_secs = read_started.elapsed().as_secs_f64();
+            if chain_pays {
+                orbital_gens.clear();
+                sym.orbital = 0;
+                lp
+            } else {
+                sym.leaders = 0;
+                sym.cuts = 0;
+                sym.fixed = 0;
+                symmetric_base = base;
+                &symmetric_base
+            }
+        }
+        _ => lp,
     };
     // Coefficient strengthening last: the bounds probing and symmetry handling fixed tighten the
     // rows' maximum activities it reads.
@@ -1195,6 +1267,7 @@ fn race_on<Br: Brancher, R: Reporter>(
         None,
         &orbitopes,
         &lexperms,
+        &orbital_gens,
         conflicts,
         seed,
         allow_restart,
@@ -1294,6 +1367,19 @@ const PREVIEW_MOVE: f64 = 1e-4;
 /// Whether the rounds' preview relaxation, at objective `preview` in the model's own sense, stands
 /// above the root's bound `root` by [`PREVIEW_MOVE`] of its size (`dir` is +1 for a minimization,
 /// −1 for a maximization): a restart that starts above where the root ended.
+/// Whether the Schreier–Sims chain's cuts and fixings move the root LP's bound: `with` stands
+/// strictly above `without` in the objective's direction, beyond the LP's own tolerance on the
+/// bound's scale. A chain that cuts the root point off without moving the bound (neos-950242:
+/// 210 fixings on a degenerate root at 1) leaves the relaxation as weak as it was, and the tree
+/// is then orbital fixing's to shrink.
+fn chain_moves_the_root(dir: f64, without: f64, with: f64) -> bool {
+    dir * with > dir * without + ROOT_MOVE * without.abs().max(1.0)
+}
+
+/// The relative move of a root bound that counts as a move ([`chain_moves_the_root`]): the LP's
+/// optimality tolerance on the bound's scale, below which two solves of one model differ.
+const ROOT_MOVE: f64 = 1e-6;
+
 fn preview_beats_root(dir: f64, preview: f64, root: f64) -> bool {
     if !root.is_finite() {
         return preview.is_finite();
@@ -1509,6 +1595,7 @@ fn race_shared<Br: Brancher, R: Reporter>(
     sides: Option<&Sides>,
     orbitopes: &[PackingOrbitope],
     lexperms: &[LexPerm],
+    orbital: &[Vec<u32>],
     conflicts: Vec<(u32, u32)>,
     seed: Option<Incumbent>,
     allow_restart: bool,
@@ -1562,6 +1649,7 @@ fn race_shared<Br: Brancher, R: Reporter>(
     }
     .with_orbitopes(orbitopes)
     .with_lexperms(lexperms)
+    .with_orbital(orbital)
     .with_restart(allow_restart)
     .with_heur_queue(queue, opts.heur_time)
     .with_conflicts(conflicts)
@@ -1992,6 +2080,9 @@ struct RacerStats {
     prop_tightenings: u64,
     /// Of those, the bounds lexicographic reduction moved ([`Options::symmetry_lexred`]).
     lexred_tightenings: u64,
+    /// Columns orbital fixing set to 0, and nodes it proved empty ([`Options::symmetry_orbital`]).
+    orbital_fixings: u64,
+    orbital_prunes: u64,
     /// Nodes propagation pruned without an LP solve.
     prop_prunes: u64,
     /// Entries of the chains recording nodes' own tightenings above their children — what a
@@ -2300,6 +2391,8 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
         o.stats.node_retries += h.stats.node_retries;
         o.stats.prop_tightenings += h.stats.prop_tightenings;
         o.stats.lexred_tightenings += h.stats.lexred_tightenings;
+        o.stats.orbital_fixings += h.stats.orbital_fixings;
+        o.stats.orbital_prunes += h.stats.orbital_prunes;
         o.stats.prop_prunes += h.stats.prop_prunes;
         o.stats.chain_entries += h.stats.chain_entries;
         o.stats.tree_peak = o.stats.tree_peak.sum(h.stats.tree_peak);
@@ -2411,6 +2504,8 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         prop_root_tightenings: o.root.prop_tightenings,
         prop_tightenings: o.stats.prop_tightenings,
         lexred_tightenings: o.stats.lexred_tightenings,
+        orbital_fixings: o.stats.orbital_fixings,
+        orbital_prunes: o.stats.orbital_prunes,
         prop_prunes: o.stats.prop_prunes,
         reduced_cost_fixing: shared.reduced_cost_fixing(),
         rcf_root_tightenings: o.stats.rcf_root_tightenings,
@@ -3542,6 +3637,11 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         let prop = match self.opts.symmetry_lexred {
             Some(order) => prop.with_lexred(self.shared.lexperms(), n, order),
             None => prop,
+        };
+        let prop = if self.opts.symmetry_orbital {
+            prop.with_orbital(self.shared.orbital(), n)
+        } else {
+            prop
         };
         match self.slack_sides() {
             Some(sides) => prop.with_indicators(sides, self.opts.propagation),
@@ -4803,7 +4903,9 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         if self.prop.is_none() {
             self.prop = Some(self.propagator(relax, rows));
         }
-        if self.opts.symmetry_lexred == Some(crate::mip::lexred::LexOrder::Dynamic) {
+        if self.opts.symmetry_lexred == Some(crate::mip::lexred::LexOrder::Dynamic)
+            || self.opts.symmetry_orbital
+        {
             self.tree.branched_into(id, &mut self.branched);
         }
         let prop = self.prop.as_mut().expect("the propagator was just made");
@@ -4824,11 +4926,13 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         if propagates {
             let before = prop.nb.tightenings;
             let before_lex = prop.lexred_tightenings();
+            let (before_orb, before_orb_prunes) = prop.orbital_counts();
             prop.seed_column(self.tree.node(id).col as usize);
-            if prop
-                .propagate(relax, tol, prop_work(NODE_PROP_PASSES, rows.nnz()))
-                .is_err()
-            {
+            let propagated = prop.propagate(relax, tol, prop_work(NODE_PROP_PASSES, rows.nnz()));
+            let (after_orb, after_orb_prunes) = prop.orbital_counts();
+            self.stats.orbital_fixings += after_orb - before_orb;
+            self.stats.orbital_prunes += after_orb_prunes - before_orb_prunes;
+            if propagated.is_err() {
                 self.stats.prop_prunes += 1;
                 return Err(Infeasible);
             }
@@ -6192,6 +6296,21 @@ mod tests {
     /// A racing probe restarts the search on its fixings at the share, or on conflicts the root's
     /// clique table missed whatever it fixes.
     #[test]
+    fn the_chain_pays_when_it_moves_the_root_bound_in_the_objectives_direction() {
+        // Minimising: a higher bound is a move; a lower or equal one is not.
+        assert!(chain_moves_the_root(1.0, -18.29, -12.6));
+        assert!(!chain_moves_the_root(1.0, 1.0, 1.0));
+        assert!(!chain_moves_the_root(1.0, 1.0, 1.0 + 1e-9));
+        assert!(!chain_moves_the_root(1.0, 5.0, 4.0));
+        // Maximising: the bound moves down.
+        assert!(chain_moves_the_root(-1.0, 100.0, 90.0));
+        assert!(!chain_moves_the_root(-1.0, 100.0, 100.0));
+        // The tolerance scales with the bound.
+        assert!(!chain_moves_the_root(1.0, 1e6, 1e6 + 0.5));
+        assert!(chain_moves_the_root(1.0, 1e6, 1e6 + 2.0));
+    }
+
+    #[test]
     fn a_probe_restarts_on_its_fixings_or_on_conflicts_the_table_missed() {
         assert!(restarts_on_probe(20, 100, 0.2, false));
         // The preview restarts only above the root's bound, in the model's own sense.
@@ -6603,8 +6722,11 @@ mod tests {
             fixed: 7,
             orbitopes: 1,
             orbitope_fixed: 3,
+            orbitopes_passed: 0,
             lexred: 0,
+            orbital: 0,
             secs: 1e-4,
+            read_secs: 0.0,
         };
         let mut later = solution();
         later.symmetry = SymmetryReport {

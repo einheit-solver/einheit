@@ -105,13 +105,22 @@ pub struct SymmetryReport {
     pub cuts: usize,
     /// Columns fixed to 0, where a cut and a row forbidding the pair at 1 together imply it.
     pub fixed: usize,
-    /// Packing orbitopes found among the generators, and the columns their root fixing set to 0.
+    /// Packing orbitopes that took their generator component, and the columns their root fixing
+    /// set to 0.
     pub orbitopes: usize,
     pub orbitope_fixed: usize,
+    /// Packing orbitopes found and passed over, because the component's own Schreier–Sims chain
+    /// fixed more columns at the root than the orbitope's root fixing.
+    pub orbitopes_passed: usize,
     /// Generators handed to lexicographic reduction at the nodes ([`crate::mip::lexred`]).
     pub lexred: usize,
+    /// Generators handed to orbital fixing at the nodes ([`crate::mip::orbital`]).
+    pub orbital: usize,
     /// Wall seconds of detection and cut generation.
     pub secs: f64,
+    /// Wall seconds of the root read that chose between the chain and orbital fixing (the
+    /// caller's; 0 when no choice was read).
+    pub read_secs: f64,
 }
 
 impl SymmetryReport {
@@ -125,8 +134,11 @@ impl SymmetryReport {
         fixed: 0,
         orbitopes: 0,
         orbitope_fixed: 0,
+        orbitopes_passed: 0,
         lexred: 0,
+        orbital: 0,
         secs: 0.0,
+        read_secs: 0.0,
     };
 }
 
@@ -527,7 +539,7 @@ fn is_identity(p: &[u32]) -> bool {
 }
 
 /// The orbit of `l` under `gens`, with a transversal: `rep[x]` maps `l` to `x`.
-fn orbit(l: usize, gens: &[Vec<u32>]) -> Vec<(usize, Vec<u32>)> {
+pub(crate) fn orbit(l: usize, gens: &[Vec<u32>]) -> Vec<(usize, Vec<u32>)> {
     let n = gens.first().map_or(0, Vec::len);
     let mut seen = vec![false; n];
     seen[l] = true;
@@ -862,7 +874,7 @@ fn schreier_sims(lp: &Lp, gens: Vec<Vec<u32>>, deadline: Instant) -> Chain {
 /// `(x, s)` evenly spaced over all of them, the identity and repeats dropped, at most
 /// [`MAX_STAB_GENERATORS`] kept, and none past `deadline`. Fewer generate a subgroup of the
 /// stabilizer, which keeps the chain valid.
-fn stabilizer(
+pub(crate) fn stabilizer(
     l: usize,
     group: &[Vec<u32>],
     reps: &[(usize, Vec<u32>)],
@@ -1102,7 +1114,12 @@ fn packing_orbitope(
 /// The returned model's feasible set holds a member of every orbit of the original's feasible
 /// points, at the same objective. With `lexred`, the generators no orbitope takes go to
 /// `found_perms` for lexicographic reduction at the nodes ([`crate::mip::lexred`]) and no chain
-/// is built, so the model comes back `None` unless an orbitope fixed something.
+/// is built, so the model comes back `None` unless an orbitope fixed something. With `orbital`
+/// (and not `lexred`) the chain is built as well and the same generators go to `found_orbital`
+/// for orbital fixing at the nodes ([`crate::mip::orbital`]); `without_chain` then holds the model
+/// with the orbitopes' fixings alone, with the chain's cuts and fixings beside it, and the caller
+/// keeps one of the two handlings for those components: the chain when its cuts and fixings act
+/// at the root LP's optimum, the node handling otherwise. A component is never handled by both.
 #[must_use]
 #[allow(clippy::too_many_arguments)]
 pub fn handle(
@@ -1110,9 +1127,12 @@ pub fn handle(
     time: f64,
     orbitopes: bool,
     lexred: bool,
+    orbital: bool,
     report: &mut SymmetryReport,
     found_orbitopes: &mut Vec<PackingOrbitope>,
     found_perms: &mut Vec<LexPerm>,
+    found_orbital: &mut Vec<Vec<u32>>,
+    without_chain: &mut Option<(Lp, Vec<Cut>, Vec<usize>)>,
 ) -> Option<Lp> {
     let started = Instant::now();
     let mut stop = SymmetryStop::Done;
@@ -1122,9 +1142,11 @@ pub fn handle(
     report.moved_columns = (0..lp.num_cols())
         .filter(|&j| gens.iter().any(|p| p[j] as usize != j))
         .count();
-    // Components of the generators that form full orbitopes take the orbitope's root fixing;
-    // the rest go to the Schreier–Sims chain. Components move disjoint columns, so the two
-    // reductions combine.
+    // Components of the generators that form full orbitopes take the orbitope's root fixing,
+    // unless the component's own Schreier–Sims chain fixes more columns at the root (cod105: the
+    // orbitope fixes one column, the chain 677 and the root LP moves from −18.29 to −12.60); the
+    // rest go to the Schreier–Sims chain. Components move disjoint columns, so the two
+    // reductions combine, and one component is handled by exactly one of them.
     let row_view = crate::mip::propagate::RowView::new(lp);
     let found = if orbitopes {
         find_orbitopes(&gens, &|o| {
@@ -1135,11 +1157,17 @@ pub fn handle(
     };
     let mut orbitope_fixed: Vec<usize> = Vec::new();
     let mut taken = vec![false; gens.len()];
+    let deadline = Instant::now() + Duration::from_secs_f64((time * 0.5).max(0.0));
     for (o, comp) in &found {
         let Some(packing) = packing_orbitope(lp, &row_view, o) else {
             continue;
         };
         let fixed = packing.root_fixing();
+        let own: Vec<Vec<u32>> = comp.iter().map(|&t| gens[t].clone()).collect();
+        if schreier_sims(lp, own, deadline).fixed.len() > fixed.len() {
+            report.orbitopes_passed += 1;
+            continue;
+        }
         found_orbitopes.push(packing);
         report.orbitopes += 1;
         orbitope_fixed.extend(fixed);
@@ -1153,6 +1181,11 @@ pub fn handle(
         .zip(&taken)
         .filter_map(|(g, &t)| (!t).then_some(g))
         .collect();
+    let orbital_gens: Vec<Vec<u32>> = if orbital && !lexred {
+        gens.clone()
+    } else {
+        Vec::new()
+    };
     let chain = if gens.is_empty() {
         Chain {
             cuts: Vec::new(),
@@ -1168,13 +1201,23 @@ pub fn handle(
             leaders: 0,
         }
     } else {
-        let deadline = Instant::now() + Duration::from_secs_f64((time * 0.5).max(0.0));
         schreier_sims(lp, gens, deadline)
     };
     report.leaders = chain.leaders;
     report.cuts = chain.cuts.len();
     report.fixed = chain.fixed.len();
     report.secs = started.elapsed().as_secs_f64();
+    if !orbital_gens.is_empty() {
+        report.orbital = orbital_gens.len();
+        found_orbital.extend(orbital_gens);
+        if !chain.cuts.is_empty() || !chain.fixed.is_empty() {
+            let mut base = lp.clone();
+            for &j in &orbitope_fixed {
+                base.col_upper[j] = 0.0;
+            }
+            *without_chain = Some((base, chain.cuts.clone(), chain.fixed.clone()));
+        }
+    }
     if chain.cuts.is_empty() && chain.fixed.is_empty() && orbitope_fixed.is_empty() {
         return None;
     }
@@ -1235,9 +1278,12 @@ mod tests {
             10.0,
             false,
             false,
+            false,
             &mut report,
             &mut Vec::new(),
             &mut Vec::new(),
+            &mut Vec::new(),
+            &mut None,
         )
         .expect("the machines are symmetric");
         assert!(report.generators >= 2, "{report:?}");
@@ -1266,7 +1312,8 @@ mod tests {
 
     /// The machine swaps exchange whole matrix columns (`x0k`, `x1k`, `yk`), so they form one full
     /// orbitope of three columns. Its packing rows are the two job rows: the first job keeps one
-    /// machine and the second two, three columns fixed in all, and no Schreier–Sims cut is taken.
+    /// machine and the second two, three columns fixed in all. The component's own chain fixes
+    /// four (the chain test above), so `handle` passes the orbitope over and keeps the chain.
     #[test]
     fn interchangeable_machines_form_an_orbitope() {
         let lp = machines();
@@ -1279,28 +1326,32 @@ mod tests {
         let o = &found[0].0;
         assert_eq!((o.cols.len(), o.cols[0].len()), (3, 3));
         let mut report = SymmetryReport::OFF;
-        let fixed = handle(
+        let cut = handle(
             &lp,
             10.0,
             true,
             false,
+            false,
             &mut report,
             &mut Vec::new(),
             &mut Vec::new(),
+            &mut Vec::new(),
+            &mut None,
         )
         .expect("the machines are symmetric");
         assert_eq!(
-            (report.orbitopes, report.orbitope_fixed, report.cuts),
-            (1, 3, 0)
+            (
+                report.orbitopes,
+                report.orbitopes_passed,
+                report.fixed,
+                report.cuts
+            ),
+            (0, 1, 4, 2),
+            "the chain fixes four, the orbitope three: the chain keeps the component ({report:?})"
         );
-        let free = |job: usize| {
-            (0..3)
-                .filter(|&k| fixed.col_upper[job * 3 + k] == 1.0)
-                .count()
-        };
-        assert_eq!((free(0), free(1)), (1, 2), "{:?}", fixed.col_upper);
+        assert_eq!(cut.col_upper.iter().filter(|&&u| u == 0.0).count(), 4);
         assert!(
-            (6..9).all(|j| fixed.col_upper[j] == 1.0),
+            (6..9).all(|j| cut.col_upper[j] == 1.0),
             "no machine column is fixed"
         );
     }
@@ -1361,6 +1412,82 @@ mod tests {
         assert_eq!(of(3, 4), vec![0]);
     }
 
+    /// One job on `k` interchangeable machines: `x_k` puts the job on machine `k`, opening it costs
+    /// `y_k`. The machine swaps form one orbitope of `k` two-row columns with one packing row (the
+    /// job row), whose root fixing fixes `k − 1` job columns; the component's chain fixes the same
+    /// `k − 1` (the job row's conflicts) and cuts the rest, so the orbitope fixes no less and takes
+    /// the component.
+    fn one_job(k: usize) -> Lp {
+        let mut b = LpBuilder::new();
+        let x: Vec<_> = (0..k)
+            .map(|m| b.add_var(format!("x{m}"), 0.0, 0.0, 1.0))
+            .collect();
+        let y: Vec<_> = (0..k)
+            .map(|m| b.add_var(format!("y{m}"), 1.0, 0.0, 1.0))
+            .collect();
+        let terms: Vec<_> = x.iter().map(|&v| (v, 1.0)).collect();
+        b.add_constraint("job", &terms, 1.0, 1.0);
+        for m in 0..k {
+            b.add_constraint(
+                format!("cap{m}"),
+                &[(x[m], 1.0), (y[m], -1.0)],
+                f64::NEG_INFINITY,
+                0.0,
+            );
+        }
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 2 * k];
+        lp
+    }
+
+    #[test]
+    fn an_orbitope_that_fixes_no_less_than_its_chain_keeps_the_component() {
+        let lp = one_job(3);
+        let gens = generators(&lp, 10.0, &mut SymmetryStop::NotRun);
+        let rows = crate::mip::propagate::RowView::new(&lp);
+        let found = find_orbitopes(&gens, &|o| {
+            packing_orbitope(&lp, &rows, o).map_or(0, |p| p.root_fixing().len())
+        });
+        assert_eq!(found.len(), 1);
+        let (o, comp) = &found[0];
+        let orbitope_fixed = packing_orbitope(&lp, &rows, o)
+            .expect("the job row is a packing row")
+            .root_fixing()
+            .len();
+        let own: Vec<Vec<u32>> = comp.iter().map(|&t| gens[t].clone()).collect();
+        let chain_fixed = schreier_sims(&lp, own, Instant::now() + Duration::from_secs(10))
+            .fixed
+            .len();
+        assert!(
+            orbitope_fixed >= chain_fixed,
+            "orbitope {orbitope_fixed}, chain {chain_fixed}"
+        );
+        let mut report = SymmetryReport::OFF;
+        handle(
+            &lp,
+            10.0,
+            true,
+            false,
+            false,
+            &mut report,
+            &mut Vec::new(),
+            &mut Vec::new(),
+            &mut Vec::new(),
+            &mut None,
+        )
+        .expect("the machines are symmetric");
+        assert_eq!(
+            (
+                report.orbitopes,
+                report.orbitopes_passed,
+                report.orbitope_fixed,
+                report.cuts
+            ),
+            (1, 0, orbitope_fixed, 0),
+            "{report:?}"
+        );
+    }
+
     /// With machine 0's opening cost raised, machines 1 and 2 still swap and so do the two
     /// identical jobs, but nothing moves machine 0 onto another machine: `y0` is fixed by every
     /// generator, and machine 0's job columns `x00`, `x10` map only onto each other.
@@ -1374,9 +1501,12 @@ mod tests {
             10.0,
             false,
             false,
+            false,
             &mut report,
             &mut Vec::new(),
             &mut Vec::new(),
+            &mut Vec::new(),
+            &mut None,
         );
         let gens = generators(&lp, 10.0, &mut SymmetryStop::NotRun);
         assert!(!gens.is_empty());
@@ -1408,9 +1538,12 @@ mod tests {
                 10.0,
                 false,
                 false,
+                false,
                 &mut report,
                 &mut Vec::new(),
-                &mut Vec::new()
+                &mut Vec::new(),
+                &mut Vec::new(),
+                &mut None
             )
             .is_none()
         );

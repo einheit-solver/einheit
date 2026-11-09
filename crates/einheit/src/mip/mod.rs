@@ -48,6 +48,7 @@ pub mod level2;
 pub mod lexred;
 mod live;
 mod memory;
+pub mod orbital;
 pub mod orbitope;
 pub mod parity;
 pub mod plugin;
@@ -701,6 +702,13 @@ pub struct Options {
     /// path branched (`Dynamic`). `None` keeps the Schreier–Sims cuts. Default **off**.
     // Default off until the MILP gate decides (lever-promotion protocol).
     pub symmetry_lexred: Option<lexred::LexOrder>,
+    /// With [`symmetry`](Self::symmetry), handle the generators no orbitope takes by **orbital
+    /// fixing** at the nodes ([`orbital`]) instead of Schreier–Sims cuts at the root: at each
+    /// node, every orbit of the stabiliser of the path's 1-branchings that holds a 0-branching
+    /// is fixed to 0 (Ostrowski et al. 2011). [`symmetry_lexred`](Self::symmetry_lexred) wins
+    /// when both are set. Default **off**.
+    // Default off until the MILP gate decides (lever-promotion protocol).
+    pub symmetry_orbital: bool,
     /// Before the search, after probing and symmetry handling, shrink the coefficients of integer
     /// columns in every row with one finite side down to the row's excess over its side
     /// ([`strengthen`], Savelsbergh 1994): the integer points stay, the LP relaxation shrinks,
@@ -941,6 +949,7 @@ impl Default for Options {
             symmetry: false,
             symmetry_orbitopes: true,
             symmetry_lexred: None,
+            symmetry_orbital: false,
             coefficient_strengthening: false,
             implied_strengthening: ImpliedStrengthening::Off,
             dual_aggregation: true,
@@ -1035,6 +1044,7 @@ impl std::fmt::Debug for Options {
             .field("symmetry", &self.symmetry)
             .field("symmetry_orbitopes", &self.symmetry_orbitopes)
             .field("symmetry_lexred", &self.symmetry_lexred)
+            .field("symmetry_orbital", &self.symmetry_orbital)
             .field("coefficient_strengthening", &self.coefficient_strengthening)
             .field("implied_strengthening", &self.implied_strengthening)
             .field("dual_aggregation", &self.dual_aggregation)
@@ -1095,6 +1105,10 @@ pub struct Solution {
     pub prop_tightenings: u64,
     /// Bounds lexicographic reduction tightened at the nodes ([`Options::symmetry_lexred`]).
     pub lexred_tightenings: u64,
+    /// Columns orbital fixing set to 0 at the nodes, and nodes it proved empty
+    /// ([`Options::symmetry_orbital`]).
+    pub orbital_fixings: u64,
+    pub orbital_prunes: u64,
     /// Nodes pruned by propagation without an LP solve (counted in [`nodes`](Self::nodes)).
     pub prop_prunes: u64,
     /// Whether reduced-cost fixing ran ([`Options::reduced_cost_fixing`]).
