@@ -47,6 +47,7 @@ use crate::mip::live::{LiveRows, Version};
 use crate::mip::memory::{MemoryWatch, Pressure};
 use crate::mip::orbitope::PackingOrbitope;
 use crate::mip::plugin::HeurTime;
+use crate::mip::probing::Implications;
 use crate::mip::probing::ProbeReport;
 use crate::mip::propagate::{Infeasible, RowView};
 use crate::mip::pump::EventPump;
@@ -336,10 +337,18 @@ pub(crate) struct RacedProbe {
     /// Pairs of literals the probe proved conflicting, for the clique table; empty unless clique
     /// cuts asked for them ([`crate::mip::probing::probe_conflicts_until`]).
     pub(crate) conflicts: Vec<(u32, u32)>,
-    /// Binaries the probe's two sides fixed to opposite values, counted toward the restart's
-    /// share when the rounds on probing's results are on
-    /// ([`crate::mip::Options::implied_strengthening`]); zero otherwise.
-    pub(crate) equivalences: usize,
+    /// What each side of every binary possible both ways implied, and the binaries both sides
+    /// fixed to opposite values, when the rounds on probing's results are on
+    /// ([`crate::mip::Options::implied_strengthening`]): the lead previews the rounds on them
+    /// to decide a restart. Empty otherwise.
+    pub(crate) implications: Implications,
+}
+
+impl RacedProbe {
+    /// Binaries the probe's two sides fixed to opposite values.
+    pub(crate) fn equivalences(&self) -> usize {
+        self.implications.equivalences().len()
+    }
 }
 
 impl<'a> Shared<'a> {

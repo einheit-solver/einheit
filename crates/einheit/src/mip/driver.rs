@@ -636,7 +636,9 @@ fn race_restarting<Br: Brancher, R: Reporter>(
     if seeded {
         proven_by_seed(&mut sol);
     }
-    let (Some((model, fixed, conflicts, closed, orbitopes)), Some(next)) = (restart, next) else {
+    let (Some((model, fixed, prepared, conflicts, closed, orbitopes)), Some(next)) =
+        (restart, next)
+    else {
         return sol;
     };
     // A search whose root adopted the closed-root loop ([`Options::closed_root_loop`]) restarts
@@ -681,6 +683,7 @@ fn race_restarting<Br: Brancher, R: Reporter>(
             conflicts: carry_conflicts(&conflicts, &map),
             orbitopes: carry_orbitopes(&orbitopes, &map, &model),
             restarted: true,
+            rounds_done: prepared,
         };
         race_restarting(
             &presolved.model,
@@ -707,6 +710,7 @@ fn race_restarting<Br: Brancher, R: Reporter>(
                 conflicts,
                 orbitopes,
                 restarted: true,
+                rounds_done: prepared,
             },
             false,
             opts,
@@ -733,7 +737,7 @@ fn outer_halted(outer: Option<&AtomicU8>) -> bool {
 /// A search's request to restart: the model to restart on, the integer columns the root fixing
 /// fixed, and the pairs of literals probing proved conflicting, for the restarted search's clique
 /// table.
-type Restarting = (Lp, usize, Vec<(u32, u32)>, bool, Vec<PackingOrbitope>);
+type Restarting = (Lp, usize, bool, Vec<(u32, u32)>, bool, Vec<PackingOrbitope>);
 
 /// What a restarted search carries from the search it restarts: probing's conflicts
 /// ([`carry_conflicts`]) and the packing orbitopes node propagation fixed by
@@ -746,6 +750,10 @@ struct Carried {
     /// ([`Options::implied_strengthening`]) run in a restarted search, where the racing probe's
     /// result that caused the restart is in the model, and not in the first.
     restarted: bool,
+    /// Whether the model to restart on already carries the rounds' work: the lead previewed them
+    /// on the racing probe's result and restarted on that model, so the restarted search runs
+    /// them no more.
+    rounds_done: bool,
 }
 
 /// The packing orbitopes carried to a presolved model: each entry mapped through `map`
@@ -851,6 +859,7 @@ fn carry_first_race(later: &mut Solution, first: &Solution) {
     later.postsolve_rejects += first.postsolve_rejects;
     later.root_lp_bound = first.root_lp_bound;
     later.root_cut_bound = first.root_cut_bound;
+    later.restart_preview_bound = first.restart_preview_bound;
     later.root_cut_rounds = first.root_cut_rounds;
     later.root_cuts = first.root_cuts;
     later.root_cuts_gmi = first.root_cuts_gmi;
@@ -945,11 +954,13 @@ fn race_on<Br: Brancher, R: Reporter>(
         conflicts: carried_conflicts,
         orbitopes: mut carried_orbitopes,
         restarted,
+        rounds_done,
     } = carried;
     // The rounds on probing's two-sided results ([`Options::implied_strengthening`]) run where
     // the model already holds a probe's result: in a restarted search, or when probing before
     // the search was asked for. The first search keeps the racing probe as shipped.
-    let rounds_on = opts.implied_strengthening.on() && (restarted || opts.probing);
+    let rounds_on =
+        opts.implied_strengthening.on() && ((restarted && !rounds_done) || opts.probing);
     let mut conflicts = carried_conflicts;
     // With one racer there is no racer to probe beside the root: it probes before the search.
     // Strengthening by probing's implications probes before the search, every binary, and
@@ -1223,6 +1234,73 @@ fn merge_probe_reports(into: &mut ProbeReport, round: &ProbeReport) {
     into.micros += round.micros;
 }
 
+/// The share of the time left that the root LP may have taken for the lead to preview the rounds
+/// on the racing probe's result ([`Options::implied_strengthening`]), and the share of it the
+/// preview's LP may spend. Provisional, not fitted.
+const PREVIEW_LP_SHARE: f64 = 0.1;
+
+/// The least time the preview's LP may take, so a root LP of a few milliseconds does not cap it
+/// below what any LP needs, and the multiple of the root LP's time it may take above that: the
+/// preview's model carries the equations and the tightened rows, so its LP is not the root's.
+/// Provisional, not fitted.
+const PREVIEW_LP_FLOOR_SECS: f64 = 2.0;
+const PREVIEW_LP_MULTIPLE: f64 = 2.0;
+
+/// The share of the free integer columns the racing probe must fix for the lead to preview the
+/// rounds on its result when it proved no binary equal to another. Provisional, not fitted.
+const PREVIEW_FIXED_SHARE: f64 = 0.01;
+
+/// The preview LP's time with no time limit on the solve, when the probe proved binaries equal.
+/// Provisional, not fitted.
+const PREVIEW_LP_UNBOUNDED_SECS: f64 = 60.0;
+
+/// The rounds on probing's results ([`Options::implied_strengthening`]) applied to `model` from
+/// the racing probe's record, without probing again: the coefficient passes by mode, and the
+/// binaries both sides fixed to opposite values stated as equations for the restart's presolve
+/// to substitute away. The model as given when the record gives the rounds nothing to do: the
+/// probe's bounds alone are then what the preview reads.
+fn rounds_preview(model: &Lp, implications: &Implications, opts: &Options) -> Lp {
+    let mode = opts.implied_strengthening;
+    let mut current: Option<Lp> = None;
+    if mode.strengthens() {
+        if let Some((m, _)) = strengthen::strengthen(model) {
+            current = Some(m);
+        }
+        if let Some((m, _)) =
+            strengthen::strengthen_implied(current.as_ref().unwrap_or(model), implications)
+        {
+            current = Some(m);
+        }
+    }
+    if mode.aggregates() && !implications.equivalences().is_empty() {
+        let relations: Vec<(usize, usize, bool)> = implications
+            .equivalences()
+            .iter()
+            .map(|&(j, k, negated)| (k as usize, j as usize, negated))
+            .collect();
+        current = Some(dual_agg::with_relations(
+            current.as_ref().unwrap_or(model),
+            &relations,
+        ));
+    }
+    current.unwrap_or_else(|| model.clone())
+}
+
+/// How far above the root's bound, relative to its size, the rounds' preview relaxation must
+/// stand for the search to restart on it: a move inside this is the re-presolve's and the second
+/// root's cost for nothing (uccase12 restarted on 2e-6 and paid 40 s). Provisional, not fitted.
+const PREVIEW_MOVE: f64 = 1e-4;
+
+/// Whether the rounds' preview relaxation, at objective `preview` in the model's own sense, stands
+/// above the root's bound `root` by [`PREVIEW_MOVE`] of its size (`dir` is +1 for a minimization,
+/// −1 for a maximization): a restart that starts above where the root ended.
+fn preview_beats_root(dir: f64, preview: f64, root: f64) -> bool {
+    if !root.is_finite() {
+        return preview.is_finite();
+    }
+    dir * preview > dir * root + PREVIEW_MOVE * root.abs().max(1.0)
+}
+
 /// Probing's budget when it races the root ([`Options::probing_race`]): every binary, since
 /// the search does not wait for it, and stopped when the search ends.
 /// Whether probing `relax`'s binaries with the row `dir · cᵀx ≤ cutoff − dir · c₀` beside its
@@ -1367,7 +1445,6 @@ fn race_probe(lp: &Lp, opts: &Options, shared: &Shared<'_>, me: usize, second: b
         want_conflicts.then_some(&mut conflicts),
         opts.implied_strengthening.on().then_some(&mut implications),
     );
-    let equivalences = implications.equivalences().len();
     let bounds = probed.map(|probed| {
         probed.map_or_else(Vec::new, |m| {
             (0..lp.num_cols())
@@ -1387,7 +1464,12 @@ fn race_probe(lp: &Lp, opts: &Options, shared: &Shared<'_>, me: usize, second: b
                 .iter()
                 .filter(|&&(j, lo, hi)| free(j) && lo == hi)
                 .count();
-            restarts_on_probe(fixed + equivalences, n_free, opts.restart_share, false)
+            restarts_on_probe(
+                fixed + implications.equivalences().len(),
+                n_free,
+                opts.restart_share,
+                false,
+            )
         }
     };
     // The second probe publishes only a result the lead will restart on.
@@ -1396,7 +1478,7 @@ fn race_probe(lp: &Lp, opts: &Options, shared: &Shared<'_>, me: usize, second: b
             bounds,
             report,
             conflicts,
-            equivalences,
+            implications,
         });
     if published && restarts {
         shared.probe_restarts().store(true, Ordering::Release);
@@ -1564,10 +1646,11 @@ fn race_shared<Br: Brancher, R: Reporter>(
     let mut outcome = merge(&shared, outcomes);
     // A restart carries probing's conflicts: they hold for the restarted model, whose points are
     // points of this one.
-    let restart = outcome.restart.take().map(|(model, fixed)| {
+    let restart = outcome.restart.take().map(|(model, fixed, prepared)| {
         (
             model,
             fixed,
+            prepared,
             shared.conflicts().to_vec(),
             shared.closed_shape(),
             shared.orbitopes().to_vec(),
@@ -1813,8 +1896,10 @@ enum Stop {
 
 /// The root's restart decision ([`Racer::restart_decision`]).
 enum Restart {
-    /// Restart on this model; the root fixing fixed this many integer columns.
-    On(Box<Lp>, usize),
+    /// Restart on this model; the root fixing fixed this many integer columns. The flag says the
+    /// model already carries the rounds on probing's results ([`Options::implied_strengthening`]),
+    /// so the restarted search runs them no more.
+    On(Box<Lp>, usize, bool),
     /// The root fixing leaves no point better than the incumbent: the incumbent is optimal.
     NothingBetter,
 }
@@ -1955,6 +2040,9 @@ struct RootStats {
     lp_bound: f64,
     /// The root LP objective on the relaxation the tree solves (model sense).
     cut_bound: f64,
+    /// The bound the rounds' preview reached on the racing probe's result (model sense), when
+    /// the lead previewed one ([`Options::implied_strengthening`]); NaN otherwise.
+    preview_bound: f64,
     cut_rounds: u32,
     /// Cuts in the frozen pool, and how many of them are GMI cuts.
     cuts: u64,
@@ -2003,6 +2091,7 @@ impl Default for RootStats {
         RootStats {
             lp_bound: f64::NAN,
             cut_bound: f64::NAN,
+            preview_bound: f64::NAN,
             cut_rounds: 0,
             cuts: 0,
             cuts_gmi: 0,
@@ -2097,7 +2186,7 @@ struct Outcome {
     open_key: f64,
     /// The model the search restarts on, and the integer columns the root fixing fixed
     /// ([`Options::restart`]): the lead's root asked for a restart.
-    restart: Option<(Lp, usize)>,
+    restart: Option<(Lp, usize, bool)>,
     /// Arena nodes still holding a basis, and the distinct allocations among them (test builds
     /// only: the node-memory invariant's readout).
     #[cfg(test)]
@@ -2399,6 +2488,7 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         donations: shared.donations(),
         root_lp_bound: o.root.lp_bound,
         root_cut_bound: o.root.cut_bound,
+        restart_preview_bound: o.root.preview_bound,
         root_cut_rounds: o.root.cut_rounds,
         root_cuts: o.root.cuts,
         root_cuts_gmi: o.root.cuts_gmi,
@@ -2487,7 +2577,7 @@ struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
     branched: Vec<u32>,
     /// The model the lead restarts on and the integer columns it fixes, set when the tree walk
     /// stops for a restart ([`Stop::Restart`]).
-    pending_restart: Option<(Lp, usize)>,
+    pending_restart: Option<(Lp, usize, bool)>,
     /// The share of the integer columns the racer's next sub-MIP may fix
     /// ([`Options::sub_mip_adaptive`]).
     fixing_rate: submip::FixingRate,
@@ -3006,9 +3096,11 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             LpStatus::Unbounded => return self.resolve_unbounded_root(),
             LpStatus::IterationLimit => Stop::from_inconclusive(self.remaining()),
         };
-        if let (Stop::Restart, Some((model, fixed))) = (&stop, self.pending_restart.take()) {
+        if let (Stop::Restart, Some((model, fixed, prepared))) =
+            (&stop, self.pending_restart.take())
+        {
             return Outcome {
-                restart: Some((model, fixed)),
+                restart: Some((model, fixed, prepared)),
                 ..self.outcome(Status::Unknown, f64::NAN)
             };
         }
@@ -3019,8 +3111,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     /// proven when nothing better than the incumbent is left.
     fn restart_outcome(&mut self, r: Restart) -> Outcome {
         match r {
-            Restart::On(model, fixed) => Outcome {
-                restart: Some((*model, fixed)),
+            Restart::On(model, fixed, prepared) => Outcome {
+                restart: Some((*model, fixed, prepared)),
                 ..self.outcome(Status::Unknown, f64::NAN)
             },
             Restart::NothingBetter => self.end_race(Stop::Proven),
@@ -3289,17 +3381,94 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             model.col_lower[j] = l;
             model.col_upper[j] = h;
         }
+        // With the rounds on probing's results on ([`Options::implied_strengthening`]), the
+        // restart is decided by what they do: the rounds run on the probe's result here, without
+        // probing again, and their relaxation is solved; the search restarts on that model when
+        // its bound is above the root's, and the restarted search runs the rounds no more. A
+        // root LP too slow for a preview falls back to the share.
+        // A probe that fixed almost nothing and proved no binary equal to another gives the
+        // rounds nothing to work with: its bounds go to the nodes without a preview.
+        let substantial =
+            probe.equivalences() > 0 || fixed as f64 >= PREVIEW_FIXED_SHARE * n_free as f64;
+        if self.opts.implied_strengthening.on() && shared.restart_allowed() && substantial {
+            let affordable = self
+                .remaining()
+                .is_none_or(|left| self.root.lp_secs <= left * PREVIEW_LP_SHARE);
+            // The decision reads the rounds on the search's model without the root's cuts
+            // (`self.lp`; `base()` is the published cut relaxation) against the bound the root
+            // reached with them: a restart starts a fresh root, so the probe's results have to
+            // beat the first root's whole work on their own. The model restarted on keeps the
+            // cuts.
+            let mut plain = self.lp.clone();
+            for &(j, lo, hi) in bounds {
+                plain.col_lower[j] = lo.max(plain.col_lower[j]);
+                plain.col_upper[j] = hi.min(plain.col_upper[j]);
+            }
+            if affordable {
+                let preview = rounds_preview(&plain, &probe.implications, self.opts);
+                // The restart presolves what it restarts on, and that presolve may drop rows the
+                // LP relaxation leaned on; the preview reads the presolved model, as the
+                // restarted root will.
+                let presolved = DefaultPresolve::shipped()
+                    .mip_mode(self.opts.int_tol, self.opts.feas_tol)
+                    .dominated_pairs(self.opts.presolve_dominated_pairs)
+                    .presolve(&preview);
+                if presolved.status == PresolveStatus::Infeasible {
+                    return Some(Restart::NothingBetter);
+                }
+                // The preview's LP may take what the root LP took, and no more: a preview that
+                // cannot be read in that time decides nothing and costs no more than the root.
+                let mut lp_opts = LpOptions {
+                    driver: Driver::Dual,
+                    presolve: PresolveMode::Off,
+                    callbacks: crate::lp::Callbacks::new(),
+                    ..self.opts.lp.clone()
+                };
+                // A preview that substitutes binaries out is a larger LP than the root's and
+                // may take the whole share; one of fixings alone takes the root LP's time.
+                let mut cap = if probe.equivalences() > 0 {
+                    f64::INFINITY
+                } else {
+                    (PREVIEW_LP_MULTIPLE * self.root.lp_secs).max(PREVIEW_LP_FLOOR_SECS)
+                };
+                if let Some(left) = self.remaining() {
+                    cap = cap.min((left * PREVIEW_LP_SHARE).max(0.0));
+                }
+                if !cap.is_finite() {
+                    cap = PREVIEW_LP_UNBOUNDED_SECS;
+                }
+                lp_opts.time_limit = Some(cap);
+                let sol = lp_solve(&presolved.model, &lp_opts);
+                self.stats.lp_iters += sol.iters;
+                let restart = match sol.status {
+                    LpStatus::Infeasible => return Some(Restart::NothingBetter),
+                    LpStatus::Optimal => {
+                        self.root.preview_bound = sol.objective;
+                        preview_beats_root(self.dir, sol.objective, self.root.cut_bound)
+                    }
+                    _ => false,
+                };
+                // Conflicts the root's clique table lacks restart the search as they do without
+                // the preview: the restarted root's table takes them.
+                if restart || missed {
+                    let prepared = rounds_preview(&model, &probe.implications, self.opts);
+                    return Some(Restart::On(Box::new(prepared), fixed, true));
+                }
+                shared.set_probe_bounds(bounds.clone());
+                return None;
+            }
+        }
         // Binaries the probe proved equal to another count as fixings for the restart's share:
         // the restarted search's rounds substitute them out ([`Options::implied_strengthening`]).
         if shared.restart_allowed()
             && restarts_on_probe(
-                fixed + probe.equivalences,
+                fixed + probe.equivalences(),
                 n_free,
                 self.opts.restart_share,
                 missed,
             )
         {
-            return Some(Restart::On(Box::new(model), fixed));
+            return Some(Restart::On(Box::new(model), fixed, false));
         }
         shared.set_probe_bounds(bounds.clone());
         None
@@ -3798,7 +3967,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             model.col_lower[j] = lo;
             model.col_upper[j] = hi;
         }
-        Some(Restart::On(Box::new(model), fixed))
+        Some(Restart::On(Box::new(model), fixed, false))
     }
 
     fn end_race(&self, stop: Stop) -> Outcome {
@@ -4390,8 +4559,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 return Stop::Memory;
             }
             match self.probe_checkpoint() {
-                Some(Restart::On(model, fixed)) => {
-                    self.pending_restart = Some((*model, fixed));
+                Some(Restart::On(model, fixed, prepared)) => {
+                    self.pending_restart = Some((*model, fixed, prepared));
                     return Stop::Restart;
                 }
                 Some(Restart::NothingBetter) => return Stop::Proven,
@@ -4409,8 +4578,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             // With the root heuristics deferred, the restart is decided at each better incumbent.
             if improved && let Some((duals, x)) = self.root_sol.take() {
                 match self.restart_decision(&duals, &x) {
-                    Some(Restart::On(model, fixed)) => {
-                        self.pending_restart = Some((*model, fixed));
+                    Some(Restart::On(model, fixed, prepared)) => {
+                        self.pending_restart = Some((*model, fixed, prepared));
                         return Stop::Restart;
                     }
                     Some(Restart::NothingBetter) => return Stop::Proven,
@@ -6025,6 +6194,16 @@ mod tests {
     #[test]
     fn a_probe_restarts_on_its_fixings_or_on_conflicts_the_table_missed() {
         assert!(restarts_on_probe(20, 100, 0.2, false));
+        // The preview restarts only above the root's bound, in the model's own sense.
+        assert!(preview_beats_root(1.0, 7991.0, 7489.0));
+        assert!(!preview_beats_root(1.0, 99_718.0, 101_208.0));
+        assert!(preview_beats_root(-1.0, -8739.0, -8700.0));
+        assert!(!preview_beats_root(1.0, 7489.0, 7489.0));
+        // uccase12's move, 11,507.33 to 11,507.35, is inside the bar; nubu's 6,301,870 to
+        // 6,302,887 is not.
+        assert!(!preview_beats_root(1.0, 11_507.353, 11_507.328));
+        assert!(preview_beats_root(1.0, 6_302_887.0, 6_301_870.0));
+        assert!(preview_beats_root(1.0, 1.0, f64::NAN));
         assert!(!restarts_on_probe(19, 100, 0.2, false));
         assert!(restarts_on_probe(19, 100, 0.2, true));
         assert!(restarts_on_probe(0, 100, 0.2, true));
@@ -6075,6 +6254,7 @@ mod tests {
                     conflicts: carried,
                     orbitopes: Vec::new(),
                     restarted: false,
+                    rounds_done: false,
                 },
                 false,
                 &opts,
@@ -6100,7 +6280,7 @@ mod tests {
             bounds: Ok(Vec::new()),
             report: ProbeReport::OFF,
             conflicts,
-            equivalences: 0,
+            implications: Implications::default(),
         };
         let shared = Shared::new(&lp, None, &opts, 1.0, 2, MemoryWatch::none());
         assert!(shared.conflicts().is_empty());

@@ -787,6 +787,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         println!("stats.restart_fixed={}", sol.restart_fixed);
         println!("stats.root_lp_bound={}", sol.root_lp_bound);
         println!("stats.root_cut_bound={}", sol.root_cut_bound);
+        println!("stats.restart_preview_bound={}", sol.restart_preview_bound);
         println!("stats.root_cut_rounds={}", sol.root_cut_rounds);
         println!("stats.root_cuts={}", sol.root_cuts);
         println!("stats.root_cuts_gmi={}", sol.root_cuts_gmi);

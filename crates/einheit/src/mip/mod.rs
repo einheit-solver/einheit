@@ -1268,6 +1268,9 @@ pub struct Solution {
     /// The root LP's objective on the relaxation the tree solved — after the root cut loop when
     /// [`Options::root_cuts`] is on, else equal to [`root_lp_bound`](Self::root_lp_bound).
     pub root_cut_bound: f64,
+    /// The bound the rounds' preview on the racing probe's result reached
+    /// ([`Options::implied_strengthening`]), in the model's sense; NaN when none was taken.
+    pub restart_preview_bound: f64,
     /// Rounds of the root cut loop whose cuts were kept; `0` when it is off.
     pub root_cut_rounds: u32,
     /// Cuts in the frozen pool the tree solved against (rows appended to the original model).
