@@ -368,6 +368,12 @@
 //!   ADR 0085 (a Devex child that spends the root's pivots re-enters on steepest-edge) shipped `on`
 //!   with; `0.0` aborts the first Devex child on entry, so the dive prices steepest-edge from its
 //!   second node. Read only when `lp.simplex.warm_start.pivot_budget = "on"`.
+//! - `lp.simplex.warm_start.root_restart = "on" | "off"`: with `--dive` on the handle, a
+//!   steepest-edge child after the first is paused at the root's own pivot count, and goes on
+//!   from the root's basis when that starts closer to feasible (the sum of primal
+//!   infeasibilities) than the paused child stands, and from where it paused otherwise.
+//!   `dive.node.K.root_restart=<pivots discarded>` on the child it restarted; `dive.root_restarts`
+//!   and `dive.root_restarts_declined` count both outcomes. On by default; `"off"` turns it off.
 //! - `lp.simplex.warm_start.tau_guard = "on" | "off"`: with `--dive` on the handle, a child priced
 //!   on its parent's inherited steepest-edge weights (`lp.simplex.warm_start.edge_weight =
 //!   "inherit"`) watches what its `τ = B⁻¹ρ` solve costs — the abandonment switch's own
@@ -2339,6 +2345,7 @@ fn run_dive(
     let (mut iters, mut refactorizes, mut wall) = (0u64, 0u64, 0.0f64);
     let mut budget_aborts = 0u64;
     let mut tau_aborts = 0u64;
+    let mut root_restarts = 0u64;
     // the entry-time perturbation, summed over the re-solves: how many perturbed, and how many
     // the near-optimal gate turned down (`lp.simplex.method.dual.perturbation.warm_entry` drives the second to zero).
     let (mut warm_entry_perturbed, mut warm_entry_declined) = (0u64, 0u64);
@@ -2423,6 +2430,13 @@ fn run_dive(
                 budget_aborts += 1;
                 iters += wasted;
             }
+            if let Some(wasted) = sol.reopt_root_restart {
+                // the steepest-edge child spent the root's pivots and was re-entered from the
+                // root's basis: the discarded pivots are pooled the same way — they were spent.
+                println!("dive.node.{id}.root_restart={wasted}");
+                root_restarts += 1;
+                iters += wasted;
+            }
             if let Some(wasted) = sol.reopt_tau_abort {
                 // the steepest-edge child measured its τ solve unaffordable and was re-entered
                 // on Devex: the discarded pivots are pooled the same way — they were spent.
@@ -2477,6 +2491,11 @@ fn run_dive(
     println!("dive.resolve_iters={iters}");
     println!("dive.budget_aborts={budget_aborts}");
     println!("dive.tau_aborts={tau_aborts}");
+    println!("dive.root_restarts={root_restarts}");
+    println!(
+        "dive.root_restarts_declined={}",
+        handle.root_restarts_declined()
+    );
     println!("dive.latched_fallbacks={}", handle.latched_fallbacks());
     println!("dive.perturb_warm_entry_applied={warm_entry_perturbed}");
     println!("dive.perturb_warm_entry_declined={warm_entry_declined}");

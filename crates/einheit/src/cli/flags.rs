@@ -2333,6 +2333,18 @@ pub(crate) static FLAGS: &[Flag] = &[
         ["on" => true, "off" => false]
     ),
     choice!(
+        "reopt-root-restart",
+        Some("lp.simplex.warm_start.root_restart"),
+        group::DIVE,
+        "Abort a steepest-edge dive node that spends the root's pivot count and re-solve it from \
+         the root's basis",
+        opts.reopt_root_restart,
+        [
+            "on" => true,
+            "off" => false,
+        ]
+    ),
+    choice!(
         "reopt-pivot-budget",
         Some("lp.simplex.warm_start.pivot_budget"),
         group::DIVE,

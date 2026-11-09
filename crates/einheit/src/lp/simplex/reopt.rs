@@ -162,6 +162,21 @@ pub struct LpReopt {
     steepest_latched: bool,
     /// How many children this handle aborted on their budget and re-entered on steepest-edge.
     budget_aborts: u64,
+    /// The root's optimal basis statement (`Options::reopt_root_restart`): the parent statement
+    /// of the dive's first child, the one point of the dive that did not come out of the chain.
+    /// Captured on that child; a child that spends the root's pivots re-enters from it.
+    root_basis: Option<Vec<BasisStatus>>,
+    /// Set by `set_root_pivots`: the next child is the dive's first, and its parent statement is
+    /// the root's basis.
+    root_basis_pending: bool,
+    /// Whether this call's child may restart from the root's basis: every child but the first,
+    /// whose own start is the root's basis.
+    root_restart_armed: bool,
+    /// How many children this handle restarted from the root's basis.
+    root_restarts: u64,
+    /// How many children reached the root's pivot count and went on from their own point,
+    /// which was closer to feasible than the root's basis.
+    root_restarts_declined: u64,
     /// How many children of a dive latched onto the dual form left it for the shipped child.
     latched_fallbacks: u64,
     /// Latched by the first τ-cost abort (`Options::reopt_tau_guard`): every later child prices
@@ -194,6 +209,8 @@ impl LpReopt {
         self.route_latch = None;
         self.race_work = None;
         self.root_pivots = None;
+        self.root_basis = None;
+        self.root_basis_pending = false;
         self.steepest_latched = false;
         self.devex_latched = false;
     }
@@ -202,6 +219,10 @@ impl LpReopt {
     /// Devex child gets under [`Options::reopt_pivot_budget`]. Without it no budget is armed.
     pub fn set_root_pivots(&mut self, pivots: u64) {
         self.root_pivots = Some(pivots);
+        // the next child is the dive's first: its parent statement is the root's basis, which
+        // the root restart re-enters from (`Options::reopt_root_restart`).
+        self.root_basis = None;
+        self.root_basis_pending = true;
     }
 
     /// Tell the handle the root solve's dual steepest-edge weights: `row_weights[r]` is the weight
@@ -249,6 +270,20 @@ impl LpReopt {
         self.budget_aborts
     }
 
+    /// How many children this handle restarted from the root's basis
+    /// (`Options::reopt_root_restart`).
+    #[must_use]
+    pub fn root_restarts(&self) -> u64 {
+        self.root_restarts
+    }
+
+    /// How many children reached the root's pivot count and went on from their own point,
+    /// closer to feasible than the root's basis (`Options::reopt_root_restart`).
+    #[must_use]
+    pub fn root_restarts_declined(&self) -> u64 {
+        self.root_restarts_declined
+    }
+
     /// Whether a τ-cost abort has latched this handle onto Devex for the rest of the dive.
     #[must_use]
     pub fn devex_latched(&self) -> bool {
@@ -266,6 +301,13 @@ impl LpReopt {
     /// previous call used (a different variable count is a panic, not a silent restart).
     #[must_use]
     pub fn reoptimize(&mut self, lp: &Lp, warm: &WarmStart, opts: &Options) -> Solution {
+        // The root restart (`Options::reopt_root_restart`): the dive's first child starts from the
+        // root's basis, so it keeps that statement and is never restarted itself.
+        let first_child = std::mem::take(&mut self.root_basis_pending);
+        if first_child && opts.reopt_root_restart {
+            self.root_basis = Some(warm.basis.to_vec());
+        }
+        self.root_restart_armed = !first_child;
         // The small-basis child (`Options::reopt_dual_form`): the child re-solved on the model's
         // LP dual from the parent's basis carried onto that form. A node the dual form cannot
         // carry hands back `None` and the shipped child below solves it; the fallback is
@@ -525,11 +567,102 @@ impl LpReopt {
         } else {
             opts
         };
+        if let (Some(budget), None, false) = (plan.root_restart, work_cap, plan.tau_guard) {
+            return self.child_with_root_check(lp, warm, opts, &plan, budget);
+        }
         let seed = self.take_seed(lp, child, ntot);
         let (mut sol, persist) = warm_dispatch(lp, child, seed, warm, plan.entry(work_cap));
         self.persist = Some(persist);
         sol.reopt_pricer = Some(child.edge_weight);
         self.after_child(lp, warm, opts, &plan, sol, work_cap)
+    }
+
+    /// The shipped child under the root restart (`Options::reopt_root_restart`): run on a live
+    /// solver until it concludes or spends `budget` (the root's pivot count). At the budget the
+    /// root's basis is entered on a second solver under the same node bounds, and the child goes
+    /// on from whichever point is closer to feasible — the sum of primal infeasibilities, the
+    /// same measure on both: the root's basis when it starts closer (the restart), the paused
+    /// child resumed in place otherwise, pivot for pivot as if never paused.
+    fn child_with_root_check(
+        &mut self,
+        lp: &Lp,
+        warm: &WarmStart,
+        opts: &Options,
+        plan: &ChildPlan,
+        budget: u64,
+    ) -> Solution {
+        let ntot = lp.num_cols() + lp.num_rows();
+        let build = |seed| {
+            Solver::build(
+                lp,
+                opts,
+                seed,
+                Box::new(Devex::new()),
+                Box::new(Standard),
+                Box::new(Serial),
+                DualCaps::resolve(opts),
+            )
+        };
+        let seed = self.take_seed(lp, opts, ntot);
+        let mut solver = build(seed);
+        let Some(mut entered) = solver.warm_enter(warm, plan.entry(None)) else {
+            let sol = solver.solve_no_rows();
+            self.persist = Some(solver.into_persist());
+            return sol;
+        };
+        solver.core.round_iter_cap = solver.core.iters.saturating_add(budget);
+        let status = solver.warm_dual_loop(&mut entered, false);
+        let paused = solver.paused_at_round_cut(status);
+        solver.core.round_iter_cap = u64::MAX;
+        let finish = |this: &mut Self, solver: Solver<'_>, entered: WarmEntered, status: Status| {
+            let (mut sol, persist) = solver.warm_conclude(entered, status);
+            this.persist = Some(persist);
+            sol.reopt_pricer = Some(opts.edge_weight);
+            sol
+        };
+        if !paused {
+            return finish(self, solver, entered, status);
+        }
+        let Some(root) = self.root_basis.take() else {
+            let status = solver.warm_dual_loop(&mut entered, true);
+            return finish(self, solver, entered, status);
+        };
+        let warm_infeasibility = solver.primal_infeasibility();
+        let mut restart = build(SolverSeed::Fresh(Box::new(fresh_lu(lp, opts))));
+        let from_root = WarmStart {
+            basis: &root,
+            bound_changes: warm.bound_changes,
+        };
+        let entry = WarmEntry {
+            exact_dse_on_entry: false,
+            exact_dse_on_restore: true,
+            tau_guard: false,
+            work_cap: None,
+        };
+        let restarted = restart.warm_enter(&from_root, entry);
+        self.root_basis = Some(root);
+        match restarted {
+            Some(mut restarted) if restart.primal_infeasibility() < warm_infeasibility => {
+                let wasted = solver.core.iters;
+                let wasted_work = solver.core.work_done();
+                self.root_restarts += 1;
+                let status = restart.warm_dual_loop(&mut restarted, false);
+                let mut sol = finish(self, restart, restarted, status);
+                sol.reopt_root_restart = Some(wasted);
+                sol.work += wasted_work;
+                sol
+            }
+            _ => {
+                // the paused child is closer: it goes on exactly where the budget stopped it, and
+                // the probe's entry is spent work.
+                self.root_restarts_declined += 1;
+                let probe_work = restart.core.work_done();
+                let status = solver.warm_dual_loop(&mut entered, true);
+                let mut sol = finish(self, solver, entered, status);
+                sol.work += probe_work;
+                sol
+            }
+        }
     }
 
     /// The race's shipped arm on a solver kept live between rounds: built on the handle's seed and
@@ -604,11 +737,22 @@ impl LpReopt {
             .flatten()
             .map(|root| scaled_budget(root, opts.reopt_pivot_budget_ratio))
             .filter(|&b| b < opts.max_iters);
+        // The root restart: a steepest-edge child after the dive's first gets the root's own
+        // pivot count; spending it is the check in `child_with_root_check`. Armed only when the
+        // restart is on, the root's count and basis are known, and the child is not the first.
+        let root_restart = (opts.reopt_root_restart
+            && steepest_child
+            && self.root_restart_armed
+            && self.root_basis.is_some())
+        .then_some(self.root_pivots)
+        .flatten()
+        .filter(|&b| b < opts.max_iters);
         ChildPlan {
             devex_child,
             steepest_child,
             tau_guard,
             budget,
+            root_restart,
         }
     }
 
@@ -762,6 +906,8 @@ struct ChildPlan {
     steepest_child: bool,
     tau_guard: bool,
     budget: Option<u64>,
+    /// The steepest-edge child's root-restart budget (`Options::reopt_root_restart`).
+    root_restart: Option<u64>,
 }
 
 impl ChildPlan {
@@ -783,7 +929,7 @@ impl ChildPlan {
     /// Whether the child runs on the caller's own options — no Devex override, no budget — so
     /// the race can pause it at a round's cut and resume it in place.
     fn pausable(&self) -> bool {
-        !self.devex_child && self.budget.is_none()
+        !self.devex_child && self.budget.is_none() && self.root_restart.is_none()
     }
 }
 

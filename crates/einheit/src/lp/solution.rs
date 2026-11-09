@@ -676,6 +676,12 @@ pub struct Solution {
     /// steepest-edge weights — the solve reported here is the re-entry, `k` the pivots discarded
     /// before it. `None` on every other solve.
     pub reopt_budget_abort: Option<u64>,
+    /// **The warm child's root restart** (`Options::reopt_root_restart`): `Some(k)` when this
+    /// child spent its budget of `k` pivots (the root's own count) on its parent's basis without
+    /// concluding, the root's basis started closer to feasible, and the node was re-solved from
+    /// it — the solve reported here is the restart, `k` the pivots discarded before it. `None` on
+    /// every other solve, a child that went on from where it paused included.
+    pub reopt_root_restart: Option<u64>,
     /// **The warm child's τ-cost abort** (`Options::reopt_tau_guard`): `Some(k)` when this child
     /// first ran on the parent's inherited steepest-edge weights, measured its `τ = B⁻¹ρ` solve
     /// unaffordable over its first pivots, and was re-entered on the same node from the parent's
@@ -1423,6 +1429,7 @@ impl Solution {
             reopt_race: None,
             reopt_race_work: None,
             reopt_budget_abort: None,
+            reopt_root_restart: None,
             reopt_tau_abort: None,
             dual_entering_cost_shifts: 0,
             dual_recompute_flips: 0,

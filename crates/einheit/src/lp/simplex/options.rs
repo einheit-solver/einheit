@@ -1449,6 +1449,30 @@ pub struct Options {
     // dive onto steepest-edge, so the value is two-sided and fitted on the forge corpus
     // (ADR 0025 (`forge`: a standalone synthetic-instance library, calibrated against einheit's own wall, that may never be a gate): the benchmark suites are the test set, never the instrument).
     pub reopt_pivot_budget_ratio: f64,
+    /// **The warm child's root restart** on the persistent handle. When set, a steepest-edge child
+    /// after the dive's first is given the **root solve's own pivot count**
+    /// (`LpReopt::set_root_pivots`) as its pivot budget. A child that spends it without
+    /// concluding is paused, the **root's** optimal basis is entered on a second solver under the
+    /// same node bounds, and the child goes on from whichever point is closer to feasible (the sum
+    /// of primal infeasibilities): from the root's basis, on exact steepest-edge weights for it,
+    /// or from where it paused, resumed in place. A child that has spent a cold solve's pivots
+    /// may have lost what its parent's vertex gave it, and the root's vertex is the one point of
+    /// the dive that did not come out of the chain; the comparison keeps the child where the root
+    /// would start it further away. No fitted constant: the bar is 1× the root's pivots, the unit
+    /// [`reopt_pivot_budget`](Self::reopt_pivot_budget) uses. `Solution::reopt_root_restart`
+    /// records the restart and the pivots it discarded. **On by default** (ADR 0223 (a long warm
+    /// child restarts from the root's basis where it starts closer)); `false` is the off-switch,
+    /// `lp.simplex.warm_start.root_restart = "off"`. Inert on a handle never told the root's
+    /// pivot count.
+    // **The warm child's root restart** on the persistent handle. When set, a steepest-edge
+    // child after the dive's first is given the root solve's own pivot count as its pivot
+    // budget; a child that spends it is paused, and goes on from the root's optimal basis when
+    // that starts closer to feasible than the paused child stands, resumed in place otherwise.
+    // No fitted constant: the bar is 1× the root's pivots, the unit the Devex child's budget
+    // uses, and the choice compares one measure on two points. On by default (ADR 0223 (a long
+    // warm child restarts from the root's basis where it starts closer)); `false` is the
+    // off-switch.
+    pub reopt_root_restart: bool,
     /// **The warm child's τ-cost guard** on the persistent handle. A child priced on its parent's
     /// inherited steepest-edge weights ([`ReoptEdgeWeight::Inherit`]) watches what its `τ = B⁻¹ρ`
     /// solve costs — the abandonment switch's per-role density sensor and criterion, the field's
@@ -2951,6 +2975,8 @@ impl Default for Options {
             reopt_dual_steepest_unit_seed: false,
             reopt_pivot_budget: false,
             reopt_pivot_budget_ratio: REOPT_PIVOT_BUDGET_RATIO,
+            // ADR 0223 (a long warm child restarts from the root's basis where it starts closer).
+            reopt_root_restart: true,
             reopt_tau_guard: false,
             reopt_tau_guard_min_pivots: REOPT_TAU_GUARD_MIN_PIVOTS,
             dual_phase1: DualPhase1Mode::BoundFlip,
@@ -3208,6 +3234,7 @@ mod tests {
             reopt_dual_steepest_unit_seed,
             reopt_pivot_budget,
             reopt_pivot_budget_ratio,
+            reopt_root_restart,
             reopt_tau_guard,
             reopt_tau_guard_min_pivots,
             dual_phase1,
@@ -3355,6 +3382,10 @@ mod tests {
         // the budget's size, as a fraction of the root's own pivot count; 1.0 is the ADR 0085 (a Devex child that spends the root's pivots re-enters on steepest-edge)
         // shipped meaning of `lp.simplex.warm_start.pivot_budget = "on"`.
         assert_eq!(reopt_pivot_budget_ratio, REOPT_PIVOT_BUDGET_RATIO);
+        // the warm child's root restart (a steepest-edge child that spends the root's pivot
+        // count goes on from the root's basis where that starts closer) — on since ADR 0223 (a
+        // long warm child restarts from the root's basis where it starts closer).
+        assert!(reopt_root_restart);
         // the warm child's τ-cost guard — off: measured on the 22 dives, no density criterion
         // separates the one cell it exists for (neos-1122047, Devex 2.3× cheaper at the same
         // path) from the cells inherited steepest-edge wins by 2–5× with the same τ densities;

@@ -201,6 +201,7 @@ mod reliability_lever;
 mod reopt_narrow_route_gate;
 mod reopt_pivot_budget_gate;
 mod reopt_ratio_screen_gate;
+mod reopt_root_restart_gate;
 mod reopt_tau_guard_gate;
 mod reoptimize_gate;
 mod reporter_seam;
