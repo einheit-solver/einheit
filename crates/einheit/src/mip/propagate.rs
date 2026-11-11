@@ -1054,6 +1054,15 @@ impl<'r> Propagator<'r> {
         self
     }
 
+    /// The same without orbitopal fixing, for a box that is not a node's: the root's, whose
+    /// bounds become the searched model's, and a restart's. The orbitopes' columns stay free in
+    /// both ([`crate::mip::symmetry::handle`]).
+    #[must_use]
+    pub fn without_orbitopes(mut self) -> Self {
+        self.orbitopes = None;
+        self
+    }
+
     /// The same, with the indicators `sides` as a kind, and the linear rows on or off.
     #[must_use]
     pub fn with_indicators(mut self, sides: &'r Sides, linear_on: bool) -> Self {
@@ -1427,6 +1436,41 @@ mod tests {
         p.load(&[(0, 0.0, 0.0)]);
         p.seed_column(0);
         assert_eq!(p.propagate(&lp, TOL, u64::MAX), Err(Infeasible));
+    }
+
+    /// A node's propagation fixes the orbitope's triangle; the root's and a restart's, which run
+    /// without orbitopal fixing, leave the orbitope's columns free. Over a 2 × 2 matrix of free
+    /// binaries with a packing row on each matrix row, the sorted order zeroes entry (0, 1).
+    #[test]
+    fn orbitopal_fixing_is_a_nodes_and_not_the_roots() {
+        let lp = binaries(
+            4,
+            &[
+                (&[(0, 1.0), (1, 1.0)], f64::NEG_INFINITY, 1.0),
+                (&[(2, 1.0), (3, 1.0)], f64::NEG_INFINITY, 1.0),
+            ],
+        );
+        let rows = RowView::new(&lp);
+        let orbitopes = [crate::mip::orbitope::PackingOrbitope {
+            rows: vec![vec![0, 1], vec![2, 3]],
+        }];
+        let mut node = Propagator::new(&lp, &rows).with_orbitopes(&orbitopes, 4);
+        node.load(&[]);
+        node.seed_all_rows();
+        node.propagate(&lp, TOL, u64::MAX).unwrap();
+        assert_eq!(node.upper(), &[1.0, 0.0, 1.0, 1.0], "the triangle");
+        let mut root = Propagator::new(&lp, &rows)
+            .with_orbitopes(&orbitopes, 4)
+            .without_orbitopes();
+        root.load(&[]);
+        root.seed_all_rows();
+        root.propagate(&lp, TOL, u64::MAX).unwrap();
+        assert_eq!(
+            root.upper(),
+            &[1.0, 1.0, 1.0, 1.0],
+            "every column stays free"
+        );
+        assert!(!root.has_own());
     }
 
     #[test]

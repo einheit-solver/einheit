@@ -20,7 +20,16 @@
 //!   sorted point.
 //!
 //! The pass costs one read of the matrix, and runs again only after a column of the matrix moved.
+//!
+//! **Where the fixing acts.** On a box with nothing fixed the pass is a triangle of zeros: the
+//! `r`-th row keeps only its first `r + 1` columns ([`PackingOrbitope::root_fixing`]). The search
+//! keeps that triangle out of the model its root solves, cuts, probes and restarts on, and the
+//! pass fixes it at every node below the root. The heuristics search the model with the triangle
+//! fixed ([`reduced`]): a heuristic may search any restriction of the model, since its points are
+//! verified on the model, and in the restricted model the points the heuristics hand each other
+//! are sorted ones.
 
+use crate::lp::Lp;
 use crate::mip::propagate::{Infeasible, NodeBox, Tolerances};
 
 /// A packing orbitope: `rows[r][c]` is the model column at the matrix's row `r` and column `c`.
@@ -85,6 +94,23 @@ impl PackingOrbitope {
         }
         out
     }
+}
+
+/// `lp` with the orbitopes' triangle fixed: every column of
+/// [`PackingOrbitope::root_fixing`] gets an upper bound of 0, unless `lp` holds it at 1. `None`
+/// when that changes no bound. Its points are points of `lp`, and it holds a sorted point of
+/// every orbit of `lp`'s points, at the same objective.
+#[must_use]
+pub fn reduced(lp: &Lp, orbitopes: &[PackingOrbitope]) -> Option<Lp> {
+    let mut out: Option<Lp> = None;
+    for o in orbitopes {
+        for j in o.root_fixing() {
+            if lp.col_lower[j] < 0.5 && lp.col_upper[j] > 0.0 {
+                out.get_or_insert_with(|| lp.clone()).col_upper[j] = 0.0;
+            }
+        }
+    }
+    out
 }
 
 /// The node propagation kind over a set of packing orbitopes.
@@ -288,7 +314,28 @@ mod tests {
         Ok(nb)
     }
 
-    /// At the root the pass is the triangle: row `r` keeps only its first `r + 1` columns.
+    /// The reduced model fixes the triangle and nothing else, leaves a column the model holds at
+    /// 1 alone, and is not built when the triangle is already fixed.
+    #[test]
+    fn the_reduced_model_fixes_the_triangle() {
+        let (mut lp, o) = grid(3, 3);
+        let orbitopes = [o];
+        let reduced = reduced(&lp, &orbitopes).expect("the triangle fixes three columns");
+        let fixed: Vec<usize> = (0..9).filter(|&j| reduced.col_upper[j] == 0.0).collect();
+        assert_eq!(fixed, vec![1, 2, 5]);
+        assert_eq!(reduced.col_lower, lp.col_lower);
+        // A triangle column the model holds at 1 keeps its bounds.
+        lp.col_lower[2] = 1.0;
+        let held = super::reduced(&lp, &orbitopes).expect("two columns are still fixed");
+        assert_eq!(held.col_upper[2], 1.0);
+        assert_eq!((held.col_upper[1], held.col_upper[5]), (0.0, 0.0));
+        // Nothing left to fix: no model is built.
+        assert!(super::reduced(&held, &orbitopes).is_none());
+        assert!(super::reduced(&lp, &[]).is_none());
+    }
+
+    /// On a box with nothing fixed the pass is the triangle: row `r` keeps only its first
+    /// `r + 1` columns.
     #[test]
     fn the_root_pass_is_the_triangle() {
         let (lp, o) = grid(3, 3);

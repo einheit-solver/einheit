@@ -166,6 +166,12 @@ pub(crate) struct Shared<'a> {
     /// The packing orbitopes symmetry handling found on the searched model, which node
     /// propagation fixes by ([`crate::mip::orbitope`]).
     orbitopes: &'a [PackingOrbitope],
+    /// The searched model with the orbitopes' triangle fixed ([`crate::mip::orbitope::reduced`]),
+    /// when there is an orbitope: what the heuristics search before the root has a relaxation.
+    reduced: Option<&'a Lp>,
+    /// The relaxation the nodes solve with the orbitopes' triangle fixed: what the heuristics
+    /// search once the lead has published it, after the root's cut loop.
+    reduced_relaxation: OnceLock<Lp>,
     /// The permutations lexicographic reduction propagates at the nodes
     /// ([`crate::mip::lexred`]).
     lexperms: &'a [LexPerm],
@@ -385,6 +391,8 @@ impl<'a> Shared<'a> {
             postsolve_rejects: AtomicU64::new(0),
             sides: None,
             orbitopes: &[],
+            reduced: None,
+            reduced_relaxation: OnceLock::new(),
             lexperms: &[],
             orbital: &[],
             indicator_rejects: AtomicU64::new(0),
@@ -889,6 +897,31 @@ impl<'a> Shared<'a> {
     #[inline]
     pub(crate) fn orbitopes(&self) -> &'a [PackingOrbitope] {
         self.orbitopes
+    }
+
+    /// The same state for a search whose heuristics search `reduced`, the searched model with
+    /// its orbitopes' triangle fixed.
+    pub(crate) fn with_reduced(mut self, reduced: Option<&'a Lp>) -> Self {
+        self.reduced = reduced;
+        self
+    }
+
+    /// The searched model with the orbitopes' triangle fixed, when there is an orbitope.
+    #[inline]
+    pub(crate) fn reduced(&self) -> Option<&'a Lp> {
+        self.reduced
+    }
+
+    /// Publish the relaxation the nodes solve with the orbitopes' triangle fixed (the first call
+    /// wins; the lead makes it once, after the root's cut loop).
+    pub(crate) fn set_reduced_relaxation(&self, lp: Lp) {
+        let _ = self.reduced_relaxation.set(lp);
+    }
+
+    /// The relaxation with the orbitopes' triangle fixed, when the root published one.
+    #[inline]
+    pub(crate) fn reduced_relaxation(&self) -> Option<&Lp> {
+        self.reduced_relaxation.get()
     }
 
     /// The same state for a search whose node propagation reduces by `lexperms`.

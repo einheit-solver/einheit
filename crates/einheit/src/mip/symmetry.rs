@@ -105,8 +105,9 @@ pub struct SymmetryReport {
     pub cuts: usize,
     /// Columns fixed to 0, where a cut and a row forbidding the pair at 1 together imply it.
     pub fixed: usize,
-    /// Packing orbitopes that took their generator component, and the columns their root fixing
-    /// set to 0.
+    /// Packing orbitopes that took their generator component, and the columns of their triangle:
+    /// the zeros the sorted order implies on a box with nothing fixed, which node propagation
+    /// fixes below the root and the heuristics' model carries.
     pub orbitopes: usize,
     pub orbitope_fixed: usize,
     /// Packing orbitopes found and passed over, because the component's own Schreier–Sims chain
@@ -1487,12 +1488,18 @@ fn packing_orbitope(
 /// cuts appended as rows and its fixings applied as upper bounds of 0, or `None` when it found
 /// neither. The chain after the search may take another `time / 2`. `report` says what was found.
 /// The returned model's feasible set holds a member of every orbit of the original's feasible
-/// points, at the same objective. With `lexred`, the generators no orbitope takes go to
-/// `found_perms` for lexicographic reduction at the nodes ([`crate::mip::lexred`]) and no chain
-/// is built, so the model comes back `None` unless an orbitope fixed something. With `orbital`
-/// (and not `lexred`) the chain is built as well and the same generators go to `found_orbital`
-/// for orbital fixing at the nodes ([`crate::mip::orbital`]); `without_chain` then holds the model
-/// with the orbitopes' fixings alone, with the chain's cuts and fixings beside it, and the caller
+/// points, at the same objective.
+///
+/// The packing orbitopes go to `found_orbitopes` and change nothing in the returned model: their
+/// fixing, the triangle of the sorted order included, is the node propagation's
+/// ([`crate::mip::orbitope`]), so the root's relaxation, its cuts, probing and a restart's
+/// presolve see the orbitopes' columns free.
+///
+/// With `lexred`, the generators no orbitope takes go to `found_perms` for lexicographic
+/// reduction at the nodes ([`crate::mip::lexred`]) and no chain is built, so the model comes back
+/// `None`. With `orbital` (and not `lexred`) the chain is built as well and the same generators go
+/// to `found_orbital` for orbital fixing at the nodes ([`crate::mip::orbital`]); `without_chain`
+/// then holds the model as given, with the chain's cuts and fixings beside it, and the caller
 /// keeps one of the two handlings for those components: the chain when its cuts and fixings act
 /// at the root LP's optimum, the node handling otherwise. A component is never handled by both.
 #[must_use]
@@ -1519,11 +1526,11 @@ pub fn handle(
     report.moved_columns = (0..lp.num_cols())
         .filter(|&j| gens.iter().any(|p| p[j] as usize != j))
         .count();
-    // Components of the generators that form full orbitopes take the orbitope's root fixing,
-    // unless the component's own Schreier–Sims chain fixes more columns at the root (cod105: the
-    // orbitope fixes one column, the chain 677 and the root LP moves from −18.29 to −12.60); the
-    // rest go to the Schreier–Sims chain. Components move disjoint columns, so the two
-    // reductions combine, and one component is handled by exactly one of them.
+    // Components of the generators that form full orbitopes go to orbitopal fixing, unless the
+    // component's own Schreier–Sims chain fixes more columns than the orbitope's triangle
+    // (cod105: the orbitope fixes one column, the chain 677 and the root LP moves from −18.29 to
+    // −12.60); the rest go to the Schreier–Sims chain. Components move disjoint columns, so the
+    // two reductions combine, and one component is handled by exactly one of them.
     let row_view = crate::mip::propagate::RowView::new(lp);
     let found = if orbitopes {
         find_orbitopes(&gens, &|o| {
@@ -1532,7 +1539,7 @@ pub fn handle(
     } else {
         Vec::new()
     };
-    let mut orbitope_fixed: Vec<usize> = Vec::new();
+    let mut orbitope_fixed = 0;
     let mut taken = vec![false; gens.len()];
     let deadline = Instant::now() + Duration::from_secs_f64((time * 0.5).max(0.0));
     for (o, comp) in &found {
@@ -1547,12 +1554,12 @@ pub fn handle(
         }
         found_orbitopes.push(packing);
         report.orbitopes += 1;
-        orbitope_fixed.extend(fixed);
+        orbitope_fixed += fixed.len();
         for &t in comp {
             taken[t] = true;
         }
     }
-    report.orbitope_fixed = orbitope_fixed.len();
+    report.orbitope_fixed = orbitope_fixed;
     let gens: Vec<Vec<u32>> = gens
         .into_iter()
         .zip(&taken)
@@ -1588,18 +1595,14 @@ pub fn handle(
         report.orbital = orbital_gens.len();
         found_orbital.extend(orbital_gens);
         if !chain.cuts.is_empty() || !chain.fixed.is_empty() {
-            let mut base = lp.clone();
-            for &j in &orbitope_fixed {
-                base.col_upper[j] = 0.0;
-            }
-            *without_chain = Some((base, chain.cuts.clone(), chain.fixed.clone()));
+            *without_chain = Some((lp.clone(), chain.cuts.clone(), chain.fixed.clone()));
         }
     }
-    if chain.cuts.is_empty() && chain.fixed.is_empty() && orbitope_fixed.is_empty() {
+    if chain.cuts.is_empty() && chain.fixed.is_empty() {
         return None;
     }
     let mut out = cuts::with_cuts(lp, &chain.cuts);
-    for &j in chain.fixed.iter().chain(&orbitope_fixed) {
+    for &j in &chain.fixed {
         out.col_upper[j] = 0.0;
     }
     Some(out)
@@ -1930,19 +1933,19 @@ mod tests {
             "orbitope {orbitope_fixed}, chain {chain_fixed}"
         );
         let mut report = SymmetryReport::OFF;
-        handle(
+        let mut taken = Vec::new();
+        let model = handle(
             &lp,
             10.0,
             true,
             false,
             false,
             &mut report,
-            &mut Vec::new(),
+            &mut taken,
             &mut Vec::new(),
             &mut Vec::new(),
             &mut None,
-        )
-        .expect("the machines are symmetric");
+        );
         assert_eq!(
             (
                 report.orbitopes,
@@ -1953,6 +1956,15 @@ mod tests {
             (1, 0, orbitope_fixed, 0),
             "{report:?}"
         );
+        // The orbitope is handed to the node propagation and changes no bound of the model: with
+        // no chain beside it, the model comes back as given.
+        assert!(orbitope_fixed > 0, "the triangle fixes a column");
+        assert!(
+            model.is_none(),
+            "an orbitope alone changes nothing in the model"
+        );
+        assert_eq!(taken.len(), 1);
+        assert_eq!(taken[0].root_fixing().len(), orbitope_fixed);
     }
 
     /// With machine 0's opening cost raised, machines 1 and 2 still swap and so do the two

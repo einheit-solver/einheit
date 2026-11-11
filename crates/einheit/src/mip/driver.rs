@@ -41,7 +41,7 @@ use crate::mip::indicator::{self, Model, Sides};
 use crate::mip::lexred::LexPerm;
 use crate::mip::live::Version;
 use crate::mip::memory::{MemoryWatch, Pressure};
-use crate::mip::orbitope::{Entry, PackingOrbitope};
+use crate::mip::orbitope::{self, Entry, PackingOrbitope};
 use crate::mip::parity::{self, ParityOutcome, ParityReport};
 use crate::mip::plugin::{self, Call, HeurTime, Heuristic, LpService, Placement, Separator};
 use crate::mip::probing::Implications;
@@ -1164,7 +1164,9 @@ fn race_on<Br: Brancher, R: Reporter>(
         match symmetry::handle(
             lp,
             time,
-            opts.symmetry_orbitopes,
+            // Orbitopal fixing is a node propagation: without one, the components stay in the
+            // chain, whose cuts and fixings are part of the model.
+            opts.symmetry_orbitopes && opts.propagation,
             opts.symmetry_lexred.is_some(),
             opts.symmetry_orbital,
             &mut sym,
@@ -1642,12 +1644,16 @@ fn race_shared<Br: Brancher, R: Reporter>(
     if R::ACTIVE {
         rep.on_racers(racers);
     }
+    // Under a packing orbitope the heuristics search the model with the triangle fixed, while
+    // the root solves, cuts and probes the model as it is ([`crate::mip::orbitope`]).
+    let reduced = orbitope::reduced(lp, orbitopes);
     let shared = Shared::new_at(orig, post, opts, dir, racers, memory, start);
     let shared = match sides {
         Some(sides) => shared.with_indicators(sides),
         None => shared,
     }
     .with_orbitopes(orbitopes)
+    .with_reduced(reduced.as_ref())
     .with_lexperms(lexperms)
     .with_orbital(orbital)
     .with_restart(allow_restart)
@@ -2896,6 +2902,45 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         shared.relaxation().unwrap_or(self.lp)
     }
 
+    /// The searched model as the heuristics see it: with the orbitopes' triangle fixed when the
+    /// search carries an orbitope ([`crate::mip::orbitope::reduced`]), the model itself otherwise.
+    /// A point of it is a point of the searched model.
+    #[inline]
+    fn heur_model(&self) -> &'s Lp {
+        let shared: &'s Shared<'a> = self.shared;
+        shared.reduced().unwrap_or(self.lp)
+    }
+
+    /// The relaxation as the heuristics see it: under an orbitope, the relaxation with the
+    /// triangle fixed, once the root has published it; the relaxation itself otherwise. Both have
+    /// the relaxation's rows, so a basis of one fits the other. With rows added after the root it
+    /// is the live relaxation: a node's point then carries the triangle through the node's own
+    /// bounds, and a root point does not.
+    #[inline]
+    fn heur_relax(&self) -> &'s Lp {
+        if self.live.is_some() {
+            return self.relax();
+        }
+        let shared: &'s Shared<'a> = self.shared;
+        shared.reduced_relaxation().unwrap_or_else(|| self.relax())
+    }
+
+    /// `model` with the orbitopes' triangle fixed, and its optimum from `from`'s basis: the model
+    /// and the point the root's heuristics start from under an orbitope. `None` without an
+    /// orbitope, or when the re-solve ends short of an optimum; the heuristics then keep the
+    /// model and point they were given.
+    fn reduce(&mut self, model: &Lp, from: &LpSolution) -> Option<(Lp, LpSolution)> {
+        let reduced = orbitope::reduced(model, self.shared.orbitopes())?;
+        let warm = WarmStart {
+            basis: &from.var_status,
+            bound_changes: &[],
+        };
+        self.node_opts.time_limit = self.remaining().map(|r| r.max(0.0));
+        let sol = reoptimize(&reduced, &warm, &self.node_opts);
+        self.stats.add_lp(&sol);
+        (sol.status == LpStatus::Optimal).then_some((reduced, sol))
+    }
+
     /// Move to the newest version of the relaxation, between nodes. Each racer's persistent
     /// handles were built over the version it left, so they start over.
     fn adopt_live_rows(&mut self) {
@@ -3067,7 +3112,10 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                     && (self.shared.sides().is_some()
                         || fractional(root_model, &root.x, self.opts.int_tol))
                 {
-                    self.walk_root(root_model, &root.var_status, &root.x)
+                    match self.reduce(root_model, &root) {
+                        Some((model, point)) => self.walk_root(&model, &point.var_status, &point.x),
+                        None => self.walk_root(root_model, &root.var_status, &root.x),
+                    }
                 } else {
                     None
                 };
@@ -3149,7 +3197,14 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                         // them to the worker.
                         let local = self.local_heuristics_on();
                         let worker = self.queues_heuristics() || local;
-                        self.root_heuristics(&root.var_status, &root.x, worker);
+                        // Under an orbitope the root heuristics, here and on the queue, start
+                        // from the optimum of the relaxation with the triangle fixed.
+                        let reduced = self.reduce(self.relax(), &root).map(|(model, point)| {
+                            self.shared.set_reduced_relaxation(model);
+                            point
+                        });
+                        let from = reduced.as_ref().unwrap_or(&root);
+                        self.root_heuristics(&from.var_status, &from.x, worker);
                         if self.opts.closed_root
                             && self.lead()
                             && self.wants_first_point()
@@ -3161,8 +3216,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                             // The deferred heuristics run from the root's point on the queue's
                             // time, and the tree starts at once.
                             let job = HeurJob {
-                                basis: root.var_status.clone(),
-                                x: root.x.clone(),
+                                basis: from.var_status.clone(),
+                                x: from.x.clone(),
                                 root: true,
                                 root_lp_iters: self.root_iter_bound(),
                             };
@@ -3325,10 +3380,11 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     /// reads no objective, so the root heuristics still look for a first point of their own.
     fn feasibility_jump(&mut self, reseed: bool) {
         let shared = self.shared;
-        let rows = RowView::new(self.lp);
+        let model = self.heur_model();
+        let rows = RowView::new(model);
         let mut seed = fj::SEED;
         loop {
-            let out = fj::feasibility_jump(self.lp, &rows, self.opts.feas_tol, seed, &|| {
+            let out = fj::feasibility_jump(model, &rows, self.opts.feas_tol, seed, &|| {
                 shared.halted() || shared.incumbent_key().is_finite() || shared.job_waiting()
             });
             self.stats.fj_stop = out.stop;
@@ -3363,7 +3419,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     /// while no incumbent exists. With [`Options::fixprop_before_cuts`] the walk from the cut
     /// point runs only when the walk before the loop left no incumbent.
     fn root_heuristics(&mut self, basis: &[BasisStatus], x: &[f64], worker: bool) {
-        if let Some(point) = self.walk_root(self.relax(), basis, x) {
+        if let Some(point) = self.walk_root(self.heur_relax(), basis, x) {
             self.offer_walk(point);
         }
         self.run_plugin_heuristics(basis, x, Placement::Inline);
@@ -3591,10 +3647,11 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     /// Root propagation ([`Options::propagation`]): the model's bounds tightened from every
     /// row, within [`ROOT_PROP_PASSES`]. `Ok(Some(model))` is the model with the tightened bounds
     /// — what the root LP, the cut loop and the tree then solve; `Ok(None)` when nothing
-    /// tightened.
+    /// tightened. Orbitopal fixing is left to the nodes: its fixings would become bounds of the
+    /// searched model.
     fn propagate_root(&mut self) -> Result<Option<Lp>, Infeasible> {
         let rows = RowView::new(self.lp);
-        let mut prop = self.propagator(self.lp, &rows);
+        let mut prop = self.propagator(self.lp, &rows).without_orbitopes();
         prop.load(&[]);
         prop.seed_all_rows();
         let work = prop_work(ROOT_PROP_PASSES, rows.nnz());
@@ -4043,7 +4100,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             return None;
         }
         let rows = RowView::new(relax);
-        let mut prop = self.propagator(relax, &rows);
+        // The bounds found here become the model a restart searches: no orbitopal fixing.
+        let mut prop = self.propagator(relax, &rows).without_orbitopes();
         prop.load(&[]);
         if cert.fix(&mut prop.nb, self.cutoff_key, tol).is_err() {
             return Some(Restart::NothingBetter);
@@ -4237,7 +4295,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         let started = Instant::now();
         let out = fixprop::fix_and_propagate(
             model,
-            self.lp,
+            self.heur_model(),
             &self.lp_opts,
             basis,
             root_x,
@@ -4341,7 +4399,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             if left < submip::MIN_TIME || self.shared.halted() {
                 return;
             }
-            let model = self.relax();
+            let model = self.heur_relax();
             let improve = submip::improvement(model, &centre, self.opts.int_tol);
             let sub = submip::proximity(model, &centre, improve);
             let sub_opts = Options {
@@ -4397,7 +4455,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         rate: submip::FixingRate,
         on_worker: bool,
     ) -> Option<submip::Outcome> {
-        let model = self.relax();
+        let model = self.heur_relax();
         let int_tol = self.opts.int_tol;
         let nb = match self.rins_centre() {
             Some(point) => {
@@ -4506,7 +4564,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             return;
         };
         self.crossed.1 += 1;
-        let model = self.relax();
+        let model = self.heur_relax();
         let int_tol = self.opts.int_tol;
         let improve = submip::improvement(model, &centre, int_tol);
         let nb = submip::rins_with(
@@ -4572,7 +4630,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         if !self.opts.feasible_rounding {
             return;
         }
-        let model = self.relax();
+        let model = self.heur_relax();
         if basis.len() != model.num_cols() + model.num_rows() {
             return;
         }
@@ -4604,7 +4662,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     fn feasible_rounding_equalities(&mut self, o: &crate::lp::Options) {
         let mut o = o.clone();
         o.max_iters = crate::lp::Options::default().max_iters;
-        let out = fra_eq::feasible_rounding(self.lp, &o);
+        let out = fra_eq::feasible_rounding(self.heur_model(), &o);
         self.stats.fra_eq_refusal = out.refusal;
         self.stats.fra_eq_stop = out.stop;
         let Some(x) = out.point else {
@@ -4632,7 +4690,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             let remaining = move || time_limit.map(|t| t - start.elapsed().as_secs_f64());
             let mut fp_stats = fp::FpStats::default();
             let found = fp::feasibility_pump(
-                self.lp,
+                self.heur_model(),
                 root_x,
                 self.opts.int_tol,
                 self.opts.feas_tol,
@@ -5815,8 +5873,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     /// Run one bounded rounding dive from a solved fractional point and account its work.
     fn try_dive(&mut self, base_trail: &[(usize, f64, f64)], basis: &[BasisStatus], x: &[f64]) {
         let out = dive::rounding_dive(
-            self.relax(),
-            self.lp,
+            self.heur_relax(),
+            self.heur_model(),
             &self.lp_opts,
             base_trail,
             basis,

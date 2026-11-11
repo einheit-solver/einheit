@@ -691,9 +691,13 @@ pub struct Options {
     /// [`Solution::symmetry`] reports what it found.
     pub symmetry: bool,
     /// With [`symmetry`](Self::symmetry): generators that swap the columns of a matrix whole,
-    /// row by row, form a full orbitope, and its packing rows take the orbitope's root fixing
-    /// (columns sorted lexicographically decreasing) in place of Schreier–Sims cuts. Default **on**
-    /// under `symmetry`.
+    /// row by row, form a full orbitope, and its packing rows are kept sorted (columns
+    /// lexicographically decreasing) in place of Schreier–Sims cuts. Node propagation fixes what
+    /// the order implies at every node below the root ([`orbitope`]), and the heuristics search
+    /// the model with the order's triangle of zeros fixed; the model the root solves, cuts and
+    /// probes keeps those columns free. Without node propagation
+    /// ([`propagation`](Self::propagation)) the component stays in the chain. Default **on** under
+    /// `symmetry`.
     pub symmetry_orbitopes: bool,
     /// With [`symmetry`](Self::symmetry), handle the generators no orbitope takes by
     /// **lexicographic reduction** at the nodes ([`lexred`]) instead of Schreier–Sims cuts at the

@@ -80,6 +80,31 @@ fn opts(racers: usize, symmetry: bool) -> mip::Options {
     }
 }
 
+/// Items of `weights` and `profits` onto `machines` identical machines of capacity `cap`, each
+/// item on at most one: `x[i][k]` item `i` on machine `k`, minimise the profit left out. The item
+/// rows are packing rows, so the machine swaps form a packing orbitope over them.
+fn knapsacks(weights: &[f64], profits: &[f64], machines: usize, cap: f64) -> Lp {
+    let mut b = LpBuilder::new();
+    let x: Vec<Vec<_>> = (0..weights.len())
+        .map(|i| {
+            (0..machines)
+                .map(|k| b.add_var(format!("x{i}_{k}"), -profits[i], 0.0, 1.0))
+                .collect()
+        })
+        .collect();
+    for (i, row) in x.iter().enumerate() {
+        let terms: Vec<_> = row.iter().map(|&v| (v, 1.0)).collect();
+        b.add_constraint(format!("item{i}"), &terms, f64::NEG_INFINITY, 1.0);
+    }
+    for k in 0..machines {
+        let terms: Vec<_> = x.iter().zip(weights).map(|(row, &w)| (row[k], w)).collect();
+        b.add_constraint(format!("cap{k}"), &terms, f64::NEG_INFINITY, cap);
+    }
+    let mut lp = b.build().unwrap();
+    lp.col_type = vec![VarType::Binary; weights.len() * machines];
+    lp
+}
+
 /// Symmetry on with the Schreier–Sims chain alone, the orbitope fixing off.
 fn chain_only(racers: usize) -> mip::Options {
     mip::Options {
@@ -149,6 +174,73 @@ fn bin_packing_keeps_its_optimum() {
 #[test]
 fn colouring_keeps_its_optimum() {
     check(&five_cycle(4), 3.0);
+}
+
+/// Ten items on three interchangeable machines: the packing orbitope takes the component (its
+/// triangle fixes as many columns as the component's chain), orbitopal fixing sorts the machines
+/// at the nodes, the heuristics search the model with the triangle fixed, and the optimum is the
+/// one found without symmetry handling and with the chain alone. The point returned is feasible
+/// for the model as given, whose columns the triangle never bounds.
+#[test]
+fn an_orbitope_keeps_the_optimum() {
+    let weights = [7.0, 6.0, 6.0, 5.0, 5.0, 4.0, 4.0, 3.0, 3.0, 2.0];
+    let profits = [10.0, 9.0, 8.0, 8.0, 7.0, 6.0, 5.0, 5.0, 4.0, 3.0];
+    let lp = knapsacks(&weights, &profits, 3, 11.0);
+    for racers in [1, 3] {
+        let solve = |o: mip::Options| {
+            mip::solve(&lp, &o.with_brancher(mip::BranchingRule::most_fractional()))
+        };
+        let off = solve(opts(racers, false));
+        let on = solve(opts(racers, true));
+        let chain = solve(chain_only(racers));
+        // Without node propagation there is no orbitopal fixing, and the chain keeps the
+        // component.
+        let unpropagated = solve(mip::Options {
+            propagation: false,
+            ..opts(racers, true)
+        });
+        for (arm, sol) in [
+            ("off", &off),
+            ("on", &on),
+            ("chain", &chain),
+            ("unpropagated", &unpropagated),
+        ] {
+            assert_eq!(sol.status, mip::Status::Optimal, "{arm}, {racers} racers");
+            assert!(
+                (sol.objective - off.objective).abs() < 1e-9,
+                "{arm}, {racers} racers: {} against {}",
+                sol.objective,
+                off.objective
+            );
+            assert!(
+                incumbent::verify(&lp, &sol.x, 1e-6, 1e-6).is_some(),
+                "{arm}'s point is feasible for the model as given"
+            );
+        }
+        // Three machines: the triangle is the first item's two other machines and the second
+        // item's third.
+        assert_eq!(
+            (
+                on.symmetry.orbitopes,
+                on.symmetry.orbitope_fixed,
+                on.symmetry.cuts
+            ),
+            (1, 3, 0),
+            "{:?}",
+            on.symmetry
+        );
+        assert_eq!(chain.symmetry.orbitopes, 0, "{:?}", chain.symmetry);
+        assert_eq!(
+            unpropagated.symmetry.orbitopes, 0,
+            "{:?}",
+            unpropagated.symmetry
+        );
+        assert!(
+            unpropagated.symmetry.generators >= 1,
+            "{:?}",
+            unpropagated.symmetry
+        );
+    }
 }
 
 /// The 5-cycle colouring's LP relaxation stands at 2 with every colour at 1/4. The leaders'

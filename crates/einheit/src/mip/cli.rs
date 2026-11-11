@@ -388,10 +388,12 @@
 //!   the generators found, the columns they move, the leaders, cuts and fixings, and the seconds
 //!   spent.
 //! - `mip.presolve.symmetry_orbitopes=true|false`: with `mip.presolve.symmetry=true`, generators that swap a matrix's
-//!   columns whole form a full orbitope, whose packing rows get the lexicographic root fixing in
-//!   place of Schreier–Sims cuts ([`Options::symmetry_orbitopes`]), unless the component's own
-//!   chain fixes more columns at the root, in which case the chain keeps the component
-//!   (`stats.symmetry_orbitopes_passed` counts those). Default `on`.
+//!   columns whole form a full orbitope, whose packing rows are kept sorted by orbitopal fixing
+//!   at the nodes in place of Schreier–Sims cuts ([`Options::symmetry_orbitopes`]), unless the
+//!   component's own chain fixes more columns, in which case the chain keeps the component
+//!   (`stats.symmetry_orbitopes_passed` counts those). The heuristics search the model with the
+//!   sorted order's triangle of zeros fixed; the root's relaxation does not carry it. Needs node
+//!   propagation (`mip.presolve.propagation`). Default `on`.
 //! - `mip.presolve.symmetry_lexred=off|static|dynamic`: with `mip.presolve.symmetry=true`, the
 //!   generators no orbitope takes are handled by lexicographic reduction at the nodes
 //!   ([`crate::mip::lexred`]) instead of Schreier–Sims cuts, compared in the permutation's
