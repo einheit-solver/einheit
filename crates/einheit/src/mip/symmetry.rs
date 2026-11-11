@@ -765,8 +765,18 @@ fn inverse(p: &[u32]) -> Vec<u32> {
     q
 }
 
+#[cfg(test)]
 fn is_identity(p: &[u32]) -> bool {
     p.iter().enumerate().all(|(x, &y)| x == y as usize)
+}
+
+/// The points a permutation moves, ascending.
+fn support(p: &[u32]) -> Vec<u32> {
+    p.iter()
+        .enumerate()
+        .filter(|&(x, &y)| x != y as usize)
+        .map(|(x, _)| x as u32)
+        .collect()
 }
 
 /// The orbit of `l` under `gens`, with a transversal: `rep[x]` maps `l` to `x`.
@@ -1001,6 +1011,9 @@ fn schreier_sims(lp: &Lp, gens: Vec<Vec<u32>>, deadline: Instant) -> Chain {
         leaders: 0,
     };
     let mut group = gens;
+    // The points each group element moves, kept beside it down the chain: the stabilizer step
+    // works over these and never over every column.
+    let mut moved: Vec<Vec<u32>> = group.iter().map(|g| support(g)).collect();
     let mut hits: Vec<usize> = Vec::new();
     while !group.is_empty() && out.leaders < MAX_LEADERS && Instant::now() < deadline {
         // Orbits of the integer columns under the current group.
@@ -1095,7 +1108,7 @@ fn schreier_sims(lp: &Lp, gens: Vec<Vec<u32>>, deadline: Instant) -> Chain {
             }
         }
         out.leaders += 1;
-        group = stabilizer(l, &group, &reps, deadline);
+        (group, moved) = stabilizer_over_supports(l, &group, &moved, &reps, deadline);
     }
     out
 }
@@ -1111,12 +1124,143 @@ pub(crate) fn stabilizer(
     reps: &[(usize, Vec<u32>)],
     deadline: Instant,
 ) -> Vec<Vec<u32>> {
+    let moved: Vec<Vec<u32>> = group.iter().map(|g| support(g)).collect();
+    stabilizer_over_supports(l, group, &moved, reps, deadline).0
+}
+
+/// [`stabilizer`] with the points each group element moves given beside it (`moved[k]` for
+/// `group[k]`, ascending), returning each Schreier generator with the points it moves.
+///
+/// A Schreier generator `rep[y]⁻¹ · s · rep[x]` can only move a point one of its three factors
+/// moves. Where the three supports together are smaller than the permutation, the candidate is
+/// formed over their union, so its work is the size of that union and not the number of columns;
+/// otherwise it is formed in one pass over every point. Either way a candidate is identified by a
+/// sum over the `(point, image)` pairs it moves and compared with the generators already kept
+/// only where the sums agree, which decides equality exactly as comparing whole permutations
+/// does.
+fn stabilizer_over_supports(
+    l: usize,
+    group: &[Vec<u32>],
+    moved: &[Vec<u32>],
+    reps: &[(usize, Vec<u32>)],
+    deadline: Instant,
+) -> (Vec<Vec<u32>>, Vec<Vec<u32>>) {
+    let n = group.first().map_or(0, Vec::len);
+    let index: std::collections::HashMap<usize, usize> =
+        reps.iter().enumerate().map(|(k, (x, _))| (*x, k)).collect();
+    let inverses: Vec<Vec<u32>> = reps.iter().map(|(_, r)| inverse(r)).collect();
+    // A permutation and its inverse move the same points.
+    let rep_moved: Vec<Vec<u32>> = reps.iter().map(|(_, r)| support(r)).collect();
+    // The kept generators by the sum of their moved pairs.
+    let mut kept: std::collections::HashMap<u64, Vec<usize>> = std::collections::HashMap::new();
+    let mut next: Vec<Vec<u32>> = Vec::new();
+    let mut next_moved: Vec<Vec<u32>> = Vec::new();
+    let mut seen = vec![false; n];
+    let mut union: Vec<u32> = Vec::new();
+    let mut pairs: Vec<(u32, u32)> = Vec::new();
+    let pair_sum = |q: u32, image: u32| mix((u64::from(q) << 32) | u64::from(image));
+    // At most STAB_ATTEMPTS (orbit point, generator) pairs, evenly spaced over all of them.
+    let total = reps.len() * group.len();
+    let attempts = total.min(STAB_ATTEMPTS);
+    for k in 0..attempts {
+        if k % 16 == 0 && Instant::now() >= deadline {
+            break;
+        }
+        let pair = k * total / attempts;
+        let (kx, ks) = (pair / group.len(), pair % group.len());
+        let ((x, rep_x), s) = (&reps[kx], &group[ks]);
+        let ky = index[&(s[*x] as usize)];
+        let inv_y = &inverses[ky];
+        let (h, h_moved) = if rep_moved[kx].len() + moved[ks].len() + rep_moved[ky].len() < n {
+            // Over the union of the three supports.
+            union.clear();
+            for &q in rep_moved[kx].iter().chain(&moved[ks]).chain(&rep_moved[ky]) {
+                if !seen[q as usize] {
+                    seen[q as usize] = true;
+                    union.push(q);
+                }
+            }
+            pairs.clear();
+            let mut sum = 0u64;
+            for &q in &union {
+                seen[q as usize] = false;
+                let image = inv_y[s[rep_x[q as usize] as usize] as usize];
+                if image != q {
+                    pairs.push((q, image));
+                    sum = sum.wrapping_add(pair_sum(q, image));
+                }
+            }
+            if pairs.is_empty() {
+                continue; // the identity
+            }
+            let known = kept.get(&sum).is_some_and(|same| {
+                same.iter().any(|&g| {
+                    next_moved[g].len() == pairs.len()
+                        && pairs.iter().all(|&(q, image)| next[g][q as usize] == image)
+                })
+            });
+            if known {
+                continue;
+            }
+            kept.entry(sum).or_default().push(next.len());
+            let mut h: Vec<u32> = (0..n as u32).collect();
+            for &(q, image) in &pairs {
+                h[q as usize] = image;
+            }
+            let mut h_moved: Vec<u32> = pairs.iter().map(|&(q, _)| q).collect();
+            h_moved.sort_unstable();
+            (h, h_moved)
+        } else {
+            // In one pass over every point.
+            let mut sum = 0u64;
+            let mut count = 0usize;
+            let h: Vec<u32> = (0..n as u32)
+                .map(|q| {
+                    let image = inv_y[s[rep_x[q as usize] as usize] as usize];
+                    if image != q {
+                        sum = sum.wrapping_add(pair_sum(q, image));
+                        count += 1;
+                    }
+                    image
+                })
+                .collect();
+            if count == 0 {
+                continue; // the identity
+            }
+            let known = kept
+                .get(&sum)
+                .is_some_and(|same| same.iter().any(|&g| next[g] == h));
+            if known {
+                continue;
+            }
+            kept.entry(sum).or_default().push(next.len());
+            let h_moved = support(&h);
+            (h, h_moved)
+        };
+        debug_assert_eq!(h[l] as usize, l, "a Schreier generator fixes the leader");
+        next_moved.push(h_moved);
+        next.push(h);
+        if next.len() >= MAX_STAB_GENERATORS {
+            break;
+        }
+    }
+    (next, next_moved)
+}
+
+/// The stabilizer step formed over whole permutations: the reference [`stabilizer`] is tested
+/// against.
+#[cfg(test)]
+fn stabilizer_dense(
+    l: usize,
+    group: &[Vec<u32>],
+    reps: &[(usize, Vec<u32>)],
+    deadline: Instant,
+) -> Vec<Vec<u32>> {
     let index: std::collections::HashMap<usize, usize> =
         reps.iter().enumerate().map(|(k, (x, _))| (*x, k)).collect();
     let inverses: Vec<Vec<u32>> = reps.iter().map(|(_, r)| inverse(r)).collect();
     let mut kept: std::collections::HashSet<Vec<u32>> = std::collections::HashSet::new();
     let mut next: Vec<Vec<u32>> = Vec::new();
-    // At most STAB_ATTEMPTS (orbit point, generator) pairs, evenly spaced over all of them.
     let total = reps.len() * group.len();
     let attempts = total.min(STAB_ATTEMPTS);
     for k in 0..attempts {
@@ -1466,6 +1610,96 @@ mod tests {
     use super::*;
     use crate::lp::VarType;
     use crate::model::LpBuilder;
+
+    /// The permutation of `n` points with the given cycles.
+    fn perm(n: usize, cycles: &[&[u32]]) -> Vec<u32> {
+        let mut p: Vec<u32> = (0..n as u32).collect();
+        for c in cycles {
+            for (i, &a) in c.iter().enumerate() {
+                p[a as usize] = c[(i + 1) % c.len()];
+            }
+        }
+        p
+    }
+
+    /// Walk a chain of leaders, comparing the stabilizer step formed over supports with the one
+    /// formed over whole permutations at every step. Returns the steps that had generators.
+    fn chain_agrees(group: Vec<Vec<u32>>, leaders: &[usize]) -> usize {
+        let far = Instant::now() + Duration::from_secs(600);
+        let mut group = group;
+        let mut steps = 0;
+        for &l in leaders {
+            if group.is_empty() {
+                break;
+            }
+            let reps = orbit(l, &group);
+            let dense = stabilizer_dense(l, &group, &reps, far);
+            let moved: Vec<Vec<u32>> = group.iter().map(|g| support(g)).collect();
+            let (sparse, sparse_moved) = stabilizer_over_supports(l, &group, &moved, &reps, far);
+            assert_eq!(sparse, dense, "leader {l}");
+            assert_eq!(
+                stabilizer(l, &group, &reps, far),
+                dense,
+                "leader {l}, the wrapper"
+            );
+            for (h, m) in sparse.iter().zip(&sparse_moved) {
+                assert_eq!(
+                    *m,
+                    support(h),
+                    "the moved points of a generator at leader {l}"
+                );
+                assert_eq!(
+                    h[l] as usize, l,
+                    "a generator of the stabilizer fixes leader {l}"
+                );
+            }
+            steps += usize::from(!sparse.is_empty());
+            group = sparse;
+        }
+        steps
+    }
+
+    #[test]
+    fn the_stabilizer_over_supports_forms_the_generators_of_the_one_over_whole_permutations() {
+        // The symmetric group on six points with a second block that moves with it, a three-cycle
+        // on points of its own, and two generators that tie four more points to the first block:
+        // orbits of several sizes, factors that overlap and factors that are disjoint. On twenty
+        // points the factors of a candidate often move as many points together as there are, so
+        // it is formed in one pass; on sixty-four they never do, so it is formed over their union.
+        for n in [20, 64] {
+            let group = vec![
+                perm(n, &[&[0, 1], &[10, 11]]),
+                perm(n, &[&[0, 1, 2, 3, 4, 5], &[10, 11, 12, 13, 14, 15]]),
+                perm(n, &[&[6, 7, 8]]),
+                perm(n, &[&[16, 17], &[18, 19]]),
+                perm(n, &[&[2, 3], &[16, 18], &[17, 19]]),
+            ];
+            let steps = chain_agrees(group, &[0, 1, 2, 6, 16, 3]);
+            assert!(
+                steps >= 3,
+                "on {n} points the chain had generators at {steps} steps only"
+            );
+        }
+    }
+
+    #[test]
+    fn the_stabilizer_over_supports_agrees_on_a_models_generators() {
+        let lp = machines();
+        let gens = generators(&lp, 10.0, &mut SymmetryStop::NotRun, &mut Sizing::default());
+        assert!(!gens.is_empty());
+        // Every column in turn as the leader: whichever the chain would take is among them.
+        let leaders: Vec<usize> = (0..lp.num_cols()).collect();
+        assert!(chain_agrees(gens, &leaders) >= 1);
+    }
+
+    #[test]
+    fn the_support_is_the_points_a_permutation_moves() {
+        assert_eq!(
+            support(&perm(6, &[&[1, 4], &[2, 5, 3]])),
+            vec![1, 2, 3, 4, 5]
+        );
+        assert!(support(&perm(6, &[])).is_empty());
+    }
 
     /// Three identical machines, two jobs: `x[j][k] = 1` puts job `j` on machine `k`, each job on
     /// one machine, each machine at most one job, opening machine `k` costs `y[k]`.
