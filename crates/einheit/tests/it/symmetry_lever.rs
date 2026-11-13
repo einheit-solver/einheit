@@ -127,7 +127,23 @@ fn check(lp: &Lp, optimum: f64) {
             lp,
             &chain_only(racers).with_brancher(mip::BranchingRule::most_fractional()),
         );
-        for (arm, sol) in [("off", &off), ("on", &on), ("chain", &chain)] {
+        // The chain and orbital fixing both offered the generators: the root keeps one.
+        let either = mip::solve(
+            lp,
+            &chain_or_orbital(racers).with_brancher(mip::BranchingRule::most_fractional()),
+        );
+        assert_ne!(
+            either.symmetry.choice,
+            mip::symmetry::ChainChoice::NotRead,
+            "{:?}",
+            either.symmetry
+        );
+        for (arm, sol) in [
+            ("off", &off),
+            ("on", &on),
+            ("chain", &chain),
+            ("chain or orbital", &either),
+        ] {
             assert_eq!(sol.status, mip::Status::Optimal, "{arm}, {racers} racers");
             assert!(
                 (sol.objective - optimum).abs() < 1e-9,
@@ -268,6 +284,124 @@ fn the_fixings_move_the_root_bound() {
         "the relaxation stands at 2: {off}"
     );
     assert!(on > off + 1e-6, "on {on} against off {off}");
+}
+
+/// Symmetry on with the chain and orbital fixing both offered the generators, the orbitope
+/// fixing off: the search's root keeps one of the two.
+fn chain_or_orbital(racers: usize) -> mip::Options {
+    mip::Options {
+        symmetry_orbital: true,
+        ..chain_only(racers)
+    }
+}
+
+/// The 5-cycle colouring's chain moves the root LP's bound off 2 (`the_fixings_move_the_root_bound`),
+/// so the root keeps the chain: its cuts and fixings are in the relaxation, the bound the root
+/// reports is the one with them, and no generator is left to orbital fixing.
+#[test]
+fn the_root_keeps_a_chain_that_moves_its_bound() {
+    let lp = five_cycle(4);
+    for racers in [1, 3] {
+        let sol = mip::solve(
+            &lp,
+            &chain_or_orbital(racers).with_brancher(mip::BranchingRule::most_fractional()),
+        );
+        assert_eq!(sol.status, mip::Status::Optimal);
+        assert!((sol.objective - 3.0).abs() < 1e-6, "{}", sol.objective);
+        assert_eq!(
+            sol.symmetry.choice,
+            mip::symmetry::ChainChoice::Chain,
+            "{:?}",
+            sol.symmetry
+        );
+        assert_eq!(sol.symmetry.orbital, 0, "{:?}", sol.symmetry);
+        assert!(sol.symmetry.fixed > 0, "{:?}", sol.symmetry);
+        assert_eq!(sol.orbital_fixings, 0);
+        assert!(
+            sol.root_lp_bound > 2.0 + 1e-6,
+            "the root's bound carries the chain: {}",
+            sol.root_lp_bound
+        );
+        assert!(incumbent::verify(&lp, &sol.x, 1e-6, 1e-6).is_some());
+    }
+}
+
+/// Bin packing's relaxation stands at the items' total size over the capacity wherever the
+/// items sit, so the chain's fixings leave the root LP's bound where it was: the root writes no
+/// chain, and the generators stay with orbital fixing at the nodes.
+#[test]
+fn the_root_leaves_a_chain_that_moves_nothing_to_orbital_fixing() {
+    let lp = bins(&[4.0, 3.0, 3.0, 2.0, 2.0], 4, 6.0);
+    for racers in [1, 3] {
+        let off = mip::solve(
+            &lp,
+            &opts(racers, false).with_brancher(mip::BranchingRule::most_fractional()),
+        );
+        let sol = mip::solve(
+            &lp,
+            &chain_or_orbital(racers).with_brancher(mip::BranchingRule::most_fractional()),
+        );
+        assert_eq!(sol.status, mip::Status::Optimal);
+        assert!(
+            (sol.objective - off.objective).abs() < 1e-6,
+            "{} against {}",
+            sol.objective,
+            off.objective
+        );
+        assert_eq!(
+            sol.symmetry.choice,
+            mip::symmetry::ChainChoice::Orbital,
+            "{:?}",
+            sol.symmetry
+        );
+        assert!(sol.symmetry.orbital > 0, "{:?}", sol.symmetry);
+        // The chain has fixings (the item rows forbid a pair), so the choice was read.
+        assert!(sol.symmetry.read_secs > 0.0, "{:?}", sol.symmetry);
+        assert_eq!(
+            (sol.symmetry.cuts, sol.symmetry.fixed),
+            (0, 0),
+            "{:?}",
+            sol.symmetry
+        );
+        assert!(
+            (sol.root_lp_bound - off.root_lp_bound).abs() < 1e-6,
+            "{} against {}",
+            sol.root_lp_bound,
+            off.root_lp_bound
+        );
+        assert!(incumbent::verify(&lp, &sol.x, 1e-6, 1e-6).is_some());
+    }
+}
+
+/// Five identical items on one machine that holds two: every item swaps with every other, and
+/// no row forbids two of them together, so the chain is cuts without a fixing. Cuts alone leave
+/// the root LP's bound where it is (the optimum constant on the orbit meets each with equality),
+/// so the generators go to orbital fixing without a read.
+#[test]
+fn a_chain_without_fixings_goes_to_orbital_fixing_unread() {
+    let lp = knapsacks(&[3.0; 5], &[2.0; 5], 1, 7.0);
+    for racers in [1, 3] {
+        let off = mip::solve(
+            &lp,
+            &opts(racers, false).with_brancher(mip::BranchingRule::most_fractional()),
+        );
+        let sol = mip::solve(
+            &lp,
+            &chain_or_orbital(racers).with_brancher(mip::BranchingRule::most_fractional()),
+        );
+        assert_eq!(sol.status, mip::Status::Optimal);
+        assert!((sol.objective - off.objective).abs() < 1e-9);
+        assert!((sol.objective + 4.0).abs() < 1e-9, "{}", sol.objective);
+        assert!(sol.symmetry.generators >= 1, "{:?}", sol.symmetry);
+        assert_eq!(
+            sol.symmetry.choice,
+            mip::symmetry::ChainChoice::Orbital,
+            "{:?}",
+            sol.symmetry
+        );
+        assert_eq!(sol.symmetry.read_secs, 0.0, "{:?}", sol.symmetry);
+        assert!(sol.symmetry.orbital > 0, "{:?}", sol.symmetry);
+    }
 }
 
 /// Distinct bin capacities leave nothing to find, and the search says so.

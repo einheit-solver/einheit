@@ -124,9 +124,66 @@ pub struct SymmetryReport {
     pub sizing: Sizing,
     /// Wall seconds of detection and cut generation.
     pub secs: f64,
-    /// Wall seconds of the root read that chose between the chain and orbital fixing (the
-    /// caller's; 0 when no choice was read).
+    /// Which handling the search's root kept for the generators offered to both
+    /// ([`ChainChoice`]), and the wall seconds of the solves the read added to the root's own
+    /// LP (0 when no choice was read, or when a chain without fixings needed no read).
+    pub choice: ChainChoice,
     pub read_secs: f64,
+}
+
+/// The handling a search kept for generators offered both to the Schreier–Sims chain and to
+/// orbital fixing at the nodes ([`handle`], [`ChainOffer`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ChainChoice {
+    /// No choice was offered, or the search ended before its root read one.
+    #[default]
+    NotRead,
+    /// The chain: its cuts and fixings moved the root LP's bound, or a solve of the read ran
+    /// out of its budget before it could say.
+    Chain,
+    /// Orbital fixing at the nodes: the chain left the root LP's bound where it was, or had no
+    /// fixing to move it with.
+    Orbital,
+}
+
+impl ChainChoice {
+    /// The token `--stats` prints.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ChainChoice::NotRead => "not-read",
+            ChainChoice::Chain => "chain",
+            ChainChoice::Orbital => "orbital",
+        }
+    }
+}
+
+/// The Schreier–Sims chain of generators also handed to orbital fixing ([`handle`]): its cuts
+/// and the columns it fixes to 0, not written into the model. The search's root keeps one of the
+/// two handlings.
+///
+/// A chain without fixings cannot move the root LP's bound: averaging an optimum over the group
+/// gives an optimum constant on every orbit, which meets every cut with equality (the module's
+/// **Fixings**). Only the fixings remove that point.
+#[derive(Debug, Clone, Default)]
+pub struct ChainOffer {
+    /// The chain's cuts, `x_j ≤ x_l` for a leader `l` and a member `j` of its orbit.
+    pub cuts: Vec<Cut>,
+    /// The columns the chain fixes to 0.
+    pub fixed: Vec<usize>,
+}
+
+impl ChainOffer {
+    /// `model` with the chain: its cuts appended as rows, its fixings applied as upper bounds
+    /// of 0.
+    #[must_use]
+    pub fn applied(&self, model: &Lp) -> Lp {
+        let mut out = cuts::with_cuts(model, &self.cuts);
+        for &j in &self.fixed {
+            out.col_upper[j] = 0.0;
+        }
+        out
+    }
 }
 
 impl SymmetryReport {
@@ -151,6 +208,7 @@ impl SymmetryReport {
             candidates: 0,
         },
         secs: 0.0,
+        choice: ChainChoice::NotRead,
         read_secs: 0.0,
     };
 }
@@ -1622,10 +1680,11 @@ fn packing_orbitope(
 /// With `lexred`, the generators no orbitope takes go to `found_perms` for lexicographic
 /// reduction at the nodes ([`crate::mip::lexred`]) and no chain is built, so the model comes back
 /// `None`. With `orbital` (and not `lexred`) the chain is built as well and the same generators go
-/// to `found_orbital` for orbital fixing at the nodes ([`crate::mip::orbital`]); `without_chain`
-/// then holds the model as given, with the chain's cuts and fixings beside it, and the caller
-/// keeps one of the two handlings for those components: the chain when its cuts and fixings act
-/// at the root LP's optimum, the node handling otherwise. A component is never handled by both.
+/// to `found_orbital` for orbital fixing at the nodes ([`crate::mip::orbital`]); the chain's cuts
+/// and fixings then go to `offer` and not into the model, which comes back `None`, and the
+/// search's root keeps one of the two handlings for those components: the chain when its cuts
+/// and fixings move the root LP's bound, the node handling otherwise. A component is never
+/// handled by both.
 #[must_use]
 #[allow(clippy::too_many_arguments)]
 pub fn handle(
@@ -1638,7 +1697,7 @@ pub fn handle(
     found_orbitopes: &mut Vec<PackingOrbitope>,
     found_perms: &mut Vec<LexPerm>,
     found_orbital: &mut Vec<Vec<u32>>,
-    without_chain: &mut Option<(Lp, Vec<Cut>, Vec<usize>)>,
+    offer: &mut Option<ChainOffer>,
 ) -> Option<Lp> {
     let started = Instant::now();
     let mut stop = SymmetryStop::Done;
@@ -1715,14 +1774,20 @@ pub fn handle(
     report.cuts = chain.cuts.len();
     report.fixed = chain.fixed.len();
     report.secs = started.elapsed().as_secs_f64();
+    if chain.cuts.is_empty() && chain.fixed.is_empty() {
+        if !orbital_gens.is_empty() {
+            report.orbital = orbital_gens.len();
+            found_orbital.extend(orbital_gens);
+        }
+        return None;
+    }
     if !orbital_gens.is_empty() {
         report.orbital = orbital_gens.len();
         found_orbital.extend(orbital_gens);
-        if !chain.cuts.is_empty() || !chain.fixed.is_empty() {
-            *without_chain = Some((lp.clone(), chain.cuts.clone(), chain.fixed.clone()));
-        }
-    }
-    if chain.cuts.is_empty() && chain.fixed.is_empty() {
+        *offer = Some(ChainOffer {
+            cuts: chain.cuts,
+            fixed: chain.fixed,
+        });
         return None;
     }
     let mut out = cuts::with_cuts(lp, &chain.cuts);
@@ -2379,6 +2444,58 @@ mod tests {
         );
         assert_eq!(taken.len(), 1);
         assert_eq!(taken[0].root_fixing().len(), orbitope_fixed);
+    }
+
+    /// With orbital fixing asked for, the chain is built and offered beside the generators, and
+    /// nothing of it is written into the model: the search's root keeps one of the two.
+    #[test]
+    fn a_chain_offered_beside_orbital_fixing_is_not_written_into_the_model() {
+        let lp = machines();
+        let mut written = SymmetryReport::OFF;
+        let model = handle(
+            &lp,
+            10.0,
+            false,
+            false,
+            false,
+            &mut written,
+            &mut Vec::new(),
+            &mut Vec::new(),
+            &mut Vec::new(),
+            &mut None,
+        )
+        .expect("the machines are symmetric");
+        let mut report = SymmetryReport::OFF;
+        let mut gens = Vec::new();
+        let mut offer = None;
+        let none = handle(
+            &lp,
+            10.0,
+            false,
+            false,
+            true,
+            &mut report,
+            &mut Vec::new(),
+            &mut Vec::new(),
+            &mut gens,
+            &mut offer,
+        );
+        assert!(none.is_none(), "the model stays as given");
+        let offer = offer.expect("the chain is offered");
+        assert_eq!(gens.len(), report.generators);
+        assert_eq!(report.orbital, gens.len());
+        assert_eq!(
+            (offer.cuts.len(), offer.fixed.len()),
+            (written.cuts, written.fixed)
+        );
+        assert!(written.cuts + written.fixed > 0, "{written:?}");
+        // The offer is the chain the other call wrote: its rows after the model's, its fixings
+        // as upper bounds of 0.
+        assert_eq!(model.num_rows(), lp.num_rows() + offer.cuts.len());
+        for &j in &offer.fixed {
+            assert_eq!(model.col_upper[j], 0.0);
+            assert!(lp.col_upper[j] > 0.0);
+        }
     }
 
     /// With machine 0's opening cost raised, machines 1 and 2 still swap and so do the two

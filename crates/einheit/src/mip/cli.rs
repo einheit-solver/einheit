@@ -405,11 +405,17 @@
 //!   generators no orbitope takes may be handled by orbital fixing at the nodes
 //!   ([`crate::mip::orbital`]; Ostrowski et al. 2011) in place of the Schreier–Sims chain: every
 //!   orbit of the stabiliser of the path's 1-branchings that holds a 0-branching is fixed to 0.
-//!   Which of the two handles them is read at the root: the chain when its cuts and fixings move
-//!   the root LP's bound, orbital fixing when they do not; a component is never handled by both.
-//!   `symmetry_lexred` wins when both are set. Default `off`. `stats.symmetry_orbital` reports
-//!   the generators handed to the nodes (0 when the chain was kept), `stats.orbital_fixings` the
-//!   columns fixed at the nodes and `stats.orbital_prunes` the nodes proved empty.
+//!   Which of the two handles them is read at the search's root, by re-solving the root LP
+//!   with the chain's cuts and fixings: the chain when they move the root LP's bound, orbital
+//!   fixing when they do not; a component is never handled by both. A chain without fixings
+//!   cannot move the bound and is not read. Each of the read's two solves has the symmetry
+//!   search's budget, and one that runs out keeps the chain. `symmetry_lexred` wins when both
+//!   are set. Default `off`. `stats.symmetry_choice` reports the handling kept (`chain`,
+//!   `orbital`, or `not-read` when none was offered or the search ended before its root LP),
+//!   `stats.symmetry_read_secs` the seconds of the solves the read added to the root's own LP,
+//!   `stats.symmetry_orbital` the generators handed to the nodes (0 when the chain was kept),
+//!   `stats.orbital_fixings` the columns fixed at the nodes and `stats.orbital_prunes` the
+//!   nodes proved empty.
 //! - `-s`/`--set KEY=VALUE`, `-c`/`--config FILE.toml`, `--plugin PATH`: the settings tree (see
 //!   `settings.rs`). Each setting above ([`Flag::key`](crate::mip::cli::flags::Flag::key)) is
 //!   applied where its `--set` or `--config` stands, so settings apply left to right and a later
@@ -934,6 +940,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         println!("stats.orbital_fixings={}", sol.orbital_fixings);
         println!("stats.orbital_prunes={}", sol.orbital_prunes);
         println!("stats.symmetry_orbital={}", sol.symmetry.orbital);
+        println!("stats.symmetry_choice={}", sol.symmetry.choice.as_str());
         println!("stats.symmetry_read_secs={}", sol.symmetry.read_secs);
         println!("stats.symmetry_vertices={}", sol.symmetry.sizing.vertices);
         println!(

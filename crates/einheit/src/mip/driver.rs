@@ -54,7 +54,7 @@ use crate::mip::reporter::{Reporter, SearchEvent, Silent};
 use crate::mip::restart;
 use crate::mip::strengthen;
 use crate::mip::submip;
-use crate::mip::symmetry::{self, SymmetryReport};
+use crate::mip::symmetry::{self, ChainChoice, ChainOffer, SymmetryReport};
 use crate::mip::tempering;
 use crate::mip::tree::{Basis, BranchStep, NodeId, PackedBasis, Tree, TreeMemory};
 use crate::mip::{ClosedRootTrigger, Options, RootLp, Solution, Status};
@@ -948,6 +948,7 @@ fn race_on_indicators<Br: Brancher, R: Reporter>(
         &[],
         &[],
         &[],
+        None,
         Vec::new(),
         None,
         false,
@@ -1194,16 +1195,15 @@ fn race_on<Br: Brancher, R: Reporter>(
     let mut lexperms: Vec<LexPerm> = Vec::new();
     // Orbital fixing's generators are not carried either, for the same reason.
     let mut orbital_gens: Vec<Vec<u32>> = Vec::new();
-    let mut without_chain: Option<(Lp, Vec<Cut>, Vec<usize>)> = None;
+    // With orbital fixing on and a chain built, the chain's cuts and fixings are not written
+    // into the model: the search's root keeps one handling for those components, the chain when
+    // it moves the root LP's bound and the node handling when it does not ([`Racer::read_chain`]).
+    let mut chain: Option<ChainOffer> = None;
     let symmetric;
-    let symmetric_base;
     let lp = if opts.symmetry && orbitopes.is_empty() {
-        let time = opts.time_limit.map_or(symmetry::TIME_CAP, |t| {
-            (t * symmetry::TIME_SHARE).min(symmetry::TIME_CAP)
-        });
         match symmetry::handle(
             lp,
-            time,
+            symmetry_budget(opts),
             // Orbitopal fixing is a node propagation: without one, the components stay in the
             // chain, whose cuts and fixings are part of the model.
             opts.symmetry_orbitopes && opts.propagation,
@@ -1213,7 +1213,7 @@ fn race_on<Br: Brancher, R: Reporter>(
             &mut orbitopes,
             &mut lexperms,
             &mut orbital_gens,
-            &mut without_chain,
+            &mut chain,
         ) {
             Some(model) => {
                 symmetric = model;
@@ -1223,68 +1223,6 @@ fn race_on<Br: Brancher, R: Reporter>(
         }
     } else {
         lp
-    };
-    // With orbital fixing on and a chain built, one handling is kept for the chain's components,
-    // read at the root: the chain when its cuts and fixings move the root LP's bound, the node
-    // handling when they do not (cod105's chain moves −18.29 to −12.60 and proves in 4 s where
-    // orbital fixing takes 194 s; neos-950242's chain fixes 210 columns the root point uses and
-    // moves its bound not at all, and orbital fixing proves it where the chain caps). The read
-    // is a cold dual solve of the model without the chain and a warm re-solve with it, each
-    // within the budget the symmetry search itself had; a read that runs out keeps the static
-    // handling. Its wall is `stats.symmetry_read_secs`; folding it into the search's own root
-    // LP and cut loop is the open follow-up.
-    let lp = match without_chain.take() {
-        Some((base, _, _)) if !orbital_gens.is_empty() => {
-            let read_started = Instant::now();
-            let dir = match lp.sense {
-                Sense::Minimize => 1.0,
-                Sense::Maximize => -1.0,
-            };
-            let budget = opts.time_limit.map_or(symmetry::TIME_CAP, |t| {
-                (t * symmetry::TIME_SHARE).min(symmetry::TIME_CAP)
-            });
-            let lp_opts = LpOptions {
-                driver: Driver::Dual,
-                presolve: PresolveMode::Off,
-                callbacks: crate::lp::Callbacks::new(),
-                time_limit: Some(budget),
-                ..opts.lp.clone()
-            };
-            let without = lp_solve(&base, &lp_opts);
-            let with = (without.status == LpStatus::Optimal).then(|| {
-                // The model with the chain re-solves dual from the base's basis, every cut
-                // row's slack basic, as a cut round does.
-                let mut basis = without.var_status.clone();
-                basis.resize(lp.num_cols() + lp.num_rows(), BasisStatus::Basic);
-                let warm = WarmStart {
-                    basis: &basis,
-                    bound_changes: &[],
-                };
-                reoptimize(lp, &warm, &lp_opts)
-            });
-            let chain_pays = match with {
-                Some(with) if with.status == LpStatus::Optimal => {
-                    chain_moves_the_root(dir, without.objective, with.objective)
-                }
-                // The chain's cuts cannot empty a feasible model, so an infeasible read says the
-                // model is; a read that ended short of an optimum says nothing, and the static
-                // handling stays.
-                _ => true,
-            };
-            sym.read_secs = read_started.elapsed().as_secs_f64();
-            if chain_pays {
-                orbital_gens.clear();
-                sym.orbital = 0;
-                lp
-            } else {
-                sym.leaders = 0;
-                sym.cuts = 0;
-                sym.fixed = 0;
-                symmetric_base = base;
-                &symmetric_base
-            }
-        }
-        _ => lp,
     };
     // Coefficient strengthening last: the bounds probing and symmetry handling fixed tighten the
     // rows' maximum activities it reads.
@@ -1310,6 +1248,7 @@ fn race_on<Br: Brancher, R: Reporter>(
         &orbitopes,
         &lexperms,
         &orbital_gens,
+        chain.as_ref(),
         conflicts,
         seed,
         allow_restart,
@@ -1323,6 +1262,19 @@ fn race_on<Br: Brancher, R: Reporter>(
     );
     if probe_first {
         sol.probing = probe;
+    }
+    // The pass found the chain and the generators; the search's root kept one handling of them.
+    // A search that ended before its root chose wrote no chain and fixed by no orbit.
+    if chain.is_some() {
+        sym.choice = sol.symmetry.choice;
+        sym.read_secs = sol.symmetry.read_secs;
+        if sym.choice == ChainChoice::Chain {
+            sym.orbital = 0;
+        } else {
+            sym.leaders = 0;
+            sym.cuts = 0;
+            sym.fixed = 0;
+        }
     }
     sol.symmetry = sym;
     sol.symmetry.orbitopes_dropped += orbitopes_dropped;
@@ -1417,6 +1369,15 @@ const PREVIEW_MOVE: f64 = 1e-4;
 /// is then orbital fixing's to shrink.
 fn chain_moves_the_root(dir: f64, without: f64, with: f64) -> bool {
     dir * with > dir * without + ROOT_MOVE * without.abs().max(1.0)
+}
+
+/// The seconds the symmetry search may take, and each LP solve of the root's read between the
+/// chain and orbital fixing ([`Racer::read_chain`]): [`symmetry::TIME_SHARE`] of the time limit,
+/// at most [`symmetry::TIME_CAP`].
+fn symmetry_budget(opts: &Options) -> f64 {
+    opts.time_limit.map_or(symmetry::TIME_CAP, |t| {
+        (t * symmetry::TIME_SHARE).min(symmetry::TIME_CAP)
+    })
 }
 
 /// The relative move of a root bound that counts as a move ([`chain_moves_the_root`]): the LP's
@@ -1639,6 +1600,7 @@ fn race_shared<Br: Brancher, R: Reporter>(
     orbitopes: &[PackingOrbitope],
     lexperms: &[LexPerm],
     orbital: &[Vec<u32>],
+    chain: Option<&ChainOffer>,
     conflicts: Vec<(u32, u32)>,
     seed: Option<Incumbent>,
     allow_restart: bool,
@@ -1697,6 +1659,7 @@ fn race_shared<Br: Brancher, R: Reporter>(
     .with_reduced(reduced.as_ref())
     .with_lexperms(lexperms)
     .with_orbital(orbital)
+    .with_chain(chain)
     .with_restart(allow_restart)
     .with_heur_queue(queue, opts.heur_time)
     .with_conflicts(conflicts)
@@ -2659,7 +2622,20 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         postsolve_rejects: shared.postsolve_rejects(),
         parity: ParityReport::OFF,
         probing: shared.probe_report().unwrap_or(ProbeReport::OFF),
-        symmetry: SymmetryReport::OFF,
+        // The symmetry pass is the caller's to report ([`race_on`]); the root's choice between
+        // the chain and orbital fixing is this search's.
+        symmetry: match shared.chain_kept() {
+            Some((kept, secs)) => SymmetryReport {
+                choice: if kept {
+                    ChainChoice::Chain
+                } else {
+                    ChainChoice::Orbital
+                },
+                read_secs: secs,
+                ..SymmetryReport::OFF
+            },
+            None => SymmetryReport::OFF,
+        },
         strengthened: strengthen::Strengthened::default(),
         dual_aggregated: 0,
         indicator_rejects: shared.indicator_rejects(),
@@ -2982,6 +2958,93 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         (sol.status == LpStatus::Optimal).then_some((reduced, sol))
     }
 
+    /// The chain the root reads its choice on ([`Self::read_chain`]): the offered chain, when
+    /// symmetry handling offered generators both to the Schreier–Sims chain and to orbital
+    /// fixing ([`ChainOffer`]) and the choice is still open. A chain without fixings cannot move
+    /// the root LP's bound, so its generators go to orbital fixing here, without a read.
+    fn chain_to_read(&self) -> Option<&'a ChainOffer> {
+        let chain = self.shared.chain_offer()?;
+        if chain.fixed.is_empty() {
+            self.shared.keep_chain(false, 0.0);
+            return None;
+        }
+        Some(chain)
+    }
+
+    /// The root's choice between `chain` and orbital fixing, read on the root LP: `root` is the
+    /// solve of `model`, the model without the chain, within the symmetry budget
+    /// ([`symmetry_budget`]), started at `root_started`.
+    ///
+    /// - `root` optimal: `model` with the chain is re-solved from its basis within the same
+    ///   budget. A bound above the root's ([`chain_moves_the_root`]) keeps the chain; a bound
+    ///   that did not move leaves the generators to orbital fixing.
+    /// - A solve that ran out of the budget says nothing about the bound, and the chain is
+    ///   kept: the model with it is solved as the root LP.
+    /// - A root LP that ended for another reason (the search halted, racing probing restarts
+    ///   it) reads no choice.
+    ///
+    /// A kept chain comes back as the model with it, `root` then being that model's root LP
+    /// solve, and orbital fixing is off for the whole search. Everything before the choice
+    /// (root propagation, probing beside the root) ran on the model without the chain, whose
+    /// points are all the model's, so it holds under either handling.
+    fn read_chain(
+        &mut self,
+        chain: &ChainOffer,
+        model: &Lp,
+        root: &mut LpSolution,
+        root_started: Instant,
+    ) -> Option<Lp> {
+        let budget = symmetry_budget(self.opts);
+        // A solve the budget ended, the search's own time limit not being what ended it.
+        let ran_out = |me: &Self, sol: &LpSolution| {
+            sol.status != LpStatus::Optimal
+                && sol.stop_reason == StopReason::TimeLimit
+                && !me.shared.halted()
+                && me.remaining().is_none_or(|r| r > 0.0)
+        };
+        let with = chain.applied(model);
+        let (kept, secs) = if root.status == LpStatus::Optimal {
+            let started = Instant::now();
+            // The cuts' logicals enter basic, as a cut round's do.
+            let mut basis = root.var_status.clone();
+            basis.resize(with.num_cols() + with.num_rows(), BasisStatus::Basic);
+            let warm = WarmStart {
+                basis: &basis,
+                bound_changes: &[],
+            };
+            self.node_opts.time_limit =
+                Some(self.remaining().map_or(budget, |r| r.max(0.0).min(budget)));
+            let mut sol = reoptimize(&with, &warm, &self.node_opts);
+            let kept = if sol.status == LpStatus::Optimal
+                && chain_moves_the_root(self.dir, root.objective, sol.objective)
+            {
+                // The root LP is now the two solves: its iterations are both's, which is what
+                // bounds a restriction of it ([`Self::root_iter_bound`]).
+                sol.iters += root.iters;
+                *root = sol;
+                true
+            } else if ran_out(self, &sol) {
+                self.stats.add_lp(&sol);
+                self.stats.add_lp(root);
+                *root = self.solve_root_lp(&with, None);
+                true
+            } else {
+                self.stats.add_lp(&sol);
+                false
+            };
+            (kept, started.elapsed().as_secs_f64())
+        } else if ran_out(self, root) {
+            self.stats.add_lp(root);
+            let secs = root_started.elapsed().as_secs_f64();
+            *root = self.solve_root_lp(&with, None);
+            (true, secs)
+        } else {
+            return None;
+        };
+        self.shared.keep_chain(kept, secs);
+        kept.then_some(with)
+    }
+
     /// Move to the newest version of the relaxation, between nodes. Each racer's persistent
     /// handles were built over the version it left, so they start over.
     fn adopt_live_rows(&mut self) {
@@ -3094,7 +3157,14 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             return self.end_race(Stop::Stopped);
         }
         let root_started = Instant::now();
-        let mut root = self.solve_root_lp(root_model);
+        // The chain-or-orbital choice is read on this root LP: a kept chain is part of the
+        // relaxation from here on, so the walks, the cut loop and every node solve the model
+        // with its cuts and fixings.
+        let offer = self.chain_to_read();
+        let mut root = self.solve_root_lp(root_model, offer.map(|_| symmetry_budget(self.opts)));
+        let chained =
+            offer.and_then(|chain| self.read_chain(chain, root_model, &mut root, root_started));
+        let root_model: &Lp = chained.as_ref().unwrap_or(root_model);
         // The search halted while the root LP ran (a heuristic's point at the objective's floor):
         // the halt's reason stands.
         if root.status != LpStatus::Optimal && self.shared.halted() {
@@ -3134,7 +3204,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 }
                 assert_eq!(
                     root.var_status.len(),
-                    self.lp.num_cols() + self.lp.num_rows(),
+                    root_model.num_cols() + root_model.num_rows(),
                     "root solve returned no complete basis statement — cannot warm-start children"
                 );
                 self.root.lp_bound = root.objective;
@@ -3199,7 +3269,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 };
                 // The cut loops raised the root's bound.
                 self.in_flight = self.key(root.objective);
-                if let Some(relax) = cut_relax.or(tightened) {
+                if let Some(relax) = cut_relax.or(chained).or(tightened) {
                     debug_assert_eq!(root.var_status.len(), relax.num_cols() + relax.num_rows());
                     self.shared.set_relaxation(relax);
                 }
@@ -6105,9 +6175,13 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         }
     }
 
-    fn solve_root_lp(&self, model: &Lp) -> LpSolution {
+    /// `budget` bounds the solve in seconds, beside the search's own time limit.
+    fn solve_root_lp(&self, model: &Lp, budget: Option<f64>) -> LpSolution {
         let mut o = self.lp_opts.clone();
         o.time_limit = self.remaining().map(|r| r.max(0.0)).or(o.time_limit);
+        if let Some(budget) = budget {
+            o.time_limit = Some(o.time_limit.map_or(budget, |t| t.min(budget)));
+        }
         // The root LP stops once the search halts: a heuristic's point can end the search before
         // the root bound is known ([`Shared::offer`]).
         o.callbacks
@@ -6843,6 +6917,7 @@ mod tests {
             orbital: 0,
             sizing: symmetry::Sizing::default(),
             secs: 1e-4,
+            choice: ChainChoice::NotRead,
             read_secs: 0.0,
         };
         let mut later = solution();
@@ -6872,6 +6947,46 @@ mod tests {
                 ..first.symmetry
             }
         );
+    }
+
+    /// Generators offered to the chain and to orbital fixing are handled by one of them: until
+    /// the root chooses, the offer stands and orbital fixing has its generators; a kept chain
+    /// leaves orbital fixing none, and a chain not kept leaves them, and either way the offer is
+    /// spent.
+    #[test]
+    fn a_kept_chain_leaves_orbital_fixing_no_generators() {
+        let lp = binary_knapsack();
+        let opts = Options::default();
+        let gens = vec![vec![1u32, 0, 2]];
+        let offer = ChainOffer {
+            cuts: Vec::new(),
+            fixed: vec![1],
+        };
+        let shared = || {
+            Shared::new(&lp, None, &opts, -1.0, 1, MemoryWatch::none())
+                .with_orbital(&gens)
+                .with_chain(Some(&offer))
+        };
+        let pending = shared();
+        assert!(pending.chain_offer().is_some());
+        assert_eq!(pending.orbital().len(), 1);
+        assert_eq!(pending.chain_kept(), None);
+        let kept = shared();
+        kept.keep_chain(true, 0.25);
+        assert!(kept.orbital().is_empty());
+        assert!(kept.chain_offer().is_none());
+        assert_eq!(kept.chain_kept(), Some((true, 0.25)));
+        // The first choice stands.
+        kept.keep_chain(false, 1.0);
+        assert!(kept.orbital().is_empty());
+        let left = shared();
+        left.keep_chain(false, 0.5);
+        assert_eq!(left.orbital().len(), 1);
+        assert!(left.chain_offer().is_none());
+        // The result reports the choice the root made.
+        let sol = finish(left, Outcome::at_root(Status::Unknown, f64::NAN));
+        assert_eq!(sol.symmetry.choice, ChainChoice::Orbital);
+        assert_eq!(sol.symmetry.read_secs, 0.5);
     }
 
     /// Two identical binaries `x0`, `x1` in both rows of a set partition, at one cost: the MIP

@@ -52,6 +52,7 @@ use crate::mip::probing::ProbeReport;
 use crate::mip::propagate::{Infeasible, RowView};
 use crate::mip::pump::EventPump;
 use crate::mip::redcost::Certificate;
+use crate::mip::symmetry::ChainOffer;
 use crate::mip::tree::{Basis, BranchStep};
 
 /// Why the search halted — the first reason any racer reached.
@@ -177,6 +178,12 @@ pub(crate) struct Shared<'a> {
     lexperms: &'a [LexPerm],
     /// The generators orbital fixing reads at the nodes ([`crate::mip::orbital`]).
     orbital: &'a [Vec<u32>],
+    /// The Schreier–Sims chain of those generators, when symmetry handling offered them to both
+    /// handlings ([`crate::mip::symmetry::ChainOffer`]): the lead's root keeps one.
+    chain: Option<&'a ChainOffer>,
+    /// The handling the lead's root kept (`true`: the chain, so orbital fixing is off) and the
+    /// seconds its read took; unset until the root has read it.
+    chain_kept: OnceLock<(bool, f64)>,
     /// Candidates that held on the searched model and broke an indicator — expected from a
     /// heuristic, which does not know the indicators, and never installed.
     indicator_rejects: AtomicU64,
@@ -395,6 +402,8 @@ impl<'a> Shared<'a> {
             reduced_relaxation: OnceLock::new(),
             lexperms: &[],
             orbital: &[],
+            chain: None,
+            chain_kept: OnceLock::new(),
             indicator_rejects: AtomicU64::new(0),
             opts,
             dir,
@@ -942,10 +951,39 @@ impl<'a> Shared<'a> {
         self
     }
 
-    /// The generators orbital fixing reads.
+    /// The generators orbital fixing reads: none once the root kept their chain
+    /// ([`Self::keep_chain`]), since a component is handled by the chain or at the nodes, never
+    /// by both.
     #[inline]
     pub(crate) fn orbital(&self) -> &'a [Vec<u32>] {
-        self.orbital
+        match self.chain_kept.get() {
+            Some((true, _)) => &[],
+            _ => self.orbital,
+        }
+    }
+
+    /// The same state for a search whose root chooses between `chain` and orbital fixing over
+    /// the generators given to [`Self::with_orbital`].
+    pub(crate) fn with_chain(mut self, chain: Option<&'a ChainOffer>) -> Self {
+        self.chain = chain;
+        self
+    }
+
+    /// The chain the root has still to choose over: `None` without an offer, or once chosen.
+    pub(crate) fn chain_offer(&self) -> Option<&'a ChainOffer> {
+        self.chain.filter(|_| self.chain_kept.get().is_none())
+    }
+
+    /// Record the root's choice (the first call wins; the lead makes it once, before any node
+    /// is propagated): `kept` keeps the chain and turns orbital fixing off, and `secs` is what
+    /// the read took.
+    pub(crate) fn keep_chain(&self, kept: bool, secs: f64) {
+        let _ = self.chain_kept.set((kept, secs));
+    }
+
+    /// The root's choice and the seconds its read took, once it has chosen.
+    pub(crate) fn chain_kept(&self) -> Option<(bool, f64)> {
+        self.chain_kept.get().copied()
     }
 
     /// Candidates rejected for breaking an indicator.
