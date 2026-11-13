@@ -294,7 +294,12 @@ fn mix(x: u64) -> u64 {
 /// with each cell a contiguous run. A vertex's colour is the start position of its cell, which
 /// is canonical: two partitions reached by the same sequence of individualisations and
 /// refinements from the same start have the same cell starts and sizes, whichever vertices they
-/// hold, so a branch's shape is compared to the first path's by its cell sizes in start order.
+/// hold.
+///
+/// The search works on one partition and undoes what a failed branch did to it: while
+/// [`logging`](Self::logging) is on, an individualisation and every split record what they
+/// overwrote on a trail ([`undo_to`](Self::undo_to)). An undo restores the order of the vertices
+/// inside every cell as well, which the search's choices depend on.
 #[derive(Clone, Debug)]
 struct Partition {
     /// The vertices in cell order.
@@ -308,6 +313,60 @@ struct Partition {
     end: Vec<u32>,
     /// `queued[s]`: whether the cell starting at `s` waits on the refinement queue.
     queued: Vec<bool>,
+    /// Whether changes are recorded on the trail.
+    logging: bool,
+    /// What to undo, oldest first.
+    trail: Vec<Undo>,
+    /// The vertices of the cells the trail's splits overwrote, in trail order.
+    saved: Vec<u32>,
+}
+
+/// One recorded change of a [`Partition`].
+#[derive(Clone, Copy, Debug)]
+enum Undo {
+    /// An individualisation in the cell `s..e`: positions `s` and `k` were swapped and the cell
+    /// cut after `s`.
+    Swap { s: u32, k: u32, e: u32 },
+    /// A split of the cell `s..e`, whose vertices stood as `saved[at..]` holds them.
+    Cell { s: u32, e: u32, at: u32 },
+}
+
+/// What a refinement does with the splits it makes. The splits of a refinement, as the pieces'
+/// `(start, end)` in the order they are cut, are the same on a partition and on its image under an
+/// automorphism: refinement reads edge sums and cell positions, never a vertex's name.
+enum Trace<'a> {
+    /// Nothing.
+    Off,
+    /// Record them: the first path's.
+    Record(&'a mut Vec<(u32, u32)>),
+    /// Compare them with a recorded refinement's, from its `at`-th piece on.
+    Match { want: &'a [(u32, u32)], at: usize },
+}
+
+impl Trace<'_> {
+    /// Take the piece `k..r`; `false` when it is not the piece the recorded refinement cut next.
+    fn piece(&mut self, k: usize, r: usize) -> bool {
+        match self {
+            Trace::Off => true,
+            Trace::Record(pieces) => {
+                pieces.push((k as u32, r as u32));
+                true
+            }
+            Trace::Match { want, at } => {
+                let same = want.get(*at) == Some(&(k as u32, r as u32));
+                *at += 1;
+                same
+            }
+        }
+    }
+
+    /// Whether the refinement cut every piece the recorded one did.
+    fn complete(&self) -> bool {
+        match self {
+            Trace::Off | Trace::Record(_) => true,
+            Trace::Match { want, at } => *at == want.len(),
+        }
+    }
 }
 
 impl Partition {
@@ -322,6 +381,9 @@ impl Partition {
             start: vec![0; n],
             end: vec![0; n],
             queued: vec![false; n],
+            logging: false,
+            trail: Vec::new(),
+            saved: Vec::new(),
         };
         let mut s = 0usize;
         while s < n {
@@ -351,19 +413,6 @@ impl Partition {
         &self.order[s as usize..self.end[s as usize] as usize]
     }
 
-    /// The cell sizes in start order.
-    fn counts(&self) -> Vec<u32> {
-        let n = self.order.len();
-        let mut out = Vec::new();
-        let mut s = 0usize;
-        while s < n {
-            let e = self.end[s] as usize;
-            out.push((e - s) as u32);
-            s = e;
-        }
-        out
-    }
-
     /// The first non-singleton cell's start, or `None` when the partition is discrete.
     fn target(&self) -> Option<u32> {
         let n = self.order.len();
@@ -388,6 +437,13 @@ impl Partition {
         let e = self.end[s] as usize;
         debug_assert!(e - s > 1, "a singleton cannot be individualized");
         let k = self.pos[v] as usize;
+        if self.logging {
+            self.trail.push(Undo::Swap {
+                s: s as u32,
+                k: k as u32,
+                e: e as u32,
+            });
+        }
         self.order.swap(s, k);
         self.set_cell(s, s + 1);
         self.set_cell(s + 1, e);
@@ -398,17 +454,32 @@ impl Partition {
     /// the pieces to refine by: every piece when the cell itself waits on the queue (its entry
     /// then stands for the first piece), otherwise every piece but the largest, whose counts the
     /// others determine once the partition is equitable by the old cell. A cell whose keys are
-    /// all equal stays as it is.
-    fn split(&mut self, s: u32, key: &dyn Fn(u32) -> u64, queue: &mut Vec<u32>) -> bool {
+    /// all equal stays as it is. Each piece goes to `trace`; `false` when one is not the piece
+    /// `trace` expects, with the cell split all the same.
+    fn split(
+        &mut self,
+        s: u32,
+        key: &dyn Fn(u32) -> u64,
+        queue: &mut Vec<u32>,
+        trace: &mut Trace<'_>,
+    ) -> bool {
         let (s, e) = (s as usize, self.end[s as usize] as usize);
-        let cell = &mut self.order[s..e];
-        let first = key(cell[0]);
-        if cell.iter().all(|&v| key(v) == first) {
-            return false;
+        let first = key(self.order[s]);
+        if self.order[s..e].iter().all(|&v| key(v) == first) {
+            return true;
         }
-        cell.sort_by_key(|&v| (key(v), v));
+        if self.logging {
+            self.trail.push(Undo::Cell {
+                s: s as u32,
+                e: e as u32,
+                at: self.saved.len() as u32,
+            });
+            self.saved.extend_from_slice(&self.order[s..e]);
+        }
+        self.order[s..e].sort_by_key(|&v| (key(v), v));
         let parent_queued = self.queued[s];
         let mut pieces: Vec<(usize, usize)> = Vec::new();
+        let mut matches = true;
         let mut k = s;
         while k < e {
             let kv = key(self.order[k]);
@@ -417,6 +488,7 @@ impl Partition {
                 r += 1;
             }
             self.set_cell(k, r);
+            matches &= trace.piece(k, r);
             pieces.push((k, r));
             k = r;
         }
@@ -433,7 +505,7 @@ impl Partition {
                 self.push(a as u32, queue);
             }
         }
-        true
+        matches
     }
 
     /// Queue the cell starting at `s` to refine by, once.
@@ -441,6 +513,30 @@ impl Partition {
         if !self.queued[s as usize] {
             self.queued[s as usize] = true;
             queue.push(s);
+        }
+    }
+
+    /// How much the trail holds: a mark to undo back to.
+    fn mark(&self) -> usize {
+        self.trail.len()
+    }
+
+    /// Undo every change recorded since `mark`, newest first: the partition is then what it was
+    /// at the mark, cell by cell and vertex by vertex.
+    fn undo_to(&mut self, mark: usize) {
+        while self.trail.len() > mark {
+            match self.trail.pop().expect("the trail is longer than the mark") {
+                Undo::Swap { s, k, e } => {
+                    self.order.swap(s as usize, k as usize);
+                    self.set_cell(s as usize, e as usize);
+                }
+                Undo::Cell { s, e, at } => {
+                    let (s, e, at) = (s as usize, e as usize, at as usize);
+                    self.order[s..e].copy_from_slice(&self.saved[at..at + (e - s)]);
+                    self.saved.truncate(at);
+                    self.set_cell(s, e);
+                }
+            }
         }
     }
 }
@@ -453,13 +549,18 @@ impl Partition {
 /// The sums are invariant under every automorphism, so the result is; a hash collision can only
 /// merge what refinement would split, so the search then finds fewer automorphisms, never a
 /// wrong one.
+///
+/// Every piece cut goes to `trace`. `false` when `trace` compares with a recorded refinement and
+/// this one differs from it: the refinement stops at the first split that differs, with the
+/// queue empty, and the caller undoes what it did.
 fn refine(
     g: &Graph,
     p: &mut Partition,
     queue: &mut Vec<u32>,
     scratch: &mut Scratch,
     work: &mut u64,
-) {
+    trace: &mut Trace<'_>,
+) -> bool {
     // One refinement, whatever the queue holds: the budget counts refinements, and a call after
     // one individualisation is one.
     *work += 1;
@@ -479,8 +580,9 @@ fn refine(
         scratch
             .touched
             .sort_unstable_by_key(|&u| p.start[u as usize]);
+        let mut same = true;
         let mut k = 0;
-        while k < scratch.touched.len() {
+        while same && k < scratch.touched.len() {
             let c = p.start[scratch.touched[k] as usize];
             while k < scratch.touched.len() && p.start[scratch.touched[k] as usize] == c {
                 k += 1;
@@ -495,7 +597,7 @@ fn refine(
                         0
                     }
                 };
-                p.split(c, &key, queue);
+                same = p.split(c, &key, queue, trace);
             }
         }
         for &u in &scratch.touched {
@@ -503,7 +605,14 @@ fn refine(
             scratch.marked[u as usize] = false;
         }
         scratch.touched.clear();
+        if !same {
+            for s in queue.drain(..) {
+                p.queued[s as usize] = false;
+            }
+            return false;
+        }
     }
+    trace.complete()
 }
 
 /// Refinement's per-vertex scratch: the hash sums, which vertices hold one, and those vertices.
@@ -523,13 +632,14 @@ impl Scratch {
     }
 }
 
-/// One level of the first path: the partition, its target cell, the vertex individualized.
+/// One level of the first path: its target cell, the vertex individualized there, where the
+/// trail stood before that, and the pieces the refinement after it cut, in order.
 struct Level {
-    part: Partition,
-    counts: Vec<u32>,
     /// The target cell's start.
     cell: u32,
     chosen: usize,
+    mark: usize,
+    pieces: Vec<(u32, u32)>,
 }
 
 struct Search<'g> {
@@ -554,63 +664,66 @@ impl Search<'_> {
         false
     }
 
-    /// From `part` at depth `depth` of the first path, descend to a leaf compatible with the
-    /// first path's partitions and return the automorphism it gives, trying every vertex of each
-    /// target cell in turn.
+    /// From `part` at depth `depth` of the first path, descend to a leaf whose refinements cut
+    /// what the first path's cut and return the automorphism it gives, trying every vertex of
+    /// each target cell in turn. `part` comes back with the descent's changes on its trail; the
+    /// caller undoes them.
     fn descend(
         &mut self,
-        part: Partition,
+        part: &mut Partition,
         depth: usize,
         path: &[Level],
-        leaf: &Partition,
+        leaf: &[u32],
     ) -> Option<Vec<u32>> {
         if depth == path.len() {
             // A discrete partition: position k holds one vertex in each leaf.
-            let mut perm = vec![0u32; leaf.order.len()];
-            for (k, &v) in leaf.order.iter().enumerate() {
-                perm[v as usize] = part.order[k];
+            let mut perm = vec![0u32; leaf.len()];
+            for (&v, &w) in leaf.iter().zip(&part.order) {
+                perm[v as usize] = w;
             }
             return self.g.is_automorphism(&perm).then_some(perm);
         }
         let lvl = &path[depth];
-        let cell: Vec<u32> = part.cell(lvl.cell).to_vec();
-        for u in cell {
+        // The cell is the first path's cell at this depth, and every failed trial is undone, so
+        // its vertices stand where they stood.
+        let (s, e) = (lvl.cell as usize, part.end[lvl.cell as usize] as usize);
+        for k in s..e {
+            let u = part.order[k] as usize;
             if self.out_of_budget() {
                 return None;
             }
-            let next = self.individualized(&part, u as usize);
-            let expect = path
-                .get(depth + 1)
-                .map_or_else(|| leaf_counts(leaf), |l| l.counts.clone());
-            if next.counts() != expect {
-                continue;
-            }
-            if let Some(perm) = self.descend(next, depth + 1, path, leaf) {
+            let mark = part.mark();
+            if self.individualize(
+                part,
+                u,
+                &mut Trace::Match {
+                    want: &lvl.pieces,
+                    at: 0,
+                },
+            ) && let Some(perm) = self.descend(part, depth + 1, path, leaf)
+            {
                 return Some(perm);
             }
+            part.undo_to(mark);
         }
         None
     }
 
-    /// `part` with `v` individualized and refined.
-    fn individualized(&mut self, part: &Partition, v: usize) -> Partition {
-        let mut next = part.clone();
-        let a = next.individualize(v);
+    /// Individualize `v` in `part` and refine; `false` when `trace` compares with a recorded
+    /// refinement and this one cut something else.
+    fn individualize(&mut self, part: &mut Partition, v: usize, trace: &mut Trace<'_>) -> bool {
+        let a = part.individualize(v);
         self.queue.clear();
-        next.push(a, &mut self.queue);
+        part.push(a, &mut self.queue);
         refine(
             self.g,
-            &mut next,
+            part,
             &mut self.queue,
             &mut self.scratch,
             &mut self.work,
-        );
-        next
+            trace,
+        )
     }
-}
-
-fn leaf_counts(leaf: &Partition) -> Vec<u32> {
-    vec![1; leaf.order.len()]
 }
 
 /// Union–find over vertices, for the orbits of the generators found so far.
@@ -663,22 +776,23 @@ fn generators(lp: &Lp, time: f64, stop: &mut SymmetryStop, sizing: &mut Sizing) 
         scratch: Scratch::new(g.len()),
         queue: Vec::new(),
     };
-    let mut root = Partition::from_colours(&g.initial);
+    let mut part = Partition::from_colours(&g.initial);
     // Every cell refines the start.
     let mut s = 0u32;
     while (s as usize) < g.len() {
-        root.push(s, &mut search.queue);
-        s = root.end[s as usize];
+        part.push(s, &mut search.queue);
+        s = part.end[s as usize];
     }
     search.queue.reverse();
     refine(
         &g,
-        &mut root,
+        &mut part,
         &mut search.queue,
         &mut search.scratch,
         &mut search.work,
+        &mut Trace::Off,
     );
-    if root.target().is_none() {
+    if part.target().is_none() {
         *stop = SymmetryStop::Asymmetric;
         *sizing = Sizing {
             vertices: g.len(),
@@ -689,37 +803,36 @@ fn generators(lp: &Lp, time: f64, stop: &mut SymmetryStop, sizing: &mut Sizing) 
         return Vec::new();
     }
     // The first path: individualize the first vertex of the first non-singleton cell until the
-    // partition is discrete.
+    // partition is discrete, recording each refinement's pieces. Everything from here on is on
+    // the trail.
+    part.logging = true;
     let mut path: Vec<Level> = Vec::new();
-    let mut current = root;
-    while let Some(cell) = current.target() {
-        let chosen = current.cell(cell)[0] as usize;
-        let next = search.individualized(&current, chosen);
-        let counts = current.counts();
+    while let Some(cell) = part.target() {
+        let chosen = part.cell(cell)[0] as usize;
+        let mark = part.mark();
+        let mut pieces = Vec::new();
+        search.individualize(&mut part, chosen, &mut Trace::Record(&mut pieces));
         path.push(Level {
-            part: current,
-            counts,
             cell,
             chosen,
+            mark,
+            pieces,
         });
-        current = next;
     }
-    let leaf = current;
+    let leaf = part.order.clone();
     // Deepest level first: a generator found at depth k fixes the first k chosen vertices, so
     // every generator found so far lies in the stabilizer the shallower levels search in, and
-    // its orbits prune the vertices they would map onto each other.
+    // its orbits prune the vertices they would map onto each other. Undoing one level of the
+    // first path at a time gives each level's partition in that order.
     let mut gens: Vec<Vec<u32>> = Vec::new();
     let mut orbits = Orbits::new(g.len());
     let mut candidates = 0u64;
     'levels: for depth in (0..path.len()).rev() {
-        let (cell, chosen) = (path[depth].cell, path[depth].chosen);
-        let members: Vec<usize> = path[depth]
-            .part
-            .cell(cell)
-            .iter()
-            .map(|&v| v as usize)
-            .collect();
-        for w in members {
+        part.undo_to(path[depth].mark);
+        let (cell, chosen) = (path[depth].cell as usize, path[depth].chosen);
+        let end = part.end[cell] as usize;
+        for k in cell..end {
+            let w = part.order[k] as usize;
             if w == chosen || orbits.find(w) == orbits.find(chosen) {
                 continue;
             }
@@ -727,14 +840,21 @@ fn generators(lp: &Lp, time: f64, stop: &mut SymmetryStop, sizing: &mut Sizing) 
                 break 'levels;
             }
             candidates += 1;
-            let next = search.individualized(&path[depth].part, w);
-            let expect = path
-                .get(depth + 1)
-                .map_or(vec![1; g.len()], |l| l.counts.clone());
-            if next.counts() != expect {
-                continue;
-            }
-            if let Some(perm) = search.descend(next, depth + 1, &path, &leaf) {
+            let mark = part.mark();
+            let found = if search.individualize(
+                &mut part,
+                w,
+                &mut Trace::Match {
+                    want: &path[depth].pieces,
+                    at: 0,
+                },
+            ) {
+                search.descend(&mut part, depth + 1, &path, &leaf)
+            } else {
+                None
+            };
+            part.undo_to(mark);
+            if let Some(perm) = found {
                 orbits.add(&perm);
                 gens.push(perm);
             }
@@ -1778,6 +1898,296 @@ mod tests {
             (6..9).all(|j| cut.col_upper[j] == 1.0),
             "no machine column is fixed"
         );
+    }
+
+    /// The cell sizes of `p` in start order.
+    fn counts(p: &Partition) -> Vec<u32> {
+        let mut out = Vec::new();
+        let mut s = 0usize;
+        while s < p.order.len() {
+            let e = p.end[s] as usize;
+            out.push((e - s) as u32);
+            s = e;
+        }
+        out
+    }
+
+    /// The generator search over copies, as it was before the trail: every individualisation
+    /// works on a copy of the partition, and a branch is kept while its cell sizes are the first
+    /// path's at that depth. It shares the partition's primitives and the refinement with the
+    /// search, and nothing of how the search walks the tree. Returns the generators over the
+    /// graph's vertices, in the order found, and the refinements run.
+    fn generators_over_copies(g: &Graph) -> (Vec<Vec<u32>>, u64) {
+        struct Copies<'g> {
+            g: &'g Graph,
+            scratch: Scratch,
+            queue: Vec<u32>,
+            work: u64,
+        }
+        impl Copies<'_> {
+            fn individualized(&mut self, part: &Partition, v: usize) -> Partition {
+                let mut next = part.clone();
+                let a = next.individualize(v);
+                self.queue.clear();
+                next.push(a, &mut self.queue);
+                refine(
+                    self.g,
+                    &mut next,
+                    &mut self.queue,
+                    &mut self.scratch,
+                    &mut self.work,
+                    &mut Trace::Off,
+                );
+                next
+            }
+
+            fn descend(
+                &mut self,
+                part: Partition,
+                depth: usize,
+                path: &[(Partition, Vec<u32>, u32, usize)],
+                leaf: &Partition,
+            ) -> Option<Vec<u32>> {
+                if depth == path.len() {
+                    let mut perm = vec![0u32; leaf.order.len()];
+                    for (k, &v) in leaf.order.iter().enumerate() {
+                        perm[v as usize] = part.order[k];
+                    }
+                    return self.g.is_automorphism(&perm).then_some(perm);
+                }
+                let cell: Vec<u32> = part.cell(path[depth].2).to_vec();
+                for u in cell {
+                    let next = self.individualized(&part, u as usize);
+                    let expect = path
+                        .get(depth + 1)
+                        .map_or_else(|| vec![1; leaf.order.len()], |l| l.1.clone());
+                    if counts(&next) != expect {
+                        continue;
+                    }
+                    if let Some(perm) = self.descend(next, depth + 1, path, leaf) {
+                        return Some(perm);
+                    }
+                }
+                None
+            }
+        }
+        let mut search = Copies {
+            g,
+            scratch: Scratch::new(g.len()),
+            queue: Vec::new(),
+            work: 0,
+        };
+        let mut root = Partition::from_colours(&g.initial);
+        let mut s = 0u32;
+        while (s as usize) < g.len() {
+            root.push(s, &mut search.queue);
+            s = root.end[s as usize];
+        }
+        search.queue.reverse();
+        refine(
+            g,
+            &mut root,
+            &mut search.queue,
+            &mut search.scratch,
+            &mut search.work,
+            &mut Trace::Off,
+        );
+        // Each level: its partition, its cell sizes, its target cell, the vertex chosen.
+        let mut path: Vec<(Partition, Vec<u32>, u32, usize)> = Vec::new();
+        let mut current = root;
+        while let Some(cell) = current.target() {
+            let chosen = current.cell(cell)[0] as usize;
+            let next = search.individualized(&current, chosen);
+            let sizes = counts(&current);
+            path.push((current, sizes, cell, chosen));
+            current = next;
+        }
+        let leaf = current;
+        let mut gens: Vec<Vec<u32>> = Vec::new();
+        let mut orbits = Orbits::new(g.len());
+        for depth in (0..path.len()).rev() {
+            let (cell, chosen) = (path[depth].2, path[depth].3);
+            let members: Vec<usize> = path[depth]
+                .0
+                .cell(cell)
+                .iter()
+                .map(|&v| v as usize)
+                .collect();
+            for w in members {
+                if w == chosen || orbits.find(w) == orbits.find(chosen) {
+                    continue;
+                }
+                let next = search.individualized(&path[depth].0, w);
+                let expect = path
+                    .get(depth + 1)
+                    .map_or(vec![1; g.len()], |l| l.1.clone());
+                if counts(&next) != expect {
+                    continue;
+                }
+                if let Some(perm) = search.descend(next, depth + 1, &path, &leaf) {
+                    orbits.add(&perm);
+                    gens.push(perm);
+                }
+            }
+        }
+        (gens, search.work)
+    }
+
+    /// `items` items on `machines` interchangeable machines, item `i` of weight `weights[i]`:
+    /// `x[i][k]` puts item `i` on machine `k`, each item on at most one machine, each machine's
+    /// load at most `cap`. Items of equal weight are interchangeable as well.
+    fn loads(weights: &[f64], machines: usize, cap: f64) -> Lp {
+        let mut b = LpBuilder::new();
+        let x: Vec<Vec<_>> = (0..weights.len())
+            .map(|i| {
+                (0..machines)
+                    .map(|k| b.add_var(format!("x{i}_{k}"), -weights[i], 0.0, 1.0))
+                    .collect()
+            })
+            .collect();
+        for (i, row) in x.iter().enumerate() {
+            let terms: Vec<_> = row.iter().map(|&v| (v, 1.0)).collect();
+            b.add_constraint(format!("item{i}"), &terms, f64::NEG_INFINITY, 1.0);
+        }
+        for k in 0..machines {
+            let terms: Vec<_> = x.iter().zip(weights).map(|(row, &w)| (row[k], w)).collect();
+            b.add_constraint(format!("cap{k}"), &terms, f64::NEG_INFINITY, cap);
+        }
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; weights.len() * machines];
+        lp
+    }
+
+    /// The search over the trail finds the generators the search over copies finds, in the same
+    /// order, and runs no more refinements: on machines that swap, on machines and items that
+    /// both swap, on a model with one different cost, and on one with no symmetry.
+    #[test]
+    fn the_search_over_a_trail_finds_the_generators_of_the_search_over_copies() {
+        let mut distinct = machines();
+        distinct.obj[6] = 1.5;
+        let models = [
+            machines(),
+            one_job(5),
+            distinct,
+            loads(&[3.0, 3.0, 2.0, 2.0, 2.0, 1.0], 4, 5.0),
+            loads(&[4.0, 3.0, 3.0, 2.0, 1.0, 1.0, 1.0], 3, 6.0),
+            loads(&[5.0, 4.0, 3.0, 2.0, 1.0], 6, 7.0),
+            loads(&[2.0, 2.0, 2.0, 2.0], 2, 4.0),
+        ];
+        let mut found = 0;
+        for (m, lp) in models.iter().enumerate() {
+            let g = Graph::new(lp);
+            let (copies, copies_work) = generators_over_copies(&g);
+            let want: Vec<Vec<u32>> = copies
+                .into_iter()
+                .map(|p| p[..g.n].to_vec())
+                .filter(|p| p.iter().enumerate().any(|(j, &k)| j != k as usize))
+                .collect();
+            let mut sizing = Sizing::default();
+            let got = generators(lp, 600.0, &mut SymmetryStop::NotRun, &mut sizing);
+            assert_eq!(got, want, "model {m}");
+            assert!(
+                sizing.rounds <= copies_work,
+                "model {m}: {} refinements over the trail, {copies_work} over copies",
+                sizing.rounds
+            );
+            found += got.len();
+        }
+        assert!(found >= 20, "the models are symmetric: {found} generators");
+    }
+
+    /// An undo puts back what an individualisation and its refinement changed: the cells, and
+    /// the place of every vertex inside its cell. A refinement stopped at a split that differs
+    /// from the recorded one leaves nothing queued and is undone the same way.
+    #[test]
+    fn an_undo_restores_the_partition() {
+        let lp = loads(&[3.0, 3.0, 2.0, 2.0, 2.0, 1.0], 4, 5.0);
+        let g = Graph::new(&lp);
+        let mut scratch = Scratch::new(g.len());
+        let mut queue = Vec::new();
+        let mut work = 0;
+        let mut part = Partition::from_colours(&g.initial);
+        let mut s = 0u32;
+        while (s as usize) < g.len() {
+            part.push(s, &mut queue);
+            s = part.end[s as usize];
+        }
+        queue.reverse();
+        refine(
+            &g,
+            &mut part,
+            &mut queue,
+            &mut scratch,
+            &mut work,
+            &mut Trace::Off,
+        );
+        part.logging = true;
+        let same = |a: &Partition, b: &Partition| {
+            a.order == b.order && a.pos == b.pos && a.start == b.start && counts(a) == counts(b)
+        };
+        let cell = part.target().expect("the model is symmetric");
+        let members: Vec<u32> = part.cell(cell).to_vec();
+        assert!(members.len() >= 2);
+        // The first member's refinement, recorded.
+        let before = part.clone();
+        let mut pieces = Vec::new();
+        let a = part.individualize(members[0] as usize);
+        part.push(a, &mut queue);
+        assert!(refine(
+            &g,
+            &mut part,
+            &mut queue,
+            &mut scratch,
+            &mut work,
+            &mut Trace::Record(&mut pieces)
+        ));
+        assert!(!pieces.is_empty(), "the refinement split a cell");
+        assert!(!same(&part, &before));
+        part.undo_to(0);
+        assert!(same(&part, &before), "undone");
+        assert!(part.trail.is_empty() && part.saved.is_empty());
+        // Every member's refinement against that record: it matches or stops, and is undone.
+        let mut matched = 0;
+        for &v in &members {
+            let a = part.individualize(v as usize);
+            part.push(a, &mut queue);
+            let mut trace = Trace::Match {
+                want: &pieces,
+                at: 0,
+            };
+            matched += usize::from(refine(
+                &g,
+                &mut part,
+                &mut queue,
+                &mut scratch,
+                &mut work,
+                &mut trace,
+            ));
+            assert!(queue.is_empty() && part.queued.iter().all(|&q| !q));
+            assert!(scratch.touched.is_empty() && scratch.marked.iter().all(|&m| !m));
+            part.undo_to(0);
+            assert!(same(&part, &before), "vertex {v} undone");
+        }
+        assert!(matched >= 1, "the member recorded matches itself");
+        // A record that asks for another first piece stops the refinement at once.
+        let mut wrong = pieces.clone();
+        wrong[0].1 += 1;
+        let a = part.individualize(members[0] as usize);
+        part.push(a, &mut queue);
+        let mut trace = Trace::Match {
+            want: &wrong,
+            at: 0,
+        };
+        assert!(!refine(
+            &g,
+            &mut part,
+            &mut queue,
+            &mut scratch,
+            &mut work,
+            &mut trace
+        ));
+        part.undo_to(0);
+        assert!(same(&part, &before));
     }
 
     /// The machine swaps exchange whole matrix columns (`x0k`, `x1k`, `yk`), so they form one full
