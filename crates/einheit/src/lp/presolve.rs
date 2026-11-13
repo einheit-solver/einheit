@@ -497,6 +497,21 @@ pub struct PresolveResult {
 }
 
 impl PresolveResult {
+    /// Whether every reduction kept every optimal point of the input. `false` when a rule fired
+    /// that keeps an optimum and may drop others: the dual pin, the dominated-column rule, the
+    /// dominated twin, the dominated pair, or the pin by locks. A caller that restricts the
+    /// reduced model's points by something the reduction did not see, such as an order on
+    /// symmetric columns found on the input, asks this before it carries the restriction over:
+    /// the optimum such a rule keeps need not be one the restriction keeps.
+    #[must_use]
+    pub fn keeps_every_optimum(&self) -> bool {
+        self.pinned_rows == 0
+            && self.dominated_columns == 0
+            && self.dominated_twins == 0
+            && self.dominated_pairs == 0
+            && self.lock_pinned_rows == 0
+    }
+
     /// Compute the reduction footprint relative to the original model `orig`.
     ///
     /// `orig` is the model that was passed into [`Presolver::presolve`]; `self`

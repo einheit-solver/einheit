@@ -922,6 +922,10 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
             sol.symmetry.orbitopes_passed
         );
         println!(
+            "stats.symmetry_orbitopes_dropped={}",
+            sol.symmetry.orbitopes_dropped
+        );
+        println!(
             "stats.symmetry_orbitope_fixed={}",
             sol.symmetry.orbitope_fixed
         );

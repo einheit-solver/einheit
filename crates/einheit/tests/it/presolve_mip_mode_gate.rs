@@ -828,6 +828,23 @@ fn of_two_equal_cost_twins_one_is_fixed() {
 }
 
 #[test]
+fn a_fixed_twin_says_the_presolve_kept_one_optimum_and_not_all() {
+    // With equal costs the optimum that uses the fixed twin is dropped, and the result says so;
+    // a caller that keeps only some of the reduced model's points for a reason of its own (an
+    // order on symmetric columns) reads it before carrying that restriction over. A presolve
+    // that reduces nothing keeps every optimum.
+    let lp = twin_partition(3.0, 3.0, VarType::Integer, (1.0, 1.0), 1.0);
+    let res = mip().presolve(&lp);
+    assert_eq!(res.dominated_twins, 1);
+    assert!(!res.keeps_every_optimum());
+    assert!(
+        einheit::lp::presolve::IdentityPresolve
+            .presolve(&lp)
+            .keeps_every_optimum()
+    );
+}
+
+#[test]
 fn a_twin_no_row_confines_is_not_fixed() {
     // The rows allow x0 = x1 = 1 (their upper side is 3), and x0 has a finite upper bound, so
     // "x1 at its lower bound or x0 at its upper" forces neither.

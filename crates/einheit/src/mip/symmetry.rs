@@ -113,6 +113,9 @@ pub struct SymmetryReport {
     /// Packing orbitopes found and passed over, because the component's own Schreier–Sims chain
     /// fixed more columns at the root than the orbitope's root fixing.
     pub orbitopes_passed: usize,
+    /// Packing orbitopes a later search did not carry, because the presolve it restarted on kept
+    /// one optimum and may have dropped the sorted ones; that search looked for symmetry anew.
+    pub orbitopes_dropped: usize,
     /// Generators handed to lexicographic reduction at the nodes ([`crate::mip::lexred`]).
     pub lexred: usize,
     /// Generators handed to orbital fixing at the nodes ([`crate::mip::orbital`]).
@@ -138,6 +141,7 @@ impl SymmetryReport {
         orbitopes: 0,
         orbitope_fixed: 0,
         orbitopes_passed: 0,
+        orbitopes_dropped: 0,
         lexred: 0,
         orbital: 0,
         sizing: Sizing {

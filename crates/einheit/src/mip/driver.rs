@@ -11,7 +11,7 @@
 //! `key(v) = v` for a `Minimize` model, `key(v) = -v` for `Maximize` — one comparator, no
 //! sense-branching on the hot path. Reported values are mapped back to the model's sense.
 
-use crate::lp::presolve::{DefaultPresolve, PresolveStatus, Presolver, Reductions};
+use crate::lp::presolve::{DefaultPresolve, PresolveResult, PresolveStatus, Presolver, Reductions};
 use crate::lp::simplex::ReoptDualForm;
 use crate::lp::solution::BasisStatus;
 use crate::lp::{
@@ -660,6 +660,8 @@ fn race_restarting<Br: Brancher, R: Reporter>(
         x: sol.x.clone(),
         objective: sol.objective,
     });
+    // Orbitopes the restart's presolve does not let it carry ([`orbitopes_through`]).
+    let mut dropped = 0;
     let mut later = if opts.presolve {
         let presolved = DefaultPresolve::shipped()
             .mip_mode(opts.int_tol, opts.feas_tol)
@@ -679,9 +681,11 @@ fn race_restarting<Br: Brancher, R: Reporter>(
             }
         };
         let map = presolved.reductions.reduced_columns();
+        let (orbitopes, not_carried) = orbitopes_through(&orbitopes, &presolved, &map, &model);
+        dropped = not_carried;
         let carried = Carried {
             conflicts: carry_conflicts(&conflicts, &map),
-            orbitopes: carry_orbitopes(&orbitopes, &map, &model),
+            orbitopes,
             restarted: true,
             rounds_done: prepared,
         };
@@ -725,6 +729,7 @@ fn race_restarting<Br: Brancher, R: Reporter>(
     later.restarts += 1;
     later.restart_fixed += fixed as u64;
     carry_first_race(&mut later, &sol);
+    later.symmetry.orbitopes_dropped += dropped;
     later
 }
 
@@ -754,6 +759,27 @@ struct Carried {
     /// on the racing probe's result and restarted on that model, so the restarted search runs
     /// them no more.
     rounds_done: bool,
+}
+
+/// The orbitopes a search on `presolved`, a presolve of `model`, carries from the search of
+/// `model`, and how many it does not carry. An orbitope keeps only the points whose matrix
+/// columns are sorted, which loses no optimum of the model it was found on. A presolve that kept
+/// every optimum of that model kept a sorted one, and the orbitopes go to its columns
+/// ([`carry_orbitopes`]). One that kept an optimum and may have dropped others
+/// ([`PresolveResult::keeps_every_optimum`]: a dominated column, twin or pair fixed, a row
+/// pinned) need not have kept a sorted one, so none is carried, and the search of the presolved
+/// model looks for that model's own symmetry.
+fn orbitopes_through(
+    orbitopes: &[PackingOrbitope],
+    presolved: &PresolveResult,
+    map: &[Option<usize>],
+    model: &Lp,
+) -> (Vec<PackingOrbitope>, usize) {
+    if presolved.keeps_every_optimum() {
+        (carry_orbitopes(orbitopes, map, model), 0)
+    } else {
+        (Vec::new(), orbitopes.len())
+    }
 }
 
 /// The packing orbitopes carried to a presolved model: each entry mapped through `map`
@@ -883,7 +909,16 @@ fn carry_first_race(later: &mut Solution, first: &Solution) {
     later.root_ipm = first.root_ipm;
     later.root_cut_stop = first.root_cut_stop;
     later.probing = first.probing;
+    // The symmetry pass reported is the first search's. A restarted search that carries no
+    // orbitope looks for symmetry again; its seconds and the orbitopes its presolve did not let
+    // it carry are added, since the solve spent the one and did the other.
+    let (again, dropped) = (
+        later.symmetry.secs + later.symmetry.read_secs,
+        later.symmetry.orbitopes_dropped,
+    );
     later.symmetry = first.symmetry;
+    later.symmetry.secs += again;
+    later.symmetry.orbitopes_dropped += dropped;
     later.strengthened.coefficients += first.strengthened.coefficients;
     later.strengthened.rows += first.strengthened.rows;
     later.implied_strengthened.coefficients += first.implied_strengthened.coefficients;
@@ -975,6 +1010,8 @@ fn race_on<Br: Brancher, R: Reporter>(
     let mut implied_rounds = 0usize;
     let mut strengthened_in_rounds = strengthen::Strengthened::default();
     let mut implied_aggregated = 0usize;
+    // Orbitopes a presolve of the rounds does not let this search carry ([`orbitopes_through`]).
+    let mut orbitopes_dropped = 0usize;
     // The presolves the rounds ran to substitute probing's equivalent binaries out, latest last;
     // a point of the searched model maps back through them, then through `post`.
     let mut chained: Vec<Reductions> = Vec::new();
@@ -1103,7 +1140,10 @@ fn race_on<Br: Brancher, R: Reporter>(
                     }
                     let map = presolved.reductions.reduced_columns();
                     conflicts = carry_conflicts(&conflicts, &map);
-                    carried_orbitopes = carry_orbitopes(&carried_orbitopes, &map, base);
+                    let (kept, not_carried) =
+                        orbitopes_through(&carried_orbitopes, &presolved, &map, base);
+                    carried_orbitopes = kept;
+                    orbitopes_dropped += not_carried;
                     implied_aggregated += relations.len();
                     chained.push(presolved.reductions);
                     current = Some(presolved.model);
@@ -1285,6 +1325,7 @@ fn race_on<Br: Brancher, R: Reporter>(
         sol.probing = probe;
     }
     sol.symmetry = sym;
+    sol.symmetry.orbitopes_dropped += orbitopes_dropped;
     sol.strengthened = strengthened;
     sol.strengthened.coefficients += strengthened_in_rounds.coefficients;
     sol.strengthened.rows += strengthened_in_rounds.rows;
@@ -6797,6 +6838,7 @@ mod tests {
             orbitopes: 1,
             orbitope_fixed: 3,
             orbitopes_passed: 0,
+            orbitopes_dropped: 0,
             lexred: 0,
             orbital: 0,
             sizing: symmetry::Sizing::default(),
@@ -6810,6 +6852,64 @@ mod tests {
         };
         carry_first_race(&mut later, &first);
         assert_eq!(later.symmetry, first.symmetry);
+        // A restarted search that looked for symmetry again spent time on it, and one whose
+        // presolve did not let it carry an orbitope dropped it: both are added to the report.
+        let mut again = solution();
+        again.symmetry = SymmetryReport {
+            stop: symmetry::SymmetryStop::Done,
+            generators: 2,
+            orbitopes_dropped: 1,
+            secs: 0.25,
+            read_secs: 0.5,
+            ..SymmetryReport::OFF
+        };
+        carry_first_race(&mut again, &first);
+        assert_eq!(
+            again.symmetry,
+            SymmetryReport {
+                orbitopes_dropped: 1,
+                secs: 1e-4 + 0.75,
+                ..first.symmetry
+            }
+        );
+    }
+
+    /// Two identical binaries `x0`, `x1` in both rows of a set partition, at one cost: the MIP
+    /// presolve fixes one of the twins, which keeps an optimum and drops the one that uses the
+    /// other twin. An orbitope over the twins would keep only one of the two as well, and need
+    /// not keep the same one, so a search of the presolved model carries no orbitope. Past a
+    /// presolve that reduces nothing the orbitope is carried as it is.
+    #[test]
+    fn an_orbitope_is_not_carried_past_a_presolve_that_keeps_one_optimum() {
+        let mut b = LpBuilder::new();
+        let x: Vec<_> = (0..4)
+            .map(|j| b.add_var(format!("x{j}"), if j < 2 { 3.0 } else { 4.0 }, 0.0, 1.0))
+            .collect();
+        b.add_constraint("r0", &[(x[0], 1.0), (x[1], 1.0), (x[2], 1.0)], 1.0, 1.0);
+        b.add_constraint("r1", &[(x[0], 1.0), (x[1], 1.0), (x[3], 1.0)], 1.0, 1.0);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 4];
+        let orbitopes = [PackingOrbitope {
+            rows: vec![vec![0, 1]],
+        }];
+        let reduced = DefaultPresolve::shipped()
+            .mip_mode(1e-6, 1e-6)
+            .dominated_pairs(true)
+            .presolve(&lp);
+        assert_eq!(reduced.dominated_twins, 1, "the presolve fixes a twin");
+        assert!(!reduced.keeps_every_optimum());
+        let map = reduced.reductions.reduced_columns();
+        assert_eq!(
+            orbitopes_through(&orbitopes, &reduced, &map, &lp),
+            (Vec::new(), 1)
+        );
+        let same = crate::lp::presolve::IdentityPresolve.presolve(&lp);
+        assert!(same.keeps_every_optimum());
+        let map = same.reductions.reduced_columns();
+        assert_eq!(
+            orbitopes_through(&orbitopes, &same, &map, &lp),
+            (orbitopes.to_vec(), 0)
+        );
     }
 
     #[test]
