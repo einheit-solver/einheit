@@ -187,6 +187,7 @@ mod presolve_roundtrip_gate;
 mod presolve_search;
 mod price_accumulate_gate;
 mod primal_cleanup_cycle_gate;
+mod primal_cleanup_stall;
 mod primal_fixed_screen_gate;
 mod propagation;
 mod pseudocost_fleet;

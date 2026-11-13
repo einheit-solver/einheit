@@ -248,6 +248,31 @@ impl<'a> Solver<'a> {
         if self.core.opts.primal_price_maintained {
             return self.phase2_maintained();
         }
+        let status = self.phase2_loop();
+        // Every way out of the loop leaves the true bounds behind it.
+        if self.primal.stall_bounds.is_empty() {
+            status
+        } else {
+            self.restore_stall_bounds();
+            self.core.recompute_basic_values();
+            status
+        }
+    }
+
+    /// [`phase2`](Self::phase2)'s loop.
+    ///
+    /// **A stall at a degenerate vertex.** A pivot whose step is within the feasibility tolerance
+    /// moves no basic value and leaves the objective where it was. When the loop has made as many
+    /// of those in a row as the basis has rows, it is walking the bases of one degenerate vertex,
+    /// and a walk of that kind need not end: the cycle detector sees a repeated basis, not a walk
+    /// through new ones, and the dual's cleanup of a cut-laden node LP spent a million pivots so.
+    /// The loop then widens every basic variable's bounds by a small random amount, as HiGHS's
+    /// primal simplex perturbs its bounds, which gives the vertex's basic variables distinct room
+    /// and the ratio test a strict step. Once
+    /// pricing finds no entering variable the true bounds come back, the point is recomputed, and
+    /// a basic value outside its true box goes through phase 1 before the loop prices on. It
+    /// happens once per call.
+    fn phase2_loop(&mut self) -> Status {
         // Start phase 2 from a fresh Devex reference frame: phase 1 priced a different (infeasibility)
         // objective without maintaining weights, so the current nonbasic set is the right frame for
         // the real objective. Cheap, and keeps the approximation honest.
@@ -263,6 +288,10 @@ impl<'a> Solver<'a> {
         // 691 pivots into a vertex the audit then rejected).
         let mut refactorizes_seen = self.core.refactorizes;
         let mut optimal_rounds = 0u32;
+        // Pivots in a row whose step was within the feasibility tolerance, and whether this call
+        // already perturbed the bounds.
+        let mut stalled = 0usize;
+        let mut stall_perturbed = false;
         self.cycle_reset();
         loop {
             if self.core.singular_basis {
@@ -294,6 +323,19 @@ impl<'a> Solver<'a> {
 
             let Some((q, dir)) = entering else {
                 self.cycle_unmask();
+                if !self.primal.stall_bounds.is_empty() {
+                    // optimal on the widened bounds: take them back, then read the point against
+                    // the true ones like any other.
+                    self.restore_stall_bounds();
+                    self.core.recompute_basic_values();
+                    if self.primal_infeasibility() > 0.0 {
+                        if let Some(status) = self.phase1() {
+                            return status;
+                        }
+                        refactorizes_seen = self.core.refactorizes;
+                    }
+                    continue;
+                }
                 // price says optimal — but the maintained `x_B` may have drifted from the
                 // vertex the factors describe. Resync and read feasibility once; a drifted-out
                 // vertex goes back through phase 1 (bounded rounds, so two tolerances cannot make
@@ -334,6 +376,17 @@ impl<'a> Solver<'a> {
             match self.primal_ratio_test(q, dir, &col) {
                 RatioOutcome::Unbounded => return Status::Unbounded,
                 RatioOutcome::Step { t, leave } => {
+                    if t > self.core.opts.feasibility_tol {
+                        stalled = 0;
+                    } else {
+                        stalled += 1;
+                        if stalled >= self.core.m && !stall_perturbed {
+                            stall_perturbed = true;
+                            self.perturb_stall_bounds();
+                            self.core.recycle_col(col);
+                            continue;
+                        }
+                    }
                     // Capture the leaving variable + its row BEFORE apply_step mutates the basis, so
                     // the pricer's weight update sees the correct pivot. On a bound flip (leave is
                     // None) there is no basis change.
@@ -381,6 +434,52 @@ impl<'a> Solver<'a> {
                         .sum();
                     eprintln!("primal.trace iter={} obj={obj:.10e} q={q}", self.core.iters);
                 }
+            }
+        }
+    }
+
+    /// Widen every basic variable's finite bounds outward by `(1 + r) · (|bound| + 1) ·`
+    /// [`PERTURB_SCALE`], `r` uniform on `[0, 1)` from the cost perturbation's generator, keeping
+    /// the true bounds in [`PrimalSimplex::stall_bounds`]. A fixed variable is left as it is. The
+    /// basic values do not move, so the point stays feasible.
+    fn perturb_stall_bounds(&mut self) {
+        let mut state: u64 = PERTURB_SEED;
+        let mut next_rand = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        self.core.charge(self.core.m);
+        for i in 0..self.core.m {
+            let k = self.core.basis[i];
+            let (lo, hi) = (self.core.lo[k], self.core.hi[k]);
+            if lo == hi {
+                continue;
+            }
+            self.primal.stall_bounds.push((k, lo, hi));
+            let (r_lo, r_hi) = (next_rand(), next_rand());
+            if lo.is_finite() {
+                self.core.lo[k] = lo - (1.0 + r_lo) * (lo.abs() + 1.0) * PERTURB_SCALE;
+            }
+            if hi.is_finite() {
+                self.core.hi[k] = hi + (1.0 + r_hi) * (hi.abs() + 1.0) * PERTURB_SCALE;
+            }
+        }
+        self.primal.stall_perturbations += 1;
+    }
+
+    /// Put back the bounds [`perturb_stall_bounds`](Self::perturb_stall_bounds) widened, and seat
+    /// every nonbasic variable on its true bound. The caller recomputes the basic values.
+    fn restore_stall_bounds(&mut self) {
+        for (k, lo, hi) in self.primal.stall_bounds.drain(..) {
+            self.core.lo[k] = lo;
+            self.core.hi[k] = hi;
+        }
+        self.core.charge(self.core.ntot);
+        for k in 0..self.core.ntot {
+            if let VarStatus::Nonbasic(at) = self.core.status[k] {
+                self.core.x[k] = self.core.nonbasic_value(k, at);
             }
         }
     }

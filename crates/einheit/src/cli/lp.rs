@@ -1970,6 +1970,10 @@ pub(crate) fn run(
             println!("stats.chuzr_sweep_nanos={}", sol.chuzr_sweep_nanos);
         }
         println!("stats.dual_cycle_breaks={}", sol.dual_cycle_breaks); // visited-basis taboo fires
+        println!(
+            "stats.primal_stall_perturbations={}",
+            sol.primal_stall_perturbations
+        );
         #[cfg(feature = "stats")]
         {
             // What each x_B resync guard actually replaced: the maintained-vs-recomputed drift at

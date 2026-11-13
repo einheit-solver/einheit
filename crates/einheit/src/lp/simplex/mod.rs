@@ -2171,6 +2171,8 @@ impl<'a> Solver<'a> {
                 cycle_masked: Vec::new(),
                 cycle_bad: Vec::new(),
                 cycle_breaks: 0,
+                stall_bounds: Vec::new(),
+                stall_perturbations: 0,
             },
             // The dual backend's strategies + the state they maintain (Phase 4), likewise.
             dual: DualSimplex {

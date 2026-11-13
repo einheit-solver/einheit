@@ -123,4 +123,9 @@ pub(super) struct PrimalSimplex {
     pub(super) cycle_bad: Vec<(usize, usize)>,
     /// Cycles broken (`Solution::primal_cycle_breaks`).
     pub(super) cycle_breaks: u64,
+    /// The true bounds of the basic variables phase 2 widened at a stall, `(variable, lo, hi)`;
+    /// empty when none are widened.
+    pub(super) stall_bounds: Vec<(usize, f64, f64)>,
+    /// Stalls phase 2 broke by widening bounds (`Solution::primal_stall_perturbations`).
+    pub(super) stall_perturbations: u64,
 }

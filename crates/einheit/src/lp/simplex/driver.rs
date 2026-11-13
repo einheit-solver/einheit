@@ -449,6 +449,7 @@ impl<'a> Solver<'a> {
             chuzr_sweep_nanos: 0,
             dual_cycle_breaks: 0,
             primal_cycle_breaks: 0,
+            primal_stall_perturbations: 0,
             #[cfg(feature = "stats")]
             degenerate_dual_pivots: 0,
             #[cfg(feature = "stats")]
@@ -652,6 +653,7 @@ impl<'a> Solver<'a> {
             chuzr_sweep_nanos: self.dual.chuzr_sweep_nanos,
             dual_cycle_breaks: self.dual.dual_cycle_breaks,
             primal_cycle_breaks: self.primal.cycle_breaks,
+            primal_stall_perturbations: self.primal.stall_perturbations,
             #[cfg(feature = "stats")]
             degenerate_dual_pivots: self.dual.degenerate_dual_pivots,
             #[cfg(feature = "stats")]
@@ -2161,6 +2163,7 @@ impl<'a> Solver<'a> {
                     chuzr_sweep_nanos: self.dual.chuzr_sweep_nanos,
                     dual_cycle_breaks: self.dual.dual_cycle_breaks,
                     primal_cycle_breaks: self.primal.cycle_breaks,
+                    primal_stall_perturbations: self.primal.stall_perturbations,
                     #[cfg(feature = "stats")]
                     degenerate_dual_pivots: self.dual.degenerate_dual_pivots,
                     #[cfg(feature = "stats")]
@@ -2368,6 +2371,7 @@ impl<'a> Solver<'a> {
                     chuzr_sweep_nanos: self.dual.chuzr_sweep_nanos,
                     dual_cycle_breaks: self.dual.dual_cycle_breaks,
                     primal_cycle_breaks: self.primal.cycle_breaks,
+                    primal_stall_perturbations: self.primal.stall_perturbations,
                     #[cfg(feature = "stats")]
                     degenerate_dual_pivots: self.dual.degenerate_dual_pivots,
                     #[cfg(feature = "stats")]
