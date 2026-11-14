@@ -41,6 +41,7 @@ mod closed_root;
 mod closed_root_loop;
 mod col_obs_sampled_gate;
 mod compound_route_gate;
+mod conflict_analysis;
 mod costshift_dual_strip_gate;
 mod cover_cuts;
 mod crash_safety_gate;

@@ -24,6 +24,7 @@ use crate::mip::brancher::{
     ProbeOutcome, Pseudocost,
 };
 use crate::mip::clique::CliqueTable;
+use crate::mip::conflict::{self, Analyzer, ConflictReport, Explainer, ModelRows, Proof};
 use crate::mip::cuts::root::{Round, Separation};
 use crate::mip::cuts::{self, RootCutParams, RootCutStops};
 use crate::mip::cuts::{Cut, Family};
@@ -884,6 +885,7 @@ fn carry_first_race(later: &mut Solution, first: &Solution) {
     later.lexred_tightenings += first.lexred_tightenings;
     later.orbital_fixings += first.orbital_fixings;
     later.orbital_prunes += first.orbital_prunes;
+    later.conflict.add(&first.conflict);
     later.rcf_refusals += first.rcf_refusals;
     later.postsolve_rejects += first.postsolve_rejects;
     later.root_lp_bound = first.root_lp_bound;
@@ -2151,6 +2153,9 @@ struct RacerStats {
     orbital_prunes: u64,
     /// Nodes propagation pruned without an LP solve.
     prop_prunes: u64,
+    /// What conflict analysis learned; what its rows did is read off the racer's kind
+    /// ([`Racer::conflict_report`]).
+    conflict: ConflictReport,
     /// Entries of the chains recording nodes' own tightenings above their children — what a
     /// solved node adds to the tree beyond its children.
     chain_entries: u64,
@@ -2465,6 +2470,7 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
         o.stats.lexred_tightenings += h.stats.lexred_tightenings;
         o.stats.orbital_fixings += h.stats.orbital_fixings;
         o.stats.orbital_prunes += h.stats.orbital_prunes;
+        o.stats.conflict.add(&h.stats.conflict);
         o.stats.prop_prunes += h.stats.prop_prunes;
         o.stats.chain_entries += h.stats.chain_entries;
         o.stats.tree_peak = o.stats.tree_peak.sum(h.stats.tree_peak);
@@ -2579,6 +2585,7 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         lexred_tightenings: o.stats.lexred_tightenings,
         orbital_fixings: o.stats.orbital_fixings,
         orbital_prunes: o.stats.orbital_prunes,
+        conflict: o.stats.conflict,
         prop_prunes: o.stats.prop_prunes,
         reduced_cost_fixing: shared.reduced_cost_fixing(),
         rcf_root_tightenings: o.stats.rcf_root_tightenings,
@@ -2751,6 +2758,14 @@ struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
     /// The node LP's reduced-cost certificate ([`Options::reduced_cost_fixing`]), one buffer
     /// the racer reuses.
     cert: Certificate,
+    /// Derives conflict analysis's proofs from node LPs ([`Options::conflict_analysis`]).
+    analyzer: Analyzer,
+    /// Resolves a proof of a node's emptiness to a clause ([`Options::conflict_analysis`]).
+    explainer: Explainer,
+    /// How many of the search's learned rows this racer has read into its kind, and the buffer it
+    /// reads the new ones into.
+    proofs_read: u64,
+    fresh: Vec<Arc<Proof>>,
     /// The global bounds the root certificate implies at cutoff `root_fix_key`, as absolute
     /// `(col, lo, hi)` bound changes every node applies to its box.
     root_fixes: Vec<(usize, f64, f64)>,
@@ -2934,6 +2949,10 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             handle,
             prop: None,
             cert: Certificate::new(),
+            analyzer: Analyzer::new(),
+            explainer: Explainer::new(),
+            proofs_read: 0,
+            fresh: Vec::new(),
             root_fixes: Vec::new(),
             branched: Vec::new(),
             pending_restart: None,
@@ -3177,6 +3196,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             stats: RacerStats {
                 sb_budget_skips: self.brancher.budget_skips(),
                 tree_peak: self.stats.tree_peak.max(self.tree.memory()),
+                conflict: self.conflict_report(),
                 ..self.stats
             },
             root: self.root,
@@ -3902,10 +3922,140 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         } else {
             prop
         };
+        let prop = if self.learns_conflicts() {
+            prop.with_conflicts(model.nnz())
+        } else {
+            prop
+        };
         match self.slack_sides() {
             Some(sides) => prop.with_indicators(sides, self.opts.propagation),
             None => prop,
         }
+    }
+
+    /// Whether the racer learns conflict analysis's rows ([`Options::conflict_analysis`]): they
+    /// are used by node propagation, so only when it runs.
+    fn learns_conflicts(&self) -> bool {
+        self.opts.conflict_analysis && self.opts.propagation
+    }
+
+    /// What conflict analysis did on this racer: the rows it learned, and what its kind's rows did.
+    fn conflict_report(&self) -> ConflictReport {
+        let mut report = self.stats.conflict;
+        if let Some(kind) = self.prop.as_ref().and_then(|p| p.conflicts.as_ref()) {
+            report.prunes = kind.prunes;
+            report.tightenings = kind.tightenings;
+            report.dropped = kind.dropped;
+        }
+        report
+    }
+
+    /// Learn the proof a node LP left ([`Options::conflict_analysis`]): its Farkas ray when it is
+    /// infeasible, its row duals when its bound reached the cutoff. The node's box is the one
+    /// [`prepare_node`](Self::prepare_node) loaded. The proof joins the search's pool, from which
+    /// every racer reads it at its next node.
+    fn learn_conflict(&mut self, sol: &LpSolution) {
+        if !self.learns_conflicts() {
+            return;
+        }
+        let Some(prop) = self.prop.as_ref() else {
+            return;
+        };
+        let relax = self.relax();
+        let tol = self.tolerances();
+        let global = (relax.col_lower.as_slice(), relax.col_upper.as_slice());
+        let derived = match sol.status {
+            LpStatus::Infeasible => match &sol.farkas_ray {
+                Some(ray) => self.analyzer.infeasible(relax, ray, &prop.nb, global, tol),
+                None => Err(conflict::Refusal::NoProof),
+            },
+            LpStatus::Optimal => self.analyzer.cutoff(
+                relax,
+                &sol.row_duals,
+                self.dir,
+                self.cutoff_key,
+                &prop.nb,
+                global,
+                tol,
+            ),
+            _ => return,
+        };
+        match derived {
+            Ok(proof) => {
+                if proof.from_cutoff() {
+                    self.stats.conflict.learned_cutoff += 1;
+                } else {
+                    self.stats.conflict.learned_infeasible += 1;
+                }
+                let rhs = proof.rhs_at(self.cutoff_key);
+                self.learn_clause(&proof.cols, &proof.vals, rhs);
+                self.shared.learned().publish(proof);
+            }
+            Err(_) => self.stats.conflict.refused += 1,
+        }
+    }
+
+    /// Learn the clause the row `Σ vals·x[cols] ≤ rhs`, which the node's box breaks, resolves to
+    /// through the moves that made the box ([`Explainer`]).
+    fn learn_clause(&mut self, cols: &[u32], vals: &[f64], rhs: f64) {
+        let Some(prop) = self.prop.as_ref() else {
+            return;
+        };
+        let shared: &'s Shared<'a> = self.shared;
+        let base = self.base();
+        let model = ModelRows {
+            rows: shared.row_view(base),
+            lp: base,
+        };
+        match self
+            .explainer
+            .clause(&prop.nb, model, prop.conflicts.as_ref(), cols, vals, rhs)
+        {
+            Ok(clause) => {
+                self.stats.conflict.learned_clauses += 1;
+                shared.learned().publish(clause);
+            }
+            Err(_) => self.stats.conflict.refused_clauses += 1,
+        }
+    }
+
+    /// Learn the clause a node's propagation leaves when a model row or a learned row proved its
+    /// box empty: the row, read on the side the box breaks, resolved through the box's moves.
+    fn learn_from_propagation(&mut self) {
+        if !self.learns_conflicts() {
+            return;
+        }
+        let Some(prop) = self.prop.as_ref() else {
+            return;
+        };
+        let Some(reason) = prop.nb.failed else {
+            return;
+        };
+        let (cols, vals, rhs) = if reason & crate::mip::propagate::LEARNED_REASON != 0 {
+            let Some(kind) = prop.conflicts.as_ref() else {
+                return;
+            };
+            let (c, v, r) = kind.row((reason & !crate::mip::propagate::LEARNED_REASON) as usize);
+            (c.to_vec(), v.to_vec(), r)
+        } else {
+            let base = self.base();
+            let i = reason as usize;
+            let (c, v) = self.shared.row_view(base).row(i);
+            let act = crate::mip::propagate::activity(&prop.nb, c, v);
+            if base.row_upper[i].is_finite() && act.min() > base.row_upper[i] {
+                (c.to_vec(), v.to_vec(), base.row_upper[i])
+            } else if base.row_lower[i].is_finite() && act.max() < base.row_lower[i] {
+                (
+                    c.to_vec(),
+                    v.iter().map(|a| -a).collect(),
+                    -base.row_lower[i],
+                )
+            } else {
+                self.stats.conflict.refused_clauses += 1;
+                return;
+            }
+        };
+        self.learn_clause(&cols, &vals, rhs);
     }
 
     /// The tolerances propagation reads: the ones incumbents are verified with.
@@ -5148,9 +5298,11 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                     }
                     self.drain_offers();
                 }
-                // Node LP infeasible: prune. (The Farkas ray is conflict-analysis fuel — a later
-                // ingredient, deliberately unused in v1.)
-                LpStatus::Infeasible => self.record_history(id, true),
+                // Node LP infeasible: prune, and learn from its Farkas ray.
+                LpStatus::Infeasible => {
+                    self.record_history(id, true);
+                    self.learn_conflict(&sol);
+                }
                 LpStatus::Unbounded => {
                     // Tightening bounds cannot unbound a bounded root relaxation; reaching this
                     // means something is deeply wrong — stop without a claim rather than guess.
@@ -5229,6 +5381,17 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         let prop = self.prop.as_mut().expect("the propagator was just made");
         prop.load(trail);
         prop.set_branched(&self.branched);
+        if let Some(kind) = prop.conflicts.as_mut() {
+            let pool = shared.learned();
+            if pool.published() > self.proofs_read {
+                self.proofs_read = pool.read_since(self.proofs_read, &mut self.fresh);
+                for proof in self.fresh.drain(..) {
+                    kind.insert(&proof);
+                }
+            }
+            kind.set_cutoff(self.cutoff_key);
+            kind.start_node();
+        }
         for &(j, lo, hi) in &self.root_fixes {
             if prop.nb.tighten(j, lo, hi, tol).is_err() {
                 self.stats.rcf_prunes += 1;
@@ -5252,6 +5415,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             self.stats.orbital_prunes += after_orb_prunes - before_orb_prunes;
             if propagated.is_err() {
                 self.stats.prop_prunes += 1;
+                self.learn_from_propagation();
                 return Err(Infeasible);
             }
             self.stats.prop_tightenings += prop.nb.tightenings - before;
@@ -5490,7 +5654,12 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     ) -> Option<Stop> {
         let bound_key = self.key(sol.objective);
         if bound_key >= self.cutoff_key {
-            return None; // the node's own (tighter) bound is hopeless — prune, don't branch
+            // The node's own (tighter) bound is hopeless — prune, don't branch, and learn from
+            // its duals.
+            if id.is_some() {
+                self.learn_conflict(sol);
+            }
+            return None;
         }
         // Reduced-cost fixing bounds columns after the node's LP solved, and what propagation
         // derives from those bounds need not hold at the LP point: an indicator's slack is fixed at

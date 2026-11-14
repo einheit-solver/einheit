@@ -1382,6 +1382,21 @@ pub static FLAGS: &[Flag] = &[
         },
     },
     Flag {
+        name: "",
+        value: ON_OFF,
+        group: Group::Search,
+        help: "Learn a row from every node LP that is infeasible or reaches the cutoff, and \
+               propagate the learned rows at every node; needs `mip.presolve.propagation`.",
+        default: Some(|o| on_off(o.conflict_analysis)),
+        setting: None,
+        key: Some("mip.search.conflict.enabled"),
+        fields: &[field!(conflict_analysis)],
+        apply: |p, v| {
+            p.opts.conflict_analysis = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
         name: "--restart",
         value: ON_OFF,
         group: Group::Search,

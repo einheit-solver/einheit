@@ -50,6 +50,7 @@
 use crate::lp::Lp;
 use crate::lp::compensated::Compensated;
 
+use crate::mip::conflict::ConflictKind;
 use crate::mip::indicator::{IndicatorKind, Sides};
 use crate::mip::lexred::{LexOrder, LexPerm, LexRedKind};
 use crate::mip::orbital::OrbitalKind;
@@ -179,6 +180,40 @@ pub struct NodeBox {
     /// on: [`undo_to`](Self::undo_to) pops back to an earlier box without a load.
     undo: Vec<(u32, f64, f64)>,
     keep_undo: bool,
+    /// Every bound move since the last load with what derived it, when `explain` is on
+    /// ([`NodeBox::explain`]): what conflict analysis resolves a proof of emptiness through.
+    moves: Vec<Move>,
+    explain: bool,
+    /// The newest move of each column's lower and upper bound, [`NO_MOVE`] when none.
+    last_lo: Vec<u32>,
+    last_hi: Vec<u32>,
+    /// What derives the moves made now ([`NodeBox::set_reason`]).
+    reason: u32,
+    /// The row that proved the box empty, when a linear or learned row did.
+    pub failed: Option<u32>,
+}
+
+/// A move derived by nothing conflict analysis can resolve: a branching, a symmetry or
+/// reduced-cost fixing, a bound the trail loaded.
+pub const NO_REASON: u32 = u32::MAX;
+
+/// A reason with this bit set names a learned row ([`crate::mip::conflict::ConflictKind`]); without
+/// it, a row of the model.
+pub const LEARNED_REASON: u32 = 1 << 31;
+
+/// No move: a bound that has not moved since the load.
+pub const NO_MOVE: u32 = u32::MAX;
+
+/// One bound move: column `col`'s lower or upper bound from `old` to `new`, derived by `reason`,
+/// with the column's previous move of the same bound at `prev`.
+#[derive(Debug, Clone, Copy)]
+pub struct Move {
+    pub col: u32,
+    pub upper: bool,
+    pub old: f64,
+    pub new: f64,
+    pub prev: u32,
+    pub reason: u32,
 }
 
 impl NodeBox {
@@ -203,7 +238,74 @@ impl NodeBox {
             track_dirty: false,
             undo: Vec::new(),
             keep_undo: false,
+            moves: Vec::new(),
+            explain: false,
+            last_lo: Vec::new(),
+            last_hi: Vec::new(),
+            reason: NO_REASON,
+            failed: None,
         }
+    }
+
+    /// Keep every bound move with what derived it, for conflict analysis
+    /// ([`crate::mip::conflict`]). Not kept on a box that keeps an undo trail.
+    pub fn explain(&mut self) {
+        self.explain = true;
+        self.last_lo = vec![NO_MOVE; self.lo.len()];
+        self.last_hi = vec![NO_MOVE; self.lo.len()];
+    }
+
+    /// Name what derives the moves made from now on: a model row's index, or a learned row's with
+    /// [`LEARNED_REASON`] set, or [`NO_REASON`].
+    pub fn set_reason(&mut self, reason: u32) {
+        self.reason = reason;
+    }
+
+    /// The moves since the last load, in order, when [`explain`](Self::explain) is on.
+    #[must_use]
+    pub fn moves(&self) -> &[Move] {
+        &self.moves
+    }
+
+    /// The newest move of column `j`'s lower (`upper == false`) or upper bound, [`NO_MOVE`] when
+    /// none, when [`explain`](Self::explain) is on.
+    #[must_use]
+    pub fn last_move(&self, j: usize, upper: bool) -> u32 {
+        if upper {
+            self.last_hi[j]
+        } else {
+            self.last_lo[j]
+        }
+    }
+
+    /// Column `j`'s model bounds: those every load starts from.
+    #[must_use]
+    pub fn global(&self, j: usize) -> (f64, f64) {
+        (self.base_lo[j], self.base_hi[j])
+    }
+
+    /// Log a move of column `j`'s lower or upper bound from `old`, when explaining.
+    fn log_move(&mut self, j: usize, upper: bool, old: f64) {
+        if !self.explain || self.keep_undo {
+            return;
+        }
+        let at = u32::try_from(self.moves.len()).expect("moves outgrew u32");
+        let last = if upper {
+            &mut self.last_hi[j]
+        } else {
+            &mut self.last_lo[j]
+        };
+        let prev = *last;
+        *last = at;
+        let new = if upper { self.hi[j] } else { self.lo[j] };
+        self.moves.push(Move {
+            col: u32::try_from(j).expect("column index outgrew u32"),
+            upper,
+            old,
+            new,
+            prev,
+            reason: self.reason,
+        });
     }
 
     /// The current box's lower bounds, one per column.
@@ -255,6 +357,12 @@ impl NodeBox {
         self.own.clear();
         self.changed.clear();
         self.undo.clear();
+        for m in &self.moves {
+            self.last_lo[m.col as usize] = NO_MOVE;
+            self.last_hi[m.col as usize] = NO_MOVE;
+        }
+        self.moves.clear();
+        self.failed = None;
         self.generation += 1;
         for &(j, l, h) in trail {
             self.lo[j] = l;
@@ -364,6 +472,7 @@ impl NodeBox {
         }
         self.save(j);
         let lo = self.lo[j];
+        let old = self.hi[j];
         if new < lo {
             if self.is_int[j] || hi + u.slack < lo - tol.feas * lo.abs().max(1.0) {
                 return Err(Infeasible);
@@ -372,6 +481,7 @@ impl NodeBox {
         } else {
             self.hi[j] = new;
         }
+        self.log_move(j, true, old);
         // The box moved: the next load restores it, even when the row that moved it goes on to
         // prove the box empty before the column is recorded as the node's own.
         self.mark_moved(j);
@@ -403,6 +513,7 @@ impl NodeBox {
         }
         self.save(j);
         let hi = self.hi[j];
+        let old = self.lo[j];
         if new > hi {
             if self.is_int[j] || lo - u.slack > hi + tol.feas * hi.abs().max(1.0) {
                 return Err(Infeasible);
@@ -411,6 +522,7 @@ impl NodeBox {
         } else {
             self.lo[j] = new;
         }
+        self.log_move(j, false, old);
         // As in `tighten_upper`: the next load restores the box.
         self.mark_moved(j);
         self.dirty(j);
@@ -818,7 +930,11 @@ impl Propagate for LinearRows<'_> {
                 }
             }
             self.row_visits += 1;
-            if let Err(e) = propagate_row(nb, cols, vals, lp.row_lower[i], lp.row_upper[i], tol) {
+            nb.reason = u32::try_from(i).expect("row index outgrew u32");
+            let done = propagate_row(nb, cols, vals, lp.row_lower[i], lp.row_upper[i], tol);
+            nb.reason = NO_REASON;
+            if let Err(e) = done {
+                nb.failed = Some(u32::try_from(i).expect("row index outgrew u32"));
                 self.clear_queue();
                 return Err(e);
             }
@@ -981,6 +1097,8 @@ pub struct Propagator<'r> {
     pub lexred: Option<LexRedKind<'r>>,
     /// Orbital fixing over the generators no orbitope took, when the search runs it.
     pub orbital: Option<OrbitalKind<'r>>,
+    /// The rows conflict analysis learned, when the search runs it.
+    pub conflicts: Option<ConflictKind>,
 }
 
 impl<'r> Propagator<'r> {
@@ -995,7 +1113,17 @@ impl<'r> Propagator<'r> {
             orbitopes: None,
             lexred: None,
             orbital: None,
+            conflicts: None,
         }
+    }
+
+    /// The same, with the rows conflict analysis learns ([`crate::mip::conflict`]) as a kind,
+    /// holding at most `nnz` nonzeros together, and the box keeping what derived each move.
+    #[must_use]
+    pub fn with_conflicts(mut self, nnz: usize) -> Self {
+        self.conflicts = Some(ConflictKind::new(nnz));
+        self.nb.explain();
+        self
     }
 
     /// The same, with lexicographic reduction over `perms` ([`crate::mip::lexred`]) as a kind,
@@ -1121,6 +1249,9 @@ impl<'r> Propagator<'r> {
         if let Some(orb) = &mut self.orbital {
             orb.skip_changes(&self.nb);
         }
+        if let Some(conflicts) = &mut self.conflicts {
+            conflicts.skip_changes(&self.nb);
+        }
     }
 
     /// Propagate from column `j`'s rows ([`NodeBox::touch`]).
@@ -1150,8 +1281,9 @@ impl<'r> Propagator<'r> {
     /// Run every kind until none moves the box or `work` row nonzeros are spent; the box stays
     /// valid at the cap, just not at a fixed point. An indicator's slack is fixed whatever the
     /// budget ([`IndicatorKind`]): the indicators run first, and again after every linear pass
-    /// that moved the box. Orbitopal fixing ([`OrbitopeKind`]) runs after them, and the round
-    /// repeats while it moves the box.
+    /// that moved the box. Orbitopal fixing ([`OrbitopeKind`]), the symmetry kinds and the
+    /// learned rows ([`ConflictKind`]) run after them, and the round repeats while they move the
+    /// box.
     ///
     /// # Errors
     /// [`Infeasible`] when a kind proves the box holds no feasible point.
@@ -1159,7 +1291,11 @@ impl<'r> Propagator<'r> {
         let mut left = work;
         loop {
             self.propagate_rows(lp, tol, &mut left)?;
-            if self.orbitopes.is_none() && self.lexred.is_none() && self.orbital.is_none() {
+            if self.orbitopes.is_none()
+                && self.lexred.is_none()
+                && self.orbital.is_none()
+                && self.conflicts.is_none()
+            {
                 return Ok(());
             }
             let mark = self.nb.changed().len();
@@ -1171,6 +1307,9 @@ impl<'r> Propagator<'r> {
             }
             if let Some(orb) = &mut self.orbital {
                 orb.propagate(&mut self.nb, tol)?;
+            }
+            if let Some(conflicts) = &mut self.conflicts {
+                conflicts.propagate(&mut self.nb, tol, &mut left)?;
             }
             if self.nb.changed().len() == mark || left == 0 {
                 return Ok(());

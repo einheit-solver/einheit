@@ -38,6 +38,7 @@ use crate::lp::{Lp, Options as LpOptions};
 
 use crate::mip::Options;
 use crate::mip::brancher::{BranchHistory, ProbeHelpers, ProbeOutcome, ProbeTask};
+use crate::mip::conflict::SharedProofs;
 use crate::mip::cuts::Cut;
 use crate::mip::incumbent::{self, Incumbent};
 use crate::mip::indicator::Sides;
@@ -296,6 +297,9 @@ pub(crate) struct Shared<'a> {
     /// Pairs of literals probing proved conflicting before the search, for the clique table
     /// ([`crate::mip::probing::probe_conflicts`]); empty unless clique cuts asked probing for them.
     conflicts: Vec<(u32, u32)>,
+    /// The rows conflict analysis learned, for every racer to read
+    /// ([`Options::conflict_analysis`]).
+    learned: SharedProofs,
     /// The incumbent's point in the searched model's space, kept when a sub-MIP may centre a
     /// neighbourhood on it ([`Options::sub_mip`], [`Options::heur_queue`]) or a plugin
     /// component sees it.
@@ -459,6 +463,7 @@ impl<'a> Shared<'a> {
             heur_running: AtomicBool::new(false),
             outer: None,
             conflicts: Vec::new(),
+            learned: SharedProofs::default(),
             search_point: Mutex::new(None),
             solutions: Mutex::new(Vec::new()),
             search_installs: AtomicU64::new(0),
@@ -639,6 +644,11 @@ impl<'a> Shared<'a> {
     pub(crate) fn with_conflicts(mut self, conflicts: Vec<(u32, u32)>) -> Self {
         self.conflicts = conflicts;
         self
+    }
+
+    /// The rows conflict analysis learned, shared by the racers ([`Options::conflict_analysis`]).
+    pub(crate) fn learned(&self) -> &SharedProofs {
+        &self.learned
     }
 
     /// The pairs of literals probing proved conflicting: those probing found before the search,

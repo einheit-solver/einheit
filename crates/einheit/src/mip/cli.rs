@@ -297,6 +297,18 @@
 //!   — globally from the root LP's, re-derived at every better incumbent, and for each node's
 //!   subtree from its own LP's. Default `on` (ADR 0151, reduced-cost fixing runs by default);
 //!   `stats.rcf_*` report it.
+//! - `mip.search.conflict.enabled=true|false`: conflict analysis — a node LP that is infeasible, or
+//!   whose bound reaches the cutoff, leaves a row aggregated from the relaxation's rows that the
+//!   node's box breaks; the rows are shared by the racers and propagated at every node, and an
+//!   idle row ages out. Needs `mip.presolve.propagation`. Default `off`.
+//!   `stats.conflict_learned_infeasible` and `stats.conflict_learned_cutoff` count the rows
+//!   learned, `stats.conflict_refused` the node LPs that gave none, `stats.conflict_prunes` the
+//!   nodes the rows proved empty, `stats.conflict_tightenings` the bounds they tightened, and
+//!   `stats.conflict_dropped` the rows aged out or evicted. A row that proves a node empty — a
+//!   node LP's proof, or a model or learned row in the node's propagation — is also resolved
+//!   through the moves that made the node's box to a clause over binaries:
+//!   `stats.conflict_learned_clauses` counts them, `stats.conflict_refused_clauses` the
+//!   resolutions that gave none.
 //! - `mip.search.restart.enabled=true|false`: after the root's cut loop and heuristics, with an incumbent, fix columns
 //!   from the root LP's reduced costs and the rows; when the fixings fix at least the restart
 //!   share of the free integer columns, start the search over on that model presolved again,
@@ -963,6 +975,26 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         println!("stats.lexred_tightenings={}", sol.lexred_tightenings);
         println!("stats.orbital_fixings={}", sol.orbital_fixings);
         println!("stats.orbital_prunes={}", sol.orbital_prunes);
+        println!(
+            "stats.conflict_learned_infeasible={}",
+            sol.conflict.learned_infeasible
+        );
+        println!(
+            "stats.conflict_learned_cutoff={}",
+            sol.conflict.learned_cutoff
+        );
+        println!("stats.conflict_refused={}", sol.conflict.refused);
+        println!("stats.conflict_prunes={}", sol.conflict.prunes);
+        println!("stats.conflict_tightenings={}", sol.conflict.tightenings);
+        println!("stats.conflict_dropped={}", sol.conflict.dropped);
+        println!(
+            "stats.conflict_learned_clauses={}",
+            sol.conflict.learned_clauses
+        );
+        println!(
+            "stats.conflict_refused_clauses={}",
+            sol.conflict.refused_clauses
+        );
         println!("stats.symmetry_orbital={}", sol.symmetry.orbital);
         println!("stats.symmetry_choice={}", sol.symmetry.choice.as_str());
         println!("stats.symmetry_read_secs={}", sol.symmetry.read_secs);

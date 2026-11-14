@@ -18,8 +18,9 @@
 //! * **Never-over-prune** ([`prune`]): the one invariant. We may fail to prune (extra work) but
 //!   never cut the subtree holding the true optimum beyond the documented tolerance band.
 //! * Cuts only at the root, and only behind [`Options::root_cuts`] (default off): no
-//!   in-tree separation, no conflict analysis — each is a later, measurement-pulled ingredient
-//!   (2026-07-10-einheit-mip-build-plan (einheit-mip build plan)).
+//!   in-tree separation — a later, measurement-pulled ingredient
+//!   (2026-07-10-einheit-mip-build-plan (einheit-mip build plan)). Conflict analysis from node
+//!   LPs runs behind [`Options::conflict_analysis`] (default off).
 // * **Branching** is a component of the plugin registry (ADR 0002 (Pluggable strategies)):
 //   [`solve`] runs the rule [`Options::brancher`] names, and without one the command line's
 //   default rule, reliability branching; `most-fractional` is the stateless baseline (the
@@ -31,6 +32,7 @@ pub mod cli;
 
 pub mod brancher;
 pub mod clique;
+pub mod conflict;
 pub mod cores;
 pub mod cuts;
 mod dive;
@@ -543,6 +545,12 @@ pub struct Options {
     /// [`propagation`](Self::propagation) on the rows propagate from them. Default **on** (ADR
     /// 0151, reduced-cost fixing runs by default); `false` (`mip.search.reduced_cost_fixing=false`) skips it.
     pub reduced_cost_fixing: bool,
+    /// **Conflict analysis** ([`conflict`]): a node LP that is infeasible, or whose bound reaches
+    /// the cutoff, leaves a dual proof, a linear row aggregated from the relaxation's rows that the
+    /// node's box breaks. The rows are shared by the racers and propagated at every node with
+    /// [`propagation`](Self::propagation), and an idle row ages out. Default **off** until the MILP
+    /// gate decides; `true` (`mip.search.conflict.enabled=true`) runs it.
+    pub conflict_analysis: bool,
     /// **Root restarts** ([`restart`]): after the root's cut loop and heuristics, with an
     /// incumbent, fix columns from the root LP's reduced costs and the rows, and when at least
     /// [`restart_share`](Self::restart_share) of the free integer columns are fixed, start the
@@ -963,6 +971,7 @@ impl Default for Options {
             sb_parallel_root: false,
             propagation: true,
             reduced_cost_fixing: true,
+            conflict_analysis: false,
             restart: false,
             restart_share: restart::SHARE,
             max_restarts: restart::MAX_RESTARTS,
@@ -1074,6 +1083,7 @@ impl std::fmt::Debug for Options {
             .field("sb_parallel_root", &self.sb_parallel_root)
             .field("propagation", &self.propagation)
             .field("reduced_cost_fixing", &self.reduced_cost_fixing)
+            .field("conflict_analysis", &self.conflict_analysis)
             .field("restart", &self.restart)
             .field("restart_share", &self.restart_share)
             .field("max_restarts", &self.max_restarts)
@@ -1166,6 +1176,9 @@ pub struct Solution {
     /// ([`Options::symmetry_orbital`]).
     pub orbital_fixings: u64,
     pub orbital_prunes: u64,
+    /// What conflict analysis learned and used ([`Options::conflict_analysis`]); all zero when it
+    /// did not run.
+    pub conflict: conflict::ConflictReport,
     /// Nodes pruned by propagation without an LP solve (counted in [`nodes`](Self::nodes)).
     pub prop_prunes: u64,
     /// Whether reduced-cost fixing ran ([`Options::reduced_cost_fixing`]).
