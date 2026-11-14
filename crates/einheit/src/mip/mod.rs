@@ -453,7 +453,7 @@ pub struct Options {
     /// rows (c-MIR and its covers, aggregated c-MIR, zero-half) also run **below the root**: at
     /// every this-many-th node a racer takes from the best of its frontier (never a node it
     /// reaches by plunging), the cut loop runs at the node's point under the node's bounds, and
-    /// the cuts binding at its end join every racer's relaxation ([`live`]). The cuts are derived
+    /// the cuts binding at its end join every racer's relaxation (`live`). The cuts are derived
     /// over the model's bounds, so they hold at every node. `0` separates at the root only.
     /// Default **`0`**; provisional, not fitted.
     pub node_cut_every: u64,
