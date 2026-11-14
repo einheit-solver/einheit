@@ -1210,6 +1210,7 @@ fn race_on<Br: Brancher, R: Reporter>(
             opts.symmetry_orbitopes && opts.propagation,
             opts.symmetry_lexred.is_some(),
             opts.symmetry_orbital,
+            opts.symmetry_leaders_not_binary,
             &mut sym,
             &mut orbitopes,
             &mut lexperms,
@@ -1271,10 +1272,12 @@ fn race_on<Br: Brancher, R: Reporter>(
         sym.read_secs = sol.symmetry.read_secs;
         if sym.choice == ChainChoice::Chain {
             sym.orbital = 0;
-        } else {
-            sym.leaders = 0;
-            sym.cuts = 0;
-            sym.fixed = 0;
+        } else if let Some(chain) = &chain {
+            // The offered chain was not written; a chain led by columns that are not binary
+            // was, and stays in the report.
+            sym.leaders -= chain.leaders;
+            sym.cuts -= chain.cuts.len();
+            sym.fixed -= chain.fixed.len();
         }
     }
     sol.symmetry = sym;
@@ -7106,6 +7109,7 @@ mod tests {
             generators: 6,
             moved_columns: 24,
             leaders: 3,
+            leaders_not_binary: 0,
             cuts: 9,
             fixed: 7,
             orbitopes: 1,
@@ -7160,6 +7164,7 @@ mod tests {
         let offer = ChainOffer {
             cuts: Vec::new(),
             fixed: vec![1],
+            leaders: 1,
         };
         let shared = || {
             Shared::new(&lp, None, &opts, -1.0, 1, MemoryWatch::none())

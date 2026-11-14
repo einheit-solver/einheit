@@ -2016,6 +2016,21 @@ pub static FLAGS: &[Flag] = &[
         },
     },
     Flag {
+        name: "",
+        value: ON_OFF,
+        group: Group::Presolve,
+        help: "With `mip.presolve.symmetry`, generators that move a column that is not binary \
+               get Schreier-Sims cuts that order those columns, and no other handling.",
+        default: Some(|o| on_off(o.symmetry_leaders_not_binary)),
+        setting: None,
+        key: Some("mip.presolve.symmetry_leaders_not_binary"),
+        fields: &[field!(symmetry_leaders_not_binary)],
+        apply: |p, v| {
+            p.opts.symmetry_leaders_not_binary = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
         name: "--output",
         value: Value::Choice(&["auto", "silent", "familiar", "fancy"]),
         group: Group::InputOutput,

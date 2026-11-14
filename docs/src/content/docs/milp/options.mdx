@@ -64,6 +64,7 @@ default rule.
 | `symmetry_orbitopes` | `mip.presolve.symmetry_orbitopes=true\|false` | <B k="carry">true</B> | With `symmetry`, fix a full orbitope's packing rows in place of Schreier–Sims cuts. |
 | `symmetry_lexred` | `mip.presolve.symmetry_lexred=off\|static\|dynamic` | <B k="off">None</B> | With `symmetry`, handle the generators no orbitope takes by lexicographic reduction at the nodes instead of Schreier–Sims cuts, compared in the permutation's column order or in the order the path branched. |
 | `symmetry_orbital` | `mip.presolve.symmetry_orbital=true\|false` | <B k="off">false</B> | With `symmetry`, the generators no orbitope takes can be handled by orbital fixing at the nodes instead of Schreier–Sims cuts: every orbit that holds a column the path branched to 0 is fixed to 0. The cuts are kept when they move the root LP's bound. `symmetry_lexred` wins when both are set. |
+| `symmetry_leaders_not_binary` | `mip.presolve.symmetry_leaders_not_binary=true\|false` | <B k="off">false</B> | With `symmetry`, generators that move a column that is not binary get Schreier–Sims cuts that order those columns, and no other handling. |
 
 [Full detail →](/milp/presolve/)
 

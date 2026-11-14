@@ -404,6 +404,113 @@ fn a_chain_without_fixings_goes_to_orbital_fixing_unread() {
     }
 }
 
+/// Bin packing with a continuous load per bin, minimising the largest load: `x[i][k]` item `i`
+/// in bin `k`, `load[k]` the size bin `k` holds, `top` above every load.
+fn loaded_bins(sizes: &[f64], bins: usize) -> Lp {
+    let mut b = LpBuilder::new();
+    let x: Vec<Vec<_>> = (0..sizes.len())
+        .map(|i| {
+            (0..bins)
+                .map(|k| b.add_var(format!("x{i}_{k}"), 0.0, 0.0, 1.0))
+                .collect()
+        })
+        .collect();
+    let total: f64 = sizes.iter().sum();
+    let load: Vec<_> = (0..bins)
+        .map(|k| b.add_var(format!("load{k}"), 0.0, 0.0, total))
+        .collect();
+    let top = b.add_var("top", 1.0, 0.0, total);
+    for (i, row) in x.iter().enumerate() {
+        let terms: Vec<_> = row.iter().map(|&v| (v, 1.0)).collect();
+        b.add_constraint(format!("item{i}"), &terms, 1.0, 1.0);
+    }
+    for k in 0..bins {
+        let mut terms: Vec<_> = (0..sizes.len()).map(|i| (x[i][k], sizes[i])).collect();
+        terms.push((load[k], -1.0));
+        b.add_constraint(format!("load{k}"), &terms, 0.0, 0.0);
+        b.add_constraint(
+            format!("top{k}"),
+            &[(load[k], 1.0), (top, -1.0)],
+            f64::NEG_INFINITY,
+            0.0,
+        );
+    }
+    let mut lp = b.build().unwrap();
+    let n = sizes.len() * bins;
+    lp.col_type = (0..n + bins + 1)
+        .map(|j| {
+            if j < n {
+                VarType::Binary
+            } else {
+                VarType::Continuous
+            }
+        })
+        .collect();
+    lp
+}
+
+/// The bin swaps of a packing with a continuous load per bin move the loads with the items'
+/// binaries. With `symmetry_leaders_not_binary` the chain orders the loads: its leaders are
+/// loads, no binary is fixed, no generator goes to orbital fixing even when it is on, and the
+/// optimum is the one without symmetry handling. Presolve is off so the loads are columns of
+/// the searched model.
+#[test]
+fn a_symmetry_that_moves_continuous_columns_keeps_its_optimum() {
+    let lp = loaded_bins(&[7.0, 6.0, 5.0, 4.0, 4.0, 3.0, 2.0], 3);
+    for racers in [1, 3] {
+        let plain = |symmetry: bool, orbital: bool, leaders: bool| {
+            mip::Options {
+                presolve: false,
+                symmetry_orbital: orbital,
+                // The chain is under test: an orbitope over the items' rows would take the
+                // swaps.
+                symmetry_orbitopes: false,
+                symmetry_leaders_not_binary: leaders,
+                ..opts(racers, symmetry)
+            }
+            .with_brancher(mip::BranchingRule::most_fractional())
+        };
+        let off = mip::solve(&lp, &plain(false, false, false));
+        assert_eq!(off.status, mip::Status::Optimal);
+        // 31 over three bins: 11 is the least largest load.
+        assert!((off.objective - 11.0).abs() < 1e-6, "{}", off.objective);
+        // Without the option the loads lead nothing: the symmetry is handled over its binaries.
+        let binaries = mip::solve(&lp, &plain(true, false, false));
+        assert_eq!(binaries.status, mip::Status::Optimal);
+        assert!((binaries.objective - off.objective).abs() < 1e-6);
+        assert!(binaries.symmetry.generators >= 2, "{:?}", binaries.symmetry);
+        assert_eq!(
+            binaries.symmetry.leaders_not_binary, 0,
+            "{:?}",
+            binaries.symmetry
+        );
+        for orbital in [false, true] {
+            let on = mip::solve(&lp, &plain(true, orbital, true));
+            assert_eq!(on.status, mip::Status::Optimal, "orbital {orbital}");
+            assert!(
+                (on.objective - off.objective).abs() < 1e-6,
+                "orbital {orbital}: {} against {}",
+                on.objective,
+                off.objective
+            );
+            assert!(incumbent::verify(&lp, &on.x, 1e-6, 1e-6).is_some());
+            assert_eq!(
+                (on.symmetry.leaders, on.symmetry.leaders_not_binary),
+                (2, 2),
+                "{:?}",
+                on.symmetry
+            );
+            assert_eq!(
+                (on.symmetry.cuts, on.symmetry.fixed, on.symmetry.orbital),
+                (3, 0, 0),
+                "{:?}",
+                on.symmetry
+            );
+            assert_eq!(on.orbital_fixings, 0);
+        }
+    }
+}
+
 /// Distinct bin capacities leave nothing to find, and the search says so.
 #[test]
 fn distinct_bins_find_no_symmetry() {

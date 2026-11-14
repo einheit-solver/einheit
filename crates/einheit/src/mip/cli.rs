@@ -426,6 +426,12 @@
 //!   `stats.symmetry_orbital` the generators handed to the nodes (0 when the chain was kept),
 //!   `stats.orbital_fixings` the columns fixed at the nodes and `stats.orbital_prunes` the
 //!   nodes proved empty.
+//! - `mip.presolve.symmetry_leaders_not_binary=true|false`: with `mip.presolve.symmetry=true`,
+//!   generators that move a column that is not binary (the swaps of interchangeable blocks that
+//!   each carry a continuous column) get a Schreier–Sims chain whose leaders are those columns,
+//!   the same approach as SCIP's default leader rule: the cuts order them, no binary is cut, and
+//!   those generators go to no other handling ([`Options::symmetry_leaders_not_binary`]).
+//!   Default `off`. `stats.symmetry_leaders_not_binary` counts those leaders.
 //! - `-s`/`--set KEY=VALUE`, `-c`/`--config FILE.toml`, `--plugin PATH`: the settings tree (see
 //!   `settings.rs`). Each setting above ([`Flag::key`](crate::mip::cli::flags::Flag::key)) is
 //!   applied where its `--set` or `--config` stands, so settings apply left to right and a later
@@ -931,6 +937,10 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         println!("stats.symmetry_generators={}", sol.symmetry.generators);
         println!("stats.symmetry_moved={}", sol.symmetry.moved_columns);
         println!("stats.symmetry_leaders={}", sol.symmetry.leaders);
+        println!(
+            "stats.symmetry_leaders_not_binary={}",
+            sol.symmetry.leaders_not_binary
+        );
         println!("stats.symmetry_cuts={}", sol.symmetry.cuts);
         println!("stats.symmetry_fixed={}", sol.symmetry.fixed);
         println!("stats.symmetry_orbitopes={}", sol.symmetry.orbitopes);

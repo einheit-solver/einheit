@@ -24,6 +24,14 @@
 //! argument only needs each group in the chain to fix the previous leaders, so stabilizer
 //! generators that span a subgroup of the true stabilizer give fewer cuts, never an invalid one.
 //!
+//! **Leaders that are not binary** (an option of its own, off by default). Where a group of
+//! generators moves a continuous or a general integer column, as the symmetry of
+//! interchangeable blocks that each carry a load does, the chain of that group can take its
+//! leaders among those columns and leave the binaries without a cut: one cut per pair of blocks orders the blocks, where a chain over the binaries orders one
+//! binary of each block at a time. This is the same approach as SCIP's default leader rule for
+//! its Schreier–Sims constraints. The validity argument above never uses that a column is
+//! integer.
+//!
 //! **Detection** is partition refinement with individualization (McKay & Piperno 2014): colour
 //! refinement of the coloured column–row graph to an equitable partition, then a search that
 //! individualizes one vertex at a time along a first path to a discrete partition, and for each
@@ -99,8 +107,11 @@ pub struct SymmetryReport {
     pub generators: usize,
     /// Columns some generator moves.
     pub moved_columns: usize,
-    /// Leaders the cut chain took.
+    /// Leaders the cut chain took, and how many of them are columns that are not binary: the
+    /// leaders of the components whose symmetry moves such a column, with `leaders_not_binary`
+    /// given to [`handle`].
     pub leaders: usize,
+    pub leaders_not_binary: usize,
     /// Schreier–Sims cuts added as rows.
     pub cuts: usize,
     /// Columns fixed to 0, where a cut and a row forbidding the pair at 1 together imply it.
@@ -171,6 +182,8 @@ pub struct ChainOffer {
     pub cuts: Vec<Cut>,
     /// The columns the chain fixes to 0.
     pub fixed: Vec<usize>,
+    /// The leaders the chain took.
+    pub leaders: usize,
 }
 
 impl ChainOffer {
@@ -193,6 +206,7 @@ impl SymmetryReport {
         generators: 0,
         moved_columns: 0,
         leaders: 0,
+        leaders_not_binary: 0,
         cuts: 0,
         fixed: 0,
         orbitopes: 0,
@@ -805,12 +819,16 @@ impl Orbits {
         v
     }
 
+    fn join(&mut self, v: usize, w: usize) {
+        let (a, b) = (self.find(v), self.find(w));
+        if a != b {
+            self.0[a.max(b)] = a.min(b) as u32;
+        }
+    }
+
     fn add(&mut self, perm: &[u32]) {
         for (v, &w) in perm.iter().enumerate() {
-            let (a, b) = (self.find(v), self.find(w as usize));
-            if a != b {
-                self.0[a.max(b)] = a.min(b) as u32;
-            }
+            self.join(v, w as usize);
         }
     }
 }
@@ -1166,12 +1184,78 @@ struct Chain {
     leaders: usize,
 }
 
-/// The Schreier–Sims chain of `gens` on `lp`'s integer columns, down to `deadline`.
+/// Which columns a Schreier–Sims chain may take as leaders ([`schreier_sims`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Leaders {
+    /// The integer columns: the chain of a component whose symmetry moves binaries only, where
+    /// a row forbidding a leader and a member of its orbit together turns a cut into a fixing.
+    Integer,
+    /// The columns that are not binary, continuous ones included: the chain of a component
+    /// whose symmetry moves such a column ([`split_by_leaders`]). It orders those columns and
+    /// leaves the binaries without a cut, the same approach as SCIP's default leader rule for
+    /// its Schreier–Sims constraints.
+    NotBinary,
+}
+
+impl Leaders {
+    fn may_lead(self, lp: &Lp, j: usize) -> bool {
+        match self {
+            Leaders::Integer => lp.is_integer(j),
+            Leaders::NotBinary => !binary(lp, j),
+        }
+    }
+}
+
+/// `gens` split into the generators of the components that move a column that is not binary
+/// (first) and the rest. Two generators are in one component when they share a moved column.
 ///
-/// At each step the current group's orbits of integer columns are read, and one leader `l` is
+/// A symmetry of interchangeable blocks that each carry a continuous column (a bin and its
+/// load) moves the blocks' binaries and those columns together. An order on the continuous
+/// columns breaks it with one cut per pair of blocks, where a chain over the binaries orders
+/// one binary of each block at a time.
+fn split_by_leaders(lp: &Lp, gens: Vec<Vec<u32>>) -> (Vec<Vec<u32>>, Vec<Vec<u32>>) {
+    let n = lp.num_cols();
+    let moved = |g: &[u32]| {
+        g.iter()
+            .enumerate()
+            .filter(|&(j, &k)| j != k as usize)
+            .map(|(j, _)| j)
+            .collect::<Vec<usize>>()
+    };
+    let supports: Vec<Vec<usize>> = gens.iter().map(|g| moved(g)).collect();
+    let mut component = Orbits::new(n);
+    for support in &supports {
+        for w in support.windows(2) {
+            component.join(w[0], w[1]);
+        }
+    }
+    let mut not_binary = vec![false; n];
+    for support in &supports {
+        for &j in support {
+            if !binary(lp, j) {
+                not_binary[component.find(j)] = true;
+            }
+        }
+    }
+    let mut led = Vec::new();
+    let mut rest = Vec::new();
+    for (g, support) in gens.into_iter().zip(&supports) {
+        match support.first() {
+            Some(&j) if not_binary[component.find(j)] => led.push(g),
+            _ => rest.push(g),
+        }
+    }
+    (led, rest)
+}
+
+/// The Schreier–Sims chain of `gens` on the columns of `lp` that `leaders` lets lead, down to
+/// `deadline`.
+///
+/// At each step the current group's orbits of those columns are read, and one leader `l` is
 /// taken. Each other free member `j` of its orbit then gets `x_j ≤ x_l`, and the group is replaced
 /// by Schreier generators of the stabilizer of `l` (Schreier's lemma), at most
-/// [`MAX_STAB_GENERATORS`] of them.
+/// [`MAX_STAB_GENERATORS`] of them. The cut only needs a group element that moves the orbit's
+/// largest value onto `l`, so it holds for a continuous column as for an integer one.
 ///
 /// **Fixings.** Where `j` and `l` are binaries some row forbids at 1 together, `x_j ≤ x_l` and
 /// `x_j + x_l ≤ 1` give `x_j = 0`, and `j` is fixed instead of cut. The leader is chosen to fix
@@ -1181,7 +1265,7 @@ struct Chain {
 ///
 /// Any leader at any step gives a valid chain, and so does any prefix of it, so the deadline only
 /// shortens the chain.
-fn schreier_sims(lp: &Lp, gens: Vec<Vec<u32>>, deadline: Instant) -> Chain {
+fn schreier_sims(lp: &Lp, gens: Vec<Vec<u32>>, deadline: Instant, leaders: Leaders) -> Chain {
     let n = lp.num_cols();
     let sides = Sides::new(lp);
     let mut seen = vec![0u32; n];
@@ -1199,14 +1283,14 @@ fn schreier_sims(lp: &Lp, gens: Vec<Vec<u32>>, deadline: Instant) -> Chain {
     let mut moved: Vec<Vec<u32>> = group.iter().map(|g| support(g)).collect();
     let mut hits: Vec<usize> = Vec::new();
     while !group.is_empty() && out.leaders < MAX_LEADERS && Instant::now() < deadline {
-        // Orbits of the integer columns under the current group.
+        // Orbits of the columns that may lead under the current group.
         let mut uf = Orbits::new(n);
         for s in &group {
             uf.add(s);
         }
         let root_of: Vec<usize> = (0..n).map(|j| uf.find(j)).collect();
         let mut members: Vec<Vec<usize>> = vec![Vec::new(); n];
-        for j in (0..n).filter(|&j| lp.is_integer(j)) {
+        for j in (0..n).filter(|&j| leaders.may_lead(lp, j)) {
             members[root_of[j]].push(j);
         }
         // The leader: (columns fixed, free members, lower index wins) and the column.
@@ -1233,7 +1317,8 @@ fn schreier_sims(lp: &Lp, gens: Vec<Vec<u32>>, deadline: Instant) -> Chain {
             // with the same number of others in it: its lowest column stands for all of them.
             let l = orbit[0];
             let mut c = 0;
-            if work < CONFLICT_WORK {
+            // Only binaries conflict: an orbit of other columns ranks by its size.
+            if work < CONFLICT_WORK && binary(lp, l) {
                 tag += 1;
                 hits.clear();
                 let root = root_of[l];
@@ -1262,14 +1347,16 @@ fn schreier_sims(lp: &Lp, gens: Vec<Vec<u32>>, deadline: Instant) -> Chain {
             let root = root_of[l];
             tag += 1;
             hits.clear();
-            sides.conflicts(
-                l,
-                |j| !fixed[j] && root_of[j] == root,
-                &mut seen,
-                tag,
-                &mut hits,
-                &mut work,
-            );
+            if binary(lp, l) {
+                sides.conflicts(
+                    l,
+                    |j| !fixed[j] && root_of[j] == root,
+                    &mut seen,
+                    tag,
+                    &mut hits,
+                    &mut work,
+                );
+            }
             for &j in &hits {
                 fixed[j] = true;
                 out.fixed.push(j);
@@ -1681,10 +1768,13 @@ fn packing_orbitope(
 /// reduction at the nodes ([`crate::mip::lexred`]) and no chain is built, so the model comes back
 /// `None`. With `orbital` (and not `lexred`) the chain is built as well and the same generators go
 /// to `found_orbital` for orbital fixing at the nodes ([`crate::mip::orbital`]); the chain's cuts
-/// and fixings then go to `offer` and not into the model, which comes back `None`, and the
-/// search's root keeps one of the two handlings for those components: the chain when its cuts
-/// and fixings move the root LP's bound, the node handling otherwise. A component is never
-/// handled by both.
+/// and fixings then go to `offer` and not into the model, and the search's root keeps one of
+/// the two handlings for those components: the chain when its cuts and fixings move the root
+/// LP's bound, the node handling otherwise. A component is never handled by both.
+///
+/// With `leaders_not_binary`, a component whose generators move a column that is not binary is
+/// the exception to both: its chain takes its leaders among those columns and is written into
+/// the returned model, and its generators go to no node handling.
 #[must_use]
 #[allow(clippy::too_many_arguments)]
 pub fn handle(
@@ -1693,6 +1783,7 @@ pub fn handle(
     orbitopes: bool,
     lexred: bool,
     orbital: bool,
+    leaders_not_binary: bool,
     report: &mut SymmetryReport,
     found_orbitopes: &mut Vec<PackingOrbitope>,
     found_perms: &mut Vec<LexPerm>,
@@ -1731,7 +1822,11 @@ pub fn handle(
         };
         let fixed = packing.root_fixing();
         let own: Vec<Vec<u32>> = comp.iter().map(|&t| gens[t].clone()).collect();
-        if schreier_sims(lp, own, deadline).fixed.len() > fixed.len() {
+        if schreier_sims(lp, own, deadline, Leaders::Integer)
+            .fixed
+            .len()
+            > fixed.len()
+        {
             report.orbitopes_passed += 1;
             continue;
         }
@@ -1748,53 +1843,71 @@ pub fn handle(
         .zip(&taken)
         .filter_map(|(g, &t)| (!t).then_some(g))
         .collect();
+    let none = || Chain {
+        cuts: Vec::new(),
+        fixed: Vec::new(),
+        leaders: 0,
+    };
+    // With `leaders_not_binary`, a component that moves a column that is not binary is ordered
+    // on those columns, and that chain is part of the model: it has no fixing for the root's
+    // read to weigh, and orbital fixing is left out of the component. Lexicographic reduction
+    // takes every generator.
+    let (led_gens, gens) = if leaders_not_binary && !lexred {
+        split_by_leaders(lp, gens)
+    } else {
+        (Vec::new(), gens)
+    };
+    let led = if led_gens.is_empty() {
+        none()
+    } else {
+        schreier_sims(lp, led_gens, deadline, Leaders::NotBinary)
+    };
     let orbital_gens: Vec<Vec<u32>> = if orbital && !lexred {
         gens.clone()
     } else {
         Vec::new()
     };
     let chain = if gens.is_empty() {
-        Chain {
-            cuts: Vec::new(),
-            fixed: Vec::new(),
-            leaders: 0,
-        }
+        none()
     } else if lexred {
         found_perms.extend(gens.into_iter().filter_map(LexPerm::new));
         report.lexred = found_perms.len();
-        Chain {
-            cuts: Vec::new(),
-            fixed: Vec::new(),
-            leaders: 0,
-        }
+        none()
     } else {
-        schreier_sims(lp, gens, deadline)
+        schreier_sims(lp, gens, deadline, Leaders::Integer)
     };
-    report.leaders = chain.leaders;
-    report.cuts = chain.cuts.len();
-    report.fixed = chain.fixed.len();
+    report.leaders = led.leaders + chain.leaders;
+    report.leaders_not_binary = led.leaders;
+    report.cuts = led.cuts.len() + chain.cuts.len();
+    report.fixed = led.fixed.len() + chain.fixed.len();
     report.secs = started.elapsed().as_secs_f64();
-    if chain.cuts.is_empty() && chain.fixed.is_empty() {
-        if !orbital_gens.is_empty() {
-            report.orbital = orbital_gens.len();
-            found_orbital.extend(orbital_gens);
-        }
-        return None;
-    }
+    // The model with the chain of the components led by columns that are not binary.
+    let written = |chain: &Chain| {
+        (!chain.cuts.is_empty() || !chain.fixed.is_empty()).then(|| {
+            let mut out = cuts::with_cuts(lp, &chain.cuts);
+            for &j in &chain.fixed {
+                out.col_upper[j] = 0.0;
+            }
+            out
+        })
+    };
     if !orbital_gens.is_empty() {
         report.orbital = orbital_gens.len();
         found_orbital.extend(orbital_gens);
-        *offer = Some(ChainOffer {
-            cuts: chain.cuts,
-            fixed: chain.fixed,
-        });
-        return None;
+        if !chain.cuts.is_empty() || !chain.fixed.is_empty() {
+            *offer = Some(ChainOffer {
+                cuts: chain.cuts,
+                fixed: chain.fixed,
+                leaders: chain.leaders,
+            });
+        }
+        return written(&led);
     }
-    let mut out = cuts::with_cuts(lp, &chain.cuts);
-    for &j in &chain.fixed {
-        out.col_upper[j] = 0.0;
-    }
-    Some(out)
+    // Both chains are rows of the model: the cuts of the one after the other's.
+    let mut both = led;
+    both.cuts.extend(chain.cuts);
+    both.fixed.extend(chain.fixed);
+    written(&both)
 }
 
 #[cfg(test)]
@@ -1935,6 +2048,7 @@ mod tests {
         let cut = handle(
             &lp,
             10.0,
+            false,
             false,
             false,
             false,
@@ -2281,6 +2395,7 @@ mod tests {
             true,
             false,
             false,
+            false,
             &mut report,
             &mut Vec::new(),
             &mut Vec::new(),
@@ -2404,9 +2519,8 @@ mod tests {
             .root_fixing()
             .len();
         let own: Vec<Vec<u32>> = comp.iter().map(|&t| gens[t].clone()).collect();
-        let chain_fixed = schreier_sims(&lp, own, Instant::now() + Duration::from_secs(10))
-            .fixed
-            .len();
+        let far = Instant::now() + Duration::from_secs(10);
+        let chain_fixed = schreier_sims(&lp, own, far, Leaders::Integer).fixed.len();
         assert!(
             orbitope_fixed >= chain_fixed,
             "orbitope {orbitope_fixed}, chain {chain_fixed}"
@@ -2417,6 +2531,7 @@ mod tests {
             &lp,
             10.0,
             true,
+            false,
             false,
             false,
             &mut report,
@@ -2446,6 +2561,148 @@ mod tests {
         assert_eq!(taken[0].root_fixing().len(), orbitope_fixed);
     }
 
+    /// `bins` identical bins for items of `sizes`: `x[i][k]` puts item `i` in bin `k`, each item
+    /// in one bin, and bin `k`'s continuous `load[k]` is the size it holds, at most `cap`.
+    fn loaded_bins(sizes: &[f64], bins: usize, cap: f64) -> Lp {
+        let mut b = LpBuilder::new();
+        let x: Vec<Vec<_>> = (0..sizes.len())
+            .map(|i| {
+                (0..bins)
+                    .map(|k| b.add_var(format!("x{i}_{k}"), 0.0, 0.0, 1.0))
+                    .collect()
+            })
+            .collect();
+        let load: Vec<_> = (0..bins)
+            .map(|k| b.add_var(format!("load{k}"), 1.0, 0.0, cap))
+            .collect();
+        for (i, row) in x.iter().enumerate() {
+            let terms: Vec<_> = row.iter().map(|&v| (v, 1.0)).collect();
+            b.add_constraint(format!("item{i}"), &terms, 1.0, 1.0);
+        }
+        for k in 0..bins {
+            let mut terms: Vec<_> = (0..sizes.len()).map(|i| (x[i][k], sizes[i])).collect();
+            terms.push((load[k], -1.0));
+            b.add_constraint(format!("load{k}"), &terms, 0.0, 0.0);
+        }
+        let mut lp = b.build().unwrap();
+        let n = sizes.len() * bins;
+        lp.col_type = (0..n + bins)
+            .map(|j| {
+                if j < n {
+                    VarType::Binary
+                } else {
+                    VarType::Continuous
+                }
+            })
+            .collect();
+        lp
+    }
+
+    /// Four interchangeable bins with a continuous load each: the bin swaps move the items'
+    /// binaries and the loads together, so with `leaders_not_binary` the chain's leaders are
+    /// loads. Three leaders order the four loads with six cuts, no binary is cut or fixed, and
+    /// with orbital fixing asked for the chain is still written and no generator goes to the
+    /// nodes. Without it no load leads.
+    #[test]
+    fn a_symmetry_that_moves_continuous_columns_is_ordered_on_them() {
+        let lp = loaded_bins(&[4.0, 3.0, 3.0, 2.0, 2.0], 4, 6.0);
+        let n = 5 * 4;
+        let mut over_binaries = SymmetryReport::OFF;
+        let _ = handle(
+            &lp,
+            10.0,
+            false,
+            false,
+            false,
+            false,
+            &mut over_binaries,
+            &mut Vec::new(),
+            &mut Vec::new(),
+            &mut Vec::new(),
+            &mut None,
+        );
+        assert!(over_binaries.generators >= 3, "{over_binaries:?}");
+        assert_eq!(over_binaries.leaders_not_binary, 0, "{over_binaries:?}");
+        for orbital in [false, true] {
+            let mut report = SymmetryReport::OFF;
+            let mut gens = Vec::new();
+            let mut offer = None;
+            let model = handle(
+                &lp,
+                10.0,
+                false,
+                false,
+                orbital,
+                true,
+                &mut report,
+                &mut Vec::new(),
+                &mut Vec::new(),
+                &mut gens,
+                &mut offer,
+            )
+            .expect("the chain is written into the model");
+            assert!(report.generators >= 3, "{report:?}");
+            assert_eq!(
+                (
+                    report.leaders,
+                    report.leaders_not_binary,
+                    report.cuts,
+                    report.fixed
+                ),
+                (3, 3, 6, 0),
+                "{report:?}"
+            );
+            assert!(gens.is_empty() && offer.is_none(), "orbital {orbital}");
+            assert_eq!(report.orbital, 0);
+            assert_eq!(model.num_rows(), lp.num_rows() + 6);
+            assert_eq!(model.col_upper, lp.col_upper);
+            // Every cut is `load_j − load_l ≤ 0` between two loads, and the six cover every pair.
+            let mut pairs = std::collections::BTreeSet::new();
+            for r in lp.num_rows()..model.num_rows() {
+                let cols: Vec<usize> = (0..model.num_cols())
+                    .filter(|&j| {
+                        (model.col_ptr[j]..model.col_ptr[j + 1]).any(|e| model.row_idx[e] == r)
+                    })
+                    .collect();
+                assert_eq!(cols.len(), 2, "row {r}");
+                assert!(cols.iter().all(|&j| j >= n), "row {r} cuts a binary");
+                assert_eq!(model.row_upper[r], 0.0);
+                pairs.insert((cols[0], cols[1]));
+            }
+            assert_eq!(pairs.len(), 6);
+        }
+    }
+
+    /// The split is by component: generators that swap two loaded bins go to the chain led by
+    /// the loads, and a generator that swaps two binaries no load is tied to stays with the rest.
+    #[test]
+    fn generators_are_split_by_whether_their_component_moves_a_column_that_is_not_binary() {
+        let mut b = LpBuilder::new();
+        let x0 = b.add_var("x0", 1.0, 0.0, 1.0);
+        let x1 = b.add_var("x1", 1.0, 0.0, 1.0);
+        let l0 = b.add_var("l0", 0.0, 0.0, 5.0);
+        let l1 = b.add_var("l1", 0.0, 0.0, 5.0);
+        let z0 = b.add_var("z0", 2.0, 0.0, 1.0);
+        let z1 = b.add_var("z1", 2.0, 0.0, 1.0);
+        b.add_constraint("a", &[(x0, 3.0), (l0, -1.0)], 0.0, 0.0);
+        b.add_constraint("b", &[(x1, 3.0), (l1, -1.0)], 0.0, 0.0);
+        b.add_constraint("c", &[(z0, 1.0), (z1, 1.0)], 1.0, f64::INFINITY);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![
+            VarType::Binary,
+            VarType::Binary,
+            VarType::Continuous,
+            VarType::Continuous,
+            VarType::Binary,
+            VarType::Binary,
+        ];
+        let blocks = perm(6, &[&[0, 1], &[2, 3]]);
+        let twins = perm(6, &[&[4, 5]]);
+        let (led, rest) = split_by_leaders(&lp, vec![twins.clone(), blocks.clone()]);
+        assert_eq!(led, vec![blocks]);
+        assert_eq!(rest, vec![twins]);
+    }
+
     /// With orbital fixing asked for, the chain is built and offered beside the generators, and
     /// nothing of it is written into the model: the search's root keeps one of the two.
     #[test]
@@ -2455,6 +2712,7 @@ mod tests {
         let model = handle(
             &lp,
             10.0,
+            false,
             false,
             false,
             false,
@@ -2474,6 +2732,7 @@ mod tests {
             false,
             false,
             true,
+            false,
             &mut report,
             &mut Vec::new(),
             &mut Vec::new(),
@@ -2512,6 +2771,7 @@ mod tests {
             false,
             false,
             false,
+            false,
             &mut report,
             &mut Vec::new(),
             &mut Vec::new(),
@@ -2546,6 +2806,7 @@ mod tests {
             handle(
                 &lp,
                 10.0,
+                false,
                 false,
                 false,
                 false,

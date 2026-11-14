@@ -728,6 +728,14 @@ pub struct Options {
     /// when both are set. Default **off**.
     // Default off until the MILP gate decides (lever-promotion protocol).
     pub symmetry_orbital: bool,
+    /// With [`symmetry`](Self::symmetry), generators that move a column that is not binary (a
+    /// continuous or general integer column, as the swaps of interchangeable blocks that each
+    /// carry a load do) get a Schreier–Sims chain whose leaders are those columns: the cuts
+    /// order them and no binary is cut. Those generators go to no other handling. Default
+    /// **off**: the generators are then handled as if they moved binaries only.
+    // Default off: on the ladder it proves no cell by itself and costs the cells that orbital
+    // fixing handles.
+    pub symmetry_leaders_not_binary: bool,
     /// Before the search, after probing and symmetry handling, shrink the coefficients of integer
     /// columns in every row with one finite side down to the row's excess over its side
     /// ([`strengthen`], Savelsbergh 1994): the integer points stay, the LP relaxation shrinks,
@@ -972,6 +980,7 @@ impl Default for Options {
             symmetry_orbitopes: true,
             symmetry_lexred: None,
             symmetry_orbital: false,
+            symmetry_leaders_not_binary: false,
             coefficient_strengthening: false,
             implied_strengthening: ImpliedStrengthening::Off,
             dual_aggregation: true,
@@ -1070,6 +1079,10 @@ impl std::fmt::Debug for Options {
             .field("symmetry_orbitopes", &self.symmetry_orbitopes)
             .field("symmetry_lexred", &self.symmetry_lexred)
             .field("symmetry_orbital", &self.symmetry_orbital)
+            .field(
+                "symmetry_leaders_not_binary",
+                &self.symmetry_leaders_not_binary,
+            )
             .field("coefficient_strengthening", &self.coefficient_strengthening)
             .field("implied_strengthening", &self.implied_strengthening)
             .field("dual_aggregation", &self.dual_aggregation)
