@@ -55,15 +55,20 @@ fn plugin() -> Plugin {
         ))
         .mip_brancher("reliability", |c| {
             let chain = c.bool("chain").unwrap_or(false);
+            let cutoff_history = c.bool("cutoff_history").unwrap_or(false);
             let budget = budget(c)?;
             Ok(Builtin(if fleet(c)? {
-                let rule = Reliability::fleet().with_chain(chain);
+                let rule = Reliability::fleet()
+                    .with_chain(chain)
+                    .with_cutoff_history(cutoff_history);
                 match budget {
                     Some(q) => Box::new(rule.with_budget(q)),
                     None => Box::new(rule),
                 }
             } else {
-                let rule = Reliability::default().with_chain(chain);
+                let rule = Reliability::default()
+                    .with_chain(chain)
+                    .with_cutoff_history(cutoff_history);
                 match budget {
                     Some(q) => Box::new(rule.with_budget(q)),
                     None => Box::new(rule),
@@ -86,6 +91,12 @@ fn plugin() -> Plugin {
             "chain",
             false,
             "Start each strong-branching probe from the previous probe's final basis.",
+        ))
+        .setting(Setting::bool(
+            "cutoff_history",
+            false,
+            "Score candidates by their pseudocosts and, at a small weight, how often the \
+             children of earlier branchings on the column were cut off.",
         ));
     SEPARATORS.iter().fold(plugin, |plugin, &(name, family)| {
         plugin.mip_separator(name, 0, move |_| Ok(BuiltinSeparator(family)))

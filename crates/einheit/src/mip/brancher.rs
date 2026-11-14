@@ -135,7 +135,95 @@ pub struct NodeView<'a> {
     /// Where a brancher may put points it offers as incumbents; the search verifies each before
     /// it may be installed. `None` when the caller takes none.
     pub points: Option<&'a mut Vec<Vec<f64>>>,
+    /// What branching on each column did to the children so far: their propagated tightenings
+    /// and how many were cut off ([`BranchHistory`]). `None` when the search keeps none.
+    pub history: Option<&'a BranchHistory>,
 }
+
+/// Per column and side (`0` down, `1` up), how many children a branching created and how many of
+/// them were cut off: their propagation or LP proved them empty, or their LP bound reached the
+/// cutoff. The reliability rule reads it beside the pseudocosts as the cutoff term of hybrid
+/// branching (Achterberg & Berthold, "Hybrid branching", CPAIOR 2009).
+///
+/// One history serves the whole search: cloning shares it, every racer records into it, and
+/// every racer reads what all of them recorded, as a single-threaded search's history would hold
+/// every node. Lock-free: counts are relaxed atomic adds. The column count is fixed by the first
+/// [`ensure`](Self::ensure); a record for a column past it is dropped.
+#[derive(Debug, Clone, Default)]
+pub struct BranchHistory(Arc<History>);
+
+#[derive(Debug, Default)]
+struct History {
+    cols: OnceLock<Box<[HistoryCol]>>,
+    /// Over every column, per side: cutoffs and children.
+    glob: [[AtomicU64; 2]; 2],
+}
+
+/// One column's cutoffs and children, down and up.
+#[derive(Debug, Default)]
+struct HistoryCol {
+    cutoffs: [AtomicU32; 2],
+    count: [AtomicU32; 2],
+}
+
+impl BranchHistory {
+    /// Size the history for columns `0..n`, once.
+    pub fn ensure(&self, n: usize) {
+        let _ = self
+            .0
+            .cols
+            .get_or_init(|| (0..n).map(|_| HistoryCol::default()).collect());
+    }
+
+    /// Record one child of a branching on column `j` toward `dir`, and whether it was cut off.
+    pub fn record(&self, j: usize, dir: BranchDir, cutoff: bool) {
+        let Some(c) = self.0.cols.get().and_then(|c| c.get(j)) else {
+            return;
+        };
+        let side = usize::from(dir == BranchDir::Up);
+        c.cutoffs[side].fetch_add(u32::from(cutoff), Ordering::Relaxed);
+        c.count[side].fetch_add(1, Ordering::Relaxed);
+        let g = &self.0.glob[side];
+        g[0].fetch_add(u64::from(cutoff), Ordering::Relaxed);
+        g[1].fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Children recorded, over every column and side.
+    #[must_use]
+    pub fn children(&self) -> u64 {
+        self.0.glob[0][1].load(Ordering::Relaxed) + self.0.glob[1][1].load(Ordering::Relaxed)
+    }
+
+    /// Column `j`'s cutoff rate on `side`; the rate over every column when `j` has no child on
+    /// that side, and zero before any child.
+    fn rate(&self, j: usize, side: usize) -> f64 {
+        if let Some(c) = self.0.cols.get().and_then(|c| c.get(j)) {
+            let n = c.count[side].load(Ordering::Relaxed);
+            if n > 0 {
+                return f64::from(c.cutoffs[side].load(Ordering::Relaxed)) / f64::from(n);
+            }
+        }
+        self.glob_rate(side)
+    }
+
+    fn glob_rate(&self, side: usize) -> f64 {
+        let g = &self.0.glob[side];
+        let n = g[1].load(Ordering::Relaxed);
+        if n == 0 {
+            0.0
+        } else {
+            g[0].load(Ordering::Relaxed) as f64 / n as f64
+        }
+    }
+}
+
+/// The cutoff term's weight, against 1 on the pseudocost term: SCIP's default (Achterberg &
+/// Berthold 2009).
+const CUTOFF_WEIGHT: f64 = 1e-4;
+
+/// The least average a term is normalized by: SCIP's floor, so a term whose average is still
+/// near zero does not swamp the other.
+const AVG_FLOOR: f64 = 0.1;
 
 /// One child LP of a root branching: column `col` restricted to `[lo, hi]`, every other bound
 /// the root's, solved from the root LP's basis.
@@ -403,6 +491,24 @@ impl<T: PseudocostTable> Pseudocost<T> {
             self.psi(down_sum, down_n, 0) * f_dn,
             self.psi(up_sum, up_n, 1) * (1.0 - f_dn),
         )
+    }
+
+    /// The score of column `j` with predicted gains `down` and `up` under the cutoff history: the
+    /// product rule over the pseudocosts and over the cutoff rates of `history`, each normalized
+    /// by its average over the columns as `x / (x + avg)`, weighted 1 and `1e-4` (the pseudocost
+    /// and cutoff terms of Achterberg & Berthold 2009). Where the pseudocosts tell the columns
+    /// apart they decide; where they tie, as on a model without an objective, the column whose
+    /// branchings were cut off more often wins.
+    fn with_cutoffs(&self, history: &BranchHistory, j: usize, down: f64, up: f64) -> f64 {
+        let normalized = |x: f64, avg: f64| x / (x + avg.max(AVG_FLOOR));
+        let mean = |side: usize| {
+            let (sum, n) = self.table.glob(side);
+            if n > 0 { sum / n as f64 } else { 1.0 }
+        };
+        let avg_pc = score(0.5 * mean(0), 0.5 * mean(1));
+        let cut = score(history.rate(j, 0), history.rate(j, 1));
+        let avg_cut = score(history.glob_rate(0), history.glob_rate(1));
+        normalized(score(down, up), avg_pc) + CUTOFF_WEIGHT * normalized(cut, avg_cut)
     }
 
     /// Observations on column `j`'s less-observed side.
@@ -711,6 +817,9 @@ pub struct Reliability<T: PseudocostTable = RacerTable> {
     /// start from it.
     chain_basis: Vec<BasisStatus>,
     chain_live: bool,
+    /// Whether candidates are scored with the cutoff history
+    /// ([`with_cutoff_history`](Self::with_cutoff_history)).
+    cutoff_history: bool,
 }
 
 impl Default for Reliability {
@@ -775,7 +884,18 @@ impl<T: PseudocostTable> Reliability<T> {
             chain: false,
             chain_basis: Vec::new(),
             chain_live: false,
+            cutoff_history: false,
         }
+    }
+
+    /// This rule with the cutoff history in its score (`on`) or the product rule over the
+    /// pseudocosts alone (off, the default). On, a candidate's score adds, at weight `1e-4`, how
+    /// often the children of earlier branchings on the column were cut off, as the search records
+    /// it ([`NodeView::history`]); its strong-branching gains replace only the pseudocost part.
+    #[must_use]
+    pub fn with_cutoff_history(mut self, on: bool) -> Self {
+        self.cutoff_history = on;
+        self
     }
 
     /// This rule with chained probes (`on`) or with every probe from the node's basis (off, the
@@ -983,6 +1103,7 @@ impl<T: PseudocostTable> Brancher for Reliability<T> {
         });
         fork.budget = self.budget;
         fork.chain = self.chain;
+        fork.cutoff_history = self.cutoff_history;
         Some(Box::new(fork))
     }
 
@@ -993,6 +1114,7 @@ impl<T: PseudocostTable> Brancher for Reliability<T> {
         });
         fresh.budget = self.budget;
         fresh.chain = self.chain;
+        fresh.cutoff_history = self.cutoff_history;
         Some(Box::new(fresh))
     }
 
@@ -1003,6 +1125,7 @@ impl<T: PseudocostTable> Brancher for Reliability<T> {
     fn branch(&mut self, node: &mut NodeView<'_>) -> Branching {
         let lp = node.lp;
         self.pc.ensure(lp.num_cols());
+        let history = node.history.filter(|_| self.cutoff_history);
         // A new node: its first probe starts from its own basis.
         self.chain_live = false;
         self.cands.clear();
@@ -1015,10 +1138,14 @@ impl<T: PseudocostTable> Brancher for Reliability<T> {
                 continue;
             }
             let (dn, up) = self.pc.gains(j, f_dn);
+            let score = match history {
+                Some(h) => self.pc.with_cutoffs(h, j, dn, up),
+                None => score(dn, up),
+            };
             self.cands.push(Cand {
                 col: j,
                 val: v,
-                score: score(dn, up),
+                score,
                 settled: self.pc.reliability(j) >= ETA_REL,
             });
         }
@@ -1151,8 +1278,13 @@ impl<T: PseudocostTable> Brancher for Reliability<T> {
                 Probe::Gain(g) => g,
                 _ => predicted,
             };
+            let (g_dn, g_up) = (side(down, pc_dn), side(up, pc_up));
+            let scored = match history {
+                Some(h) => self.pc.with_cutoffs(h, col, g_dn, g_up),
+                None => score(g_dn, g_up),
+            };
             let c = &mut self.cands[i];
-            c.score = score(side(down, pc_dn), side(up, pc_up));
+            c.score = scored;
             c.settled = true;
             if best.is_none_or(|b| self.cands[i].score > self.cands[b].score) {
                 best = Some(i);
@@ -1198,6 +1330,31 @@ mod tests {
         let mut lp = b.build().unwrap();
         lp.col_type = vec![VarType::Integer; 3];
         lp
+    }
+
+    /// The cutoff history: where the pseudocosts tie, the column whose earlier branchings were
+    /// cut off more often scores higher; where they differ, they decide.
+    #[test]
+    fn the_cutoff_history_breaks_pseudocost_ties() {
+        let pc = Pseudocost::default();
+        let h = BranchHistory::default();
+        h.ensure(4);
+        for dir in [BranchDir::Down, BranchDir::Up] {
+            h.record(1, dir, false);
+            h.record(2, dir, true);
+            h.record(3, dir, true);
+            h.record(3, dir, false);
+        }
+        let tie = |j| pc.with_cutoffs(&h, j, 0.0, 0.0);
+        assert!(tie(2) > tie(3), "always cut off beats half the time");
+        assert!(tie(3) > tie(1), "half the time beats never");
+        // a column with no history of its own reads the rate over the columns
+        assert!(tie(0) > tie(1) && tie(0) < tie(2));
+        assert!(
+            pc.with_cutoffs(&h, 1, 1.0, 1.0) > pc.with_cutoffs(&h, 2, 0.5, 0.5),
+            "the pseudocosts outweigh the history"
+        );
+        assert_eq!(h.children(), 8);
     }
 
     #[test]
@@ -1356,6 +1513,7 @@ mod tests {
             depth: 0,
             incumbent: None,
             points: None,
+            history: None,
         };
         let b = rule.branch(&mut node);
         (b, node.probes)
@@ -1659,6 +1817,7 @@ mod tests {
             depth: 0,
             incumbent: None,
             points: None,
+            history: None,
         };
         let b = rule.branch(&mut node);
         (b, node.probes)

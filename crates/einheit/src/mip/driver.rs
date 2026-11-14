@@ -20,8 +20,8 @@ use crate::lp::{
     solve as lp_solve,
 };
 use crate::mip::brancher::{
-    BranchDir, Brancher, Branching, MostFractional, NodeView, ProbeHelpers, ProbeOutcome,
-    Pseudocost,
+    BranchDir, BranchHistory, Brancher, Branching, MostFractional, NodeView, ProbeHelpers,
+    ProbeOutcome, Pseudocost,
 };
 use crate::mip::clique::CliqueTable;
 use crate::mip::cuts::root::{Round, Separation};
@@ -2796,6 +2796,9 @@ struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
     warm: Vec<BasisStatus>,
     /// The plunge target: dive here next, skipping the frontier.
     plunge: Option<NodeId>,
+    /// How often the children of the search's branchings were cut off, every racer's, for a
+    /// branching rule that reads it ([`NodeView::history`]).
+    history: BranchHistory,
     /// Prune threshold in key space (`+inf` until the first incumbent verifies), derived from
     /// the shared incumbent key this racer last read ([`Racer::sync_cutoff`]).
     cutoff_key: f64,
@@ -2950,6 +2953,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             tree: Tree::new(),
             warm: Vec::new(),
             plunge: None,
+            history: shared.history(lp.num_cols()),
             cutoff_key: f64::INFINITY,
             seen_key: f64::INFINITY,
             cutoff_probed: f64::INFINITY,
@@ -5027,6 +5031,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             {
                 // The node's box holds nothing better than the incumbent: pruned without an LP
                 // solve.
+                self.record_history(id, true);
                 self.count_node();
                 self.tree.close(id);
                 self.trail = trail;
@@ -5094,6 +5099,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
 
             match sol.status {
                 LpStatus::Optimal => {
+                    self.record_history(id, self.key(sol.objective) >= self.cutoff_key);
                     let (depth, ncol, nstep, nbound) = {
                         let n = self.tree.node(id);
                         (n.depth, n.col, n.step, n.bound_key)
@@ -5144,7 +5150,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 }
                 // Node LP infeasible: prune. (The Farkas ray is conflict-analysis fuel — a later
                 // ingredient, deliberately unused in v1.)
-                LpStatus::Infeasible => {}
+                LpStatus::Infeasible => self.record_history(id, true),
                 LpStatus::Unbounded => {
                     // Tightening bounds cannot unbound a bounded root relaxation; reaching this
                     // means something is deeply wrong — stop without a claim rather than guess.
@@ -5171,6 +5177,20 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             // Solved (its children, if any, are stored) or infeasible: the racer is done with it.
             self.tree.close(id);
             self.trail = trail;
+        }
+    }
+
+    /// Record in the branch history whether node `id`, a child of a branching, was cut off. A
+    /// node that is not a branching's child (an indicator's split, a re-solve) teaches nothing.
+    fn record_history(&mut self, id: NodeId, cutoff: bool) {
+        let n = self.tree.node(id);
+        if n.step.frac_dist > 0.0 {
+            let dir = if n.step.up {
+                BranchDir::Up
+            } else {
+                BranchDir::Down
+            };
+            self.history.record(n.col as usize, dir, cutoff);
         }
     }
 
@@ -5548,6 +5568,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 depth,
                 incumbent: incumbent.as_ref().map(|(x, o)| (x.as_slice(), *o)),
                 points: Some(&mut points),
+                history: Some(&self.history),
             };
             let branching = self.brancher.branch(&mut node);
             self.stats.sb_probes += node.probes;

@@ -37,7 +37,7 @@ use crate::lp::solution::BasisStatus;
 use crate::lp::{Lp, Options as LpOptions};
 
 use crate::mip::Options;
-use crate::mip::brancher::{ProbeHelpers, ProbeOutcome, ProbeTask};
+use crate::mip::brancher::{BranchHistory, ProbeHelpers, ProbeOutcome, ProbeTask};
 use crate::mip::cuts::Cut;
 use crate::mip::incumbent::{self, Incumbent};
 use crate::mip::indicator::Sides;
@@ -160,6 +160,8 @@ pub(crate) struct Shared<'a> {
     post: Option<Postsolve<'a>>,
     /// Candidates that passed on the searched model and failed on the original once postsolved.
     postsolve_rejects: AtomicU64,
+    /// What the children of every racer's branchings did ([`BranchHistory`]).
+    history: BranchHistory,
     /// The model's indicators, when it has any: the racers then search the model with a slack
     /// column appended per indicator side ([`crate::mip::indicator`]), and a candidate is carried back
     /// to [`Self::orig`] by dropping the slacks and checked against every indicator.
@@ -396,6 +398,7 @@ impl<'a> Shared<'a> {
             orig,
             post,
             postsolve_rejects: AtomicU64::new(0),
+            history: BranchHistory::default(),
             sides: None,
             orbitopes: &[],
             reduced: None,
@@ -1027,6 +1030,12 @@ impl<'a> Shared<'a> {
     }
 
     /// Whether the racers solve their node LPs on a persistent handle.
+    /// The search's branch history, sized for a model of `cols` columns ([`BranchHistory`]).
+    pub(crate) fn history(&self, cols: usize) -> BranchHistory {
+        self.history.ensure(cols);
+        self.history.clone()
+    }
+
     pub(crate) fn node_handle(&self) -> bool {
         self.opts.node_handle
     }

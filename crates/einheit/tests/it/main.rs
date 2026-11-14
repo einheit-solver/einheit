@@ -47,6 +47,7 @@ mod crash_safety_gate;
 mod crossing_cap_cli;
 mod cut_aggregation;
 mod cut_validity;
+mod cutoff_history;
 mod cutoff_probing;
 mod dense_solve_gate;
 mod dense_solve_seeded_gate;
