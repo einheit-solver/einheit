@@ -246,6 +246,16 @@
 //! - `mip.cuts.gmi.rounds=N|all`: separate GMI cuts in the root cut loop's first `N` rounds
 //!   only; `all` (default) separates them in every round. The other families run every round,
 //!   and the closed-root shape keeps GMI in every round.
+//! - `mip.cuts.node.every=N`: run the root loop's separators that work on the model's rows
+//!   (c-MIR and its covers, aggregated c-MIR, zero-half; not GMI) below the root as well, at
+//!   every `N`-th node a racer takes from the best of its frontier. The cut loop
+//!   runs at the node's point under the node's bounds, and the cuts binding at its end join every
+//!   racer's relaxation when they raised the node's bound; each is derived over the model's
+//!   bounds, so it holds at every node. `0` (default) separates at the root only.
+//!   `mip.cuts.node.rounds=N` (default 3) is the most rounds at one node, and
+//!   `mip.cuts.node.rows=S` (default 1) the rows separation below the root may add in all, as a
+//!   share of the model's rows. `stats.node_cut_loops` and `stats.node_cuts` report the nodes
+//!   separated and the rows added.
 //! - `mip.cuts.aggregation.rules=nearest|signed`: how that aggregation complements and eliminates
 //!   continuous variables. `signed` (default, ADR 0177, aggregated c-MIR uses the signed rules by
 //!   default) breaks a tie toward the side that keeps the variable's coefficient nonnegative and
@@ -816,6 +826,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         println!("stats.root_cuts_dual_free={}", sol.root_cuts_dual_free);
         println!("stats.root_cuts_plugin={}", sol.root_cuts_plugin);
         println!("stats.node_cuts={}", sol.node_cuts);
+        println!("stats.node_cut_loops={}", sol.node_cut_loops);
         println!("stats.lazy_rows={}", sol.lazy_rows);
         let t = &sol.clique_table;
         println!(

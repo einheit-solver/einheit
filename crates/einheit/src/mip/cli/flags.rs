@@ -895,6 +895,64 @@ pub static FLAGS: &[Flag] = &[
         },
     },
     Flag {
+        name: "",
+        value: Value::Text {
+            metavar: "N",
+            needs: "a count",
+        },
+        group: Group::Cuts,
+        help: "Run the root cut loop's separators except GMI below the root as well, at every \
+               N-th node a racer takes from its frontier; the cuts hold at every node. 0 \
+               separates at the root only.",
+        default: Some(|o| o.node_cut_every.to_string()),
+        setting: None,
+        key: Some("mip.cuts.node.every"),
+        fields: &[field!(node_cut_every)],
+        apply: |p, v| {
+            p.opts.node_cut_every = count("`mip.cuts.node.every`", v)?;
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: Value::Text {
+            metavar: "N",
+            needs: "a count",
+        },
+        group: Group::Cuts,
+        help: "With `mip.cuts.node.every`, the most rounds of the cut loop at one node.",
+        default: Some(|o| o.node_cut_rounds.to_string()),
+        setting: None,
+        key: Some("mip.cuts.node.rounds"),
+        fields: &[field!(node_cut_rounds)],
+        apply: |p, v| {
+            let k: u32 = count("`mip.cuts.node.rounds`", v)?;
+            if k == 0 {
+                return Err("`mip.cuts.node.rounds` must be at least 1".into());
+            }
+            p.opts.node_cut_rounds = k;
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: Value::Text {
+            metavar: "S",
+            needs: "a number",
+        },
+        group: Group::Cuts,
+        help: "With `mip.cuts.node.every`, the rows separation below the root may add in all, as \
+               a share of the model's rows. `inf` sets no budget.",
+        default: Some(|o| o.node_cut_rows.to_string()),
+        setting: None,
+        key: Some("mip.cuts.node.rows"),
+        fields: &[field!(node_cut_rows)],
+        apply: |p, v| {
+            p.opts.node_cut_rows = stop_rule("`mip.cuts.node.rows`", v, true)?;
+            Ok(())
+        },
+    },
+    Flag {
         name: "--root-cut-per-round",
         value: Value::Text {
             metavar: "N",

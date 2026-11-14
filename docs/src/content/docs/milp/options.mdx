@@ -98,6 +98,9 @@ default rule.
 | `cover_choice` | `mip.cuts.cover_choice=value\|knapsack` | <B k="carry">Value</B> | How a cover is chosen: by the items' contribution to the row, or as the most violated cover of the knapsack relaxation. |
 | `cut_gmi` | `mip.cuts.separators.use` (`gmi`) | <B k="carry">true</B> | Gomory mixed-integer cuts. |
 | `gmi_rounds` | `mip.cuts.gmi.rounds=N\|all` | <B k="off">None</B> | Separate GMI cuts in the root cut loop's first N rounds only; `all` (`None`) separates them in every round. |
+| `node_cut_every` | `mip.cuts.node.every=N` | <B k="off">0</B> | Run the cut loop below the root as well, at every N-th node a racer takes from its frontier, with c-MIR, cover, aggregated c-MIR and zero-half cuts. The cuts are valid at every node. `0` separates at the root only. |
+| `node_cut_rounds` | `mip.cuts.node.rounds=N` | <B k="off">3</B> | With `mip.cuts.node.every`, the most rounds of the cut loop at one node. |
+| `node_cut_rows` | `mip.cuts.node.rows=S` | <B k="off">1.0</B> | With `mip.cuts.node.every`, the rows that separation below the root may add in total, as a share of the model's rows. `inf` sets no budget. |
 | `clique_cuts` | `mip.cuts.clique`, `mip.cuts.separators.use` (`clique`) | <B k="off">false</B> | Clique cuts over a clique table. |
 | `zero_half_cuts` | `mip.cuts.zero_half`, `mip.cuts.separators.use` (`zero-half`) | <B k="off">false</B> | Zero-half cuts. |
 | `indicator_cuts` | `mip.cuts.separators.use` (`indicator`) | <B k="off">false</B> | Hull cuts for indicator constraints. |

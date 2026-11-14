@@ -138,6 +138,7 @@ mod node_dse_routing_gate;
 mod node_handle;
 mod node_numerical_retry;
 mod node_shape_select_gate;
+mod node_stall_retry;
 mod noswot_warm_audit_gate;
 mod optimal_point_audit_gate;
 mod options_scale_gate;

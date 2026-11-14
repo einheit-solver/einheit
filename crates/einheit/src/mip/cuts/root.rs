@@ -321,6 +321,10 @@ pub struct RootCutParams<'a> {
     pub zero_half: bool,
     /// Which binding cuts the freeze keeps ([`Freeze`]).
     pub freeze: Freeze,
+    /// The bound changes `(column, lower, upper)` of the tree node the loop runs at; empty at the
+    /// root. Every re-solve applies them on top of the model's bounds. No separator reads them:
+    /// a cut is derived over the model's own bounds, so it holds outside the node as well.
+    pub node_bounds: &'a [(usize, f64, f64)],
 }
 
 impl Default for RootCutParams<'_> {
@@ -347,6 +351,7 @@ impl Default for RootCutParams<'_> {
             cliques: None,
             zero_half: false,
             freeze: Freeze::Binding,
+            node_bounds: &[],
         }
     }
 }
@@ -422,6 +427,7 @@ fn retire_slack_cuts(
     family: &mut Vec<Family>,
     inactive: &mut Vec<(Cut, Family)>,
     lp_opts: &LpOptions,
+    bounds: &[(usize, f64, f64)],
     warm: &mut Vec<BasisStatus>,
     run: &mut RootCutRun,
 ) -> (Lp, LpSolution) {
@@ -452,7 +458,7 @@ fn retire_slack_cuts(
         &smaller,
         &WarmStart {
             basis: warm,
-            bound_changes: &[],
+            bound_changes: bounds,
         },
         lp_opts,
     );
@@ -493,6 +499,7 @@ fn retire_dual_free_cuts(
     cuts: &mut Vec<Cut>,
     family: &mut Vec<Family>,
     lp_opts: &LpOptions,
+    bounds: &[(usize, f64, f64)],
     deadline: Option<Instant>,
     warm: &mut Vec<BasisStatus>,
     run: &mut RootCutRun,
@@ -540,7 +547,7 @@ fn retire_dual_free_cuts(
         &smaller,
         &WarmStart {
             basis: warm,
-            bound_changes: &[],
+            bound_changes: bounds,
         },
         &o,
     );
@@ -561,6 +568,7 @@ fn retire_dual_free_cuts(
         family,
         &mut inactive,
         lp_opts,
+        bounds,
         warm,
         run,
     );
@@ -911,7 +919,7 @@ pub(crate) fn root_cut_loop_with(
             &relax,
             &WarmStart {
                 basis: &warm,
-                bound_changes: &[],
+                bound_changes: params.node_bounds,
             },
             &o,
         );
@@ -956,6 +964,7 @@ pub(crate) fn root_cut_loop_with(
             &mut family,
             &mut inactive,
             lp_opts,
+            params.node_bounds,
             &mut warm,
             &mut run,
         );
@@ -994,6 +1003,7 @@ pub(crate) fn root_cut_loop_with(
             &mut cuts,
             &mut family,
             lp_opts,
+            params.node_bounds,
             deadline,
             &mut warm,
             &mut run,

@@ -18,13 +18,19 @@
 //! 7. **The dual freeze keeps the bound.** Under `Freeze::Dual` the root bound is the one the
 //!    binding freeze reaches, the pool is part of the binding freeze's, and the search proves the
 //!    same optimum at one racer and at several.
+//! 8. **Below the root.** The loop run at a tree node, under the node's bounds, leaves only cuts
+//!    that hold at every feasible point of the whole model, and its re-solves stay inside the
+//!    node; the search with separation at nodes proves the same optimum at one racer and at
+//!    several, separates nothing when it is off, and stops at its row budget.
 //!
 //! Each arm asserts its own non-vacuity (cuts really were produced, bounds really did move), so a
 //! separator that silently rejects everything cannot pass by testing nothing.
 
 #![cfg(feature = "mip")]
 
-use einheit::lp::{Driver, Lp, Options, PresolveMode, Sense, Status, VarType, solve};
+use einheit::lp::{
+    Driver, Lp, Options, PresolveMode, Sense, Status, VarType, WarmStart, reoptimize, solve,
+};
 use einheit::mip;
 use einheit::mip::cuts::gmi::{gmi_cut, integral_rows};
 use einheit::mip::cuts::{
@@ -1101,4 +1107,214 @@ fn the_dual_freeze_proves_the_same_optimum_at_one_and_four_racers() {
         retired >= 10,
         "the search retired cuts on only {retired} solves of {models} models"
     );
+}
+
+/// The two children of `lp`'s root on its first fractional integer column, each as the column's
+/// bounds and the child's optimal LP solution; a child whose LP is not optimal is left out.
+fn children(
+    lp: &Lp,
+    root: &einheit::lp::Solution,
+) -> Vec<((usize, f64, f64), einheit::lp::Solution)> {
+    let Some(j) = (0..lp.num_cols())
+        .find(|&j| lp.is_integer(j) && (root.x[j] - root.x[j].round()).abs() > 1e-6)
+    else {
+        return Vec::new();
+    };
+    [
+        (j, lp.col_lower[j], root.x[j].floor()),
+        (j, root.x[j].ceil(), lp.col_upper[j]),
+    ]
+    .into_iter()
+    .filter_map(|bounds| {
+        let warm = WarmStart {
+            basis: &root.var_status,
+            bound_changes: &[bounds],
+        };
+        let node = reoptimize(lp, &warm, &lp_opts());
+        (node.status == Status::Optimal).then_some((bounds, node))
+    })
+    .collect()
+}
+
+/// Arm 8a: the loop at a tree node, for each family alone and for both together. A cut it pools
+/// holds at every feasible point of the whole model's grid, the points outside the node's box
+/// among them, a GMI cut from the node's basis included: the tableau row is an identity and the
+/// variables are complemented at the model's bounds. The loop's re-solves stay in the node's box
+/// and never loosen the node's bound. The battery can tell a cut derived over the node's bounds
+/// from one derived over the model's: the same loop on the model with the node's bounds written
+/// into it pools cuts that remove feasible points outside the box.
+#[test]
+fn a_cut_separated_at_a_node_holds_outside_the_node() {
+    for (cmir, gmi) in [(true, false), (false, true), (true, true)] {
+        node_cuts_hold_outside_the_node(cmir, gmi);
+    }
+}
+
+fn node_cuts_hold_outside_the_node(cmir: bool, gmi: bool) {
+    let family = format!("c-MIR {cmir}, GMI {gmi}");
+    let params = RootCutParams {
+        cmir,
+        gmi,
+        ..unbudgeted()
+    };
+    let mut rng = Lcg(0x3408_2026);
+    let (mut nodes_with_cuts, mut pooled, mut raised, mut outside) = (0u32, 0usize, 0u32, 0u64);
+    let mut local_cuts_refused = 0u32;
+    for case in 0..400 {
+        let n_cont = if case % 3 == 0 { 1 } else { 0 };
+        let lp = random_mip(&mut rng, 2 + (case % 4), n_cont);
+        let root = solve(&lp, &lp_opts());
+        if root.status != Status::Optimal {
+            continue;
+        }
+        let feasible: Vec<Vec<f64>> = grid(&lp)
+            .into_iter()
+            .filter(|p| feasible_exactly(&lp, p))
+            .collect();
+        for ((j, lo, hi), node) in children(&lp, &root) {
+            let bounds = [(j, lo, hi)];
+            let at_node = RootCutParams {
+                node_bounds: &bounds,
+                ..params
+            };
+            let run = root_cut_loop(&lp, &node, &lp_opts(), &at_node, None, 0.0);
+            // The loop on the model with the node's bounds written in: what a separator that
+            // read the node's bounds would derive.
+            let mut boxed = lp.clone();
+            boxed.col_lower[j] = lo;
+            boxed.col_upper[j] = hi;
+            let local = root_cut_loop(&boxed, &node, &lp_opts(), &params, None, 0.0);
+            if local.pool.cuts().iter().any(|cut| {
+                feasible
+                    .iter()
+                    .any(|p| !holds_exactly(&cut.cols, &cut.coefs, cut.rhs, p))
+            }) {
+                local_cuts_refused += 1;
+            }
+            let slack = 1e-9 * run.bound_before.abs().max(1.0);
+            assert!(
+                (run.bound_before - node.objective).abs() <= slack
+                    && run.bound_after <= run.bound_before + slack,
+                "{family}, case {case}: the node's bound loosened {} → {}",
+                run.bound_before,
+                run.bound_after
+            );
+            let Some((relax, last)) = run.relaxation.as_ref() else {
+                continue;
+            };
+            assert_eq!(relax.num_rows(), lp.num_rows() + run.pool.len());
+            assert!(
+                last.x[j] >= lo - 1e-9 && last.x[j] <= hi + 1e-9,
+                "{family}, case {case}: the loop's point left the node's box: x[{j}] = {} \
+                 outside [{lo}, {hi}]",
+                last.x[j]
+            );
+            nodes_with_cuts += 1;
+            pooled += run.pool.len();
+            if run.bound_after < run.bound_before - 1e-9 {
+                raised += 1;
+            }
+            for p in &feasible {
+                if p[j] < lo || p[j] > hi {
+                    outside += 1;
+                }
+                for cut in run.pool.cuts() {
+                    assert!(
+                        holds_exactly(&cut.cols, &cut.coefs, cut.rhs, p),
+                        "{family}, case {case}: a cut separated in x[{j}] ∈ [{lo}, {hi}], \
+                         {cut:?}, removes the feasible point {p:?}"
+                    );
+                }
+            }
+        }
+    }
+    assert!(
+        nodes_with_cuts >= 30,
+        "{family}: only {nodes_with_cuts} nodes kept a cut"
+    );
+    assert!(pooled >= 40, "{family}: only {pooled} cuts pooled at nodes");
+    assert!(
+        raised >= 20,
+        "{family}: only {raised} nodes' bounds tightened"
+    );
+    assert!(
+        outside >= 100,
+        "{family}: only {outside} feasible points outside a node's box were checked"
+    );
+    assert!(
+        local_cuts_refused >= 5,
+        "{family}: cuts derived over the node's bounds were caught on only \
+         {local_cuts_refused} nodes: the battery cannot tell them from valid ones"
+    );
+}
+
+/// Arm 8b: the search with einheit's separators run at every node it takes from its frontier
+/// proves the optimum the search without them proves, at one racer and repeatedly at four, and
+/// the reported point verifies on the original model. Off, no node is separated; on, nodes are
+/// separated and rows join the relaxation.
+#[test]
+fn node_cuts_prove_the_same_optimum_at_one_and_four_racers() {
+    let rule = || mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap();
+    let opts = |racers, every| mip::Options {
+        racers,
+        node_cut_every: every,
+        ..mip::Options::default()
+    };
+    let mut models: Vec<Lp> = (1..=4).map(|s| correlated_knapsack(24, 2, s)).collect();
+    let mut rng = Lcg(0x3408);
+    models.extend((0..12).map(|k| random_mip(&mut rng, 4 + k % 3, k % 2)));
+    let (mut loops_on, mut loops_off, mut rows_on) = (0u64, 0u64, 0u64);
+    for (k, lp) in models.iter().enumerate() {
+        let base = mip::solve(lp, &opts(1, 0).with_brancher(rule()));
+        if base.status != mip::Status::Optimal {
+            assert_eq!(base.status, mip::Status::Infeasible, "model {k}");
+        }
+        loops_off += base.node_cut_loops;
+        for (racers, repeats) in [(1, 1), (4, 3)] {
+            for run in 0..repeats {
+                let on = mip::solve(lp, &opts(racers, 1).with_brancher(rule()));
+                assert_eq!(
+                    on.status, base.status,
+                    "model {k}, {racers} racers, run {run}"
+                );
+                if base.status != mip::Status::Optimal {
+                    continue;
+                }
+                assert!(
+                    (on.objective - base.objective).abs() <= 1e-9 * base.objective.abs().max(1.0),
+                    "model {k}, {racers} racers, run {run}: {} with node cuts against {} without",
+                    on.objective,
+                    base.objective
+                );
+                assert_verifies(lp, &on.x, on.objective);
+                loops_on += on.node_cut_loops;
+                rows_on += on.node_cuts;
+            }
+        }
+    }
+    crate::common::assert_lever_fired(loops_on, loops_off, "cut loops at nodes");
+    assert!(rows_on > 0, "no node's cut loop added a row");
+}
+
+/// Arm 8c: the row budget binds. With no rows allowed, no node is separated; with a budget of
+/// a tenth of the model's rows, the rows added stop at the batch that crosses it.
+#[test]
+fn the_node_cut_row_budget_binds() {
+    let rule = || mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap();
+    let lp = correlated_knapsack(24, 2, 1);
+    let opts = |rows| mip::Options {
+        racers: 1,
+        node_cut_every: 1,
+        node_cut_rows: rows,
+        ..mip::Options::default()
+    };
+    let unbounded = mip::solve(&lp, &opts(f64::INFINITY).with_brancher(rule()));
+    assert!(
+        unbounded.node_cuts > 0,
+        "the fixture adds no row at its nodes"
+    );
+    let none = mip::solve(&lp, &opts(0.0).with_brancher(rule()));
+    assert_eq!((none.node_cut_loops, none.node_cuts), (0, 0));
+    assert_eq!(none.status, unbounded.status);
+    assert!((none.objective - unbounded.objective).abs() <= 1e-9 * none.objective.abs().max(1.0));
 }

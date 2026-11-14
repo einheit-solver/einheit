@@ -482,9 +482,15 @@ impl<'a> Shared<'a> {
     }
 
     /// Add `cuts` to the relaxation every racer solves from its next node on; `base` is the root's
-    /// relaxation.
-    pub(crate) fn add_live_rows(&self, base: &Lp, cuts: &[Cut]) {
-        self.live.push(base, cuts);
+    /// relaxation. Returns how many rows had joined before these.
+    pub(crate) fn add_live_rows(&self, base: &Lp, cuts: &[Cut]) -> usize {
+        self.live.push(base, cuts)
+    }
+
+    /// Whether the relaxation's versions leave room for another under the search's memory limit
+    /// ([`crate::mip::live::room`]).
+    pub(crate) fn live_room(&self) -> bool {
+        crate::mip::live::room(self.live.bytes(), self.memory.limit.bytes())
     }
 
     /// How many rows joined after the root.

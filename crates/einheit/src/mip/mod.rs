@@ -449,6 +449,21 @@ pub struct Options {
     /// rounds only ([`cuts::RootCutParams::gmi_rounds`]); `None` separates them in every round.
     /// Default **`None`**.
     pub gmi_rounds: Option<u32>,
+    /// With [`root_cuts`](Self::root_cuts), the separators the root's loop runs on the model's
+    /// rows (c-MIR and its covers, aggregated c-MIR, zero-half) also run **below the root**: at
+    /// every this-many-th node a racer takes from the best of its frontier (never a node it
+    /// reaches by plunging), the cut loop runs at the node's point under the node's bounds, and
+    /// the cuts binding at its end join every racer's relaxation ([`live`]). The cuts are derived
+    /// over the model's bounds, so they hold at every node. `0` separates at the root only.
+    /// Default **`0`**; provisional, not fitted.
+    pub node_cut_every: u64,
+    /// With [`node_cut_every`](Self::node_cut_every), the most rounds the cut loop runs at one
+    /// node. Default **`3`**; provisional, not fitted.
+    pub node_cut_rounds: u32,
+    /// With [`node_cut_every`](Self::node_cut_every), the rows separation below the root may add
+    /// to the relaxation in all, as a share of the model's rows: once they are added, nodes are
+    /// no longer separated. Default **`1.0`**; provisional, not fitted.
+    pub node_cut_rows: f64,
     /// With [`root_cuts`](Self::root_cuts), also separate c-MIR cuts from **aggregations** of
     /// the original rows, continuous variables complemented at their variable bounds where those
     /// are nearer ([`cuts::aggregate`]; Marchand & Wolsey 2001). Default **on** (ADR 0143, the
@@ -908,6 +923,9 @@ impl Default for Options {
             cut_cmir: true,
             cut_gmi: true,
             gmi_rounds: None,
+            node_cut_every: 0,
+            node_cut_rounds: 3,
+            node_cut_rows: 1.0,
             cut_aggregation: true,
             cover_cuts: true,
             cover_compete: false,
@@ -1014,6 +1032,9 @@ impl std::fmt::Debug for Options {
             .field("cut_cmir", &self.cut_cmir)
             .field("cut_gmi", &self.cut_gmi)
             .field("gmi_rounds", &self.gmi_rounds)
+            .field("node_cut_every", &self.node_cut_every)
+            .field("node_cut_rounds", &self.node_cut_rounds)
+            .field("node_cut_rows", &self.node_cut_rows)
             .field("cut_aggregation", &self.cut_aggregation)
             .field("cover_cuts", &self.cover_cuts)
             .field("cover_compete", &self.cover_compete)
@@ -1385,8 +1406,12 @@ pub struct Solution {
     pub proof_withdrawn: Option<String>,
     /// Rows lazy checks added.
     pub lazy_rows: u64,
-    /// Rows plugin separators added at nodes.
+    /// Rows separators added at nodes: the plugins', and einheit's own under
+    /// [`Options::node_cut_every`].
     pub node_cuts: u64,
+    /// Nodes below the root at which einheit's own separators ran a cut loop
+    /// ([`Options::node_cut_every`]).
+    pub node_cut_loops: u64,
     /// Cuts of plugin separators in the root's frozen pool.
     pub root_cuts_plugin: u64,
     /// The root relaxation was unbounded with indicators undecided: the search proved nothing,

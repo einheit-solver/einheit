@@ -11,8 +11,11 @@
 //! loop does with each round's cuts.
 //!
 //! A version is a whole copy of the relaxation: a search that adds rows pays a model copy per
-//! batch, which is why the search adds a node's rows as one batch.
+//! batch, which is why the search adds a node's rows as one batch. [`LiveRows::bytes`] counts
+//! what the versions hold, and the search stops separating below the root once they hold their
+//! share of its memory ([`room`]).
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 use crate::lp::Lp;
@@ -39,6 +42,29 @@ impl Version {
     }
 }
 
+/// The versions may hold at most `1 / SHARE` of the search's memory limit before separation
+/// below the root stops making more: the share the memory watch itself keeps in reserve. A
+/// safety bound, not fitted.
+const SHARE: u64 = 8;
+
+/// What the versions may hold where no memory limit is known, in bytes. A safety bound, not
+/// fitted.
+const UNLIMITED_ROOM: u64 = 1 << 30;
+
+/// Whether versions holding `held` bytes leave room for another under the memory limit `limit`
+/// (`None` where none is known): they do below `limit / SHARE`.
+pub(crate) fn room(held: u64, limit: Option<u64>) -> bool {
+    held < limit.map_or(UNLIMITED_ROOM, |bytes| bytes / SHARE)
+}
+
+/// The bytes a relaxation's arrays hold: an index and a value per nonzero, and the bounds, cost
+/// and offsets of its columns and rows.
+fn lp_bytes(lp: &Lp) -> u64 {
+    let per_nonzero = (size_of::<usize>() + size_of::<f64>()) as u64;
+    let per_line = (3 * size_of::<f64>() + size_of::<usize>()) as u64;
+    lp.nnz() as u64 * per_nonzero + (lp.num_cols() + lp.num_rows()) as u64 * per_line
+}
+
 /// The chain of versions, and the rows added so far.
 #[derive(Default)]
 pub(crate) struct LiveRows {
@@ -46,6 +72,8 @@ pub(crate) struct LiveRows {
     /// Every live row, in the order they joined; held while a new version is built, so versions
     /// join the chain one at a time.
     rows: Mutex<Vec<Cut>>,
+    /// What the versions' relaxations hold, in bytes.
+    bytes: AtomicU64,
 }
 
 impl LiveRows {
@@ -55,15 +83,19 @@ impl LiveRows {
     }
 
     /// Append `cuts` to the relaxation: a new version, `base` (the root's relaxation, the same on
-    /// every call) with every live row so far and then `cuts`.
-    pub(crate) fn push(&self, base: &Lp, cuts: &[Cut]) {
-        if cuts.is_empty() {
-            return;
-        }
+    /// every call) with every live row so far and then `cuts`. Returns how many rows had joined
+    /// before these: a caller on the version with that many rows knows its rows follow directly.
+    pub(crate) fn push(&self, base: &Lp, cuts: &[Cut]) -> usize {
         let mut rows = self.rows.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = rows.len();
+        if cuts.is_empty() {
+            return before;
+        }
         rows.extend_from_slice(cuts);
+        let lp = with_cuts(base, &rows);
+        self.bytes.fetch_add(lp_bytes(&lp), Ordering::Relaxed);
         let version = Box::new(Version {
-            lp: with_cuts(base, &rows),
+            lp,
             rows: rows.len(),
             next: OnceLock::new(),
         });
@@ -75,6 +107,7 @@ impl LiveRows {
         if slot.set(version).is_err() {
             unreachable!("versions are linked under the row lock");
         }
+        before
     }
 
     /// Whether a row that joined after the first `from` cuts `x` off by more than `tol` (scaled by
@@ -85,6 +118,12 @@ impl LiveRows {
             .unwrap_or(&[])
             .iter()
             .any(|r| r.violation(x) > tol * (1.0 + r.rhs.abs()))
+    }
+
+    /// What the versions' relaxations hold, in bytes: every version is a whole copy, and none is
+    /// freed while the search runs.
+    pub(crate) fn bytes(&self) -> u64 {
+        self.bytes.load(Ordering::Relaxed)
     }
 
     /// How many rows have joined.
@@ -136,5 +175,23 @@ mod tests {
         assert_eq!(live.len(), 3);
         live.push(&base, &[]);
         assert_eq!(live.newest().unwrap().rows, 3);
+    }
+
+    /// Every version is counted as a whole copy, and the versions have room while they hold
+    /// less than an eighth of the memory limit.
+    #[test]
+    fn the_versions_count_their_bytes_against_a_share_of_the_limit() {
+        let live = LiveRows::default();
+        let base = base();
+        assert_eq!(live.bytes(), 0);
+        live.push(&base, &[cut(3.0)]);
+        let one = live.bytes();
+        assert_eq!(one, lp_bytes(&live.newest().unwrap().lp));
+        live.push(&base, &[cut(2.0)]);
+        assert_eq!(live.bytes(), one + lp_bytes(&live.newest().unwrap().lp));
+        assert!(room(one, Some(8 * one + 8)));
+        assert!(!room(one, Some(8 * one)));
+        assert!(room(UNLIMITED_ROOM - 1, None));
+        assert!(!room(UNLIMITED_ROOM, None));
     }
 }

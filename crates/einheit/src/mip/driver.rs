@@ -15,8 +15,9 @@ use crate::lp::presolve::{DefaultPresolve, PresolveResult, PresolveStatus, Preso
 use crate::lp::simplex::ReoptDualForm;
 use crate::lp::solution::BasisStatus;
 use crate::lp::{
-    Driver, Lp, LpReopt, Options as LpOptions, PresolveMode, Sense, Solution as LpSolution,
-    Status as LpStatus, StopReason, WarmStart, reoptimize, solve as lp_solve,
+    Driver, EdgeWeightMode, Lp, LpReopt, Options as LpOptions, PresolveMode, Sense,
+    Solution as LpSolution, Status as LpStatus, StopReason, WarmStart, reoptimize,
+    solve as lp_solve,
 };
 use crate::mip::brancher::{
     BranchDir, Brancher, Branching, MostFractional, NodeView, ProbeHelpers, ProbeOutcome,
@@ -1758,32 +1759,42 @@ fn race_shared<Br: Brancher, R: Reporter>(
 }
 
 /// Solve one node LP: a dual warm start from `warm`, and, when that start fails numerically
-/// rather than on a budget, the same node solved cold (the model with the node's bounds applied).
-/// The second `bool` says whether the cold solve ran.
+/// or stalls rather than ending on the clock, the same node solved cold (the model with the
+/// node's bounds applied). The second `bool` says whether the cold solve ran.
 ///
 /// A warm start can end on an unrepairable singular basis, or conclude on a point the final
 /// feasibility audit rejects; einheit-lp reports both as `IterationLimit` with the reason in
 /// [`LpSolution::stop_reason`]. The node itself is not the problem — the basis it was started from
-/// is — so a cold solve usually concludes. A cap or the clock is returned as it stands: it is the
-/// caller's budget, and a retry would spend past it. The cold solve's iterations and DSE
+/// is — so a cold solve usually concludes.
+///
+/// A warm start can also **stall**: end on the iteration cap ([`StopReason::IterationCap`])
+/// nobody lowered. The default cap is a bound on a solve that has stopped making progress: a
+/// walk over the bases of one degenerate vertex that the engine finds no way out of looks like
+/// this, and a cold start under the same pricing rule can walk into the same vertex. A stalled
+/// node is solved cold on a Devex framework ([`EdgeWeightMode::DualDevex`]), whose pivots take
+/// another path. The retry runs under the same cap and the same clock, so a node spends at most
+/// its cap twice; a node already priced by Devex is not retried.
+///
+/// The clock, and a cap the caller set below the default, are returned as they stand: they are
+/// the caller's budget, and a retry would spend past it. The cold solve's iterations and DSE
 /// recomputes are added to the returned solution's.
 #[must_use]
 pub fn solve_node(lp: &Lp, warm: &WarmStart, opts: &LpOptions) -> (LpSolution, bool) {
     let sol = reoptimize(lp, warm, opts);
-    if !failed_numerically(&sol) {
-        return (sol, false);
+    match retry_options(&sol, opts) {
+        Some(retry) => (solve_cold(lp, warm, &retry, &sol), true),
+        None => (sol, false),
     }
-    (solve_cold(lp, warm, opts, &sol), true)
 }
 
 /// [`solve_node`] on a persistent warm-start handle ([`LpReopt`], one per racer): the same node
-/// LP, the same numerical fallback, but a node whose warm start is the basis the handle already
+/// LP, the same fallback, but a node whose warm start is the basis the handle already
 /// holds — a child the racer plunges into from the parent it just solved — re-solves on the
 /// handle's own column store, factorization and edge weights, with no rebuild and no cold
 /// refactorize; any other basis (a heap pick, a donated node) restores on the handle's column
-/// store. The handle is cleared after a numerical failure, so the next node starts fresh rather
-/// than from the factorization that failed. `lp` must be the model every call on this handle
-/// uses.
+/// store. The handle is cleared before a retry, so the next node starts fresh rather
+/// than from the factorization that failed or stalled. `lp` must be the model every call on this
+/// handle uses.
 #[must_use]
 pub fn solve_node_on(
     handle: &mut LpReopt,
@@ -1792,11 +1803,13 @@ pub fn solve_node_on(
     opts: &LpOptions,
 ) -> (LpSolution, bool) {
     let sol = handle.reoptimize(lp, warm, opts);
-    if !failed_numerically(&sol) {
-        return (sol, false);
+    match retry_options(&sol, opts) {
+        Some(retry) => {
+            handle.clear();
+            (solve_cold(lp, warm, &retry, &sol), true)
+        }
+        None => (sol, false),
     }
-    handle.clear();
-    (solve_cold(lp, warm, opts, &sol), true)
 }
 
 /// Whether a warm start ended on a numerical failure rather than a budget: an unrepairable
@@ -1809,8 +1822,32 @@ fn failed_numerically(sol: &LpSolution) -> bool {
         )
 }
 
+/// Whether a node LP solved under `opts` stalled: it ended on the iteration cap, and that cap is
+/// the LP's default or above, not a budget the caller lowered.
+fn stalled(sol: &LpSolution, opts: &LpOptions) -> bool {
+    sol.status == LpStatus::IterationLimit
+        && sol.stop_reason == StopReason::IterationCap
+        && opts.max_iters >= LpOptions::default().max_iters
+}
+
+/// The options a node is solved cold with after the attempt `sol` under `opts`, or `None` when
+/// `sol` stands: `opts` itself after a numerical failure, `opts` on a Devex framework after a
+/// stall under any other pricing rule.
+fn retry_options<'o>(sol: &LpSolution, opts: &'o LpOptions) -> Option<Cow<'o, LpOptions>> {
+    if failed_numerically(sol) {
+        return Some(Cow::Borrowed(opts));
+    }
+    if stalled(sol, opts) && opts.edge_weight != EdgeWeightMode::DualDevex {
+        return Some(Cow::Owned(LpOptions {
+            edge_weight: EdgeWeightMode::DualDevex,
+            ..opts.clone()
+        }));
+    }
+    None
+}
+
 /// The node solved cold — the model with the node's bounds applied — after the warm start `sol`
-/// failed numerically; `sol`'s work is added to the cold solve's.
+/// failed numerically or stalled; `sol`'s work is added to the cold solve's.
 fn solve_cold(lp: &Lp, warm: &WarmStart, opts: &LpOptions, sol: &LpSolution) -> LpSolution {
     let mut node = lp.clone();
     for &(col, lo, hi) in warm.bound_changes {
@@ -2120,8 +2157,10 @@ struct RacerStats {
     sb_budget_skips: u64,
     /// Rows the lazy checks added at this racer's candidates.
     lazy_rows: u64,
-    /// Rows the plugins' separators added at this racer's nodes.
+    /// Rows separators added at this racer's nodes: the plugins', and einheit's own.
     node_cuts: u64,
+    /// Nodes at which this racer ran the cut loop of einheit's own separators.
+    node_cut_loops: u64,
 }
 
 impl RacerStats {
@@ -2420,6 +2459,7 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
         o.stats.sb_budget_skips += h.stats.sb_budget_skips;
         o.stats.lazy_rows += h.stats.lazy_rows;
         o.stats.node_cuts += h.stats.node_cuts;
+        o.stats.node_cut_loops += h.stats.node_cut_loops;
         o.frontier += h.frontier;
         o.open_key = o.open_key.min(h.open_key);
     }
@@ -2645,6 +2685,7 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         proof_withdrawn: credits.withdrawn,
         lazy_rows: o.stats.lazy_rows,
         node_cuts: o.stats.node_cuts,
+        node_cut_loops: o.stats.node_cut_loops,
         root_cuts_plugin: o.root.cuts_plugin,
         root_unbounded: o.root.unbounded,
     }
@@ -2763,6 +2804,11 @@ struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
     /// The node a plugin separator's rows sent back to be solved again, and how many times in a
     /// row: a node is separated at most [`NODE_CUT_ROUNDS`] times.
     cut_again: Option<(NodeId, u32)>,
+    /// Whether the node in hand was taken from the best of the frontier, or donated: not one the
+    /// racer reached by plunging. Only such a node is separated by einheit's own separators.
+    from_frontier: bool,
+    /// How many nodes this racer has taken from the frontier.
+    frontier_nodes: u64,
     /// Children stored below a tightening chain (test builds only).
     #[cfg(test)]
     chained_children: u64,
@@ -2894,6 +2940,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             live: None,
             offered: Vec::new(),
             cut_again: None,
+            from_frontier: false,
+            frontier_nodes: 0,
             #[cfg(test)]
             chained_children: 0,
         }
@@ -4898,13 +4946,16 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 }
             }
             self.local_heuristics();
-            let id = match self.plunge.take().or_else(|| self.tree.pop_best()) {
+            let plunge = self.plunge.take();
+            self.from_frontier = plunge.is_none();
+            let id = match plunge.or_else(|| self.tree.pop_best()) {
                 Some(id) => id,
                 None => match self.find_work() {
                     Ok(id) => id,
                     Err(stop) => return stop,
                 },
             };
+            self.frontier_nodes += u64::from(self.from_frontier);
             // The node's warm start is read once, by this solve: take it out of the tree now, so
             // a node pruned here or solved below keeps only its bound delta (memory follows the
             // open frontier, not every node ever stored).
@@ -5053,7 +5104,20 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                     );
                     return Stop::Unknown;
                 }
-                LpStatus::IterationLimit => return Stop::from_inconclusive(self.remaining()),
+                LpStatus::IterationLimit => {
+                    let stop = Stop::from_inconclusive(self.remaining());
+                    // A node LP that ends on anything but the clock leaves no bound to trust: the
+                    // search stops without a claim, and says which ending it was.
+                    if matches!(stop, Stop::Unknown) {
+                        crate::mip::reporter::note!(
+                            "einheit mip: a node LP ended without a conclusion ({:?} after {} \
+                             iterations) — stopping without a claim",
+                            sol.stop_reason,
+                            sol.iters
+                        );
+                    }
+                    return stop;
+                }
             }
             // Solved (its children, if any, are stored) or infeasible: the racer is done with it.
             self.tree.close(id);
@@ -5381,6 +5445,12 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 .map_or(0, |c| c.1);
             let again = self.solve_again(id, depth, sol, own, bound_key);
             self.cut_again = Some((again, rounds + 1));
+            return None;
+        }
+        // einheit's own separators below the root, at the nodes taken from the frontier: the
+        // cuts that raise the node's bound join every racer's relaxation, and the node is solved
+        // again over them.
+        if self.node_cuts_due(id) && self.separate_own(id, depth, trail, sol, own, bound_key) {
             return None;
         }
 
@@ -5728,6 +5798,135 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         }
         self.stats.node_cuts += chosen.len() as u64;
         self.shared.add_live_rows(self.base(), &chosen);
+        true
+    }
+
+    /// Whether einheit's own separators run at the node in hand ([`Options::node_cut_every`]):
+    /// a node below the root, taken from the frontier, the `node_cut_every`-th such node of this
+    /// racer, while the rows added after the root are under their budget
+    /// ([`Options::node_cut_rows`]), memory is not tight, and the relaxation's versions hold less
+    /// than their share of it: each batch of rows is a copy of the relaxation that lives until
+    /// the search ends.
+    fn node_cuts_due(&self, id: Option<NodeId>) -> bool {
+        let every = self.opts.node_cut_every;
+        every > 0
+            && self.opts.root_cuts
+            && id.is_some()
+            && self.from_frontier
+            && self.frontier_nodes.is_multiple_of(every)
+            && !self.shared.memory_tight()
+            && self.shared.live_room()
+            && (self.shared.live_rows() as f64)
+                < self.opts.node_cut_rows * self.lp.num_rows() as f64
+    }
+
+    /// einheit's own separators at a node below the root ([`Options::node_cut_every`]): the cut
+    /// loop from the node's solution `sol` under the node's bounds `trail`, at most
+    /// [`Options::node_cut_rounds`] rounds, with the families the root's loop runs on the
+    /// relaxation's rows: c-MIR and its covers, aggregated c-MIR, and zero-half cuts.
+    ///
+    /// Every cut is derived over the relaxation's own bounds, so it holds at every node; the
+    /// node's bounds enter only the loop's re-solves. GMI cuts are left out for their cost, not
+    /// their validity: a tableau row is an identity for every point whatever basis gave its
+    /// multipliers, and its variables are complemented at the relaxation's bounds, so a GMI cut
+    /// from a node's basis holds everywhere too; but its exact derivation is most of a round's
+    /// time, and at nodes it bought no bound for it. When the loop raised the node's bound, the
+    /// cuts binding at its end join every racer's relaxation and the node is solved again over
+    /// them, as [`solve_again`](Self::solve_again) stores it: from the loop's last basis when no
+    /// other racer added rows meanwhile, else from the node's own. `true` when rows joined.
+    fn separate_own(
+        &mut self,
+        id: Option<NodeId>,
+        depth: u32,
+        trail: &[(usize, f64, f64)],
+        sol: &LpSolution,
+        own: &[(usize, f64, f64)],
+        bound_key: f64,
+    ) -> bool {
+        let model = self.relax();
+        // Only a fractional point is separated: an integral one goes to the incumbent's checks.
+        if MostFractional
+            .select(model, &sol.x, self.opts.int_tol)
+            .is_none()
+        {
+            return false;
+        }
+        let stops = &self.opts.root_cut_stops;
+        let params = RootCutParams {
+            max_rounds: self.opts.node_cut_rounds,
+            tailoff: stops.tailoff,
+            int_tol: self.opts.int_tol,
+            pool_nnz_share: stops.pool_nnz_share,
+            aggregation: self.opts.cut_aggregation,
+            aggregation_rules: self.opts.cut_aggregation_rules,
+            freeze: self.opts.root_cut_freeze,
+            manager: self.opts.cut_selection.params(self.opts.root_cut_per_round),
+            mir: cuts::MirParams {
+                cmir_f0_max: self.opts.cmir_f0_max,
+                rounding_min_slack: self.opts.feas_tol,
+                cover_cuts: self.opts.cover_cuts,
+                cover_compete: self.opts.cover_compete,
+                cover_choice: self.opts.cover_choice,
+                ..cuts::MirParams::default()
+            },
+            cmir: self.opts.cut_cmir,
+            gmi: false,
+            zero_half: self.opts.zero_half_cuts,
+            node_bounds: trail,
+            ..RootCutParams::default()
+        };
+        let separators: Vec<(Separator, Family)> = params
+            .families()
+            .map(|f| (plugin::builtin_separator(f), f))
+            .collect();
+        if separators.is_empty() {
+            return false;
+        }
+        let mut separation = SearchSeparation {
+            separators,
+            incumbent: None,
+            remaining: self.remaining(),
+            racer: self.me,
+            nodes: self.shared.nodes(),
+            feas_tol: self.opts.feas_tol,
+            offered: Vec::new(),
+            refused: Vec::new(),
+            failed: Vec::new(),
+            progress: None,
+        };
+        let deadline = self
+            .remaining()
+            .and_then(|r| crate::lp::deadline::after(Instant::now(), r));
+        let run = cuts::root::root_cut_loop_with(
+            model,
+            sol,
+            &self.node_opts,
+            &params,
+            deadline,
+            0.0,
+            &mut separation,
+        );
+        self.stats.lp_iters += run.lp_iters;
+        self.stats.lp_dse_recomputes += run.lp_dse_recomputes;
+        self.stats.lp_dse_batched_recomputes += run.lp_dse_batched_recomputes;
+        self.stats.node_cut_loops += 1;
+        let Some((_, last)) = &run.relaxation else {
+            return false;
+        };
+        // A loop that left the node's bound where its LP had it adds no row: its cuts would cost
+        // every node LP a row and carry nothing here.
+        let raised = self.key(last.objective);
+        if raised - bound_key <= 1e-9 * bound_key.abs().max(1.0) {
+            return false;
+        }
+        let rows = run.pool.cuts();
+        let seen = self.live.map_or(0, |v| v.rows);
+        let before = self.shared.add_live_rows(self.base(), rows);
+        self.stats.node_cuts += rows.len() as u64;
+        // The loop's last basis is over this racer's version with the new rows after it: the
+        // newest version exactly when no other racer added rows since this node took its own.
+        let from = if before == seen { last } else { sol };
+        self.solve_again(id, depth, from, own, raised);
         true
     }
 
@@ -7730,6 +7929,82 @@ mod tests {
             }),
             every,
         }
+    }
+
+    /// What a node is solved again with. A solve that ended on the iteration cap is a stall only
+    /// when the cap is the default: it is then retried on a Devex framework, unless Devex already
+    /// priced it. A cap the caller lowered is the caller's budget and stands, and so does a solve
+    /// that concluded.
+    #[test]
+    fn a_stalled_node_is_retried_on_devex_and_a_lowered_cap_is_not() {
+        let mut b = LpBuilder::new();
+        let x = b.add_var("x", -1.0, 0.0, 4.0);
+        let y = b.add_var("y", -1.0, 0.0, 4.0);
+        b.add_constraint("r", &[(x, 2.0), (y, 3.0)], f64::NEG_INFINITY, 7.5);
+        let lp = b.build().unwrap();
+        let node = |max_iters| LpOptions {
+            driver: Driver::Dual,
+            presolve: PresolveMode::Off,
+            max_iters,
+            ..LpOptions::default()
+        };
+        // A solve cut at its first pivot ends as a stalled one does.
+        let capped = lp_solve(&lp, &node(0));
+        assert_eq!(
+            (capped.status, capped.stop_reason),
+            (LpStatus::IterationLimit, StopReason::IterationCap)
+        );
+        let default_cap = LpOptions::default().max_iters;
+        let (uncapped, lowered, cut) = (node(default_cap), node(default_cap - 1), node(0));
+        let retry = retry_options(&capped, &uncapped).expect("a stall is retried");
+        assert_eq!(retry.edge_weight, EdgeWeightMode::DualDevex);
+        assert_eq!(retry.max_iters, default_cap);
+        assert!(retry_options(&capped, &cut).is_none());
+        assert!(retry_options(&capped, &lowered).is_none());
+        let devex = LpOptions {
+            edge_weight: EdgeWeightMode::DualDevex,
+            ..node(default_cap)
+        };
+        assert!(retry_options(&capped, &devex).is_none());
+        let solved = lp_solve(&lp, &uncapped);
+        assert_eq!(solved.status, LpStatus::Optimal);
+        assert!(retry_options(&solved, &uncapped).is_none());
+    }
+
+    /// Separation below the root makes a copy of the relaxation per batch of rows, so it stops
+    /// once memory is tight: a search that separates at its nodes with room separates at none
+    /// under a reading at the soft threshold from the first node on, and proves the same optimum.
+    #[test]
+    fn tight_memory_stops_separation_below_the_root() {
+        let lp = multi_knapsack();
+        let opts = Options {
+            racers: 1,
+            node_cut_every: 1,
+            ..Options::default()
+        };
+        let solve = |memory| {
+            race(
+                &lp,
+                &opts,
+                MostFractional,
+                &mut Silent,
+                memory,
+                Instant::now(),
+                None,
+            )
+        };
+        let roomy = solve(MemoryWatch::none());
+        let tight = solve(watch(1, |_| GIB / 10 * 9));
+        assert!(roomy.node_cut_loops > 0, "the fixture separates at no node");
+        assert_eq!((tight.node_cut_loops, tight.node_cuts), (0, 0));
+        assert_eq!(roomy.status, Status::Optimal);
+        assert_eq!(tight.status, Status::Optimal);
+        assert!(
+            (roomy.objective - tight.objective).abs() < 1e-6,
+            "{} under pressure, {} without",
+            tight.objective,
+            roomy.objective
+        );
     }
 
     #[test]
