@@ -574,9 +574,11 @@ fn probe_with(
 /// one of them. Each member is set to 1 on the global box and the rows are propagated from it, as a
 /// side of a binary's probe is ([`side`]). A member whose branch proves the box empty is fixed to
 /// 0. A column every remaining branch tightens keeps the union of their boxes, which binary probing
-/// (a two-way disjunction) cannot see when no single member's two sides agree. The rows are taken
-/// shortest first, each on the bounds the earlier ones established, while the budget lasts. Returns
-/// how many columns it fixed or tightened.
+/// (a two-way disjunction) cannot see when no single member's two sides agree. Each row is taken
+/// once, on the bounds the earlier ones established, while the budget lasts: next is always the row
+/// with the fewest members not yet fixed to 0, recounted after every row, so the rows that cost
+/// the fewest branches go first and their fixings shorten the rest ([`FewestLive`]). Returns how
+/// many columns it fixed or tightened.
 ///
 /// # Errors
 /// [`Infeasible`] when every branch of some row proves the box empty.
@@ -605,8 +607,8 @@ fn probe_partitions(
                 a == 1.0 && lp.is_integer(j) && lp.col_lower[j] >= 0.0 && lp.col_upper[j] <= 1.0
             })
     };
-    let mut order: Vec<usize> = (0..lp.num_rows()).filter(|&i| partition(i)).collect();
-    order.sort_by_key(|&i| rows.row(i).0.len());
+    let order: Vec<usize> = (0..lp.num_rows()).filter(|&i| partition(i)).collect();
+    let mut next = FewestLive::new(&order, rows, n, hi);
     let mut found = 0;
     // Per column: in how many of the row's surviving branches it was tightened, and the union of
     // those boxes. `touched` lists the columns with a count, to reset them after the row.
@@ -615,7 +617,7 @@ fn probe_partitions(
     let mut uhi = vec![0.0f64; n];
     let mut touched: Vec<usize> = Vec::new();
     let mut branch: Vec<(usize, f64, f64)> = Vec::new();
-    for i in order {
+    while let Some(i) = next.pop() {
         if *budget == 0 {
             report.budget_spent = true;
             break;
@@ -646,6 +648,7 @@ fn probe_partitions(
                 lo[j] = 0.0;
                 hi[j] = 0.0;
                 prop.set_base(j, 0.0, 0.0);
+                next.moved(j);
                 report.fixed += 1;
                 report.partition_found += 1;
                 found += 1;
@@ -687,6 +690,7 @@ fn probe_partitions(
                     lo[k] = l;
                     hi[k] = h;
                     prop.set_base(k, l, h);
+                    next.moved(k);
                     if l == h && lp.is_integer(k) {
                         report.fixed += 1;
                     } else {
@@ -699,8 +703,113 @@ fn probe_partitions(
             count[k] = 0;
         }
         touched.clear();
+        next.recount(rows, lo, hi);
     }
     Ok(found)
+}
+
+/// The order [`probe_partitions`] takes its rows in: the row with the fewest live members (not
+/// fixed to 0) first, then the shorter row, then the lower index. A row's count only falls, so a
+/// fall pushes a fresh entry and the stale one is skipped when it surfaces. A row with a member
+/// fixed to 1 is decided and leaves the order.
+struct FewestLive {
+    /// Each candidate row's live members, `u32::MAX` once it was taken or decided.
+    live: Vec<u32>,
+    /// The candidate rows, indexed as `live` is.
+    rows: Vec<usize>,
+    /// Per column, the candidate rows it is a member of (as indices into `rows`), in CSR form.
+    col_start: Vec<usize>,
+    col_rows: Vec<u32>,
+    /// Columns moved since the last recount, and whether each is listed.
+    moved: Vec<usize>,
+    is_moved: Vec<bool>,
+    /// `(live, length, row, slot)`, least first.
+    heap: std::collections::BinaryHeap<std::cmp::Reverse<(u32, usize, usize, u32)>>,
+}
+
+impl FewestLive {
+    fn new(order: &[usize], view: &RowView, n: usize, hi: &[f64]) -> Self {
+        let mut col_start = vec![0usize; n + 1];
+        for &i in order {
+            for &j in view.row(i).0 {
+                col_start[j as usize + 1] += 1;
+            }
+        }
+        for j in 0..n {
+            col_start[j + 1] += col_start[j];
+        }
+        let mut fill = col_start.clone();
+        let mut col_rows = vec![0u32; col_start[n]];
+        let mut live = Vec::with_capacity(order.len());
+        let mut heap = std::collections::BinaryHeap::with_capacity(order.len());
+        for (slot, &i) in order.iter().enumerate() {
+            let slot = u32::try_from(slot).expect("partition rows outgrew u32");
+            let cols = view.row(i).0;
+            for &j in cols {
+                col_rows[fill[j as usize]] = slot;
+                fill[j as usize] += 1;
+            }
+            let count = cols.iter().filter(|&&j| hi[j as usize] != 0.0).count();
+            let count = u32::try_from(count).expect("row outgrew u32");
+            live.push(count);
+            heap.push(std::cmp::Reverse((count, cols.len(), i, slot)));
+        }
+        FewestLive {
+            live,
+            rows: order.to_vec(),
+            col_start,
+            col_rows,
+            moved: Vec::new(),
+            is_moved: vec![false; n],
+            heap,
+        }
+    }
+
+    /// The next row to probe, `None` once every row was taken.
+    fn pop(&mut self) -> Option<usize> {
+        while let Some(std::cmp::Reverse((count, _, i, slot))) = self.heap.pop() {
+            if self.live[slot as usize] == count {
+                self.live[slot as usize] = u32::MAX;
+                return Some(i);
+            }
+        }
+        None
+    }
+
+    /// Column `j`'s bounds moved: the rows it is a member of are recounted at the next
+    /// [`recount`](Self::recount).
+    fn moved(&mut self, j: usize) {
+        if !self.is_moved[j] {
+            self.is_moved[j] = true;
+            self.moved.push(j);
+        }
+    }
+
+    /// Recount the rows of the columns moved since the last recount.
+    fn recount(&mut self, view: &RowView, lo: &[f64], hi: &[f64]) {
+        for j in std::mem::take(&mut self.moved) {
+            self.is_moved[j] = false;
+            for &slot in &self.col_rows[self.col_start[j]..self.col_start[j + 1]] {
+                let s = slot as usize;
+                if self.live[s] == u32::MAX {
+                    continue;
+                }
+                let i = self.rows[s];
+                let cols = view.row(i).0;
+                if cols.iter().any(|&k| lo[k as usize] == 1.0) {
+                    self.live[s] = u32::MAX; // decided
+                    continue;
+                }
+                let count = cols.iter().filter(|&&k| hi[k as usize] != 0.0).count();
+                let count = u32::try_from(count).expect("row outgrew u32");
+                if count < self.live[s] {
+                    self.live[s] = count;
+                    self.heap
+                        .push(std::cmp::Reverse((count, cols.len(), i, slot)));
+                }
+            }
+        }
+    }
 }
 
 /// Propagate the global box (the propagator's base bounds) with column `j` fixed at `v`,
@@ -933,6 +1042,39 @@ mod tests {
             .expect("a bound");
         assert_eq!(model.col_upper[3], 4.0);
         assert_eq!((report.partition_rows, report.partition_found), (1, 1));
+    }
+
+    /// The partition rows go fewest live members first, recounted as columns are fixed: rows
+    /// A = {0..4}, B = {4, 5, 6}, C = {7, 8} start at 4, 3 and 2 live members, so C goes first;
+    /// fixing 1, 2 and 3 to 0 leaves A one live member, so A overtakes B; fixing 4 to 1 decides B,
+    /// which then never goes.
+    #[test]
+    fn the_partition_row_with_the_fewest_live_members_goes_next() {
+        let mut b = LpBuilder::new();
+        let x: Vec<_> = (0..9)
+            .map(|j| b.add_var(format!("x{j}"), 0.0, 0.0, 1.0))
+            .collect();
+        let row = |cols: std::ops::Range<usize>| cols.map(|j| (x[j], 1.0)).collect::<Vec<_>>();
+        b.add_constraint("a", &row(0..4), 1.0, 1.0);
+        b.add_constraint("b", &row(4..7), 1.0, 1.0);
+        b.add_constraint("c", &row(7..9), 1.0, 1.0);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 9];
+        let view = RowView::new(&lp);
+        let mut lo = vec![0.0; 9];
+        let mut hi = vec![1.0; 9];
+        let mut order = FewestLive::new(&[0, 1, 2], &view, 9, &hi);
+        assert_eq!(order.pop(), Some(2), "C has two live members");
+        hi[1..4].fill(0.0);
+        for j in 1..4 {
+            order.moved(j);
+        }
+        order.recount(&view, &lo, &hi);
+        assert_eq!(order.pop(), Some(0), "A is down to one live member");
+        lo[4] = 1.0;
+        order.moved(4);
+        order.recount(&view, &lo, &hi);
+        assert_eq!(order.pop(), None, "B is decided");
     }
 
     /// A model with one integer point, (−1, 1, 2, 0, −1, 1), which sits on its equation and on
