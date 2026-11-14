@@ -283,6 +283,12 @@ pub struct RootCutParams<'a> {
     /// whatever the stall count: the caller runs the closed-root loop on such a root, and a
     /// streak here would defer it to a relaxation the closed loop cannot start from.
     pub stop_unmoved_first: bool,
+    /// End the loop in its first round, before any cut is added, unless that round is
+    /// **capped**: its selection fills the manager's full per-round cap
+    /// ([`ManagerParams::max_per_round`]) and so leaves violated cuts it cannot take. The caller
+    /// is asking whether the loop's families have a backlog on this root, and drops the loop
+    /// when they do not.
+    pub stop_uncapped_first: bool,
     /// The integrality tolerance the fractional count reads.
     pub int_tol: f64,
     /// The search's incumbent in minimization key space (`+inf` while there is none), read after
@@ -336,6 +342,7 @@ impl Default for RootCutParams<'_> {
             stall_rounds: STALL_ROUNDS,
             stall_fracs: STALL_FRACS,
             stop_unmoved_first: false,
+            stop_uncapped_first: false,
             int_tol: INT_TOL,
             incumbent: None,
             mir: MirParams::default(),
@@ -401,6 +408,8 @@ pub struct RootCutRun {
     pub first_round_unmoved: bool,
     /// Rounds the loop counted as stalled ([`round_stalled`]), over the whole loop.
     pub stalled_rounds: u32,
+    /// Rounds that accepted the full per-round cap ([`RootCutParams::stop_uncapped_first`]).
+    pub capped_rounds: u32,
 }
 
 impl RootCutRun {
@@ -808,6 +817,7 @@ pub(crate) fn root_cut_loop_with(
         stop: LoopStop::Rounds,
         first_round_unmoved: true,
         stalled_rounds: 0,
+        capped_rounds: 0,
     };
     let mut rows = RowView::new(lp);
     let mut cuts: Vec<Cut> = Vec::new();
@@ -888,6 +898,16 @@ pub(crate) fn root_cut_loop_with(
             fits
         });
         last_separation = separation_start.elapsed();
+        // Asked for a backlog ([`RootCutParams::stop_uncapped_first`]): a first round whose
+        // selection is below the cap ends the loop before its cuts are added or the LP is
+        // solved again, so a loop that is dropped costs one separation.
+        if params.stop_uncapped_first
+            && run.rounds == 0
+            && accepted.len() < params.manager.max_per_round
+        {
+            run.stop = LoopStop::Tailoff;
+            break;
+        }
         if accepted.is_empty() {
             run.stop = if selected {
                 LoopStop::PoolFull
@@ -975,6 +995,8 @@ pub(crate) fn root_cut_loop_with(
             Some(share) => share < params.gap_share,
             None => gain < params.tailoff,
         };
+        let capped = added >= params.manager.max_per_round;
+        run.capped_rounds += u32::from(capped);
         if round_stalled(no_gain, params.stall_fracs, nfracs, stall_nfracs, stall) {
             stall += 1;
             run.stalled_rounds += 1;
@@ -1138,6 +1160,29 @@ mod tests {
         };
         let over = root_cut_loop_with(&lp, &root, &lp_opts(), &handed, None, 0.0, &mut FaceCuts);
         assert_eq!(over.rounds, 1, "{:?}", over.stop);
+        // Asked for a backlog, the loop ends in a first round below the cap, with nothing added,
+        // and goes on after a capped one. The degenerate round accepts one cut: a cap of one is reached, a cap of
+        // two is not.
+        let asked = |cap: usize| {
+            let mut p = RootCutParams {
+                stop_uncapped_first: true,
+                ..params(2)
+            };
+            p.manager.max_per_round = cap;
+            root_cut_loop_with(&lp, &root, &lp_opts(), &p, None, 0.0, &mut FaceCuts)
+        };
+        let below = asked(2);
+        assert_eq!(
+            (below.rounds, below.capped_rounds),
+            (0, 0),
+            "{:?}",
+            below.stop
+        );
+        assert!(below.relaxation.is_none(), "a dropped loop adds no cut");
+        let at = asked(1);
+        assert!(at.rounds >= 2, "{} rounds, {:?}", at.rounds, at.stop);
+        assert!(at.capped_rounds >= 1);
+        assert!(at.bound_after < 1.5 - 1e-9, "{}", at.bound_after);
         assert!(over.first_round_unmoved);
         assert_eq!(over.stop, LoopStop::Tailoff);
         assert!(two.first_round_unmoved);

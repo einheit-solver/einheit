@@ -718,11 +718,12 @@ pub static FLAGS: &[Flag] = &[
     },
     Flag {
         name: "",
-        value: Value::Choice(&["first-round", "stalled"]),
+        value: Value::Choice(&["first-round", "stalled", "capped"]),
         group: Group::Cuts,
         help: "What lets the closed-root loop and phase run: the root cut loop's first round \
-               leaving the bound unmoved, or the loop ending on its stall rounds wherever its \
-               bound stands.",
+               leaving the bound unmoved; the loop ending on its stall rounds wherever its bound \
+               stands; or, for the loop alone, a closed round that accepts its full cap of cuts \
+               after a loop that moved the bound and stalled.",
         default: Some(|o| o.closed_root_trigger.as_str().to_owned()),
         setting: None,
         key: Some("mip.closed_root.trigger"),
@@ -730,8 +731,31 @@ pub static FLAGS: &[Flag] = &[
         apply: |p, v| {
             p.opts.closed_root_trigger = match v {
                 "stalled" => ClosedRootTrigger::Stalled,
+                "capped" => ClosedRootTrigger::Capped,
                 _ => ClosedRootTrigger::FirstRound,
             };
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: Value::Text {
+            metavar: "N",
+            needs: "a count",
+        },
+        group: Group::Cuts,
+        help: "Under `mip.closed_root.trigger=capped`, end the closed-root loop it let in once \
+               this many rounds in a row are stalled.",
+        default: Some(|o| o.closed_root_stall_rounds.to_string()),
+        setting: None,
+        key: Some("mip.closed_root.stall_rounds"),
+        fields: &[field!(closed_root_stall_rounds)],
+        apply: |p, v| {
+            let k: u32 = count("`mip.closed_root.stall_rounds`", v)?;
+            if k == 0 {
+                return Err("`mip.closed_root.stall_rounds` must be at least 1".into());
+            }
+            p.opts.closed_root_stall_rounds = k;
             Ok(())
         },
     },

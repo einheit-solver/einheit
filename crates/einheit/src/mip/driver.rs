@@ -1875,6 +1875,8 @@ fn solve_cold(lp: &Lp, warm: &WarmStart, opts: &LpOptions, sol: &LpSolution) -> 
 /// ([`ClosedRootTrigger`]): its first round left the bound unmoved (`first_round_unmoved`), or,
 /// under [`ClosedRootTrigger::Stalled`], it ended on its stall rounds (`stop`). A loop that did
 /// not run (`stop` is `None`) left the bound where the root LP had it, so it applies under both.
+/// [`ClosedRootTrigger::Capped`] reads the first round here; what it adds for the loop is
+/// [`closed_loop_probes`].
 fn closed_root_applies(
     trigger: ClosedRootTrigger,
     first_round_unmoved: bool,
@@ -1884,9 +1886,23 @@ fn closed_root_applies(
         return true;
     };
     match trigger {
-        ClosedRootTrigger::FirstRound => first_round_unmoved,
+        ClosedRootTrigger::FirstRound | ClosedRootTrigger::Capped => first_round_unmoved,
         ClosedRootTrigger::Stalled => first_round_unmoved || stop == cuts::LoopStop::Tailoff,
     }
+}
+
+/// Whether the closed-root loop asks a root for a backlog ([`ClosedRootTrigger::Capped`]): the
+/// shipped loop moved the bound in its first round and then ended on its stall rounds, so the
+/// first-round condition keeps the closed loop out, and one closed round says whether its
+/// families have more violated cuts here than a round can take.
+fn closed_loop_probes(
+    trigger: ClosedRootTrigger,
+    first_round_unmoved: bool,
+    stop: Option<cuts::LoopStop>,
+) -> bool {
+    trigger == ClosedRootTrigger::Capped
+        && !first_round_unmoved
+        && stop == Some(cuts::LoopStop::Tailoff)
 }
 
 fn root_event(shared: &Shared<'_>, dir: f64, objective: f64, elapsed: f64) -> SearchEvent {
@@ -2222,6 +2238,9 @@ struct RootStats {
     /// ([`RootCutRun::first_round_unmoved`](cuts::RootCutRun::first_round_unmoved)); `false` when
     /// the loop did not run.
     first_round_unmoved: bool,
+    /// Rounds of the last cut loop that accepted the full per-round cap
+    /// ([`RootCutRun::capped_rounds`](cuts::RootCutRun::capped_rounds)).
+    capped_rounds: u32,
     /// Columns root propagation tightened before the root LP.
     prop_tightenings: u64,
     /// The root relaxation was unbounded with indicators undecided, so the search proved
@@ -2255,6 +2274,7 @@ impl Default for RootStats {
             closed_loop: false,
             cut_stop: None,
             first_round_unmoved: false,
+            capped_rounds: 0,
             prop_tightenings: 0,
             unbounded: false,
         }
@@ -3284,7 +3304,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 // A point that prunes the root ends the search there, so no cut can matter.
                 let proved = walked.as_ref().is_some_and(|w| self.prunes_root(w, &root));
                 let (root, cut_relax) = if self.opts.root_cuts && !proved {
-                    self.root_cut_loop(root_model, root, root_lp_secs, false)
+                    self.root_cut_loop(root_model, root, root_lp_secs, false, false)
                 } else {
                     (root, None)
                 };
@@ -3295,25 +3315,41 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 // A search with every shipped separator off asked for no cuts; it gets none here.
                 let separates =
                     self.opts.cut_cmir || self.opts.cut_gmi || self.opts.cut_aggregation;
+                // Under the capped trigger a shipped loop that moved the bound and stalled is
+                // asked for a backlog ([`closed_loop_probes`]): the closed loop runs, and is kept
+                // only when its first round took the full cap and the loop moved the bound.
+                // A loop that is dropped leaves the root as the shipped loop had it.
+                let probes = closed_loop_probes(
+                    self.opts.closed_root_trigger,
+                    self.root.first_round_unmoved,
+                    self.root.cut_stop,
+                );
                 let (root, cut_relax) = if self.opts.closed_root_loop
                     && self.opts.root_cuts
                     && separates
                     && !proved
-                    && self.root_loop_stalled()
+                    && (self.root_loop_stalled() || probes)
                 {
                     let base = cut_relax.clone().unwrap_or_else(|| root_model.clone());
                     let lo = root.objective;
+                    let shipped = probes.then(|| (self.root, self.root_cliques.take()));
                     let (closed, relax) =
-                        self.root_cut_loop(&base, root.clone(), root_lp_secs, true);
+                        self.root_cut_loop(&base, root.clone(), root_lp_secs, true, probes);
                     let moved = (closed.objective - lo).abs() > 1e-6 * lo.abs().max(1.0);
-                    match relax.filter(|_| moved) {
+                    let backlog = !probes || self.root.capped_rounds > 0;
+                    match relax.filter(|_| moved && backlog) {
                         Some(relax) => {
                             self.closed_loop_ran = true;
                             self.root.closed_loop = true;
                             self.shared.set_closed_shape();
                             (closed, Some(relax))
                         }
-                        None => (root, cut_relax),
+                        None => {
+                            if let Some(kept) = shipped {
+                                (self.root, self.root_cliques) = kept;
+                            }
+                            (root, cut_relax)
+                        }
                     }
                 } else {
                     (root, cut_relax)
@@ -3887,6 +3923,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         root: LpSolution,
         root_lp_secs: f64,
         closed: bool,
+        probe: bool,
     ) -> (LpSolution, Option<Lp>) {
         let stops = &self.opts.root_cut_stops;
         let mut budget =
@@ -3913,11 +3950,19 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             tailoff: stops.tailoff,
             // The closed-root shape stops on its tail-off: its own families decide its rounds.
             gap_share: if closed { 0.0 } else { stops.gap_share },
-            stall_rounds: stops.stall_rounds,
+            // A closed loop the capped trigger let in runs a streak of its own
+            // ([`Options::closed_root_stall_rounds`]).
+            stall_rounds: if probe {
+                self.opts.closed_root_stall_rounds
+            } else {
+                stops.stall_rounds
+            },
             stall_fracs: stops.stall_fracs,
             // The shipped loop hands an unmoved first round to the closed-root loop at once;
             // the closed loop itself runs its stall streak through.
             stop_unmoved_first: !closed && self.opts.closed_root_loop,
+            // A probing loop ends after a first round below the cap.
+            stop_uncapped_first: probe,
             int_tol: self.opts.int_tol,
             incumbent: Some(cuts::IncumbentKey(&incumbent)),
             pool_nnz_share: stops.pool_nnz_share,
@@ -4030,6 +4075,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         if !closed {
             self.root.first_round_unmoved = run.first_round_unmoved;
         }
+        self.root.capped_rounds = run.capped_rounds;
         if self.lead() {
             self.root_cliques = table;
         }
@@ -6647,6 +6693,30 @@ mod tests {
         assert!(closed_root_applies(Stalled, true, Some(LoopStop::NoCut)));
         assert!(!closed_root_applies(Stalled, false, Some(LoopStop::Rounds)));
         assert!(closed_root_applies(Stalled, false, None));
+    }
+
+    /// The capped trigger asks for a backlog only after a shipped loop that moved the bound and
+    /// ended on its stall rounds, and reads the first round for everything else.
+    #[test]
+    fn the_capped_trigger_probes_a_loop_that_moved_and_stalled() {
+        use super::{closed_loop_probes, closed_root_applies};
+        use crate::mip::ClosedRootTrigger::{Capped, FirstRound, Stalled};
+        use crate::mip::cuts::LoopStop;
+        assert!(closed_loop_probes(Capped, false, Some(LoopStop::Tailoff)));
+        assert!(!closed_loop_probes(Capped, true, Some(LoopStop::Tailoff)));
+        assert!(!closed_loop_probes(Capped, false, Some(LoopStop::NoCut)));
+        assert!(!closed_loop_probes(Capped, false, Some(LoopStop::Time)));
+        assert!(!closed_loop_probes(Capped, false, None));
+        assert!(!closed_loop_probes(
+            FirstRound,
+            false,
+            Some(LoopStop::Tailoff)
+        ));
+        assert!(!closed_loop_probes(Stalled, false, Some(LoopStop::Tailoff)));
+        // The loop without a probe, and the phase, read the first round.
+        assert!(closed_root_applies(Capped, true, Some(LoopStop::Tailoff)));
+        assert!(!closed_root_applies(Capped, false, Some(LoopStop::Tailoff)));
+        assert!(closed_root_applies(Capped, false, None));
     }
 
     use super::*;

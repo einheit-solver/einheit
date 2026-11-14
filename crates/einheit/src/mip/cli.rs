@@ -188,6 +188,9 @@
 //!   clique and zero-half cuts and the binding freeze, and keep that relaxation for the tree when
 //!   it moved the bound; a restart searches in the same shape ([`Options::closed_root_loop`]).
 //!   Default `on`. `stats.closed_root_loop` reports whether a root adopted it.
+//! - `mip.closed_root.stall_rounds=N`: under `mip.closed_root.trigger=capped`, the stalled rounds
+//!   in a row that end the closed-root loop the trigger let in
+//!   ([`Options::closed_root_stall_rounds`]). Default `10`.
 //! - `mip.fix_propagate.backtrack=true|false`: a fix-and-propagate walk whose column contradicts at both
 //!   values backtracks to the latest fixing with a value untried, instead of ending. Default
 //!   `on` with presolve (ADR 0142, presolve runs by default with fix-and-propagate

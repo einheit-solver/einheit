@@ -343,9 +343,16 @@ pub struct Options {
     pub closed_root_loop: bool,
     /// What the closed-root loop and phase read to decide whether they run
     /// ([`ClosedRootTrigger`]): the shipped loop's first round leaving the bound unmoved (the
-    /// default, the condition of ADR 0186, the closed-root loop runs by default), or the shipped
-    /// loop ending on its stall rounds wherever its bound stands.
+    /// default, the condition of ADR 0186, the closed-root loop runs by default), the shipped
+    /// loop ending on its stall rounds wherever its bound stands, or a closed round that
+    /// accepts its full cap of cuts after a loop that moved the bound and stalled.
     pub closed_root_trigger: ClosedRootTrigger,
+    /// Under [`ClosedRootTrigger::Capped`], the stalled rounds in a row that end a closed-root
+    /// loop the trigger let in. Its first round took the full cap, so its families have a
+    /// backlog, and on such a root the bound may follow only some rounds after the point
+    /// moves. The closed loop on the first-round path keeps the shipped loop's count. Default
+    /// `10`, the root's stall count in SCIP's separation loop; provisional, not fitted.
+    pub closed_root_stall_rounds: u32,
     /// **Cutoff probing**: on a thread beside the racers (between nodes with one racer), each
     /// time the incumbent improves, probe the binaries of the relaxation with the objective cutoff
     /// added as a row (`key(cᵀx) ≤ cutoff`), within [`Options::probing_budget`]. A probe set that
@@ -835,6 +842,15 @@ pub enum ClosedRootTrigger {
     /// The loop ended on its stall rounds, wherever its bound stands: the shipped families have
     /// no more to give, and the closed shape's families take over.
     Stalled,
+    /// The first round left the bound unmoved, as under [`ClosedRootTrigger::FirstRound`]; and
+    /// after a loop that moved the bound and then ended on its stall rounds, the closed-root
+    /// loop runs one round to ask whether its families have a backlog on this root. A round that
+    /// accepts the full per-round cap says they do: the loop goes on, on a streak of stalled
+    /// rounds of its own ([`Options::closed_root_stall_rounds`]), and its relaxation is kept
+    /// when it moved the bound. A first round
+    /// below the cap drops the loop and leaves the root as the shipped loop had it. The phase
+    /// keeps the first-round condition.
+    Capped,
 }
 
 impl ClosedRootTrigger {
@@ -844,6 +860,7 @@ impl ClosedRootTrigger {
         match self {
             ClosedRootTrigger::FirstRound => "first-round",
             ClosedRootTrigger::Stalled => "stalled",
+            ClosedRootTrigger::Capped => "capped",
         }
     }
 }
@@ -915,6 +932,7 @@ impl Default for Options {
             closed_root_ladder: true,
             closed_root_loop: true,
             closed_root_trigger: ClosedRootTrigger::FirstRound,
+            closed_root_stall_rounds: 10,
             cutoff_probing: true,
             fixprop_flips: fixprop::MAX_FLIPS,
             fixprop_backtrack: true,
@@ -1025,6 +1043,7 @@ impl std::fmt::Debug for Options {
             .field("closed_root_ladder", &self.closed_root_ladder)
             .field("closed_root_loop", &self.closed_root_loop)
             .field("closed_root_trigger", &self.closed_root_trigger)
+            .field("closed_root_stall_rounds", &self.closed_root_stall_rounds)
             .field("cutoff_probing", &self.cutoff_probing)
             .field("fixprop_flips", &self.fixprop_flips)
             .field("fixprop_backtrack", &self.fixprop_backtrack)
