@@ -11,6 +11,11 @@
 //! binary). The fast `release` profile and the shipping `dist` profile produce binaries of
 //! different speed from the same commit, so a benchmark reads this to refuse the wrong one.
 //!
+//! `einheit_lp::BUILD_PGO` names the profile-guided optimization profile the build used: `none`,
+//! or an FNV-1a 64-bit hash of the `.profdata` file passed with `-Cprofile-use`. A profiled
+//! binary runs the same arithmetic faster than an unprofiled one from the same commit, so a
+//! benchmark reads this to refuse comparing one against the other.
+//!
 //! Outside a git checkout (a crates.io tarball, a clone without tags or history) both read
 //! `unknown`; the build never fails over the stamp. `EINHEIT_BUILD_DESCRIBE` and
 //! `EINHEIT_BUILD_COMMIT` override the probe for a build that knows its source but has no
@@ -65,6 +70,38 @@ fn main() {
     println!("cargo:rustc-env=EINHEIT_BUILD_DESCRIBE={describe}");
     println!("cargo:rustc-env=EINHEIT_BUILD_COMMIT={commit}");
     println!("cargo:rustc-env=EINHEIT_BUILD_PROFILE={}", profile_dir());
+    println!("cargo:rustc-env=EINHEIT_BUILD_PGO={}", pgo_stamp());
+}
+
+/// `none`, or `fnv64:<hex>` of the profile named by `-Cprofile-use` in the rustc flags Cargo
+/// passes the build. A change to the flags rebuilds the crate anyway; a profile rewritten in place
+/// is caught by naming the file.
+fn pgo_stamp() -> String {
+    let flags = std::env::var("CARGO_ENCODED_RUSTFLAGS").unwrap_or_default();
+    let mut args = flags.split('\x1f');
+    let mut path = None;
+    while let Some(arg) = args.next() {
+        let value = match arg {
+            "-C" => args.next(),
+            _ => arg.strip_prefix("-C"),
+        };
+        if let Some(p) = value.and_then(|v| v.strip_prefix("profile-use=")) {
+            path = Some(p.to_string());
+        }
+    }
+    let Some(path) = path else {
+        return "none".to_string();
+    };
+    println!("cargo:rerun-if-changed={path}");
+    match std::fs::read(&path) {
+        Ok(bytes) => {
+            let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, &b| {
+                (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+            });
+            format!("fnv64:{hash:016x}")
+        }
+        Err(_) => "unreadable".to_string(),
+    }
 }
 
 /// The Cargo profile's output directory: `dist`, `release`, `debug` (the dev and test

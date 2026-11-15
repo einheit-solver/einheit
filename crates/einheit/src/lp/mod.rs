@@ -123,6 +123,11 @@ pub const BUILD_COMMIT: &str = env!("EINHEIT_BUILD_COMMIT");
 /// this before it times anything.
 pub const BUILD_PROFILE: &str = env!("EINHEIT_BUILD_PROFILE");
 
+/// The profile-guided optimization profile this build used: `none`, or `fnv64:` and a hash of the
+/// `.profdata` file passed with `-Cprofile-use`. A profiled build runs the same pivots faster than
+/// an unprofiled one from the same commit, so a benchmark harness compares like with like by this.
+pub const BUILD_PGO: &str = env!("EINHEIT_BUILD_PGO");
+
 #[cfg(test)]
 mod build_stamp_tests {
     use super::{BUILD, BUILD_COMMIT, BUILD_PROFILE};

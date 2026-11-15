@@ -105,6 +105,20 @@ fn version_names_the_build_profile() {
     assert!(!profile.is_empty() && profile != "unknown", "{stdout}");
 }
 
+/// `--version` names the profile-guided optimization profile, which the benchmark harness reads to
+/// refuse comparing a profiled binary with an unprofiled one. A test build is never profiled.
+#[test]
+fn version_names_the_pgo_profile() {
+    let out = einheit(&["--version"]);
+    let stdout = text(&out.stdout);
+    let pgo = stdout
+        .lines()
+        .find_map(|l| l.strip_prefix("pgo: "))
+        .unwrap_or_else(|| panic!("{stdout}"));
+    assert_eq!(pgo, einheit::BUILD_PGO, "{stdout}");
+    assert!(pgo == "none" || pgo.starts_with("fnv64:"), "{stdout}");
+}
+
 /// `--version` names the plugin ABI version the binary loads, which `cargo einheit` reads.
 #[test]
 fn version_names_the_plugin_abi() {

@@ -1017,6 +1017,8 @@ fn _einheit(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__build_commit__", einheit::BUILD_COMMIT)?;
     // The Cargo profile the module was built with: `dist` for a wheel or a benchmarked module.
     m.add("__build_profile__", einheit::BUILD_PROFILE)?;
+    // The profile-guided optimization profile: `none`, or `fnv64:` and the profile's hash.
+    m.add("__build_pgo__", einheit::BUILD_PGO)?;
     m.add_class::<PyLp>()?;
     m.add_class::<PySolution>()?;
     m.add_class::<PyVarRef>()?;
