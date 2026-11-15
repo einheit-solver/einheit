@@ -76,6 +76,10 @@ fn opts(racers: usize, symmetry: bool) -> mip::Options {
     mip::Options {
         racers,
         symmetry,
+        // Orbital fixing off: these arms read the chain's fixings and cuts, and with orbital
+        // fixing on the root may hand the generators to it. `chain_or_orbital` is the arm that
+        // offers both.
+        symmetry_orbital: false,
         ..mip::Options::default()
     }
 }
@@ -138,11 +142,22 @@ fn check(lp: &Lp, optimum: f64) {
             "{:?}",
             either.symmetry
         );
+        // The handling as it runs with no option named.
+        let default = mip::solve(
+            lp,
+            &mip::Options {
+                racers,
+                ..mip::Options::default()
+            }
+            .with_brancher(mip::BranchingRule::most_fractional()),
+        );
+        assert!(default.symmetry.generators >= 1, "{:?}", default.symmetry);
         for (arm, sol) in [
             ("off", &off),
             ("on", &on),
             ("chain", &chain),
             ("chain or orbital", &either),
+            ("default", &default),
         ] {
             assert_eq!(sol.status, mip::Status::Optimal, "{arm}, {racers} racers");
             assert!(

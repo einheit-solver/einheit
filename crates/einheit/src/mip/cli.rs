@@ -419,7 +419,7 @@
 //! - `mip.presolve.symmetry=true|false`: before the search, find the model's symmetries and add Schreier–Sims
 //!   cuts ([`crate::mip::symmetry`]; Liberti & Ostrowski 2014, Salvagnin 2018), fixing to 0 a member a
 //!   row forbids at 1 together with its leader. The optimum value does not change; which optimal
-//!   point is returned may. Default `off` until the MILP gate decides. `stats.symmetry_*` report
+//!   point is returned may. Default `on`. `stats.symmetry_*` report
 //!   the generators found, the columns they move, the leaders, cuts and fixings, and the seconds
 //!   spent.
 //! - `mip.presolve.symmetry_orbitopes=true|false`: with `mip.presolve.symmetry=true`, generators that swap a matrix's
@@ -445,7 +445,7 @@
 //!   fixing when they do not; a component is never handled by both. A chain without fixings
 //!   cannot move the bound and is not read. Each of the read's two solves has the symmetry
 //!   search's budget, and one that runs out keeps the chain. `symmetry_lexred` wins when both
-//!   are set. Default `off`. `stats.symmetry_choice` reports the handling kept (`chain`,
+//!   are set. Default `on`. `stats.symmetry_choice` reports the handling kept (`chain`,
 //!   `orbital`, or `not-read` when none was offered or the search ended before its root LP),
 //!   `stats.symmetry_read_secs` the seconds of the solves the read added to the root's own LP,
 //!   `stats.symmetry_orbital` the generators handed to the nodes (0 when the chain was kept),

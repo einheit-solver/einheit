@@ -487,6 +487,9 @@ fn cmir_closes_the_even_knapsack_at_the_root() {
             // Presolve off: it tightens the knapsack's coefficients itself, and the test reads
             // what the cut loop does to the original row.
             presolve: false,
+            // Symmetry handling off: the three columns are interchangeable, and its fixings
+            // close the root LP at the optimum before the cut loop runs.
+            symmetry: false,
             root_cuts: false,
             ..mip::Options::default()
         }
@@ -498,6 +501,7 @@ fn cmir_closes_the_even_knapsack_at_the_root() {
             racers: 1,
             root_cuts: true,
             presolve: false,
+            symmetry: false,
             ..mip::Options::default()
         }
         .with_brancher(mip::BranchingRule::most_fractional()),

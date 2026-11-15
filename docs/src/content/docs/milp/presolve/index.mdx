@@ -14,7 +14,7 @@ release.
 :::
 
 Three steps run before the root LP, in this order: the [parity check](/milp/presolve/parity/),
-presolve, and, when it is on, [symmetry handling](/milp/presolve/symmetry/). Each can only shrink the
+presolve, and [symmetry handling](/milp/presolve/symmetry/). Each can only shrink the
 set of points the search has to look at; none removes the best integer point.
 
 The search runs on the model reduced by einheit-lp's [presolve](/lp/presolve/) in its **MIP mode**:

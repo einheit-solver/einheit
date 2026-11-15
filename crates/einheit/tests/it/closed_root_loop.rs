@@ -47,6 +47,9 @@ fn opts(closed_root_loop: bool, shipped_cuts: bool) -> mip::Options {
         racers: 1,
         presolve: false,
         probing_race: false,
+        // Symmetry handling off: the five columns of the clique are interchangeable, and its
+        // fixings close the root LP at the optimum before either loop runs.
+        symmetry: false,
         // Only c-MIR of the shipped families: it finds nothing on these two-column rows, so the
         // shipped loop leaves the bound where the root LP has it. With no shipped separator at
         // all the closed-root loop does not run.

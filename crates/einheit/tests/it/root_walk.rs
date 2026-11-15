@@ -39,6 +39,9 @@ fn opts(fix_propagate: bool, fixprop_before_cuts: bool) -> mip::Options {
         // run.
         racers: 1,
         presolve: false,
+        // Symmetry handling off: x and y are interchangeable, and its fixing closes the root LP
+        // at the optimum, which leaves the walk and the cut loop nothing to do.
+        symmetry: false,
         // Every arm names the cut loop and the walk's placement: the others must show the loop
         // running.
         root_cuts: true,

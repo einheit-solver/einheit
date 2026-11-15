@@ -85,6 +85,9 @@ fn opts(racers: usize, lexred: Option<LexOrder>) -> mip::Options {
         // The orbitope fixing would take the interchangeable blocks; the reduction under test
         // gets every generator.
         symmetry_orbitopes: false,
+        // Orbital fixing off: the chain arm reads the chain's cuts and fixings, and with orbital
+        // fixing on the root may hand the generators to it.
+        symmetry_orbital: false,
         symmetry_lexred: lexred,
         ..mip::Options::default()
     }

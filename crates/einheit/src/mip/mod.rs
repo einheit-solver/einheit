@@ -734,9 +734,9 @@ pub struct Options {
     /// stabilizers. Where a row forbids a member and its leader at 1 together, the member is fixed
     /// to 0 instead. Every orbit of feasible points keeps a member, at the same objective, so the
     /// optimum value does not change; which optimal point is returned may. Incumbents are still
-    /// verified on the model as given. Default **off**: its MILP gate read a cost, the generator
-    /// search spending its whole time budget on models it does not speed up.
-    /// [`Solution::symmetry`] reports what it found.
+    /// verified on the model as given. Default **on**. A search with a lazy-constraint check or a
+    /// plugin separator runs without it, because a constraint the model leaves out need not be
+    /// symmetric. [`Solution::symmetry`] reports what it found.
     pub symmetry: bool,
     /// With [`symmetry`](Self::symmetry): generators that swap the columns of a matrix whole,
     /// row by row, form a full orbitope, and its packing rows are kept sorted (columns
@@ -757,9 +757,9 @@ pub struct Options {
     /// With [`symmetry`](Self::symmetry), handle the generators no orbitope takes by **orbital
     /// fixing** at the nodes ([`orbital`]) instead of Schreier–Sims cuts at the root: at each
     /// node, every orbit of the stabiliser of the path's 1-branchings that holds a 0-branching
-    /// is fixed to 0 (Ostrowski et al. 2011). [`symmetry_lexred`](Self::symmetry_lexred) wins
-    /// when both are set. Default **off**.
-    // Default off until the MILP gate decides (lever-promotion protocol).
+    /// is fixed to 0 (Ostrowski et al. 2011). Which of the two handles a component is read at
+    /// the root: the cuts where they move the root LP's bound, orbital fixing where they do not.
+    /// [`symmetry_lexred`](Self::symmetry_lexred) wins when both are set. Default **on**.
     pub symmetry_orbital: bool,
     /// With [`symmetry`](Self::symmetry), generators that move a column that is not binary (a
     /// continuous or general integer column, as the swaps of interchangeable blocks that each
@@ -1046,10 +1046,10 @@ impl Default for Options {
             feasible_rounding: false,
             feasible_rounding_equalities: false,
             local_mip: false,
-            symmetry: false,
+            symmetry: true,
             symmetry_orbitopes: true,
             symmetry_lexred: None,
-            symmetry_orbital: false,
+            symmetry_orbital: true,
             symmetry_leaders_not_binary: false,
             coefficient_strengthening: false,
             implied_strengthening: ImpliedStrengthening::Off,

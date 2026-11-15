@@ -1,6 +1,6 @@
 ---
 title: Symmetry handling
-description: Find permutations of the columns that map the model onto itself and add Schreier-Sims symmetry-breaking cuts. Off by default. A preview.
+description: Find permutations of the columns that map the model onto itself and handle them with cuts, fixings and node propagation. On by default. A preview.
 sidebar:
   order: 3
 ---
@@ -16,16 +16,29 @@ A **symmetry** of a model is a permutation of its columns that maps the rows, th
 objective onto themselves. It maps every feasible point to a feasible point of the same objective,
 so a branch and bound search explores many equivalent subtrees.
 
-After probing and before the root LP:
+After probing and before the root LP, generators of the symmetry group are found by partition
+refinement with individualization on the coloured column-row graph. Every candidate is checked on
+the model before it is kept. A search cut short by its budget finds fewer generators, never a wrong
+one.
 
-1. **Detection.** Generators of the symmetry group are found by partition refinement with
-   individualization on the coloured column-row graph. Every candidate is checked on the model
-   before it is kept; a search cut short by its budget finds fewer generators, never a wrong one.
-2. **Cuts.** For a leading column and the other members of its orbit, the cut `x_leader ≥ x_j` is
-   added, then down a chain of stabilizers, leader by leader. At most 200 leaders are used.
-3. **Fixings.** Where a row forbids a member and its leader at 1 together, the member is fixed to 0
-   instead of cut. The leader is chosen to conflict with as many members of its orbit as it can,
-   since the cuts alone do not move the root bound and the fixings do.
+The generators are split into groups that move separate columns, and each group is handled by one
+of three methods:
+
+1. **Orbitopal fixing.** Generators that swap whole columns of a matrix of binaries whose rows
+   allow at most one 1, such as items assigned to identical bins, form a packing orbitope. The
+   search keeps the matrix's columns sorted by fixing binaries at the nodes.
+2. **Cuts and fixings at the root.** For a leading column and the other members of its orbit, the
+   cut `x_leader ≥ x_j` is added, then down a chain of stabilizers, leader by leader. At most 200
+   leaders are used. Where a row forbids a member and its leader at 1 together, the member is
+   fixed to 0 instead of cut.
+3. **Orbital fixing at the nodes.** At each node, the columns the path branched to 1 are held
+   fixed. Every orbit of what remains of the group that holds a column branched to 0 is fixed
+   to 0.
+
+A group that forms an orbitope goes to the first method, unless its cuts fix more columns at the
+root. For the other groups the root decides between the second and the third: it solves its LP
+with and without the cuts. If the cuts raise the root bound, they stay. If not, the group goes to
+orbital fixing. A group is never handled by two methods.
 
 Every orbit of feasible points keeps a member with the same objective, so the optimal value does
 not change. Which optimal point is returned can.
@@ -34,25 +47,48 @@ not change. Which optimal point is returned can.
 
 Models with interchangeable objects, such as identical machines, bins, vehicles or colours, have
 many symmetric optima. Without symmetry handling the search proves the same bound in each copy of
-the tree. On such models the cuts can remove most of the tree. On models without symmetry the
-detection costs time and finds nothing, which is why it is off by default: in measurement, the time
-spent on models it did not speed up outweighed its gains.
+the tree. On such models the handling can remove most of the tree. On models without symmetry the
+detection costs time and finds nothing. That time is bounded: at most 5 % of the time limit and at
+most 5 seconds.
 
 ## Options
 
-### `symmetry` <B k="off">false</B> · `mip.presolve.symmetry=true|false`
+### `symmetry` <B k="carry">true</B> · `mip.presolve.symmetry=true|false`
 
-Detect symmetries and add the cuts and fixings. The detection spends at most 5 % of the time limit
-and at most 5 seconds. Skipped on a search with a plugin separator or lazy-constraint check.
+Detect symmetries and handle them. The detection spends at most 5 % of the time limit and at most
+5 seconds. Skipped on a search with a plugin separator or lazy-constraint check.
 `stats.symmetry_*` reports what it found. <B k="path">path change</B>: the optimal value is the same,
 the point returned can differ.
+
+### `symmetry_orbitopes` <B k="carry">true</B> · `mip.presolve.symmetry_orbitopes=true|false`
+
+Handle a packing orbitope by orbitopal fixing at the nodes. With `false`, its generators go to
+the cuts or to orbital fixing. Needs node propagation (`mip.presolve.propagation`).
+
+### `symmetry_orbital` <B k="carry">true</B> · `mip.presolve.symmetry_orbital=true|false`
+
+Let the root choose orbital fixing at the nodes for a group whose cuts do not raise the root
+bound. With `false`, every group that is not an orbitope gets the cuts.
+`stats.symmetry_choice` reports the method kept, and `stats.orbital_fixings` the columns fixed at
+the nodes.
+
+### `symmetry_lexred` <B k="off">None</B> · `mip.presolve.symmetry_lexred=off|static|dynamic`
+
+Handle the groups that are not orbitopes by lexicographic reduction at the nodes instead of the
+cuts and orbital fixing.
+
+### `symmetry_leaders_not_binary` <B k="off">false</B> · `mip.presolve.symmetry_leaders_not_binary=true|false`
+
+For a group that moves a continuous or general integer column, take the cuts' leaders among
+those columns. The cuts then order those columns and no binary is cut. What is left of the group
+is not handled.
 
 ## Examples
 
 <Tabs>
   <TabItem label="CLI">
     ```console
-    $ einheit mip model.mps --set mip.presolve.symmetry=true --stats
+    $ einheit mip model.mps --set mip.presolve.symmetry=false --stats
     ```
   </TabItem>
   <TabItem label="Rust">
@@ -62,12 +98,13 @@ the point returned can differ.
 
     let lp = mps::parse_mps(&std::fs::read_to_string("model.mps")?)?;
     let mut opts = Options::default();
-    opts.mip.symmetry = true;
+    opts.mip.symmetry = false;
     let sol = einheit::solve_with(&lp, &opts);
     ```
   </TabItem>
   <TabItem label="Python">
-    The Python bindings do not expose symmetry handling. A solve from Python runs without it.
+    The Python bindings have no setting for symmetry handling. A solve from Python runs with
+    the defaults.
   </TabItem>
 </Tabs>
 
@@ -82,5 +119,6 @@ the point returned can differ.
 - B. D. McKay, A. Piperno, *Practical graph isomorphism, II*, Journal of Symbolic Computation 60
   (2014), doi:10.1016/j.jsc.2013.09.003 — partition refinement for finding the symmetries.
 - V. Kaibel, M. E. Pfetsch, *Packing and partitioning orbitopes*, Mathematical Programming 114
-  (2008), doi:10.1007/s10107-006-0081-5 — on packing and partitioning structure the fixings reach
-  what orbitopal fixing does.
+  (2008), doi:10.1007/s10107-006-0081-5 — orbitopal fixing.
+- J. Ostrowski, J. Linderoth, F. Rossi, S. Smriglio, *Orbital branching*, Mathematical Programming
+  126 (2011), doi:10.1007/s10107-009-0273-x — orbital fixing at the nodes.
