@@ -998,6 +998,24 @@ pub static FLAGS: &[Flag] = &[
         },
     },
     Flag {
+        name: "",
+        value: Value::Text {
+            metavar: "N",
+            needs: "a count",
+        },
+        group: Group::Cuts,
+        help: "With `mip.cuts.node.every`, a row added below the root leaves the relaxation \
+               once no node LP has had it binding for this many nodes. `0` keeps every row.",
+        default: Some(|o| o.node_cut_age.to_string()),
+        setting: None,
+        key: Some("mip.cuts.node.age"),
+        fields: &[field!(node_cut_age)],
+        apply: |p, v| {
+            p.opts.node_cut_age = count("`mip.cuts.node.age`", v)?;
+            Ok(())
+        },
+    },
+    Flag {
         name: "--root-cut-per-round",
         value: Value::Text {
             metavar: "N",

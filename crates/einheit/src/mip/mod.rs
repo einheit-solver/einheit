@@ -480,6 +480,12 @@ pub struct Options {
     /// to the relaxation in all, as a share of the model's rows: once they are added, nodes are
     /// no longer separated. Default **`1.0`**; provisional, not fitted.
     pub node_cut_rows: f64,
+    /// With [`node_cut_every`](Self::node_cut_every), a row that separation below the root
+    /// added leaves the relaxation once no node LP of the search has had it binding for this
+    /// many nodes. A node stored with the row binding is solved on the relaxation it was stored
+    /// under, which still has the row. `0` keeps every row. Default **`0`**; no value is fitted
+    /// yet.
+    pub node_cut_age: u64,
     /// With [`root_cuts`](Self::root_cuts), also separate c-MIR cuts from **aggregations** of
     /// the original rows, continuous variables complemented at their variable bounds where those
     /// are nearer ([`cuts::aggregate`]; Marchand & Wolsey 2001). Default **on** (ADR 0143, the
@@ -995,6 +1001,7 @@ impl Default for Options {
             node_cut_every: 0,
             node_cut_rounds: 3,
             node_cut_rows: 1.0,
+            node_cut_age: 0,
             cut_aggregation: true,
             cover_cuts: true,
             cover_compete: false,
@@ -1109,6 +1116,7 @@ impl std::fmt::Debug for Options {
             .field("node_cut_every", &self.node_cut_every)
             .field("node_cut_rounds", &self.node_cut_rounds)
             .field("node_cut_rows", &self.node_cut_rows)
+            .field("node_cut_age", &self.node_cut_age)
             .field("cut_aggregation", &self.cut_aggregation)
             .field("cover_cuts", &self.cover_cuts)
             .field("cover_compete", &self.cover_compete)
@@ -1495,6 +1503,12 @@ pub struct Solution {
     /// Nodes below the root at which einheit's own separators ran a cut loop
     /// ([`Options::node_cut_every`]).
     pub node_cut_loops: u64,
+    /// Rows that separation below the root added and that left the relaxation again
+    /// ([`Options::node_cut_age`]).
+    pub node_cuts_removed: u64,
+    /// Nodes solved on an older relaxation, because their stored basis had a row binding that
+    /// has since left ([`Options::node_cut_age`]).
+    pub node_cut_misfits: u64,
     /// Cuts of plugin separators in the root's frozen pool.
     pub root_cuts_plugin: u64,
     /// The root relaxation was unbounded with indicators undecided: the search proved nothing,

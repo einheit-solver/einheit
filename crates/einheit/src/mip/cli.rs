@@ -265,7 +265,10 @@
 //!   `mip.cuts.node.rounds=N` (default 3) is the most rounds at one node, and
 //!   `mip.cuts.node.rows=S` (default 1) the rows separation below the root may add in all, as a
 //!   share of the model's rows. `stats.node_cut_loops` and `stats.node_cuts` report the nodes
-//!   separated and the rows added.
+//!   separated and the rows added. `mip.cuts.node.age=N` (default 0, off) takes such a row out
+//!   again once no node LP has had it binding for `N` nodes; `stats.node_cuts_removed` and
+//!   `stats.node_cut_misfits` report the rows that left and the nodes solved on an older
+//!   relaxation because their stored basis had a removed row binding.
 //! - `mip.cuts.aggregation.rules=nearest|signed`: how that aggregation complements and eliminates
 //!   continuous variables. `signed` (default, ADR 0177, aggregated c-MIR uses the signed rules by
 //!   default) breaks a tie toward the side that keeps the variable's coefficient nonnegative and
@@ -855,6 +858,8 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         println!("stats.root_cuts_plugin={}", sol.root_cuts_plugin);
         println!("stats.node_cuts={}", sol.node_cuts);
         println!("stats.node_cut_loops={}", sol.node_cut_loops);
+        println!("stats.node_cuts_removed={}", sol.node_cuts_removed);
+        println!("stats.node_cut_misfits={}", sol.node_cut_misfits);
         println!("stats.lazy_rows={}", sol.lazy_rows);
         let t = &sol.clique_table;
         println!(

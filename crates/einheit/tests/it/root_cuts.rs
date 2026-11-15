@@ -1401,6 +1401,65 @@ fn node_cuts_prove_the_same_optimum_at_one_and_four_racers() {
     assert!(rows_on > 0, "no node's cut loop added a row");
 }
 
+/// Arm 8d: the search that takes the rows added below the root out again once no node LP has
+/// had them binding ([`mip::Options::node_cut_age`]) proves the optimum the search without
+/// root cuts proves, at one racer and repeatedly at four, and the reported point verifies. On
+/// the battery rows leave, and nodes stored with a removed row binding are solved on the older
+/// relaxation.
+#[test]
+fn node_cuts_that_age_out_prove_the_same_optimum_at_one_and_four_racers() {
+    let rule = || mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap();
+    let opts = |racers, every, age| mip::Options {
+        racers,
+        node_cut_every: every,
+        node_cut_rows: f64::INFINITY,
+        node_cut_age: age,
+        ..mip::Options::default()
+    };
+    let mut models: Vec<Lp> = (1..=6).map(|s| correlated_knapsack(24, 2, s)).collect();
+    let mut rng = Lcg(0x3443);
+    models.extend((0..12).map(|k| random_mip(&mut rng, 4 + k % 3, k % 2)));
+    let (mut removed, mut misfits, mut kept_all) = (0u64, 0u64, 0u64);
+    for (k, lp) in models.iter().enumerate() {
+        let base = mip::solve(lp, &opts(1, 0, 0).with_brancher(rule()));
+        if base.status != mip::Status::Optimal {
+            assert_eq!(base.status, mip::Status::Infeasible, "model {k}");
+        }
+        // Without the age no row leaves.
+        let keeps = mip::solve(lp, &opts(1, 1, 0).with_brancher(rule()));
+        kept_all += keeps.node_cuts_removed + keeps.node_cut_misfits;
+        for age in [1, 4, 32] {
+            for (racers, repeats) in [(1, 1), (4, 2)] {
+                for run in 0..repeats {
+                    let on = mip::solve(lp, &opts(racers, 1, age).with_brancher(rule()));
+                    let what = format!("model {k}, age {age}, {racers} racers, run {run}");
+                    assert_eq!(on.status, base.status, "{what}");
+                    if base.status != mip::Status::Optimal {
+                        continue;
+                    }
+                    assert!(
+                        (on.objective - base.objective).abs()
+                            <= 1e-9 * base.objective.abs().max(1.0),
+                        "{what}: {} with aged node cuts against {} without",
+                        on.objective,
+                        base.objective
+                    );
+                    assert_verifies(lp, &on.x, on.objective);
+                    assert!(on.node_cuts_removed <= on.node_cuts, "{what}");
+                    removed += on.node_cuts_removed;
+                    misfits += on.node_cut_misfits;
+                }
+            }
+        }
+    }
+    assert_eq!(kept_all, 0, "rows left without an age");
+    assert!(removed > 0, "no row left the relaxation on the battery");
+    assert!(
+        misfits > 0,
+        "no node was stored with a removed row binding: the older relaxation was never used"
+    );
+}
+
 /// Arm 8c: the row budget binds. With no rows allowed, no node is separated; with a budget of
 /// a tenth of the model's rows, the rows added stop at the batch that crosses it.
 #[test]

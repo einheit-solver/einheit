@@ -2261,6 +2261,9 @@ struct RacerStats {
     node_cuts: u64,
     /// Nodes at which this racer ran the cut loop of einheit's own separators.
     node_cut_loops: u64,
+    /// Nodes this racer solved on an older relaxation: their stored basis had a row binding
+    /// that has since left ([`Options::node_cut_age`]).
+    node_cut_misfits: u64,
 }
 
 impl RacerStats {
@@ -2565,6 +2568,7 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
         o.stats.lazy_rows += h.stats.lazy_rows;
         o.stats.node_cuts += h.stats.node_cuts;
         o.stats.node_cut_loops += h.stats.node_cut_loops;
+        o.stats.node_cut_misfits += h.stats.node_cut_misfits;
         o.frontier += h.frontier;
         o.open_key = o.open_key.min(h.open_key);
     }
@@ -2792,6 +2796,8 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         lazy_rows: o.stats.lazy_rows,
         node_cuts: o.stats.node_cuts,
         node_cut_loops: o.stats.node_cut_loops,
+        node_cuts_removed: shared.live_rows_removed(),
+        node_cut_misfits: o.stats.node_cut_misfits,
         root_cuts_plugin: o.root.cuts_plugin,
         root_unbounded: o.root.unbounded,
     }
@@ -3215,9 +3221,30 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         kept.then_some(with)
     }
 
-    /// Move to the newest version of the relaxation, between nodes. Each racer's persistent
-    /// handles were built over the version it left, so they start over.
-    fn adopt_live_rows(&mut self) {
+    /// Solve on `version` of the relaxation from here on. Each racer's persistent handles were
+    /// built over the version it leaves, so they start over.
+    fn use_version(&mut self, version: &'s Version) {
+        self.live = Some(version);
+        if let Some(handle) = &mut self.handle {
+            handle.clear();
+        }
+        self.sb_handle.clear();
+    }
+
+    /// The era of the relaxation this racer is on ([`crate::mip::live`]): what a basis it
+    /// stores is packed with.
+    fn era(&self) -> u32 {
+        self.live.map_or(0, |v| v.era)
+    }
+
+    /// Choose the version of the relaxation the node in hand is solved on, and fit its stored
+    /// basis in `self.warm`, packed under the era `stored`, to it. The node goes to the newest
+    /// version; a basis stored before a removal of rows ([`Options::node_cut_age`]) is mapped
+    /// onto it row by row. A basis with a removed row binding does not map: its node is solved
+    /// on the last version of the basis's own era, which still has the row. The racer changes
+    /// version, and its handles start over, only when the node's version is not the one it is
+    /// on: a run of nodes of one older era is solved without a change.
+    fn fit_warm(&mut self, stored: Option<u32>) {
         let shared: &'s Shared<'a> = self.shared;
         let newest = match self.live {
             Some(v) => v.newest(),
@@ -3226,14 +3253,24 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 None => return,
             },
         };
-        if self.live.is_some_and(|v| std::ptr::eq(v, newest)) {
-            return;
+        let mut version = newest;
+        if let Some(era) = stored
+            && era != newest.era
+        {
+            let fixed = newest.lp.num_cols() + self.base().num_rows();
+            if shared
+                .carry_basis(&mut self.warm, fixed, era, newest)
+                .is_err()
+                && let Some(old) = shared.last_live_of(era)
+            {
+                version = old;
+                self.stats.node_cut_misfits += 1;
+            }
         }
-        self.live = Some(newest);
-        if let Some(handle) = &mut self.handle {
-            handle.clear();
+        if !self.live.is_some_and(|v| std::ptr::eq(v, version)) {
+            self.use_version(version);
         }
-        self.sb_handle.clear();
+        self.pad_warm();
     }
 
     /// Extend the warm start in `self.warm` to the relaxation this racer is on: a basis stored
@@ -5258,9 +5295,6 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             }
             self.in_flight = self.tree.node(id).bound_key;
 
-            if self.live.is_some() || self.shared.live().is_some() {
-                self.adopt_live_rows();
-            }
             let mut trail = std::mem::take(&mut self.trail);
             self.tree.trail_into(id, &mut trail);
             let own_from = trail.len();
@@ -5275,6 +5309,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 self.trail = trail;
                 continue;
             }
+            // The root's basis is over the root's relaxation: it fits every version.
+            let stored = basis.as_ref().map(|b| b.era());
             match &basis {
                 Some(b) => b.unpack_into(&mut self.warm),
                 None => {
@@ -5286,9 +5322,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 }
             }
             drop(basis);
-            if self.live.is_some() {
-                self.pad_warm();
-            }
+            self.fit_warm(stored);
             let sol = {
                 let relax = self.relax();
                 let warm = WarmStart {
@@ -5754,6 +5788,23 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         sol: &LpSolution,
         own: &[(usize, f64, f64)],
     ) -> Option<Stop> {
+        // The rows added below the root are aged on this node's basis
+        // ([`Options::node_cut_age`]): the binding ones are marked, and those no node LP has had
+        // binding for the age leave the relaxation.
+        if self.opts.node_cut_age > 0
+            && id.is_some()
+            && let Some(version) = self.live
+        {
+            let first = version.lp.num_cols() + self.base().num_rows();
+            if sol.var_status.len() == version.lp.num_cols() + version.lp.num_rows() {
+                self.shared.age_live_rows(
+                    self.base(),
+                    version,
+                    &sol.var_status[first..],
+                    self.opts.node_cut_age,
+                );
+            }
+        }
         let bound_key = self.key(sol.objective);
         if bound_key >= self.cutoff_key {
             // The node's own (tighter) bound is hopeless — prune, don't branch, and learn from
@@ -5978,7 +6029,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         let basis: Basis = if self.shared.memory_tight() {
             None
         } else {
-            Some(Arc::new(PackedBasis::pack(&sol.var_status)))
+            Some(Arc::new(PackedBasis::pack_in(&sol.var_status, self.era())))
         };
         let mut mk = |lo: f64, hi: f64, step: BranchStep, plunged: bool| {
             let basis = basis.clone();
@@ -6032,7 +6083,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         let basis: Basis = if self.shared.memory_tight() {
             None
         } else {
-            Some(Arc::new(PackedBasis::pack(&sol.var_status)))
+            Some(Arc::new(PackedBasis::pack_in(&sol.var_status, self.era())))
         };
         let col32 = u32::try_from(col).expect("column index outgrew u32");
         // A re-solve moves no rounding distance: it teaches the pseudocosts nothing.
@@ -6120,7 +6171,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             }
         }
         self.stats.node_cuts += chosen.len() as u64;
-        self.shared.add_live_rows(self.base(), &chosen);
+        self.shared.add_live_rows(self.base(), &chosen, false);
         true
     }
 
@@ -6245,11 +6296,17 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         }
         let rows = run.pool.cuts();
         let seen = self.live.map_or(0, |v| v.rows);
-        let before = self.shared.add_live_rows(self.base(), rows);
+        let before = self.shared.add_live_rows(self.base(), rows, true);
         self.stats.node_cuts += rows.len() as u64;
         // The loop's last basis is over this racer's version with the new rows after it: the
-        // newest version exactly when no other racer added rows since this node took its own.
-        let from = if before == seen { last } else { sol };
+        // newest version exactly when no other racer added rows since this node took its own,
+        // and none left.
+        let same_era = self.shared.live().is_some_and(|v| v.era == self.era());
+        let from = if before == seen && same_era {
+            last
+        } else {
+            sol
+        };
         self.solve_again(id, depth, from, own, raised);
         true
     }
@@ -6280,7 +6337,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         let basis: Basis = if self.shared.memory_tight() {
             None
         } else {
-            Some(Arc::new(PackedBasis::pack(&sol.var_status)))
+            Some(Arc::new(PackedBasis::pack_in(&sol.var_status, self.era())))
         };
         let step = BranchStep {
             up: false,
@@ -6415,7 +6472,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         }
         if !rows.is_empty() {
             self.stats.lazy_rows += rows.len() as u64;
-            self.shared.add_live_rows(self.base(), &rows);
+            self.shared.add_live_rows(self.base(), &rows, false);
         }
         let tol = self.opts.feas_tol;
         if rows

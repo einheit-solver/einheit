@@ -44,7 +44,7 @@ use crate::mip::incumbent::{self, Incumbent};
 use crate::mip::indicator::Sides;
 use crate::mip::level2::SharedIncumbent;
 use crate::mip::lexred::LexPerm;
-use crate::mip::live::{LiveRows, Version};
+use crate::mip::live::{Binding, LiveRows, Version};
 use crate::mip::memory::{MemoryWatch, Pressure};
 use crate::mip::orbitope::PackingOrbitope;
 use crate::mip::plugin::HeurTime;
@@ -315,6 +315,9 @@ pub(crate) struct Shared<'a> {
     search_installs: AtomicU64,
     /// Rows lazy checks and node separators added after the root ([`crate::mip::live`]).
     live: LiveRows,
+    /// The node count from which the next removal of aged rows may run
+    /// ([`Shared::age_live_rows`]).
+    live_removal: AtomicU64,
     /// The rows of plugin separators in the search, with the separator each came from: a verified
     /// point that violates one shows the row wrong.
     trusted_rows: Mutex<Vec<(Cut, String)>>,
@@ -472,6 +475,7 @@ impl<'a> Shared<'a> {
             solutions: Mutex::new(Vec::new()),
             search_installs: AtomicU64::new(0),
             live: LiveRows::default(),
+            live_removal: AtomicU64::new(0),
             trusted_rows: Mutex::new(Vec::new()),
             credits: Mutex::new(Credits::default()),
         }
@@ -494,9 +498,67 @@ impl<'a> Shared<'a> {
     }
 
     /// Add `cuts` to the relaxation every racer solves from its next node on; `base` is the root's
-    /// relaxation. Returns how many rows had joined before these.
-    pub(crate) fn add_live_rows(&self, base: &Lp, cuts: &[Cut]) -> usize {
-        self.live.push(base, cuts)
+    /// relaxation, and `removable` says whether the rows may leave again once no node LP has had
+    /// them binding for [`Options::node_cut_age`](crate::mip::Options::node_cut_age) nodes.
+    /// Returns how many rows had joined before these.
+    pub(crate) fn add_live_rows(&self, base: &Lp, cuts: &[Cut], removable: bool) -> usize {
+        self.live.push(base, cuts, removable)
+    }
+
+    /// A node LP over `version` ended with `status` on the version's live rows: mark the binding
+    /// ones, and once every half age take the rows out that no node LP has had binding for
+    /// `age` nodes (`base` is the root's relaxation), while the versions have room for another.
+    /// Returns how many rows left.
+    pub(crate) fn age_live_rows(
+        &self,
+        base: &Lp,
+        version: &Version,
+        status: &[BasisStatus],
+        age: u64,
+    ) -> usize {
+        let now = self.nodes();
+        self.live.touch(version, status, now, (age / 8).max(1));
+        let due = self.live_removal.load(Ordering::Relaxed);
+        if now < due
+            || !self.live_room()
+            || self
+                .live_removal
+                .compare_exchange(
+                    due,
+                    now + (age / 2).max(1),
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                )
+                .is_err()
+        {
+            return 0;
+        }
+        self.live.remove_aged(base, now, age, 1)
+    }
+
+    /// Map `basis`, stored under the era `from`, onto `to` ([`LiveRows::carry`]); `fixed` is the
+    /// count of columns and root-relaxation rows.
+    ///
+    /// # Errors
+    /// [`Binding`] when `basis` has a row nonbasic that `to` no longer carries.
+    pub(crate) fn carry_basis(
+        &self,
+        basis: &mut Vec<BasisStatus>,
+        fixed: usize,
+        from: u32,
+        to: &Version,
+    ) -> Result<(), Binding> {
+        self.live.carry(basis, fixed, from, to)
+    }
+
+    /// The last version of the era `era`.
+    pub(crate) fn last_live_of(&self, era: u32) -> Option<&Version> {
+        self.live.last_of(era)
+    }
+
+    /// How many rows have left the relaxation.
+    pub(crate) fn live_rows_removed(&self) -> u64 {
+        self.live.removed()
     }
 
     /// Whether the relaxation's versions leave room for another under the search's memory limit

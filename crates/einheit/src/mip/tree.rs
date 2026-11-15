@@ -27,12 +27,22 @@ const NO_CHAIN: u32 = u32::MAX;
 #[derive(Debug)]
 pub struct PackedBasis {
     len: u32,
+    /// The era of the relaxation the statement is over ([`crate::mip::live`]): which rows
+    /// added after the root its tail stands for.
+    era: u32,
     bits: Box<[u8]>,
 }
 
 impl PackedBasis {
+    /// Pack a statement over a relaxation of era 0: the root's, or one no row has left.
     #[must_use]
     pub fn pack(statuses: &[BasisStatus]) -> Self {
+        Self::pack_in(statuses, 0)
+    }
+
+    /// Pack a statement over a relaxation of the era `era`.
+    #[must_use]
+    pub fn pack_in(statuses: &[BasisStatus], era: u32) -> Self {
         let mut bits = vec![0u8; statuses.len().div_ceil(4)].into_boxed_slice();
         for (i, s) in statuses.iter().enumerate() {
             let code: u8 = match s {
@@ -45,8 +55,15 @@ impl PackedBasis {
         }
         PackedBasis {
             len: u32::try_from(statuses.len()).expect("basis outgrew u32"),
+            era,
             bits,
         }
+    }
+
+    /// The era of the relaxation the statement is over.
+    #[must_use]
+    pub fn era(&self) -> u32 {
+        self.era
     }
 
     /// Bytes the statement takes behind its `Arc`: the shared counts, the struct, and the packed

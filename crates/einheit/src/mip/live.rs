@@ -14,20 +14,33 @@
 //! batch, which is why the search adds a node's rows as one batch. [`LiveRows::bytes`] counts
 //! what the versions hold, and the search stops separating below the root once they hold their
 //! share of its memory ([`room`]).
+//!
+//! **Rows can leave** ([`LiveRows::remove_aged`]): a separator's row that no node LP has had
+//! binding for a number of nodes is left out of the next version. Each removal starts an
+//! **era**. Inside an era the chain only grows, so a basis stored under one of its versions
+//! extends to a later one as above. Across eras a stored basis is mapped row by row
+//! ([`LiveRows::carry`]): a removed row whose logical is basic in it drops out and leaves a
+//! basis of the smaller relaxation with the same duals; one whose logical is nonbasic was
+//! binding where the basis was stored, and that node is solved on the last version of the
+//! basis's own era, which still has the row.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Mutex, OnceLock, PoisonError, RwLock};
 
 use crate::lp::Lp;
+use crate::lp::solution::BasisStatus;
 
 use crate::mip::cuts::{Cut, with_cuts};
 
-/// One version of the relaxation: the root's, with `rows` live rows appended.
+/// One version of the relaxation: the root's, with the live rows it carries appended.
 pub(crate) struct Version {
     /// The relaxation.
     pub(crate) lp: Lp,
-    /// How many live rows it carries.
+    /// How many live rows had joined when it was made. It carries all of them in era 0, and
+    /// those its era has not removed after that.
     pub(crate) rows: usize,
+    /// How many removals came before it ([`LiveRows::remove_aged`]).
+    pub(crate) era: u32,
     next: OnceLock<Box<Version>>,
 }
 
@@ -39,6 +52,30 @@ impl Version {
             v = next;
         }
         v
+    }
+}
+
+/// The rows an era starts with: the joined rows a removal kept, by join order, and how many
+/// rows had joined by then. A version of the era with `rows` joined carries `kept` and then the
+/// rows `from..rows`.
+#[derive(Debug, Default)]
+struct Era {
+    kept: Vec<u32>,
+    from: usize,
+}
+
+impl Era {
+    /// How many rows a version of this era carries when `rows` had joined.
+    fn carried(&self, rows: usize) -> usize {
+        self.kept.len() + (rows - self.from)
+    }
+
+    /// The join index of the `k`-th row such a version carries.
+    fn id(&self, k: usize) -> usize {
+        match self.kept.get(k) {
+            Some(&id) => id as usize,
+            None => self.from + (k - self.kept.len()),
+        }
     }
 }
 
@@ -65,16 +102,37 @@ fn lp_bytes(lp: &Lp) -> u64 {
     lp.nnz() as u64 * per_nonzero + (lp.num_cols() + lp.num_rows()) as u64 * per_line
 }
 
+/// A row that has joined: the cut, and whether it may be removed again. A separator's row may;
+/// a lazy check's holds the model's feasible set and never leaves.
+struct Joined {
+    cut: Cut,
+    removable: bool,
+}
+
 /// The chain of versions, and the rows added so far.
 #[derive(Default)]
 pub(crate) struct LiveRows {
     first: OnceLock<Box<Version>>,
     /// Every live row, in the order they joined; held while a new version is built, so versions
     /// join the chain one at a time.
-    rows: Mutex<Vec<Cut>>,
+    rows: Mutex<Vec<Joined>>,
+    /// The eras, by number; era 0 starts with no row.
+    eras: RwLock<Vec<Era>>,
+    /// Per joined row, the search's node count when a node LP last had it binding, or when it
+    /// joined.
+    marks: RwLock<Vec<AtomicU64>>,
+    /// The latest node count a racer reported ([`Self::touch`]): a joining row's mark.
+    clock: AtomicU64,
+    /// How many rows removals have taken out.
+    removed: AtomicU64,
     /// What the versions' relaxations hold, in bytes.
     bytes: AtomicU64,
 }
+
+/// A stored basis holds a removed row nonbasic: it does not map onto the newer version
+/// ([`LiveRows::carry`]).
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Binding;
 
 impl LiveRows {
     /// The newest version; `None` while no row has joined.
@@ -82,24 +140,16 @@ impl LiveRows {
         self.first.get().map(|v| v.newest())
     }
 
-    /// Append `cuts` to the relaxation: a new version, `base` (the root's relaxation, the same on
-    /// every call) with every live row so far and then `cuts`. Returns how many rows had joined
-    /// before these: a caller on the version with that many rows knows its rows follow directly.
-    pub(crate) fn push(&self, base: &Lp, cuts: &[Cut]) -> usize {
-        let mut rows = self.rows.lock().unwrap_or_else(PoisonError::into_inner);
-        let before = rows.len();
-        if cuts.is_empty() {
-            return before;
-        }
-        rows.extend_from_slice(cuts);
-        let lp = with_cuts(base, &rows);
+    /// Link `version` at the chain's end. The row lock is held by the caller, so no other
+    /// version is being linked and the tail's `next` is free.
+    fn link(&self, lp: Lp, rows: usize, era: u32) {
         self.bytes.fetch_add(lp_bytes(&lp), Ordering::Relaxed);
         let version = Box::new(Version {
             lp,
-            rows: rows.len(),
+            rows,
+            era,
             next: OnceLock::new(),
         });
-        // The lock is held, so no other version is being linked: the tail's `next` is free.
         let slot = match self.first.get() {
             None => &self.first,
             Some(first) => &first.newest().next,
@@ -107,7 +157,153 @@ impl LiveRows {
         if slot.set(version).is_err() {
             unreachable!("versions are linked under the row lock");
         }
+    }
+
+    /// Append `cuts` to the relaxation: a new version, `base` (the root's relaxation, the same on
+    /// every call) with every live row the newest version carries and then `cuts`; `removable`
+    /// says whether they may leave again ([`Self::remove_aged`]). Returns how many rows had
+    /// joined before these: a caller on the version with that many rows, in the newest era,
+    /// knows its rows follow directly.
+    pub(crate) fn push(&self, base: &Lp, cuts: &[Cut], removable: bool) -> usize {
+        let mut rows = self.rows.lock().unwrap_or_else(PoisonError::into_inner);
+        let before = rows.len();
+        if cuts.is_empty() {
+            return before;
+        }
+        rows.extend(cuts.iter().map(|cut| Joined {
+            cut: cut.clone(),
+            removable,
+        }));
+        let now = self.clock.load(Ordering::Relaxed);
+        self.marks
+            .write()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend(cuts.iter().map(|_| AtomicU64::new(now)));
+        let mut eras = self.eras.write().unwrap_or_else(PoisonError::into_inner);
+        if eras.is_empty() {
+            eras.push(Era::default());
+        }
+        let era = eras.len() - 1;
+        let lp = with_cuts(base, &carried_cuts(&eras[era], &rows));
+        drop(eras);
+        self.link(
+            lp,
+            rows.len(),
+            u32::try_from(era).expect("eras outgrew u32"),
+        );
         before
+    }
+
+    /// A node LP over `version` ended with the basis whose row statuses are `status` (the
+    /// version's live rows, in its order) when the search had counted `now` nodes: mark the rows
+    /// it has binding. A mark younger than `every` nodes is left as it is, so that the racers do
+    /// not write one row's mark at every node.
+    pub(crate) fn touch(&self, version: &Version, status: &[BasisStatus], now: u64, every: u64) {
+        self.clock.fetch_max(now, Ordering::Relaxed);
+        let eras = self.eras.read().unwrap_or_else(PoisonError::into_inner);
+        let marks = self.marks.read().unwrap_or_else(PoisonError::into_inner);
+        let era = &eras[version.era as usize];
+        for (k, s) in status.iter().enumerate() {
+            if *s != BasisStatus::Basic {
+                let mark = &marks[era.id(k)];
+                if mark.load(Ordering::Relaxed) + every <= now {
+                    mark.store(now, Ordering::Relaxed);
+                }
+            }
+        }
+    }
+
+    /// Leave out of the relaxation the removable rows that no node LP has had binding for `age`
+    /// nodes, counted at `now`: a new version without them, which starts an era. Nothing is
+    /// removed when fewer than `least` rows are that old. Returns how many rows left.
+    pub(crate) fn remove_aged(&self, base: &Lp, now: u64, age: u64, least: usize) -> usize {
+        let rows = self.rows.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut eras = self.eras.write().unwrap_or_else(PoisonError::into_inner);
+        let Some(era) = eras.last() else { return 0 };
+        let marks = self.marks.read().unwrap_or_else(PoisonError::into_inner);
+        let old = |id: usize| rows[id].removable && marks[id].load(Ordering::Relaxed) + age <= now;
+        let carried = era.carried(rows.len());
+        let gone = (0..carried).filter(|&k| old(era.id(k))).count();
+        if gone == 0 || gone < least {
+            return 0;
+        }
+        let kept: Vec<u32> = (0..carried)
+            .map(|k| era.id(k))
+            .filter(|&id| !old(id))
+            .map(|id| u32::try_from(id).expect("live rows outgrew u32"))
+            .collect();
+        drop(marks);
+        eras.push(Era {
+            kept,
+            from: rows.len(),
+        });
+        let era = eras.len() - 1;
+        let lp = with_cuts(base, &carried_cuts(&eras[era], &rows));
+        drop(eras);
+        self.removed.fetch_add(gone as u64, Ordering::Relaxed);
+        self.link(
+            lp,
+            rows.len(),
+            u32::try_from(era).expect("eras outgrew u32"),
+        );
+        gone
+    }
+
+    /// Map `basis`, stored under a version of the era `from` over a relaxation whose first
+    /// `fixed` variables are the columns and the root relaxation's rows, onto `to`, a version of
+    /// a later era: a row both carry keeps its status, a row only `to` carries enters basic, and
+    /// a row `to` no longer carries drops out when its logical is basic.
+    ///
+    /// # Errors
+    /// [`Binding`] when the basis has a row nonbasic that `to` no longer carries; `basis` is
+    /// then left as it was.
+    pub(crate) fn carry(
+        &self,
+        basis: &mut Vec<BasisStatus>,
+        fixed: usize,
+        from: u32,
+        to: &Version,
+    ) -> Result<(), Binding> {
+        let eras = self.eras.read().unwrap_or_else(PoisonError::into_inner);
+        let (old, new) = (&eras[from as usize], &eras[to.era as usize]);
+        let had = basis.len() - fixed;
+        let want = new.carried(to.rows);
+        let mut out = Vec::with_capacity(want);
+        // Both row lists ascend by join index: one merge.
+        let mut k = 0;
+        for at in 0..want {
+            let id = new.id(at);
+            while k < had && old.id(k) < id {
+                if basis[fixed + k] != BasisStatus::Basic {
+                    return Err(Binding);
+                }
+                k += 1;
+            }
+            if k < had && old.id(k) == id {
+                out.push(basis[fixed + k]);
+                k += 1;
+            } else {
+                out.push(BasisStatus::Basic);
+            }
+        }
+        if basis[fixed + k..].iter().any(|s| *s != BasisStatus::Basic) {
+            return Err(Binding);
+        }
+        basis.truncate(fixed);
+        basis.extend(out);
+        Ok(())
+    }
+
+    /// The last version of the era `era`: the one with every row a basis of that era can hold.
+    pub(crate) fn last_of(&self, era: u32) -> Option<&Version> {
+        let mut v: &Version = self.first.get()?;
+        while let Some(next) = v.next.get() {
+            if next.era > era {
+                break;
+            }
+            v = next;
+        }
+        (v.era == era).then_some(v)
     }
 
     /// Whether a row that joined after the first `from` cuts `x` off by more than `tol` (scaled by
@@ -117,7 +313,7 @@ impl LiveRows {
         rows.get(from..)
             .unwrap_or(&[])
             .iter()
-            .any(|r| r.violation(x) > tol * (1.0 + r.rhs.abs()))
+            .any(|r| r.cut.violation(x) > tol * (1.0 + r.cut.rhs.abs()))
     }
 
     /// What the versions' relaxations hold, in bytes: every version is a whole copy, and none is
@@ -126,13 +322,25 @@ impl LiveRows {
         self.bytes.load(Ordering::Relaxed)
     }
 
-    /// How many rows have joined.
+    /// How many rows have joined, the removed ones among them.
     pub(crate) fn len(&self) -> usize {
         self.rows
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .len()
     }
+
+    /// How many rows removals have taken out.
+    pub(crate) fn removed(&self) -> u64 {
+        self.removed.load(Ordering::Relaxed)
+    }
+}
+
+/// The cuts a version of `era` carries once every row in `rows` has joined, in its order.
+fn carried_cuts(era: &Era, rows: &[Joined]) -> Vec<Cut> {
+    (0..era.carried(rows.len()))
+        .map(|k| rows[era.id(k)].cut.clone())
+        .collect()
 }
 
 #[cfg(test)]
@@ -163,17 +371,17 @@ mod tests {
         let live = LiveRows::default();
         let base = base();
         assert!(live.newest().is_none());
-        live.push(&base, &[cut(3.0)]);
+        live.push(&base, &[cut(3.0)], true);
         let first = live.newest().unwrap();
         assert_eq!((first.rows, first.lp.num_rows()), (1, 2));
-        live.push(&base, &[cut(2.0), cut(1.0)]);
+        live.push(&base, &[cut(2.0), cut(1.0)], true);
         // A racer on the first version reaches the newest from it; the first is unchanged.
         let newest = first.newest();
         assert_eq!((newest.rows, newest.lp.num_rows()), (3, 4));
         assert_eq!(newest.lp.row_upper[1..], [3.0, 2.0, 1.0]);
         assert_eq!(first.lp.num_rows(), 2);
         assert_eq!(live.len(), 3);
-        live.push(&base, &[]);
+        live.push(&base, &[], true);
         assert_eq!(live.newest().unwrap().rows, 3);
     }
 
@@ -184,14 +392,114 @@ mod tests {
         let live = LiveRows::default();
         let base = base();
         assert_eq!(live.bytes(), 0);
-        live.push(&base, &[cut(3.0)]);
+        live.push(&base, &[cut(3.0)], true);
         let one = live.bytes();
         assert_eq!(one, lp_bytes(&live.newest().unwrap().lp));
-        live.push(&base, &[cut(2.0)]);
+        live.push(&base, &[cut(2.0)], true);
         assert_eq!(live.bytes(), one + lp_bytes(&live.newest().unwrap().lp));
         assert!(room(one, Some(8 * one + 8)));
         assert!(!room(one, Some(8 * one)));
         assert!(room(UNLIMITED_ROOM - 1, None));
         assert!(!room(UNLIMITED_ROOM, None));
+    }
+
+    use BasisStatus::{Basic, NonbasicLower as Lower};
+
+    /// The right-hand sides of the live rows `version` carries, in its order: the base has one
+    /// row, and every test cut has its own right-hand side.
+    fn carried_rhs(version: &Version) -> Vec<f64> {
+        version.lp.row_upper[1..].to_vec()
+    }
+
+    /// A row no node LP has had binding for the age leaves; one a node LP marked stays, and so
+    /// does a row that is not removable. The removal starts an era, and rows that join after
+    /// it follow the kept ones.
+    #[test]
+    fn an_aged_row_leaves_and_a_marked_or_fixed_one_stays() {
+        let live = LiveRows::default();
+        let base = base();
+        live.push(&base, &[cut(3.0), cut(2.0)], true);
+        live.push(&base, &[cut(1.0)], false);
+        let v = live.newest().unwrap();
+        assert_eq!((v.era, v.rows), (0, 3));
+        // At node 100 a node LP has the second row binding; the others have their join mark, 0.
+        live.touch(v, &[Basic, Lower, Basic], 100, 1);
+        // Nothing is 200 nodes old at node 150.
+        assert_eq!(live.remove_aged(&base, 150, 200, 1), 0);
+        assert_eq!(live.newest().unwrap().era, 0);
+        // At node 250 the first row is; the second was marked at 100, the third is not removable.
+        assert_eq!(live.remove_aged(&base, 250, 200, 1), 1);
+        let newer = live.newest().unwrap();
+        assert_eq!((newer.era, newer.rows), (1, 3));
+        assert_eq!(carried_rhs(newer), [2.0, 1.0]);
+        assert_eq!(live.removed(), 1);
+        // The older version is unchanged, and it is the last of its era.
+        assert_eq!(carried_rhs(v), [3.0, 2.0, 1.0]);
+        assert!(std::ptr::eq(live.last_of(0).unwrap(), v));
+        assert!(std::ptr::eq(live.last_of(1).unwrap(), newer));
+        // A row that joins now follows the kept ones, and takes the clock as its mark.
+        live.push(&base, &[cut(0.5)], true);
+        let newest = live.newest().unwrap();
+        assert_eq!((newest.era, newest.rows), (1, 4));
+        assert_eq!(carried_rhs(newest), [2.0, 1.0, 0.5]);
+        assert_eq!(live.len(), 4);
+        // Fewer old rows than the least asked for: nothing leaves.
+        assert_eq!(live.remove_aged(&base, 10_000, 200, 3), 0);
+        assert_eq!(live.remove_aged(&base, 10_000, 200, 2), 2);
+        assert_eq!(carried_rhs(live.newest().unwrap()), [1.0]);
+    }
+
+    /// A young mark is not written again: a row marked at node 100 keeps that mark at node 104
+    /// under a step of 8, and takes node 108.
+    #[test]
+    fn a_mark_is_written_once_a_step() {
+        let live = LiveRows::default();
+        let base = base();
+        live.push(&base, &[cut(3.0)], true);
+        let v = live.newest().unwrap();
+        live.touch(v, &[Lower], 100, 8);
+        live.touch(v, &[Lower], 104, 8);
+        // Marked at 100: 200 nodes old at 300.
+        assert_eq!(live.remove_aged(&base, 299, 200, 1), 0);
+        live.touch(v, &[Lower], 108, 8);
+        assert_eq!(live.remove_aged(&base, 300, 200, 1), 0);
+        assert_eq!(live.remove_aged(&base, 308, 200, 1), 1);
+    }
+
+    /// A stored basis is carried across a removal row by row: a kept row keeps its status, a
+    /// removed row with a basic logical drops out, a row that joined later enters basic; a
+    /// removed row with a nonbasic logical refuses the basis and leaves it as it was.
+    #[test]
+    fn a_basis_is_carried_across_a_removal_unless_a_removed_row_binds() {
+        let live = LiveRows::default();
+        let base = base();
+        // Two columns and the base's row are the fixed part.
+        let fixed = 3;
+        live.push(&base, &[cut(3.0), cut(2.0), cut(1.0)], true);
+        let old = live.newest().unwrap();
+        live.touch(old, &[Basic, Lower, Basic], 300, 1);
+        assert_eq!(live.remove_aged(&base, 400, 200, 1), 2);
+        live.push(&base, &[cut(0.5)], true);
+        let newest = live.newest().unwrap();
+        assert_eq!(carried_rhs(newest), [2.0, 0.5]);
+
+        // Stored when only two rows had joined, the removed first one slack.
+        let mut basis = vec![Lower, Basic, Lower, Basic, Lower];
+        assert_eq!(live.carry(&mut basis, fixed, 0, newest), Ok(()));
+        assert_eq!(basis, [Lower, Basic, Lower, Lower, Basic]);
+
+        // Stored over all three rows with the removed third one binding: refused, untouched.
+        let mut bound = vec![Lower, Basic, Lower, Basic, Lower, Lower];
+        let before = bound.clone();
+        assert_eq!(live.carry(&mut bound, fixed, 0, newest), Err(Binding));
+        assert_eq!(bound, before);
+        // Its node is solved on the last version of its era, which the basis fits as stored.
+        let last = live.last_of(0).unwrap();
+        assert_eq!(bound.len(), fixed + carried_rhs(last).len());
+
+        // A basis of the root's relaxation alone carries with every live row basic.
+        let mut root = vec![Lower, Basic, Lower];
+        assert_eq!(live.carry(&mut root, fixed, 0, newest), Ok(()));
+        assert_eq!(root, [Lower, Basic, Lower, Basic, Basic]);
     }
 }
