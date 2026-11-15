@@ -80,7 +80,7 @@
 //!                           #          iterate s/crossover s/crossover iterations
 //! stats.memory_limit_mib=7168 # --stats: the memory limit the search ran under (0 = none known)
 //! stats.tree_nodes=4120     # --stats: the most nodes the search trees held, summed over racers
-//! stats.tree_chain_nodes=1310 # --stats: of those, nodes recording a parent's own tightenings
+//! stats.tree_chain_entries=1310 # --stats: the most bound changes the nodes' chains of own tightenings recorded
 //! stats.tree_open=1880      # --stats: the most open nodes the trees held
 //! stats.tree_basis_bytes=96000 # --stats: the most bytes of stored warm-start bases
 //! stats.tree_bytes=371000   # --stats: the most bytes the trees held (nodes, open entries, bases)
@@ -913,7 +913,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         );
         let tree = &sol.tree_memory;
         println!("stats.tree_nodes={}", tree.nodes);
-        println!("stats.tree_chain_nodes={}", tree.chain_nodes);
+        println!("stats.tree_chain_entries={}", tree.chain_entries);
         println!("stats.tree_open={}", tree.open);
         println!("stats.tree_basis_bytes={}", tree.basis_bytes);
         println!("stats.tree_bytes={}", tree.bytes);

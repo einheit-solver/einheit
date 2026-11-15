@@ -5340,7 +5340,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                     self.record_history(id, self.key(sol.objective) >= self.cutoff_key);
                     let (depth, ncol, nstep, nbound) = {
                         let n = self.tree.node(id);
-                        (n.depth, n.col, n.step, n.bound_key)
+                        (n.depth, n.col, n.step(), n.bound_key)
                     };
                     // Pseudocost learning signal: credit the realized LP-bound rise of
                     // this branch to its column/side. A no-op (inlined away) for stateless
@@ -5424,8 +5424,9 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     /// node that is not a branching's child (an indicator's split, a re-solve) teaches nothing.
     fn record_history(&mut self, id: NodeId, cutoff: bool) {
         let n = self.tree.node(id);
-        if n.step.frac_dist > 0.0 {
-            let dir = if n.step.up {
+        let step = n.step();
+        if step.frac_dist > 0.0 {
+            let dir = if step.up {
                 BranchDir::Up
             } else {
                 BranchDir::Down
@@ -5618,18 +5619,31 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         self.stats.rcf_root_tightenings = self.root_fixes.len() as u64;
     }
 
+    /// Record node `id`'s own tightenings `own` as its chain, when it has both.
+    fn attach_chain(&mut self, id: Option<NodeId>, own: &[(usize, f64, f64)]) {
+        if let Some(id) = id
+            && !own.is_empty()
+        {
+            self.stats.chain_entries += own.len() as u64;
+            self.tree.attach_chain(id, own);
+        }
+    }
+
     /// Read the process's memory, and schedule the next reading. `true` at the limit. The reading
     /// asks for room for this racer's tree to grow before its next one; memory at the soft
     /// threshold makes new children store no basis ([`Shared::check_memory`]).
     fn memory_full(&mut self) -> bool {
         let every = self.shared.memory_every();
         self.next_memory_check = self.nodes + every;
-        // At most two children per solved node until the next reading, plus the chain recording
-        // a node's own tightenings (the mean so far stands in for the next nodes').
-        let per_node = 2 + self.stats.chain_entries.div_ceil(self.nodes.max(1));
-        let stores = usize::try_from(per_node * every).unwrap_or(usize::MAX);
+        // At most two children per solved node until the next reading, and the chain recording a
+        // node's own tightenings (the mean so far stands in for the next nodes').
+        let stores = usize::try_from(2 * every).unwrap_or(usize::MAX);
+        let per_node = self.stats.chain_entries.div_ceil(self.nodes.max(1));
+        let entries = usize::try_from(per_node * every).unwrap_or(usize::MAX);
         self.stats.tree_peak = self.stats.tree_peak.max(self.tree.memory());
-        self.shared.check_memory(self.tree.growth_bytes(stores)) == Pressure::Full
+        self.shared
+            .check_memory(self.tree.growth_bytes(stores, entries))
+            == Pressure::Full
     }
 
     /// This racer's own nodes are spent: with one racer the proof is closed; with several, wait
@@ -5710,7 +5724,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         };
         let (step, bound_key, depth) = {
             let n = self.tree.node(id);
-            (n.step, n.bound_key, n.depth)
+            (n.step(), n.bound_key, n.depth)
         };
         if bound_key >= self.cutoff_key {
             self.tree.close(id);
@@ -5924,16 +5938,10 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             }
         };
 
-        // The node's own propagated tightenings hold in its whole subtree: a chain of closed nodes
-        // under it records them, and the children hang below the chain.
-        let chain = match id {
-            Some(id) if !own.is_empty() => {
-                self.stats.chain_entries += own.len() as u64;
-                Some(self.tree.store_chain(id, own, bound_key, depth))
-            }
-            _ => None,
-        };
-        let parent = chain.or(id);
+        // The node's own propagated tightenings hold in its whole subtree: its chain records them,
+        // and the children's trails read them after its own delta.
+        self.attach_chain(id, own);
+        let parent = id;
         // Branch col at val: children take the floor/ceil halves of its effective node domain.
         let relax = self.relax();
         let (eff_lo, eff_hi) = match parent {
@@ -5996,12 +6004,9 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             // Both halves empty: no integer value exists in the domain — integer-infeasible node.
             (false, false) => {}
         }
-        if let Some(last) = chain {
-            #[cfg(test)]
-            {
-                self.chained_children += u64::from(down_ok) + u64::from(up_ok);
-            }
-            self.tree.close_chain(last, own.len());
+        #[cfg(test)]
+        if id.is_some() && !own.is_empty() {
+            self.chained_children += u64::from(down_ok) + u64::from(up_ok);
         }
         None
     }
@@ -6022,14 +6027,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         lo: f64,
         hi: f64,
     ) {
-        let chain = match id {
-            Some(id) if !own.is_empty() => {
-                self.stats.chain_entries += own.len() as u64;
-                Some(self.tree.store_chain(id, own, bound_key, depth))
-            }
-            _ => None,
-        };
-        let parent = chain.or(id);
+        self.attach_chain(id, own);
+        let parent = id;
         let basis: Basis = if self.shared.memory_tight() {
             None
         } else {
@@ -6046,9 +6045,6 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             .store(parent, col32, lo, hi, step, bound_key, depth + 1, basis);
         self.plunge = Some(nid);
         self.stats.node_resolves += 1;
-        if let Some(last) = chain {
-            self.tree.close_chain(last, own.len());
-        }
     }
 
     /// Call the plugins' separators due at this node on its point: those whose `node_every`
@@ -6271,14 +6267,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         own: &[(usize, f64, f64)],
         bound_key: f64,
     ) -> NodeId {
-        let chain = match id {
-            Some(id) if !own.is_empty() => {
-                self.stats.chain_entries += own.len() as u64;
-                Some(self.tree.store_chain(id, own, bound_key, depth))
-            }
-            _ => None,
-        };
-        let parent = chain.or(id);
+        self.attach_chain(id, own);
+        let parent = id;
         // The child restates column 0's bounds at the node: a bound change that changes nothing.
         let relax = self.relax();
         let (lo, hi) = match parent {
@@ -6301,9 +6291,6 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             .store(parent, 0, lo, hi, step, bound_key, depth + 1, basis);
         self.plunge = Some(nid);
         self.stats.node_resolves += 1;
-        if let Some(last) = chain {
-            self.tree.close_chain(last, own.len());
-        }
         nid
     }
 

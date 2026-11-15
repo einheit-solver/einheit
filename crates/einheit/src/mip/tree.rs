@@ -19,8 +19,8 @@ pub type NodeId = u32;
 /// Sentinel parent for the two root children (their trail is just their own delta).
 const NO_PARENT: NodeId = NodeId::MAX;
 
-/// The bit of [`Node`]'s reference count that marks a chain node ([`Tree::store_chain`]).
-const CHAIN: u32 = 1 << 31;
+/// A node with no chain of tightenings ([`Tree::attach_chain`]).
+const NO_CHAIN: u32 = u32::MAX;
 
 /// A basis statement packed at two bits per variable — [`BasisStatus`] has four values — so an
 /// open node's warm start costs `(n + m) / 4` bytes instead of `n + m`.
@@ -106,20 +106,34 @@ pub struct Node {
     pub col: u32,
     pub lo: f64,
     pub hi: f64,
-    /// The branch signal for pseudocost learning.
-    pub step: BranchStep,
+    /// The branch signal for pseudocost learning ([`Node::step`]), packed: the rounding distance,
+    /// negative (the sign bit, so `-0.0` too) for the ceiling child.
+    step: f32,
+    /// The node's own tightenings, which hold below it after its delta: a span of the tree's
+    /// chain store ([`Tree::attach_chain`]), or [`NO_CHAIN`].
+    chain: u32,
     /// Parent's LP objective in key space — a valid lower bound on everything below this node.
     pub bound_key: f64,
     pub depth: u32,
     /// Live references: one while the node itself is open or in flight, plus one per stored child
-    /// not yet released. At zero the slot is freed and reused ([`Tree::close`]). The top bit
-    /// ([`CHAIN`]) marks a node recording its parent's own tightenings, and is not a reference.
+    /// not yet released. At zero the slot is freed and reused ([`Tree::close`]).
     refs: u32,
     /// The parent's per-variable basis statement (`Solution::var_status`), packed — the warm
     /// start, shared by the siblings of one branching, and taken out when the node is picked up
     /// ([`Tree::take_basis`]), so a solved or pruned node holds none: memory follows the open
     /// frontier, not every node ever created.
     pub basis: Basis,
+}
+
+impl Node {
+    /// The branch signal for pseudocost learning.
+    #[must_use]
+    pub fn step(&self) -> BranchStep {
+        BranchStep {
+            up: self.step.is_sign_negative(),
+            frac_dist: self.step.abs(),
+        }
+    }
 }
 
 /// Heap entry: min-first by `bound_key`, the store order (`seq`) as the deterministic tie-break
@@ -153,6 +167,138 @@ impl Ord for OpenEntry {
     }
 }
 
+/// A span of the chain store: `len` entries from `start`. A freed span has `len == 0`.
+#[derive(Debug, Clone, Copy)]
+struct Span {
+    start: u32,
+    len: u32,
+}
+
+/// The tree's chains of own tightenings ([`Tree::attach_chain`]), as structure-of-arrays
+/// `(col, lo, hi)` entries — 20 bytes a bound change — in spans. A new chain is appended; a freed
+/// span's entries become garbage, and once there is more garbage than live entries the store is
+/// compacted in place, so it holds at most about twice what is live.
+#[derive(Debug, Default)]
+struct ChainStore {
+    cols: Vec<u32>,
+    lo: Vec<f64>,
+    hi: Vec<f64>,
+    spans: Vec<Span>,
+    /// Freed span slots, reused by the next chain.
+    free: Vec<u32>,
+    /// Entries in live spans.
+    live: usize,
+}
+
+impl ChainStore {
+    /// Compaction waits for at least this many garbage entries, so a small store never compacts.
+    const COMPACT_MIN: usize = 1 << 12;
+
+    /// Store `deltas` as a new span and return its id.
+    fn store(&mut self, deltas: &[(usize, f64, f64)]) -> u32 {
+        let start = u32::try_from(self.cols.len()).expect("chain store outgrew u32");
+        let len = u32::try_from(deltas.len()).expect("chain outgrew u32");
+        for &(c, lo, hi) in deltas {
+            self.cols
+                .push(u32::try_from(c).expect("column index outgrew u32"));
+            self.lo.push(lo);
+            self.hi.push(hi);
+        }
+        self.live += deltas.len();
+        let span = Span { start, len };
+        match self.free.pop() {
+            Some(id) => {
+                self.spans[id as usize] = span;
+                id
+            }
+            None => {
+                let id = u32::try_from(self.spans.len()).expect("chain spans outgrew u32");
+                debug_assert_ne!(id, NO_CHAIN, "chain spans reached the sentinel");
+                self.spans.push(span);
+                id
+            }
+        }
+    }
+
+    /// Span `id`'s deltas, in the order they were stored.
+    fn deltas(&self, id: u32) -> impl DoubleEndedIterator<Item = (usize, f64, f64)> + '_ {
+        let Span { start, len } = self.spans[id as usize];
+        let r = start as usize..(start + len) as usize;
+        r.map(|i| (self.cols[i] as usize, self.lo[i], self.hi[i]))
+    }
+
+    /// Free span `id`; compact once the garbage outgrows the live entries.
+    fn free(&mut self, id: u32) {
+        let span = &mut self.spans[id as usize];
+        debug_assert!(span.len > 0, "freeing a freed chain");
+        self.live -= span.len as usize;
+        span.len = 0;
+        self.free.push(id);
+        let garbage = self.cols.len() - self.live;
+        if garbage >= Self::COMPACT_MIN && garbage > self.live {
+            self.compact();
+        }
+    }
+
+    /// Move every live span down over the garbage, in start order, and drop the tail.
+    fn compact(&mut self) {
+        let mut order: Vec<u32> = (0..self.spans.len() as u32)
+            .filter(|&id| self.spans[id as usize].len > 0)
+            .collect();
+        order.sort_unstable_by_key(|&id| self.spans[id as usize].start);
+        let mut to = 0usize;
+        for id in order {
+            let Span { start, len } = self.spans[id as usize];
+            let (from, n) = (start as usize, len as usize);
+            self.cols.copy_within(from..from + n, to);
+            self.lo.copy_within(from..from + n, to);
+            self.hi.copy_within(from..from + n, to);
+            self.spans[id as usize].start = to as u32;
+            to += n;
+        }
+        debug_assert_eq!(to, self.live);
+        self.cols.truncate(to);
+        self.lo.truncate(to);
+        self.hi.truncate(to);
+    }
+
+    /// Bytes the store's containers would request at once if they took `chains` more spans and
+    /// `entries` more entries ([`Tree::growth_bytes`]).
+    fn growth_bytes(&self, chains: usize, entries: usize) -> u64 {
+        fn next(len: usize, capacity: usize, more: usize, size: usize) -> u64 {
+            if capacity - len < more {
+                (capacity.max(more) * size) as u64
+            } else {
+                0
+            }
+        }
+        let n = self.cols.len();
+        next(n, self.cols.capacity(), entries, size_of::<u32>())
+            + next(n, self.lo.capacity(), entries, size_of::<f64>())
+            + next(n, self.hi.capacity(), entries, size_of::<f64>())
+            + next(
+                self.spans.len(),
+                self.spans.capacity(),
+                chains,
+                size_of::<Span>(),
+            )
+    }
+
+    /// Bytes of the live entries and the live spans.
+    fn held_bytes(&self) -> usize {
+        self.live * (size_of::<u32>() + 2 * size_of::<f64>())
+            + (self.spans.len() - self.free.len()) * size_of::<Span>()
+    }
+
+    /// Bytes the store's containers have reserved.
+    fn reserved_bytes(&self) -> usize {
+        self.cols.capacity() * size_of::<u32>()
+            + (self.lo.capacity() + self.hi.capacity()) * size_of::<f64>()
+            + self.spans.capacity() * size_of::<Span>()
+            + self.free.capacity() * size_of::<u32>()
+    }
+}
+
 /// The arena + best-bound frontier. A closed node stays in the arena while it is an ancestor of a
 /// live node (its delta is part of that node's trail); once no live node descends from it, its
 /// slot is freed and reused. Only ids move through the heap.
@@ -163,8 +309,8 @@ pub struct Tree {
     free: Vec<NodeId>,
     /// Nodes stored so far: the heap's tie-break, independent of slot reuse.
     seq: u64,
-    /// Live nodes recording a parent's own tightenings ([`Tree::store_chain`]).
-    chain_live: usize,
+    /// The nodes' own tightenings ([`Tree::attach_chain`]).
+    chains: ChainStore,
     /// Bytes of the distinct warm-start statements the arena holds.
     basis_bytes: u64,
     /// How many of this tree's arena nodes hold each basis statement it counts, by the
@@ -178,15 +324,16 @@ pub struct Tree {
 /// What a [`Tree`] holds, in counts and bytes ([`Tree::memory`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TreeMemory {
-    /// Live arena nodes: open, in flight, or an ancestor of one; chain nodes included.
+    /// Live arena nodes: open, in flight, or an ancestor of one.
     pub nodes: u64,
-    /// Of those, the nodes recording a parent's own tightenings.
-    pub chain_nodes: u64,
+    /// Bound changes the live nodes' chains of own tightenings record.
+    pub chain_entries: u64,
     /// Open nodes on the frontier.
     pub open: u64,
     /// Bytes of the distinct warm-start statements the arena holds.
     pub basis_bytes: u64,
-    /// Bytes of the live nodes, the open entries and the statements: what the tree holds.
+    /// Bytes of the live nodes, their chains, the open entries and the statements: what the tree
+    /// holds.
     pub bytes: u64,
     /// Bytes the tree's containers have reserved, used or not, plus the statements.
     pub reserved_bytes: u64,
@@ -198,7 +345,7 @@ impl TreeMemory {
     pub fn max(self, other: Self) -> Self {
         TreeMemory {
             nodes: self.nodes.max(other.nodes),
-            chain_nodes: self.chain_nodes.max(other.chain_nodes),
+            chain_entries: self.chain_entries.max(other.chain_entries),
             open: self.open.max(other.open),
             basis_bytes: self.basis_bytes.max(other.basis_bytes),
             bytes: self.bytes.max(other.bytes),
@@ -211,7 +358,7 @@ impl TreeMemory {
     pub fn sum(self, other: Self) -> Self {
         TreeMemory {
             nodes: self.nodes + other.nodes,
-            chain_nodes: self.chain_nodes + other.chain_nodes,
+            chain_entries: self.chain_entries + other.chain_entries,
             open: self.open + other.open,
             basis_bytes: self.basis_bytes + other.basis_bytes,
             bytes: self.bytes + other.bytes,
@@ -228,7 +375,7 @@ impl Tree {
             open: BinaryHeap::new(),
             free: Vec::new(),
             seq: 0,
-            chain_live: 0,
+            chains: ChainStore::default(),
             basis_bytes: 0,
             held: HashMap::new(),
         }
@@ -265,13 +412,16 @@ impl Tree {
     #[must_use]
     pub fn memory(&self) -> TreeMemory {
         let nodes = self.arena.len() - self.free.len();
-        let held = nodes * size_of::<Node>() + self.open.len() * size_of::<OpenEntry>();
+        let held = nodes * size_of::<Node>()
+            + self.open.len() * size_of::<OpenEntry>()
+            + self.chains.held_bytes();
         let reserved = self.arena.capacity() * size_of::<Node>()
             + self.open.capacity() * size_of::<OpenEntry>()
-            + self.free.capacity() * size_of::<NodeId>();
+            + self.free.capacity() * size_of::<NodeId>()
+            + self.chains.reserved_bytes();
         TreeMemory {
             nodes: nodes as u64,
-            chain_nodes: self.chain_live as u64,
+            chain_entries: self.chains.live as u64,
             open: self.open.len() as u64,
             basis_bytes: self.basis_bytes,
             bytes: held as u64 + self.basis_bytes,
@@ -299,7 +449,12 @@ impl Tree {
             col,
             lo,
             hi,
-            step,
+            step: if step.up {
+                -step.frac_dist
+            } else {
+                step.frac_dist
+            },
+            chain: NO_CHAIN,
             bound_key,
             depth,
             refs: 1,
@@ -358,17 +513,18 @@ impl Tree {
         let mut cur = id;
         loop {
             let n = &mut self.arena[cur as usize];
-            debug_assert!(n.refs & !CHAIN > 0, "closing a freed node");
+            debug_assert!(n.refs > 0, "closing a freed node");
             n.refs -= 1;
-            if n.refs & !CHAIN > 0 {
+            if n.refs > 0 {
                 return;
             }
             let parent = n.parent;
-            let chain = n.refs & CHAIN != 0;
-            n.refs = 0;
+            let chain = std::mem::replace(&mut n.chain, NO_CHAIN);
             let basis = n.basis.take();
             self.release(&basis);
-            self.chain_live -= usize::from(chain);
+            if chain != NO_CHAIN {
+                self.chains.free(chain);
+            }
             self.free.push(cur);
             if parent == NO_PARENT {
                 return;
@@ -417,50 +573,15 @@ impl Tree {
         id
     }
 
-    /// Record bound changes that hold below `parent` — its own propagated tightenings — as a
-    /// chain of closed nodes under it, one absolute `(col, lo, hi)` delta each, and return the
-    /// chain's last node: the parent to store `parent`'s children under, so their
-    /// [`trail`](Self::trail) and [`effective_bounds`](Self::effective_bounds) read the
-    /// tightenings. The chain nodes carry `parent`'s bound and depth and are never enqueued.
-    /// Call [`close_chain`](Self::close_chain) once the children are stored: from then on the
-    /// chain lives exactly as long as a descendant does. `deltas` must not be empty.
-    pub fn store_chain(
-        &mut self,
-        parent: NodeId,
-        deltas: &[(usize, f64, f64)],
-        bound_key: f64,
-        depth: u32,
-    ) -> NodeId {
+    /// Record bound changes that hold below node `id` — its own propagated tightenings — as its
+    /// chain: absolute `(col, lo, hi)` deltas that [`trail`](Self::trail) and
+    /// [`effective_bounds`](Self::effective_bounds) read after the node's own delta, so the
+    /// children stored under `id` read them too. The chain lives exactly as long as the node.
+    /// `deltas` must not be empty, and a node takes one chain.
+    pub fn attach_chain(&mut self, id: NodeId, deltas: &[(usize, f64, f64)]) {
         debug_assert!(!deltas.is_empty(), "an empty chain");
-        let mut last = parent;
-        for &(c, lo, hi) in deltas {
-            let col = u32::try_from(c).expect("column index outgrew u32");
-            last = self.store(
-                Some(last),
-                col,
-                lo,
-                hi,
-                BranchStep::default(),
-                bound_key,
-                depth,
-                None,
-            );
-            self.arena[last as usize].refs |= CHAIN;
-        }
-        self.chain_live += deltas.len();
-        last
-    }
-
-    /// Drop the chain's own references, `len` nodes up from `last` (as returned by
-    /// [`store_chain`](Self::store_chain)): each chain node then lives while a node below it
-    /// does, and a chain no child was stored under is freed here.
-    pub fn close_chain(&mut self, last: NodeId, len: usize) {
-        let mut cur = last;
-        for _ in 0..len {
-            let parent = self.arena[cur as usize].parent;
-            self.close(cur);
-            cur = parent;
-        }
+        debug_assert_eq!(self.arena[id as usize].chain, NO_CHAIN, "a second chain");
+        self.arena[id as usize].chain = self.chains.store(deltas);
     }
 
     /// Pop the most promising open node (smallest bound, then oldest). `None` = frontier empty.
@@ -494,6 +615,10 @@ impl Tree {
         let mut cur = id;
         loop {
             let n = &self.arena[cur as usize];
+            // Collected leaf→root: the chain backwards, then the node's own delta before it.
+            if n.chain != NO_CHAIN {
+                out.extend(self.chains.deltas(n.chain).rev());
+            }
             out.push((n.col as usize, n.lo, n.hi));
             if n.parent == NO_PARENT {
                 break;
@@ -504,9 +629,8 @@ impl Tree {
     }
 
     /// The columns branched on along the path to node `id`, root first, into `out` (cleared
-    /// first): the deltas whose node is deeper than its parent, so a chain of the parent's own
-    /// tightenings ([`store_chain`](Self::store_chain), stored at the parent's depth) is left
-    /// out. A column branched on twice appears twice.
+    /// first): the deltas whose node is deeper than its parent, never a chain's tightenings
+    /// ([`attach_chain`](Self::attach_chain)). A column branched on twice appears twice.
     pub fn branched_into(&self, id: NodeId, out: &mut Vec<u32>) {
         out.clear();
         let mut cur = id;
@@ -536,6 +660,12 @@ impl Tree {
         let mut cur = id;
         loop {
             let n = &self.arena[cur as usize];
+            // The chain holds after the node's delta, and its last change to `col` wins.
+            if n.chain != NO_CHAIN
+                && let Some((_, lo, hi)) = self.chains.deltas(n.chain).rev().find(|d| d.0 == col)
+            {
+                return (lo, hi);
+            }
             if n.col as usize == col {
                 return (n.lo, n.hi);
             }
@@ -547,10 +677,10 @@ impl Tree {
     }
 
     /// Bytes of address space the tree's containers would request at once if they grew within
-    /// the next `stores` stored nodes: a full container asks for its whole doubled size in one
-    /// allocation. `0` while each has that much room left.
+    /// the next `stores` stored nodes and `entries` chain entries: a full container asks for its
+    /// whole doubled size in one allocation. `0` while each has that much room left.
     #[must_use]
-    pub(crate) fn growth_bytes(&self, stores: usize) -> u64 {
+    pub(crate) fn growth_bytes(&self, stores: usize, entries: usize) -> u64 {
         fn next<T>(len: usize, capacity: usize, stores: usize) -> u64 {
             if capacity - len < stores {
                 (capacity.max(stores) * size_of::<T>()) as u64
@@ -561,6 +691,7 @@ impl Tree {
         next::<Node>(self.arena.len(), self.arena.capacity(), stores)
             + next::<OpenEntry>(self.open.len(), self.open.capacity(), stores)
             + next::<NodeId>(self.free.len(), self.free.capacity(), stores)
+            + self.chains.growth_bytes(entries.min(stores), entries)
     }
 
     /// Live nodes that neither an open node nor `extra` (the plunge target) descends to — nodes
@@ -621,12 +752,22 @@ impl Tree {
             }
         }
         let nodes = live.len();
+        let chains: Vec<u32> = live
+            .iter()
+            .map(|n| n.chain)
+            .filter(|&c| c != NO_CHAIN)
+            .collect();
+        let entries: usize = chains.iter().map(|&c| self.chains.deltas(c).count()).sum();
+        let chain_bytes =
+            entries * (size_of::<u32>() + 2 * size_of::<f64>()) + chains.len() * size_of::<Span>();
         TreeMemory {
             nodes: nodes as u64,
-            chain_nodes: live.iter().filter(|n| n.refs & CHAIN != 0).count() as u64,
+            chain_entries: entries as u64,
             open: self.open.len() as u64,
             basis_bytes,
-            bytes: (nodes * size_of::<Node>() + self.open.len() * size_of::<OpenEntry>()) as u64
+            bytes: (nodes * size_of::<Node>()
+                + self.open.len() * size_of::<OpenEntry>()
+                + chain_bytes) as u64
                 + basis_bytes,
             reserved_bytes: self.memory().reserved_bytes,
         }
@@ -769,7 +910,10 @@ mod tests {
             "not the other root"
         );
         let n = t.node(id);
-        assert_eq!((n.col, n.depth, n.bound_key, n.step.up), (7, 3, 2.0, true));
+        assert_eq!(
+            (n.col, n.depth, n.bound_key, n.step().up),
+            (7, 3, 2.0, true)
+        );
         assert_eq!(n.basis.as_ref().map(|b| b.len()), Some(1));
         assert_eq!(t.open_len(), 1, "adopting does not enqueue");
     }
@@ -822,7 +966,7 @@ mod tests {
         }
         // A full arena doubles on the next store: one request of its whole new size.
         let full = (t.arena.capacity() * size_of::<Node>()) as u64;
-        assert!(t.growth_bytes(1) >= full);
+        assert!(t.growth_bytes(1, 0) >= full);
 
         while let Some(id) = t.pop_best() {
             t.close(id);
@@ -835,8 +979,8 @@ mod tests {
         .into_iter()
         .min()
         .unwrap();
-        assert_eq!(t.growth_bytes(room), 0, "room for {room} more stores");
-        assert!(t.growth_bytes(room + 1) > 0);
+        assert_eq!(t.growth_bytes(room, 0), 0, "room for {room} more stores");
+        assert!(t.growth_bytes(room + 1, 0) > 0);
     }
 
     #[test]
@@ -894,36 +1038,159 @@ mod tests {
         let a = t.store(None, 0, 0.0, 1.0, s, 1.0, 1, leaf_basis());
         // a's propagation tightened col 3 to [2, 5] and col 4 to [0, 0].
         let deltas = [(3, 2.0, 5.0), (4, 0.0, 0.0)];
-        let last = t.store_chain(a, &deltas, 1.0, 1);
-        let down = t.push(Some(last), 3, 2.0, 3.0, s, 2.0, 2, leaf_basis());
-        let up = t.store(Some(last), 3, 4.0, 5.0, s, 2.0, 2, leaf_basis());
-        t.close_chain(last, deltas.len());
+        t.attach_chain(a, &deltas);
+        let down = t.push(Some(a), 3, 2.0, 3.0, s, 2.0, 2, leaf_basis());
+        let up = t.store(Some(a), 3, 4.0, 5.0, s, 2.0, 2, leaf_basis());
         t.close(a);
         assert_eq!(
             t.trail(up),
             vec![(0, 0.0, 1.0), (3, 2.0, 5.0), (4, 0.0, 0.0), (3, 4.0, 5.0)]
         );
         assert_eq!(t.effective_bounds(up, 4, 0.0, 1.0), (0.0, 0.0));
-        assert_eq!(t.effective_bounds(last, 3, 0.0, 9.0), (2.0, 5.0));
-        assert_eq!(t.open_len(), 1, "chain nodes are never enqueued");
+        assert_eq!(
+            t.effective_bounds(a, 3, 0.0, 9.0),
+            (2.0, 5.0),
+            "the chain wins"
+        );
+        assert_eq!(
+            t.effective_bounds(a, 0, -9.0, 9.0),
+            (0.0, 1.0),
+            "a's own delta"
+        );
+        let mut branched = Vec::new();
+        t.branched_into(up, &mut branched);
+        assert_eq!(branched, [0, 3], "a chain is never a branching");
+        assert_eq!(t.open_len(), 1);
         assert_eq!(
             t.live_nodes(),
-            5,
-            "a, the two chain nodes, and both children"
+            3,
+            "a and both children: the chain is no node"
         );
+        assert_eq!(t.memory().chain_entries, 2);
         t.close(up);
-        assert_eq!(t.live_nodes(), 4);
+        assert_eq!(t.live_nodes(), 2);
         assert_eq!(t.pop_best(), Some(down));
         t.close(down);
-        assert_eq!(t.live_nodes(), 0, "the last child frees the chain and a");
+        assert_eq!(t.live_nodes(), 0, "the last child frees a");
+        assert_eq!(t.memory().chain_entries, 0, "and a's chain");
 
-        // A chain no child was stored under is freed by closing it.
+        // A chain no child was stored under is freed with its node.
         let b = t.store(None, 0, 0.0, 1.0, s, 1.0, 1, leaf_basis());
-        let last = t.store_chain(b, &deltas, 1.0, 1);
-        t.close_chain(last, deltas.len());
-        assert_eq!(t.live_nodes(), 1, "only b, still in flight");
+        t.attach_chain(b, &deltas);
+        assert_eq!(t.memory().chain_entries, 2);
         t.close(b);
         assert_eq!(t.live_nodes(), 0);
+        assert_eq!(t.memory().chain_entries, 0);
+    }
+
+    #[test]
+    fn a_column_tightened_twice_reads_its_deepest_bound() {
+        let mut t = Tree::new();
+        let s = BranchStep::default();
+        let a = t.store(None, 5, 0.0, 9.0, s, 1.0, 1, None);
+        t.attach_chain(a, &[(5, 1.0, 9.0), (6, 0.0, 4.0), (5, 2.0, 8.0)]);
+        let b = t.store(Some(a), 6, 0.0, 3.0, s, 1.0, 2, None);
+        t.attach_chain(b, &[(5, 3.0, 8.0)]);
+        let c = t.store(Some(b), 7, 1.0, 1.0, s, 1.0, 3, None);
+        assert_eq!(
+            t.effective_bounds(c, 5, -9.0, 99.0),
+            (3.0, 8.0),
+            "b's chain"
+        );
+        assert_eq!(
+            t.effective_bounds(a, 5, -9.0, 99.0),
+            (2.0, 8.0),
+            "a chain's last"
+        );
+        assert_eq!(
+            t.effective_bounds(c, 6, -9.0, 99.0),
+            (0.0, 3.0),
+            "b's own delta"
+        );
+        // Replayed in order, later wins: the trail ends at the same bounds.
+        let trail = t.trail(c);
+        assert_eq!(
+            trail,
+            [
+                (5, 0.0, 9.0),
+                (5, 1.0, 9.0),
+                (6, 0.0, 4.0),
+                (5, 2.0, 8.0),
+                (6, 0.0, 3.0),
+                (5, 3.0, 8.0),
+                (7, 1.0, 1.0),
+            ]
+        );
+        // An adopted copy reads the same.
+        let mut u = Tree::new();
+        let id = u.adopt(&trail, s, 1.0, 3, None);
+        assert_eq!(u.trail(id), trail);
+        for col in 5..8 {
+            assert_eq!(
+                u.effective_bounds(id, col, -9.0, 99.0),
+                t.effective_bounds(c, col, -9.0, 99.0)
+            );
+        }
+    }
+
+    #[test]
+    fn the_chain_store_compacts_and_every_live_chain_reads_the_same() {
+        let mut t = Tree::new();
+        let s = BranchStep::default();
+        let delta = |i: usize, k: usize| (i % 97, k as f64, (i + k) as f64);
+        // Many nodes with chains of varying length; close most, keeping every fifth open.
+        let mut kept = Vec::new();
+        for i in 0..3000 {
+            let id = t.push(None, 0, 0.0, 1.0, s, i as f64, 1, None);
+            let len = 1 + i % 7;
+            let deltas: Vec<_> = (0..len).map(|k| delta(i, k)).collect();
+            t.attach_chain(id, &deltas);
+            if i % 5 == 0 {
+                kept.push((id, deltas));
+            }
+        }
+        let before = t.chains.cols.len();
+        while let Some(id) = t.pop_best() {
+            if !kept.iter().any(|&(k, _)| k == id) {
+                t.close(id);
+            }
+        }
+        assert!(t.chains.cols.len() < before, "the store compacted");
+        assert!(t.chains.cols.len() <= 2 * t.chains.live + ChainStore::COMPACT_MIN);
+        for (id, deltas) in &kept {
+            let trail = t.trail(*id);
+            assert_eq!(&trail[1..], deltas.as_slice(), "chain of node {id}");
+        }
+        assert_eq!(t.memory(), t.walked_memory());
+        // Freed spans and entries are reused by new chains.
+        let id = t.store(None, 1, 0.0, 1.0, s, 0.0, 1, None);
+        t.attach_chain(id, &[(4, 1.0, 2.0)]);
+        assert_eq!(t.trail(id), [(1, 0.0, 1.0), (4, 1.0, 2.0)]);
+        assert_eq!(t.memory(), t.walked_memory());
+    }
+
+    #[test]
+    fn a_node_keeps_its_branch_step_packed() {
+        let mut t = Tree::new();
+        for (up, frac_dist) in [(true, 0.25), (false, 0.75), (true, 0.0), (false, 0.0)] {
+            let id = t.store(
+                None,
+                0,
+                0.0,
+                1.0,
+                BranchStep { up, frac_dist },
+                0.0,
+                1,
+                None,
+            );
+            let step = t.node(id).step();
+            assert_eq!((step.up, step.frac_dist), (up, frac_dist));
+        }
+        assert_eq!(
+            size_of::<Node>(),
+            56,
+            "the step and the chain fit the old step's bytes"
+        );
     }
 
     /// Two racers' trees hold one statement (a donated node carries its parent's basis): each
@@ -966,15 +1233,14 @@ mod tests {
         assert_eq!(t.memory().basis_bytes, 0, "a taken basis leaves the count");
         drop(a_basis);
         // a's two tightenings, then two children sharing one basis.
-        let last = t.store_chain(a, &[(3, 2.0, 5.0), (4, 0.0, 0.0)], 1.0, 1);
+        t.attach_chain(a, &[(3, 2.0, 5.0), (4, 0.0, 0.0)]);
         let shared = basis(100);
-        let down = t.push(Some(last), 3, 2.0, 3.0, s, 2.0, 2, shared.clone());
-        let up = t.push(Some(last), 3, 4.0, 5.0, s, 2.0, 2, shared);
-        t.close_chain(last, 2);
+        let down = t.push(Some(a), 3, 2.0, 3.0, s, 2.0, 2, shared.clone());
+        let up = t.push(Some(a), 3, 4.0, 5.0, s, 2.0, 2, shared);
         t.close(a);
         let m = t.memory();
         assert_eq!(m, t.walked_memory());
-        assert_eq!((m.nodes, m.chain_nodes, m.open), (5, 2, 2));
+        assert_eq!((m.nodes, m.chain_entries, m.open), (3, 2, 2));
         let one = t.node(down).basis.as_ref().unwrap().bytes();
         assert_eq!(m.basis_bytes, one, "two siblings, one statement");
         assert!(m.reserved_bytes >= m.bytes);
@@ -993,7 +1259,7 @@ mod tests {
         t.close(up_id);
         let m = t.memory();
         assert_eq!(
-            (m.nodes, m.chain_nodes, m.open, m.basis_bytes),
+            (m.nodes, m.chain_entries, m.open, m.basis_bytes),
             (0, 0, 0, 0)
         );
         assert_eq!(m, t.walked_memory());
@@ -1003,11 +1269,6 @@ mod tests {
         let bytes = donated.as_ref().unwrap().bytes();
         let id = t.adopt(&[(1, 0.0, 1.0), (2, 1.0, 1.0)], s, 3.0, 2, donated);
         assert_eq!(t.memory().basis_bytes, bytes);
-        assert_eq!(
-            t.memory().chain_nodes,
-            0,
-            "rebuilt ancestors are not chain nodes"
-        );
         t.close(id);
         assert_eq!(
             t.memory(),
