@@ -66,14 +66,17 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// [`search_with`] for a search run as a heuristic inside another: it stops, as a
-/// controller would stop it, once the search whose halt code is `outer` halts.
+/// controller would stop it, once the search whose halt code is `outer` halts. It races at most
+/// `threads` racers and starts no thread beside them ([`nested_options`]).
 pub(crate) fn solve_within<Br: Brancher>(
     lp: &Lp,
     opts: &Options,
     brancher: Br,
     outer: &AtomicU8,
+    threads: usize,
 ) -> Solution {
     let start = Instant::now();
+    let opts = &nested_options(opts, threads);
     race(
         lp,
         opts,
@@ -83,6 +86,25 @@ pub(crate) fn solve_within<Br: Brancher>(
         start,
         Some(outer),
     )
+}
+
+/// The options a search run inside another runs under: `opts` on at most `threads` racers (at
+/// least one, and never more than `opts` asks for), with no heuristics worker, no cutoff prober
+/// and a root LP that races no interior-point thread. The caller grants the threads: its own,
+/// plus racers that wait idle and cannot be woken while the sub-search runs. A sub-MIP thus
+/// never takes the search over its thread budget, where eight racers each running an
+/// eight-racer sub-MIP would load 64 threads (USER-directed, 2026-11-14).
+fn nested_options(opts: &Options, threads: usize) -> Options {
+    Options {
+        racers: threads.clamp(1, opts.racers.max(1)),
+        heur_queue: false,
+        cutoff_probing: false,
+        root_lp: match opts.root_lp {
+            RootLp::Race => RootLp::Dual,
+            one => one,
+        },
+        ..opts.clone()
+    }
 }
 
 /// Solve `lp` as a MIP with the rule `brancher`: the search [`solve`](crate::mip::solve) runs once it
@@ -4392,7 +4414,6 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         let sub_opts = Options {
             time_limit: Some(budget),
             node_limit: Some(submip::NODE_BUDGET),
-            racers: self.shared.racers(),
             sub_mip: false,
             // A sub-search looks for no symmetry: it is a neighbourhood of a model whose symmetry the
             // parent handled, and it would pay the whole detection budget per sub-MIP (decomp2's
@@ -4415,6 +4436,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             &sub_opts,
             Pseudocost::default(),
             self.shared.halt_code(),
+            self.root_threads(),
         );
         if !sol.objective.is_finite() || sol.x.len() != self.lp.num_cols() {
             return false;
@@ -4513,6 +4535,14 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             open_key: self.open_bound_key(),
             ..self.outcome(Status::Unknown, f64::NAN)
         }
+    }
+
+    /// The threads a sub-MIP the lead runs at the root may race: the lead's own and every racer
+    /// waiting idle for work. At the root the lead holds the only work, so no waiting racer can
+    /// wake while the sub-MIP runs, and the search stays within its thread budget. A sub-MIP on
+    /// the heuristics worker, or anywhere below the root, gets its caller's thread alone.
+    fn root_threads(&self) -> usize {
+        1 + self.shared.idle_racers()
     }
 
     fn has_incumbent(&self) -> bool {
@@ -4767,7 +4797,6 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             let sub_opts = Options {
                 time_limit: Some(left),
                 node_limit: Some(submip::NODE_BUDGET),
-                racers: 1,
                 sub_mip: false,
                 // A sub-search looks for no symmetry: it is a neighbourhood of a model whose symmetry the
                 // parent handled, and it would pay the whole detection budget per sub-MIP (decomp2's
@@ -4789,6 +4818,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 &sub_opts,
                 Pseudocost::default(),
                 self.shared.halt_code(),
+                1,
             );
             self.stats.proximity_runs += 1;
             if !sol.objective.is_finite() || sol.x.len() != self.lp.num_cols() {
@@ -4852,8 +4882,6 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         let sub_opts = Options {
             time_limit: Some(budget),
             node_limit: Some(submip::NODE_BUDGET),
-            // On the queue's time the sub-MIP runs on this racer's thread alone.
-            racers: if on_worker { 1 } else { self.shared.racers() },
             sub_mip: false,
             // A sub-search looks for no symmetry: it is a neighbourhood of a model whose symmetry the
             // parent handled, and it would pay the whole detection budget per sub-MIP (decomp2's
@@ -4878,6 +4906,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             &sub_opts,
             Pseudocost::default(),
             self.shared.halt_code(),
+            if on_worker { 1 } else { self.root_threads() },
         );
         self.stats.sub_mip_nodes += sol.nodes;
         self.stats.sub_mip_runs += 1;
@@ -4947,7 +4976,6 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         let sub_opts = Options {
             time_limit: Some(budget),
             node_limit: Some(submip::NODE_BUDGET),
-            racers: 1,
             sub_mip: false,
             // A sub-search looks for no symmetry: it is a neighbourhood of a model whose symmetry the
             // parent handled, and it would pay the whole detection budget per sub-MIP (decomp2's
@@ -4969,6 +4997,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             &sub_opts,
             Pseudocost::default(),
             self.shared.halt_code(),
+            1,
         );
         self.stats.crossover_runs += 1;
         if !sol.objective.is_finite() || sol.x.len() != self.lp.num_cols() {
@@ -7291,7 +7320,7 @@ mod tests {
         assert!(top.nodes > 1, "the tree must branch: {} nodes", top.nodes);
         assert!(top.fj_runs > 0, "the lone racer ran feasibility jump");
         let outer = Shared::new(&lp, None, &opts, -1.0, 1, MemoryWatch::none());
-        let inner = solve_within(&lp, &opts, Pseudocost::default(), outer.halt_code());
+        let inner = solve_within(&lp, &opts, Pseudocost::default(), outer.halt_code(), 1);
         assert_eq!(inner.status, Status::Optimal);
         assert!(
             inner.nodes > 1,
@@ -7299,6 +7328,57 @@ mod tests {
             inner.nodes
         );
         assert_eq!((inner.fj_runs, inner.heur_jobs), (0, 0));
+    }
+
+    /// A search run inside another races the threads its caller grants, never more than its
+    /// options ask for, and starts no thread beside them: it never takes the search that started
+    /// it over its thread budget.
+    #[test]
+    fn a_search_run_inside_another_races_only_the_threads_it_is_granted() {
+        let lp = fractional_knapsack();
+        let opts = Options {
+            racers: 4,
+            presolve: false,
+            fix_propagate: false,
+            root_cuts: false,
+            closed_root: false,
+            heur_queue: true,
+            cutoff_probing: true,
+            root_lp: RootLp::Race,
+            ..Options::default()
+        };
+        let top = search_with(&lp, &opts, Pseudocost::default());
+        // The outer search takes the four threads it is given, one of them the worker's.
+        assert_eq!((top.racers, top.heur_worker), (3, true));
+        let outer = Shared::new(&lp, None, &opts, -1.0, 1, MemoryWatch::none());
+        for (granted, raced) in [(0, 1), (1, 1), (3, 3), (9, 4)] {
+            let inner = solve_within(
+                &lp,
+                &opts,
+                Pseudocost::default(),
+                outer.halt_code(),
+                granted,
+            );
+            assert_eq!(inner.status, Status::Optimal);
+            assert_eq!(inner.racers, raced, "{granted} threads granted");
+            assert!(!inner.heur_worker, "no heuristics worker beside it");
+        }
+        let nested = nested_options(&opts, 1);
+        assert!(!nested.cutoff_probing, "no cutoff prober beside it");
+        assert_eq!(
+            nested.root_lp,
+            RootLp::Dual,
+            "no interior-point thread at its root"
+        );
+        let ipm = Options {
+            root_lp: RootLp::Ipm,
+            ..opts.clone()
+        };
+        assert_eq!(
+            nested_options(&ipm, 1).root_lp,
+            RootLp::Ipm,
+            "a lone method keeps its thread"
+        );
     }
 
     /// A search run inside another ([`solve_within`]) stops once that search halts.
@@ -7323,7 +7403,7 @@ mod tests {
                 presolve,
                 ..opts.clone()
             };
-            let sol = solve_within(&lp, &opts, Pseudocost::default(), outer.halt_code());
+            let sol = solve_within(&lp, &opts, Pseudocost::default(), outer.halt_code(), 1);
             assert_eq!(sol.status, Status::Stopped, "presolve {presolve}");
             assert_eq!(sol.nodes, 0, "presolve {presolve}: no LP solved");
         }

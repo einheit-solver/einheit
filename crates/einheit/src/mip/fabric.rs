@@ -1084,6 +1084,11 @@ impl<'a> Shared<'a> {
 
     /// Racers in this search.
     #[inline]
+    /// Racers waiting for work in the pool now.
+    pub(crate) fn idle_racers(&self) -> usize {
+        self.lock_pool().idle
+    }
+
     pub(crate) fn racers(&self) -> usize {
         self.racers
     }
