@@ -355,6 +355,13 @@ pub struct Options {
     /// moves. The closed loop on the first-round path keeps the shipped loop's count. Default
     /// `10`, the root's stall count in SCIP's separation loop; provisional, not fitted.
     pub closed_root_stall_rounds: u32,
+    /// How the restarted root's cut loop stops when the search restarts in the closed shape
+    /// after a closed-root loop that followed a shipped loop which had moved the bound
+    /// ([`ClosedRootRestart`]). Only [`ClosedRootTrigger::Stalled`] and
+    /// [`ClosedRootTrigger::Capped`] let such a loop in; a restart after an unmoved first
+    /// round runs with no tail-off whatever this says. Default
+    /// [`ClosedRootRestart::Shipped`].
+    pub closed_root_restart: ClosedRootRestart,
     /// **Cutoff probing**: on a thread beside the racers (between nodes with one racer), each
     /// time the incumbent improves, probe the binaries of the relaxation with the objective cutoff
     /// added as a row (`key(cᵀx) ≤ cutoff`), within [`Options::probing_budget`]. A probe set that
@@ -873,6 +880,28 @@ impl ClosedRootTrigger {
     }
 }
 
+/// The stop rule of the restarted root's cut loop after a closed-root loop that followed a
+/// shipped loop which had moved the bound ([`Options::closed_root_restart`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ClosedRootRestart {
+    /// No bound tail-off, as after a closed loop behind an unmoved first round.
+    Open,
+    /// The shipped loop's own tail-off and stall count. The default.
+    #[default]
+    Shipped,
+}
+
+impl ClosedRootRestart {
+    /// The lowercase token the settings take.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ClosedRootRestart::Open => "open",
+            ClosedRootRestart::Shipped => "shipped",
+        }
+    }
+}
+
 /// The method the root LP is solved by ([`Options::root_lp`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RootLp {
@@ -941,6 +970,7 @@ impl Default for Options {
             closed_root_loop: true,
             closed_root_trigger: ClosedRootTrigger::FirstRound,
             closed_root_stall_rounds: 10,
+            closed_root_restart: ClosedRootRestart::Shipped,
             cutoff_probing: true,
             fixprop_flips: fixprop::MAX_FLIPS,
             fixprop_backtrack: true,
@@ -1053,6 +1083,7 @@ impl std::fmt::Debug for Options {
             .field("closed_root_loop", &self.closed_root_loop)
             .field("closed_root_trigger", &self.closed_root_trigger)
             .field("closed_root_stall_rounds", &self.closed_root_stall_rounds)
+            .field("closed_root_restart", &self.closed_root_restart)
             .field("cutoff_probing", &self.cutoff_probing)
             .field("fixprop_flips", &self.fixprop_flips)
             .field("fixprop_backtrack", &self.fixprop_backtrack)

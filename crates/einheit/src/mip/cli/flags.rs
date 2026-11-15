@@ -23,7 +23,9 @@ use crate::mip::cuts::{AggregationRules, CoverChoice, CutSelection, Freeze};
 use crate::mip::fp;
 use crate::mip::lexred::LexOrder;
 use crate::mip::settings::Tree;
-use crate::mip::{ClosedRootTrigger, HeurTime, ImpliedStrengthening, Options, RootLp};
+use crate::mip::{
+    ClosedRootRestart, ClosedRootTrigger, HeurTime, ImpliedStrengthening, Options, RootLp,
+};
 
 /// One command-line option, or one `mip.*` value setting.
 pub struct Flag {
@@ -756,6 +758,25 @@ pub static FLAGS: &[Flag] = &[
                 return Err("`mip.closed_root.stall_rounds` must be at least 1".into());
             }
             p.opts.closed_root_stall_rounds = k;
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: Value::Choice(&["open", "shipped"]),
+        group: Group::Cuts,
+        help: "How the restarted root's cut loop stops after a closed-root loop that \
+               `mip.closed_root.trigger=stalled` or `capped` let in is adopted: with no bound \
+               tail-off, or as the shipped loop stops.",
+        default: Some(|o| o.closed_root_restart.as_str().to_owned()),
+        setting: None,
+        key: Some("mip.closed_root.restart_stop"),
+        fields: &[field!(closed_root_restart)],
+        apply: |p, v| {
+            p.opts.closed_root_restart = match v {
+                "open" => ClosedRootRestart::Open,
+                _ => ClosedRootRestart::Shipped,
+            };
             Ok(())
         },
     },

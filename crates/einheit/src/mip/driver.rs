@@ -59,7 +59,7 @@ use crate::mip::submip;
 use crate::mip::symmetry::{self, ChainChoice, ChainOffer, SymmetryReport};
 use crate::mip::tempering;
 use crate::mip::tree::{Basis, BranchStep, NodeId, PackedBasis, Tree, TreeMemory};
-use crate::mip::{ClosedRootTrigger, Options, RootLp, Solution, Status};
+use crate::mip::{ClosedRootRestart, ClosedRootTrigger, Options, RootLp, Solution, Status};
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -642,6 +642,7 @@ fn race_restarting<Br: Brancher, R: Reporter>(
         None
     };
     let seeded = seed.is_some();
+    let inherited = carried.closed_after_move;
     let (mut sol, restart) = race_on(
         lp,
         orig,
@@ -666,16 +667,21 @@ fn race_restarting<Br: Brancher, R: Reporter>(
         return sol;
     };
     // A search whose root adopted the closed-root loop ([`Options::closed_root_loop`]) restarts
-    // in its shape: clique and zero-half cuts, no bound tail-off, the binding freeze.
+    // in its shape: clique and zero-half cuts, no bound tail-off, the binding freeze. Where the
+    // adopted loop followed a shipped loop that had moved the bound, the restarted loop stops
+    // as [`Options::closed_root_restart`] says.
+    // A search that restarted after a moved shipped loop keeps that stop through later restarts.
+    let closed = closed.map(|shape| {
+        if inherited {
+            ClosedShape::AfterMove
+        } else {
+            shape
+        }
+    });
+    let after_move = inherited || closed == Some(ClosedShape::AfterMove);
     let closed_opts;
-    let opts = if closed {
-        let mut o = opts.clone();
-        o.clique_cuts = true;
-        o.zero_half_cuts = true;
-        o.root_cut_freeze = cuts::Freeze::Binding;
-        o.root_cut_stops.tailoff = 0.0;
-        o.cover_cuts = false;
-        closed_opts = o;
+    let opts = if let Some(shape) = closed {
+        closed_opts = closed_shape_options(opts, shape);
         &closed_opts
     } else {
         opts
@@ -712,6 +718,7 @@ fn race_restarting<Br: Brancher, R: Reporter>(
             orbitopes,
             restarted: true,
             rounds_done: prepared,
+            closed_after_move: after_move,
         };
         race_restarting(
             &presolved.model,
@@ -739,6 +746,7 @@ fn race_restarting<Br: Brancher, R: Reporter>(
                 orbitopes,
                 restarted: true,
                 rounds_done: prepared,
+                closed_after_move: after_move,
             },
             false,
             opts,
@@ -766,7 +774,24 @@ fn outer_halted(outer: Option<&AtomicU8>) -> bool {
 /// A search's request to restart: the model to restart on, the integer columns the root fixing
 /// fixed, and the pairs of literals probing proved conflicting, for the restarted search's clique
 /// table.
-type Restarting = (Lp, usize, bool, Vec<(u32, u32)>, bool, Vec<PackingOrbitope>);
+type Restarting = (
+    Lp,
+    usize,
+    bool,
+    Vec<(u32, u32)>,
+    Option<ClosedShape>,
+    Vec<PackingOrbitope>,
+);
+
+/// How the root that asks for a restart adopted the closed-root loop, which decides the stop
+/// rule of the restarted root's loop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClosedShape {
+    /// After a shipped loop whose first round left the bound unmoved.
+    Unmoved,
+    /// After a shipped loop that had moved the bound: another trigger let the closed loop in.
+    AfterMove,
+}
 
 /// What a restarted search carries from the search it restarts: probing's conflicts
 /// ([`carry_conflicts`]) and the packing orbitopes node propagation fixed by
@@ -783,6 +808,28 @@ struct Carried {
     /// on the racing probe's result and restarted on that model, so the restarted search runs
     /// them no more.
     rounds_done: bool,
+    /// Whether an earlier search of this chain restarted in the closed shape after a shipped
+    /// loop that had moved the bound ([`ClosedShape::AfterMove`]): later restarts keep its stop.
+    closed_after_move: bool,
+}
+
+/// The options of a search restarted in the closed shape: clique and zero-half cuts and the
+/// binding freeze. After a shipped loop whose first round left the bound unmoved the restarted
+/// root's loop runs with no bound tail-off. After one that had moved the bound it stops as
+/// [`Options::closed_root_restart`] says: as the shipped loop does, or with no tail-off.
+fn closed_shape_options(opts: &Options, shape: ClosedShape) -> Options {
+    let mut o = opts.clone();
+    o.clique_cuts = true;
+    o.zero_half_cuts = true;
+    o.root_cut_freeze = cuts::Freeze::Binding;
+    match (shape, o.closed_root_restart) {
+        (ClosedShape::AfterMove, ClosedRootRestart::Shipped) => {}
+        (ClosedShape::Unmoved, _) | (ClosedShape::AfterMove, ClosedRootRestart::Open) => {
+            o.root_cut_stops.tailoff = 0.0;
+        }
+    }
+    o.cover_cuts = false;
+    o
 }
 
 /// The orbitopes a search on `presolved`, a presolve of `model`, carries from the search of
@@ -1019,6 +1066,7 @@ fn race_on<Br: Brancher, R: Reporter>(
         orbitopes: mut carried_orbitopes,
         restarted,
         rounds_done,
+        closed_after_move: _,
     } = carried;
     // The rounds on probing's two-sided results ([`Options::implied_strengthening`]) run where
     // the model already holds a probe's result: in a restarted search, or when probing before
@@ -1778,7 +1826,13 @@ fn race_shared<Br: Brancher, R: Reporter>(
             fixed,
             prepared,
             shared.conflicts().to_vec(),
-            shared.closed_shape(),
+            shared.closed_shape().then(|| {
+                if shared.closed_after_move() {
+                    ClosedShape::AfterMove
+                } else {
+                    ClosedShape::Unmoved
+                }
+            }),
             shared.orbitopes().to_vec(),
         )
     });
@@ -3378,6 +3432,9 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 {
                     let base = cut_relax.clone().unwrap_or_else(|| root_model.clone());
                     let lo = root.objective;
+                    // Whether the shipped loop had moved the bound, read before the closed loop
+                    // overwrites the root's statistics.
+                    let after_move = !self.root.first_round_unmoved;
                     let shipped = probes.then(|| (self.root, self.root_cliques.take()));
                     let (closed, relax) =
                         self.root_cut_loop(&base, root.clone(), root_lp_secs, true, probes);
@@ -3387,7 +3444,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                         Some(relax) => {
                             self.closed_loop_ran = true;
                             self.root.closed_loop = true;
-                            self.shared.set_closed_shape();
+                            self.shared.set_closed_shape(after_move);
                             (closed, Some(relax))
                         }
                         None => {
@@ -6938,6 +6995,42 @@ mod tests {
         assert!(closed_root_applies(Capped, false, None));
     }
 
+    /// A restart in the closed shape runs its root loop with no tail-off after an unmoved first
+    /// round. After a shipped loop that had moved the bound it stops as the setting says: as
+    /// the shipped loop does by default, or with no tail-off.
+    #[test]
+    fn a_restart_after_a_moved_loop_stops_as_the_setting_says() {
+        use super::{ClosedShape, closed_shape_options};
+        use crate::mip::ClosedRootRestart::Open;
+        let opts = Options::default();
+        let tailoff = opts.root_cut_stops.tailoff;
+        let stall = opts.root_cut_stops.stall_rounds;
+        assert!(tailoff > 0.0);
+
+        let unmoved = closed_shape_options(&opts, ClosedShape::Unmoved);
+        assert!(unmoved.root_cut_stops.tailoff <= 0.0);
+        assert_eq!(unmoved.root_cut_stops.stall_rounds, stall);
+
+        // The default: the shipped stops, untouched.
+        let moved = closed_shape_options(&opts, ClosedShape::AfterMove);
+        assert!((moved.root_cut_stops.tailoff - tailoff).abs() <= f64::EPSILON);
+        assert_eq!(moved.root_cut_stops.stall_rounds, stall);
+
+        let with = |restart| Options {
+            closed_root_restart: restart,
+            ..Options::default()
+        };
+        let open = closed_shape_options(&with(Open), ClosedShape::AfterMove);
+        assert!(open.root_cut_stops.tailoff <= 0.0);
+        assert_eq!(open.root_cut_stops.stall_rounds, stall);
+
+        // Every closed shape separates clique and zero-half cuts under the binding freeze.
+        for o in [&unmoved, &moved, &open] {
+            assert!(o.clique_cuts && o.zero_half_cuts && !o.cover_cuts);
+            assert_eq!(o.root_cut_freeze, cuts::Freeze::Binding);
+        }
+    }
+
     use super::*;
     use crate::lp::VarType;
     use crate::model::LpBuilder;
@@ -7054,6 +7147,7 @@ mod tests {
                     orbitopes: Vec::new(),
                     restarted: false,
                     rounds_done: false,
+                    closed_after_move: false,
                 },
                 false,
                 &opts,

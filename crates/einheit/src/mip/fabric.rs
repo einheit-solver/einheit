@@ -260,6 +260,9 @@ pub(crate) struct Shared<'a> {
     /// ([`Options::closed_root_loop`](crate::mip::Options::closed_root_loop)): a restart searches in
     /// that shape.
     closed_shape: AtomicBool,
+    /// The adopted closed-root loop followed a shipped loop that had moved the bound
+    /// ([`Shared::set_closed_shape`]).
+    closed_after_move: AtomicBool,
     /// Whether probing races this search's root, and, set by the racer that probes, whether its
     /// result will restart the search: the lead's root LP stops on it
     /// ([`Options::root_lp_yields`](crate::mip::Options::root_lp_yields)).
@@ -449,6 +452,7 @@ impl<'a> Shared<'a> {
             probe: OnceLock::new(),
             probe_taken: AtomicBool::new(false),
             closed_shape: AtomicBool::new(false),
+            closed_after_move: AtomicBool::new(false),
             probe_racing: AtomicBool::new(false),
             probe_restarts: Arc::new(AtomicBool::new(false)),
             floor_key: floor_key(orig, dir),
@@ -722,14 +726,21 @@ impl<'a> Shared<'a> {
         (!self.probe_taken.swap(true, Ordering::AcqRel)).then_some(probe)
     }
 
-    /// Say the lead's root adopted the closed-root loop.
-    pub(crate) fn set_closed_shape(&self) {
+    /// Say the lead's root adopted the closed-root loop; `after_move` when the shipped loop
+    /// before it had moved the bound, so a trigger other than the first round let it in.
+    pub(crate) fn set_closed_shape(&self, after_move: bool) {
+        self.closed_after_move.store(after_move, Ordering::Release);
         self.closed_shape.store(true, Ordering::Release);
     }
 
     /// Whether the lead's root adopted the closed-root loop.
     pub(crate) fn closed_shape(&self) -> bool {
         self.closed_shape.load(Ordering::Acquire)
+    }
+
+    /// Whether the adopted closed-root loop followed a shipped loop that had moved the bound.
+    pub(crate) fn closed_after_move(&self) -> bool {
+        self.closed_after_move.load(Ordering::Acquire)
     }
 
     /// Say probing races this search's root.

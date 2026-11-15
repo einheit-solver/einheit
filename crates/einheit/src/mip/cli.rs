@@ -191,6 +191,10 @@
 //! - `mip.closed_root.stall_rounds=N`: under `mip.closed_root.trigger=capped`, the stalled rounds
 //!   in a row that end the closed-root loop the trigger let in
 //!   ([`Options::closed_root_stall_rounds`]). Default `10`.
+//! - `mip.closed_root.restart_stop=open|shipped`: how the restarted root's cut loop stops after a
+//!   closed-root loop that `mip.closed_root.trigger=stalled` or `capped` let in is adopted: with
+//!   no bound tail-off, or as the shipped loop stops ([`Options::closed_root_restart`]).
+//!   Default `shipped`.
 //! - `mip.fix_propagate.backtrack=true|false`: a fix-and-propagate walk whose column contradicts at both
 //!   values backtracks to the latest fixing with a value untried, instead of ending. Default
 //!   `on` with presolve (ADR 0142, presolve runs by default with fix-and-propagate
