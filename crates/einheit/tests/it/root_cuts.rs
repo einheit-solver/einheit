@@ -275,6 +275,111 @@ fn no_pooled_cut_removes_a_feasible_integer_point() {
     }
 }
 
+/// Arm 1b: single-row c-MIR with the heuristic's complementation step (the
+/// `mip.cuts.cmir.flips` setting): no pooled cut removes a feasible point of the grid, and the
+/// step changes what the loop pools on part of the battery, so the arm tests cuts the shipped
+/// screen does not derive.
+#[test]
+fn the_complementation_step_pools_only_valid_cuts() {
+    let params = |on: bool| RootCutParams {
+        cmir: true,
+        gmi: false,
+        aggregation: false,
+        pool_nnz_share: f64::INFINITY,
+        mir: MirParams {
+            cmir_flips: on,
+            ..MirParams::default()
+        },
+        ..RootCutParams::default()
+    };
+    let mut rng = Lcg(0x3436_2026);
+    let (mut pooled, mut differs) = (0usize, 0u32);
+    for case in 0..400 {
+        let n_cont = if case % 4 == 0 { 1 } else { 0 };
+        let lp = random_mip(&mut rng, 2 + (case % 5), n_cont);
+        let root = solve(&lp, &lp_opts());
+        if root.status != Status::Optimal {
+            continue;
+        }
+        let run = root_cut_loop(&lp, &root, &lp_opts(), &params(true), None, 0.0);
+        let off = root_cut_loop(&lp, &root, &lp_opts(), &params(false), None, 0.0);
+        pooled += run.pool.len();
+        let same = run.pool.len() == off.pool.len()
+            && run
+                .pool
+                .cuts()
+                .iter()
+                .zip(off.pool.cuts())
+                .all(|(p, q)| p.cols == q.cols && p.coefs == q.coefs && p.rhs == q.rhs);
+        differs += u32::from(!same);
+        for p in grid(&lp) {
+            if !feasible_exactly(&lp, &p) {
+                continue;
+            }
+            for cut in run.pool.cuts() {
+                assert!(
+                    holds_exactly(&cut.cols, &cut.coefs, cut.rhs, &p),
+                    "case {case}: pooled cut {cut:?} removes the feasible point {p:?}"
+                );
+            }
+        }
+    }
+    assert!(pooled >= 40, "only {pooled} cuts pooled");
+    assert!(
+        differs >= 5,
+        "the pool differs from the shipped screen's on only {differs} models"
+    );
+}
+
+/// Arm 1c: the search with the complementation step on proves the optimum the search without
+/// root cuts proves, at one racer and at four.
+#[test]
+fn the_complementation_step_proves_the_same_optimum_at_one_and_four_racers() {
+    let mut rng = Lcg(0x0034_360b);
+    let models: Vec<Lp> = (0..14)
+        .map(|k| random_mip(&mut rng, 4 + k % 4, k % 2))
+        .collect();
+    let rule = || mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap();
+    for (k, lp) in models.iter().enumerate() {
+        let base = mip::solve(
+            lp,
+            &mip::Options {
+                racers: 1,
+                root_cuts: false,
+                ..mip::Options::default()
+            }
+            .with_brancher(rule()),
+        );
+        for (racers, repeats) in [(1, 1), (4, 3)] {
+            for run in 0..repeats {
+                let on = mip::solve(
+                    lp,
+                    &mip::Options {
+                        racers,
+                        cmir_flips: true,
+                        ..mip::Options::default()
+                    }
+                    .with_brancher(rule()),
+                );
+                assert_eq!(
+                    on.status, base.status,
+                    "model {k}, {racers} racers, run {run}"
+                );
+                if base.status != mip::Status::Optimal {
+                    continue;
+                }
+                assert!(
+                    (on.objective - base.objective).abs() <= 1e-9 * base.objective.abs().max(1.0),
+                    "model {k}, {racers} racers, run {run}: {} against {}",
+                    on.objective,
+                    base.objective
+                );
+                assert_verifies(lp, &on.x, on.objective);
+            }
+        }
+    }
+}
+
 /// Arm 3a: the root bound after the loop is never looser than the root LP bound (maximization:
 /// never larger), across the battery.
 #[test]

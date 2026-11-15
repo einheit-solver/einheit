@@ -108,6 +108,11 @@ pub struct MirParams {
     /// With [`cover_cuts`](Self::cover_cuts), how a base row's cover is chosen
     /// ([`CoverChoice`]).
     pub cover_choice: CoverChoice,
+    /// Single-row c-MIR runs the **complementation step** of the heuristic (Marchand & Wolsey
+    /// 2001) after its divisor search, from the best divisor whatever its efficacy: each
+    /// integer column strictly inside a finite box is complemented at its other bound when
+    /// that raises the efficacy (`complement_step`). The aggregated screen always runs it.
+    pub cmir_flips: bool,
 }
 
 /// How a base row's cover is chosen from its knapsack items, at the separation point `v`.
@@ -134,6 +139,7 @@ impl Default for MirParams {
             cover_cuts: false,
             cover_compete: false,
             cover_choice: CoverChoice::Value,
+            cmir_flips: false,
         }
     }
 }
@@ -399,6 +405,57 @@ pub(super) fn screen_cmir_terms(
         return None; // no integrality to exploit: the MIR cut is no stronger than the row
     }
     best_divisor(terms, b, band, min_efficacy).map(|(delta, efficacy)| (delta, efficacy, b))
+}
+
+/// [`screen_cmir_terms`] with the heuristic's complementation step ([`complement_step`]), which
+/// starts from the best divisor whatever its efficacy, as the aggregated screen's does. Returns
+/// the divisor, the efficacy, the right-hand side of the row as `terms` now holds it, and the
+/// columns whose complement the step changed; the exact derivation applies those with
+/// [`BaseRow::flip`].
+#[allow(clippy::too_many_arguments)]
+pub(super) fn screen_cmir_flips(
+    lp: &Lp,
+    cols: &[usize],
+    coefs: &[f64],
+    rhs: f64,
+    x_star: &[f64],
+    band: F0Band,
+    min_efficacy: f64,
+    terms: &mut Vec<ScreenTerm>,
+) -> Option<(f64, f64, f64, Vec<usize>)> {
+    // The row complemented at the nearer bounds; the divisor found there is dropped.
+    let b = match screen_cmir_terms(lp, cols, coefs, rhs, x_star, band, f64::NEG_INFINITY, terms) {
+        Some((_, _, b)) => b,
+        // No divisor gives a cut at the nearer bounds: the row is still tried from its
+        // complemented form when it holds an integer term.
+        None if terms.iter().any(|t| t.integral) => complemented_rhs(lp, cols, coefs, rhs, x_star)?,
+        None => return None,
+    };
+    let (delta, eff) = best_divisor(terms, b, band, f64::NEG_INFINITY)?;
+    let (b, eff, flipped) = complement_step(terms, b, delta, band, eff);
+    (eff >= min_efficacy).then_some((delta, eff, b, flipped))
+}
+
+/// The right-hand side of a row complemented at its nearer bounds, as [`screen_cmir_terms`]
+/// computes it; `None` when a column has no finite bound to complement at.
+fn complemented_rhs(
+    lp: &Lp,
+    cols: &[usize],
+    coefs: &[f64],
+    rhs: f64,
+    x_star: &[f64],
+) -> Option<f64> {
+    let mut b = rhs;
+    for (&j, &a) in cols.iter().zip(coefs) {
+        if a == 0.0 {
+            continue;
+        }
+        b -= a * match choose_complement(lp.col_lower[j], lp.col_upper[j], x_star[j])? {
+            Complement::AtLower(l) => l,
+            Complement::AtUpper(u) => u,
+        };
+    }
+    b.is_finite().then_some(b)
 }
 
 /// The c-MIR divisor search (Marchand & Wolsey 2001) over a complemented base row

@@ -95,6 +95,7 @@ default rule.
 | `cut_cmir` | `mip.cuts.separators.use` (`cmir`) | <B k="carry">true</B> | Single-row c-MIR cuts. |
 | `cut_aggregation` | `mip.cuts.aggregation.enabled`, `mip.cuts.separators.use` (`aggregation`) | <B k="carry">true</B> | c-MIR cuts from aggregated rows. |
 | `cover_cuts` | `mip.cuts.cover=true\|false` | <B k="carry">true</B> | Lifted knapsack and flow cover cuts as candidates beside c-MIR. |
+| `cmir_flips` | `mip.cuts.cmir.flips=true\|false` | <B k="carry">false</B> | Single-row c-MIR moves an integer column to its other bound when that raises the cut's efficacy. |
 | `cover_compete` | `mip.cuts.cover_compete=true\|false` | <B k="carry">false</B> | One cut per base row: the more efficacious of its cover and its c-MIR cut. |
 | `cover_choice` | `mip.cuts.cover_choice=value\|knapsack` | <B k="carry">Value</B> | How a cover is chosen: by the items' contribution to the row, or as the most violated cover of the knapsack relaxation. |
 | `cut_gmi` | `mip.cuts.separators.use` (`gmi`) | <B k="carry">true</B> | Gomory mixed-integer cuts. |

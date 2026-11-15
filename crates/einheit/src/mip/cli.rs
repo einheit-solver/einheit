@@ -243,6 +243,9 @@
 //!   sequence-independently (Gu, Nemhauser and Savelsbergh 2000) or the lifted flow cover of
 //!   Louveaux and Wolsey (2003); never in the closed-root shape. Default `on` (ADR 0211, lifted
 //!   cover cuts run outside the closed root).
+//! - `mip.cuts.cmir.flips=true|false`: single-row c-MIR runs the complementation step, moving an
+//!   integer column to its other bound when that raises the cut's efficacy
+//!   ([`Options::cmir_flips`]). Default `false`.
 //! - `mip.cuts.cover_compete=true|false`: with `mip.cuts.cover`, each base row gives one cut, the
 //!   more efficacious of its cover and its c-MIR cut; otherwise the cover joins beside the c-MIR
 //!   cut. Default `false`.

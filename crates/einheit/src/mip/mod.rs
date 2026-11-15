@@ -497,6 +497,11 @@ pub struct Options {
     /// of its cover and its c-MIR cut, as SCIP and HiGHS decide; otherwise its cover is a
     /// candidate beside its c-MIR cut. Default **off**.
     pub cover_compete: bool,
+    /// Single-row c-MIR runs the heuristic's complementation step (Marchand & Wolsey 2001):
+    /// after the divisor search each integer column strictly inside a finite box is moved to
+    /// its other bound when that raises the cut's efficacy, as the aggregated screen already
+    /// does ([`cuts::MirParams::cmir_flips`]). Default **off**.
+    pub cmir_flips: bool,
     /// With [`cover_cuts`](Self::cover_cuts), how a base row's cover is chosen
     /// ([`cuts::CoverChoice`]): `Value` takes items at their upper bound first, then by their
     /// contribution to the row's activity; `Knapsack` solves the knapsack relaxation for the most
@@ -993,6 +998,7 @@ impl Default for Options {
             cut_aggregation: true,
             cover_cuts: true,
             cover_compete: false,
+            cmir_flips: false,
             cover_choice: cuts::CoverChoice::Value,
             cut_aggregation_rules: cuts::AggregationRules::Signed,
             cut_selection: cuts::CutSelection::Efficacy,
@@ -1106,6 +1112,7 @@ impl std::fmt::Debug for Options {
             .field("cut_aggregation", &self.cut_aggregation)
             .field("cover_cuts", &self.cover_cuts)
             .field("cover_compete", &self.cover_compete)
+            .field("cmir_flips", &self.cmir_flips)
             .field("cover_choice", &self.cover_choice)
             .field("cut_aggregation_rules", &self.cut_aggregation_rules)
             .field("cut_selection", &self.cut_selection)

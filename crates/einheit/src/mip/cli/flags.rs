@@ -1213,6 +1213,21 @@ pub static FLAGS: &[Flag] = &[
         },
     },
     Flag {
+        name: "",
+        value: ON_OFF,
+        group: Group::Cuts,
+        help: "Single-row c-MIR moves an integer column to its other bound when that raises the \
+               cut's efficacy.",
+        default: Some(|o| on_off(o.cmir_flips)),
+        setting: None,
+        key: Some("mip.cuts.cmir.flips"),
+        fields: &[field!(cmir_flips)],
+        apply: |p, v| {
+            p.opts.cmir_flips = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
         name: "--cover-compete",
         value: ON_OFF,
         group: Group::Cuts,

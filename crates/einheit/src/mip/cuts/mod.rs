@@ -128,27 +128,44 @@ pub fn separate_cmir(
     let mut neg = std::mem::take(&mut rows.neg);
     let mut terms = Vec::new();
     let mut est = Estimator::new(n);
-    // Per screened side: its row, whether it is the `≥` side, and its divisor.
-    let mut screened: Screened<(usize, bool, f64)> = Screened::new();
+    // Per screened side: its row, whether it is the `≥` side, its divisor, and the columns the
+    // complementation step moved to their other bound.
+    let mut screened: Screened<(usize, bool, f64, Vec<usize>)> = Screened::new();
     for i in 0..rows.len() {
         let (cols, vals) = rows.row(i);
         if cols.is_empty() {
             continue;
         }
         let mut side = |coefs: &[f64], rhs: f64, lower: bool| {
-            if let Some((delta, _, b)) = screen_cmir_terms(
-                lp,
-                cols,
-                coefs,
-                rhs,
-                x_star,
-                band,
-                select.min_efficacy,
-                &mut terms,
-            ) && let Some(e) = est.estimate(&terms, b, delta, band, None)
+            let found = if params.cmir_flips {
+                mir::screen_cmir_flips(
+                    lp,
+                    cols,
+                    coefs,
+                    rhs,
+                    x_star,
+                    band,
+                    select.min_efficacy,
+                    &mut terms,
+                )
+            } else {
+                screen_cmir_terms(
+                    lp,
+                    cols,
+                    coefs,
+                    rhs,
+                    x_star,
+                    band,
+                    select.min_efficacy,
+                    &mut terms,
+                )
+                .map(|(delta, e, b)| (delta, e, b, Vec::new()))
+            };
+            if let Some((delta, _, b, flips)) = found
+                && let Some(e) = est.estimate(&terms, b, delta, band, None)
                 && e >= select.min_efficacy
             {
-                screened.push(e, &est.cols, &est.coefs, (i, lower, delta));
+                screened.push(e, &est.cols, &est.coefs, (i, lower, delta, flips));
             }
         };
         if lp.row_upper[i].is_finite() {
@@ -167,21 +184,32 @@ pub fn separate_cmir(
             select,
             lp,
             || false,
-            |(i, lower, delta)| {
+            |(i, lower, delta, flips)| {
                 let (cols, vals) = view.row(i);
-                let base = if lower {
+                let mut base = if lower {
                     neg.clear();
                     neg.extend(vals.iter().map(|v| -v));
                     BaseRow::from_le_row(lp, cols, &neg, -lp.row_lower[i], x_star)
                 } else {
                     BaseRow::from_le_row(lp, cols, vals, lp.row_upper[i], x_star)
                 }?;
-                let mir = base.mir_cut_scaled(lp, params, delta);
+                // The cover is read off the row at its nearer bounds, before the step's flips.
+                let cover = params
+                    .cover_cuts
+                    .then(|| cover::cover_cut(&base, lp, None, params, x_star, &[]))
+                    .flatten()
+                    .filter(|cut| cut.violation(x_star) > 0.0);
+                let flipped = !flips.is_empty();
+                for col in flips {
+                    base.flip(lp, col);
+                }
+                // A flipped row's cut was screened in `f64`; the exact one must still cut.
+                let mir = base
+                    .mir_cut_scaled(lp, params, delta)
+                    .filter(|cut| !flipped || cut.violation(x_star) > 0.0);
                 if !params.cover_cuts {
                     return mir;
                 }
-                let cover = cover::cover_cut(&base, lp, None, params, x_star, &[])
-                    .filter(|cut| cut.violation(x_star) > 0.0);
                 match (mir, cover) {
                     (Some(m), Some(c)) if params.cover_compete => {
                         Some(if c.efficacy(x_star) > m.efficacy(x_star) {

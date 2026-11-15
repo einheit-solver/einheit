@@ -4227,6 +4227,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 cover_cuts: self.opts.cover_cuts && !closed,
                 cover_compete: self.opts.cover_compete,
                 cover_choice: self.opts.cover_choice,
+                cmir_flips: self.opts.cmir_flips,
                 ..cuts::MirParams::default()
             },
             cmir: self.opts.cut_cmir,
@@ -4397,6 +4398,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 cmir_f0_max: self.opts.cmir_f0_max,
                 rounding_min_slack: self.opts.feas_tol,
                 cover_cuts: false,
+                cmir_flips: self.opts.cmir_flips,
                 ..cuts::MirParams::default()
             },
             cmir: self.opts.cut_cmir,
@@ -6192,6 +6194,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 cover_cuts: self.opts.cover_cuts,
                 cover_compete: self.opts.cover_compete,
                 cover_choice: self.opts.cover_choice,
+                cmir_flips: self.opts.cmir_flips,
                 ..cuts::MirParams::default()
             },
             cmir: self.opts.cut_cmir,
