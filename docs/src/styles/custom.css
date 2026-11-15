@@ -18,8 +18,12 @@
  * faces is not "close to" the landing, it is a different system wearing the same logo. Recognition
  * across the two surfaces is worth more than a marginal reading gain on one.
  *
- * COLOUR: none. See Cited from docs/src/styles/custom.css as the source of the monochrome colour decision. Design-layer page. — einheit has no accent hue, so emphasis is weight, size
- * and rule. The electric-cyan/steel duotone this file was built around is gone.
+ * COLOUR: black and white, and ONE ACCENT, the landing's signal red (#ff2a1a), the same on both
+ * grounds. Emphasis is still weight, size and rule; the red only marks what is current or selected
+ * (the page in the sidebar, the heading in the outline, the topic tab, the selected code tab) and a
+ * link's ground on hover or focus, which wipes in behind black text, as on einheit.tech. Red is
+ * never text: on white it is 3.75:1. The electric-cyan/steel duotone this file was built around is
+ * gone; its token names stay, bound to ink.
  *
  * Light is the default, the landing's white ground. Dark is a full design, not an inversion.
  */
@@ -58,22 +62,22 @@
      the whole language is the mark's own frame. A 3px rounding on every panel is
      the difference between "close to" and "the same". */
   --ein-r: 0px;
+
+  /* The landing's one accent, signal red, the same on both grounds. It marks
+     what is current or selected and a hovered link's ground; it is never text.
+     Black on it is 5.6:1. */
+  --ein-accent: #ff2a1a;
+  --ein-on-accent: #000000;
 }
 
 /* Dark. Pure black, not a neutral grey and not a warm cream. */
 :root[data-theme='dark'] {
   /*
-   * MONOCHROME. The duotone this file was built around — electric cyan for "the
-   * value that runs", steel blue for structure — is gone, and the tokens are the
-   * ones in Cited from docs/src/styles/custom.css as the source of the monochrome colour decision. Design-layer page.
-   *
-   * The two-channel trace was a good idea for a console and the wrong idea for
-   * this product: einheit has NO accent hue, because on a maximum-contrast page
-   * an accent has nothing to be louder than. Emphasis is weight, size and rule.
-   *
-   * The token names are kept exactly as they were, so 700 lines of rules
-   * downstream did not have to be rewritten — which is the whole promise a
-   * semantic token block makes, and the first time it has been cashed in here.
+   * INK, PLUS THE ONE ACCENT. The duotone this file was built around — electric
+   * cyan for "the value that runs", steel blue for structure — is gone. The
+   * `--ein-signal` and `--ein-trace` names stay, bound to ink and mid-grey, so
+   * 700 lines of rules downstream did not have to be rewritten. The landing's
+   * accent is `--ein-accent` (below), not `--ein-signal`.
    */
   --ein-signal: #ffffff;
   --ein-signal-dim: #8d8d8d;
@@ -324,7 +328,8 @@ ul.starlight-sidebar-topics li a.starlight-sidebar-topics-current {
 .sidebar-content a[aria-current='page']:focus {
   background: var(--sl-color-accent-low);
   color: var(--sl-color-accent-high);
-  border-left: 2px solid var(--ein-signal);
+  /* The current page, marked in the accent. */
+  border-left: 2px solid var(--ein-accent);
   margin-left: -2px;
   font-weight: 500;
 }
@@ -476,7 +481,7 @@ main:has(.home-hero) .content-panel:has(h1#_top) + .content-panel {
   color: var(--sl-color-white);
 }
 
-/* Ink on ground, both ways round: einheit has no accent hue, so emphasis is weight, size and rule. The near-black and near-white
+/* Ink on ground, both ways round: a button is emphasised by weight and fill, not by the accent. The near-black and near-white
    these carried are cyan-era leftovers, and a near-black on a pure white button
    is exactly the off-ground the palette refuses. */
 .act-go {
@@ -534,9 +539,6 @@ main:has(.home-hero) .content-panel:has(h1#_top) + .content-panel {
   background: var(--ein-panel);
 }
 
-.routes a:hover .r-to {
-  color: var(--ein-signal);
-}
 
 .r-have {
   font-family: var(--ein-font-mono);
@@ -745,12 +747,65 @@ main:has(.home-hero) .content-panel:has(h1#_top) + .content-panel {
   font-size: 0.845rem;
 }
 
+/* ------------------------------------------------------------ the accent
+ *
+ * Signal red, as on einheit.tech: it marks what is current or selected, and a link's ground on hover
+ * or keyboard focus. Nothing else takes it.
+ */
+
+/* The heading in view in the page outline: a red bar at its start, as the sidebar marks the page. */
+.right-sidebar a[aria-current='true'],
+starlight-toc a[aria-current='true'] {
+  color: var(--sl-color-white);
+  box-shadow: inset 2px 0 0 0 var(--ein-accent);
+}
+
+/* The selected tab of a <Tabs> group (Rust / Python), its underline in the accent. Starlight's own
+   rule is scoped, so this one carries the extra `:root` to win. */
+:root .tablist-wrapper [role='tab'][aria-selected='true'] {
+  --sl-tab-color-border: var(--ein-accent);
+}
+
+/*
+ * A link's ground on hover or focus: red wipes in from the left in 180 ms behind black text, and
+ * back out. It reaches a few pixels past the text by padding and an equal negative margin, so
+ * nothing moves. The page's current entries keep their own mark instead.
+ */
+.sl-markdown-content a:not(:where(.not-content *, .sl-anchor-link, .routes a, .act)),
+.sidebar-content a:not([aria-current='page']),
+.right-sidebar a:not([aria-current='true']),
+.routes .r-to {
+  background: linear-gradient(var(--ein-accent), var(--ein-accent)) no-repeat left / 0% 100%;
+  transition:
+    background-size 180ms cubic-bezier(0.3, 0.7, 0.2, 1),
+    color 180ms;
+}
+
+.sl-markdown-content a:not(:where(.not-content *, .sl-anchor-link, .routes a, .act)),
+.routes .r-to {
+  padding: 1px 4px;
+  margin: -1px -4px;
+}
+
+.sl-markdown-content a:not(:where(.not-content *, .sl-anchor-link, .routes a, .act)):is(:hover, :focus-visible),
+.sidebar-content a:not([aria-current='page']):is(:hover, :focus-visible),
+.right-sidebar a:not([aria-current='true']):is(:hover, :focus-visible),
+.routes a:is(:hover, :focus-visible) .r-to {
+  background-size: 100% 100%;
+  color: var(--ein-on-accent);
+  /* On the red ground the ground is the signal, so the underline goes. */
+  text-decoration: none;
+}
+
 /* ------------------------------------------------------------ motion off */
 
 @media (prefers-reduced-motion: reduce) {
   .act,
   .routes a,
-  .r-to {
+  .r-to,
+  .sl-markdown-content a,
+  .sidebar-content a,
+  .right-sidebar a {
     transition: none;
   }
 }
