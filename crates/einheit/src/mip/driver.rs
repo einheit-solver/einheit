@@ -1857,16 +1857,18 @@ fn race_shared<Br: Brancher, R: Reporter>(
 /// walk over the bases of one degenerate vertex that the engine finds no way out of looks like
 /// this, and a cold start under the same pricing rule can walk into the same vertex. A stalled
 /// node is solved cold on a Devex framework ([`EdgeWeightMode::DualDevex`]), whose pivots take
-/// another path. The retry runs under the same cap and the same clock, so a node spends at most
-/// its cap twice; a node already priced by Devex is not retried.
+/// another path. The retry runs under the same cap, so a node spends at most its cap twice, and
+/// on what the first attempt left of the time limit, so a node never runs past its limit; a node
+/// already priced by Devex is not retried.
 ///
 /// The clock, and a cap the caller set below the default, are returned as they stand: they are
 /// the caller's budget, and a retry would spend past it. The cold solve's iterations and DSE
 /// recomputes are added to the returned solution's.
 #[must_use]
 pub fn solve_node(lp: &Lp, warm: &WarmStart, opts: &LpOptions) -> (LpSolution, bool) {
+    let started = Instant::now();
     let sol = reoptimize(lp, warm, opts);
-    match retry_options(&sol, opts) {
+    match retry_options(&sol, opts, started.elapsed()) {
         Some(retry) => (solve_cold(lp, warm, &retry, &sol), true),
         None => (sol, false),
     }
@@ -1887,8 +1889,9 @@ pub fn solve_node_on(
     warm: &WarmStart,
     opts: &LpOptions,
 ) -> (LpSolution, bool) {
+    let started = Instant::now();
     let sol = handle.reoptimize(lp, warm, opts);
-    match retry_options(&sol, opts) {
+    match retry_options(&sol, opts, started.elapsed()) {
         Some(retry) => {
             handle.clear();
             (solve_cold(lp, warm, &retry, &sol), true)
@@ -1915,20 +1918,33 @@ fn stalled(sol: &LpSolution, opts: &LpOptions) -> bool {
         && opts.max_iters >= LpOptions::default().max_iters
 }
 
-/// The options a node is solved cold with after the attempt `sol` under `opts`, or `None` when
-/// `sol` stands: `opts` itself after a numerical failure, `opts` on a Devex framework after a
-/// stall under any other pricing rule.
-fn retry_options<'o>(sol: &LpSolution, opts: &'o LpOptions) -> Option<Cow<'o, LpOptions>> {
-    if failed_numerically(sol) {
+/// The options a node is solved cold with after the attempt `sol`, which took `spent` under
+/// `opts`, or `None` when `sol` stands: `opts` itself after a numerical failure, `opts` on a
+/// Devex framework after a stall under any other pricing rule. A time limit is the node's, not
+/// an attempt's: the retry gets what `spent` left of it.
+fn retry_options<'o>(
+    sol: &LpSolution,
+    opts: &'o LpOptions,
+    spent: Duration,
+) -> Option<Cow<'o, LpOptions>> {
+    let edge_weight = if failed_numerically(sol) {
+        opts.edge_weight
+    } else if stalled(sol, opts) && opts.edge_weight != EdgeWeightMode::DualDevex {
+        EdgeWeightMode::DualDevex
+    } else {
+        return None;
+    };
+    let time_limit = opts
+        .time_limit
+        .map(|limit| (limit - spent.as_secs_f64()).max(0.0));
+    if edge_weight == opts.edge_weight && time_limit == opts.time_limit {
         return Some(Cow::Borrowed(opts));
     }
-    if stalled(sol, opts) && opts.edge_weight != EdgeWeightMode::DualDevex {
-        return Some(Cow::Owned(LpOptions {
-            edge_weight: EdgeWeightMode::DualDevex,
-            ..opts.clone()
-        }));
-    }
-    None
+    Some(Cow::Owned(LpOptions {
+        edge_weight,
+        time_limit,
+        ..opts.clone()
+    }))
 }
 
 /// The node solved cold — the model with the node's bounds applied — after the warm start `sol`
@@ -8448,19 +8464,59 @@ mod tests {
         );
         let default_cap = LpOptions::default().max_iters;
         let (uncapped, lowered, cut) = (node(default_cap), node(default_cap - 1), node(0));
-        let retry = retry_options(&capped, &uncapped).expect("a stall is retried");
+        let no_time = Duration::ZERO;
+        let retry = retry_options(&capped, &uncapped, no_time).expect("a stall is retried");
         assert_eq!(retry.edge_weight, EdgeWeightMode::DualDevex);
         assert_eq!(retry.max_iters, default_cap);
-        assert!(retry_options(&capped, &cut).is_none());
-        assert!(retry_options(&capped, &lowered).is_none());
+        assert!(retry_options(&capped, &cut, no_time).is_none());
+        assert!(retry_options(&capped, &lowered, no_time).is_none());
         let devex = LpOptions {
             edge_weight: EdgeWeightMode::DualDevex,
             ..node(default_cap)
         };
-        assert!(retry_options(&capped, &devex).is_none());
+        assert!(retry_options(&capped, &devex, no_time).is_none());
         let solved = lp_solve(&lp, &uncapped);
         assert_eq!(solved.status, LpStatus::Optimal);
-        assert!(retry_options(&solved, &uncapped).is_none());
+        assert!(retry_options(&solved, &uncapped, no_time).is_none());
+    }
+
+    /// A node's time limit is the node's. The search hands a node LP what is left of its own
+    /// budget, and a retry that took that number again from its own start ran a node past the
+    /// search's limit by as long as its first attempt took (a 300 s search ended at 362 s). The
+    /// retry gets the limit less what the first attempt spent, never below zero, and a node with
+    /// no limit gets none.
+    #[test]
+    fn a_retry_runs_on_what_is_left_of_the_nodes_time_limit() {
+        let mut b = LpBuilder::new();
+        let x = b.add_var("x", -1.0, 0.0, 4.0);
+        b.add_constraint("r", &[(x, 2.0)], f64::NEG_INFINITY, 7.5);
+        let lp = b.build().unwrap();
+        let node = |time_limit| LpOptions {
+            driver: Driver::Dual,
+            presolve: PresolveMode::Off,
+            time_limit,
+            ..LpOptions::default()
+        };
+        // A solve cut at its first pivot under the default cap ends as a stalled one does.
+        let capped = LpSolution {
+            status: LpStatus::IterationLimit,
+            stop_reason: StopReason::IterationCap,
+            ..lp_solve(&lp, &node(None))
+        };
+        let singular = LpSolution {
+            stop_reason: StopReason::SingularBasis,
+            ..capped.clone()
+        };
+        for failed in [&capped, &singular] {
+            let limited = node(Some(10.0));
+            let retry = retry_options(failed, &limited, Duration::from_secs(4)).expect("retried");
+            assert_eq!(retry.time_limit, Some(6.0));
+            let retry = retry_options(failed, &limited, Duration::from_secs(12)).expect("retried");
+            assert_eq!(retry.time_limit, Some(0.0));
+            let unlimited = node(None);
+            let retry = retry_options(failed, &unlimited, Duration::from_secs(4)).expect("retried");
+            assert_eq!(retry.time_limit, None);
+        }
     }
 
     /// Separation below the root makes a copy of the relaxation per batch of rows, so it stops
