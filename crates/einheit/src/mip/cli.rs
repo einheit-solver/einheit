@@ -44,6 +44,8 @@
 //! stats.fj_runs=0           # --stats: feasibility jump's runs, each from a new seed
 //! stats.restarts=0          # --stats: times the search restarted from its root
 //! stats.restart_fixed=0     # --stats: integer columns the restarts' root fixings fixed
+//! stats.implied_integers=0  # --stats: continuous cost columns counted as integers
+//! stats.objective_lattice=1 # --stats: spacing of the objective's values, 0 when none is known
 //! stats.root_lp_bound=-9.5  # --stats: root LP objective before any cut (NaN: root not optimal)
 //! stats.root_cut_bound=-8.5 # --stats: root LP objective on the relaxation the tree solved
 //! stats.root_cut_rounds=2   # --stats: root cut-loop rounds whose cuts were kept (0 = off)
@@ -457,6 +459,14 @@
 //!   the same approach as SCIP's default leader rule: the cuts order them, no binary is cut, and
 //!   those generators go to no other handling ([`Options::symmetry_leaders_not_binary`]).
 //!   Default `off`. `stats.symmetry_leaders_not_binary` counts those leaders.
+//! - `mip.presolve.implied_integers=true|false`: find the continuous columns that are implied
+//!   integers ([`crate::mip::implied`]; Achterberg et al. 2020): a column an equation over
+//!   integers defines with integral ratios, or one whose every row and bound would. The prune
+//!   rule counts them as integers in the objective lattice
+//!   ([`Options::implied_integers`]), so a model whose objective is integral only through such
+//!   columns closes a node one lattice step below the incumbent. Default `off`.
+//!   `stats.implied_integers` counts the cost columns found and `stats.objective_lattice`
+//!   reports the spacing.
 //! - `-s`/`--set KEY=VALUE`, `-c`/`--config FILE.toml`, `--plugin PATH`: the settings tree (see
 //!   `settings.rs`). Each setting above ([`Flag::key`](crate::mip::cli::flags::Flag::key)) is
 //!   applied where its `--set` or `--config` stands, so settings apply left to right and a later
@@ -845,6 +855,8 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         println!("stats.cutoff_probes={}", sol.cutoff_probes);
         println!("stats.restarts={}", sol.restarts);
         println!("stats.restart_fixed={}", sol.restart_fixed);
+        println!("stats.implied_integers={}", sol.implied_integers);
+        println!("stats.objective_lattice={}", sol.objective_lattice);
         println!("stats.root_lp_bound={}", sol.root_lp_bound);
         println!("stats.root_cut_bound={}", sol.root_cut_bound);
         println!("stats.restart_preview_bound={}", sol.restart_preview_bound);

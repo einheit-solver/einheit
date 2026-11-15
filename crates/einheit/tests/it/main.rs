@@ -111,6 +111,7 @@ mod hyper_cancel_gate;
 mod hyper_sparse;
 mod hyper_triangle_gate;
 mod ill_conditioned_canary;
+mod implied_integer_lattice;
 mod implied_layer_certify_gate;
 mod implied_strengthening_lever;
 mod indicators;

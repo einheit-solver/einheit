@@ -40,6 +40,7 @@ use crate::mip::Options;
 use crate::mip::brancher::{BranchHistory, ProbeHelpers, ProbeOutcome, ProbeTask};
 use crate::mip::conflict::SharedProofs;
 use crate::mip::cuts::Cut;
+use crate::mip::implied::{self, ImpliedIntegers};
 use crate::mip::incumbent::{self, Incumbent};
 use crate::mip::indicator::Sides;
 use crate::mip::level2::SharedIncumbent;
@@ -51,6 +52,7 @@ use crate::mip::plugin::HeurTime;
 use crate::mip::probing::Implications;
 use crate::mip::probing::ProbeReport;
 use crate::mip::propagate::{Infeasible, RowView};
+use crate::mip::prune::PruneRule;
 use crate::mip::pump::EventPump;
 use crate::mip::redcost::Certificate;
 use crate::mip::symmetry::ChainOffer;
@@ -191,6 +193,10 @@ pub(crate) struct Shared<'a> {
     /// heuristic, which does not know the indicators, and never installed.
     indicator_rejects: AtomicU64,
     opts: &'a Options,
+    /// The prune rule of the model the racers search ([`Self::prune_rule`]).
+    rule: OnceLock<PruneRule>,
+    /// The implied integers of the model the racers search ([`Self::implied`]).
+    implied: OnceLock<ImpliedIntegers>,
     /// `+1.0` for Minimize, `-1.0` for Maximize — `key(v) = dir * v`.
     dir: f64,
     pub(crate) start: Instant,
@@ -419,6 +425,8 @@ impl<'a> Shared<'a> {
             chain_kept: OnceLock::new(),
             indicator_rejects: AtomicU64::new(0),
             opts,
+            rule: OnceLock::new(),
+            implied: OnceLock::new(),
             dir,
             start,
             inc_key: AtomicU64::new(f64::INFINITY.to_bits()),
@@ -1148,6 +1156,26 @@ impl<'a> Shared<'a> {
     /// The root LP's reduced-cost certificate, once the lead has published one.
     pub(crate) fn root_certificate(&self) -> Option<&Certificate> {
         self.root_certificate.get()
+    }
+
+    /// The prune rule of this search, whose racers search `lp`: the objective lattice over the
+    /// declared integers, and over the implied integers too when
+    /// [`Options::implied_integers`] asks for them. Derived once, by the first caller.
+    pub(crate) fn prune_rule(&self, lp: &Lp) -> PruneRule {
+        *self.rule.get_or_init(|| {
+            if self.opts.implied_integers && PruneRule::reads_implied_integers(lp) {
+                PruneRule::with_implied(lp, self.implied(lp))
+            } else {
+                PruneRule::for_model(lp)
+            }
+        })
+    }
+
+    /// The implied integers of `lp`, the model this search's racers search
+    /// ([`implied::detect`]). Found once, by the first reader that asks; a search no reader
+    /// asks pays nothing.
+    pub(crate) fn implied(&self, lp: &Lp) -> &ImpliedIntegers {
+        self.implied.get_or_init(|| implied::detect(lp))
     }
 
     /// `+1.0` for Minimize, `-1.0` for Maximize.

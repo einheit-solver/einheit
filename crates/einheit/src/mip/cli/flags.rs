@@ -2124,6 +2124,21 @@ pub static FLAGS: &[Flag] = &[
         },
     },
     Flag {
+        name: "",
+        value: ON_OFF,
+        group: Group::Presolve,
+        help: "Find the continuous columns that are implied integers and count them as \
+               integers in the objective lattice the search prunes by.",
+        default: Some(|o| on_off(o.implied_integers)),
+        setting: None,
+        key: Some("mip.presolve.implied_integers"),
+        fields: &[field!(implied_integers)],
+        apply: |p, v| {
+            p.opts.implied_integers = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
         name: "--output",
         value: Value::Choice(&["auto", "silent", "familiar", "fancy"]),
         group: Group::InputOutput,

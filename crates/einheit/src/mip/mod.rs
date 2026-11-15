@@ -44,6 +44,7 @@ pub mod fj;
 pub mod fp;
 pub mod fra;
 pub mod fra_eq;
+pub mod implied;
 pub mod incumbent;
 pub mod indicator;
 pub mod level2;
@@ -769,6 +770,13 @@ pub struct Options {
     // Default off: on the ladder it proves no cell by itself and costs the cells that orbital
     // fixing handles.
     pub symmetry_leaders_not_binary: bool,
+    /// Find the continuous columns that are implied integers ([`implied`]; Achterberg et al.
+    /// 2020) and count them as integers in the objective lattice of the prune rule
+    /// ([`PruneRule::with_implied_integers`]): a model whose objective is integral only through
+    /// such columns is pruned one lattice step below the incumbent, as a model with an
+    /// all-integer objective is. The optimum does not change. Default **off**.
+    /// [`Solution::implied_integers`] and [`Solution::objective_lattice`] report what was found.
+    pub implied_integers: bool,
     /// Before the search, after probing and symmetry handling, shrink the coefficients of integer
     /// columns in every row with one finite side down to the row's excess over its side
     /// ([`strengthen`], Savelsbergh 1994): the integer points stay, the LP relaxation shrinks,
@@ -1051,6 +1059,7 @@ impl Default for Options {
             symmetry_lexred: None,
             symmetry_orbital: true,
             symmetry_leaders_not_binary: false,
+            implied_integers: false,
             coefficient_strengthening: false,
             implied_strengthening: ImpliedStrengthening::Off,
             dual_aggregation: true,
@@ -1158,6 +1167,7 @@ impl std::fmt::Debug for Options {
                 "symmetry_leaders_not_binary",
                 &self.symmetry_leaders_not_binary,
             )
+            .field("implied_integers", &self.implied_integers)
             .field("coefficient_strengthening", &self.coefficient_strengthening)
             .field("implied_strengthening", &self.implied_strengthening)
             .field("dual_aggregation", &self.dual_aggregation)
@@ -1244,6 +1254,12 @@ pub struct Solution {
     pub restarts: u32,
     /// Integer columns the restarts' root fixings fixed, summed over the restarts.
     pub restart_fixed: u64,
+    /// Continuous columns with a nonzero cost that the prune rule counts as integers
+    /// ([`Options::implied_integers`]); zero with the option off.
+    pub implied_integers: usize,
+    /// The spacing of the lattice the objective's values lie on, as the prune rule knows it;
+    /// zero when it knows none.
+    pub objective_lattice: f64,
     /// Integral node points split on an indicator's column because they broke its row
     /// ([`solve_model`]): the non-vacuity observable of indicator branching. Always zero on a
     /// model without indicators.

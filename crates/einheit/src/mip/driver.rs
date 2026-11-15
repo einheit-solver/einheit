@@ -1540,7 +1540,7 @@ const CUTOFF_SHARE: f64 = 0.1;
 /// racers never wait for it. It sleeps between incumbents, spends at most [`CUTOFF_SHARE`] of the
 /// wall, and ends when the search halts.
 fn serve_cutoff_probes(lp: &Lp, opts: &Options, shared: &Shared<'_>) {
-    let rule = PruneRule::for_model(lp);
+    let rule = shared.prune_rule(lp);
     let mut probed = f64::INFINITY;
     let mut spent = 0.0;
     while !shared.halted() {
@@ -1836,7 +1836,11 @@ fn race_shared<Br: Brancher, R: Reporter>(
             shared.orbitopes().to_vec(),
         )
     });
-    (finish(shared, outcome), restart)
+    let rule = shared.prune_rule(lp);
+    let mut sol = finish(shared, outcome);
+    sol.implied_integers = rule.implied;
+    sol.objective_lattice = rule.granularity;
+    (sol, restart)
 }
 
 /// Solve one node LP: a dual warm start from `warm`, and, when that start fails numerically
@@ -2674,6 +2678,8 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         rcf_refusals: o.stats.rcf_refusals,
         restarts: 0,
         restart_fixed: 0,
+        implied_integers: 0,
+        objective_lattice: 0.0,
         indicator_branches: o.stats.indicator_branches,
         heur_incumbents: o.stats.heur_incumbents,
         heur_jobs: o.stats.heur_jobs,
@@ -3050,7 +3056,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             sb_handle: LpReopt::new(),
             root_cliques: None,
             dir: shared.dir(),
-            rule: PruneRule::for_model(lp),
+            rule: shared.prune_rule(lp),
             tree: Tree::new(),
             warm: Vec::new(),
             plunge: None,
