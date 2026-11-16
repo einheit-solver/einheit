@@ -112,6 +112,27 @@ pub enum DualizeLoop {
     Primal,
 }
 
+/// **The ratio test of the primal loops** ([`Options::primal_ratio_test`]): the primal simplex,
+/// and the primal that cleans up after the dual.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrimalRatioTest {
+    /// The exact minimum ratio, with the largest pivot among rows tied within a relative `1e-9`.
+    Standard,
+    /// The Harris two-pass test (Harris 1973): the largest pivot among the rows that block within
+    /// the feasibility tolerance of the first.
+    Harris,
+}
+
+impl PrimalRatioTest {
+    /// The rule as a solver takes it.
+    pub(crate) fn rule(self) -> Box<dyn crate::lp::ratio_test::RatioTest + Send> {
+        match self {
+            PrimalRatioTest::Standard => Box::new(crate::lp::ratio_test::Standard),
+            PrimalRatioTest::Harris => Box::new(crate::lp::ratio_test::Harris),
+        }
+    }
+}
+
 /// **The form a warm child on the persistent handle is re-solved in** ([`Options::reopt_dual_form`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReoptDualForm {
@@ -2313,6 +2334,16 @@ pub struct Options {
     /// rows, no phase 1. A `z` basis the form cannot seat, or a solve the dual form cannot
     /// classify, falls back to the `Dual` loop.
     pub dualize_loop: DualizeLoop,
+    /// **The ratio test of the primal loops**: the primal simplex's phase 2, and the same loop
+    /// where it cleans up after the dual has concluded and taken its perturbation off.
+    /// `Harris` (the default) takes the largest pivot among the rows that block within the
+    /// feasibility tolerance of the first. `Standard` takes the exact minimum ratio and prefers
+    /// a larger pivot only among rows tied within a relative `1e-9`; any pivot above the
+    /// feasibility tolerance is taken. At a degenerate vertex of a model with cut rows that
+    /// admits pivots many orders of magnitude below the entering column's largest entry, and a
+    /// few of them leave a basis the factorization calls singular. The CLI exposes
+    /// `lp.simplex.method.primal.ratio_test`. Changes the pivots, never the optimum.
+    pub primal_ratio_test: PrimalRatioTest,
     /// Whether to apply iterated geometric-mean matrix [scaling](crate::lp::scaling) before the
     /// first factorization. **Default `true`**. Honoured by the default
     /// [`solve`](crate::lp::simplex::solve) entry, and so by every library consumer (the Python
@@ -3112,6 +3143,10 @@ impl Default for Options {
             presolve: PresolveMode::On,
             dualize: false,
             dualize_loop: DualizeLoop::Dual,
+            // The Harris test is the default: under the exact minimum ratio the primal that
+            // cleans up after the dual pivoted on entries of 1e-6 in columns of 1e9 at a
+            // degenerate vertex, and a node LP of a search ended on a singular basis.
+            primal_ratio_test: PrimalRatioTest::Harris,
             // the residual-conditioning-gated geometric-mean scaling is ARMED in the carry
             // (default-on) — promoted on a verified Sprint cross-section win (ON B/A
             // wall SGM 0.8069, 19% faster; the win entirely csched007's ~4× at 6034→2638 iters,
@@ -3317,6 +3352,7 @@ mod tests {
             presolve,
             dualize,
             dualize_loop,
+            primal_ratio_test,
             scale,
             start_crash,
             node_shape_select,
@@ -3564,6 +3600,8 @@ mod tests {
         assert_eq!(presolve, PresolveMode::On);
         assert!(!dualize); // the dualizer is a default-off rung-1 variant
         assert_eq!(dualize_loop, DualizeLoop::Dual);
+        // the primal loops run the Harris two-pass ratio test.
+        assert_eq!(primal_ratio_test, PrimalRatioTest::Harris);
         assert!(scale); // residual-gated scaling armed in the carry (default-on, verified)
         // the primal start-construction crash is a default-off race component (carry sacrosanct).
         assert!(!start_crash);

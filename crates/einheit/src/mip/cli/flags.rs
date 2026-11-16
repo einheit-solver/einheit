@@ -16,6 +16,7 @@
 use std::iter::Peekable;
 use std::slice::Iter;
 
+use crate::lp::PrimalRatioTest;
 use crate::model::mps::MpsFormat;
 use crate::model::solution_file::SolutionFormat;
 
@@ -1737,6 +1738,39 @@ pub static FLAGS: &[Flag] = &[
                 return Err("`mip.search.node_lp.dse_reopt_per_row_below` must be positive".into());
             }
             p.opts.lp.dse_reopt_per_row_below = Some(m);
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: Value::Text {
+            metavar: "standard|harris",
+            needs: "a value (standard or harris)",
+        },
+        group: Group::Search,
+        help: "The ratio test of the primal that cleans up after the dual in the search's LPs: \
+               the exact minimum ratio, or the Harris two-pass test, which takes the largest \
+               pivot among the rows that block within the feasibility tolerance of the first.",
+        default: Some(|o| {
+            match o.lp.primal_ratio_test {
+                PrimalRatioTest::Standard => "standard",
+                PrimalRatioTest::Harris => "harris",
+            }
+            .to_owned()
+        }),
+        setting: None,
+        key: Some("mip.search.node_lp.primal_ratio_test"),
+        fields: &[field!(lp.primal_ratio_test)],
+        apply: |p, v| {
+            p.opts.lp.primal_ratio_test = match v {
+                "standard" => PrimalRatioTest::Standard,
+                "harris" => PrimalRatioTest::Harris,
+                _ => {
+                    return Err(format!(
+                        "`mip.search.node_lp.primal_ratio_test` wants standard or harris, got `{v}`"
+                    ));
+                }
+            };
             Ok(())
         },
     },

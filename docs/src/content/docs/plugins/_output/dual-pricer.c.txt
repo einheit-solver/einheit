@@ -1,4 +1,4 @@
 Model status: Optimal
 Objective value: -12.000000000000
-stats.composition=(einheit::lp::basis::sparse_lu::SparseLu, einheit::lp::pricing::Devex, einheit::lp::ratio_test::Standard, einheit::lp::orchestrator::Serial, c-box.largest, einheit::lp::dual_ratio_test::DualBfrtScreenedRatio, einheit::lp::dual_phase1::BoundFlipPhase1)
+stats.composition=(einheit::lp::basis::sparse_lu::SparseLu, einheit::lp::pricing::Devex, einheit::lp::ratio_test::Harris, einheit::lp::orchestrator::Serial, c-box.largest, einheit::lp::dual_ratio_test::DualBfrtScreenedRatio, einheit::lp::dual_phase1::BoundFlipPhase1)
 stats.iters=2

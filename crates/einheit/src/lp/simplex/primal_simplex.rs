@@ -8,7 +8,7 @@
 //!
 //! Pairing it with a core is what makes a primal solve a *composition* rather than a monolith:
 //! Its pricer and ratio test are components resolved once per solve (`Box<dyn Pricing + Send>`,
-//! `Box<dyn RatioTest + Send>`); the shipped pair is `Devex` and `Standard` (ADR 0002 (Pluggable
+//! `Box<dyn RatioTest + Send>`); the shipped pair is `Devex` and `Harris` (ADR 0002 (Pluggable
 //! strategies)).
 //!
 //! ## The core is borrowed, not owned

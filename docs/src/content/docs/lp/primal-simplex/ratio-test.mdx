@@ -9,15 +9,16 @@ import B from '../../../../components/B.astro';
 import { Tabs, TabItem } from '@astrojs/starlight/components';
 
 The primal ratio test picks the **leaving variable** once the entering column is fixed. It is a
-type-level seam: implementations are passed to `solve_with_ratio_test` rather than selected through
-an `Options` field.
+type-level seam: any implementation can be passed to `solve_with_ratio_test`, and
+`Options::primal_ratio_test` (`lp.simplex.method.primal.ratio_test`) chooses between `Harris` and
+`Standard` for every other entry point.
 
 ## The three approaches
 
 | Implementation | What it does |
 | --- | --- |
-| `Standard` <B k="carry">default</B> | Smallest ratio with a largest-pivot tiebreak; falls back to Bland's anti-cycling rule when needed. |
-| `Harris` | The Harris two-pass scheme: admit candidates within a tolerance-relaxed band of the minimum ratio, then take the largest stable pivot among them. |
+| `Standard` | Smallest ratio with a largest-pivot tiebreak; falls back to Bland's anti-cycling rule when needed. |
+| `Harris` <B k="carry">default</B> | The Harris two-pass scheme: admit candidates within a tolerance-relaxed band of the minimum ratio, then take the largest stable pivot among them. |
 | `Expand` | The EXPAND procedure — bounds relaxed by a shrinking tolerance so every iteration takes a positive step. |
 
 All three reach the same optimum on a well-posed model. They differ in pivot stability and
@@ -25,12 +26,14 @@ anti-degeneracy behaviour.
 
 ## When it matters
 
-`Standard` is the default. `Harris` trades a slightly relaxed
-feasibility band for larger pivots on numerically hard models. `Expand` is the anti-cycling choice:
+`Harris` is the default: it trades a slightly relaxed feasibility band for larger pivots, which
+keeps the primal off near-zero pivots at a degenerate vertex. `Standard` takes the exact minimum
+ratio; choose it with `lp.simplex.method.primal.ratio_test = "standard"`. `Expand` is the anti-cycling choice:
 if a solve cycles (iteration count climbs with the objective frozen), it guarantees forward motion.
 
-These implementations are reachable from the library seam and are exercised by the correctness
-tests; the CLI's primal path runs the shipped composition.
+All three are reachable from the library seam and are exercised by the correctness tests. The
+same test runs in the primal that cleans up after the dual simplex, so the setting matters under
+the default dual method too.
 
 ## Examples
 

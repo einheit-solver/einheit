@@ -53,7 +53,7 @@ the primal seats by the value ladder below.
 | --- | --- | --- |
 | Factorization | the value ladder | `SparseLu` (the default), `DenseInverse` (a reference oracle) |
 | Primal pricing | the value ladder | `Devex` (the default), `Dantzig` |
-| Primal ratio test | the value ladder | `Standard` (the default), `Harris`, `Expand` |
+| Primal ratio test | `primal_ratio_test`, the value ladder | `Harris` (the default), `Standard`, `Expand` |
 | Dual pricing | `edge_weight` | `DualSteepestEdge` (the default), `DualDevex`, `DualDantzig` |
 | Dual ratio test | `dual.ratio.bound_flip`, `dual.ratio.movability_screen` | `DualBfrtScreenedRatio` (the default), `DualBfrtRatio`, `DualTextbookRatio` |
 | Dual phase 1 | `dual_phase1` | `BoundFlipPhase1` (the default), `CostShiftPhase1` |

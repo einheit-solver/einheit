@@ -121,7 +121,7 @@ fn the_pinned_composition_names_the_carry_strategies() {
     for expected in [
         "SparseLu",
         "Devex",
-        "Standard",
+        "Harris",
         "Serial",
         "DualSteepestEdge",
         // ADR 0039 (fixed nonbasics are refused dual ratio-test candidacy (the movability screen)) promoted the movability screen, so the carry's dual ratio test is the

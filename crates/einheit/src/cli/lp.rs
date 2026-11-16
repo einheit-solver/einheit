@@ -41,6 +41,11 @@
 //!   Hellerman–Rarick singleton cascade) before the first factorization. Default off; meaningful
 //!   only under `lp.simplex.method.use = "primal"`, ignored by the default dual.
 //!   `lp.simplex.method.primal.start_crash = false` turns it off.
+//! - `lp.simplex.method.primal.ratio_test = "standard" | "harris"`: the ratio test of the primal
+//!   loops, under either driver: the dual hands its basis to the primal for a cleanup once it has
+//!   concluded. `harris` (default) takes the largest pivot among the rows that block within the
+//!   feasibility tolerance of the first, which keeps the cleanup off near-zero pivots at a
+//!   degenerate vertex; `standard` takes the exact minimum ratio.
 //! - `lp.simplex.node_shape_select`: the **node-shape method selector**. Scans the post-presolve
 //!   model for network-likeness (2-entry-column share + max row degree) and routes a network-like
 //!   model to primal+crash, everything else to the default dual. Default off; when on it OVERRIDES
@@ -528,6 +533,11 @@
 //   cascade) before the first factorization. Default-off race component (the node-shape method
 //   race); meaningful only under `lp.simplex.method.use = "primal"`, ignored by the dual carry. `lp.simplex.method.primal.start_crash = false`
 //   is the OFF arm.
+//
+// - `lp.simplex.method.primal.ratio_test = "standard" | "harris"`: the ratio test of the primal loops, the
+//   cleanup after the dual included. `harris` (default) is the two-pass test (Harris 1973);
+//   `standard` is the exact minimum ratio with a largest-pivot tiebreak among exact ties, the
+//   default until the Harris test passed the LP and the MILP gate.
 //
 // - `lp.simplex.node_shape_select`: **increment 2** — the node-shape method selector. Scans the
 //   post-presolve model for network-likeness (2-entry-column share + max row degree) and routes a

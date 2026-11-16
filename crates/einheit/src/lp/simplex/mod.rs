@@ -30,7 +30,7 @@ use crate::lp::dual_pricing::DualPricer;
 use crate::lp::orchestrator::{Serial, SolveOrchestrator};
 use crate::lp::presolve::{DefaultPresolve, PresolveStatus, Presolver};
 use crate::lp::pricing::{self, Devex, PivotInfo, PriceView, Pricing};
-use crate::lp::ratio_test::{self, LeaveAt, RatioTest, RatioView, Standard};
+use crate::lp::ratio_test::{self, Harris, LeaveAt, RatioTest, RatioView};
 use crate::lp::scaling::{GeometricMean, Scaler};
 use crate::lp::solution::{
     NodeShapeRoute, PhaseBreakdown, PhaseStats, Solution, Status, StopReason,
@@ -530,7 +530,8 @@ pub use options::{
     AbsorbGate, ChuzrSweep, DUAL_SMALL_PIVOT_REL, DebugSeams, Driver, DseConfig, DualConfig,
     DualPhase1Mode, DualRatioConfig, DualizeLoop, EdgeWeightMode, Options,
     PRESOLVE_AUTO_ROWS_THRESHOLD, PerturbScope, Phase1Strategy, PositiveEdgeConfig, PresolveMode,
-    REOPT_PIVOT_BUDGET_RATIO, REOPT_TAU_GUARD_MIN_PIVOTS, ReoptDualForm, ReoptEdgeWeight,
+    PrimalRatioTest, REOPT_PIVOT_BUDGET_RATIO, REOPT_TAU_GUARD_MIN_PIVOTS, ReoptDualForm,
+    ReoptEdgeWeight,
 };
 
 /// The **simplex core** — the driver-agnostic per-pivot machinery (model, basis statement, the
@@ -862,7 +863,7 @@ pub fn carry_composition() -> &'static str {
         let primal = [
             type_name::<SparseLu>(),
             type_name::<Devex>(),
-            type_name::<Standard>(),
+            type_name::<Harris>(),
             type_name::<Serial>(),
         ];
         composition_name(primal, &DualCaps::carry())
@@ -1097,8 +1098,8 @@ fn route_instance(lp: &Lp, opts: &Options, basis: &dyn Basis) -> InstanceRouting
     }
 }
 
-/// Solve `lp` with an explicit [`Basis`] factorization (default [`Devex`] pricing and [`Standard`]
-/// ratio test, **no presolve, no scaling**). The factorization is rebuilt from the starting basis
+/// Solve `lp` with an explicit [`Basis`] factorization (default [`Devex`] pricing, the ratio test
+/// [`Options::primal_ratio_test`] names, **no presolve, no scaling**). The factorization is rebuilt from the starting basis
 /// before the first solve, so it may be passed in fresh. Used to cross-check basis implementations
 /// against the same pricing.
 ///
@@ -1113,13 +1114,13 @@ pub fn solve_with_basis<B: Basis + Send + 'static>(lp: &Lp, opts: &Options, basi
         opts,
         Box::new(basis),
         Box::new(Devex::new()),
-        Box::new(Standard),
+        opts.primal_ratio_test.rule(),
         Box::new(Serial),
     )
 }
 
 /// Solve `lp` with an explicit matrix [`Scaler`] (ADR 0002 (Pluggable strategies)), default [`SparseLu`] /[`Devex`] /
-/// [`Standard`]. The scaler is applied once before the first factorization and the primal solution
+/// the ratio test [`Options::primal_ratio_test`] names. The scaler is applied once before the first factorization and the primal solution
 /// is **unscaled** on return (the objective is already in original units — see [`crate::lp::scaling`]).
 /// The default [`solve`] already scales with [`GeometricMean`] when [`Options::scale`] is set (the
 /// default); this entry is for choosing a different scaler explicitly.
@@ -1136,7 +1137,7 @@ pub fn solve_with_scaler<S: Scaler>(lp: &Lp, opts: &Options, scaler: &S) -> Solu
             opts,
             Box::new(SparseLu::new(basis_rows)),
             Box::new(Devex::new()),
-            Box::new(Standard),
+            opts.primal_ratio_test.rule(),
             Box::new(Serial),
         )
     })
@@ -1174,8 +1175,8 @@ pub fn solve_scaled<S: Scaler, F: FnOnce(&Lp) -> Solution>(
     sol
 }
 
-/// Solve `lp` with an explicit [`Basis`] factorization **and** [`Pricing`] rule (default
-/// [`Standard`] ratio test, **no scaling**). Both may be passed in fresh.
+/// Solve `lp` with an explicit [`Basis`] factorization **and** [`Pricing`] rule (the ratio test
+/// [`Options::primal_ratio_test`] names, **no scaling**). Both may be passed in fresh.
 #[must_use]
 pub fn solve_with_pricing<B: Basis + Send + 'static, P: Pricing + Send + 'static>(
     lp: &Lp,
@@ -1188,7 +1189,7 @@ pub fn solve_with_pricing<B: Basis + Send + 'static, P: Pricing + Send + 'static
         opts,
         Box::new(basis),
         Box::new(pricing),
-        Box::new(Standard),
+        opts.primal_ratio_test.rule(),
         Box::new(Serial),
     )
 }
@@ -2948,7 +2949,7 @@ mod positive_edge_buffer_tests {
             opts,
             Box::new(SparseLu::new(lp.num_rows())),
             Box::new(Devex::new()),
-            Box::new(Standard),
+            Box::new(ratio_test::Standard),
             Box::new(Serial),
             DualCaps::of::<DualBfrtRatio, BoundFlipPhase1>(NativePricer::SteepestEdge).into(),
         );
@@ -3152,7 +3153,7 @@ mod chuzr_sweep_taboo_tests {
             opts,
             Box::new(SparseLu::new(lp.num_rows())),
             Box::new(Devex::new()),
-            Box::new(Standard),
+            Box::new(ratio_test::Standard),
             Box::new(Serial),
             DualCaps::of::<DualBfrtRatio, BoundFlipPhase1>(NativePricer::SteepestEdge).into(),
         );
@@ -3288,7 +3289,7 @@ mod recompute_perturbation_tests {
             opts,
             Box::new(SparseLu::new(lp.num_rows())),
             Box::new(Devex::new()),
-            Box::new(Standard),
+            Box::new(ratio_test::Standard),
             Box::new(Serial),
             DualCaps::of::<DualBfrtRatio, BoundFlipPhase1>(NativePricer::SteepestEdge).into(),
         );
@@ -3473,7 +3474,7 @@ mod ftran_residual_scale_tests {
             opts,
             Box::new(SparseLu::new(lp.num_rows())),
             Box::new(Devex::new()),
-            Box::new(Standard),
+            Box::new(ratio_test::Standard),
             Box::new(Serial),
             DualCaps::of::<DualTextbookRatio, CostShiftPhase1>(NativePricer::Dantzig).into(),
         );

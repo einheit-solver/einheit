@@ -352,6 +352,10 @@
 //!   kernel when the model has fewer than `M` rows (the batched pass's fixed setup never amortizes
 //!   on tiny warm solves). Default off — the batched default applies everywhere. Read the effect
 //!   off `stats.lp_dse_batched_recomputes` (pinned to the root solve's share when the bar fires).
+//! - `mip.search.node_lp.primal_ratio_test=standard|harris`: the ratio test of the primal that
+//!   cleans up after the dual, in every LP the search solves. `harris` (default) takes the
+//!   largest pivot among the rows that block within the feasibility tolerance of the first;
+//!   `standard` takes the exact minimum ratio.
 //! - `--racers N|auto`, a command-line option that is also the setting `mip.racers`: race `N` searchers on `N` threads over one tree (default `auto`); `auto`
 //!   is one racer per physical core the process may run on (its CPU affinity, SMT siblings
 //!   counted once), and `1` is the deterministic single racer. Racers share the incumbent, and
@@ -525,6 +529,10 @@
 //   never amortizes on tiny warm solves). Default OFF — the shipped batched default stands
 //   everywhere until the MILP per-lever gate says otherwise. Non-vacuity reads off
 //   `stats.lp_dse_batched_recomputes` (pinned to the root solve's share when the bar fires).
+//
+// - `mip.search.node_lp.primal_ratio_test=standard|harris`: the ratio test of the primal that cleans up
+//   after the dual, in every LP the search solves. Default `harris`; `standard` is the exact
+//   minimum ratio, the default before.
 
 use crate::mip::cuts::AggregationRules;
 use crate::mip::driver::{search_reported, search_with};

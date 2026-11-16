@@ -852,6 +852,19 @@ pub(crate) static FLAGS: &[Flag] = &[
         "Start the primal simplex from a structural crash basis instead of the all-slack basis",
         opts.start_crash
     ),
+    choice!(
+        "",
+        Some("lp.simplex.method.primal.ratio_test"),
+        group::METHOD,
+        "The ratio test of the primal loops, the cleanup after the dual included: the exact \
+         minimum ratio, or the Harris two-pass test, which takes the largest pivot among the rows \
+         that block within the feasibility tolerance of the first",
+        opts.primal_ratio_test,
+        [
+            "standard" => simplex::PrimalRatioTest::Standard,
+            "harris" => simplex::PrimalRatioTest::Harris
+        ]
+    ),
     toggle!(
         "node-shape-select",
         Some("lp.simplex.node_shape_select"),

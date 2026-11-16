@@ -60,7 +60,7 @@ pub fn reoptimize_primal(lp: &Lp, warm: &WarmStart, opts: &Options) -> Solution 
         &opts,
         SolverSeed::Fresh(Box::new(fresh_lu(lp, &opts))),
         Box::new(Devex::new()),
-        Box::new(Standard),
+        opts.primal_ratio_test.rule(),
         Box::new(Serial),
         DualCaps::resolve(&opts),
     )
@@ -598,7 +598,7 @@ impl LpReopt {
                 opts,
                 seed,
                 Box::new(Devex::new()),
-                Box::new(Standard),
+                opts.primal_ratio_test.rule(),
                 Box::new(Serial),
                 DualCaps::resolve(opts),
             )
@@ -685,7 +685,7 @@ impl LpReopt {
             opts,
             seed,
             Box::new(Devex::new()),
-            Box::new(Standard),
+            opts.primal_ratio_test.rule(),
             Box::new(Serial),
             DualCaps::resolve(opts),
         );
@@ -1000,7 +1000,7 @@ fn warm_dispatch(
         opts,
         seed,
         Box::new(Devex::new()),
-        Box::new(Standard),
+        opts.primal_ratio_test.rule(),
         Box::new(Serial),
         DualCaps::resolve(opts),
     )

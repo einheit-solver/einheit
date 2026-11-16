@@ -199,6 +199,7 @@ explicit setting beats that in both directions, and a pin on the knob a route *d
 | Option | CLI | Default | What it does |
 | --- | --- | --- | --- |
 | `start_crash` | `lp.simplex.method.primal.start_crash` | <B k="off">false</B> | Replace the all-logical starting basis with a structural crash basis (network spanning forest + singleton cascade). **Primal driver only**; the dual ignores it. |
+| `primal_ratio_test` | `lp.simplex.method.primal.ratio_test` | <B k="carry">harris</B> | The ratio test of the primal loops, under either driver: the dual hands its basis to the primal for a cleanup once it has concluded. `harris` takes the largest pivot among the rows that block within the feasibility tolerance of the first; `standard` takes the exact minimum ratio. |
 | `node_shape_select` | `lp.simplex.node_shape_select` | <B k="off">false</B> | Scan the model for network-likeness and route it to primal + crash, everything else to the default dual configuration. When on it **overrides** `lp.simplex.method.use` / `lp.simplex.method.primal.start_crash` per instance. |
 
 [Full detail →](/lp/routing/)

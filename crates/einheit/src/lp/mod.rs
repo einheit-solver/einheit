@@ -95,10 +95,10 @@ pub use ratio_test::{Expand, Harris, RatioTest, Standard};
 pub use scaling::{GeometricMean, Scaler, Scaling};
 pub use simplex::{
     Callbacks, Control, Controller, Driver, EdgeWeightMode, LpReopt, Observer, Options,
-    PRESOLVE_AUTO_ROWS_THRESHOLD, PresolveMode, Progress, ProgressEvent, ProgressPhase,
-    SearchEvent, SolveInfo, WarmStart, carry_composition, farkas_ray_is_valid, reoptimize, solve,
-    solve_with_basis, solve_with_presolve, solve_with_pricing, solve_with_ratio_test,
-    solve_with_scaler,
+    PRESOLVE_AUTO_ROWS_THRESHOLD, PresolveMode, PrimalRatioTest, Progress, ProgressEvent,
+    ProgressPhase, SearchEvent, SolveInfo, WarmStart, carry_composition, farkas_ray_is_valid,
+    reoptimize, solve, solve_with_basis, solve_with_presolve, solve_with_pricing,
+    solve_with_ratio_test, solve_with_scaler,
 };
 pub use solution::{BasisStatus, PhaseBreakdown, PhaseStats, Solution, Status, StopReason};
 pub use unchecked::IndexUnchecked;

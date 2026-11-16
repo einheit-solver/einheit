@@ -1488,8 +1488,9 @@ impl<'a> Solver<'a> {
     ///
     /// The driver projects its per-*variable* state onto per-*row* slices (`basic_value/lower/upper`
     /// indexed by basis row) into reused scratch, builds a [`RatioView`], and lets the strategy pick
-    /// the leave. The default [`Standard`] rule is the exact min-ratio test with a largest-pivot
-    /// tiebreak; either way the choice never changes the optimum (any valid blocking row is a legal
+    /// the leave. The default rule is the Harris two-pass test
+    /// ([`Options::primal_ratio_test`](crate::lp::Options::primal_ratio_test)); the exact
+    /// min-ratio test with a largest-pivot tiebreak is the other; either way the choice never changes the optimum (any valid blocking row is a legal
     /// leave, correctness REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)). The driver then snaps the leaving variable exactly onto
     /// its bound in [`apply_step`](Self::apply_step).
     fn primal_ratio_test(&mut self, q: usize, dir: f64, col: &[f64]) -> RatioOutcome {

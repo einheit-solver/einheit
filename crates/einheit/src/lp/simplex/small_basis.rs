@@ -315,7 +315,7 @@ impl DualDive {
             &child_opts,
             seed,
             Box::new(Devex::new()),
-            Box::new(Standard),
+            child_opts.primal_ratio_test.rule(),
             Box::new(Serial),
             DualCaps::of::<DualTextbookRatio, CostShiftPhase1>(NativePricer::Dantzig).into(),
         );

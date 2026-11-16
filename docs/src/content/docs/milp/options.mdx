@@ -175,7 +175,7 @@ default rule.
 | `restart_share` | `mip.search.restart.share=F` | <B k="carry">0.2</B> | The share of free integer columns a restart needs fixed. |
 | `max_restarts` | — | <B k="carry">8</B> | Restarts per search at most. |
 | `node_handle` | `mip.search.node_handle=true\|false` | <B k="carry">true</B> | Solve node LPs on one persistent warm-start handle per racer. |
-| `lp` | `mip.search.node_lp.dse_reopt_per_row_below=M` sets `lp.dse_reopt_per_row_below` | <B k="carry">dual simplex, presolve off</B> | The node LPs' options. The search forces the dual simplex and no presolve. |
+| `lp` | `mip.search.node_lp.dse_reopt_per_row_below=M` sets `lp.dse_reopt_per_row_below`; `mip.search.node_lp.primal_ratio_test=standard\|harris` sets `lp.primal_ratio_test` | <B k="carry">dual simplex, presolve off</B> | The node LPs' options. The search forces the dual simplex and no presolve. |
 | `lazy` | `mip.lazy.use` | <B k="off">[]</B> | Plugin lazy-constraint checks. |
 | `callbacks` | `observers.use`, `controllers.use` | <B k="off">none</B> | Observers and controllers of the search. |
 | `level2` | — | <B k="off">None</B> | An endpoint for searches of the same model on other machines. |
