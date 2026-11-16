@@ -7,7 +7,10 @@
 //!
 //! * at [`SOFT`] of the limit, newly stored children carry no warm-start basis — they warm-start
 //!   from the root's, as a node without one already does — and the search goes on;
-//! * at the limit, the search stops the way the time limit stops it and reports
+//! * at [`SPILL`] of the limit, a search that spills ([`Options::spill`](crate::mip::Options::spill))
+//!   moves its worst open nodes to disk ([`crate::mip::spill`]);
+//! * at the limit, a search that spills goes on spilling, up to [`SPILL_HARD`] of it; one that
+//!   cannot, or that reaches [`SPILL_HARD`], stops the way the time limit stops it and reports
 //!   [`Status::MemLimit`](crate::mip::Status::MemLimit) with the incumbent, the dual bound and
 //!   the gap.
 //!
@@ -38,6 +41,14 @@ pub(crate) const CHECK_NODES: u64 = 1024;
 
 /// The share of the limit at which newly stored children stop carrying a warm-start basis.
 pub(crate) const SOFT: f64 = 0.85;
+
+/// The share of the limit at which a search that spills moves open nodes to disk.
+pub(crate) const SPILL: f64 = 0.90;
+
+/// The share of the limit at which a search that spills stops all the same: spilling has not held
+/// the process, and past this it eats into the reserve a budget derived from the system keeps
+/// (an eighth of the system's limit is a seventh of the budget).
+pub(crate) const SPILL_HARD: f64 = 1.10;
 
 /// A budget derived from the system keeps `1 / RESERVE` of its limit in reserve.
 const RESERVE: u64 = 8;
@@ -90,6 +101,8 @@ pub(crate) enum Pressure {
     Normal,
     /// At [`SOFT`] or above: new children store no basis.
     Tight,
+    /// At [`SPILL`] or above: a search that spills moves open nodes to disk.
+    Spill,
     /// At the limit: the search stops.
     Full,
 }
@@ -134,21 +147,31 @@ impl MemoryWatch {
 
     /// Read the gauge and grade the usage, with `reserve` more bytes of address space asked for.
     /// Without a limit nothing is read.
+    #[cfg(test)]
     pub(crate) fn pressure(&self, reserve: u64) -> Pressure {
+        self.reading(reserve).0
+    }
+
+    /// [`pressure`](Self::pressure) and the share of the limit it graded; `0.0` without a limit
+    /// or a reading.
+    pub(crate) fn reading(&self, reserve: u64) -> (Pressure, f64) {
         if self.limit.bytes().is_none() {
-            return Pressure::Normal;
+            return (Pressure::Normal, 0.0);
         }
         let Some(usage) = (self.gauge)() else {
-            return Pressure::Normal;
+            return (Pressure::Normal, 0.0);
         };
         let load = self.limit.load(usage, reserve);
-        if load >= 1.0 {
+        let p = if load >= 1.0 {
             Pressure::Full
+        } else if load >= SPILL {
+            Pressure::Spill
         } else if load >= SOFT {
             Pressure::Tight
         } else {
             Pressure::Normal
-        }
+        };
+        (p, load)
     }
 }
 
@@ -408,7 +431,8 @@ Max address space         unlimited            unlimited            bytes
         };
         assert_eq!(watch(50, 5).pressure(0), Pressure::Normal);
         assert_eq!(watch(85, 5).pressure(0), Pressure::Tight);
-        assert_eq!(watch(50, 9).pressure(0), Pressure::Tight, "resident at 90%");
+        assert_eq!(watch(50, 9).pressure(0), Pressure::Spill, "resident at 90%");
+        assert_eq!(watch(89, 5).pressure(0), Pressure::Tight);
         assert_eq!(
             watch(50, 10).pressure(0),
             Pressure::Full,
@@ -420,6 +444,7 @@ Max address space         unlimited            unlimited            bytes
             "virtual plus reserve"
         );
         assert_eq!(watch(50, 5).pressure(35), Pressure::Tight);
+        assert_eq!(watch(50, 5).pressure(40), Pressure::Spill);
         // No limit: the gauge is not consulted at all.
         let unread = MemoryWatch {
             gauge: Arc::new(|| panic!("read without a limit")),

@@ -43,6 +43,9 @@ default rule.
 | `time_limit` | `--time-limit SECS` | <B k="off">None</B> | Wall-clock budget, in seconds. |
 | `node_limit` | `--node-limit N` | <B k="off">None</B> | Node budget. |
 | `memory_limit` | `--memory-limit MIB` | <B k="off">None</B> | Resident memory, in bytes (MiB on the command line). Lowers the system's limit; never raises it. |
+| `spill` | `mip.memory.spill=true\|false` | <B k="carry">true</B> | When memory runs short, write the worst open nodes to disk and read them back later, instead of stopping at the limit. The search still stops once memory reaches 110 % of the limit, since spilling has then not held it. |
+| `spill_dir` | `mip.memory.spill_dir=DIR` | <B k="off">None</B> | Where spilled nodes are written; `None` is the user's cache directory. A memory-backed file system is refused. |
+| `spill_disk_limit` | `mip.memory.spill_disk_limit=MIB` | <B k="off">None</B> | The most disk spilled nodes may take, in bytes (MiB in the setting). Once it is spent the search stops at the memory limit. |
 | `mip_gap` | `--mip-gap FRAC` | <B k="carry">0.0</B> | Stop at this relative gap. `0.0` solves to a proven optimum. |
 | `int_tol` | — | <B k="carry">1e-6</B> | A value within this of an integer counts as integral. |
 | `feas_tol` | — | <B k="carry">1e-6</B> | The feasibility tolerance every point is checked with on the original model. |

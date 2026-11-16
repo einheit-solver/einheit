@@ -42,7 +42,7 @@ use crate::mip::incumbent::{self, Incumbent};
 use crate::mip::indicator::{self, Model, Sides};
 use crate::mip::lexred::LexPerm;
 use crate::mip::live::Version;
-use crate::mip::memory::{MemoryWatch, Pressure};
+use crate::mip::memory::{MemoryWatch, Pressure, SPILL_HARD};
 use crate::mip::orbitope::{self, Entry, PackingOrbitope};
 use crate::mip::parity::{self, ParityOutcome, ParityReport};
 use crate::mip::plugin::{self, Call, HeurTime, Heuristic, LpService, Placement, Separator};
@@ -54,6 +54,7 @@ use crate::mip::pump::EventPump;
 use crate::mip::redcost::Certificate;
 use crate::mip::reporter::{Reporter, SearchEvent, Silent};
 use crate::mip::restart;
+use crate::mip::spill::{Spill, SpillStats};
 use crate::mip::strengthen;
 use crate::mip::submip;
 use crate::mip::symmetry::{self, ChainChoice, ChainOffer, SymmetryReport};
@@ -2257,6 +2258,8 @@ struct RacerStats {
     chain_entries: u64,
     /// The most the racer's tree held at any memory reading or at its end, field by field.
     tree_peak: TreeMemory,
+    /// What this racer's spill to disk did ([`Options::spill`]).
+    spill: SpillStats,
     /// Columns the root certificate bounds for the whole search, at this racer's last derivation.
     rcf_root_tightenings: u64,
     /// Bounds node LPs' reduced costs tightened.
@@ -2573,6 +2576,7 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
         o.stats.prop_prunes += h.stats.prop_prunes;
         o.stats.chain_entries += h.stats.chain_entries;
         o.stats.tree_peak = o.stats.tree_peak.sum(h.stats.tree_peak);
+        o.stats.spill.add(&h.stats.spill);
         o.stats.rcf_root_tightenings = o
             .stats
             .rcf_root_tightenings
@@ -2790,6 +2794,7 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         root_cut_stop: o.root.cut_stop.map_or("off", cuts::LoopStop::as_str),
         memory_limit: shared.memory_limit(),
         tree_memory: o.stats.tree_peak,
+        spill: o.stats.spill.into(),
         presolved: None,
         postsolve_rejects: shared.postsolve_rejects(),
         parity: ParityReport::OFF,
@@ -2933,6 +2938,14 @@ struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
     nodes: u64,
     /// The node count at which this racer next reads the process's memory.
     next_memory_check: u64,
+    /// The open nodes this racer moved to disk ([`Options::spill`]); `None` until its first spill.
+    spill: Option<Spill<'s>>,
+    /// The tree size, in bytes, this racer keeps under once memory has run short: set at the first
+    /// reading at the spill threshold, lowered at each reading at the limit higher than the last;
+    /// `0` before.
+    spill_mark: u64,
+    /// The share of the limit this racer's last reading at the limit read; `0.0` before one.
+    spill_full_load: f64,
     /// The shared incumbent's key when this racer last read the gap: a racing search reads the
     /// gap again as soon as the incumbent moves, not only at the snapshot cadence.
     gap_read_at: f64,
@@ -2957,6 +2970,38 @@ struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
     /// Children stored below a tightening chain (test builds only).
     #[cfg(test)]
     chained_children: u64,
+}
+
+/// The fewest open nodes a racer keeps in memory when it spills: its best, which it works next.
+/// A safety floor, not fitted.
+const SPILL_KEEP: usize = 16;
+
+/// The share of its mark a racer spills its tree down to, and the share of its tree its mark falls
+/// to at a reading at the memory limit higher than its last: the gap is the hysteresis that keeps
+/// it from spilling at every reading. Provisional, not fitted.
+const SPILL_LOW_WATER: (u64, u64) = (3, 4);
+
+/// The most open nodes one segment holds: a segment is read back whole, so it must not refill
+/// memory, and it is written as one bound-contiguous batch. Provisional, not fitted.
+const SPILL_SEGMENT: usize = 1 << 12;
+
+/// The fewest open nodes a segment holds however small the racer's mark, so a file still carries
+/// a batch worth opening. Provisional, not fitted.
+const SPILL_SEGMENT_MIN: usize = 64;
+
+/// Open nodes one segment holds when each stands for `per_open` bytes of the tree: as many as fit
+/// in `room`, the gap between the racer's mark and its low water, within [`SPILL_SEGMENT_MIN`] and
+/// [`SPILL_SEGMENT`]. A segment is read back whole into a tree at its low water, so one that fits
+/// in the gap does not lift the tree over its mark.
+fn spill_segment_len(room: u64, per_open: u64) -> usize {
+    usize::try_from(room / per_open.max(1))
+        .unwrap_or(usize::MAX)
+        .clamp(SPILL_SEGMENT_MIN, SPILL_SEGMENT)
+}
+
+/// `x` times the ratio `num / den`, without overflow.
+fn mul_ratio(x: u64, (num, den): (u64, u64)) -> u64 {
+    u64::try_from(u128::from(x) * u128::from(num) / u128::from(den)).unwrap_or(u64::MAX)
 }
 
 /// How many times in a row a node is separated by the plugin separators and solved again. A
@@ -3083,6 +3128,9 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             in_flight: f64::INFINITY,
             nodes: 0,
             next_memory_check: 0,
+            spill: None,
+            spill_mark: 0,
+            spill_full_load: 0.0,
             gap_read_at: f64::NAN,
             stats: RacerStats::default(),
             root: RootStats::default(),
@@ -3331,11 +3379,12 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             stats: RacerStats {
                 sb_budget_skips: self.brancher.budget_skips(),
                 tree_peak: self.stats.tree_peak.max(self.tree.memory()),
+                spill: self.spill.as_ref().map(|s| s.stats).unwrap_or_default(),
                 conflict: self.conflict_report(),
                 ..self.stats
             },
             root: self.root,
-            frontier: self.tree.open_len(),
+            frontier: self.tree.open_len() + self.spilled(),
             lp_point: None,
             stopped_by: None,
             raced: false,
@@ -4703,6 +4752,9 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         if k < self.seen_key {
             self.seen_key = k;
             self.cutoff_key = self.rule.cutoff(k);
+            if let Some(spill) = &mut self.spill {
+                spill.prune(self.cutoff_key);
+            }
             return true;
         }
         false
@@ -5241,6 +5293,11 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             if self.nodes >= self.next_memory_check && self.memory_full() {
                 return Stop::Memory;
             }
+            // Spilled nodes that cannot be read back cannot be searched: no proof may close
+            // without them.
+            if self.spill.as_ref().is_some_and(Spill::broken) {
+                return Stop::Memory;
+            }
             match self.probe_checkpoint() {
                 Some(Restart::On(model, fixed, prepared)) => {
                     self.pending_restart = Some((*model, fixed, prepared));
@@ -5270,8 +5327,11 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 }
             }
             if racing {
-                self.shared
-                    .publish_open(self.me, self.open_bound_key(), self.tree.open_len());
+                self.shared.publish_open(
+                    self.me,
+                    self.open_bound_key(),
+                    self.tree.open_len() + self.spilled(),
+                );
                 if self.shared.hungry() {
                     self.donate();
                 }
@@ -5298,7 +5358,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             self.local_heuristics();
             let plunge = self.plunge.take();
             self.from_frontier = plunge.is_none();
-            let id = match plunge.or_else(|| self.tree.pop_best()) {
+            let id = match plunge.or_else(|| self.next_open()) {
                 Some(id) => id,
                 None => match self.find_work() {
                     Ok(id) => id,
@@ -5697,9 +5757,111 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         let per_node = self.stats.chain_entries.div_ceil(self.nodes.max(1));
         let entries = usize::try_from(per_node * every).unwrap_or(usize::MAX);
         self.stats.tree_peak = self.stats.tree_peak.max(self.tree.memory());
-        self.shared
-            .check_memory(self.tree.growth_bytes(stores, entries))
-            == Pressure::Full
+        let (pressure, load) = self
+            .shared
+            .check_memory(self.tree.growth_bytes(stores, entries));
+        match pressure {
+            Pressure::Spill | Pressure::Full if self.spills() => {
+                let full = pressure == Pressure::Full;
+                let moved = self.spill_out(full.then_some(load));
+                // Past the hard share spilling has not held the process: stop as without it.
+                full && (!moved || load >= SPILL_HARD)
+            }
+            _ => pressure == Pressure::Full,
+        }
+    }
+
+    /// Whether this racer moves open nodes to disk under memory pressure: the option is on, the
+    /// search is not a sub-MIP, and the search has a spill directory.
+    fn spills(&self) -> bool {
+        self.opts.spill && !self.shared.nested() && self.shared.spill_dir().is_some()
+    }
+
+    /// Open nodes this racer holds on disk.
+    fn spilled(&self) -> usize {
+        self.spill.as_ref().map_or(0, Spill::len)
+    }
+
+    /// Move this racer's worst open nodes to disk once its tree has grown to its mark
+    /// ([`Racer::spill_mark`]), down to [`SPILL_LOW_WATER`] of it. The first reading at the spill
+    /// threshold sets the mark to the tree's size. A reading at the limit (`full`, the share of
+    /// the limit read) that is higher than this racer's last one at the limit lowers the mark to
+    /// that share of the tree. Returns `false` only when the tree is over its mark and its nodes
+    /// could not be written, which at the limit stops the search as without spilling.
+    ///
+    /// The process's resident set does not fall after a spill: the allocator keeps the freed
+    /// memory and the tree reuses it. So a reading at the limit that has not grown since the last
+    /// one says the process is holding, not growing, and the mark stays. One that has grown lowers
+    /// every racer's mark at its own reading, so the trees shrink until the process stops growing.
+    /// A racer whose frontier is down to its best [`SPILL_KEEP`] nodes has nothing to give.
+    fn spill_out(&mut self, full: Option<f64>) -> bool {
+        let bytes = self.tree.memory().bytes;
+        match full {
+            Some(load) => {
+                if load > self.spill_full_load {
+                    let base = if self.spill_mark == 0 {
+                        bytes
+                    } else {
+                        self.spill_mark.min(bytes)
+                    };
+                    self.spill_mark = mul_ratio(base, SPILL_LOW_WATER).max(1);
+                }
+                self.spill_full_load = load;
+            }
+            None if self.spill_mark == 0 => self.spill_mark = bytes.max(1),
+            None => {}
+        }
+        if bytes < self.spill_mark {
+            return true;
+        }
+        let target = mul_ratio(self.spill_mark, SPILL_LOW_WATER);
+        let open = self.tree.open_len();
+        if open <= SPILL_KEEP {
+            return true;
+        }
+        // Each open node stands for its share of the tree: its entry, its node, its part of the
+        // ancestors and chains it alone keeps alive.
+        let per_open = (bytes / open as u64).max(1);
+        let excess = usize::try_from((bytes - target) / per_open).unwrap_or(usize::MAX);
+        let keep = open.saturating_sub(excess).max(SPILL_KEEP);
+        let ids = self.tree.drain_worst(keep);
+        let segment = spill_segment_len(self.spill_mark - target, per_open);
+        let dir = self
+            .shared
+            .spill_dir()
+            .expect("spills() checked the directory");
+        let spill = self.spill.get_or_insert_with(|| Spill::new(dir, self.me));
+        // Bound-contiguous batches, best first: a segment is read back whole.
+        for (k, batch) in ids.chunks(segment).enumerate() {
+            if spill.write(&self.tree, batch).is_err() {
+                for &id in ids[k * segment..].iter() {
+                    self.tree.enqueue(id);
+                }
+                for &id in &ids[..k * segment] {
+                    let _ = self.tree.take_basis(id);
+                    self.tree.close(id);
+                }
+                return false;
+            }
+        }
+        for id in ids {
+            let _ = self.tree.take_basis(id);
+            self.tree.close(id);
+        }
+        true
+    }
+
+    /// The most promising open node: from the frontier, after reading spilled nodes back when the
+    /// best of them beats it (or the frontier is empty).
+    fn next_open(&mut self) -> Option<NodeId> {
+        while let Some(spill) = &mut self.spill
+            && !spill.is_empty()
+            && !spill.broken()
+            && spill.best_key() < self.tree.best_open_bound().unwrap_or(f64::INFINITY)
+        {
+            spill.read_best(&mut self.tree, self.cutoff_key);
+        }
+        self.tree.pop_best()
     }
 
     /// This racer's own nodes are spent: with one racer the proof is closed; with several, wait
@@ -6565,7 +6727,9 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         let dual_key = self.global_dual_key();
         SearchEvent {
             nodes: self.shared.nodes(),
-            frontier: self.shared.open_nodes(self.me, self.tree.open_len()),
+            frontier: self
+                .shared
+                .open_nodes(self.me, self.tree.open_len() + self.spilled()),
             incumbent: self.shared.incumbent_objective(),
             dual_bound: dual_key.is_finite().then_some(self.dir * dual_key),
             gap: self.global_gap(),
@@ -6603,7 +6767,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             .tree
             .best_open_bound()
             .unwrap_or(f64::INFINITY)
-            .min(self.in_flight);
+            .min(self.in_flight)
+            .min(self.spill.as_ref().map_or(f64::INFINITY, Spill::best_key));
         if let Some(p) = self.plunge {
             k = k.min(self.tree.node(p).bound_key);
         }
@@ -8528,6 +8693,8 @@ mod tests {
         let opts = Options {
             racers: 1,
             node_cut_every: 1,
+            // The stages without spilling: a reading at 90 % would move nodes to disk instead.
+            spill: false,
             ..Options::default()
         };
         let solve = |memory| {
@@ -8565,6 +8732,8 @@ mod tests {
             // Reduced-cost fixing off: it proves this tree inside the node limit, and the test
             // needs nodes left open there.
             reduced_cost_fixing: false,
+            // The stages without spilling: a reading at 90 % would move nodes to disk instead.
+            spill: false,
             ..Options::default()
         };
         let bases = |memory| {
@@ -8590,6 +8759,8 @@ mod tests {
         // To the end: the same optimum, proven.
         let opts = Options {
             racers: 1,
+            // The stages without spilling: a reading at 90 % would move nodes to disk instead.
+            spill: false,
             ..Options::default()
         };
         let free = race(
@@ -8653,6 +8824,199 @@ mod tests {
         }
     }
 
+    /// A spill directory on the build's own disk: the system's temporary directory can be a
+    /// memory-backed file system, which a spill refuses.
+    fn spill_dir(name: &str) -> std::path::PathBuf {
+        std::env::current_exe()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join(format!("spill-{name}-{}", std::process::id()))
+    }
+
+    #[test]
+    fn memory_at_its_limit_spills_open_nodes_and_the_search_still_proves_the_optimum() {
+        let lp = multi_knapsack();
+        let one = Options {
+            racers: 1,
+            ..Options::default()
+        };
+        let free = race(
+            &lp,
+            &one,
+            MostFractional,
+            &mut Silent,
+            MemoryWatch::none(),
+            Instant::now(),
+            None,
+        );
+        assert_eq!(free.status, Status::Optimal);
+        for racers in [1, 4] {
+            let dir = spill_dir(&format!("full-{racers}"));
+            let opts = Options {
+                racers,
+                spill: true,
+                spill_dir: Some(dir.clone()),
+                ..Options::default()
+            };
+            // Half the budget for eight readings, then the limit for good: the resident set never
+            // falls, as a real one does not after a spill.
+            let full = watch(16, |k| if k < 8 { GIB / 2 } else { GIB });
+            let sol = race(
+                &lp,
+                &opts,
+                MostFractional,
+                &mut Silent,
+                full,
+                Instant::now(),
+                None,
+            );
+            assert_eq!(sol.status, Status::Optimal, "{racers} racers");
+            assert!(
+                (sol.objective - free.objective).abs() < 1e-6,
+                "{racers} racers: {} against {}",
+                sol.objective,
+                free.objective
+            );
+            let s = sol.spill;
+            assert!(s.spilled > 0, "{racers} racers: nothing spilled");
+            assert!(s.read_back > 0, "{racers} racers: nothing read back");
+            assert_eq!(
+                s.spilled,
+                s.read_back + s.pruned,
+                "{racers} racers: every spilled node was read back or pruned"
+            );
+            assert_eq!(s.errors, 0);
+            let left = std::fs::read_dir(&dir).map_or(0, |d| d.count());
+            assert_eq!(
+                left, 0,
+                "{racers} racers: the search removed its spill directory"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[test]
+    fn a_stop_with_nodes_on_disk_reports_a_bound_that_covers_them() {
+        let lp = multi_knapsack();
+        let one = Options {
+            racers: 1,
+            ..Options::default()
+        };
+        let free = race(
+            &lp,
+            &one,
+            MostFractional,
+            &mut Silent,
+            MemoryWatch::none(),
+            Instant::now(),
+            None,
+        );
+        let dir = spill_dir("stop");
+        // One racer and a node limit, with memory at the limit from the second reading on (node
+        // 32, well inside half of this small tree): the stop comes while spilled nodes wait on
+        // disk.
+        let opts = Options {
+            racers: 1,
+            spill: true,
+            spill_dir: Some(dir.clone()),
+            node_limit: Some(free.nodes / 2),
+            ..Options::default()
+        };
+        let full = watch(16, |k| if k < 2 { GIB / 2 } else { GIB });
+        let sol = race(
+            &lp,
+            &opts,
+            MostFractional,
+            &mut Silent,
+            full,
+            Instant::now(),
+            None,
+        );
+        assert_eq!(sol.status, Status::NodeLimit);
+        assert!(
+            sol.spill.spilled > sol.spill.read_back + sol.spill.pruned,
+            "nodes left on disk: {:?} after {} of {} nodes",
+            sol.spill,
+            sol.nodes,
+            free.nodes
+        );
+        // A maximization: no feasible point beats the bound, and the spilled nodes are in it.
+        assert!(
+            sol.dual_bound >= free.objective - 1e-6,
+            "bound {} below the optimum {}",
+            sol.dual_bound,
+            free.objective
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A segment is read back whole into a tree at its low water, so it holds no more open nodes
+    /// than fit in the gap up to the mark: at a 28 MiB limit fixed 4,096-node segments lifted
+    /// seven racers' trees to four times the spill-off arm's (mas76).
+    #[test]
+    fn a_spill_segment_fits_in_the_gap_between_the_mark_and_its_low_water() {
+        // A 1 MiB mark at 3/4 low water leaves 256 KiB; at 1 KiB an open node, 256 nodes.
+        let mark = 1 << 20;
+        let room = mark - mul_ratio(mark, SPILL_LOW_WATER);
+        assert_eq!(spill_segment_len(room, 1024), 256);
+        assert!(spill_segment_len(room, 1024) as u64 * 1024 <= room);
+        // A small mark still writes a batch worth a file; a large one is capped.
+        assert_eq!(spill_segment_len(room, 1 << 20), SPILL_SEGMENT_MIN);
+        assert_eq!(spill_segment_len(1 << 40, 64), SPILL_SEGMENT);
+        assert_eq!(spill_segment_len(room, 0), SPILL_SEGMENT);
+    }
+
+    /// Memory that goes on growing past the limit while the trees spill is memory the spill does
+    /// not hold: past [`SPILL_HARD`] of the limit the search stops with `memlimit` as it would
+    /// without spilling. Before the hard share a spilling racer that had written its nodes went on
+    /// whatever the reading, and the process outgrew its limit threefold (mas76 at 28 MiB).
+    #[test]
+    fn memory_past_the_hard_share_stops_a_spilling_search_with_memlimit() {
+        let lp = multi_knapsack();
+        let one = Options {
+            racers: 1,
+            ..Options::default()
+        };
+        let free = race(
+            &lp,
+            &one,
+            MostFractional,
+            &mut Silent,
+            MemoryWatch::none(),
+            Instant::now(),
+            None,
+        );
+        let dir = spill_dir("hard");
+        let opts = Options {
+            racers: 1,
+            spill: true,
+            spill_dir: Some(dir.clone()),
+            ..Options::default()
+        };
+        // Half the budget for eight readings, then past the hard share for good.
+        let over = watch(16, |k| if k < 8 { GIB / 2 } else { GIB / 10 * 12 });
+        let sol = race(
+            &lp,
+            &opts,
+            MostFractional,
+            &mut Silent,
+            over,
+            Instant::now(),
+            None,
+        );
+        assert_eq!(sol.status, Status::MemLimit);
+        assert!(sol.nodes < free.nodes, "stopped mid-search");
+        // A maximization: no feasible point beats the bound, and the spilled nodes are in it.
+        assert!(
+            sol.dual_bound >= free.objective - 1e-6,
+            "bound {} below the optimum {}",
+            sol.dual_bound,
+            free.objective
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn full_memory_stops_the_search_with_memlimit_and_a_sound_bound() {
         let lp = multi_knapsack();
@@ -8673,6 +9037,8 @@ mod tests {
         for racers in [1, 4] {
             let opts = Options {
                 racers,
+                // The stop without spilling: a spilling search goes on at the limit.
+                spill: false,
                 ..Options::default()
             };
             // Half the budget for eight readings, then all of it.

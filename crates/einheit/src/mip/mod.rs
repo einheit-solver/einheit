@@ -64,6 +64,7 @@ pub mod repair;
 pub mod reporter;
 pub mod restart;
 pub mod settings;
+pub(crate) mod spill;
 pub mod strengthen;
 pub mod submip;
 pub mod symmetry;
@@ -242,10 +243,25 @@ pub struct Options {
     /// system allows — the address-space and data rlimits, the cgroup's `memory.max`, physical
     /// memory, each less an eighth in reserve — so this can lower the limit, never raise it.
     /// `None` (the default) is the system's limit alone. Read every 1024 nodes per racer: at 85 %
-    /// of the limit newly stored children stop carrying a warm-start basis, and at the limit the
-    /// search stops with [`Status::MemLimit`]. The limit it ran under is
-    /// [`Solution::memory_limit`]. Linux only; elsewhere no limit is known.
+    /// of the limit newly stored children stop carrying a warm-start basis, at 90 % the search
+    /// moves its worst open nodes to disk ([`Options::spill`]), and when it cannot, or memory
+    /// reaches 110 % of the limit all the same, it stops with [`Status::MemLimit`]. The limit it
+    /// ran under is [`Solution::memory_limit`]. Linux only; elsewhere no limit is known.
     pub memory_limit: Option<u64>,
+    /// Move the worst open nodes to disk when memory runs short, and read them back when the
+    /// search reaches them, instead of stopping at the memory limit. Default **on** (ADR 0226,
+    /// open nodes spill to a racer's own segments on disk): a search that never reaches 90 % of
+    /// its limit runs no spill code beyond one comparison per memory reading.
+    pub spill: bool,
+    /// The directory spilled nodes are written under ([`Options::spill`]); `None` takes the user's
+    /// cache directory (`$XDG_CACHE_HOME/einheit/spill`, else `$HOME/.cache/einheit/spill`). A
+    /// memory-backed file system is refused, and the search then stops at the memory limit as
+    /// without spilling.
+    pub spill_dir: Option<std::path::PathBuf>,
+    /// The most bytes spilled nodes may take on disk at once ([`Options::spill`]); `None` for no
+    /// budget. Once it is spent, a racer that would spill keeps its nodes in memory, and at the
+    /// memory limit the search stops as without spilling.
+    pub spill_disk_limit: Option<u64>,
     /// Relative MIP gap limit: stop as soon as `(incumbent − best open bound) / max(1, |incumbent|)
     /// ≤ mip_gap`, reporting [`Status::GapLimit`] with the honest residual gap. `0.0` (the default)
     /// means solve to the **exact** proof — the search behaves exactly as without the parameter. A
@@ -935,6 +951,40 @@ pub enum RootLp {
     Race,
 }
 
+/// What spilling open nodes to disk did ([`Options::spill`]), summed over racers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SpillReport {
+    /// Open nodes written to disk.
+    pub spilled: u64,
+    /// Spilled nodes read back into a tree.
+    pub read_back: u64,
+    /// Spilled nodes a better incumbent pruned before they were read back.
+    pub pruned: u64,
+    /// Files written.
+    pub segments: u64,
+    /// Bytes written.
+    pub bytes: u64,
+    /// The most nodes the racers held on disk, each at its own peak, summed.
+    pub peak_nodes: u64,
+    /// Writes or reads that failed. A failed write keeps its nodes in memory; a failed read
+    /// stops the search at the memory limit, since its nodes cannot be searched.
+    pub errors: u64,
+}
+
+impl From<spill::SpillStats> for SpillReport {
+    fn from(s: spill::SpillStats) -> Self {
+        SpillReport {
+            spilled: s.spilled,
+            read_back: s.read_back,
+            pruned: s.pruned,
+            segments: s.segments,
+            bytes: s.bytes,
+            peak_nodes: s.peak_nodes,
+            errors: s.errors,
+        }
+    }
+}
+
 /// What the interior-point method did on the root LP ([`RootLp::Ipm`]).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct RootIpm {
@@ -976,6 +1026,9 @@ impl Default for Options {
             time_limit: None,
             node_limit: None,
             memory_limit: None,
+            spill: true,
+            spill_dir: None,
+            spill_disk_limit: None,
             mip_gap: 0.0,
             pumps: vec![fp::PumpConfig::shipped()],
             int_tol: 1e-6,
@@ -1092,6 +1145,9 @@ impl std::fmt::Debug for Options {
             .field("time_limit", &self.time_limit)
             .field("node_limit", &self.node_limit)
             .field("memory_limit", &self.memory_limit)
+            .field("spill", &self.spill)
+            .field("spill_dir", &self.spill_dir)
+            .field("spill_disk_limit", &self.spill_disk_limit)
             .field("mip_gap", &self.mip_gap)
             .field("pumps", &self.pumps)
             .field("int_tol", &self.int_tol)
@@ -1458,6 +1514,9 @@ pub struct Solution {
     /// The memory limit the search ran under, in bytes: the smaller of its address-space and
     /// resident budgets ([`Options::memory_limit`]). `None` when no limit was known.
     pub memory_limit: Option<u64>,
+    /// What spilling open nodes to disk did, summed over racers ([`Options::spill`]); all zero
+    /// when it is off or never needed.
+    pub spill: SpillReport,
     /// The most the search trees held, field by field: each racer's high-water mark, read every
     /// 1024 of its nodes and at its end, summed over racers. The racers' marks may come from
     /// different moments, so the sum bounds what the trees held together from above.

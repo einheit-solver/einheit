@@ -554,6 +554,71 @@ pub static FLAGS: &[Flag] = &[
         },
     },
     Flag {
+        name: "",
+        value: ON_OFF,
+        group: Group::Limits,
+        help: "When memory runs short, move the worst open nodes to disk and read them back when \
+               the search reaches them, instead of stopping with status `memlimit`.",
+        default: Some(|o| on_off(o.spill)),
+        setting: None,
+        key: Some("mip.memory.spill"),
+        fields: &[field!(spill)],
+        apply: |p, v| {
+            p.opts.spill = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: Value::Text {
+            metavar: "DIR",
+            needs: "a directory",
+        },
+        group: Group::Limits,
+        help: "The directory spilled nodes are written under, on a disk; `default` is the user's \
+               cache directory. A memory-backed file system is refused.",
+        default: Some(|o| {
+            o.spill_dir
+                .as_ref()
+                .map_or_else(|| "default".to_owned(), |d| d.display().to_string())
+        }),
+        setting: None,
+        key: Some("mip.memory.spill_dir"),
+        fields: &[field!(spill_dir)],
+        apply: |p, v| {
+            p.opts.spill_dir = (v != "default").then(|| std::path::PathBuf::from(v));
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: Value::Text {
+            metavar: "MIB",
+            needs: "a value (MiB) or `none`",
+        },
+        group: Group::Limits,
+        help: "The most disk spilled nodes may take at once, in MiB; `none` for no budget. Once it \
+               is spent the search keeps its nodes in memory and stops at the memory limit.",
+        default: Some(|o| {
+            o.spill_disk_limit
+                .map_or_else(|| "none".to_owned(), |b| (b >> 20).to_string())
+        }),
+        setting: None,
+        key: Some("mip.memory.spill_disk_limit"),
+        fields: &[field!(spill_disk_limit)],
+        apply: |p, v| {
+            p.opts.spill_disk_limit = if v == "none" {
+                None
+            } else {
+                let mib: u64 = v.parse().map_err(|_| {
+                    format!("bad mip.memory.spill_disk_limit {v:?} (expected MiB or none)")
+                })?;
+                Some(mib.saturating_mul(1 << 20))
+            };
+            Ok(())
+        },
+    },
+    Flag {
         name: "--mip-gap",
         value: Value::Text {
             metavar: "FRAC",

@@ -22,6 +22,12 @@ const NO_PARENT: NodeId = NodeId::MAX;
 /// A node with no chain of tightenings ([`Tree::attach_chain`]).
 const NO_CHAIN: u32 = u32::MAX;
 
+/// Bytes of a forest node before its chain ([`Tree::write_forest`]): tag, parent, column, bounds,
+/// bound key, depth, step, chain length.
+const FOREST_HEAD: usize = 1 + 4 + 4 + 8 + 8 + 8 + 4 + 4 + 4;
+/// Bytes of one chain entry in a forest: the column and its two bounds.
+const FOREST_ENTRY: usize = 4 + 8 + 8;
+
 /// A basis statement packed at two bits per variable — [`BasisStatus`] has four values — so an
 /// open node's warm start costs `(n + m) / 4` bytes instead of `n + m`.
 #[derive(Debug)]
@@ -105,7 +111,7 @@ pub type Basis = Option<Arc<PackedBasis>>;
 /// What the branch imposed on this child — the brancher's pseudocost learning signal:
 /// which side it took and the rounding distance it moved (down: `f⁻`, up: `1−f⁻` of the parent's
 /// fractional value). Inert to the search itself.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct BranchStep {
     /// `true` = the ceiling child.
     pub up: bool,
@@ -550,10 +556,11 @@ impl Tree {
         }
     }
 
-    /// Store a node donated from another racer's tree WITHOUT enqueuing it: `trail` is its
-    /// root-to-node list of absolute bound changes (the donor's [`Tree::trail`]), and every entry
-    /// but the last becomes a closed ancestor, so [`Tree::trail`] and [`Tree::effective_bounds`]
-    /// read the node exactly as the donor did. Returns the node's id.
+    /// Store a node donated from another racer's tree, or read back from disk, WITHOUT enqueuing
+    /// it: `trail` is its root-to-node list of absolute bound changes (the donor's
+    /// [`Tree::trail`]). The first entry becomes a closed ancestor carrying the entries between it
+    /// and the last as its chain, so [`Tree::trail`] and [`Tree::effective_bounds`] read the node
+    /// exactly as the donor did, in two arena nodes however long the trail. Returns the node's id.
     #[allow(clippy::too_many_arguments)]
     pub fn adopt(
         &mut self,
@@ -565,29 +572,210 @@ impl Tree {
     ) -> NodeId {
         let (&(col, lo, hi), ancestors) = trail.split_last().expect("a donated node has a trail");
         let col32 = |c: usize| u32::try_from(c).expect("column index outgrew u32");
-        let mut parent = None;
-        let mut chain = Vec::with_capacity(ancestors.len());
-        for (d, &(c, l, h)) in ancestors.iter().enumerate() {
-            let d = u32::try_from(d + 1).expect("depth outgrew u32");
-            let a = self.store(
-                parent,
-                col32(c),
-                l,
-                h,
-                BranchStep::default(),
-                bound_key,
-                d,
-                None,
-            );
-            chain.push(a);
-            parent = Some(a);
+        let Some((&(c, l, h), between)) = ancestors.split_first() else {
+            return self.store(None, col32(col), lo, hi, step, bound_key, depth, basis);
+        };
+        let a = self.store(
+            None,
+            col32(c),
+            l,
+            h,
+            BranchStep::default(),
+            bound_key,
+            depth.saturating_sub(1),
+            None,
+        );
+        if !between.is_empty() {
+            self.attach_chain(a, between);
         }
-        let id = self.store(parent, col32(col), lo, hi, step, bound_key, depth, basis);
-        // The rebuilt ancestors are closed: each lives only while a descendant does.
-        for a in chain {
-            self.close(a);
-        }
+        let id = self.store(Some(a), col32(col), lo, hi, step, bound_key, depth, basis);
+        // The rebuilt ancestor is closed: it lives only while the node does.
+        self.close(a);
         id
+    }
+
+    /// Put stored node `id` on the frontier, behind every node already stored (the tie-break).
+    pub fn enqueue(&mut self, id: NodeId) {
+        let bound_key = self.arena[id as usize].bound_key;
+        self.open.push(OpenEntry {
+            bound_key,
+            seq: self.seq,
+            id,
+        });
+        self.seq += 1;
+    }
+
+    /// Write the open nodes `leaves` and every ancestor they need, as a forest: each node once,
+    /// a parent before its children, so nodes that share ancestors share them on disk as in the
+    /// arena. Returns the bytes written. The nodes stay stored; the caller closes them once the
+    /// write succeeded ([`read_forest`](Self::read_forest) reads it back).
+    ///
+    /// A node is a tag (`1` for an open node, `0` for an ancestor), its parent's place in the
+    /// forest (`u32::MAX` for none), its delta, bound, depth and packed step, and its chain.
+    pub(crate) fn write_forest(
+        &self,
+        leaves: &[NodeId],
+        out: &mut impl std::io::Write,
+    ) -> std::io::Result<u64> {
+        let mut place: std::collections::HashMap<NodeId, u32> =
+            std::collections::HashMap::with_capacity(leaves.len() * 2);
+        let mut path = Vec::new();
+        let mut bytes = 0u64;
+        for &leaf in leaves {
+            // Walk up to the first node already written (or past the root), then write the path
+            // root-first, so a parent always comes before its children.
+            path.clear();
+            let mut cur = leaf;
+            loop {
+                if place.contains_key(&cur) {
+                    break;
+                }
+                path.push(cur);
+                let p = self.arena[cur as usize].parent;
+                if p == NO_PARENT {
+                    break;
+                }
+                cur = p;
+            }
+            for &id in path.iter().rev() {
+                let n = &self.arena[id as usize];
+                let parent = if n.parent == NO_PARENT {
+                    u32::MAX
+                } else {
+                    place[&n.parent]
+                };
+                let at = u32::try_from(place.len()).expect("forest outgrew u32");
+                place.insert(id, at);
+                let len = if n.chain == NO_CHAIN {
+                    0
+                } else {
+                    self.chains.deltas(n.chain).count()
+                };
+                let mut head = [0u8; FOREST_HEAD];
+                head[0] = u8::from(id == leaf);
+                head[1..5].copy_from_slice(&parent.to_le_bytes());
+                head[5..9].copy_from_slice(&n.col.to_le_bytes());
+                head[9..17].copy_from_slice(&n.lo.to_le_bytes());
+                head[17..25].copy_from_slice(&n.hi.to_le_bytes());
+                head[25..33].copy_from_slice(&n.bound_key.to_le_bytes());
+                head[33..37].copy_from_slice(&n.depth.to_le_bytes());
+                head[37..41].copy_from_slice(&n.step.to_le_bytes());
+                head[41..45]
+                    .copy_from_slice(&u32::try_from(len).expect("chain outgrew u32").to_le_bytes());
+                out.write_all(&head)?;
+                if len > 0 {
+                    for (c, lo, hi) in self.chains.deltas(n.chain) {
+                        let c = u32::try_from(c).expect("column index outgrew u32");
+                        out.write_all(&c.to_le_bytes())?;
+                        out.write_all(&lo.to_le_bytes())?;
+                        out.write_all(&hi.to_le_bytes())?;
+                    }
+                }
+                bytes += (FOREST_HEAD + len * FOREST_ENTRY) as u64;
+            }
+        }
+        Ok(bytes)
+    }
+
+    /// Store a forest [`write_forest`](Self::write_forest) wrote, and enqueue its open nodes whose
+    /// bound is below `cutoff`; the others are pruned as they are read. Returns the open nodes
+    /// enqueued and pruned. On `Err` the nodes read so far are stored and enqueued as usual, and
+    /// the rest are lost.
+    pub(crate) fn read_forest(
+        &mut self,
+        input: &mut impl std::io::Read,
+        cutoff: f64,
+    ) -> std::io::Result<(u64, u64)> {
+        let mut ids: Vec<NodeId> = Vec::new();
+        let mut inner: Vec<NodeId> = Vec::new();
+        let mut chain: Vec<(usize, f64, f64)> = Vec::new();
+        let (mut kept, mut pruned) = (0, 0);
+        let result = (|| {
+            let mut head = [0u8; FOREST_HEAD];
+            loop {
+                // The end of the forest falls between two nodes: a node cut short is an error.
+                let first = loop {
+                    match input.read(&mut head[..1]) {
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                        r => break r?,
+                    }
+                };
+                if first == 0 {
+                    return Ok(());
+                }
+                input.read_exact(&mut head[1..])?;
+                let u32_at =
+                    |b: &[u8], i: usize| u32::from_le_bytes(b[i..i + 4].try_into().unwrap());
+                let f64_at =
+                    |b: &[u8], i: usize| f64::from_le_bytes(b[i..i + 8].try_into().unwrap());
+                let leaf = head[0] == 1;
+                let parent = match u32_at(&head, 1) {
+                    u32::MAX => None,
+                    p => Some(*ids.get(p as usize).ok_or_else(|| {
+                        std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "a forest node before its parent",
+                        )
+                    })?),
+                };
+                let step = f32::from_le_bytes(head[37..41].try_into().unwrap());
+                let len = u32_at(&head, 41) as usize;
+                let mut body = vec![0u8; len * FOREST_ENTRY];
+                input.read_exact(&mut body)?;
+                chain.clear();
+                chain.extend(
+                    body.chunks_exact(FOREST_ENTRY)
+                        .map(|e| (u32_at(e, 0) as usize, f64_at(e, 4), f64_at(e, 12))),
+                );
+                let bound_key = f64_at(&head, 25);
+                let id = self.store(
+                    parent,
+                    u32_at(&head, 5),
+                    f64_at(&head, 9),
+                    f64_at(&head, 17),
+                    BranchStep {
+                        up: step.is_sign_negative(),
+                        frac_dist: step.abs(),
+                    },
+                    bound_key,
+                    u32_at(&head, 33),
+                    None,
+                );
+                if !chain.is_empty() {
+                    self.attach_chain(id, &chain);
+                }
+                ids.push(id);
+                if !leaf {
+                    inner.push(id);
+                } else if bound_key < cutoff {
+                    self.enqueue(id);
+                    kept += 1;
+                } else {
+                    self.close(id);
+                    pruned += 1;
+                }
+            }
+        })();
+        // The ancestors are closed: each lives while an open node below it does.
+        for id in inner {
+            self.close(id);
+        }
+        result.map(|()| (kept, pruned))
+    }
+
+    /// Take every open node but the `keep` most promising off the frontier and return them, best
+    /// first. They stay stored: the caller reads them and [`close`](Self::close)s them.
+    pub fn drain_worst(&mut self, keep: usize) -> Vec<NodeId> {
+        if self.open.len() <= keep {
+            return Vec::new();
+        }
+        let mut all = std::mem::take(&mut self.open).into_vec();
+        // `OpenEntry` orders the most promising greatest (the heap is max-first).
+        all.select_nth_unstable_by(keep, |a, b| b.cmp(a));
+        let mut worst = all.split_off(keep);
+        self.open = BinaryHeap::from(all);
+        worst.sort_unstable_by(|a, b| b.cmp(a));
+        worst.into_iter().map(|e| e.id).collect()
     }
 
     /// Record bound changes that hold below node `id` — its own propagated tightenings — as its

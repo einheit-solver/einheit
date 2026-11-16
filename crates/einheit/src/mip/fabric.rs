@@ -55,6 +55,7 @@ use crate::mip::propagate::{Infeasible, RowView};
 use crate::mip::prune::PruneRule;
 use crate::mip::pump::EventPump;
 use crate::mip::redcost::Certificate;
+use crate::mip::spill::SpillDir;
 use crate::mip::symmetry::ChainOffer;
 use crate::mip::tree::{Basis, BranchStep};
 
@@ -247,6 +248,10 @@ pub(crate) struct Shared<'a> {
     /// the incumbent improves.
     root_certificate: OnceLock<Certificate>,
     memory: MemoryWatch,
+    /// The directory racers spill open nodes into ([`Options::spill`]), made by the first racer
+    /// that spills; `None` inside when it was refused (a memory-backed file system, no cache
+    /// directory known).
+    spill_dir: OnceLock<Option<SpillDir>>,
     /// Set once a reading reaches [`crate::mip::memory::SOFT`] of the limit; never cleared. While set,
     /// newly stored children carry no basis.
     memory_tight: AtomicBool,
@@ -457,6 +462,7 @@ impl<'a> Shared<'a> {
             row_view: OnceLock::new(),
             root_certificate: OnceLock::new(),
             memory,
+            spill_dir: OnceLock::new(),
             memory_tight: AtomicBool::new(false),
             restart_allowed: false,
             cutoff_probes: AtomicU64::new(0),
@@ -1575,13 +1581,23 @@ impl<'a> Shared<'a> {
 
     /// Read the process's memory against the limit, with `reserve` more bytes of address space
     /// asked for (the caller's own tree's next growth), and mark memory tight at the soft
-    /// threshold. Stopping at [`Pressure::Full`] is the caller's move.
-    pub(crate) fn check_memory(&self, reserve: u64) -> Pressure {
-        let p = self.memory.pressure(reserve);
+    /// threshold; returns the grade and the share of the limit read. Stopping at
+    /// [`Pressure::Full`] is the caller's move.
+    pub(crate) fn check_memory(&self, reserve: u64) -> (Pressure, f64) {
+        let (p, load) = self.memory.reading(reserve);
         if p != Pressure::Normal {
             self.memory_tight.store(true, Ordering::Relaxed);
         }
-        p
+        (p, load)
+    }
+
+    /// The directory this search spills into, made on the first call; `None` when it is refused.
+    pub(crate) fn spill_dir(&self) -> Option<&SpillDir> {
+        self.spill_dir
+            .get_or_init(|| {
+                SpillDir::new(self.opts.spill_dir.as_deref(), self.opts.spill_disk_limit).ok()
+            })
+            .as_ref()
     }
 
     /// Whether memory has been tight: newly stored children carry no basis. One relaxed load.

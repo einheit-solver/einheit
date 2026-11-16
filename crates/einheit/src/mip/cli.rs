@@ -87,6 +87,14 @@
 //! stats.tree_basis_bytes=96000 # --stats: the most bytes of stored warm-start bases
 //! stats.tree_bytes=371000   # --stats: the most bytes the trees held (nodes, open entries, bases)
 //! stats.tree_reserved_bytes=524000 # --stats: the most bytes the trees had reserved, used or not
+//! stats.spill=off          # --stats: whether open nodes move to disk under memory pressure (mip.memory.spill)
+//! stats.spill_nodes=0      # --stats: open nodes written to disk
+//! stats.spill_read_back=0  # --stats: of those, read back into a tree
+//! stats.spill_pruned=0     # --stats: of those, pruned by a better incumbent before being read
+//! stats.spill_segments=0   # --stats: files written
+//! stats.spill_bytes=0      # --stats: bytes written
+//! stats.spill_peak_nodes=0 # --stats: the most nodes on disk, each racer at its peak, summed
+//! stats.spill_errors=0     # --stats: failed writes (kept in memory) and reads (stop at memlimit)
 //! stats.presolve=on         # --stats: whether the search ran on the presolved model
 //! stats.presolve_rows=233>210 # --stats: rows before>after presolve (only with mip.presolve.enabled=true)
 //! stats.presolve_cols=2013>1980 # --stats: columns before>after presolve (only with mip.presolve.enabled=true)
@@ -935,6 +943,15 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         println!("stats.tree_basis_bytes={}", tree.basis_bytes);
         println!("stats.tree_bytes={}", tree.bytes);
         println!("stats.tree_reserved_bytes={}", tree.reserved_bytes);
+        let spill = &sol.spill;
+        println!("stats.spill={}", if opts.spill { "on" } else { "off" });
+        println!("stats.spill_nodes={}", spill.spilled);
+        println!("stats.spill_read_back={}", spill.read_back);
+        println!("stats.spill_pruned={}", spill.pruned);
+        println!("stats.spill_segments={}", spill.segments);
+        println!("stats.spill_bytes={}", spill.bytes);
+        println!("stats.spill_peak_nodes={}", spill.peak_nodes);
+        println!("stats.spill_errors={}", spill.errors);
         println!(
             "stats.presolve={}",
             if sol.presolved.is_some() { "on" } else { "off" }
