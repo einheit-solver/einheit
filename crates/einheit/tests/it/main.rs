@@ -78,6 +78,7 @@ mod dual_phase2;
 mod dual_pin_cli;
 mod dual_positive_edge_gate;
 mod dual_pricer_interface;
+mod dual_relaxed_floor_singular;
 mod dual_seat_resolution;
 mod dual_small_pivot_gate;
 mod dual_tolerance_reach_gate;

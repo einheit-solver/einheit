@@ -2106,6 +2106,7 @@ impl<'a> Solver<'a> {
                 xb_sparse_folds: 0,
                 xb_periodic_resyncs: 0,
                 singular_repairs: 0,
+                repaired_pivots: Vec::new(),
                 other_refactorizes: 0,
                 #[cfg(any(feature = "ftran-profile", feature = "lane2-profile"))]
                 entering_ftran_nanos: 0,

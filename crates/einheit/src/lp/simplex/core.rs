@@ -456,6 +456,11 @@ pub(super) struct SimplexCore<'a> {
     /// gate can assert the repair path demonstrably fired on the `25fv47` dual+cap8 case. 0 on every
     /// solve that never goes singular. Diagnostics only.
     pub(super) singular_repairs: u64,
+    /// The pivot sets `(position, row)` of this solve's singular repairs, one per repair. A
+    /// repair that would repeat one of them is declined: the solve has come back to the
+    /// dependent columns it already replaced (see `repair_singular_basis`). Empty on every solve
+    /// that never goes singular.
+    pub(super) repaired_pivots: Vec<Vec<(usize, usize)>>,
     /// **Other (uncategorized-trigger) refactorizes.** From-scratch rebuilds through the
     /// `refactorize_basis` choke point under none of the named triggers — the dual-loop
     /// cycle-break, the no-entering / no-leaving drift-retry reinverts, the post-handoff

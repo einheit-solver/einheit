@@ -942,6 +942,16 @@ impl<'a> Solver<'a> {
             // exact pass actually factors) — nothing to substitute. Decline; the caller stops safely.
             return false;
         }
+        // A repair this solve has made before is declined. The same dependent columns in the same
+        // rows mean the pivots since the last repair led back to the basis it repaired, and they
+        // will again: after the dual relaxed its small-pivot floor on an infeasible node LP it
+        // took a pivot of `1.5e-9`, went singular, was repaired, and took the same pivot, a repair
+        // every six pivots up to the iteration cap (6,538 repairs in 100,000 pivots, three pivot
+        // sets in turn). Ending as an unrepairable singular basis lets a caller that retries a
+        // numerical failure solve the model from a cold start.
+        if self.core.repaired_pivots.contains(&pivots) {
+            return false;
+        }
         for &(position, row) in &pivots {
             let logical = self.core.n + row; // the slack `−e_row` that pivots the missing row
             // The repair logical must be free to enter: if it is already basic (it already spans), the
@@ -973,6 +983,7 @@ impl<'a> Solver<'a> {
         if !self.core.basis_fact.refactorize(&view) {
             return false;
         }
+        self.core.repaired_pivots.push(pivots);
         // The basis changed (not merely re-factored), so the row edge-norms `wᵢ = ‖B⁻ᵀeᵢ‖²` no longer
         // describe it. Reset DSE weights to unit (the exact norm of the substituted logical rows, and
         // a safe restart elsewhere); the lazy CHUZR write-back re-tightens them as the dual proceeds.
