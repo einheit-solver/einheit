@@ -31,7 +31,7 @@ use crate::mip::cuts::{Cut, Family};
 use crate::mip::dive;
 use crate::mip::dual_agg;
 use crate::mip::fabric::{
-    Claimed, Donated, Halt, HeurJob, Polled, Postsolve, RacedProbe, Shared, Work,
+    Claimed, Donated, Found, Halt, HeurJob, Polled, Postsolve, RacedProbe, Shared, Work,
 };
 use crate::mip::fixprop;
 use crate::mip::fj;
@@ -948,6 +948,12 @@ fn carry_first_race(later: &mut Solution, first: &Solution) {
     later.lp_dse_batched_recomputes += first.lp_dse_batched_recomputes;
     later.lp_refactorizes += first.lp_refactorizes;
     later.heur_incumbents += first.heur_incumbents;
+    #[cfg(feature = "stats")]
+    {
+        let mut trail = first.incumbent_trail.clone();
+        trail.append(&mut later.incumbent_trail);
+        later.incumbent_trail = trail;
+    }
     later.cutoff_probes += first.cutoff_probes;
     later.sb_probes += first.sb_probes;
     later.sb_iters += first.sb_iters;
@@ -1742,7 +1748,12 @@ fn race_shared<Br: Brancher, R: Reporter>(
     .with_conflicts(conflicts)
     .within(outer);
     if let Some(inc) = seed {
-        shared.offer(inc, false);
+        #[cfg(feature = "stats")]
+        let objective = inc.objective;
+        if shared.offer(inc, false) {
+            #[cfg(feature = "stats")]
+            shared.record_found(objective, Found::Carried);
+        }
     }
     let probes_cutoff = opts.cutoff_probing && racers > 1;
     let outcomes = if forks.is_empty() && worker.is_none() {
@@ -2723,6 +2734,14 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         fixprop_locks_stop: o.stats.fixprop_stops[1].as_str(),
         #[cfg(feature = "stats")]
         fixprop_work: o.stats.fixprop_work,
+        #[cfg(feature = "stats")]
+        incumbent_trail: shared
+            .trail
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .map(|&(at, objective, found)| (at, objective, found.as_str()))
+            .collect(),
         sub_mip_kind: o.stats.sub_mip_kind.as_str(),
         sub_mip_stop: o.stats.sub_mip_stop.as_str(),
         sub_mip_fixed_share: o.stats.sub_mip_fixed_share,
@@ -3746,7 +3765,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         };
         let x = self.polished(&x);
         if let Some(inc) = incumbent::verify(self.lp, &x, self.opts.int_tol, self.opts.feas_tol)
-            && let Offer::Taken { installed: true } = self.offer_incumbent(inc)
+            && let Offer::Taken { installed: true } = self.offer_incumbent(inc, Found::LocalMip)
         {
             self.stats.local_mip_found += 1;
             self.stats.heur_incumbents += 1;
@@ -3770,7 +3789,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             tempering::SEED,
             &mut |x| {
                 if let Some(inc) = incumbent::verify(lp, x, int_tol, feas_tol)
-                    && let Offer::Taken { installed: true } = self.offer_incumbent(inc)
+                    && let Offer::Taken { installed: true } =
+                        self.offer_incumbent(inc, Found::Tempering)
                 {
                     installed += 1;
                 }
@@ -3802,7 +3822,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             if let Some(x) = out.point {
                 if let Some(inc) =
                     incumbent::verify(self.lp, &x, self.opts.int_tol, self.opts.feas_tol)
-                    && let Offer::Taken { installed } = self.offer_incumbent(inc)
+                    && let Offer::Taken { installed } =
+                        self.offer_incumbent(inc, Found::FeasibilityJump)
                 {
                     if installed {
                         shared.mark_fj_incumbent();
@@ -4613,7 +4634,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             return false;
         };
         self.root.closed_found = true;
-        if self.offer_incumbent(inc).carried() {
+        if self.offer_incumbent(inc, Found::ClosedRens).carried() {
             self.stats.heur_incumbents += 1;
         }
         true
@@ -4896,7 +4917,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
 
     /// Offer the root walks' point; it counts as theirs when it reaches the shared incumbent.
     fn offer_walk(&mut self, point: Incumbent) {
-        if self.offer_incumbent(point).carried() {
+        if self.offer_incumbent(point, Found::FixPropagate).carried() {
             self.stats.heur_incumbents += 1;
             self.stats.fixprop_found += 1;
         }
@@ -4999,7 +5020,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             else {
                 return;
             };
-            match self.offer_incumbent(inc) {
+            match self.offer_incumbent(inc, Found::Proximity) {
                 Offer::Taken { installed: true } => {
                     self.stats.proximity_found += 1;
                     self.stats.heur_incumbents += 1;
@@ -5094,7 +5115,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 let x = self.polished(&sol.x);
                 match incumbent::verify(self.lp, &x, int_tol, self.opts.feas_tol) {
                     Some(inc) => {
-                        if self.offer_incumbent(inc).carried() {
+                        if self.offer_incumbent(inc, Found::SubMip).carried() {
                             self.stats.heur_incumbents += 1;
                         }
                         self.stats.sub_mip_stop = submip::Stop::Found;
@@ -5175,7 +5196,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         }
         let x = self.polished(&sol.x);
         if let Some(inc) = incumbent::verify(self.lp, &x, int_tol, self.opts.feas_tol)
-            && let Offer::Taken { installed: true } = self.offer_incumbent(inc)
+            && let Offer::Taken { installed: true } = self.offer_incumbent(inc, Found::Crossover)
         {
             self.stats.crossover_found += 1;
             self.stats.heur_incumbents += 1;
@@ -5210,7 +5231,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         };
         let x = self.polished(&x[..self.lp.num_cols()]);
         if let Some(inc) = incumbent::verify(self.lp, &x, self.opts.int_tol, self.opts.feas_tol)
-            && let Offer::Taken { installed: true } = self.offer_incumbent(inc)
+            && let Offer::Taken { installed: true } = self.offer_incumbent(inc, Found::Rounding)
         {
             self.stats.fra_found += 1;
             self.stats.heur_incumbents += 1;
@@ -5231,7 +5252,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         };
         let x = self.polished(&x);
         if let Some(inc) = incumbent::verify(self.lp, &x, self.opts.int_tol, self.opts.feas_tol)
-            && let Offer::Taken { installed: true } = self.offer_incumbent(inc)
+            && let Offer::Taken { installed: true } = self.offer_incumbent(inc, Found::Rounding)
         {
             self.stats.fra_eq_found += 1;
             self.stats.heur_incumbents += 1;
@@ -5263,7 +5284,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             self.stats.fp_found += fp_stats.found;
             if let Some(inc) = found {
                 // No incumbent existed (guard above), so the offer always installs.
-                self.offer_incumbent(inc);
+                self.offer_incumbent(inc, Found::Pump);
                 self.stats.heur_incumbents += 1;
             }
         }
@@ -6144,7 +6165,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                         // The point is this node's optimum on the searched model. When it cannot
                         // be carried to the original, the node closes without it and is left
                         // unresolved: no proof is claimed past a point that was never verified.
-                        match self.offer_incumbent(inc) {
+                        match self.offer_incumbent(inc, Found::Leaf) {
                             Offer::Taken { .. } => {}
                             Offer::Unverifiable => self.leave_unresolved(bound_key),
                             // Lazy rows cut the point off: the node is solved again over them.
@@ -6560,7 +6581,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 if let Some(inc) =
                     incumbent::verify(self.lp, &cold.x, self.opts.int_tol, self.opts.feas_tol)
                 {
-                    match self.offer_incumbent(inc) {
+                    match self.offer_incumbent(inc, Found::Leaf) {
                         Offer::Taken { .. } => return false,
                         Offer::Cut => return true,
                         Offer::Unverifiable => {}
@@ -6591,7 +6612,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     /// ([`Shared::check_trusted`]).
     ///
     /// [`lazy_check`]: Self::lazy_check
-    fn offer_incumbent(&mut self, inc: Incumbent) -> Offer {
+    fn offer_incumbent(&mut self, inc: Incumbent, found: Found) -> Offer {
         match self.lazy_check(&inc.x) {
             Verdict::Accept => {}
             Verdict::Cut => return Offer::Cut,
@@ -6602,7 +6623,15 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         let Some(inc) = self.shared.to_original(inc) else {
             return Offer::Unverifiable;
         };
+        #[cfg(feature = "stats")]
+        let objective = inc.objective;
         let installed = self.shared.offer(inc, true);
+        #[cfg(feature = "stats")]
+        if installed {
+            self.shared.record_found(objective, found);
+        }
+        #[cfg(not(feature = "stats"))]
+        let _ = found;
         if installed {
             if let Some(point) = point {
                 self.shared.set_search_point(point);
@@ -6690,7 +6719,9 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             }
             match incumbent::verify(self.lp, &x, self.opts.int_tol, self.opts.feas_tol) {
                 Some(inc) => {
-                    if let Offer::Taken { installed: true } = self.offer_incumbent(inc) {
+                    if let Offer::Taken { installed: true } =
+                        self.offer_incumbent(inc, Found::Offered)
+                    {
                         self.stats.heur_incumbents += 1;
                         if let Some(who) = &who {
                             self.shared.credit(who);
@@ -6756,7 +6787,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         self.stats.lp_dse_recomputes += out.dse_recomputes;
         self.stats.lp_dse_batched_recomputes += out.dse_batched_recomputes;
         if let Some(inc) = out.incumbent {
-            self.offer_incumbent(inc);
+            self.offer_incumbent(inc, Found::Dive);
         }
     }
 
@@ -9108,6 +9139,47 @@ mod tests {
         let mut lp = b.build().unwrap();
         lp.col_type = vec![VarType::Binary; items.len()];
         lp
+    }
+
+    /// Every installed incumbent is on the trail, in time order and improving, with what found
+    /// it; the last is the reported optimum.
+    #[cfg(feature = "stats")]
+    #[test]
+    fn the_incumbent_trail_names_what_found_each_point() {
+        let lp = knapsack();
+        let sol = crate::mip::solve(&lp, &Options::default());
+        assert_eq!(sol.status, Status::Optimal);
+        let trail = &sol.incumbent_trail;
+        assert!(
+            !trail.is_empty(),
+            "a proved optimum was installed by something"
+        );
+        for w in trail.windows(2) {
+            assert!(w[0].0 <= w[1].0, "{trail:?}");
+            assert!(
+                w[1].1 > w[0].1,
+                "a maximization's incumbents only improve: {trail:?}"
+            );
+        }
+        let last = trail.last().unwrap();
+        assert!((last.1 - sol.objective).abs() < 1e-9, "{trail:?}");
+        let known = [
+            "leaf",
+            "dive",
+            "fix-propagate",
+            "pump",
+            "rounding",
+            "sub-mip",
+            "closed-rens",
+            "proximity",
+            "crossover",
+            "feasibility-jump",
+            "local-mip",
+            "tempering",
+            "offered",
+            "carried",
+        ];
+        assert!(trail.iter().all(|t| known.contains(&t.2)), "{trail:?}");
     }
 
     // The lever gates' oracle arm is `most-fractional` named on the options: it must walk the

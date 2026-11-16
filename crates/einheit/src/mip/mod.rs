@@ -1378,6 +1378,11 @@ pub struct Solution {
     /// and wall. Measurement only, present with the `stats` feature.
     #[cfg(feature = "stats")]
     pub fixprop_work: fixprop::FixPropWork,
+    /// Every installed incumbent, in order: seconds since the search started, its objective, and
+    /// what found it (`leaf`, `dive`, `pump`, `sub-mip`, ...). Measurement only, present with the
+    /// `stats` feature.
+    #[cfg(feature = "stats")]
+    pub incumbent_trail: Vec<(f64, f64, &'static str)>,
     /// The root sub-MIP's neighbourhood ([`Options::sub_mip`]): `rins`, `rens`, or `none`.
     pub sub_mip_kind: &'static str,
     /// Why it ended (`not-run`, `few-fixings`, `time`, `no-point`, `verify-failed`, `found`).

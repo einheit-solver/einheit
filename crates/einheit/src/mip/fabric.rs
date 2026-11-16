@@ -155,6 +155,65 @@ const IDLE_POLL: Duration = Duration::from_millis(5);
 /// Maps a point of the presolved model to the original model: the reduction log's postsolve.
 pub(crate) type Postsolve<'a> = &'a (dyn Fn(&[f64]) -> Vec<f64> + Sync);
 
+/// What found an incumbent: the search's own leaves and dives, or one of its heuristics. `--stats`
+/// names it beside each installed incumbent when the `stats` feature is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Found {
+    /// An integral node LP, or the re-solve of a node with every integer fixed.
+    Leaf,
+    /// A rounding dive below a node.
+    Dive,
+    /// Fix-and-propagate's walk.
+    FixPropagate,
+    /// The feasibility pump.
+    Pump,
+    /// Feasible rounding of the root's point.
+    Rounding,
+    /// A sub-MIP (RINS or RENS) at the root or in the tree.
+    SubMip,
+    /// RENS around the closed-root loop's point.
+    ClosedRens,
+    /// Proximity search.
+    Proximity,
+    /// Crossover of incumbents.
+    Crossover,
+    /// Feasibility jump.
+    FeasibilityJump,
+    /// The local MIP search around the incumbent.
+    LocalMip,
+    /// Parallel tempering.
+    Tempering,
+    /// A point a plugin or another level offered.
+    Offered,
+    /// The incumbent a restart carried over from the search before it.
+    #[cfg(feature = "stats")]
+    Carried,
+}
+
+#[cfg(feature = "stats")]
+impl Found {
+    /// The lowercase token `--stats` prints.
+    #[must_use]
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Found::Leaf => "leaf",
+            Found::Dive => "dive",
+            Found::FixPropagate => "fix-propagate",
+            Found::Pump => "pump",
+            Found::Rounding => "rounding",
+            Found::SubMip => "sub-mip",
+            Found::ClosedRens => "closed-rens",
+            Found::Proximity => "proximity",
+            Found::Crossover => "crossover",
+            Found::FeasibilityJump => "feasibility-jump",
+            Found::LocalMip => "local-mip",
+            Found::Tempering => "tempering",
+            Found::Offered => "offered",
+            Found::Carried => "carried",
+        }
+    }
+}
+
 /// The level-1 state of one search.
 pub(crate) struct Shared<'a> {
     /// The model incumbents are verified on and reported in: the input model.
@@ -201,6 +260,10 @@ pub(crate) struct Shared<'a> {
     /// `+1.0` for Minimize, `-1.0` for Maximize — `key(v) = dir * v`.
     dir: f64,
     pub(crate) start: Instant,
+    /// Every installed incumbent: seconds since the start, objective, and what found it.
+    /// Measurement only, present with the `stats` feature.
+    #[cfg(feature = "stats")]
+    pub(crate) trail: Mutex<Vec<(f64, f64, Found)>>,
     /// The incumbent's key as `f64` bits; `+inf` until the first incumbent. Written only under
     /// the `incumbent` lock, so it only ever decreases.
     inc_key: AtomicU64,
@@ -434,6 +497,8 @@ impl<'a> Shared<'a> {
             implied: OnceLock::new(),
             dir,
             start,
+            #[cfg(feature = "stats")]
+            trail: Mutex::new(Vec::new()),
             inc_key: AtomicU64::new(f64::INFINITY.to_bits()),
             incumbent: Mutex::new(None),
             nodes: AtomicU64::new(0),
@@ -1277,6 +1342,16 @@ impl<'a> Shared<'a> {
         self.postsolve_rejects.load(Ordering::Relaxed)
     }
 
+    /// Record that `found` installed an incumbent of `objective` ([`Found`]). Measurement only.
+    #[cfg(feature = "stats")]
+    pub(crate) fn record_found(&self, objective: f64, found: Found) {
+        let at = self.start.elapsed().as_secs_f64();
+        self.trail
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((at, objective, found));
+    }
+
     /// Install a VERIFIED original-space point if it beats the incumbent; `true` when it did.
     /// `publish` sends it to level 2 (a point taken from level 2 is not sent back).
     pub(crate) fn offer(&self, inc: Incumbent, publish: bool) -> bool {
@@ -1324,8 +1399,12 @@ impl<'a> Shared<'a> {
             );
         match verified {
             Some(inc) => {
+                #[cfg(feature = "stats")]
+                let objective = inc.objective;
                 let installed = self.offer(inc, false);
                 if installed {
+                    #[cfg(feature = "stats")]
+                    self.record_found(objective, Found::Offered);
                     self.level2_imports.fetch_add(1, Ordering::Relaxed);
                 }
                 installed

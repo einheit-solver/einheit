@@ -782,6 +782,20 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         println!("stats.fixprop_locks_stop={}", sol.fixprop_locks_stop);
         #[cfg(feature = "stats")]
         {
+            // `seconds:found:objective`, one per installed incumbent, in order.
+            let trail: Vec<String> = sol
+                .incumbent_trail
+                .iter()
+                .map(|(at, objective, found)| format!("{at:.3}:{found}:{objective}"))
+                .collect();
+            println!("stats.incumbent_trail={}", trail.join(","));
+            println!(
+                "stats.incumbent_found_by={}",
+                sol.incumbent_trail.last().map_or("none", |t| t.2)
+            );
+        }
+        #[cfg(feature = "stats")]
+        {
             let work = sol.fixprop_work;
             println!("stats.fixprop_secs={}", work.secs);
             println!("stats.fixprop_lp_solves={}", work.lp_solves);
