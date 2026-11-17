@@ -470,7 +470,7 @@
 //!   each carry a continuous column) get a Schreier–Sims chain whose leaders are those columns,
 //!   the same approach as SCIP's default leader rule: the cuts order them, no binary is cut, and
 //!   those generators go to no other handling ([`Options::symmetry_leaders_not_binary`]).
-//!   Default `off`. `stats.symmetry_leaders_not_binary` counts those leaders.
+//!   Default `on`. `stats.symmetry_leaders_not_binary` counts those leaders.
 //! - `mip.presolve.implied_integers=true|false`: find the continuous columns that are implied
 //!   integers ([`crate::mip::implied`]; Achterberg et al. 2020): a column an equation over
 //!   integers defines with integral ratios, or one whose every row and bound would. The prune

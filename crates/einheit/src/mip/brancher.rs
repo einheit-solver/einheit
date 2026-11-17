@@ -884,12 +884,12 @@ impl<T: PseudocostTable> Reliability<T> {
             chain: false,
             chain_basis: Vec::new(),
             chain_live: false,
-            cutoff_history: false,
+            cutoff_history: true,
         }
     }
 
-    /// This rule with the cutoff history in its score (`on`) or the product rule over the
-    /// pseudocosts alone (off, the default). On, a candidate's score adds, at weight `1e-4`, how
+    /// This rule with the cutoff history in its score (`on`, the default) or the product rule
+    /// over the pseudocosts alone (off). On, a candidate's score adds, at weight `1e-4`, how
     /// often the children of earlier branchings on the column were cut off, as the search records
     /// it ([`NodeView::history`]); its strong-branching gains replace only the pseudocost part.
     #[must_use]

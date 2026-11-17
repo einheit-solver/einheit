@@ -782,9 +782,7 @@ pub struct Options {
     /// continuous or general integer column, as the swaps of interchangeable blocks that each
     /// carry a load do) get a Schreier–Sims chain whose leaders are those columns: the cuts
     /// order them and no binary is cut. Those generators go to no other handling. Default
-    /// **off**: the generators are then handled as if they moved binaries only.
-    // Default off: on the ladder it proves no cell by itself and costs the cells that orbital
-    // fixing handles.
+    /// **on**. Off, the generators are handled as if they moved binaries only.
     pub symmetry_leaders_not_binary: bool,
     /// Find the continuous columns that are implied integers ([`implied`]; Achterberg et al.
     /// 2020) and count them as integers in the objective lattice of the prune rule
@@ -1111,7 +1109,7 @@ impl Default for Options {
             symmetry_orbitopes: true,
             symmetry_lexred: None,
             symmetry_orbital: true,
-            symmetry_leaders_not_binary: false,
+            symmetry_leaders_not_binary: true,
             implied_integers: false,
             coefficient_strengthening: false,
             implied_strengthening: ImpliedStrengthening::Off,

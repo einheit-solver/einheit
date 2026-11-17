@@ -55,7 +55,7 @@ fn plugin() -> Plugin {
         ))
         .mip_brancher("reliability", |c| {
             let chain = c.bool("chain").unwrap_or(false);
-            let cutoff_history = c.bool("cutoff_history").unwrap_or(false);
+            let cutoff_history = c.bool("cutoff_history").unwrap_or(true);
             let budget = budget(c)?;
             Ok(Builtin(if fleet(c)? {
                 let rule = Reliability::fleet()
@@ -94,7 +94,7 @@ fn plugin() -> Plugin {
         ))
         .setting(Setting::bool(
             "cutoff_history",
-            false,
+            true,
             "Score candidates by their pseudocosts and, at a small weight, how often the \
              children of earlier branchings on the column were cut off.",
         ));

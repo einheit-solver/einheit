@@ -36,9 +36,11 @@ of three methods:
    to 0.
 
 A group that forms an orbitope goes to the first method, unless its cuts fix more columns at the
-root. For the other groups the root decides between the second and the third: it solves its LP
-with and without the cuts. If the cuts raise the root bound, they stay. If not, the group goes to
-orbital fixing. A group is never handled by two methods.
+root. A group that moves a continuous or general integer column, such as identical bins that each
+carry a load, goes to the second method with its leaders among those columns: the cuts order them
+and no binary is cut. For the other groups the root decides between the second and the third: it
+solves its LP with and without the cuts. If the cuts raise the root bound, they stay. If not, the
+group goes to orbital fixing. A group is never handled by two methods.
 
 Every orbit of feasible points keeps a member with the same objective, so the optimal value does
 not change. Which optimal point is returned can.
@@ -77,11 +79,11 @@ the nodes.
 Handle the groups that are not orbitopes by lexicographic reduction at the nodes instead of the
 cuts and orbital fixing.
 
-### `symmetry_leaders_not_binary` <B k="off">false</B> · `mip.presolve.symmetry_leaders_not_binary=true|false`
+### `symmetry_leaders_not_binary` <B k="carry">true</B> · `mip.presolve.symmetry_leaders_not_binary=true|false`
 
 For a group that moves a continuous or general integer column, take the cuts' leaders among
 those columns. The cuts then order those columns and no binary is cut. What is left of the group
-is not handled.
+is not handled. With the option off, such a group is handled as if it moved binaries only.
 
 ## Examples
 

@@ -32,6 +32,7 @@ default rule.
 | `table` | `mip.branching.<rule>.table` | <B k="carry">fleet</B> | One pseudocost table for all racers (`fleet`), or one per racer (`racer`). |
 | `sb_budget` | `mip.branching.reliability.sb_budget` | <B k="off">off</B> | Strong-branching iterations below the root, per iteration of the racer's other LPs. |
 | `chain` | `mip.branching.reliability.chain` | <B k="off">false</B> | Start each strong-branching LP from the previous one's basis. |
+| `cutoff_history` | `mip.branching.reliability.cutoff_history` | <B k="carry">true</B> | Add to a column's score, at a small weight, how often earlier branchings on it were cut off. |
 | `sb_parallel_root` | `mip.strong_branching.parallel_root` | <B k="off">false</B> | Solve the root's strong-branching LPs on waiting racers. |
 
 [Full detail →](/milp/branching/)
@@ -67,7 +68,7 @@ default rule.
 | `symmetry_orbitopes` | `mip.presolve.symmetry_orbitopes=true\|false` | <B k="carry">true</B> | With `symmetry`, fix a full orbitope's packing rows in place of Schreier–Sims cuts. |
 | `symmetry_lexred` | `mip.presolve.symmetry_lexred=off\|static\|dynamic` | <B k="off">None</B> | With `symmetry`, handle the generators no orbitope takes by lexicographic reduction at the nodes instead of Schreier–Sims cuts, compared in the permutation's column order or in the order the path branched. |
 | `symmetry_orbital` | `mip.presolve.symmetry_orbital=true\|false` | <B k="carry">true</B> | With `symmetry`, the generators no orbitope takes can be handled by orbital fixing at the nodes instead of Schreier–Sims cuts: every orbit that holds a column the path branched to 0 is fixed to 0. The cuts are kept when they move the root LP's bound. `symmetry_lexred` wins when both are set. |
-| `symmetry_leaders_not_binary` | `mip.presolve.symmetry_leaders_not_binary=true\|false` | <B k="off">false</B> | With `symmetry`, generators that move a column that is not binary get Schreier–Sims cuts that order those columns, and no other handling. |
+| `symmetry_leaders_not_binary` | `mip.presolve.symmetry_leaders_not_binary=true\|false` | <B k="carry">true</B> | With `symmetry`, generators that move a column that is not binary get Schreier–Sims cuts that order those columns, and no other handling. |
 | `implied_integers` | `mip.presolve.implied_integers=true\|false` | <B k="off">false</B> | Find the continuous columns that are implied integers and count them as integers in the objective lattice the search prunes by. |
 
 [Full detail →](/milp/presolve/)
