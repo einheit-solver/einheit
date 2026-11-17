@@ -1750,7 +1750,7 @@ impl<'a> Solver<'a> {
                 // the relative small-pivot floor: a chosen pivot that is numerically zero
                 // relative to its row is refused and the test re-run with the floor raised
                 // (cold; `None` from the bar means the pick stands).
-                match self.small_pivot_bar(pick.as_ref().map(|p| p.0), &alpha) {
+                let mut pick = match self.small_pivot_bar(pick.as_ref().map(|p| p.0), &alpha) {
                     None => pick,
                     Some(bar) => self.dual_ratio_test_bfrt_retry(
                         bar,
@@ -1759,7 +1759,21 @@ impl<'a> Solver<'a> {
                         &alpha,
                         &self.dual.dual_d,
                     ),
+                };
+                // a pivot below the resolution of its entering column is refused the same way,
+                // until a pick stands or the row has no entering.
+                while let Some(q) = pick.as_ref().map(|e| e.0)
+                    && let Some(bar) = self.unresolved_pivot_bar(p, q, alpha[q])
+                {
+                    pick = self.dual_ratio_test_bfrt_retry(
+                        bar,
+                        leave_at,
+                        infeas,
+                        &alpha,
+                        &self.dual.dual_d,
+                    );
                 }
+                pick
             } else {
                 None
             };
@@ -1807,7 +1821,7 @@ impl<'a> Solver<'a> {
                 let pick =
                     self.dual_ratio_test(leave_at, infeas, &self.core.alpha_buf, &self.dual.dual_d);
                 // the relative small-pivot floor (see the BFRT arm above).
-                let pick = match self.small_pivot_bar(pick.map(|p| p.0), &self.core.alpha_buf) {
+                let mut pick = match self.small_pivot_bar(pick.map(|p| p.0), &self.core.alpha_buf) {
                     None => pick,
                     Some(bar) => self.dual_ratio_test_retry(
                         bar,
@@ -1817,6 +1831,18 @@ impl<'a> Solver<'a> {
                         &self.dual.dual_d,
                     ),
                 };
+                // a pivot below the resolution of its entering column (see the BFRT arm above).
+                while let Some(q) = pick.map(|e| e.0)
+                    && let Some(bar) = self.unresolved_pivot_bar(p, q, self.core.alpha_buf[q])
+                {
+                    pick = self.dual_ratio_test_retry(
+                        bar,
+                        leave_at,
+                        infeas,
+                        &self.core.alpha_buf,
+                        &self.dual.dual_d,
+                    );
+                }
                 let Some((q, dir, t)) = pick else {
                     match self.dual_handle_no_entering(p, leave_at) {
                         Some(status) => return status,

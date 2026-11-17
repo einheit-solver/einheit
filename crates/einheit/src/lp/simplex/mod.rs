@@ -2548,6 +2548,7 @@ impl<'a> Solver<'a> {
                 },
                 dual_d_valid: false,
                 small_pivot_rejects: std::cell::Cell::new(0),
+                unresolved_pivot_rejects: 0,
                 pivot_floor: std::cell::Cell::new(0.0),
                 small_pivot_relaxed: std::cell::Cell::new(false),
                 crossing_cap_clamps: std::cell::Cell::new(0),

@@ -211,6 +211,10 @@
 //!   heapify and the walk as the non-boxed skip does. Both pick the same candidates;
 //!   `stats.bfrt_g1_absorb_skips` counts the calls it decided.
 //!   `lp.simplex.method.dual.ratio_test.g1_absorb_skip` is the explicit on.
+//! - `lp.simplex.method.dual.ratio_test.unresolved_pivot = false`: take a pivot that is below the
+//!   resolution of its entering column. The default refuses a chosen pivot under `1e-6` whose
+//!   entering column holds an entry more than `1 / (2^8 eps)` times it, and re-runs the ratio test
+//!   without it; `stats.dual_unresolved_pivot_rejects` counts the refusals.
 //! - `lp.simplex.method.dual.ratio_test.crossing_cap`: (default off) — on a WIDE tie in the BFRT
 //!   collect (sixteen or more breakpoints inside the tie band at the smallest ratio), a candidate
 //!   the ratio test passes may cross its sign by at most what remains of the feasibility tolerance
@@ -1871,6 +1875,10 @@ pub(crate) fn run(
         println!(
             "stats.dual_small_pivot_rejects={}",
             sol.dual_small_pivot_rejects
+        );
+        println!(
+            "stats.dual_unresolved_pivot_rejects={}",
+            sol.dual_unresolved_pivot_rejects
         );
         println!(
             "stats.dual_small_pivot_relaxed={}",

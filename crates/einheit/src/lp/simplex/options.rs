@@ -724,6 +724,18 @@ pub struct DualRatioConfig {
     // be refused only by a row whose largest entry exceeds `1e7`), so a healthy ratio test pays
     // one compare.
     pub small_pivot_rel: Option<f64>,
+    /// **Default `true`** — refuse a chosen pivot that is below the resolution of its entering
+    /// column: a pivot under `1e-6` by its row is checked against the column's FTRAN image before
+    /// any bound flip is applied, and refused when it is at most `2⁸` machine epsilons of the
+    /// column's largest entry. Such a number has no correct digit, and the basis after the pivot
+    /// is singular to working precision. A refusal re-runs the ratio test without the candidate,
+    /// as the relative floor does, so a row whose only candidates are of this kind reports no
+    /// entering column and the Farkas proof decides. The row-relative floor cannot see the case:
+    /// the row's entries are small, the column's are not. `false` takes the pivot
+    /// (`lp.simplex.method.dual.ratio_test.unresolved_pivot = false`). The check costs one compare
+    /// on a pivot of `1e-6` or more, and `1e-6` is the pivot tolerance's top tier, so the extra
+    /// FTRAN runs within twenty updates of a refactorize only.
+    pub unresolved_pivot: bool,
     /// **Crossing cap** (default off): a candidate the ratio test passes may cross its sign by at
     /// most what remains of the feasibility tolerance *after what it has already crossed*, instead
     /// of by a full tolerance on every pivot. On a massively tied dual (a hundred-way group 0 on an
@@ -803,6 +815,7 @@ impl Default for DualRatioConfig {
             pivot_growth: None,
             movability_screen: true,
             small_pivot_rel: Some(DUAL_SMALL_PIVOT_REL),
+            unresolved_pivot: true,
             crossing_cap: false,
             // ADR 0100 (the first group's stop is decided before the heap is built): the first group's absorption stop is decided before the heap is built.
             g1_absorb_skip: true,
@@ -3294,6 +3307,7 @@ mod tests {
                             pivot_growth,
                             movability_screen,
                             small_pivot_rel,
+                            unresolved_pivot,
                             crossing_cap,
                             g1_absorb_skip,
                         },
@@ -3452,6 +3466,9 @@ mod tests {
         // row's largest entry is refused (the relative pivot-growth floor). `lp.simplex.method.dual.ratio_test.small_pivot_rel =
         // "off"` is the pre-fix carry (vol1's 16-repair loop).
         assert_eq!(small_pivot_rel, Some(DUAL_SMALL_PIVOT_REL));
+        // a pivot below the resolution of its entering column is refused;
+        // `lp.simplex.method.dual.ratio_test.unresolved_pivot = false` takes it.
+        assert!(unresolved_pivot);
         // the crossing cap — a default-off race arm (`lp.simplex.method.dual.ratio_test.crossing_cap`); the carry lets a
         // passed candidate cross by a full tolerance per pivot.
         assert!(!crossing_cap);

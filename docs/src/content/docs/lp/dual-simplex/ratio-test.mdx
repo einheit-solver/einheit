@@ -58,6 +58,20 @@ spurious no-entering never declares.
 It is free where it never fires: the row's largest entry is scanned only when the chosen pivot is
 already below `1e-2`, so a healthy ratio test pays one compare.
 
+### `unresolved_pivot` <B k="carry">true</B> · `lp.simplex.method.dual.ratio_test.unresolved_pivot = false`
+
+Refuse a chosen pivot that is below the resolution of its entering column. A pivot under `1e-6` by
+its row is checked against the column before any bound flip is applied, and refused when it is at
+most 2<sup>8</sup> machine epsilons of the column's largest entry: such a number has no correct
+digit, and the basis after the pivot is singular to working precision. The ratio test then runs
+again without the candidate, so a row whose only candidates are of this kind reports no entering
+column and the Farkas proof decides. The relative floor above cannot see the case, because the
+row's entries are small and the column's are not.
+
+It costs one compare on a pivot of `1e-6` or more. The extra solve runs only on a smaller pivot,
+which the pivot tolerance admits within twenty updates of a refactorize. `stats.dual_unresolved_pivot_rejects`
+counts the refusals.
+
 ### `crossing_cap` <B k="off">false</B> · `lp.simplex.method.dual.ratio_test.crossing_cap`
 
 Cap how far a candidate may cross its sign by what remains of the feasibility tolerance *after what
@@ -116,6 +130,7 @@ pub struct DualRatioConfig {
     pub pivot_growth: Option<f64>,          // None
     pub movability_screen: bool,            // true  — selects the SCREENED ratio test
     pub small_pivot_rel: Option<f64>,       // Some(1e-9)
+    pub unresolved_pivot: bool,             // true
     pub crossing_cap: bool,                 // false
     pub g1_absorb_skip: bool,               // true
 }

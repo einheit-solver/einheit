@@ -82,6 +82,7 @@ mod dual_relaxed_floor_singular;
 mod dual_seat_resolution;
 mod dual_small_pivot_gate;
 mod dual_tolerance_reach_gate;
+mod dual_unresolved_pivot;
 mod dualize_cli;
 mod dualize_gate;
 mod dualize_route_gate;

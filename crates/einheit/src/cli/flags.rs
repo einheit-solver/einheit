@@ -1325,6 +1325,13 @@ pub(crate) static FLAGS: &[Flag] = &[
         opts.dual.ratio.crossing_cap
     ),
     toggle!(
+        "",
+        Some("lp.simplex.method.dual.ratio_test.unresolved_pivot"),
+        group::RATIO,
+        "Refuse a pivot that is below the resolution of its entering column",
+        opts.dual.ratio.unresolved_pivot
+    ),
+    toggle!(
         "bfrt-g1-absorb-skip",
         Some("lp.simplex.method.dual.ratio_test.g1_absorb_skip"),
         group::RATIO,

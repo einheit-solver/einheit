@@ -14,6 +14,11 @@
 //! ran to whatever cap it was given. A repair that would repeat one this solve has already made
 //! is now declined, the solve ends as a numerical failure, and the search's node solve retries
 //! it cold.
+//!
+//! The dual also refuses a pivot that is below the resolution of its entering column
+//! (`DualRatioConfig::unresolved_pivot`), and with that refusal this node no longer reaches the
+//! repeated repair: its warm start concludes it infeasible. The tests of the declined repair
+//! switch the refusal off; one test holds the default.
 
 #![cfg(feature = "mip")]
 
@@ -58,14 +63,42 @@ fn node() -> (Lp, Vec<BasisStatus>, Vec<(usize, f64, f64)>) {
     (lp, basis, bounds)
 }
 
-/// The node LP options of the search under the cap `max_iters`.
+/// The node LP options of the search under the cap `max_iters`, taking pivots below their
+/// column's resolution: the node reaches its repeated repair only through such pivots.
 fn node_opts(max_iters: u64) -> Options {
+    let mut opts = search_opts(max_iters);
+    opts.dual.ratio.unresolved_pivot = false;
+    opts
+}
+
+/// The node LP options of the search under the cap `max_iters`.
+fn search_opts(max_iters: u64) -> Options {
     Options {
         presolve: PresolveMode::Off,
         reopt_dual_form: ReoptDualForm::Off,
         max_iters,
         ..mip::Options::default().lp.clone()
     }
+}
+
+#[test]
+fn the_warm_dual_concludes_the_node_when_it_refuses_unresolved_pivots() {
+    let (lp, basis, bounds) = node();
+    let warm = WarmStart {
+        basis: &basis,
+        bound_changes: &bounds,
+    };
+    let (sol, retried) = solve_node(&lp, &warm, &search_opts(CAP));
+    assert!(!retried, "the warm start ended {:?}", sol.stop_reason);
+    assert_eq!(
+        (sol.status, sol.stop_reason),
+        (Status::Infeasible, StopReason::Concluded),
+        "the node ended {:?} after {} pivots",
+        sol.stop_reason,
+        sol.iters
+    );
+    assert!(sol.dual_unresolved_pivot_rejects >= 1);
+    assert!(sol.iters < 2_000, "{} pivots", sol.iters);
 }
 
 #[test]

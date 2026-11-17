@@ -1200,6 +1200,10 @@ pub(super) struct DualSimplex {
     /// scratch below: inserting cold fields mid-struct shifts every hot field after them across
     /// cache lines (measured as a ~0.5 % two-binary tax on identical pivot paths).
     pub(super) small_pivot_rejects: std::cell::Cell<u64>,
+    /// **Pivots refused as below their entering column's resolution**
+    /// ([`unresolved_pivot_bar`](Solver::unresolved_pivot_bar)): ratio-test picks whose pivot
+    /// element was at most `2⁸` machine epsilons of the column's largest entry.
+    pub(super) unresolved_pivot_rejects: u64,
     /// Per-call scratch for the relative floor: the raised admission floor a retry pass reads
     /// (`0.0` outside a retry). Not solve state — rewritten by every refusal.
     pub(super) pivot_floor: std::cell::Cell<f64>,

@@ -48,6 +48,16 @@ pub(super) const CROSSING_CAP_TIE_WIDTH: usize = 16;
 /// `small_pivot_bar`.
 pub(crate) const SMALL_PIVOT_SCAN_BAR: f64 = 1e-2;
 
+/// Below this absolute magnitude a chosen pivot is checked against its entering column before
+/// it is taken (`unresolved_pivot_bar`). It is the pivot tolerance's top tier: past twenty
+/// updates no smaller pivot is admitted at all, so the check runs on fresh factors only.
+pub(crate) const UNRESOLVED_PIVOT_SCAN_BAR: f64 = 1e-6;
+
+/// A pivot element at or below this share of its entering column's largest entry is below the
+/// column's resolution: `2⁸` machine epsilons, the round-off of the solve that formed the column
+/// with a margin for the entries it accumulates.
+const PIVOT_RESOLUTION: f64 = 256.0 * f64::EPSILON;
+
 impl<'a> Solver<'a> {
     /// **The dual ratio test's pivot tolerance** (`Ta`): a candidate's `|α_pj|` must exceed it to
     /// bound the step. Escalates with the number of updates since the last refactorize — `1e-9`
@@ -155,6 +165,42 @@ impl<'a> Solver<'a> {
             }
         }
         Some(bar)
+    }
+
+    /// **A pivot below the resolution of its entering column**
+    /// ([`DualRatioConfig::unresolved_pivot`]): `Some(bar)` when the chosen pivot
+    /// `(p, q)` must be refused because the entering column's FTRAN image holds an entry
+    /// `1 / PIVOT_RESOLUTION` times its pivot element or larger. Such a pivot element has no
+    /// correct digit: the solve that produced it resolves the column to about machine epsilon
+    /// times its largest entry. The caller re-runs its ratio test with the admission floor raised
+    /// to `bar`, the refused pivot's row reading, as for the relative floor.
+    ///
+    /// Only a pivot under [`UNRESOLVED_PIVOT_SCAN_BAR`] is checked, so a healthy pivot costs one
+    /// compare and the extra FTRAN runs on pivots the tolerance admits on fresh factors alone.
+    #[inline]
+    pub(super) fn unresolved_pivot_bar(&mut self, p: usize, q: usize, alpha_q: f64) -> Option<f64> {
+        if alpha_q.abs() >= UNRESOLVED_PIVOT_SCAN_BAR || !self.core.opts.dual.ratio.unresolved_pivot
+        {
+            return None;
+        }
+        self.unresolved_pivot_scan(p, q, alpha_q.abs())
+    }
+
+    /// The rare half of [`unresolved_pivot_bar`](Self::unresolved_pivot_bar): the FTRAN and the
+    /// refusal.
+    #[cold]
+    #[inline(never)]
+    fn unresolved_pivot_scan(&mut self, p: usize, q: usize, pivot: f64) -> Option<f64> {
+        let col = self.core.ftran_col(q);
+        self.core.charge(self.core.m); // the max over the column
+        let scale = col.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+        let unresolved = col[p].abs() <= PIVOT_RESOLUTION * scale;
+        self.core.recycle_col(col);
+        if !unresolved {
+            return None;
+        }
+        self.dual.unresolved_pivot_rejects += 1;
+        Some(pivot)
     }
 
     /// The relative floor's **retry pass** for the standard test: re-run
