@@ -503,6 +503,13 @@ pub struct Options {
     /// under, which still has the row. `0` keeps every row. Default **`0`**; no value is fitted
     /// yet.
     pub node_cut_age: u64,
+    /// With [`node_cut_every`](Self::node_cut_every), a racer whose cut loop at a node adds no
+    /// row lets twice as many frontier nodes pass before its next one, and returns to
+    /// `node_cut_every` when a loop adds a row. A search on which separation below the root
+    /// finds nothing then stops paying for it: the row budget
+    /// ([`node_cut_rows`](Self::node_cut_rows)) ends separation only once rows are added, and
+    /// a loop that adds none still re-solves its node's LP. Default **`false`**.
+    pub node_cut_backoff: bool,
     /// With [`root_cuts`](Self::root_cuts), also separate c-MIR cuts from **aggregations** of
     /// the original rows, continuous variables complemented at their variable bounds where those
     /// are nearer ([`cuts::aggregate`]; Marchand & Wolsey 2001). Default **on** (ADR 0143, the
@@ -1065,6 +1072,7 @@ impl Default for Options {
             node_cut_rounds: 3,
             node_cut_rows: 1.0,
             node_cut_age: 0,
+            node_cut_backoff: false,
             cut_aggregation: true,
             cover_cuts: true,
             cover_compete: false,
@@ -1184,6 +1192,7 @@ impl std::fmt::Debug for Options {
             .field("node_cut_rounds", &self.node_cut_rounds)
             .field("node_cut_rows", &self.node_cut_rows)
             .field("node_cut_age", &self.node_cut_age)
+            .field("node_cut_backoff", &self.node_cut_backoff)
             .field("cut_aggregation", &self.cut_aggregation)
             .field("cover_cuts", &self.cover_cuts)
             .field("cover_compete", &self.cover_compete)

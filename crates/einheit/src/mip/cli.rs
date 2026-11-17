@@ -280,6 +280,8 @@
 //!   again once no node LP has had it binding for `N` nodes; `stats.node_cuts_removed` and
 //!   `stats.node_cut_misfits` report the rows that left and the nodes solved on an older
 //!   relaxation because their stored basis had a removed row binding.
+//!   `mip.cuts.node.backoff=true` (default off) makes a racer whose cut loop at a node adds no
+//!   row let twice as many frontier nodes pass before its next one, until a loop adds a row.
 //! - `mip.cuts.aggregation.rules=nearest|signed`: how that aggregation complements and eliminates
 //!   continuous variables. `signed` (default, ADR 0177, aggregated c-MIR uses the signed rules by
 //!   default) breaks a tie toward the side that keeps the variable's coefficient nonnegative and

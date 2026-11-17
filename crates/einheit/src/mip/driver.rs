@@ -2986,6 +2986,10 @@ struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
     from_frontier: bool,
     /// How many nodes this racer has taken from the frontier.
     frontier_nodes: u64,
+    /// This racer separates below the root at every multiple of this many frontier nodes:
+    /// [`Options::node_cut_every`], and under [`Options::node_cut_backoff`] twice as many after
+    /// each loop that adds no row, until a loop adds one.
+    node_cut_gap: u64,
     /// Children stored below a tightening chain (test builds only).
     #[cfg(test)]
     chained_children: u64,
@@ -3159,6 +3163,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             cut_again: None,
             from_frontier: false,
             frontier_nodes: 0,
+            node_cut_gap: opts.node_cut_every,
             #[cfg(test)]
             chained_children: 0,
         }
@@ -6406,8 +6411,9 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     }
 
     /// Whether einheit's own separators run at the node in hand ([`Options::node_cut_every`]):
-    /// a node below the root, taken from the frontier, the `node_cut_every`-th such node of this
-    /// racer, while the rows added after the root are under their budget
+    /// a node below the root, taken from the frontier, at a multiple of the racer's gap among
+    /// such nodes (`node_cut_every`, longer while its loops add no row under
+    /// [`Options::node_cut_backoff`]), while the rows added after the root are under their budget
     /// ([`Options::node_cut_rows`]), memory is not tight, and the relaxation's versions hold less
     /// than their share of it: each batch of rows is a copy of the relaxation that lives until
     /// the search ends.
@@ -6417,7 +6423,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             && self.opts.root_cuts
             && id.is_some()
             && self.from_frontier
-            && self.frontier_nodes.is_multiple_of(every)
+            && self.frontier_nodes.is_multiple_of(self.node_cut_gap)
             && !self.shared.memory_tight()
             && self.shared.live_room()
             && (self.shared.live_rows() as f64)
@@ -6516,14 +6522,17 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         self.stats.lp_dse_batched_recomputes += run.lp_dse_batched_recomputes;
         self.stats.node_cut_loops += 1;
         let Some((_, last)) = &run.relaxation else {
+            self.node_cut_ran(false);
             return false;
         };
         // A loop that left the node's bound where its LP had it adds no row: its cuts would cost
         // every node LP a row and carry nothing here.
         let raised = self.key(last.objective);
         if raised - bound_key <= 1e-9 * bound_key.abs().max(1.0) {
+            self.node_cut_ran(false);
             return false;
         }
+        self.node_cut_ran(true);
         let rows = run.pool.cuts();
         let seen = self.live.map_or(0, |v| v.rows);
         let before = self.shared.add_live_rows(self.base(), rows, true);
@@ -6539,6 +6548,20 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         };
         self.solve_again(id, depth, from, own, raised);
         true
+    }
+
+    /// Set how often this racer separates below the root, after a cut loop that `added` rows or
+    /// added none ([`Options::node_cut_backoff`]): the gap doubles after a loop that added
+    /// nothing and returns to [`Options::node_cut_every`] after one that added a row.
+    fn node_cut_ran(&mut self, added: bool) {
+        if !self.opts.node_cut_backoff {
+            return;
+        }
+        self.node_cut_gap = if added {
+            self.opts.node_cut_every
+        } else {
+            self.node_cut_gap.saturating_mul(2)
+        };
     }
 
     /// A node whose point rows added after it solved cut off — a lazy check's, or a plugin

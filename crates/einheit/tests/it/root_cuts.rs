@@ -621,6 +621,41 @@ fn correlated_knapsack(n: usize, m: usize, seed: u64) -> Lp {
     lp
 }
 
+/// Cutting stock in its assignment form: `rolls` identical rolls of width `stock`, a binary per
+/// roll and an integer count per roll and width, a knapsack row per roll and an equality per
+/// width, minimizing the rolls used. The rolls are interchangeable and the LP bound is the total
+/// width over the roll width. Under the default branching rule the first round of a cut loop at
+/// its nodes raises no bound, so the loop ends there and adds no row.
+fn cutting_stock(stock: f64, widths: &[f64], demands: &[f64], rolls: usize) -> Lp {
+    let mut b = LpBuilder::new();
+    let used: Vec<_> = (0..rolls)
+        .map(|r| b.add_var(format!("y{r}"), 1.0, 0.0, 1.0))
+        .collect();
+    let mut kinds = vec![VarType::Binary; rolls];
+    let cut: Vec<Vec<_>> = (0..rolls)
+        .map(|r| {
+            widths
+                .iter()
+                .enumerate()
+                .map(|(i, &w)| b.add_var(format!("x{r}_{i}"), 0.0, 0.0, (stock / w).floor()))
+                .collect()
+        })
+        .collect();
+    kinds.extend(std::iter::repeat_n(VarType::Integer, rolls * widths.len()));
+    for r in 0..rolls {
+        let mut row: Vec<_> = cut[r].iter().zip(widths).map(|(&v, &w)| (v, w)).collect();
+        row.push((used[r], -stock));
+        b.add_constraint(format!("roll{r}"), &row, f64::NEG_INFINITY, 0.0);
+    }
+    for (i, &d) in demands.iter().enumerate() {
+        let row: Vec<_> = (0..rolls).map(|r| (cut[r][i], 1.0)).collect();
+        b.add_constraint(format!("w{i}"), &row, d, d);
+    }
+    let mut lp = b.build().unwrap();
+    lp.col_type = kinds;
+    lp
+}
+
 /// `x` is integral, inside every bound and row of the ORIGINAL model, and scores `objective`.
 fn assert_verifies(lp: &Lp, x: &[f64], objective: f64) {
     assert_eq!(x.len(), lp.num_cols());
@@ -1462,6 +1497,97 @@ fn node_cuts_that_age_out_prove_the_same_optimum_at_one_and_four_racers() {
         misfits > 0,
         "no node was stored with a removed row binding: the older relaxation was never used"
     );
+}
+
+/// Arm 8e: a racer whose cut loops below the root add no row separates less and less often
+/// ([`mip::Options::node_cut_backoff`]). On the battery the search proves the optimum the search
+/// without root cuts proves, at one racer and repeatedly at four, and where loops add rows, rows
+/// are still added. On a cutting-stock model, whose loops add no row, one racer runs a number of
+/// loops logarithmic in its nodes where it runs hundreds without the rule.
+#[test]
+fn node_cuts_that_back_off_prove_the_same_optimum_and_run_fewer_loops() {
+    let rule = || mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap();
+    let opts = |racers, every, backoff| mip::Options {
+        racers,
+        node_cut_every: every,
+        node_cut_rows: f64::INFINITY,
+        node_cut_backoff: backoff,
+        ..mip::Options::default()
+    };
+    let mut models: Vec<Lp> = (1..=4).map(|s| correlated_knapsack(24, 2, s)).collect();
+    let mut rng = Lcg(0x3501);
+    models.extend((0..16).map(|k| random_mip(&mut rng, 4 + k % 3, k % 2)));
+    let mut rows_on = 0u64;
+    for (k, lp) in models.iter().enumerate() {
+        let base = mip::solve(lp, &opts(1, 0, false).with_brancher(rule()));
+        if base.status != mip::Status::Optimal {
+            assert_eq!(base.status, mip::Status::Infeasible, "model {k}");
+        }
+        for (racers, repeats) in [(1, 1), (4, 2)] {
+            for run in 0..repeats {
+                let on = mip::solve(lp, &opts(racers, 1, true).with_brancher(rule()));
+                let what = format!("model {k}, {racers} racers, run {run}");
+                assert_eq!(on.status, base.status, "{what}");
+                if base.status != mip::Status::Optimal {
+                    continue;
+                }
+                assert!(
+                    (on.objective - base.objective).abs() <= 1e-9 * base.objective.abs().max(1.0),
+                    "{what}: {} with node cuts that back off against {} without",
+                    on.objective,
+                    base.objective
+                );
+                assert_verifies(lp, &on.x, on.objective);
+                rows_on += on.node_cuts;
+            }
+        }
+    }
+    assert!(rows_on > 0, "with the rule no node's cut loop added a row");
+
+    // Interchangeable rolls: under reliability branching without the cutoff history, and with
+    // symmetry leaders that are binary, the nodes this search separates stand on a plateau of
+    // the roll count, their loops raise no bound and add no row. (With the defaults the search
+    // reaches fractional nodes, its loops add rows and it proves the model in about a hundred
+    // nodes, which reads nothing of the rule.) A node limit keeps the two searches the same
+    // length whatever the tree is.
+    let plateau = || {
+        mip::BranchingRule::builtin(
+            "reliability",
+            &[("table", "racer"), ("cutoff_history", "false")],
+        )
+        .unwrap()
+    };
+    let rolls = cutting_stock(
+        1000.0,
+        &[164.0, 170.0, 175.0, 182.0],
+        &[14.0, 12.0, 13.0, 11.0],
+        11,
+    );
+    let limited = |backoff| mip::Options {
+        node_limit: Some(20_000),
+        symmetry_leaders_not_binary: false,
+        ..opts(1, 1, backoff)
+    };
+    let plain = mip::solve(&rolls, &limited(false).with_brancher(plateau()));
+    let on = mip::solve(&rolls, &limited(true).with_brancher(plateau()));
+    let read = format!(
+        "without the rule {} loops and {} rows over {} nodes, with it {} loops and {} rows over \
+         {} nodes",
+        plain.node_cut_loops,
+        plain.node_cuts,
+        plain.nodes,
+        on.node_cut_loops,
+        on.node_cuts,
+        on.nodes
+    );
+    // The fixture's loops are fruitless: far more loops than rows.
+    assert!(
+        plain.node_cut_loops >= 256 && plain.node_cuts * 16 <= plain.node_cut_loops,
+        "the fixture does not read the rule: {read}"
+    );
+    // Every loop that adds no row doubles the gap, so the loops fall by far more than the
+    // rows that reset it could bring back.
+    assert!(on.node_cut_loops * 8 <= plain.node_cut_loops, "{read}");
 }
 
 /// Arm 8c: the row budget binds. With no rows allowed, no node is separated; with a budget of

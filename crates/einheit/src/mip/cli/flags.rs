@@ -1082,6 +1082,22 @@ pub static FLAGS: &[Flag] = &[
         },
     },
     Flag {
+        name: "",
+        value: ON_OFF,
+        group: Group::Cuts,
+        help: "With `mip.cuts.node.every`, a racer whose cut loop at a node adds no row lets \
+               twice as many frontier nodes pass before its next one, and returns to the set \
+               frequency when a loop adds a row.",
+        default: Some(|o| on_off(o.node_cut_backoff)),
+        setting: None,
+        key: Some("mip.cuts.node.backoff"),
+        fields: &[field!(node_cut_backoff)],
+        apply: |p, v| {
+            p.opts.node_cut_backoff = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
         name: "--root-cut-per-round",
         value: Value::Text {
             metavar: "N",
