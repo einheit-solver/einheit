@@ -964,6 +964,9 @@ pub struct SpillReport {
     pub bytes: u64,
     /// The most nodes the racers held on disk, each at its own peak, summed.
     pub peak_nodes: u64,
+    /// Files a racer handed to an idle racer through the shared pool, read back by the racer that
+    /// took them.
+    pub handed: u64,
     /// Writes or reads that failed. A failed write keeps its nodes in memory; a failed read
     /// stops the search at the memory limit, since its nodes cannot be searched.
     pub errors: u64,
@@ -978,6 +981,7 @@ impl From<spill::SpillStats> for SpillReport {
             segments: s.segments,
             bytes: s.bytes,
             peak_nodes: s.peak_nodes,
+            handed: s.handed,
             errors: s.errors,
         }
     }

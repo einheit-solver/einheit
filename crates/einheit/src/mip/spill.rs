@@ -173,17 +173,48 @@ fn unescape(field: &str) -> String {
 #[derive(Debug)]
 struct Segment<'d> {
     dir: &'d SpillDir,
-    path: PathBuf,
-    best: f64,
-    leaves: u64,
-    bytes: u64,
+    file: SegmentFile,
+}
+
+impl Segment<'_> {
+    /// The segment as a file record that no racer holds: the file stays on disk and keeps its
+    /// bytes in the directory's budget until a racer adopts it ([`Spill::adopt`]).
+    fn release(mut self) -> SegmentFile {
+        std::mem::replace(
+            &mut self.file,
+            SegmentFile {
+                path: PathBuf::new(),
+                best: f64::INFINITY,
+                leaves: 0,
+                bytes: 0,
+            },
+        )
+    }
 }
 
 impl Drop for Segment<'_> {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
-        self.dir.on_disk.fetch_sub(self.bytes, Ordering::Relaxed);
+        if self.file.path.as_os_str().is_empty() {
+            return; // released to another racer
+        }
+        let _ = std::fs::remove_file(&self.file.path);
+        self.dir
+            .on_disk
+            .fetch_sub(self.file.bytes, Ordering::Relaxed);
     }
+}
+
+/// A segment on its way from one racer to another through the level-1 pool: the file, the best
+/// bound in it and the open nodes it holds. The search's spill directory owns the file until a
+/// racer adopts it, and removes it with the directory if none does.
+#[derive(Debug)]
+pub(crate) struct SegmentFile {
+    path: PathBuf,
+    /// The best bound among its open nodes, as a bound key.
+    pub(crate) best: f64,
+    /// The open nodes it holds.
+    pub(crate) leaves: u64,
+    bytes: u64,
 }
 
 /// What a racer's spill did.
@@ -201,6 +232,8 @@ pub(crate) struct SpillStats {
     pub(crate) bytes: u64,
     /// The most open nodes held on disk at once.
     pub(crate) peak_nodes: u64,
+    /// Segments handed to an idle racer through the level-1 pool.
+    pub(crate) handed: u64,
     /// Writes or reads that failed, a write refused by the disk budget included; a failed write
     /// keeps its nodes in memory.
     pub(crate) errors: u64,
@@ -214,6 +247,7 @@ impl SpillStats {
         self.segments += o.segments;
         self.bytes += o.bytes;
         self.peak_nodes += o.peak_nodes;
+        self.handed += o.handed;
         self.errors += o.errors;
     }
 }
@@ -247,7 +281,7 @@ impl<'d> Spill<'d> {
 
     /// Spilled open nodes not yet read back or pruned.
     pub(crate) fn len(&self) -> usize {
-        self.segments.iter().map(|s| s.leaves as usize).sum()
+        self.segments.iter().map(|s| s.file.leaves as usize).sum()
     }
 
     pub(crate) fn is_empty(&self) -> bool {
@@ -258,7 +292,7 @@ impl<'d> Spill<'d> {
     pub(crate) fn best_key(&self) -> f64 {
         self.segments
             .iter()
-            .map(|s| s.best)
+            .map(|s| s.file.best)
             .fold(f64::INFINITY, f64::min)
     }
 
@@ -298,10 +332,12 @@ impl<'d> Spill<'d> {
         self.dir.on_disk.fetch_add(bytes, Ordering::Relaxed);
         self.segments.push(Segment {
             dir: self.dir,
-            path,
-            best: tree.node(first).bound_key,
-            leaves: leaves.len() as u64,
-            bytes,
+            file: SegmentFile {
+                path,
+                best: tree.node(first).bound_key,
+                leaves: leaves.len() as u64,
+                bytes,
+            },
         });
         self.stats.peak_nodes = self.stats.peak_nodes.max(self.len() as u64);
         Ok(())
@@ -311,14 +347,12 @@ impl<'d> Spill<'d> {
     /// below `cutoff` are enqueued, the rest pruned, and its file deleted. A failed read marks
     /// the spill [`broken`](Self::broken).
     pub(crate) fn read_best(&mut self, tree: &mut Tree, cutoff: f64) {
-        let Some(i) = (0..self.segments.len())
-            .min_by(|&a, &b| self.segments[a].best.total_cmp(&self.segments[b].best))
-        else {
+        let Some(i) = self.best_segment() else {
             return;
         };
         let seg = self.segments.swap_remove(i);
-        let read =
-            File::open(&seg.path).and_then(|f| tree.read_forest(&mut BufReader::new(f), cutoff));
+        let read = File::open(&seg.file.path)
+            .and_then(|f| tree.read_forest(&mut BufReader::new(f), cutoff));
         match read {
             Ok((kept, pruned)) => {
                 self.stats.read_back += kept;
@@ -333,13 +367,41 @@ impl<'d> Spill<'d> {
         }
     }
 
+    /// The index of the segment holding the best spilled bound.
+    fn best_segment(&self) -> Option<usize> {
+        (0..self.segments.len()).min_by(|&a, &b| {
+            self.segments[a]
+                .file
+                .best
+                .total_cmp(&self.segments[b].file.best)
+        })
+    }
+
+    /// Give up the segment holding the best spilled bound, unread, for an idle racer to adopt
+    /// through the level-1 pool. Its nodes leave this racer's count; its file stays on disk.
+    pub(crate) fn hand_off(&mut self) -> Option<SegmentFile> {
+        let i = self.best_segment()?;
+        self.stats.handed += 1;
+        Some(self.segments.swap_remove(i).release())
+    }
+
+    /// Take over a segment another racer handed off: this racer reads it back, prunes it or
+    /// deletes it as one of its own.
+    pub(crate) fn adopt(&mut self, file: SegmentFile) {
+        self.segments.push(Segment {
+            dir: self.dir,
+            file,
+        });
+        self.stats.peak_nodes = self.stats.peak_nodes.max(self.len() as u64);
+    }
+
     /// Delete every segment whose best bound is at or above `cutoff`, unread.
     pub(crate) fn prune(&mut self, cutoff: f64) {
         let stats = &mut self.stats;
         self.segments.retain(|s| {
-            let keep = s.best < cutoff;
+            let keep = s.file.best < cutoff;
             if !keep {
-                stats.pruned += s.leaves;
+                stats.pruned += s.file.leaves;
             }
             keep
         });
@@ -482,6 +544,46 @@ mod tests {
             0,
             "the pruned node's ancestors went with it"
         );
+    }
+
+    /// A segment handed off through the pool keeps its file and its bytes in the budget until
+    /// another racer adopts it; the adopter reads back every node the writer spilled, into its
+    /// own tree, and deletes the file as its own.
+    #[test]
+    fn a_handed_off_segment_reads_back_in_the_racer_that_adopts_it() {
+        let d = dir();
+        let mut writer = tree();
+        let want = open_trails(&mut tree());
+        let mut mine = Spill::new(&d, 3);
+        let worst = writer.drain_worst(0);
+        mine.write(&writer, &worst).unwrap();
+        for id in worst {
+            writer.close(id);
+        }
+        let on_disk = d.on_disk.load(Ordering::Relaxed);
+        let file = mine.hand_off().expect("one segment to hand off");
+        assert!(mine.is_empty() && mine.hand_off().is_none());
+        assert_eq!((file.best, file.leaves, mine.stats.handed), (1.0, 4, 1));
+        assert_eq!(
+            std::fs::read_dir(d.path()).unwrap().count(),
+            1,
+            "the file stays"
+        );
+        assert_eq!(
+            d.on_disk.load(Ordering::Relaxed),
+            on_disk,
+            "and keeps its bytes"
+        );
+
+        let mut adopter = Tree::new();
+        let mut theirs = Spill::new(&d, 4);
+        theirs.adopt(file);
+        assert_eq!((theirs.len(), theirs.best_key()), (4, 1.0));
+        theirs.read_best(&mut adopter, f64::INFINITY);
+        assert_eq!(theirs.stats.read_back, 4);
+        assert_eq!(open_trails(&mut adopter), want);
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 0);
+        assert_eq!(d.on_disk.load(Ordering::Relaxed), 0);
     }
 
     #[test]

@@ -21,7 +21,11 @@
 //!   racer reads a relaxed atomic mirror of the demand once per node and takes the lock only to
 //!   donate. Each racer publishes the lowest bound it holds open in its own slot; a node moving
 //!   through the pool is covered at every instant (the adopter lowers its slot under the lock
-//!   that removes the node), so the global bound read under that lock never over-claims.
+//!   that removes the node), so the global bound read under that lock never over-claims. A
+//!   racer holding open nodes on disk ([`crate::mip::spill`]) hands a whole segment to the pool
+//!   instead: the pool's **cold tier**, which an idle racer takes after any warm node, the
+//!   segment with the best bound first, and which the global bound and the termination test read
+//!   as they read a pooled node.
 //! * **The halt**: the first stop reason any racer reaches ends every racer. A search run as a
 //!   heuristic inside another (a sub-MIP) also stops when the search it runs in halts.
 //! * **The heuristics queue**: one point waiting for a heuristic, run by a worker or by a racer
@@ -55,7 +59,7 @@ use crate::mip::propagate::{Infeasible, RowView};
 use crate::mip::prune::PruneRule;
 use crate::mip::pump::EventPump;
 use crate::mip::redcost::Certificate;
-use crate::mip::spill::SpillDir;
+use crate::mip::spill::{SegmentFile, SpillDir};
 use crate::mip::symmetry::ChainOffer;
 use crate::mip::tree::{Basis, BranchStep};
 
@@ -109,6 +113,9 @@ pub(crate) struct Donated {
 
 struct Pool {
     nodes: Vec<Donated>,
+    /// Segments of spilled open nodes handed off by a racer ([`Shared::donate_segment`]): the
+    /// cold tier, taken after every warm node.
+    segments: Vec<SegmentFile>,
     /// Racers waiting for work.
     idle: usize,
     /// Racers doing work beside the search (probing that races the root, or a point of the
@@ -117,10 +124,20 @@ struct Pool {
     side: usize,
 }
 
-/// What a waiting racer gets: a donated node, a child LP of the root's branching to solve, or a
-/// point the heuristics queue holds ([`HeurTime::Idle`]).
+/// The open nodes the pool's cold tier holds.
+fn cold_nodes(pool: &Pool) -> usize {
+    pool.segments
+        .iter()
+        .map(|s| usize::try_from(s.leaves).unwrap_or(usize::MAX))
+        .sum()
+}
+
+/// What a waiting racer gets: a donated node, a segment of another racer's spilled nodes, a child
+/// LP of the root's branching to solve, or a point the heuristics queue holds
+/// ([`HeurTime::Idle`]).
 pub(crate) enum Work {
     Node(Donated),
+    Segment(SegmentFile),
     Probe(Box<Claimed>),
     Heur(HeurJob),
 }
@@ -508,6 +525,7 @@ impl<'a> Shared<'a> {
             racers,
             pool: Mutex::new(Pool {
                 nodes: Vec::new(),
+                segments: Vec::new(),
                 idle: 0,
                 side: 0,
             }),
@@ -1483,7 +1501,8 @@ impl<'a> Shared<'a> {
 
     fn set_hunger(&self, pool: &Pool) {
         self.hunger.store(
-            pool.idle.saturating_sub(pool.nodes.len()),
+            pool.idle
+                .saturating_sub(pool.nodes.len() + pool.segments.len()),
             Ordering::Relaxed,
         );
     }
@@ -1525,6 +1544,16 @@ impl<'a> Shared<'a> {
         self.work.notify_one();
     }
 
+    /// Put a segment of spilled open nodes in the pool's cold tier for an idle racer. The donor's
+    /// published bound covered it until now; from here the pool does, under the same lock.
+    pub(crate) fn donate_segment(&self, segment: SegmentFile) {
+        let mut pool = self.lock_pool();
+        pool.segments.push(segment);
+        self.set_hunger(&pool);
+        drop(pool);
+        self.work.notify_one();
+    }
+
     /// Racer `me` has nothing left: wait for a donated node. `None` when the search halted —
     /// by this call when every racer is idle and the pool is empty (the proof closed) or a budget
     /// or controller ended it while waiting, or by another racer.
@@ -1548,6 +1577,19 @@ impl<'a> Shared<'a> {
                 // Cover the node in this racer's slot before the lock that removed it is released.
                 self.publish_open(me, node.bound_key, 0);
                 break Some(Work::Node(node));
+            }
+            // The cold tier, once no warm node is left: the segment with the best bound.
+            let coldest = pool
+                .segments
+                .iter()
+                .enumerate()
+                .min_by(|a, b| a.1.best.total_cmp(&b.1.best))
+                .map(|(i, _)| i);
+            if let Some(i) = coldest {
+                let segment = pool.segments.swap_remove(i);
+                let open = usize::try_from(segment.leaves).unwrap_or(usize::MAX);
+                self.publish_open(me, segment.best, open);
+                break Some(Work::Segment(segment));
             }
             // A child LP of the root's branching, posted while the lead decides it.
             if let Some(claimed) = self.claim_posted() {
@@ -1621,6 +1663,9 @@ impl<'a> Shared<'a> {
         for n in &pool.nodes {
             k = k.min(n.bound_key);
         }
+        for s in &pool.segments {
+            k = k.min(s.best);
+        }
         k
     }
 
@@ -1629,7 +1674,10 @@ impl<'a> Shared<'a> {
         if self.racers == 1 {
             return own;
         }
-        let pooled = self.lock_pool().nodes.len();
+        let pooled = {
+            let pool = self.lock_pool();
+            pool.nodes.len() + cold_nodes(&pool)
+        };
         let others: usize = self
             .open
             .iter()
@@ -1647,8 +1695,9 @@ impl<'a> Shared<'a> {
             .nodes
             .iter()
             .map(|n| n.bound_key)
+            .chain(pool.segments.iter().map(|s| s.best))
             .fold(f64::INFINITY, f64::min);
-        (k, pool.nodes.len())
+        (k, pool.nodes.len() + cold_nodes(&pool))
     }
 
     /// Nodes donated from one racer to another.

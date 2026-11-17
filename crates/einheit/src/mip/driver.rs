@@ -5898,6 +5898,23 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                         .tree
                         .adopt(&d.trail, d.step, d.bound_key, d.depth, d.basis));
                 }
+                Some(Work::Segment(segment)) => {
+                    let dir = self
+                        .shared
+                        .spill_dir()
+                        .expect("a segment was written into the search's directory");
+                    let me = self.me;
+                    let spill = self.spill.get_or_insert_with(|| Spill::new(dir, me));
+                    spill.adopt(segment);
+                    spill.read_best(&mut self.tree, self.cutoff_key);
+                    if spill.broken() {
+                        return Err(Stop::Memory);
+                    }
+                    // Every node of it may be pruned by the cutoff: then wait again.
+                    if let Some(id) = self.next_open() {
+                        return Ok(id);
+                    }
+                }
                 Some(Work::Probe(claimed)) => self.help_probe(*claimed),
                 Some(Work::Heur(job)) => {
                     self.run_job(&job);
@@ -5952,10 +5969,18 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         self.shared.finish(ticket, index, outcome);
     }
 
-    /// Hand this racer's most promising open node to an idle racer. The plunge target stays, and
-    /// a racer never gives away its last node.
+    /// Hand an idle racer work: this racer's most promising open node, with its basis. A racer
+    /// with no node to spare (the plunge target stays, and a racer never gives away its last
+    /// node) hands over the best segment of its spilled nodes instead, so that work on disk is
+    /// raced too rather than waiting for the one racer that wrote it.
     fn donate(&mut self) {
         if self.plunge.is_none() && self.tree.open_len() < 2 {
+            if let Some(spill) = &mut self.spill
+                && !spill.broken()
+                && let Some(segment) = spill.hand_off()
+            {
+                self.shared.donate_segment(segment);
+            }
             return;
         }
         let Some(id) = self.tree.pop_best() else {
@@ -8853,6 +8878,66 @@ mod tests {
                 sol.wall_secs
             );
         }
+    }
+
+    /// A racer that holds spilled nodes hands an idle racer a whole segment through the pool's cold
+    /// tier: while it waits there the global bound and the open count read it, the idle racer
+    /// takes it and covers it in its own slot under the lock, and reads its nodes back into its
+    /// own tree.
+    #[test]
+    fn a_handed_off_segment_waits_in_the_cold_tier_and_the_bound_covers_it() {
+        let lp = binary_knapsack();
+        let dir = spill_dir("cold");
+        let opts = Options {
+            spill: true,
+            spill_dir: Some(dir.clone()),
+            ..Options::default()
+        };
+        let shared = Shared::new(&lp, None, &opts, 1.0, 2, MemoryWatch::none());
+        // Racer 0 spills two open nodes, at bounds 3 and 4, and keeps a frontier at 5.
+        let mut tree = Tree::new();
+        let step = BranchStep::default();
+        tree.push(None, 0, 0.0, 0.0, step, 3.0, 1, None);
+        tree.push(None, 0, 1.0, 1.0, step, 4.0, 1, None);
+        let worst = tree.drain_worst(0);
+        let mut mine = Spill::new(shared.spill_dir().unwrap(), 0);
+        mine.write(&tree, &worst).unwrap();
+        for id in worst {
+            tree.close(id);
+        }
+        shared.publish_open(0, 5.0, 1);
+        shared.publish_open(1, f64::INFINITY, 0);
+        shared.donate_segment(mine.hand_off().unwrap());
+        assert!(mine.is_empty());
+        assert_eq!(
+            shared.open_bound(0, 5.0),
+            3.0,
+            "the cold tier covers the segment"
+        );
+        assert_eq!(shared.open_nodes(0, 1), 3);
+        assert_eq!(shared.pooled(), (3.0, 2));
+        assert!(!shared.hungry());
+
+        let Some(Work::Segment(segment)) = shared.wait_for_work(1) else {
+            panic!("the idle racer takes the cold segment");
+        };
+        assert_eq!(shared.pooled(), (f64::INFINITY, 0));
+        assert_eq!(
+            shared.open_bound(0, 5.0),
+            3.0,
+            "the adopter's slot covers it once it left the pool"
+        );
+        let mut theirs = Spill::new(shared.spill_dir().unwrap(), 1);
+        theirs.adopt(segment);
+        let mut adopter = Tree::new();
+        theirs.read_best(&mut adopter, f64::INFINITY);
+        assert_eq!(
+            (adopter.open_len(), adopter.best_open_bound()),
+            (2, Some(3.0))
+        );
+        assert_eq!(mine.stats.handed, 1);
+        assert_eq!(theirs.stats.read_back, 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A spill directory on the build's own disk: the system's temporary directory can be a

@@ -94,6 +94,7 @@
 //! stats.spill_segments=0   # --stats: files written
 //! stats.spill_bytes=0      # --stats: bytes written
 //! stats.spill_peak_nodes=0 # --stats: the most nodes on disk, each racer at its peak, summed
+//! stats.spill_handed=0     # --stats: segments handed to an idle racer through the level-1 pool
 //! stats.spill_errors=0     # --stats: failed writes (kept in memory) and reads (stop at memlimit)
 //! stats.presolve=on         # --stats: whether the search ran on the presolved model
 //! stats.presolve_rows=233>210 # --stats: rows before>after presolve (only with mip.presolve.enabled=true)
@@ -973,6 +974,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         println!("stats.spill_segments={}", spill.segments);
         println!("stats.spill_bytes={}", spill.bytes);
         println!("stats.spill_peak_nodes={}", spill.peak_nodes);
+        println!("stats.spill_handed={}", spill.handed);
         println!("stats.spill_errors={}", spill.errors);
         println!(
             "stats.presolve={}",
