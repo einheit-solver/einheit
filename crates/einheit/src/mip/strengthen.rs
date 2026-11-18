@@ -290,6 +290,205 @@ pub fn strengthen_implied(lp: &Lp, implications: &Implications) -> Option<(Lp, S
     out.map(|model| (model, done))
 }
 
+/// The share of a model's nonzeros one lifting pass may add as new entries. Provisional, not
+/// fitted.
+pub const LIFT_ENTRY_SHARE: f64 = 0.1;
+
+/// What a lifting pass changed.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Lifted {
+    /// Rows a probed binary was lifted into, one new entry each.
+    pub rows: usize,
+}
+
+/// `lp` with probed binaries lifted into one-sided rows they are not in (Savelsbergh 1994 §4;
+/// Achterberg, Bixby, Gu, Rothberg & Weninger 2020, §7.2, lifting by probing), or `None` when
+/// no row changes.
+///
+/// Take a row with one finite side, written `Σ a_j x_j ≤ b`, and a binary `y` outside it whose
+/// probe at `y = v` tightened columns of the row ([`Implications`]). With `U_v` the row's
+/// maximum activity under those bounds, `d = b − U_v > 0` says the row is slack by `d` whenever
+/// `y = v`. For `v = 1` the row becomes `Σ a_j x_j + d·y ≤ b`; for `v = 0` it becomes
+/// `Σ a_j x_j − d·y ≤ b − d`. Either keeps the row's integer points in both cases of `y` and
+/// cuts off points with a fractional `y`. This is how two binaries that exclude each other
+/// through a third row meet in one: `x₁ + x₂ − w ≤ 1` with `y = 1` forcing `x₁ = x₂ = 0`
+/// becomes `x₁ + x₂ − w + y ≤ 1`.
+///
+/// A row takes at most one lifting a pass, the one with the largest slack, since a second would
+/// have to be read on the row the first left; a later pass, on new implications, may add
+/// another. At most [`LIFT_ENTRY_SHARE`] of the nonzeros are added, the largest slacks first,
+/// and the pass reads at most [`IMPLIED_WORK_SHARE`] passes over the nonzeros.
+#[must_use]
+pub fn lift_implied(lp: &Lp, implications: &Implications) -> Option<(Lp, Lifted)> {
+    if implications.is_empty() {
+        return None;
+    }
+    let (n, m) = (lp.num_cols(), lp.num_rows());
+    let nnz = lp.row_idx.len();
+    // Each row as `Σ s·a_j x_j ≤ s·side`, with its one finite side and its maximum activity
+    // over the column bounds; NaN marks a row that takes no lifting.
+    let sign: Vec<f64> = lp
+        .row_lower
+        .iter()
+        .zip(&lp.row_upper)
+        .map(|(lo, hi)| match (lo.is_finite(), hi.is_finite()) {
+            (false, true) => 1.0,
+            (true, false) => -1.0,
+            _ => f64::NAN,
+        })
+        .collect();
+    let mut max = vec![0.0f64; m];
+    for j in 0..n {
+        for k in lp.col_ptr[j]..lp.col_ptr[j + 1] {
+            let i = lp.row_idx[k];
+            let a = sign[i] * lp.val[k];
+            if a > 0.0 {
+                max[i] += a * lp.col_upper[j];
+            } else if a < 0.0 {
+                max[i] += a * lp.col_lower[j];
+            }
+        }
+    }
+    let side = |i: usize| {
+        if sign[i] > 0.0 {
+            lp.row_upper[i]
+        } else {
+            -lp.row_lower[i]
+        }
+    };
+    // The best lifting found for each row: its slack, the binary and the probed value.
+    let mut best: Vec<(f64, u32, bool)> = vec![(0.0, u32::MAX, false); m];
+    // Scratch: how much a side lowers each row's maximum activity, the rows it touches, and the
+    // rows the probed binary is in.
+    let mut drop = vec![0.0f64; m];
+    let mut touched: Vec<usize> = Vec::new();
+    let mut holds = vec![false; m];
+    // The side that last read each column, so a column listed twice in a side counts once.
+    let mut read = vec![0u32; n];
+    let mut reading = 0u32;
+    let mut budget = ((IMPLIED_WORK_SHARE * nnz as f64) as u64).max(IMPLIED_WORK_FLOOR);
+    'binaries: for (y, down, up) in implications.iter() {
+        if !lp.is_integer(y) || lp.col_lower[y] != 0.0 || lp.col_upper[y] != 1.0 {
+            continue;
+        }
+        for k in lp.col_ptr[y]..lp.col_ptr[y + 1] {
+            holds[lp.row_idx[k]] = true;
+        }
+        for (v, list) in [(false, down), (true, up)] {
+            let mut contradicts = false;
+            reading += 1;
+            for &(c, l, u) in list {
+                let c = c as usize;
+                if read[c] == reading {
+                    continue;
+                }
+                read[c] = reading;
+                let (l, u) = (l.max(lp.col_lower[c]), u.min(lp.col_upper[c]));
+                if l > u {
+                    contradicts = true;
+                    break;
+                }
+                let len = (lp.col_ptr[c + 1] - lp.col_ptr[c]) as u64;
+                if budget < len {
+                    for &i in &touched {
+                        drop[i] = 0.0;
+                    }
+                    touched.clear();
+                    for k in lp.col_ptr[y]..lp.col_ptr[y + 1] {
+                        holds[lp.row_idx[k]] = false;
+                    }
+                    break 'binaries;
+                }
+                budget -= len;
+                for k in lp.col_ptr[c]..lp.col_ptr[c + 1] {
+                    let i = lp.row_idx[k];
+                    if holds[i] || sign[i].is_nan() || !max[i].is_finite() {
+                        continue;
+                    }
+                    let a = sign[i] * lp.val[k];
+                    let less = if a > 0.0 {
+                        a * (lp.col_upper[c] - u)
+                    } else {
+                        a * (lp.col_lower[c] - l)
+                    };
+                    if less > 0.0 {
+                        if drop[i] == 0.0 {
+                            touched.push(i);
+                        }
+                        drop[i] += less;
+                    }
+                }
+            }
+            for &i in &touched {
+                // The row's slack in the `y = v` case.
+                let slack = side(i) - (max[i] - drop[i]);
+                let floor = MIN_RELATIVE_CHANGE * side(i).abs().max(1.0);
+                if !contradicts && slack.is_finite() && slack > floor && slack > best[i].0 {
+                    best[i] = (slack, y as u32, v);
+                }
+                drop[i] = 0.0;
+            }
+            touched.clear();
+        }
+        for k in lp.col_ptr[y]..lp.col_ptr[y + 1] {
+            holds[lp.row_idx[k]] = false;
+        }
+    }
+    // The rows to lift, the largest slacks first, within the share of new entries.
+    let mut rows: Vec<usize> = (0..m).filter(|&i| best[i].1 != u32::MAX).collect();
+    if rows.is_empty() {
+        return None;
+    }
+    rows.sort_unstable_by(|&a, &b| best[b].0.total_cmp(&best[a].0).then(a.cmp(&b)));
+    rows.truncate(((LIFT_ENTRY_SHARE * nnz as f64) as usize).max(1));
+    // The new entries by column, each column's rows ascending as the model's are.
+    let mut add: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n];
+    let mut out = lp.clone();
+    for &i in &rows {
+        let (slack, y, v) = best[i];
+        if v {
+            add[y as usize].push((i, sign[i] * slack));
+        } else {
+            add[y as usize].push((i, -sign[i] * slack));
+            if sign[i] > 0.0 {
+                out.row_upper[i] -= slack;
+            } else {
+                out.row_lower[i] += slack;
+            }
+        }
+    }
+    let total = nnz + rows.len();
+    let mut col_ptr = Vec::with_capacity(n + 1);
+    let mut row_idx = Vec::with_capacity(total);
+    let mut val = Vec::with_capacity(total);
+    col_ptr.push(0);
+    for (j, new) in add.iter_mut().enumerate() {
+        new.sort_unstable_by_key(|e| e.0);
+        let mut new = new.iter().peekable();
+        for k in lp.col_ptr[j]..lp.col_ptr[j + 1] {
+            while let Some(&&(i, a)) = new.peek() {
+                if i > lp.row_idx[k] {
+                    break;
+                }
+                row_idx.push(i);
+                val.push(a);
+                new.next();
+            }
+            row_idx.push(lp.row_idx[k]);
+            val.push(lp.val[k]);
+        }
+        for &(i, a) in new {
+            row_idx.push(i);
+            val.push(a);
+        }
+        col_ptr.push(row_idx.len());
+    }
+    out.col_ptr = col_ptr;
+    out.row_idx = row_idx;
+    out.val = val;
+    Some((out, Lifted { rows: rows.len() }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -559,5 +758,196 @@ mod tests {
                 }
             }
         }
+    }
+    /// `x1 + x2 − w ≤ 1` with `y = 1` forcing both `x` to 0: the row is slack by 1 whenever
+    /// `y = 1`, and `y` enters it with coefficient 1. The point `x1 = x2 = ½`, `w = 0`, `y = 1`
+    /// is feasible before and cut off after.
+    #[test]
+    fn a_binary_outside_the_row_is_lifted_into_it() {
+        let mut b = LpBuilder::new();
+        let x1 = b.add_var("x1", 0.0, 0.0, 1.0);
+        let x2 = b.add_var("x2", 0.0, 0.0, 1.0);
+        let w = b.add_var("w", 0.0, 0.0, 1.0);
+        let y = b.add_var("y", 0.0, 0.0, 1.0);
+        b.add_constraint(
+            "and",
+            &[(x1, 1.0), (x2, 1.0), (w, -1.0)],
+            f64::NEG_INFINITY,
+            1.0,
+        );
+        b.add_constraint("other", &[(y, 1.0), (w, 1.0)], f64::NEG_INFINITY, 2.0);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 4];
+        let mut imp = Implications::default();
+        imp.record(3, &[], &[(0, 0.0, 0.0), (1, 0.0, 0.0)], usize::MAX);
+        let (lifted, done) = lift_implied(&lp, &imp).expect("the row is slack under y = 1");
+        assert_eq!(done, Lifted { rows: 1 });
+        assert_eq!(lifted.row_upper[0], 1.0);
+        let entry = (lifted.col_ptr[3]..lifted.col_ptr[4])
+            .find(|&k| lifted.row_idx[k] == 0)
+            .expect("y is in the row now");
+        assert_eq!(lifted.val[entry], 1.0);
+        // Rows stay ascending within the column, and the other row is as it was.
+        assert_eq!(
+            &lifted.row_idx[lifted.col_ptr[3]..lifted.col_ptr[4]],
+            &[0, 1]
+        );
+        assert_eq!(lifted.nnz(), lp.nnz() + 1);
+    }
+
+    /// `x ≤ 5` as a row, `x ∈ [0, 5]` integer, and `y = 0` implying `x ≤ 2`: the row is slack
+    /// by 3 whenever `y = 0`, so it becomes `x − 3y ≤ 2`. The same on a `≥` row: `−x ≥ −5`
+    /// becomes `−x + 3y ≥ −2`.
+    #[test]
+    fn the_down_side_lifts_with_the_side_moved() {
+        for flipped in [false, true] {
+            let mut b = LpBuilder::new();
+            let x = b.add_var("x", 0.0, 0.0, 5.0);
+            b.add_var("y", 0.0, 0.0, 1.0);
+            let z = b.add_var("z", 0.0, 0.0, 1.0);
+            if flipped {
+                b.add_constraint("cap", &[(x, -1.0), (z, -1.0)], -6.0, f64::INFINITY);
+            } else {
+                b.add_constraint("cap", &[(x, 1.0), (z, 1.0)], f64::NEG_INFINITY, 6.0);
+            }
+            let mut lp = b.build().unwrap();
+            lp.col_type = vec![VarType::Integer, VarType::Binary, VarType::Binary];
+            let mut imp = Implications::default();
+            imp.record(1, &[(0, 0.0, 2.0)], &[], usize::MAX);
+            let (lifted, done) = lift_implied(&lp, &imp).expect("slack under y = 0");
+            assert_eq!(done.rows, 1);
+            let k = lifted.col_ptr[1];
+            if flipped {
+                assert_eq!((lifted.val[k], lifted.row_lower[0]), (3.0, -3.0));
+            } else {
+                assert_eq!((lifted.val[k], lifted.row_upper[0]), (-3.0, 3.0));
+            }
+        }
+    }
+
+    /// No lifting into a row the binary is in (the implied coefficient pass owns it), into an
+    /// equation or a ranged row, or where the side leaves no slack.
+    #[test]
+    fn rows_that_take_no_lifting_are_left_alone() {
+        let mut b = LpBuilder::new();
+        let x = b.add_var("x", 0.0, 0.0, 5.0);
+        let y = b.add_var("y", 0.0, 0.0, 1.0);
+        b.add_constraint("holds y", &[(x, 1.0), (y, 1.0)], f64::NEG_INFINITY, 6.0);
+        b.add_constraint("equation", &[(x, 1.0)], 3.0, 3.0);
+        b.add_constraint("ranged", &[(x, 1.0)], 0.0, 5.0);
+        b.add_constraint("tight", &[(x, 1.0)], f64::NEG_INFINITY, 2.0);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Integer, VarType::Binary];
+        let mut imp = Implications::default();
+        imp.record(1, &[(0, 0.0, 2.0)], &[(0, 0.0, 2.0)], usize::MAX);
+        assert!(lift_implied(&lp, &imp).is_none());
+        assert!(lift_implied(&lp, &Implications::default()).is_none());
+    }
+
+    /// Over random small integer models probed for real, lifting keeps every integer point of
+    /// the model and lifts a row on many of them.
+    #[test]
+    fn lifting_cuts_off_no_integer_point() {
+        use crate::mip::probing::{ProbeBudget, ProbeReport, probe_recording_until};
+        use crate::mip::propagate::Tolerances;
+        let mut seed = 0x51ed_270b_1a2b_3c4du64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let mut lifted_models = 0;
+        for _ in 0..400 {
+            let n = 4 + (next() % 3) as usize;
+            let m = 3 + (next() % 4) as usize;
+            let mut b = LpBuilder::new();
+            let cols: Vec<_> = (0..n)
+                .map(|j| {
+                    let hi = if j < n - 2 { 1.0 } else { 3.0 };
+                    b.add_var(format!("x{j}"), 0.0, 0.0, hi)
+                })
+                .collect();
+            for i in 0..m {
+                let mut terms = Vec::new();
+                for &c in &cols {
+                    if next() % 2 == 0 {
+                        continue;
+                    }
+                    let a = (next() % 7) as f64 - 3.0;
+                    if a != 0.0 {
+                        terms.push((c, a));
+                    }
+                }
+                if terms.len() < 2 {
+                    continue;
+                }
+                let rhs = (next() % 5) as f64;
+                if next() % 4 == 0 {
+                    b.add_constraint(format!("r{i}"), &terms, -rhs, f64::INFINITY);
+                } else {
+                    b.add_constraint(format!("r{i}"), &terms, f64::NEG_INFINITY, rhs);
+                }
+            }
+            let mut lp = b.build().unwrap();
+            lp.col_type = vec![VarType::Integer; n];
+            if lp.num_rows() == 0 {
+                continue;
+            }
+            let mut report = ProbeReport::OFF;
+            let mut imp = Implications::default();
+            let tol = Tolerances {
+                feas: 1e-9,
+                int: 1e-9,
+            };
+            let probed = probe_recording_until(
+                &lp,
+                tol,
+                &ProbeBudget::default(),
+                &mut report,
+                &|| false,
+                None,
+                Some(&mut imp),
+            );
+            let Ok(probed) = probed else { continue };
+            let model = probed.unwrap_or_else(|| lp.clone());
+            let Some((lifted, done)) = lift_implied(&model, &imp) else {
+                continue;
+            };
+            assert!(done.rows > 0);
+            assert_eq!(lifted.nnz(), model.nnz() + done.rows);
+            lifted_models += 1;
+            // Every integer point in the box feasible for `lp` is feasible for `lifted`.
+            let ranges: Vec<usize> = (0..n).map(|j| lp.col_upper[j] as usize + 1).collect();
+            let total: usize = ranges.iter().product();
+            for code in 0..total {
+                let mut c = code;
+                let x: Vec<f64> = ranges
+                    .iter()
+                    .map(|&r| {
+                        let v = (c % r) as f64;
+                        c /= r;
+                        v
+                    })
+                    .collect();
+                let holds = |l: &Lp| {
+                    (0..l.num_rows()).all(|i| {
+                        let mut act = 0.0;
+                        for (j, &xj) in x.iter().enumerate() {
+                            for k in l.col_ptr[j]..l.col_ptr[j + 1] {
+                                if l.row_idx[k] == i {
+                                    act += l.val[k] * xj;
+                                }
+                            }
+                        }
+                        act <= l.row_upper[i] + 1e-9 && act >= l.row_lower[i] - 1e-9
+                    })
+                };
+                if holds(&lp) {
+                    assert!(holds(&lifted), "point {x:?} cut off by a lifting");
+                }
+            }
+        }
+        assert!(lifted_models >= 20, "lifted on {lifted_models} models only");
     }
 }

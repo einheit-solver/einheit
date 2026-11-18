@@ -2151,13 +2151,14 @@ pub static FLAGS: &[Flag] = &[
     },
     Flag {
         name: "--implied-strengthening",
-        value: Value::Choice(&["off", "probe", "aggregate", "full"]),
+        value: Value::Choice(&["off", "probe", "aggregate", "full", "lift"]),
         group: Group::Presolve,
         help: "In a search the root restart starts on the racing probe's bounds, rounds on what \
                probing's two sides derive: `probe` probes every binary before that search, \
                `aggregate` also substitutes out the binaries both sides fix to opposite values, \
                `full` also tightens one-sided rows' coefficients by the bounds probing established \
-               and implied. The racing probe counts those binaries toward the restart share.",
+               and implied, `lift` also adds a probed binary to the one-sided rows its side \
+               leaves slack. The racing probe counts those binaries toward the restart share.",
         default: Some(|o| o.implied_strengthening.as_str().to_owned()),
         setting: None,
         key: Some("mip.presolve.implied_strengthening"),
@@ -2167,6 +2168,7 @@ pub static FLAGS: &[Flag] = &[
                 "probe" => ImpliedStrengthening::Probe,
                 "aggregate" => ImpliedStrengthening::Aggregate,
                 "full" => ImpliedStrengthening::Full,
+                "lift" => ImpliedStrengthening::Lift,
                 _ => ImpliedStrengthening::Off,
             };
             Ok(())

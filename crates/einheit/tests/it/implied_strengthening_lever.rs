@@ -174,3 +174,124 @@ fn the_pass_fires_and_the_optimum_holds() {
         );
     }
 }
+
+/// `n` binaries `x` with profits, and-rows `x_a + x_b − w ≤ 1` over pairs (taking both costs
+/// `w`), and blockers `y` with a profit of their own, each excluding a few `x` through rows
+/// `y + x_i ≤ 1`. A blocker at 1 forces its `x` to 0, which leaves the and-rows over two of them
+/// slack by 1: the lifting step puts the blocker into those rows.
+fn blocked_pairs(seed: u64) -> Lp {
+    let mut state = seed | 1;
+    let mut draw = |k: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % k
+    };
+    let n = 6 + draw(3) as usize;
+    let mut b = LpBuilder::new();
+    let x: Vec<_> = (0..n)
+        .map(|i| b.add_var(format!("x{i}"), -(2.0 + draw(5) as f64), 0.0, 1.0))
+        .collect();
+    let mut columns = n;
+    for a in 0..n {
+        for c in a + 1..n {
+            if draw(3) != 0 {
+                continue;
+            }
+            let w = b.add_var(format!("w{a}_{c}"), 1.0 + draw(6) as f64, 0.0, 1.0);
+            columns += 1;
+            b.add_constraint(
+                format!("and{a}_{c}"),
+                &[(x[a], 1.0), (x[c], 1.0), (w, -1.0)],
+                f64::NEG_INFINITY,
+                1.0,
+            );
+        }
+    }
+    for k in 0..3 {
+        let y = b.add_var(format!("y{k}"), -(3.0 + draw(6) as f64), 0.0, 1.0);
+        columns += 1;
+        for &xi in &x {
+            if draw(2) == 0 {
+                b.add_constraint(
+                    format!("block{k}"),
+                    &[(y, 1.0), (xi, 1.0)],
+                    f64::NEG_INFINITY,
+                    1.0,
+                );
+            }
+        }
+    }
+    let mut lp = b.build().unwrap();
+    lp.col_type = vec![VarType::Binary; columns];
+    lp
+}
+
+/// The lifting step of the rounds (`ImpliedStrengthening::Lift`): over random models of
+/// blocked pairs it lifts rows, and the search proves the optimum it proves without the rounds,
+/// at one racer and three, with a point feasible for the model as given.
+#[test]
+fn lifting_fires_and_the_optimum_holds() {
+    let mut lifted = 0;
+    for model in 0..40u64 {
+        let lp = blocked_pairs(0x9e37_79b9_7f4a_7c15 ^ (model * 0x0001_0001));
+        let off = mip::solve(&lp, &opts(1, ImpliedStrengthening::Off));
+        assert_eq!(off.status, mip::Status::Optimal, "model {model}");
+        assert_eq!(off.implied_lifted, 0);
+        for racers in [1, 3] {
+            let on = mip::solve(&lp, &opts(racers, ImpliedStrengthening::Lift));
+            let what = format!("model {model}, {racers} racers");
+            assert_eq!(on.status, mip::Status::Optimal, "{what}");
+            assert!(
+                (on.objective - off.objective).abs() < 1e-9,
+                "{what}: {} with lifting against {}",
+                on.objective,
+                off.objective
+            );
+            assert!(
+                incumbent::verify(&lp, &on.x, 1e-6, 1e-6).is_some(),
+                "{what}"
+            );
+            lifted += on.implied_lifted;
+        }
+    }
+    assert!(
+        lifted >= 40,
+        "the rounds lifted {lifted} rows over 40 models"
+    );
+}
+
+/// The lifting step in a search that races its probe: the lead previews the rounds when the
+/// probe's record lifts rows, though it fixes nothing, and the preview's bound ends the search
+/// or restarts it. Over the same models the optimum is the one without the rounds, and the
+/// preview is read on some of them.
+#[test]
+fn a_racing_probe_that_lifts_rows_is_previewed_and_the_optimum_holds() {
+    let mut previews = 0;
+    for model in 0..40u64 {
+        let lp = blocked_pairs(0x9e37_79b9_7f4a_7c15 ^ (model * 0x0001_0001));
+        let off = mip::solve(&lp, &opts(1, ImpliedStrengthening::Off));
+        assert_eq!(off.status, mip::Status::Optimal, "model {model}");
+        let on = mip::solve(
+            &lp,
+            &mip::Options {
+                racers: 3,
+                implied_strengthening: ImpliedStrengthening::Lift,
+                ..mip::Options::default()
+            },
+        );
+        assert_eq!(on.status, mip::Status::Optimal, "model {model}");
+        assert!(
+            (on.objective - off.objective).abs() < 1e-9,
+            "model {model}: {} with a racing probe and lifting against {}",
+            on.objective,
+            off.objective
+        );
+        assert!(
+            incumbent::verify(&lp, &on.x, 1e-6, 1e-6).is_some(),
+            "model {model}"
+        );
+        previews += usize::from(on.restart_preview_bound.is_finite());
+    }
+    assert!(previews > 0, "no search previewed the rounds");
+}

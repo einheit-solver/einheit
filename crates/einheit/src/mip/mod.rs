@@ -185,7 +185,8 @@ impl Status {
 /// What the rounds before the search do with probing's two-sided results
 /// (`mip.presolve.implied_strengthening`): nothing, or probing on every binary before the search
 /// (`probe`), then also the binaries both sides fix to opposite values substituted out
-/// (`aggregate`), then also the two coefficient passes (`full`).
+/// (`aggregate`), then also the two coefficient passes (`full`), then also probed binaries
+/// lifted into the rows a side leaves slack (`lift`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ImpliedStrengthening {
     /// The racing probe as shipped; no rounds.
@@ -197,6 +198,9 @@ pub enum ImpliedStrengthening {
     Aggregate,
     /// `Aggregate`, and the coefficient passes each round.
     Full,
+    /// `Full`, and each round lifts probed binaries into one-sided rows they are not in
+    /// ([`strengthen::lift_implied`]).
+    Lift,
 }
 
 impl ImpliedStrengthening {
@@ -208,6 +212,7 @@ impl ImpliedStrengthening {
             Self::Probe => "probe",
             Self::Aggregate => "aggregate",
             Self::Full => "full",
+            Self::Lift => "lift",
         }
     }
 
@@ -220,13 +225,19 @@ impl ImpliedStrengthening {
     /// Whether the rounds substitute equivalent binaries out.
     #[must_use]
     pub fn aggregates(self) -> bool {
-        matches!(self, Self::Aggregate | Self::Full)
+        matches!(self, Self::Aggregate | Self::Full | Self::Lift)
     }
 
     /// Whether the rounds run the coefficient passes.
     #[must_use]
     pub fn strengthens(self) -> bool {
-        self == Self::Full
+        matches!(self, Self::Full | Self::Lift)
+    }
+
+    /// Whether the rounds lift probed binaries into rows.
+    #[must_use]
+    pub fn lifts(self) -> bool {
+        self == Self::Lift
     }
 }
 
@@ -1567,6 +1578,8 @@ pub struct Solution {
     /// Binaries the rounds substituted out as equal to another binary or its complement
     /// ([`Options::implied_strengthening`]).
     pub implied_aggregated: usize,
+    /// Rows the rounds lifted a probed binary into ([`Options::implied_strengthening`]).
+    pub implied_lifted: usize,
     /// Binaries dual aggregation set equal to their switch before the search
     /// ([`Options::dual_aggregation`]).
     pub dual_aggregated: usize,

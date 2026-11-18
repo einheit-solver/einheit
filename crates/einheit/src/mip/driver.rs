@@ -1022,6 +1022,7 @@ fn carry_first_race(later: &mut Solution, first: &Solution) {
     later.implied_strengthened.rows += first.implied_strengthened.rows;
     later.implied_rounds += first.implied_rounds;
     later.implied_aggregated += first.implied_aggregated;
+    later.implied_lifted += first.implied_lifted;
 }
 
 /// A search of `orig` with indicators `sides`, whose racers search `searched`: `orig` with the
@@ -1109,6 +1110,7 @@ fn race_on<Br: Brancher, R: Reporter>(
     let mut implied_rounds = 0usize;
     let mut strengthened_in_rounds = strengthen::Strengthened::default();
     let mut implied_aggregated = 0usize;
+    let mut implied_lifted = 0usize;
     // Orbitopes a presolve of the rounds does not let this search carry ([`orbitopes_through`]).
     let mut orbitopes_dropped = 0usize;
     // The presolves the rounds ran to substitute probing's equivalent binaries out, latest last;
@@ -1208,6 +1210,17 @@ fn race_on<Br: Brancher, R: Reporter>(
                 {
                     implied_done.coefficients += done.coefficients;
                     implied_done.rows += done.rows;
+                    current = Some(model);
+                    changed = true;
+                }
+            }
+            if rounds_on && opts.implied_strengthening.lifts() {
+                // A probed binary enters the rows its side leaves slack. The coefficient passes
+                // changed no integer point, so the probe's record holds on the model they left.
+                if let Some((model, done)) =
+                    strengthen::lift_implied(current.as_ref().unwrap_or(lp), &implied)
+                {
+                    implied_lifted += done.rows;
                     current = Some(model);
                     changed = true;
                 }
@@ -1386,6 +1399,7 @@ fn race_on<Br: Brancher, R: Reporter>(
     sol.implied_strengthened.rows += implied_done.rows;
     sol.implied_rounds += implied_rounds;
     sol.implied_aggregated += implied_aggregated;
+    sol.implied_lifted += implied_lifted;
     (sol, restart)
 }
 
@@ -1416,7 +1430,8 @@ const PREVIEW_LP_FLOOR_SECS: f64 = 2.0;
 const PREVIEW_LP_MULTIPLE: f64 = 2.0;
 
 /// The share of the free integer columns the racing probe must fix for the lead to preview the
-/// rounds on its result when it proved no binary equal to another. Provisional, not fitted.
+/// rounds on its result when it proved no binary equal to another, and the share of the rows
+/// its record must lift under the lifting step. Provisional, not fitted.
 const PREVIEW_FIXED_SHARE: f64 = 0.01;
 
 /// The preview LP's time with no time limit on the solve, when the probe proved binaries equal.
@@ -1440,6 +1455,12 @@ fn rounds_preview(model: &Lp, implications: &Implications, opts: &Options) -> Lp
         {
             current = Some(m);
         }
+    }
+    if mode.lifts()
+        && let Some((m, _)) =
+            strengthen::lift_implied(current.as_ref().unwrap_or(model), implications)
+    {
+        current = Some(m);
     }
     if mode.aggregates() && !implications.equivalences().is_empty() {
         let relations: Vec<(usize, usize, bool)> = implications
@@ -2769,6 +2790,7 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         implied_strengthened: strengthen::Strengthened::default(),
         implied_rounds: 0,
         implied_aggregated: 0,
+        implied_lifted: 0,
         sub_mip_runs: o.stats.sub_mip_runs,
         sub_mip_empty: o.stats.sub_mip_empty,
         sub_mip_found: o.stats.sub_mip_found,
@@ -4014,9 +4036,17 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 .root_cliques
                 .as_ref()
                 .is_some_and(|table| lacks_a_conflict(table, &probe.conflicts));
+        // With the lifting step on, a record that lifts a share of the rows gives the rounds
+        // something to work with though the probe established no bound (a model of rows
+        // `x₁ + x₂ − w ≤ 1`).
+        let lifted = self.opts.implied_strengthening.lifts() && {
+            let rows = self.lp.num_rows() as f64;
+            strengthen::lift_implied(self.lp, &probe.implications)
+                .is_some_and(|(_, done)| done.rows as f64 >= PREVIEW_FIXED_SHARE * rows)
+        };
         let bounds = match &probe.bounds {
             Err(Infeasible) => return Some(Restart::NothingBetter),
-            Ok(bounds) if bounds.is_empty() && !missed => return None,
+            Ok(bounds) if bounds.is_empty() && !missed && !lifted => return None,
             Ok(bounds) => bounds,
         };
         let relax = self.relax();
@@ -4045,9 +4075,11 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         // its bound is above the root's, and the restarted search runs the rounds no more. A
         // root LP too slow for a preview falls back to the share.
         // A probe that fixed almost nothing and proved no binary equal to another gives the
-        // rounds nothing to work with: its bounds go to the nodes without a preview.
-        let substantial =
-            probe.equivalences() > 0 || fixed as f64 >= PREVIEW_FIXED_SHARE * n_free as f64;
+        // rounds nothing to work with: its bounds go to the nodes without a preview, unless
+        // its record lifts rows.
+        let substantial = probe.equivalences() > 0
+            || fixed as f64 >= PREVIEW_FIXED_SHARE * n_free as f64
+            || lifted;
         if self.opts.implied_strengthening.on() && shared.restart_allowed() && substantial {
             let affordable = self
                 .remaining()
@@ -4082,9 +4114,10 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                     callbacks: crate::lp::Callbacks::new(),
                     ..self.opts.lp.clone()
                 };
-                // A preview that substitutes binaries out is a larger LP than the root's and
-                // may take the whole share; one of fixings alone takes the root LP's time.
-                let mut cap = if probe.equivalences() > 0 {
+                // A preview that substitutes binaries out, or one whose rows took new entries,
+                // is another LP than the root's and may take the whole share; one of fixings
+                // alone takes the root LP's time.
+                let mut cap = if probe.equivalences() > 0 || lifted {
                     f64::INFINITY
                 } else {
                     (PREVIEW_LP_MULTIPLE * self.root.lp_secs).max(PREVIEW_LP_FLOOR_SECS)
@@ -4102,6 +4135,13 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                     LpStatus::Infeasible => return Some(Restart::NothingBetter),
                     LpStatus::Optimal => {
                         self.root.preview_bound = sol.objective;
+                        // The preview is a relaxation of the model: a bound of it at the cutoff
+                        // leaves nothing better than the incumbent, and no restart is needed to
+                        // say so.
+                        self.sync_cutoff();
+                        if self.key(sol.objective) >= self.cutoff_key {
+                            return Some(Restart::NothingBetter);
+                        }
                         preview_beats_root(self.dir, sol.objective, self.root.cut_bound)
                     }
                     _ => false,
