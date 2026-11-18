@@ -3001,6 +3001,8 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         // (d) Remove fixed columns.
         #[cfg(feature = "presolve-profile")]
         let _t = std::time::Instant::now();
+        // The columns this sweep fixes leave their rows together at its end.
+        let mut sweep = FixedSweep::default();
         for j in 0..n {
             if w.cols[j].is_none() {
                 continue;
@@ -3029,7 +3031,7 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
                 };
                 if value.is_finite() {
                     w.obj_offset += w.col_obj[j] * value;
-                    remove_fixed_column(&mut w, j, value);
+                    sweep.remove(&mut w, j, value);
                     steps.push(Reduction::Fixed { orig_col: j, value });
                     changed = true;
                     continue;
@@ -3050,7 +3052,7 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
             if eff_hi < eff_lo {
                 let value = 0.5 * (eff_lo + eff_hi);
                 w.obj_offset += w.col_obj[j] * value;
-                remove_fixed_column(&mut w, j, value);
+                sweep.remove(&mut w, j, value);
                 steps.push(Reduction::Fixed { orig_col: j, value });
                 changed = true;
                 continue;
@@ -3058,11 +3060,12 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
             if (eff_hi - eff_lo).abs() <= FIX_TOL {
                 let value = eff_lo;
                 w.obj_offset += w.col_obj[j] * value;
-                remove_fixed_column(&mut w, j, value);
+                sweep.remove(&mut w, j, value);
                 steps.push(Reduction::Fixed { orig_col: j, value });
                 changed = true;
             }
         }
+        sweep.finish(&mut w);
         #[cfg(feature = "presolve-profile")]
         pprof::add("d-fixed", _t.elapsed());
 
@@ -7276,6 +7279,93 @@ fn drop_row(w: &mut Working, i: usize) {
     w.forget_implied_from(i);
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Remove a sweep's fixed columns column by column, as the reference the sweep must match.
+    static COLUMN_BY_COLUMN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The columns one sweep of the fixed-column rule removes, taken out of their rows together at the
+/// sweep's end. [`remove_fixed_column`] takes one column out of each of its rows at once, shifting
+/// the row's later entries every time, which is quadratic in a dense row: a neighbourhood of a
+/// 128,161-column model whose propagation fixed most of its columns spent 3.9 s in this sweep.
+/// The result is the one [`remove_fixed_column`] gives column by column, bit for bit: the row
+/// sides move in the same order, each row's error bound takes its terms in ascending column
+/// order, and each row keeps its other entries in their order.
+#[derive(Default)]
+struct FixedSweep {
+    /// Each removed entry of a live row: its row, its column, the column's coefficient and value.
+    hits: Vec<(usize, usize, f64, f64)>,
+}
+
+impl FixedSweep {
+    /// Fix column `j` at `value`: its value moves into the sides of its live rows now, and its
+    /// entries leave those rows at [`FixedSweep::finish`].
+    fn remove(&mut self, w: &mut Working, j: usize, value: f64) {
+        #[cfg(test)]
+        if COLUMN_BY_COLUMN.with(std::cell::Cell::get) {
+            remove_fixed_column(w, j, value);
+            return;
+        }
+        #[cfg(feature = "presolve-profile")]
+        xstar_probe::check_fixed(j, value, "remove_fixed_column");
+        let entries = w.cols[j].take().expect("removing a live column");
+        for (i, a) in entries {
+            if !w.row_alive[i] {
+                continue;
+            }
+            if w.row_lower[i].is_finite() {
+                w.row_lower[i] -= a * value;
+            }
+            if w.row_upper[i].is_finite() {
+                w.row_upper[i] -= a * value;
+            }
+            w.row_nnz[i] -= 1;
+            self.hits.push((i, j, a, value));
+            w.dirty_row(i);
+        }
+    }
+
+    /// Take every removed column out of its rows, one pass over each row it touched, and add each
+    /// removed entry's error to its row's bound, in ascending column order as the column-by-column
+    /// removal does.
+    fn finish(mut self, w: &mut Working) {
+        if self.hits.is_empty() {
+            return;
+        }
+        // Stable: within a row the hits stay in the order the sweep made them, ascending columns.
+        self.hits.sort_by_key(|&(i, ..)| i);
+        let mut err_of: Vec<(usize, f64)> = Vec::new();
+        for run in self.hits.chunk_by(|x, y| x.0 == y.0) {
+            let i = run[0].0;
+            // A removed column's entry error, read as the row drops it; 0 when the row lacks it.
+            err_of.clear();
+            let (entries, errs) = (&mut w.row_entries[i], &mut w.row_err[i]);
+            let mut keep = 0;
+            for p in 0..entries.len() {
+                let c = entries[p].0;
+                if w.cols[c].is_none() && run.binary_search_by_key(&c, |h| h.1).is_ok() {
+                    err_of.push((c, errs[p]));
+                } else {
+                    entries[keep] = entries[p];
+                    errs[keep] = errs[p];
+                    keep += 1;
+                }
+            }
+            entries.truncate(keep);
+            errs.truncate(keep);
+            err_of.sort_unstable_by_key(|&(c, _)| c);
+            for &(_, j, a, value) in run {
+                let e_a = err_of
+                    .binary_search_by_key(&j, |&(c, _)| c)
+                    .map_or(0.0, |k| err_of[k].1);
+                w.rhs_err[i] += value.abs() * e_a + UNIT_ROUNDOFF * (a * value).abs();
+            }
+        }
+        w.refresh_singletons();
+    }
+}
+
 fn remove_fixed_column(w: &mut Working, j: usize, value: f64) {
     #[cfg(feature = "presolve-profile")]
     xstar_probe::check_fixed(j, value, "remove_fixed_column");
@@ -7671,6 +7761,50 @@ fn infeasible(orig_num_cols: usize) -> PresolveResult {
 
 #[cfg(test)]
 mod tests {
+    /// A sweep that fixes most columns of dense rows gives the column-by-column removal's
+    /// presolved model and reduction log bit for bit: the same row sides, error bounds, entries
+    /// and entry order.
+    #[test]
+    fn the_fixed_column_sweep_matches_the_column_by_column_removal() {
+        use super::{COLUMN_BY_COLUMN, DefaultPresolve, Presolver};
+        use crate::model::LpBuilder;
+        let (m, n) = (12, 300);
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut b = LpBuilder::new();
+        let cols: Vec<_> = (0..n)
+            .map(|j| {
+                // Two in three columns are fixed, at a value with a fraction.
+                let (lo, hi) = if j % 3 == 0 {
+                    (0.0, 4.0)
+                } else {
+                    let v = (next() * 8.0 - 4.0) * 1.37;
+                    (v, v)
+                };
+                b.add_var(format!("x{j}"), next() - 0.5, lo, hi)
+            })
+            .collect();
+        for i in 0..m {
+            let row: Vec<_> = cols.iter().map(|&c| (c, next() * 6.0 - 3.0)).collect();
+            b.add_constraint(format!("r{i}"), &row, -50.0 - next(), 50.0 + next());
+        }
+        let lp = b.build().unwrap();
+        let presolve = |by_column: bool| {
+            COLUMN_BY_COLUMN.with(|c| c.set(by_column));
+            let r = DefaultPresolve::shipped().presolve(&lp);
+            COLUMN_BY_COLUMN.with(|c| c.set(false));
+            format!("{:?} {:?} {:?}", r.status, r.model, r.reductions)
+        };
+        let swept = presolve(false);
+        assert!(swept.contains("Fixed"), "the sweep fixed columns");
+        assert_eq!(swept, presolve(true));
+    }
+
     /// at the arithmetic: three `1e17`-class members retightened to 16 inside one visit
     /// must leave the fourth member's residual at `−48`, not `0`. Built directly on
     /// [`RowActivity`] so the test pins the primitive, not the rule around it.
