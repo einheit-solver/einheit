@@ -120,6 +120,13 @@ const TABU_SPREAD: usize = 10;
 /// How close two values must be to count as one.
 const SAME: f64 = 1e-9;
 
+/// Sweeps over the cost columns one lift pass may take. A pass ends at the first sweep that
+/// moves no column, and after this many sweeps in any case: two continuous cost columns that
+/// make room for each other along a row they share slide a step a sweep through their whole
+/// box, and a pass that waited for them to stop would never return on a wide box. The search
+/// reads its budget between passes, so a slide ends there. A safety cap, not fitted.
+const LIFT_SWEEPS: usize = 4;
+
 /// What one search did.
 #[derive(Debug, Default)]
 pub struct LocalOutcome {
@@ -649,11 +656,12 @@ impl<'a> Search<'a> {
             || self.work - self.lifted_at >= self.lift_cost
     }
 
-    /// Lift moves on a point that meets every row. Returns the moves taken.
+    /// Lift moves on a point that meets every row: sweeps over the cost columns until one moves
+    /// none, at most [`LIFT_SWEEPS`] of them. Returns the moves taken.
     fn lift(&mut self) -> u64 {
         let lp = self.lp;
         let mut moves = 0;
-        loop {
+        for _ in 0..LIFT_SWEEPS {
             let mut moved = false;
             for k in 0..self.cost_cols.len() {
                 let j = self.cost_cols[k] as usize;
@@ -688,10 +696,11 @@ impl<'a> Search<'a> {
                 moved = true;
             }
             if !moved {
-                self.lifted_at = self.work;
-                return moves;
+                break;
             }
         }
+        self.lifted_at = self.work;
+        moves
     }
 
     /// The point becomes the best found: the key a better one must reach falls below it.
@@ -920,6 +929,37 @@ mod tests {
         let p = out.point.expect("an improving point");
         assert_eq!(p[0] + p[1], 3.0, "{p:?}");
         assert!(incumbent::verify(&lp, &p, 1e-6, 1e-6).is_some());
+    }
+
+    /// Two continuous cost columns that make room for each other: `min a + b` under `a ≥ b` and
+    /// `b ≥ a − 1` in a box of ±1000. From (0, 0) each sweep of lift moves lowers `b` by one and
+    /// then `a` by one, a thousand sweeps to the box's corner. A lift pass takes a bounded number
+    /// of sweeps and returns, so the search reads its budget between passes; a pass that ran
+    /// until no column moved would hold the search for the width of the box.
+    #[test]
+    fn a_lift_pass_ends_while_two_columns_still_slide() {
+        let mut b = LpBuilder::new();
+        let a = b.add_var("a", 1.0, -1000.0, 1000.0);
+        let c = b.add_var("b", 1.0, -1000.0, 1000.0);
+        b.add_constraint("ahead", &[(a, 1.0), (c, -1.0)], 0.0, f64::INFINITY);
+        b.add_constraint("near", &[(c, 1.0), (a, -1.0)], -1.0, f64::INFINITY);
+        let lp = b.build().unwrap();
+        let rows = RowView::new(&lp);
+        let rule = PruneRule::for_model(&lp);
+        let mut s = Search::new(&lp, &rows, &rule, 1e-6, 1e-4, SEED, &[0.0, 0.0]);
+        assert!(s.violated.is_empty(), "the start meets both rows");
+        let moves = s.lift();
+        assert!(
+            moves >= 2 && moves <= 2 * LIFT_SWEEPS as u64,
+            "{moves} moves in one pass"
+        );
+        // The pass stopped on its sweep count, with the columns still able to move.
+        assert!(s.x[0] > -1000.0 && s.x[1] > -1000.0, "{:?}", s.x);
+        assert!(s.violated.is_empty(), "every move kept both rows");
+        // The search as a whole still ends, on its budget, at a point that verifies.
+        let out = search(&lp, &rule, &[0.0, 0.0], 16.0);
+        let p = out.point.expect("an improving point");
+        assert!(incumbent::verify(&lp, &p, 1e-6, 1e-6).is_some(), "{p:?}");
     }
 
     /// From the empty knapsack, a feasible but worthless start, the search reaches the optimum:
