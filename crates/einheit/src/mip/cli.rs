@@ -49,6 +49,7 @@
 //! stats.root_lp_bound=-9.5  # --stats: root LP objective before any cut (NaN: root not optimal)
 //! stats.root_cut_bound=-8.5 # --stats: root LP objective on the relaxation the tree solved
 //! stats.root_cut_rounds=2   # --stats: root cut-loop rounds whose cuts were kept (0 = off)
+//! stats.root_cut_run_on_rounds=0 # --stats: of those, the rounds run after the loop's stall
 //! stats.root_cuts=3         # --stats: cuts in the frozen pool (rows added to the model)
 //! stats.root_cuts_gmi=1     # --stats: of those, GMI cuts (the rest are c-MIR)
 //! stats.root_cuts_agg=0     # --stats: of those, c-MIR cuts over aggregated rows
@@ -896,6 +897,10 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         println!("stats.root_cut_bound={}", sol.root_cut_bound);
         println!("stats.restart_preview_bound={}", sol.restart_preview_bound);
         println!("stats.root_cut_rounds={}", sol.root_cut_rounds);
+        println!(
+            "stats.root_cut_run_on_rounds={}",
+            sol.root_cut_run_on_rounds
+        );
         println!("stats.root_cuts={}", sol.root_cuts);
         println!("stats.root_cuts_gmi={}", sol.root_cuts_gmi);
         println!("stats.root_cuts_agg={}", sol.root_cuts_agg);

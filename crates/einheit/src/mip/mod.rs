@@ -1505,6 +1505,9 @@ pub struct Solution {
     pub restart_preview_bound: f64,
     /// Rounds of the root cut loop whose cuts were kept; `0` when it is off.
     pub root_cut_rounds: u32,
+    /// Of [`root_cut_rounds`](Self::root_cut_rounds), the rounds the loop ran after its stall rule
+    /// would have ended it (`mip.cuts.root.run_on`).
+    pub root_cut_run_on_rounds: u32,
     /// Cuts in the frozen pool the tree solved against (rows appended to the original model).
     pub root_cuts: u64,
     /// Of [`root_cuts`](Self::root_cuts), how many are GMI cuts (the rest are c-MIR).

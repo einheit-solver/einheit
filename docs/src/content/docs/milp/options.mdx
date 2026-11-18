@@ -125,6 +125,10 @@ default rule.
 | `root_cut_stops.gap_share` | `mip.cuts.root.gap_share=F` | <B k="carry">0</B> | While the search holds an incumbent, end when a round closes less than this share of the gap to it, in place of the tail-off. |
 | `root_cut_stops.stall_rounds` | `mip.cuts.root.stall_rounds=N` | <B k="carry">1</B> | End once this many rounds in a row are stalled; 1 ends on the first. |
 | `root_cut_stops.stall_fracs` | `mip.cuts.root.stall_fracs=on\|off` | <B k="off">false</B> | A stalled round also needs the number of fractional integer columns not to have fallen by a tenth, a tenth more per stalled round in a row. |
+| `root_cut_stops.run_on` | `mip.cuts.root.run_on=on\|off` | <B k="off">false</B> | Where the stall rule would end the loop, run on without GMI cuts while the bound still rises over the window and the loop's re-solves stay within the work budget. |
+| `root_cut_stops.run_on_window` | `mip.cuts.root.run_on_window=N` | <B k="carry">10</B> | The rounds the run-on rule reads the bound's rise over. |
+| `root_cut_stops.run_on_gain` | `mip.cuts.root.run_on_gain=F` | <B k="carry">3e-3</B> | The least rise of the bound over the window for the loop to run on, relatively. |
+| `root_cut_stops.run_on_work` | `mip.cuts.root.run_on_work=F` | <B k="carry">20</B> | The most pivots the loop's re-solves may have taken for it to run on, in root-LP solves. |
 | `root_cut_stops.pool_nnz_share` | `mip.cuts.root.pool_share=S` | <B k="carry">inf</B> | The pool's nonzero budget as a share of the model's nonzeros. |
 | `root_cut_stops.effort_lps` | `mip.cuts.root.effort=LPS` | <B k="carry">1000.0</B> | The time budget, in root-LP solve times. |
 | `root_cut_stops.effort_floor_secs` | `mip.cuts.root.floor=SECS` | <B k="carry">10.0</B> | The least time budget, in seconds. |

@@ -107,6 +107,22 @@ const TAILOFF: f64 = 1e-3;
 /// its tail-off); a larger count is provisional, not fitted.
 const STALL_ROUNDS: u32 = 1;
 
+/// The rounds the run-on rule reads its gain over ([`RunOn::window`]). Fitted on synthetic
+/// instances with zero-half cuts on: 10 reads below 5, 20 and 40.
+const RUN_ON_WINDOW: u32 = 10;
+
+/// The gain over the window below which a loop that runs on ends ([`RunOn::gain`]), relative to
+/// `max(1, |bound|)`. Fitted with the window: `3e-3` reads below `1e-3` and `1e-2`.
+const RUN_ON_GAIN: f64 = 3e-3;
+
+/// The loop's re-solve pivots, in root-LP solves, past which it no longer runs on
+/// ([`RunOn::work`]). Provisional: on the instances the window and the gain were fitted on, no
+/// loop reaches it at 5, 20 or 80.
+const RUN_ON_WORK: f64 = 20.0;
+
+/// The least pivot budget [`RunOn::work`] allows, for a root LP that took few pivots.
+const RUN_ON_WORK_FLOOR: f64 = 20_000.0;
+
 /// Whether a stalled round also needs an unchanged number of fractional integer columns
 /// ([`round_stalled`]). Off reads the bound alone, the fitted rule (ADR 0144, the root cut loop
 /// ends on its tail-off).
@@ -140,6 +156,14 @@ pub struct RootCutStops {
     /// A stalled round also needs the number of fractional integer columns not to have fallen
     /// ([`round_stalled`]); off, the bound alone decides.
     pub stall_fracs: bool,
+    /// Whether the loop runs on after the rule above would end it ([`RunOn`]); off ends it there.
+    pub run_on: bool,
+    /// [`RunOn::window`].
+    pub run_on_window: u32,
+    /// [`RunOn::gain`].
+    pub run_on_gain: f64,
+    /// [`RunOn::work`].
+    pub run_on_work: f64,
     /// The pool's nonzero budget as a share of the model's nonzeros; `f64::INFINITY` lifts it.
     pub pool_nnz_share: f64,
     /// The loop's wall budget in root-LP solve times.
@@ -158,6 +182,10 @@ impl Default for RootCutStops {
             gap_share: 0.0,
             stall_rounds: STALL_ROUNDS,
             stall_fracs: STALL_FRACS,
+            run_on: false,
+            run_on_window: RUN_ON_WINDOW,
+            run_on_gain: RUN_ON_GAIN,
+            run_on_work: RUN_ON_WORK,
             pool_nnz_share: POOL_NNZ_SHARE,
             effort_lps: EFFORT_LPS,
             effort_floor_secs: EFFORT_FLOOR_SECS,
@@ -263,6 +291,36 @@ impl std::fmt::Debug for IncumbentKey<'_> {
     }
 }
 
+/// **A loop that runs on.** The stall rule ends a loop on its first round below the tail-off. A
+/// loop under this rule goes on from there without GMI cuts, whose exact derivation is most of a
+/// round's time, for as long as its other separators keep raising the bound: while the bound
+/// rose by [`gain`](Self::gain) over the last [`window`](Self::window) rounds, and while the
+/// loop's re-solves have taken at most [`work`](Self::work) root-LP solves in pivots. Both are
+/// counts of what the loop did, so the same model runs the same rounds on every machine. A loop
+/// whose bound never left the root LP's does not run on: its gain over any window is zero.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RunOn {
+    /// The rounds the gain is read over; before the loop has run that many, from the root LP.
+    pub window: u32,
+    /// The least rise of the bound over the window, relative to `max(1, |bound|)`.
+    pub gain: f64,
+    /// The most pivots the loop's re-solves may have taken, as a multiple of the root LP's own
+    /// (of 20,000 pivots where the root LP took fewer than that share of them).
+    pub work: f64,
+}
+
+impl RunOn {
+    /// Whether a loop goes on: `keys` are the bound before the loop and after each of its rounds
+    /// (minimization keys), `loop_pivots` the pivots of its re-solves, `root_pivots` the root LP's.
+    fn holds(&self, keys: &[f64], loop_pivots: u64, root_pivots: u64) -> bool {
+        let last = keys.len() - 1;
+        let key = keys[last];
+        let back = keys[last.saturating_sub(self.window as usize)];
+        key - back >= self.gain * key.abs().max(1.0)
+            && loop_pivots as f64 <= (self.work * root_pivots as f64).max(RUN_ON_WORK_FLOOR)
+    }
+}
+
 /// Parameters of the root loop. The defaults are provisional values, not fitted ones.
 #[derive(Debug, Clone, Copy)]
 pub struct RootCutParams<'a> {
@@ -279,6 +337,8 @@ pub struct RootCutParams<'a> {
     pub stall_rounds: u32,
     /// A stalled round also needs the fractional count not to have fallen ([`round_stalled`]).
     pub stall_fracs: bool,
+    /// Go on after the stall rule would end the loop ([`RunOn`]); `None` ends it there.
+    pub run_on: Option<RunOn>,
     /// End the loop at once when its first round left the bound where the root LP had it,
     /// whatever the stall count: the caller runs the closed-root loop on such a root, and a
     /// streak here would defer it to a relaxation the closed loop cannot start from.
@@ -341,6 +401,7 @@ impl Default for RootCutParams<'_> {
             gap_share: 0.0,
             stall_rounds: STALL_ROUNDS,
             stall_fracs: STALL_FRACS,
+            run_on: None,
             stop_unmoved_first: false,
             stop_uncapped_first: false,
             int_tol: INT_TOL,
@@ -408,6 +469,8 @@ pub struct RootCutRun {
     pub first_round_unmoved: bool,
     /// Rounds the loop counted as stalled ([`round_stalled`]), over the whole loop.
     pub stalled_rounds: u32,
+    /// Rounds the loop ran after its stall rule would have ended it ([`RunOn`]).
+    pub run_on_rounds: u32,
     /// Rounds that accepted the full per-round cap ([`RootCutParams::stop_uncapped_first`]).
     pub capped_rounds: u32,
 }
@@ -608,6 +671,8 @@ pub(crate) struct Round<'a> {
     pub(crate) deadline: Option<Instant>,
     /// The round's place in the loop, from 0.
     pub(crate) index: u32,
+    /// The loop is past its stall and runs on ([`RunOn`]): the round separates no GMI cut.
+    pub(crate) run_on: bool,
     /// The current relaxation's LP objective at `x`: the root's bound as the loop has raised it.
     pub(crate) objective: f64,
 }
@@ -641,7 +706,7 @@ impl Round<'_> {
                     self.deadline,
                 ));
             }
-            Family::Gmi if self.index < p.gmi_rounds => out.extend(separate_gmi(
+            Family::Gmi if self.index < p.gmi_rounds && !self.run_on => out.extend(separate_gmi(
                 self.model,
                 self.relax_rows.unwrap_or(self.rows),
                 self.x,
@@ -817,6 +882,7 @@ pub(crate) fn root_cut_loop_with(
         stop: LoopStop::Rounds,
         first_round_unmoved: true,
         stalled_rounds: 0,
+        run_on_rounds: 0,
         capped_rounds: 0,
     };
     let mut rows = RowView::new(lp);
@@ -842,6 +908,10 @@ pub(crate) fn root_cut_loop_with(
     // round's point, the root's before the first.
     let mut stall = 0u32;
     let mut stall_nfracs = fractional_count(lp, &root.x, params.int_tol);
+    // The bound before the loop and after each kept round, and whether the loop is past its
+    // stall and runs on ([`RunOn`]).
+    let mut keys = vec![key];
+    let mut running_on = false;
 
     for index in 0..params.max_rounds {
         if left(deadline) == Some(0.0) {
@@ -878,6 +948,7 @@ pub(crate) fn root_cut_loop_with(
             params,
             deadline: separation_deadline,
             index,
+            run_on: running_on,
             objective,
         };
         separation.separate(&mut round, &mut candidates, &mut families);
@@ -975,6 +1046,7 @@ pub(crate) fn root_cut_loop_with(
             run.first_round_unmoved = (new_key - key).abs() <= 1e-9 * key.abs().max(1.0);
         }
         key = new_key;
+        keys.push(key);
         let nfracs = fractional_count(lp, &sol.x, params.int_tol);
         let (relax, sol) = retire_slack_cuts(
             lp,
@@ -1007,9 +1079,18 @@ pub(crate) fn root_cut_loop_with(
         // A first round that left the bound where the root LP had it hands the root to the
         // closed-root loop at once ([`RootCutParams::stop_unmoved_first`]).
         let hand_over = params.stop_unmoved_first && run.rounds == 1 && run.first_round_unmoved;
-        if stall >= params.stall_rounds || hand_over {
-            run.stop = LoopStop::Tailoff;
-            break;
+        run.run_on_rounds += u32::from(running_on);
+        if running_on || stall >= params.stall_rounds || hand_over {
+            // A loop that has stalled goes on while its rule holds; the hand-over never waits.
+            let on = !hand_over
+                && params
+                    .run_on
+                    .is_some_and(|rule| rule.holds(&keys, run.lp_iters, root.iters));
+            if !on {
+                run.stop = LoopStop::Tailoff;
+                break;
+            }
+            running_on = true;
         }
     }
 
@@ -1127,6 +1208,129 @@ mod tests {
             presolve: PresolveMode::Off,
             ..LpOptions::default()
         }
+    }
+
+    /// `max x` over `0 ≤ x ≤ 1000`, with a separator that lowers `x`'s bound by a quarter of the
+    /// step before in every round, from 0.5. Every round is below the tail-off (`1e-3` of 1000),
+    /// so the stall rule ends the loop after the first.
+    struct Shrinking {
+        rhs: f64,
+        step: f64,
+        /// Whether each round it separated was a run-on round.
+        run_on: Vec<bool>,
+    }
+
+    impl Separation for Shrinking {
+        fn separate(
+            &mut self,
+            round: &mut Round<'_>,
+            out: &mut Vec<Cut>,
+            families: &mut Vec<Family>,
+        ) {
+            self.run_on.push(round.run_on);
+            self.rhs -= self.step;
+            self.step /= 4.0;
+            out.push(Cut {
+                cols: vec![0],
+                coefs: vec![1.0],
+                rhs: self.rhs,
+            });
+            families.resize(out.len(), Family::Cmir);
+        }
+    }
+
+    fn shrinking() -> Shrinking {
+        Shrinking {
+            rhs: 1000.0,
+            step: 0.5,
+            run_on: Vec::new(),
+        }
+    }
+
+    /// A loop under the run-on rule goes past its first stalled round for as long as the bound
+    /// rose enough over the window, and its rounds from there are marked for the separators.
+    #[test]
+    fn a_loop_runs_on_while_the_bound_rises_over_the_window() {
+        let mut b = LpBuilder::new();
+        b.sense(Sense::Maximize);
+        let x = b.add_var("x", 1.0, 0.0, 1000.0);
+        b.add_constraint("cap", &[(x, 1.0)], f64::NEG_INFINITY, 1000.0);
+        let lp = b.build().unwrap();
+        let root = lp_solve(&lp, &lp_opts());
+        assert_eq!(root.status, LpStatus::Optimal);
+        let params = |run_on: Option<RunOn>| RootCutParams {
+            run_on,
+            cmir: false,
+            gmi: false,
+            ..RootCutParams::default()
+        };
+
+        let mut cuts = shrinking();
+        let plain = root_cut_loop_with(&lp, &root, &lp_opts(), &params(None), None, 0.0, &mut cuts);
+        assert_eq!((plain.rounds, plain.stop), (1, LoopStop::Tailoff));
+        assert_eq!(plain.run_on_rounds, 0);
+        assert!(!plain.first_round_unmoved);
+
+        // The window is two rounds and the bar 1e-4 of the bound, about 0.1. The rises are 0.5,
+        // 0.125, 0.031 and 0.008: over two rounds 0.625 and 0.156 clear the bar and 0.039 does not.
+        let rule = RunOn {
+            window: 2,
+            gain: 1e-4,
+            work: 20.0,
+        };
+        let mut cuts = shrinking();
+        let on = root_cut_loop_with(
+            &lp,
+            &root,
+            &lp_opts(),
+            &params(Some(rule)),
+            None,
+            0.0,
+            &mut cuts,
+        );
+        assert_eq!((on.rounds, on.stop), (4, LoopStop::Tailoff));
+        assert_eq!(on.run_on_rounds, 3);
+        assert_eq!(cuts.run_on, [false, true, true, true]);
+        assert!(on.bound_after < plain.bound_after);
+
+        // A loop whose first round left the bound where it was does not run on.
+        let face = degenerate_face();
+        let face_root = lp_solve(&face, &lp_opts());
+        let flat = root_cut_loop_with(
+            &face,
+            &face_root,
+            &lp_opts(),
+            &params(Some(rule)),
+            None,
+            0.0,
+            &mut FaceCuts,
+        );
+        assert_eq!((flat.rounds, flat.run_on_rounds), (1, 0), "{:?}", flat.stop);
+    }
+
+    /// The run-on rule's two readings: the rise over the window, from the root LP's bound while
+    /// the loop is younger than the window, and the pivots its re-solves took.
+    #[test]
+    fn the_run_on_rule_reads_the_window_and_the_work() {
+        let rule = RunOn {
+            window: 2,
+            gain: 1e-2,
+            work: 20.0,
+        };
+        // Younger than the window: the rise since the root LP.
+        assert!(rule.holds(&[10.0, 10.2], 0, 1_000));
+        assert!(!rule.holds(&[10.0, 10.05], 0, 1_000));
+        // Past it: the last two rounds alone.
+        assert!(!rule.holds(&[10.0, 12.0, 12.01, 12.02], 0, 1_000));
+        assert!(rule.holds(&[10.0, 12.0, 12.01, 12.2], 0, 1_000));
+        // A bound below one in magnitude is read on an absolute bar.
+        assert!(rule.holds(&[0.0, 0.02], 0, 1_000));
+        assert!(!rule.holds(&[0.0, 0.005], 0, 1_000));
+        // The work: twenty root-LP solves, and never less than the floor.
+        assert!(rule.holds(&[10.0, 10.2], 40_000, 2_000));
+        assert!(!rule.holds(&[10.0, 10.2], 40_001, 2_000));
+        assert!(rule.holds(&[10.0, 10.2], 20_000, 10));
+        assert!(!rule.holds(&[10.0, 10.2], 20_001, 10));
     }
 
     /// One stall round (the default) ends the loop on the degenerate round with the bound where

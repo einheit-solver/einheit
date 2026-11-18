@@ -986,6 +986,7 @@ fn carry_first_race(later: &mut Solution, first: &Solution) {
     later.root_cut_bound = first.root_cut_bound;
     later.restart_preview_bound = first.restart_preview_bound;
     later.root_cut_rounds = first.root_cut_rounds;
+    later.root_cut_run_on_rounds = first.root_cut_run_on_rounds;
     later.root_cuts = first.root_cuts;
     later.root_cuts_gmi = first.root_cuts_gmi;
     later.root_cuts_agg = first.root_cuts_agg;
@@ -2361,6 +2362,8 @@ struct RootStats {
     /// the lead previewed one ([`Options::implied_strengthening`]); NaN otherwise.
     preview_bound: f64,
     cut_rounds: u32,
+    /// Of those, the rounds the loop ran after its stall rule would have ended it.
+    cut_run_on: u32,
     /// Cuts in the frozen pool, and how many of them are GMI cuts.
     cuts: u64,
     cuts_gmi: u64,
@@ -2413,6 +2416,7 @@ impl Default for RootStats {
             cut_bound: f64::NAN,
             preview_bound: f64::NAN,
             cut_rounds: 0,
+            cut_run_on: 0,
             cuts: 0,
             cuts_gmi: 0,
             cuts_agg: 0,
@@ -2833,6 +2837,7 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         root_cut_bound: o.root.cut_bound,
         restart_preview_bound: o.root.preview_bound,
         root_cut_rounds: o.root.cut_rounds,
+        root_cut_run_on_rounds: o.root.cut_run_on,
         root_cuts: o.root.cuts,
         root_cuts_gmi: o.root.cuts_gmi,
         root_cuts_agg: o.root.cuts_agg,
@@ -4437,6 +4442,12 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 stops.stall_rounds
             },
             stall_fracs: stops.stall_fracs,
+            // Only the shipped loop runs on: the closed shape's own families decide its rounds.
+            run_on: (!closed && !probe && stops.run_on).then_some(cuts::RunOn {
+                window: stops.run_on_window,
+                gain: stops.run_on_gain,
+                work: stops.run_on_work,
+            }),
             // The shipped loop hands an unmoved first round to the closed-root loop at once;
             // the closed loop itself runs its stall streak through.
             stop_unmoved_first: !closed && self.opts.closed_root_loop,
@@ -4563,6 +4574,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         self.stats.lp_dse_recomputes += run.lp_dse_recomputes;
         self.stats.lp_dse_batched_recomputes += run.lp_dse_batched_recomputes;
         self.root.cut_rounds = run.rounds;
+        self.root.cut_run_on = run.run_on_rounds;
         self.root.cuts = run.pool.len() as u64;
         self.root.cuts_gmi = run.pool_gmi;
         self.root.cuts_agg = run.pool_aggregated;

@@ -1176,6 +1176,75 @@ pub static FLAGS: &[Flag] = &[
     },
     Flag {
         name: "",
+        value: ON_OFF,
+        group: Group::Cuts,
+        help: "Where the stall rule would end the loop, run on without GMI cuts while the bound                rose by `mip.cuts.root.run_on_gain` over the last `mip.cuts.root.run_on_window`                rounds and the loop's re-solves took at most `mip.cuts.root.run_on_work` root-LP                solves in pivots.",
+        default: Some(|o| on_off(o.root_cut_stops.run_on)),
+        setting: None,
+        key: Some("mip.cuts.root.run_on"),
+        fields: &[field!(root_cut_stops.run_on)],
+        apply: |p, v| {
+            p.opts.root_cut_stops.run_on = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: Value::Text {
+            metavar: "N",
+            needs: "a count",
+        },
+        group: Group::Cuts,
+        help: "The rounds `mip.cuts.root.run_on` reads the bound's rise over.",
+        default: Some(|o| o.root_cut_stops.run_on_window.to_string()),
+        setting: None,
+        key: Some("mip.cuts.root.run_on_window"),
+        fields: &[field!(root_cut_stops.run_on_window)],
+        apply: |p, v| {
+            let k: u32 = count("`mip.cuts.root.run_on_window`", v)?;
+            if k == 0 {
+                return Err("`mip.cuts.root.run_on_window` must be at least 1".into());
+            }
+            p.opts.root_cut_stops.run_on_window = k;
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: Value::Text {
+            metavar: "F",
+            needs: "a number",
+        },
+        group: Group::Cuts,
+        help: "The least rise of the bound over the window for the loop to run on, relative to                the bound.",
+        default: Some(|o| o.root_cut_stops.run_on_gain.to_string()),
+        setting: None,
+        key: Some("mip.cuts.root.run_on_gain"),
+        fields: &[field!(root_cut_stops.run_on_gain)],
+        apply: |p, v| {
+            p.opts.root_cut_stops.run_on_gain = stop_rule("`mip.cuts.root.run_on_gain`", v, false)?;
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: Value::Text {
+            metavar: "F",
+            needs: "a number",
+        },
+        group: Group::Cuts,
+        help: "The most pivots the loop's re-solves may have taken for it to run on, in root-LP                solves.",
+        default: Some(|o| o.root_cut_stops.run_on_work.to_string()),
+        setting: None,
+        key: Some("mip.cuts.root.run_on_work"),
+        fields: &[field!(root_cut_stops.run_on_work)],
+        apply: |p, v| {
+            p.opts.root_cut_stops.run_on_work = stop_rule("`mip.cuts.root.run_on_work`", v, true)?;
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
         value: Value::Text {
             metavar: "F",
             needs: "a number",
