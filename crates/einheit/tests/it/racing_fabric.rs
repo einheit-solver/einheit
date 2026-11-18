@@ -67,6 +67,9 @@ fn assert_verifies(lp: &Lp, x: &[f64], objective: f64) {
 fn opts(racers: usize) -> mip::Options {
     mip::Options {
         racers,
+        // Local-MIP off: these tests need trees large enough for the racers to share nodes, and
+        // its early optimum lets the lead close a knapsack's tree before any racer is handed one.
+        local_mip: false,
         ..mip::Options::default()
     }
 }
