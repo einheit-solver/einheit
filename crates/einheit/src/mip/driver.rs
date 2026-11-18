@@ -7445,6 +7445,42 @@ mod tests {
         (lp, sol)
     }
 
+    /// An incumbent that brings the proof within the gap limit halts a racing search where it
+    /// lands, not at a racer's next loop top, which a slow node can hold for seconds; one that
+    /// does not, or one offered before any racer published a bound, leaves the search running.
+    #[test]
+    fn an_incumbent_within_the_gap_halts_the_search_where_it_lands() {
+        // min −3x − 2y  s.t.  3x + 4y ≤ 6,  x, y binary; the objective's floor is −5.
+        let mut b = LpBuilder::new();
+        let x = b.add_var("x", -3.0, 0.0, 1.0);
+        let y = b.add_var("y", -2.0, 0.0, 1.0);
+        b.add_constraint("cap", &[(x, 3.0), (y, 4.0)], f64::NEG_INFINITY, 6.0);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 2];
+        let opts = Options {
+            mip_gap: 0.6,
+            ..Options::default()
+        };
+        let shared = Shared::new(&lp, None, &opts, 1.0, 2, MemoryWatch::none());
+        let inc = |x: [f64; 2], objective: f64| Incumbent {
+            x: x.to_vec(),
+            objective,
+        };
+        assert!(shared.offer(inc([0.0, 0.0], 0.0), false));
+        assert_eq!(shared.halt_reason(), None, "no racer published a bound");
+        // Racer 0 holds the root's nodes at −4.5; racer 1 waits with none.
+        shared.publish_open(0, -4.5, 2);
+        shared.publish_open(1, f64::INFINITY, 0);
+        assert!(shared.offer(inc([0.0, 1.0], -2.0), false));
+        assert_eq!(shared.halt_reason(), None, "a gap of 2.5/2 is past 0.6");
+        assert!(shared.offer(inc([1.0, 0.0], -3.0), false));
+        assert_eq!(
+            shared.halt_reason(),
+            Some(Halt::Gap),
+            "a gap of 1.5/3 is within 0.6"
+        );
+    }
+
     /// max 3x + 2y  s.t.  3x + 4y ≤ 6,  x, y binary — optimum 3 at (1, 0).
     fn binary_knapsack() -> Lp {
         let mut b = LpBuilder::new();

@@ -1390,11 +1390,31 @@ impl<'a> Shared<'a> {
         *slot = Some(inc);
         self.inc_key.store(key.to_bits(), Ordering::Release);
         self.fj_incumbent.store(false, Ordering::Release);
+        drop(slot);
         // No point of the model has a key below the objective's floor: one at it is optimal.
         if key <= self.floor_key {
             self.halt(Halt::Proven);
+        } else {
+            self.halt_within_gap(key);
         }
         true
+    }
+
+    /// The gap limit read where an incumbent lands ([`Options::mip_gap`]): with several racers,
+    /// one that brings the proof within the limit halts the search at once, rather than at the
+    /// next loop top of a racer, which a slow node can hold for seconds. The bound is every
+    /// racer's published slot and the node pool's, which cover every open node: a racer
+    /// publishes the nodes it takes before the lock that removed them is released, so the read
+    /// may be low, never high. A frontier at or past the incumbent is left to close the proof.
+    fn halt_within_gap(&self, key: f64) {
+        if self.opts.mip_gap <= 0.0 || self.racers == 1 {
+            return;
+        }
+        let bound = self.open_bound(self.racers, f64::INFINITY);
+        let raw = key - bound;
+        if bound.is_finite() && raw > 0.0 && raw / key.abs().max(1.0) <= self.opts.mip_gap {
+            self.halt(Halt::Gap);
+        }
     }
 
     /// Take level 2's best point if it beats the incumbent: verify it on the original model first
