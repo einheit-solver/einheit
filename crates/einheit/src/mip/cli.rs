@@ -480,7 +480,7 @@
 //!   integers defines with integral ratios, or one whose every row and bound would. The prune
 //!   rule counts them as integers in the objective lattice
 //!   ([`Options::implied_integers`]), so a model whose objective is integral only through such
-//!   columns closes a node one lattice step below the incumbent. Default `off`.
+//!   columns closes a node one lattice step below the incumbent. Default `on`.
 //!   `stats.implied_integers` counts the cost columns found and `stats.objective_lattice`
 //!   reports the spacing.
 //! - `-s`/`--set KEY=VALUE`, `-c`/`--config FILE.toml`, `--plugin PATH`: the settings tree (see

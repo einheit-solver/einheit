@@ -118,14 +118,15 @@ fn non_vacuity_pump_fires_and_installs_on_the_knapsack() {
 #[test]
 fn off_is_inert() {
     // Off (no pump): the observables are hard zero — the lever costs nothing off.
-    // Fix-and-propagate and feasibility jump off: each installs an incumbent `heur_incumbents`
-    // counts.
+    // Fix-and-propagate, feasibility jump and Local-MIP off: each installs an incumbent
+    // `heur_incumbents` counts.
     let sol = mip::solve(
         &knapsack(),
         &mip::Options {
             pumps: vec![],
             fix_propagate: false,
             feasibility_jump: false,
+            local_mip: false,
             ..mip::Options::default()
         }
         .with_brancher(mip::BranchingRule::most_fractional()),

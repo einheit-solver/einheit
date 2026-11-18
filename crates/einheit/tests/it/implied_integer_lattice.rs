@@ -190,6 +190,30 @@ fn the_option_finds_the_columns_and_the_lattice() {
 }
 
 #[test]
+fn the_default_search_reads_the_lattice() {
+    // The detection is on by default: a default search, presolve and all, counts the makespan
+    // column and prunes on its lattice; turned off, the continuous cost column ends the lattice.
+    let defaults = mip::Options::default();
+    assert!(defaults.implied_integers);
+    assert!(defaults.local_mip);
+    for (name, lp) in makespan_roster() {
+        let on = mip::solve(&lp, &defaults);
+        assert_eq!(
+            (on.implied_integers, on.objective_lattice),
+            (1, 1.0),
+            "{name}"
+        );
+        let off = mip::solve(&lp, &opts(defaults.racers, false));
+        assert_eq!(
+            (off.implied_integers, off.objective_lattice),
+            (0, 0.0),
+            "{name}"
+        );
+        assert_same_optimum(&name, &lp, &off, &on);
+    }
+}
+
+#[test]
 fn presolve_leaves_the_dual_argument_its_columns() {
     // With presolve on, the makespan column is still there for the detection: it sits in a row
     // a machine, none of them an equation.

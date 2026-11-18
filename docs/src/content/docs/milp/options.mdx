@@ -69,7 +69,7 @@ default rule.
 | `symmetry_lexred` | `mip.presolve.symmetry_lexred=off\|static\|dynamic` | <B k="off">None</B> | With `symmetry`, handle the generators no orbitope takes by lexicographic reduction at the nodes instead of Schreier–Sims cuts, compared in the permutation's column order or in the order the path branched. |
 | `symmetry_orbital` | `mip.presolve.symmetry_orbital=true\|false` | <B k="carry">true</B> | With `symmetry`, the generators no orbitope takes can be handled by orbital fixing at the nodes instead of Schreier–Sims cuts: every orbit that holds a column the path branched to 0 is fixed to 0. The cuts are kept when they move the root LP's bound. `symmetry_lexred` wins when both are set. |
 | `symmetry_leaders_not_binary` | `mip.presolve.symmetry_leaders_not_binary=true\|false` | <B k="carry">true</B> | With `symmetry`, generators that move a column that is not binary get Schreier–Sims cuts that order those columns, and no other handling. |
-| `implied_integers` | `mip.presolve.implied_integers=true\|false` | <B k="off">false</B> | Find the continuous columns that are implied integers and count them as integers in the objective lattice the search prunes by. |
+| `implied_integers` | `mip.presolve.implied_integers=true\|false` | <B k="carry">true</B> | Find the continuous columns that are implied integers and count them as integers in the objective lattice the search prunes by. |
 
 [Full detail →](/milp/presolve/)
 
@@ -161,7 +161,7 @@ default rule.
 | `proximity` | `mip.proximity=true\|false` | <B k="carry">false</B> | When a sub-MIP finds no point, search the whole model for a better point nearest the incumbent. |
 | `feasible_rounding` | `mip.feasible_rounding.enabled=true\|false` | <B k="off">false</B> | At the root, round the optimum of the LP over the relaxation's inner parallel set, feasible on a granular model. |
 | `feasible_rounding_equalities` | `mip.feasible_rounding.equalities=true\|false` | <B k="off">false</B> | With feasible rounding, eliminate the integer equalities first and round in the reduced space. |
-| `local_mip` | `mip.local_mip=true\|false` | <B k="off">false</B> | On the heuristics worker, run an objective-driven local search with no LP: once from the bounds nearest zero before feasibility jump, then once from each new incumbent. |
+| `local_mip` | `mip.local_mip=true\|false` | <B k="carry">true</B> | On the heuristics worker, run an objective-driven local search with no LP: once from the bounds nearest zero before feasibility jump, then once from each new incumbent. |
 | `heuristics` | `mip.heuristics.use` (plugin names) | <B k="off">[]</B> | Plugin heuristics. |
 
 [Full detail →](/milp/heuristics/)

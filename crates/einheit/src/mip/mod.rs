@@ -764,7 +764,7 @@ pub struct Options {
     /// its next queued point, an objective-driven local search from the incumbent with no LP
     /// (Lin, Zou & Cai 2024): tight, breakthrough, flip and lift moves scored on weighted rows
     /// and a weighted objective. Before feasibility jump it runs once from every column's bound
-    /// nearest zero. Default **off**.
+    /// nearest zero. Default **on**.
     pub local_mip: bool,
     /// Before the search, find the model's symmetries and add Schreier–Sims cuts ([`symmetry`]):
     /// for a leader column and its orbit, `x_leader ≥ x_j` on every other member, down a chain of
@@ -808,7 +808,7 @@ pub struct Options {
     /// 2020) and count them as integers in the objective lattice of the prune rule
     /// ([`PruneRule::with_implied_integers`]): a model whose objective is integral only through
     /// such columns is pruned one lattice step below the incumbent, as a model with an
-    /// all-integer objective is. The optimum does not change. Default **off**.
+    /// all-integer objective is. The optimum does not change. Default **on**.
     /// [`Solution::implied_integers`] and [`Solution::objective_lattice`] report what was found.
     pub implied_integers: bool,
     /// Before the search, after probing and symmetry handling, shrink the coefficients of integer
@@ -1129,13 +1129,13 @@ impl Default for Options {
             proximity: false,
             feasible_rounding: false,
             feasible_rounding_equalities: false,
-            local_mip: false,
+            local_mip: true,
             symmetry: true,
             symmetry_orbitopes: true,
             symmetry_lexred: None,
             symmetry_orbital: true,
             symmetry_leaders_not_binary: true,
-            implied_integers: false,
+            implied_integers: true,
             coefficient_strengthening: false,
             implied_strengthening: ImpliedStrengthening::Off,
             dual_aggregation: true,

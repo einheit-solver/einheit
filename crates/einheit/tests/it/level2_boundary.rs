@@ -37,6 +37,7 @@ fn knapsack() -> Lp {
 fn without_hub() -> mip::Options {
     mip::Options {
         root_cuts: false,
+        local_mip: false,
         ..mip::Options::default()
     }
 }
@@ -47,6 +48,9 @@ fn with_hub(hub: &Loopback) -> mip::Options {
         // Root cuts off: the loop closes the knapsack's root, and the search must reach the node
         // that reads the hub.
         root_cuts: false,
+        // Local-MIP off: it finds the knapsack's optimum before the hub is read, and a point no
+        // better than the search's own is not imported.
+        local_mip: false,
         ..mip::Options::default()
     }
 }

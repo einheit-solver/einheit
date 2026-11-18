@@ -420,8 +420,10 @@ fn a_root_lp_that_stops_early_claims_no_bound() {
         opts.lp.max_iters = 0;
         // Presolve off: it solves these tiny models before any LP, and the premise is a root LP.
         opts.presolve = false;
-        // Feasibility jump off: it finds a point with no LP, and the premise is that nothing does.
+        // Feasibility jump and Local-MIP off: each finds a point with no LP, and the premise is
+        // that nothing does.
         opts.feasibility_jump = false;
+        opts.local_mip = false;
         let sol = mip::solve(
             &lp,
             &opts
