@@ -336,3 +336,68 @@ fn a_reporter_runs_as_an_observer() {
     assert_eq!(counting.roots, 1);
     assert!(counting.incumbents >= 1);
 }
+
+/// Counts its calls and offers nothing.
+struct Count(Arc<std::sync::atomic::AtomicUsize>);
+
+impl einheit_plugin_sdk::mip::Heuristic for Count {
+    fn run(&self, _ctx: &Ctx<'_>, _x: &[f64]) -> Result<(), Error> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+}
+
+/// A plugin heuristic run at every node is an arm of the heuristics' time budget: with the budget
+/// off it runs at every node, and with a share too small for a second call it runs once, as a
+/// built-in heuristic beside the tree does.
+#[test]
+fn a_plugin_heuristic_at_nodes_is_held_to_the_time_budget() {
+    // max Σ (j + 3)·x_j  s.t.  Σ (j + 5)·x_j ≤ 40,  15 binaries: a tree of many nodes.
+    let mut b = LpBuilder::new();
+    b.sense(Sense::Maximize);
+    let x: Vec<_> = (0..15u32)
+        .map(|j| b.add_var(format!("x{j}"), f64::from(j + 3), 0.0, 1.0))
+        .collect();
+    let row: Vec<_> = (0..15u32)
+        .map(|j| (x[j as usize], f64::from(j + 5)))
+        .collect();
+    b.add_constraint("cap", &row, f64::NEG_INFINITY, 40.5);
+    let mut lp = b.build().unwrap();
+    lp.col_type = vec![VarType::Binary; 15];
+    let calls = |budget: f64| {
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = Arc::clone(&count);
+        let mut registry = plugin::registry();
+        registry
+            .add_plugin(Plugin::new("test", "0.1.0").mip_heuristic(
+                "count",
+                AtRoot::Never,
+                1,
+                move |_| Ok(Count(Arc::clone(&seen))),
+            ))
+            .unwrap();
+        // One racer, no cuts and no heuristics of its own, so the tree has nodes to call it at.
+        let sol = mip::solve(
+            &lp,
+            &mip::Options {
+                racers: 1,
+                heuristics: vec![plugin::heuristic(&registry, "count").unwrap()],
+                heur_budget: budget,
+                root_cuts: false,
+                heur_queue: false,
+                fix_propagate: false,
+                pumps: vec![],
+                ..mip::Options::default()
+            },
+        );
+        assert_eq!(sol.status, mip::Status::Optimal);
+        (count.load(std::sync::atomic::Ordering::Relaxed), sol.nodes)
+    };
+    let (off, nodes) = calls(0.0);
+    assert!(
+        nodes > 10 && off as u64 >= nodes / 2,
+        "{off} calls over {nodes} nodes"
+    );
+    let (budgeted, _) = calls(1e-12);
+    assert_eq!(budgeted, 1, "a share too small for a second call");
+}

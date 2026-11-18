@@ -77,7 +77,36 @@ Plugin::new("einheit-example-plugin", env!("CARGO_PKG_VERSION"))
 | In the tree | `n`: at every `n`-th node each racer solves, from the node's LP point. `0`: never. |
 
 A heuristic that is cheap and works from any LP point can run in the tree. One that is expensive
-belongs at the root only. Build the plugin with `cargo build --release`.
+belongs at the root only. With `mip.heuristic_budget` set, a heuristic run in the tree is held to a
+share of the racers' time on the tree, scaled by how often it found an incumbent: einheit times
+each call itself, so a plugin heuristic is budgeted the same way as a built-in one. Build the plugin with `cargo build --release`.
+
+### Declare what it reads
+
+`mip_heuristic_with` takes a `JobData` as well: whether the heuristic is **deferred** (the tree
+should not wait for it: with more than one thread it goes to the heuristics queue, at the root and
+at every `n`-th node, as a job carrying the node's point and what it pins) or **local**
+(cheap enough to run inline), and each item of search data it reads, **pinned** as it was when its
+job was posted or **live** as it is when the job runs. Pin what newer information would make worse,
+and read live what it makes better:
+
+```rust
+use einheit_plugin_sdk::mip::{JobData, JobItem};
+
+Plugin::new("einheit-example-plugin", env!("CARGO_PKG_VERSION")).mip_heuristic_with(
+    "round-down",
+    AtRoot::Inline,
+    0,
+    // It rounds the point it is handed; a point it offers must beat the newest cutoff.
+    JobData::local().pinned(JobItem::NodePoint).live(JobItem::Cutoff),
+    |_| Ok(RoundDown),
+)
+```
+
+The items are the node's point, basis and bounds, the incumbent and its point in the presolved
+model, the pool of replaced incumbents, the root's point, the job's budget and the objective
+cutoff. `mip_heuristic` declares none: its heuristic is deferred when `at_root` is `AtRoot::Defer`
+and local otherwise.
 
 ## Step 3: Solve with it
 

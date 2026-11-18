@@ -31,7 +31,8 @@ use crate::mip::cuts::{Cut, Family};
 use crate::mip::dive;
 use crate::mip::dual_agg;
 use crate::mip::fabric::{
-    Claimed, Donated, Found, Halt, HeurJob, Polled, Postsolve, RacedProbe, Shared, Work,
+    Claimed, Donated, Found, Halt, HeurJob, JobFeatures, OuterHalt, Polled, Postsolve, RacedProbe,
+    Shared, Work,
 };
 use crate::mip::fixprop;
 use crate::mip::fj;
@@ -40,6 +41,7 @@ use crate::mip::fra;
 use crate::mip::fra_eq;
 use crate::mip::incumbent::{self, Incumbent};
 use crate::mip::indicator::{self, Model, Sides};
+use crate::mip::job_data::{Carry, HeurKind, JobItem};
 use crate::mip::lexred::LexPerm;
 use crate::mip::live::Version;
 use crate::mip::local_mip;
@@ -55,7 +57,8 @@ use crate::mip::pump::EventPump;
 use crate::mip::redcost::Certificate;
 use crate::mip::reporter::{Reporter, SearchEvent, Silent};
 use crate::mip::restart;
-use crate::mip::spill::{Spill, SpillStats};
+use crate::mip::schedule;
+use crate::mip::spill::{Batch, SpillStats};
 use crate::mip::strengthen;
 use crate::mip::submip;
 use crate::mip::symmetry::{self, ChainChoice, ChainOffer, SymmetryReport};
@@ -69,25 +72,99 @@ use std::time::{Duration, Instant};
 
 /// [`search_with`] for a search run as a heuristic inside another: it stops, as a
 /// controller would stop it, once the search whose halt code is `outer` halts. It races at most
-/// `threads` racers and starts no thread beside them ([`nested_options`]).
+/// `threads` racers and starts no thread beside them ([`nested_options`]). A sub-MIP fixes most
+/// of its columns, so the search runs on `lp` without its fixed columns ([`without_fixed`]) and
+/// its point is filled back to `lp`'s columns: the presolve removes a fixed column from each row
+/// it is in one at a time, which on a long row costs far more than leaving it out.
 pub(crate) fn solve_within<Br: Brancher>(
     lp: &Lp,
     opts: &Options,
     brancher: Br,
-    outer: &AtomicU8,
+    outer: &OuterHalt<'_>,
     threads: usize,
 ) -> Solution {
     let start = Instant::now();
     let opts = &nested_options(opts, threads);
-    race(
-        lp,
+    let compact = without_fixed(lp);
+    let mut sol = race(
+        compact.as_ref().map_or(lp, |(model, _)| model),
         opts,
         brancher,
         &mut Silent,
         MemoryWatch::for_process(opts.memory_limit),
         start,
         Some(outer),
-    )
+    );
+    if let Some((_, kept)) = compact
+        && !sol.x.is_empty()
+    {
+        let mut x = lp.col_lower.clone();
+        for (k, &j) in kept.iter().enumerate() {
+            x[j] = sol.x[k];
+        }
+        sol.x = x;
+    }
+    sol
+}
+
+/// `lp` without its fixed columns, and the indices of the columns kept; `None` when no column is
+/// fixed or every one is (a search on no column has no point to report). Each fixed column's value moves into the sides of the rows it is in and into the
+/// objective's offset, so a point of the smaller model, filled with the fixed values, is a point
+/// of `lp` with the same objective.
+fn without_fixed(lp: &Lp) -> Option<(Lp, Vec<usize>)> {
+    let kept: Vec<usize> = (0..lp.num_cols())
+        .filter(|&j| lp.col_lower[j] != lp.col_upper[j])
+        .collect();
+    if kept.is_empty() || kept.len() == lp.num_cols() {
+        return None;
+    }
+    let mut row_lower = lp.row_lower.clone();
+    let mut row_upper = lp.row_upper.clone();
+    let mut obj_offset = lp.obj_offset;
+    let mut kept_at = vec![false; lp.num_cols()];
+    for &j in &kept {
+        kept_at[j] = true;
+    }
+    for j in (0..lp.num_cols()).filter(|&j| !kept_at[j]) {
+        let v = lp.col_lower[j];
+        obj_offset += lp.obj[j] * v;
+        for k in lp.col_ptr[j]..lp.col_ptr[j + 1] {
+            let (i, a) = (lp.row_idx[k], lp.val[k]);
+            row_lower[i] -= a * v;
+            row_upper[i] -= a * v;
+        }
+    }
+    let mut col_ptr = Vec::with_capacity(kept.len() + 1);
+    let (mut row_idx, mut val) = (Vec::new(), Vec::new());
+    col_ptr.push(0);
+    for &j in &kept {
+        let range = lp.col_ptr[j]..lp.col_ptr[j + 1];
+        row_idx.extend_from_slice(&lp.row_idx[range.clone()]);
+        val.extend_from_slice(&lp.val[range]);
+        col_ptr.push(row_idx.len());
+    }
+    let pick = |v: &[f64]| kept.iter().map(|&j| v[j]).collect::<Vec<f64>>();
+    let model = Lp {
+        name: lp.name.clone(),
+        sense: lp.sense,
+        obj: pick(&lp.obj),
+        obj_offset,
+        col_ptr,
+        row_idx,
+        val,
+        col_lower: pick(&lp.col_lower),
+        col_upper: pick(&lp.col_upper),
+        row_lower,
+        row_upper,
+        col_type: kept.iter().map(|&j| lp.col_type[j]).collect(),
+        col_names: if lp.col_names.is_empty() {
+            Vec::new()
+        } else {
+            kept.iter().map(|&j| lp.col_names[j].clone()).collect()
+        },
+        row_names: lp.row_names.clone(),
+    };
+    Some((model, kept))
 }
 
 /// The options a search run inside another runs under: `opts` on at most `threads` racers (at
@@ -414,7 +491,7 @@ fn race<Br: Brancher, R: Reporter>(
     rep: &mut R,
     memory: MemoryWatch,
     start: Instant,
-    outer: Option<&AtomicU8>,
+    outer: Option<&OuterHalt<'_>>,
 ) -> Solution {
     let as_given;
     let opts = match on_model_as_given(opts) {
@@ -472,7 +549,7 @@ fn race_model<Br: Brancher, R: Reporter>(
     rep: &mut R,
     memory: MemoryWatch,
     start: Instant,
-    outer: Option<&AtomicU8>,
+    outer: Option<&OuterHalt<'_>>,
 ) -> Solution {
     if !opts.presolve {
         return race_restarting(
@@ -566,7 +643,7 @@ fn race_presolved<Br: Brancher, R: Reporter>(
     rep: &mut R,
     memory: MemoryWatch,
     start: Instant,
-    outer: Option<&AtomicU8>,
+    outer: Option<&OuterHalt<'_>>,
 ) -> (Solution, bool) {
     let on_presolved = race_restarting(
         presolved,
@@ -633,7 +710,7 @@ fn race_restarting<Br: Brancher, R: Reporter>(
     rep: &mut R,
     memory: MemoryWatch,
     start: Instant,
-    outer: Option<&AtomicU8>,
+    outer: Option<&OuterHalt<'_>>,
     restarts_left: u32,
 ) -> Solution {
     // The restarted search's rule, taken before this search spends the brancher; a rule that
@@ -769,8 +846,8 @@ fn race_restarting<Br: Brancher, R: Reporter>(
 
 /// Whether the search a search runs inside has halted ([`solve_within`]); `false` for a
 /// search that runs inside none.
-fn outer_halted(outer: Option<&AtomicU8>) -> bool {
-    outer.is_some_and(|h| h.load(Ordering::Relaxed) != 0)
+fn outer_halted(outer: Option<&OuterHalt<'_>>) -> bool {
+    outer.is_some_and(OuterHalt::halted)
 }
 
 /// A search's request to restart: the model to restart on, the integer columns the root fixing
@@ -971,7 +1048,18 @@ fn carry_first_race(later: &mut Solution, first: &Solution) {
         let mut trail = first.incumbent_trail.clone();
         trail.append(&mut later.incumbent_trail);
         later.incumbent_trail = trail;
+        later.heur_secs += first.heur_secs;
+        later.idle_secs += first.idle_secs;
     }
+    later.heur_jobs += first.heur_jobs;
+    later.heur_pool_joins += first.heur_pool_joins;
+    later.node_exchanged += first.node_exchanged;
+    later.heur_pool_jobs += first.heur_pool_jobs;
+    later.heur_pool_peak = later.heur_pool_peak.max(first.heur_pool_peak);
+    later.heur_tree_secs += first.heur_tree_secs;
+    later.heur_sub_mip_calls += first.heur_sub_mip_calls;
+    later.heur_sub_mip_secs += first.heur_sub_mip_secs;
+    later.heur_sub_mip_found += first.heur_sub_mip_found;
     later.cutoff_probes += first.cutoff_probes;
     later.sb_probes += first.sb_probes;
     later.sb_iters += first.sb_iters;
@@ -1083,7 +1171,7 @@ fn race_on<Br: Brancher, R: Reporter>(
     rep: &mut R,
     memory: MemoryWatch,
     start: Instant,
-    outer: Option<&AtomicU8>,
+    outer: Option<&OuterHalt<'_>>,
 ) -> (Solution, Option<Restarting>) {
     // Probing before the racers start: they all search the model with its bounds, and incumbents
     // are still verified on `orig`.
@@ -1733,7 +1821,7 @@ fn race_shared<Br: Brancher, R: Reporter>(
     rep: &mut R,
     memory: MemoryWatch,
     start: Instant,
-    outer: Option<&AtomicU8>,
+    outer: Option<&OuterHalt<'_>>,
 ) -> (Solution, Option<Restarting>) {
     let dir = match lp.sense {
         Sense::Minimize => 1.0,
@@ -1761,7 +1849,10 @@ fn race_shared<Br: Brancher, R: Reporter>(
     // time every racer searches. One racer has no queue: it runs the same heuristics itself
     // ([`Racer::local_heuristics`]).
     let queue = opts.heur_queue && racers > 1;
-    let worker = if queue && racers > 1 && opts.heur_time == HeurTime::Thread {
+    // In the worker pool there is no dedicated worker: every thread is a racer, and any racer
+    // works the queue for a time ([`Options::heur_pool`]).
+    let pool = opts.heur_pool && opts.heur_queue_capacity > 1;
+    let worker = if queue && racers > 1 && opts.heur_time == HeurTime::Thread && !pool {
         racers -= 1;
         forks.pop()
     } else {
@@ -2235,6 +2326,12 @@ struct RacerStats {
     /// What the walks cost (measurement only, the `stats` feature).
     #[cfg(feature = "stats")]
     fixprop_work: fixprop::FixPropWork,
+    /// Seconds this thread ran heuristics (as the dedicated worker, in the pool, or on a point it
+    /// took while waiting) and seconds it waited for work (measurement only, the `stats` feature).
+    #[cfg(feature = "stats")]
+    heur_secs: f64,
+    #[cfg(feature = "stats")]
+    idle_secs: f64,
     /// The root sub-MIP: its neighbourhood, why it ended, the share it fixed, its nodes.
     sub_mip_kind: submip::Kind,
     sub_mip_stop: submip::Stop,
@@ -2278,6 +2375,10 @@ struct RacerStats {
     heur_incumbents: u64,
     /// Points this racer took from the heuristics queue and ran heuristics from.
     heur_jobs: u64,
+    heur_pool_joins: u64,
+    /// Open nodes this racer gave the pool in exchange batches.
+    exchanged: u64,
+    heur_pool_jobs: u64,
     /// How feasibility jump ended on this racer, and the moves it took.
     fj_stop: fj::FjStop,
     fj_moves: u64,
@@ -2310,7 +2411,7 @@ struct RacerStats {
     chain_entries: u64,
     /// The most the racer's tree held at any memory reading or at its end, field by field.
     tree_peak: TreeMemory,
-    /// What this racer's spill to disk did ([`Options::spill`]).
+    /// What this racer's donations to the pool and takes from it did ([`Options::spill`]).
     spill: SpillStats,
     /// Columns the root certificate bounds for the whole search, at this racer's last derivation.
     rcf_root_tightenings: u64,
@@ -2570,6 +2671,11 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
         o.stats.fixprop_repaired += h.stats.fixprop_repaired;
         #[cfg(feature = "stats")]
         o.stats.fixprop_work.add(&h.stats.fixprop_work);
+        #[cfg(feature = "stats")]
+        {
+            o.stats.heur_secs += h.stats.heur_secs;
+            o.stats.idle_secs += h.stats.idle_secs;
+        }
         if o.stats.fixprop_stops[0] == fixprop::FixPropStop::NotRun {
             o.stats.fixprop_stops = h.stats.fixprop_stops;
         }
@@ -2613,6 +2719,9 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
         };
         o.stats.heur_incumbents += h.stats.heur_incumbents;
         o.stats.heur_jobs += h.stats.heur_jobs;
+        o.stats.heur_pool_joins += h.stats.heur_pool_joins;
+        o.stats.exchanged += h.stats.exchanged;
+        o.stats.heur_pool_jobs += h.stats.heur_pool_jobs;
         if o.stats.fj_stop == fj::FjStop::NotRun {
             o.stats.fj_stop = h.stats.fj_stop;
         }
@@ -2681,6 +2790,8 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
 
 /// Assemble the result from a search's outcome and its shared state.
 fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
+    // What the pool did with the racers' batches: pruned unread, held at most, written to disk.
+    o.stats.spill.add(&shared.l1_stats());
     let pump = shared.pump.take();
     let credits = shared.take_credits();
     // A verified point violated a separator's row: the row was wrong, so the bound it gave is
@@ -2759,6 +2870,14 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         indicator_branches: o.stats.indicator_branches,
         heur_incumbents: o.stats.heur_incumbents,
         heur_jobs: o.stats.heur_jobs,
+        heur_pool_joins: o.stats.heur_pool_joins,
+        node_exchanged: o.stats.exchanged,
+        heur_pool_jobs: o.stats.heur_pool_jobs,
+        heur_pool_peak: shared.pool_counts().1 as u64,
+        heur_tree_secs: shared.ledger().tree_secs(),
+        heur_sub_mip_calls: shared.ledger().account(schedule::SUB_MIP).calls,
+        heur_sub_mip_secs: shared.ledger().account(schedule::SUB_MIP).secs,
+        heur_sub_mip_found: shared.ledger().account(schedule::SUB_MIP).found,
         fj_stop: o.stats.fj_stop.as_str(),
         fj_moves: o.stats.fj_moves,
         fj_runs: o.stats.fj_runs,
@@ -2779,6 +2898,10 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         fixprop_locks_stop: o.stats.fixprop_stops[1].as_str(),
         #[cfg(feature = "stats")]
         fixprop_work: o.stats.fixprop_work,
+        #[cfg(feature = "stats")]
+        heur_secs: o.stats.heur_secs,
+        #[cfg(feature = "stats")]
+        idle_secs: o.stats.idle_secs,
         #[cfg(feature = "stats")]
         incumbent_trail: shared
             .trail
@@ -3005,8 +3128,23 @@ struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
     nodes: u64,
     /// The node count at which this racer next reads the process's memory.
     next_memory_check: u64,
-    /// The open nodes this racer moved to disk ([`Options::spill`]); `None` until its first spill.
-    spill: Option<Spill<'s>>,
+    /// When this racer next checks the heuristics worker pool ([`Options::heur_pool`]).
+    next_pool_check: Instant,
+    /// Since when this racer's time is the tree's, for the heuristics' budget
+    /// ([`Options::heur_budget`]), and whether it is away from the tree now.
+    tree_mark: Instant,
+    away: bool,
+    /// When this racer may next give the pool an exchange batch, and the exchange's draw state
+    /// ([`Options::node_exchange_secs`]).
+    next_exchange: Instant,
+    exchange_rng: u64,
+    /// What this racer's Local-MIP runs in the heuristics pool started from.
+    local_runs: LocalRuns,
+    /// Incumbents this racer installed: what a heuristic's call found.
+    installs: u64,
+    /// What this racer's donations under memory pressure and its takes from the pool's batches
+    /// did ([`Options::spill`]).
+    spill: SpillStats,
     /// The tree size, in bytes, this racer keeps under once memory has run short: set at the first
     /// reading at the spill threshold, lowered at each reading at the limit higher than the last;
     /// `0` before.
@@ -3043,6 +3181,10 @@ struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
     chained_children: u64,
 }
 
+/// How long a lone racer whose frontier is empty sleeps between looks for a batch the pool is
+/// reading back from disk. It has nothing else to work on.
+const L1_WAIT: Duration = Duration::from_micros(200);
+
 /// The fewest open nodes a racer keeps in memory when it spills: its best, which it works next.
 /// A safety floor, not fitted.
 const SPILL_KEEP: usize = 16;
@@ -3052,17 +3194,17 @@ const SPILL_KEEP: usize = 16;
 /// it from spilling at every reading. Provisional, not fitted.
 const SPILL_LOW_WATER: (u64, u64) = (3, 4);
 
-/// The most open nodes one segment holds: a segment is read back whole, so it must not refill
-/// memory, and it is written as one bound-contiguous batch. Provisional, not fitted.
+/// The most open nodes one batch holds: a batch is taken back whole, so it must not refill
+/// memory, and it is encoded as one bound-contiguous run. Provisional, not fitted.
 const SPILL_SEGMENT: usize = 1 << 12;
 
-/// The fewest open nodes a segment holds however small the racer's mark, so a file still carries
+/// The fewest open nodes a batch holds however small the racer's mark, so a file still carries
 /// a batch worth opening. Provisional, not fitted.
 const SPILL_SEGMENT_MIN: usize = 64;
 
-/// Open nodes one segment holds when each stands for `per_open` bytes of the tree: as many as fit
+/// Open nodes one batch holds when each stands for `per_open` bytes of the tree: as many as fit
 /// in `room`, the gap between the racer's mark and its low water, within [`SPILL_SEGMENT_MIN`] and
-/// [`SPILL_SEGMENT`]. A segment is read back whole into a tree at its low water, so one that fits
+/// [`SPILL_SEGMENT`]. A batch is taken back whole into a tree at its low water, so one that fits
 /// in the gap does not lift the tree over its mark.
 fn spill_segment_len(room: u64, per_open: u64) -> usize {
     usize::try_from(room / per_open.max(1))
@@ -3118,6 +3260,18 @@ const SNAPSHOT_CHECK_NODES: u64 = 64;
 /// observers see and when a controller is asked, never the search path.
 const SNAPSHOT_SECS: f64 = 0.1;
 
+/// The heuristics queue's value of a node job: the weights of a logistic regression of "the job
+/// finds a better point" on the job's features, as bias, promise, integrality, the arm's record,
+/// an untried incumbent, `ln(1 + depth)` and `ln(1 + seconds)`. Fitted on node-job logs of the
+/// synthetic tuning corpus (33 instances, 7801 jobs, 2026-11-18); held out by instance, the fit
+/// ranks the jobs inside one solve at a mean AUC of 0.81 to 0.86.
+const JOB_VALUE_WEIGHTS: [f64; 7] = [-4.762, 0.541, 3.318, 0.857, 0.766, -1.338, -0.332];
+
+/// The share of the gap, from the racer's best open bound towards the incumbent, within which a
+/// node's bound must lie for the node to be worth a node job ([`Options::heur_queue_promise`]):
+/// the better half. Provisional, not fitted.
+const PROMISE_SHARE: f64 = 0.5;
+
 /// While no incumbent exists, re-dive every this-many tree nodes — the root dive is the main
 /// weapon; this is the cheap periodic retry as the tree's LP points drift. Small enough to re-fire
 /// within a short time limit even at slow-node rates, large enough to stay noise on fast-node
@@ -3142,11 +3296,18 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         // presolve is not MIP-sound — it substitutes away integer columns). A MIP-sound presolve
         // runs once, before the search
         // ([`Options::presolve`]).
-        // The node LPs report nothing: the search reports through its own callbacks.
+        // The node LPs report nothing: the search reports through its own callbacks. Every LP the
+        // racer solves stops once the search halts, and once the search this one runs inside
+        // halts: the search returns only when its racers do, and a heuristic's LP can run long.
+        let mut callbacks = crate::lp::Callbacks::new();
+        callbacks.add_controller(Arc::new(SearchHalted(shared.halted_flag())));
+        if let Some(flag) = shared.outer_halted_flag() {
+            callbacks.add_controller(Arc::new(SearchHalted(flag)));
+        }
         let lp_opts = LpOptions {
             driver: Driver::Dual,
             presolve: PresolveMode::Off,
-            callbacks: crate::lp::Callbacks::new(),
+            callbacks,
             ..opts.lp.clone()
         };
         // On the handle, node LPs stay on the model as given: the route onto the LP dual (ADR
@@ -3199,7 +3360,16 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             in_flight: f64::INFINITY,
             nodes: 0,
             next_memory_check: 0,
-            spill: None,
+            next_pool_check: Instant::now(),
+            tree_mark: Instant::now(),
+            next_exchange: Instant::now(),
+            local_runs: LocalRuns::default(),
+            exchange_rng: 0x9e37_79b9_7f4a_7c15
+                ^ (me as u64 + 1).wrapping_mul(0xbf58_476d_1ce4_e5b9),
+            // The root's work is not the tree's: the node loop starts the clock.
+            away: true,
+            installs: 0,
+            spill: SpillStats::default(),
             spill_mark: 0,
             spill_full_load: 0.0,
             gap_read_at: f64::NAN,
@@ -3451,12 +3621,12 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             stats: RacerStats {
                 sb_budget_skips: self.brancher.budget_skips(),
                 tree_peak: self.stats.tree_peak.max(self.tree.memory()),
-                spill: self.spill.as_ref().map(|s| s.stats).unwrap_or_default(),
+                spill: self.spill,
                 conflict: self.conflict_report(),
                 ..self.stats
             },
             root: self.root,
-            frontier: self.tree.open_len() + self.spilled(),
+            frontier: self.tree.open_len(),
             lp_point: None,
             stopped_by: None,
             raced: false,
@@ -3551,6 +3721,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 self.in_flight = self.key(root.objective);
                 if R::ACTIVE && self.rep.progress_due(self.elapsed()) {
                     let e = root_event(self.shared, self.dir, root.objective, self.elapsed());
+                    self.rep.on_workers(self.shared.workers());
                     self.rep.on_progress(&e);
                 }
                 assert_eq!(
@@ -3701,6 +3872,9 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                                 x: from.x.clone(),
                                 root: true,
                                 root_lp_iters: self.root_iter_bound(),
+                                plugin: None,
+                                bounds: Vec::new(),
+                                features: JobFeatures::default(),
                             };
                             if local {
                                 self.local = Some(LocalHeur::new(self.opts, Some(job)));
@@ -3758,6 +3932,19 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     /// Work the heuristics queue until the search halts: the worker's whole life. It is a racer
     /// in name only: it holds no tree, publishes no bound and takes no donated node.
     fn serve_heuristics(mut self) -> Outcome {
+        #[cfg(feature = "stats")]
+        let began = Instant::now();
+        self.work_the_queue();
+        #[cfg(feature = "stats")]
+        {
+            self.stats.heur_secs += began.elapsed().as_secs_f64();
+        }
+        self.outcome(Status::Unknown, f64::NAN)
+    }
+
+    /// The dedicated worker's life: the start heuristics, then the queue's points until the
+    /// search halts.
+    fn work_the_queue(&mut self) {
         let mut local = LocalRuns::default();
         if self.opts.local_mip {
             // From every column's bound nearest zero, before feasibility jump: where it finds a
@@ -3774,7 +3961,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             while let Some(job) = self.shared.wait_job() {
                 self.run_job(&job);
             }
-            return self.outcome(Status::Unknown, f64::NAN);
+            return;
         }
         loop {
             // Each new incumbent gets one search before the next queued point: the tree posts
@@ -3787,7 +3974,13 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 Polled::Idle => {}
             }
         }
-        self.outcome(Status::Unknown, f64::NAN)
+    }
+
+    /// Local-MIP in the heuristics pool, with this racer's own record of what it searched from.
+    fn pool_local_mip(&mut self) {
+        let mut runs = std::mem::take(&mut self.local_runs);
+        self.local_mip(&mut runs);
+        self.local_runs = runs;
     }
 
     /// Local-MIP ([`Options::local_mip`]) on the worker: once from every column's bound nearest
@@ -3818,6 +4011,11 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 (model, start)
             }
         };
+        // A search from an incumbent is an arm of the heuristics' budget ([`Options::heur_budget`]);
+        // the first, before any incumbent, always runs.
+        if key.is_finite() && !shared.ledger().allows(schedule::LOCAL_MIP) {
+            return;
+        }
         runs.searched = key;
         let stall = local_mip::STALL_PASSES / f64::from(1u32 << runs.fruitless.min(4));
         let seed = local_mip::SEED ^ self.stats.local_mip_runs;
@@ -3840,8 +4038,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 ..local_mip::Budget::default()
             },
             &mut |x| {
-                let x = self.polished(x);
-                if let Some(inc) = incumbent::verify(searched_model, &x, int_tol, feas_tol)
+                if let Some(x) = self.polished(x)
+                    && let Some(inc) = incumbent::verify(searched_model, &x, int_tol, feas_tol)
                     && let Offer::Taken { installed: true } =
                         self.offer_incumbent(inc, Found::LocalMip)
                 {
@@ -3869,6 +4067,9 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             // The incumbent is the search's own last point: no second search from it.
             runs.searched = shared.incumbent_key();
         }
+        shared
+            .ledger()
+            .charge(schedule::LOCAL_MIP, began.elapsed(), installed > 0);
         self.stats.local_mip_secs += began.elapsed().as_secs_f64();
         self.stats.local_mip_runs += 1;
         self.stats.local_mip_points += out.improvements;
@@ -3965,10 +4166,21 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     /// The heuristics a worker takes when there is one ([`Placement::Defer`]): the pump, the dive,
     /// the deferred plugin heuristics and the sub-MIP, from the root's basis and point.
     fn deferred_heuristics(&mut self, basis: &[BasisStatus], x: &[f64], root_lp_iters: u64) {
+        // Each step starts only while the search runs: once it halts, a heuristic that has not
+        // begun would only hold up its end.
         self.maybe_feasible_rounding(basis, root_lp_iters);
+        if self.shared.halted() {
+            return;
+        }
         self.maybe_pump_root(x);
+        if self.shared.halted() {
+            return;
+        }
         if self.opts.dive && self.wants_first_point() {
             self.try_dive(&[], basis, x);
+        }
+        if self.shared.halted() {
+            return;
         }
         self.run_plugin_heuristics(basis, x, Placement::Defer);
         self.maybe_sub_mip(x);
@@ -4007,18 +4219,325 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             && !shared.nested()
     }
 
+    /// Between nodes, at most once per [`Options::heur_pool_poll`]: become a heuristics worker
+    /// while the pool has fewer than its workers ([`Shared::join_pool_standing`]), or else a
+    /// jumper while the queue holds its high band ([`Shared::join_pool`]); either way park this
+    /// racer's tree in the node pool and work the queue, a jumper until the queue falls to its low
+    /// band, then take work back.
+    fn maybe_serve_pool(&mut self) {
+        // The lead stays on the tree: it reports progress and takes the restarts and the probe's
+        // result.
+        if !self.opts.heur_pool || self.lead() {
+            return;
+        }
+        let now = Instant::now();
+        if now < self.next_pool_check {
+            return;
+        }
+        self.next_pool_check = now + Duration::from_secs_f64(self.opts.heur_pool_poll.max(0.0));
+        let standing = self.shared.join_pool_standing();
+        if !standing && !self.shared.join_pool() {
+            return;
+        }
+        self.stats.heur_pool_joins += 1;
+        self.hand_over_tree();
+        self.shared.pool_member_empty(true);
+        let left = self.leave_tree();
+        self.work_pool(standing);
+        self.back_to_tree(left);
+    }
+
+    /// What a job from a node at `depth` with bound key `bound_key` and LP point `x` is worth to
+    /// the arm `arm` of the heuristics' ledger, higher better, and the features it was computed
+    /// from. The value is the log-odds that the job finds a better point ([`JOB_VALUE_WEIGHTS`])
+    /// over the node's promise (where its bound sits between this racer's best open bound and
+    /// the incumbent, 1 at the best, 0 at the incumbent; 1 without an incumbent), the point's
+    /// integrality (the share of integer columns already integral, which sets how small a RINS
+    /// or RENS neighbourhood is), the arm's record (`(found + 1) / (calls + 1)`), whether the
+    /// incumbent there is now is untried by a node job, the node's depth, and the solve's
+    /// seconds so far (both as `ln(1 + ·)`).
+    fn node_job_value(
+        &self,
+        bound_key: f64,
+        x: &[f64],
+        arm: usize,
+        depth: u32,
+    ) -> (f64, JobFeatures) {
+        let inc = self.shared.incumbent_key();
+        let promise = if inc.is_finite() {
+            let best = self.open_bound_key().min(bound_key);
+            let gap = inc - best;
+            if gap > 0.0 {
+                (1.0 - (bound_key - best) / gap).clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        } else {
+            1.0
+        };
+        let relax = self.relax();
+        let (mut ints, mut integral) = (0usize, 0usize);
+        for (j, &v) in x.iter().enumerate().take(relax.num_cols()) {
+            if relax.is_integer(j) {
+                ints += 1;
+                integral += usize::from((v - v.round()).abs() <= self.opts.int_tol);
+            }
+        }
+        let integrality = if ints == 0 {
+            1.0
+        } else {
+            integral as f64 / ints as f64
+        };
+        let record = self.shared.ledger().account(arm);
+        let record = (record.found + 1) as f64 / (record.calls + 1) as f64;
+        let novel = f64::from(u8::from(self.shared.node_job_novel_always()));
+        let secs = self.shared.start.elapsed().as_secs_f64();
+        let [
+            bias,
+            w_promise,
+            w_integrality,
+            w_record,
+            w_novel,
+            w_depth,
+            w_secs,
+        ] = JOB_VALUE_WEIGHTS;
+        let value = bias
+            + w_promise * promise
+            + w_integrality * integrality
+            + w_record * record
+            + w_novel * novel
+            + w_depth * f64::from(depth).ln_1p()
+            + w_secs * secs.ln_1p();
+        let features = [
+            promise as f32,
+            integrality as f32,
+            record as f32,
+            novel as f32,
+            depth as f32,
+            secs as f32,
+        ];
+        (value, features)
+    }
+
+    /// Whether a node whose bound key is `bound_key` is worth a node job
+    /// ([`Options::heur_queue_promise`]): always with the rule off or no incumbent, and otherwise
+    /// when the node's bound lies in the better half of the gap between this racer's best open
+    /// bound and the incumbent.
+    fn node_job_promising(&self, bound_key: f64) -> bool {
+        let inc = self.shared.incumbent_key();
+        if !self.opts.heur_queue_promise || !inc.is_finite() {
+            return true;
+        }
+        let best = self.open_bound_key().min(bound_key);
+        bound_key <= best + PROMISE_SHARE * (inc - best)
+    }
+
+    /// Charge the time since the last mark to the tree for the heuristics' budget, unless this
+    /// racer is away from it.
+    fn tick_tree(&mut self) {
+        if self.away || !self.shared.ledger().on() {
+            return;
+        }
+        let now = Instant::now();
+        self.shared.ledger().add_tree(now - self.tree_mark);
+        self.tree_mark = now;
+    }
+
+    /// Leave the tree for work beside it, charging the tree its time so far: `true` when this
+    /// call left it, for the matching [`Racer::back_to_tree`].
+    fn leave_tree(&mut self) -> bool {
+        if self.away {
+            return false;
+        }
+        self.tick_tree();
+        self.away = true;
+        true
+    }
+
+    /// Come back to the tree after work beside it that this racer's [`Racer::leave_tree`] began.
+    fn back_to_tree(&mut self, left: bool) {
+        if left {
+            self.away = false;
+            self.tree_mark = Instant::now();
+        }
+    }
+
+    /// Work the heuristics queue as a member of the pool until this racer leaves it, then take
+    /// work back to the tree. A heuristics worker (`standing`) stays until the search halts, as a
+    /// dedicated worker would; a jumper without a job goes back once the queue has fallen to its
+    /// low band ([`Shared::jump_back`]), and otherwise waits for the next job.
+    fn work_pool(&mut self, standing: bool) {
+        #[cfg(feature = "stats")]
+        let began = Instant::now();
+        let wait = Duration::from_secs_f64(self.opts.heur_pool_poll.max(0.0));
+        loop {
+            // A worker gives each new incumbent one Local-MIP search before its next job, as the
+            // dedicated worker does: the queue is rarely empty, so waiting for an empty one
+            // would starve the search. It returns at once while the incumbent is one it searched.
+            if standing && self.opts.local_mip {
+                self.pool_local_mip();
+            }
+            let job = match self.shared.pool_job() {
+                Some(job) => job,
+                // A jumper goes back once the queue has fallen to its low band; a worker stays.
+                None if !standing && self.shared.jump_back() => break,
+                None => match self.shared.pool_wait_job(wait) {
+                    Some(job) => job,
+                    None if self.shared.halted() => {
+                        self.shared.leave_pool(standing);
+                        break;
+                    }
+                    None => {
+                        // No job came: a member runs Local-MIP from a new incumbent, as the
+                        // dedicated worker does between its jobs.
+                        if self.opts.local_mip {
+                            self.pool_local_mip();
+                        }
+                        continue;
+                    }
+                },
+            };
+            self.stats.heur_pool_jobs += 1;
+            self.run_job(&job);
+        }
+        self.shared.pool_member_empty(false);
+        // Back on the tree with work for a while: a parked tree whole, or else a batch of the
+        // pool's best nodes, so the racer does not touch the pool again at once.
+        if let Some(tree) = self.shared.take_parked(self.me) {
+            self.tree = *tree;
+        }
+        let batch = if self.tree.open_len() == 0 {
+            self.shared.take_nodes(self.me, self.opts.heur_pool_take)
+        } else {
+            Vec::new()
+        };
+        for d in batch {
+            let id = self.tree.adopt(
+                &d.trail,
+                &d.branchings,
+                d.step,
+                d.bound_key,
+                d.depth,
+                d.basis,
+            );
+            self.tree.enqueue(id);
+        }
+        // Or else the pool's best batch of the exchange or the spill.
+        if self.tree.open_len() == 0
+            && let Some(batch) = self.shared.take_batch(self.me, f64::INFINITY)
+        {
+            self.absorb_batch(batch);
+        }
+        #[cfg(feature = "stats")]
+        {
+            self.stats.heur_secs += began.elapsed().as_secs_f64();
+        }
+    }
+
+    /// A plugin heuristic's job: the heuristic at index `i` of [`Options::heuristics`], from the
+    /// node point, basis and bounds the job pinned, with the items it reads live taken from the
+    /// search now. Charged to its arm of the heuristics' budget, and dropped when the arm no longer
+    /// allows it.
+    fn run_plugin_job(&mut self, i: usize, job: &HeurJob) {
+        let opts: &'a Options = self.opts;
+        let Some(h) = opts.heuristics.get(i) else {
+            return;
+        };
+        let arm = schedule::PLUGINS + i;
+        if !self.shared.ledger().allows(arm) {
+            return;
+        }
+        let left = self.leave_tree();
+        let (began, installs) = (Instant::now(), self.installs);
+        #[cfg(feature = "stats")]
+        let before = self.shared.incumbent_key();
+        self.stats.heur_jobs += 1;
+        self.on_job = true;
+        self.run_heuristic(h, &job.x, &job.basis, &job.bounds);
+        self.drain_offers();
+        self.on_job = false;
+        self.shared
+            .ledger()
+            .charge(arm, began.elapsed(), self.installs > installs);
+        #[cfg(feature = "stats")]
+        {
+            let after = self.shared.incumbent_key();
+            let gain = if before.is_finite() && after < before {
+                (before - after) / before.abs().max(1.0)
+            } else {
+                0.0
+            };
+            let found = self.installs > installs;
+            self.shared.log_job(
+                arm,
+                &job.features,
+                found,
+                gain,
+                began.elapsed().as_secs_f64(),
+            );
+        }
+        self.back_to_tree(left);
+    }
+
     /// Run heuristics from a point the heuristics queue held: the deferred root heuristics from
     /// the root's, the sub-MIP from any other.
     fn run_job(&mut self, job: &HeurJob) {
+        // A job taken after the search halted is not run: the search ends when its threads do.
+        if self.shared.halted() {
+            return;
+        }
+        if let Some(i) = job.plugin {
+            self.run_plugin_job(i as usize, job);
+            return;
+        }
+        // A node job its arm's budget no longer allows is dropped: it waited behind others that
+        // spent the share ([`Options::heur_budget`]). The root's job is never charged.
+        if !job.root && !self.shared.ledger().allows(schedule::SUB_MIP) {
+            return;
+        }
+        let left = self.leave_tree();
+        let began = Instant::now();
         self.stats.heur_jobs += 1;
         self.on_job = true;
+        let installed = self.stats.heur_incumbents;
+        let (installs, runs) = (self.installs, self.stats.sub_mip_runs);
+        let inc_key = self.shared.incumbent_key();
         if job.root {
             self.deferred_heuristics(&job.basis, &job.x, job.root_lp_iters);
         } else {
             self.maybe_sub_mip(&job.x);
         }
         self.maybe_crossover();
+        if !job.root {
+            self.shared
+                .node_job_done(self.stats.heur_incumbents > installed, inc_key);
+            // A call is a sub-MIP searched or a point found: a neighbourhood refused before its
+            // search (too few fixings, no time) costs nothing and counts no miss.
+            let found = self.installs > installs;
+            if found || self.stats.sub_mip_runs > runs {
+                self.shared
+                    .ledger()
+                    .charge(schedule::SUB_MIP, began.elapsed(), found);
+            }
+            #[cfg(feature = "stats")]
+            {
+                let after = self.shared.incumbent_key();
+                let gain = if inc_key.is_finite() && after < inc_key {
+                    (inc_key - after) / inc_key.abs().max(1.0)
+                } else {
+                    0.0
+                };
+                self.shared.log_job(
+                    schedule::SUB_MIP,
+                    &job.features,
+                    found,
+                    gain,
+                    began.elapsed().as_secs_f64(),
+                );
+            }
+        }
         self.on_job = false;
+        self.back_to_tree(left);
     }
 
     /// The lead's checkpoint for probing that races the root ([`Options::probing_race`]):
@@ -4519,6 +5038,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         let mut follow = move |objective: f64| {
             let elapsed = shared.elapsed();
             if rep.progress_due(elapsed) {
+                rep.on_workers(shared.workers());
                 rep.on_progress(&root_event(shared, dir, objective, elapsed));
             }
         };
@@ -4752,13 +5272,15 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             &nb.sub,
             &sub_opts,
             Pseudocost::default(),
-            self.shared.halt_code(),
+            &self.shared.as_outer(),
             self.root_threads(),
         );
         if !sol.objective.is_finite() || sol.x.len() != self.lp.num_cols() {
             return false;
         }
-        let x = self.polished(&sol.x);
+        let Some(x) = self.polished(&sol.x) else {
+            return false;
+        };
         let Some(inc) = incumbent::verify(self.lp, &x, int_tol, self.opts.feas_tol) else {
             return false;
         };
@@ -4880,11 +5402,31 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     /// ([`incumbent::polish`]): a sub-MIP's postsolve can leave them anywhere inside the
     /// feasibility tolerance, and on a model whose objective reads them that reads as a point
     /// better than the true optimum (markshare_4_0: 0.99999 against 1). `x` itself when there is
-    /// nothing to polish.
-    fn polished(&self, x: &[f64]) -> Vec<f64> {
+    /// nothing to polish. `None` once the search has halted: every LP a racer solves stops at the
+    /// halt, so the polish could not end, and the unpolished point is the one that can read
+    /// better than the optimum the search just proved; it is not offered. A halt that lands while
+    /// the polish runs is read again after it.
+    fn polished(&self, x: &[f64]) -> Option<Vec<f64>> {
+        if self.lp_halted() {
+            return None;
+        }
         let mut o = self.lp_opts.clone();
         o.time_limit = self.remaining().map(|r| r.max(0.0)).or(o.time_limit);
-        incumbent::polish(self.lp, x, &o).unwrap_or_else(|| x.to_vec())
+        match incumbent::polish(self.lp, x, &o) {
+            Some(p) => Some(p),
+            None if self.lp_halted() => None,
+            None => Some(x.to_vec()),
+        }
+    }
+
+    /// Whether an LP this racer solves now would stop at once: this search, or the one it runs
+    /// inside, has halted.
+    fn lp_halted(&self) -> bool {
+        self.shared.halted()
+            || self
+                .shared
+                .outer_halted_flag()
+                .is_some_and(|f| f.load(Ordering::Acquire))
     }
 
     /// Whether the root heuristics that look for a first point should run: no incumbent exists,
@@ -4902,9 +5444,6 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         if k < self.seen_key {
             self.seen_key = k;
             self.cutoff_key = self.rule.cutoff(k);
-            if let Some(spill) = &mut self.spill {
-                spill.prune(self.cutoff_key);
-            }
             return true;
         }
         false
@@ -4944,12 +5483,64 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     fn node_heuristics(&mut self, x: &[f64], basis: &[BasisStatus], trail: &[(usize, f64, f64)]) {
         let opts: &'a Options = self.opts;
         let nodes = self.nodes;
-        for h in opts
+        for (i, h) in opts
             .heuristics
             .iter()
-            .filter(|h| h.node_every() > 0 && nodes.is_multiple_of(h.node_every()))
+            .enumerate()
+            .filter(|(_, h)| h.node_every() > 0 && nodes.is_multiple_of(h.node_every()))
         {
+            // Each plugin heuristic is an arm of the heuristics' budget ([`Options::heur_budget`]):
+            // it runs while its share allows, and its call and what it found are charged to it.
+            let arm = schedule::PLUGINS + i;
+            if !self.shared.ledger().allows(arm) {
+                continue;
+            }
+            // A deferred heuristic is one the tree should not wait for: with the queue its call
+            // becomes a job, carrying the node's point and what it declares pinned, and the racer
+            // goes on. A local one runs here.
+            let data = h.job_data();
+            if data.kind == HeurKind::Deferred && self.queues_heuristics() {
+                let by_value = self.shared.queue_by_value();
+                if by_value || self.shared.queue_wants_job() {
+                    let pins = |item| data.items.contains(&(item, Carry::Pinned));
+                    let (value, features) = if by_value {
+                        self.node_job_value(self.in_flight, x, arm, 0)
+                    } else {
+                        (f64::INFINITY, JobFeatures::default())
+                    };
+                    // The racer decides whether the node is worth the heuristic, by the same
+                    // floor as a node job ([`Options::heur_min_value`]); the queue only holds it.
+                    if value < self.shared.min_job_value() {
+                        continue;
+                    }
+                    self.shared.try_post(value, || HeurJob {
+                        basis: if pins(JobItem::NodeBasis) {
+                            basis.to_vec()
+                        } else {
+                            Vec::new()
+                        },
+                        x: x.to_vec(),
+                        root: false,
+                        root_lp_iters: 0,
+                        plugin: Some(i as u32),
+                        bounds: if pins(JobItem::NodeBounds) {
+                            trail.to_vec()
+                        } else {
+                            Vec::new()
+                        },
+                        features,
+                    });
+                }
+                continue;
+            }
+            let left = self.leave_tree();
+            let (began, installs) = (Instant::now(), self.installs);
             self.run_heuristic(h, x, basis, trail);
+            self.drain_offers();
+            self.shared
+                .ledger()
+                .charge(arm, began.elapsed(), self.installs > installs);
+            self.back_to_tree(left);
         }
     }
 
@@ -5137,14 +5728,16 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 &sub,
                 &sub_opts,
                 Pseudocost::default(),
-                self.shared.halt_code(),
+                &self.shared.as_outer(),
                 1,
             );
             self.stats.proximity_runs += 1;
             if !sol.objective.is_finite() || sol.x.len() != self.lp.num_cols() {
                 return;
             }
-            let x = self.polished(&sol.x);
+            let Some(x) = self.polished(&sol.x) else {
+                return;
+            };
             let Some(inc) = incumbent::verify(self.lp, &x, self.opts.int_tol, self.opts.feas_tol)
             else {
                 return;
@@ -5167,6 +5760,11 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         rate: submip::FixingRate,
         on_worker: bool,
     ) -> Option<submip::Outcome> {
+        // Once the search halted no neighbourhood is searched: its presolve alone can take
+        // seconds on a large model, and checks no halt.
+        if self.shared.halted() {
+            return None;
+        }
         let model = self.heur_relax();
         let int_tol = self.opts.int_tol;
         let nb = match self.rins_centre() {
@@ -5225,7 +5823,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             &nb.sub,
             &sub_opts,
             Pseudocost::default(),
-            self.shared.halt_code(),
+            &self.shared.as_outer(),
             if on_worker { 1 } else { self.root_threads() },
         );
         self.stats.sub_mip_nodes += sol.nodes;
@@ -5242,7 +5840,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             } else {
                 self.stats.sub_mip_found += 1;
                 let x = self.polished(&sol.x);
-                match incumbent::verify(self.lp, &x, int_tol, self.opts.feas_tol) {
+                match x.and_then(|x| incumbent::verify(self.lp, &x, int_tol, self.opts.feas_tol)) {
                     Some(inc) => {
                         if self.offer_incumbent(inc, Found::SubMip).carried() {
                             self.stats.heur_incumbents += 1;
@@ -5261,7 +5859,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     /// better objective than the incumbent's (the RINS construction with the pooled point in the
     /// LP point's place). Each pooled point is paired with each incumbent once, newest first.
     fn maybe_crossover(&mut self) {
-        if !self.opts.crossover || !self.on_job {
+        if !self.opts.crossover || !self.on_job || self.shared.halted() {
             return;
         }
         let Some(centre) = self.rins_centre() else {
@@ -5316,15 +5914,15 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             &nb.sub,
             &sub_opts,
             Pseudocost::default(),
-            self.shared.halt_code(),
+            &self.shared.as_outer(),
             1,
         );
         self.stats.crossover_runs += 1;
         if !sol.objective.is_finite() || sol.x.len() != self.lp.num_cols() {
             return;
         }
-        let x = self.polished(&sol.x);
-        if let Some(inc) = incumbent::verify(self.lp, &x, int_tol, self.opts.feas_tol)
+        if let Some(x) = self.polished(&sol.x)
+            && let Some(inc) = incumbent::verify(self.lp, &x, int_tol, self.opts.feas_tol)
             && let Offer::Taken { installed: true } = self.offer_incumbent(inc, Found::Crossover)
         {
             self.stats.crossover_found += 1;
@@ -5358,8 +5956,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         let Some(x) = out.point else {
             return;
         };
-        let x = self.polished(&x[..self.lp.num_cols()]);
-        if let Some(inc) = incumbent::verify(self.lp, &x, self.opts.int_tol, self.opts.feas_tol)
+        if let Some(x) = self.polished(&x[..self.lp.num_cols()])
+            && let Some(inc) = incumbent::verify(self.lp, &x, self.opts.int_tol, self.opts.feas_tol)
             && let Offer::Taken { installed: true } = self.offer_incumbent(inc, Found::Rounding)
         {
             self.stats.fra_found += 1;
@@ -5379,8 +5977,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         let Some(x) = out.point else {
             return;
         };
-        let x = self.polished(&x);
-        if let Some(inc) = incumbent::verify(self.lp, &x, self.opts.int_tol, self.opts.feas_tol)
+        if let Some(x) = self.polished(&x)
+            && let Some(inc) = incumbent::verify(self.lp, &x, self.opts.int_tol, self.opts.feas_tol)
             && let Offer::Taken { installed: true } = self.offer_incumbent(inc, Found::Rounding)
         {
             self.stats.fra_eq_found += 1;
@@ -5407,6 +6005,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 self.opts.feas_tol,
                 config,
                 remaining,
+                &self.lp_opts.callbacks,
                 &mut fp_stats,
             );
             self.stats.fp_pumps += fp_stats.pumps;
@@ -5422,7 +6021,9 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     /// The node loop: plunge target first, best-bound backtrack, prune-at-pop, budget checks.
     fn main_loop(&mut self) -> Stop {
         let racing = self.shared.racers() > 1;
+        self.back_to_tree(true);
         loop {
+            self.tick_tree();
             self.in_flight = f64::INFINITY;
             if self.shared.halted() {
                 return Stop::Halted;
@@ -5441,11 +6042,6 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 return Stop::Nodes;
             }
             if self.nodes >= self.next_memory_check && self.memory_full() {
-                return Stop::Memory;
-            }
-            // Spilled nodes that cannot be read back cannot be searched: no proof may close
-            // without them.
-            if self.spill.as_ref().is_some_and(Spill::broken) {
                 return Stop::Memory;
             }
             match self.probe_checkpoint() {
@@ -5477,14 +6073,12 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 }
             }
             if racing {
-                self.shared.publish_open(
-                    self.me,
-                    self.open_bound_key(),
-                    self.tree.open_len() + self.spilled(),
-                );
+                self.shared
+                    .publish_open(self.me, self.open_bound_key(), self.tree.open_len());
                 if self.shared.hungry() {
-                    self.donate();
+                    self.feed_waiting();
                 }
+                self.maybe_serve_pool();
             }
             // Gap limit: a global stop beside the budgets, exactly the field's semantics
             // (SCIP `limits/gap` et al.). Checked at the loop top so it fires as soon as an
@@ -5510,10 +6104,15 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             self.from_frontier = plunge.is_none();
             let id = match plunge.or_else(|| self.next_open()) {
                 Some(id) => id,
-                None => match self.find_work() {
-                    Ok(id) => id,
-                    Err(stop) => return stop,
-                },
+                None => {
+                    let left = self.leave_tree();
+                    let work = self.find_work();
+                    self.back_to_tree(left);
+                    match work {
+                        Ok(id) => id,
+                        Err(stop) => return stop,
+                    }
+                }
             };
             self.frontier_nodes += u64::from(self.from_frontier);
             // The node's warm start is read once, by this solve: take it out of the tree now, so
@@ -5579,6 +6178,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             // the event snapshot. Statically dead under `Silent`.
             if R::ACTIVE && self.rep.progress_due(self.elapsed()) {
                 let e = self.event();
+                self.rep.on_workers(self.shared.workers());
                 self.rep.on_progress(&e);
             }
             if self.lead()
@@ -5921,23 +6521,19 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         }
     }
 
-    /// Whether this racer moves open nodes to disk under memory pressure: the option is on, the
-    /// search is not a sub-MIP, and the search has a spill directory.
+    /// Whether this racer donates open nodes to the pool under memory pressure: the option is on
+    /// and the search is not a sub-MIP.
     fn spills(&self) -> bool {
-        self.opts.spill && !self.shared.nested() && self.shared.spill_dir().is_some()
+        self.opts.spill && !self.shared.nested()
     }
 
-    /// Open nodes this racer holds on disk.
-    fn spilled(&self) -> usize {
-        self.spill.as_ref().map_or(0, Spill::len)
-    }
-
-    /// Move this racer's worst open nodes to disk once its tree has grown to its mark
+    /// Donate this racer's worst open nodes to the pool once its tree has grown to its mark
     /// ([`Racer::spill_mark`]), down to [`SPILL_LOW_WATER`] of it. The first reading at the spill
     /// threshold sets the mark to the tree's size. A reading at the limit (`full`, the share of
     /// the limit read) that is higher than this racer's last one at the limit lowers the mark to
-    /// that share of the tree. Returns `false` only when the tree is over its mark and its nodes
-    /// could not be written, which at the limit stops the search as without spilling.
+    /// that share of the tree. The racer encodes each batch and hands it over without waiting;
+    /// the pool decides what goes to disk. Returns `false` only when a batch could not be encoded,
+    /// which at the limit stops the search as without spilling.
     ///
     /// The process's resident set does not fall after a spill: the allocator keeps the freed
     /// memory and the tree reuses it. So a reading at the limit that has not grown since the last
@@ -5976,41 +6572,93 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         let keep = open.saturating_sub(excess).max(SPILL_KEEP);
         let ids = self.tree.drain_worst(keep);
         let segment = spill_segment_len(self.spill_mark - target, per_open);
-        let dir = self
-            .shared
-            .spill_dir()
-            .expect("spills() checked the directory");
-        let spill = self.spill.get_or_insert_with(|| Spill::new(dir, self.me));
-        // Bound-contiguous batches, best first: a segment is read back whole.
-        for (k, batch) in ids.chunks(segment).enumerate() {
-            if spill.write(&self.tree, batch).is_err() {
-                for &id in ids[k * segment..].iter() {
-                    self.tree.enqueue(id);
+        // Bound-contiguous batches, best first: a batch is taken back whole.
+        for (k, leaves) in ids.chunks(segment).enumerate() {
+            match Batch::encode(&self.tree, leaves) {
+                Ok(Some(batch)) => {
+                    let open = batch.open();
+                    if self.shared.donate_batch(batch).is_err() {
+                        // The pool's disk is behind: keep these nodes and the rest, and race on.
+                        // The next reading tries again; 110 % of the limit still stops the search.
+                        self.spill.refused += 1;
+                        for &id in ids[k * segment..].iter() {
+                            self.tree.enqueue(id);
+                        }
+                        return true;
+                    }
+                    self.spill.spilled += open;
+                    self.spill.handed += 1;
+                    for &id in leaves {
+                        let _ = self.tree.take_basis(id);
+                        self.tree.close(id);
+                    }
                 }
-                for &id in &ids[..k * segment] {
-                    let _ = self.tree.take_basis(id);
-                    self.tree.close(id);
+                Ok(None) => {}
+                Err(_) => {
+                    self.spill.errors += 1;
+                    for &id in ids[k * segment..].iter() {
+                        self.tree.enqueue(id);
+                    }
+                    return false;
                 }
-                return false;
             }
-        }
-        for id in ids {
-            let _ = self.tree.take_basis(id);
-            self.tree.close(id);
         }
         true
     }
 
-    /// The most promising open node: from the frontier, after reading spilled nodes back when the
-    /// best of them beats it (or the frontier is empty).
-    fn next_open(&mut self) -> Option<NodeId> {
-        while let Some(spill) = &mut self.spill
-            && !spill.is_empty()
-            && !spill.broken()
-            && spill.best_key() < self.tree.best_open_bound().unwrap_or(f64::INFINITY)
+    /// Take `batch` from the pool into this racer's tree: its open nodes below the cutoff are
+    /// enqueued, the rest pruned. A parked tree replaces an empty one as it is, bases and all; a
+    /// batch that does not decode stops the search as at the memory limit, since its nodes cannot
+    /// be searched.
+    fn absorb_batch(&mut self, batch: Batch) {
+        let empty = self.tree.memory().nodes == 0 && self.plunge.is_none();
+        let bytes = match batch {
+            Batch::Tree { tree, open, .. } if empty => {
+                self.tree = *tree;
+                self.cut_again = None;
+                self.spill.read_back += open;
+                return;
+            }
+            other => match other.into_bytes() {
+                Ok(b) => b,
+                Err(_) => {
+                    self.spill.errors += 1;
+                    self.shared.halt(Halt::Memory);
+                    return;
+                }
+            },
+        };
+        match self
+            .tree
+            .read_forest(&mut bytes.as_slice(), self.cutoff_key)
         {
-            spill.read_best(&mut self.tree, self.cutoff_key);
+            Ok((kept, pruned)) => {
+                self.spill.read_back += kept;
+                self.spill.pruned += pruned;
+            }
+            Err(_) => {
+                self.spill.errors += 1;
+                self.shared.halt(Halt::Memory);
+            }
         }
+    }
+
+    /// Take the pool's best batch when its best bound beats this racer's frontier (or the frontier
+    /// is empty): the best open work in the search does not wait in the pool while the racers
+    /// search worse nodes. One relaxed load when the pool holds nothing better.
+    fn pull_batch(&mut self) {
+        let frontier = self.tree.best_open_bound().unwrap_or(f64::INFINITY);
+        if self.shared.l1_best_key() < frontier
+            && let Some(batch) = self.shared.take_batch(self.me, frontier)
+        {
+            self.absorb_batch(batch);
+        }
+    }
+
+    /// The most promising open node: from the frontier, after taking the pool's best batch when
+    /// it beats the frontier ([`Racer::pull_batch`]).
+    fn next_open(&mut self) -> Option<NodeId> {
+        self.pull_batch();
         self.tree.pop_best()
     }
 
@@ -6018,10 +6666,34 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     /// for a donated node, or for the search to halt.
     fn find_work(&mut self) -> Result<NodeId, Stop> {
         if self.shared.racers() == 1 {
-            return Err(Stop::Proven); // frontier empty — proof closed
+            // The pool's batches are this racer's too: the proof closes once they are spent. A
+            // batch on disk is read back by the pool's thread; with nothing else to do the racer
+            // waits for it.
+            while self.shared.l1_holds_batches() {
+                if self.shared.halted() {
+                    return Err(Stop::Halted);
+                }
+                if let Some(batch) = self.shared.take_batch(self.me, f64::INFINITY) {
+                    self.absorb_batch(batch);
+                    if let Some(id) = self.tree.pop_best() {
+                        return Ok(id);
+                    }
+                } else {
+                    std::thread::sleep(L1_WAIT);
+                }
+            }
+            return Err(Stop::Proven); // frontier and pool empty — proof closed
         }
         loop {
-            match self.shared.wait_for_work(self.me) {
+            #[cfg(feature = "stats")]
+            let began = Instant::now();
+            let work = self.shared.wait_for_work(self.me);
+            #[cfg(feature = "stats")]
+            let began = {
+                self.stats.idle_secs += began.elapsed().as_secs_f64();
+                Instant::now()
+            };
+            match work {
                 Some(Work::Node(d)) => {
                     return Ok(self.tree.adopt(
                         &d.trail,
@@ -6032,20 +6704,17 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                         d.basis,
                     ));
                 }
-                Some(Work::Segment(segment)) => {
-                    let dir = self
-                        .shared
-                        .spill_dir()
-                        .expect("a segment was written into the search's directory");
-                    let me = self.me;
-                    let spill = self.spill.get_or_insert_with(|| Spill::new(dir, me));
-                    spill.adopt(segment);
-                    spill.read_best(&mut self.tree, self.cutoff_key);
-                    if spill.broken() {
-                        return Err(Stop::Memory);
-                    }
-                    // Every node of it may be pruned by the cutoff: then wait again.
+                Some(Work::Tree(tree)) => {
+                    self.tree = *tree;
+                    self.cut_again = None;
                     if let Some(id) = self.next_open() {
+                        return Ok(id);
+                    }
+                }
+                Some(Work::Batch(batch)) => {
+                    self.absorb_batch(batch);
+                    // Every node of it may be pruned by the cutoff: then wait again.
+                    if let Some(id) = self.tree.pop_best() {
                         return Ok(id);
                     }
                 }
@@ -6053,6 +6722,39 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 Some(Work::Heur(job)) => {
                     self.run_job(&job);
                     self.shared.end_job();
+                    #[cfg(feature = "stats")]
+                    {
+                        self.stats.heur_secs += began.elapsed().as_secs_f64();
+                    }
+                }
+                Some(Work::Start) => {
+                    // As on a dedicated worker: Local-MIP first, from every column's bound nearest
+                    // zero; then a jump run that ends without a point starts again from a new seed
+                    // while nothing else waits.
+                    if self.opts.local_mip {
+                        self.pool_local_mip();
+                    }
+                    if self.opts.feasibility_jump {
+                        self.feasibility_jump(true);
+                    }
+                    if self.opts.tempering && tempering::applies(self.lp) {
+                        self.tempering();
+                    }
+                    self.shared.end_start();
+                    #[cfg(feature = "stats")]
+                    {
+                        self.stats.heur_secs += began.elapsed().as_secs_f64();
+                    }
+                    // The racer that ran the start work stays on as the pool's standing member,
+                    // as the dedicated worker it stands in for would.
+                    if self.shared.join_pool_standing() {
+                        self.stats.heur_pool_joins += 1;
+                        self.shared.pool_member_empty(true);
+                        self.work_pool(true);
+                        if let Some(id) = self.next_open() {
+                            return Ok(id);
+                        }
+                    }
                 }
                 None => return Err(Stop::Halted),
             }
@@ -6103,18 +6805,98 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         self.shared.finish(ticket, index, outcome);
     }
 
-    /// Hand an idle racer work: this racer's most promising open node, with its basis. A racer
-    /// with no node to spare (the plunge target stays, and a racer never gives away its last
-    /// node) hands over the best segment of its spilled nodes instead, so that work on disk is
-    /// raced too rather than waiting for the one racer that wrote it.
+    /// Park this racer's whole tree, the plunge target enqueued, in the node pool as one item for
+    /// any racer to take: the racer leaves for the heuristics worker pool and holds nothing while
+    /// it is away. No node is unpacked.
+    fn hand_over_tree(&mut self) {
+        if let Some(id) = self.plunge.take() {
+            self.tree.enqueue(id);
+        }
+        self.cut_again = None;
+        self.shared.park_tree(std::mem::take(&mut self.tree));
+        self.shared.publish_open(self.me, f64::INFINITY, 0);
+    }
+
+    /// Hand an idle racer work: this racer's most promising open node, with its basis. The plunge
+    /// target stays, and a racer never gives away its last node.
+    /// A racer waits for work: hand it some. With the exchange ([`Options::node_exchange_secs`])
+    /// a racer with nodes to spare gives the pool a batch from the middle of its frontier, at most
+    /// once per interval; between batches, or with too few nodes for one, its most promising
+    /// node, so a waiting racer never waits out the interval.
+    fn feed_waiting(&mut self) {
+        if self.opts.node_exchange_secs > 0.0 {
+            let now = Instant::now();
+            if now >= self.next_exchange {
+                self.next_exchange = now + Duration::from_secs_f64(self.opts.node_exchange_secs);
+                if self.exchange_out() {
+                    return;
+                }
+            }
+        }
+        self.donate();
+    }
+
+    /// Give the pool a batch of [`Options::node_exchange_batch`] open nodes from the middle of this
+    /// racer's frontier: drawn at random from the ranks between the best quarter and the worst
+    /// third, so the racer keeps its most promising nodes and the pool does not fill with
+    /// hopeless ones. `false` when the frontier holds fewer than four batches, or the batch does
+    /// not encode; the frontier is then as it was. One pool lock, no file.
+    fn exchange_out(&mut self) -> bool {
+        let size = self.opts.node_exchange_batch.max(1);
+        let open = self.tree.open_len();
+        if open < 4 * size {
+            return false;
+        }
+        // Ranks open/4.. in order, best first.
+        let below = self.tree.drain_worst(open / 4);
+        let span = (below.len() * 2 / 3).max(size).min(below.len());
+        let mut picks: Vec<usize> = (0..span).collect();
+        for k in 0..size {
+            let r = k + (self.exchange_rand() % (span - k) as u64) as usize;
+            picks.swap(k, r);
+        }
+        let mut chosen: Vec<usize> = picks[..size].to_vec();
+        chosen.sort_unstable();
+        let leaves: Vec<NodeId> = chosen.iter().map(|&k| below[k]).collect();
+        match Batch::encode(&self.tree, &leaves) {
+            Ok(Some(batch)) => {
+                self.shared.push_batch(batch);
+                for &id in &leaves {
+                    let _ = self.tree.take_basis(id);
+                    self.tree.close(id);
+                }
+                let mut given = chosen.into_iter().peekable();
+                for (k, &id) in below.iter().enumerate() {
+                    if given.peek() == Some(&k) {
+                        given.next();
+                    } else {
+                        self.tree.enqueue(id);
+                    }
+                }
+                self.stats.exchanged += size as u64;
+                true
+            }
+            _ => {
+                for &id in &below {
+                    self.tree.enqueue(id);
+                }
+                false
+            }
+        }
+    }
+
+    /// The exchange's next draw (xorshift64).
+    fn exchange_rand(&mut self) -> u64 {
+        let mut x = self.exchange_rng;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.exchange_rng = x;
+        x
+    }
+
     fn donate(&mut self) {
         if self.plunge.is_none() && self.tree.open_len() < 2 {
-            if let Some(spill) = &mut self.spill
-                && !spill.broken()
-                && let Some(segment) = spill.hand_off()
-            {
-                self.shared.donate_segment(segment);
-            }
             return;
         }
         let Some(id) = self.tree.pop_best() else {
@@ -6295,12 +7077,38 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         };
         let learn = !matches!(branching, Branching::Indicator { .. });
         if matches!(branching, Branching::On { .. }) {
-            if self.queues_heuristics() {
-                self.shared.try_post(|| HeurJob {
+            if self.queues_heuristics() && self.shared.queue_by_value() {
+                // A racer posts a branching's point when it is likely enough to find
+                // ([`Options::heur_min_value`]), worth that likelihood: the queue keeps the most
+                // valuable and drops the rest ([`ValueQueue`]).
+                let (value, features) =
+                    self.node_job_value(bound_key, &sol.x, schedule::SUB_MIP, depth);
+                if value >= self.shared.min_job_value() {
+                    self.shared.try_post(value, || HeurJob {
+                        basis: Vec::new(),
+                        x: sol.x.clone(),
+                        root: false,
+                        root_lp_iters: 0,
+                        plugin: None,
+                        bounds: Vec::new(),
+                        features,
+                    });
+                }
+            } else if self.queues_heuristics()
+                && self.shared.queue_wants_job()
+                && self.shared.node_jobs_wanted()
+                && self.shared.ledger().allows(schedule::SUB_MIP)
+                && self.shared.node_job_novel()
+                && self.node_job_promising(bound_key)
+            {
+                self.shared.try_post(f64::INFINITY, || HeurJob {
                     basis: Vec::new(),
                     x: sol.x.clone(),
                     root: false,
                     root_lp_iters: 0,
+                    plugin: None,
+                    bounds: Vec::new(),
+                    features: JobFeatures::default(),
                 });
             } else if let Some(local) = self.local.as_mut().filter(|l| l.job.is_none()) {
                 local.job = Some(HeurJob {
@@ -6308,6 +7116,9 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                     x: sol.x.clone(),
                     root: false,
                     root_lp_iters: 0,
+                    plugin: None,
+                    bounds: Vec::new(),
+                    features: JobFeatures::default(),
                 });
             }
         }
@@ -6811,6 +7622,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         #[cfg(not(feature = "stats"))]
         let _ = found;
         if installed {
+            self.installs += 1;
             if let Some(point) = point {
                 self.shared.set_search_point(point);
             }
@@ -6936,9 +7748,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         let dual_key = self.global_dual_key();
         SearchEvent {
             nodes: self.shared.nodes(),
-            frontier: self
-                .shared
-                .open_nodes(self.me, self.tree.open_len() + self.spilled()),
+            frontier: self.shared.open_nodes(self.me, self.tree.open_len()),
             incumbent: self.shared.incumbent_objective(),
             dual_bound: dual_key.is_finite().then_some(self.dir * dual_key),
             gap: self.global_gap(),
@@ -6976,8 +7786,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             .tree
             .best_open_bound()
             .unwrap_or(f64::INFINITY)
-            .min(self.in_flight)
-            .min(self.spill.as_ref().map_or(f64::INFINITY, Spill::best_key));
+            .min(self.in_flight);
         if let Some(p) = self.plunge {
             k = k.min(self.tree.node(p).bound_key);
         }
@@ -7087,6 +7896,14 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             (sol.status, sol.objective, sol.x)
         };
         self.count_node();
+        // A heuristic's point at the objective's floor proves the optimum while the LP runs, and
+        // the LP stops at that halt without a point of its own: the incumbent is the answer.
+        if lp_status != LpStatus::Optimal
+            && self.shared.halt_reason() == Some(Halt::Proven)
+            && self.shared.incumbent_key().is_finite()
+        {
+            return self.outcome(Status::Optimal, f64::NAN);
+        }
         let (status, obj, x) = match lp_status {
             LpStatus::Optimal if self.shared.presolved() => {
                 let carried =
@@ -7153,6 +7970,11 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         // the root bound is known ([`Shared::offer`]).
         o.callbacks
             .add_controller(Arc::new(SearchHalted(self.shared.halted_flag())));
+        // A search run inside another stops its root LP once that search halts too: the outer
+        // search ends only when this one returns, and a sub-MIP's root LP can run for seconds.
+        if let Some(flag) = self.shared.outer_halted_flag() {
+            o.callbacks.add_controller(Arc::new(SearchHalted(flag)));
+        }
         match self.opts.root_lp {
             RootLp::Dual => {
                 if self.yields_to_probe() {
@@ -7497,6 +8319,49 @@ mod tests {
         (lp, sol)
     }
 
+    /// A heuristics job taken after the search halted runs nothing, and one running when it halts
+    /// starts no further step: the search ends when its threads do, and a neighbourhood's presolve
+    /// checks no halt (commodity-tender's crossover presolved for 4 s after the gap stop).
+    #[test]
+    fn no_heuristic_starts_after_the_search_halts() {
+        let lp = binary_knapsack();
+        let opts = Options {
+            racers: 1,
+            ..Options::default()
+        };
+        // An integral point: its neighbourhood fixes every column, so the sub-MIP searches it.
+        let node = HeurJob {
+            basis: Vec::new(),
+            x: vec![1.0, 0.0],
+            root: false,
+            root_lp_iters: 0,
+            plugin: None,
+            bounds: Vec::new(),
+            features: JobFeatures::default(),
+        };
+        let running = Shared::new(&lp, None, &opts, -1.0, 1, MemoryWatch::none());
+        let mut quiet = Silent;
+        let mut racer = Racer::new(&lp, &opts, &running, 0, MostFractional, &mut quiet);
+        racer.run_job(&node);
+        assert_eq!(
+            racer.stats.sub_mip_runs, 1,
+            "a running search searches the point"
+        );
+
+        let halted = Shared::new(&lp, None, &opts, -1.0, 1, MemoryWatch::none());
+        halted.halt(Halt::Stopped);
+        let mut quiet = Silent;
+        let mut racer = Racer::new(&lp, &opts, &halted, 0, MostFractional, &mut quiet);
+        racer.run_job(&node);
+        racer.on_job = true;
+        racer.maybe_sub_mip(&node.x);
+        racer.maybe_crossover();
+        racer.on_job = false;
+        assert_eq!(racer.stats.heur_jobs, 0, "the job is not run");
+        assert_eq!(racer.stats.sub_mip_runs, 0, "no neighbourhood is searched");
+        assert_eq!(racer.stats.crossover_runs, 0, "nor crossed over");
+    }
+
     /// An incumbent that brings the proof within the gap limit halts a racing search where it
     /// lands, not at a racer's next loop top, which a slow node can hold for seconds; one that
     /// does not, or one offered before any racer published a bound, leaves the search running.
@@ -7750,7 +8615,55 @@ mod tests {
             x: vec![0.5, 0.5],
             root,
             root_lp_iters: 0,
+            plugin: None,
+            bounds: Vec::new(),
+            features: JobFeatures::default(),
         }
+    }
+
+    /// With the heuristics' budget on, a node job runs while the sub-MIP's share allows one and
+    /// is charged to it; once the share is spent the next is dropped, and the tree's time earns
+    /// it back. The root's job is never charged or dropped.
+    #[test]
+    fn a_node_job_runs_only_within_the_sub_mips_share() {
+        let lp = binary_knapsack();
+        let opts = Options {
+            racers: 1,
+            heur_budget: 0.1,
+            ..Options::default()
+        };
+        let shared = Shared::new(&lp, None, &opts, 1.0, 1, MemoryWatch::none());
+        let mut quiet = Silent;
+        let mut racer = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut quiet);
+        // An integral point: its neighbourhood fixes every column, so the sub-MIP searches it.
+        let node = |root| HeurJob {
+            x: vec![1.0, 0.0],
+            ..job(root)
+        };
+        racer.run_job(&job(false));
+        let calls = |shared: &Shared| shared.ledger().account(schedule::SUB_MIP).calls;
+        assert_eq!(
+            calls(&shared),
+            0,
+            "a neighbourhood refused before its search is no call"
+        );
+        racer.run_job(&node(false));
+        assert_eq!(racer.stats.heur_jobs, 2, "an arm that never ran may run");
+        assert_eq!(calls(&shared), 1);
+        racer.run_job(&node(false));
+        assert_eq!(
+            racer.stats.heur_jobs, 2,
+            "no tree time yet: the job is dropped"
+        );
+        racer.run_job(&node(true));
+        assert_eq!(
+            racer.stats.heur_jobs, 3,
+            "the root's job is not the budget's"
+        );
+        assert_eq!(calls(&shared), 1);
+        shared.ledger().add_tree(Duration::from_secs(1_000));
+        racer.run_job(&node(false));
+        assert_eq!(racer.stats.heur_jobs, 4, "the tree's time earned it back");
     }
 
     /// A node donated to the pool, as a busy racer hands it over.
@@ -7775,12 +8688,18 @@ mod tests {
     #[test]
     fn a_waiting_racer_runs_a_queued_point_only_when_no_node_is_coming() {
         let lp = binary_knapsack();
-        let opts = Options::default();
+        let opts = Options {
+            // The single slot and its dedicated worker (the defaults are the value queue and
+            // the pool).
+            heur_queue_capacity: 1,
+            heur_pool: false,
+            ..Options::default()
+        };
         let shared = Shared::new(&lp, None, &opts, 1.0, 2, MemoryWatch::none())
             .with_heur_queue(true, HeurTime::Idle);
         // Racer 1 holds two open nodes: one it works on next, one it can spare.
         shared.publish_open(1, 0.0, 2);
-        assert!(shared.try_post(|| job(false)));
+        assert!(shared.try_post(1.0, || job(false)));
         std::thread::scope(|s| {
             let shared = &shared;
             let waiter = s.spawn(move || shared.wait_for_work(0));
@@ -7800,9 +8719,9 @@ mod tests {
         // Three racers: while racer 0 runs a point, the next one waits for it to end.
         let second = Shared::new(&lp, None, &opts, 1.0, 3, MemoryWatch::none())
             .with_heur_queue(true, HeurTime::Idle);
-        assert!(second.try_post(|| job(false)));
+        assert!(second.try_post(1.0, || job(false)));
         assert!(matches!(second.wait_for_work(0), Some(Work::Heur(_))));
-        assert!(second.try_post(|| job(false)));
+        assert!(second.try_post(1.0, || job(false)));
         second.publish_open(2, 0.0, 1);
         let (early, got) = std::thread::scope(|s| {
             let second = &second;
@@ -7830,7 +8749,13 @@ mod tests {
     #[test]
     fn the_roots_point_goes_to_the_first_racer_that_waits() {
         let lp = binary_knapsack();
-        let opts = Options::default();
+        let opts = Options {
+            // The single slot and its dedicated worker (the defaults are the value queue and
+            // the pool).
+            heur_queue_capacity: 1,
+            heur_pool: false,
+            ..Options::default()
+        };
         let idle = Shared::new(&lp, None, &opts, 1.0, 2, MemoryWatch::none())
             .with_heur_queue(true, HeurTime::Idle);
         idle.publish_open(1, 0.0, 5);
@@ -7847,6 +8772,784 @@ mod tests {
         thread.donate(donated());
         assert!(matches!(thread.wait_for_work(0), Some(Work::Node(_))));
         assert!(thread.wait_job().is_some_and(|j| j.root));
+    }
+
+    /// The node-job queue keeps the most valuable jobs whatever the order racers post them in,
+    /// and hands them out best first after the root's: a post past its capacity drops the least
+    /// valuable, and a post never fails while its job is worth more than the worst held.
+    #[test]
+    fn the_job_queue_keeps_the_most_valuable_jobs() {
+        let lp = binary_knapsack();
+        let opts = Options {
+            heur_queue_capacity: 8,
+            ..Options::default()
+        };
+        let shared = Shared::new(&lp, None, &opts, 1.0, 4, MemoryWatch::none())
+            .with_heur_queue(true, HeurTime::Thread);
+        let tagged = |k: usize| HeurJob {
+            basis: Vec::new(),
+            x: vec![k as f64, 0.0],
+            root: false,
+            root_lp_iters: 0,
+            plugin: None,
+            bounds: Vec::new(),
+            features: JobFeatures::default(),
+        };
+        std::thread::scope(|s| {
+            for t in 0..4 {
+                let shared = &shared;
+                s.spawn(move || {
+                    for k in 0..3 {
+                        // Values 0..12 posted in an order that interleaves the threads.
+                        let id = 3 * t + k;
+                        shared.try_post(id as f64, || tagged(id));
+                    }
+                });
+            }
+        });
+        shared.post_root(job(true));
+        assert!(
+            shared.wait_job().is_some_and(|j| j.root),
+            "the root's job first"
+        );
+        let mut taken = Vec::new();
+        while shared.job_waiting() {
+            taken.push(shared.wait_job().unwrap().x[0] as usize);
+        }
+        assert_eq!(
+            taken,
+            (4..12).rev().collect::<Vec<_>>(),
+            "the eight best, best first"
+        );
+    }
+
+    /// Workers join the pool for good, up to their number; jumpers join while the queue holds
+    /// its high band and another racer stays on the tree, and go back once it falls to its low
+    /// band; a worker never does.
+    #[test]
+    fn workers_join_for_good_and_jumpers_by_the_band() {
+        let lp = binary_knapsack();
+        let opts = Options {
+            heur_queue_capacity: 8,
+            heur_pool: true,
+            heur_workers: 1.0,
+            heur_jumpers: 2,
+            // Four jobs to jump in, one or none to jump back.
+            heur_jump_high: 0.5,
+            heur_jump_low: 0.125,
+            ..Options::default()
+        };
+        let shared = Shared::new(&lp, None, &opts, 1.0, 4, MemoryWatch::none())
+            .with_heur_queue(true, HeurTime::Thread);
+        assert!(!shared.heur_worker(), "the pool has no dedicated worker");
+        assert!(shared.join_pool_standing(), "the worker joins");
+        assert!(!shared.join_pool_standing(), "one worker");
+        assert!(!shared.join_pool(), "an empty queue wants no jumper");
+        for k in 0..4 {
+            assert!(shared.try_post(f64::from(k), || job(false)));
+        }
+        assert!(shared.join_pool(), "the high band: a jumper joins");
+        assert!(shared.join_pool(), "and the second");
+        assert!(!shared.join_pool(), "the last racer on the tree stays");
+        assert_eq!(shared.pool_counts(), (3, 3));
+        assert!(!shared.jump_back(), "the queue is above its low band");
+        while shared.queue_len() > 1 {
+            assert!(shared.pool_job().is_some());
+        }
+        assert!(shared.jump_back(), "the low band: a jumper goes back");
+        assert!(shared.jump_back());
+        assert_eq!(shared.pool_counts().0, 1, "the worker stays");
+        shared.leave_pool(true);
+        assert_eq!(shared.pool_counts(), (0, 3));
+    }
+
+    /// A standing pool worker gives a new incumbent its Local-MIP search at the top of each turn,
+    /// before it looks at the queue, as the dedicated worker does: the queue sorted by value is
+    /// rarely empty, and a search that waits for an empty queue never runs.
+    #[test]
+    fn a_pool_worker_searches_from_a_new_incumbent_before_its_next_job() {
+        let lp = binary_knapsack();
+        let opts = Options {
+            racers: 2,
+            local_mip: true,
+            heur_queue_capacity: 8,
+            heur_pool: true,
+            ..Options::default()
+        };
+        let shared = Shared::new(&lp, None, &opts, -1.0, 2, MemoryWatch::none())
+            .with_heur_queue(true, HeurTime::Thread);
+        let mut quiet = Silent;
+        let mut racer = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut quiet);
+        assert!(shared.offer(
+            Incumbent {
+                x: vec![0.0, 1.0],
+                objective: 2.0,
+            },
+            false
+        ));
+        shared.set_search_point(vec![0.0, 1.0]);
+        assert!(shared.try_post(1.0, || job(false)));
+        // Halted, the worker takes no job and leaves after its first turn: what that turn ran
+        // is what it runs before any job.
+        shared.halt(Halt::Stopped);
+        assert!(shared.join_pool_standing());
+        racer.work_pool(true);
+        assert_eq!(
+            racer.stats.local_mip_runs, 1,
+            "the new incumbent's search ran before the queue was read"
+        );
+    }
+
+    /// The workers are a count, or below 1 a share of the racers, and never every racer.
+    #[test]
+    fn the_workers_are_a_count_or_a_share_of_the_racers() {
+        let lp = binary_knapsack();
+        for (workers, racers, want) in [(1.0, 7, 1), (0.3, 7, 2), (0.0, 7, 0), (10.0, 4, 3)] {
+            let opts = Options {
+                heur_queue_capacity: 8,
+                heur_pool: true,
+                heur_workers: workers,
+                ..Options::default()
+            };
+            let shared = Shared::new(&lp, None, &opts, 1.0, racers, MemoryWatch::none())
+                .with_heur_queue(true, HeurTime::Thread);
+            assert_eq!(shared.pool_workers(), want, "{workers} of {racers}");
+        }
+    }
+
+    /// The progress display's count of what the threads do: a dedicated worker always runs
+    /// heuristics; in the pool, the racers that joined it do.
+    #[test]
+    fn the_threads_are_counted_on_the_tree_on_heuristics_or_idle() {
+        let lp = binary_knapsack();
+        let carry = Options {
+            // The single slot and its dedicated worker (the defaults are the value queue and
+            // the pool).
+            heur_queue_capacity: 1,
+            heur_pool: false,
+            ..Options::default()
+        };
+        let worker = Shared::new(&lp, None, &carry, 1.0, 2, MemoryWatch::none())
+            .with_heur_queue(true, HeurTime::Thread);
+        let w = worker.workers();
+        assert_eq!((w.tree, w.heuristics, w.idle), (2, 1, 0));
+
+        let opts = Options {
+            heur_queue_capacity: 16,
+            heur_pool: true,
+            ..Options::default()
+        };
+        let pool = Shared::new(&lp, None, &opts, 1.0, 3, MemoryWatch::none())
+            .with_heur_queue(true, HeurTime::Thread);
+        let w = pool.workers();
+        assert_eq!((w.tree, w.heuristics, w.idle), (3, 0, 0));
+        assert!(pool.try_post(1.0, || job(false)));
+        assert!(pool.join_pool_standing());
+        let w = pool.workers();
+        assert_eq!((w.tree, w.heuristics, w.idle), (2, 1, 0));
+        pool.leave_pool(true);
+        assert_eq!(pool.workers().heuristics, 0);
+    }
+
+    /// Every item a deferred built-in heuristic reads pinned is one a job copies when it is
+    /// posted; a local heuristic runs on its caller's own state and needs no job.
+    #[test]
+    fn a_job_carries_every_item_a_deferred_heuristic_pins() {
+        use crate::mip::job_data::{BUILTIN, Carry, HeurKind};
+        for d in BUILTIN.iter().filter(|d| d.kind == HeurKind::Deferred) {
+            for &(item, carry, _) in d.items {
+                if carry == Carry::Pinned {
+                    assert!(HeurJob::carries(item), "{} pins {}", d.name, item.as_str());
+                }
+            }
+        }
+    }
+
+    /// In the pool, a racer waiting for a node leaves the queue's node jobs to the pool's members
+    /// and takes the node when it comes, unless waiting racers may take node jobs.
+    #[test]
+    fn a_waiting_racer_in_the_pool_takes_node_jobs_only_when_allowed() {
+        let lp = binary_knapsack();
+        for waiting in [false, true] {
+            let opts = Options {
+                heur_queue_capacity: 8,
+                heur_pool: true,
+                heur_pool_waiting: waiting,
+                // No start work: the test is about the node jobs.
+                feasibility_jump: false,
+                tempering: false,
+                ..Options::default()
+            };
+            let shared = Shared::new(&lp, None, &opts, 1.0, 3, MemoryWatch::none())
+                .with_heur_queue(true, HeurTime::Thread);
+            assert!(shared.try_post(1.0, || job(false)));
+            let got = std::thread::scope(|s| {
+                let shared = &shared;
+                let waiter = s.spawn(move || shared.wait_for_work(1));
+                std::thread::sleep(Duration::from_millis(50));
+                shared.donate(donated());
+                waiter.join().unwrap()
+            });
+            if waiting {
+                assert!(matches!(got, Some(Work::Heur(_))), "it takes the node job");
+                shared.end_job();
+            } else {
+                assert!(matches!(got, Some(Work::Node(_))), "it waits for the node");
+                assert_eq!(shared.queue_len(), 1, "the job stays for a member");
+            }
+        }
+    }
+
+    /// A pool member that holds no node counts toward the proof: with the other racer out of
+    /// nodes the search closes rather than wait for the member. One that has not parked its tree
+    /// yet does not count.
+    #[test]
+    fn a_pool_member_with_no_node_lets_the_proof_close() {
+        let lp = binary_knapsack();
+        let opts = Options {
+            heur_queue_capacity: 8,
+            heur_pool: true,
+            feasibility_jump: false,
+            tempering: false,
+            ..Options::default()
+        };
+        let shared = Shared::new(&lp, None, &opts, 1.0, 2, MemoryWatch::none())
+            .with_heur_queue(true, HeurTime::Thread);
+        assert!(shared.join_pool_standing());
+        // Joined but not yet empty: racer 0 waits, since the member may still hold nodes.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::scope(|s| {
+            let shared = &shared;
+            let tx = tx.clone();
+            s.spawn(move || tx.send(shared.wait_for_work(0).is_none()).unwrap());
+            assert!(
+                rx.recv_timeout(Duration::from_millis(60)).is_err(),
+                "no proof while the member may hold nodes"
+            );
+            shared.pool_member_empty(true);
+            assert_eq!(
+                rx.recv_timeout(Duration::from_secs(5)),
+                Ok(true),
+                "the proof closes"
+            );
+        });
+        assert_eq!(shared.halt_reason(), Some(Halt::Proven));
+    }
+
+    /// In the worker pool, the start heuristics a dedicated worker would run go once to the first
+    /// racer that waits.
+    #[test]
+    fn the_pools_start_work_goes_once_to_the_first_waiting_racer() {
+        let lp = binary_knapsack();
+        let opts = Options {
+            heur_queue_capacity: 8,
+            heur_pool: true,
+            ..Options::default()
+        };
+        let shared = Shared::new(&lp, None, &opts, 1.0, 3, MemoryWatch::none())
+            .with_heur_queue(true, HeurTime::Thread);
+        assert!(shared.heur_pool());
+        shared.publish_open(0, 0.0, 5);
+        assert!(matches!(shared.wait_for_work(1), Some(Work::Start)));
+        assert_eq!(
+            shared.workers().heuristics,
+            1,
+            "the start work runs heuristics"
+        );
+        shared.end_start();
+        assert_eq!(shared.workers().heuristics, 0);
+        shared.donate(donated());
+        assert!(
+            matches!(shared.wait_for_work(2), Some(Work::Node(_))),
+            "start work runs once"
+        );
+    }
+
+    /// A search run inside another runs on the model without its fixed columns and answers on
+    /// every column: the fixed ones at their values, the objective the model's.
+    #[test]
+    fn a_search_run_inside_another_leaves_out_its_fixed_columns() {
+        let mut lp = binary_knapsack();
+        // y fixed at 1: 3x <= 2 leaves x at 0, and the objective is y's 2.
+        lp.col_lower[1] = 1.0;
+        let (small, kept) = without_fixed(&lp).unwrap();
+        assert_eq!((small.num_cols(), kept), (1, vec![0]));
+        assert_eq!((small.row_upper[0], small.obj_offset), (2.0, 2.0));
+        assert!(without_fixed(&binary_knapsack()).is_none(), "nothing fixed");
+        let mut all = binary_knapsack();
+        all.col_lower = vec![0.0, 1.0];
+        all.col_upper = vec![0.0, 1.0];
+        assert!(without_fixed(&all).is_none(), "everything fixed");
+        let opts = Options {
+            racers: 1,
+            ..Options::default()
+        };
+        let outer = Shared::new(&lp, None, &opts, -1.0, 1, MemoryWatch::none());
+        let sol = solve_within(&lp, &opts, Pseudocost::default(), &outer.as_outer(), 1);
+        assert_eq!(sol.status, Status::Optimal);
+        assert_eq!(sol.x, vec![0.0, 1.0]);
+        assert!((sol.objective - 2.0).abs() < 1e-9);
+    }
+
+    /// Every LP a racer solves stops once the search halts: a heuristic's LP that ran on after
+    /// the proof closed would hold the search, which returns only when its racers do.
+    #[test]
+    fn a_racers_lps_stop_once_the_search_halts() {
+        let lp = binary_knapsack();
+        let opts = Options {
+            racers: 1,
+            ..Options::default()
+        };
+        let shared = Shared::new(&lp, None, &opts, -1.0, 1, MemoryWatch::none());
+        let mut quiet = Silent;
+        let racer = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut quiet);
+        assert_eq!(lp_solve(&lp, &racer.lp_opts).status, LpStatus::Optimal);
+        shared.halt(Halt::Proven);
+        let stopped = lp_solve(&lp, &racer.lp_opts);
+        assert_eq!(
+            stopped.stop_reason,
+            StopReason::Stopped,
+            "{:?}",
+            stopped.status
+        );
+    }
+
+    /// A parked tree counts in the pool's open nodes and bound while it waits, and goes whole to
+    /// a racer that needs work or to the racer coming back from the heuristics pool.
+    #[test]
+    fn a_parked_tree_is_counted_and_taken_whole() {
+        let lp = binary_knapsack();
+        let carry = Options::default();
+        let shared = Shared::new(&lp, None, &carry, 1.0, 3, MemoryWatch::none());
+        let tree_with = |keys: &[f64]| {
+            let mut t = Tree::new();
+            for &k in keys {
+                let id = t.adopt(&[(0, 0.0, 1.0)], &[0], BranchStep::default(), k, 1, None);
+                t.enqueue(id);
+            }
+            t
+        };
+        shared.park_tree(Tree::new());
+        assert_eq!(shared.pooled().1, 0, "an empty tree is not parked");
+        shared.park_tree(tree_with(&[3.0, 5.0]));
+        shared.park_tree(tree_with(&[1.0, 2.0, 4.0]));
+        assert_eq!(shared.pooled(), (1.0, 5));
+        assert_eq!(shared.open_nodes(0, 0), 5);
+        let back = shared.take_parked(1).unwrap();
+        assert_eq!((back.open_len(), back.best_open_bound()), (3, Some(1.0)));
+        match shared.wait_for_work(2) {
+            Some(Work::Tree(t)) => assert_eq!(t.open_len(), 2),
+            _ => panic!("a waiting racer takes the parked tree"),
+        }
+        assert!(shared.take_parked(1).is_none());
+    }
+
+    /// A racer coming back from the heuristics pool takes a batch of the pool's best nodes and
+    /// leaves the rest.
+    #[test]
+    fn a_racer_back_from_the_pool_takes_the_best_nodes() {
+        let lp = binary_knapsack();
+        let carry = Options::default();
+        let shared = Shared::new(&lp, None, &carry, 1.0, 3, MemoryWatch::none());
+        for key in [5.0, 1.0, 4.0, 2.0, 3.0] {
+            shared.donate(Donated {
+                bound_key: key,
+                ..donated()
+            });
+        }
+        let mut keys: Vec<f64> = shared
+            .take_nodes(1, 3)
+            .iter()
+            .map(|d| d.bound_key)
+            .collect();
+        keys.sort_by(f64::total_cmp);
+        assert_eq!(keys, vec![1.0, 2.0, 3.0]);
+        assert_eq!(shared.pooled().1, 2, "the worst two stay");
+        assert_eq!(shared.take_nodes(1, 10).len(), 2);
+        assert!(shared.take_nodes(1, 10).is_empty());
+    }
+
+    /// A racer posts into the queue only while it holds fewer jobs than the bound: by default an
+    /// empty queue, or with the pool as many as the free workers.
+    #[test]
+    fn racers_post_only_while_the_queue_wants_a_job() {
+        let lp = binary_knapsack();
+        // With the pool and no worker waiting, the demand is one job.
+        for (pool, below, wanted) in [(false, 0, 1), (true, 0, 1), (false, 3, 3)] {
+            let opts = Options {
+                heur_queue_capacity: 8,
+                heur_pool: pool,
+                heur_queue_post_below: below,
+                ..Options::default()
+            };
+            let shared = Shared::new(&lp, None, &opts, 1.0, 3, MemoryWatch::none())
+                .with_heur_queue(true, HeurTime::Thread);
+            let mut posted = 0;
+            while shared.queue_wants_job() {
+                assert!(shared.try_post(1.0, || job(false)));
+                posted += 1;
+            }
+            assert_eq!(posted, wanted, "pool {pool}, below {below}");
+        }
+    }
+
+    /// The yield gate lets the node jobs through until that many found nothing, and each one that
+    /// installed an incumbent lets as many more through.
+    #[test]
+    fn the_yield_gate_stops_node_jobs_that_find_nothing() {
+        let lp = binary_knapsack();
+        let opts = Options {
+            heur_queue_yield: 2,
+            ..Options::default()
+        };
+        let shared = Shared::new(&lp, None, &opts, 1.0, 2, MemoryWatch::none());
+        assert!(shared.node_jobs_wanted());
+        shared.node_job_done(false, f64::INFINITY);
+        assert!(shared.node_jobs_wanted());
+        shared.node_job_done(false, f64::INFINITY);
+        assert!(!shared.node_jobs_wanted(), "two found nothing");
+        shared.node_job_done(true, f64::INFINITY);
+        assert!(shared.node_jobs_wanted(), "one paid: two more through");
+        shared.node_job_done(false, f64::INFINITY);
+        assert!(!shared.node_jobs_wanted());
+        let carry = Options::default();
+        let ungated = Shared::new(&lp, None, &carry, 1.0, 2, MemoryWatch::none());
+        for _ in 0..5 {
+            ungated.node_job_done(false, f64::INFINITY);
+        }
+        assert!(ungated.node_jobs_wanted(), "0 gates nothing");
+    }
+
+    /// With the novelty rule a node job is not posted while the last one found nothing against the
+    /// incumbent there is now; a new incumbent, or a job that paid, lets the next through. Without
+    /// an incumbent, or with the rule off, every one is.
+    #[test]
+    fn a_node_job_waits_for_news_after_a_miss() {
+        let lp = binary_knapsack();
+        let opts = Options {
+            heur_queue_novelty: true,
+            ..Options::default()
+        };
+        let shared = Shared::new(&lp, None, &opts, -1.0, 2, MemoryWatch::none());
+        shared.node_job_done(false, f64::INFINITY);
+        assert!(shared.node_job_novel(), "no incumbent: every job is posted");
+        let inc = |x: [f64; 2], objective: f64| Incumbent {
+            x: x.to_vec(),
+            objective,
+        };
+        assert!(shared.offer(inc([0.0, 1.0], 2.0), false));
+        assert!(
+            shared.node_job_novel(),
+            "nothing missed against this incumbent yet"
+        );
+        shared.node_job_done(false, shared.incumbent_key());
+        assert!(!shared.node_job_novel(), "the last job missed against it");
+        assert!(shared.offer(inc([1.0, 0.0], 3.0), false));
+        assert!(shared.node_job_novel(), "a new incumbent");
+        shared.node_job_done(false, shared.incumbent_key());
+        assert!(!shared.node_job_novel());
+        shared.node_job_done(true, shared.incumbent_key());
+        assert!(shared.node_job_novel(), "a job that paid");
+        let carry = Options::default();
+        let off = Shared::new(&lp, None, &carry, -1.0, 2, MemoryWatch::none());
+        assert!(off.offer(inc([1.0, 0.0], 3.0), false));
+        off.node_job_done(false, off.incumbent_key());
+        assert!(off.node_job_novel(), "the rule is off");
+    }
+
+    /// With the promise rule a node job comes only from a node whose bound lies in the better half
+    /// of the gap between the racer's best open bound and the incumbent; without an incumbent, or
+    /// with the rule off, from every node.
+    #[test]
+    fn a_node_job_comes_from_the_better_half_of_the_gap() {
+        // min −3x − 2y  s.t.  3x + 4y ≤ 6,  x, y binary: keys are the objective itself.
+        let mut b = LpBuilder::new();
+        let x = b.add_var("x", -3.0, 0.0, 1.0);
+        let y = b.add_var("y", -2.0, 0.0, 1.0);
+        b.add_constraint("cap", &[(x, 3.0), (y, 4.0)], f64::NEG_INFINITY, 6.0);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 2];
+        for (promise, want) in [(true, [true, true, false]), (false, [true, true, true])] {
+            let opts = Options {
+                heur_queue_promise: promise,
+                ..Options::default()
+            };
+            let shared = Shared::new(&lp, None, &opts, 1.0, 1, MemoryWatch::none());
+            let mut quiet = Silent;
+            let mut racer = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut quiet);
+            // The racer's best open bound is −4.5.
+            racer.in_flight = -4.5;
+            assert!(racer.node_job_promising(-1.0), "no incumbent: every node");
+            let inc = Incumbent {
+                x: vec![0.0, 1.0],
+                objective: -2.0,
+            };
+            assert!(shared.offer(inc, false));
+            // The gap runs from −4.5 to −2: its better half ends at −3.25.
+            let got = [-4.0, -3.25, -3.0].map(|k| racer.node_job_promising(k));
+            assert_eq!(got, [want[0], want[1], want[2]], "promise {promise}");
+        }
+    }
+
+    /// A deferred plugin heuristic due at a node becomes a job carrying the node's point and the
+    /// items it pins, and the racer does not call it; the job, taken from the queue, calls it with
+    /// that point and those bounds. A local one is called inline.
+    #[test]
+    fn a_deferred_plugin_heuristic_at_a_node_becomes_a_job() {
+        use crate::mip::plugin;
+        use einheit_plugin_sdk::Plugin;
+        use einheit_plugin_sdk::mip::{AtRoot, Ctx, JobData, MipItems};
+        use std::sync::atomic::AtomicUsize;
+
+        /// Counts its calls and the point it was handed last.
+        struct Seen(Arc<AtomicUsize>, Arc<Mutex<Vec<f64>>>);
+        impl einheit_plugin_sdk::mip::Heuristic for Seen {
+            fn run(&self, _ctx: &Ctx<'_>, x: &[f64]) -> Result<(), einheit_plugin_sdk::Error> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                *self.1.lock().unwrap() = x.to_vec();
+                Ok(())
+            }
+        }
+        let lp = binary_knapsack();
+        for deferred in [true, false] {
+            let (calls, last) = (
+                Arc::new(AtomicUsize::new(0)),
+                Arc::new(Mutex::new(Vec::new())),
+            );
+            let (c, l) = (Arc::clone(&calls), Arc::clone(&last));
+            let data = if deferred {
+                JobData::deferred()
+                    .pinned(JobItem::NodePoint)
+                    .pinned(JobItem::NodeBounds)
+            } else {
+                JobData::local().pinned(JobItem::NodePoint)
+            };
+            let mut registry = plugin::registry();
+            registry
+                .add_plugin(Plugin::new("test", "0.1.0").mip_heuristic_with(
+                    "seen",
+                    AtRoot::Never,
+                    1,
+                    data,
+                    move |_| Ok(Seen(Arc::clone(&c), Arc::clone(&l))),
+                ))
+                .unwrap();
+            let opts = Options {
+                heur_queue_capacity: 8,
+                heuristics: vec![plugin::heuristic(&registry, "seen").unwrap()],
+                ..Options::default()
+            };
+            let shared = Shared::new(&lp, None, &opts, -1.0, 2, MemoryWatch::none())
+                .with_heur_queue(true, HeurTime::Thread);
+            let mut quiet = Silent;
+            let mut racer = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut quiet);
+            let trail = [(1, 0.0, 0.0)];
+            racer.node_heuristics(&[1.0, 0.0], &[], &trail);
+            if deferred {
+                assert_eq!(
+                    calls.load(Ordering::Relaxed),
+                    0,
+                    "the racer does not call it"
+                );
+                let job = shared.wait_job_now().expect("a job was posted");
+                assert_eq!(
+                    (job.plugin, &job.x[..], &job.bounds[..]),
+                    (Some(0), &[1.0, 0.0][..], &trail[..])
+                );
+                assert!(job.basis.is_empty(), "the basis is not pinned");
+                racer.run_job(&job);
+            }
+            assert_eq!(calls.load(Ordering::Relaxed), 1, "deferred {deferred}");
+            assert_eq!(*last.lock().unwrap(), vec![1.0, 0.0]);
+        }
+    }
+
+    /// The exchange gives the pool one batch from the middle of a racer's frontier, at most once
+    /// per interval: never the best quarter nor the worst third, and the rest stays in the
+    /// racer's tree. A frontier too short for four batches gives its best node instead.
+    #[test]
+    fn the_exchange_gives_the_pool_a_batch_from_the_middle() {
+        let lp = binary_knapsack();
+        let opts = Options {
+            node_exchange_secs: 60.0,
+            node_exchange_batch: 4,
+            ..Options::default()
+        };
+        let shared = Shared::new(&lp, None, &opts, -1.0, 2, MemoryWatch::none());
+        let mut quiet = Silent;
+        let mut racer = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut quiet);
+        // Forty open nodes, bound keys 0..40 (a lower key is more promising).
+        let step = BranchStep {
+            up: true,
+            frac_dist: 0.5,
+        };
+        for k in 0..40u32 {
+            let id = racer
+                .tree
+                .adopt(&[(0, 0.0, 1.0)], &[0], step, f64::from(k), 1, None);
+            racer.tree.enqueue(id);
+        }
+        racer.feed_waiting();
+        assert_eq!(racer.tree.open_len(), 36, "one batch left the tree");
+        assert_eq!(racer.stats.exchanged, 4);
+        let batch = shared
+            .take_batch(1, f64::INFINITY)
+            .expect("the batch is in the pool");
+        assert_eq!(batch.open(), 4);
+        // Ranks 10..30 of 40: neither the best quarter nor the worst third.
+        assert!(
+            (10.0..30.0).contains(&batch.best()),
+            "best {}",
+            batch.best()
+        );
+        assert_eq!(
+            racer.tree.best_open_bound(),
+            Some(0.0),
+            "the racer keeps its best"
+        );
+        racer.feed_waiting();
+        assert_eq!(
+            (racer.tree.open_len(), racer.stats.exchanged),
+            (35, 4),
+            "within the interval its best node, no second batch"
+        );
+        assert_eq!(racer.tree.best_open_bound(), Some(1.0));
+        // A short frontier gives its best node.
+        let mut short = Racer::new(&lp, &opts, &shared, 1, MostFractional, &mut quiet);
+        for k in 0..5u32 {
+            let id = short
+                .tree
+                .adopt(&[(0, 0.0, 1.0)], &[0], step, f64::from(k), 1, None);
+            short.tree.enqueue(id);
+        }
+        short.feed_waiting();
+        assert_eq!(short.tree.open_len(), 4);
+        assert_eq!(
+            short.tree.best_open_bound(),
+            Some(1.0),
+            "its best node went"
+        );
+    }
+
+    /// A model with no integer columns is its own LP, which the lead solves alone. A heuristic's
+    /// point at the objective's floor can prove the optimum first: the LP then stops at the halt,
+    /// and the answer is that incumbent, never an unknown status without a point.
+    #[test]
+    fn a_pure_lp_stopped_by_a_heuristic_proof_reports_the_incumbent() {
+        // min 0  s.t.  x + y = 1,  x, y in [0, 1], both continuous: every feasible point is
+        // optimal, so one at objective 0 proves it.
+        let mut b = LpBuilder::new();
+        let x = b.add_var("x", 0.0, 0.0, 1.0);
+        let y = b.add_var("y", 0.0, 0.0, 1.0);
+        b.add_constraint("r", &[(x, 1.0), (y, 1.0)], 1.0, 1.0);
+        let lp = b.build().unwrap();
+        let opts = Options {
+            racers: 2,
+            ..Options::default()
+        };
+        let shared = Shared::new(&lp, None, &opts, 0.0, 2, MemoryWatch::none());
+        let mut quiet = Silent;
+        let racer = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut quiet);
+        // The point lands at the floor and halts the search before the lead's LP starts.
+        assert!(shared.offer(
+            Incumbent {
+                x: vec![1.0, 0.0],
+                objective: 0.0,
+            },
+            false
+        ));
+        assert_eq!(shared.halt_reason(), Some(Halt::Proven));
+        let out = racer.solve_as_pure_lp();
+        assert_eq!(out.status, Status::Optimal);
+        assert!(out.lp_point.is_none(), "the answer is the incumbent");
+    }
+
+    /// A heuristic's point is polished before it is offered, so its continuous columns sit at the
+    /// LP's vertex and not anywhere inside the feasibility tolerance. Once the search has halted
+    /// the polish LP would stop at once, so no point comes back: the unpolished one reads better
+    /// than the optimum (Local-MIP's points after the halt were installed as a wrong optimum).
+    #[test]
+    fn a_point_whose_polish_the_halt_stopped_is_not_offered() {
+        // min s  s.t.  3x + s >= 4,  x integer in [0, 2],  s in [0, 10]: at x = 1 the vertex is
+        // s = 1, and s = 0.9999995 is inside the tolerance and reads below it.
+        let mut b = LpBuilder::new();
+        let x = b.add_var("x", 0.0, 0.0, 2.0);
+        let s = b.add_var("s", 1.0, 0.0, 10.0);
+        b.add_constraint("r", &[(x, 3.0), (s, 1.0)], 4.0, f64::INFINITY);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Integer, VarType::Continuous];
+        let opts = Options {
+            racers: 1,
+            ..Options::default()
+        };
+        let shared = Shared::new(&lp, None, &opts, -1.0, 1, MemoryWatch::none());
+        let mut quiet = Silent;
+        let racer = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut quiet);
+        let slack = [1.0, 0.999_999_5];
+        let polished = racer.polished(&slack).expect("a running search polishes");
+        assert!((polished[1] - 1.0).abs() < 1e-9, "the vertex: {polished:?}");
+        shared.halt(Halt::Proven);
+        assert_eq!(
+            racer.polished(&slack),
+            None,
+            "after the halt the unpolished point is not handed back"
+        );
+    }
+
+    /// Local-MIP from an incumbent is an arm of the time budget: with the budget on, a run that
+    /// spent the arm's share keeps the next from starting until the tree's time earns it back.
+    #[test]
+    fn local_mip_from_an_incumbent_is_held_to_the_time_budget() {
+        let lp = binary_knapsack();
+        let opts = Options {
+            racers: 1,
+            local_mip: true,
+            heur_budget: 0.1,
+            ..Options::default()
+        };
+        let shared = Shared::new(&lp, None, &opts, -1.0, 1, MemoryWatch::none());
+        let mut quiet = Silent;
+        let mut racer = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut quiet);
+        let inc = |x: [f64; 2], objective: f64| Incumbent {
+            x: x.to_vec(),
+            objective,
+        };
+        // A run that already spent its share with no tree time behind it.
+        shared
+            .ledger()
+            .charge(schedule::LOCAL_MIP, Duration::from_millis(5), false);
+        assert!(shared.offer(inc([0.0, 1.0], 2.0), false));
+        // Local-MIP starts from the incumbent's point in the searched model.
+        shared.set_search_point(vec![0.0, 1.0]);
+        let mut runs = LocalRuns::default();
+        racer.local_mip(&mut runs);
+        assert_eq!(racer.stats.local_mip_runs, 0, "the arm's share is spent");
+        shared.ledger().add_tree(Duration::from_secs(1_000));
+        racer.local_mip(&mut runs);
+        assert_eq!(
+            racer.stats.local_mip_runs, 1,
+            "the tree's time earned it back"
+        );
+        assert_eq!(shared.ledger().account(schedule::LOCAL_MIP).calls, 2);
+    }
+
+    /// With the default single slot, a second point is dropped while the first waits.
+    #[test]
+    fn the_single_slot_drops_a_point_while_one_waits() {
+        let lp = binary_knapsack();
+        let opts = Options {
+            // The single slot and its dedicated worker (the defaults are the value queue and
+            // the pool).
+            heur_queue_capacity: 1,
+            heur_pool: false,
+            ..Options::default()
+        };
+        let shared = Shared::new(&lp, None, &opts, 1.0, 2, MemoryWatch::none())
+            .with_heur_queue(true, HeurTime::Thread);
+        assert!(shared.try_post(1.0, || job(false)));
+        assert!(!shared.try_post(1.0, || job(false)), "the slot is full");
+        assert!(shared.wait_job().is_some());
+        assert!(!shared.job_waiting());
     }
 
     /// The knapsack the closed-root phase finds a point on: a fractional root whose integral
@@ -7894,7 +9597,7 @@ mod tests {
         assert!(top.nodes > 1, "the tree must branch: {} nodes", top.nodes);
         assert!(top.fj_runs > 0, "the lone racer ran feasibility jump");
         let outer = Shared::new(&lp, None, &opts, -1.0, 1, MemoryWatch::none());
-        let inner = solve_within(&lp, &opts, Pseudocost::default(), outer.halt_code(), 1);
+        let inner = solve_within(&lp, &opts, Pseudocost::default(), &outer.as_outer(), 1);
         assert_eq!(inner.status, Status::Optimal);
         assert!(
             inner.nodes > 1,
@@ -7919,6 +9622,9 @@ mod tests {
             heur_queue: true,
             cutoff_probing: true,
             root_lp: RootLp::Race,
+            // The dedicated worker this test counts (the pool, on by default, has none).
+            heur_queue_capacity: 1,
+            heur_pool: false,
             ..Options::default()
         };
         let top = search_with(&lp, &opts, Pseudocost::default());
@@ -7930,7 +9636,7 @@ mod tests {
                 &lp,
                 &opts,
                 Pseudocost::default(),
-                outer.halt_code(),
+                &outer.as_outer(),
                 granted,
             );
             assert_eq!(inner.status, Status::Optimal);
@@ -7967,7 +9673,7 @@ mod tests {
         };
         let outer = Shared::new(&lp, None, &opts, 1.0, 1, MemoryWatch::none());
         let inner = Shared::new(&lp, None, &opts, 1.0, 1, MemoryWatch::none())
-            .within(Some(outer.halt_code()));
+            .within(Some(&outer.as_outer()));
         assert!(!inner.stop_requested());
         outer.halt(Halt::Proven);
         assert!(inner.stop_requested());
@@ -7977,10 +9683,35 @@ mod tests {
                 presolve,
                 ..opts.clone()
             };
-            let sol = solve_within(&lp, &opts, Pseudocost::default(), outer.halt_code(), 1);
+            let sol = solve_within(&lp, &opts, Pseudocost::default(), &outer.as_outer(), 1);
             assert_eq!(sol.status, Status::Stopped, "presolve {presolve}");
             assert_eq!(sol.nodes, 0, "presolve {presolve}: no LP solved");
         }
+    }
+
+    /// A search run inside another stops its root LP once the outer search halts: the outer
+    /// search returns only when the inner one does, so a root LP that ran on would hold it.
+    #[test]
+    fn a_search_run_inside_another_stops_its_root_lp_when_the_outer_one_halts() {
+        let lp = binary_knapsack();
+        let opts = Options {
+            racers: 1,
+            ..Options::default()
+        };
+        let outer = Shared::new(&lp, None, &opts, 1.0, 1, MemoryWatch::none());
+        let inner = Shared::new(&lp, None, &opts, 1.0, 1, MemoryWatch::none())
+            .within(Some(&outer.as_outer()));
+        let mut quiet = Silent;
+        let racer = Racer::new(&lp, &opts, &inner, 0, MostFractional, &mut quiet);
+        assert_eq!(racer.solve_root_lp(&lp, None).status, LpStatus::Optimal);
+        outer.halt(Halt::Proven);
+        let stopped = racer.solve_root_lp(&lp, None);
+        assert_eq!(
+            stopped.stop_reason,
+            StopReason::Stopped,
+            "{:?}",
+            stopped.status
+        );
     }
 
     #[test]
@@ -8656,6 +10387,9 @@ mod tests {
             heur_queue: true,
             heur_time: HeurTime::Thread,
             feasibility_jump: true,
+            // On the dedicated worker this test reads (the pool, on by default, has none).
+            heur_queue_capacity: 1,
+            heur_pool: false,
             ..Options::default()
         };
         let sol = crate::mip::solve(&lp, &opts);
@@ -9070,65 +10804,131 @@ mod tests {
         }
     }
 
-    /// A racer that holds spilled nodes hands an idle racer a whole segment through the pool's cold
-    /// tier: while it waits there the global bound and the open count read it, the idle racer
-    /// takes it and covers it in its own slot under the lock, and reads its nodes back into its
-    /// own tree.
+    /// Two open nodes at bounds 3 and 4, encoded as one batch.
+    fn two_node_batch() -> Batch {
+        let mut tree = Tree::new();
+        let step = BranchStep::default();
+        tree.push(None, 0, 0.0, 0.0, step, 3.0, 1, None);
+        tree.push(None, 0, 1.0, 1.0, step, 4.0, 1, None);
+        let leaves = tree.drain_worst(0);
+        Batch::encode(&tree, &leaves).unwrap().unwrap()
+    }
+
+    /// A batch a racer donates waits in the pool: the global bound, the open count and the
+    /// leftovers read it, and the termination test cannot fire while it is there. An idle racer
+    /// takes it and covers it in its own slot under the lock.
     #[test]
-    fn a_handed_off_segment_waits_in_the_cold_tier_and_the_bound_covers_it() {
+    fn a_donated_batch_waits_in_the_pool_and_the_bound_covers_it() {
         let lp = binary_knapsack();
-        let dir = spill_dir("cold");
+        let opts = Options::default();
+        let shared = Shared::new(&lp, None, &opts, 1.0, 2, MemoryWatch::none());
+        shared.publish_open(0, 5.0, 1);
+        shared.publish_open(1, f64::INFINITY, 0);
+        shared.push_batch(two_node_batch());
+        assert_eq!(shared.l1_best_key(), 3.0);
+        assert_eq!(shared.open_bound(0, 5.0), 3.0, "the pool covers the batch");
+        assert_eq!(shared.open_nodes(0, 1), 3);
+        assert_eq!(shared.pooled(), (3.0, 2));
+        assert!(!shared.hungry());
+        // A busy racer takes it only when it beats its own frontier.
+        assert!(shared.take_batch(0, 2.0).is_none());
+
+        let Some(Work::Batch(batch)) = shared.wait_for_work(1) else {
+            panic!("the idle racer takes the batch");
+        };
+        assert_eq!(shared.pooled(), (f64::INFINITY, 0));
+        assert_eq!(shared.l1_best_key(), f64::INFINITY);
+        assert_eq!(
+            shared.open_bound(0, 5.0),
+            3.0,
+            "the taker's slot covers it once it left the pool"
+        );
+        let Batch::Forest { bytes, .. } = batch else {
+            panic!("a donated batch is a forest");
+        };
+        let mut tree = Tree::new();
+        assert_eq!(
+            tree.read_forest(&mut bytes.as_slice(), f64::INFINITY)
+                .unwrap(),
+            (2, 0)
+        );
+        assert_eq!(tree.best_open_bound(), Some(3.0));
+    }
+
+    /// Beyond the batches the pool keeps ready, the worst go to disk through the pool's I/O
+    /// thread; the best come back ahead as racers take the ready ones. While a batch is on disk
+    /// the termination test waits for it, and every node comes back.
+    #[test]
+    fn the_pool_writes_its_worst_batches_to_disk_and_reads_the_best_back_ahead() {
+        let lp = binary_knapsack();
+        let dir = spill_dir("pool");
         let opts = Options {
             spill: true,
             spill_dir: Some(dir.clone()),
             ..Options::default()
         };
         let shared = Shared::new(&lp, None, &opts, 1.0, 2, MemoryWatch::none());
-        // Racer 0 spills two open nodes, at bounds 3 and 4, and keeps a frontier at 5.
-        let mut tree = Tree::new();
-        let step = BranchStep::default();
-        tree.push(None, 0, 0.0, 0.0, step, 3.0, 1, None);
-        tree.push(None, 0, 1.0, 1.0, step, 4.0, 1, None);
-        let worst = tree.drain_worst(0);
-        let mut mine = Spill::new(shared.spill_dir().unwrap(), 0);
-        mine.write(&tree, &worst).unwrap();
-        for id in worst {
-            tree.close(id);
-        }
-        shared.publish_open(0, 5.0, 1);
+        shared.publish_open(0, f64::INFINITY, 0);
         shared.publish_open(1, f64::INFINITY, 0);
-        shared.donate_segment(mine.hand_off().unwrap());
-        assert!(mine.is_empty());
-        assert_eq!(
-            shared.open_bound(0, 5.0),
-            3.0,
-            "the cold tier covers the segment"
-        );
-        assert_eq!(shared.open_nodes(0, 1), 3);
-        assert_eq!(shared.pooled(), (3.0, 2));
-        assert!(!shared.hungry());
-
-        let Some(Work::Segment(segment)) = shared.wait_for_work(1) else {
-            panic!("the idle racer takes the cold segment");
-        };
+        for _ in 0..L1_TEST_BATCHES {
+            shared.push_batch(two_node_batch());
+        }
+        let files = || std::fs::read_dir(&dir).map_or(0, |d| d.flatten().count());
+        // The pool's I/O thread writes in its own time.
+        for _ in 0..1000 {
+            if shared.l1_stats().segments > 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(shared.l1_stats().segments > 0, "the overflow went to disk");
+        assert!(files() > 0);
+        assert_eq!(shared.pooled().1, 2 * L1_TEST_BATCHES);
+        let mut got = 0;
+        for _ in 0..10_000 {
+            match shared.wait_for_work(1) {
+                Some(Work::Batch(b)) => {
+                    got += b.open();
+                    shared.publish_open(1, f64::INFINITY, 0);
+                }
+                Some(_) => {}
+                None => break,
+            }
+            if got == 2 * L1_TEST_BATCHES as u64 {
+                break;
+            }
+        }
+        assert_eq!(got, 2 * L1_TEST_BATCHES as u64, "every node came back");
         assert_eq!(shared.pooled(), (f64::INFINITY, 0));
-        assert_eq!(
-            shared.open_bound(0, 5.0),
-            3.0,
-            "the adopter's slot covers it once it left the pool"
-        );
-        let mut theirs = Spill::new(shared.spill_dir().unwrap(), 1);
-        theirs.adopt(segment);
-        let mut adopter = Tree::new();
-        theirs.read_best(&mut adopter, f64::INFINITY);
-        assert_eq!(
-            (adopter.open_len(), adopter.best_open_bound()),
-            (2, Some(3.0))
-        );
-        assert_eq!(mine.stats.handed, 1);
-        assert_eq!(theirs.stats.read_back, 2);
+        assert_eq!(shared.l1_stats().errors, 0);
+        drop(shared);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// The pool refuses donations once its disk owes more than a sixteenth of the memory limit,
+    /// so the bytes waiting to be written cannot grow without end while racers produce batches
+    /// faster than the disk takes them (markshare2 under 8 GiB queued 1.8 GB before this).
+    #[test]
+    fn the_pool_refuses_donations_while_its_disk_is_behind() {
+        use crate::mip::fabric::{L1_BACKLOG_BYTES, backlog_full};
+        let gib = 1u64 << 30;
+        assert!(
+            !backlog_full(gib / 16, Some(gib)),
+            "at the share it still takes"
+        );
+        assert!(backlog_full(gib / 16 + 1, Some(gib)), "past it it refuses");
+        assert!(!backlog_full(L1_BACKLOG_BYTES, None));
+        assert!(backlog_full(L1_BACKLOG_BYTES + 1, None));
+        // Without a disk thread nothing is owed: a donation is always taken.
+        let lp = binary_knapsack();
+        let opts = Options::default();
+        let shared = Shared::new(&lp, None, &opts, 1.0, 2, MemoryWatch::none());
+        assert!(shared.donate_batch(two_node_batch()).is_ok());
+        assert_eq!(shared.pooled().1, 2);
+    }
+
+    /// Batches pushed in this test: more than the pool keeps ready.
+    const L1_TEST_BATCHES: usize = 6;
 
     /// A spill directory on the build's own disk: the system's temporary directory can be a
     /// memory-backed file system, which a spill refuses.
@@ -9693,6 +11493,10 @@ mod tests {
                 racers: 4,
                 root_cuts: false,
                 fix_propagate: false,
+                // A helper must branch for the rule to fail: in the pool one racer is a standing
+                // worker, and the others can close this tree before a helper branches.
+                heur_queue_capacity: 1,
+                heur_pool: false,
                 ..Options::default()
             };
             let rule = PanicsWhenItBranches { lead, fails: lead };

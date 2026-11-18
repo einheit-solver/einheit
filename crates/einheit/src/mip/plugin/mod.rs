@@ -210,6 +210,12 @@ impl Heuristic {
         self.0.placement()
     }
 
+    /// Its kind and the job data it reads, as it declared them.
+    #[must_use]
+    pub fn job_data(&self) -> einheit_plugin_sdk::mip::JobData {
+        self.0.job_data()
+    }
+
     /// It also runs at every this-many-th node a racer solves; 0 for never.
     #[must_use]
     pub fn node_every(&self) -> u64 {

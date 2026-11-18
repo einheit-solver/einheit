@@ -191,12 +191,15 @@ fn the_reporter_is_told_the_racers_that_search() {
             },
             3,
         ),
-        // A heuristics worker of its own takes the last racer's thread.
+        // A heuristics worker of its own takes the last racer's thread: the single slot without
+        // the pool, where every thread is a racer.
         (
             mip::Options {
                 racers: 3,
                 heur_queue: true,
                 heur_time: mip::HeurTime::Thread,
+                heur_queue_capacity: 1,
+                heur_pool: false,
                 ..defaults()
             },
             2,

@@ -30,6 +30,19 @@ use crate::mip::Solution;
 /// callbacks in einheit-lp, so a reporter and an observer are handed the same value.
 pub use crate::lp::SearchEvent;
 
+/// What the search's threads do at one progress tick: search the tree, run heuristics, or wait
+/// for work. A thread moves between the three during the search.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Workers {
+    /// Threads searching the tree.
+    pub tree: usize,
+    /// Threads running heuristics: the heuristics queue's own worker, or racers working the
+    /// queue.
+    pub heuristics: usize,
+    /// Threads waiting for work.
+    pub idle: usize,
+}
+
 /// The output seam. Implementations are monomorphized into the search; see the module docs for
 /// the zero-cost contract ([`Silent`]) and the hook order (racers → root → incumbents/progress →
 /// done).
@@ -46,6 +59,8 @@ pub trait Reporter {
     fn on_root(&mut self, _e: &SearchEvent) {}
     /// A new (strictly better, verified) incumbent was installed.
     fn on_incumbent(&mut self, _e: &SearchEvent) {}
+    /// What the threads do now, handed just before each throttled progress tick.
+    fn on_workers(&mut self, _w: Workers) {}
     /// A throttled progress tick (see [`Reporter::progress_due`]).
     fn on_progress(&mut self, _e: &SearchEvent) {}
     /// The solve concluded — invoked by the reporter's OWNER (the CLI), not the driver.
@@ -77,6 +92,7 @@ pub struct Familiar {
     cols: usize,
     ints: usize,
     last: f64,
+    workers: Option<Workers>,
 }
 
 /// Seconds between Familiar progress rows.
@@ -91,12 +107,17 @@ impl Familiar {
             cols: lp.num_cols(),
             ints: lp.num_integer_vars(),
             last: 0.0,
+            workers: None,
         }
     }
 
     fn row(&self, mark: char, e: &SearchEvent) {
+        let workers = self.workers.map_or_else(
+            || "-".to_string(),
+            |w| format!("{}/{}/{}", w.tree, w.heuristics, w.idle),
+        );
         eprintln!(
-            "{mark}{:>11} {:>9} {:>16} {:>16} {:>8} {:>10} {:>8.1}s",
+            "{mark}{:>11} {:>9} {:>16} {:>16} {:>8} {:>10} {:>8.1}s {:>11}",
             e.nodes,
             e.frontier,
             fmt_opt(e.incumbent),
@@ -105,6 +126,7 @@ impl Familiar {
                 .map_or_else(|| "-".to_string(), |g| format!("{:.2}%", g * 100.0)),
             format!("{:.0}", e.nps()),
             e.elapsed,
+            workers,
         );
     }
 }
@@ -123,14 +145,18 @@ impl Reporter for Familiar {
             self.name, self.rows, self.cols, self.ints
         );
         eprintln!(
-            " {:>11} {:>9} {:>16} {:>16} {:>8} {:>10} {:>9}",
-            "nodes", "frontier", "incumbent", "dual bound", "gap", "nps", "time"
+            " {:>11} {:>9} {:>16} {:>16} {:>8} {:>10} {:>9} {:>11}",
+            "nodes", "frontier", "incumbent", "dual bound", "gap", "nps", "time", "tree/heur/idle"
         );
         self.row(' ', e);
     }
 
     fn on_incumbent(&mut self, e: &SearchEvent) {
         self.row('*', e);
+    }
+
+    fn on_workers(&mut self, w: Workers) {
+        self.workers = Some(w);
     }
 
     fn on_progress(&mut self, e: &SearchEvent) {
@@ -177,6 +203,8 @@ pub struct Fancy {
     incumbents: u64,
     /// The racers searching, once [`Reporter::on_racers`] said; an observer is never told.
     racers: Option<usize>,
+    /// What the threads did at the last progress tick, once [`Reporter::on_workers`] said.
+    workers: Option<Workers>,
     /// The incumbent and the dual bound at each frame since the search began, oldest first, thinned
     /// to at most [`TRAIL_CAP`] samples.
     trail: VecDeque<Sample>,
@@ -225,6 +253,7 @@ impl Fancy {
             colour: true,
             incumbents: 0,
             racers: None,
+            workers: None,
             trail: VecDeque::new(),
         }
     }
@@ -307,6 +336,16 @@ impl Fancy {
                 self.sgr(BOUND_COLOUR, &format!("{:>16}", fmt_opt(e.dual_bound))),
             ),
         ];
+        // What the threads do, under the header, once the search said.
+        if let Some(w) = self.workers {
+            lines.insert(
+                1,
+                format!(
+                    "\x1b[K  workers   {} on the tree   {} on heuristics   {} idle",
+                    w.tree, w.heuristics, w.idle
+                ),
+            );
+        }
         // The gap bar, centred over the plot with a blank line either side.
         let gap = e
             .gap
@@ -618,6 +657,10 @@ impl Reporter for Fancy {
         self.frame(e);
     }
 
+    fn on_workers(&mut self, w: Workers) {
+        self.workers = Some(w);
+    }
+
     fn on_progress(&mut self, e: &SearchEvent) {
         self.frame(e);
     }
@@ -721,6 +764,25 @@ mod tests {
         assert!(!line.contains("frame rate"), "{line}");
         hud.on_racers(1);
         assert!(hud.header(&event()).contains("⚡ 1 racer "));
+    }
+
+    /// Once told what the threads do, the HUD shows it under the header.
+    #[test]
+    fn the_hud_shows_what_the_threads_do() {
+        let mut hud = Fancy::new().with_colour(false);
+        let without = hud.lines(&event()).len();
+        hud.on_workers(Workers {
+            tree: 5,
+            heuristics: 2,
+            idle: 1,
+        });
+        let lines = plain(&hud.lines(&event()));
+        assert_eq!(lines.len(), without + 1);
+        assert!(
+            lines[1].contains("5 on the tree   2 on heuristics   1 idle"),
+            "{}",
+            lines[1]
+        );
     }
 
     /// The frame's lines with the ANSI codes removed.

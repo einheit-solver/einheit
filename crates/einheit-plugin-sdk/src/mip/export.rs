@@ -8,15 +8,16 @@
 
 use crate::abi::{EH_OK, EhConfig, EhError, EhNative, EhStatus};
 use crate::mip::abi::{
-    EH_BRANCH_DEFAULT, EH_BRANCH_ON, EH_CALLS_CONCURRENT, EH_KIND_MIP_BRANCHER,
-    EH_KIND_MIP_HEURISTIC, EH_KIND_MIP_LAZY, EH_KIND_MIP_SEPARATOR, EH_LP_INFEASIBLE, EH_LP_LIMIT,
-    EH_LP_OPTIMAL, EH_LP_UNBOUNDED, EH_ROOT_DEFER, EH_ROOT_INLINE, EH_ROOT_NEVER, EH_UP, EhBound,
-    EhBranch, EhLpChanges, EhLpResult, EhMipBrancherTable, EhMipCtx, EhMipHeuristicTable,
-    EhMipLazyTable, EhMipNode, EhMipSeparatorTable, EhRowSides, EhRowSink, size_of,
+    EH_BRANCH_DEFAULT, EH_BRANCH_ON, EH_CALLS_CONCURRENT, EH_HEUR_DEFERRED, EH_HEUR_LOCAL,
+    EH_KIND_MIP_BRANCHER, EH_KIND_MIP_HEURISTIC, EH_KIND_MIP_LAZY, EH_KIND_MIP_SEPARATOR,
+    EH_LP_INFEASIBLE, EH_LP_LIMIT, EH_LP_OPTIMAL, EH_LP_UNBOUNDED, EH_ROOT_DEFER, EH_ROOT_INLINE,
+    EH_ROOT_NEVER, EH_UP, EhBound, EhBranch, EhLpChanges, EhLpResult, EhMipBrancherTable, EhMipCtx,
+    EhMipHeuristicTable, EhMipLazyTable, EhMipNode, EhMipSeparatorTable, EhRowSides, EhRowSink,
+    size_of,
 };
 use crate::mip::{
-    AtRoot, Branch, Brancher, Ctx, Dir, Factory, Heuristic, LazyCheck, LpChanges, LpOutcome,
-    LpSolve, Node, Rows, Separator,
+    AtRoot, Branch, Brancher, Ctx, Dir, Factory, HeurKind, Heuristic, JobData, LazyCheck,
+    LpChanges, LpOutcome, LpSolve, Node, Rows, Separator,
 };
 use crate::{Error, Plugin, ffi};
 use std::ffi::c_void;
@@ -370,8 +371,10 @@ pub(crate) fn heuristic(
     name: &str,
     at_root: AtRoot,
     node_every: u64,
+    data: &JobData,
     factory: Factory<dyn Heuristic>,
 ) -> Plugin {
+    let (pinned, live) = data.masks();
     let table: &'static EhMipHeuristicTable = Box::leak(Box::new(EhMipHeuristicTable {
         size: size_of::<EhMipHeuristicTable>(),
         create: Some(heuristic_create),
@@ -384,6 +387,12 @@ pub(crate) fn heuristic(
         },
         node_every,
         run: Some(heuristic_run),
+        kind: match data.kind {
+            HeurKind::Deferred => EH_HEUR_DEFERRED,
+            HeurKind::Local => EH_HEUR_LOCAL,
+        },
+        pinned,
+        live,
     }));
     let data: &'static Factory<dyn Heuristic> = Box::leak(Box::new(factory));
     // SAFETY: `table` is the heuristic kind's table, leaked; `data` is leaked and is what

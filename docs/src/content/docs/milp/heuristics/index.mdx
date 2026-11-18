@@ -72,6 +72,17 @@ Where the queue's work gets its time:
 
 `stats.heur_jobs` counts the queue's work and `stats.heur_incumbents` the points it found.
 
+### `heur_pool` <B k="carry">off</B> · `mip.heuristic_queue.pool=true|false`
+
+A worker pool in place of a dedicated worker, with a queue capacity above 1. Every thread searches
+the tree, and none is set aside. The pool's size follows the queue's trend: it grows by one racer
+per check while the queue grows on average over `pool_window` seconds, and shrinks by one while the
+queue is empty and a member waited a whole check for a job, never below `pool_floor`. A racer joining
+parks its open nodes for the others and works the queue; one leaving takes a parked tree or a batch
+of the best open nodes. Members stay through a short dip or burst, and at least one racer always
+stays on the tree. `--output familiar` and `fancy` show how
+many threads are on the tree, on heuristics and idle; `stats.heur_pool_joins` counts the moves.
+
 ## Examples
 
 <Tabs>

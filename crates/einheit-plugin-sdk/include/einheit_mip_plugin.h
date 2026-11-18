@@ -41,6 +41,13 @@ typedef uint32_t EhBranchKind;
 // When a heuristic runs at the root.
 typedef uint32_t EhAtRoot;
 
+// Whether a heuristic's cost is one the tree should wait for.
+typedef uint32_t EhHeurKind;
+
+// The data a heuristics job can carry, one bit each, for a heuristic's `pinned` and `live`
+// masks.
+typedef uint32_t EhJobItems;
+
 // A column's bounds at a node.
 typedef struct EhBound {
   // The column.
@@ -252,6 +259,12 @@ typedef struct EhMipHeuristicTable {
                   const double *x,
                   size_t len,
                   EhError *error);
+  // Whether the search should wait for it: [`EH_HEUR_DEFERRED`] or [`EH_HEUR_LOCAL`].
+  EhHeurKind kind;
+  // The items it reads as they were when a job was posted (`EH_JOB_*` bits).
+  EhJobItems pinned;
+  // The items it reads as they are when it runs (`EH_JOB_*` bits), none of them in `pinned`.
+  EhJobItems live;
 } EhMipHeuristicTable;
 
 // The table of an [`EH_KIND_MIP_SEPARATOR`] item: rows valid for every integer-feasible point
@@ -344,5 +357,41 @@ typedef struct EhMipLazyTable {
 
 // Not at the root.
 #define EH_ROOT_NEVER 2
+
+// Posted to the heuristics queue when the search has one; run between nodes otherwise.
+#define EH_HEUR_DEFERRED 0
+
+// Run inline by the racer that calls it, which waits for it.
+#define EH_HEUR_LOCAL 1
+
+// The LP point of the node the job was posted from.
+#define EH_JOB_NODE_POINT (1 << 0)
+
+// That node's optimal basis.
+#define EH_JOB_NODE_BASIS (1 << 1)
+
+// That node's local column bounds.
+#define EH_JOB_NODE_BOUNDS (1 << 2)
+
+// The incumbent's objective and point in the original model.
+#define EH_JOB_INCUMBENT (1 << 3)
+
+// The incumbent's point in the searched (presolved) model.
+#define EH_JOB_SEARCH_POINT (1 << 4)
+
+// The incumbents the search point replaced, newest first.
+#define EH_JOB_SOLUTION_POOL (1 << 5)
+
+// The root LP's point.
+#define EH_JOB_ROOT_POINT (1 << 6)
+
+// The job's work budget.
+#define EH_JOB_BUDGET (1 << 7)
+
+// The objective cutoff a new point must beat.
+#define EH_JOB_CUTOFF (1 << 8)
+
+// Every item's bit.
+#define EH_JOB_ALL ((1 << 9) - 1)
 
 #endif  /* EINHEIT_MIP_PLUGIN_H */

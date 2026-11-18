@@ -461,7 +461,9 @@ impl XorShift {
 ///
 /// `remaining` is the solve's remaining wall budget in seconds (`None` = unlimited); the pump
 /// hands it to every inner LP and re-checks it between pumps — the global time limit always wins.
-/// `config` picks the pump, its rounding and its budget.
+/// Every inner LP also carries the controllers of `stop`, so a search that ends stops the LP it
+/// is solving rather than waiting for it. `config` picks the pump, its rounding and its budget.
+#[allow(clippy::too_many_arguments)]
 pub fn feasibility_pump(
     lp: &Lp,
     root_x: &[f64],
@@ -469,6 +471,7 @@ pub fn feasibility_pump(
     feas_tol: f64,
     config: PumpConfig,
     remaining: impl Fn() -> Option<f64>,
+    stop: &crate::lp::Callbacks,
     stats: &mut FpStats,
 ) -> Option<Incumbent> {
     let PumpConfig {
@@ -490,6 +493,7 @@ pub fn feasibility_pump(
     let lp_opts = LpOptions {
         driver: Driver::Dual,
         presolve: PresolveMode::Off,
+        callbacks: stop.clone(),
         ..LpOptions::default()
     };
 

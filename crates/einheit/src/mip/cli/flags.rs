@@ -558,14 +558,51 @@ pub static FLAGS: &[Flag] = &[
         name: "",
         value: ON_OFF,
         group: Group::Limits,
-        help: "When memory runs short, move the worst open nodes to disk and read them back when \
-               the search reaches them, instead of stopping with status `memlimit`.",
+        help: "When memory runs short, give the worst open nodes to the shared pool in batches, \
+               which writes what it cannot keep to disk on its own thread, instead of stopping \
+               with status `memlimit`.",
         default: Some(|o| on_off(o.spill)),
         setting: None,
         key: Some("mip.memory.spill"),
         fields: &[field!(spill)],
         apply: |p, v| {
             p.opts.spill = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: Value::Text {
+            metavar: "S",
+            needs: "a number of seconds",
+        },
+        group: Group::Limits,
+        help: "While a racer waits for work, a racer with nodes to spare gives the shared pool a \
+               batch drawn from the middle of its frontier, at most once per this many seconds; \
+               0 gives the most promising node instead.",
+        default: Some(|o| o.node_exchange_secs.to_string()),
+        setting: None,
+        key: Some("mip.exchange.interval"),
+        fields: &[field!(node_exchange_secs)],
+        apply: |p, v| {
+            p.opts.node_exchange_secs = stop_rule("`mip.exchange.interval`", v, false)?;
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: Value::Text {
+            metavar: "N",
+            needs: "a count",
+        },
+        group: Group::Limits,
+        help: "The open nodes in one exchange batch.",
+        default: Some(|o| o.node_exchange_batch.to_string()),
+        setting: None,
+        key: Some("mip.exchange.batch"),
+        fields: &[field!(node_exchange_batch)],
+        apply: |p, v| {
+            p.opts.node_exchange_batch = count("`mip.exchange.batch`", v)?;
             Ok(())
         },
     },
@@ -599,7 +636,7 @@ pub static FLAGS: &[Flag] = &[
         },
         group: Group::Limits,
         help: "The most disk spilled nodes may take at once, in MiB; `none` for no budget. Once it \
-               is spent the search keeps its nodes in memory and stops at the memory limit.",
+               is spent the pool keeps its batches in memory.",
         default: Some(|o| {
             o.spill_disk_limit
                 .map_or_else(|| "none".to_owned(), |b| (b >> 20).to_string())
@@ -1665,6 +1702,276 @@ pub static FLAGS: &[Flag] = &[
         fields: &[field!(heur_one_racer)],
         apply: |p, v| {
             p.opts.heur_one_racer = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: Value::Text {
+            metavar: "N",
+            needs: "a count",
+        },
+        group: Group::Heuristics,
+        help: "How many node jobs the heuristics queue holds: 1 is a single slot that drops a \
+               racer's point while another waits; above 1 a lock-free queue sorted by value that a \
+               racer never blocks on, dropping its least valuable job when full.",
+        default: Some(|o| o.heur_queue_capacity.to_string()),
+        setting: None,
+        key: Some("mip.heuristic_queue.capacity"),
+        fields: &[field!(heur_queue_capacity)],
+        apply: |p, v| {
+            let k: usize = count("`mip.heuristic_queue.capacity`", v)?;
+            if k == 0 {
+                return Err("`mip.heuristic_queue.capacity` must be at least 1".into());
+            }
+            p.opts.heur_queue_capacity = k;
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: Value::Text {
+            metavar: "N",
+            needs: "a count",
+        },
+        group: Group::Heuristics,
+        help: "Gate the heuristics queue's node jobs by their yield: racers post node points while \
+               fewer than N node jobs per incumbent they installed, plus N, have run; 0 gates \
+               nothing.",
+        default: Some(|o| o.heur_queue_yield.to_string()),
+        setting: None,
+        key: Some("mip.heuristic_queue.yield"),
+        fields: &[field!(heur_queue_yield)],
+        apply: |p, v| {
+            p.opts.heur_queue_yield = count("`mip.heuristic_queue.yield`", v)?;
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: ON_OFF,
+        group: Group::Heuristics,
+        help: "Post no node job while the last one found nothing against the current incumbent; \
+               a new incumbent lets the next through.",
+        default: Some(|o| on_off(o.heur_queue_novelty)),
+        setting: None,
+        key: Some("mip.heuristic_queue.novelty"),
+        fields: &[field!(heur_queue_novelty)],
+        apply: |p, v| {
+            p.opts.heur_queue_novelty = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: ON_OFF,
+        group: Group::Heuristics,
+        help: "Post a node job only from a node whose bound lies in the better half of the gap \
+               between the racer's best open bound and the incumbent.",
+        default: Some(|o| on_off(o.heur_queue_promise)),
+        setting: None,
+        key: Some("mip.heuristic_queue.promise"),
+        fields: &[field!(heur_queue_promise)],
+        apply: |p, v| {
+            p.opts.heur_queue_promise = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: Value::Text {
+            metavar: "N",
+            needs: "a count",
+        },
+        group: Group::Heuristics,
+        help: "A racer posts its node's point only while the heuristics queue holds fewer than N \
+               jobs; 0 is 1, or with the worker pool the workers waiting for work.",
+        default: Some(|o| o.heur_queue_post_below.to_string()),
+        setting: None,
+        key: Some("mip.heuristic_queue.post_below"),
+        fields: &[field!(heur_queue_post_below)],
+        apply: |p, v| {
+            p.opts.heur_queue_post_below = count("`mip.heuristic_queue.post_below`", v)?;
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: ON_OFF,
+        group: Group::Heuristics,
+        help: "With a job queue (capacity above 1), no thread is a dedicated worker: racers park \
+               their trees and work the queue while another racer stays on the tree, as many as \
+               the queue's trend over `mip.heuristic_queue.pool_window` asks for, changed by one \
+               per check.",
+        default: Some(|o| on_off(o.heur_pool)),
+        setting: None,
+        key: Some("mip.heuristic_queue.pool"),
+        fields: &[field!(heur_pool)],
+        apply: |p, v| {
+            p.opts.heur_pool = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: Value::Text {
+            metavar: "S",
+            needs: "a number of seconds",
+        },
+        group: Group::Heuristics,
+        help: "Seconds between a racer's checks of the heuristics worker pool, and between two \
+               changes of its size.",
+        default: Some(|o| o.heur_pool_poll.to_string()),
+        setting: None,
+        key: Some("mip.heuristic_queue.pool_poll"),
+        fields: &[field!(heur_pool_poll)],
+        apply: |p, v| {
+            p.opts.heur_pool_poll = stop_rule("`mip.heuristic_queue.pool_poll`", v, false)?;
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: Value::Text {
+            metavar: "N",
+            needs: "a number",
+        },
+        group: Group::Heuristics,
+        help: "The heuristics pool's workers, racers that work the queue for good: a count, or \
+               below 1 a share of the racers.",
+        default: Some(|o| o.heur_workers.to_string()),
+        setting: None,
+        key: Some("mip.heuristic_queue.workers"),
+        fields: &[field!(heur_workers)],
+        apply: |p, v| {
+            p.opts.heur_workers = stop_rule("`mip.heuristic_queue.workers`", v, false)?;
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: Value::Text {
+            metavar: "N",
+            needs: "a count",
+        },
+        group: Group::Heuristics,
+        help: "The heuristics pool's jumpers: racers beside the workers that leave the tree for \
+               the queue while it holds its high band and come back at its low band.",
+        default: Some(|o| o.heur_jumpers.to_string()),
+        setting: None,
+        key: Some("mip.heuristic_queue.jumpers"),
+        fields: &[field!(heur_jumpers)],
+        apply: |p, v| {
+            p.opts.heur_jumpers = count("`mip.heuristic_queue.jumpers`", v)?;
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: Value::Text {
+            metavar: "F",
+            needs: "a number",
+        },
+        group: Group::Heuristics,
+        help: "The queue's length, as a share of its capacity, at which a jumper leaves its tree.",
+        default: Some(|o| o.heur_jump_high.to_string()),
+        setting: None,
+        key: Some("mip.heuristic_queue.jump_high"),
+        fields: &[field!(heur_jump_high)],
+        apply: |p, v| {
+            p.opts.heur_jump_high = stop_rule("`mip.heuristic_queue.jump_high`", v, false)?;
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: Value::Text {
+            metavar: "F",
+            needs: "a number",
+        },
+        group: Group::Heuristics,
+        help: "The queue's length, as a share of its capacity, at which a jumper goes back.",
+        default: Some(|o| o.heur_jump_low.to_string()),
+        setting: None,
+        key: Some("mip.heuristic_queue.jump_low"),
+        fields: &[field!(heur_jump_low)],
+        apply: |p, v| {
+            p.opts.heur_jump_low = stop_rule("`mip.heuristic_queue.jump_low`", v, false)?;
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: Value::Text {
+            metavar: "P",
+            needs: "a probability",
+        },
+        group: Group::Heuristics,
+        help: "The least chance of finding, by the queue's value, at which a racer posts a node job.",
+        default: Some(|o| o.heur_min_value.to_string()),
+        setting: None,
+        key: Some("mip.heuristic_queue.min_value"),
+        fields: &[field!(heur_min_value)],
+        apply: |p, v| {
+            let x = stop_rule("`mip.heuristic_queue.min_value`", v, false)?;
+            if x >= 1.0 {
+                return Err(format!(
+                    "`mip.heuristic_queue.min_value` must be below 1, got {v}"
+                ));
+            }
+            p.opts.heur_min_value = x;
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: ON_OFF,
+        group: Group::Heuristics,
+        help: "In the heuristics worker pool, a racer waiting for a node also takes the queue's \
+               node jobs; off, it takes only the root's job and the start work.",
+        default: Some(|o| on_off(o.heur_pool_waiting)),
+        setting: None,
+        key: Some("mip.heuristic_queue.pool_waiting"),
+        fields: &[field!(heur_pool_waiting)],
+        apply: |p, v| {
+            p.opts.heur_pool_waiting = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: Value::Text {
+            metavar: "F",
+            needs: "a number",
+        },
+        group: Group::Heuristics,
+        help: "The share of the racers' time on the tree that each heuristic beside it may spend, \
+               scaled by how often it found an incumbent: the node jobs' sub-MIP and every plugin \
+               heuristic run at nodes. 0 budgets nothing.",
+        default: Some(|o| o.heur_budget.to_string()),
+        setting: None,
+        key: Some("mip.heuristic_budget"),
+        fields: &[field!(heur_budget)],
+        apply: |p, v| {
+            p.opts.heur_budget = stop_rule("`mip.heuristic_budget`", v, false)?;
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: Value::Text {
+            metavar: "N",
+            needs: "a count",
+        },
+        group: Group::Heuristics,
+        help: "The most open nodes a racer leaving the heuristics worker pool takes from the node \
+               pool at once, the best bounds first.",
+        default: Some(|o| o.heur_pool_take.to_string()),
+        setting: None,
+        key: Some("mip.heuristic_queue.pool_take"),
+        fields: &[field!(heur_pool_take)],
+        apply: |p, v| {
+            p.opts.heur_pool_take = count("`mip.heuristic_queue.pool_take`", v)?;
             Ok(())
         },
     },

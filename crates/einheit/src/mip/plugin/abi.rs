@@ -20,6 +20,7 @@ use crate::plugin::{ForeignItem, RegistryError};
 use einheit_plugin_sdk::abi::{
     EH_INVALID, EH_OK, EhCreate, EhDestroy, EhError, EhNative, EhStatus, EhStr,
 };
+use einheit_plugin_sdk::mip::JobData;
 use einheit_plugin_sdk::mip::abi::{
     EH_BRANCH_ON, EH_CALLS_CONCURRENT, EH_CALLS_SERIAL, EH_DOWN, EH_LP_INFEASIBLE, EH_LP_LIMIT,
     EH_LP_OPTIMAL, EH_LP_UNBOUNDED, EH_ROOT_DEFER, EH_ROOT_INLINE, EH_ROOT_NEVER, EH_UP, EhBound,
@@ -461,6 +462,10 @@ impl TableHeuristic {
                     Some("its `calls` is neither serial nor concurrent")
                 } else if ![EH_ROOT_INLINE, EH_ROOT_DEFER, EH_ROOT_NEVER].contains(&t.at_root) {
                     Some("its `at_root` is not one of inline, defer and never")
+                } else if JobData::from_table(t.kind, t.pinned, t.live).is_none() {
+                    Some(
+                        "its job data is not a kind with `pinned` and `live` items, none of them both",
+                    )
                 } else {
                     None
                 }
@@ -473,6 +478,12 @@ impl TableHeuristic {
             table,
             state,
         })
+    }
+
+    /// The heuristic's kind and the job data it reads, as its table declares them.
+    pub(crate) fn job_data(&self) -> JobData {
+        JobData::from_table(self.table.kind, self.table.pinned, self.table.live)
+            .expect("checked when created")
     }
 
     pub(crate) fn placement(&self) -> Placement {

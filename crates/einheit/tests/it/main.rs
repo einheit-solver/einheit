@@ -165,6 +165,7 @@ mod phase1_stall_budget_gate;
 mod phase1_strip_recompute_gate;
 mod plugin_callbacks;
 mod plugin_heuristic_lp;
+mod plugin_job_data;
 mod plugin_path_cli;
 mod plugin_registry;
 mod plugin_separators;

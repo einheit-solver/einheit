@@ -276,6 +276,7 @@ the trait `MipItems`:
 | --- | --- |
 | `mip_brancher(name, create)` | `Brancher`: `branch`, and optionally `observe` and `fork` |
 | `mip_heuristic(name, at_root, node_every, create)` | `Heuristic`: `run` |
+| `mip_heuristic_with(name, at_root, node_every, data, create)` | `Heuristic`: `run`, with the job data it declares |
 | `mip_separator(name, node_every, create)` | `Separator`: `separate` |
 | `mip_lazy(name, create)` | `LazyCheck`: `check` |
 

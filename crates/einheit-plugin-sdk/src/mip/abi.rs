@@ -308,6 +308,37 @@ pub const EH_ROOT_DEFER: EhAtRoot = 1;
 /// Not at the root.
 pub const EH_ROOT_NEVER: EhAtRoot = 2;
 
+/// Whether a heuristic's cost is one the tree should wait for.
+pub type EhHeurKind = u32;
+/// Posted to the heuristics queue when the search has one; run between nodes otherwise.
+pub const EH_HEUR_DEFERRED: EhHeurKind = 0;
+/// Run inline by the racer that calls it, which waits for it.
+pub const EH_HEUR_LOCAL: EhHeurKind = 1;
+
+/// The data a heuristics job can carry, one bit each, for a heuristic's `pinned` and `live`
+/// masks.
+pub type EhJobItems = u32;
+/// The LP point of the node the job was posted from.
+pub const EH_JOB_NODE_POINT: EhJobItems = 1 << 0;
+/// That node's optimal basis.
+pub const EH_JOB_NODE_BASIS: EhJobItems = 1 << 1;
+/// That node's local column bounds.
+pub const EH_JOB_NODE_BOUNDS: EhJobItems = 1 << 2;
+/// The incumbent's objective and point in the original model.
+pub const EH_JOB_INCUMBENT: EhJobItems = 1 << 3;
+/// The incumbent's point in the searched (presolved) model.
+pub const EH_JOB_SEARCH_POINT: EhJobItems = 1 << 4;
+/// The incumbents the search point replaced, newest first.
+pub const EH_JOB_SOLUTION_POOL: EhJobItems = 1 << 5;
+/// The root LP's point.
+pub const EH_JOB_ROOT_POINT: EhJobItems = 1 << 6;
+/// The job's work budget.
+pub const EH_JOB_BUDGET: EhJobItems = 1 << 7;
+/// The objective cutoff a new point must beat.
+pub const EH_JOB_CUTOFF: EhJobItems = 1 << 8;
+/// Every item's bit.
+pub const EH_JOB_ALL: EhJobItems = (1 << 9) - 1;
+
 /// The table of an [`EH_KIND_MIP_HEURISTIC`] item: proposes points through
 /// [`EhMipCtx::offer_point`], with the incumbent in view.
 #[repr(C)]
@@ -343,6 +374,12 @@ pub struct EhMipHeuristicTable {
             error: *mut EhError,
         ) -> EhStatus,
     >,
+    /// Whether the search should wait for it: [`EH_HEUR_DEFERRED`] or [`EH_HEUR_LOCAL`].
+    pub kind: EhHeurKind,
+    /// The items it reads as they were when a job was posted (`EH_JOB_*` bits).
+    pub pinned: EhJobItems,
+    /// The items it reads as they are when it runs (`EH_JOB_*` bits), none of them in `pinned`.
+    pub live: EhJobItems,
 }
 
 /// The table of an [`EH_KIND_MIP_SEPARATOR`] item: rows valid for every integer-feasible point

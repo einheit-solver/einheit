@@ -88,14 +88,15 @@
 //! stats.tree_basis_bytes=96000 # --stats: the most bytes of stored warm-start bases
 //! stats.tree_bytes=371000   # --stats: the most bytes the trees held (nodes, open entries, bases)
 //! stats.tree_reserved_bytes=524000 # --stats: the most bytes the trees had reserved, used or not
-//! stats.spill=off          # --stats: whether open nodes move to disk under memory pressure (mip.memory.spill)
-//! stats.spill_nodes=0      # --stats: open nodes written to disk
-//! stats.spill_read_back=0  # --stats: of those, read back into a tree
-//! stats.spill_pruned=0     # --stats: of those, pruned by a better incumbent before being read
-//! stats.spill_segments=0   # --stats: files written
-//! stats.spill_bytes=0      # --stats: bytes written
-//! stats.spill_peak_nodes=0 # --stats: the most nodes on disk, each racer at its peak, summed
-//! stats.spill_handed=0     # --stats: segments handed to an idle racer through the level-1 pool
+//! stats.spill=off          # --stats: whether racers give open nodes to the pool under memory pressure (mip.memory.spill)
+//! stats.spill_nodes=0      # --stats: open nodes racers gave to the pool in batches
+//! stats.spill_read_back=0  # --stats: open nodes racers took back from batches
+//! stats.spill_pruned=0     # --stats: open nodes a better incumbent pruned in the pool or on taking
+//! stats.spill_segments=0   # --stats: batches the pool wrote to disk
+//! stats.spill_bytes=0      # --stats: bytes the pool wrote to disk
+//! stats.spill_peak_nodes=0 # --stats: the most open nodes the pool held in batches at once
+//! stats.spill_handed=0     # --stats: batches racers gave to the pool
+//! stats.spill_refused=0    # --stats: donations the pool refused while its disk was behind
 //! stats.spill_errors=0     # --stats: failed writes (kept in memory) and reads (stop at memlimit)
 //! stats.presolve=on         # --stats: whether the search ran on the presolved model
 //! stats.presolve_rows=233>210 # --stats: rows before>after presolve (only with mip.presolve.enabled=true)
@@ -883,6 +884,29 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         println!("stats.rcf_prunes={}", sol.rcf_prunes);
         println!("stats.rcf_refusals={}", sol.rcf_refusals);
         println!("stats.heur_jobs={}", sol.heur_jobs);
+        println!("stats.heur_pool_joins={}", sol.heur_pool_joins);
+        println!("stats.node_exchanged={}", sol.node_exchanged);
+        println!("stats.heur_pool_jobs={}", sol.heur_pool_jobs);
+        println!("stats.heur_pool_peak={}", sol.heur_pool_peak);
+        println!(
+            "stats.heur_budget=tree:{:.2}s sub-mip:{}/{:.2}s/{}",
+            sol.heur_tree_secs,
+            sol.heur_sub_mip_calls,
+            sol.heur_sub_mip_secs,
+            sol.heur_sub_mip_found
+        );
+        #[cfg(feature = "stats")]
+        {
+            // The average count of threads on each, over the wall: the search's threads are the
+            // racers and the heuristics queue's own worker.
+            let wall = sol.wall_secs.max(1e-9);
+            let threads = sol.racers + usize::from(sol.heur_worker);
+            let (heur, idle) = (sol.heur_secs / wall, sol.idle_secs / wall);
+            println!("stats.threads={threads}");
+            println!("stats.threads_tree_avg={:.2}", threads as f64 - heur - idle);
+            println!("stats.threads_heur_avg={heur:.2}");
+            println!("stats.threads_idle_avg={idle:.2}");
+        }
         println!("stats.fj_stop={}", sol.fj_stop);
         println!("stats.fj_moves={}", sol.fj_moves);
         println!("stats.fj_runs={}", sol.fj_runs);
@@ -984,6 +1008,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         println!("stats.spill_bytes={}", spill.bytes);
         println!("stats.spill_peak_nodes={}", spill.peak_nodes);
         println!("stats.spill_handed={}", spill.handed);
+        println!("stats.spill_refused={}", spill.refused);
         println!("stats.spill_errors={}", spill.errors);
         println!(
             "stats.presolve={}",

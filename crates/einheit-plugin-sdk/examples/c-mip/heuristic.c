@@ -61,4 +61,8 @@ const EhMipHeuristicTable round_down_table = {
     .at_root = EH_ROOT_INLINE,
     .node_every = 0,
     .run = round_down_run,
+    /* Cheap enough to run inline, and it rounds the point it is handed. */
+    .kind = EH_HEUR_LOCAL,
+    .pinned = EH_JOB_NODE_POINT,
+    .live = 0,
 };

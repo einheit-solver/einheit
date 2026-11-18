@@ -8,7 +8,8 @@
 //! * at [`SOFT`] of the limit, newly stored children carry no warm-start basis — they warm-start
 //!   from the root's, as a node without one already does — and the search goes on;
 //! * at [`SPILL`] of the limit, a search that spills ([`Options::spill`](crate::mip::Options::spill))
-//!   moves its worst open nodes to disk ([`crate::mip::spill`]);
+//!   gives its worst open nodes to the shared pool in batches, which writes what it cannot keep
+//!   to disk ([`crate::mip::spill`]);
 //! * at the limit, a search that spills goes on spilling, up to [`SPILL_HARD`] of it; one that
 //!   cannot, or that reaches [`SPILL_HARD`], stops the way the time limit stops it and reports
 //!   [`Status::MemLimit`](crate::mip::Status::MemLimit) with the incumbent, the dual bound and
@@ -42,7 +43,7 @@ pub(crate) const CHECK_NODES: u64 = 1024;
 /// The share of the limit at which newly stored children stop carrying a warm-start basis.
 pub(crate) const SOFT: f64 = 0.85;
 
-/// The share of the limit at which a search that spills moves open nodes to disk.
+/// The share of the limit at which a search that spills gives open nodes to the shared pool.
 pub(crate) const SPILL: f64 = 0.90;
 
 /// The share of the limit at which a search that spills stops all the same: spilling has not held
@@ -101,7 +102,7 @@ pub(crate) enum Pressure {
     Normal,
     /// At [`SOFT`] or above: new children store no basis.
     Tight,
-    /// At [`SPILL`] or above: a search that spills moves open nodes to disk.
+    /// At [`SPILL`] or above: a search that spills gives open nodes to the shared pool.
     Spill,
     /// At the limit: the search stops.
     Full,

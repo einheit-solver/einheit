@@ -257,3 +257,31 @@ fn one_racer_repeats_its_tree() {
         }
     }
 }
+
+/// With Local-MIP on, a point it hands over after the search halted was installed unpolished: its
+/// continuous columns sat inside the feasibility tolerance, so it read better than the optimum the
+/// search had just proved (model 3: -313.79181 against -313.79167, in up to half of the runs).
+/// Every run at four racers proves the one-racer optimum.
+#[test]
+fn local_mips_points_after_the_halt_never_beat_the_proven_optimum() {
+    let lp = &models()[3];
+    let opts = |racers| {
+        mip::Options {
+            racers,
+            node_handle: true,
+            root_cuts: true,
+            local_mip: true,
+            node_limit: Some(50_000),
+            root_lp: mip::RootLp::Dual,
+            ..mip::Options::default()
+        }
+        .with_brancher(mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap())
+    };
+    let base = mip::solve(lp, &opts(1));
+    assert_eq!(base.status, mip::Status::Optimal);
+    for run in 0..40 {
+        let four = mip::solve(lp, &opts(4));
+        same_answer(&base, &four, &format!("run {run}"));
+        assert_verifies(lp, &four.x, four.objective);
+    }
+}

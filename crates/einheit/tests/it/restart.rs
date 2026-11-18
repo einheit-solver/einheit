@@ -286,9 +286,55 @@ fn the_search_with_probing_racing_the_root_proves_the_enumerated_optimum() {
     }
 }
 
+/// The heuristics worker pool may not change an answer: with racers moving between the tree and
+/// a job queue they join at a single waiting job, 60 random pure-integer models prove the
+/// enumerated optimum (or infeasibility), and the pool was used.
+#[test]
+fn the_worker_pool_proves_the_enumerated_optimum() {
+    let mut rng = Lcg(3496);
+    let mut joins = 0u64;
+    for model in 0..60 {
+        let n = rng.int(4, 8) as usize;
+        let m = rng.int(2, 5) as usize;
+        let lp = integer_mip(&mut rng, n, m);
+        let want = enumerated_optimum(&lp);
+        let got = mip::solve(
+            &lp,
+            &mip::Options {
+                racers: 4,
+                heur_queue: true,
+                heur_queue_capacity: 8,
+                heur_pool: true,
+                // Check at every node and jump at any queue length, so the pool is used on models
+                // this small.
+                heur_pool_poll: 0.0,
+                // Two jumpers (off by default) so the jumping path is exercised too.
+                heur_jumpers: 2,
+                heur_jump_high: 0.0,
+                node_limit: Some(50_000),
+                ..mip::Options::default()
+            },
+        );
+        match want {
+            None => assert_eq!(got.status, mip::Status::Infeasible, "model {model}"),
+            Some(z) => {
+                assert_eq!(got.status, mip::Status::Optimal, "model {model}");
+                assert!(
+                    (got.objective - z).abs() <= 1e-6 * z.abs().max(1.0),
+                    "model {model}: {} against the enumerated {z}",
+                    got.objective
+                );
+            }
+        }
+        joins += got.heur_pool_joins;
+    }
+    assert!(joins > 0, "no racer joined the pool");
+}
+
 /// One racer running the heuristics worker's jobs itself ([`mip::Options::heur_one_racer`])
 /// proves the enumerated optimum (or infeasibility) on 200 random pure-integer models, with
-/// presolve and restarts on and off: its sub-MIPs and crossover may not change an answer.
+/// presolve and restarts on and off and with the queue's capacity at one and above: its
+/// sub-MIPs and crossover may not change an answer.
 #[test]
 fn one_racer_running_the_workers_heuristics_proves_the_enumerated_optimum() {
     let mut rng = Lcg(2811);
@@ -298,7 +344,15 @@ fn one_racer_running_the_workers_heuristics_proves_the_enumerated_optimum() {
         let m = rng.int(2, 5) as usize;
         let lp = integer_mip(&mut rng, n, m);
         let want = enumerated_optimum(&lp);
-        for (presolve, restart) in [(true, false), (true, true), (false, true)] {
+        // The queue's capacity changes nothing for one racer: it has no queue, and runs every
+        // heuristic itself between its nodes.
+        let cases = [
+            (true, false, 1),
+            (true, true, 1),
+            (false, true, 1),
+            (true, false, 8),
+        ];
+        for (presolve, restart, capacity) in cases {
             let got = mip::solve(
                 &lp,
                 &mip::Options {
@@ -307,12 +361,15 @@ fn one_racer_running_the_workers_heuristics_proves_the_enumerated_optimum() {
                     restart,
                     heur_queue: true,
                     heur_one_racer: true,
+                    heur_queue_capacity: capacity,
                     restart_share: 1e-9,
                     node_limit: Some(50_000),
                     ..mip::Options::default()
                 },
             );
-            let what = format!("model {model}, presolve {presolve}, restart {restart}");
+            let what = format!(
+                "model {model}, presolve {presolve}, restart {restart}, capacity {capacity}"
+            );
             match want {
                 None => assert_eq!(got.status, mip::Status::Infeasible, "{what}"),
                 Some(z) => {
@@ -647,5 +704,52 @@ fn local_mip_runs_while_the_worker_idles() {
         got.local_mip_points > 0,
         "Local-MIP found no point in {} searches",
         got.local_mip_runs
+    );
+}
+
+/// The queue sorted by value takes a node job only when it is likely enough to find
+/// ([`mip::Options::heur_min_value`]): with the floor at a chance no node job reaches, the
+/// racers post none and the searches run far fewer heuristic jobs than with no floor, and both
+/// prove the same optimum.
+#[test]
+fn the_value_floor_keeps_unlikely_node_jobs_out_of_the_queue() {
+    let mut rng = Lcg(3560);
+    let (mut floored, mut open) = (0u64, 0u64);
+    for model in 0..40 {
+        let n = rng.int(14, 20) as usize;
+        let m = rng.int(6, 10) as usize;
+        let lp = integer_mip(&mut rng, n, m);
+        let solve = |floor: f64| {
+            mip::solve(
+                &lp,
+                &mip::Options {
+                    racers: 2,
+                    heur_queue: true,
+                    heur_queue_capacity: 64,
+                    heur_min_value: floor,
+                    node_limit: Some(200_000),
+                    ..mip::Options::default()
+                },
+            )
+        };
+        let (without, with) = (solve(0.0), solve(0.999_999));
+        assert_eq!(without.status, with.status, "model {model}");
+        if without.status == mip::Status::Optimal {
+            assert!(
+                (without.objective - with.objective).abs()
+                    <= 1e-6 * without.objective.abs().max(1.0),
+                "model {model}: {} with the floor against {} without",
+                with.objective,
+                without.objective
+            );
+        }
+        open += without.heur_jobs;
+        floored += with.heur_jobs;
+    }
+    eprintln!("heuristic jobs: {open} without a floor, {floored} with it");
+    assert!(open > 0, "no node job was run without a floor");
+    assert!(
+        2 * floored < open,
+        "the floor kept node jobs: {floored} against {open} without it"
     );
 }

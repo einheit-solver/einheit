@@ -35,6 +35,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+
 use std::time::{Duration, Instant};
 
 use crate::lp::solution::BasisStatus;
@@ -47,6 +48,9 @@ use crate::mip::cuts::Cut;
 use crate::mip::implied::{self, ImpliedIntegers};
 use crate::mip::incumbent::{self, Incumbent};
 use crate::mip::indicator::Sides;
+#[cfg(test)]
+use crate::mip::job_data::JobItem;
+use crate::mip::job_queue::{Posted, ValueQueue};
 use crate::mip::level2::SharedIncumbent;
 use crate::mip::lexred::LexPerm;
 use crate::mip::live::{Binding, LiveRows, Version};
@@ -59,8 +63,11 @@ use crate::mip::propagate::{Infeasible, RowView};
 use crate::mip::prune::PruneRule;
 use crate::mip::pump::EventPump;
 use crate::mip::redcost::Certificate;
-use crate::mip::spill::{SegmentFile, SpillDir};
+use crate::mip::reporter::Workers;
+use crate::mip::schedule::{self, Ledger};
+use crate::mip::spill::{Batch, NodeSpillIo, SpillDir, SpillStats};
 use crate::mip::symmetry::ChainOffer;
+use crate::mip::tree::Tree;
 use crate::mip::tree::{Basis, BranchStep};
 
 /// Why the search halted — the first reason any racer reached.
@@ -116,33 +123,76 @@ pub(crate) struct Donated {
 
 struct Pool {
     nodes: Vec<Donated>,
-    /// Segments of spilled open nodes handed off by a racer ([`Shared::donate_segment`]): the
-    /// cold tier, taken after every warm node.
-    segments: Vec<SegmentFile>,
+    /// Batches of open nodes racers donated ([`Shared::push_batch`]): in memory, on disk, or
+    /// being read back by the pool's I/O thread. Taken after every warm node.
+    batches: Vec<Held>,
     /// Racers waiting for work.
     idle: usize,
     /// Racers doing work beside the search (probing that races the root, or a point of the
     /// heuristics queue): they hold no node, so the proof may close without them, but they take
     /// no node either.
     side: usize,
+    /// Of those, the racers running heuristics: a point of the queue or the pool's start work.
+    heur: usize,
 }
 
-/// The open nodes the pool's cold tier holds.
-fn cold_nodes(pool: &Pool) -> usize {
-    pool.segments
+/// The halt of a search that runs another inside it ([`Shared::within`]): its halt code, read
+/// between stages, and its halted flag, for an LP solve to stop on.
+pub(crate) struct OuterHalt<'a> {
+    pub(crate) code: &'a AtomicU8,
+    pub(crate) flag: Arc<AtomicBool>,
+}
+
+impl OuterHalt<'_> {
+    pub(crate) fn halted(&self) -> bool {
+        self.code.load(Ordering::Relaxed) != 0
+    }
+}
+
+/// A batch the pool holds: in memory and ready to take, written to disk by the pool's I/O
+/// thread, or on its way back from disk.
+enum Held {
+    Ready(Batch),
+    Disk { id: u64, best: f64, open: u64 },
+    Reading { id: u64, best: f64, open: u64 },
+}
+
+impl Held {
+    fn best(&self) -> f64 {
+        match self {
+            Held::Ready(b) => b.best(),
+            Held::Disk { best, .. } | Held::Reading { best, .. } => *best,
+        }
+    }
+
+    fn open(&self) -> u64 {
+        match self {
+            Held::Ready(b) => b.open(),
+            Held::Disk { open, .. } | Held::Reading { open, .. } => *open,
+        }
+    }
+}
+
+/// The open nodes the pool's batches hold.
+fn batched_nodes(pool: &Pool) -> usize {
+    pool.batches
         .iter()
-        .map(|s| usize::try_from(s.leaves).unwrap_or(usize::MAX))
+        .map(|b| usize::try_from(b.open()).unwrap_or(usize::MAX))
         .sum()
 }
 
-/// What a waiting racer gets: a donated node, a segment of another racer's spilled nodes, a child
-/// LP of the root's branching to solve, or a point the heuristics queue holds
-/// ([`HeurTime::Idle`]).
+/// What a waiting racer gets: a donated node, a batch of open nodes from the pool, a child LP of
+/// the root's branching to solve, or a point the heuristics queue holds ([`HeurTime::Idle`]).
 pub(crate) enum Work {
     Node(Donated),
-    Segment(SegmentFile),
+    Batch(Batch),
+    /// A tree a racer parked when it went to the heuristics pool, taken whole.
+    Tree(Box<Tree>),
     Probe(Box<Claimed>),
     Heur(HeurJob),
+    /// The worker pool's start: the heuristics a dedicated worker would run from its first
+    /// moment (feasibility jump, parallel tempering), taken by the first waiting racer.
+    Start,
 }
 
 /// A root child LP a waiting racer claimed: its batch, its index, the task and the options.
@@ -171,6 +221,24 @@ const OUTCOME_POLL: Duration = Duration::from_millis(1);
 
 /// How long an idle racer sleeps before it re-checks the time limit and the controllers.
 const IDLE_POLL: Duration = Duration::from_millis(5);
+
+/// The batches the pool keeps in memory, ready for a racer to take without waiting; beyond them
+/// the worst go to disk, and while fewer are ready the best on disk is read back ahead.
+/// Provisional, not fitted.
+const L1_READY: usize = 2;
+
+/// The share of the memory limit the pool's disk may owe, in bytes sent to its I/O thread and not
+/// yet written, before the pool refuses racers' donations: one sixteenth. Provisional, not fitted.
+const L1_BACKLOG: u64 = 16;
+
+/// The backlog the pool allows without a known memory limit. Provisional, not fitted.
+pub(crate) const L1_BACKLOG_BYTES: u64 = 256 << 20;
+
+/// Whether `queued` bytes sent to the pool's I/O thread and not yet written are more than the pool
+/// allows under a memory limit of `limit` bytes ([`L1_BACKLOG`], [`L1_BACKLOG_BYTES`]).
+pub(crate) fn backlog_full(queued: u64, limit: Option<u64>) -> bool {
+    queued > limit.map_or(L1_BACKLOG_BYTES, |b| b / L1_BACKLOG)
+}
 
 /// Maps a point of the presolved model to the original model: the reduction log's postsolve.
 pub(crate) type Postsolve<'a> = &'a (dyn Fn(&[f64]) -> Vec<f64> + Sync);
@@ -331,10 +399,18 @@ pub(crate) struct Shared<'a> {
     /// the incumbent improves.
     root_certificate: OnceLock<Certificate>,
     memory: MemoryWatch,
-    /// The directory racers spill open nodes into ([`Options::spill`]), made by the first racer
-    /// that spills; `None` inside when it was refused (a memory-backed file system, no cache
-    /// directory known).
-    spill_dir: OnceLock<Option<SpillDir>>,
+    /// The pool's I/O thread, which writes the batches the pool cannot keep in memory and reads
+    /// them back ahead ([`Options::spill`]); started by the first batch that goes to disk, `None`
+    /// inside when it was refused (a memory-backed file system, no cache directory known, no
+    /// thread).
+    node_spill: OnceLock<Option<NodeSpillIo>>,
+    /// The best bound key among the pool's batches (`f64` bits; `+inf` when there is none), for a
+    /// racer's check without the lock ([`Shared::l1_best_key`]).
+    l1_best: AtomicU64,
+    /// Open nodes in the pool's batches, mirrored outside the lock.
+    l1_open: AtomicUsize,
+    /// What the pool did with its batches: pruned unread, the most open nodes held, read failures.
+    l1_stats: Mutex<SpillStats>,
     /// Set once a reading reaches [`crate::mip::memory::SOFT`] of the limit; never cleared. While set,
     /// newly stored children carry no basis.
     memory_tight: AtomicBool,
@@ -378,6 +454,37 @@ pub(crate) struct Shared<'a> {
     heur_job: Mutex<Option<HeurJob>>,
     /// Whether `heur_job` holds a point, read without the lock.
     heur_posted: AtomicBool,
+    /// The node jobs, when the queue holds more than one ([`Options::heur_queue_capacity`]):
+    /// lock-free, a racer never blocks on it, and a full queue drops its oldest job. `heur_job`
+    /// then holds only the root's job.
+    heur_jobs: Option<ValueQueue<HeurJob>>,
+    /// Node jobs run, and those that installed an incumbent ([`Options::heur_queue_yield`]).
+    node_jobs_run: AtomicUsize,
+    node_jobs_paid: AtomicUsize,
+    /// The incumbent's key, as bits, that the last node job found nothing against; `NaN` when the
+    /// last one paid or none ran ([`Options::heur_queue_novelty`]).
+    missed_at: AtomicU64,
+    /// Whether racers move between the tree and the queue ([`Options::heur_pool`]).
+    heur_pool: bool,
+    /// Racers that left their tree for the queue, and the most at once.
+    pool_members: AtomicUsize,
+    /// Each node job's features and outcome, one JSON line apiece, to the file named by the
+    /// `EINHEIT_JOB_LOG` variable: the corpus the queue's value is fitted on (measurement only,
+    /// the `stats` feature).
+    #[cfg(feature = "stats")]
+    job_log: OnceLock<Option<Mutex<std::io::BufWriter<std::fs::File>>>>,
+    /// The heuristics workers and the jumpers working the queue now.
+    pool_standing: AtomicUsize,
+    pool_jumping: AtomicUsize,
+    /// The heuristics' time budget ([`Options::heur_budget`]): the node jobs' sub-MIP, Local-MIP,
+    /// then one arm per plugin heuristic in [`Options::heuristics`]' order.
+    ledger: Ledger,
+    /// Pool members that hold no node: counted once a member's tree is parked, and no longer
+    /// before it takes nodes back, so the termination test never counts a racer that holds one.
+    pool_empty: AtomicUsize,
+    pool_peak: AtomicUsize,
+    /// The pool's start work ([`Work::Start`]) is still waiting for a racer.
+    start_pending: AtomicBool,
     /// Wakes the heuristics worker when a point is posted.
     heur_ready: Condvar,
     /// Whether the heuristics queue runs ([`Options::heur_queue`]).
@@ -391,6 +498,8 @@ pub(crate) struct Shared<'a> {
     /// The halt code of the search this one runs inside as a heuristic, when it does: once that
     /// search halts, this one stops as a controller would stop it.
     outer: Option<&'a AtomicU8>,
+    /// The outer search's halted flag, for this search's LP solves to stop on.
+    outer_flag: Option<Arc<AtomicBool>>,
     /// Pairs of literals probing proved conflicting before the search, for the clique table
     /// ([`crate::mip::probing::probe_conflicts`]); empty unless clique cuts asked probing for them.
     conflicts: Vec<(u32, u32)>,
@@ -448,6 +557,31 @@ pub(crate) struct HeurJob {
     /// The root LP's simplex iterations from a slack basis, on a root job: the bound a
     /// restriction of the root LP may take, which the worker cannot read off its own root.
     pub(crate) root_lp_iters: u64,
+    /// A plugin heuristic's job: its index in [`Options::heuristics`]; `None` for the sub-MIP's.
+    pub(crate) plugin: Option<u32>,
+    /// The node's local column bounds, when the plugin heuristic declares them pinned.
+    pub(crate) bounds: Vec<(usize, f64, f64)>,
+    /// What the job's value was computed from ([`JobFeatures`]), kept so its outcome can be
+    /// logged beside them for the value's fit (read only by the `stats` build's job log).
+    #[cfg_attr(not(feature = "stats"), allow(dead_code))]
+    pub(crate) features: JobFeatures,
+}
+
+/// A node job's features at post time: the node's promise, its point's integrality, the arm's
+/// record, whether the incumbent is untried by the arm, the node's depth and the solve's
+/// seconds so far. The queue's value is a function of them.
+pub(crate) type JobFeatures = [f32; 6];
+
+impl HeurJob {
+    /// Whether the job carries `item` pinned: the items a deferred heuristic declares pinned
+    /// ([`crate::mip::job_data`]) must be among these, since nothing else is copied at post time.
+    #[cfg(test)]
+    pub(crate) fn carries(item: JobItem) -> bool {
+        matches!(
+            item,
+            JobItem::NodePoint | JobItem::RootPoint | JobItem::NodeBasis | JobItem::NodeBounds
+        )
+    }
 }
 
 /// What probing that raced the root left: the bounds it established on the searched model, or
@@ -528,9 +662,10 @@ impl<'a> Shared<'a> {
             racers,
             pool: Mutex::new(Pool {
                 nodes: Vec::new(),
-                segments: Vec::new(),
+                batches: Vec::new(),
                 idle: 0,
                 side: 0,
+                heur: 0,
             }),
             work: Condvar::new(),
             board: Mutex::new(Board::default()),
@@ -548,7 +683,10 @@ impl<'a> Shared<'a> {
             row_view: OnceLock::new(),
             root_certificate: OnceLock::new(),
             memory,
-            spill_dir: OnceLock::new(),
+            node_spill: OnceLock::new(),
+            l1_best: AtomicU64::new(f64::INFINITY.to_bits()),
+            l1_open: AtomicUsize::new(0),
+            l1_stats: Mutex::new(SpillStats::default()),
             memory_tight: AtomicBool::new(false),
             restart_allowed: false,
             cutoff_probes: AtomicU64::new(0),
@@ -564,11 +702,27 @@ impl<'a> Shared<'a> {
             probe_bounds: OnceLock::new(),
             heur_job: Mutex::new(None),
             heur_posted: AtomicBool::new(false),
+            heur_jobs: (opts.heur_queue_capacity > 1)
+                .then(|| ValueQueue::new(opts.heur_queue_capacity)),
+            node_jobs_run: AtomicUsize::new(0),
+            node_jobs_paid: AtomicUsize::new(0),
+            missed_at: AtomicU64::new(f64::NAN.to_bits()),
+            heur_pool: false,
+            pool_members: AtomicUsize::new(0),
+            #[cfg(feature = "stats")]
+            job_log: OnceLock::new(),
+            pool_standing: AtomicUsize::new(0),
+            pool_jumping: AtomicUsize::new(0),
+            ledger: Ledger::new(opts.heur_budget, schedule::PLUGINS + opts.heuristics.len()),
+            pool_empty: AtomicUsize::new(0),
+            pool_peak: AtomicUsize::new(0),
+            start_pending: AtomicBool::new(false),
             heur_ready: Condvar::new(),
             heur_queue: false,
             heur_idle: false,
             heur_running: AtomicBool::new(false),
             outer: None,
+            outer_flag: None,
             conflicts: Vec::new(),
             learned: SharedProofs::default(),
             search_point: Mutex::new(None),
@@ -785,13 +939,181 @@ impl<'a> Shared<'a> {
     pub(crate) fn with_heur_queue(mut self, on: bool, time: HeurTime) -> Self {
         self.heur_queue = on;
         self.heur_idle = on && time == HeurTime::Idle;
+        self.heur_pool = on && self.opts.heur_pool && self.heur_jobs.is_some();
+        self.start_pending =
+            AtomicBool::new(self.heur_pool && (self.opts.feasibility_jump || self.opts.tempering));
         self
+    }
+
+    /// Whether the search runs the worker pool: every thread a racer, any of them working the
+    /// heuristics queue for a time, and no dedicated worker ([`Options::heur_pool`]).
+    #[cfg(test)]
+    pub(crate) fn heur_pool(&self) -> bool {
+        self.heur_pool
+    }
+
+    /// Claim the pool's start work ([`Work::Start`]): `true` once, for the first racer that asks.
+    fn claim_start(&self) -> bool {
+        self.start_pending.swap(false, Ordering::AcqRel)
+    }
+
+    /// The jobs waiting in the node-job queue.
+    pub(crate) fn queue_len(&self) -> usize {
+        self.heur_jobs.as_ref().map_or(0, ValueQueue::len)
+    }
+
+    /// The heuristics workers: racers that leave the tree for the queue for good
+    /// ([`Options::heur_workers`]): a count, or below 1 a share of the racers, rounded; never so
+    /// many that no racer stays on the tree.
+    pub(crate) fn pool_workers(&self) -> usize {
+        let w = self.opts.heur_workers;
+        let n = if w >= 1.0 {
+            w as usize
+        } else {
+            (w.max(0.0) * self.racers as f64).round() as usize
+        };
+        n.min(self.racers.saturating_sub(1))
+    }
+
+    /// Whether a racer, between nodes, should become a heuristics worker for good: fewer racers
+    /// work the queue for good than [`Shared::pool_workers`]. `true` makes it one.
+    pub(crate) fn join_pool_standing(&self) -> bool {
+        if !self.heur_pool {
+            return false;
+        }
+        let workers = self.pool_workers();
+        let joined = self
+            .pool_standing
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |m| {
+                (m < workers).then_some(m + 1)
+            })
+            .is_ok();
+        if joined {
+            let m = self.pool_members.fetch_add(1, Ordering::AcqRel);
+            self.pool_peak.fetch_max(m + 1, Ordering::Relaxed);
+        }
+        joined
+    }
+
+    /// Whether a racer, between nodes, should jump from its tree to the queue: it is one of at
+    /// most [`Options::heur_jumpers`] racers that do, the queue holds at least its high band
+    /// ([`Options::heur_jump_high`]) and another racer stays on the tree. `true` makes it a
+    /// jumper until [`Shared::jump_back`].
+    pub(crate) fn join_pool(&self) -> bool {
+        if !self.heur_pool || self.queue_len() < self.jump_band(self.opts.heur_jump_high) {
+            return false;
+        }
+        let worker = usize::from(self.heur_worker());
+        let jumpers = self.opts.heur_jumpers;
+        let members = self.pool_members.load(Ordering::Acquire);
+        if self.racers.saturating_sub(worker + members) <= 1 {
+            return false;
+        }
+        let joined = self
+            .pool_jumping
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |m| {
+                (m < jumpers).then_some(m + 1)
+            })
+            .is_ok();
+        if joined {
+            let m = self.pool_members.fetch_add(1, Ordering::AcqRel);
+            self.pool_peak.fetch_max(m + 1, Ordering::Relaxed);
+        }
+        joined
+    }
+
+    /// Whether a jumper with no job goes back to its tree: the queue has fallen to its low band
+    /// ([`Options::heur_jump_low`]). `true` when it left.
+    pub(crate) fn jump_back(&self) -> bool {
+        if self.queue_len() > self.jump_band(self.opts.heur_jump_low) {
+            return false;
+        }
+        self.pool_jumping.fetch_sub(1, Ordering::AcqRel);
+        self.pool_members.fetch_sub(1, Ordering::AcqRel);
+        true
+    }
+
+    /// A band of the queue, a share of its capacity, as a job count (at least one for the high
+    /// band's use, zero allowed for the low band's).
+    fn jump_band(&self, share: f64) -> usize {
+        let capacity = self.opts.heur_queue_capacity as f64;
+        (share.max(0.0) * capacity).round() as usize
+    }
+
+    /// The heuristics' time budget.
+    pub(crate) fn ledger(&self) -> &Ledger {
+        &self.ledger
+    }
+
+    /// A pool member now holds no node (`true`), or is about to take nodes back (`false`).
+    pub(crate) fn pool_member_empty(&self, empty: bool) {
+        if empty {
+            self.pool_empty.fetch_add(1, Ordering::AcqRel);
+        } else {
+            self.pool_empty.fetch_sub(1, Ordering::AcqRel);
+        }
+        self.work.notify_all();
+    }
+
+    /// The next job for a pool member, if the queue holds one.
+    pub(crate) fn pool_job(&self) -> Option<HeurJob> {
+        if self.halted() {
+            return None;
+        }
+        self.pop_job()
+    }
+
+    /// A pool member goes back to its tree as the search halts: a worker or a jumper.
+    pub(crate) fn leave_pool(&self, standing: bool) {
+        let counter = if standing {
+            &self.pool_standing
+        } else {
+            &self.pool_jumping
+        };
+        counter.fetch_sub(1, Ordering::AcqRel);
+        self.pool_members.fetch_sub(1, Ordering::AcqRel);
+    }
+
+    /// The queue's next job for a floor member, waiting up to `within` for one to be posted;
+    /// `None` when none came or the search halted.
+    pub(crate) fn pool_wait_job(&self, within: Duration) -> Option<HeurJob> {
+        self.heur_jobs.as_ref()?;
+        let deadline = Instant::now() + within;
+        loop {
+            if self.halted() {
+                return None;
+            }
+            if let Some(job) = self.pop_job() {
+                return Some(job);
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return None;
+            }
+            // A post wakes the pool's condvar ([`Shared::wake_for_job`]); the bounded wait covers
+            // a post between the pop and the wait.
+            let pool = self.lock_pool();
+            drop(
+                self.work
+                    .wait_timeout(pool, (deadline - now).min(IDLE_POLL))
+                    .unwrap_or_else(PoisonError::into_inner),
+            );
+        }
+    }
+
+    /// Racers in the pool now, and the most at once.
+    pub(crate) fn pool_counts(&self) -> (usize, usize) {
+        (
+            self.pool_members.load(Ordering::Acquire),
+            self.pool_peak.load(Ordering::Relaxed),
+        )
     }
 
     /// The same state for a search run as a heuristic inside the search whose halt code is
     /// `outer` ([`Shared::halt_code`]): it stops once that search halts.
-    pub(crate) fn within(mut self, outer: Option<&'a AtomicU8>) -> Self {
-        self.outer = outer;
+    pub(crate) fn within(mut self, outer: Option<&OuterHalt<'a>>) -> Self {
+        self.outer = outer.map(|o| o.code);
+        self.outer_flag = outer.map(|o| Arc::clone(&o.flag));
         self
     }
 
@@ -801,9 +1123,18 @@ impl<'a> Shared<'a> {
         self.outer.is_some()
     }
 
-    /// This search's halt code, for a search run inside it to stop on ([`Shared::within`]).
-    pub(crate) fn halt_code(&self) -> &AtomicU8 {
-        &self.halt
+    /// This search's halt, for a search run inside it to stop on ([`Shared::within`]).
+    pub(crate) fn as_outer(&self) -> OuterHalt<'_> {
+        OuterHalt {
+            code: &self.halt,
+            flag: self.halted_flag(),
+        }
+    }
+
+    /// The flag the search this one runs inside raises when it halts, for an LP solve here to
+    /// stop on; `None` for a search run on its own.
+    pub(crate) fn outer_halted_flag(&self) -> Option<Arc<AtomicBool>> {
+        self.outer_flag.clone()
     }
 
     /// Probing's conflicts for the clique table.
@@ -848,12 +1179,13 @@ impl<'a> Shared<'a> {
     /// Whether a point waits on the heuristics queue for its next taker.
     pub(crate) fn job_waiting(&self) -> bool {
         self.heur_posted.load(Ordering::Acquire)
+            || self.heur_jobs.as_ref().is_some_and(|q| !q.is_empty())
     }
 
     /// Whether the heuristics queue runs on a worker of its own ([`HeurTime::Thread`]).
     #[inline]
     pub(crate) fn heur_worker(&self) -> bool {
-        self.heur_queue && !self.heur_idle
+        self.heur_queue && !self.heur_idle && !self.heur_pool
     }
 
     /// The same state for a search whose root may ask for a restart, when `on`.
@@ -943,18 +1275,38 @@ impl<'a> Shared<'a> {
         self.wake_for_job();
     }
 
+    /// Whether the node-job queue holds a job.
+    fn queued(&self) -> bool {
+        self.heur_jobs.as_ref().is_some_and(|q| !q.is_empty())
+    }
+
     /// Wake whoever runs the queue's points: the worker, or a waiting racer.
     fn wake_for_job(&self) {
         if self.heur_idle {
             self.work.notify_one();
         } else {
             self.heur_ready.notify_one();
+            if self.heur_pool {
+                self.work.notify_one();
+            }
         }
     }
 
-    /// Promote a point for heuristics when the queue is empty and its lock free; `make` builds
-    /// the point only then. A racer never waits here: `false` drops the point.
-    pub(crate) fn try_post(&self, make: impl FnOnce() -> HeurJob) -> bool {
+    /// Post a job worth `value` (higher is better) for heuristics; `make` builds it only when it
+    /// is kept. With a queue ([`Options::heur_queue_capacity`] above 1) the job takes an empty
+    /// slot or the least valuable job's, which is dropped, and a job worth no more than every one
+    /// held is dropped itself ([`ValueQueue::post`]); the racer never waits. With the single slot
+    /// the job is posted when the slot is empty and its lock free. `false` when the job was not
+    /// kept.
+    pub(crate) fn try_post(&self, value: f64, make: impl FnOnce() -> HeurJob) -> bool {
+        if let Some(queue) = &self.heur_jobs {
+            let posted = queue.post(value, make);
+            if posted == Posted::Dropped {
+                return false;
+            }
+            self.wake_for_job();
+            return true;
+        }
         if self.heur_posted.load(Ordering::Acquire) {
             return false;
         }
@@ -971,14 +1323,150 @@ impl<'a> Shared<'a> {
         true
     }
 
+    /// Whether a racer should post its node's point ([`Options::heur_queue_yield`]): while the
+    /// node jobs run number fewer than the gate per incumbent they installed, plus the gate.
+    pub(crate) fn node_jobs_wanted(&self) -> bool {
+        let gate = self.opts.heur_queue_yield;
+        gate == 0
+            || self.node_jobs_run.load(Ordering::Relaxed)
+                < gate * (self.node_jobs_paid.load(Ordering::Relaxed) + 1)
+    }
+
+    /// Whether the queue wants a node job now ([`Options::heur_queue_post_below`]): it holds
+    /// fewer jobs than the bound, by default one, or with the pool the workers waiting for work
+    /// that no pooled node is coming for. One atomic load, taken before a racer copies its point. The
+    /// single slot answers its own way ([`Shared::try_post`]).
+    pub(crate) fn queue_wants_job(&self) -> bool {
+        if self.heur_jobs.is_none() {
+            return true;
+        }
+        // With the pool, a worker without a node is a heuristics worker, so the free workers are
+        // the demand: post while the queue holds fewer jobs than there are of them.
+        let below = match self.opts.heur_queue_post_below {
+            0 if self.heur_pool => self.hunger.load(Ordering::Relaxed).max(1),
+            0 => 1,
+            n => n,
+        };
+        self.queue_len() < below
+    }
+
+    /// A node job begun with the incumbent at key `inc_key` ended; `paid` when it installed an
+    /// incumbent.
+    pub(crate) fn node_job_done(&self, paid: bool, inc_key: f64) {
+        self.node_jobs_run.fetch_add(1, Ordering::Relaxed);
+        if paid {
+            self.node_jobs_paid.fetch_add(1, Ordering::Relaxed);
+        }
+        let missed = if paid { f64::NAN } else { inc_key };
+        self.missed_at.store(missed.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Log a node job's features, arm and outcome ([`Shared::job_log`]); a search run inside
+    /// another logs nothing.
+    #[cfg(feature = "stats")]
+    pub(crate) fn log_job(
+        &self,
+        arm: usize,
+        features: &JobFeatures,
+        found: bool,
+        gain: f64,
+        secs: f64,
+    ) {
+        use std::io::Write;
+        if self.nested() {
+            return;
+        }
+        let sink = self.job_log.get_or_init(|| {
+            let path = std::env::var_os("EINHEIT_JOB_LOG")?;
+            let file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .ok()?;
+            Some(Mutex::new(std::io::BufWriter::new(file)))
+        });
+        if let Some(sink) = sink {
+            let f: Vec<String> = features.iter().map(|v| format!("{v}")).collect();
+            let mut w = sink.lock().unwrap_or_else(PoisonError::into_inner);
+            let _ = writeln!(
+                w,
+                "{{\"arm\":{arm},\"f\":[{}],\"found\":{found},\"gain\":{gain},\"secs\":{secs}}}",
+                f.join(",")
+            );
+        }
+    }
+
+    /// Whether node jobs are posted by value into the sorted queue ([`ValueQueue`]): every queue
+    /// with more than one slot.
+    pub(crate) fn queue_by_value(&self) -> bool {
+        self.heur_jobs.is_some()
+    }
+
+    /// The least value a racer posts a node job at: [`Options::heur_min_value`] as log-odds, the
+    /// scale the queue's value is on.
+    pub(crate) fn min_job_value(&self) -> f64 {
+        let p = self.opts.heur_min_value;
+        if p <= 0.0 {
+            f64::NEG_INFINITY
+        } else {
+            (p / (1.0 - p)).ln()
+        }
+    }
+
+    /// Whether the last node job left the incumbent there is now untried: no incumbent, or no
+    /// miss recorded against this one. The value's novelty term, whatever the rule's setting.
+    pub(crate) fn node_job_novel_always(&self) -> bool {
+        let inc = self.incumbent_key();
+        !inc.is_finite() || self.missed_at.load(Ordering::Relaxed) != inc.to_bits()
+    }
+
+    /// Whether a node job could find something the last one did not
+    /// ([`Options::heur_queue_novelty`]): always with the rule off or no incumbent yet, and
+    /// otherwise unless the last node job found nothing against the incumbent there is now.
+    pub(crate) fn node_job_novel(&self) -> bool {
+        let inc = self.incumbent_key();
+        !self.opts.heur_queue_novelty
+            || !inc.is_finite()
+            || self.missed_at.load(Ordering::Relaxed) != inc.to_bits()
+    }
+
+    /// The queue's most valuable job.
+    fn pop_job(&self) -> Option<HeurJob> {
+        let (job, _) = self.heur_jobs.as_ref()?.take()?;
+        Some(job)
+    }
+
+    /// The queue's next job without waiting, for tests.
+    #[cfg(test)]
+    pub(crate) fn wait_job_now(&self) -> Option<HeurJob> {
+        self.pop_job()
+    }
+
     /// The queue's point for racer `me`, which waits for a node ([`HeurTime::Idle`]): the root's
     /// point always, any other only while no racer runs a point and the other racers hold fewer
     /// nodes they could spare than there are racers waiting (`idle`, `me` among them), so a node
     /// is not coming for every one of them. A racer spares every open node but the one it works
     /// on next. The racer that takes it ends it with [`Shared::end_job`].
     fn idle_job(&self, me: usize, idle: usize) -> Option<HeurJob> {
-        if !self.heur_idle || !self.heur_posted.load(Ordering::Acquire) {
+        if !(self.heur_idle || self.heur_pool) || !self.job_waiting() {
             return None;
+        }
+        if self.heur_jobs.is_some() && !self.heur_posted.load(Ordering::Acquire) {
+            // In the pool, node jobs go to the members the bands send unless waiting racers may
+            // take them too ([`Options::heur_pool_waiting`]): a racer on a long sub-MIP misses
+            // the nodes the tree hands out a moment later.
+            if self.heur_pool && !self.opts.heur_pool_waiting {
+                return None;
+            }
+            // In the pool, every racer no node is coming for works the queue; otherwise they
+            // run one job at a time, as one worker would.
+            let one_at_a_time = !self.heur_pool && self.heur_running.load(Ordering::Acquire);
+            if one_at_a_time || self.spare_nodes(me) >= idle {
+                return None;
+            }
+            let job = self.pop_job()?;
+            self.heur_running.store(true, Ordering::Release);
+            return Some(job);
         }
         let mut slot = self.heur_job.lock().unwrap_or_else(PoisonError::into_inner);
         let root = slot.as_ref()?.root;
@@ -986,14 +1474,7 @@ impl<'a> Shared<'a> {
             if self.heur_running.load(Ordering::Acquire) {
                 return None;
             }
-            let spare: usize = self
-                .open
-                .iter()
-                .enumerate()
-                .filter(|&(i, _)| i != me)
-                .map(|(_, o)| o.load(Ordering::Relaxed).saturating_sub(1))
-                .sum();
-            if spare >= idle {
+            if self.spare_nodes(me) >= idle {
                 return None;
             }
         }
@@ -1003,11 +1484,44 @@ impl<'a> Shared<'a> {
         job
     }
 
+    /// The open nodes the racers other than `me` could spare: each spares every open node but the
+    /// one it works on next.
+    fn spare_nodes(&self, me: usize) -> usize {
+        self.open
+            .iter()
+            .enumerate()
+            .filter(|&(i, _)| i != me)
+            .map(|(_, o)| o.load(Ordering::Relaxed).saturating_sub(1))
+            .sum()
+    }
+
     /// A racer finished the point [`Work::Heur`] gave it: it holds no point and no node, and
     /// joins the search next.
     pub(crate) fn end_job(&self) {
         self.heur_running.store(false, Ordering::Release);
-        self.end_side_work();
+        self.end_start();
+    }
+
+    /// A racer finished the pool's start work ([`Work::Start`]) and joins the search next.
+    pub(crate) fn end_start(&self) {
+        let mut pool = self.lock_pool();
+        pool.side -= 1;
+        pool.heur -= 1;
+    }
+
+    /// What the search's threads do now: search the tree, run heuristics (the dedicated worker,
+    /// the pool's members, and waiting racers on a point), or wait for work. Takes the pool's lock;
+    /// for the progress display, not the search.
+    pub(crate) fn workers(&self) -> Workers {
+        let pool = self.lock_pool();
+        let worker = usize::from(self.heur_worker());
+        let heuristics = worker + self.pool_members.load(Ordering::Acquire) + pool.heur;
+        let threads = self.racers + worker;
+        Workers {
+            tree: threads.saturating_sub(heuristics + pool.idle),
+            heuristics,
+            idle: pool.idle,
+        }
     }
 
     /// The heuristics worker's next point when one is posted within one idle poll
@@ -1018,7 +1532,7 @@ impl<'a> Shared<'a> {
         if self.halted() {
             return Polled::Halted;
         }
-        if slot.is_none() {
+        if slot.is_none() && !self.queued() {
             slot = self
                 .heur_ready
                 .wait_timeout(slot, IDLE_POLL)
@@ -1033,7 +1547,7 @@ impl<'a> Shared<'a> {
                 self.heur_posted.store(false, Ordering::Release);
                 Polled::Job(job)
             }
-            None => Polled::Idle,
+            None => self.pop_job().map_or(Polled::Idle, Polled::Job),
         }
     }
 
@@ -1047,6 +1561,9 @@ impl<'a> Shared<'a> {
             }
             if let Some(job) = slot.take() {
                 self.heur_posted.store(false, Ordering::Release);
+                return Some(job);
+            }
+            if let Some(job) = self.pop_job() {
                 return Some(job);
             }
             slot = self
@@ -1275,13 +1792,13 @@ impl<'a> Shared<'a> {
         self.dir
     }
 
-    /// Racers in this search.
-    #[inline]
     /// Racers waiting for work in the pool now.
     pub(crate) fn idle_racers(&self) -> usize {
         self.lock_pool().idle
     }
 
+    /// Racers in this search.
+    #[inline]
     pub(crate) fn racers(&self) -> usize {
         self.racers
     }
@@ -1525,7 +2042,7 @@ impl<'a> Shared<'a> {
     fn set_hunger(&self, pool: &Pool) {
         self.hunger.store(
             pool.idle
-                .saturating_sub(pool.nodes.len() + pool.segments.len()),
+                .saturating_sub(pool.nodes.len() + pool.batches.len()),
             Ordering::Relaxed,
         );
     }
@@ -1557,6 +2074,28 @@ impl<'a> Shared<'a> {
         pool.side -= 1;
     }
 
+    /// Take up to `k` open nodes from the pool for racer `me`, the best bounds first: a racer
+    /// coming back from the heuristics pool takes a batch rather than one node. Its slot covers
+    /// the best of them before the lock that removed them is released.
+    pub(crate) fn take_nodes(&self, me: usize, k: usize) -> Vec<Donated> {
+        let mut pool = self.lock_pool();
+        let n = k.min(pool.nodes.len());
+        if n == 0 {
+            return Vec::new();
+        }
+        if n < pool.nodes.len() {
+            pool.nodes
+                .select_nth_unstable_by(n - 1, |a, b| a.bound_key.total_cmp(&b.bound_key));
+        }
+        let taken: Vec<Donated> = pool.nodes.drain(..n).collect();
+        let best = taken
+            .iter()
+            .map(|d| d.bound_key)
+            .fold(f64::INFINITY, f64::min);
+        self.publish_open(me, best, taken.len());
+        taken
+    }
+
     /// Put a node in the pool for an idle racer.
     pub(crate) fn donate(&self, node: Donated) {
         let mut pool = self.lock_pool();
@@ -1567,14 +2106,252 @@ impl<'a> Shared<'a> {
         self.work.notify_one();
     }
 
-    /// Put a segment of spilled open nodes in the pool's cold tier for an idle racer. The donor's
-    /// published bound covered it until now; from here the pool does, under the same lock.
-    pub(crate) fn donate_segment(&self, segment: SegmentFile) {
+    /// Park racer `tree` in the pool, whole, in one lock: the racer goes to the heuristics pool
+    /// and holds nothing while it is away. The racer's published bound covers the tree until it
+    /// is in the pool. An empty tree is dropped. A parked tree is a batch like any other
+    /// ([`Batch::Tree`]): it keeps its bases while it waits in memory.
+    pub(crate) fn park_tree(&self, tree: Tree) {
+        if let Some(batch) = Batch::park(Box::new(tree)) {
+            self.push_batch(batch);
+        }
+    }
+
+    /// The parked tree with the best bound, for racer `me` coming back from the heuristics pool;
+    /// its slot covers the tree before the lock that removed it is released.
+    pub(crate) fn take_parked(&self, me: usize) -> Option<Box<Tree>> {
         let mut pool = self.lock_pool();
-        pool.segments.push(segment);
-        self.set_hunger(&pool);
+        self.tend(&mut pool);
+        let i = pool
+            .batches
+            .iter()
+            .enumerate()
+            .filter(|(_, h)| matches!(h, Held::Ready(Batch::Tree { .. })))
+            .min_by(|a, b| a.1.best().total_cmp(&b.1.best()))
+            .map(|(i, _)| i)?;
+        let Held::Ready(Batch::Tree { tree, best, open }) = pool.batches.swap_remove(i) else {
+            unreachable!("only a parked tree is taken");
+        };
+        self.publish_open(me, best, usize::try_from(open).unwrap_or(usize::MAX));
+        self.tend(&mut pool);
+        Some(tree)
+    }
+
+    /// Put a batch of open nodes in the pool. The donor's published bound covered it until now;
+    /// from here the pool does, under the same lock. The pool keeps a few batches in memory for
+    /// racers to take and hands the rest to its I/O thread; the caller never waits for a file.
+    pub(crate) fn push_batch(&self, batch: Batch) {
+        let mut pool = self.lock_pool();
+        pool.batches.push(Held::Ready(batch));
+        self.tend(&mut pool);
         drop(pool);
         self.work.notify_one();
+    }
+
+    /// Donate a batch a racer gave up under memory pressure, unless the pool's disk is behind:
+    /// with more than [`L1_BACKLOG`] of the memory limit (or [`L1_BACKLOG_BYTES`] without one)
+    /// sent to the I/O thread and not yet written, the pool refuses and hands the batch back, so
+    /// the backlog cannot grow without end. The racer keeps its nodes and keeps racing; nothing
+    /// waits.
+    pub(crate) fn donate_batch(&self, batch: Batch) -> Result<(), Batch> {
+        if let Some(io) = self.node_spill.get().and_then(Option::as_ref)
+            && backlog_full(io.queued(), self.memory.limit.bytes())
+        {
+            return Err(batch);
+        }
+        self.push_batch(batch);
+        Ok(())
+    }
+
+    /// Take the pool's best batch in memory whose best bound is below `below`, for racer `me`;
+    /// `None` when there is none. The racer's slot covers the batch before the lock that removed
+    /// it is released. A better batch still on disk is asked for, and waits its turn.
+    pub(crate) fn take_batch(&self, me: usize, below: f64) -> Option<Batch> {
+        let mut pool = self.lock_pool();
+        self.tend(&mut pool);
+        // A busy racer takes forests; a parked tree goes whole to a racer with an empty tree.
+        let batch = Self::take_ready(&mut pool, below, false)?;
+        let own = f64::from_bits(self.bounds[me].load(Ordering::Acquire));
+        self.bounds[me].store(own.min(batch.best()).to_bits(), Ordering::Release);
+        self.tend(&mut pool);
+        Some(batch)
+    }
+
+    /// The best bound key among the pool's batches, in memory or on disk; `+inf` when there is
+    /// none. One relaxed load, no lock.
+    #[inline]
+    pub(crate) fn l1_best_key(&self) -> f64 {
+        f64::from_bits(self.l1_best.load(Ordering::Relaxed))
+    }
+
+    /// Whether the pool holds a batch, in memory or on disk. One relaxed load.
+    #[inline]
+    pub(crate) fn l1_holds_batches(&self) -> bool {
+        self.l1_open.load(Ordering::Relaxed) > 0
+    }
+
+    /// Remove and return the best batch in memory below `below`; a parked tree only with `trees`.
+    fn take_ready(pool: &mut Pool, below: f64, trees: bool) -> Option<Batch> {
+        let i = pool
+            .batches
+            .iter()
+            .enumerate()
+            .filter(|(_, h)| match h {
+                Held::Ready(Batch::Tree { .. }) => trees,
+                Held::Ready(_) => true,
+                _ => false,
+            })
+            .filter(|(_, h)| h.best() < below)
+            .min_by(|a, b| a.1.best().total_cmp(&b.1.best()))
+            .map(|(i, _)| i)?;
+        match pool.batches.swap_remove(i) {
+            Held::Ready(b) => Some(b),
+            _ => unreachable!("only a ready batch is taken"),
+        }
+    }
+
+    /// Keep the pool's batches in shape, under the pool lock and without waiting: collect what
+    /// the I/O thread read back, prune what the incumbent closed, hand the worst batches beyond
+    /// [`L1_READY`] to the thread to write, ask it to read the best batch on disk back ahead
+    /// while fewer are ready, and refresh the lock-free mirrors.
+    fn tend(&self, pool: &mut Pool) {
+        let io = self.node_spill.get().and_then(Option::as_ref);
+        if let Some(io) = io {
+            for (id, read) in io.take_read() {
+                let Some(i) = pool
+                    .batches
+                    .iter()
+                    .position(|h| matches!(h, Held::Reading { id: r, .. } if *r == id))
+                else {
+                    continue; // pruned while it was read
+                };
+                let (best, open) = (pool.batches[i].best(), pool.batches[i].open());
+                match read {
+                    Ok(bytes) => pool.batches[i] = Held::Ready(Batch::Forest { bytes, best, open }),
+                    Err(_) => {
+                        // Nodes that cannot be read back cannot be searched: no proof may close
+                        // without them.
+                        pool.batches.swap_remove(i);
+                        self.lock_l1_stats().errors += 1;
+                        self.halt(Halt::Memory);
+                    }
+                }
+            }
+        }
+        // A batch whose best bound the incumbent closed holds nothing the search needs.
+        let cutoff = self.incumbent_key();
+        let mut pruned = 0u64;
+        pool.batches.retain(|h| {
+            let keep = h.best() < cutoff;
+            if !keep {
+                pruned += h.open();
+                if let (Held::Disk { id, .. }, Some(io)) = (h, io) {
+                    io.delete(*id);
+                }
+            }
+            keep
+        });
+        // Beyond the forests kept ready, the worst go to disk; a parked tree keeps its bases in
+        // memory until memory runs short, when it goes too, encoded on the I/O thread.
+        let tight = self.memory_tight();
+        let evictable = |h: &Held| match h {
+            Held::Ready(Batch::Tree { .. }) => tight,
+            Held::Ready(_) => true,
+            _ => false,
+        };
+        let ready = |p: &Pool| {
+            p.batches
+                .iter()
+                .filter(|h| matches!(h, Held::Ready(_)))
+                .count()
+        };
+        let over = |p: &Pool| {
+            let forests = p
+                .batches
+                .iter()
+                .filter(|h| matches!(h, Held::Ready(Batch::Forest { .. })))
+                .count();
+            forests > L1_READY || (tight && ready(p) > L1_READY)
+        };
+        while over(pool) {
+            let Some(io) = self.node_spill_io() else {
+                break;
+            };
+            if io.budget_spent() {
+                break;
+            }
+            let Some(i) = pool
+                .batches
+                .iter()
+                .enumerate()
+                .filter(|(_, h)| evictable(h))
+                .max_by(|a, b| a.1.best().total_cmp(&b.1.best()))
+                .map(|(i, _)| i)
+            else {
+                break;
+            };
+            let Held::Ready(batch) = pool.batches.swap_remove(i) else {
+                unreachable!("only a ready batch is written");
+            };
+            let (best, open) = (batch.best(), batch.open());
+            match io.write(batch) {
+                Ok(id) => pool.batches.push(Held::Disk { id, best, open }),
+                Err(batch) => {
+                    pool.batches.push(Held::Ready(batch));
+                    break;
+                }
+            }
+        }
+        // While fewer than that are ready, the best batch on disk is read back ahead.
+        let reading = pool
+            .batches
+            .iter()
+            .any(|h| matches!(h, Held::Reading { .. }));
+        if !reading
+            && ready(pool) < L1_READY
+            && let Some(io) = io
+            && let Some(i) = pool
+                .batches
+                .iter()
+                .enumerate()
+                .filter(|(_, h)| matches!(h, Held::Disk { .. }))
+                .min_by(|a, b| a.1.best().total_cmp(&b.1.best()))
+                .map(|(i, _)| i)
+            && let Held::Disk { id, best, open } = pool.batches[i]
+            && io.read(id)
+        {
+            pool.batches[i] = Held::Reading { id, best, open };
+        }
+        let best = pool
+            .batches
+            .iter()
+            .map(Held::best)
+            .fold(f64::INFINITY, f64::min);
+        let open = batched_nodes(pool);
+        self.l1_best.store(best.to_bits(), Ordering::Relaxed);
+        self.l1_open.store(open, Ordering::Relaxed);
+        {
+            let mut st = self.lock_l1_stats();
+            st.pruned += pruned;
+            st.peak_nodes = st.peak_nodes.max(open as u64);
+        }
+        self.set_hunger(pool);
+    }
+
+    fn lock_l1_stats(&self) -> MutexGuard<'_, SpillStats> {
+        self.l1_stats.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What the pool did with its batches over the search: pruned unread, the most open nodes it
+    /// held, read failures, and what its I/O thread wrote.
+    pub(crate) fn l1_stats(&self) -> SpillStats {
+        let mut st = *self.lock_l1_stats();
+        if let Some(io) = self.node_spill.get().and_then(Option::as_ref) {
+            let (n, bytes, errors) = io.written();
+            st.segments += n;
+            st.bytes += bytes;
+            st.errors += errors;
+        }
+        st
     }
 
     /// Racer `me` has nothing left: wait for a donated node. `None` when the search halted —
@@ -1601,25 +2378,28 @@ impl<'a> Shared<'a> {
                 self.publish_open(me, node.bound_key, 0);
                 break Some(Work::Node(node));
             }
-            // The cold tier, once no warm node is left: the segment with the best bound.
-            let coldest = pool
-                .segments
-                .iter()
-                .enumerate()
-                .min_by(|a, b| a.1.best.total_cmp(&b.1.best))
-                .map(|(i, _)| i);
-            if let Some(i) = coldest {
-                let segment = pool.segments.swap_remove(i);
-                let open = usize::try_from(segment.leaves).unwrap_or(usize::MAX);
-                self.publish_open(me, segment.best, open);
-                break Some(Work::Segment(segment));
+            // Once no warm node is left, the pool's best batch in memory; one on disk is read back
+            // ahead and taken at a later look.
+            self.tend(&mut pool);
+            if let Some(batch) = Self::take_ready(&mut pool, f64::INFINITY, true) {
+                let open = usize::try_from(batch.open()).unwrap_or(usize::MAX);
+                self.publish_open(me, batch.best(), open);
+                self.tend(&mut pool);
+                break Some(match batch {
+                    Batch::Tree { tree, .. } => Work::Tree(tree),
+                    forest => Work::Batch(forest),
+                });
             }
             // A child LP of the root's branching, posted while the lead decides it.
             if let Some(claimed) = self.claim_posted() {
                 break Some(Work::Probe(Box::new(claimed)));
             }
-            // No racer holds a node: every one waits here or works beside the search.
-            if pool.idle + pool.side == self.racers {
+            // No racer holds a node and the pool holds no batch, in memory or on disk: every racer
+            // waits here, works beside the search, or works the heuristics pool with its tree
+            // parked.
+            if pool.batches.is_empty()
+                && pool.idle + pool.side + self.pool_empty.load(Ordering::Acquire) == self.racers
+            {
                 self.halt(Halt::Proven);
                 break None;
             }
@@ -1631,10 +2411,18 @@ impl<'a> Shared<'a> {
                 self.halt(Halt::Time);
                 break None;
             }
+            // In the worker pool, the first racer that waits runs the start heuristics a dedicated
+            // worker would have run (the root keeps the lead busy, so another racer is waiting).
+            if self.heur_pool && self.claim_start() {
+                pool.side += 1;
+                pool.heur += 1;
+                break Some(Work::Start);
+            }
             // A racer no node is coming for runs the heuristics queue's point instead. It holds
             // no node while it does, so the proof may close without it.
             if let Some(job) = self.idle_job(me, pool.idle) {
                 pool.side += 1;
+                pool.heur += 1;
                 break Some(Work::Heur(job));
             }
             self.set_hunger(&pool);
@@ -1673,7 +2461,7 @@ impl<'a> Shared<'a> {
     /// The lowest bound key open anywhere in the search, given racer `me`'s own (`own`, which
     /// covers a node it is solving). Read under the pool lock, so a node in transit is counted.
     pub(crate) fn open_bound(&self, me: usize, own: f64) -> f64 {
-        if self.racers == 1 {
+        if self.racers == 1 && !self.l1_holds_batches() {
             return own;
         }
         let pool = self.lock_pool();
@@ -1686,20 +2474,20 @@ impl<'a> Shared<'a> {
         for n in &pool.nodes {
             k = k.min(n.bound_key);
         }
-        for s in &pool.segments {
-            k = k.min(s.best);
+        for b in &pool.batches {
+            k = k.min(b.best());
         }
         k
     }
 
     /// Open nodes across the search, given racer `me`'s own count.
     pub(crate) fn open_nodes(&self, me: usize, own: usize) -> usize {
-        if self.racers == 1 {
+        if self.racers == 1 && !self.l1_holds_batches() {
             return own;
         }
         let pooled = {
             let pool = self.lock_pool();
-            pool.nodes.len() + cold_nodes(&pool)
+            pool.nodes.len() + batched_nodes(&pool)
         };
         let others: usize = self
             .open
@@ -1718,9 +2506,9 @@ impl<'a> Shared<'a> {
             .nodes
             .iter()
             .map(|n| n.bound_key)
-            .chain(pool.segments.iter().map(|s| s.best))
+            .chain(pool.batches.iter().map(Held::best))
             .fold(f64::INFINITY, f64::min);
-        (k, pool.nodes.len() + cold_nodes(&pool))
+        (k, pool.nodes.len() + batched_nodes(&pool))
     }
 
     /// Nodes donated from one racer to another.
@@ -1742,11 +2530,17 @@ impl<'a> Shared<'a> {
         (p, load)
     }
 
-    /// The directory this search spills into, made on the first call; `None` when it is refused.
-    pub(crate) fn spill_dir(&self) -> Option<&SpillDir> {
-        self.spill_dir
+    /// The pool's I/O thread, started on the first call; `None` when the spill is off or its
+    /// directory is refused.
+    fn node_spill_io(&self) -> Option<&NodeSpillIo> {
+        self.node_spill
             .get_or_init(|| {
-                SpillDir::new(self.opts.spill_dir.as_deref(), self.opts.spill_disk_limit).ok()
+                if !self.opts.spill {
+                    return None;
+                }
+                let dir = SpillDir::new(self.opts.spill_dir.as_deref(), self.opts.spill_disk_limit)
+                    .ok()?;
+                NodeSpillIo::start(dir)
             })
             .as_ref()
     }

@@ -47,6 +47,8 @@ pub mod fra_eq;
 pub mod implied;
 pub mod incumbent;
 pub mod indicator;
+pub mod job_data;
+pub(crate) mod job_queue;
 pub mod level2;
 pub mod lexred;
 mod live;
@@ -64,6 +66,7 @@ pub mod redcost;
 pub mod repair;
 pub mod reporter;
 pub mod restart;
+pub(crate) mod schedule;
 pub mod settings;
 pub(crate) mod spill;
 pub mod strengthen;
@@ -256,23 +259,37 @@ pub struct Options {
     /// memory, each less an eighth in reserve — so this can lower the limit, never raise it.
     /// `None` (the default) is the system's limit alone. Read every 1024 nodes per racer: at 85 %
     /// of the limit newly stored children stop carrying a warm-start basis, at 90 % the search
-    /// moves its worst open nodes to disk ([`Options::spill`]), and when it cannot, or memory
+    /// gives its worst open nodes to the shared pool, which writes what it cannot keep to disk
+    /// ([`Options::spill`]), and when it cannot, or memory
     /// reaches 110 % of the limit all the same, it stops with [`Status::MemLimit`]. The limit it
     /// ran under is [`Solution::memory_limit`]. Linux only; elsewhere no limit is known.
     pub memory_limit: Option<u64>,
-    /// Move the worst open nodes to disk when memory runs short, and read them back when the
-    /// search reaches them, instead of stopping at the memory limit. Default **on** (ADR 0226,
-    /// open nodes spill to a racer's own segments on disk): a search that never reaches 90 % of
-    /// its limit runs no spill code beyond one comparison per memory reading.
+    /// When memory runs short, give the worst open nodes to the shared pool in batches instead of
+    /// stopping at the memory limit; the pool keeps a few in memory, writes the rest to disk on a
+    /// thread of its own and reads them back ahead, so no racer waits for a file. Default **on**
+    /// (ADR 0239, racers donate batches under memory pressure and the shared pool owns the
+    /// disk): a search that never reaches 90 % of its limit runs no spill code beyond one
+    /// comparison per memory reading.
     pub spill: bool,
+    /// The exchange between a racer's own tree and the shared node pool: while a racer
+    /// waits for work, a racer with at least four batches of open nodes gives the pool a batch of
+    /// [`Options::node_exchange_batch`] nodes drawn at random from the middle of its frontier
+    /// (between its best quarter and its worst third), at most once per this many seconds; the
+    /// waiting racer takes the batch whole. Racers keep their best nodes, the pool gets no hopeless
+    /// ones, and no racer gives a node at every loop top. `0` (the default) keeps the single
+    /// most-promising-node donation. Provisional, not fitted.
+    pub node_exchange_secs: f64,
+    /// The open nodes in one exchange batch ([`Options::node_exchange_secs`]). Provisional, not
+    /// fitted.
+    pub node_exchange_batch: usize,
     /// The directory spilled nodes are written under ([`Options::spill`]); `None` takes the user's
     /// cache directory (`$XDG_CACHE_HOME/einheit/spill`, else `$HOME/.cache/einheit/spill`). A
     /// memory-backed file system is refused, and the search then stops at the memory limit as
     /// without spilling.
     pub spill_dir: Option<std::path::PathBuf>,
     /// The most bytes spilled nodes may take on disk at once ([`Options::spill`]); `None` for no
-    /// budget. Once it is spent, a racer that would spill keeps its nodes in memory, and at the
-    /// memory limit the search stops as without spilling.
+    /// budget. Once it is spent, the pool keeps its batches in memory, and at 110 % of the memory
+    /// limit the search stops as without spilling.
     pub spill_disk_limit: Option<u64>,
     /// Relative MIP gap limit: stop as soon as `(incumbent − best open bound) / max(1, |incumbent|)
     /// ≤ mip_gap`, reporting [`Status::GapLimit`] with the honest residual gap. `0.0` (the default)
@@ -843,6 +860,76 @@ pub struct Options {
     /// (ADR 0207, a one-racer search runs the worker's heuristics itself): a one-racer solve
     /// otherwise runs no sub-MIP and no crossover at all.
     pub heur_one_racer: bool,
+    /// How many node jobs the heuristics queue holds. `1` is a single slot: a racer's point is
+    /// dropped while another waits. Above `1` the queue keeps its most valuable jobs: a racer
+    /// never blocks on it, and a full queue drops its least valuable job, or the new one when it
+    /// is worth no more. The root's job keeps a slot of its own either way. Default `64` (ADR
+    /// 0240, the heuristics queue sorted by value and its worker pool are on by default).
+    pub heur_queue_capacity: usize,
+    /// Gate the node jobs by their yield: a racer posts its node's point only while the node
+    /// jobs run so far number fewer than this many per incumbent they installed, plus this many.
+    /// After that many jobs that found nothing posting stops, and each job that installs an
+    /// incumbent lets as many more through. `0` (the default) gates nothing. The root's job is
+    /// never gated. Provisional, not fitted.
+    pub heur_queue_yield: usize,
+    /// Post no node job while the last one found nothing against the incumbent there is now: a
+    /// sub-MIP around an unchanged incumbent that just missed is not tried again until the
+    /// incumbent moves. Without an incumbent every node job is posted. Default **off**.
+    pub heur_queue_novelty: bool,
+    /// Post a node job only from a node whose bound lies in the better half of the gap between
+    /// the racer's best open bound and the incumbent: points near the frontier's best, where a
+    /// neighbourhood is likeliest to hold a better point. Without an incumbent every node job is
+    /// posted. Default **off**.
+    pub heur_queue_promise: bool,
+    /// A racer posts its node's point only while the heuristics queue holds fewer than this many
+    /// jobs, read with one atomic load before the point is copied: posting follows the demand
+    /// instead of every branching. `0` (the default) is 1, posting into an empty queue only, as the
+    /// single slot does, or with the worker pool the workers waiting for work that no pooled node
+    /// is coming for (at least 1): a free worker is what makes a node worth posting.
+    pub heur_queue_post_below: usize,
+    /// The heuristics worker pool: with a job queue ([`Options::heur_queue_capacity`] above 1),
+    /// no thread is a dedicated worker. [`Options::heur_workers`] racers park their trees and
+    /// work the queue for good, and up to [`Options::heur_jumpers`] more jump to it while it
+    /// holds its high band and back once it falls to its low band, so racers never change jobs
+    /// otherwise and at least one always searches. A racer waiting for a node takes the root's
+    /// job (and node jobs with [`Options::heur_pool_waiting`]), and the first one runs the start
+    /// heuristics (feasibility jump, tempering) and stays as a worker. Default **on** (ADR 0240, the
+    /// heuristics queue sorted by value and its worker pool are on by default).
+    pub heur_pool: bool,
+    /// Seconds between a racer's checks of the pool. Provisional, not fitted.
+    pub heur_pool_poll: f64,
+    /// The heuristics workers: racers that work the queue for good. At least 1, a count; below
+    /// 1, a share of the racers, rounded. Provisional, not fitted.
+    pub heur_workers: f64,
+    /// The jumpers: racers beside the workers that may leave the tree for the queue and come
+    /// back, by its bands ([`Options::heur_jump_high`], [`Options::heur_jump_low`]). Off: on the
+    /// synthetic tuning corpus a jumper cost the tree more than its jobs returned.
+    pub heur_jumpers: usize,
+    /// The queue's length, as a share of its capacity, at which a jumper leaves its tree for the
+    /// queue. Provisional, not fitted.
+    pub heur_jump_high: f64,
+    /// The queue's length, as a share of its capacity, at which a jumper goes back to the tree.
+    /// Provisional, not fitted.
+    pub heur_jump_low: f64,
+    /// The least chance of finding a better point, by the queue's value, at which a racer posts
+    /// a node job to the queue sorted by value; a job below it is not built. 0, every job posted:
+    /// on the synthetic tuning corpus no floor tried read below none.
+    pub heur_min_value: f64,
+    /// In the pool, whether a racer waiting for a node also takes the queue's node jobs: on (the
+    /// default), a worker without a node is a heuristics worker, never idle. Off, a waiting racer
+    /// takes only the root's job and the start work, and node jobs go to the pool's members.
+    /// Between jobs it checks the node pool first. Provisional, not fitted.
+    pub heur_pool_waiting: bool,
+    /// The heuristics' time budget: the share of the racers' time on the tree that each heuristic
+    /// beside it may spend, scaled by its success. It covers the sub-MIP the node jobs run,
+    /// Local-MIP from a new incumbent, and every plugin heuristic that runs at nodes; a racer posts
+    /// a node job only while the sub-MIP's share allows one, and a job the share no longer allows
+    /// is dropped. Work at the root is not charged. `0` (the default) budgets nothing.
+    /// Provisional, not fitted.
+    pub heur_budget: f64,
+    /// The most open nodes a racer leaving the pool takes from the node pool at once, the best
+    /// bounds first, so it has work before it next touches the pool. Provisional, not fitted.
+    pub heur_pool_take: usize,
     /// On a model with indicators ([`solve_model`]), couple each indicator side's slack to its
     /// binary: the row `s ≤ M·(1 − z)` (or `s ≤ M·z` for a side active at 0), with `M` the side's
     /// largest violation over the bounds the model's rows imply (its bounds tightened by
@@ -969,24 +1056,27 @@ pub enum RootLp {
     Race,
 }
 
-/// What spilling open nodes to disk did ([`Options::spill`]), summed over racers.
+/// What the spill did ([`Options::spill`]): racers' donations under memory pressure and the
+/// shared pool's disk, summed over the search.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SpillReport {
-    /// Open nodes written to disk.
+    /// Open nodes racers gave to the shared pool in batches under memory pressure.
     pub spilled: u64,
-    /// Spilled nodes read back into a tree.
+    /// Open nodes racers took back from batches into their trees.
     pub read_back: u64,
-    /// Spilled nodes a better incumbent pruned before they were read back.
+    /// Open nodes a better incumbent pruned, unread in the pool or as a batch was taken in.
     pub pruned: u64,
-    /// Files written.
+    /// Batches the pool wrote to disk.
     pub segments: u64,
-    /// Bytes written.
+    /// Bytes the pool wrote to disk.
     pub bytes: u64,
-    /// The most nodes the racers held on disk, each at its own peak, summed.
+    /// The most open nodes the pool held in batches at once.
     pub peak_nodes: u64,
-    /// Files a racer handed to an idle racer through the shared pool, read back by the racer that
-    /// took them.
+    /// Batches racers gave to the pool under memory pressure.
     pub handed: u64,
+    /// Donations the pool refused because its disk was behind; the racer kept those nodes and
+    /// went on searching.
+    pub refused: u64,
     /// Writes or reads that failed. A failed write keeps its nodes in memory; a failed read
     /// stops the search at the memory limit, since its nodes cannot be searched.
     pub errors: u64,
@@ -1002,6 +1092,7 @@ impl From<spill::SpillStats> for SpillReport {
             bytes: s.bytes,
             peak_nodes: s.peak_nodes,
             handed: s.handed,
+            refused: s.refused,
             errors: s.errors,
         }
     }
@@ -1049,6 +1140,8 @@ impl Default for Options {
             node_limit: None,
             memory_limit: None,
             spill: true,
+            node_exchange_secs: 0.0,
+            node_exchange_batch: 16,
             spill_dir: None,
             spill_disk_limit: None,
             mip_gap: 0.0,
@@ -1140,6 +1233,21 @@ impl Default for Options {
             implied_strengthening: ImpliedStrengthening::Off,
             dual_aggregation: true,
             heur_one_racer: true,
+            heur_queue_capacity: 64,
+            heur_queue_yield: 0,
+            heur_queue_novelty: false,
+            heur_queue_promise: false,
+            heur_queue_post_below: 0,
+            heur_pool: true,
+            heur_workers: 1.0,
+            heur_jumpers: 0,
+            heur_jump_high: 0.5,
+            heur_jump_low: 0.125,
+            heur_min_value: 0.0,
+            heur_pool_waiting: true,
+            heur_budget: 0.0,
+            heur_pool_take: 16,
+            heur_pool_poll: 0.5,
             indicator_coupling: false,
             indicator_big_m_rows: false,
             indicator_cuts: false,
@@ -1252,6 +1360,18 @@ impl std::fmt::Debug for Options {
             .field("implied_strengthening", &self.implied_strengthening)
             .field("dual_aggregation", &self.dual_aggregation)
             .field("heur_one_racer", &self.heur_one_racer)
+            .field("heur_queue_capacity", &self.heur_queue_capacity)
+            .field("heur_pool", &self.heur_pool)
+            .field("heur_pool_poll", &self.heur_pool_poll)
+            .field("heur_workers", &self.heur_workers)
+            .field("heur_jumpers", &self.heur_jumpers)
+            .field("heur_jump_high", &self.heur_jump_high)
+            .field("heur_jump_low", &self.heur_jump_low)
+            .field("heur_budget", &self.heur_budget)
+            .field("node_exchange_secs", &self.node_exchange_secs)
+            .field("node_exchange_batch", &self.node_exchange_batch)
+            .field("heur_queue_novelty", &self.heur_queue_novelty)
+            .field("heur_queue_promise", &self.heur_queue_promise)
             .field("tempering", &self.tempering)
             .field("tempering_params", &self.tempering_params)
             .field("racers", &self.racers)
@@ -1353,6 +1473,21 @@ pub struct Solution {
     /// Points of the heuristics queue run, on its worker or on the racers' idle time
     /// ([`Options::heur_queue`]); `0` without the queue.
     pub heur_jobs: u64,
+    /// Times a racer left its tree for the heuristics worker pool ([`Options::heur_pool`]).
+    pub heur_pool_joins: u64,
+    /// Heuristics jobs racers ran from the pool.
+    pub heur_pool_jobs: u64,
+    /// The most racers in the pool at once.
+    pub heur_pool_peak: u64,
+    /// Open nodes racers gave the shared pool in exchange batches ([`Options::node_exchange_secs`]).
+    pub node_exchanged: u64,
+    /// The heuristics' time budget's account ([`Options::heur_budget`]): the racers' seconds on
+    /// the tree, and the node jobs' sub-MIP's calls, seconds and incumbents found. Zero with the
+    /// budget off.
+    pub heur_tree_secs: f64,
+    pub heur_sub_mip_calls: u64,
+    pub heur_sub_mip_secs: f64,
+    pub heur_sub_mip_found: u64,
     /// Why feasibility jump ended ([`Options::feasibility_jump`]): `not-run`, `found`, `work`
     /// or `stopped`.
     pub fj_stop: &'static str,
@@ -1407,6 +1542,14 @@ pub struct Solution {
     /// `stats` feature.
     #[cfg(feature = "stats")]
     pub incumbent_trail: Vec<(f64, f64, &'static str)>,
+    /// Thread-seconds spent running heuristics (the heuristics queue's own worker, racers in the
+    /// pool, racers on a point while they waited) and waiting for work; divided by
+    /// [`wall_secs`](Self::wall_secs), the average count of each. Measurement only, present with
+    /// the `stats` feature.
+    #[cfg(feature = "stats")]
+    pub heur_secs: f64,
+    #[cfg(feature = "stats")]
+    pub idle_secs: f64,
     /// The root sub-MIP's neighbourhood ([`Options::sub_mip`]): `rins`, `rens`, or `none`.
     pub sub_mip_kind: &'static str,
     /// Why it ended (`not-run`, `few-fixings`, `time`, `no-point`, `verify-failed`, `found`).

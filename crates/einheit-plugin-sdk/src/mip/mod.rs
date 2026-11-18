@@ -305,6 +305,175 @@ pub enum AtRoot {
     Never,
 }
 
+/// An item of data a heuristics job can carry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum JobItem {
+    /// The LP point of the node the job was posted from.
+    NodePoint,
+    /// That node's optimal basis.
+    NodeBasis,
+    /// That node's local column bounds.
+    NodeBounds,
+    /// The incumbent's objective and point in the original model.
+    Incumbent,
+    /// The incumbent's point in the searched (presolved) model.
+    SearchPoint,
+    /// The incumbents the search point replaced, newest first.
+    SolutionPool,
+    /// The root LP's point.
+    RootPoint,
+    /// The job's work budget: the time left, or the root LP's iteration count as a bound.
+    Budget,
+    /// The objective cutoff a new point must beat.
+    Cutoff,
+}
+
+impl JobItem {
+    /// Every item, in the order of their bits.
+    pub const ALL: [JobItem; 9] = [
+        JobItem::NodePoint,
+        JobItem::NodeBasis,
+        JobItem::NodeBounds,
+        JobItem::Incumbent,
+        JobItem::SearchPoint,
+        JobItem::SolutionPool,
+        JobItem::RootPoint,
+        JobItem::Budget,
+        JobItem::Cutoff,
+    ];
+
+    /// The item's name.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            JobItem::NodePoint => "node-point",
+            JobItem::NodeBasis => "node-basis",
+            JobItem::NodeBounds => "node-bounds",
+            JobItem::Incumbent => "incumbent",
+            JobItem::SearchPoint => "search-point",
+            JobItem::SolutionPool => "solution-pool",
+            JobItem::RootPoint => "root-point",
+            JobItem::Budget => "budget",
+            JobItem::Cutoff => "cutoff",
+        }
+    }
+
+    /// The item's bit in a table's `pinned` and `live` masks (`EH_JOB_*`).
+    #[must_use]
+    pub fn bit(self) -> abi::EhJobItems {
+        1 << (self as u32)
+    }
+}
+
+/// When a heuristic reads an item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Carry {
+    /// Copied into the job when it is posted: the heuristic sees the value of that moment.
+    Pinned,
+    /// Read from the search when the job runs: the heuristic sees the newest value.
+    Live,
+}
+
+/// Whether a heuristic's cost is one the tree should wait for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeurKind {
+    /// Posted to the heuristics queue when the search has one; run between nodes otherwise.
+    Deferred,
+    /// Run inline by the racer that calls it, which waits for it.
+    Local,
+}
+
+/// What a heuristic declares about the data it reads: its kind, and each item with when it reads
+/// it. Rule of thumb: pin what newer information would make worse, read live what it makes
+/// better.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobData {
+    /// Whether the search should wait for it.
+    pub kind: HeurKind,
+    /// The items it reads, each once.
+    pub items: Vec<(JobItem, Carry)>,
+}
+
+impl JobData {
+    /// A deferred heuristic that reads nothing yet.
+    #[must_use]
+    pub fn deferred() -> Self {
+        Self {
+            kind: HeurKind::Deferred,
+            items: Vec::new(),
+        }
+    }
+
+    /// A local heuristic that reads nothing yet.
+    #[must_use]
+    pub fn local() -> Self {
+        Self {
+            kind: HeurKind::Local,
+            items: Vec::new(),
+        }
+    }
+
+    /// Also read `item` as it was when the job was posted.
+    #[must_use]
+    pub fn pinned(self, item: JobItem) -> Self {
+        self.with(item, Carry::Pinned)
+    }
+
+    /// Also read `item` as it is when the job runs.
+    #[must_use]
+    pub fn live(self, item: JobItem) -> Self {
+        self.with(item, Carry::Live)
+    }
+
+    fn with(mut self, item: JobItem, carry: Carry) -> Self {
+        self.items.retain(|(i, _)| *i != item);
+        self.items.push((item, carry));
+        self
+    }
+
+    /// The `pinned` and `live` masks of the heuristic table.
+    #[must_use]
+    pub fn masks(&self) -> (abi::EhJobItems, abi::EhJobItems) {
+        self.items
+            .iter()
+            .fold((0, 0), |(p, l), &(item, carry)| match carry {
+                Carry::Pinned => (p | item.bit(), l),
+                Carry::Live => (p, l | item.bit()),
+            })
+    }
+
+    /// The declaration a table's `kind`, `pinned` and `live` hold; `None` when a bit is unknown,
+    /// an item is both pinned and live, or the kind is unknown.
+    #[must_use]
+    pub fn from_table(
+        kind: abi::EhHeurKind,
+        pinned: abi::EhJobItems,
+        live: abi::EhJobItems,
+    ) -> Option<Self> {
+        let kind = match kind {
+            abi::EH_HEUR_DEFERRED => HeurKind::Deferred,
+            abi::EH_HEUR_LOCAL => HeurKind::Local,
+            _ => return None,
+        };
+        if (pinned | live) & !abi::EH_JOB_ALL != 0 || pinned & live != 0 {
+            return None;
+        }
+        let items = JobItem::ALL
+            .iter()
+            .filter_map(|&i| {
+                if pinned & i.bit() != 0 {
+                    Some((i, Carry::Pinned))
+                } else if live & i.bit() != 0 {
+                    Some((i, Carry::Live))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        Some(Self { kind, items })
+    }
+}
+
 /// The four kinds of einheit-mip's search, as items of a [`Plugin`]. Each `create` builds the item
 /// from its settings each time a run selects it; a setting added after the item belongs to it.
 pub trait MipItems: Sized {
@@ -317,13 +486,25 @@ pub trait MipItems: Sized {
     ) -> Self;
 
     /// Add a primal heuristic named `name`, run at the root as `at_root` says and at every
-    /// `node_every`-th node each racer solves (0 for never).
+    /// `node_every`-th node each racer solves (0 for never). It declares no job data: it is
+    /// deferred when `at_root` is [`AtRoot::Defer`] and local otherwise.
     #[must_use]
     fn mip_heuristic<H: Heuristic>(
         self,
         name: &str,
         at_root: AtRoot,
         node_every: u64,
+        create: impl Fn(&Config) -> Result<H, Error> + Send + Sync + 'static,
+    ) -> Self;
+
+    /// [`MipItems::mip_heuristic`] with the heuristic's kind and the job data it reads.
+    #[must_use]
+    fn mip_heuristic_with<H: Heuristic>(
+        self,
+        name: &str,
+        at_root: AtRoot,
+        node_every: u64,
+        data: JobData,
         create: impl Fn(&Config) -> Result<H, Error> + Send + Sync + 'static,
     ) -> Self;
 
@@ -366,11 +547,28 @@ impl MipItems for Plugin {
         node_every: u64,
         create: impl Fn(&Config) -> Result<H, Error> + Send + Sync + 'static,
     ) -> Self {
+        let data = if at_root == AtRoot::Defer {
+            JobData::deferred()
+        } else {
+            JobData::local()
+        };
+        self.mip_heuristic_with(name, at_root, node_every, data, create)
+    }
+
+    fn mip_heuristic_with<H: Heuristic>(
+        self,
+        name: &str,
+        at_root: AtRoot,
+        node_every: u64,
+        data: JobData,
+        create: impl Fn(&Config) -> Result<H, Error> + Send + Sync + 'static,
+    ) -> Self {
         export::heuristic(
             self,
             name,
             at_root,
             node_every,
+            &data,
             Box::new(move |c| create(c).map(|h| Box::new(h) as _)),
         )
     }

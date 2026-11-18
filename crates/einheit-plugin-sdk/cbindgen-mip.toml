@@ -44,6 +44,8 @@ include = [
   "EhBranch",
   "EhMipBrancherTable",
   "EhAtRoot",
+  "EhHeurKind",
+  "EhJobItems",
   "EhMipHeuristicTable",
   "EhMipSeparatorTable",
   "EhMipLazyTable",

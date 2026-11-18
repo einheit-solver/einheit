@@ -210,7 +210,7 @@ own state. A brancher has one state per racer and is called from that racer's th
 | Table | Fields besides `size`, `create` and `destroy` |
 | --- | --- |
 | `EhMipBrancherTable` | `branch(state, ctx, node, out, error)`: decide for the `EhMipNode`, writing to the `EhBranch` `out`, which einheit sets to `EH_BRANCH_DEFAULT` first. `fork(state, forked, error)`, optional: a state for another racer. `observe(state, col, dir, distance, gain)`, optional: after a child LP solved; `dir` is `EH_DOWN` or `EH_UP`. |
-| `EhMipHeuristicTable` | `calls`; `at_root`: `EH_ROOT_INLINE`, `EH_ROOT_DEFER` or `EH_ROOT_NEVER`; `node_every`, 0 for never; `run(state, ctx, x, len, error)`. |
+| `EhMipHeuristicTable` | `calls`; `at_root`: `EH_ROOT_INLINE`, `EH_ROOT_DEFER` or `EH_ROOT_NEVER`; `node_every`, 0 for never; `run(state, ctx, x, len, error)`; `kind`: `EH_HEUR_DEFERRED` or `EH_HEUR_LOCAL`; `pinned` and `live`, masks of `EH_JOB_*` bits with no bit in both. |
 | `EhMipSeparatorTable` | `calls`; `node_every`, 0 for the root only; `separate(state, ctx, x, len, rows, error)`. |
 | `EhMipLazyTable` | `calls`; `check(state, ctx, x, len, rows, error)`. |
 
