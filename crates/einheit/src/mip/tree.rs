@@ -556,42 +556,72 @@ impl Tree {
         }
     }
 
-    /// Store a node donated from another racer's tree, or read back from disk, WITHOUT enqueuing
-    /// it: `trail` is its root-to-node list of absolute bound changes (the donor's
-    /// [`Tree::trail`]). The first entry becomes a closed ancestor carrying the entries between it
-    /// and the last as its chain, so [`Tree::trail`] and [`Tree::effective_bounds`] read the node
-    /// exactly as the donor did, in two arena nodes however long the trail. Returns the node's id.
+    /// Store a node donated from another racer's tree WITHOUT enqueuing it: `trail` is its
+    /// root-to-node list of absolute bound changes and `branchings` the positions in it of the
+    /// branching decisions (the donor's [`Tree::trail_and_branchings`]). The path is rebuilt
+    /// with one closed ancestor per branching, each carrying the entries up to the next one as
+    /// its chain, so [`Tree::trail`], [`Tree::effective_bounds`] and [`Tree::branched_into`]
+    /// read the node exactly as the donor did. Returns the node's id.
+    ///
+    /// The branchings matter to what reads the path as decisions: orbital fixing holds the
+    /// columns a path branched to 1 when it reads the orbits below, and a path that reported
+    /// only its first and last entry would leave it a group that is no symmetry of the node.
     #[allow(clippy::too_many_arguments)]
     pub fn adopt(
         &mut self,
         trail: &[(usize, f64, f64)],
+        branchings: &[u32],
         step: BranchStep,
         bound_key: f64,
         depth: u32,
         basis: Basis,
     ) -> NodeId {
-        let (&(col, lo, hi), ancestors) = trail.split_last().expect("a donated node has a trail");
+        assert!(!trail.is_empty(), "a donated node has a trail");
         let col32 = |c: usize| u32::try_from(c).expect("column index outgrew u32");
-        let Some((&(c, l, h), between)) = ancestors.split_first() else {
-            return self.store(None, col32(col), lo, hi, step, bound_key, depth, basis);
-        };
-        let a = self.store(
-            None,
-            col32(c),
-            l,
-            h,
-            BranchStep::default(),
-            bound_key,
-            depth.saturating_sub(1),
-            None,
-        );
-        if !between.is_empty() {
-            self.attach_chain(a, between);
+        let last = trail.len() - 1;
+        // The entries that start a node: every branching, and the first and the last entry
+        // whatever the donor marked.
+        let starts = |p: usize| p == 0 || p == last || branchings.contains(&(p as u32));
+        let count = (0..trail.len()).filter(|&p| starts(p)).count();
+        let base = depth.saturating_sub(u32::try_from(count - 1).expect("path outgrew u32"));
+        let mut basis = basis;
+        let mut parent: Option<NodeId> = None;
+        let mut at = 0;
+        let mut k = 0u32;
+        while at < trail.len() {
+            let mut next = at + 1;
+            while next < trail.len() && !starts(next) {
+                next += 1;
+            }
+            let (col, lo, hi) = trail[at];
+            let id = if at == last {
+                let depth = depth.max(base + k);
+                self.store(
+                    parent,
+                    col32(col),
+                    lo,
+                    hi,
+                    step,
+                    bound_key,
+                    depth,
+                    basis.take(),
+                )
+            } else {
+                let step = BranchStep::default();
+                self.store(parent, col32(col), lo, hi, step, bound_key, base + k, None)
+            };
+            if next > at + 1 {
+                self.attach_chain(id, &trail[at + 1..next]);
+            }
+            // A rebuilt ancestor is closed: it lives only while the node does.
+            if let Some(a) = parent {
+                self.close(a);
+            }
+            parent = Some(id);
+            at = next;
+            k += 1;
         }
-        let id = self.store(Some(a), col32(col), lo, hi, step, bound_key, depth, basis);
-        // The rebuilt ancestor is closed: it lives only while the node does.
-        self.close(a);
-        id
+        parent.expect("the trail is not empty")
     }
 
     /// Put stored node `id` on the frontier, behind every node already stored (the tie-break).
@@ -831,6 +861,37 @@ impl Tree {
             cur = n.parent;
         }
         out.reverse(); // ancestor walk collects leaf→root; reoptimize needs root→leaf
+    }
+
+    /// [`trail`](Self::trail), and the positions in it of the path's branching decisions, root
+    /// first: the deltas [`branched_into`](Self::branched_into) reports. What a donated node
+    /// carries, so the racer that adopts it reads the same path ([`adopt`](Self::adopt)).
+    #[must_use]
+    pub fn trail_and_branchings(&self, id: NodeId) -> (Vec<(usize, f64, f64)>, Vec<u32>) {
+        let trail = self.trail(id);
+        let mut marks = Vec::new();
+        let mut end = trail.len();
+        let mut cur = id;
+        loop {
+            let n = &self.arena[cur as usize];
+            let entries = 1 + if n.chain == NO_CHAIN {
+                0
+            } else {
+                self.chains.deltas(n.chain).count()
+            };
+            // The node's own delta comes first among its entries.
+            let own = end - entries;
+            if n.parent == NO_PARENT || n.depth > self.arena[n.parent as usize].depth {
+                marks.push(u32::try_from(own).expect("trail outgrew u32"));
+            }
+            end = own;
+            if n.parent == NO_PARENT {
+                break;
+            }
+            cur = n.parent;
+        }
+        marks.reverse();
+        (trail, marks)
     }
 
     /// The columns branched on along the path to node `id`, root first, into `out` (cleared
@@ -1090,7 +1151,8 @@ mod tests {
             frac_dist: 0.25,
         };
         let c = donor.push(Some(b), 7, 0.0, 1.0, step, 2.0, 3, leaf_basis());
-        let trail = donor.trail(c);
+        let (trail, branchings) = donor.trail_and_branchings(c);
+        assert_eq!(branchings, [0, 1, 2]);
         let basis = donor.take_basis(c);
         assert!(donor.node(c).basis.is_none(), "the basis left the donor");
 
@@ -1105,8 +1167,16 @@ mod tests {
             1,
             leaf_basis(),
         );
-        let id = t.adopt(&trail, step, 2.0, 3, basis);
+        let id = t.adopt(&trail, &branchings, step, 2.0, 3, basis);
         assert_eq!(t.trail(id), trail);
+        let (mut theirs, mut ours) = (Vec::new(), Vec::new());
+        donor.branched_into(c, &mut theirs);
+        t.branched_into(id, &mut ours);
+        assert_eq!(
+            ours, theirs,
+            "the adopted path reports the donor's branchings"
+        );
+        assert_eq!(ours, [7, 2, 7]);
         assert_eq!(t.effective_bounds(id, 7, -9.0, 9.0), (0.0, 1.0));
         assert_eq!(t.effective_bounds(id, 2, -9.0, 9.0), (1.0, 1.0));
         assert_eq!(
@@ -1328,8 +1398,15 @@ mod tests {
         );
         // An adopted copy reads the same.
         let mut u = Tree::new();
-        let id = u.adopt(&trail, s, 1.0, 3, None);
+        let (same, branchings) = t.trail_and_branchings(c);
+        assert_eq!(same, trail);
+        let id = u.adopt(&trail, &branchings, s, 1.0, 3, None);
         assert_eq!(u.trail(id), trail);
+        // The chains' tightenings are no branchings, in the donor or in the copy.
+        let (mut theirs, mut ours) = (Vec::new(), Vec::new());
+        t.branched_into(c, &mut theirs);
+        u.branched_into(id, &mut ours);
+        assert_eq!(ours, theirs);
         for col in 5..8 {
             assert_eq!(
                 u.effective_bounds(id, col, -9.0, 99.0),
@@ -1472,7 +1549,7 @@ mod tests {
         // A donated basis counts in the tree that adopts it.
         let donated = basis(8);
         let bytes = donated.as_ref().unwrap().bytes();
-        let id = t.adopt(&[(1, 0.0, 1.0), (2, 1.0, 1.0)], s, 3.0, 2, donated);
+        let id = t.adopt(&[(1, 0.0, 1.0), (2, 1.0, 1.0)], &[0, 1], s, 3.0, 2, donated);
         assert_eq!(t.memory().basis_bytes, bytes);
         t.close(id);
         assert_eq!(

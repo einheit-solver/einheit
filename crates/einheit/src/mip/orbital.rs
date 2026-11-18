@@ -11,6 +11,12 @@
 //! kind uses its pointwise stabiliser, a subgroup whose orbits are finer, so every fixing it finds
 //! is one the theorem allows.
 //!
+//! **General integers.** A branch on a general integer usually narrows its range without fixing
+//! it, and a permutation that moves the column does not keep that range: it is no symmetry of
+//! the node. So `B₁` here is every branched column that is not fixed at 0, a binary at 1 or an
+//! integer with a narrowed or raised range, and the group fixes each of them. A branched column
+//! fixed at 0 is in `B₀` whatever its type, and its orbit's columns get the upper bound 0.
+//!
 //! The stabiliser is built down the path's `B₁` in branching order with Schreier's lemma
 //! ([`crate::mip::symmetry`]'s chain machinery): each step's generators are kept per depth, so a
 //! node sharing a prefix of `B₁` with the last node propagated reuses them. Each step is bounded,
@@ -31,8 +37,8 @@ use crate::mip::symmetry::{orbit, stabilizer};
 pub const STEP_BUDGET_MS: u64 = 20;
 
 /// Orbital fixing as a constraint kind over a [`NodeBox`]: once per node, the orbits of the
-/// stabiliser of the path's 1-branchings are read, and every orbit holding a 0-branching is fixed
-/// to 0.
+/// stabiliser of the path's branched columns that are not fixed at 0 are read, and every orbit
+/// holding a 0-branching is fixed to 0.
 #[derive(Debug)]
 pub struct OrbitalKind<'r> {
     gens: &'r [Vec<u32>],
@@ -41,9 +47,10 @@ pub struct OrbitalKind<'r> {
     /// The columns branched on along the path to the node, root first
     /// ([`set_branched`](Self::set_branched)).
     branched: Vec<u32>,
-    /// The columns of `branched` fixed to 1 at the node being propagated, in path order, and the
-    /// generators of the pointwise stabiliser of each prefix: `stab[k]` fixes `ones[..=k]`.
-    ones: Vec<u32>,
+    /// The columns of `branched` the stabiliser holds at the node being propagated (every one
+    /// not fixed at 0), in path order, and the generators of the pointwise stabiliser of each
+    /// prefix: `stab[k]` fixes `held[..=k]`.
+    held: Vec<u32>,
     stab: Vec<Vec<Vec<u32>>>,
     /// Scratch: union-find over the columns for the stabiliser's orbits, and which orbits hold a
     /// 0-branching.
@@ -74,7 +81,7 @@ impl<'r> OrbitalKind<'r> {
             gens,
             member,
             branched: Vec::new(),
-            ones: Vec::new(),
+            held: Vec::new(),
             stab: Vec::new(),
             parent: vec![0; n],
             zero_orbit: vec![false; n],
@@ -102,7 +109,8 @@ impl<'r> OrbitalKind<'r> {
         self.generation = nb.generation();
     }
 
-    /// Fix every orbit of the stabiliser of the path's 1-branchings that holds a 0-branching.
+    /// Fix every orbit that holds a 0-branching, under the stabiliser of the path's other
+    /// branched columns.
     ///
     /// # Errors
     /// [`Infeasible`] when a column to fix to 0 is already at 1: no point of the node survives
@@ -116,28 +124,29 @@ impl<'r> OrbitalKind<'r> {
         if self.gens.is_empty() {
             return Ok(());
         }
-        // The path's decisions, read off the box: a branched binary at 1 is a 1-branching, at 0
-        // a 0-branching; one not fixed (a general integer's bound) takes no part.
+        // The path's decisions, read off the box. A branched column fixed at 0 is a 0-branching.
+        // Every other branched column is held by the stabiliser: a binary at 1, and a general
+        // integer a branch narrowed or raised, whose range no permutation that moves it keeps.
         let (lo, hi) = (nb.lower(), nb.upper());
-        let one = |j: u32| lo[j as usize] >= 1.0 - tol.int;
-        let zero = |j: u32| hi[j as usize] <= tol.int;
+        let zero = |j: u32| hi[j as usize] <= tol.int && lo[j as usize] >= -tol.int;
+        let held = |j: u32| !zero(j);
         // Reuse the stabiliser steps of the shared prefix of 1-branchings.
         let mut keep = 0;
         for &j in &self.branched {
-            if !one(j) || !self.member[j as usize] {
+            if !held(j) || !self.member[j as usize] {
                 continue;
             }
-            if keep < self.ones.len() && self.ones[keep] == j {
+            if keep < self.held.len() && self.held[keep] == j {
                 keep += 1;
             } else {
                 break;
             }
         }
-        self.ones.truncate(keep);
+        self.held.truncate(keep);
         self.stab.truncate(keep);
         let mut seen = keep;
         for &j in &self.branched {
-            if !one(j) || !self.member[j as usize] {
+            if !held(j) || !self.member[j as usize] {
                 continue;
             }
             if seen > 0 {
@@ -155,7 +164,7 @@ impl<'r> OrbitalKind<'r> {
                 let deadline = Instant::now() + Duration::from_millis(STEP_BUDGET_MS);
                 stabilizer(j as usize, group, &reps, deadline)
             };
-            self.ones.push(j);
+            self.held.push(j);
             self.stab.push(next);
         }
         let group: &[Vec<u32>] = match self.stab.last() {
@@ -283,7 +292,7 @@ mod tests {
         kind.propagate(&mut nb, tol()).unwrap();
         assert_eq!(nb.lower(), &[1.0, 0.0, 0.0, 0.0]);
         assert_eq!(nb.upper(), &[1.0, 0.0, 0.0, 1.0]);
-        assert_eq!((kind.fixings, kind.ones.len()), (1, 1));
+        assert_eq!((kind.fixings, kind.held.len()), (1, 1));
     }
 
     #[test]
@@ -322,6 +331,61 @@ mod tests {
         kind.propagate(&mut nb, tol()).unwrap();
         assert!(kind.stab.is_empty());
         assert_eq!(nb.upper(), &[0.0, 0.0, 0.0, 1.0]);
+    }
+
+    /// Two binaries and two integers in [0, 3]; one generator swaps the binaries and the
+    /// integers together.
+    fn paired() -> (Lp, Vec<Vec<u32>>) {
+        let mut b = LpBuilder::new();
+        for j in 0..2 {
+            b.add_var(format!("x{j}"), 0.0, 0.0, 1.0);
+        }
+        for j in 0..2 {
+            b.add_var(format!("y{j}"), 0.0, 0.0, 3.0);
+        }
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![
+            VarType::Binary,
+            VarType::Binary,
+            VarType::Integer,
+            VarType::Integer,
+        ];
+        (lp, vec![vec![1, 0, 3, 2]])
+    }
+
+    /// A branch that narrows a general integer without fixing it at 0 is a restriction the
+    /// swap does not keep: the column is held like a 1-branching, the stabiliser is trivial,
+    /// and a 0-branching below it fixes nothing else.
+    #[test]
+    fn a_narrowed_general_integer_is_held_like_a_one_branching() {
+        let (lp, gens) = paired();
+        for narrowed in [(2, 0.0, 1.0), (2, 2.0, 3.0), (2, 1.0, 1.0)] {
+            let mut kind = OrbitalKind::new(&gens, 4);
+            let mut nb = NodeBox::new(&lp);
+            // y0 branched to the range, then x0 to 0.
+            nb.load(&[narrowed, (0, 0.0, 0.0)]);
+            kind.set_branched(&[2, 0]);
+            kind.propagate(&mut nb, tol()).unwrap();
+            assert_eq!(
+                nb.upper()[1],
+                1.0,
+                "{narrowed:?}: x1 is not interchangeable with x0"
+            );
+            assert_eq!(kind.fixings, 0, "{narrowed:?}");
+        }
+    }
+
+    /// A general integer branched down to 0 is a 0-branching: its orbit is fixed to 0 with it.
+    #[test]
+    fn a_general_integer_branched_to_zero_fixes_its_orbit() {
+        let (lp, gens) = paired();
+        let mut kind = OrbitalKind::new(&gens, 4);
+        let mut nb = NodeBox::new(&lp);
+        nb.load(&[(2, 0.0, 0.0)]);
+        kind.set_branched(&[2]);
+        kind.propagate(&mut nb, tol()).unwrap();
+        assert_eq!(nb.upper(), &[1.0, 1.0, 0.0, 0.0]);
+        assert_eq!(kind.fixings, 1);
     }
 
     #[test]

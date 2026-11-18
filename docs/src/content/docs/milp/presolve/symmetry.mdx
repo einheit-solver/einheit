@@ -31,9 +31,9 @@ of three methods:
    cut `x_leader ≥ x_j` is added, then down a chain of stabilizers, leader by leader. At most 200
    leaders are used. Where a row forbids a member and its leader at 1 together, the member is
    fixed to 0 instead of cut.
-3. **Orbital fixing at the nodes.** At each node, the columns the path branched to 1 are held
-   fixed. Every orbit of what remains of the group that holds a column branched to 0 is fixed
-   to 0.
+3. **Orbital fixing at the nodes.** At each node, the columns the path branched on are held
+   fixed, except those it fixed at 0. Every orbit of what remains of the group that holds a
+   column branched to 0 is fixed to 0.
 
 A group that forms an orbitope goes to the first method, unless its cuts fix more columns at the
 root. A group that moves a continuous or general integer column, such as identical bins that each

@@ -102,9 +102,12 @@ impl Halt {
 }
 
 /// An open node handed from one racer to another. Self-contained, since the receiver has none of
-/// the donor's tree: `trail` is the root-to-node list of absolute bound changes.
+/// the donor's tree: `trail` is the root-to-node list of absolute bound changes, and `branchings`
+/// the positions in it of the path's branching decisions, which the receiver's tree must report
+/// as the donor's did ([`crate::mip::tree::Tree::adopt`]).
 pub(crate) struct Donated {
     pub(crate) trail: Vec<(usize, f64, f64)>,
+    pub(crate) branchings: Vec<u32>,
     pub(crate) step: BranchStep,
     pub(crate) bound_key: f64,
     pub(crate) depth: u32,

@@ -545,3 +545,97 @@ fn distinct_bins_find_no_symmetry() {
     assert_eq!(sol.symmetry.generators, 0, "{:?}", sol.symmetry);
     assert_eq!(sol.symmetry.cuts, 0);
 }
+
+/// Items of `sizes` onto `machines` identical machines; machine `k` buys `y[k]` modules of
+/// capacity `cap` each, a general integer, and the modules bought are minimised. The machine
+/// swaps move each machine's binaries with its module count.
+fn modules(sizes: &[f64], machines: usize, cap: f64) -> Lp {
+    let mut b = LpBuilder::new();
+    let x: Vec<Vec<_>> = (0..sizes.len())
+        .map(|i| {
+            (0..machines)
+                .map(|k| b.add_var(format!("x{i}_{k}"), 0.0, 0.0, 1.0))
+                .collect()
+        })
+        .collect();
+    let most = (sizes.iter().sum::<f64>() / cap).ceil() + 1.0;
+    let y: Vec<_> = (0..machines)
+        .map(|k| b.add_var(format!("y{k}"), 1.0, 0.0, most))
+        .collect();
+    for (i, row) in x.iter().enumerate() {
+        let terms: Vec<_> = row.iter().map(|&v| (v, 1.0)).collect();
+        b.add_constraint(format!("item{i}"), &terms, 1.0, 1.0);
+    }
+    for k in 0..machines {
+        let mut terms: Vec<_> = (0..sizes.len()).map(|i| (x[i][k], sizes[i])).collect();
+        terms.push((y[k], -cap));
+        b.add_constraint(format!("cap{k}"), &terms, f64::NEG_INFINITY, 0.0);
+    }
+    let mut lp = b.build().unwrap();
+    let n = sizes.len() * machines;
+    lp.col_type = (0..n + machines)
+        .map(|j| {
+            if j < n {
+                VarType::Binary
+            } else {
+                VarType::Integer
+            }
+        })
+        .collect();
+    lp
+}
+
+/// Symmetric general integers under orbital fixing: a branch that narrows a module count
+/// without fixing it is a restriction the machine swaps do not keep, so the search holds the
+/// column when it reads the orbits below. Over random module models the optimum with orbital
+/// fixing is the optimum without symmetry handling, at one racer and three (where nodes are
+/// donated between racers and must keep their path's branchings) and under two branching
+/// rules, and orbital fixing fixes columns on some of them.
+#[test]
+fn orbital_fixing_keeps_the_optimum_over_symmetric_general_integers() {
+    let mut state = 0x2545_f491_4f6c_dd1du64;
+    let mut draw = |k: u64| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state % k
+    };
+    let (mut fixed, mut orbital) = (0, 0);
+    for model in 0..60 {
+        let items = 5 + draw(3) as usize;
+        let sizes: Vec<f64> = (0..items).map(|_| 1.0 + draw(7) as f64).collect();
+        let lp = modules(&sizes, 3, 4.0 + draw(4) as f64);
+        let off = mip::solve(&lp, &opts(1, false));
+        assert_eq!(off.status, mip::Status::Optimal, "model {model}");
+        for racers in [1, 3] {
+            for most_fractional in [false, true] {
+                // The machine swaps move the module counts, which are not binary: with the
+                // default they would be ordered by the chain and never reach orbital fixing.
+                let mut o = mip::Options {
+                    symmetry_leaders_not_binary: false,
+                    ..chain_or_orbital(racers)
+                };
+                if most_fractional {
+                    o = o.with_brancher(mip::BranchingRule::most_fractional());
+                }
+                let on = mip::solve(&lp, &o);
+                let what = format!("model {model}, {racers} racers, {sizes:?}");
+                assert_eq!(on.status, mip::Status::Optimal, "{what}");
+                assert!(
+                    (on.objective - off.objective).abs() < 1e-6,
+                    "{what}: {} with orbital fixing against {}",
+                    on.objective,
+                    off.objective
+                );
+                assert!(
+                    incumbent::verify(&lp, &on.x, 1e-6, 1e-6).is_some(),
+                    "{what}"
+                );
+                fixed += on.orbital_fixings;
+                orbital += u64::from(on.symmetry.orbital > 0);
+            }
+        }
+    }
+    assert!(orbital > 0, "no model's generators went to orbital fixing");
+    assert!(fixed > 0, "orbital fixing fixed no column");
+}

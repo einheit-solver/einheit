@@ -5971,9 +5971,14 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         loop {
             match self.shared.wait_for_work(self.me) {
                 Some(Work::Node(d)) => {
-                    return Ok(self
-                        .tree
-                        .adopt(&d.trail, d.step, d.bound_key, d.depth, d.basis));
+                    return Ok(self.tree.adopt(
+                        &d.trail,
+                        &d.branchings,
+                        d.step,
+                        d.bound_key,
+                        d.depth,
+                        d.basis,
+                    ));
                 }
                 Some(Work::Segment(segment)) => {
                     let dir = self
@@ -6071,11 +6076,12 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             self.tree.close(id);
             return; // hopeless: pruned here rather than shipped
         }
-        let trail = self.tree.trail(id);
+        let (trail, branchings) = self.tree.trail_and_branchings(id);
         let basis = self.tree.take_basis(id);
         self.tree.close(id);
         self.shared.donate(Donated {
             trail,
+            branchings,
             step,
             bound_key,
             depth,
@@ -7663,6 +7669,7 @@ mod tests {
     fn donated() -> Donated {
         Donated {
             trail: Vec::new(),
+            branchings: Vec::new(),
             step: BranchStep {
                 up: true,
                 frac_dist: 0.5,
