@@ -42,6 +42,7 @@ use crate::mip::incumbent::{self, Incumbent};
 use crate::mip::indicator::{self, Model, Sides};
 use crate::mip::lexred::LexPerm;
 use crate::mip::live::Version;
+use crate::mip::local_mip;
 use crate::mip::memory::{MemoryWatch, Pressure, SPILL_HARD};
 use crate::mip::orbitope::{self, Entry, PackingOrbitope};
 use crate::mip::parity::{self, ParityOutcome, ParityReport};
@@ -895,6 +896,23 @@ fn carry_conflicts(conflicts: &[(u32, u32)], map: &[Option<usize>]) -> Vec<(u32,
 
 /// Whether `table` lacks one of probing's `conflicts` (pairs of literals, `2j` for `x_j = 1` and
 /// `2j + 1` for `x_j = 0`): a conflict it holds adds nothing a restarted root's table would.
+/// What the heuristics worker remembers between its Local-MIP searches.
+struct LocalRuns {
+    /// The incumbent key the last search started from; NaN before the first.
+    searched: f64,
+    /// Searches from an incumbent in a row that installed nothing.
+    fruitless: u32,
+}
+
+impl Default for LocalRuns {
+    fn default() -> Self {
+        LocalRuns {
+            searched: f64::NAN,
+            fruitless: 0,
+        }
+    }
+}
+
 fn lacks_a_conflict(table: &CliqueTable, conflicts: &[(u32, u32)]) -> bool {
     conflicts.iter().any(|&(u, v)| !table.adjacent(u, v))
 }
@@ -2221,6 +2239,7 @@ struct RacerStats {
     local_mip_runs: u64,
     local_mip_points: u64,
     local_mip_found: u64,
+    local_mip_secs: f64,
     /// Candidates the node LP called integral that FAILED original-model re-verification —
     /// zero on a healthy solve; a nonzero count is a correctness alarm, reported not swallowed.
     failed_verifications: u64,
@@ -2559,6 +2578,7 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
         o.stats.local_mip_runs += h.stats.local_mip_runs;
         o.stats.local_mip_points += h.stats.local_mip_points;
         o.stats.local_mip_found += h.stats.local_mip_found;
+        o.stats.local_mip_secs += h.stats.local_mip_secs;
         o.stats.failed_verifications += h.stats.failed_verifications;
         o.stats.unresolved_nodes += h.stats.unresolved_nodes;
         o.stats.node_resolves += h.stats.node_resolves;
@@ -2768,6 +2788,7 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         local_mip_runs: o.stats.local_mip_runs,
         local_mip_points: o.stats.local_mip_points,
         local_mip_found: o.stats.local_mip_found,
+        local_mip_secs: o.stats.local_mip_secs,
         closed_root_rounds: o.root.closed_rounds,
         closed_root_found: o.root.closed_found,
         closed_root_loop: o.root.closed_loop,
@@ -3710,6 +3731,12 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     /// Work the heuristics queue until the search halts: the worker's whole life. It is a racer
     /// in name only: it holds no tree, publishes no bound and takes no donated node.
     fn serve_heuristics(mut self) -> Outcome {
+        let mut local = LocalRuns::default();
+        if self.opts.local_mip {
+            // From every column's bound nearest zero, before feasibility jump: where it finds a
+            // point, the jump has nothing left to look for.
+            self.local_mip(&mut local);
+        }
         if self.opts.feasibility_jump {
             self.feasibility_jump(true);
         }
@@ -3722,12 +3749,11 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             }
             return self.outcome(Status::Unknown, f64::NAN);
         }
-        let mut searched = f64::NAN;
         loop {
             // Each new incumbent gets one search before the next queued point: the tree posts
             // points faster than the worker takes them, so waiting for an empty queue would
             // starve it.
-            self.local_mip(&mut searched);
+            self.local_mip(&mut local);
             match self.shared.poll_job() {
                 Polled::Halted => break,
                 Polled::Job(job) => self.run_job(&job),
@@ -3737,44 +3763,90 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         self.outcome(Status::Unknown, f64::NAN)
     }
 
-    /// Local-MIP ([`Options::local_mip`]) from the incumbent, on the worker: once per incumbent
-    /// (`searched` holds the incumbent key it last started from), before the worker's next queued
-    /// point. It stops at its work budget, when the search halts, or when another component
-    /// improves the incumbent, and the worker's next turn starts again from the new one. Its best
-    /// point is polished, verified and offered like any heuristic's.
-    fn local_mip(&mut self, searched: &mut f64) {
+    /// Local-MIP ([`Options::local_mip`]) on the worker: once from every column's bound nearest
+    /// zero while there is no incumbent, and once per incumbent another component found, before
+    /// the worker's next queued point (`runs` holds the incumbent key it last started from). It
+    /// stops at its work budget, when the search halts, or when another component finds a point
+    /// better than its own, and the worker's next turn starts again from that one. A search
+    /// from an incumbent that finds nothing halves the next one's stall, down to a sixteenth;
+    /// one that finds a point restores it. The points it hands over are polished, verified and
+    /// offered like any heuristic's.
+    fn local_mip(&mut self, runs: &mut LocalRuns) {
         let shared = self.shared;
         let key = shared.incumbent_key();
-        if !key.is_finite() || key == *searched {
+        if key == runs.searched {
             return;
         }
-        let Some((start, _)) = self.incumbent_point() else {
-            return;
+        let searched_model = self.lp;
+        // From an incumbent the search runs on the searched model, where the incumbent is a
+        // point; with none, on the model as the heuristics see it.
+        let (lp, start): (&Lp, Vec<f64>) = match self.incumbent_point() {
+            Some((point, _)) => (searched_model, point.to_vec()),
+            None if key.is_finite() => return,
+            None => {
+                let model = self.heur_model();
+                let start = (0..model.num_cols())
+                    .map(|j| 0.0f64.max(model.col_lower[j]).min(model.col_upper[j]))
+                    .collect();
+                (model, start)
+            }
         };
-        *searched = key;
-        let seed = fj::SEED ^ self.stats.local_mip_runs;
-        let out = fj::local_mip(
-            self.lp,
+        runs.searched = key;
+        let stall = local_mip::STALL_PASSES / f64::from(1u32 << runs.fruitless.min(4));
+        let seed = local_mip::SEED ^ self.stats.local_mip_runs;
+        let rows = RowView::new(lp);
+        let rule = self.rule;
+        let (feas_tol, int_tol, min_step) =
+            (self.opts.feas_tol, self.opts.int_tol, self.opts.mip_gap);
+        let mut installed = 0u64;
+        let began = Instant::now();
+        let out = local_mip::local_mip(
+            lp,
+            &rows,
+            &rule,
             &start,
-            self.opts.feas_tol,
-            self.opts.int_tol,
-            self.opts.mip_gap,
+            feas_tol,
+            min_step,
             seed,
-            fj::LOCAL_PASSES,
-            &|| shared.halted() || shared.incumbent_key() < key,
+            local_mip::Budget {
+                stall_passes: stall,
+                ..local_mip::Budget::default()
+            },
+            &mut |x| {
+                let x = self.polished(x);
+                if let Some(inc) = incumbent::verify(searched_model, &x, int_tol, feas_tol)
+                    && let Offer::Taken { installed: true } =
+                        self.offer_incumbent(inc, Found::LocalMip)
+                {
+                    installed += 1;
+                }
+            },
+            // Another component's point ends the search only when it beats the search's own.
+            // While the search has none, any point does, and so does a point queued for the
+            // worker.
+            &|best| {
+                if shared.halted() {
+                    return true;
+                }
+                if best.is_finite() {
+                    shared.incumbent_key() < best - 1e-6 * best.abs().max(1.0)
+                } else {
+                    shared.incumbent_key().is_finite() || shared.job_waiting()
+                }
+            },
         );
+        if key.is_finite() {
+            runs.fruitless = if installed > 0 { 0 } else { runs.fruitless + 1 };
+        }
+        if installed > 0 && out.stop != fj::FjStop::Stopped {
+            // The incumbent is the search's own last point: no second search from it.
+            runs.searched = shared.incumbent_key();
+        }
+        self.stats.local_mip_secs += began.elapsed().as_secs_f64();
         self.stats.local_mip_runs += 1;
         self.stats.local_mip_points += out.improvements;
-        let Some(x) = out.point else {
-            return;
-        };
-        let x = self.polished(&x);
-        if let Some(inc) = incumbent::verify(self.lp, &x, self.opts.int_tol, self.opts.feas_tol)
-            && let Offer::Taken { installed: true } = self.offer_incumbent(inc, Found::LocalMip)
-        {
-            self.stats.local_mip_found += 1;
-            self.stats.heur_incumbents += 1;
-        }
+        self.stats.local_mip_found += installed;
+        self.stats.heur_incumbents += installed;
     }
 
     /// Parallel tempering on the searched model ([`Options::tempering`]), once, after feasibility

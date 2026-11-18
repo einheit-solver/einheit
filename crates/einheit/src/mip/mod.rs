@@ -50,6 +50,7 @@ pub mod indicator;
 pub mod level2;
 pub mod lexred;
 mod live;
+pub mod local_mip;
 mod memory;
 pub mod orbital;
 pub mod orbitope;
@@ -748,10 +749,11 @@ pub struct Options {
     /// through continuous columns, the Hermite normal form's kernel basis for the rest) and rounded
     /// in the reduced space. Default **off**.
     pub feasible_rounding_equalities: bool,
-    /// **Local-MIP** ([`fj::local_mip`]): on the heuristics worker, once per new incumbent before
-    /// its next queued point, an objective-driven local search from the incumbent, the feasibility
-    /// jump's search with the
-    /// objective as one more row that tightens below each point it finds. Default **off**.
+    /// **Local-MIP** ([`local_mip`]): on the heuristics worker, once per new incumbent before
+    /// its next queued point, an objective-driven local search from the incumbent with no LP
+    /// (Lin, Zou & Cai 2024): tight, breakthrough, flip and lift moves scored on weighted rows
+    /// and a weighted objective. Before feasibility jump it runs once from every column's bound
+    /// nearest zero. Default **off**.
     pub local_mip: bool,
     /// Before the search, find the model's symmetries and add Schreier–Sims cuts ([`symmetry`]):
     /// for a leader column and its orbit, `x_leader ≥ x_j` on every other member, down a chain of
@@ -1426,11 +1428,12 @@ pub struct Solution {
     pub fra_eq_refusal: &'static str,
     pub fra_eq_stop: &'static str,
     pub fra_eq_found: u64,
-    /// Local-MIP searches run ([`Options::local_mip`]), the improving points they found, and
-    /// those that improved the incumbent.
+    /// Local-MIP searches run ([`Options::local_mip`]), the improving points they found, those
+    /// that improved the incumbent, and the seconds the searches took.
     pub local_mip_runs: u64,
     pub local_mip_points: u64,
     pub local_mip_found: u64,
+    pub local_mip_secs: f64,
     /// What the closed-root phase did ([`Options::closed_root`]): rounds its loop kept, and
     /// whether its RENS found a point. `(0, false)` when it did not run.
     pub closed_root_rounds: u32,

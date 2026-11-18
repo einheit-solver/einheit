@@ -161,7 +161,7 @@ default rule.
 | `proximity` | `mip.proximity=true\|false` | <B k="carry">false</B> | When a sub-MIP finds no point, search the whole model for a better point nearest the incumbent. |
 | `feasible_rounding` | `mip.feasible_rounding.enabled=true\|false` | <B k="off">false</B> | At the root, round the optimum of the LP over the relaxation's inner parallel set, feasible on a granular model. |
 | `feasible_rounding_equalities` | `mip.feasible_rounding.equalities=true\|false` | <B k="off">false</B> | With feasible rounding, eliminate the integer equalities first and round in the reduced space. |
-| `local_mip` | `mip.local_mip=true\|false` | <B k="off">false</B> | While the heuristics worker is idle, improve the incumbent by an objective-driven local search. |
+| `local_mip` | `mip.local_mip=true\|false` | <B k="off">false</B> | On the heuristics worker, run an objective-driven local search with no LP: once from the bounds nearest zero before feasibility jump, then once from each new incumbent. |
 | `heuristics` | `mip.heuristics.use` (plugin names) | <B k="off">[]</B> | Plugin heuristics. |
 
 [Full detail →](/milp/heuristics/)

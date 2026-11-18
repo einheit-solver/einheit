@@ -1703,8 +1703,9 @@ pub static FLAGS: &[Flag] = &[
         name: "--local-mip",
         value: ON_OFF,
         group: Group::Heuristics,
-        help: "While the heuristics worker is idle, improve the incumbent by an objective-driven \
-               local search.",
+        help: "On the heuristics worker, run an objective-driven local search with no LP: once \
+               from the bounds nearest zero before feasibility jump, then once from each new \
+               incumbent.",
         default: Some(|o| on_off(o.local_mip)),
         setting: None,
         key: Some("mip.local_mip"),

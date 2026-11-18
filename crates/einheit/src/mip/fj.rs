@@ -112,23 +112,9 @@ struct Search<'a> {
     breaks: Vec<(f64, f64)>,
     work: u64,
     rng: u64,
-    /// The objective row's index and its current right-hand side, when the search runs with one
-    /// ([`local_mip`]): it tightens below each point found. `usize::MAX` when there is none.
-    obj_row: usize,
-    obj_upper: f64,
 }
 
 impl Search<'_> {
-    /// Row `i`'s upper side: the model's, or the objective row's current cutoff.
-    #[inline]
-    fn upper(&self, i: usize) -> f64 {
-        if i == self.obj_row {
-            self.obj_upper
-        } else {
-            self.lp.row_upper[i]
-        }
-    }
-
     /// Constraint `c`'s violation at activity `a`, as a non-positive score: 0 when it holds.
     #[inline]
     fn side_score(&self, c: usize, a: f64) -> f64 {
@@ -141,7 +127,7 @@ impl Search<'_> {
                 0.0
             }
         } else {
-            let hi = self.upper(i);
+            let hi = self.lp.row_upper[i];
             if hi.is_finite() {
                 (hi - a).min(0.0)
             } else {
@@ -165,7 +151,7 @@ impl Search<'_> {
             let bound = if c.is_multiple_of(2) {
                 self.lp.row_lower[i]
             } else {
-                self.upper(i)
+                self.lp.row_upper[i]
             };
             let bad = self.side_score(c, self.lhs[i]) < -self.tol * bound.abs().max(1.0);
             let pos = self.at[c];
@@ -237,7 +223,7 @@ impl Search<'_> {
                 continue;
             }
             let rest = self.lhs[i] - a * xj;
-            for (c, side) in [(2 * i, lp.row_lower[i]), (2 * i + 1, self.upper(i))] {
+            for (c, side) in [(2 * i, lp.row_lower[i]), (2 * i + 1, self.lp.row_upper[i])] {
                 if !side.is_finite() {
                     continue;
                 }
@@ -405,16 +391,8 @@ impl Search<'_> {
 }
 
 impl<'a> Search<'a> {
-    /// A search over `lp` from the point `x`, every weight 1, with `obj_row` the objective row
-    /// whose upper side tightens (`usize::MAX` for none).
-    fn new(
-        lp: &'a Lp,
-        rows: &'a RowView,
-        feas_tol: f64,
-        seed: u64,
-        x: Vec<f64>,
-        obj_row: usize,
-    ) -> Self {
+    /// A search over `lp` from the point `x`, every weight 1.
+    fn new(lp: &'a Lp, rows: &'a RowView, feas_tol: f64, seed: u64, x: Vec<f64>) -> Self {
         let (n, m) = (lp.num_cols(), lp.num_rows());
         let mut lhs = vec![0.0; m];
         for (j, &xj) in x.iter().enumerate() {
@@ -441,12 +419,6 @@ impl<'a> Search<'a> {
             breaks: Vec::new(),
             work: lp.col_ptr[n] as u64,
             rng: seed | 1,
-            obj_row,
-            obj_upper: if obj_row < m {
-                lp.row_upper[obj_row]
-            } else {
-                f64::INFINITY
-            },
         };
         for i in 0..m {
             s.mark(i);
@@ -516,7 +488,7 @@ pub fn feasibility_jump_from(
         .enumerate()
         .map(|(j, v)| v.clamp(lp.col_lower[j], lp.col_upper[j]))
         .collect();
-    let mut s = Search::new(lp, rows, feas_tol, seed, x, usize::MAX);
+    let mut s = Search::new(lp, rows, feas_tol, seed, x);
     let mut out = FjOutcome {
         fewest_violated: s.violated.len(),
         ..FjOutcome::default()
@@ -555,178 +527,6 @@ pub fn feasibility_jump_from(
     out.work = s.work;
     out.violated = s.violated.len();
     out
-}
-
-/// What one [`local_mip`] search did.
-#[derive(Debug, Default)]
-pub struct LocalOutcome {
-    /// Why it ended: [`FjStop::Work`] when its budget or its stall ran out, [`FjStop::Stopped`]
-    /// when the caller asked.
-    pub stop: FjStop,
-    /// Moves taken, lift moves included.
-    pub moves: u64,
-    /// Points found that beat the start's objective, each better than the last.
-    pub improvements: u64,
-    /// Row-nonzero visits spent.
-    pub work: u64,
-    /// The best point found, when any beat the start; not yet verified.
-    pub point: Option<Vec<f64>>,
-}
-
-/// Work per [`local_mip`] call, in passes over the model's nonzeros. Provisional, not fitted.
-pub const LOCAL_PASSES: f64 = 256.0;
-
-/// The work allowed since the last improvement, in passes over the nonzeros. Provisional, not
-/// fitted.
-pub const LOCAL_STALL_PASSES: f64 = 64.0;
-
-/// **Local-MIP** (Lin, Zou & Cai 2024, *Local-MIP: efficient local search for mixed integer
-/// programming*): an objective-driven local search from the feasible point `start`. The objective
-/// is one more row of the jump's weighted search, `c·x ≤ z − step` (mirrored when maximising), `z`
-/// the best objective so far and `step` at least the relative gap `gap`, or 1 less a hair when
-/// every objective term is an integer column with an integral coefficient. Each time the search
-/// meets every row, the point is lifted (each objective column moved the improving way as far as
-/// its rows' slack allows, until none moves), kept, and the objective row tightens below it.
-/// The search ends at the work budget ([`LOCAL_PASSES`]), at [`LOCAL_STALL_PASSES`] since its last
-/// improvement, or when `stop` says so.
-#[allow(clippy::too_many_arguments)]
-pub fn local_mip(
-    lp: &Lp,
-    start: &[f64],
-    feas_tol: f64,
-    int_tol: f64,
-    gap: f64,
-    seed: u64,
-    passes: f64,
-    stop: &dyn Fn() -> bool,
-) -> LocalOutcome {
-    let mut out = LocalOutcome::default();
-    let n = lp.num_cols();
-    let m = lp.num_rows();
-    if lp.obj.iter().all(|&c| c == 0.0) {
-        out.stop = FjStop::Work;
-        return out;
-    }
-    let sign = if lp.sense == crate::lp::Sense::Minimize {
-        1.0
-    } else {
-        -1.0
-    };
-    let integral = lp
-        .obj
-        .iter()
-        .enumerate()
-        .all(|(j, &c)| c == 0.0 || (lp.is_integer(j) && c.fract() == 0.0));
-    let step = |z: f64| {
-        if integral {
-            1.0 - int_tol
-        } else {
-            gap * z.abs().max(1.0)
-        }
-    };
-    let z0: f64 = lp.obj.iter().zip(start).map(|(c, x)| c * x).sum();
-    let ext = crate::mip::submip::with_improvement_row(lp, lp, start, step(z0));
-    let rows = RowView::new(&ext);
-    let nnz = rows.nnz() as f64;
-    let budget = ((passes * nnz) as u64).max(WORK_FLOOR);
-    let stall = ((LOCAL_STALL_PASSES * nnz) as u64).max(WORK_FLOOR);
-    let mut s = Search::new(&ext, &rows, feas_tol, seed, start[..n].to_vec(), m);
-    let mut improved_at = s.work;
-    let mut steps = 0u64;
-    // The best objective so far, signed so that lower is better.
-    let mut best = sign * z0;
-    loop {
-        if s.violated.is_empty() {
-            out.moves += lift(&mut s, m);
-            let z = sign * lp.obj.iter().zip(&s.x).map(|(c, x)| c * x).sum::<f64>();
-            // A point the row's tolerance let through without a real gain is not kept.
-            if z <= best - 0.5 * step(best) {
-                best = z;
-                out.improvements += 1;
-                out.point = Some(s.x.clone());
-                improved_at = s.work;
-            }
-            // Tighten the objective row below the best point and rescore its columns.
-            s.obj_upper = best - step(best);
-            s.mark(m);
-            let (cols, _) = rows.row(m);
-            for &k in cols {
-                s.reset(k as usize);
-            }
-            if s.violated.is_empty() {
-                // The step sits inside the tolerance: no further point can be told apart.
-                out.stop = FjStop::Work;
-                break;
-            }
-            continue;
-        }
-        if s.work >= budget || s.work - improved_at >= stall {
-            out.stop = FjStop::Work;
-            break;
-        }
-        if steps.is_multiple_of(256) && stop() {
-            out.stop = FjStop::Stopped;
-            break;
-        }
-        steps += 1;
-        let j = s.pick();
-        if s.jump[j] != s.x[j] {
-            s.apply(j);
-            out.moves += 1;
-        }
-    }
-    out.work = s.work;
-    out
-}
-
-/// **Lift moves** on a point that meets every row: each column of the objective row `obj` moves the
-/// way that improves the objective, as far as every other row's slack and its own bounds allow
-/// (rounded down for an integer column), until a pass moves none. The moves keep every row met.
-/// Returns the moves taken.
-fn lift(s: &mut Search<'_>, obj: usize) -> u64 {
-    let (lp, rows) = (s.lp, s.rows);
-    let mut moves = 0;
-    loop {
-        let mut moved = false;
-        let (cols, vals) = rows.row(obj);
-        for (&j, &cj) in cols.iter().zip(vals) {
-            let j = j as usize;
-            // The objective row is `Σ c·x ≤ cutoff`: improving lowers it.
-            let dir = if cj > 0.0 { -1.0 } else { 1.0 };
-            let mut t = if dir > 0.0 {
-                lp.col_upper[j] - s.x[j]
-            } else {
-                s.x[j] - lp.col_lower[j]
-            };
-            for p in lp.col_ptr[j]..lp.col_ptr[j + 1] {
-                let (i, a) = (lp.row_idx[p], lp.val[p]);
-                if i == obj || a == 0.0 {
-                    continue;
-                }
-                let rate = a * dir;
-                let room = if rate > 0.0 {
-                    s.upper(i) - s.lhs[i]
-                } else {
-                    s.lhs[i] - lp.row_lower[i]
-                };
-                t = t.min(room.max(0.0) / rate.abs());
-            }
-            s.work += (lp.col_ptr[j + 1] - lp.col_ptr[j]) as u64;
-            if lp.is_integer(j) {
-                t = (t + SAME).floor();
-            }
-            if !t.is_finite() || t <= SAME {
-                continue;
-            }
-            s.jump[j] = s.x[j] + dir * t;
-            s.apply(j);
-            moves += 1;
-            moved = true;
-        }
-        if !moved {
-            return moves;
-        }
-    }
 }
 
 #[cfg(test)]
@@ -876,48 +676,5 @@ mod tests {
         let out = feasibility_jump(&lp, &RowView::new(&lp), 1e-6, 7, &|| true);
         assert_eq!(out.stop, FjStop::Stopped);
         assert!(out.point.is_none());
-    }
-
-    /// Lift moves alone reach the optimum of min x + y, x + y ≥ 3 over integers in [0, 10] from
-    /// (10, 10): x falls by its whole range, then y by the slack the row leaves, to 3. The search
-    /// meets every row at its start, so the first point it keeps is the lifted start.
-    #[test]
-    fn lift_moves_spend_the_rows_slack_on_the_objective() {
-        let mut b = LpBuilder::new();
-        let x = b.add_var("x", 1.0, 0.0, 10.0);
-        let y = b.add_var("y", 1.0, 0.0, 10.0);
-        b.add_constraint("r", &[(x, 1.0), (y, 1.0)], 3.0, f64::INFINITY);
-        let mut lp = b.build().unwrap();
-        lp.col_type = vec![VarType::Integer; 2];
-        let out = local_mip(&lp, &[10.0, 10.0], 1e-6, 1e-6, 1e-4, 7, 16.0, &|| false);
-        let p = out.point.expect("an improving point");
-        assert_eq!(p[0] + p[1], 3.0, "{p:?}");
-        assert!(incumbent::verify(&lp, &p, 1e-6, 1e-6).is_some());
-    }
-
-    /// From the empty knapsack, a feasible but worthless start, the search finds better points
-    /// and each one it returns verifies: max Σ v·x subject to Σ w·x ≤ 10 over six binaries, whose
-    /// optimum 17 takes items 1, 3 and 5. The objective row tightens below each point it keeps,
-    /// so the last is the best.
-    #[test]
-    fn the_search_improves_a_feasible_start() {
-        let (v, w) = (
-            [4.0, 7.0, 3.0, 6.0, 2.0, 4.0],
-            [3.0, 5.0, 2.0, 4.0, 3.0, 1.0],
-        );
-        let mut b = LpBuilder::new();
-        let cols: Vec<_> = (0..6)
-            .map(|j| b.add_var(format!("x{j}"), v[j], 0.0, 1.0))
-            .collect();
-        let row: Vec<_> = cols.iter().zip(w).map(|(&c, w)| (c, w)).collect();
-        b.add_constraint("cap", &row, f64::NEG_INFINITY, 10.0);
-        let mut lp = b.build().unwrap();
-        lp.sense = crate::lp::Sense::Maximize;
-        lp.col_type = vec![VarType::Binary; 6];
-        let out = local_mip(&lp, &[0.0; 6], 1e-6, 1e-6, 1e-4, 7, 64.0, &|| false);
-        assert!(out.improvements >= 1);
-        let p = out.point.expect("an improving point");
-        let inc = incumbent::verify(&lp, &p, 1e-6, 1e-6).expect("the point verifies");
-        assert!(inc.objective >= 13.0, "{} from {p:?}", inc.objective);
     }
 }

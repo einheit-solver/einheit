@@ -544,12 +544,14 @@ fn knapsacks_restart_and_keep_their_optimum() {
     assert!(restarted > 0, "no knapsack restarted");
 }
 
-/// Local-MIP on the idle heuristics worker offers points through the same verify gate, so the
-/// search still proves the enumerated optimum. These models end before the worker idles with an
-/// incumbent; [`local_mip_runs_while_the_worker_idles`] shows the search runs.
+/// Local-MIP on the heuristics worker offers points through the same verify gate, so the
+/// search still proves the enumerated optimum. The worker's first search starts from the bounds
+/// nearest zero before any incumbent exists, so it runs on these models;
+/// [`local_mip_runs_while_the_worker_idles`] shows it finds points on a model that lasts.
 #[test]
 fn the_search_with_local_mip_proves_the_enumerated_optimum() {
     let mut rng = Lcg(3165);
+    let mut runs = 0;
     for model in 0..200 {
         let n = rng.int(3, 7) as usize;
         let m = rng.int(2, 5) as usize;
@@ -568,6 +570,7 @@ fn the_search_with_local_mip_proves_the_enumerated_optimum() {
                 },
             );
             let what = format!("model {model}, {racers} racers");
+            runs += got.local_mip_runs;
             match want {
                 None => assert_eq!(got.status, mip::Status::Infeasible, "{what}"),
                 Some(z) => {
@@ -581,6 +584,7 @@ fn the_search_with_local_mip_proves_the_enumerated_optimum() {
             }
         }
     }
+    assert!(runs > 0, "Local-MIP never ran");
 }
 
 /// On a market-split model, whose search cannot finish within its second, Local-MIP runs from
@@ -638,5 +642,10 @@ fn local_mip_runs_while_the_worker_idles() {
         got.fj_stop,
         got.nodes,
         got.status
+    );
+    assert!(
+        got.local_mip_points > 0,
+        "Local-MIP found no point in {} searches",
+        got.local_mip_runs
     );
 }
