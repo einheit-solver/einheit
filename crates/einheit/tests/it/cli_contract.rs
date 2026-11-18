@@ -110,12 +110,15 @@ fn raw(args: &[&str]) -> (bool, String) {
 fn branching_rule_setting_survives_intact() {
     // (1) every documented value accepted, each correct; only reliability solves child LPs to
     // decide (its root is fractional, so it strong-branches there). Root cuts off: the loop's
-    // c-MIR cut closes this root, which would leave no branching decision to probe.
+    // c-MIR cut closes this root, which would leave no branching decision to probe. Local-MIP
+    // off: its point can end the search before the root branches, with the same result.
     let mf = run(&[
         "--set",
         "mip.branching.use=most-fractional",
         "--set",
         "mip.cuts.root.enabled=false",
+        "--set",
+        "mip.local_mip=false",
         "--stats",
     ]);
     let pc = run(&[
@@ -123,6 +126,8 @@ fn branching_rule_setting_survives_intact() {
         "mip.branching.use=pseudocost",
         "--set",
         "mip.cuts.root.enabled=false",
+        "--set",
+        "mip.local_mip=false",
         "--stats",
     ]);
     let rel = run(&[
@@ -130,6 +135,8 @@ fn branching_rule_setting_survives_intact() {
         "mip.branching.use=reliability",
         "--set",
         "mip.cuts.root.enabled=false",
+        "--set",
+        "mip.local_mip=false",
         "--stats",
     ]);
     for (name, kv) in [
@@ -197,7 +204,9 @@ fn always_prints_status_and_objective() {
 
 #[test]
 fn stats_block_carries_decimal_obj_bits() {
-    let kv = run(&["--stats"]);
+    // Local-MIP off: with its point the cutoff probe can prove this model before the root LP
+    // ends, and the test reads a search that solved its root.
+    let kv = run(&["--stats", "--set", "mip.local_mip=false"]);
     // fp.obj_bits is DECIMAL (the LP-binary convention) and must round-trip to the objective.
     let bits: u64 = kv["fp.obj_bits"].parse().expect("decimal u64");
     let obj: f64 = kv["objective"].parse().unwrap();

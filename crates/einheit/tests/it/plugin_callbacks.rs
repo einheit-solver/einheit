@@ -35,6 +35,16 @@ fn knapsack() -> Lp {
     lp
 }
 
+/// The default options with Local-MIP off. These tests watch the root event and compare node
+/// counts, and with Local-MIP's point the cutoff probe can prove a tiny model before its root LP
+/// ends: a search with no root to report and no node.
+fn defaults() -> mip::Options {
+    mip::Options {
+        local_mip: false,
+        ..mip::Options::default()
+    }
+}
+
 /// max x + y  s.t.  x + y ≤ 1,  x, y binary — the root LP's optimum is already integral.
 fn integral_root() -> Lp {
     let mut b = LpBuilder::new();
@@ -99,7 +109,7 @@ fn an_integral_root_reports_the_root_before_its_incumbent() {
         racers: 1,
         presolve: false,
         root_cuts: false,
-        ..mip::Options::default()
+        ..defaults()
     };
     opts.callbacks.add_observer(journal.clone());
     let got = mip::solve(
@@ -119,10 +129,10 @@ fn an_observer_sees_the_search_and_changes_nothing() {
     let lp = knapsack();
     let plain = mip::solve(
         &lp,
-        &mip::Options::default().with_brancher(mip::BranchingRule::most_fractional()),
+        &defaults().with_brancher(mip::BranchingRule::most_fractional()),
     );
     let journal = Arc::new(Journal::default());
-    let mut opts = mip::Options::default();
+    let mut opts = defaults();
     opts.callbacks.add_observer(journal.clone());
     let watched = mip::solve(
         &lp,
@@ -164,7 +174,7 @@ fn a_controller_stops_the_search_and_is_named() {
     let lp = hard(40);
     let budget = mip::Options {
         time_limit: Some(3.0),
-        ..mip::Options::default()
+        ..defaults()
     };
     let full = mip::solve(
         &lp,
@@ -202,12 +212,11 @@ fn a_brancher_by_name_is_the_rule_it_names() {
     let registry = plugin::registry();
     let by_name = mip::solve(
         &lp,
-        &mip::Options::default()
-            .with_brancher(plugin::brancher(&registry, "most-fractional").unwrap()),
+        &defaults().with_brancher(plugin::brancher(&registry, "most-fractional").unwrap()),
     );
     let by_type = mip::solve(
         &lp,
-        &mip::Options::default().with_brancher(mip::BranchingRule::most_fractional()),
+        &defaults().with_brancher(mip::BranchingRule::most_fractional()),
     );
     assert_eq!(
         (by_name.nodes, by_name.objective),
@@ -259,7 +268,7 @@ fn a_heuristic_proposal_is_verified_before_it_counts() {
         pumps: vec![],
         root_cuts: false,
         heur_queue: false,
-        ..mip::Options::default()
+        ..defaults()
     };
     let sol = mip::solve(
         &lp,
@@ -281,7 +290,7 @@ fn a_heuristic_proposal_is_verified_before_it_counts() {
         pumps: vec![],
         // The queue off, as above: only the plugin's proposal may count.
         heur_queue: false,
-        ..mip::Options::default()
+        ..defaults()
     };
     let sol = mip::solve(
         &lp,
@@ -313,7 +322,7 @@ impl Reporter for Counting {
 fn a_reporter_runs_as_an_observer() {
     let lp = knapsack();
     let reporter = Arc::new(ReporterObserver::new(Counting::default()));
-    let mut opts = mip::Options::default();
+    let mut opts = defaults();
     opts.callbacks.add_observer(reporter.clone());
     let sol = mip::solve(
         &lp,

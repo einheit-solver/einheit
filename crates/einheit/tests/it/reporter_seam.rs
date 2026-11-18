@@ -11,6 +11,16 @@ use einheit::mip;
 use einheit::mip::reporter::{Reporter, SearchEvent};
 use einheit::model::LpBuilder;
 
+/// The default options with Local-MIP off. These tests count the hooks a search fires and compare
+/// node counts, and with Local-MIP's point the cutoff probe can prove the knapsack before its
+/// root LP ends: a search with no root to report and no node.
+fn defaults() -> mip::Options {
+    mip::Options {
+        local_mip: false,
+        ..mip::Options::default()
+    }
+}
+
 /// max 3x + 2y  s.t.  3x + 4y ≤ 6,  x, y binary — fractional root, optimum 3 at (1, 0): small,
 /// but it exercises root + branching + an incumbent install.
 fn knapsack() -> Lp {
@@ -82,7 +92,7 @@ fn hooks_fire_and_answer_is_unchanged() {
         // The dual-simplex root: the tree is compared exactly, and a raced root can take either
         // method's basis.
         root_lp: mip::RootLp::Dual,
-        ..mip::Options::default()
+        ..defaults()
     };
     let plain = mip::solve(
         &lp,
@@ -129,13 +139,13 @@ fn familiar_and_fancy_do_not_change_the_answer() {
     let lp = knapsack();
     let plain = mip::solve(
         &lp,
-        &mip::Options::default().with_brancher(mip::BranchingRule::most_fractional()),
+        &defaults().with_brancher(mip::BranchingRule::most_fractional()),
     );
 
     let mut fam = einheit::mip::Familiar::new(&lp, "knapsack");
     let f = mip::solve_reported(
         &lp,
-        &mip::Options::default().with_brancher(mip::BranchingRule::most_fractional()),
+        &defaults().with_brancher(mip::BranchingRule::most_fractional()),
         &mut fam,
     );
     fam.on_done(&f);
@@ -143,7 +153,7 @@ fn familiar_and_fancy_do_not_change_the_answer() {
     let mut fx = einheit::mip::Fancy::new();
     let x = mip::solve_reported(
         &lp,
-        &mip::Options::default().with_brancher(mip::BranchingRule::most_fractional()),
+        &defaults().with_brancher(mip::BranchingRule::most_fractional()),
         &mut fx,
     );
     fx.on_done(&x);
@@ -177,7 +187,7 @@ fn the_reporter_is_told_the_racers_that_search() {
                 racers: 3,
                 heur_queue: true,
                 heur_time: mip::HeurTime::Idle,
-                ..mip::Options::default()
+                ..defaults()
             },
             3,
         ),
@@ -187,7 +197,7 @@ fn the_reporter_is_told_the_racers_that_search() {
                 racers: 3,
                 heur_queue: true,
                 heur_time: mip::HeurTime::Thread,
-                ..mip::Options::default()
+                ..defaults()
             },
             2,
         ),

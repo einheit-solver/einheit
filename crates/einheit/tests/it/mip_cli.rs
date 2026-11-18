@@ -132,8 +132,19 @@ fn no_output_names_the_deleted_einheit_mip_binary() {
             vec![arg(&path), "--output", "familiar"],
             "einheit mip: optimal",
         ),
+        // Local-MIP off: the HUD names the command in its frames, and with Local-MIP's point the
+        // cutoff probe can prove this model before the root LP ends, so that no frame is drawn.
         (
-            vec!["mip", arg(&path), "--output", "fancy", "--color", "never"],
+            vec![
+                "mip",
+                arg(&path),
+                "--output",
+                "fancy",
+                "--color",
+                "never",
+                "--set",
+                "mip.local_mip=false",
+            ],
             "einheit mip",
         ),
     ] {

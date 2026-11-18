@@ -60,8 +60,9 @@ fn same_optimum_oracle_pump_never_changes_the_answer() {
     // Arm 1: ON and OFF must land on the SAME proven optimum — a heuristic incumbent may only
     // reshape the path (pruning earlier), never the reported answer.
     for lp in [knapsack(), general_integer()] {
-        // Root cuts off in both arms, as `on` has them. Feasibility jump off: it runs on the
-        // heuristics worker, which `on` has no queue for, and would hand this arm a point early.
+        // Root cuts off in both arms, as `on` has them. Feasibility jump and Local-MIP off: they
+        // run on the heuristics worker, which `on` has no queue for, and would hand this arm a
+        // point early.
         let off = mip::solve(
             &lp,
             &mip::Options {
@@ -69,6 +70,7 @@ fn same_optimum_oracle_pump_never_changes_the_answer() {
                 pumps: vec![],
                 root_cuts: false,
                 feasibility_jump: false,
+                local_mip: false,
                 ..mip::Options::default()
             }
             .with_brancher(mip::BranchingRule::most_fractional()),
