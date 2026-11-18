@@ -13,6 +13,9 @@
 //! * **Substitution (§4.5).** An integer column is the pivot of an equality substitution only when
 //!   every other member is integer and every ratio to its coefficient is integral.
 //! * **Slack absorption.** An integer zero-cost singleton column is never absorbed into its row.
+//!   A search's point may miss the absorbed row by the feasibility tolerance or more: postsolve
+//!   seats the column on its nearer bound and holds the point to no tolerance of its own, and
+//!   verifying the result on the original model decides. An LP's point is still held to its box.
 //! * **Implied-free singletons.** An integer column is never substituted out of an inequality.
 //! * **Duplicate columns (§6.3).** A pair with an integer member merges only when every value of
 //!   the merged column splits back into integral parts: two integer columns at an integral ratio
@@ -40,6 +43,7 @@ use einheit::lp::presolve::{
 };
 use einheit::lp::simplex::{Options, PresolveMode, solve};
 use einheit::lp::solution::Status;
+use einheit::mip::incumbent::verify;
 use einheit::model::mps::parse_mps;
 use einheit::model::{Lp, Sense, VarType};
 
@@ -438,6 +442,89 @@ fn an_integer_slack_is_never_absorbed() {
     let x = solve_through(&lp, &res);
     assert!((x[0] + x[1] - 1.2).abs() < 1e-9, "{x:?}");
     assert!((x[2] - 0.3).abs() < 1e-9, "s postsolves to 0.3: {x:?}");
+}
+
+/// `max x0 + x1` with `x2 − x0 − x1 = 0` and `x0 + 2·x1 ≤ 8`, `x0, x1 ∈ [0, 5]`, and `x2` a
+/// zero-cost column pinned to `3` within `3·10⁻⁶`: the shape a modelling layer leaves when it
+/// fixes a quantity to a value within the feasibility tolerance. Presolve absorbs `x2` into its
+/// row, which becomes `x0 + x1 ∈ [2.999997, 3.000003]`.
+fn pinned_slack() -> Lp {
+    build(
+        Sense::Maximize,
+        &[1.0, 1.0, 0.0],
+        &[
+            (0.0, 5.0, VarType::Continuous),
+            (0.0, 5.0, VarType::Continuous),
+            (2.999_997, 3.000_003, VarType::Continuous),
+        ],
+        &[
+            (vec![-1.0, -1.0, 1.0], 0.0, 0.0),
+            (vec![1.0, 2.0, 0.0], -INF, 8.0),
+        ],
+    )
+}
+
+/// The reduced point with `x0 = 1` and `x1 = sum − 1`, on a reduction that absorbed `x2` and
+/// kept the other two columns.
+fn pinned_slack_point(res: &PresolveResult, sum: f64) -> Vec<f64> {
+    assert_eq!(res.reductions.absorbed_columns(), 1, "x2 is absorbed");
+    assert_eq!(res.model.num_cols(), 2, "x0 and x1 stay");
+    let mut reduced = vec![0.0; 2];
+    reduced[reduced_col(res, "x0")] = 1.0;
+    reduced[reduced_col(res, "x1")] = sum - 1.0;
+    reduced
+}
+
+#[test]
+fn a_point_from_a_search_inside_the_tolerance_postsolves_onto_the_absorbed_columns_bound() {
+    // x0 + x1 = 2.9999965 misses the absorbed row's slot by 5·10⁻⁷: inside the feasibility
+    // tolerance a search accepts a point at, and more than the 4·10⁻⁷ an LP's point is held to.
+    let lp = pinned_slack();
+    let res = mip().presolve(&lp);
+    let reduced = pinned_slack_point(&res, 2.999_996_5);
+    assert!(
+        verify(&res.model, &reduced, INT_TOL, FEAS_TOL).is_some(),
+        "the reduced model accepts the point"
+    );
+    let x = res.reductions.postsolve(&reduced);
+    assert_eq!(x[2], 2.999_997, "x2 sits on its lower bound: {x:?}");
+    assert!(
+        verify(&lp, &x, INT_TOL, FEAS_TOL).is_some(),
+        "the original model accepts the postsolved point: {x:?}"
+    );
+}
+
+#[test]
+fn a_point_from_a_search_the_original_rejects_postsolves_and_is_rejected_there() {
+    // x0 + x1 = 2.999995 misses the slot by 2·10⁻⁶. The reduced row's activity is near 3, so its
+    // allowance is 3·10⁻⁶ and the reduced model accepts the point; the original row's activity is
+    // near 0, its allowance 10⁻⁶, and the original rejects it. Postsolve returns the point and
+    // the rejection is the verification's.
+    let lp = pinned_slack();
+    let res = mip().presolve(&lp);
+    let reduced = pinned_slack_point(&res, 2.999_995);
+    assert!(
+        verify(&res.model, &reduced, INT_TOL, FEAS_TOL).is_some(),
+        "the reduced model accepts the point"
+    );
+    let x = res.reductions.postsolve(&reduced);
+    assert_eq!(x[2], 2.999_997, "x2 sits on its lower bound: {x:?}");
+    assert!(
+        verify(&lp, &x, INT_TOL, FEAS_TOL).is_none(),
+        "the original model rejects the postsolved point: {x:?}"
+    );
+}
+
+/// Without the MIP mode the point is an LP solve's, feasible to the simplex's tolerance, and a
+/// miss of 5·10⁻⁷ means the reduction is wrong: postsolve still says so.
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "absorbed term")]
+fn an_lps_point_off_the_absorbed_row_still_trips_postsolve() {
+    let lp = pinned_slack();
+    let res = DefaultPresolve::shipped().presolve(&lp);
+    let reduced = pinned_slack_point(&res, 2.999_996_5);
+    let _ = res.reductions.postsolve(&reduced);
 }
 
 /// The duplicate-column rule without its row-count floor, so a two-row fixture reaches it, and
@@ -1436,13 +1523,21 @@ fn an_integer_column_dominates_no_continuous_one() {
 }
 
 /// Everything a presolve returns, rendered so that two runs compare bit for bit (`{:?}` on an
-/// `f64` prints the shortest string that round-trips).
+/// `f64` prints the shortest string that round-trips). The log records which mode produced it,
+/// which says where its points will come from and nothing about the reduction: that one field is
+/// rendered as the LP presolve's.
 fn render(res: &PresolveResult) -> String {
+    let log = format!("{:?}", res.reductions);
+    assert_eq!(
+        log.matches("mip_mode: ").count(),
+        1,
+        "the log renders its mode once"
+    );
     format!(
-        "{:?} {:?} {:?} passes={} pinned={} fallback={} per_side={} dominated={} free={}",
+        "{:?} {:?} {} passes={} pinned={} fallback={} per_side={} dominated={} free={}",
         res.status,
         res.model,
-        res.reductions,
+        log.replace("mip_mode: true", "mip_mode: false"),
         res.passes,
         res.pinned_rows,
         res.pin_fallback,

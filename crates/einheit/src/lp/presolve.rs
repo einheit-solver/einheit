@@ -138,6 +138,13 @@ pub struct Reductions {
     kept_cols: Vec<usize>,
     /// Applied reductions, in application order.
     steps: Vec<Reduction>,
+    /// Whether the presolve ran in its MIP mode ([`DefaultPresolve::mip_mode`]), so the points
+    /// postsolved through this log come from a search rather than from an LP solve. A search
+    /// accepts a point that breaks a row by its feasibility tolerance, and a later reduction can
+    /// enlarge that distance, so no tolerance [`Self::postsolve`] could hold such a point to is
+    /// right: it recovers the nearest point of each removed column's box, and the search
+    /// verifies the result on the original model and rejects it there if it fails.
+    mip_mode: bool,
 }
 
 impl Reductions {
@@ -149,6 +156,7 @@ impl Reductions {
             orig_num_cols,
             kept_cols: (0..orig_num_cols).collect(),
             steps: Vec::new(),
+            mip_mode: false,
         }
     }
 
@@ -252,6 +260,10 @@ impl Reductions {
 
         // NaN marks "not yet filled" so a missed column is caught, not silently 0.
         let mut x = vec![f64::NAN; self.orig_num_cols];
+        // The checks below that hold a recovered value to its box assume a reduced point that an
+        // LP solve returned, feasible to the simplex's own tolerance. A search's point is not
+        // held to them (see `Self::mip_mode`).
+        let lp_point = !self.mip_mode;
 
         // Surviving columns take their solved values.
         for (reduced_j, &orig_j) in self.kept_cols.iter().enumerate() {
@@ -322,14 +334,15 @@ impl Reductions {
                         1e-7
                     };
                     debug_assert!(
-                        t >= twin_lo - seam && t <= twin_hi + seam,
+                        !lp_point || (t >= twin_lo - seam && t <= twin_hi + seam),
                         "postsolve: twin split {t} outside [{twin_lo}, {twin_hi}]",
                     );
                     x[orig_col] = t;
                     x[kept_orig_col] = z - scale * t;
                     debug_assert!(
-                        x[kept_orig_col] >= kept_lo - 1e-6 * (1.0 + kept_hi.abs())
-                            && x[kept_orig_col] <= kept_hi + 1e-6 * (1.0 + kept_hi.abs()),
+                        !lp_point
+                            || (x[kept_orig_col] >= kept_lo - 1e-6 * (1.0 + kept_hi.abs())
+                                && x[kept_orig_col] <= kept_hi + 1e-6 * (1.0 + kept_hi.abs())),
                         "postsolve: kept split {} outside [{kept_lo}, {kept_hi}]",
                         x[kept_orig_col],
                     );
@@ -394,9 +407,13 @@ impl Reductions {
                     // Seed from 0 so a fully unbounded slot yields a finite value rather than an
                     // infinite end (mirrors the `Merged` split above).
                     let t = 0.0_f64.max(t_lo).max(slot_lo).min(t_hi).min(slot_hi);
+                    // A reduced point that misses the row leaves a slot outside `a·[lo, hi]` by
+                    // the same distance; the clamp below then seats the column on its nearer
+                    // bound, and the row keeps that violation for the caller to judge.
                     debug_assert!(
-                        t >= t_lo - 1e-7 * (1.0 + t_lo.abs())
-                            && t <= t_hi + 1e-7 * (1.0 + t_hi.abs()),
+                        !lp_point
+                            || (t >= t_lo - 1e-7 * (1.0 + t_lo.abs())
+                                && t <= t_hi + 1e-7 * (1.0 + t_hi.abs())),
                         "postsolve: absorbed term {t} outside a·[lo,hi] = [{t_lo}, {t_hi}] \
                          for column {orig_col}",
                     );
@@ -1587,7 +1604,8 @@ impl Presolver for DefaultPresolve {
         pprof::reset();
         #[cfg(feature = "presolve-profile")]
         let _wall = std::time::Instant::now();
-        let result = self.presolve_runs(lp);
+        let mut result = self.presolve_runs(lp);
+        result.reductions.mip_mode = self.integer_tol.is_some();
         #[cfg(feature = "presolve-profile")]
         pprof::report(_wall.elapsed());
         result
@@ -3456,6 +3474,7 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
             orig_num_cols: n,
             kept_cols,
             steps,
+            mip_mode: false,
         },
         passes,
         pinned_rows,
@@ -7833,6 +7852,7 @@ mod tests {
                     twin_int: true,
                 },
             ],
+            mip_mode: false,
         };
         assert_eq!(
             log.reduced_columns(),
