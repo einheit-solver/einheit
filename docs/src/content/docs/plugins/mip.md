@@ -43,13 +43,19 @@ point after the call returns, as below.
 
 ## The model a plugin sees
 
-- **With a separator or a lazy-constraint check selected**, the search runs on the model as given:
-  presolve, symmetry handling and restarts are off for that run. Each of them assumes the model
-  holds every constraint, which a lazy-constraint check denies, and presolve would renumber the
-  columns the rows refer to.
+- **With a separator or a lazy-constraint check selected**, the search runs on the model's columns
+  as given: presolve, symmetry handling and restarts are off for that run. Each of them assumes the
+  model holds every constraint, which a lazy-constraint check denies, and presolve would renumber
+  the columns the rows refer to.
 - **With only branchers and heuristics**, presolve stays on, and their model is the **presolved**
   model, whose columns can differ from the file's. einheit maps their points and decisions back. A
   plugin that needs the original columns runs with `mip.presolve.enabled=false`.
+- **In both cases the rows can differ from the file's.**
+  [Coefficient strengthening](/milp/presolve/#coefficient-strengthening) rewrites coefficients and
+  sides of rows over integer columns before the search. It keeps the columns and every integer
+  point, so a point or a row over the columns means what it meant before. A plugin that names a
+  row's side, as a heuristic's `solve_lp` can, reads the rewritten row; it runs with
+  `mip.presolve.coefficient_strengthening=false` when it needs the rows as written.
 
 ## What einheit checks
 

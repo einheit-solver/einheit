@@ -104,6 +104,9 @@ fn opts(racers: usize) -> mip::Options {
         // The closed-root phase off: with no root point it finds these models' optima, and its
         // loop runs to a deadline, so node and iteration counts would vary run to run.
         closed_root: false,
+        // Coefficient strengthening off: it tightens these one-row models until the root LP is
+        // integral, and the tests count what branching does with probed children.
+        coefficient_strengthening: false,
         ..mip::Options::default()
     }
 }

@@ -1287,7 +1287,8 @@ fn race_on<Br: Brancher, R: Reporter>(
                 // The bounds probing established first tighten the rows' maximum activities, so
                 // the activity pass shrinks the big-M coefficients the union of the two sides
                 // bounded; the implied pass then takes what one side alone bounds.
-                if let Some((model, done)) = strengthen::strengthen(current.as_ref().unwrap_or(lp))
+                if let Some((model, done)) =
+                    strengthen::strengthen(current.as_ref().unwrap_or(lp), opts.feas_tol)
                 {
                     strengthened_in_rounds.coefficients += done.coefficients;
                     strengthened_in_rounds.rows += done.rows;
@@ -1431,7 +1432,7 @@ fn race_on<Br: Brancher, R: Reporter>(
     let tightened;
     let lp = match opts
         .coefficient_strengthening
-        .then(|| strengthen::strengthen(lp))
+        .then(|| strengthen::strengthen(lp, opts.feas_tol))
         .flatten()
     {
         Some((model, done)) => {
@@ -1536,7 +1537,7 @@ fn rounds_preview(model: &Lp, implications: &Implications, opts: &Options) -> Lp
     let mode = opts.implied_strengthening;
     let mut current: Option<Lp> = None;
     if mode.strengthens() {
-        if let Some((m, _)) = strengthen::strengthen(model) {
+        if let Some((m, _)) = strengthen::strengthen(model, opts.feas_tol) {
             current = Some(m);
         }
         if let Some((m, _)) =
@@ -10109,11 +10110,15 @@ mod tests {
         // postsolve's check on the original.
         // The dual-simplex root: the premise is the dual simplex's root point and basis, and a
         // raced root can take the interior-point method's.
+        // Coefficient strengthening off: with the tolerance at zero the row's excess of one
+        // rounding error counts, the pass rewrites the row, and the LP of the rewritten row
+        // never proposes (1, 1).
         let opts = Options {
             racers: 1,
             feas_tol: 0.0,
             presolve: false,
             root_lp: RootLp::Dual,
+            coefficient_strengthening: false,
             ..Options::default()
         };
         let got = search_with(&lp, &opts, MostFractional);

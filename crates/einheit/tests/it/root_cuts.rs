@@ -1184,14 +1184,16 @@ fn the_dual_freeze_keeps_the_root_bound() {
 
 /// Arm 7b: the same proven optimum under the dual freeze as under the binding freeze, at one racer
 /// and repeatedly at four, on models whose root cut loop retires cuts under it. The search runs
-/// with presolve, root propagation, probing and aggregation off, so its root cut loop runs on the
-/// model as generated with the loop's own defaults, and arm 7a's battery picks the models.
+/// with presolve, coefficient strengthening, root propagation, probing and aggregation off, so its
+/// root cut loop runs on the model as generated with the loop's own defaults, and arm 7a's battery
+/// picks the models.
 #[test]
 fn the_dual_freeze_proves_the_same_optimum_at_one_and_four_racers() {
     let rule = || mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap();
     let opts = |racers, freeze| mip::Options {
         racers,
         presolve: false,
+        coefficient_strengthening: false,
         propagation: false,
         probing_race: false,
         cut_aggregation: false,

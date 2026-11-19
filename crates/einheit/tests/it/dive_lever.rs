@@ -149,14 +149,17 @@ fn dive_delivers_the_first_incumbent_where_the_tree_alone_has_none() {
             pumps: vec![],
             root_cuts: false,
             heur_queue: false,
+            // One racer: with several the search ended once at its node limit before the dive's
+            // incumbent was banked, under the parallel suite's load, and what this test pins
+            // does not need a race.
+            racers: 1,
             ..mip::Options::default()
         }
         .with_brancher(mip::BranchingRule::most_fractional()),
     );
     // The dive's incumbent (2) meets the root bound rounded up to the integral objective
-    // (ceil 1.5), so the search may close at the root as Optimal; with several racers another
-    // racer can reach the node limit first. The racer count follows the machine's physical cores,
-    // so both outcomes are correct, and what this test pins is the incumbent the dive banked.
+    // (ceil 1.5), so the search may close at the root as Optimal, or stop at the node limit.
+    // Both outcomes are correct, and what this test pins is the incumbent the dive banked.
     assert!(
         matches!(
             with_dive.status,

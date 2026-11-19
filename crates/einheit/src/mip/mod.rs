@@ -838,7 +838,7 @@ pub struct Options {
     /// Before the search, after probing and symmetry handling, shrink the coefficients of integer
     /// columns in every row with one finite side down to the row's excess over its side
     /// ([`strengthen`], Savelsbergh 1994): the integer points stay, the LP relaxation shrinks,
-    /// and a big-M row loses its slack. Default **off**.
+    /// and a big-M row loses its slack. Default **on**.
     pub coefficient_strengthening: bool,
     /// Rounds before the search on what probing's two sides derived
     /// ([`ImpliedStrengthening`], `mip.presolve.implied_strengthening`): probing on every binary,
@@ -1237,7 +1237,7 @@ impl Default for Options {
             symmetry_orbital: true,
             symmetry_leaders_not_binary: true,
             implied_integers: true,
-            coefficient_strengthening: false,
+            coefficient_strengthening: true,
             implied_strengthening: ImpliedStrengthening::Off,
             dual_aggregation: true,
             heur_one_racer: true,

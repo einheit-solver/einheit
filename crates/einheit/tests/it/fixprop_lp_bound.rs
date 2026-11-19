@@ -52,6 +52,9 @@ fn the_walks_final_lp_stops_at_the_root_lps_own_iterations() {
         // LP races the dual simplex against the interior-point method) there are none, so the
         // premise below would not hold.
         root_lp: mip::RootLp::Dual,
+        // Coefficient strengthening off: it rewrites the row over y and z, and the premise below
+        // is the pivot count of the root LP of the model as given.
+        coefficient_strengthening: false,
         ..mip::Options::default()
     }
     .with_brancher(mip::BranchingRule::most_fractional());

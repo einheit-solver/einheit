@@ -11,6 +11,12 @@
 //! `a_k + d` with `b + d·l_k`. Every such change leaves `b − M` as it was, so the columns of a row
 //! are strengthened independently.
 //!
+//! A row whose excess is within the feasibility tolerance is left alone: every point of the
+//! column bounds then satisfies it as far as the solver checks a point, and the excess is the
+//! rounding of the sum (`0.1 + 0.2` exceeds `0.3` by `5.6e-17` in binary floating point).
+//! Rewriting such a row would make that rounding its coefficients, and the rewritten row cuts
+//! off points the model accepts.
+//!
 //! **With probing's implications** ([`strengthen_implied`]; Savelsbergh 1994 §4, coefficient
 //! improvement with probing): for a binary `y` in the row, the maximum activity of the other
 //! columns is taken under the bounds probing derived with `y` at one value
@@ -38,8 +44,11 @@ pub struct Strengthened {
 }
 
 /// `lp` with its rows' integer coefficients strengthened, or `None` when no coefficient changes.
+/// `feas_tol` is the tolerance a point's row activities are checked with
+/// ([`crate::mip::Options::feas_tol`]): a row whose maximum activity passes that check is
+/// redundant at the solver's precision and stays as it is (module docs).
 #[must_use]
-pub fn strengthen(lp: &Lp) -> Option<(Lp, Strengthened)> {
+pub fn strengthen(lp: &Lp, feas_tol: f64) -> Option<(Lp, Strengthened)> {
     let (n, m) = (lp.num_cols(), lp.num_rows());
     // Row-wise positions into the CSC arrays.
     let mut count = vec![0usize; m + 1];
@@ -83,8 +92,11 @@ pub fn strengthen(lp: &Lp) -> Option<(Lp, Strengthened)> {
             continue;
         }
         let excess = max - b;
-        if excess <= 0.0 {
-            continue; // the row is redundant; another reduction's business
+        // The tolerance of the incumbent check at the maximum activity: at or below it every
+        // point of the bounds passes the check on this row. The row is redundant, another
+        // reduction's business, and its excess is rounding.
+        if excess <= feas_tol * max.abs().max(1.0) {
+            continue;
         }
         let mut changed = false;
         let mut side = b;
@@ -495,6 +507,57 @@ mod tests {
     use crate::lp::VarType;
     use crate::model::LpBuilder;
 
+    /// The search's default feasibility tolerance.
+    const TOL: f64 = 1e-6;
+
+    /// `0.1a + 0.2b ≤ 0.3` over binaries: in binary floating point the maximum activity is
+    /// `0.30000000000000004`, above the side by one rounding error. The check accepts `(1, 1)`,
+    /// so the row is redundant and stays as written. With the tolerance at zero the excess
+    /// counts and the row is rewritten.
+    #[test]
+    fn a_row_whose_excess_is_rounding_is_left_alone() {
+        let mut b = LpBuilder::new();
+        let a = b.add_var("a", 0.0, 0.0, 1.0);
+        let c = b.add_var("b", 0.0, 0.0, 1.0);
+        b.add_constraint("tenths", &[(a, 0.1), (c, 0.2)], f64::NEG_INFINITY, 0.3);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 2];
+        // The premise: the sum does exceed the side, by less than any tolerance in use.
+        let excess = 0.1 + 0.2 - 0.3;
+        assert!(excess > 0.0 && excess < 1e-15, "{excess}");
+        assert!(strengthen(&lp, TOL).is_none());
+        // Non-vacuity: the tolerance is what holds the pass back.
+        let (_, done) = strengthen(&lp, 0.0).expect("an exact reading rewrites the row");
+        assert_eq!(done.coefficients, 2);
+    }
+
+    /// The tolerance scales with the row's activity, as the incumbent check's does: a row over
+    /// thousands whose excess is `5e-4` is within `1e-6` of its maximum activity and stays; the
+    /// same excess on a row over units is a thousand tolerances and is strengthened.
+    #[test]
+    fn the_tolerance_scales_with_the_rows_activity() {
+        let row = |scale: f64, excess: f64| {
+            let mut b = LpBuilder::new();
+            let a = b.add_var("a", 0.0, 0.0, 1.0);
+            let c = b.add_var("b", 0.0, 0.0, 1.0);
+            b.add_constraint(
+                "r",
+                &[(a, scale), (c, scale)],
+                f64::NEG_INFINITY,
+                2.0 * scale - excess,
+            );
+            let mut lp = b.build().unwrap();
+            lp.col_type = vec![VarType::Binary; 2];
+            lp
+        };
+        assert!(strengthen(&row(1000.0, 5e-4), TOL).is_none());
+        let (s, done) = strengthen(&row(1.0, 5e-4), TOL).expect("the excess is real");
+        assert_eq!(done.coefficients, 2);
+        // `a + b ≤ 2 − 5e-4` becomes `5e-4·(a + b) ≤ 5e-4`: `(1, 1)` stays cut by the same excess.
+        assert!((s.val[s.col_ptr[0]] - 5e-4).abs() < 1e-12);
+        assert!((s.row_upper[0] - 5e-4).abs() < 1e-12);
+    }
+
     /// `x ≤ 100·y` with `x ∈ [0, 10]` continuous and `y` binary: the big-M shrinks to 10.
     #[test]
     fn a_big_m_shrinks_to_the_bound_it_guards() {
@@ -504,7 +567,7 @@ mod tests {
         b.add_constraint("link", &[(x, 1.0), (y, -100.0)], f64::NEG_INFINITY, 0.0);
         let mut lp = b.build().unwrap();
         lp.col_type = vec![VarType::Continuous, VarType::Binary];
-        let (s, done) = strengthen(&lp).expect("the big-M is loose");
+        let (s, done) = strengthen(&lp, TOL).expect("the big-M is loose");
         assert_eq!(
             done,
             Strengthened {
@@ -528,7 +591,7 @@ mod tests {
         b.add_constraint("k", &[(a, 3.0), (c, 5.0)], f64::NEG_INFINITY, 6.0);
         let mut lp = b.build().unwrap();
         lp.col_type = vec![VarType::Binary; 2];
-        let (s, done) = strengthen(&lp).expect("3 and 5 exceed the excess 2");
+        let (s, done) = strengthen(&lp, TOL).expect("3 and 5 exceed the excess 2");
         assert_eq!(
             done,
             Strengthened {
@@ -558,7 +621,7 @@ mod tests {
         b.add_constraint("r", &[(y, -20.0), (x, 1.0)], -55.0, f64::INFINITY);
         let mut lp = b.build().unwrap();
         lp.col_type = vec![VarType::Integer, VarType::Continuous];
-        let (s, done) = strengthen(&lp).expect("the coefficient is loose");
+        let (s, done) = strengthen(&lp, TOL).expect("the coefficient is loose");
         assert_eq!(done.coefficients, 1);
         let act = |m: &Lp, y: f64, x: f64| m.val[m.col_ptr[0]] * y + m.val[m.col_ptr[1]] * x;
         for yv in [2.0, 3.0] {
@@ -583,7 +646,7 @@ mod tests {
         b.add_constraint("eq", &[(a, 7.0), (x, 1.0)], 3.0, 3.0);
         let mut lp = b.build().unwrap();
         lp.col_type = vec![VarType::Binary, VarType::Continuous];
-        assert!(strengthen(&lp).is_none());
+        assert!(strengthen(&lp, TOL).is_none());
     }
 
     /// `x ≤ 100·y` with `x ∈ [0, 50]`, and probing's up side saying `x ≤ 10` under `y = 1`: the
@@ -597,7 +660,7 @@ mod tests {
         let mut lp = b.build().unwrap();
         lp.col_type = vec![VarType::Continuous, VarType::Binary];
         assert!(
-            strengthen(&lp).is_some(),
+            strengthen(&lp, TOL).is_some(),
             "the column bounds alone shrink 100 to 50"
         );
         let mut imp = Implications::default();

@@ -111,7 +111,8 @@ fn probe(changes: Vec<LpChanges>, offer: Vec<usize>, seen: &Seen) -> Heuristic {
 }
 
 /// A search whose root reaches the plugin heuristic with the model as written: no presolve, no
-/// cuts, no heuristic of einheit's that could install an incumbent first, one racer.
+/// coefficient strengthening, no cuts, no heuristic of einheit's that could install an incumbent
+/// first, one racer.
 fn bare(heuristics: Vec<Heuristic>) -> mip::Options {
     mip::Options {
         heuristics,
@@ -125,6 +126,8 @@ fn bare(heuristics: Vec<Heuristic>) -> mip::Options {
         sub_mip: false,
         heur_queue: false,
         probing: false,
+        // The rows as written: the tests name a row's side and read the LP's optimum on them.
+        coefficient_strengthening: false,
         // One racer: the node-count comparison needs one search path.
         racers: 1,
         ..mip::Options::default()

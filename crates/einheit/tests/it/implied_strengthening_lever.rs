@@ -131,6 +131,9 @@ fn opts(racers: usize, implied: ImpliedStrengthening) -> mip::Options {
         probing: true,
         probing_race: false,
         implied_strengthening: implied,
+        // The pass before the search off: `strengthened` then counts the rounds' own activity
+        // pass, which the arm without the rounds must leave at zero.
+        coefficient_strengthening: false,
         ..mip::Options::default()
     }
 }

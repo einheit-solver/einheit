@@ -112,6 +112,8 @@ fn branching_rule_setting_survives_intact() {
     // decide (its root is fractional, so it strong-branches there). Root cuts off: the loop's
     // c-MIR cut closes this root, which would leave no branching decision to probe. Local-MIP
     // off: its point can end the search before the root branches, with the same result.
+    // Coefficient strengthening off: it rewrites the capacity row to that cut, with the same
+    // effect on the root.
     let mf = run(&[
         "--set",
         "mip.branching.use=most-fractional",
@@ -119,6 +121,8 @@ fn branching_rule_setting_survives_intact() {
         "mip.cuts.root.enabled=false",
         "--set",
         "mip.local_mip=false",
+        "--set",
+        "mip.presolve.coefficient_strengthening=false",
         "--stats",
     ]);
     let pc = run(&[
@@ -128,6 +132,8 @@ fn branching_rule_setting_survives_intact() {
         "mip.cuts.root.enabled=false",
         "--set",
         "mip.local_mip=false",
+        "--set",
+        "mip.presolve.coefficient_strengthening=false",
         "--stats",
     ]);
     let rel = run(&[
@@ -137,6 +143,8 @@ fn branching_rule_setting_survives_intact() {
         "mip.cuts.root.enabled=false",
         "--set",
         "mip.local_mip=false",
+        "--set",
+        "mip.presolve.coefficient_strengthening=false",
         "--stats",
     ]);
     for (name, kv) in [
@@ -409,12 +417,15 @@ fn racers_option_and_setting_take_a_count_or_auto() {
 /// `mip.cuts.root.enabled` reaches the solver: on the tiny instance the c-MIR cut `x + y ≤ 1`
 /// (divisor 4 on the complemented capacity row) closes the root to the optimum, and `--stats`
 /// reports the loop. `on` runs the loop as `true` does; with `false` it does not run and the two
-/// root bounds agree.
+/// root bounds agree. Coefficient strengthening is off in every run: it rewrites the capacity row
+/// to that cut before the root LP, which leaves the loop nothing to close.
 #[test]
 fn root_cuts_setting_runs_the_loop_and_reports_it() {
     let word = run(&[
         "--set",
         "mip.cuts.root.enabled=on",
+        "--set",
+        "mip.presolve.coefficient_strengthening=false",
         "--set",
         "mip.racers=1",
         "--stats",
@@ -422,6 +433,8 @@ fn root_cuts_setting_runs_the_loop_and_reports_it() {
     let on = run(&[
         "--set",
         "mip.cuts.root.enabled=true",
+        "--set",
+        "mip.presolve.coefficient_strengthening=false",
         "--set",
         "mip.racers=1",
         "--stats",
@@ -446,6 +459,8 @@ fn root_cuts_setting_runs_the_loop_and_reports_it() {
         "--set",
         "mip.cuts.root.enabled=false",
         "--set",
+        "mip.presolve.coefficient_strengthening=false",
+        "--set",
         "mip.racers=1",
         "--stats",
     ]);
@@ -460,9 +475,12 @@ fn root_cuts_setting_runs_the_loop_and_reports_it() {
 #[test]
 fn root_cut_stop_settings_reach_the_loop() {
     // Presolve off: it closes the tiny instance before the root LP the loop works on.
+    // Coefficient strengthening off for the same reason.
     let capped = run(&[
         "--set",
         "mip.presolve.enabled=false",
+        "--set",
+        "mip.presolve.coefficient_strengthening=false",
         "--set",
         "mip.cuts.root.enabled=true",
         "--set",
@@ -480,6 +498,8 @@ fn root_cut_stop_settings_reach_the_loop() {
     let open = run(&[
         "--set",
         "mip.presolve.enabled=false",
+        "--set",
+        "mip.presolve.coefficient_strengthening=false",
         "--set",
         "mip.cuts.root.enabled=true",
         "--set",

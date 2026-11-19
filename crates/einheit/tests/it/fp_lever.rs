@@ -51,6 +51,9 @@ fn on() -> mip::Options {
         // The heuristics queue off: on it the pump runs beside the racers, and the tree closes
         // the knapsack before a racer takes the root's point; these tests count the pump's work.
         heur_queue: false,
+        // Coefficient strengthening off: it rewrites the knapsack's row to `x + y ≤ 1`, whose
+        // root LP is integral, and the pump needs a fractional one.
+        coefficient_strengthening: false,
         ..mip::Options::default()
     }
 }
@@ -60,15 +63,16 @@ fn same_optimum_oracle_pump_never_changes_the_answer() {
     // Arm 1: ON and OFF must land on the SAME proven optimum — a heuristic incumbent may only
     // reshape the path (pruning earlier), never the reported answer.
     for lp in [knapsack(), general_integer()] {
-        // Root cuts off in both arms, as `on` has them. Feasibility jump and Local-MIP off: they
-        // run on the heuristics worker, which `on` has no queue for, and would hand this arm a
-        // point early.
+        // Root cuts and coefficient strengthening off in both arms, as `on` has them. Feasibility
+        // jump and Local-MIP off: they run on the heuristics worker, which `on` has no queue for,
+        // and would hand this arm a point early.
         let off = mip::solve(
             &lp,
             &mip::Options {
                 // The pump is on by default; the arm without it turns it off.
                 pumps: vec![],
                 root_cuts: false,
+                coefficient_strengthening: false,
                 feasibility_jump: false,
                 local_mip: false,
                 ..mip::Options::default()
@@ -185,6 +189,8 @@ fn every_pump_variant_fires_and_never_changes_the_answer() {
                 // The pump is on by default; the arm without it turns it off.
                 pumps: vec![],
                 root_cuts: false,
+                // As `on` has it: both arms search the model as written.
+                coefficient_strengthening: false,
                 feasibility_jump: false,
                 ..mip::Options::default()
             }
@@ -289,6 +295,8 @@ fn the_propagation_rounding_never_changes_the_answer() {
                 // The pump is on by default; the arm without it turns it off.
                 pumps: vec![],
                 root_cuts: false,
+                // As `on` has it: both arms search the model as written.
+                coefficient_strengthening: false,
                 feasibility_jump: false,
                 ..mip::Options::default()
             }

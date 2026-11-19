@@ -261,6 +261,8 @@ fn a_heuristic_proposal_is_verified_before_it_counts() {
     // Root cuts off: the loop closes the knapsack's root, before plugin heuristics run.
     // The heuristics queue off: on it a sub-MIP runs from the racers' node points and can install
     // the optimum as a heuristic incumbent too, and this test counts the plugin's proposals alone.
+    // Coefficient strengthening off: it rewrites the knapsack's row to `x + y ≤ 1` and the root
+    // LP lands on the optimum, which closes the search before plugin heuristics run.
     let opts = mip::Options {
         heuristics: vec![propose(vec![0.0, 1.0])],
         fix_propagate: false,
@@ -268,6 +270,7 @@ fn a_heuristic_proposal_is_verified_before_it_counts() {
         pumps: vec![],
         root_cuts: false,
         heur_queue: false,
+        coefficient_strengthening: false,
         ..defaults()
     };
     let sol = mip::solve(
@@ -290,6 +293,8 @@ fn a_heuristic_proposal_is_verified_before_it_counts() {
         pumps: vec![],
         // The queue off, as above: only the plugin's proposal may count.
         heur_queue: false,
+        // The model as written, as above.
+        coefficient_strengthening: false,
         ..defaults()
     };
     let sol = mip::solve(

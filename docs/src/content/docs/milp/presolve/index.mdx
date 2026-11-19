@@ -1,6 +1,6 @@
 ---
 title: Presolve
-description: Presolve's MIP mode — the reductions that keep every integer solution, how a reduced model's points are checked, and the steps that run before the search. A preview.
+description: Presolve's MIP mode — the reductions that keep every integer solution, how a reduced model's points are checked, coefficient strengthening, and the steps that run before the search. A preview.
 sidebar:
   order: 1
 ---
@@ -13,9 +13,10 @@ The MILP solver is a preview. The reductions, their defaults and their options m
 release.
 :::
 
-Three steps run before the root LP, in this order: the [parity check](/milp/presolve/parity/),
-presolve, and [symmetry handling](/milp/presolve/symmetry/). Each can only shrink the
-set of points the search has to look at; none removes the best integer point.
+Four steps run before the root LP, in this order: the [parity check](/milp/presolve/parity/),
+presolve, [symmetry handling](/milp/presolve/symmetry/), and
+[coefficient strengthening](#coefficient-strengthening). Each can only shrink the set of points the
+search has to look at; none removes the best integer point.
 
 The search runs on the model reduced by einheit-lp's [presolve](/lp/presolve/) in its **MIP mode**:
 the shipped LP rule set, changed so that every integer solution of the original model survives,
@@ -57,15 +58,29 @@ proof, it runs again on the original model, without presolve, on the node and ti
 and reports that no presolve was applied.
 
 Presolve is skipped on a model with indicator constraints and on any search with a plugin separator
-or lazy-constraint check, which see the model as given.
+or lazy-constraint check, which see the model's columns as given.
+
+## Coefficient strengthening
+
+After presolve and symmetry handling, einheit tightens loose coefficients on integer columns. Take
+a row with one finite side, written `Σ a_j x_j ≤ b`, whose largest possible activity over the
+column bounds exceeds `b` by `δ`. An integer column whose coefficient is larger than `δ` in
+magnitude gets a coefficient of magnitude `δ`, and `b` moves by the same amount. Every integer
+point stays on its side of the row, and the LP relaxation gets tighter. A row `x ≤ 100·y` with
+`x ≤ 8` and `y` binary becomes `x ≤ 8·y`.
+
+- A row whose largest activity is within the feasibility tolerance of its side is left as written.
+- The columns and their order do not change, so no point has to be mapped back.
+- It runs with presolve off and on a search with a plugin separator or lazy-constraint check as
+  well. A plugin then reads the rewritten rows. Turn it off for the rows exactly as written.
 
 ## When it matters
 
 A smaller model makes every node LP cheaper, and the integer-specific rules tighten the formulation
 itself: bounds rounded to integers, rows the others imply removed, equations substituted. On models
 written for readability, with many fixed or implied columns, presolve can remove a large share of
-the model. Turn it off to search the model exactly as written, for example to compare a node count
-with another solver's.
+the model. Turn presolve and coefficient strengthening off to search the model exactly as written,
+for example to compare a node count with another solver's.
 
 ## Options
 
@@ -81,13 +96,21 @@ the dominating column's bound in the moving direction is infinite or implied by 
 only with presolve on. It is on because it reduced the wall-clock time across the test set; on
 individual models it can also make a solve slower. `off` turns it off. <B k="path">path change</B>.
 
+### `coefficient_strengthening` <B k="carry">true</B> · `mip.presolve.coefficient_strengthening=true|false`
+
+Run [coefficient strengthening](#coefficient-strengthening) before the search. It is read with
+presolve on and off. `stats.strengthened_coefficients` and `stats.strengthened_rows` report what it
+changed. It is on because it reduced the wall-clock time across the test set; on individual models
+it can also make a solve slower. <B k="path">path change</B>.
+
 ## Examples
 
 <Tabs>
   <TabItem label="CLI">
     ```console
     # The model as given.
-    $ einheit mip model.mps --set mip.presolve.enabled=false --stats
+    $ einheit mip model.mps --set mip.presolve.enabled=false \
+        --set mip.presolve.coefficient_strengthening=false --stats
 
     # With the pairwise dominated-column rule.
     $ einheit mip model.mps --set mip.presolve.dominated_pairs=true
@@ -101,6 +124,7 @@ individual models it can also make a solve slower. `off` turns it off. <B k="pat
     let lp = mps::parse_mps(&std::fs::read_to_string("model.mps")?)?;
     let mut opts = Options::default();
     opts.mip.presolve = false;
+    opts.mip.coefficient_strengthening = false;
     let sol = einheit::solve_with(&lp, &opts);
     ```
   </TabItem>
@@ -112,7 +136,7 @@ individual models it can also make a solve slower. `off` turns it off. <B k="pat
     sol = einheit.solve(lp, presolve=False)
     ```
 
-    `presolve_dominated_pairs` is not available from Python.
+    `presolve_dominated_pairs` and `coefficient_strengthening` are not available from Python.
   </TabItem>
 </Tabs>
 
@@ -124,4 +148,4 @@ individual models it can also make a solve slower. `off` turns it off. <B k="pat
   implemented here.
 - M. W. P. Savelsbergh, *Preprocessing and probing techniques for mixed integer programming
   problems*, ORSA Journal on Computing 6 (1994), doi:10.1287/ijoc.6.4.445 — bound tightening and
-  coefficient-level preprocessing for integer programs.
+  coefficient strengthening for integer programs.

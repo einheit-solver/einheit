@@ -428,7 +428,7 @@
 //!   switch equal to it, and presolve the equations away ([`Options::dual_aggregation`]). Default
 //!   `on`. `stats.dual_aggregated` counts them.
 //! - `mip.presolve.coefficient_strengthening=true|false`: before the search, shrink integer columns' coefficients
-//!   in one-sided rows to the row's excess ([`Options::coefficient_strengthening`]). Default `off`.
+//!   in one-sided rows to the row's excess ([`Options::coefficient_strengthening`]). Default `on`.
 //!   `stats.strengthened_coefficients` and `stats.strengthened_rows` report the pass.
 //! - `mip.presolve.implied_strengthening=off|probe|aggregate|full`: in a search the root restart starts
 //!   on the racing probe's bounds, rounds on what probing's two sides derive
