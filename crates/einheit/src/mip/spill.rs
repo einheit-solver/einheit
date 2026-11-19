@@ -19,7 +19,7 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
@@ -164,6 +164,55 @@ fn unescape(field: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many of this thread's next [`room`] requests are refused, as the system refuses an
+    /// allocation it has no address space for (tests only).
+    static REFUSE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Refuse this thread's next `n` buffers ([`room`]), tests only.
+#[cfg(test)]
+pub(crate) fn refuse_buffers(n: u32) {
+    REFUSE.with(|r| r.set(n));
+}
+
+/// An empty buffer with room for `len` bytes, in one allocation of exactly that size that may be
+/// refused. The spill runs when memory is short: a buffer that grows as it is written asks for
+/// twice what it holds, and a request the system refuses there aborts the process. Here a
+/// refused request is an error ([`io::ErrorKind::OutOfMemory`]) the caller acts on.
+fn room(len: u64) -> io::Result<Vec<u8>> {
+    #[cfg(test)]
+    if REFUSE.with(|r| {
+        let left = r.get();
+        r.set(left.saturating_sub(1));
+        left > 0
+    }) {
+        return Err(io::ErrorKind::OutOfMemory.into());
+    }
+    let mut bytes = Vec::new();
+    usize::try_from(len)
+        .ok()
+        .and_then(|len| bytes.try_reserve_exact(len).ok())
+        .ok_or(io::ErrorKind::OutOfMemory)?;
+    Ok(bytes)
+}
+
+/// The open nodes `leaves` of `tree` as a forest's bytes, in a buffer of the forest's size
+/// ([`room`]): the forest is measured first, then written.
+fn forest_bytes(tree: &Tree, leaves: &[NodeId]) -> io::Result<Vec<u8>> {
+    let mut bytes = room(tree.write_forest(leaves, &mut io::sink())?)?;
+    tree.write_forest(leaves, &mut bytes)?;
+    Ok(bytes)
+}
+
+/// The file at `path`, `len` bytes long, in a buffer of its size ([`room`]).
+fn read_file(path: &Path, len: u64) -> io::Result<Vec<u8>> {
+    let mut bytes = room(len)?;
+    File::open(path)?.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 /// What the spill did: racers' donations under memory pressure and the pool's disk.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SpillStats {
@@ -236,12 +285,12 @@ impl std::fmt::Debug for Batch {
 
 impl Batch {
     /// The open nodes `leaves` of `tree`, the first the best, as a forest; `None` for no leaves.
+    /// An error when there is no memory for the forest's bytes, which leaves the tree as it was.
     pub(crate) fn encode(tree: &Tree, leaves: &[NodeId]) -> io::Result<Option<Batch>> {
         let Some(&first) = leaves.first() else {
             return Ok(None);
         };
-        let mut bytes = Vec::new();
-        tree.write_forest(leaves, &mut bytes)?;
+        let bytes = forest_bytes(tree, leaves)?;
         Ok(Some(Batch::Forest {
             bytes,
             best: tree.node(first).bound_key,
@@ -278,15 +327,24 @@ impl Batch {
         }
     }
 
-    /// The batch as a forest's bytes: a parked tree is encoded, its bases dropped.
-    pub(crate) fn into_bytes(self) -> io::Result<Vec<u8>> {
+    /// The batch as a forest's bytes: a parked tree is encoded, its bases dropped. When the
+    /// tree cannot be encoded (no memory for its bytes) the error comes with the batch as it
+    /// was, every open node back on its frontier.
+    pub(crate) fn into_bytes(self) -> Result<Vec<u8>, (io::Error, Batch)> {
         match self {
             Batch::Forest { bytes, .. } => Ok(bytes),
-            Batch::Tree { mut tree, .. } => {
+            Batch::Tree {
+                mut tree,
+                best,
+                open,
+            } => {
                 let leaves = tree.drain_worst(0);
-                let mut bytes = Vec::new();
-                tree.write_forest(&leaves, &mut bytes)?;
-                Ok(bytes)
+                forest_bytes(&tree, &leaves).map_err(|e| {
+                    for &id in &leaves {
+                        tree.enqueue(id);
+                    }
+                    (e, Batch::Tree { tree, best, open })
+                })
             }
         }
     }
@@ -310,22 +368,29 @@ enum Io {
     /// Reply once everything sent before has been done (tests only).
     #[cfg(test)]
     Sync(mpsc::Sender<()>),
+    /// Refuse the thread's next buffers ([`refuse_buffers`], tests only).
+    #[cfg(test)]
+    Refuse(u32),
 }
 
 /// A batch the I/O thread read back as a forest's bytes, or why it could not.
 pub(crate) type ReadBack = (u64, io::Result<Vec<u8>>);
 
-/// What the I/O thread holds of one batch: its file, or its bytes when the write failed.
+/// What the I/O thread holds of one batch: its file, its bytes when the write failed, or the
+/// parked tree itself when there was no memory to encode it.
 enum Stored {
     Disk(PathBuf, u64),
     Memory(Vec<u8>),
+    Parked(Batch),
 }
 
 /// The level-1 pool's disk, on a thread of its own: no racer and no lock holder opens a file. The
 /// pool sends a batch it cannot keep in memory over a channel; the thread encodes a parked tree
 /// as a forest, writes the file and counts its bytes against the disk budget. Asked for a batch,
 /// it reads the file, deletes it and leaves the bytes where the pool collects them without
-/// waiting. A write that fails keeps the bytes in the thread's memory, so no node is lost.
+/// waiting. A write that fails keeps the bytes in the thread's memory, and a parked tree there is
+/// no memory to encode stays as it is, so no node is lost. A read there is no memory for leaves
+/// the file in place and reports the error.
 /// Dropping the handle closes the channel and waits for the thread, which removes the directory
 /// as it ends.
 pub(crate) struct NodeSpillIo {
@@ -454,6 +519,15 @@ impl NodeSpillIo {
         }
     }
 
+    /// Have the thread refuse its next `n` buffers, as when the system has no memory for them
+    /// (tests only).
+    #[cfg(test)]
+    pub(crate) fn refuse_buffers(&self, n: u32) {
+        if let Some(s) = self.send.as_ref() {
+            let _ = s.send(Io::Refuse(n));
+        }
+    }
+
     /// Bytes the batches on disk hold (tests only).
     #[cfg(test)]
     pub(crate) fn on_disk(&self) -> u64 {
@@ -487,17 +561,14 @@ fn serve_nodes(
     for work in recv {
         match work {
             Io::Write { id, batch, held } => {
-                let encoded = batch.into_bytes();
-                let bytes = match encoded {
+                let bytes = match batch.into_bytes() {
                     Ok(b) => b,
-                    Err(e) => {
-                        // Encoding into memory fails only on a broken invariant; the batch is
-                        // gone, which its read reports.
+                    Err((_, batch)) => {
+                        // No memory to encode a parked tree: it stays here as it is, and a read
+                        // encodes it again.
                         queued.fetch_sub(held, Ordering::Relaxed);
-                        ready
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .push((id, Err(e)));
+                        written[2].fetch_add(1, Ordering::Relaxed);
+                        stored.insert(id, Stored::Parked(batch));
                         continue;
                     }
                 };
@@ -524,13 +595,23 @@ fn serve_nodes(
             }
             Io::Read { id } => {
                 let read = match stored.remove(&id) {
-                    Some(Stored::Disk(path, len)) => {
-                        let r = std::fs::read(&path);
-                        let _ = std::fs::remove_file(&path);
-                        dir.on_disk.fetch_sub(len, Ordering::Relaxed);
-                        r
-                    }
+                    Some(Stored::Disk(path, len)) => match read_file(&path, len) {
+                        Err(e) if e.kind() == io::ErrorKind::OutOfMemory => {
+                            // No memory for the bytes now: the file stays for a later read.
+                            stored.insert(id, Stored::Disk(path, len));
+                            Err(e)
+                        }
+                        r => {
+                            let _ = std::fs::remove_file(&path);
+                            dir.on_disk.fetch_sub(len, Ordering::Relaxed);
+                            r
+                        }
+                    },
                     Some(Stored::Memory(bytes)) => Ok(bytes),
+                    Some(Stored::Parked(batch)) => batch.into_bytes().map_err(|(e, batch)| {
+                        stored.insert(id, Stored::Parked(batch));
+                        e
+                    }),
                     None => Err(io::Error::new(io::ErrorKind::NotFound, "no such batch")),
                 };
                 ready
@@ -548,6 +629,8 @@ fn serve_nodes(
             Io::Sync(done) => {
                 let _ = done.send(());
             }
+            #[cfg(test)]
+            Io::Refuse(n) => refuse_buffers(n),
         }
     }
 }
@@ -733,6 +816,73 @@ mod tests {
         assert!(t.read_forest(&mut bytes.as_slice(), f64::INFINITY).is_err());
         let _ = open_trails(&mut t);
         assert_eq!(t.memory().nodes, 0, "what was read is stored soundly");
+    }
+
+    /// The buffer a forest is encoded into is the forest's size, asked for once, and a refused
+    /// request is an error that leaves the tree as it was. Before this the buffer grew as it was
+    /// written, asked for twice what it held, and a refused request aborted the process.
+    #[test]
+    fn a_forest_there_is_no_memory_for_is_an_error_and_the_tree_keeps_its_nodes() {
+        let mut t = tree();
+        let worst = t.drain_worst(0);
+        let held = t.memory();
+        refuse_buffers(1);
+        let refused = Batch::encode(&t, &worst).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::OutOfMemory);
+        assert_eq!(t.memory(), held);
+        // The next request is granted: a buffer of the forest's size and no larger.
+        let Some(Batch::Forest { bytes, .. }) = Batch::encode(&t, &worst).unwrap() else {
+            panic!("four leaves encode as a forest");
+        };
+        let len = t.write_forest(&worst, &mut io::sink()).unwrap();
+        assert_eq!(bytes.len() as u64, len);
+        assert_eq!(bytes.capacity(), bytes.len());
+    }
+
+    /// A parked tree there is no memory to encode stays with the thread as it is, and a later
+    /// read encodes it: no node is lost and nothing aborts.
+    #[test]
+    fn a_parked_tree_there_is_no_memory_to_encode_stays_whole_and_reads_back_later() {
+        let io = NodeSpillIo::start(dir()).unwrap();
+        let want = open_trails(&mut tree());
+        // Neither the write nor the first read finds memory for the tree's bytes.
+        io.refuse_buffers(2);
+        let id = io.write(Batch::park(Box::new(tree())).unwrap()).unwrap();
+        assert_eq!(files(&io), 0, "nothing was written");
+        assert_eq!(io.written(), (0, 0, 1));
+        assert_eq!(io.queued(), 0);
+        let refused = read_back(&io, id).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::OutOfMemory);
+        let bytes = read_back(&io, id).unwrap();
+        let mut back = Tree::new();
+        back.read_forest(&mut bytes.as_slice(), f64::INFINITY)
+            .unwrap();
+        assert_eq!(open_trails(&mut back), want);
+    }
+
+    /// A read there is no memory for leaves the file where it is, and a later read returns it.
+    #[test]
+    fn a_read_there_is_no_memory_for_leaves_the_file_for_a_later_read() {
+        let io = NodeSpillIo::start(dir()).unwrap();
+        let want = open_trails(&mut tree());
+        let mut t = tree();
+        let worst = t.drain_worst(0);
+        let id = io
+            .write(Batch::encode(&t, &worst).unwrap().unwrap())
+            .unwrap();
+        assert_eq!(files(&io), 1);
+        let on_disk = io.on_disk();
+        io.refuse_buffers(1);
+        let refused = read_back(&io, id).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::OutOfMemory);
+        assert_eq!((files(&io), io.on_disk()), (1, on_disk));
+        let bytes = read_back(&io, id).unwrap();
+        assert_eq!(bytes.capacity(), bytes.len());
+        assert_eq!((files(&io), io.on_disk()), (0, 0));
+        let mut back = Tree::new();
+        back.read_forest(&mut bytes.as_slice(), f64::INFINITY)
+            .unwrap();
+        assert_eq!(open_trails(&mut back), want);
     }
 
     #[test]

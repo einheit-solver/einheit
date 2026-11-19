@@ -10,7 +10,7 @@
 
 use crate::lp::solution::BasisStatus;
 use std::cmp::Ordering;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::{BinaryHeap, HashMap, TryReserveError};
 use std::sync::Arc;
 
 /// Node id into the arena. u32 — 4 G nodes outlives any single-racer run we care to wait for.
@@ -21,6 +21,58 @@ const NO_PARENT: NodeId = NodeId::MAX;
 
 /// A node with no chain of tightenings ([`Tree::attach_chain`]).
 const NO_CHAIN: u32 = u32::MAX;
+
+/// A container whose buffer is at least this many bytes grows by [`STEP_SHARE`] of its capacity
+/// at a time; a smaller one doubles, as `Vec` does.
+const STEP_FROM_BYTES: usize = 16 << 20;
+
+/// The share of its capacity a large container grows by: an eighth. A container that doubles
+/// asks for as much again as it holds in one request, and the racers' trees grow at the same
+/// rate, so their containers fill together: on a model with long chains the trees of seven racers
+/// asked for 2 GiB within one memory reading, which no reading had seen coming. Growing by an
+/// eighth, all trees together ask for at most an eighth of what they hold, which is the reserve a
+/// budget derived from the system keeps ([`crate::mip::memory`]).
+const STEP_SHARE: usize = 8;
+
+/// The capacity a container of `capacity` elements of `size` bytes takes to hold `more` more
+/// than its `len`: unchanged while they fit; otherwise doubled, or grown by [`STEP_SHARE`] of
+/// itself once its buffer is [`STEP_FROM_BYTES`] large, and at least what is needed.
+fn grown(len: usize, capacity: usize, more: usize, size: usize) -> usize {
+    let need = len.saturating_add(more);
+    if need <= capacity {
+        return capacity;
+    }
+    let step = if capacity.saturating_mul(size) >= STEP_FROM_BYTES {
+        capacity / STEP_SHARE
+    } else {
+        capacity
+    };
+    need.max(capacity.saturating_add(step)).max(4)
+}
+
+/// Bytes of address space a container asks for when it makes room for `more` more elements:
+/// what its buffer grows by ([`grown`]), `0` while they fit.
+fn growth<T>(len: usize, capacity: usize, more: usize) -> u64 {
+    ((grown(len, capacity, more, size_of::<T>()) - capacity) * size_of::<T>()) as u64
+}
+
+/// Give `v` room for `more` more elements, growing its buffer as [`grown`] says.
+fn make_room<T>(v: &mut Vec<T>, more: usize) {
+    let to = grown(v.len(), v.capacity(), more, size_of::<T>());
+    if to > v.capacity() {
+        v.reserve_exact(to - v.len());
+    }
+}
+
+/// [`make_room`] that reports a refused allocation instead of aborting the process. When the
+/// step is refused it asks for what is needed alone.
+fn try_make_room<T>(v: &mut Vec<T>, more: usize) -> Result<(), TryReserveError> {
+    let to = grown(v.len(), v.capacity(), more, size_of::<T>());
+    if to > v.capacity() && v.try_reserve_exact(to - v.len()).is_err() {
+        v.try_reserve_exact(more)?;
+    }
+    Ok(())
+}
 
 /// Bytes of a forest node before its chain ([`Tree::write_forest`]): tag, parent, column, bounds,
 /// bound key, depth, step, chain length.
@@ -211,16 +263,36 @@ struct ChainStore {
     free: Vec<u32>,
     /// Entries in live spans.
     live: usize,
+    /// Chains the store still takes before it refuses to grow, as an allocation the system
+    /// refuses would make it (test builds only); `None` takes every chain.
+    #[cfg(test)]
+    refuse_after: Option<usize>,
 }
 
 impl ChainStore {
     /// Compaction waits for at least this many garbage entries, so a small store never compacts.
     const COMPACT_MIN: usize = 1 << 12;
 
-    /// Store `deltas` as a new span and return its id.
-    fn store(&mut self, deltas: &[(usize, f64, f64)]) -> u32 {
+    /// Store `deltas` as a new span and return its id; an error when the store cannot grow to
+    /// hold them, which leaves it as it was.
+    fn store(&mut self, deltas: &[(usize, f64, f64)]) -> Result<u32, TryReserveError> {
         let start = u32::try_from(self.cols.len()).expect("chain store outgrew u32");
         let len = u32::try_from(deltas.len()).expect("chain outgrew u32");
+        #[cfg(test)]
+        if let Some(left) = &mut self.refuse_after {
+            if *left == 0 {
+                // The error an allocation the system refuses returns.
+                Vec::<u8>::new().try_reserve_exact(usize::MAX)?;
+            }
+            *left = left.saturating_sub(1);
+        }
+        // Room for everything first, so a refused allocation leaves the three arrays in step.
+        try_make_room(&mut self.cols, deltas.len())?;
+        try_make_room(&mut self.lo, deltas.len())?;
+        try_make_room(&mut self.hi, deltas.len())?;
+        if self.free.is_empty() {
+            try_make_room(&mut self.spans, 1)?;
+        }
         for &(c, lo, hi) in deltas {
             self.cols
                 .push(u32::try_from(c).expect("column index outgrew u32"));
@@ -229,7 +301,7 @@ impl ChainStore {
         }
         self.live += deltas.len();
         let span = Span { start, len };
-        match self.free.pop() {
+        Ok(match self.free.pop() {
             Some(id) => {
                 self.spans[id as usize] = span;
                 id
@@ -240,7 +312,7 @@ impl ChainStore {
                 self.spans.push(span);
                 id
             }
-        }
+        })
     }
 
     /// Span `id`'s deltas, in the order they were stored.
@@ -256,9 +328,25 @@ impl ChainStore {
         debug_assert!(span.len > 0, "freeing a freed chain");
         self.live -= span.len as usize;
         span.len = 0;
+        make_room(&mut self.free, 1);
         self.free.push(id);
-        let garbage = self.cols.len() - self.live;
+        let garbage = self.garbage();
         if garbage >= Self::COMPACT_MIN && garbage > self.live {
+            self.compact();
+        }
+    }
+
+    /// Entries of freed spans the arrays still hold.
+    fn garbage(&self) -> usize {
+        self.cols.len() - self.live
+    }
+
+    /// Compact once the garbage is [`STEP_SHARE`] of the live entries, well before it outgrows
+    /// them: the arrays then take the next chains in the freed room, where waiting for the usual
+    /// share would have them grow by a step first.
+    fn compact_early(&mut self) {
+        let garbage = self.garbage();
+        if garbage >= Self::COMPACT_MIN && garbage >= self.live / STEP_SHARE {
             self.compact();
         }
     }
@@ -285,26 +373,14 @@ impl ChainStore {
         self.hi.truncate(to);
     }
 
-    /// Bytes the store's containers would request at once if they took `chains` more spans and
+    /// Bytes the store's containers would request if they took `chains` more spans and
     /// `entries` more entries ([`Tree::growth_bytes`]).
     fn growth_bytes(&self, chains: usize, entries: usize) -> u64 {
-        fn next(len: usize, capacity: usize, more: usize, size: usize) -> u64 {
-            if capacity - len < more {
-                (capacity.max(more) * size) as u64
-            } else {
-                0
-            }
-        }
         let n = self.cols.len();
-        next(n, self.cols.capacity(), entries, size_of::<u32>())
-            + next(n, self.lo.capacity(), entries, size_of::<f64>())
-            + next(n, self.hi.capacity(), entries, size_of::<f64>())
-            + next(
-                self.spans.len(),
-                self.spans.capacity(),
-                chains,
-                size_of::<Span>(),
-            )
+        growth::<u32>(n, self.cols.capacity(), entries)
+            + growth::<f64>(n, self.lo.capacity(), entries)
+            + growth::<f64>(n, self.hi.capacity(), entries)
+            + growth::<Span>(self.spans.len(), self.spans.capacity(), chains)
     }
 
     /// Bytes of the live entries and the live spans.
@@ -342,6 +418,8 @@ pub struct Tree {
     /// be held by nodes of several racers' trees (a donated node carries its basis), and each
     /// tree counts and releases what its own nodes hold.
     held: HashMap<usize, u32>,
+    /// Whether the chain store was refused room for a chain ([`Tree::starved`]).
+    starved: bool,
 }
 
 /// What a [`Tree`] holds, in counts and bytes ([`Tree::memory`]).
@@ -401,6 +479,7 @@ impl Tree {
             chains: ChainStore::default(),
             basis_bytes: 0,
             held: HashMap::new(),
+            starved: false,
         }
     }
 
@@ -495,10 +574,21 @@ impl Tree {
             }
             None => {
                 let id = NodeId::try_from(self.arena.len()).expect("node arena outgrew u32");
+                make_room(&mut self.arena, 1);
                 self.arena.push(node);
                 id
             }
         }
+    }
+
+    /// Put `entry` on the frontier, growing the heap as the tree's other containers grow.
+    fn open_push(&mut self, entry: OpenEntry) {
+        let (len, capacity) = (self.open.len(), self.open.capacity());
+        let to = grown(len, capacity, 1, size_of::<OpenEntry>());
+        if to > capacity {
+            self.open.reserve_exact(to - len);
+        }
+        self.open.push(entry);
     }
 
     /// Store a child and enqueue it on the best-bound frontier (the sibling path).
@@ -516,7 +606,7 @@ impl Tree {
     ) -> NodeId {
         let seq = self.seq;
         let id = self.store(parent, col, lo, hi, step, bound_key, depth, basis);
-        self.open.push(OpenEntry { bound_key, seq, id });
+        self.open_push(OpenEntry { bound_key, seq, id });
         id
     }
 
@@ -548,6 +638,7 @@ impl Tree {
             if chain != NO_CHAIN {
                 self.chains.free(chain);
             }
+            make_room(&mut self.free, 1);
             self.free.push(cur);
             if parent == NO_PARENT {
                 return;
@@ -627,7 +718,7 @@ impl Tree {
     /// Put stored node `id` on the frontier, behind every node already stored (the tie-break).
     pub fn enqueue(&mut self, id: NodeId) {
         let bound_key = self.arena[id as usize].bound_key;
-        self.open.push(OpenEntry {
+        self.open_push(OpenEntry {
             bound_key,
             seq: self.seq,
             id,
@@ -710,7 +801,8 @@ impl Tree {
     /// Store a forest [`write_forest`](Self::write_forest) wrote, and enqueue its open nodes whose
     /// bound is below `cutoff`; the others are pruned as they are read. Returns the open nodes
     /// enqueued and pruned. On `Err` the nodes read so far are stored and enqueued as usual, and
-    /// the rest are lost.
+    /// the rest are lost; a chain the tree has no room for is such an error
+    /// ([`starved`](Self::starved)).
     pub(crate) fn read_forest(
         &mut self,
         input: &mut impl std::io::Read,
@@ -771,9 +863,7 @@ impl Tree {
                     u32_at(&head, 33),
                     None,
                 );
-                if !chain.is_empty() {
-                    self.attach_chain(id, &chain);
-                }
+                let chained = chain.is_empty() || self.attach_chain(id, &chain);
                 ids.push(id);
                 if !leaf {
                     inner.push(id);
@@ -783,6 +873,10 @@ impl Tree {
                 } else {
                     self.close(id);
                     pruned += 1;
+                }
+                if !chained {
+                    // Out of memory: this node is stored without its chain, the rest are not read.
+                    return Err(std::io::ErrorKind::OutOfMemory.into());
                 }
             }
         })();
@@ -813,10 +907,46 @@ impl Tree {
     /// [`effective_bounds`](Self::effective_bounds) read after the node's own delta, so the
     /// children stored under `id` read them too. The chain lives exactly as long as the node.
     /// `deltas` must not be empty, and a node takes one chain.
-    pub fn attach_chain(&mut self, id: NodeId, deltas: &[(usize, f64, f64)]) {
+    ///
+    /// Returns whether the chain was stored. When the store cannot grow to hold it, the node is
+    /// left without a chain and the tree is [`starved`](Self::starved). The tightenings are
+    /// deductions that hold below the node, so a subtree that does not read them is searched
+    /// over a larger box and loses no point.
+    pub fn attach_chain(&mut self, id: NodeId, deltas: &[(usize, f64, f64)]) -> bool {
         debug_assert!(!deltas.is_empty(), "an empty chain");
         debug_assert_eq!(self.arena[id as usize].chain, NO_CHAIN, "a second chain");
-        self.arena[id as usize].chain = self.chains.store(deltas);
+        match self.chains.store(deltas) {
+            Ok(chain) => {
+                self.arena[id as usize].chain = chain;
+                true
+            }
+            Err(_) => {
+                self.starved = true;
+                false
+            }
+        }
+    }
+
+    /// Whether the chain store was refused room for a chain since the tree was made: the
+    /// process is out of memory. The tree stays sound (the chain is left out), and its owner
+    /// stops the search as at the memory limit.
+    #[must_use]
+    pub fn starved(&self) -> bool {
+        self.starved
+    }
+
+    /// Compact the chain store once an eighth of it is garbage, where it otherwise waits for
+    /// half: after nodes left the tree under memory pressure, so that the chains of the nodes
+    /// that follow reuse their room and the store asks for no more.
+    pub(crate) fn compact_chains(&mut self) {
+        self.chains.compact_early();
+    }
+
+    /// Let the chain store take `stores` more chains and then refuse to grow, as it does when
+    /// the system refuses it an allocation (test builds only).
+    #[cfg(test)]
+    pub(crate) fn refuse_chains_after(&mut self, stores: usize) {
+        self.chains.refuse_after = Some(stores);
     }
 
     /// Pop the most promising open node (smallest bound, then oldest). `None` = frontier empty.
@@ -942,21 +1072,15 @@ impl Tree {
         }
     }
 
-    /// Bytes of address space the tree's containers would request at once if they grew within
-    /// the next `stores` stored nodes and `entries` chain entries: a full container asks for its
-    /// whole doubled size in one allocation. `0` while each has that much room left.
+    /// Bytes of address space the tree's containers would request if they took the next
+    /// `stores` stored nodes and `entries` chain entries: what each full container grows by, a
+    /// doubling while it is small and [`STEP_SHARE`] of itself once it is large ([`grown`]). `0`
+    /// while each has that much room left.
     #[must_use]
     pub(crate) fn growth_bytes(&self, stores: usize, entries: usize) -> u64 {
-        fn next<T>(len: usize, capacity: usize, stores: usize) -> u64 {
-            if capacity - len < stores {
-                (capacity.max(stores) * size_of::<T>()) as u64
-            } else {
-                0
-            }
-        }
-        next::<Node>(self.arena.len(), self.arena.capacity(), stores)
-            + next::<OpenEntry>(self.open.len(), self.open.capacity(), stores)
-            + next::<NodeId>(self.free.len(), self.free.capacity(), stores)
+        growth::<Node>(self.arena.len(), self.arena.capacity(), stores)
+            + growth::<OpenEntry>(self.open.len(), self.open.capacity(), stores)
+            + growth::<NodeId>(self.free.len(), self.free.capacity(), stores)
             + self.chains.growth_bytes(entries.min(stores), entries)
     }
 
@@ -1256,6 +1380,158 @@ mod tests {
         .unwrap();
         assert_eq!(t.growth_bytes(room, 0), 0, "room for {room} more stores");
         assert!(t.growth_bytes(room + 1, 0) > 0);
+    }
+
+    #[test]
+    fn a_small_container_doubles_and_a_large_one_grows_by_an_eighth() {
+        // Room left: nothing grows.
+        assert_eq!(grown(5, 10, 5, 8), 10);
+        // Small: doubled, at least four, and at least what is needed.
+        assert_eq!(grown(0, 0, 1, 8), 4);
+        assert_eq!(grown(10, 10, 1, 8), 20);
+        assert_eq!(grown(10, 10, 100, 8), 110);
+        // Large (a buffer of STEP_FROM_BYTES or more): an eighth, and at least what is needed.
+        let large = STEP_FROM_BYTES / 8;
+        assert_eq!(grown(large, large, 1, 8), large + large / STEP_SHARE);
+        assert_eq!(grown(large, large, large, 8), 2 * large);
+        // One element under the size stays small.
+        assert_eq!(grown(large - 1, large - 1, 1, 8), 2 * (large - 1));
+        // What the reading is asked for is what the buffer grows by.
+        assert_eq!(growth::<u64>(5, 10, 5), 0);
+        assert_eq!(growth::<u64>(10, 10, 1), 80);
+        assert_eq!(
+            growth::<u64>(large, large, 1),
+            (large / STEP_SHARE * 8) as u64
+        );
+    }
+
+    #[test]
+    fn a_large_chain_store_asks_for_an_eighth_more_and_never_for_as_much_again() {
+        let mut t = Tree::new();
+        let s = BranchStep::default();
+        let chain: Vec<(usize, f64, f64)> = (0..1_000).map(|c| (c, 0.0, 1.0)).collect();
+        // Chains until the bounds' arrays are large and full.
+        let mut ids = Vec::new();
+        while t.chains.lo.capacity() * size_of::<f64>() < STEP_FROM_BYTES
+            || t.chains.lo.capacity() - t.chains.lo.len() >= chain.len()
+        {
+            let id = t.push(None, 0, 0.0, 1.0, s, 1.0, 1, None);
+            t.attach_chain(id, &chain);
+            ids.push(id);
+        }
+        let reserved = |t: &Tree| {
+            t.chains.cols.capacity() * size_of::<u32>()
+                + (t.chains.lo.capacity() + t.chains.hi.capacity()) * size_of::<f64>()
+        };
+        let (before, bytes_before) = (t.chains.lo.capacity(), reserved(&t));
+        let asked = t.growth_bytes(0, chain.len());
+        let id = t.push(None, 0, 0.0, 1.0, s, 1.0, 1, None);
+        t.attach_chain(id, &chain);
+        let after = t.chains.lo.capacity();
+        // It grew, by an eighth and not by as much again.
+        assert!(after > before, "the store had room for the chain");
+        assert!(
+            after <= before + before / STEP_SHARE + chain.len(),
+            "{before} entries grew to {after}"
+        );
+        // And the reading was asked for exactly what the arrays then requested.
+        assert_eq!(asked, (reserved(&t) - bytes_before) as u64);
+        // Every chain still reads back.
+        assert_eq!(t.trail(ids[0]).len(), 1 + chain.len());
+    }
+
+    /// A forest read into a tree with no room for a chain: the read ends in an error, the tree
+    /// is starved, and what it stored is stored soundly.
+    #[test]
+    fn a_forest_read_without_room_for_a_chain_is_an_error_and_starves_the_tree() {
+        let mut t = Tree::new();
+        let s = BranchStep::default();
+        let a = t.store(None, 7, 0.0, 3.0, s, 0.0, 1, None);
+        assert!(t.attach_chain(a, &[(1, 0.0, 0.0), (2, 1.0, 1.0)]));
+        t.push(Some(a), 8, 0.0, 0.0, s, 1.0, 2, None);
+        t.push(Some(a), 8, 1.0, 1.0, s, 2.0, 2, None);
+        t.close(a);
+        let leaves = t.drain_worst(0);
+        let mut bytes = Vec::new();
+        t.write_forest(&leaves, &mut bytes).unwrap();
+
+        let mut back = Tree::new();
+        back.refuse_chains_after(0);
+        let e = back
+            .read_forest(&mut bytes.as_slice(), f64::INFINITY)
+            .unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::OutOfMemory);
+        assert!(back.starved());
+        while let Some(id) = back.pop_best() {
+            back.close(id);
+        }
+        assert_eq!(back.memory().nodes, 0, "what was read is stored soundly");
+    }
+
+    #[test]
+    fn a_chain_the_store_cannot_hold_is_left_out_and_the_node_reads_without_it() {
+        let mut t = Tree::new();
+        let s = BranchStep::default();
+        let a = t.push(None, 7, 0.0, 3.0, s, 1.0, 1, None);
+        let b = t.push(None, 8, 0.0, 3.0, s, 1.0, 1, None);
+        t.refuse_chains_after(1);
+        assert!(t.attach_chain(a, &[(1, 0.0, 0.0), (2, 1.0, 1.0)]));
+        assert!(!t.starved());
+        let held = t.memory();
+        // The refused chain changes nothing but the flag: the node keeps its own delta alone.
+        assert!(!t.attach_chain(b, &[(3, 0.0, 0.0)]));
+        assert!(t.starved());
+        assert_eq!(t.memory(), held);
+        assert_eq!(t.trail(b), [(8, 0.0, 3.0)]);
+        assert_eq!(t.trail(a), [(7, 0.0, 3.0), (1, 0.0, 0.0), (2, 1.0, 1.0)]);
+        // A step the system refuses falls back to what is needed, and an impossible request is
+        // an error, not an abort.
+        let mut v: Vec<u64> = Vec::new();
+        assert!(try_make_room(&mut v, usize::MAX / 4).is_err());
+        assert_eq!(v.capacity(), 0);
+        assert!(try_make_room(&mut v, 3).is_ok());
+        assert!(v.capacity() >= 3);
+    }
+
+    #[test]
+    fn the_chain_store_compacts_early_when_asked() {
+        let mut t = Tree::new();
+        let s = BranchStep::default();
+        let chain: Vec<(usize, f64, f64)> = (0..1_000).map(|c| (c, 0.0, 1.0)).collect();
+        let ids: Vec<NodeId> = (0..40)
+            .map(|_| {
+                let id = t.push(None, 0, 0.0, 1.0, s, 1.0, 1, None);
+                t.attach_chain(id, &chain);
+                id
+            })
+            .collect();
+        // Ten of forty chains freed: a quarter is garbage, under the half the store compacts
+        // at on its own.
+        for &id in &ids[..10] {
+            let popped = t.pop_best().expect("an open node");
+            assert_eq!(
+                popped, id,
+                "the frontier pops in store order among equal bounds"
+            );
+            t.close(id);
+        }
+        assert_eq!(t.chains.cols.len(), 40_000, "the garbage is still held");
+        assert_eq!(t.chains.live, 30_000);
+        // Asked to, it compacts from an eighth of garbage on.
+        t.compact_chains();
+        assert_eq!(t.chains.cols.len(), 30_000);
+        assert_eq!(t.trail(ids[39]).len(), 1 + chain.len());
+        // Under an eighth it does not.
+        for _ in 0..3 {
+            let id = t.pop_best().expect("an open node");
+            t.close(id);
+        }
+        t.compact_chains();
+        assert_eq!(
+            t.chains.cols.len(),
+            30_000,
+            "3,000 of 27,000 live is under an eighth"
+        );
     }
 
     #[test]

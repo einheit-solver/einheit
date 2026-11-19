@@ -3128,6 +3128,10 @@ struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
     nodes: u64,
     /// The node count at which this racer next reads the process's memory.
     next_memory_check: u64,
+    /// The best bound key among open nodes this racer took from the pool and could not store
+    /// ([`Racer::absorb_batch`]); `+inf` when there are none. They are not searched, so the
+    /// search stops, and the bound this racer reports keeps theirs.
+    lost_key: f64,
     /// When this racer next checks the heuristics worker pool ([`Options::heur_pool`]).
     next_pool_check: Instant,
     /// Since when this racer's time is the tree's, for the heuristics' budget
@@ -3360,6 +3364,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             in_flight: f64::INFINITY,
             nodes: 0,
             next_memory_check: 0,
+            lost_key: f64::INFINITY,
             next_pool_check: Instant::now(),
             tree_mark: Instant::now(),
             next_exchange: Instant::now(),
@@ -6041,7 +6046,9 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             {
                 return Stop::Nodes;
             }
-            if self.nodes >= self.next_memory_check && self.memory_full() {
+            // A tree refused room for a chain says the process is out of memory, whatever the
+            // last reading said.
+            if self.tree.starved() || (self.nodes >= self.next_memory_check && self.memory_full()) {
                 return Stop::Memory;
             }
             match self.probe_checkpoint() {
@@ -6485,13 +6492,15 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         self.stats.rcf_root_tightenings = self.root_fixes.len() as u64;
     }
 
-    /// Record node `id`'s own tightenings `own` as its chain, when it has both.
+    /// Record node `id`'s own tightenings `own` as its chain, when it has both. A chain the
+    /// tree cannot make room for is left out, which loses no point (the subtree is searched over
+    /// a larger box), and the racer stops at its next loop top ([`Tree::starved`]).
     fn attach_chain(&mut self, id: Option<NodeId>, own: &[(usize, f64, f64)]) {
         if let Some(id) = id
             && !own.is_empty()
+            && self.tree.attach_chain(id, own)
         {
             self.stats.chain_entries += own.len() as u64;
-            self.tree.attach_chain(id, own);
         }
     }
 
@@ -6584,6 +6593,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                         for &id in ids[k * segment..].iter() {
                             self.tree.enqueue(id);
                         }
+                        self.tree.compact_chains();
                         return true;
                     }
                     self.spill.spilled += open;
@@ -6595,23 +6605,30 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 }
                 Ok(None) => {}
                 Err(_) => {
+                    // No memory for the batch's bytes (or a broken forest): keep these nodes and
+                    // the rest. At the limit this stops the search; below it the next reading
+                    // tries again.
                     self.spill.errors += 1;
                     for &id in ids[k * segment..].iter() {
                         self.tree.enqueue(id);
                     }
+                    self.tree.compact_chains();
                     return false;
                 }
             }
         }
+        // The donated nodes' chains are garbage now: make their room the next chains'.
+        self.tree.compact_chains();
         true
     }
 
     /// Take `batch` from the pool into this racer's tree: its open nodes below the cutoff are
     /// enqueued, the rest pruned. A parked tree replaces an empty one as it is, bases and all; a
-    /// batch that does not decode stops the search as at the memory limit, since its nodes cannot
-    /// be searched.
+    /// batch that does not decode, or that there is no memory to decode, stops the search as at
+    /// the memory limit, since its nodes cannot be searched ([`Racer::lose`]).
     fn absorb_batch(&mut self, batch: Batch) {
         let empty = self.tree.memory().nodes == 0 && self.plunge.is_none();
+        let best = batch.best();
         let bytes = match batch {
             Batch::Tree { tree, open, .. } if empty => {
                 self.tree = *tree;
@@ -6621,11 +6638,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             }
             other => match other.into_bytes() {
                 Ok(b) => b,
-                Err(_) => {
-                    self.spill.errors += 1;
-                    self.shared.halt(Halt::Memory);
-                    return;
-                }
+                Err(_) => return self.lose(best),
             },
         };
         match self
@@ -6636,11 +6649,17 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 self.spill.read_back += kept;
                 self.spill.pruned += pruned;
             }
-            Err(_) => {
-                self.spill.errors += 1;
-                self.shared.halt(Halt::Memory);
-            }
+            Err(_) => self.lose(best),
         }
+    }
+
+    /// Open nodes this racer took from the pool, the best at bound key `best`, did not all reach
+    /// its tree. They cannot be searched, so the search stops as at the memory limit, and the
+    /// bound this racer reports from here on is no better than theirs.
+    fn lose(&mut self, best: f64) {
+        self.spill.errors += 1;
+        self.lost_key = self.lost_key.min(best);
+        self.shared.halt(Halt::Memory);
     }
 
     /// Take the pool's best batch when its best bound beats this racer's frontier (or the frontier
@@ -7780,13 +7799,14 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     }
 
     /// The lowest bound this racer still holds open, in key space: its frontier, its plunge
-    /// target, and the node it is solving.
+    /// target, the node it is solving, and nodes it took from the pool and lost.
     fn open_bound_key(&self) -> f64 {
         let mut k = self
             .tree
             .best_open_bound()
             .unwrap_or(f64::INFINITY)
-            .min(self.in_flight);
+            .min(self.in_flight)
+            .min(self.lost_key);
         if let Some(p) = self.plunge {
             k = k.min(self.tree.node(p).bound_key);
         }
@@ -10905,6 +10925,149 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A batch the pool cannot read back (here: no memory for its bytes) is not searched. The
+    /// search halts as at the memory limit, and the batch stays in the bound and the open count
+    /// the pool reports. Before this the batch left the pool, and the bound a `memlimit` result
+    /// reported could pass the bound of nodes nobody had searched.
+    #[test]
+    fn a_batch_the_pool_cannot_read_back_keeps_its_bound_and_halts_the_search() {
+        let lp = binary_knapsack();
+        let dir = spill_dir("lost");
+        let opts = Options {
+            spill: true,
+            spill_dir: Some(dir.clone()),
+            ..Options::default()
+        };
+        let shared = Shared::new(&lp, None, &opts, 1.0, 2, MemoryWatch::none());
+        shared.publish_open(0, f64::INFINITY, 0);
+        shared.publish_open(1, f64::INFINITY, 0);
+        for _ in 0..L1_TEST_BATCHES {
+            shared.push_batch(two_node_batch());
+        }
+        for _ in 0..1000 {
+            if shared.l1_stats().segments > 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(shared.l1_stats().segments > 0, "the overflow went to disk");
+        // From here the I/O thread has no memory for a batch it reads back.
+        shared.refuse_spill_buffers(u32::MAX);
+        let mut got = 0;
+        for _ in 0..10_000 {
+            match shared.wait_for_work(1) {
+                Some(Work::Batch(b)) => {
+                    got += b.open();
+                    shared.publish_open(1, f64::INFINITY, 0);
+                }
+                Some(_) => {}
+                None => break,
+            }
+        }
+        assert_eq!(shared.halt_reason(), Some(Halt::Memory));
+        assert!(shared.l1_stats().errors > 0);
+        let left = 2 * L1_TEST_BATCHES as u64 - got;
+        assert!(left > 0, "a batch was lost on its way back");
+        // Every batch the racer did not take is still counted, at its bound.
+        assert_eq!(shared.pooled(), (3.0, left as usize));
+        assert_eq!(shared.open_bound(0, f64::INFINITY), 3.0);
+        drop(shared);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Open nodes a racer took from the pool and could not store (no room for a chain) are not
+    /// searched: the search halts as at the memory limit, and the bound the racer reports is no
+    /// better than theirs.
+    #[test]
+    fn a_batch_a_racer_cannot_store_keeps_its_bound_in_what_the_racer_reports() {
+        let lp = multi_knapsack();
+        let opts = Options {
+            racers: 1,
+            ..Options::default()
+        };
+        let shared = Shared::new(&lp, None, &opts, -1.0, 1, MemoryWatch::none());
+        let mut quiet = Silent;
+        let mut racer = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut quiet);
+        // One open node at bound key -1000 under an ancestor with a chain. The forest holds the
+        // ancestor first, so a tree with no room for its chain never reads the open node.
+        let mut donor = Tree::new();
+        let step = BranchStep::default();
+        let above = donor.store(None, 0, 0.0, 1.0, step, -1000.0, 1, None);
+        assert!(donor.attach_chain(above, &[(1, 0.0, 0.0)]));
+        donor.push(Some(above), 2, 0.0, 0.0, step, -1000.0, 2, None);
+        donor.close(above);
+        let leaves = donor.drain_worst(0);
+        let batch = Batch::encode(&donor, &leaves).unwrap().unwrap();
+        assert_eq!(racer.open_bound_key(), f64::INFINITY);
+        racer.tree.refuse_chains_after(0);
+        racer.absorb_batch(batch);
+        assert_eq!(shared.halt_reason(), Some(Halt::Memory));
+        assert_eq!(racer.spill.errors, 1);
+        // The open node never reached the tree, and the racer's bound still holds it.
+        assert_eq!(racer.tree.open_len(), 0);
+        assert!(racer.open_bound_key() <= -1000.0);
+        // And through the racer's own stop: a racer that halts reports that bound.
+        let out = racer.run();
+        assert!(out.open_key <= -1000.0, "reported {}", out.open_key);
+    }
+
+    /// No memory for a batch's bytes. Below the limit the racer keeps its nodes and searches on,
+    /// and the next reading tries again; at the limit it stops with `memlimit` and a bound no
+    /// point beats. Before this the request aborted the process.
+    #[test]
+    fn a_batch_there_is_no_memory_to_encode_stays_in_the_tree() {
+        let lp = multi_knapsack();
+        let one = Options {
+            racers: 1,
+            ..Options::default()
+        };
+        let free = race(
+            &lp,
+            &one,
+            MostFractional,
+            &mut Silent,
+            MemoryWatch::none(),
+            Instant::now(),
+            None,
+        );
+        assert_eq!(free.status, Status::Optimal);
+        // (reading from the third on, the stop it must end in)
+        for (load, halt) in [(GIB / 100 * 95, Halt::Proven), (GIB, Halt::Memory)] {
+            let dir = spill_dir(&format!("refused-{load}"));
+            let opts = Options {
+                racers: 1,
+                spill: true,
+                spill_dir: Some(dir.clone()),
+                ..Options::default()
+            };
+            let pressed = watch(16, move |k| if k < 2 { GIB / 2 } else { load });
+            let shared = Shared::new(&lp, None, &opts, -1.0, 1, pressed);
+            let mut quiet = Silent;
+            let racer = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut quiet);
+            crate::mip::spill::refuse_buffers(u32::MAX);
+            let out = racer.run();
+            crate::mip::spill::refuse_buffers(0);
+            assert_eq!(shared.halt_reason(), Some(halt), "at {load}");
+            assert!(
+                out.stats.spill.errors > 0,
+                "at {load}: no batch was refused"
+            );
+            assert_eq!(out.stats.spill.spilled, 0, "at {load}");
+            if halt == Halt::Memory {
+                assert!(out.frontier > 0, "stopped mid-search, with nodes open");
+                assert!(
+                    out.open_key <= -free.objective + 1e-6,
+                    "open bound key {} past the optimum {}",
+                    out.open_key,
+                    free.objective
+                );
+            } else {
+                assert!((-shared.incumbent_key() - free.objective).abs() < 1e-6);
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
     /// The pool refuses donations once its disk owes more than a sixteenth of the memory limit,
     /// so the bytes waiting to be written cannot grow without end while racers produce batches
     /// faster than the disk takes them (markshare2 under 8 GiB queued 1.8 GB before this).
@@ -11127,6 +11290,51 @@ mod tests {
             free.objective
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A chain the tree cannot make room for, as when the system refuses the allocation: the
+    /// racer leaves it out and stops as at the memory limit, with a bound no point beats. Before
+    /// this the allocation aborted the process.
+    #[test]
+    fn a_chain_the_tree_cannot_hold_stops_the_search_with_memlimit() {
+        let lp = multi_knapsack();
+        let opts = Options {
+            racers: 1,
+            propagation: true,
+            ..Options::default()
+        };
+        let free = race(
+            &lp,
+            &opts,
+            MostFractional,
+            &mut Silent,
+            MemoryWatch::none(),
+            Instant::now(),
+            None,
+        );
+        assert_eq!(free.status, Status::Optimal);
+        // The fixture: the search records chains, so there is one to refuse.
+        let shared = Shared::new(&lp, None, &opts, -1.0, 1, MemoryWatch::none());
+        let mut quiet = Silent;
+        let whole = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut quiet).run();
+        assert!(whole.chained_children > 0, "no chain was recorded");
+
+        let shared = Shared::new(&lp, None, &opts, -1.0, 1, MemoryWatch::none());
+        let mut quiet = Silent;
+        let mut racer = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut quiet);
+        racer.tree.refuse_chains_after(2);
+        let out = racer.run();
+        // The racer halted the search as at the memory limit, which a race reports `memlimit`.
+        assert_eq!(shared.halt_reason(), Some(Halt::Memory));
+        assert!(out.frontier > 0, "stopped mid-search, with nodes open");
+        // A maximization, in key space: what the racer still holds open is no worse than the
+        // optimum's key.
+        assert!(
+            out.open_key <= -free.objective + 1e-6,
+            "open bound key {} past the optimum {}",
+            out.open_key,
+            free.objective
+        );
     }
 
     #[test]

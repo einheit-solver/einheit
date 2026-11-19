@@ -150,25 +150,39 @@ impl OuterHalt<'_> {
 }
 
 /// A batch the pool holds: in memory and ready to take, written to disk by the pool's I/O
-/// thread, or on its way back from disk.
+/// thread, on its way back from disk, or lost on that way.
 enum Held {
     Ready(Batch),
-    Disk { id: u64, best: f64, open: u64 },
-    Reading { id: u64, best: f64, open: u64 },
+    Disk {
+        id: u64,
+        best: f64,
+        open: u64,
+    },
+    Reading {
+        id: u64,
+        best: f64,
+        open: u64,
+    },
+    /// A batch that could not be read back. Its nodes are not searched, so the search stops;
+    /// its bound stays in the search's bound and its nodes in the open count.
+    Lost {
+        best: f64,
+        open: u64,
+    },
 }
 
 impl Held {
     fn best(&self) -> f64 {
         match self {
             Held::Ready(b) => b.best(),
-            Held::Disk { best, .. } | Held::Reading { best, .. } => *best,
+            Held::Disk { best, .. } | Held::Reading { best, .. } | Held::Lost { best, .. } => *best,
         }
     }
 
     fn open(&self) -> u64 {
         match self {
             Held::Ready(b) => b.open(),
-            Held::Disk { open, .. } | Held::Reading { open, .. } => *open,
+            Held::Disk { open, .. } | Held::Reading { open, .. } | Held::Lost { open, .. } => *open,
         }
     }
 }
@@ -2229,8 +2243,8 @@ impl<'a> Shared<'a> {
                     Ok(bytes) => pool.batches[i] = Held::Ready(Batch::Forest { bytes, best, open }),
                     Err(_) => {
                         // Nodes that cannot be read back cannot be searched: no proof may close
-                        // without them.
-                        pool.batches.swap_remove(i);
+                        // without them, and the bound the search reports keeps theirs.
+                        pool.batches[i] = Held::Lost { best, open };
                         self.lock_l1_stats().errors += 1;
                         self.halt(Halt::Memory);
                     }
@@ -2532,6 +2546,15 @@ impl<'a> Shared<'a> {
 
     /// The pool's I/O thread, started on the first call; `None` when the spill is off or its
     /// directory is refused.
+    /// Have the pool's I/O thread refuse its next `n` buffers, as when the system has no memory
+    /// for them (tests only).
+    #[cfg(test)]
+    pub(crate) fn refuse_spill_buffers(&self, n: u32) {
+        if let Some(io) = self.node_spill_io() {
+            io.refuse_buffers(n);
+        }
+    }
+
     fn node_spill_io(&self) -> Option<&NodeSpillIo> {
         self.node_spill
             .get_or_init(|| {
