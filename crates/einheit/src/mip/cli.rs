@@ -365,7 +365,7 @@
 //!   searching, and a racer that waits for a node no other racer can spare runs the queued point
 //!   instead, one point at a time (the root's point always).
 //! - `mip.search.restart.share=F`: with `mip.search.restart.enabled=true`, the share of the root's free integer columns the
-//!   fixings must fix, in `(0, 1]`. Default `0.2`, provisional.
+//!   root fixings must fix, in `(0, 1]`. Default `0.2`, provisional.
 //! - `mip.search.node_lp.dse_reopt_per_row_below=M`: route the DSE recompute of node **re-solves** to the per-row
 //!   kernel when the model has fewer than `M` rows (the batched pass's fixed setup never amortizes
 //!   on tiny warm solves). Default off — the batched default applies everywhere. Read the effect
@@ -433,6 +433,9 @@
 //!   starts it with the dual simplex, `inf` never starts it.
 //! - `mip.probing.root_lp_yields=true|false`: stop the lead's root LP once probing that races it has a result
 //!   that restarts the search ([`Options::root_lp_yields`]). Default `on`.
+//! - `mip.probing.restart_share=F`: the share of the free integer columns probing that races the root must
+//!   fix for the search to restart on its bounds, in `(0, 1]`
+//!   ([`Options::probing_restart_share`]). Default `0.2`, provisional.
 //! - `mip.presolve.dual_aggregation=true|false`: after presolve, set binaries that a dual argument lets follow a
 //!   switch equal to it, and presolve the equations away ([`Options::dual_aggregation`]). Default
 //!   `on`. `stats.dual_aggregated` counts them.
@@ -541,7 +544,7 @@
 //   LP solves it spent — the non-vacuity observable.
 //
 // - `mip.search.restart.share=F`: with `mip.search.restart.enabled=true`, the share of the root's free integer columns the
-//   fixings must fix, in `(0, 1]`. Default `0.2`, provisional until its forge fit.
+//   root fixings must fix, in `(0, 1]`. Default `0.2`, provisional until the lever's gate.
 //
 // - `mip.search.node_lp.dse_reopt_per_row_below=M`: route the DSE recompute of node **re-solves** to the
 //   per-row carry kernel when the model has fewer than `M` rows (the batched pass's fixed setup

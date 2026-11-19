@@ -30,8 +30,9 @@ joins the search when it is done or when the search ends first. The lead reads p
 after the root LP, before the tree, and at every node it takes:
 
 - a proof of infeasibility ends the search;
-- when the fixed binaries reach `restart_share` (`0.2` by default) of the free integer columns, the
-  search [restarts](/milp/search/restarts/) on the tightened model, even with `restart` off;
+- when the fixed binaries reach `probing_restart_share` (`0.2` by default) of the free integer
+  columns, the search [restarts](/milp/search/restarts/) on the tightened model, even with `restart`
+  off;
 - otherwise the bounds become global bounds every node applies.
 
 With one racer, race mode probes before the search. A restarted search does not probe again.
@@ -68,6 +69,11 @@ the per-side budget. These values are provisional and not fitted.
 
 `stats.probing_probed`, `stats.probing_fixed` and `stats.probing_tightened` report what it found, and
 `stats.probing_budget_spent` the work.
+
+### `probing_restart_share` <B k="carry">0.2</B> · `mip.probing.restart_share=F`
+
+In race mode, the share of the free integer columns probing must fix for the search to restart on
+its bounds, in `(0, 1]`. Provisional and not fitted.
 
 ## Examples
 

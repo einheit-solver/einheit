@@ -640,9 +640,14 @@ pub struct Options {
     // search over on that model presolved again, keeping the incumbent and the root's cuts.
     // Default **off** until the MILP gate decides (lever-promotion protocol).
     pub restart: bool,
-    /// The share of the root's free integer columns the fixing must fix for a restart
-    /// ([`restart::SHARE`] by default).
+    /// The share of the root's free integer columns the root fixing must fix for a restart
+    /// ([`restart::SHARE`] by default). A racing probe's restart reads
+    /// [`probing_restart_share`](Self::probing_restart_share) instead.
     pub restart_share: f64,
+    /// The share of the free integer columns a racing probe's bounds must fix for the search to
+    /// restart on them ([`probing_race`](Self::probing_race); [`restart::PROBE_SHARE`] by
+    /// default).
+    pub probing_restart_share: f64,
     /// Restarts per search at most ([`restart::MAX_RESTARTS`] by default).
     pub max_restarts: u32,
     /// Node-LP options. `driver` is forced to [`Driver::Dual`] and `presolve` to
@@ -728,8 +733,8 @@ pub struct Options {
     /// search, one racer probes every binary while the lead solves the root, and joins the search
     /// when it is done. The lead takes what probing found at its next checkpoint: after the root
     /// LP, before the tree, and at every node it pops. Bounds that fix a
-    /// [`restart_share`](Self::restart_share) of the free integer columns restart the search on
-    /// them; other bounds become global bounds every node applies; a proof of infeasibility ends
+    /// [`probing_restart_share`](Self::probing_restart_share) of the free integer columns restart
+    /// the search on them; other bounds become global bounds every node applies; a proof of infeasibility ends
     /// the search. Probing stops when the search ends first, so it costs a search that does not
     /// need it one racer while it runs. With one racer it probes before the search, as
     /// [`probing`](Self::probing) does. Default **on** (ADR 0150, probing races the root by
@@ -1202,6 +1207,7 @@ impl Default for Options {
             conflict_shorten: false,
             restart: false,
             restart_share: restart::SHARE,
+            probing_restart_share: restart::PROBE_SHARE,
             max_restarts: restart::MAX_RESTARTS,
             lp: LpOptions {
                 driver: Driver::Dual,
@@ -1338,6 +1344,7 @@ impl std::fmt::Debug for Options {
             .field("conflict_shorten", &self.conflict_shorten)
             .field("restart", &self.restart)
             .field("restart_share", &self.restart_share)
+            .field("probing_restart_share", &self.probing_restart_share)
             .field("max_restarts", &self.max_restarts)
             .field("lp", &self.lp)
             .field("callbacks", &self.callbacks)

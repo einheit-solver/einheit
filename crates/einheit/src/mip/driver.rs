@@ -182,6 +182,9 @@ fn nested_options(opts: &Options, threads: usize) -> Options {
             RootLp::Race => RootLp::Dual,
             one => one,
         },
+        // A search inside another is run for a point within a node budget: a restart on its
+        // root's fixings ([`Options::restart`]) would spend that budget on a second root.
+        restart: false,
         ..opts.clone()
     }
 }
@@ -1769,7 +1772,7 @@ fn race_probe(lp: &Lp, opts: &Options, shared: &Shared<'_>, me: usize, second: b
             restarts_on_probe(
                 fixed + implications.equivalences().len(),
                 n_free,
-                opts.restart_share,
+                opts.probing_restart_share,
                 false,
             )
         }
@@ -4703,7 +4706,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             && restarts_on_probe(
                 fixed + probe.equivalences(),
                 n_free,
-                self.opts.restart_share,
+                self.opts.probing_restart_share,
                 missed,
             )
         {
@@ -9726,6 +9729,65 @@ mod tests {
             assert_eq!(sol.status, Status::Stopped, "presolve {presolve}");
             assert_eq!(sol.nodes, 0, "presolve {presolve}: no LP solved");
         }
+    }
+
+    /// A search run inside another does not restart on its root's fixings: it is run for a point
+    /// within a node budget, and a restart would spend that budget on a second root.
+    #[test]
+    fn a_search_run_inside_another_does_not_restart_on_its_roots_fixings() {
+        let mut seed = 91u64;
+        let mut int = |lo: i64, hi: i64| {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            lo + ((seed >> 33) % (hi - lo + 1) as u64) as i64
+        };
+        let mut restarted = 0;
+        for model in 0..20 {
+            // Forty items of weights 10 to 60 and value-to-weight ratios 0.7 to 1.3, capacity
+            // half the total weight: once the root holds a point, its reduced costs fix the
+            // items far from the ratio at the capacity.
+            let w: Vec<i64> = (0..40).map(|_| int(10, 60)).collect();
+            let mut b = LpBuilder::new();
+            b.sense(Sense::Maximize);
+            let row: Vec<_> = w
+                .iter()
+                .enumerate()
+                .map(|(j, &a)| {
+                    let v = (a * int(70, 130) / 100) as f64;
+                    (b.add_var(format!("x{j}"), v, 0.0, 1.0), a as f64)
+                })
+                .collect();
+            let cap = w.iter().sum::<i64>() / 2;
+            b.add_constraint("cap", &row, f64::NEG_INFINITY, cap as f64);
+            let mut lp = b.build().unwrap();
+            lp.col_type = vec![VarType::Binary; 40];
+            let opts = Options {
+                racers: 1,
+                restart: true,
+                // Any root fixing restarts.
+                restart_share: 1e-9,
+                ..Options::default()
+            };
+            let top = search_with(&lp, &opts, Pseudocost::default());
+            assert_eq!(top.status, Status::Optimal, "model {model}");
+            restarted += usize::from(top.restarts > 0);
+            let outer = Shared::new(&lp, None, &opts, -1.0, 1, MemoryWatch::none());
+            let inner = solve_within(&lp, &opts, Pseudocost::default(), &outer.as_outer(), 1);
+            assert_eq!(inner.status, Status::Optimal, "model {model}");
+            assert_eq!(
+                inner.restarts, 0,
+                "model {model}: the search run inside another restarted"
+            );
+            assert!(
+                (inner.objective - top.objective).abs() <= 1e-6 * top.objective.abs().max(1.0),
+                "model {model}: {} inside, {} alone",
+                inner.objective,
+                top.objective
+            );
+        }
+        eprintln!("{restarted} of 20 searches of their own restarted");
+        assert!(restarted > 0, "no search of its own restarted");
     }
 
     /// A search run inside another stops its root LP once the outer search halts: the outer

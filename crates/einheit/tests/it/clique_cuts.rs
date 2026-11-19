@@ -178,7 +178,7 @@ fn enumerated_optimum(lp: &Lp) -> Option<f64> {
     best
 }
 
-fn run(lp: &Lp, racers: usize, presolve: bool, probing: bool, restart_share: f64) -> mip::Solution {
+fn run(lp: &Lp, racers: usize, presolve: bool, probing: bool, probe_share: f64) -> mip::Solution {
     mip::solve(
         lp,
         &mip::Options {
@@ -189,7 +189,7 @@ fn run(lp: &Lp, racers: usize, presolve: bool, probing: bool, restart_share: f64
             probing,
             // A small share restarts the search on any probe fixing, and the restarted search's
             // table takes the conflicts carried through its presolve.
-            restart_share,
+            probing_restart_share: probe_share,
             clique_cuts: true,
             zero_half_cuts: true,
             // Far above any model here: a cut that removes the optimum makes the search report a
@@ -216,7 +216,7 @@ fn the_search_with_clique_and_zero_half_cuts_proves_the_enumerated_optimum() {
         let lp = packing_mip(&mut rng, n, m);
         let want = enumerated_optimum(&lp);
         let restarting = 1e-9;
-        let default = mip::Options::default().restart_share;
+        let default = mip::Options::default().probing_restart_share;
         for (racers, presolve, probing, share) in [
             (1, false, false, default),
             (1, true, true, default),

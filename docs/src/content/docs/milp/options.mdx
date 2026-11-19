@@ -91,6 +91,7 @@ default rule.
 | `probing_budget.partition_rows` | `mip.probing.partitions=true\|false` | <B k="carry">true</B> | The second racing probe probes each set-partitioning row first, one branch per member. |
 | `probing_both_orders` | `mip.probing.both_orders=true\|false` | <B k="carry">true</B> | When probing races the root, probe in both orders; the first result that restarts the search decides it. |
 | `root_lp_yields` | `mip.probing.root_lp_yields=true\|false` | <B k="carry">true</B> | Stop the root LP once racing probing has a result that restarts the search. |
+| `probing_restart_share` | `mip.probing.restart_share=F` | <B k="carry">0.2</B> | The share of free integer columns racing probing must fix for the search to restart on its bounds. |
 
 [Domain propagation →](/milp/propagation/) · [Probing →](/milp/propagation/probing/)
 
@@ -198,7 +199,7 @@ default rule.
 | `conflict_analysis` | `mip.search.conflict.enabled=true\|false` | <B k="off">false</B> | Learn a row from each node LP that is infeasible or reaches the cutoff, and a clause from each node proved empty, and propagate them at every node. Needs `mip.presolve.propagation`. |
 | `conflict_shorten` | `mip.search.conflict.shorten=true\|false` | <B k="off">false</B> | With conflict analysis, shorten a learned row that is too long to the columns whose bounds its node changed, and refuse it only when still too long. |
 | `restart` | `mip.search.restart.enabled=true\|false` | <B k="off">false</B> | Restart the search after the root when enough integer columns are fixed. |
-| `restart_share` | `mip.search.restart.share=F` | <B k="carry">0.2</B> | The share of free integer columns a restart needs fixed. |
+| `restart_share` | `mip.search.restart.share=F` | <B k="carry">0.2</B> | The share of free integer columns the root fixings must fix for a restart. |
 | `max_restarts` | — | <B k="carry">8</B> | Restarts per search at most. |
 | `node_handle` | `mip.search.node_handle=true\|false` | <B k="carry">true</B> | Solve node LPs on one persistent warm-start handle per racer. |
 | `lp` | `mip.search.node_lp.dse_reopt_per_row_below=M` sets `lp.dse_reopt_per_row_below`; `mip.search.node_lp.primal_ratio_test=standard\|harris` sets `lp.primal_ratio_test` | <B k="carry">dual simplex, presolve off</B> | The node LPs' options. The search forces the dual simplex and no presolve. |

@@ -1675,7 +1675,8 @@ pub static FLAGS: &[Flag] = &[
             needs: "a value in (0, 1]",
         },
         group: Group::Search,
-        help: "The share of free integer columns the fixings must fix for a restart, in `(0, 1]`.",
+        help: "The share of free integer columns the root fixings must fix for a restart, in \
+               `(0, 1]`.",
         default: Some(|o| o.restart_share.to_string()),
         setting: None,
         key: Some("mip.search.restart.share"),
@@ -2493,6 +2494,30 @@ pub static FLAGS: &[Flag] = &[
         fields: &[field!(root_lp_yields)],
         apply: |p, v| {
             p.opts.root_lp_yields = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: Value::Text {
+            metavar: "F",
+            needs: "a value in (0, 1]",
+        },
+        group: Group::Presolve,
+        help: "The share of free integer columns probing that races the root must fix for the \
+               search to restart on its bounds, in `(0, 1]`.",
+        default: Some(|o| o.probing_restart_share.to_string()),
+        setting: None,
+        key: Some("mip.probing.restart_share"),
+        fields: &[field!(probing_restart_share)],
+        apply: |p, v| {
+            let f: f64 = count("`mip.probing.restart_share`", v)?;
+            if !(f > 0.0 && f <= 1.0) {
+                return Err(format!(
+                    "`mip.probing.restart_share` must be in (0, 1], got {v}"
+                ));
+            }
+            p.opts.probing_restart_share = f;
             Ok(())
         },
     },

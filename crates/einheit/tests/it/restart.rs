@@ -10,6 +10,8 @@
 //!    A restart that drops the incumbent reports such a model infeasible.
 //! 3. **The mechanism runs.** On knapsacks the root fixing restarts the search, and the answer is
 //!    the one the search without restarts proves.
+//! 4. **The two shares are apart.** The racing probe restarts at its own share
+//!    ([`mip::Options::probing_restart_share`]); the root restart's share does not move it.
 
 #![cfg(feature = "mip")]
 
@@ -196,8 +198,10 @@ fn run(lp: &Lp, racers: usize, presolve: bool, restart: bool) -> mip::Solution {
             racers,
             presolve,
             restart,
-            // Any root fixing restarts: the gate reaches the restart path on every model it can.
+            // Any root fixing restarts, and so does any fixing of the probe that races the root:
+            // the gate reaches the restart path on every model it can.
             restart_share: 1e-9,
+            probing_restart_share: 1e-9,
             // Far above any model here: a restart that loses a point makes the search run away,
             // and this turns that into a failed status instead of a hung test.
             node_limit: Some(50_000),
@@ -262,7 +266,7 @@ fn the_search_with_probing_racing_the_root_proves_the_enumerated_optimum() {
                     probing_race: true,
                     // Any probe that fixes a column restarts: the restart path runs wherever
                     // probing finishes in time.
-                    restart_share: 1e-9,
+                    probing_restart_share: 1e-9,
                     node_limit: Some(50_000),
                     ..mip::Options::default()
                 }
@@ -363,6 +367,7 @@ fn one_racer_running_the_workers_heuristics_proves_the_enumerated_optimum() {
                     heur_one_racer: true,
                     heur_queue_capacity: capacity,
                     restart_share: 1e-9,
+                    probing_restart_share: 1e-9,
                     node_limit: Some(50_000),
                     ..mip::Options::default()
                 },
@@ -430,6 +435,7 @@ fn the_queue_proves_the_enumerated_optimum(time: HeurTime) {
                     heur_queue: true,
                     heur_time: time,
                     restart_share: 1e-9,
+                    probing_restart_share: 1e-9,
                     node_limit: Some(50_000),
                     ..mip::Options::default()
                 }
@@ -539,6 +545,7 @@ fn a_restart_from_the_optimum_answers_with_the_optimum() {
                 heuristics: vec![propose(x)],
                 restart: true,
                 restart_share: 1e-9,
+                probing_restart_share: 1e-9,
                 ..mip::Options::default()
             }
             .with_brancher(
@@ -599,6 +606,85 @@ fn knapsacks_restart_and_keep_their_optimum() {
         }
     }
     assert!(restarted > 0, "no knapsack restarted");
+}
+
+/// A knapsack ([`knapsack`]) with three binaries beside it, `z + u <= 1`, `z + v <= 1` and
+/// `u + v >= 1`: no row fixes `z` from the bounds, and probing `z = 1` proves it zero.
+fn knapsack_with_a_probe_fixing(rng: &mut Lcg, n: usize) -> Lp {
+    let mut b = LpBuilder::new();
+    b.sense(Sense::Maximize);
+    let w: Vec<i64> = (0..n).map(|_| rng.int(10, 60)).collect();
+    let vars: Vec<_> = (0..n)
+        .map(|j| {
+            let v = (w[j] * rng.int(70, 130) / 100) as f64;
+            b.add_var(format!("x{j}"), v, 0.0, 1.0)
+        })
+        .collect();
+    let cap = w.iter().sum::<i64>() / 2;
+    let row: Vec<_> = vars.iter().zip(&w).map(|(&v, &a)| (v, a as f64)).collect();
+    b.add_constraint("cap", &row, f64::NEG_INFINITY, cap as f64);
+    let z = b.add_var("z", 0.0, 0.0, 1.0);
+    let u = b.add_var("u", 0.0, 0.0, 1.0);
+    let v = b.add_var("v", 0.0, 0.0, 1.0);
+    b.add_constraint("zu", &[(z, 1.0), (u, 1.0)], f64::NEG_INFINITY, 1.0);
+    b.add_constraint("zv", &[(z, 1.0), (v, 1.0)], f64::NEG_INFINITY, 1.0);
+    b.add_constraint("uv", &[(u, 1.0), (v, 1.0)], 1.0, f64::INFINITY);
+    let mut lp = b.build().unwrap();
+    lp.col_type = vec![VarType::Binary; n + 3];
+    lp
+}
+
+/// Arm 4: the racing probe restarts at its own share. On twenty 40-item knapsacks with one
+/// binary beside them that probing fixes, one fixing of 43 binaries is under the probe's default
+/// share, so no search restarts, however small the root restart's share is; with the probe's
+/// share at any fixing, searches restart, and every answer is the same.
+#[test]
+fn the_racing_probe_restarts_at_its_own_share() {
+    let mut rng = Lcg(77);
+    let mut restarted = 0;
+    for model in 0..20 {
+        let lp = knapsack_with_a_probe_fixing(&mut rng, 40);
+        let run = |probe_share: f64| {
+            mip::solve(
+                &lp,
+                &mip::Options {
+                    // A racer probes beside the root.
+                    racers: 3,
+                    // The model as given: presolve's own probing would fix `z` first.
+                    presolve: false,
+                    // A conflict the root's clique table lacks restarts the search whatever the
+                    // probe fixes.
+                    clique_cuts: false,
+                    closed_root: false,
+                    // The root restart is off, and its share is not the probe's.
+                    restart: false,
+                    restart_share: 1e-9,
+                    probing_restart_share: probe_share,
+                    node_limit: Some(50_000),
+                    ..mip::Options::default()
+                },
+            )
+        };
+        let unmoved = run(mip::Options::default().probing_restart_share);
+        let forced = run(1e-9);
+        assert_eq!(unmoved.status, mip::Status::Optimal, "model {model}");
+        assert_eq!(forced.status, mip::Status::Optimal, "model {model}");
+        assert_eq!(
+            unmoved.restarts, 0,
+            "model {model}: the root restart's share moved the probe's restart"
+        );
+        assert!(
+            (forced.objective - unmoved.objective).abs() <= 1e-6 * unmoved.objective.abs().max(1.0),
+            "model {model}: {} restarted, {} not",
+            forced.objective,
+            unmoved.objective
+        );
+        if forced.restarts > 0 {
+            restarted += 1;
+        }
+    }
+    eprintln!("{restarted} of 20 searches restarted on the probe's fixing");
+    assert!(restarted > 0, "no search restarted on the probe's fixing");
 }
 
 /// Local-MIP on the heuristics worker offers points through the same verify gate, so the

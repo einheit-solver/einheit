@@ -20,9 +20,12 @@
 
 /// The share of the root's free integer columns the root fixing must fix for a restart.
 /// Provisional, not fitted.
-// The share of the root's free integer columns the root fixing must fix for a restart.
-// Provisional, not fitted: the forge fit decides it before the default can change.
 pub const SHARE: f64 = 0.2;
+
+/// The share of the free integer columns a racing probe's bounds must fix for a restart on them
+/// ([`Options::probing_restart_share`](crate::mip::Options::probing_restart_share)).
+/// Provisional, not fitted.
+pub const PROBE_SHARE: f64 = 0.2;
 
 /// Restarts per search at most. Provisional, not fitted: it bounds the work spent on root
 /// re-solves.

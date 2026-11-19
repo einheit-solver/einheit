@@ -18,8 +18,8 @@ propagates. When at least `restart_share` of the free integer columns are fixed,
 over on the model with those fixings, presolved again. The incumbent and the root's cuts are kept;
 the pseudocosts start fresh, and the restarted search does not probe again.
 
-[Probing in race mode](/milp/propagation/probing/) restarts the search the same way when it fixes
-that share, with `restart` off.
+[Probing in race mode](/milp/propagation/probing/) restarts the search the same way when its
+bounds fix `probing_restart_share` of the free integer columns, with `restart` off.
 
 ## When it matters
 
@@ -36,8 +36,8 @@ or lazy-constraint check.
 
 ### `restart_share` <B k="carry">0.2</B> · `mip.search.restart.share=F`
 
-The share of the free integer columns that must be fixed, in `(0, 1]`. Read by the probing race too.
-Provisional and not fitted.
+The share of the free integer columns the root fixings must fix, in `(0, 1]`. Provisional and not
+fitted. The probing race reads its own share, `probing_restart_share`.
 
 ### `max_restarts` <B k="carry">8</B>
 
