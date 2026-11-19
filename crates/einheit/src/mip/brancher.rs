@@ -72,9 +72,9 @@ pub trait Brancher {
         }
     }
 
-    /// Unreliable candidates this rule left unevaluated because its strong-branching budget was
-    /// spent, across the search. Read once when the racer finishes. The default is `0`, for a rule
-    /// without a budget.
+    /// Unreliable candidates this rule left unevaluated because its strong-branching budget or
+    /// allowance was spent or running out, across the search. Read once when the racer finishes.
+    /// The default is `0`, for a rule with neither.
     fn budget_skips(&self) -> u64 {
         0
     }
@@ -138,6 +138,9 @@ pub struct NodeView<'a> {
     /// What branching on each column did to the children so far: their propagated tightenings
     /// and how many were cut off ([`BranchHistory`]). `None` when the search keeps none.
     pub history: Option<&'a BranchHistory>,
+    /// What strong branching has cost the whole search against its other LPs
+    /// ([`ProbeLedger`]). `None` when the search keeps none; a rule then counts its own racer's.
+    pub ledger: Option<&'a ProbeLedger>,
 }
 
 /// Per column and side (`0` down, `1` up), how many children a branching created and how many of
@@ -213,6 +216,63 @@ impl BranchHistory {
             0.0
         } else {
             g[0].load(Ordering::Relaxed) as f64 / n as f64
+        }
+    }
+}
+
+/// What strong branching has cost a search against its other LPs, over every racer: the simplex
+/// iterations of the child LPs its branching rules solved below the root, and the iterations of
+/// every other LP the racers solved. The reliability rule reads it for its strong-branching
+/// allowance ([`Reliability::with_allowance`]).
+///
+/// One ledger serves the whole search: cloning shares it, every racer adds to it, and every racer
+/// reads the sum, as a single-threaded search would count every LP. Lock-free: the counts are
+/// relaxed atomic adds, so a reading can lag another racer's latest LP.
+#[derive(Debug, Clone, Default)]
+pub struct ProbeLedger(Arc<Ledger>);
+
+#[derive(Debug, Default)]
+struct Ledger {
+    probe_iters: AtomicU64,
+    lp_iters: AtomicU64,
+}
+
+/// One reading of a [`ProbeLedger`], or a rule's own counts where the search keeps no ledger.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Effort {
+    /// Simplex iterations of every strong-branching child LP below the root.
+    probe_iters: u64,
+    /// Simplex iterations of every other LP.
+    lp_iters: u64,
+}
+
+impl ProbeLedger {
+    /// Add `iters` simplex iterations of LPs outside strong branching.
+    pub fn add_lp(&self, iters: u64) {
+        self.0.lp_iters.fetch_add(iters, Ordering::Relaxed);
+    }
+
+    /// Add `iters` simplex iterations of one strong-branching child LP solved below the root.
+    pub fn add_probe(&self, iters: u64) {
+        self.0.probe_iters.fetch_add(iters, Ordering::Relaxed);
+    }
+
+    /// Simplex iterations of every strong-branching child LP below the root so far.
+    #[must_use]
+    pub fn probe_iters(&self) -> u64 {
+        self.0.probe_iters.load(Ordering::Relaxed)
+    }
+
+    /// Simplex iterations of every LP outside strong branching so far.
+    #[must_use]
+    pub fn lp_iters(&self) -> u64 {
+        self.0.lp_iters.load(Ordering::Relaxed)
+    }
+
+    fn read(&self) -> Effort {
+        Effort {
+            probe_iters: self.probe_iters(),
+            lp_iters: self.lp_iters(),
         }
     }
 }
@@ -793,6 +853,16 @@ impl<T: PseudocostTable> Brancher for Pseudocost<T> {
 /// candidate, and the unreliable ones keep their pseudocost scores until the racer's own LP work
 /// earns more. The root's strong branching is outside the budget: it initializes the pseudocosts
 /// every later node reads. Each racer holds its own budget, as a one-racer search would.
+///
+/// A strong-branching allowance ([`with_allowance`](Self::with_allowance), default none) bounds
+/// the child LPs' simplex iterations below the root over the whole search instead: a share of
+/// the iterations of the search's other LPs, plus a fixed number that are free ([`Allowance`]).
+/// While more than half of it is left, the rule decides as it does without one. Over the second
+/// half the reliability threshold falls from [`ETA_REL`] to [`ETA_FLOOR`], so fewer candidates
+/// are evaluated, and once it is spent a node evaluates none until the search's other LPs have
+/// earned more. The root's strong branching is outside it, as it is outside the budget. The rule
+/// is Achterberg's (2007, "Constraint Integer Programming", §5.7), with his values: half of the
+/// node LPs' iterations, 100,000 free, and a threshold falling from 8 to 1.
 pub struct Reliability<T: PseudocostTable = RacerTable> {
     pc: Pseudocost<T>,
     /// The node's bound changes plus one child's, reused across probes.
@@ -806,7 +876,8 @@ pub struct Reliability<T: PseudocostTable = RacerTable> {
     budget: Option<f64>,
     /// Whether the node being decided is the root, whose probes the budget does not count.
     at_root: bool,
-    /// Simplex iterations of the child LPs solved below the root: what the budget has spent.
+    /// Simplex iterations of the child LPs solved below the root: what the budget has spent,
+    /// and the allowance where the search keeps no [`ProbeLedger`].
     spent: u64,
     /// Unreliable candidates the budget left unevaluated, across the search.
     skips: u64,
@@ -820,6 +891,46 @@ pub struct Reliability<T: PseudocostTable = RacerTable> {
     /// Whether candidates are scored with the cutoff history
     /// ([`with_cutoff_history`](Self::with_cutoff_history)).
     cutoff_history: bool,
+    /// The strong-branching allowance; `None` bounds nothing.
+    allowance: Option<Allowance>,
+}
+
+/// A strong-branching allowance: the simplex iterations the child LPs of a search may take
+/// below the root.
+///
+/// With `lp` the iterations of every LP the search solved outside strong branching, the child
+/// LPs below the root may have taken `share · lp + free` iterations in all. The counts are the
+/// whole search's ([`NodeView::ledger`]), so one allowance holds for every racer.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Allowance {
+    /// Child-LP iterations allowed per iteration of the search's other LPs.
+    pub share: f64,
+    /// Child-LP iterations allowed whatever the other LPs took.
+    pub free: u64,
+}
+
+impl Allowance {
+    /// The child-LP iterations `effort` allows in all.
+    fn allowed(&self, effort: &Effort) -> f64 {
+        self.share * effort.lp_iters as f64 + self.free as f64
+    }
+
+    /// The reliability threshold under `effort`: [`ETA_REL`] while at least half of the
+    /// allowance is left, then falling linearly to [`ETA_FLOOR`] where it is spent; `None` once
+    /// it is overspent, when no candidate is evaluated.
+    fn threshold(&self, effort: &Effort) -> Option<f64> {
+        let (allowed, used) = (self.allowed(effort), effort.probe_iters as f64);
+        if used > allowed {
+            return None;
+        }
+        // The share of the allowance's second half that is left, in [0, 1].
+        let left = if allowed > 0.0 {
+            (2.0 * (allowed - used) / allowed).min(1.0)
+        } else {
+            0.0
+        };
+        Some(f64::from(ETA_FLOOR) + left * f64::from(ETA_REL - ETA_FLOOR))
+    }
 }
 
 impl Default for Reliability {
@@ -845,6 +956,20 @@ pub const ETA_REL: u32 = 8;
 /// Consecutive evaluations without a new best candidate after which the evaluation stops: the
 /// paper's lookahead `λ`, set to 4 (its §3.3 (iii) and (iv)).
 pub const LOOKAHEAD: u32 = 4;
+
+/// The least a strong-branching allowance lowers the reliability threshold to: one observation
+/// on each side (Achterberg 2007, §5.7), so a column never observed is evaluated while any
+/// allowance is left.
+pub const ETA_FLOOR: u32 = 1;
+
+/// The child-LP iterations a strong-branching allowance leaves free by default (Achterberg 2007,
+/// §5.7). A search whose strong branching takes fewer than this in all never meets its
+/// allowance.
+pub const ALLOWANCE_FREE: u64 = 100_000;
+
+/// The default share of a strong-branching allowance, as the `sb_allowance` setting spells it:
+/// half an iteration per iteration of the search's other LPs (Achterberg 2007, §5.7).
+pub const ALLOWANCE_SHARE: &str = "0.5";
 
 /// One branching candidate: column, value, current score, and whether that score is final for
 /// this node (reliable pseudocosts, or already evaluated).
@@ -885,7 +1010,18 @@ impl<T: PseudocostTable> Reliability<T> {
             chain_basis: Vec::new(),
             chain_live: false,
             cutoff_history: true,
+            allowance: None,
         }
+    }
+
+    /// This rule's settings on `table`, with nothing learned or spent.
+    fn like(&self, table: T) -> Self {
+        let mut rule = Reliability::on(Pseudocost { table });
+        rule.budget = self.budget;
+        rule.chain = self.chain;
+        rule.cutoff_history = self.cutoff_history;
+        rule.allowance = self.allowance;
+        rule
     }
 
     /// This rule with the cutoff history in its score (`on`, the default) or the product rule
@@ -937,6 +1073,54 @@ impl<T: PseudocostTable> Reliability<T> {
         self.budget
     }
 
+    /// This rule with a strong-branching allowance: over the whole search, the child LPs below
+    /// the root may take `share` simplex iterations per iteration of the search's other LPs, and
+    /// `free` more ([`Allowance`]).
+    ///
+    /// # Panics
+    ///
+    /// If `share` is negative or not finite.
+    #[must_use]
+    pub fn with_allowance(mut self, share: f64, free: u64) -> Self {
+        assert!(
+            share.is_finite() && share >= 0.0,
+            "a strong-branching allowance's share is finite and non-negative, not {share}"
+        );
+        self.allowance = Some(Allowance { share, free });
+        self
+    }
+
+    /// The strong-branching allowance; `None` without one.
+    #[must_use]
+    pub fn allowance(&self) -> Option<Allowance> {
+        self.allowance
+    }
+
+    /// What strong branching has cost against the other LPs: the search's counts where it keeps
+    /// a ledger, this rule's own and its racer's otherwise.
+    fn effort(&self, node: &NodeView<'_>) -> Effort {
+        match node.ledger {
+            Some(ledger) => ledger.read(),
+            None => Effort {
+                probe_iters: self.spent,
+                lp_iters: node.lp_iters,
+            },
+        }
+    }
+
+    /// Count the `iters` simplex iterations of one child LP of `node`.
+    fn count_probe(&mut self, node: &mut NodeView<'_>, iters: u64) {
+        self.probes += 1;
+        if !self.at_root {
+            self.spent += iters;
+            if let Some(ledger) = node.ledger {
+                ledger.add_probe(iters);
+            }
+        }
+        node.probes += 1;
+        node.probe_iters += iters;
+    }
+
     /// The pseudocosts learned so far.
     #[must_use]
     pub fn pseudocost(&self) -> &Pseudocost<T> {
@@ -976,7 +1160,6 @@ impl<T: PseudocostTable> Reliability<T> {
             bound_changes: &self.changes,
         };
         let child = node.handle.reoptimize(node.lp, &warm, opts);
-        self.probes += 1;
         if self.chain {
             // The child's final basis is dual feasible for every other child of this node when
             // its solve ended in phase 2: optimal, infeasible, or at its iteration cap.
@@ -989,11 +1172,7 @@ impl<T: PseudocostTable> Reliability<T> {
                 self.chain_basis.extend_from_slice(&child.var_status);
             }
         }
-        if !self.at_root {
-            self.spent += child.iters;
-        }
-        node.probes += 1;
-        node.probe_iters += child.iters;
+        self.count_probe(node, child.iters);
         node.probe_refactorizes += child.refactorizes;
         let outcome = ProbeOutcome::of(&child);
         if outcome.failed() {
@@ -1021,9 +1200,7 @@ impl<T: PseudocostTable> Reliability<T> {
             bound_changes: &self.changes,
         };
         let child = node.handle.reoptimize(node.lp, &warm, opts);
-        self.probes += 1;
-        node.probes += 1;
-        node.probe_iters += child.iters;
+        self.count_probe(node, child.iters);
         node.probe_refactorizes += child.refactorizes;
         let outcome = ProbeOutcome::of(&child);
         if outcome.failed() {
@@ -1098,24 +1275,12 @@ impl<T: PseudocostTable> Brancher for Reliability<T> {
     /// Another racer's rule, on this rule's table forked: a copy of a [`RacerTable`], the same
     /// [`FleetTable`].
     fn fork(&self) -> Option<Box<dyn Brancher + Send>> {
-        let mut fork = Reliability::on(Pseudocost {
-            table: self.pc.table.fork(),
-        });
-        fork.budget = self.budget;
-        fork.chain = self.chain;
-        fork.cutoff_history = self.cutoff_history;
-        Some(Box::new(fork))
+        Some(Box::new(self.like(self.pc.table.fork())))
     }
 
-    /// The same rule, budget and chaining on an empty table of the same kind.
+    /// The same rule and settings on an empty table of the same kind.
     fn fresh(&self) -> Option<Box<dyn Brancher + Send>> {
-        let mut fresh = Reliability::on(Pseudocost {
-            table: self.pc.table.fresh(),
-        });
-        fresh.budget = self.budget;
-        fresh.chain = self.chain;
-        fresh.cutoff_history = self.cutoff_history;
-        Some(Box::new(fresh))
+        Some(Box::new(self.like(self.pc.table.fresh())))
     }
 
     fn budget_skips(&self) -> u64 {
@@ -1128,6 +1293,18 @@ impl<T: PseudocostTable> Brancher for Reliability<T> {
         let history = node.history.filter(|_| self.cutoff_history);
         // A new node: its first probe starts from its own basis.
         self.chain_live = false;
+        // The budget and the allowance bind below the root; the root's own probes are outside
+        // both.
+        self.at_root = node.bounds.is_empty();
+        let allowance = self.allowance.filter(|_| !self.at_root);
+        // The observations a side needs at this node: fewer as the allowance runs out, and
+        // `None` once it is spent, when every candidate keeps its pseudocost score.
+        let eta = match allowance {
+            Some(a) => a.threshold(&self.effort(node)),
+            None => Some(f64::from(ETA_REL)),
+        };
+        // Candidates the allowance alone leaves unevaluated at this node.
+        let mut lowered = 0;
         self.cands.clear();
         for (j, &v) in node.sol.x.iter().enumerate() {
             if !lp.is_integer(j) {
@@ -1142,16 +1319,20 @@ impl<T: PseudocostTable> Brancher for Reliability<T> {
                 Some(h) => self.pc.with_cutoffs(h, j, dn, up),
                 None => score(dn, up),
             };
+            let observed = self.pc.reliability(j);
+            let settled = eta.is_none_or(|eta| f64::from(observed) >= eta);
+            lowered += u64::from(settled && observed < ETA_REL);
             self.cands.push(Cand {
                 col: j,
                 val: v,
                 score,
-                settled: self.pc.reliability(j) >= ETA_REL,
+                settled,
             });
         }
         if self.cands.is_empty() {
             return Branching::Integral;
         }
+        self.skips += lowered;
         // Pseudocost order, best first; a stable sort keeps column order among equal scores.
         self.cands.sort_by(|a, b| b.score.total_cmp(&a.score));
         if self.cands.iter().all(|c| c.settled) {
@@ -1167,8 +1348,6 @@ impl<T: PseudocostTable> Brancher for Reliability<T> {
             max_iters: ((2.0 * node.mean_lp_iters).ceil() as u64).max(1),
             ..node.opts.clone()
         };
-        // The budget below the root; the root's own probes are outside it.
-        self.at_root = node.bounds.is_empty();
         let limit = match self.budget {
             Some(q) if !self.at_root => Some(q * node.lp_iters as f64),
             _ => None,
@@ -1218,8 +1397,10 @@ impl<T: PseudocostTable> Brancher for Reliability<T> {
             if self.cands[i].settled {
                 continue;
             }
-            if limit.is_some_and(|l| self.spent as f64 >= l) {
-                // The budget is spent: the rest keep their pseudocost scores.
+            if limit.is_some_and(|l| self.spent as f64 >= l)
+                || allowance.is_some_and(|a| a.threshold(&self.effort(node)).is_none())
+            {
+                // The budget or the allowance is spent: the rest keep their pseudocost scores.
                 self.skips += self.cands[i..].iter().filter(|c| !c.settled).count() as u64;
                 spent_out = true;
                 break;
@@ -1490,6 +1671,19 @@ mod tests {
         lp_iters: u64,
         deadline: Option<Instant>,
     ) -> (Branching, u64) {
+        branch_on(rule, lp, cutoff_key, bounds, lp_iters, deadline, None)
+    }
+
+    /// [`branch_until`] in a search that keeps the strong-branching ledger `ledger`.
+    fn branch_on(
+        rule: &mut dyn Brancher,
+        lp: &Lp,
+        cutoff_key: f64,
+        bounds: &[(usize, f64, f64)],
+        lp_iters: u64,
+        deadline: Option<Instant>,
+        ledger: Option<&ProbeLedger>,
+    ) -> (Branching, u64) {
         let opts = lp_opts();
         let sol = crate::lp::solve(lp, &opts);
         assert_eq!(sol.status, LpStatus::Optimal);
@@ -1514,6 +1708,7 @@ mod tests {
             incumbent: None,
             points: None,
             history: None,
+            ledger,
         };
         let b = rule.branch(&mut node);
         (b, node.probes)
@@ -1570,6 +1765,152 @@ mod tests {
         // it the same first pair.
         let (_, probes) = branch_at(&mut *fork, &lp, f64::INFINITY, below, 1);
         assert_eq!((probes, fork.budget_skips()), (2, 1));
+    }
+
+    /// A reading of a ledger that holds `probe` child-LP iterations below the root and `lp`
+    /// iterations of other LPs.
+    fn effort(probe: u64, lp: u64) -> Effort {
+        Effort {
+            probe_iters: probe,
+            lp_iters: lp,
+        }
+    }
+
+    #[test]
+    fn the_threshold_falls_over_the_second_half_of_the_allowance() {
+        let a = Allowance {
+            share: 0.5,
+            free: 100,
+        };
+        // Nothing spent, and anything up to half: the paper's threshold.
+        assert_eq!(a.threshold(&effort(0, 0)), Some(f64::from(ETA_REL)));
+        assert_eq!(a.threshold(&effort(50, 0)), Some(f64::from(ETA_REL)));
+        // Past half it falls linearly, to the floor where the allowance is spent.
+        let at = |used| a.threshold(&effort(used, 0)).expect("allowance left");
+        assert!((at(60) - 6.6).abs() < 1e-12, "{}", at(60));
+        assert!((at(75) - 4.5).abs() < 1e-12, "{}", at(75));
+        assert!((at(90) - 2.4).abs() < 1e-12, "{}", at(90));
+        assert_eq!(at(100), f64::from(ETA_FLOOR));
+        // Spent: no candidate is evaluated.
+        assert_eq!(a.threshold(&effort(101, 0)), None);
+        // The other LPs earn more at the share.
+        assert_eq!(a.threshold(&effort(101, 1_000)), Some(f64::from(ETA_REL)));
+        assert_eq!(a.threshold(&effort(601, 1_000)), None);
+    }
+
+    #[test]
+    fn the_allowance_bounds_strong_branching_below_the_root_only() {
+        // The budget test's model: pseudocost picks column 0, strong branching column 3.
+        let lp = parts(&[(2.0, 0.5, 0.01), (10.0, 0.3, 10.0)]);
+        let below: &[(usize, f64, f64)] = &[(1, 0.0, f64::INFINITY)];
+
+        // An allowance of nothing leaves the root alone.
+        let mut rel = Reliability::default().with_allowance(0.0, 0);
+        let (b, probes) = branch_root(&mut rel, &lp, f64::INFINITY);
+        assert!(matches!(b, Branching::On { col: 3, .. }), "{b:?}");
+        assert_eq!((probes, rel.budget_skips()), (4, 0));
+
+        // Below the root, an allowance of nothing is spent by the first probe pair: the second
+        // candidate is skipped, and the next node solves no child LP at all.
+        let mut rel = Reliability::default().with_allowance(0.0, 0);
+        let (_, probes) = branch_at(&mut rel, &lp, f64::INFINITY, below, 1_000);
+        assert_eq!((probes, rel.budget_skips()), (2, 1));
+        let (b, probes) = branch_at(&mut rel, &lp, f64::INFINITY, below, 1_000);
+        assert!(matches!(b, Branching::On { .. }), "{b:?}");
+        assert_eq!((probes, rel.budget_skips()), (0, 3));
+
+        // An allowance the node cannot spend decides as no allowance does.
+        let mut rel = Reliability::default().with_allowance(0.0, ALLOWANCE_FREE);
+        let (b, probes) = branch_at(&mut rel, &lp, f64::INFINITY, below, 1_000);
+        assert!(matches!(b, Branching::On { col: 3, .. }), "{b:?}");
+        assert_eq!((probes, rel.budget_skips()), (4, 0));
+        let mut free = Reliability::default();
+        assert_eq!(
+            branch_at(&mut free, &lp, f64::INFINITY, below, 1_000),
+            (b, probes)
+        );
+    }
+
+    #[test]
+    fn an_allowance_running_out_takes_fewer_observations_as_reliable() {
+        let lp = parts(&[(2.0, 0.5, 0.01), (10.0, 0.3, 10.0)]);
+        let below: &[(usize, f64, f64)] = &[(1, 0.0, f64::INFINITY)];
+        // Both candidates observed twice on each side: unreliable at the paper's threshold.
+        let observed = |rule: &mut dyn Brancher| {
+            for col in [0, 3] {
+                for dir in [BranchDir::Down, BranchDir::Up] {
+                    rule.observe(col, dir, 0.5, 1.0);
+                    rule.observe(col, dir, 0.5, 1.0);
+                }
+            }
+        };
+        let mut free = Reliability::default();
+        // Size the table before the observations land in it.
+        let _ = free.select(&lp, &[0.0; 6], 1e-6);
+        observed(&mut free);
+        let (_, probes) = branch_at(&mut free, &lp, f64::INFINITY, below, 1_000);
+        assert_eq!(probes, 4, "two observations a side are not reliable");
+
+        // With 95 of 100 allowed iterations spent the threshold is 1.7: neither candidate is
+        // evaluated, and both count as left unevaluated.
+        let ledger = ProbeLedger::default();
+        ledger.add_probe(95);
+        let mut rel = Reliability::default().with_allowance(0.0, 100);
+        let _ = rel.select(&lp, &[0.0; 6], 1e-6);
+        observed(&mut rel);
+        let (b, probes) = branch_on(
+            &mut rel,
+            &lp,
+            f64::INFINITY,
+            below,
+            1_000,
+            None,
+            Some(&ledger),
+        );
+        assert!(matches!(b, Branching::On { .. }), "{b:?}");
+        assert_eq!((probes, rel.budget_skips()), (0, 2));
+        assert_eq!(ledger.probe_iters(), 95, "no child LP was solved");
+    }
+
+    #[test]
+    fn every_racer_spends_from_one_allowance() {
+        let lp = parts(&[(2.0, 0.5, 0.01), (10.0, 0.3, 10.0)]);
+        let below: &[(usize, f64, f64)] = &[(1, 0.0, f64::INFINITY)];
+        let ledger = ProbeLedger::default();
+        let mut rel = Reliability::default().with_allowance(0.0, 0);
+        let mut fork = rel.fork().expect("reliability forks");
+        // One racer's first probe pair spends the search's allowance.
+        let (_, probes) = branch_on(&mut rel, &lp, f64::INFINITY, below, 0, None, Some(&ledger));
+        assert_eq!(probes, 2);
+        assert!(ledger.probe_iters() > 0);
+        // The other racer's rule, which solved nothing itself, evaluates no candidate.
+        let (_, probes) = branch_on(
+            &mut *fork,
+            &lp,
+            f64::INFINITY,
+            below,
+            0,
+            None,
+            Some(&ledger),
+        );
+        assert_eq!((probes, fork.budget_skips()), (0, 2));
+
+        // A fork keeps the allowance's share: where the search's other LPs have earned enough,
+        // it evaluates as a rule without an allowance does.
+        let rel = Reliability::default().with_allowance(1.0, 0);
+        let mut fork = rel.fork().expect("reliability forks");
+        let ledger = ProbeLedger::default();
+        ledger.add_lp(1_000_000);
+        let (_, probes) = branch_on(
+            &mut *fork,
+            &lp,
+            f64::INFINITY,
+            below,
+            0,
+            None,
+            Some(&ledger),
+        );
+        assert_eq!((probes, fork.budget_skips()), (4, 0));
     }
 
     /// A child's final basis serves another child of the same node: started from it, the
@@ -1818,6 +2159,7 @@ mod tests {
             incumbent: None,
             points: None,
             history: None,
+            ledger: None,
         };
         let b = rule.branch(&mut node);
         (b, node.probes)

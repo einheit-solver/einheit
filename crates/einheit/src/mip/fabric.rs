@@ -42,7 +42,7 @@ use crate::lp::solution::BasisStatus;
 use crate::lp::{Lp, Options as LpOptions};
 
 use crate::mip::Options;
-use crate::mip::brancher::{BranchHistory, ProbeHelpers, ProbeOutcome, ProbeTask};
+use crate::mip::brancher::{BranchHistory, ProbeHelpers, ProbeLedger, ProbeOutcome, ProbeTask};
 use crate::mip::conflict::SharedProofs;
 use crate::mip::cuts::Cut;
 use crate::mip::implied::{self, ImpliedIntegers};
@@ -327,6 +327,8 @@ pub(crate) struct Shared<'a> {
     postsolve_rejects: AtomicU64,
     /// What the children of every racer's branchings did ([`BranchHistory`]).
     history: BranchHistory,
+    /// What strong branching has cost every racer against their other LPs ([`ProbeLedger`]).
+    probe_ledger: ProbeLedger,
     /// The model's indicators, when it has any: the racers then search the model with a slack
     /// column appended per indicator side ([`crate::mip::indicator`]), and a candidate is carried back
     /// to [`Self::orig`] by dropping the slacks and checked against every indicator.
@@ -651,6 +653,7 @@ impl<'a> Shared<'a> {
             post,
             postsolve_rejects: AtomicU64::new(0),
             history: BranchHistory::default(),
+            probe_ledger: ProbeLedger::default(),
             sides: None,
             orbitopes: &[],
             reduced: None,
@@ -1748,6 +1751,11 @@ impl<'a> Shared<'a> {
     pub(crate) fn history(&self, cols: usize) -> BranchHistory {
         self.history.ensure(cols);
         self.history.clone()
+    }
+
+    /// The search's strong-branching ledger ([`ProbeLedger`]).
+    pub(crate) fn probe_ledger(&self) -> ProbeLedger {
+        self.probe_ledger.clone()
     }
 
     pub(crate) fn node_handle(&self) -> bool {

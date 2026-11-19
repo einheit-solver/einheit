@@ -21,7 +21,8 @@
 //! stats.sb_iters=0          # --stats: their simplex iterations (also in stats.lp_iters)
 //! stats.pseudocost_table=fleet # --stats: fleet (one shared table) or racer (one per racer)
 //! stats.sb_budget=off       # --stats: the strong-branching budget quotient, off without one
-//! stats.sb_budget_skips=0   # --stats: unreliable candidates the budget left unevaluated
+//! stats.sb_allowance=0.5    # --stats: the strong-branching allowance's share, off without one
+//! stats.sb_budget_skips=0   # --stats: unreliable candidates the budget or allowance left unevaluated
 //! stats.sb_helped_probes=0  # --stats: root child LPs solved by racers waiting for work
 //! stats.racers=1            # --stats: racers that ran, the heuristics worker not counted
 //! stats.heur_worker=off     # --stats: whether the heuristics queue ran on a worker thread of its own
@@ -166,6 +167,14 @@
 //!   the budget is spent, unreliable candidates keep their pseudocost scores until the racer's LP
 //!   work earns more. Default off (no bound). `stats.sb_budget` reports the quotient and
 //!   `stats.sb_budget_skips` the candidates it left unevaluated.
+//! - `mip.branching.reliability.sb_allowance=QUOT`: with `mip.branching.use=reliability`, bound strong branching below the
+//!   root over the whole search to `QUOT` simplex iterations per iteration of the other LPs, plus
+//!   `mip.branching.reliability.sb_allowance_free=N` (100000) that are free. The root's strong
+//!   branching is outside it. Over the second half of the allowance the reliability threshold
+//!   falls from 8 to 1, and once it is spent no candidate is evaluated until the other LPs have
+//!   earned more. Default `0.5`; `off` for no allowance.
+//!   `stats.sb_allowance` reports the share, and `stats.sb_budget_skips` counts the candidates it
+//!   left unevaluated.
 //! - `mip.branching.reliability.chain=true|false`: with `mip.branching.use=reliability`, start each strong-branching probe from
 //!   the previous probe's final basis of the same node instead of the node's own, which skips
 //!   the restore's refactorization. Default `off` until the MILP gate decides.
@@ -859,6 +868,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         println!("stats.sb_iters={}", sol.sb_iters);
         println!("stats.pseudocost_table={}", resolved.table);
         println!("stats.sb_budget={}", resolved.sb_budget);
+        println!("stats.sb_allowance={}", resolved.sb_allowance);
         println!("stats.sb_budget_skips={}", sol.sb_budget_skips);
         println!("stats.sb_helped_probes={}", sol.sb_helped_probes);
         println!("stats.racers={}", sol.racers);

@@ -381,6 +381,8 @@ pub(crate) struct Resolved {
     pub(crate) table: String,
     /// The strong-branching budget's quotient, or `off`.
     pub(crate) sb_budget: String,
+    /// The strong-branching allowance's share, or `off`.
+    pub(crate) sb_allowance: String,
 }
 
 /// Configure every component the tree names, resolve its selections into `opts`, and create the
@@ -637,10 +639,18 @@ pub(crate) fn resolve(
         Some(Some(q)) => q,
         _ => "off".to_owned(),
     };
+    // Unset on the reliability rule, the allowance is the rule's default; a rule without the
+    // setting has none.
+    let sb_allowance = match setting("sb_allowance") {
+        Some(Some(q)) => q,
+        Some(None) => crate::mip::brancher::ALLOWANCE_SHARE.to_owned(),
+        None => "off".to_owned(),
+    };
     Ok(Resolved {
         brancher,
         table,
         sb_budget,
+        sb_allowance,
     })
 }
 
@@ -1213,6 +1223,7 @@ mod tests {
         let d = Options::default();
         assert_eq!(r.brancher.name(), DEFAULT_BRANCHING);
         assert_eq!(r.sb_budget, "off", "no budget is set");
+        assert_eq!(r.sb_allowance, "0.5", "the allowance is the rule's default");
         assert_eq!(
             (
                 opts.fix_propagate,

@@ -17,6 +17,8 @@
 // shared test-helper module; silence them here rather than per item.
 #![allow(unreachable_pub)]
 
+pub mod decimal;
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 

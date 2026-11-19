@@ -7,7 +7,10 @@ use einheit_plugin_sdk::mip::{Branch, Brancher, Ctx, Dir, MipItems, Node, Rows, 
 use einheit_plugin_sdk::{Config, Error, Plugin, Setting};
 
 use super::abi::{native_branch, native_separate};
-use crate::mip::brancher::{BranchDir, MostFractional, Pseudocost, Reliability};
+use crate::mip::brancher::{
+    ALLOWANCE_FREE, ALLOWANCE_SHARE, BranchDir, MostFractional, Pseudocost, PseudocostTable,
+    Reliability,
+};
 use crate::mip::cuts::Family;
 
 einheit_plugin_sdk::plugin_entry!(
@@ -57,22 +60,23 @@ fn plugin() -> Plugin {
             let chain = c.bool("chain").unwrap_or(false);
             let cutoff_history = c.bool("cutoff_history").unwrap_or(true);
             let budget = budget(c)?;
+            let allowance = allowance(c)?;
             Ok(Builtin(if fleet(c)? {
-                let rule = Reliability::fleet()
-                    .with_chain(chain)
-                    .with_cutoff_history(cutoff_history);
-                match budget {
-                    Some(q) => Box::new(rule.with_budget(q)),
-                    None => Box::new(rule),
-                }
+                Box::new(limited(
+                    Reliability::fleet()
+                        .with_chain(chain)
+                        .with_cutoff_history(cutoff_history),
+                    budget,
+                    allowance,
+                ))
             } else {
-                let rule = Reliability::default()
-                    .with_chain(chain)
-                    .with_cutoff_history(cutoff_history);
-                match budget {
-                    Some(q) => Box::new(rule.with_budget(q)),
-                    None => Box::new(rule),
-                }
+                Box::new(limited(
+                    Reliability::default()
+                        .with_chain(chain)
+                        .with_cutoff_history(cutoff_history),
+                    budget,
+                    allowance,
+                ))
             }))
         })
         .setting(Setting::choice(
@@ -86,6 +90,19 @@ fn plugin() -> Plugin {
             "off",
             "Strong branching below the root may spend this many simplex iterations per \
              iteration of the racer's other LPs; `off` for no bound.",
+        ))
+        .setting(Setting::string(
+            "sb_allowance",
+            ALLOWANCE_SHARE,
+            "Over the whole search, strong branching below the root may take this many simplex \
+             iterations per iteration of the other LPs, and `sb_allowance_free` more; the \
+             reliability threshold falls as the allowance runs out. `off` for no allowance.",
+        ))
+        .setting(Setting::int(
+            "sb_allowance_free",
+            ALLOWANCE_FREE as i64,
+            "With `sb_allowance`, the simplex iterations strong branching below the root may \
+             take whatever the other LPs took.",
         ))
         .setting(Setting::bool(
             "chain",
@@ -118,6 +135,42 @@ fn budget(c: &Config) -> Result<Option<f64>, Error> {
             Ok(q) if q.is_finite() && q >= 0.0 => Ok(Some(q)),
             _ => Err(format!("`sb_budget` is `off` or a number >= 0, not `{text}`").into()),
         },
+    }
+}
+
+/// The strong-branching allowance's share and free iterations, when `sb_allowance` sets one.
+fn allowance(c: &Config) -> Result<Option<(f64, u64)>, Error> {
+    let share = match c.str("sb_allowance").unwrap_or(ALLOWANCE_SHARE) {
+        "off" => return Ok(None),
+        text => match text.parse::<f64>() {
+            Ok(q) if q.is_finite() && q >= 0.0 => q,
+            _ => {
+                return Err(
+                    format!("`sb_allowance` is `off` or a number >= 0, not `{text}`").into(),
+                );
+            }
+        },
+    };
+    let free = c.int("sb_allowance_free").unwrap_or(ALLOWANCE_FREE as i64);
+    match u64::try_from(free) {
+        Ok(free) => Ok(Some((share, free))),
+        Err(_) => Err(format!("`sb_allowance_free` is a number >= 0, not `{free}`").into()),
+    }
+}
+
+/// `rule` with the budget and the allowance its settings ask for.
+fn limited<T: PseudocostTable>(
+    rule: Reliability<T>,
+    budget: Option<f64>,
+    allowance: Option<(f64, u64)>,
+) -> Reliability<T> {
+    let rule = match budget {
+        Some(q) => rule.with_budget(q),
+        None => rule,
+    };
+    match allowance {
+        Some((share, free)) => rule.with_allowance(share, free),
+        None => rule,
     }
 }
 

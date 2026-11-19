@@ -10,6 +10,8 @@ use einheit::lp::{Lp, Sense, VarType};
 use einheit::mip;
 use einheit::model::LpBuilder;
 
+use crate::common::decimal::{Lcg, decimal_model};
+
 /// max 3x + 2y  s.t.  3x + 4y ≤ 6,  x, y binary — optimum 3 at (1, 0).
 fn knapsack() -> Lp {
     let mut b = LpBuilder::new();
@@ -73,7 +75,38 @@ fn budgeted(quotient: f64) -> mip::BranchingRule {
     let quotient = quotient.to_string();
     mip::BranchingRule::builtin(
         "reliability",
-        &[("table", "racer"), ("sb_budget", quotient.as_str())],
+        &[
+            ("table", "racer"),
+            ("sb_budget", quotient.as_str()),
+            // The budget alone: the allowance is the rule's default and is its own tests'.
+            ("sb_allowance", "off"),
+        ],
+    )
+    .unwrap()
+}
+
+/// Reliability branching on per-racer tables with no strong-branching allowance: the rule these
+/// tests compare a budget or an allowance with. The allowance is the rule's default, so the arm
+/// without one says so.
+fn unbounded() -> mip::BranchingRule {
+    mip::BranchingRule::builtin(
+        "reliability",
+        &[("table", "racer"), ("sb_allowance", "off")],
+    )
+    .unwrap()
+}
+
+/// Reliability branching on per-racer tables, with a strong-branching allowance of `share`
+/// iterations per iteration of the search's other LPs and `free` more.
+fn allowed(share: f64, free: u64) -> mip::BranchingRule {
+    let (share, free) = (share.to_string(), free.to_string());
+    mip::BranchingRule::builtin(
+        "reliability",
+        &[
+            ("table", "racer"),
+            ("sb_allowance", share.as_str()),
+            ("sb_allowance_free", free.as_str()),
+        ],
     )
     .unwrap()
 }
@@ -122,12 +155,7 @@ fn same_optimum_oracle_vs_the_carry() {
         );
         assert_eq!(carry.status, mip::Status::Optimal);
         for racers in [1, 4] {
-            let rel = mip::solve(
-                &lp,
-                &opts(racers).with_brancher(
-                    mip::BranchingRule::builtin("reliability", &[("table", "racer")]).unwrap(),
-                ),
-            );
+            let rel = mip::solve(&lp, &opts(racers).with_brancher(unbounded()));
             assert_eq!(rel.status, mip::Status::Optimal, "{racers} racers");
             assert!(
                 (rel.objective - carry.objective).abs() < 1e-9,
@@ -143,18 +171,8 @@ fn same_optimum_oracle_vs_the_carry() {
 fn deterministic_run_to_run() {
     // One racer: identical trees, identical bits.
     let lp = multi_knapsack();
-    let a = mip::solve(
-        &lp,
-        &opts(1).with_brancher(
-            mip::BranchingRule::builtin("reliability", &[("table", "racer")]).unwrap(),
-        ),
-    );
-    let b = mip::solve(
-        &lp,
-        &opts(1).with_brancher(
-            mip::BranchingRule::builtin("reliability", &[("table", "racer")]).unwrap(),
-        ),
-    );
+    let a = mip::solve(&lp, &opts(1).with_brancher(unbounded()));
+    let b = mip::solve(&lp, &opts(1).with_brancher(unbounded()));
     assert_eq!(a.objective.to_bits(), b.objective.to_bits());
     assert_eq!(
         (a.nodes, a.lp_iters, a.sb_probes),
@@ -187,12 +205,7 @@ fn probed_children_that_hold_nothing_are_never_created() {
     // An infeasible child found by strong branching is not created: the root keeps its one
     // feasible child (2 nodes), where pseudocost branches both ways (3).
     let lp = up_child_infeasible();
-    let rel = mip::solve(
-        &lp,
-        &opts(1).with_brancher(
-            mip::BranchingRule::builtin("reliability", &[("table", "racer")]).unwrap(),
-        ),
-    );
+    let rel = mip::solve(&lp, &opts(1).with_brancher(unbounded()));
     let pc = mip::solve(
         &lp,
         &opts(1).with_brancher(
@@ -213,12 +226,7 @@ fn probed_children_that_hold_nothing_are_never_created() {
         parity: false,
         ..opts(1)
     };
-    let rel = mip::solve(
-        &lp,
-        &search.clone().with_brancher(
-            mip::BranchingRule::builtin("reliability", &[("table", "racer")]).unwrap(),
-        ),
-    );
+    let rel = mip::solve(&lp, &search.clone().with_brancher(unbounded()));
     let pc = mip::solve(
         &lp,
         &search.clone().with_brancher(
@@ -256,12 +264,7 @@ fn a_binding_budget_keeps_the_optimum_and_skips_candidates() {
         }
     }
     let lp = multi_knapsack();
-    let free = mip::solve(
-        &lp,
-        &opts(1).with_brancher(
-            mip::BranchingRule::builtin("reliability", &[("table", "racer")]).unwrap(),
-        ),
-    );
+    let free = mip::solve(&lp, &opts(1).with_brancher(unbounded()));
     let tight = mip::solve(&lp, &opts(1).with_brancher(budgeted(TIGHT)));
     assert_eq!(free.sb_budget_skips, 0, "no budget, nothing skipped");
     assert!(tight.sb_budget_skips > 0, "the budget never bound");
@@ -277,17 +280,153 @@ fn a_binding_budget_keeps_the_optimum_and_skips_candidates() {
 fn a_budget_that_never_binds_walks_the_unbudgeted_tree() {
     // One racer: a quotient no search can spend decides every node as no budget does.
     let lp = multi_knapsack();
-    let free = mip::solve(
-        &lp,
-        &opts(1).with_brancher(
-            mip::BranchingRule::builtin("reliability", &[("table", "racer")]).unwrap(),
-        ),
-    );
+    let free = mip::solve(&lp, &opts(1).with_brancher(unbounded()));
     let loose = mip::solve(&lp, &opts(1).with_brancher(budgeted(1e12)));
     assert_eq!(loose.sb_budget_skips, 0);
     assert_eq!(free.objective.to_bits(), loose.objective.to_bits());
     assert_eq!(
         (free.nodes, free.lp_iters, free.sb_probes),
         (loose.nodes, loose.lp_iters, loose.sb_probes)
+    );
+}
+
+#[test]
+fn a_binding_allowance_keeps_the_optimum_and_skips_candidates() {
+    // A share small enough to bind on the multi-knapsack's tree, with nothing free: strong
+    // branching below the root runs out, and the candidates it skips keep their pseudocost
+    // scores.
+    const TIGHT: f64 = 0.05;
+    for lp in [knapsack(), deeper(), multi_knapsack()] {
+        let carry = mip::solve(
+            &lp,
+            &opts(1).with_brancher(
+                mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap(),
+            ),
+        );
+        for racers in [1, 4] {
+            let rel = mip::solve(&lp, &opts(racers).with_brancher(allowed(TIGHT, 0)));
+            assert_eq!(rel.status, mip::Status::Optimal, "{racers} racers");
+            assert!(
+                (rel.objective - carry.objective).abs() < 1e-9,
+                "{racers} racers: the allowance changed the answer: {} vs {}",
+                rel.objective,
+                carry.objective
+            );
+        }
+    }
+    let lp = multi_knapsack();
+    let free = mip::solve(&lp, &opts(1).with_brancher(unbounded()));
+    let tight = mip::solve(&lp, &opts(1).with_brancher(allowed(TIGHT, 0)));
+    assert_eq!(free.sb_budget_skips, 0, "no allowance, nothing skipped");
+    assert!(tight.sb_budget_skips > 0, "the allowance never bound");
+    assert!(
+        tight.sb_iters < free.sb_iters,
+        "a binding allowance spent no less on strong branching: {} vs {}",
+        tight.sb_iters,
+        free.sb_iters
+    );
+    // Four racers spend from one allowance: together they take no more than a share of the
+    // search's other LP iterations beyond the root's own probes, which one racer's first node
+    // below the root can overshoot by the probes it had started.
+    let four = mip::solve(&lp, &opts(4).with_brancher(allowed(TIGHT, 0)));
+    assert!(
+        four.sb_budget_skips > 0,
+        "the allowance never bound at four racers"
+    );
+}
+
+#[test]
+fn an_allowance_that_never_binds_walks_the_unbounded_tree() {
+    // One racer: free iterations no search can spend decide every node as no allowance does,
+    // and so does the default allowance on a tree this small.
+    let lp = multi_knapsack();
+    let free = mip::solve(&lp, &opts(1).with_brancher(unbounded()));
+    for rule in [allowed(0.0, 1_000_000_000_000), allowed(0.5, 100_000)] {
+        let loose = mip::solve(&lp, &opts(1).with_brancher(rule));
+        assert_eq!(loose.sb_budget_skips, 0);
+        assert_eq!(free.objective.to_bits(), loose.objective.to_bits());
+        assert_eq!(
+            (free.nodes, free.lp_iters, free.sb_probes),
+            (loose.nodes, loose.lp_iters, loose.sb_probes)
+        );
+    }
+    assert!(
+        free.sb_iters < 100_000,
+        "the model outgrew the default's free iterations: {}",
+        free.sb_iters
+    );
+}
+
+#[test]
+fn the_allowance_settings_refuse_what_they_cannot_read() {
+    let rule = |settings: &[(&str, &str)]| mip::BranchingRule::builtin("reliability", settings);
+    assert!(rule(&[("sb_allowance", "0.5")]).is_ok());
+    assert!(rule(&[("sb_allowance", "off")]).is_ok());
+    assert!(rule(&[("sb_allowance", "-1")]).is_err());
+    assert!(rule(&[("sb_allowance", "half")]).is_err());
+    assert!(rule(&[("sb_allowance", "0.5"), ("sb_allowance_free", "0")]).is_ok());
+    assert!(rule(&[("sb_allowance", "0.5"), ("sb_allowance_free", "-5")]).is_err());
+}
+
+/// The allowance on random models with decimal data: a share small enough to bind with nothing
+/// free, and the rule's default, against the rule without one. A branching rule decides the path
+/// and never the answer, so every search ends optimal at one objective, which is the enumerated
+/// optimum where the model has no continuous column.
+#[test]
+fn an_allowance_reports_what_the_unbounded_rule_reports() {
+    let mut rng = Lcg(0x0a11_03a5);
+    let (mut bound, mut enumerated) = (0usize, 0usize);
+    let mut wrong: Vec<String> = Vec::new();
+    for index in 0..1_500 {
+        let (lp, _, truth) = decimal_model(&mut rng);
+        let free = mip::solve(&lp, &opts(1).with_brancher(unbounded()));
+        if free.status != mip::Status::Optimal {
+            wrong.push(format!(
+                "model {index}: the rule without an allowance ends {:?}",
+                free.status
+            ));
+            continue;
+        }
+        let scale = free.objective.abs().max(1.0);
+        if let Some(want) = truth {
+            enumerated += 1;
+            if (free.objective - want).abs() > 1e-6 * want.abs().max(1.0) {
+                wrong.push(format!(
+                    "model {index}: the rule without an allowance reports {} against the \
+                     enumerated {want}",
+                    free.objective
+                ));
+            }
+        }
+        for (name, rule) in [
+            ("a binding allowance", allowed(0.05, 0)),
+            ("the default allowance", allowed(0.5, 100_000)),
+        ] {
+            let got = mip::solve(&lp, &opts(1).with_brancher(rule));
+            if got.status != mip::Status::Optimal {
+                wrong.push(format!("model {index}, {name}: ends {:?}", got.status));
+            } else if (got.objective - free.objective).abs() > 1e-6 * scale {
+                wrong.push(format!(
+                    "model {index}, {name}: {} against {}",
+                    got.objective, free.objective
+                ));
+            }
+            if name == "a binding allowance" {
+                bound += usize::from(got.sb_budget_skips > 0);
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} findings:\n{}",
+        wrong.len(),
+        wrong[..wrong.len().min(20)].join("\n")
+    );
+    eprintln!("1500 models: the tight allowance bound on {bound}, {enumerated} enumerated");
+    // Non-vacuity: the tight allowance leaves candidates unevaluated on models of the battery.
+    assert!(bound >= 50, "the allowance bound on {bound} models");
+    assert!(
+        enumerated >= 200,
+        "{enumerated} models are held to an enumerated optimum"
     );
 }

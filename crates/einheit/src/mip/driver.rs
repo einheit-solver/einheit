@@ -21,7 +21,7 @@ use crate::lp::{
 };
 use crate::mip::brancher::{
     BranchDir, BranchHistory, Brancher, Branching, MostFractional, NodeView, ProbeHelpers,
-    ProbeOutcome, Pseudocost,
+    ProbeLedger, ProbeOutcome, Pseudocost,
 };
 use crate::mip::clique::CliqueTable;
 use crate::mip::conflict::{self, Analyzer, ConflictReport, Explainer, ModelRows, Proof};
@@ -3114,6 +3114,11 @@ struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
     /// How often the children of the search's branchings were cut off, every racer's, for a
     /// branching rule that reads it ([`NodeView::history`]).
     history: BranchHistory,
+    /// What strong branching has cost the search against its other LPs, every racer's, for a
+    /// branching rule that reads it ([`NodeView::ledger`]), and how many of this racer's LP
+    /// iterations outside strong branching it holds.
+    probe_ledger: ProbeLedger,
+    ledger_lp_iters: u64,
     /// Prune threshold in key space (`+inf` until the first incumbent verifies), derived from
     /// the shared incumbent key this racer last read ([`Racer::sync_cutoff`]).
     cutoff_key: f64,
@@ -3363,6 +3368,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             warm: Vec::new(),
             plunge: None,
             history: shared.history(lp.num_cols()),
+            probe_ledger: shared.probe_ledger(),
+            ledger_lp_iters: 0,
             cutoff_key: f64::INFINITY,
             seen_key: f64::INFINITY,
             cutoff_probed: f64::INFINITY,
@@ -7027,12 +7034,18 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             let solved = self.nodes.max(1) as f64;
             // The racer's LP work outside strong branching; a helper never solved the root, so it
             // counts the lead's.
-            let lp_iters = self.stats.lp_iters - self.stats.sb_iters
+            let own_lp_iters = self.stats.lp_iters - self.stats.sb_iters;
+            let lp_iters = own_lp_iters
                 + if self.lead() {
                     0
                 } else {
                     self.shared.root_lp_iters()
                 };
+            // The search's ledger takes what this racer's other LPs took since its last
+            // branching; the lead's hold the root's.
+            self.probe_ledger
+                .add_lp(own_lp_iters.saturating_sub(self.ledger_lp_iters));
+            self.ledger_lp_iters = own_lp_iters;
             let mut node = NodeView {
                 lp: self.relax(),
                 bounds: trail,
@@ -7062,6 +7075,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 incumbent: incumbent.as_ref().map(|(x, o)| (x.as_slice(), *o)),
                 points: Some(&mut points),
                 history: Some(&self.history),
+                ledger: Some(&self.probe_ledger),
             };
             let branching = self.brancher.branch(&mut node);
             self.stats.sb_probes += node.probes;

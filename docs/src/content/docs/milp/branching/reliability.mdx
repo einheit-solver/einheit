@@ -41,8 +41,9 @@ probes, the pseudocost ranking decides.
 Reliability branching is the default because it puts the expensive decisions where they pay: at
 the top of the tree, where pseudocosts are still guesses and a choice decides the most nodes. Once
 a column is reliable, it costs a table read like pseudocost branching. Its cost is the strong
-branching LPs; `stats.sb_*` counts them and their iterations. On a model where those LPs are
-expensive and the tree is shallow, `sb_budget` caps what they may spend.
+branching LPs; `stats.sb_*` counts them and their iterations. `sb_allowance` bounds what they may
+take over the whole search, so a model whose node LPs are expensive does not spend most of its
+time on them. `sb_budget` bounds what each racer may spend and is off by default.
 
 ## Options
 
@@ -57,6 +58,27 @@ Below the root, strong branching may spend at most `QUOT` simplex iterations per
 racer's other LPs. Once a racer's budget is spent, its unreliable columns keep their pseudocost
 scores and the best score over all columns is taken. The root's probes are never counted. The value
 is `off` or a number of at least 0.
+
+### `sb_allowance` <B k="carry">0.5</B> · `mip.branching.reliability.sb_allowance=QUOT`
+
+Over the whole search, strong branching below the root may take `QUOT` simplex iterations per
+iteration of the other LPs, plus `sb_allowance_free` iterations. The root's probes are not
+counted. All racers spend from this one allowance. While more than half of it is left, the rule
+decides as it does without one. Over the second half, a column needs fewer observations to count
+as reliable, down to one on each side, so fewer columns are evaluated. Once the allowance is
+spent, no column is evaluated until the other LPs have earned more. The value is `off` or a number
+of at least 0. The rule and its default values are from Achterberg (2007), §5.7.
+
+It binds on a model whose node LPs take many iterations, where `stats.sb_iters` would otherwise
+be most of `stats.lp_iters`. `stats.sb_budget_skips` counts the columns it left unevaluated. It is
+on because it reduced the wall-clock time across the test set; `off` removes the bound.
+<B k="path">path change</B>.
+
+### `sb_allowance_free` <B k="carry">100000</B> · `mip.branching.reliability.sb_allowance_free=N`
+
+With `sb_allowance`, the simplex iterations strong branching below the root may take whatever the
+other LPs took. A search whose strong branching takes fewer than `N` iterations in all is not
+changed by the allowance.
 
 ### `chain` <B k="off">false</B> · `mip.branching.reliability.chain=true|false`
 
