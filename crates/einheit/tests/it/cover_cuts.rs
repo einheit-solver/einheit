@@ -6,6 +6,10 @@
 //! 2. **The mechanism fires.** Covers on changes the separated cuts on some models.
 //! 3. **The search proves the optimum** with covers on, at one and four racers, against the
 //!    optimum enumerated over the binaries.
+//! 4. **Decimal data.** The models above sit on a half grid, which binary floating point holds
+//!    exactly. On knapsacks whose weights are hundredths, where a packing that fills the capacity
+//!    on paper exceeds it by a rounding error, the search still proves the optimum enumerated in
+//!    whole hundredths.
 
 #![cfg(feature = "mip")]
 
@@ -266,4 +270,184 @@ fn the_search_with_cover_cuts_proves_the_enumerated_optimum() {
             }
         }
     }
+}
+
+/// Maximize `2a + 1.5b + c` over binaries with `0.25a + 0.2b + 0.1c ≤ 0.3`. On paper `b` and `c`
+/// fill the knapsack, and the optimum is 2.5. In binary floating point their activity is
+/// `0.30000000000000004`, inside the feasibility tolerance.
+fn three_item_knapsack() -> Lp {
+    let mut b = LpBuilder::new();
+    b.sense(Sense::Maximize);
+    let x = b.add_var("a", 2.0, 0.0, 1.0);
+    let y = b.add_var("b", 1.5, 0.0, 1.0);
+    let z = b.add_var("c", 1.0, 0.0, 1.0);
+    b.add_constraint(
+        "cap",
+        &[(x, 0.25), (y, 0.2), (z, 0.1)],
+        f64::NEG_INFINITY,
+        0.3,
+    );
+    let mut lp = b.build().unwrap();
+    lp.col_type = vec![VarType::Binary; 3];
+    lp
+}
+
+/// The pin of a wrong answer: the root's point is `(0.8, 0, 1)`, its cover is `{a, c}`, and the
+/// lifting gave `b` the coefficient 1 on a margin of `2.8e-17`. The cut `a + b + c ≤ 1` removed
+/// `b = c = 1`, and the search at one racer reported 2 as the optimum.
+#[test]
+fn a_lifted_cover_keeps_the_packing_that_fills_the_knapsack() {
+    let lp = three_item_knapsack();
+    for presolve in [false, true] {
+        let got = mip::solve(
+            &lp,
+            &mip::Options {
+                // One racer: with several, a heuristic's point can report 2.5 beside the wrong
+                // bound.
+                racers: 1,
+                presolve,
+                ..mip::Options::default()
+            },
+        );
+        assert_eq!(got.status, mip::Status::Optimal, "presolve {presolve}");
+        assert!(
+            (got.objective - 2.5).abs() < 1e-9,
+            "presolve {presolve}: covers moved the optimum to {}",
+            got.objective
+        );
+        // The fixture's premise: the root LP is fractional at 2.6, so the cut loop separates on
+        // this model. That the cover of `{a, c}` is the cut the step decides is pinned on the
+        // separator itself, in `cover.rs`.
+        assert!(
+            (got.root_lp_bound - 2.6).abs() < 1e-9 && got.root_cuts >= 1,
+            "presolve {presolve}: root LP {}, {} cuts",
+            got.root_lp_bound,
+            got.root_cuts
+        );
+    }
+}
+
+/// A knapsack over 3 to 7 binaries whose weights are whole twentieths up to 0.6 and whose
+/// capacity is the weight of a random packing, so some packing fills it on paper. Returns the
+/// model, its optimum enumerated in whole twentieths and tenths, and whether an optimal packing
+/// fills the capacity on paper and exceeds it in binary floating point.
+fn decimal_knapsack(rng: &mut Lcg) -> (Lp, f64, bool) {
+    let n = rng.int(3, 7) as usize;
+    let weight: Vec<i64> = (0..n).map(|_| rng.int(1, 12)).collect();
+    let profit: Vec<i64> = (0..n).map(|_| rng.int(1, 30)).collect();
+    let packed: u32 = rng.int(1, (1 << n) - 1) as u32;
+    let total = |set: u32, of: &[i64]| -> i64 {
+        (0..n).filter(|&j| (set >> j) & 1 == 1).map(|j| of[j]).sum()
+    };
+    let cap = total(packed, &weight);
+    let mut b = LpBuilder::new();
+    b.sense(Sense::Maximize);
+    let vars: Vec<_> = (0..n)
+        .map(|j| b.add_var(format!("x{j}"), profit[j] as f64 / 10.0, 0.0, 1.0))
+        .collect();
+    let terms: Vec<_> = (0..n).map(|j| (vars[j], weight[j] as f64 / 20.0)).collect();
+    b.add_constraint("cap", &terms, f64::NEG_INFINITY, cap as f64 / 20.0);
+    let mut lp = b.build().unwrap();
+    lp.col_type = vec![VarType::Binary; n];
+
+    let best = (0..1u32 << n)
+        .filter(|&set| total(set, &weight) <= cap)
+        .map(|set| total(set, &profit))
+        .max()
+        .expect("the empty packing fits");
+    // An optimal packing that fills the capacity on paper and, summed in column order as the
+    // search's check sums it, lands above the capacity's own rounding.
+    let rounds_up = (0..1u32 << n).any(|set| {
+        total(set, &weight) == cap
+            && total(set, &profit) == best
+            && (0..n)
+                .filter(|&j| (set >> j) & 1 == 1)
+                .map(|j| weight[j] as f64 / 20.0)
+                .sum::<f64>()
+                > cap as f64 / 20.0
+    });
+    (lp, best as f64 / 10.0, rounds_up)
+}
+
+/// Solve `count` decimal knapsacks at one racer with covers on, with presolve and without, and
+/// once without covers, and hold each to the enumerated optimum. Returns how many models have an optimal packing that
+/// exceeds the capacity by rounding, and on how many covers changed the root's cuts.
+fn decimal_battery(seed: u64, count: usize) -> (usize, usize) {
+    let mut rng = Lcg(seed);
+    let (mut rounding, mut fired) = (0, 0);
+    let mut wrong: Vec<String> = Vec::new();
+    for model in 0..count {
+        let (lp, want, rounds_up) = decimal_knapsack(&mut rng);
+        rounding += usize::from(rounds_up);
+        let solve = |presolve: bool, cover_cuts: bool| {
+            mip::solve(
+                &lp,
+                &mip::Options {
+                    racers: 1,
+                    presolve,
+                    cover_cuts,
+                    ..mip::Options::default()
+                },
+            )
+        };
+        let without = solve(false, false);
+        if without.status != mip::Status::Optimal || (without.objective - want).abs() > 1e-9 {
+            wrong.push(format!(
+                "model {model}, covers off: {:?} {} against the enumerated {want}",
+                without.status, without.objective
+            ));
+        }
+        for presolve in [false, true] {
+            let got = solve(presolve, true);
+            if got.status != mip::Status::Optimal || (got.objective - want).abs() > 1e-9 {
+                wrong.push(format!(
+                    "model {model}, presolve {presolve}: {:?} {} against the enumerated {want}",
+                    got.status, got.objective
+                ));
+            }
+            if !presolve {
+                fired += usize::from(got.root_cuts != without.root_cuts);
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of {count} models:\n{}",
+        wrong.len(),
+        wrong[..wrong.len().min(20)].join("\n")
+    );
+    eprintln!(
+        "{count} knapsacks: {rounding} fill the capacity above its rounding, covers changed the \
+         root's cuts on {fired}"
+    );
+    (rounding, fired)
+}
+
+#[test]
+fn the_search_with_cover_cuts_proves_decimal_knapsacks() {
+    let (rounding, fired) = decimal_battery(0xdec1, 2_000);
+    // Non-vacuity: the battery holds the packings a rounding error puts above the capacity, and
+    // covers act on its models.
+    assert!(
+        rounding >= 80,
+        "{rounding} models fill the capacity above its rounding"
+    );
+    assert!(
+        fired >= 100,
+        "covers changed the root's cuts on {fired} models"
+    );
+}
+
+#[test]
+#[ignore = "thirty thousand models; nightly --run-ignored all"]
+fn the_search_with_cover_cuts_proves_decimal_knapsacks_at_scale() {
+    let (rounding, fired) = decimal_battery(0xdec2, 30_000);
+    assert!(
+        rounding >= 1_400,
+        "{rounding} models fill the capacity above its rounding"
+    );
+    assert!(
+        fired >= 1_700,
+        "covers changed the root's cuts on {fired} models"
+    );
 }

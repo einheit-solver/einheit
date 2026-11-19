@@ -20,7 +20,10 @@
 //! (2024, arXiv 2401.13773, §1) state it. With the cover sorted `a_1 ≥ … ≥ a_t`, `μ_h` its prefix
 //! sums and `ρ_h = max(0, a_{h+1} − (a_1 − λ))`: `g(z) = h` on `(μ_h − λ + ρ_h, μ_{h+1} − λ]`
 //! and `g(z) = h − (μ_h − λ + ρ_h − z)/ρ_1` on `(μ_h − λ, μ_h − λ + ρ_h]`. The cut is carried
-//! multiplied by `ρ_1` (or 1 when it is zero), so every coefficient stays dyadic.
+//! multiplied by `ρ_1` (or 1 when it is zero), so every coefficient stays dyadic. A weight that
+//! exceeds a step `μ_{h+1} − λ` by no more than the feasibility tolerance takes the value below
+//! the step (`lift`): `g` is nondecreasing, so the smaller coefficient is valid, and the margin
+//! is then the rounding of the row's data, which a point the search accepts does not respect.
 //!
 //! **With a continuous part** the row is a 0-1 knapsack set with a single continuous variable
 //! (Marchand and Wolsey 1999), and the cut is the lifted flow cover of Louveaux and Wolsey (2003,
@@ -264,12 +267,30 @@ fn knapsack_cover(
         }
         m
     };
+    // The tolerance the excess bar adds to `b`. A weight within it above a step of the lifting
+    // function counts as at the step: with `b = 0.3` and a cover of weights 0.25 and 0.1, an item
+    // of weight 0.2 sits `2.8e-17` above the step `0.25 − λ` in binary floating point, and the
+    // value above the step would cut off the point that packs it with the 0.1, which the search
+    // accepts.
+    let tol = bar.minus(b);
     let lift = |z: &Dyadic| -> Dyadic {
+        if z.compare(b) == Ordering::Greater {
+            // Heavier than b: the item cannot be packed at all; no coefficient is claimed.
+            return Dyadic::zero();
+        }
+        let z_low = z.minus(&tol);
         for h in 0..t {
             let start = mu[h].minus(&lambda);
-            // S_h = (μ_h − λ, μ_h − λ + ρ_h], h ≥ 1: h − (μ_h − λ + ρ_h − z)/ρ_1.
+            // F_h = (μ_h − λ + ρ_h, μ_{h+1} − λ], and the tolerance above its end: h. It is read
+            // before S_{h+1}, so a weight within the tolerance of the step stays below it.
             let mut s_end = start.clone();
             s_end.add(&rho[h]);
+            let f_end = mu[h + 1].minus(&lambda);
+            if z.compare(&s_end) == Ordering::Greater && z_low.compare(&f_end) != Ordering::Greater
+            {
+                return Dyadic::from_f64(h as f64).mul(&d);
+            }
+            // S_h = (μ_h − λ, μ_h − λ + ρ_h], h ≥ 1: h − (μ_h − λ + ρ_h − z)/ρ_1.
             if h >= 1
                 && rho[h].is_positive()
                 && z.compare(&start) == Ordering::Greater
@@ -279,13 +300,7 @@ fn knapsack_cover(
                 g.sub(&s_end.minus(z));
                 return g;
             }
-            // F_h = (μ_h − λ + ρ_h, μ_{h+1} − λ]: h.
-            let f_end = mu[h + 1].minus(&lambda);
-            if z.compare(&s_end) == Ordering::Greater && z.compare(&f_end) != Ordering::Greater {
-                return Dyadic::from_f64(h as f64).mul(&d);
-            }
         }
-        // Heavier than b: the item cannot be packed at all; no coefficient is claimed.
         Dyadic::zero()
     };
     let coefs = items
@@ -457,15 +472,20 @@ pub(super) fn screen_cover(
             .map(|h| (sorted[h] - (sorted[0] - lambda)).max(0.0))
             .collect();
         let rho1 = if t >= 2 { rho[1] } else { 0.0 };
+        // As `knapsack_cover`'s `lift`: a weight within the tolerance above a step stays below it.
+        let tol = bar - b;
         let g = |z: f64| -> f64 {
+            if z > b {
+                return 0.0;
+            }
             for h in 0..t {
                 let start = mu[h] - lambda;
                 let s_end = start + rho[h];
+                if z > s_end && z - tol <= mu[h + 1] - lambda {
+                    return h as f64;
+                }
                 if h >= 1 && rho[h] > 0.0 && z > start && z <= s_end {
                     return h as f64 - (s_end - z) / rho1;
-                }
-                if z > s_end && z <= mu[h + 1] - lambda {
-                    return h as f64;
                 }
             }
             0.0
@@ -620,6 +640,42 @@ mod tests {
         };
         assert!(flow(1.0 - 1e-8).is_none());
         assert!(flow(0.5).is_some(), "an excess of 0.5 is a flow cover");
+    }
+
+    /// A lifted coefficient must not rest on a rounding residue either. In
+    /// `0.25a + 0.2b + 0.1c ≤ 0.3` the cover `{a, c}` has `λ = 0.05`, and on paper `b`'s weight
+    /// is the step `0.25 − λ` of the lifting function: `b` packs beside `c`, and its coefficient
+    /// is 0. In binary floating point 0.2 is `2.8e-17` above that step, and the value above the
+    /// step gave `a + b + c ≤ 1`, which removes `b = c = 1`, a point whose activity
+    /// `0.30000000000000004` the search accepts. A weight a real margin above the step still
+    /// takes the value above it.
+    #[test]
+    fn a_weight_a_rounding_above_a_lifting_step_takes_the_value_below() {
+        // The premise: in binary floating point the item does not fit beside `c`.
+        let (w_b, w_c, cap) = (0.2f64, 0.1f64, 0.3f64);
+        assert!(w_b > cap - w_c && w_b + w_c > cap);
+        let x = [0.8, 0.0, 1.0];
+        let cut = |w_b: f64| {
+            let w = [0.25, w_b, 0.1];
+            let (lp, cols) = knapsack(&w, 0.3);
+            let base = BaseRow::from_le_row(&lp, &cols, &w, 0.3, &x).unwrap();
+            cover_cut(&base, &lp, None, &MirParams::default(), &x, &[]).expect("a and c cover")
+        };
+        let coefs = |cut: &Cut| -> [f64; 3] {
+            std::array::from_fn(|j| {
+                cut.cols
+                    .iter()
+                    .position(|&k| k == j)
+                    .map_or(0.0, |p| cut.coefs[p])
+            })
+        };
+        let at_the_step = cut(0.2);
+        assert_eq!(coefs(&at_the_step), [1.0, 0.0, 1.0]);
+        assert!((at_the_step.rhs - 1.0).abs() < 1e-12, "{}", at_the_step.rhs);
+        // Non-vacuity: 0.21 cannot be packed beside `c`, and the lifting says so.
+        let above_it = cut(0.21);
+        assert_eq!(coefs(&above_it), [1.0, 1.0, 1.0]);
+        assert!((above_it.rhs - 1.0).abs() < 1e-12, "{}", above_it.rhs);
     }
 
     /// Prasad et al. (2024), §2.1, first example: the cover {1, 2, 3, 4} of
