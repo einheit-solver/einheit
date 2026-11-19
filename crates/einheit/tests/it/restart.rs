@@ -252,25 +252,35 @@ fn the_search_with_restarts_proves_the_enumerated_optimum() {
 }
 
 /// Arm 5: the search proves the enumerated optimum (or infeasibility) under every rule for when
-/// the restart fires, with the restarted search carrying its incumbent as a reference, on 150
-/// random pure-integer models at one racer and at three.
+/// the restart fires, with the restarted search carrying its incumbent as a reference, at one
+/// racer and at three: on 150 random pure-integer models, and on twenty 18-item knapsacks, which
+/// restart under every rule.
 #[test]
 fn the_search_proves_the_enumerated_optimum_under_every_restart_rule() {
+    let rules = [
+        (mip::RestartLate::Always, 0.0),
+        (mip::RestartLate::Flat, 0.1),
+        (mip::RestartLate::Never, 0.0),
+    ];
     let mut rng = Lcg(3610);
-    let mut restarts = 0u64;
-    for model in 0..150 {
+    let mut models = Vec::new();
+    for _ in 0..150 {
         let n = rng.int(3, 7) as usize;
         let m = rng.int(2, 5) as usize;
-        let lp = integer_mip(&mut rng, n, m);
-        let want = enumerated_optimum(&lp);
-        for (late, min_reduction) in [
-            (mip::RestartLate::Always, 0.0),
-            (mip::RestartLate::Flat, 0.1),
-            (mip::RestartLate::Never, 0.0),
-        ] {
+        models.push((integer_mip(&mut rng, n, m), false));
+    }
+    // Eighteen items: 262,144 points to enumerate.
+    for _ in 0..20 {
+        models.push((knapsack(&mut rng, 18), true));
+    }
+    let mut raced = 0u64;
+    let mut pinned = [0u64; 3];
+    for (model, (lp, is_knapsack)) in models.iter().enumerate() {
+        let want = enumerated_optimum(lp);
+        for (rule, &(late, min_reduction)) in rules.iter().enumerate() {
             for racers in [1, 3] {
                 let got = mip::solve(
-                    &lp,
+                    lp,
                     &mip::Options {
                         racers,
                         restart: true,
@@ -298,12 +308,25 @@ fn the_search_proves_the_enumerated_optimum_under_every_restart_rule() {
                         );
                     }
                 }
-                restarts += u64::from(got.restarts);
+                if *is_knapsack && racers == 1 {
+                    pinned[rule] += u64::from(got.restarts);
+                } else {
+                    raced += u64::from(got.restarts);
+                }
             }
         }
     }
-    eprintln!("{restarts} restarts under the rules");
-    assert!(restarts > 0, "no search restarted under any rule");
+    eprintln!("restarts {pinned:?} on the knapsacks at one racer, {raced} elsewhere");
+    // Whether a model of a few columns restarts depends on the race's timing, as in arm 1, so
+    // those restarts are counted and not asserted. The knapsacks pin that the restart path ran
+    // under every rule: with one racer no race decides whether a knapsack restarts, and it
+    // restarts at a root, whose decision is due under every rule, no tree having an age yet.
+    for (rule, (late, _)) in rules.iter().enumerate() {
+        assert!(
+            pinned[rule] > 0,
+            "no knapsack restarted at one racer under {late:?}"
+        );
+    }
 }
 
 /// The search without restarts, at one racer.
