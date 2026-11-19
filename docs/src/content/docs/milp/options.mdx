@@ -194,6 +194,7 @@ default rule.
 | `racers` | `--racers N\|auto`, `mip.racers` | <B k="carry">physical_cores()</B> | Racers, each on its own thread. |
 | `reduced_cost_fixing` | `mip.search.reduced_cost_fixing=true\|false` | <B k="carry">true</B> | Tighten bounds from LP reduced costs once an integer point is known. |
 | `conflict_analysis` | `mip.search.conflict.enabled=true\|false` | <B k="off">false</B> | Learn a row from each node LP that is infeasible or reaches the cutoff, and a clause from each node proved empty, and propagate them at every node. Needs `mip.presolve.propagation`. |
+| `conflict_shorten` | `mip.search.conflict.shorten=true\|false` | <B k="off">false</B> | With conflict analysis, shorten a learned row that is too long to the columns whose bounds its node changed, and refuse it only when still too long. |
 | `restart` | `mip.search.restart.enabled=true\|false` | <B k="off">false</B> | Restart the search after the root when enough integer columns are fixed. |
 | `restart_share` | `mip.search.restart.share=F` | <B k="carry">0.2</B> | The share of free integer columns a restart needs fixed. |
 | `max_restarts` | — | <B k="carry">8</B> | Restarts per search at most. |

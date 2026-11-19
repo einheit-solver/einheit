@@ -7,6 +7,9 @@
 //!   objective, at one racer and at four;
 //! * non-vacuity: over the roster it learns rows of both kinds and clauses, and the rows prune or
 //!   tighten at nodes, and with it off every count is zero.
+//! * shortening (`Options::conflict_shorten`): on knapsacks over more columns than a learned row
+//!   may have, the search keeps the carry's answer, and learns rows where conflict analysis
+//!   without it refuses nearly every one.
 
 #![cfg(feature = "mip")]
 
@@ -136,5 +139,62 @@ fn conflict_analysis_learns_rows_and_uses_them() {
     assert!(
         on.prunes + on.tightenings > 0,
         "the learned rows never acted at a node: {on:?}"
+    );
+}
+
+/// Multi-dimensional knapsacks over 36 binaries: a dual proof there runs over every column, more
+/// than the 30 a learned row may have.
+fn wide_roster() -> Vec<(String, Lp)> {
+    (1..=4)
+        .map(|seed| (format!("mkp36-{seed}"), multi_knapsack(seed, 36, 3)))
+        .collect()
+}
+
+fn shortening(racers: usize, conflict_shorten: bool) -> mip::Options {
+    mip::Options {
+        conflict_shorten,
+        ..opts(racers, true)
+    }
+}
+
+#[test]
+fn shortened_proofs_keep_the_carrys_answer() {
+    for racers in [1, 4] {
+        for (name, lp) in wide_roster() {
+            let carry = mip::solve(&lp, &opts(racers, false));
+            let sol = mip::solve(&lp, &shortening(racers, true));
+            assert_eq!(sol.status, carry.status, "{name}, {racers} racers");
+            if carry.status == mip::Status::Optimal {
+                assert!(
+                    (sol.objective - carry.objective).abs() <= 1e-6,
+                    "{name}, {racers} racers: {} vs the carry's {}",
+                    sol.objective,
+                    carry.objective
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn shortening_learns_the_rows_that_were_too_long() {
+    let mut with = mip::conflict::ConflictReport::default();
+    let mut without = mip::conflict::ConflictReport::default();
+    for (_, lp) in wide_roster() {
+        with.add(&mip::solve(&lp, &shortening(1, true)).conflict);
+        without.add(&mip::solve(&lp, &shortening(1, false)).conflict);
+    }
+    let learned = |r: &mip::conflict::ConflictReport| r.learned_infeasible + r.learned_cutoff;
+    assert!(
+        without.refused > 10 * learned(&without).max(1),
+        "the whole proofs are not mostly refused here: {without:?}"
+    );
+    assert!(
+        learned(&with) > 10 * learned(&without).max(1),
+        "shortening learned no more rows: {with:?} against {without:?}"
+    );
+    assert!(
+        with.prunes + with.tightenings > 0,
+        "the shortened rows never acted at a node: {with:?}"
     );
 }

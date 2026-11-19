@@ -622,6 +622,13 @@ pub struct Options {
     /// [`propagation`](Self::propagation), and an idle row ages out. Default **off** until the MILP
     /// gate decides; `true` (`mip.search.conflict.enabled=true`) runs it.
     pub conflict_analysis: bool,
+    /// With [`conflict_analysis`](Self::conflict_analysis), a dual proof longer than conflict
+    /// analysis keeps is shortened to the columns whose bounds its node changed, and refused only
+    /// when still too long: every other column moves to the right-hand side at its global bound,
+    /// which leaves what the row proves at its node as it was. On a model with many columns a
+    /// node never touches, the whole proof is nearly always too long. Default **off**;
+    /// `true` (`mip.search.conflict.shorten=true`) shortens.
+    pub conflict_shorten: bool,
     /// **Root restarts** ([`restart`]): after the root's cut loop and heuristics, with an
     /// incumbent, fix columns from the root LP's reduced costs and the rows, and when at least
     /// [`restart_share`](Self::restart_share) of the free integer columns are fixed, start the
@@ -1192,6 +1199,7 @@ impl Default for Options {
             propagation: true,
             reduced_cost_fixing: true,
             conflict_analysis: false,
+            conflict_shorten: false,
             restart: false,
             restart_share: restart::SHARE,
             max_restarts: restart::MAX_RESTARTS,
@@ -1327,6 +1335,7 @@ impl std::fmt::Debug for Options {
             .field("propagation", &self.propagation)
             .field("reduced_cost_fixing", &self.reduced_cost_fixing)
             .field("conflict_analysis", &self.conflict_analysis)
+            .field("conflict_shorten", &self.conflict_shorten)
             .field("restart", &self.restart)
             .field("restart_share", &self.restart_share)
             .field("max_restarts", &self.max_restarts)

@@ -334,6 +334,10 @@
 //!   through the moves that made the node's box to a clause over binaries:
 //!   `stats.conflict_learned_clauses` counts them, `stats.conflict_refused_clauses` the
 //!   resolutions that gave none.
+//! - `mip.search.conflict.shorten=true|false`: with conflict analysis, a learned row that is too
+//!   long is shortened to the columns whose bounds its node changed, every other column moved to
+//!   the right-hand side at its global bound, and refused only when still too long
+//!   ([`Options::conflict_shorten`]). Default `off`.
 //! - `mip.search.restart.enabled=true|false`: after the root's cut loop and heuristics, with an incumbent, fix columns
 //!   from the root LP's reduced costs and the rows; when the fixings fix at least the restart
 //!   share of the free integer columns, start the search over on that model presolved again,

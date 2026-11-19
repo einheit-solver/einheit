@@ -3334,7 +3334,11 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             handle,
             prop: None,
             cert: Certificate::new(),
-            analyzer: Analyzer::new(),
+            analyzer: {
+                let mut analyzer = Analyzer::new();
+                analyzer.shorten = opts.conflict_shorten;
+                analyzer
+            },
             explainer: Explainer::new(),
             proofs_read: 0,
             fresh: Vec::new(),

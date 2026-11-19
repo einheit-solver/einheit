@@ -19,9 +19,13 @@
 //! The row is stated as `Σ gⱼxⱼ ≤ h + w·C` (`w = 0` for an infeasibility proof), its
 //! right-hand side loosened by what the tolerances let a feasible point violate the aggregated rows
 //! by, and refused unless it proves the node it came from empty. A coefficient far below the
-//! row's largest is moved to the right-hand side at its global bound, a row longer than both
-//! [`MAX_LEN_SHARE`] of the columns and [`MIN_MAX_LEN`] is refused, and the row is scaled to a largest coefficient
-//! of 1.
+//! row's largest is moved to the right-hand side at its global bound. A row longer than both
+//! [`MAX_LEN_SHARE`] of the columns and [`MIN_MAX_LEN`] is refused. With
+//! `Options::conflict_shorten` it is first shortened to the columns whose bounds the node
+//! changed: every other column goes to the right-hand side at the global bound the row leans
+//! on, which leaves what the row proves at its node as it was (the weakening of dual proofs in
+//! Witzig, Berthold & Heinz 2021), and it is refused only when still too long. The row is scaled
+//! to a largest coefficient of 1.
 //!
 //! **Using it.** The learned rows are a constraint kind of the node propagation
 //! ([`ConflictKind`]), shared by every racer through the search's pool ([`SharedProofs`]). Each is
@@ -179,7 +183,8 @@ pub enum Refusal {
     /// The multipliers aggregate no row that proves the node empty: a side they need is
     /// infinite, or the row holds somewhere in the box once the tolerances are allowed for.
     NoProof,
-    /// The proof is longer than both [`MAX_LEN_SHARE`] of the columns and [`MIN_MAX_LEN`].
+    /// The proof is longer than both [`MAX_LEN_SHARE`] of the columns and [`MIN_MAX_LEN`], also
+    /// over the columns whose bounds the node changed alone.
     TooLong,
     /// A clause would name a bound of a column that is not binary.
     NotBinary,
@@ -194,6 +199,9 @@ pub struct Analyzer {
     row_max: Vec<f64>,
     /// The `(rows, nonzeros)` of the relaxation `row_max` was read from.
     row_max_of: (usize, usize),
+    /// Whether a proof that is too long is shortened to the columns whose bounds the node
+    /// changed before it is refused ([`Options::conflict_shorten`](crate::mip::Options)).
+    pub shorten: bool,
 }
 
 impl Analyzer {
@@ -342,6 +350,39 @@ impl Analyzer {
                 }
                 cols.push(u32::try_from(j).expect("column index outgrew u32"));
                 vals.push(g);
+            }
+            let mut mag = mag;
+            if cols.len() > max_len && self.shorten {
+                // Too long as it stands: keep the columns whose bounds this node changed. A
+                // column whose bound on the side the row leans on is its global bound adds the
+                // same to the row's least activity here as at any node, so it goes to the
+                // right-hand side at that bound. The row left is implied by the proof and the
+                // global bounds, and proves this node empty exactly as the proof did; it is
+                // weaker only where another node tightens a column that was moved.
+                let (lo, hi) = (nb.lower(), nb.upper());
+                let mut kept = 0;
+                for at in 0..cols.len() {
+                    let (j, g) = (cols[at] as usize, vals[at]);
+                    let (global, here) = if g > 0.0 {
+                        (global_lo[j], lo[j])
+                    } else {
+                        (global_hi[j], hi[j])
+                    };
+                    if here == global && global.is_finite() {
+                        h.add(-g * global);
+                    } else {
+                        cols[kept] = cols[at];
+                        vals[kept] = g;
+                        kept += 1;
+                    }
+                }
+                cols.truncate(kept);
+                vals.truncate(kept);
+                if cols.is_empty() {
+                    too_long = true;
+                    continue;
+                }
+                mag = vals.iter().fold(0.0f64, |m, v| m.max(v.abs()));
             }
             if cols.len() > max_len {
                 too_long = true;
@@ -1001,6 +1042,69 @@ mod tests {
             Err(Infeasible)
         );
         assert_eq!(kind.prunes, 1);
+    }
+
+    /// Forty binaries with `Σ x ≥ 39`: at most one may be 0. A node with x0 = 0 and x1 = 0 is
+    /// infeasible, and its ray's proof runs over all forty columns, more than the 30 a proof may
+    /// have here. Thirty-eight of them sit at their global bounds: the proof is shortened to
+    /// `x0 + x1 ≥ 1`, which holds at every feasible point and breaks the node's box.
+    #[test]
+    fn a_proof_too_long_is_shortened_to_the_columns_the_node_changed() {
+        let n = 40;
+        let mut b = LpBuilder::new();
+        let x: Vec<_> = (0..n)
+            .map(|j| b.add_var(format!("x{j}"), 1.0, 0.0, 1.0))
+            .collect();
+        let row: Vec<_> = x.iter().map(|&c| (c, 1.0)).collect();
+        b.add_constraint("cover", &row, 39.0, f64::INFINITY);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; n];
+        let trail = [(0, 0.0, 0.0), (1, 0.0, 0.0)];
+        let nb = boxed(&lp, &trail);
+        // The row's multiplier is the ray of the node's infeasible LP. Without the shortening
+        // the proof is refused for its length.
+        assert_eq!(
+            Analyzer::new()
+                .infeasible(&lp, &[1.0], &nb, (&lp.col_lower, &lp.col_upper), TOL)
+                .unwrap_err(),
+            Refusal::TooLong
+        );
+        let mut shortening = Analyzer::new();
+        shortening.shorten = true;
+        let proof = shortening
+            .infeasible(&lp, &[1.0], &nb, (&lp.col_lower, &lp.col_upper), TOL)
+            .expect("the proof is shortened, not refused");
+        assert_eq!(proof.cols, vec![0, 1], "only the columns the node fixed");
+        // Every feasible point has at most one zero: check all forty-one of them.
+        for zero in 0..=n {
+            let lhs: f64 = proof
+                .cols
+                .iter()
+                .zip(&proof.vals)
+                .map(|(&j, &a)| if j as usize == zero { 0.0 } else { a })
+                .sum();
+            assert!(
+                lhs <= proof.rhs_at(f64::INFINITY) + 1e-9,
+                "the shortened proof cuts off the point with x{zero} = 0"
+            );
+        }
+        let mut again = boxed(&lp, &trail);
+        let mut kind = ConflictKind::new(lp.nnz());
+        kind.insert(&proof);
+        kind.start_node();
+        assert_eq!(
+            kind.propagate(&mut again, TOL, &mut { u64::MAX }),
+            Err(Infeasible)
+        );
+        // A node that changed more columns than a proof may have is still refused.
+        let wide: Vec<(usize, f64, f64)> = (0..35).map(|j| (j, 0.0, 0.0)).collect();
+        let nb = boxed(&lp, &wide);
+        assert_eq!(
+            shortening
+                .infeasible(&lp, &[1.0], &nb, (&lp.col_lower, &lp.col_upper), TOL)
+                .unwrap_err(),
+            Refusal::TooLong
+        );
     }
 
     /// With the incumbent at key −1 (x0 = 1), a node with x0 = 0 has LP bound 0 ≥ the cutoff:

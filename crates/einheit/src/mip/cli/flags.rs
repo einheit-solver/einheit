@@ -1639,6 +1639,21 @@ pub static FLAGS: &[Flag] = &[
         },
     },
     Flag {
+        name: "",
+        value: ON_OFF,
+        group: Group::Search,
+        help: "With conflict analysis, shorten a learned row that is too long to the columns \
+               whose bounds its node changed, and refuse it only when still too long.",
+        default: Some(|o| on_off(o.conflict_shorten)),
+        setting: None,
+        key: Some("mip.search.conflict.shorten"),
+        fields: &[field!(conflict_shorten)],
+        apply: |p, v| {
+            p.opts.conflict_shorten = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
         name: "--restart",
         value: ON_OFF,
         group: Group::Search,
