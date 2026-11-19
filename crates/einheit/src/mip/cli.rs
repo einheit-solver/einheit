@@ -367,6 +367,16 @@
 //!   instead, one point at a time (the root's point always).
 //! - `mip.search.restart.share=F`: with `mip.search.restart.enabled=true`, the share of the root's free integer columns the
 //!   root fixings must fix, in `(0, 1]`. Default `0.2`, provisional.
+//! - `mip.search.restart.late=always|flat|never`: when the root restart may fire once the tree has
+//!   run for longer than its root took ([`Options::restart_late`]): at every better incumbent,
+//!   only while the tree has not moved the bound above its root's, or never. Default `always`.
+//! - `mip.search.restart.min_reduction=F`: the share of its free integer columns a restart must
+//!   remove for the search it starts to restart on root fixings again
+//!   ([`Options::restart_min_reduction`]). Default `0`.
+//! - `mip.search.restart.reference=true|false`: a restarted search carries the incumbent as a
+//!   point of its own model, for the neighbourhoods its heuristics centre on the incumbent
+//!   ([`Options::restart_reference`]). Default `off`. `stats.sub_mip_carried` counts the
+//!   sub-MIPs centred on it.
 //! - `mip.search.node_lp.dse_reopt_per_row_below=M`: route the DSE recompute of node **re-solves** to the per-row
 //!   kernel when the model has fewer than `M` rows (the batched pass's fixed setup never amortizes
 //!   on tiny warm solves). Default off — the batched default applies everywhere. Read the effect
@@ -839,6 +849,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         println!("stats.sub_mip_nodes={}", sol.sub_mip_nodes);
         println!("stats.sub_mip_runs={}", sol.sub_mip_runs);
         println!("stats.sub_mip_empty={}", sol.sub_mip_empty);
+        println!("stats.sub_mip_carried={}", sol.sub_mip_carried);
         println!(
             "stats.closed_root={}/{}",
             sol.closed_root_rounds,

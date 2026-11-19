@@ -648,6 +648,16 @@ pub struct Options {
     /// restart on them ([`probing_race`](Self::probing_race); [`restart::PROBE_SHARE`] by
     /// default).
     pub probing_restart_share: f64,
+    /// When the root restart may still fire once the tree has run for longer than the solve's
+    /// first root took ([`RestartLate`]). Until then a restart discards at most a root's worth
+    /// of tree and is always allowed.
+    pub restart_late: RestartLate,
+    /// The share of its free integer columns a restart must remove for the search it starts to
+    /// restart on root fixings again. `0.0` asks for nothing.
+    pub restart_min_reduction: f64,
+    /// Whether a restarted search carries the incumbent as a point of its own model, for the
+    /// neighbourhoods its heuristics centre on the incumbent.
+    pub restart_reference: bool,
     /// Restarts per search at most ([`restart::MAX_RESTARTS`] by default).
     pub max_restarts: u32,
     /// Node-LP options. `driver` is forced to [`Driver::Dual`] and `presolve` to
@@ -1054,6 +1064,32 @@ impl ClosedRootRestart {
     }
 }
 
+/// When the root restart may fire once the tree has run for longer than the solve's first root
+/// took ([`Options::restart_late`]). A restart discards the tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RestartLate {
+    /// At every better incumbent, however far the tree has come.
+    #[default]
+    Always,
+    /// Only while the tree has not moved the bound above its root's: such a tree has nothing of
+    /// the dual side to lose.
+    Flat,
+    /// Never: a restart is the root's decision alone.
+    Never,
+}
+
+impl RestartLate {
+    /// The lowercase token the settings take.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RestartLate::Always => "always",
+            RestartLate::Flat => "flat",
+            RestartLate::Never => "never",
+        }
+    }
+}
+
 /// The method the root LP is solved by ([`Options::root_lp`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RootLp {
@@ -1208,6 +1244,9 @@ impl Default for Options {
             restart: false,
             restart_share: restart::SHARE,
             probing_restart_share: restart::PROBE_SHARE,
+            restart_late: RestartLate::Always,
+            restart_min_reduction: 0.0,
+            restart_reference: false,
             max_restarts: restart::MAX_RESTARTS,
             lp: LpOptions {
                 driver: Driver::Dual,
@@ -1345,6 +1384,9 @@ impl std::fmt::Debug for Options {
             .field("restart", &self.restart)
             .field("restart_share", &self.restart_share)
             .field("probing_restart_share", &self.probing_restart_share)
+            .field("restart_late", &self.restart_late)
+            .field("restart_min_reduction", &self.restart_min_reduction)
+            .field("restart_reference", &self.restart_reference)
             .field("max_restarts", &self.max_restarts)
             .field("lp", &self.lp)
             .field("callbacks", &self.callbacks)
@@ -1580,6 +1622,9 @@ pub struct Solution {
     pub sub_mip_empty: u64,
     /// Sub-MIPs that found a point.
     pub sub_mip_found: u64,
+    /// Sub-MIPs centred on the incumbent a restarted search carries
+    /// ([`Options::restart_reference`]), over every search of the solve.
+    pub sub_mip_carried: u64,
     /// Crossover sub-MIPs run ([`Options::crossover`]), and those that improved the incumbent.
     pub crossover_runs: u64,
     pub crossover_found: u64,

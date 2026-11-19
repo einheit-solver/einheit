@@ -253,6 +253,24 @@ pub fn rins_with(
     improve: f64,
     cap: f64,
 ) -> Neighbourhood {
+    let z = objective_of(model, incumbent);
+    rins_about(model, root_x, incumbent, int_tol, improve, cap, z)
+}
+
+/// [`rins_with`] centred on `centre`, a point that need not be the incumbent itself: the
+/// columns are fixed where the root LP value agrees with it, and the row asks the objective to
+/// beat `z`, the incumbent's objective without `model`'s constant, by `improve`. A restarted
+/// search centres on the incumbent it carries, which its own fixings may exclude.
+#[must_use]
+pub fn rins_about(
+    model: &Lp,
+    root_x: &[f64],
+    incumbent: &[f64],
+    int_tol: f64,
+    improve: f64,
+    cap: f64,
+    z: f64,
+) -> Neighbourhood {
     let mut sub = model.clone();
     let (mut fixed, mut integers) = (0usize, 0usize);
     for j in 0..model.num_cols() {
@@ -270,7 +288,7 @@ pub fn rins_with(
     }
     let agreed = fixed;
     widen(model, &mut sub, &mut fixed, integers, cap);
-    let sub = with_improvement_row(model, &sub, incumbent, improve);
+    let sub = with_objective_row(model, &sub, z, improve);
     Neighbourhood {
         sub,
         fixed,
@@ -380,7 +398,16 @@ fn widen(model: &Lp, sub: &mut Lp, fixed: &mut usize, integers: usize, cap: f64)
 /// `−Σ c·x ≤ −(z + improve)` when maximising, `z` the incumbent's objective without the model's
 /// constant. `sub` itself when the objective is empty.
 pub(crate) fn with_improvement_row(model: &Lp, sub: &Lp, incumbent: &[f64], improve: f64) -> Lp {
-    let z: f64 = model.obj.iter().zip(incumbent).map(|(c, x)| c * x).sum();
+    with_objective_row(model, sub, objective_of(model, incumbent), improve)
+}
+
+/// `model`'s objective at `point`, without the model's constant.
+fn objective_of(model: &Lp, point: &[f64]) -> f64 {
+    model.obj.iter().zip(point).map(|(c, x)| c * x).sum()
+}
+
+/// [`with_improvement_row`] for an incumbent of objective `z` (without the model's constant).
+fn with_objective_row(model: &Lp, sub: &Lp, z: f64, improve: f64) -> Lp {
     let sign = if model.sense == Sense::Minimize {
         1.0
     } else {
@@ -438,12 +465,18 @@ pub fn proximity(model: &Lp, incumbent: &[f64], improve: f64) -> Lp {
 /// sub-MIP from returning the incumbent itself.
 #[must_use]
 pub fn improvement(model: &Lp, point: &[f64], int_tol: f64) -> f64 {
+    improvement_over(model, point, objective_of(model, point), int_tol)
+}
+
+/// [`improvement`] over an incumbent of objective `z` (without the model's constant) whose
+/// stand-in in `model` is `point` ([`rins_about`]).
+#[must_use]
+pub fn improvement_over(model: &Lp, point: &[f64], z: f64, int_tol: f64) -> f64 {
     let integral = model
         .obj
         .iter()
         .enumerate()
         .all(|(j, &c)| c == 0.0 || (model.is_integer(j) && c.fract() == 0.0));
-    let z: f64 = model.obj.iter().zip(point).map(|(c, x)| c * x).sum();
     let snapped = point
         .iter()
         .enumerate()
@@ -529,6 +562,43 @@ mod tests {
         assert_eq!(nb.sub.num_rows(), 2);
         assert_eq!(nb.sub.row_upper[1], 3.0 - 0.5);
         assert!((nb.fixed_share() - 1.0 / 3.0).abs() < 1e-12);
+    }
+
+    /// Centred on a point that is not the incumbent, the neighbourhood fixes the columns that
+    /// agree with the centre and asks the objective to beat the incumbent's own value: the
+    /// centre's objective plays no part.
+    #[test]
+    fn rins_about_a_carried_point_asks_to_beat_the_incumbents_objective() {
+        let mut b = LpBuilder::new();
+        let x0 = b.add_var("x0", 1.0, 0.0, 1.0);
+        let x1 = b.add_var("x1", 1.0, 0.0, 1.0);
+        let x2 = b.add_var("x2", 2.0, 0.0, 1.0);
+        b.add_constraint("r", &[(x0, 1.0), (x1, 1.0), (x2, 1.0)], 1.0, f64::INFINITY);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 3];
+        // The centre's own objective is 4; the incumbent it stands for has 3.
+        let centre = [1.0, 1.0, 1.0];
+        let improve = improvement_over(&lp, &centre, 3.0, 1e-6);
+        assert_eq!(
+            improve,
+            1.0 - 1e-6,
+            "an integral objective improves by a unit"
+        );
+        let nb = rins_about(
+            &lp,
+            &[1.0, 0.5, 0.0],
+            &centre,
+            1e-6,
+            improve,
+            MAX_FIXED_SHARE,
+            3.0,
+        );
+        assert_eq!(nb.agreed, 1, "only x0 agrees with the centre");
+        assert_eq!((nb.sub.col_lower[0], nb.sub.col_upper[0]), (1.0, 1.0));
+        assert_eq!(nb.sub.row_upper[1], 3.0 - improve);
+        // Centred on the incumbent itself it is the neighbourhood `rins_with` builds.
+        let same = rins_with(&lp, &[1.0, 0.5, 0.0], &centre, 1e-6, 0.5, MAX_FIXED_SHARE);
+        assert_eq!(same.sub.row_upper[1], 4.0 - 0.5);
     }
 
     /// Maximising, the row is `−Σ c·x ≤ −(z + improve)`.

@@ -25,7 +25,8 @@ use crate::mip::fp;
 use crate::mip::lexred::LexOrder;
 use crate::mip::settings::Tree;
 use crate::mip::{
-    ClosedRootRestart, ClosedRootTrigger, HeurTime, ImpliedStrengthening, Options, RootLp,
+    ClosedRootRestart, ClosedRootTrigger, HeurTime, ImpliedStrengthening, Options, RestartLate,
+    RootLp,
 };
 
 /// One command-line option, or one `mip.*` value setting.
@@ -1698,6 +1699,65 @@ pub static FLAGS: &[Flag] = &[
                 ));
             }
             p.opts.restart_share = f;
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: Value::Choice(&["always", "flat", "never"]),
+        group: Group::Search,
+        help: "When the root restart may fire once the tree has run for longer than its root \
+               took: at every better incumbent, only while the tree has not moved the bound, or \
+               never.",
+        default: Some(|o| o.restart_late.as_str().to_owned()),
+        setting: None,
+        key: Some("mip.search.restart.late"),
+        fields: &[field!(restart_late)],
+        apply: |p, v| {
+            p.opts.restart_late = match v {
+                "flat" => RestartLate::Flat,
+                "never" => RestartLate::Never,
+                _ => RestartLate::Always,
+            };
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: Value::Text {
+            metavar: "F",
+            needs: "a value in [0, 1]",
+        },
+        group: Group::Search,
+        help: "The share of its free integer columns a restart must remove for the search it \
+               starts to restart on root fixings again, in `[0, 1]`.",
+        default: Some(|o| o.restart_min_reduction.to_string()),
+        setting: None,
+        key: Some("mip.search.restart.min_reduction"),
+        fields: &[field!(restart_min_reduction)],
+        apply: |p, v| {
+            let f: f64 = count("`mip.search.restart.min_reduction`", v)?;
+            if !(0.0..=1.0).contains(&f) {
+                return Err(format!(
+                    "`mip.search.restart.min_reduction` must be in [0, 1], got {v}"
+                ));
+            }
+            p.opts.restart_min_reduction = f;
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
+        value: ON_OFF,
+        group: Group::Search,
+        help: "A restarted search carries the incumbent as a point of its own model, for the \
+               neighbourhoods its heuristics centre on the incumbent.",
+        default: Some(|o| on_off(o.restart_reference)),
+        setting: None,
+        key: Some("mip.search.restart.reference"),
+        fields: &[field!(restart_reference)],
+        apply: |p, v| {
+            p.opts.restart_reference = v == "on";
             Ok(())
         },
     },

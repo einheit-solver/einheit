@@ -12,6 +12,12 @@
 //!    the one the search without restarts proves.
 //! 4. **The two shares are apart.** The racing probe restarts at its own share
 //!    ([`mip::Options::probing_restart_share`]); the root restart's share does not move it.
+//! 5. **The rules for when it fires, and the carried incumbent, change no answer.** The search
+//!    proves the enumerated optimum under every rule ([`mip::Options::restart_late`],
+//!    [`mip::Options::restart_min_reduction`]) with the restarted search centring its
+//!    neighbourhoods on the incumbent it carries ([`mip::Options::restart_reference`]); a
+//!    chain that must remove every free column ends after one restart; and the carried
+//!    incumbent reaches the restarted search, whose root sub-MIPs are centred on it.
 
 #![cfg(feature = "mip")]
 
@@ -243,6 +249,177 @@ fn the_search_with_restarts_proves_the_enumerated_optimum() {
     // count is reported, not asserted: the knapsack tests below pin, at one racer, that the
     // restart path runs.
     eprintln!("{restarts} restarts");
+}
+
+/// Arm 5: the search proves the enumerated optimum (or infeasibility) under every rule for when
+/// the restart fires, with the restarted search carrying its incumbent as a reference, on 150
+/// random pure-integer models at one racer and at three.
+#[test]
+fn the_search_proves_the_enumerated_optimum_under_every_restart_rule() {
+    let mut rng = Lcg(3610);
+    let mut restarts = 0u64;
+    for model in 0..150 {
+        let n = rng.int(3, 7) as usize;
+        let m = rng.int(2, 5) as usize;
+        let lp = integer_mip(&mut rng, n, m);
+        let want = enumerated_optimum(&lp);
+        for (late, min_reduction) in [
+            (mip::RestartLate::Always, 0.0),
+            (mip::RestartLate::Flat, 0.1),
+            (mip::RestartLate::Never, 0.0),
+        ] {
+            for racers in [1, 3] {
+                let got = mip::solve(
+                    &lp,
+                    &mip::Options {
+                        racers,
+                        restart: true,
+                        // Any root fixing restarts.
+                        restart_share: 1e-9,
+                        restart_late: late,
+                        restart_min_reduction: min_reduction,
+                        restart_reference: true,
+                        node_limit: Some(50_000),
+                        ..mip::Options::default()
+                    }
+                    .with_brancher(
+                        mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap(),
+                    ),
+                );
+                let what = format!("model {model}, {late:?}, {racers} racers");
+                match want {
+                    None => assert_eq!(got.status, mip::Status::Infeasible, "{what}"),
+                    Some(z) => {
+                        assert_eq!(got.status, mip::Status::Optimal, "{what}");
+                        assert!(
+                            (got.objective - z).abs() <= 1e-6 * z.abs().max(1.0),
+                            "{what}: {} against the enumerated {z}",
+                            got.objective
+                        );
+                    }
+                }
+                restarts += u64::from(got.restarts);
+            }
+        }
+    }
+    eprintln!("{restarts} restarts under the rules");
+    assert!(restarts > 0, "no search restarted under any rule");
+}
+
+/// The search without restarts, at one racer.
+fn run_base(lp: &Lp) -> mip::Solution {
+    mip::solve(
+        lp,
+        &mip::Options {
+            racers: 1,
+            node_limit: Some(50_000),
+            ..mip::Options::default()
+        }
+        .with_brancher(mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap()),
+    )
+}
+
+/// Arm 5: a restart that removes less than the share asked for is the last on root fixings. On
+/// twenty 40-item knapsacks with any root fixing restarting, a chain that must remove every free
+/// column never restarts twice where the plain chain does, and every answer is the search's
+/// without restarts.
+#[test]
+fn a_chain_of_restarts_ends_on_a_small_one() {
+    let mut rng = Lcg(91);
+    let mut chained = 0u32;
+    for model in 0..20 {
+        let lp = knapsack(&mut rng, 40);
+        let run = |min_reduction: f64| {
+            mip::solve(
+                &lp,
+                &mip::Options {
+                    // One racer: the comparison does not depend on a race's timing.
+                    racers: 1,
+                    restart: true,
+                    restart_share: 1e-9,
+                    restart_min_reduction: min_reduction,
+                    restart_reference: true,
+                    node_limit: Some(50_000),
+                    ..mip::Options::default()
+                }
+                .with_brancher(
+                    mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap(),
+                ),
+            )
+        };
+        let off = run_base(&lp);
+        let plain = run(0.0);
+        let once = run(1.0);
+        for (what, sol) in [("plain", &plain), ("once", &once)] {
+            assert_eq!(sol.status, mip::Status::Optimal, "model {model}, {what}");
+            assert!(
+                (sol.objective - off.objective).abs() <= 1e-6 * off.objective.abs().max(1.0),
+                "model {model}, {what}: {} with restarts, {} without",
+                sol.objective,
+                off.objective
+            );
+        }
+        assert!(
+            once.restarts <= 1,
+            "model {model}: {} restarts though none removed every free column",
+            once.restarts
+        );
+        chained = chained.max(plain.restarts);
+    }
+    eprintln!("longest chain {chained}");
+    assert!(chained >= 2, "no plain chain restarted twice");
+}
+
+/// Arm 5: the incumbent reaches the restarted search as a point of its model. On twenty 40-item
+/// knapsacks with a sub-MIP at every root and any root fixing restarting, restarted searches
+/// centre root sub-MIPs on the incumbent they carry; with the reference off none does; and
+/// every answer is the search's without restarts.
+#[test]
+fn a_restarted_search_is_handed_its_incumbent_as_a_point() {
+    let mut rng = Lcg(91);
+    let mut carried = 0u64;
+    for model in 0..20 {
+        let lp = knapsack(&mut rng, 40);
+        let run = |reference: bool| {
+            mip::solve(
+                &lp,
+                &mip::Options {
+                    // One racer: no race's timing, and the sub-MIP runs at the root itself.
+                    racers: 1,
+                    sub_mip: true,
+                    restart: true,
+                    restart_share: 1e-9,
+                    restart_reference: reference,
+                    node_limit: Some(50_000),
+                    ..mip::Options::default()
+                }
+                .with_brancher(
+                    mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap(),
+                ),
+            )
+        };
+        let off = run_base(&lp);
+        let (with, without) = (run(true), run(false));
+        for (what, sol) in [("with", &with), ("without", &without)] {
+            assert_eq!(sol.status, mip::Status::Optimal, "model {model}, {what}");
+            assert!(
+                (sol.objective - off.objective).abs() <= 1e-6 * off.objective.abs().max(1.0),
+                "model {model}, {what} the reference: {} against {}",
+                sol.objective,
+                off.objective
+            );
+        }
+        assert_eq!(
+            without.sub_mip_carried, 0,
+            "model {model}: a carried centre with the reference off"
+        );
+        carried += with.sub_mip_carried;
+    }
+    eprintln!("{carried} root sub-MIPs centred on a carried incumbent");
+    assert!(
+        carried > 0,
+        "no restarted search centred a sub-MIP on its incumbent"
+    );
 }
 
 /// Probing that races the root ([`mip::Options::probing_race`]) proves the enumerated optimum (or

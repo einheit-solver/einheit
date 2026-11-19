@@ -526,6 +526,23 @@ pub(crate) struct Shared<'a> {
     /// neighbourhood on it ([`Options::sub_mip`], [`Options::heur_queue`]) or a plugin
     /// component sees it.
     search_point: Mutex<Option<Arc<Vec<f64>>>>,
+    /// The incumbent a restarted search starts with, as a point of its own space: the search
+    /// it restarts held it in its space, and it is carried through the restart's presolve with
+    /// every column held to this model's bounds ([`Self::with_reference`]). It need not be a
+    /// point of this model, whose fixings keep only better points; it is what a neighbourhood is
+    /// centred on until this search installs a point of its own.
+    reference: Option<Arc<Vec<f64>>>,
+    /// What the solve's first root took, from the start of its search to the start of its
+    /// tree: the yardstick a tree's age is read against when a restart is decided
+    /// ([`crate::mip::restart::due`]). A restarted search takes it from the search it restarts;
+    /// its own root, which starts from that search's cuts and incumbent, is no measure of what a
+    /// root costs.
+    root_time: OnceLock<Duration>,
+    /// Whether a restart earlier in this solve removed too few columns for the search to
+    /// restart on root fixings again ([`Options::restart_min_reduction`]). The root's fixings
+    /// are still read at every better incumbent, for the proof they give when they leave no
+    /// point.
+    restart_spent: bool,
     /// The incumbents the search point replaced, newest last, at most [`POOL`]: the solution pool
     /// crossover draws from ([`Self::solutions`]). Written only when the incumbent improves.
     solutions: Mutex<Vec<Arc<Vec<f64>>>>,
@@ -743,6 +760,9 @@ impl<'a> Shared<'a> {
             conflicts: Vec::new(),
             learned: SharedProofs::default(),
             search_point: Mutex::new(None),
+            reference: None,
+            root_time: OnceLock::new(),
+            restart_spent: false,
             solutions: Mutex::new(Vec::new()),
             search_installs: AtomicU64::new(0),
             live: LiveRows::default(),
@@ -941,6 +961,50 @@ impl<'a> Shared<'a> {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         (pool, self.search_installs.load(Ordering::Acquire))
+    }
+
+    /// The same state for a restarted search that carries the incumbent as `point`, in the
+    /// searched model's space ([`Self::reference`]).
+    pub(crate) fn with_reference(mut self, point: Option<Vec<f64>>) -> Self {
+        self.reference = point.map(Arc::new);
+        self
+    }
+
+    /// The same state for a restarted search, with what the solve's first root took
+    /// ([`Self::root_time`]).
+    pub(crate) fn with_root_time(self, took: Option<Duration>) -> Self {
+        if let Some(took) = took {
+            let _ = self.root_time.set(took);
+        }
+        self
+    }
+
+    /// The same state for a search that may not restart on root fixings again
+    /// ([`Self::restart_spent`]).
+    pub(crate) fn with_restart_spent(mut self, spent: bool) -> Self {
+        self.restart_spent = spent;
+        self
+    }
+
+    /// Whether the chain of restarts on root fixings has ended for this solve.
+    pub(crate) fn restart_spent(&self) -> bool {
+        self.restart_spent
+    }
+
+    /// Record what this search's root took, unless the search carries the first root's.
+    pub(crate) fn set_root_time(&self, took: Duration) {
+        let _ = self.root_time.set(took);
+    }
+
+    /// What the solve's first root took, once a root has ended.
+    pub(crate) fn root_time(&self) -> Option<Duration> {
+        self.root_time.get().copied()
+    }
+
+    /// The carried incumbent of a restarted search in the searched model's space, when it has
+    /// one: the centre of a neighbourhood while the search has installed no point of its own.
+    pub(crate) fn reference(&self) -> Option<Arc<Vec<f64>>> {
+        self.reference.clone()
     }
 
     /// The installed incumbent's point in the searched model's space, when it is kept.

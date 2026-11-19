@@ -725,6 +725,7 @@ fn race_restarting<Br: Brancher, R: Reporter>(
     };
     let seeded = seed.is_some();
     let inherited = carried.closed_after_move;
+    let was_spent = carried.restart_spent;
     let (mut sol, restart) = race_on(
         lp,
         orig,
@@ -743,8 +744,10 @@ fn race_restarting<Br: Brancher, R: Reporter>(
     if seeded {
         proven_by_seed(&mut sol);
     }
-    let (Some((model, fixed, prepared, conflicts, closed, orbitopes)), Some(next)) =
-        (restart, next)
+    let (
+        Some((model, fixed, prepared, conflicts, closed, orbitopes, point, root_time)),
+        Some(next),
+    ) = (restart, next)
     else {
         return sol;
     };
@@ -772,6 +775,12 @@ fn race_restarting<Br: Brancher, R: Reporter>(
         x: sol.x.clone(),
         objective: sol.objective,
     });
+    // The incumbent as a point of the restarted model, when the search carries one.
+    let point = point.filter(|_| opts.restart_reference);
+    // A restart that removed too few of the free integer columns is the last on root fixings
+    // ([`Options::restart_min_reduction`]): the search it starts, and those after it, keep
+    // their trees.
+    let restart_spent = was_spent || removed_share(lp, &model) < opts.restart_min_reduction;
     // Orbitopes the restart's presolve does not let it carry ([`orbitopes_through`]).
     let mut dropped = 0;
     let mut later = if opts.presolve {
@@ -801,6 +810,9 @@ fn race_restarting<Br: Brancher, R: Reporter>(
             restarted: true,
             rounds_done: prepared,
             closed_after_move: after_move,
+            reference: point.map(|x| carry_point(&x, Some(&map), &presolved.model)),
+            root_time,
+            restart_spent,
         };
         race_restarting(
             &presolved.model,
@@ -829,6 +841,9 @@ fn race_restarting<Br: Brancher, R: Reporter>(
                 restarted: true,
                 rounds_done: prepared,
                 closed_after_move: after_move,
+                reference: point.map(|x| carry_point(&x, None, &model)),
+                root_time,
+                restart_spent,
             },
             false,
             opts,
@@ -863,6 +878,8 @@ type Restarting = (
     Vec<(u32, u32)>,
     Option<ClosedShape>,
     Vec<PackingOrbitope>,
+    Option<Arc<Vec<f64>>>,
+    Option<Duration>,
 );
 
 /// How the root that asks for a restart adopted the closed-root loop, which decides the stop
@@ -893,6 +910,13 @@ struct Carried {
     /// Whether an earlier search of this chain restarted in the closed shape after a shipped
     /// loop that had moved the bound ([`ClosedShape::AfterMove`]): later restarts keep its stop.
     closed_after_move: bool,
+    /// The incumbent of the search it restarts as a point of this search's model
+    /// ([`carry_point`]), for the neighbourhoods its heuristics centre on the incumbent.
+    reference: Option<Vec<f64>>,
+    /// What the solve's first root took ([`Shared::root_time`]).
+    root_time: Option<Duration>,
+    /// Whether the chain of restarts on root fixings has ended ([`Shared::restart_spent`]).
+    restart_spent: bool,
 }
 
 /// The options of a search restarted in the closed shape: clique and zero-half cuts and the
@@ -957,6 +981,48 @@ fn carry_orbitopes(
             })
         })
         .collect()
+}
+
+/// The share of `before`'s free integer columns that `after`, the same columns under a
+/// restart's bounds, fixes. `1.0` when `before` has none.
+fn removed_share(before: &Lp, after: &Lp) -> f64 {
+    let free = |m: &Lp| {
+        (0..m.num_cols())
+            .filter(|&j| m.is_integer(j) && m.col_lower[j] < m.col_upper[j])
+            .count()
+    };
+    let was = free(before);
+    if was == 0 {
+        return 1.0;
+    }
+    1.0 - free(after) as f64 / was as f64
+}
+
+/// A point of the model a search restarts from, carried to `model`, the model the restarted
+/// search starts on: each column that kept its value through the restart's presolve (`map`,
+/// [`crate::lp::presolve::Reductions::reduced_columns`]; `None` when the model was not presolved)
+/// takes it, and every column is held to `model`'s bounds. A column with no unchanged image
+/// takes its bound nearest zero. The result need not be a point of `model`.
+fn carry_point(x: &[f64], map: Option<&[Option<usize>]>, model: &Lp) -> Vec<f64> {
+    let held = |j: usize, v: f64| v.max(model.col_lower[j]).min(model.col_upper[j]);
+    let mut out: Vec<f64> = (0..model.num_cols()).map(|j| held(j, 0.0)).collect();
+    match map {
+        Some(map) => {
+            for (&v, image) in x.iter().zip(map) {
+                if let Some(j) = *image
+                    && j < out.len()
+                {
+                    out[j] = held(j, v);
+                }
+            }
+        }
+        None => {
+            for (j, &v) in x.iter().enumerate().take(out.len()) {
+                out[j] = held(j, v);
+            }
+        }
+    }
+    out
 }
 
 /// Probing's conflicts carried to a presolved model: each literal's column mapped through `map`
@@ -1063,6 +1129,7 @@ fn carry_first_race(later: &mut Solution, first: &Solution) {
     later.heur_sub_mip_calls += first.heur_sub_mip_calls;
     later.heur_sub_mip_secs += first.heur_sub_mip_secs;
     later.heur_sub_mip_found += first.heur_sub_mip_found;
+    later.sub_mip_carried += first.sub_mip_carried;
     later.cutoff_probes += first.cutoff_probes;
     later.sb_probes += first.sb_probes;
     later.sb_iters += first.sb_iters;
@@ -1142,6 +1209,9 @@ fn race_on_indicators<Br: Brancher, R: Reporter>(
         None,
         Vec::new(),
         None,
+        None,
+        None,
+        false,
         false,
         false,
         opts,
@@ -1186,6 +1256,9 @@ fn race_on<Br: Brancher, R: Reporter>(
         restarted,
         rounds_done,
         closed_after_move: _,
+        reference: carried_reference,
+        root_time: carried_root_time,
+        restart_spent,
     } = carried;
     // The rounds on probing's two-sided results ([`Options::implied_strengthening`]) run where
     // the model already holds a probe's result: in a restarted search, or when probing before
@@ -1457,6 +1530,10 @@ fn race_on<Br: Brancher, R: Reporter>(
         chain.as_ref(),
         conflicts,
         seed,
+        // A search that substituted columns out searches another space than the point's.
+        carried_reference.filter(|x| chained.is_empty() && x.len() == lp.num_cols()),
+        carried_root_time,
+        restart_spent,
         allow_restart,
         probe_race,
         opts,
@@ -1819,6 +1896,9 @@ fn race_shared<Br: Brancher, R: Reporter>(
     chain: Option<&ChainOffer>,
     conflicts: Vec<(u32, u32)>,
     seed: Option<Incumbent>,
+    reference: Option<Vec<f64>>,
+    root_time: Option<Duration>,
+    restart_spent: bool,
     allow_restart: bool,
     probe_race: bool,
     opts: &Options,
@@ -1880,6 +1960,9 @@ fn race_shared<Br: Brancher, R: Reporter>(
     .with_orbital(orbital)
     .with_chain(chain)
     .with_restart(allow_restart)
+    .with_reference(reference)
+    .with_root_time(root_time)
+    .with_restart_spent(restart_spent)
     .with_heur_queue(queue, opts.heur_time)
     .with_conflicts(conflicts)
     .within(outer);
@@ -1982,6 +2065,9 @@ fn race_shared<Br: Brancher, R: Reporter>(
                 }
             }),
             shared.orbitopes().to_vec(),
+            // The incumbent as this search holds it, or the one it was itself restarted with.
+            shared.search_point().or_else(|| shared.reference()),
+            shared.root_time(),
         )
     });
     let rule = shared.prune_rule(lp);
@@ -2347,6 +2433,8 @@ struct RacerStats {
     sub_mip_runs: u64,
     sub_mip_empty: u64,
     sub_mip_found: u64,
+    /// Sub-MIPs centred on the incumbent a restarted search carries ([`Racer::carried_centre`]).
+    sub_mip_carried: u64,
     sub_mip_rate: f64,
     /// Crossover sub-MIPs run, and those that improved the incumbent ([`Options::crossover`]).
     crossover_runs: u64,
@@ -2699,6 +2787,7 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
         o.stats.sub_mip_runs += h.stats.sub_mip_runs;
         o.stats.sub_mip_empty += h.stats.sub_mip_empty;
         o.stats.sub_mip_found += h.stats.sub_mip_found;
+        o.stats.sub_mip_carried += h.stats.sub_mip_carried;
         o.stats.crossover_runs += h.stats.crossover_runs;
         o.stats.crossover_found += h.stats.crossover_found;
         o.stats.proximity_runs += h.stats.proximity_runs;
@@ -2928,6 +3017,7 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         sub_mip_runs: o.stats.sub_mip_runs,
         sub_mip_empty: o.stats.sub_mip_empty,
         sub_mip_found: o.stats.sub_mip_found,
+        sub_mip_carried: o.stats.sub_mip_carried,
         crossover_runs: o.stats.crossover_runs,
         crossover_found: o.stats.crossover_found,
         proximity_runs: o.stats.proximity_runs,
@@ -3100,6 +3190,10 @@ struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
     /// root heuristics with restarts on: the restart is then decided in the tree, at each better
     /// incumbent.
     root_sol: Option<(Vec<f64>, Vec<f64>)>,
+    /// When the racer was made, and when its root ended and its tree began: what a restart
+    /// would discard is read against what the root took ([`Racer::restart_is_due`]).
+    race_began: Instant,
+    tree_began: Option<Instant>,
     root_fix_key: f64,
     /// The root box the global bounds are derived in; made at the first derivation.
     root_box: Option<NodeBox>,
@@ -3364,6 +3458,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             local: None,
             crossed: (0, 0),
             root_sol: None,
+            race_began: Instant::now(),
+            tree_began: None,
             root_fix_key: f64::INFINITY,
             root_box: None,
             trail: Vec::new(),
@@ -3910,8 +4006,13 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                             }
                         }
                         self.pull_level2();
-                        match self
-                            .restart_decision(&root.row_duals, &root.x)
+                        let decided = self.restart_decision(&root.row_duals, &root.x);
+                        // The root ends here: a restart decided later discards a tree.
+                        let now = Instant::now();
+                        self.tree_began = Some(now);
+                        self.shared
+                            .set_root_time(now.duration_since(self.race_began));
+                        match decided
                             .or_else(|| self.probe_checkpoint())
                             .or_else(|| self.cutoff_probe())
                         {
@@ -5369,7 +5470,10 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             .iter()
             .filter(|&&(j, lo, hi)| free(j) && lo == hi)
             .count();
-        if !restart::triggers(fixed, n_free, self.opts.restart_share) {
+        if !restart::triggers(fixed, n_free, self.opts.restart_share)
+            || self.shared.restart_spent()
+            || !self.restart_is_due()
+        {
             return None;
         }
         let mut model = relax.clone();
@@ -5378,6 +5482,25 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             model.col_upper[j] = hi;
         }
         Some(Restart::On(Box::new(model), fixed, false))
+    }
+
+    /// Whether a restart on root fixings may fire now ([`restart::due`],
+    /// [`Options::restart_late`]): the tree's age against what the solve's first root took
+    /// ([`Shared::root_time`]), and for the flat rule whether the search's bound still stands
+    /// where this search's root put it.
+    fn restart_is_due(&self) -> bool {
+        let Some(tree_began) = self.tree_began else {
+            return true;
+        };
+        let root = self
+            .shared
+            .root_time()
+            .unwrap_or_else(|| tree_began.duration_since(self.race_began));
+        restart::due(self.opts.restart_late, tree_began.elapsed(), root, || {
+            let root = self.key(self.root.cut_bound);
+            let now = self.shared.open_bound(self.me, self.open_bound_key());
+            !root.is_finite() || now <= root + ROOT_MOVE * root.abs().max(1.0)
+        })
     }
 
     fn end_race(&self, stop: Stop) -> Outcome {
@@ -5421,6 +5544,20 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             return None;
         }
         self.shared.search_point()
+    }
+
+    /// The centre of a RINS neighbourhood in a restarted search that has installed no point of
+    /// its own: the incumbent it was restarted with, as carried to its model
+    /// ([`Shared::reference`]), and that incumbent's objective without `model`'s constant,
+    /// which the neighbourhood must beat. `None` in a search that carries none, or once the
+    /// incumbent is feasibility jump's.
+    fn carried_centre(&self, model: &Lp) -> Option<(Arc<Vec<f64>>, f64)> {
+        if self.shared.incumbent_is_fj() {
+            return None;
+        }
+        let point = self.shared.reference()?;
+        let objective = self.shared.incumbent_objective()?;
+        (point.len() == model.num_cols()).then_some((point, objective - model.obj_offset))
     }
 
     /// A sub-search's point with its continuous columns re-solved at the LP's vertex
@@ -5792,13 +5929,19 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         }
         let model = self.heur_relax();
         let int_tol = self.opts.int_tol;
-        let nb = match self.rins_centre() {
-            Some(point) => {
+        let nb = match (self.rins_centre(), self.carried_centre(model)) {
+            (Some(point), _) => {
                 self.stats.sub_mip_kind = submip::Kind::Rins;
                 let improve = submip::improvement(model, &point, int_tol);
                 submip::rins_with(model, root_x, &point, int_tol, improve, rate.cap())
             }
-            None => {
+            (None, Some((point, z))) => {
+                self.stats.sub_mip_kind = submip::Kind::Rins;
+                self.stats.sub_mip_carried += 1;
+                let improve = submip::improvement_over(model, &point, z, int_tol);
+                submip::rins_about(model, root_x, &point, int_tol, improve, rate.cap(), z)
+            }
+            (None, None) => {
                 self.stats.sub_mip_kind = submip::Kind::Rens;
                 submip::rens_with(model, root_x, int_tol, rate.cap(), rate.boxed())
             }
@@ -8539,6 +8682,9 @@ mod tests {
                     restarted: false,
                     rounds_done: false,
                     closed_after_move: false,
+                    reference: None,
+                    root_time: None,
+                    restart_spent: false,
                 },
                 false,
                 &opts,
@@ -10445,6 +10591,198 @@ mod tests {
         ));
         shared.set_search_point(vec![1.0]);
         assert_eq!(racer.rins_centre().as_deref(), Some(&vec![1.0]));
+    }
+
+    /// A restarted search holds its incumbent as a value and, when it carries one, as a point of
+    /// its own model. Until it installs a point of its own, that point is the centre of its RINS
+    /// neighbourhoods, with the incumbent's objective less the model's constant as the value to
+    /// beat. A search that carries none, or whose incumbent is feasibility jump's, has no such
+    /// centre, and a point of its own takes over.
+    #[test]
+    fn a_restarted_search_centres_on_the_incumbent_it_carries() {
+        let mut b = LpBuilder::new();
+        let x = b.add_var("x", 2.0, 0.0, 1.0);
+        let y = b.add_var("y", 3.0, 0.0, 1.0);
+        b.add_constraint("r", &[(x, 1.0), (y, 1.0)], 1.0, f64::INFINITY);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 2];
+        lp.obj_offset = 10.0;
+        let opts = Options::default();
+        let carried = Incumbent {
+            x: vec![0.0, 1.0],
+            objective: 13.0,
+        };
+        // No carried point: nothing to centre on.
+        let bare = Shared::new(&lp, None, &opts, 1.0, 2, MemoryWatch::none());
+        let mut quiet = Silent;
+        let racer = Racer::new(&lp, &opts, &bare, 0, MostFractional, &mut quiet);
+        assert!(bare.offer(carried.clone(), false));
+        assert!(racer.carried_centre(&lp).is_none());
+
+        let shared = Shared::new(&lp, None, &opts, 1.0, 2, MemoryWatch::none())
+            .with_reference(Some(vec![0.0, 1.0]));
+        let mut quiet = Silent;
+        let racer = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut quiet);
+        assert!(
+            racer.carried_centre(&lp).is_none(),
+            "no incumbent, no value to beat"
+        );
+        assert!(shared.offer(carried, false));
+        assert!(racer.rins_centre().is_none(), "no point of its own yet");
+        let (point, z) = racer.carried_centre(&lp).expect("the carried incumbent");
+        assert_eq!((point.as_slice(), z), ([0.0, 1.0].as_slice(), 3.0));
+        // Feasibility jump's point is no centre, carried or not.
+        shared.mark_fj_incumbent();
+        assert!(racer.carried_centre(&lp).is_none());
+        // A point of its own takes over.
+        assert!(shared.offer(
+            Incumbent {
+                x: vec![1.0, 0.0],
+                objective: 12.0
+            },
+            false
+        ));
+        shared.set_search_point(vec![1.0, 0.0]);
+        assert_eq!(racer.rins_centre().as_deref(), Some(&vec![1.0, 0.0]));
+    }
+
+    /// A sub-MIP of a restarted search is the RINS neighbourhood of the incumbent it carries,
+    /// where a search that carries none takes RENS around the LP point. On the knapsack
+    /// `max 3x + 2y`, `3x + 4y <= 6`, the search holds the value 2 and carries the point
+    /// `(0, 0)`, which is not the incumbent's and need not be: the neighbourhood fixes `y = 0`,
+    /// where the LP point agrees with it, asks for more than 2 and finds `x = 1`.
+    #[test]
+    fn a_sub_mip_of_a_restarted_search_is_centred_on_the_incumbent_it_carries() {
+        let lp = binary_knapsack();
+        let opts = Options {
+            racers: 1,
+            ..Options::default()
+        };
+        let held = Incumbent {
+            x: vec![0.0, 1.0],
+            objective: 2.0,
+        };
+        let root_x = [1.0, 0.0];
+
+        let shared = Shared::new(&lp, None, &opts, -1.0, 1, MemoryWatch::none())
+            .with_reference(Some(vec![0.0, 0.0]));
+        let mut quiet = Silent;
+        let mut racer = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut quiet);
+        assert!(shared.offer(held.clone(), false));
+        let outcome = racer.sub_mip_once(&root_x, submip::FixingRate::default(), false);
+        assert_eq!(racer.stats.sub_mip_kind, submip::Kind::Rins);
+        assert_eq!(racer.stats.sub_mip_carried, 1);
+        assert_eq!(outcome, Some(submip::Outcome::Found));
+        assert_eq!(shared.incumbent_objective(), Some(3.0));
+
+        // The same search without a carried point: RENS, and no neighbourhood counted.
+        let bare = Shared::new(&lp, None, &opts, -1.0, 1, MemoryWatch::none());
+        let mut quiet = Silent;
+        let mut racer = Racer::new(&lp, &opts, &bare, 0, MostFractional, &mut quiet);
+        assert!(bare.offer(held, false));
+        racer.sub_mip_once(&root_x, submip::FixingRate::default(), false);
+        assert_eq!(racer.stats.sub_mip_kind, submip::Kind::Rens);
+        assert_eq!(racer.stats.sub_mip_carried, 0);
+    }
+
+    /// The lead reads its tree's age against what the solve's first root took, which a restarted
+    /// search carries from the search it restarts: at its root a restart is always due, in a
+    /// young tree too, and in an old one as [`Options::restart_late`] says. A tree with no node
+    /// below its root's bound is not flat.
+    #[test]
+    fn the_lead_reads_its_trees_age_against_the_first_root() {
+        let lp = binary_knapsack();
+        let long_ago = Instant::now() - Duration::from_secs(60);
+        for (late, old_tree_restarts) in [
+            (crate::mip::RestartLate::Always, true),
+            (crate::mip::RestartLate::Never, false),
+            (crate::mip::RestartLate::Flat, false),
+        ] {
+            let opts = Options {
+                restart_late: late,
+                ..Options::default()
+            };
+            // The first root took a millisecond.
+            let shared = Shared::new(&lp, None, &opts, -1.0, 1, MemoryWatch::none())
+                .with_root_time(Some(Duration::from_millis(1)));
+            let mut quiet = Silent;
+            let mut racer = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut quiet);
+            assert!(racer.restart_is_due(), "{late:?}: at the root");
+            racer.root.cut_bound = 4.5;
+            racer.tree_began = Some(long_ago);
+            assert_eq!(
+                racer.restart_is_due(),
+                old_tree_restarts,
+                "{late:?}: an old tree"
+            );
+            // The same tree against a first root that took an hour is young.
+            let slow = Shared::new(&lp, None, &opts, -1.0, 1, MemoryWatch::none())
+                .with_root_time(Some(Duration::from_secs(3600)));
+            let mut quiet = Silent;
+            let mut racer = Racer::new(&lp, &opts, &slow, 0, MostFractional, &mut quiet);
+            racer.root.cut_bound = 4.5;
+            racer.tree_began = Some(long_ago);
+            assert!(racer.restart_is_due(), "{late:?}: a young tree");
+        }
+        // A search records its own root's time only when it carries none.
+        let opts = Options::default();
+        let shared = Shared::new(&lp, None, &opts, -1.0, 1, MemoryWatch::none());
+        assert_eq!(shared.root_time(), None);
+        shared.set_root_time(Duration::from_secs(2));
+        shared.set_root_time(Duration::from_secs(9));
+        assert_eq!(shared.root_time(), Some(Duration::from_secs(2)));
+    }
+
+    /// A point is carried through a restart's presolve by the columns that keep their value,
+    /// each held to the restarted model's bounds; a column with no unchanged image takes its
+    /// bound nearest zero. Without a presolve the columns are the same.
+    #[test]
+    fn a_point_is_carried_to_the_restarted_model_by_the_columns_that_keep_their_value() {
+        let mut b = LpBuilder::new();
+        let a = b.add_var("a", 1.0, 0.0, 10.0);
+        let c = b.add_var("c", 1.0, 0.0, 1.0);
+        let d = b.add_var("d", 1.0, 2.0, 5.0);
+        b.add_constraint("r", &[(a, 1.0), (c, 1.0), (d, 1.0)], 0.0, f64::INFINITY);
+        let model = b.build().unwrap();
+        // Four columns before the presolve: the second was removed, the others kept in another
+        // order. The third's value lies above the first reduced column's bounds.
+        let x = [1.0, 7.0, 30.0, 0.5];
+        let map = [Some(1), None, Some(0), None];
+        assert_eq!(carry_point(&x, Some(&map), &model), vec![10.0, 1.0, 2.0]);
+        // No presolve: column by column, held to the bounds.
+        assert_eq!(
+            carry_point(&[11.0, 0.5, 1.0], None, &model),
+            vec![10.0, 0.5, 2.0]
+        );
+    }
+
+    /// The share of the free integer columns a restart's bounds fix.
+    #[test]
+    fn the_share_a_restart_removes_is_of_the_free_integer_columns() {
+        let mut b = LpBuilder::new();
+        let vars: Vec<_> = (0..5)
+            .map(|j| b.add_var(format!("x{j}"), 1.0, 0.0, 1.0))
+            .collect();
+        let row: Vec<_> = vars.iter().map(|&v| (v, 1.0)).collect();
+        b.add_constraint("r", &row, 1.0, f64::INFINITY);
+        let mut before = b.build().unwrap();
+        // Four integer columns, one of them fixed already, and a continuous one.
+        before.col_type = vec![
+            VarType::Binary,
+            VarType::Binary,
+            VarType::Binary,
+            VarType::Binary,
+            VarType::Continuous,
+        ];
+        before.col_upper[3] = 0.0;
+        let mut after = before.clone();
+        assert_eq!(removed_share(&before, &after), 0.0);
+        after.col_upper[0] = 0.0;
+        after.col_upper[4] = 0.0;
+        assert!((removed_share(&before, &after) - 1.0 / 3.0).abs() < 1e-12);
+        let mut none = before.clone();
+        none.col_type = vec![VarType::Continuous; 5];
+        assert_eq!(removed_share(&none, &none), 1.0, "nothing to remove");
     }
 
     /// The solution pool keeps the incumbents the search point replaced, newest last and at most

@@ -39,6 +39,30 @@ or lazy-constraint check.
 The share of the free integer columns the root fixings must fix, in `(0, 1]`. Provisional and not
 fitted. The probing race reads its own share, `probing_restart_share`.
 
+### `restart_late` <B k="carry">always</B> · `mip.search.restart.late=always|flat|never`
+
+A restart discards the tree. While the tree has run for no longer than the solve's first root
+took, a restart is always allowed. After that:
+
+| Value | A restart fires |
+| --- | --- |
+| `always` | at every better incumbent |
+| `flat` | only while the tree has not moved the bound above its root's |
+| `never` | never |
+
+### `restart_min_reduction` <B k="carry">0</B> · `mip.search.restart.min_reduction=F`
+
+A restart that removes less than this share of the free integer columns is the last one on root
+fixings. `0` asks for nothing.
+
+### `restart_reference` <B k="off">false</B> · `mip.search.restart.reference=true|false`
+
+The incumbent is a point of the original model. With this on, a restarted search also holds it as a
+point of its own model: the columns that kept their value through the restart's presolve, each held
+to the new bounds. The point need not be feasible there, because the restarted model keeps only
+better points. RINS neighbourhoods are centred on it until the restarted search finds a point of
+its own. Without it, those sub-MIPs fall back to RENS around the LP point.
+
 ### `max_restarts` <B k="carry">8</B>
 
 Restarts per search at most. A `mip::Options` field only.
