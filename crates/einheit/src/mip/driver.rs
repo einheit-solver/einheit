@@ -1081,6 +1081,7 @@ fn carry_first_race(later: &mut Solution, first: &Solution) {
     later.root_cuts = first.root_cuts;
     later.root_cuts_gmi = first.root_cuts_gmi;
     later.root_cuts_agg = first.root_cuts_agg;
+    later.root_cuts_stalled = first.root_cuts_stalled;
     later.root_cuts_indicator = first.root_cuts_indicator;
     later.root_cuts_clique = first.root_cuts_clique;
     later.root_cuts_zerohalf = first.root_cuts_zerohalf;
@@ -2473,6 +2474,7 @@ struct RootStats {
     cuts: u64,
     cuts_gmi: u64,
     cuts_agg: u64,
+    cuts_stalled: u64,
     cuts_indicator: u64,
     cuts_clique: u64,
     cuts_zero_half: u64,
@@ -2525,6 +2527,7 @@ impl Default for RootStats {
             cuts: 0,
             cuts_gmi: 0,
             cuts_agg: 0,
+            cuts_stalled: 0,
             cuts_indicator: 0,
             cuts_clique: 0,
             cuts_zero_half: 0,
@@ -2968,6 +2971,7 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         root_cuts: o.root.cuts,
         root_cuts_gmi: o.root.cuts_gmi,
         root_cuts_agg: o.root.cuts_agg,
+        root_cuts_stalled: o.root.cuts_stalled,
         root_cuts_indicator: o.root.cuts_indicator,
         root_cuts_clique: o.root.cuts_clique,
         root_cuts_zerohalf: o.root.cuts_zero_half,
@@ -5118,6 +5122,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         self.root.cuts = run.pool.len() as u64;
         self.root.cuts_gmi = run.pool_gmi;
         self.root.cuts_agg = run.pool_aggregated;
+        self.root.cuts_stalled = run.pool_stalled;
         self.root.cuts_indicator = run.pool_indicator;
         self.root.cuts_clique = run.pool_clique;
         self.root.cuts_zero_half = run.pool_zero_half;

@@ -108,12 +108,15 @@ const TAILOFF: f64 = 1e-3;
 const STALL_ROUNDS: u32 = 1;
 
 /// The rounds the run-on rule reads its gain over ([`RunOn::window`]). Fitted on synthetic
-/// instances with zero-half cuts on: 10 reads below 5, 20 and 40.
-const RUN_ON_WINDOW: u32 = 10;
+/// instances with zero-half cuts on, after the gain: 5 reads below 3, and 2 loses the rule's
+/// gain; 10 reads level with 5.
+const RUN_ON_WINDOW: u32 = 5;
 
-/// The gain over the window below which a loop that runs on ends ([`RunOn::gain`]), relative to
-/// `max(1, |bound|)`. Fitted with the window: `3e-3` reads below `1e-3` and `1e-2`.
-const RUN_ON_GAIN: f64 = 3e-3;
+/// The gain over the window below which a loop that runs on ends ([`RunOn::gain`]), as a share
+/// of the gap to the incumbent. Fitted on synthetic instances with zero-half cuts on: the fit's
+/// instances read level from `1e-4` to `1e-3` and lose the rule's gain from `1e-2` up, and the
+/// largest of the level values is kept.
+const RUN_ON_GAIN: f64 = 1e-3;
 
 /// The loop's re-solve pivots, in root-LP solves, past which it no longer runs on
 /// ([`RunOn::work`]). Provisional: on the instances the window and the gain were fitted on, no
@@ -293,16 +296,40 @@ impl std::fmt::Debug for IncumbentKey<'_> {
 
 /// **A loop that runs on.** The stall rule ends a loop on its first round below the tail-off. A
 /// loop under this rule goes on from there without GMI cuts, whose exact derivation is most of a
-/// round's time, for as long as its other separators keep raising the bound: while the bound
-/// rose by [`gain`](Self::gain) over the last [`window`](Self::window) rounds, and while the
-/// loop's re-solves have taken at most [`work`](Self::work) root-LP solves in pivots. Both are
-/// counts of what the loop did, so the same model runs the same rounds on every machine. A loop
-/// whose bound never left the root LP's does not run on: its gain over any window is zero.
+/// round's time, for as long as its other separators keep raising the bound.
+///
+/// - **Entering.** A stalled loop runs on when its bound rose by [`gain`](Self::gain) over the
+///   last [`window`](Self::window) rounds, the rounds before the stall among them: one weak
+///   round does not end a loop that was rising. A loop whose bound never left the root LP's does
+///   not run on.
+/// - **Staying.** From there the rise is read from the stall on, over the rounds since it and at
+///   most the window, at the same rate: `gain` for a full window and the same share of it for
+///   fewer rounds. The rounds before the stall no longer count, so a loop goes on for what its
+///   run-on rounds raise and not for what the rounds before them did.
+/// - **The work.** The loop's re-solves have taken at most [`work`](Self::work) root-LP solves
+///   in pivots.
+///
+/// - **The yardstick.** The rise is measured against what was open between the bound and the
+///   search's incumbent where the measured rounds began: a bound far from a poor incumbent has
+///   to rise by more to be worth its rounds, and the reading does not move with a constant in
+///   the objective. A search that holds no incumbent yet is read against the bound's size.
+///
+/// The window, the rate and the work are counts of what the loop did, so the same model runs
+/// the same rounds on every machine while the incumbent is the same.
+///
+/// **The pool keeps the stalled loop's cuts.** The rounds a loop runs on retire cuts that have
+/// gone slack at the root's new point, and the pool left at the end is fitted to that point: a
+/// higher root over a tree that misses the cuts the stalled loop would have frozen. The cuts
+/// that carried the bound at the stall are therefore put back after the freeze
+/// ([`RootCutRun::pool_stalled`] counts them).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RunOn {
-    /// The rounds the gain is read over; before the loop has run that many, from the root LP.
+    /// The rounds the gain is read over: to enter, the last `window` rounds (from the root LP
+    /// while the loop is younger); to stay, the rounds since the stall, at most `window`.
     pub window: u32,
-    /// The least rise of the bound over the window, relative to `max(1, |bound|)`.
+    /// The least rise of the bound over a full window, as a share of the gap to the incumbent
+    /// (of `max(1, |bound|)` while the search holds none); fewer rounds since the stall need the
+    /// same share of it.
     pub gain: f64,
     /// The most pivots the loop's re-solves may have taken, as a multiple of the root LP's own
     /// (of 20,000 pivots where the root LP took fewer than that share of them).
@@ -311,12 +338,34 @@ pub struct RunOn {
 
 impl RunOn {
     /// Whether a loop goes on: `keys` are the bound before the loop and after each of its rounds
-    /// (minimization keys), `loop_pivots` the pivots of its re-solves, `root_pivots` the root LP's.
-    fn holds(&self, keys: &[f64], loop_pivots: u64, root_pivots: u64) -> bool {
+    /// (minimization keys), `stall` the index in `keys` of the bound the loop stalled at (`None`
+    /// while it has not run on yet), `incumbent` the search's incumbent key (`+inf` for none),
+    /// `loop_pivots` the pivots of its re-solves, `root_pivots` the root LP's.
+    fn holds(
+        &self,
+        keys: &[f64],
+        stall: Option<usize>,
+        incumbent: f64,
+        loop_pivots: u64,
+        root_pivots: u64,
+    ) -> bool {
         let last = keys.len() - 1;
         let key = keys[last];
-        let back = keys[last.saturating_sub(self.window as usize)];
-        key - back >= self.gain * key.abs().max(1.0)
+        let window = self.window as usize;
+        // Entering reads the whole window; staying reads from the stall on, at the window's rate.
+        let back = last.saturating_sub(window).max(stall.unwrap_or(0));
+        let share = match stall {
+            Some(_) => (last - back) as f64 / window as f64,
+            None => 1.0,
+        };
+        // What was open where the measured rounds began, when the search holds an incumbent.
+        let open = incumbent - keys[back];
+        let scale = if open.is_finite() && open > 0.0 {
+            open
+        } else {
+            key.abs().max(1.0)
+        };
+        key - keys[back] >= self.gain * share * scale
             && loop_pivots as f64 <= (self.work * root_pivots as f64).max(RUN_ON_WORK_FLOOR)
     }
 }
@@ -471,6 +520,9 @@ pub struct RootCutRun {
     pub stalled_rounds: u32,
     /// Rounds the loop ran after its stall rule would have ended it ([`RunOn`]).
     pub run_on_rounds: u32,
+    /// Cuts in the pool that carried the bound when the loop stalled and that its run-on rounds
+    /// had retired: put back after the freeze ([`RunOn`]).
+    pub pool_stalled: u64,
     /// Rounds that accepted the full per-round cap ([`RootCutParams::stop_uncapped_first`]).
     pub capped_rounds: u32,
 }
@@ -645,6 +697,82 @@ fn retire_dual_free_cuts(
         run,
     );
     Some((relax, sol))
+}
+
+/// The cuts the freeze would keep if the loop ended on the relaxation in hand: the active cuts,
+/// under [`Freeze::Dual`] those whose row carries a dual at its solution.
+fn frozen_here(
+    lp: &Lp,
+    cur: Option<&(Lp, LpSolution)>,
+    cuts: &[Cut],
+    family: &[Family],
+    params: &RootCutParams<'_>,
+    lp_opts: &LpOptions,
+) -> Vec<(Cut, Family)> {
+    let m = lp.num_rows();
+    let duals = cur
+        .map(|(_, sol)| sol.row_duals.as_slice())
+        .filter(|d| params.freeze == Freeze::Dual && d.len() == m + cuts.len());
+    cuts.iter()
+        .zip(family)
+        .enumerate()
+        .filter(|(i, _)| duals.is_none_or(|d| d[m + i].abs() > lp_opts.optimality_tol))
+        .map(|(_, (cut, f))| (cut.clone(), *f))
+        .collect()
+}
+
+/// Put the cuts of `stalled` that the pool no longer holds back into it, after the freeze
+/// ([`RunOn`]): rows whose logicals are basic on the final solution's basis, so the re-solve
+/// pivots only for a cut the final point violates. A re-solve that does not end optimal leaves
+/// the pool as the freeze had it. Returns the relaxation and its solution.
+#[allow(clippy::too_many_arguments)]
+fn restore_stalled_cuts(
+    lp: &Lp,
+    relax: Lp,
+    sol: LpSolution,
+    cuts: &mut Vec<Cut>,
+    family: &mut Vec<Family>,
+    stalled: Vec<(Cut, Family)>,
+    lp_opts: &LpOptions,
+    bounds: &[(usize, f64, f64)],
+    deadline: Option<Instant>,
+    warm: &mut Vec<BasisStatus>,
+    run: &mut RootCutRun,
+) -> (Lp, LpSolution) {
+    let missing: Vec<(Cut, Family)> = stalled
+        .into_iter()
+        .filter(|(cut, _)| !cuts.contains(cut))
+        .collect();
+    if missing.is_empty() {
+        return (relax, sol);
+    }
+    let kept = cuts.len();
+    warm.clear();
+    warm.extend_from_slice(&sol.var_status);
+    warm.extend(std::iter::repeat_n(BasisStatus::Basic, missing.len()));
+    for (cut, f) in missing {
+        cuts.push(cut);
+        family.push(f);
+    }
+    let bigger = with_cuts(lp, cuts);
+    let mut o = lp_opts.clone();
+    o.time_limit = left(deadline).or(lp_opts.time_limit);
+    let resolved = reoptimize(
+        &bigger,
+        &WarmStart {
+            basis: warm,
+            bound_changes: bounds,
+        },
+        &o,
+    );
+    run.add_lp(&resolved);
+    if resolved.status != LpStatus::Optimal {
+        cuts.truncate(kept);
+        family.truncate(kept);
+        return (relax, sol);
+    }
+    run.pool_stalled = (cuts.len() - kept) as u64;
+    (bigger, resolved)
 }
 
 /// Seconds left before `deadline`; `None` = no deadline, `Some(0.0)` = expired.
@@ -883,6 +1011,7 @@ pub(crate) fn root_cut_loop_with(
         first_round_unmoved: true,
         stalled_rounds: 0,
         run_on_rounds: 0,
+        pool_stalled: 0,
         capped_rounds: 0,
     };
     let mut rows = RowView::new(lp);
@@ -912,6 +1041,9 @@ pub(crate) fn root_cut_loop_with(
     // stall and runs on ([`RunOn`]).
     let mut keys = vec![key];
     let mut running_on = false;
+    // Where in `keys` the loop stalled, and the cuts the freeze would have kept there.
+    let mut stall_at: Option<usize> = None;
+    let mut stalled_pool: Vec<(Cut, Family)> = Vec::new();
 
     for index in 0..params.max_rounds {
         if left(deadline) == Some(0.0) {
@@ -1082,13 +1214,18 @@ pub(crate) fn root_cut_loop_with(
         run.run_on_rounds += u32::from(running_on);
         if running_on || stall >= params.stall_rounds || hand_over {
             // A loop that has stalled goes on while its rule holds; the hand-over never waits.
+            let incumbent = params.incumbent.map_or(f64::INFINITY, |f| (f.0)());
             let on = !hand_over
-                && params
-                    .run_on
-                    .is_some_and(|rule| rule.holds(&keys, run.lp_iters, root.iters));
+                && params.run_on.is_some_and(|rule| {
+                    rule.holds(&keys, stall_at, incumbent, run.lp_iters, root.iters)
+                });
             if !on {
                 run.stop = LoopStop::Tailoff;
                 break;
+            }
+            if stall_at.is_none() {
+                stall_at = Some(keys.len() - 1);
+                stalled_pool = frozen_here(lp, cur.as_ref(), &cuts, &family, params, lp_opts);
             }
             running_on = true;
         }
@@ -1111,6 +1248,24 @@ pub(crate) fn root_cut_loop_with(
             &mut warm,
             &mut run,
         );
+    }
+    // A loop that ran on keeps what it would have frozen at its stall ([`RunOn`]).
+    if !stalled_pool.is_empty()
+        && let Some((relax, sol)) = cur.take()
+    {
+        cur = Some(restore_stalled_cuts(
+            lp,
+            relax,
+            sol,
+            &mut cuts,
+            &mut family,
+            stalled_pool,
+            lp_opts,
+            params.node_bounds,
+            deadline,
+            &mut warm,
+            &mut run,
+        ));
     }
     if cuts.is_empty() {
         cur = None; // no cut binds at the final root: the original model's optimum is optimal
@@ -1292,6 +1447,13 @@ mod tests {
         assert_eq!(on.run_on_rounds, 3);
         assert_eq!(cuts.run_on, [false, true, true, true]);
         assert!(on.bound_after < plain.bound_after);
+        // The pool is the last round's cut, which binds, and the stalled loop's, which the
+        // rounds after it made slack and retired: the freeze would have kept it at the stall.
+        assert_eq!((plain.pool_stalled, on.pool_stalled), (0, 1));
+        let rhs: Vec<f64> = on.pool.cuts().iter().map(|c| c.rhs).collect();
+        assert_eq!(rhs.len(), 2, "{rhs:?}");
+        assert!(rhs.contains(&999.5), "{rhs:?}");
+        assert!((on.bound_after - rhs[0]).abs() < 1e-9, "{rhs:?}");
 
         // A loop whose first round left the bound where it was does not run on.
         let face = degenerate_face();
@@ -1308,8 +1470,10 @@ mod tests {
         assert_eq!((flat.rounds, flat.run_on_rounds), (1, 0), "{:?}", flat.stop);
     }
 
-    /// The run-on rule's two readings: the rise over the window, from the root LP's bound while
-    /// the loop is younger than the window, and the pivots its re-solves took.
+    /// The run-on rule's readings: entering on the rise over the window, from the root LP's bound
+    /// while the loop is younger than the window; staying on the rise since the stall at the
+    /// window's rate; the gap to the incumbent as the yardstick where there is one; and the pivots
+    /// its re-solves took.
     #[test]
     fn the_run_on_rule_reads_the_window_and_the_work() {
         let rule = RunOn {
@@ -1317,20 +1481,50 @@ mod tests {
             gain: 1e-2,
             work: 20.0,
         };
-        // Younger than the window: the rise since the root LP.
-        assert!(rule.holds(&[10.0, 10.2], 0, 1_000));
-        assert!(!rule.holds(&[10.0, 10.05], 0, 1_000));
-        // Past it: the last two rounds alone.
-        assert!(!rule.holds(&[10.0, 12.0, 12.01, 12.02], 0, 1_000));
-        assert!(rule.holds(&[10.0, 12.0, 12.01, 12.2], 0, 1_000));
+        // Entering, younger than the window: the rise since the root LP.
+        assert!(rule.holds(&[10.0, 10.2], None, f64::INFINITY, 0, 1_000));
+        assert!(!rule.holds(&[10.0, 10.05], None, f64::INFINITY, 0, 1_000));
+        // Entering, past it: the last two rounds alone.
+        assert!(!rule.holds(&[10.0, 12.0, 12.01, 12.02], None, f64::INFINITY, 0, 1_000));
+        assert!(rule.holds(&[10.0, 12.0, 12.01, 12.2], None, f64::INFINITY, 0, 1_000));
+        // Staying: the rounds before the stall do not count. One round since a stall at 12.2
+        // needs half the window's bar, 0.061: 0.01 is under it though the window rose by 0.21.
+        assert!(rule.holds(&[10.0, 12.0, 12.2, 12.21], None, f64::INFINITY, 0, 1_000));
+        assert!(!rule.holds(&[10.0, 12.0, 12.2, 12.21], Some(2), f64::INFINITY, 0, 1_000));
+        assert!(rule.holds(&[10.0, 12.0, 12.2, 12.27], Some(2), f64::INFINITY, 0, 1_000));
+        // Staying, a full window since the stall: the last two rounds, at the whole bar.
+        assert!(!rule.holds(
+            &[10.0, 12.0, 12.05, 12.1, 12.15],
+            Some(1),
+            f64::INFINITY,
+            0,
+            1_000
+        ));
+        assert!(rule.holds(
+            &[10.0, 12.0, 12.05, 12.1, 12.25],
+            Some(1),
+            f64::INFINITY,
+            0,
+            1_000
+        ));
         // A bound below one in magnitude is read on an absolute bar.
-        assert!(rule.holds(&[0.0, 0.02], 0, 1_000));
-        assert!(!rule.holds(&[0.0, 0.005], 0, 1_000));
+        assert!(rule.holds(&[0.0, 0.02], None, f64::INFINITY, 0, 1_000));
+        assert!(!rule.holds(&[0.0, 0.005], None, f64::INFINITY, 0, 1_000));
         // The work: twenty root-LP solves, and never less than the floor.
-        assert!(rule.holds(&[10.0, 10.2], 40_000, 2_000));
-        assert!(!rule.holds(&[10.0, 10.2], 40_001, 2_000));
-        assert!(rule.holds(&[10.0, 10.2], 20_000, 10));
-        assert!(!rule.holds(&[10.0, 10.2], 20_001, 10));
+        assert!(rule.holds(&[10.0, 10.2], None, f64::INFINITY, 40_000, 2_000));
+        assert!(!rule.holds(&[10.0, 10.2], None, f64::INFINITY, 40_001, 2_000));
+        assert!(rule.holds(&[10.0, 10.2], None, f64::INFINITY, 20_000, 10));
+        assert!(!rule.holds(&[10.0, 10.2], None, f64::INFINITY, 20_001, 10));
+        // Against the gap: the rise is a share of what was open where the measured rounds began.
+        // From 10 with the incumbent at 110, 0.2 is 0.2 % of the gap and 2 is 2 %.
+        assert!(!rule.holds(&[10.0, 10.2], None, 110.0, 0, 1_000));
+        assert!(rule.holds(&[10.0, 12.0], None, 110.0, 0, 1_000));
+        // Staying, one round since a stall at 12: half the bar, 0.5 % of the 98 open there.
+        assert!(!rule.holds(&[10.0, 12.0, 12.4], Some(1), 110.0, 0, 1_000));
+        assert!(rule.holds(&[10.0, 12.0, 12.5], Some(1), 110.0, 0, 1_000));
+        // No incumbent, or one at or under the bound: the bound's size.
+        assert!(rule.holds(&[10.0, 10.2], None, f64::INFINITY, 0, 1_000));
+        assert!(rule.holds(&[10.0, 10.2], None, 10.0, 0, 1_000));
     }
 
     /// One stall round (the default) ends the loop on the degenerate round with the bound where

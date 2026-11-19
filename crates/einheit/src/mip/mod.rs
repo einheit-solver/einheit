@@ -1673,6 +1673,9 @@ pub struct Solution {
     pub root_cuts_gmi: u64,
     /// Of [`root_cuts`](Self::root_cuts), how many are c-MIR cuts over aggregated rows.
     pub root_cuts_agg: u64,
+    /// Of [`root_cuts`](Self::root_cuts), the cuts a loop that ran on had retired and kept all
+    /// the same because they carried the bound when it stalled (`mip.cuts.root.run_on`).
+    pub root_cuts_stalled: u64,
     /// Of [`root_cuts`](Self::root_cuts), indicator hull cuts ([`Options::indicator_cuts`]).
     pub root_cuts_indicator: u64,
     /// Of [`root_cuts`](Self::root_cuts), clique cuts ([`Options::clique_cuts`]).

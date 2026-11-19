@@ -54,6 +54,7 @@
 //! stats.root_cuts=3         # --stats: cuts in the frozen pool (rows added to the model)
 //! stats.root_cuts_gmi=1     # --stats: of those, GMI cuts (the rest are c-MIR)
 //! stats.root_cuts_agg=0     # --stats: of those, c-MIR cuts over aggregated rows
+//! stats.root_cuts_stalled=0 # --stats: of those, cuts a loop that ran on kept from its stall
 //! stats.root_cuts_clique=0  # --stats: of those, clique cuts (mip.cuts.clique)
 //! stats.root_cuts_zerohalf=0 # --stats: of those, zero-half cuts (mip.cuts.zero_half)
 //! stats.root_cuts_dual_free=0 # --stats: binding cuts the freeze left out, row dual zero
@@ -945,6 +946,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         println!("stats.root_cuts={}", sol.root_cuts);
         println!("stats.root_cuts_gmi={}", sol.root_cuts_gmi);
         println!("stats.root_cuts_agg={}", sol.root_cuts_agg);
+        println!("stats.root_cuts_stalled={}", sol.root_cuts_stalled);
         println!("stats.root_cuts_clique={}", sol.root_cuts_clique);
         println!("stats.root_cuts_zerohalf={}", sol.root_cuts_zerohalf);
         println!("stats.root_cuts_dual_free={}", sol.root_cuts_dual_free);

@@ -1215,7 +1215,12 @@ pub static FLAGS: &[Flag] = &[
         name: "",
         value: ON_OFF,
         group: Group::Cuts,
-        help: "Where the stall rule would end the loop, run on without GMI cuts while the bound                rose by `mip.cuts.root.run_on_gain` over the last `mip.cuts.root.run_on_window`                rounds and the loop's re-solves took at most `mip.cuts.root.run_on_work` root-LP                solves in pivots.",
+        help: "Where the stall rule would end the loop, run on without GMI cuts: entered when the \
+               bound rose by `mip.cuts.root.run_on_gain` over the last \
+               `mip.cuts.root.run_on_window` rounds, kept up while it rises at that rate from the \
+               stall on and the loop's re-solves took at most `mip.cuts.root.run_on_work` \
+               root-LP solves in pivots. The cuts that carried the bound at the stall stay in \
+               the pool.",
         default: Some(|o| on_off(o.root_cut_stops.run_on)),
         setting: None,
         key: Some("mip.cuts.root.run_on"),
@@ -1232,7 +1237,8 @@ pub static FLAGS: &[Flag] = &[
             needs: "a count",
         },
         group: Group::Cuts,
-        help: "The rounds `mip.cuts.root.run_on` reads the bound's rise over.",
+        help: "The rounds `mip.cuts.root.run_on` reads the bound's rise over: all of them to \
+               enter, those since the stall to stay.",
         default: Some(|o| o.root_cut_stops.run_on_window.to_string()),
         setting: None,
         key: Some("mip.cuts.root.run_on_window"),
@@ -1253,7 +1259,9 @@ pub static FLAGS: &[Flag] = &[
             needs: "a number",
         },
         group: Group::Cuts,
-        help: "The least rise of the bound over the window for the loop to run on, relative to                the bound.",
+        help: "The least rise of the bound over a full window for the loop to run on, as a share \
+               of the gap between the bound and the incumbent (of the bound's size while the \
+               search holds none); fewer rounds since the stall need the same share of it.",
         default: Some(|o| o.root_cut_stops.run_on_gain.to_string()),
         setting: None,
         key: Some("mip.cuts.root.run_on_gain"),
@@ -1270,7 +1278,8 @@ pub static FLAGS: &[Flag] = &[
             needs: "a number",
         },
         group: Group::Cuts,
-        help: "The most pivots the loop's re-solves may have taken for it to run on, in root-LP                solves.",
+        help: "The most pivots the loop's re-solves may have taken for it to run on, in root-LP \
+               solves.",
         default: Some(|o| o.root_cut_stops.run_on_work.to_string()),
         setting: None,
         key: Some("mip.cuts.root.run_on_work"),
