@@ -456,6 +456,12 @@ pub struct Options {
     /// them from the second. Default **on** (ADR 0188, probing races in both orders and the root
     /// LP yields to it).
     pub probing_both_orders: bool,
+    /// Whether a search restarted on a racing probe's result races the probes again at its own
+    /// root ([`probing_race`](Self::probing_race)), on the model the restart left: what they
+    /// find there is taken as the first search's probes' is, and may restart the search again,
+    /// within [`max_restarts`](Self::max_restarts). It is the search's own: a search run inside
+    /// it (a sub-MIP) does not take it. Default **off**: a restarted search does not probe.
+    pub probing_after_restart: bool,
     /// The method the root LP is solved by: the dual simplex ([`RootLp::Dual`]), the
     /// interior-point method with crossover to an optimal basis ([`RootLp::Ipm`]), whose basis the
     /// cut loop and the tree then warm-start from with the dual simplex as before, or both raced
@@ -1215,6 +1221,7 @@ impl Default for Options {
             root_ipm_head_start: 1.0,
             root_lp_yields: true,
             probing_both_orders: true,
+            probing_after_restart: false,
             root_cuts: true,
             root_cut_stops: cuts::RootCutStops::default(),
             root_cut_freeze: cuts::Freeze::Dual,
@@ -1355,6 +1362,7 @@ impl std::fmt::Debug for Options {
             .field("root_ipm_head_start", &self.root_ipm_head_start)
             .field("root_lp_yields", &self.root_lp_yields)
             .field("probing_both_orders", &self.probing_both_orders)
+            .field("probing_after_restart", &self.probing_after_restart)
             .field("root_cuts", &self.root_cuts)
             .field("root_cut_stops", &self.root_cut_stops)
             .field("root_cut_freeze", &self.root_cut_freeze)

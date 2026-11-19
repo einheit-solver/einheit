@@ -2553,6 +2553,21 @@ pub static FLAGS: &[Flag] = &[
         },
     },
     Flag {
+        name: "",
+        value: ON_OFF,
+        group: Group::Presolve,
+        help: "A search restarted on a racing probe's result races the probes again at its \
+               own root, and may restart again on what they find.",
+        default: Some(|o| on_off(o.probing_after_restart)),
+        setting: None,
+        key: Some("mip.probing.after_restart"),
+        fields: &[field!(probing_after_restart)],
+        apply: |p, v| {
+            p.opts.probing_after_restart = v == "on";
+            Ok(())
+        },
+    },
+    Flag {
         name: "--root-lp-yields",
         value: ON_OFF,
         group: Group::Presolve,

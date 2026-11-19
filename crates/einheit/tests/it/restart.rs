@@ -1039,3 +1039,149 @@ fn the_value_floor_keeps_unlikely_node_jobs_out_of_the_queue() {
         "the floor kept node jobs: {floored} against {open} without it"
     );
 }
+
+/// Probing again after a restart ([`mip::Options::probing_after_restart`]) may not change an
+/// answer: with any probe fixing restarting the search, and each restarted search racing the
+/// probes again, 200 random pure-integer models prove the enumerated optimum (or infeasibility)
+/// at three racers, with presolve on and off.
+#[test]
+fn probing_again_after_a_restart_proves_the_enumerated_optimum() {
+    let mut rng = Lcg(7919);
+    for model in 0..200 {
+        let n = rng.int(3, 7) as usize;
+        let m = rng.int(2, 5) as usize;
+        let lp = integer_mip(&mut rng, n, m);
+        let want = enumerated_optimum(&lp);
+        for presolve in [true, false] {
+            let got = mip::solve(
+                &lp,
+                &mip::Options {
+                    racers: 3,
+                    presolve,
+                    probing_race: true,
+                    probing_after_restart: true,
+                    restart_share: 1e-9,
+                    probing_restart_share: 1e-9,
+                    node_limit: Some(50_000),
+                    ..mip::Options::default()
+                }
+                .with_brancher(
+                    mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap(),
+                ),
+            );
+            let what = format!("model {model}, presolve {presolve}");
+            match want {
+                None => assert_eq!(got.status, mip::Status::Infeasible, "{what}"),
+                Some(z) => {
+                    assert_eq!(got.status, mip::Status::Optimal, "{what}");
+                    assert!(
+                        (got.objective - z).abs() <= 1e-6 * z.abs().max(1.0),
+                        "{what}: {} against the enumerated {z}",
+                        got.objective
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A model one probe sweep cannot finish. `x = 1` is impossible (`c ≥ x` and `c + x ≤ 1`), which
+/// probing `x` finds. `y = 1` is impossible only once `x = 0` is known: it forces `a = 0`, then
+/// `2e + 2x + 2f ≥ 3` needs two of `e`, `x`, `f`, and `e + f ≤ 1`. While `x` is free that
+/// propagates nothing, and `y`, which is in the most rows, is probed before `x`. So the first
+/// sweep fixes `x` and a sweep of the model it leaves fixes `y`. A strongly correlated knapsack
+/// beside it gives the search a tree, so that it is still running when each probe ends.
+fn two_sweeps() -> Lp {
+    let mut b = LpBuilder::new();
+    b.sense(Sense::Maximize);
+    let logic: Vec<_> = ["y", "x", "a", "e", "f", "c", "d0", "d1"]
+        .iter()
+        .map(|name| b.add_var((*name).to_string(), 0.0, 0.0, 1.0))
+        .collect();
+    let (y, x, a, e, f, c, d0, d1) = (
+        logic[0], logic[1], logic[2], logic[3], logic[4], logic[5], logic[6], logic[7],
+    );
+    let inf = f64::INFINITY;
+    b.add_constraint(
+        "q1",
+        &[(a, 2.0), (e, 2.0), (x, 2.0), (f, 2.0), (y, -3.0)],
+        0.0,
+        inf,
+    );
+    b.add_constraint("q2", &[(a, 1.0), (y, 1.0)], -inf, 1.0);
+    b.add_constraint("q3", &[(e, 1.0), (f, 1.0), (y, 1.0)], -inf, 2.0);
+    b.add_constraint("r4", &[(c, 1.0), (x, -1.0)], 0.0, inf);
+    b.add_constraint("r5", &[(c, 1.0), (x, 1.0)], -inf, 1.0);
+    // Two rows that hold for every point: they only put `y` in more rows than `x`.
+    b.add_constraint("pad0", &[(y, 1.0), (d0, 1.0)], -inf, 2.0);
+    b.add_constraint("pad1", &[(y, 1.0), (d1, 1.0)], -inf, 2.0);
+    let items = 30;
+    let mut row = Vec::new();
+    let mut total = 0.0;
+    for i in 0..items {
+        let w = 20.0 + ((i * 7) % 13) as f64;
+        let k = b.add_var(format!("k{i}"), w + 5.0, 0.0, 1.0);
+        row.push((k, w));
+        total += w;
+    }
+    b.add_constraint("knapsack", &row, -inf, (total / 2.0).floor() + 0.5);
+    let mut lp = b.build().unwrap();
+    lp.col_type = vec![VarType::Binary; logic.len() + items];
+    lp
+}
+
+/// The mechanism runs: on [`two_sweeps`], with one racing probe and any fixing restarting the
+/// search, the search restarts at most once without the option, and twice with it in some solve.
+/// A probe that ends after its search has nothing to restart, and on two loaded cores most
+/// solves end that way (about one in eight restarts twice there), so the solves repeat until
+/// one does, for at most half a minute. The optimum is the same either way.
+#[test]
+fn a_restarted_search_probes_again_and_restarts_on_what_it_finds() {
+    let lp = two_sweeps();
+    let solve = |again: bool| {
+        mip::solve(
+            &lp,
+            &mip::Options {
+                racers: 3,
+                // The restart's presolve would fix `y` by its own rules; the probe is what is
+                // being tested.
+                presolve: false,
+                probing_race: true,
+                // One probe, most rows first: a second probe in the other order would probe `x`
+                // before `y` and find both in one sweep.
+                probing_both_orders: false,
+                probing_after_restart: again,
+                probing_restart_share: 1e-9,
+                node_limit: Some(2_000_000),
+                ..mip::Options::default()
+            },
+        )
+    };
+    let without = solve(false);
+    assert_eq!(without.status, mip::Status::Optimal);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let mut most = 0;
+    let mut solves = 0;
+    while most < 2 && std::time::Instant::now() < deadline {
+        solves += 1;
+        let off = solve(false);
+        assert!(
+            off.restarts <= 1,
+            "{} restarts without the option",
+            off.restarts
+        );
+        let on = solve(true);
+        assert_eq!(on.status, mip::Status::Optimal);
+        assert!(
+            (on.objective - without.objective).abs() <= 1e-9,
+            "{} with the option against {}",
+            on.objective,
+            without.objective
+        );
+        most = most.max(on.restarts);
+    }
+    assert!(
+        most >= 2,
+        "none of {solves} solves restarted twice with the option: {most}"
+    );
+}

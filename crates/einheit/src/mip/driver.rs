@@ -168,8 +168,8 @@ fn without_fixed(lp: &Lp) -> Option<(Lp, Vec<usize>)> {
 }
 
 /// The options a search run inside another runs under: `opts` on at most `threads` racers (at
-/// least one, and never more than `opts` asks for), with no heuristics worker, no cutoff prober
-/// and a root LP that races no interior-point thread. The caller grants the threads: its own,
+/// least one, and never more than `opts` asks for), with no heuristics worker, no cutoff prober,
+/// no probing after a restart and a root LP that races no interior-point thread. The caller grants the threads: its own,
 /// plus racers that wait idle and cannot be woken while the sub-search runs. A sub-MIP thus
 /// never takes the search over its thread budget, where eight racers each running an
 /// eight-racer sub-MIP would load 64 threads (USER-directed, 2026-11-14).
@@ -178,6 +178,9 @@ fn nested_options(opts: &Options, threads: usize) -> Options {
         racers: threads.clamp(1, opts.racers.max(1)),
         heur_queue: false,
         cutoff_probing: false,
+        // A search inside another is run for a point within a node budget: a restart of it
+        // does not probe again ([`Options::probing_after_restart`] is the search's own).
+        probing_after_restart: false,
         root_lp: match opts.root_lp {
             RootLp::Race => RootLp::Dual,
             one => one,
@@ -697,7 +700,8 @@ fn race_presolved<Br: Brancher, R: Reporter>(
 /// are left ([`Options::restart`]). The restarted model is presolved again when
 /// [`Options::presolve`] is on, mapped back through both presolves, and its search starts
 /// from `seed`: the incumbent found so far, in `orig`'s space. With `probe_race`, probing races
-/// this search's root ([`Options::probing_race`]); a restarted search does not probe again.
+/// this search's root ([`Options::probing_race`]); a restarted search probes again only with
+/// [`Options::probing_after_restart`].
 /// The conflicts probing found carry to the restarted search through its presolve
 /// ([`carry_conflicts`]); `carried` are those this search starts with.
 #[allow(clippy::too_many_arguments)]
@@ -820,7 +824,7 @@ fn race_restarting<Br: Brancher, R: Reporter>(
             Some(&post2),
             seed,
             carried,
-            false,
+            probe_race && opts.probing_after_restart,
             opts,
             next,
             rep,
@@ -845,7 +849,7 @@ fn race_restarting<Br: Brancher, R: Reporter>(
                 root_time,
                 restart_spent,
             },
-            false,
+            probe_race && opts.probing_after_restart,
             opts,
             next,
             rep,
@@ -9838,6 +9842,17 @@ mod tests {
         }
         let nested = nested_options(&opts, 1);
         assert!(!nested.cutoff_probing, "no cutoff prober beside it");
+        // Probing after a restart is the outer search's: inside it, a sub-MIP's node budget
+        // would go to restarts (neos-885086's sub-MIPs ended at half their budget and found
+        // fewer points).
+        let again = Options {
+            probing_after_restart: true,
+            ..opts.clone()
+        };
+        assert!(
+            !nested_options(&again, 1).probing_after_restart,
+            "a nested search does not probe again after a restart"
+        );
         assert_eq!(
             nested.root_lp,
             RootLp::Dual,

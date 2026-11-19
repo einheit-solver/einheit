@@ -90,6 +90,7 @@ default rule.
 | `probing_budget.fewest_rows_first` | `mip.probing.order=most-rows\|fewest-rows` | <B k="off">false</B> | Probe the binaries in fewer rows first. |
 | `probing_budget.partition_rows` | `mip.probing.partitions=true\|false` | <B k="carry">true</B> | The second racing probe probes each set-partitioning row first, one branch per member. |
 | `probing_both_orders` | `mip.probing.both_orders=true\|false` | <B k="carry">true</B> | When probing races the root, probe in both orders; the first result that restarts the search decides it. |
+| `probing_after_restart` | `mip.probing.after_restart=true\|false` | <B k="off">false</B> | A search restarted on a racing probe's result races the probes again at its own root, and may restart again on what they find. |
 | `root_lp_yields` | `mip.probing.root_lp_yields=true\|false` | <B k="carry">true</B> | Stop the root LP once racing probing has a result that restarts the search. |
 | `probing_restart_share` | `mip.probing.restart_share=F` | <B k="carry">0.2</B> | The share of free integer columns racing probing must fix for the search to restart on its bounds. |
 

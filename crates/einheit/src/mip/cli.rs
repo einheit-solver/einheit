@@ -439,6 +439,9 @@
 //! - `mip.probing.both_orders=true|false`: when probing races the root, a second helper probes in the
 //!   other order and publishes only a result that restarts the search
 //!   ([`Options::probing_both_orders`]). Default `on`.
+//! - `mip.probing.after_restart=true|false`: a search restarted on a racing probe's result races
+//!   the probes again at its own root and may restart again on what they find
+//!   ([`Options::probing_after_restart`]). Default `off`.
 //! - `mip.root_ipm_head_start=SECS`: in the raced root LP, the interior-point method starts only
 //!   once the root LP has run this long ([`Options::root_ipm_head_start`]). Default `1`; `0`
 //!   starts it with the dual simplex, `inf` never starts it.
