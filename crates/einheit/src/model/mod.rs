@@ -37,6 +37,7 @@
 
 mod builder;
 mod indicator;
+mod limits;
 pub mod lp_format;
 // The model types themselves, inside the module named for them.
 #[allow(clippy::module_inception)]
@@ -48,6 +49,7 @@ pub(crate) mod solution_file;
 
 pub use builder::{BuildError, LpBuilder, VarRef};
 pub use indicator::{Indicator, Model};
+pub use limits::{LARGE_MATRIX_VALUE, LargeMatrixValues, check_matrix_values};
 pub use lp_format::{LpError, parse_lp};
 pub use model::{Lp, Sense, VarType};
 pub use mps::{MpsError, MpsFormat, parse_mps};

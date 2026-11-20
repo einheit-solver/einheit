@@ -143,6 +143,21 @@ match parse_mps(text) {
 
 `MpsError` implements `Display` (which includes the line) and `std::error::Error`.
 
+### Coefficients above 1e15
+
+A model whose constraint matrix has an entry above `1e15` in absolute value parses, but einheit
+refuses to solve it. In double precision such an entry has no digits below its units, so a row
+that mixes it with entries near one cannot be solved to the solver's tolerances, and any status
+reported on it could be wrong. The command exits with an error before the solve starts:
+
+```console
+$ einheit lp huge.mps
+einheit lp: cannot solve huge.mps: the constraint matrix has 21 entries with |value| in [4.95138e16, 2.3148e18], above the limit 1e15; a model with such coefficients cannot be solved reliably, so rescale it
+```
+
+The Python `einheit.solve` raises `ValueError` on such a model. A library caller checks a model
+with `einheit::model::check_matrix_values` before solving it.
+
 ## What is not supported
 
 - **SOS sets** and **quadratic objective sections** — not read.

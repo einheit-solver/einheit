@@ -402,3 +402,13 @@ def test_farkas_ray_length_equals_num_rows() -> None:
     assert sol.status == "infeasible"
     assert sol.farkas_ray is not None
     assert len(sol.farkas_ray) == lp.num_rows
+
+
+def test_a_coefficient_above_1e15_is_refused_before_the_solve() -> None:
+    """A constraint matrix entry above 1e15 raises ValueError, as the CLI refuses the model."""
+    huge = MAXIMIZE_MPS.replace("y         c2             3.0", "y         c2             2e16")
+    with pytest.raises(ValueError, match="above the limit"):
+        einheit.solve(einheit.parse_mps(huge))
+    # An entry at the limit still solves.
+    at_limit = MAXIMIZE_MPS.replace("y         c2             3.0", "y         c2             1e15")
+    assert einheit.solve(einheit.parse_mps(at_limit)).status == "optimal"

@@ -134,6 +134,9 @@ match parse_lp(text) {
 
 `LpError` implements `Display` and `std::error::Error`, mirroring `MpsError` field for field.
 
+A model with a constraint matrix entry above `1e15` in absolute value parses but is not solved,
+as for an [MPS file](/formats/mps/#coefficients-above-1e15).
+
 ## What is not supported
 
 - **SOS sections**, **quadratic terms**, **indicator constraints**, **lazy constraint** blocks, and

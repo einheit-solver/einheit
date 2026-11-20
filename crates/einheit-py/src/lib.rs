@@ -20,6 +20,7 @@ use einheit::lp::simplex::{
 };
 use einheit::lp::solution::{BasisStatus, Status};
 use einheit::lp_format::parse_lp as rust_parse_lp;
+use einheit::model::check_matrix_values;
 use einheit::mps::parse_mps as rust_parse_mps;
 use einheit::{BuildError, LpBuilder as RustLpBuilder, Sense, VarRef as RustVarRef};
 use pyo3::exceptions::PyValueError;
@@ -512,8 +513,9 @@ fn parse_lp(text: &str) -> PyResult<PyLp> {
 ///
 /// Plugin names come from the libraries installed packages provide (loaded by the `einheit`
 /// package). Raises `ValueError` on an unrecognized `driver` or `edge_weight` string, an unknown
-/// plugin part, or a setting a plugin does not declare or of the wrong type, before the solve
-/// starts. The solve releases the GIL so other Python threads make progress while the CPU-bound
+/// plugin part, a setting a plugin does not declare or of the wrong type, or a constraint matrix
+/// entry above `1e15` in absolute value (a coefficient too large to solve against), before the
+/// solve starts. The solve releases the GIL so other Python threads make progress while the CPU-bound
 /// simplex runs.
 #[pyfunction]
 #[pyo3(signature = (lp, *, max_iters=None, time_limit=None, driver=None, presolve=None, edge_weight=None, backend=None, observers=None, controllers=None, plugin_settings=None, dual_pricer=None, relax=false, node_limit=None, mip_gap=None, racers=None, brancher=None, heuristics=None, separators=None, lazy=None))]
@@ -542,6 +544,8 @@ fn solve(
     separators: Option<Vec<String>>,
     lazy: Option<Vec<String>>,
 ) -> PyResult<PySolution> {
+    // A coefficient above the solvable magnitude is refused before any solve, as the CLI does.
+    check_matrix_values(&lp.inner).map_err(|e| PyValueError::new_err(e.to_string()))?;
     let mip_only = [
         ("node_limit", node_limit.is_some()),
         ("mip_gap", mip_gap.is_some()),
@@ -907,6 +911,7 @@ fn reoptimize(
     max_iters: Option<u64>,
     time_limit: Option<f64>,
 ) -> PyResult<PySolution> {
+    check_matrix_values(&lp.inner).map_err(|e| PyValueError::new_err(e.to_string()))?;
     let (statuses, opts) = warm_args(
         &lp.inner,
         &basis,

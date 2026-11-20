@@ -100,11 +100,14 @@ pub fn load_with(path: &str, format: mps::MpsFormat) -> Result<Lp, String> {
     let is_lp_format = std::path::Path::new(path)
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("lp"));
-    if is_lp_format {
-        lp_format::parse_lp(&text).map_err(|e| e.to_string())
+    let lp = if is_lp_format {
+        lp_format::parse_lp(&text).map_err(|e| e.to_string())?
     } else {
-        mps::parse_mps_with(&text, format).map_err(|e| e.to_string())
-    }
+        mps::parse_mps_with(&text, format).map_err(|e| e.to_string())?
+    };
+    // A coefficient above the solvable magnitude is refused before any solve.
+    crate::model::check_matrix_values(&lp).map_err(|e| format!("cannot solve {path}: {e}"))?;
+    Ok(lp)
 }
 
 /// The `einheit` command as clap sees it — every option, every subcommand. The shell-completion

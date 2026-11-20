@@ -318,6 +318,10 @@ def solve(
     arguments below; the LP-only ``max_iters``, ``driver``, ``edge_weight``, ``backend`` and
     ``dual_pricer`` raise ``ValueError`` on it, as the MIP-only arguments do on an LP solve.
 
+    A model with a constraint matrix entry above ``1e15`` in absolute value raises
+    ``ValueError`` before the solve starts: a coefficient that large leaves no precision for
+    the rest of its row, so no answer on it could be trusted. Rescale the model.
+
     All keyword arguments default to ``None``, which defers to the Rust
     ``Options::default()`` — no Python-side values are hardcoded, so the Python
     surface tracks any future Rust default change automatically.
