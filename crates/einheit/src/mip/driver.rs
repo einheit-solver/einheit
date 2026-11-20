@@ -8505,6 +8505,7 @@ mod tests {
     use super::*;
     use crate::lp::VarType;
     use crate::model::LpBuilder;
+    use std::sync::atomic::AtomicUsize;
 
     /// Minimize `−x` over a flow `x ∈ [0, 10]` and its indicator `y` binary, `x − 35y ≤ 0` — and
     /// the node LP point the seam is driven with: `x = 1.02e-6`, `y = 2.9e-8`. The row holds as
@@ -12151,13 +12152,19 @@ mod tests {
 
     /// Branches on the most fractional column, and panics instead when it is the copy chosen to
     /// fail: the lead's own rule (`lead`), or the copies the helpers branch with.
+    /// `failed` counts the selects of the failing copies, shared by every copy: a run whose count
+    /// stays 0 never reached the failing rule and tests nothing.
     struct PanicsWhenItBranches {
         lead: bool,
         fails: bool,
+        failed: Arc<AtomicUsize>,
     }
 
     impl Brancher for PanicsWhenItBranches {
         fn select(&mut self, lp: &Lp, x: &[f64], int_tol: f64) -> Option<(usize, f64)> {
+            if self.fails {
+                self.failed.fetch_add(1, Ordering::SeqCst);
+            }
             assert!(!self.fails, "this racer's rule fails on purpose");
             MostFractional.select(lp, x, int_tol)
         }
@@ -12166,6 +12173,7 @@ mod tests {
             Some(Box::new(PanicsWhenItBranches {
                 lead: self.lead,
                 fails: !self.lead,
+                failed: Arc::clone(&self.failed),
             }))
         }
     }
@@ -12191,32 +12199,61 @@ mod tests {
     /// A racer that panics ends the race with its panic, whether it is the lead or a helper: the
     /// race halts as the racer unwinds, so the racers waiting for work are released and the solve
     /// returns the panic instead of waiting forever for the failed racer's nodes.
+    ///
+    /// Whether a helper branches at all is the race's timing: the lead can close the tree before
+    /// it donates a node. A run whose failing rule never ran proves nothing either way, so such a
+    /// run is repeated, and the assertion is read on a run in which the rule did fail.
     #[test]
     fn a_panicking_racer_ends_the_race_with_its_panic() {
+        const ATTEMPTS: usize = 20;
         for lead in [true, false] {
-            // Four racers on a tree large enough that the lead branches at the root and donates
-            // nodes; the root's cuts and fixing off, so the root does not close the knapsack.
-            let lp = multi_knapsack();
-            let opts = Options {
-                racers: 4,
-                root_cuts: false,
-                fix_propagate: false,
-                // A helper must branch for the rule to fail: in the pool one racer is a standing
-                // worker, and the others can close this tree before a helper branches.
-                heur_queue_capacity: 1,
-                heur_pool: false,
-                ..Options::default()
-            };
-            let rule = PanicsWhenItBranches { lead, fails: lead };
-            let ended = ends_within(60, move || {
-                let _ = search_with(&lp, &opts, rule);
-            });
-            let Some(joined) = ended else {
-                panic!("the race did not end within 60 s (the failing racer is the lead: {lead})");
-            };
+            let mut reached = false;
+            for _ in 0..ATTEMPTS {
+                // Four racers on a tree large enough that the lead branches at the root and donates
+                // nodes; the root's cuts and fixing off, so the root does not close the knapsack.
+                let lp = multi_knapsack();
+                let opts = Options {
+                    racers: 4,
+                    root_cuts: false,
+                    fix_propagate: false,
+                    // A helper must branch for the rule to fail: in the pool one racer is a standing
+                    // worker, and the others can close this tree before a helper branches.
+                    heur_queue_capacity: 1,
+                    heur_pool: false,
+                    ..Options::default()
+                };
+                let failed = Arc::new(AtomicUsize::new(0));
+                let rule = PanicsWhenItBranches {
+                    lead,
+                    fails: lead,
+                    failed: Arc::clone(&failed),
+                };
+                let ended = ends_within(60, move || {
+                    let _ = search_with(&lp, &opts, rule);
+                });
+                let Some(joined) = ended else {
+                    panic!(
+                        "the race did not end within 60 s (the failing racer is the lead: {lead})"
+                    );
+                };
+                if failed.load(Ordering::SeqCst) == 0 {
+                    // No failing rule ran: the tree closed before a helper branched.
+                    assert!(
+                        joined.is_ok(),
+                        "a panic with no failing rule run (lead: {lead})"
+                    );
+                    continue;
+                }
+                assert!(
+                    joined.is_err(),
+                    "the racer's panic propagates (lead: {lead})"
+                );
+                reached = true;
+                break;
+            }
             assert!(
-                joined.is_err(),
-                "the racer's panic propagates (lead: {lead})"
+                reached,
+                "the failing rule never ran in {ATTEMPTS} races (lead: {lead}): no helper branched"
             );
         }
     }
