@@ -20,7 +20,7 @@
 pub mod decimal;
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use einheit::lp::solution::{Solution, Status};
 use einheit::model::Lp;
@@ -473,4 +473,37 @@ pub fn find_in_cache(sub: &str, name: &str) -> Option<PathBuf> {
         .into_iter()
         .map(|d| d.join(name))
         .find(|p| p.is_file())
+}
+
+/// Locks `target/test-load.lock` for the rest of this test process, before a test builds a plugin
+/// into `target` with a nested `cargo build` and then loads, copies or runs the library.
+///
+/// nextest runs every test in a process of its own, and the tests that build into one target
+/// directory build it at the same time. Cargo serializes the builds, but a build that finds the
+/// library out of date replaces it by removing the file and linking the new one, so another
+/// process opening the library in between finds no file. Held from before the build until the
+/// process exits, the lock keeps every other build of the same target out of this test's use of
+/// the library. A process takes it once per directory: a second `flock` from the same process on a
+/// new descriptor would wait for itself.
+pub fn hold_plugin_target(target: &Path) {
+    use std::collections::HashMap;
+    use std::fs::{File, OpenOptions};
+    use std::sync::{Mutex, OnceLock};
+    static HELD: OnceLock<Mutex<HashMap<PathBuf, File>>> = OnceLock::new();
+    let mut held = HELD
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if held.contains_key(target) {
+        return;
+    }
+    std::fs::create_dir_all(target).expect("the plugin's target directory");
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(target.join("test-load.lock"))
+        .expect("the lock file opens");
+    lock.lock().expect("the lock is taken");
+    held.insert(target.to_path_buf(), lock);
 }

@@ -15,6 +15,7 @@
 #[path = "../tsp-plugin/src/subtours.rs"]
 mod subtours;
 
+use crate::common;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::OnceLock;
@@ -289,6 +290,9 @@ fn library() -> &'static PathBuf {
     LIBRARY.get_or_init(|| {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/tsp-plugin");
         let target = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/tsp-plugin");
+        // Held for the rest of the test: no other test's build replaces the library while this
+        // one loads, copies or runs it.
+        common::hold_plugin_target(&target);
         let status = Command::new(env!("CARGO"))
             .args(["build", "--quiet", "--offline", "--manifest-path"])
             .arg(dir.join("Cargo.toml"))

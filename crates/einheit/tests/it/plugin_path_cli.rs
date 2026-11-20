@@ -5,6 +5,7 @@
 //! The library is `einheit-plugin`'s fixture plugin, built here with a nested `cargo build` into
 //! its own target directory.
 
+use crate::common;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::sync::OnceLock;
@@ -22,6 +23,9 @@ fn library() -> &'static PathBuf {
         let crates = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
         let manifest = crates.join("einheit/tests/fixture-plugin/Cargo.toml");
         let target = crates.join("../target/plugin-fixture");
+        // Held for the rest of the test: no other test's build replaces the library while this
+        // one loads, copies or runs it.
+        common::hold_plugin_target(&target);
         let status = Command::new(env!("CARGO"))
             .args(["build", "--quiet", "--offline", "--manifest-path"])
             .arg(&manifest)

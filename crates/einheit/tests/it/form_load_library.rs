@@ -8,7 +8,7 @@
 
 #![cfg(feature = "form")]
 
-use std::fs::OpenOptions;
+use crate::common;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
@@ -46,23 +46,10 @@ fn library() -> &'static PathBuf {
     })
 }
 
-/// Builds the fixture plugin and loads it into `registry`, holding a lock on a file in the target
-/// directory across both.
-///
-/// nextest runs each test in its own process, so the file's tests build into the same target
-/// directory at once. Cargo serializes the builds, but a build that finds the library out of date
-/// replaces it by removing the file and linking the new one, and a process loading it in between
-/// finds no file. Under the lock no build overlaps another process's load, and a library once
-/// loaded stays mapped whatever then happens to the file.
+/// Builds the fixture plugin and loads it into `registry`, under the plugin target's lock
+/// ([`common::hold_plugin_target`]): no other test's build replaces the library while it loads.
 fn load(registry: &mut Registry) -> Result<PluginInfo, String> {
-    std::fs::create_dir_all(target()).expect("the target directory");
-    let lock = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(target().join("test-load.lock"))
-        .expect("the lock file opens");
-    lock.lock().expect("the lock is taken");
+    common::hold_plugin_target(&target());
     registry.load(library())
 }
 

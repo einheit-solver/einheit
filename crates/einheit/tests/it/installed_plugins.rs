@@ -5,6 +5,7 @@
 //! The library is `tests/fixture-plugin`, built here with a nested `cargo build` as
 //! `load_library.rs` builds it.
 
+use crate::common;
 use einheit::plugin::discover::{self, Installed, Manifest, Project, Requirement};
 use einheit::plugin::{Kind, Registry, RegistryError};
 use std::path::{Path, PathBuf};
@@ -17,6 +18,9 @@ fn library() -> &'static PathBuf {
     LIBRARY.get_or_init(|| {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixture-plugin");
         let target = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/plugin-fixture");
+        // Held for the rest of the test: no other test's build replaces the library while this
+        // one loads, copies or runs it.
+        common::hold_plugin_target(&target);
         let status = Command::new(env!("CARGO"))
             .args(["build", "--quiet", "--offline", "--manifest-path"])
             .arg(dir.join("Cargo.toml"))
