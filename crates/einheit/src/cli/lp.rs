@@ -1682,6 +1682,7 @@ pub(crate) fn run(
             println!("stats.ipm.factor_nnz={}", r.factor_nnz);
             println!("stats.ipm.factor_flops={:.3e}", r.factor_flops);
             println!("stats.ipm.dense_columns={}", r.dense_columns);
+            println!("stats.ipm.regularized_pivots={}", r.regularized_pivots);
             println!("stats.ipm.analyze_secs={:.6}", r.analyze_secs);
             println!("stats.ipm.iterate_secs={:.6}", r.iterate_secs);
             println!("stats.ipm.crossover_secs={:.6}", r.crossover_secs);

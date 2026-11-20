@@ -51,8 +51,8 @@ replacement is the standard treatment (Wright 1999).
 pivot with the wrong sign, or with a signed value at most `1e-6` times its column's diagonal entry,
 becomes `sign · max(abs(d), 1e-8)` (Altman & Gondzio 1999).
 
-`IpmReport::regularized_pivots` records the most pivots one factorization replaced. `--stats` does
-not print it.
+`IpmReport::regularized_pivots` records the most pivots one factorization replaced, and `--stats`
+prints it as `stats.ipm.regularized_pivots`.
 
 ## Regularization
 
@@ -94,6 +94,7 @@ signal to compare the systems ([Linear systems](/lp/interior-point/linear-system
 ```text
 stats.ipm.factor_nnz=36                # nonzeros of the factor, for the system first chosen
 stats.ipm.factor_flops=9.100e1         # operations of one factorization
+stats.ipm.regularized_pivots=0         # the most pivots one factorization replaced
 stats.ipm.regularization_escalated=0   # 1: the run was repeated under raised regularization
 ```
 
@@ -144,7 +145,7 @@ augmented system they still describe the system the run started on.
 pub struct IpmReport {
     pub factor_nnz: usize,               // stats.ipm.factor_nnz
     pub factor_flops: f64,               // stats.ipm.factor_flops
-    pub regularized_pivots: usize,       // not printed by --stats
+    pub regularized_pivots: usize,       // stats.ipm.regularized_pivots
     pub regularization_escalated: bool,  // stats.ipm.regularization_escalated
     // …
 }
