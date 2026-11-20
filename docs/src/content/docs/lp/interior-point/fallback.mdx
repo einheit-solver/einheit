@@ -175,12 +175,12 @@ stats.ipm.handed_off=0         # 1: handed its best iterate to the crossover sho
 stats.ipm.fell_back=0          # 1: the dual simplex took over from scratch
 stats.ipm.primal_infeas=6.821e-13
 stats.ipm.dual_infeas=2.055e-14
-stats.ipm.gap=3.934e-9         # the three measures, at the last iterate checked
+stats.ipm.gap=3.934e-9         # the three measures of the iterate the run ended on
 ```
 
-The three measures come from the last iterate the run checked, on the presolved, scaled model.
-After a handoff they are not the measures of the iterate the crossover received, which is the best
-one.
+The three measures are those of the iterate the run ended on, on the presolved, scaled model: the
+converged iterate, or after a handoff the best iterate, which the crossover received. Otherwise
+they are the last iterate the run checked.
 
 ## Examples
 

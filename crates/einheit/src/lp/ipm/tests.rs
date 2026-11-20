@@ -378,3 +378,130 @@ fn a_handoff_to_the_crossover_is_reported_as_one() {
     let report = sol.ipm.expect("the interior report");
     assert!(report.converged && !report.handed_off, "{report:?}");
 }
+
+/// After the mid-solve switch to the augmented system, the report's system measures describe the
+/// augmented system that ended the run, as `system` does, not the normal equations it started on:
+/// the same numbers as a run on the augmented system from the start.
+#[test]
+fn the_system_measures_describe_the_system_that_ended_the_run() {
+    let lp = fixture("dualize-tall-probe");
+    let forced = |system| {
+        let opts = IpmOptions {
+            system,
+            ..IpmOptions::default()
+        };
+        solve(&lp, &Options::default(), &opts)
+            .ipm
+            .expect("the interior report")
+    };
+    let switched = forced(KktChoice::Normal);
+    let augmented = forced(KktChoice::Augmented);
+    // The premise: this model's normal equations stall and the run switches.
+    assert_eq!(switched.system, "augmented", "{switched:?}");
+    assert_eq!(
+        (
+            switched.normal_nnz,
+            switched.factor_nnz,
+            switched.factor_flops.to_bits(),
+            switched.dense_columns
+        ),
+        (
+            augmented.normal_nnz,
+            augmented.factor_nnz,
+            augmented.factor_flops.to_bits(),
+            augmented.dense_columns
+        ),
+    );
+}
+
+/// A run repeated under the raised regularization counts the steps of both runs in `iters`, as
+/// `correctors` counts both runs' correctors: the escalated solve's `iters` is the broken-down
+/// run's plus the retry's, each measured on its own.
+#[test]
+fn iters_counts_both_runs_of_an_escalated_solve() {
+    let opts = IpmOptions {
+        system: KktChoice::Augmented,
+        ..no_crossover()
+    };
+    let seen = std::cell::Cell::new(None);
+    simplex::solve_pipeline(
+        &fixture("node-lp-root-qap10"),
+        &Options::default(),
+        |model, o| {
+            let sol = solve_model(model, o, &opts);
+            let started = Instant::now();
+            let form = IpmForm::of(model);
+            // The broken-down run, on its own report.
+            let mut first = IpmReport::default();
+            let mut kkt = KktSolver::new(&form, KktChoice::Augmented);
+            let outcome = iterate(&form, &mut kkt, &opts, None, o, started, &mut first);
+            assert!(
+                matches!(outcome, Iterate::BrokeDown),
+                "the premise: the first run breaks down"
+            );
+            // The retry under the raised regularization, on a report of its own.
+            let mut retry = IpmReport::default();
+            let mut kkt = KktSolver::new(&form, KktChoice::Augmented);
+            assert!(kkt.escalate_regularization());
+            let _ = iterate(&form, &mut kkt, &opts, None, o, started, &mut retry);
+            seen.set(Some((
+                sol.ipm.clone().expect("report"),
+                first.iters,
+                retry.iters,
+            )));
+            sol
+        },
+    );
+    let (report, first, retry) = seen.take().expect("the pipeline ran the inner solve");
+    assert!(report.regularization_escalated, "{report:?}");
+    assert_eq!(report.iters, first + retry, "{report:?}");
+}
+
+/// A handed-off run reports the measures of the iterate the crossover received, the best one, not
+/// of the last iterate it checked.
+#[test]
+fn a_handoff_reports_the_measures_of_the_iterate_it_handed_off() {
+    let lp = fixture("afiro");
+    let opts = IpmOptions {
+        tolerance: 0.0,
+        ..IpmOptions::default()
+    };
+    let report = solve_model(&lp, &Options::default(), &opts)
+        .ipm
+        .expect("the interior report");
+    assert!(report.handed_off, "{report:?}");
+    let form = IpmForm::of(&lp);
+    let mut kkt = KktSolver::new(&form, opts.system);
+    let mut scratch = IpmReport::default();
+    let outcome = iterate(
+        &form,
+        &mut kkt,
+        &opts,
+        None,
+        &Options::default(),
+        Instant::now(),
+        &mut scratch,
+    );
+    let Iterate::HandedOff(_, (pinf, dinf, gap)) = outcome else {
+        panic!("the iterations must hand off at a tolerance of zero");
+    };
+    assert_eq!(
+        (report.primal_infeas, report.dual_infeas, report.gap),
+        (pinf, dinf, gap)
+    );
+    assert!(pinf.max(dinf).max(gap) <= HANDOFF_TOL);
+}
+
+/// Iterations that run out of `max_iters` took `max_iters` steps, and `iters` says so.
+#[test]
+fn iters_counts_every_step_when_the_iterations_run_out() {
+    let opts = IpmOptions {
+        max_iters: 3,
+        ..no_crossover()
+    };
+    let report = solve_model(&fixture("afiro"), &Options::default(), &opts)
+        .ipm
+        .expect("the interior report");
+    assert!(!report.converged && report.fell_back, "{report:?}");
+    assert_eq!(report.iters, 3);
+}

@@ -108,10 +108,8 @@ stats.ipm.dense_columns=0         # columns split off; for the column-space syst
 stats.ipm.analyze_secs=0.000042   # wall time of the choice and the first analysis
 ```
 
-`system` is read after the run, but `normal_nnz`, `dense_columns`, `factor_nnz` and `factor_flops`
-are read before the first iteration. After a switch, `system` says `augmented` while the other
-counters still describe the system the run started on. `system` is empty when the IPM did not run
-because presolve left no rows.
+All five are read after the run, so after a switch they describe the augmented system that ended
+it. `system` is empty when the IPM did not run because presolve left no rows.
 
 ## Examples
 

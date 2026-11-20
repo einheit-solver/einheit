@@ -98,8 +98,8 @@ stats.ipm.regularized_pivots=0         # the most pivots one factorization repla
 stats.ipm.regularization_escalated=0   # 1: the run was repeated under raised regularization
 ```
 
-`factor_nnz` and `factor_flops` are read before the first iteration. After a switch to the
-augmented system they still describe the system the run started on.
+`factor_nnz` and `factor_flops` are read after the run, so after a switch to the augmented system
+they describe the augmented system.
 
 ## Examples
 

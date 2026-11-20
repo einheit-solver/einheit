@@ -90,7 +90,8 @@ impl Default for IpmOptions {
 /// What the interior-point phase did, carried on [`Solution::ipm`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct IpmReport {
-    /// Interior-point iterations.
+    /// Interior-point steps taken, over every run of the solve (the run repeated under raised
+    /// regularization included).
     pub iters: u32,
     /// Centrality correctors accepted, over all iterations.
     pub correctors: u32,
@@ -114,7 +115,8 @@ pub struct IpmReport {
     /// (the column-space normal equations), or `""` when the model has no rows and the simplex
     /// settled the columns without an interior-point step.
     pub system: &'static str,
-    /// Rows of `A`, nonzeros of the lower triangle of the factored system, and of its factor.
+    /// Rows of `A`, nonzeros of the lower triangle of the factored system, and of its factor; the
+    /// system that ended the run, after a switch to the augmented system too.
     pub normal_rows: usize,
     pub normal_nnz: usize,
     pub factor_nnz: usize,
@@ -133,7 +135,8 @@ pub struct IpmReport {
     /// Whether the augmented system's iterations failed and were run again under the raised
     /// regularization.
     pub regularization_escalated: bool,
-    /// Final relative primal infeasibility, dual infeasibility and gap of the interior iterate.
+    /// Relative primal infeasibility, dual infeasibility and gap of the iterate the run ended on:
+    /// the converged one, the one handed to the crossover, or else the last one checked.
     pub primal_infeas: f64,
     pub dual_infeas: f64,
     pub gap: f64,
@@ -168,12 +171,7 @@ pub fn solve_model(lp: &Lp, opts: &Options, ipm: &IpmOptions) -> Solution {
     let t_an = Instant::now();
     let mut kkt = KktSolver::new(&form, ipm.system);
     report.analyze_secs = t_an.elapsed().as_secs_f64();
-    report.system = kkt.kind();
     report.normal_rows = form.m;
-    report.normal_nnz = kkt.matrix_nnz();
-    report.factor_nnz = kkt.factor_nnz();
-    report.factor_flops = kkt.factor_flops();
-    report.dense_columns = kkt.dense_columns();
 
     let t_it = Instant::now();
     let mut outcome = iterate(&form, &mut kkt, ipm, deadline, opts, started, &mut report);
@@ -184,8 +182,19 @@ pub fn solve_model(lp: &Lp, opts: &Options, ipm: &IpmOptions) -> Solution {
         outcome = iterate(&form, &mut kkt, ipm, deadline, opts, started, &mut report);
     }
     report.iterate_secs = t_it.elapsed().as_secs_f64();
+    // The system's measures are read after the iterations, so they describe the system that
+    // ended the run, also after a switch to the augmented system.
     report.system = kkt.kind();
-    report.handed_off = matches!(outcome, Iterate::HandedOff(_));
+    report.normal_nnz = kkt.matrix_nnz();
+    report.factor_nnz = kkt.factor_nnz();
+    report.factor_flops = kkt.factor_flops();
+    report.dense_columns = kkt.dense_columns();
+    report.handed_off = matches!(outcome, Iterate::HandedOff(..));
+    // A handed-off run reports the measures of the iterate the crossover received, not of the
+    // last iterate it checked.
+    if let Iterate::HandedOff(_, measures) = &outcome {
+        (report.primal_infeas, report.dual_infeas, report.gap) = *measures;
+    }
     #[cfg(feature = "ipm-trace")]
     {
         let (f, s, k) = kkt.trace_totals();
@@ -197,7 +206,7 @@ pub fn solve_model(lp: &Lp, opts: &Options, ipm: &IpmOptions) -> Solution {
     }
 
     let mut sol = match outcome {
-        Iterate::Converged(point) | Iterate::HandedOff(point) => {
+        Iterate::Converged(point) | Iterate::HandedOff(point, _) => {
             report.converged = true;
             if ipm.crossover {
                 let t_cr = Instant::now();
@@ -271,11 +280,14 @@ pub(crate) struct Point {
     pub(crate) zu: Vec<f64>,
 }
 
+/// An iterate's relative primal infeasibility, dual infeasibility and gap.
+type Measures = (f64, f64, f64);
+
 enum Iterate {
     Converged(Point),
     /// Stopped short of the tolerance with a best iterate close enough to optimal for the
     /// crossover to finish from.
-    HandedOff(Point),
+    HandedOff(Point, Measures),
     TimeLimit,
     /// A controller on [`Options::callbacks`] asked to stop; it is named.
     Stopped(String),
@@ -493,7 +505,10 @@ fn iterate(
     let mut stalls = 0u32;
     // The best iterate so far, by its worst relative residual: a crossover can finish from it
     // when the iterations stall short of the tolerance.
-    let mut best: Option<(f64, Point)> = None;
+    let mut best: Option<(f64, Point, Measures)> = None;
+    // The iterations of earlier runs on this report (the run before a regularization
+    // escalation), so `iters` counts the steps of every run, as `correctors` does.
+    let base_iters = report.iters;
     // Whether the iterations have moved to the augmented system (see `switch_to_augmented`).
     let mut switched = false;
     // The primal residual the last step should have left, and the point before it.
@@ -572,7 +587,7 @@ fn iterate(
             continue;
         }
         let gap = (pobj - dobj).abs() / (1.0 + pobj.abs());
-        report.iters = iter;
+        report.iters = base_iters + iter;
         report.primal_infeas = pinf;
         report.dual_infeas = dinf;
         report.gap = gap;
@@ -596,8 +611,8 @@ fn iterate(
         } else {
             f64::INFINITY
         };
-        if best.as_ref().is_none_or(|(m, _)| merit < *m) {
-            best = Some((merit, pt.clone()));
+        if best.as_ref().is_none_or(|(m, _, _)| merit < *m) {
+            best = Some((merit, pt.clone(), (pinf, dinf, gap)));
         }
         if merit < 0.5 * best_merit {
             best_merit = merit;
@@ -789,6 +804,8 @@ fn iterate(
             pt.y[i] += ad * dir.dy[i];
         }
     }
+    // Every step ran: the last one's iterate is never checked, and `iters` counts the steps.
+    report.iters = base_iters + ipm.max_iters;
     give_up(best, ipm)
 }
 
@@ -811,15 +828,17 @@ fn switch_to_augmented(form: &IpmForm, kkt: &mut KktSolver, switched: &mut bool)
 /// The outcome when the iterations stop short of the tolerance: a crossover finishes from the
 /// best iterate when that iterate is close enough to optimal for the simplex to clean up cheaply;
 /// otherwise the simplex takes over from scratch.
-fn give_up(best: Option<(f64, Point)>, ipm: &IpmOptions) -> Iterate {
+fn give_up(best: Option<(f64, Point, Measures)>, ipm: &IpmOptions) -> Iterate {
     match best {
-        Some((merit, pt)) if ipm.crossover && merit <= HANDOFF_TOL => Iterate::HandedOff(pt),
+        Some((merit, pt, measures)) if ipm.crossover && merit <= HANDOFF_TOL => {
+            Iterate::HandedOff(pt, measures)
+        }
         _ => Iterate::Failed,
     }
 }
 
 /// [`give_up`] on a factorization that broke down.
-fn broke_down(best: Option<(f64, Point)>, ipm: &IpmOptions) -> Iterate {
+fn broke_down(best: Option<(f64, Point, Measures)>, ipm: &IpmOptions) -> Iterate {
     match give_up(best, ipm) {
         Iterate::Failed => Iterate::BrokeDown,
         other => other,
