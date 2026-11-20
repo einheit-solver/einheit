@@ -15,8 +15,11 @@
 //! and both together, and that the seams engaged.
 //!
 //! * **ISG-2** ([`each_seam_is_bit_identical_to_the_carry`]): on every fixture each seam, and
-//!   both together, return the carry's bits; the single-pass build ran on every invert and the
-//!   persist seam reused its working set (a fixture with more than one refactorize).
+//!   both together, return the carry's bits, and the single-pass build ran on every invert. One
+//!   test per fixture, so each has the whole per-test time budget and the runner spreads them
+//!   over its threads; the fixtures that refactorize more than once
+//!   ([`REUSING`]) also assert so, because the persist seam reuses its working set only from the
+//!   second invert on.
 
 use crate::common;
 
@@ -73,42 +76,73 @@ fn load(name: &str) -> Lp {
     parse_mps(&fixture(name)).unwrap_or_else(|e| panic!("{name} must parse: {e:?}"))
 }
 
-/// **ISG-2.** Each seam alone, and both together, are bit-identical to the carry on every
-/// fixture; the single-pass build ran on every invert, and at least one fixture refactorized
-/// more than once so the persistent working set was reused.
-#[test]
-fn each_seam_is_bit_identical_to_the_carry() {
-    let mut reused = 0usize;
-    for name in FIXTURES {
-        let lp = load(name);
-        let carry = solve_arm(&lp, false, false);
-        assert_eq!(
-            carry.status,
-            Status::Optimal,
-            "{name}: the carry must solve"
-        );
-        assert_eq!(
-            carry.invert_single_pass_inverts, 0,
-            "{name}: the carry never runs the seam"
-        );
-        let single = solve_arm(&lp, true, false);
-        assert_bit_identical(&format!("{name} single-pass"), &carry, &single);
-        assert_eq!(
-            single.invert_single_pass_inverts, single.refactorizes,
-            "{name}: the single-pass build must run on every invert"
-        );
-        let persist = solve_arm(&lp, false, true);
-        assert_bit_identical(&format!("{name} persist"), &carry, &persist);
-        assert_eq!(persist.invert_single_pass_inverts, 0);
-        let both = solve_arm(&lp, true, true);
-        assert_bit_identical(&format!("{name} both seams"), &carry, &both);
-        assert_eq!(both.invert_single_pass_inverts, both.refactorizes);
-        if carry.refactorizes >= 2 {
-            reused += 1;
-        }
-    }
-    assert!(
-        reused >= 1,
-        "at least one fixture must refactorize twice, or the persistent working set was never reused"
+/// Fixtures that refactorize more than once on the carry, so the persist seam reuses its
+/// working set on them. The gate cannot pass on a persist seam that was never exercised.
+const REUSING: &[&str] = &["25fv47.mps", "80bau3b.mps", "greenbea.mps"];
+
+/// **ISG-2.** Each seam alone, and both together, are bit-identical to the carry on `name`; the
+/// single-pass build ran on every invert.
+fn each_seam_is_bit_identical_to_the_carry(name: &str) {
+    let lp = load(name);
+    let carry = solve_arm(&lp, false, false);
+    assert_eq!(
+        carry.status,
+        Status::Optimal,
+        "{name}: the carry must solve"
     );
+    assert_eq!(
+        carry.invert_single_pass_inverts, 0,
+        "{name}: the carry never runs the seam"
+    );
+    if REUSING.contains(&name) {
+        assert!(
+            carry.refactorizes >= 2,
+            "{name}: must refactorize twice, or the persistent working set is never reused \
+             (it refactorized {} times)",
+            carry.refactorizes
+        );
+    }
+    let single = solve_arm(&lp, true, false);
+    assert_bit_identical(&format!("{name} single-pass"), &carry, &single);
+    assert_eq!(
+        single.invert_single_pass_inverts, single.refactorizes,
+        "{name}: the single-pass build must run on every invert"
+    );
+    let persist = solve_arm(&lp, false, true);
+    assert_bit_identical(&format!("{name} persist"), &carry, &persist);
+    assert_eq!(persist.invert_single_pass_inverts, 0);
+    let both = solve_arm(&lp, true, true);
+    assert_bit_identical(&format!("{name} both seams"), &carry, &both);
+    assert_eq!(both.invert_single_pass_inverts, both.refactorizes);
+}
+
+/// One `#[test]` per fixture of [`FIXTURES`].
+macro_rules! per_fixture {
+    ($($test:ident => $file:literal),* $(,)?) => {
+        $(
+            #[test]
+            fn $test() {
+                each_seam_is_bit_identical_to_the_carry($file);
+            }
+        )*
+
+        /// The tests above cover [`FIXTURES`] exactly, and every [`REUSING`] fixture is one of them.
+        #[test]
+        fn the_per_fixture_tests_cover_the_fixture_list() {
+            assert_eq!(FIXTURES, &[$($file),*]);
+            assert!(REUSING.iter().all(|f| FIXTURES.contains(f)));
+        }
+    };
+}
+
+per_fixture! {
+    isg2_afiro => "afiro.mps",
+    isg2_adlittle => "adlittle.mps",
+    isg2_25fv47 => "25fv47.mps",
+    isg2_degen3 => "degen3.mps",
+    isg2_80bau3b => "80bau3b.mps",
+    isg2_greenbea => "greenbea.mps",
+    isg2_node_lp_root_sct2 => "node-lp-root-sct2.mps",
+    isg2_node_lp_mcsched_s0_d10 => "node-lp-mcsched-s0-d10.mps",
+    isg2_ran14x18_disj_8 => "ran14x18-disj-8.mps",
 }

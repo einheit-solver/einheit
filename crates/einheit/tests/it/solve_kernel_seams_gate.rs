@@ -23,9 +23,10 @@
 //! strictly ascending, no node lost) hold on every fixture.
 //!
 //! * **SKS-2** ([`each_seam_is_bit_identical_to_the_carry`]): on every fixture each seam, and
-//!   both together, return the carry's bits; the mark-walk engages (a reached set of at least
-//!   `MARK_WALK_MIN_NODES`) on at least one fixture, so the file cannot pass on a walk that never
-//!   ran.
+//!   both together, return the carry's bits. One test per fixture, so each has the whole per-test
+//!   time budget and the runner spreads them over its threads; the fixtures in [`ENGAGING`] also
+//!   assert that the mark-walk engages (a reached set of at least `MARK_WALK_MIN_NODES`), so the
+//!   file cannot pass on a walk that never ran.
 //! * **SKS-3** ([`the_in_place_reach_honours_the_cancel_budget`]): under the hyper-sparse cancel
 //!   the in-place reach gives up exactly where the copying reach does — the same cancel count and
 //!   the same bits — on fixtures where the cancel fires.
@@ -108,50 +109,79 @@ fn load(name: &str) -> Lp {
     parse_mps(&fixture(name)).unwrap_or_else(|e| panic!("{name} must parse: {e:?}"))
 }
 
-/// **SKS-2.** Each seam alone, and both together, are bit-identical to the carry on every
-/// fixture; the mark-walk engages on at least one.
-#[test]
-fn each_seam_is_bit_identical_to_the_carry() {
-    let mut engaged = 0usize;
-    for name in FIXTURES {
-        let lp = load(name);
-        let carry = solve_arm(&lp, false, false, false, None);
-        assert_eq!(
-            carry.status,
-            Status::Optimal,
-            "{name}: the carry must solve"
-        );
-        assert_eq!(
-            carry.solve_mark_walk_emits, 0,
-            "{name}: the carry never walks"
-        );
-        let walk = solve_arm(&lp, true, false, false, None);
-        assert_bit_identical(&format!("{name} mark-walk"), &carry, &walk);
-        let in_place = solve_arm(&lp, false, true, false, None);
-        assert_bit_identical(&format!("{name} in-place reach"), &carry, &in_place);
-        assert_eq!(
-            in_place.solve_mark_walk_emits, 0,
-            "{name}: the reach seam never walks"
-        );
-        let both = solve_arm(&lp, true, true, false, None);
-        assert_bit_identical(&format!("{name} both seams"), &carry, &both);
-        let keyed = solve_arm(&lp, false, false, true, None);
-        assert_same_optimum(&format!("{name} key order"), &carry, &keyed);
-        let all = solve_arm(&lp, true, true, true, None);
-        assert_same_optimum(&format!("{name} all seams"), &carry, &all);
-        assert_eq!(
-            walk.solve_mark_walk_emits, both.solve_mark_walk_emits,
-            "{name}: the reach seam must not change which legs the walk orders"
-        );
-        if walk.solve_mark_walk_emits > 0 {
-            engaged += 1;
-        }
-    }
-    assert!(
-        engaged >= 1,
-        "the mark-walk must order at least one reached set of MARK_WALK_MIN_NODES or more \
-         across the fixtures; otherwise the gate passes on a walk that never ran"
+/// Fixtures on which the mark-walk orders at least one reached set of `MARK_WALK_MIN_NODES` or
+/// more. The gate cannot pass on a walk that never ran.
+const ENGAGING: &[&str] = &["80bau3b.mps", "greenbea.mps"];
+
+/// **SKS-2.** Each seam alone, and both together, are bit-identical to the carry on `name`.
+fn each_seam_is_bit_identical_to_the_carry(name: &str) {
+    let lp = load(name);
+    let carry = solve_arm(&lp, false, false, false, None);
+    assert_eq!(
+        carry.status,
+        Status::Optimal,
+        "{name}: the carry must solve"
     );
+    assert_eq!(
+        carry.solve_mark_walk_emits, 0,
+        "{name}: the carry never walks"
+    );
+    let walk = solve_arm(&lp, true, false, false, None);
+    assert_bit_identical(&format!("{name} mark-walk"), &carry, &walk);
+    if ENGAGING.contains(&name) {
+        assert!(
+            walk.solve_mark_walk_emits > 0,
+            "{name}: the mark-walk must order at least one reached set of MARK_WALK_MIN_NODES \
+             or more; otherwise the gate passes on a walk that never ran"
+        );
+    }
+    let in_place = solve_arm(&lp, false, true, false, None);
+    assert_bit_identical(&format!("{name} in-place reach"), &carry, &in_place);
+    assert_eq!(
+        in_place.solve_mark_walk_emits, 0,
+        "{name}: the reach seam never walks"
+    );
+    let both = solve_arm(&lp, true, true, false, None);
+    assert_bit_identical(&format!("{name} both seams"), &carry, &both);
+    let keyed = solve_arm(&lp, false, false, true, None);
+    assert_same_optimum(&format!("{name} key order"), &carry, &keyed);
+    let all = solve_arm(&lp, true, true, true, None);
+    assert_same_optimum(&format!("{name} all seams"), &carry, &all);
+    assert_eq!(
+        walk.solve_mark_walk_emits, both.solve_mark_walk_emits,
+        "{name}: the reach seam must not change which legs the walk orders"
+    );
+}
+
+/// One `#[test]` per fixture of [`FIXTURES`].
+macro_rules! per_fixture {
+    ($($test:ident => $file:literal),* $(,)?) => {
+        $(
+            #[test]
+            fn $test() {
+                each_seam_is_bit_identical_to_the_carry($file);
+            }
+        )*
+
+        /// The tests above cover [`FIXTURES`] exactly, and every [`ENGAGING`] fixture is one of them.
+        #[test]
+        fn the_per_fixture_tests_cover_the_fixture_list() {
+            assert_eq!(FIXTURES, &[$($file),*]);
+            assert!(ENGAGING.iter().all(|f| FIXTURES.contains(f)));
+        }
+    };
+}
+
+per_fixture! {
+    sks2_afiro => "afiro.mps",
+    sks2_adlittle => "adlittle.mps",
+    sks2_25fv47 => "25fv47.mps",
+    sks2_degen3 => "degen3.mps",
+    sks2_80bau3b => "80bau3b.mps",
+    sks2_greenbea => "greenbea.mps",
+    sks2_node_lp_root_sct2 => "node-lp-root-sct2.mps",
+    sks2_node_lp_mcsched_s0_d10 => "node-lp-mcsched-s0-d10.mps",
+    sks2_ran14x18_disj_8 => "ran14x18-disj-8.mps",
 }
 
 /// **SKS-3.** The in-place reach gives up exactly where the copying reach does under the
