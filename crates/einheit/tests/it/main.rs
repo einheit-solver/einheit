@@ -124,6 +124,7 @@ mod installed_plugins_cli;
 mod integrality;
 mod invert_kernel_bump_gate;
 mod invert_seams_gate;
+mod ipm_method_label_cli;
 mod ipm_stats_cli;
 mod lazy_constraints;
 mod level2_boundary;

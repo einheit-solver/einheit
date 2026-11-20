@@ -1537,11 +1537,10 @@ pub(crate) fn run(
         (simplex::Driver::Dual, true) => "dual simplex on the LP dual",
         (simplex::Driver::Primal, true) => "primal simplex on the LP dual",
     };
-    let method = match &sol.ipm {
-        Some(r) if r.fell_back => "dual simplex (the interior-point method gave up)",
-        Some(_) if ipm_opts.crossover => "interior point with crossover",
-        Some(_) => "interior point",
-        None => method,
+    let method = if ipm {
+        ipm_method_label(sol.ipm.as_ref(), ipm_opts.crossover)
+    } else {
+        method
     };
     let total = Duration::from_secs_f64(wall_secs);
     eff_opts.callbacks.solve_ended(&sol);
@@ -2236,6 +2235,22 @@ struct Outputs<'a> {
 
 /// Write `--solution`, `--solution-file` and `--fingerprint` for `sol`, a solve of `lp` that ended
 /// with the display `status`. Shared by the built-in simplex and a plugin backend.
+/// The pretty display's method label for a solve with the interior-point method on: the path that
+/// produced the answer. With no report, presolve decided the model and no solver ran after it; an
+/// empty `system` means presolve left no rows, so the simplex settled the columns at their bounds
+/// and the IPM never iterated.
+fn ipm_method_label(report: Option<&crate::lp::ipm::IpmReport>, crossover: bool) -> &'static str {
+    match report {
+        None => "presolve (no solver ran after it)",
+        Some(r) if r.fell_back => "dual simplex (the interior-point method gave up)",
+        Some(r) if r.system.is_empty() => {
+            "dual simplex (presolve left no rows for the interior-point method)"
+        }
+        Some(_) if crossover => "interior point with crossover",
+        Some(_) => "interior point",
+    }
+}
+
 fn write_outputs(lp: &Lp, sol: &Solution, status: &str, out: Outputs<'_>) -> Result<(), ExitCode> {
     // `--solution` — the returned primal point in the ORIGINAL model's space (post-postsolve),
     // one `sol.NAME=value` line per column. The

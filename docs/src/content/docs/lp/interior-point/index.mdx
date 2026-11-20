@@ -145,10 +145,11 @@ line:
 
 | Label | What ran |
 | --- | --- |
-| `interior point with crossover` | The IPM and its crossover. The label is also shown when presolve left no rows and the IPM did not run. |
+| `interior point with crossover` | The IPM and its crossover. |
 | `interior point` | The IPM with `lp.ipm.crossover = false`. |
 | `dual simplex (the interior-point method gave up)` | The fallback: the dual simplex took over from scratch. |
-| `dual simplex` | Nothing: presolve proved the model infeasible, and no solver ran after it. |
+| `dual simplex (presolve left no rows for the interior-point method)` | Presolve removed every row, so the simplex set each column to its best bound and the IPM did not run. |
+| `presolve (no solver ran after it)` | Presolve decided the model on its own, for example by proving it infeasible. |
 
 ```console
 $ einheit lp afiro.mps --set lp.ipm.enabled=true --display pretty
