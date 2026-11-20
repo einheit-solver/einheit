@@ -5,11 +5,15 @@
 //!      A Δx         = r_p
 //! ```
 //!
-//! solved either through the normal equations `A Θ Aᵀ Δy = r_p + A Θ r̂_d` (positive definite,
-//! `m × m`) or through the augmented system itself (quasi-definite, `(n + m) × (n + m)`). The
-//! choice is made once per solve from the two symbolic factorizations: the augmented system is
-//! analyzed first, since that is cheap, and the normal equations only where their pattern could
-//! beat it. Every solve is iteratively refined (see [`KktSolver::solve`] for what against).
+//! solved through one of three systems: the normal equations `A Θ Aᵀ Δy = r_p + A Θ r̂_d`
+//! (positive definite, `m × m`), the column-space normal equations `Θ_S⁻¹ + A_Sᵀ Θ_L⁻¹ A_S` for a
+//! form whose rows are all inequalities, or the augmented system itself (quasi-definite,
+//! `(n + m) × (n + m)`). Under [`KktChoice::Auto`] the choice is made once per solve by a cost
+//! model over the symbolic factorizations: the augmented system is analyzed first, since that is
+//! cheap, its cost is its factor's operations plus four per factor entry, both normal-equations
+//! systems are planned under a pattern budget derived from it, and the cheaper of the two is taken
+//! when its modeled cost is within a factor of 1.5 of the augmented system's. Every solve is
+//! iteratively refined (see [`KktSolver::solve`] for what against).
 
 use super::augmented::AugmentedSystem;
 use super::column::ColumnEquations;
@@ -177,7 +181,7 @@ impl KktSolver {
         }
     }
 
-    /// `"normal"` or `"augmented"`.
+    /// `"normal"`, `"augmented"` or `"column"`.
     pub(crate) fn kind(&self) -> &'static str {
         match self.system {
             System::Normal(_) => "normal",

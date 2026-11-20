@@ -1,5 +1,6 @@
 //! **Approximate minimum degree (AMD) ordering** — the fill-reducing symmetric permutation applied
-//! before the sparse Cholesky factorization of the interior-point normal-equations matrix `A·Θ·Aᵀ`.
+//! before the sparse factorization of each interior-point system: the normal equations `A·Θ·Aᵀ`,
+//! the column-space normal equations, and the augmented system.
 //!
 //! The algorithm is the one of Amestoy, Davis & Duff, "An approximate minimum degree ordering
 //! algorithm", SIAM J. Matrix Anal. Appl. 17(4), 1996. It simulates symmetric Gaussian elimination

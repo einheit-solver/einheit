@@ -110,7 +110,9 @@ pub struct IpmReport {
     /// Basis changes the primal and dual pushes made, and those of the dual push alone.
     pub crossover_pushes: u64,
     pub crossover_dual_pushes: u64,
-    /// The linear system the steps were solved through: `"normal"` or `"augmented"`.
+    /// The linear system the steps were solved through: `"normal"`, `"augmented"` or `"column"`
+    /// (the column-space normal equations), or `""` when the model has no rows and the simplex
+    /// settled the columns without an interior-point step.
     pub system: &'static str,
     /// Rows of `A`, nonzeros of the lower triangle of the factored system, and of its factor.
     pub normal_rows: usize,

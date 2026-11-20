@@ -9,8 +9,9 @@
 //! quasi-definite. It is the alternative to the normal equations when forming `A Θ Aᵀ` would fill
 //! in badly — a model with many more rows than columns, or with columns that couple many rows —
 //! since the ordering is free to eliminate rows and columns in whatever mix keeps the factor
-//! sparse. The caller's iterative refinement against the unregularized system removes the
-//! regularization's effect on the step.
+//! sparse. The caller's iterative refinement runs against the regularized system, whose
+//! regularizations act as proximal terms centered at the current iterate, so it removes the
+//! rounding and the pivots the factorization had to regularize, not the regularization itself.
 
 use super::amd::amd_order;
 use super::cholesky::{Numeric, Symbolic};
