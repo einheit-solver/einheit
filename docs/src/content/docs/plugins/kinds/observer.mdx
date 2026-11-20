@@ -27,7 +27,7 @@ is optional; an observer implements the ones it needs.
 | `on_solve_start` | An LP solve starts, through the command line or a registry. It names the backend and the model's size. |
 | `on_progress` | An LP solve made a progress report: at each refactorization of the basis from scratch, and at the end of each phase. A plugin backend reports when it chooses to. |
 | `on_solve_end` | An LP solve ended. It receives the status, the stop reason, the objective, the point and the iteration count. |
-| `on_root` | A MILP search finished its root. |
+| `on_root` | A MILP search finished its root, or was proved optimal while its root LP ran. |
 | `on_incumbent` | A MILP search found a better integer-feasible point. |
 | `on_nodes` | A MILP search's periodic report, at most every 0.1 seconds. |
 | `on_search_end` | A MILP search ended. |

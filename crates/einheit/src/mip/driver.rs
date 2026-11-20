@@ -3814,6 +3814,18 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         // the halt's reason stands.
         if root.status != LpStatus::Optimal && self.shared.halted() {
             self.stats.add_lp(&root);
+            // A search proved while its root LP ran still reports its root: the observers get the
+            // root event, with the bound the proof closed at (the incumbent's), and the hook order
+            // stays root, then the end. A halt for any other reason (a limit, a stop) proves no
+            // bound, and the search reports no root.
+            if R::ACTIVE && matches!(self.shared.halt_reason(), Some(Halt::Proven)) {
+                // The root is still in flight with no bound of its own; the proof's bound is the
+                // incumbent, and the gap is closed.
+                let mut e = self.event();
+                e.dual_bound = e.incumbent;
+                e.gap = e.incumbent.map(|_| 0.0);
+                self.rep.on_root(&e);
+            }
             return self.end_race(Stop::Halted);
         }
         // The root LP stopped because racing probing has a result that restarts the search: take
@@ -10402,6 +10414,51 @@ mod tests {
             racer.in_flight = open;
             let o = merge(&shared, vec![racer.end_race(Stop::Gap)]);
             assert_eq!(o.status, want, "open bound {open}");
+        }
+    }
+
+    /// A search proved while its root LP runs (the cutoff prober proves a heuristic's point
+    /// optimal) still reports its root, with the proven bound; a search halted at its root for a
+    /// limit reports none. Here the proof, and the limit, are recorded before the root LP starts,
+    /// so the root LP stops at once whatever the timing.
+    #[test]
+    fn a_search_proved_during_its_root_lp_reports_its_root() {
+        /// The root event's dual bound, when there was one.
+        #[derive(Default)]
+        struct Root(Option<Option<f64>>);
+        impl Reporter for Root {
+            const ACTIVE: bool = true;
+            fn on_root(&mut self, e: &SearchEvent) {
+                self.0 = Some(e.dual_bound);
+            }
+        }
+        // min −3x − 2y  s.t.  3x + 4y ≤ 6,  x, y binary: the optimum is −3 at (1, 0).
+        let mut b = LpBuilder::new();
+        let x = b.add_var("x", -3.0, 0.0, 1.0);
+        let y = b.add_var("y", -2.0, 0.0, 1.0);
+        b.add_constraint("cap", &[(x, 3.0), (y, 4.0)], f64::NEG_INFINITY, 6.0);
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 2];
+        let opts = Options {
+            racers: 1,
+            root_lp: RootLp::Dual,
+            ..Options::default()
+        };
+        for (halt, want) in [(Halt::Proven, Some(Some(-3.0))), (Halt::Time, None)] {
+            let shared = Shared::new(&lp, None, &opts, 1.0, 1, MemoryWatch::none());
+            assert!(shared.offer(
+                Incumbent {
+                    x: vec![1.0, 0.0],
+                    objective: -3.0,
+                },
+                false
+            ));
+            shared.halt(halt);
+            let mut root = Root::default();
+            let o = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut root).run();
+            // The premise: the root LP never concluded, so the search ended in the halted branch.
+            assert!(o.root.lp_bound.is_nan(), "{halt:?}: the root LP concluded");
+            assert_eq!(root.0, want, "{halt:?}");
         }
     }
 

@@ -55,7 +55,9 @@ pub trait Reporter {
     /// less one when the heuristics queue takes a racer's thread, or 1 when the branching rule
     /// cannot be copied. A restarted search reports again.
     fn on_racers(&mut self, _racers: usize) {}
-    /// The root LP is solved and the tree walk is about to start.
+    /// The root LP is solved and the tree walk is about to start. A search proved while its
+    /// root LP still ran (a heuristic's point proved optimal) reports its root too, with the
+    /// proven bound; a search halted at its root by a limit or a stop reports no root.
     fn on_root(&mut self, _e: &SearchEvent) {}
     /// A new (strictly better, verified) incumbent was installed.
     fn on_incumbent(&mut self, _e: &SearchEvent) {}

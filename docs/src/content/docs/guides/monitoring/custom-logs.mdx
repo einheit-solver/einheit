@@ -41,7 +41,7 @@ An observer implements the events it needs. Every event has a default that does 
 | `on_solve_start` | An LP solve starts. |
 | `on_progress` | An LP solve refactorized its basis from scratch, or ended a phase. |
 | `on_solve_end` | An LP solve ended. |
-| `on_root` | A MILP search finished its root. |
+| `on_root` | A MILP search finished its root, or was proved optimal while its root LP ran. |
 | `on_incumbent` | A MILP search found a better integer-feasible point. |
 | `on_nodes` | A MILP search's periodic report, at most every 0.1 seconds. |
 | `on_search_end` | A MILP search ended. |
