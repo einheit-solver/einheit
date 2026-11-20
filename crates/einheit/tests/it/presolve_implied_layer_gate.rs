@@ -323,32 +323,43 @@ fn admit_mode_reduces_like_full_without_touching_the_geometry() {
         assert_original_feasible(&lp, x, obj, &format!("fixture {label}"));
     }
 
-    // Admit must never SHIELD: no side the carry leaves finite may come back infinite. Compared by
-    // column NAME, since the point of the lever is that a column disappears.
-    let carry = DefaultPresolve::shipped().presolve(&lp);
+    // Admit must never SHIELD: no side the layer-off presolve leaves finite may come back
+    // infinite. The reference is `Off`, not `shipped()`: the shipped preset runs the layer in
+    // `Admit`, and Admit against itself could not fail. Compared by column NAME, since the point
+    // of the lever is that a column disappears.
+    let off = DefaultPresolve::shipped()
+        .implied_layer(ImpliedLayer::Off)
+        .presolve(&lp);
     let admit = DefaultPresolve::shipped()
         .implied_layer(ImpliedLayer::Admit)
         .presolve(&lp);
     let full = DefaultPresolve::shipped()
         .implied_layer(ImpliedLayer::Full)
         .presolve(&lp);
-    for j in 0..admit.model.num_cols() {
-        let name = &admit.model.col_names[j];
-        let Some(c) = (0..carry.model.num_cols()).find(|&c| &carry.model.col_names[c] == name)
-        else {
-            continue;
-        };
-        assert_eq!(
-            carry.model.col_lower[c].is_finite(),
-            admit.model.col_lower[j].is_finite(),
-            "Admit changed column {name}'s LOWER finiteness — the geometry half must not engage"
-        );
-        assert_eq!(
-            carry.model.col_upper[c].is_finite(),
-            admit.model.col_upper[j].is_finite(),
-            "Admit changed column {name}'s UPPER finiteness — the geometry half must not engage"
-        );
-    }
+    let shielded = |other: &Lp| -> Vec<String> {
+        (0..other.num_cols())
+            .filter_map(|j| {
+                let name = &other.col_names[j];
+                let c = (0..off.model.num_cols()).find(|&c| &off.model.col_names[c] == name)?;
+                let lower = off.model.col_lower[c].is_finite() != other.col_lower[j].is_finite();
+                let upper = off.model.col_upper[c].is_finite() != other.col_upper[j].is_finite();
+                (lower || upper).then(|| name.clone())
+            })
+            .collect()
+    };
+    assert_eq!(
+        shielded(&admit.model),
+        Vec::<String>::new(),
+        "Admit changed these columns' bound finiteness against the layer off — the geometry half \
+         must not engage"
+    );
+    // Non-vacuity: the same comparison catches Full's shield, so an Admit that shielded as Full
+    // does would fail the assertion above.
+    assert!(
+        !shielded(&full.model).is_empty(),
+        "Full must change some column's bound finiteness against the layer off, or the Admit \
+         check above cannot fail"
+    );
 
     // …and Full must: `x2` enters unbounded above, propagation derives `x2 <= 11`, and only Full
     // keeps that out of the emitted model. This is the arm that would go vacuous on a fixture

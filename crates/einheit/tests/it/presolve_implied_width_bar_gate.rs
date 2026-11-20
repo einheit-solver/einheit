@@ -161,7 +161,9 @@ fn bar_suppresses_a_wide_materialized_bound_and_stays_same_optimum() {
 
 /// **A NARROW materialization survives the bar** — the bar must only suppress wide boxes, not
 /// disable propagation: with `x + y ≤ 8` the implied `x ≤ 8` (width 8 < bar 1e4) materializes in
-/// both arms identically.
+/// both arms identically. Both arms pin the implied layer `Off`, as the wide-box arm does: under
+/// the shipped `Admit` layer the bar is ignored by design, and the two arms would be one
+/// configuration twice.
 #[test]
 fn narrow_materialization_survives_the_bar() {
     let lp = build(
@@ -174,13 +176,21 @@ fn narrow_materialization_survives_the_bar() {
         ],
     );
     // The dominated-column rule would fix the inspected column; both arms pin it off (see above).
-    let carry_model = reduced(&DefaultPresolve::shipped().dominated_cols(false), &lp);
-    let barred_model = reduced(
-        &DefaultPresolve::shipped()
-            .dominated_cols(false)
-            .implied_width_bar(Some(1e4)),
-        &lp,
+    let carry = DefaultPresolve::shipped()
+        .implied_layer(ImpliedLayer::Off)
+        .dominated_cols(false);
+    let barred = DefaultPresolve::shipped()
+        .implied_layer(ImpliedLayer::Off)
+        .dominated_cols(false)
+        .implied_width_bar(Some(1e4));
+    // Non-vacuity: the barred arm's configuration does suppress a wide bound, so the equality
+    // below is the bar choosing to keep a narrow one, not a bar that never engages.
+    assert!(
+        reduced(&barred, &wide_box_lp()).col_upper[0].is_infinite(),
+        "the barred configuration must suppress the wide fixture's bound"
     );
+    let carry_model = reduced(&carry, &lp);
+    let barred_model = reduced(&barred, &lp);
     assert_eq!(
         carry_model.col_upper[0], barred_model.col_upper[0],
         "a narrow implied bound must materialize identically under the bar"
