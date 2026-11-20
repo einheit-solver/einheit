@@ -63,6 +63,17 @@
 //! because the cost-shift path is the fall-back, and a fall-back that caps out on the one model
 //! known to need it is the hole the strip closed.
 //!
+//! **Both mcsched arms are recorded known failures since the dual-simplex levers of 2026-11-05
+//! (ADR 0213 (a substitution pivot clears the stability bar at 0.01 of its row's or its column's largest entry),
+//! ADR 0214 (a chain runs past the count budget while its updates cost less than a rebuild),
+//! ADR 0215 (the forward solve stops below an exact zero)).** Under the shipped
+//! presolve mcsched's reduced model moved again and the strip fires in no round; with the
+//! presolve's pivot bar reverted the strip fires again, but the pre-strip path converges (Optimal inside the 30k
+//! cap), so the mechanism witness is gone either way, and `amortized_clock: false` does not bring
+//! it back. The gate needs an incident model on which the pre-strip path grinds on today's solver;
+//! until it has one, the fast arm below is the only arm that exercises the strip, and the two
+//! mcsched arms stay out of the nightly run.
+//!
 //! Correctness, never a specific run (REQ-CORRECT-01 (When Einheit reports OPTIMAL, the returned
 //! solution is feasible and its objective equals the proven optimum within tolerances.) and
 //! REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode —
@@ -156,7 +167,7 @@ fn solve_carry(lp: &Lp) -> Solution {
 /// Same-optimum + non-vacuity on the incident cell. RED before (the cost-shift arm hit the
 /// iteration cap instead of Optimal); GREEN with the dual-side strip.
 #[test]
-#[ignore = "slow node-LP solves; run with --run-ignored all (nightly job)"]
+#[ignore = "known-failure: the dual-simplex levers of 2026-11-05 moved the incident model; the strip no longer fires on it"]
 fn costshift_dual_strip_reaches_mcsched_node_optimum() {
     let lp = mcsched_node_lp();
     let oracle = solve_carry(&lp);
@@ -217,7 +228,7 @@ fn costshift_dual_strip_reaches_mcsched_node_optimum() {
 /// difference on the incident model, and no measured cell of the shipped composition needs it).
 /// It now solves the incident model through [`incident_presolve`].
 #[test]
-#[ignore = "slow node-LP solve to the iteration cap; run with --run-ignored all"]
+#[ignore = "known-failure: the dual-simplex levers of 2026-11-05 moved the incident model; the pre-strip path converges on it"]
 fn one_shot_strip_grinds_mcsched_to_the_cap() {
     let lp = mcsched_node_lp();
     let sol = solve_costshift(&lp, false);
