@@ -697,7 +697,8 @@ pub(crate) static FLAGS: &[Flag] = &[
         "ipm-crossover-dual-push",
         Some("lp.ipm.crossover_dual_push"),
         group::IPM,
-        "After the crossover's primal push, push basic variables at a bound out of the basis",
+        "After the crossover's primal push, push basic variables at a bound out of the basis; \
+         read only with lp.ipm.crossover_complementary off and lp.ipm.crossover_push on",
         ipm_opts.crossover_dual_push
     ),
     toggle!(
@@ -712,7 +713,8 @@ pub(crate) static FLAGS: &[Flag] = &[
         "ipm-crossover-push",
         Some("lp.ipm.crossover_push"),
         group::IPM,
-        "Push superbasic variables to their bounds before the crossover's simplex cleanup",
+        "Push superbasic variables to their bounds before the crossover's simplex cleanup; read \
+         only with lp.ipm.crossover_complementary off",
         ipm_opts.crossover_push
     ),
     toggle!(
