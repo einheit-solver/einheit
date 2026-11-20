@@ -94,8 +94,13 @@ pub struct IpmReport {
     pub iters: u32,
     /// Centrality correctors accepted, over all iterations.
     pub correctors: u32,
-    /// Whether the interior-point phase reached its tolerance.
+    /// Whether the interior-point phase reached its tolerance, or handed its best iterate to the
+    /// crossover in place of a converged one ([`IpmReport::handed_off`]).
     pub converged: bool,
+    /// Whether the iterations stopped short of the tolerance and handed their best iterate, close
+    /// enough to optimal for the crossover's cleanup, to the crossover. [`IpmReport::converged`]
+    /// is set too, so the two together tell a converged run from a handed-off one.
+    pub handed_off: bool,
     /// Whether the dual simplex had to take over from scratch (the interior phase failed).
     pub fell_back: bool,
     /// Simplex iterations of the crossover's cleanup (0 without crossover).
@@ -178,6 +183,7 @@ pub fn solve_model(lp: &Lp, opts: &Options, ipm: &IpmOptions) -> Solution {
     }
     report.iterate_secs = t_it.elapsed().as_secs_f64();
     report.system = kkt.kind();
+    report.handed_off = matches!(outcome, Iterate::HandedOff(_));
     #[cfg(feature = "ipm-trace")]
     {
         let (f, s, k) = kkt.trace_totals();
@@ -189,7 +195,7 @@ pub fn solve_model(lp: &Lp, opts: &Options, ipm: &IpmOptions) -> Solution {
     }
 
     let mut sol = match outcome {
-        Iterate::Converged(point) => {
+        Iterate::Converged(point) | Iterate::HandedOff(point) => {
             report.converged = true;
             if ipm.crossover {
                 let t_cr = Instant::now();
@@ -265,6 +271,9 @@ pub(crate) struct Point {
 
 enum Iterate {
     Converged(Point),
+    /// Stopped short of the tolerance with a best iterate close enough to optimal for the
+    /// crossover to finish from.
+    HandedOff(Point),
     TimeLimit,
     /// A controller on [`Options::callbacks`] asked to stop; it is named.
     Stopped(String),
@@ -802,7 +811,7 @@ fn switch_to_augmented(form: &IpmForm, kkt: &mut KktSolver, switched: &mut bool)
 /// otherwise the simplex takes over from scratch.
 fn give_up(best: Option<(f64, Point)>, ipm: &IpmOptions) -> Iterate {
     match best {
-        Some((merit, pt)) if ipm.crossover && merit <= HANDOFF_TOL => Iterate::Converged(pt),
+        Some((merit, pt)) if ipm.crossover && merit <= HANDOFF_TOL => Iterate::HandedOff(pt),
         _ => Iterate::Failed,
     }
 }

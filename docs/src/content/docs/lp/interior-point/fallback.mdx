@@ -54,11 +54,9 @@ Any other stall ends the iterations:
   the remaining error.
 - Otherwise the dual simplex solves the model from scratch.
 
-<Aside type="caution" title="A handoff reports converged=1">
-`stats.ipm.converged=1` and `IpmReport::converged` are also set on a handoff, although the
-iterations did not reach `tolerance`. Read `primal_infeas`, `dual_infeas` and `gap` to see how far
-the run got.
-</Aside>
+A handoff sets `stats.ipm.handed_off=1` (`IpmReport::handed_off`). It also sets
+`stats.ipm.converged=1`, because the crossover runs from the handed-off iterate as from a converged
+one; `handed_off` is what tells the two apart.
 
 ## Breakdown and divergence
 
@@ -159,6 +157,9 @@ solve to the fallback, which runs under the same cap.
 
 ## What `converged` and `fell_back` mean
 
+`handed_off=1` says that the iterations handed off rather than converged; it is set only with
+`converged=1`.
+
 | `converged` | `fell_back` | What happened |
 | --- | --- | --- |
 | 1 | 0 | The iterations converged or handed off, and the crossover produced the answer. With the crossover off, the interior point is the answer. A time limit during the crossover also reads this way. |
@@ -170,6 +171,7 @@ solve to the fallback, which runs under the same cap.
 
 ```text
 stats.ipm.converged=1          # converged, or handed its best iterate to the crossover
+stats.ipm.handed_off=0         # 1: handed its best iterate to the crossover short of the tolerance
 stats.ipm.fell_back=0          # 1: the dual simplex took over from scratch
 stats.ipm.primal_infeas=6.821e-13
 stats.ipm.dual_infeas=2.055e-14
@@ -230,6 +232,7 @@ pub struct IpmOptions {
 }
 pub struct IpmReport {
     pub converged: bool,     // stats.ipm.converged
+    pub handed_off: bool,    // stats.ipm.handed_off
     pub fell_back: bool,     // stats.ipm.fell_back
     pub primal_infeas: f64,  // stats.ipm.primal_infeas
     pub dual_infeas: f64,    // stats.ipm.dual_infeas

@@ -354,3 +354,27 @@ fn a_controller_stops_the_iterations() {
     let report = sol.ipm.expect("the interior report");
     assert!(!report.converged && !report.fell_back);
 }
+
+/// Iterations that stop short of the tolerance and hand their best iterate to the crossover say
+/// so: `handed_off` is set beside `converged`, and a run that reached its tolerance reads
+/// `handed_off` false. Before the flag a handed-off run read exactly as a converged one.
+#[test]
+fn a_handoff_to_the_crossover_is_reported_as_one() {
+    let lp = fixture("afiro");
+    // A tolerance of zero is never met, so the iterations stall near the optimum and hand off.
+    let unreachable = IpmOptions {
+        tolerance: 0.0,
+        ..IpmOptions::default()
+    };
+    let sol = solve_model(&lp, &Options::default(), &unreachable);
+    assert_eq!(sol.status, Status::Optimal);
+    let report = sol.ipm.expect("the interior report");
+    assert!(
+        report.handed_off && report.converged && !report.fell_back,
+        "{report:?}"
+    );
+
+    let sol = solve_model(&lp, &Options::default(), &IpmOptions::default());
+    let report = sol.ipm.expect("the interior report");
+    assert!(report.converged && !report.handed_off, "{report:?}");
+}

@@ -1661,6 +1661,7 @@ pub(crate) fn run(
             println!("stats.ipm.iters={}", r.iters);
             println!("stats.ipm.correctors={}", r.correctors);
             println!("stats.ipm.converged={}", u8::from(r.converged));
+            println!("stats.ipm.handed_off={}", u8::from(r.handed_off));
             println!("stats.ipm.fell_back={}", u8::from(r.fell_back));
             println!(
                 "stats.ipm.regularization_escalated={}",
