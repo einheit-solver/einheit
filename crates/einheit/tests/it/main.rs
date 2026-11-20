@@ -39,6 +39,7 @@ mod cli_surface;
 mod clique_cuts;
 mod closed_root;
 mod closed_root_loop;
+mod closed_stdout;
 mod coefficient_strengthening_lever;
 mod col_obs_sampled_gate;
 mod compound_route_gate;
