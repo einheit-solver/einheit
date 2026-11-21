@@ -228,10 +228,13 @@ impl SymmetryReport {
 }
 
 /// The model as a coloured bipartite graph: vertices `0..n` are columns, `n..n + m` rows, an
-/// edge per nonzero carrying its coefficient. Adjacency in one flat array per side.
+/// edge per nonzero carrying its coefficient as a mixed key ([`mix`] of the coefficient's bits,
+/// a bijection, so two edges carry the same key exactly when they carry the same coefficient).
+/// The refinement sums the keys at every edge it walks; mixing once here spares it the mixing.
+/// Adjacency in one flat array per side.
 struct Graph {
     n: usize,
-    /// `adj[off[v]..off[v + 1]]`: `(neighbour, coefficient bits)` of vertex `v`.
+    /// `adj[off[v]..off[v + 1]]`: `(neighbour, mixed coefficient key)` of vertex `v`.
     off: Vec<usize>,
     adj: Vec<(u32, u64)>,
     /// The initial colour of every vertex: equal exactly when type, bounds and cost (columns) or
@@ -262,7 +265,7 @@ impl Graph {
         let mut adj = vec![(0u32, 0u64); off[n + m]];
         for j in 0..n {
             for k in lp.col_ptr[j]..lp.col_ptr[j + 1] {
-                let (i, a) = (n + lp.row_idx[k], key(lp.val[k]));
+                let (i, a) = (n + lp.row_idx[k], mix(key(lp.val[k])));
                 adj[fill[j]] = (i as u32, a);
                 fill[j] += 1;
                 adj[fill[i]] = (j as u32, a);
@@ -395,6 +398,10 @@ struct Partition {
     trail: Vec<Undo>,
     /// The vertices of the cells the trail's splits overwrote, in trail order.
     saved: Vec<u32>,
+    /// A split's `(key, vertex)` pairs, and those of them with a nonzero key: buffers
+    /// [`split`](Self::split) reuses.
+    keyed: Vec<(u64, u32)>,
+    keyed_high: Vec<(u64, u32)>,
 }
 
 /// One recorded change of a [`Partition`].
@@ -460,6 +467,8 @@ impl Partition {
             logging: false,
             trail: Vec::new(),
             saved: Vec::new(),
+            keyed: Vec::new(),
+            keyed_high: Vec::new(),
         };
         let mut s = 0usize;
         while s < n {
@@ -540,8 +549,14 @@ impl Partition {
         trace: &mut Trace<'_>,
     ) -> bool {
         let (s, e) = (s as usize, self.end[s as usize] as usize);
-        let first = key(self.order[s]);
-        if self.order[s..e].iter().all(|&v| key(v) == first) {
+        // Each vertex's key once: a sort that read the keys at every comparison spent most of a
+        // large model's detection there.
+        let mut keyed = std::mem::take(&mut self.keyed);
+        keyed.clear();
+        keyed.extend(self.order[s..e].iter().map(|&v| (key(v), v)));
+        let first = keyed[0].0;
+        if keyed.iter().all(|&(k, _)| k == first) {
+            self.keyed = keyed;
             return true;
         }
         if self.logging {
@@ -552,22 +567,48 @@ impl Partition {
             });
             self.saved.extend_from_slice(&self.order[s..e]);
         }
-        self.order[s..e].sort_by_key(|&v| (key(v), v));
+        // By key, then by vertex: the pairs are distinct, so the order is the one a stable sort
+        // by `(key, vertex)` gives. The vertices with key 0 (no edge into the splitter) come
+        // first and are often most of the cell, already in vertex order, as the piece of an
+        // earlier split: they are sorted only when they are not.
+        let mut keyed_high = std::mem::take(&mut self.keyed_high);
+        keyed_high.clear();
+        let mut zeros = 0;
+        for i in 0..keyed.len() {
+            let pair = keyed[i];
+            if pair.0 == 0 {
+                keyed[zeros] = pair;
+                zeros += 1;
+            } else {
+                keyed_high.push(pair);
+            }
+        }
+        keyed[zeros..].copy_from_slice(&keyed_high);
+        self.keyed_high = keyed_high;
+        let (low, high) = keyed.split_at_mut(zeros);
+        if !low.is_sorted() {
+            low.sort_unstable();
+        }
+        high.sort_unstable();
+        for (slot, &(_, v)) in self.order[s..e].iter_mut().zip(&keyed) {
+            *slot = v;
+        }
         let parent_queued = self.queued[s];
         let mut pieces: Vec<(usize, usize)> = Vec::new();
         let mut matches = true;
-        let mut k = s;
-        while k < e {
-            let kv = key(self.order[k]);
+        let mut k = 0;
+        while k < keyed.len() {
+            let kv = keyed[k].0;
             let mut r = k;
-            while r < e && key(self.order[r]) == kv {
+            while r < keyed.len() && keyed[r].0 == kv {
                 r += 1;
             }
-            self.set_cell(k, r);
-            matches &= trace.piece(k, r);
-            pieces.push((k, r));
+            self.set_cell(s + k, s + r);
+            matches &= trace.piece(s + k, s + r);
+            pieces.push((s + k, s + r));
             k = r;
         }
+        self.keyed = keyed;
         let largest = pieces
             .iter()
             .enumerate()
@@ -649,13 +690,23 @@ fn refine(
                     scratch.marked[u] = true;
                     scratch.touched.push(u as u32);
                 }
-                scratch.hash[u] = scratch.hash[u].wrapping_add(mix(a));
+                scratch.hash[u] = scratch.hash[u].wrapping_add(a);
             }
         }
         // The cells the splitter reaches, each once, in start order.
-        scratch
-            .touched
-            .sort_unstable_by_key(|&u| p.start[u as usize]);
+        // Sorted by cell start as packed `(start, vertex)` words, which compare without reading
+        // the partition: only the grouping by start is used.
+        scratch.touched_keys.clear();
+        scratch.touched_keys.extend(
+            scratch
+                .touched
+                .iter()
+                .map(|&u| (u64::from(p.start[u as usize]) << 32) | u64::from(u)),
+        );
+        scratch.touched_keys.sort_unstable();
+        for (t, &packed) in scratch.touched.iter_mut().zip(&scratch.touched_keys) {
+            *t = packed as u32;
+        }
         let mut same = true;
         let mut k = 0;
         while same && k < scratch.touched.len() {
@@ -696,6 +747,8 @@ struct Scratch {
     hash: Vec<u64>,
     marked: Vec<bool>,
     touched: Vec<u32>,
+    /// `touched` as `(cell start, vertex)` words, the buffer the sort by cell runs on.
+    touched_keys: Vec<u64>,
 }
 
 impl Scratch {
@@ -704,6 +757,7 @@ impl Scratch {
             hash: vec![0; n],
             marked: vec![false; n],
             touched: Vec::new(),
+            touched_keys: Vec::new(),
         }
     }
 }
@@ -989,12 +1043,13 @@ pub(crate) fn orbit(l: usize, gens: &[Vec<u32>]) -> Vec<(usize, Vec<u32>)> {
     let mut out = vec![(l, identity)];
     let mut at = 0;
     while at < out.len() {
-        let (x, rep) = (out[at].0, out[at].1.clone());
+        let x = out[at].0;
         for s in gens {
             let y = s[x] as usize;
             if !seen[y] {
                 seen[y] = true;
-                out.push((y, compose(s, &rep)));
+                let rep = compose(s, &out[at].1);
+                out.push((y, rep));
             }
         }
         at += 1;
