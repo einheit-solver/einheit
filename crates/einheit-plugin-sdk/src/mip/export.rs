@@ -52,6 +52,20 @@ pub(crate) fn offer_point(raw: &EhMipCtx, x: &[f64]) -> Result<(), Error> {
     }
 }
 
+/// The node a heuristic's call is made at: its depth and bound changes, `(0, [])` at the root and
+/// from an einheit older than the fields, whose context ends before them.
+pub(crate) fn node(raw: &EhMipCtx) -> (u32, Vec<(usize, f64, f64)>) {
+    let present = raw.size >= std::mem::offset_of!(EhMipCtx, node_depth) + size_of::<u32>();
+    if !present {
+        return (0, Vec::new());
+    }
+    // SAFETY: einheit's own list of `n_node_bounds` entries, valid for the call.
+    let bounds = unsafe { ffi::slice(raw.node_bounds, raw.n_node_bounds) }
+        .map(|b| b.iter().map(|b| (b.col, b.lower, b.upper)).collect())
+        .unwrap_or_default();
+    (raw.node_depth, bounds)
+}
+
 pub(crate) fn solve_lp(raw: &EhMipCtx, n: usize, changes: &LpChanges) -> Result<LpSolve, Error> {
     // A context from an einheit older than the service ends before the field.
     let present = raw.size

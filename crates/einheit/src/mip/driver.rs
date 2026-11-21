@@ -2363,6 +2363,8 @@ impl Separation for SearchSeparation<'_> {
                 points: &mut points,
                 lp_service: None,
                 lp_iters: 0,
+                node_depth: 0,
+                node_bounds: &[],
             };
             if let Err(why) = sep.separate(&mut call, x, out, Some(&mut *round))
                 && !self.failed.iter().any(|f| f == sep.name())
@@ -4321,6 +4323,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                             // The deferred heuristics run from the root's point on the queue's
                             // time, and the tree starts at once.
                             let job = HeurJob {
+                                depth: 0,
                                 basis: from.var_status.clone(),
                                 x: from.x.clone(),
                                 root: true,
@@ -4904,7 +4907,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         let before = self.shared.incumbent_key();
         self.stats.heur_jobs += 1;
         self.on_job = true;
-        self.run_heuristic(h, &job.x, &job.basis, &job.bounds);
+        self.run_heuristic(h, &job.x, &job.basis, &job.bounds, job.depth);
         self.drain_offers();
         self.on_job = false;
         self.shared
@@ -5963,14 +5966,20 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             .iter()
             .filter(|h| h.placement() == placement)
         {
-            self.run_heuristic(h, root_x, basis, &[]);
+            self.run_heuristic(h, root_x, basis, &[], 0);
         }
         self.drain_offers();
     }
 
     /// The plugin heuristics due at this racer's node: those that run at every `node_every`-th
     /// node it solves, from the node's point `x`, basis `basis` and bounds `trail`.
-    fn node_heuristics(&mut self, x: &[f64], basis: &[BasisStatus], trail: &[(usize, f64, f64)]) {
+    fn node_heuristics(
+        &mut self,
+        x: &[f64],
+        basis: &[BasisStatus],
+        trail: &[(usize, f64, f64)],
+        depth: u32,
+    ) {
         let opts: &'a Options = self.opts;
         let nodes = self.nodes;
         for (i, h) in opts
@@ -6004,6 +6013,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                         continue;
                     }
                     self.shared.try_post(value, || HeurJob {
+                        depth,
                         basis: if pins(JobItem::NodeBasis) {
                             basis.to_vec()
                         } else {
@@ -6025,7 +6035,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             }
             let left = self.leave_tree();
             let (began, installs) = (Instant::now(), self.installs);
-            self.run_heuristic(h, x, basis, trail);
+            self.run_heuristic(h, x, basis, trail, depth);
             self.drain_offers();
             self.shared
                 .ledger()
@@ -6043,6 +6053,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         x: &[f64],
         basis: &[BasisStatus],
         bounds: &[(usize, f64, f64)],
+        depth: u32,
     ) {
         let incumbent = self.incumbent_point();
         let mut points = Vec::new();
@@ -6059,6 +6070,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 opts: &self.lp_opts,
             }),
             lp_iters: 0,
+            node_depth: depth,
+            node_bounds: bounds,
         };
         if let Err(why) = h.run(&mut call, x) {
             crate::mip::reporter::note!("einheit mip: {why}");
@@ -6763,7 +6776,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                         self.try_dive(&trail, &sol.var_status, &sol.x);
                     }
                     if !self.opts.heuristics.is_empty() {
-                        self.node_heuristics(&sol.x, &sol.var_status, &trail);
+                        self.node_heuristics(&sol.x, &sol.var_status, &trail, depth);
                     }
                     self.drain_offers();
                 }
@@ -7624,6 +7637,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                     self.node_job_value(bound_key, &sol.x, schedule::SUB_MIP, depth);
                 if value >= self.shared.min_job_value() {
                     self.shared.try_post(value, || HeurJob {
+                        depth: 0,
                         basis: Vec::new(),
                         x: sol.x.clone(),
                         root: false,
@@ -7641,6 +7655,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 && self.node_job_promising(bound_key)
             {
                 self.shared.try_post(f64::INFINITY, || HeurJob {
+                    depth: 0,
                     basis: Vec::new(),
                     x: sol.x.clone(),
                     root: false,
@@ -7651,6 +7666,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 });
             } else if let Some(local) = self.local.as_mut().filter(|l| l.job.is_none()) {
                 local.job = Some(HeurJob {
+                    depth: 0,
                     basis: Vec::new(),
                     x: sol.x.clone(),
                     root: false,
@@ -7854,6 +7870,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 points: &mut points,
                 lp_service: None,
                 lp_iters: 0,
+                node_depth: 0,
+                node_bounds: &[],
             };
             if let Err(why) = sep.separate(&mut call, &sol.x, &mut rows, None) {
                 crate::mip::reporter::note!("einheit mip: {why}");
@@ -8233,6 +8251,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 points: &mut points,
                 lp_service: None,
                 lp_iters: 0,
+                node_depth: 0,
+                node_bounds: &[],
             };
             if let Err(why) = lazy.check(&mut call, x, &mut rows) {
                 crate::mip::reporter::note!("einheit mip: {why}; the point is rejected");
@@ -8907,6 +8927,7 @@ mod tests {
         };
         // An integral point: its neighbourhood fixes every column, so the sub-MIP searches it.
         let node = HeurJob {
+            depth: 0,
             basis: Vec::new(),
             x: vec![1.0, 0.0],
             root: false,
@@ -9190,6 +9211,7 @@ mod tests {
     /// A point of the heuristics queue, as a racer promotes it.
     fn job(root: bool) -> HeurJob {
         HeurJob {
+            depth: 0,
             basis: Vec::new(),
             x: vec![0.5, 0.5],
             root,
@@ -9216,6 +9238,7 @@ mod tests {
         let mut racer = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut quiet);
         // An integral point: its neighbourhood fixes every column, so the sub-MIP searches it.
         let node = |root| HeurJob {
+            depth: 0,
             x: vec![1.0, 0.0],
             ..job(root)
         };
@@ -9366,6 +9389,7 @@ mod tests {
         let shared = Shared::new(&lp, None, &opts, 1.0, 4, MemoryWatch::none())
             .with_heur_queue(true, HeurTime::Thread);
         let tagged = |k: usize| HeurJob {
+            depth: 0,
             basis: Vec::new(),
             x: vec![k as f64, 0.0],
             root: false,
@@ -9880,22 +9904,26 @@ mod tests {
         use einheit_plugin_sdk::mip::{AtRoot, Ctx, JobData, MipItems};
         use std::sync::atomic::AtomicUsize;
 
-        /// Counts its calls and the point it was handed last.
-        struct Seen(Arc<AtomicUsize>, Arc<Mutex<Vec<f64>>>);
+        /// The node a call was told about: its depth and bound changes.
+        type NodeSeen = Arc<Mutex<Option<(u32, Vec<(usize, f64, f64)>)>>>;
+        /// Counts its calls, and keeps the point and the node it was handed last.
+        struct Seen(Arc<AtomicUsize>, Arc<Mutex<Vec<f64>>>, NodeSeen);
         impl einheit_plugin_sdk::mip::Heuristic for Seen {
-            fn run(&self, _ctx: &Ctx<'_>, x: &[f64]) -> Result<(), einheit_plugin_sdk::Error> {
+            fn run(&self, ctx: &Ctx<'_>, x: &[f64]) -> Result<(), einheit_plugin_sdk::Error> {
                 self.0.fetch_add(1, Ordering::Relaxed);
                 *self.1.lock().unwrap() = x.to_vec();
+                *self.2.lock().unwrap() = Some((ctx.node_depth(), ctx.node_bounds()));
                 Ok(())
             }
         }
         let lp = binary_knapsack();
         for deferred in [true, false] {
-            let (calls, last) = (
+            let (calls, last, node) = (
                 Arc::new(AtomicUsize::new(0)),
                 Arc::new(Mutex::new(Vec::new())),
+                NodeSeen::default(),
             );
-            let (c, l) = (Arc::clone(&calls), Arc::clone(&last));
+            let (c, l, nd) = (Arc::clone(&calls), Arc::clone(&last), Arc::clone(&node));
             let data = if deferred {
                 JobData::deferred()
                     .pinned(JobItem::NodePoint)
@@ -9910,7 +9938,7 @@ mod tests {
                     AtRoot::Never,
                     1,
                     data,
-                    move |_| Ok(Seen(Arc::clone(&c), Arc::clone(&l))),
+                    move |_| Ok(Seen(Arc::clone(&c), Arc::clone(&l), Arc::clone(&nd))),
                 ))
                 .unwrap();
             let opts = Options {
@@ -9923,7 +9951,7 @@ mod tests {
             let mut quiet = Silent;
             let mut racer = Racer::new(&lp, &opts, &shared, 0, MostFractional, &mut quiet);
             let trail = [(1, 0.0, 0.0)];
-            racer.node_heuristics(&[1.0, 0.0], &[], &trail);
+            racer.node_heuristics(&[1.0, 0.0], &[], &trail, 1);
             if deferred {
                 assert_eq!(
                     calls.load(Ordering::Relaxed),
@@ -9940,6 +9968,12 @@ mod tests {
             }
             assert_eq!(calls.load(Ordering::Relaxed), 1, "deferred {deferred}");
             assert_eq!(*last.lock().unwrap(), vec![1.0, 0.0]);
+            // The node's depth and its bound changes, the list a brancher gets for the node.
+            assert_eq!(
+                *node.lock().unwrap(),
+                Some((1, trail.to_vec())),
+                "deferred {deferred}"
+            );
         }
     }
 

@@ -602,6 +602,8 @@ pub(crate) struct HeurJob {
     pub(crate) plugin: Option<u32>,
     /// The node's local column bounds, when the plugin heuristic declares them pinned.
     pub(crate) bounds: Vec<(usize, f64, f64)>,
+    /// The node's depth (0 at the root), told to a plugin heuristic with the bounds.
+    pub(crate) depth: u32,
     /// What the job's value was computed from ([`JobFeatures`]), kept so its outcome can be
     /// logged beside them for the value's fit (read only by the `stats` build's job log).
     #[cfg_attr(not(feature = "stats"), allow(dead_code))]

@@ -144,6 +144,16 @@ typedef struct EhMipCtx {
   EhStatus (*solve_lp)(void *host,
                        const struct EhLpChanges *changes,
                        struct EhLpResult *result);
+  // The bound changes of the node a heuristic's `run` is called at, from the model's bounds,
+  // root first; a later entry for the same column wins. The list a brancher gets in
+  // [`EhMipNode::bounds`] for that node. Empty (`n_node_bounds` 0) at the root and for every
+  // call that is not a heuristic's `run`.
+  const struct EhBound *node_bounds;
+  // The number of `node_bounds`.
+  size_t n_node_bounds;
+  // The depth of the node a heuristic's `run` is called at; 0 at the root and for every call
+  // that is not a heuristic's `run`.
+  uint32_t node_depth;
 } EhMipCtx;
 
 // Where a separator or a lazy-constraint check writes rows. Einheit provides it and copies every

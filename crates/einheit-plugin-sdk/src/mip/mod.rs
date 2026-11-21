@@ -102,6 +102,22 @@ impl<'a> Ctx<'a> {
         export::solve_lp(self.raw, self.lp.n_cols, changes)
     }
 
+    /// The depth of the node a heuristic's [`run`](Heuristic::run) is called at: 0 at the root,
+    /// and for every other kind of call.
+    #[must_use]
+    pub fn node_depth(&self) -> u32 {
+        export::node(self.raw).0
+    }
+
+    /// The bound changes `(col, lower, upper)` of the node a heuristic's [`run`](Heuristic::run)
+    /// is called at, from the model's bounds, root first; a later entry for the same column wins.
+    /// The list a brancher gets for that node. Empty at the root, and for every other kind of
+    /// call.
+    #[must_use]
+    pub fn node_bounds(&self) -> Vec<(usize, f64, f64)> {
+        export::node(self.raw).1
+    }
+
     /// The search's native value for this call when `token` is the token of the binary that made
     /// it; einheit's own parts use it.
     #[doc(hidden)]

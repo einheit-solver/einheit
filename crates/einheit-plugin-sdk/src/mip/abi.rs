@@ -170,6 +170,16 @@ pub struct EhMipCtx {
             result: *mut EhLpResult,
         ) -> EhStatus,
     >,
+    /// The bound changes of the node a heuristic's `run` is called at, from the model's bounds,
+    /// root first; a later entry for the same column wins. The list a brancher gets in
+    /// [`EhMipNode::bounds`] for that node. Empty (`n_node_bounds` 0) at the root and for every
+    /// call that is not a heuristic's `run`.
+    pub node_bounds: *const EhBound,
+    /// The number of `node_bounds`.
+    pub n_node_bounds: usize,
+    /// The depth of the node a heuristic's `run` is called at; 0 at the root and for every call
+    /// that is not a heuristic's `run`.
+    pub node_depth: u32,
 }
 
 /// Where a separator or a lazy-constraint check writes rows. Einheit provides it and copies every

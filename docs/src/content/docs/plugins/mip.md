@@ -37,6 +37,7 @@ Every call of the four kinds receives a context: `Ctx` in Rust, `EhMipCtx` in C.
 | `remaining` | Seconds left in the solve; absent (infinite in C) when the solve has no time limit. |
 | `offer_point` | Offers a point, one finite value per column. |
 | `solve_lp` | Solves a changed copy of the model's LP from the basis of the LP that produced the call's point. Only a heuristic's call can solve; see [Primal heuristic](/plugins/kinds/heuristic/#solve-an-lp). |
+| `node_depth`, `node_bounds` | In a heuristic's call, the depth of the node it is called at and the node's bound changes from the model's bounds, root first; 0 and empty at the root and in every other kind of call. |
 
 Any call of these four kinds can **offer a point**, not only a heuristic. The search checks the
 point after the call returns, as below.

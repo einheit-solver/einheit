@@ -43,6 +43,12 @@ come from several racers at once, and the heuristic protects its own state.
   and its objective when there is one, the seconds left, `offer_point`, and `solve_lp`. See
   [MIP plugins](/plugins/mip/#what-every-call-receives).
 - **An LP point**: the root's, or the node's.
+- **The node**: at a node, its depth and its bound changes from the model's bounds, root first,
+  with a later entry for the same column winning. These are the bounds a brancher gets for the
+  node: `ctx.node_depth()` and `ctx.node_bounds()` in Rust, `ctx->node_depth`, `ctx->node_bounds`
+  and `ctx->n_node_bounds` in C. At the root the depth is 0 and the list is empty. A heuristic can
+  use the list to keep to the node's domain, which the point alone does not tell apart from a
+  column that sits at a bound by chance.
 
 ## Solve an LP
 

@@ -342,6 +342,11 @@ pub(crate) struct Call<'c> {
     pub(crate) lp_service: Option<LpService<'c>>,
     /// The simplex iterations of the LPs the call solved through the service.
     pub(crate) lp_iters: u64,
+    /// The depth of the node a heuristic's call is made at; 0 at the root and for other calls.
+    pub(crate) node_depth: u32,
+    /// The bound changes of that node from the model's bounds, root first; empty at the root and
+    /// for other calls.
+    pub(crate) node_bounds: &'c [(usize, f64, f64)],
 }
 
 /// What a heuristic's [`EhMipCtx::solve_lp`](einheit_plugin_sdk::mip::abi::EhMipCtx::solve_lp) solves from:

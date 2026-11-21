@@ -318,6 +318,11 @@ fn with_ctx<R>(call: &mut Call<'_>, native: EhNative, f: impl FnOnce(&EhMipCtx) 
         Some((x, obj)) if x.len() == call.lp.num_cols() => (x.as_ptr(), obj),
         _ => (std::ptr::null(), f64::NAN),
     };
+    let node_bounds: Vec<EhBound> = call
+        .node_bounds
+        .iter()
+        .map(|&(col, lower, upper)| EhBound { col, lower, upper })
+        .collect();
     crate::plugin::with_lp_view(call.lp, |lp| {
         let ctx = EhMipCtx {
             size: size_of::<EhMipCtx>(),
@@ -331,6 +336,9 @@ fn with_ctx<R>(call: &mut Call<'_>, native: EhNative, f: impl FnOnce(&EhMipCtx) 
             offer_point: Some(offer_point),
             native,
             solve_lp: call.lp_service.is_some().then_some(solve_lp as _),
+            node_bounds: node_bounds.as_ptr(),
+            n_node_bounds: node_bounds.len(),
+            node_depth: call.node_depth,
         };
         f(&ctx)
     })
@@ -902,6 +910,8 @@ impl TableBrancher {
             },
             lp_service: None,
             lp_iters: 0,
+            node_depth: 0,
+            node_bounds: &[],
         };
         let status = with_ctx(&mut call, EhNative::NONE, |ctx| {
             // SAFETY: the item's own function and its state, used by this racer alone; every

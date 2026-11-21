@@ -196,6 +196,13 @@ the optimal point into the caller's `EhLpResult`. It returns `EH_INVALID` when a
 column or row out of range, has a NaN side or a lower side above an upper one, or an objective
 entry is not finite. The racer's own LP is not changed. For every other kind, `solve_lp` is null.
 
+**The node of a heuristic's call.** In a heuristic's `run`, `EhMipCtx::node_depth` is the depth of
+the node the call is made at, and `node_bounds` (`n_node_bounds` entries, as `EhBound`) its bound
+changes from the model's bounds, root first, with a later entry for the same column winning: the
+list a brancher gets in `EhMipNode::bounds` for that node. At the root, and in every other kind of
+call, the depth is 0 and the list is empty. The fields follow `solve_lp` at the end of the struct,
+so a plugin built before them reads the context as before.
+
 **Rows.** A separator and a lazy-constraint check write rows through an `EhRowSink`:
 `add_row(host, cols, vals, len, lower, upper)` adds `lower <= Σ vals[k] · x[cols[k]] <= upper`, an
 infinite side being absent. It copies the row before it returns, and returns `EH_INVALID`, keeping
