@@ -194,11 +194,18 @@ pub fn main_with(mut registry: crate::plugin::Registry, args: &[String]) -> Exit
         && let Some(format) = mip::mps_format(args)
     {
         let start = std::time::Instant::now();
-        if let Ok(model) = load_with(&path, format) {
-            if detect(&model) == Mode::Mip {
-                return mip::run(args, Some((&path, model)), color);
+        match load_with(&path, format) {
+            Ok(model) => {
+                if detect(&model) == Mode::Mip {
+                    return mip::run(args, Some((&path, model)), color);
+                }
+                read = Some((path, model, start.elapsed()));
             }
-            read = Some((path, model, start.elapsed()));
+            // Indicator constraints are a MIP's: the MIP command reads them into its model.
+            Err(why) if why.contains(mps::INDICATORS_NEED_A_MODEL) => {
+                return mip::run(args, None, color);
+            }
+            Err(_) => {}
         }
     }
     #[cfg(not(feature = "mip"))]

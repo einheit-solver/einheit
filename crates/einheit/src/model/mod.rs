@@ -52,4 +52,4 @@ pub use indicator::{Indicator, Model};
 pub use limits::{LARGE_MATRIX_VALUE, LargeMatrixValues, check_matrix_values};
 pub use lp_format::{LpError, parse_lp};
 pub use model::{Lp, Sense, VarType};
-pub use mps::{MpsError, MpsFormat, parse_mps};
+pub use mps::{MpsError, MpsFormat, parse_mps, parse_mps_model};

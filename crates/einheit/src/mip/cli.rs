@@ -585,7 +585,7 @@ use crate::mip::{Familiar, Fancy, Options, Reporter};
 use flags::{Output, Parsed};
 use std::process::ExitCode;
 
-use crate::model::Lp;
+use crate::model::{Lp, Model};
 use crate::model::{lp_format, mps};
 
 pub mod flags;
@@ -639,19 +639,22 @@ pub fn usage(command: &str) -> String {
 ///
 /// A local copy of the `einheit` binary's reader: `einheit` depends on this crate, not the other
 /// way round, and six lines of file reading do not warrant a third crate.
-fn load_with(path: &str, format: mps::MpsFormat) -> Result<Lp, String> {
+///
+/// An MPS file's `INDICATORS` section is read into the model's indicator constraints.
+fn load_with(path: &str, format: mps::MpsFormat) -> Result<Model, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
     let is_lp_format = std::path::Path::new(path)
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("lp"));
-    let lp = if is_lp_format {
-        lp_format::parse_lp(&text).map_err(|e| e.to_string())?
+    let model = if is_lp_format {
+        Model::new(lp_format::parse_lp(&text).map_err(|e| e.to_string())?)
     } else {
-        mps::parse_mps_with(&text, format).map_err(|e| e.to_string())?
+        mps::parse_mps_model_with(&text, format).map_err(|e| e.to_string())?
     };
     // A coefficient above the solvable magnitude is refused before any solve.
-    crate::model::check_matrix_values(&lp).map_err(|e| format!("cannot solve {path}: {e}"))?;
-    Ok(lp)
+    crate::model::check_matrix_values(&model.lp)
+        .map_err(|e| format!("cannot solve {path}: {e}"))?;
+    Ok(model)
 }
 
 /// The `--mps-format` value, scanned out of the raw arguments.
@@ -750,10 +753,11 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
 
     // Reuse auto-detection's parse when it read this same instance; otherwise load it here through
     // the shared by-extension router.
-    let lp = match preloaded {
-        Some((detected, model)) if detected == path => model,
+    let model = match preloaded {
+        Some((detected, lp)) if detected == path => Model::new(lp),
         _ => load_with(path, mps_format_from_args(args)?)?,
     };
+    let lp = &model.lp;
     if let Some(notice) = entry.preview_notice
         && tree.preview_notice != Some(false)
     {
@@ -797,7 +801,15 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         std::io::IsTerminal::is_terminal(&std::io::stderr()),
         std::env::var_os("TERM").is_some_and(|v| v == "dumb"),
     );
-    let sol = dispatch(&lp, &opts, brancher, output, entry.colour, path);
+    // A model with indicator constraints is searched by `solve_model`, which enforces them by
+    // splitting on their binaries; it runs silent, with the rule the selection resolved.
+    let sol = if model.indicators.is_empty() {
+        dispatch(lp, &opts, brancher, output, entry.colour, path)
+    } else {
+        drop(brancher);
+        let opts = opts.clone().with_brancher(resolved.brancher.clone());
+        crate::mip::driver::solve_model(&model, &opts)
+    };
 
     // The pinned contract, always: status + objective (the best VERIFIED incumbent, model sense).
     println!("status={}", sol.status.as_str());
@@ -1194,7 +1206,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
             x: (sol.x.len() == lp.num_cols() && !sol.x.is_empty()).then_some(&sol.x[..]),
         };
         let text =
-            solution_file::render(solution_file::resolve(solution_format, &file), &lp, &report);
+            solution_file::render(solution_file::resolve(solution_format, &file), lp, &report);
         std::fs::write(&file, text).map_err(|e| format!("--solution-file {file}: {e}"))?;
     }
     Ok(())

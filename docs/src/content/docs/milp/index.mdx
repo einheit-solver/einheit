@@ -128,8 +128,9 @@ the best point it has and the remaining gap; the status names the limit and clai
 - **Cuts at the root only.** einheit's own cut separators run in the root cut loop. The cuts kept
   there stay in every node's relaxation; no new cuts are separated in the tree, except by a
   [plugin separator](/plugins/kinds/separator/).
-- **Linear models only.** No quadratic objectives or constraints, no SOS constraints, and no
-  indicator constraints in the input formats.
+- **Linear models only.** No quadratic objectives or constraints and no SOS constraints.
+  Indicator constraints are read from an MPS file's `INDICATORS` section
+  ([MPS format](/formats/mps/#indicators)), not from the LP format.
 - **No initial solution from a file.** A known point can be offered from a
   [plugin](/plugins/mip/), not read from a solution file.
 - **A deterministic search uses one racer.** With several racers, two runs can take different

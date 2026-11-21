@@ -39,6 +39,7 @@
 
 use std::collections::HashMap;
 
+use crate::model::indicator::{Indicator, Model};
 use crate::model::model::{Lp, Sense, VarType};
 
 /// A problem with the MPS input.
@@ -89,7 +90,16 @@ enum Section {
     Rhs,
     Ranges,
     Bounds,
+    /// Inside an `INDICATORS` block: `IF <row> <binary column> <0|1>` records.
+    Indicators,
 }
+
+/// The message [`parse_mps`] refuses an `INDICATORS` section with. A caller that can solve
+/// indicator constraints reads the file with [`parse_mps_model`] instead; the CLI matches this text
+/// to route such a file to the MIP search.
+pub const INDICATORS_NEED_A_MODEL: &str = "the file has an INDICATORS section: indicator \
+     constraints are not linear rows, so the MIP search reads them (`einheit mip`, or \
+     `parse_mps_model` in the library)";
 
 /// The sense of a constraint row, before RHS/RANGES turn it into a `[lower, upper]` pair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -196,12 +206,52 @@ pub fn parse_mps_with(text: &str, format: MpsFormat) -> Result<Lp, MpsError> {
 }
 
 fn parse_one_pass(text: &str, format: MpsFormat) -> Result<Lp, MpsError> {
+    read_one_pass(text, format)?.finish()
+}
+
+fn read_one_pass(text: &str, format: MpsFormat) -> Result<Parser, MpsError> {
     let mut p = Parser::new(format);
     for (idx, raw_line) in text.lines().enumerate() {
         p.line_no = idx + 1;
         p.feed(raw_line)?;
     }
-    p.finish()
+    Ok(p)
+}
+
+/// Parse MPS text into a [`Model`]: the [`Lp`] and the indicator constraints of an `INDICATORS`
+/// section (CPLEX's extension, which MIPLIB 2017 uses). Each record `IF <row> <column> <value>`
+/// makes the named row hold only where the binary column takes `value` (`0` or `1`); the row is
+/// moved out of the `Lp` into the model's indicators. A file without the section reads as
+/// [`parse_mps`] reads it, with no indicators. The record layout is chosen as [`parse_mps`]
+/// chooses it.
+///
+/// # Errors
+/// As [`parse_mps`], and an `INDICATORS` record that names an unknown row or column, a value other
+/// than `0` or `1`, or a row named twice.
+pub fn parse_mps_model(text: &str) -> Result<Model, MpsError> {
+    parse_mps_model_with(text, MpsFormat::Auto)
+}
+
+/// [`parse_mps_model`] under an explicit record layout.
+///
+/// # Errors
+/// As [`parse_mps_model`].
+pub fn parse_mps_model_with(text: &str, format: MpsFormat) -> Result<Model, MpsError> {
+    match format {
+        MpsFormat::Free | MpsFormat::Fixed => read_one_pass(text, format)?.finish_model(),
+        MpsFormat::Auto => match read_one_pass(text, MpsFormat::Free) {
+            Ok(p) => p.finish_model(),
+            Err(free_err) => read_one_pass(text, MpsFormat::Fixed)
+                .map_err(|fixed_err| MpsError {
+                    message: format!(
+                        "neither record layout parsed this file. \
+                         free-form: {free_err}; fixed-column: {fixed_err}"
+                    ),
+                    line: None,
+                })?
+                .finish_model(),
+        },
+    }
 }
 
 /// Field boundaries of the classic fixed-column MPS record, as 0-indexed `start..end` byte ranges.
@@ -280,6 +330,9 @@ struct Parser {
     /// Whether we are inside an `INTORG`/`INTEND` integer marker block.
     in_integer_block: bool,
 
+    /// `INDICATORS` records in file order: `(row, binary column, active value)`.
+    indicators: Vec<(usize, usize, bool)>,
+
     /// The record layout this pass reads. Never `Auto` — `parse_mps_with` resolves that.
     format: MpsFormat,
 }
@@ -301,6 +354,7 @@ impl Parser {
             col_index: HashMap::new(),
             last_col: None,
             in_integer_block: false,
+            indicators: Vec::new(),
         }
     }
 
@@ -343,7 +397,54 @@ impl Parser {
             Section::Rhs => self.feed_rhs(&tokens),
             Section::Ranges => self.feed_ranges(&tokens),
             Section::Bounds => self.feed_bounds(&tokens),
+            Section::Indicators => self.feed_indicator(&tokens),
         }
+    }
+
+    /// An `INDICATORS` record: `IF <row> <binary column> <0|1>`.
+    fn feed_indicator(&mut self, tokens: &[&str]) -> Result<(), MpsError> {
+        let [kind, row, col, value] = tokens else {
+            return Err(MpsError::at(
+                self.line_no,
+                "an INDICATORS record is `IF <row> <column> <0|1>`",
+            ));
+        };
+        if !kind.eq_ignore_ascii_case("IF") {
+            return Err(MpsError::at(
+                self.line_no,
+                format!("an INDICATORS record starts with `IF`, not `{kind}`"),
+            ));
+        }
+        let Some(&r) = self.row_index.get(*row) else {
+            return Err(MpsError::at(
+                self.line_no,
+                format!("INDICATORS names the undeclared row `{row}`"),
+            ));
+        };
+        let Some(&c) = self.col_index.get(*col) else {
+            return Err(MpsError::at(
+                self.line_no,
+                format!("INDICATORS names the undeclared column `{col}`"),
+            ));
+        };
+        let active = match *value {
+            "1" => true,
+            "0" => false,
+            other => {
+                return Err(MpsError::at(
+                    self.line_no,
+                    format!("an indicator's value is 0 or 1, not `{other}`"),
+                ));
+            }
+        };
+        if self.indicators.iter().any(|&(seen, _, _)| seen == r) {
+            return Err(MpsError::at(
+                self.line_no,
+                format!("the row `{row}` is named by two INDICATORS records"),
+            ));
+        }
+        self.indicators.push((r, c, active));
+        Ok(())
     }
 
     /// Handle a section-header line.
@@ -360,6 +461,7 @@ impl Parser {
             "RHS" => self.section = Section::Rhs,
             "RANGES" => self.section = Section::Ranges,
             "BOUNDS" => self.section = Section::Bounds,
+            "INDICATORS" => self.section = Section::Indicators,
             "OBJSENSE" => {
                 // Two forms: inline `OBJSENSE MAXIMIZE` on the header line, or a bare `OBJSENSE`
                 // header followed by an indented `MAXIMIZE`/`MINIMIZE` data line. Read the inline
@@ -661,7 +763,80 @@ impl Parser {
     }
 
     /// Materialize the accumulated state into an [`Lp`] in CSC form.
+    /// The [`Lp`], refusing a file with indicator constraints, which no `Lp` can hold.
     fn finish(self) -> Result<Lp, MpsError> {
+        if !self.indicators.is_empty() {
+            return Err(MpsError::bare(INDICATORS_NEED_A_MODEL));
+        }
+        self.finish_lp()
+    }
+
+    /// The [`Model`]: every row an `INDICATORS` record names becomes an [`Indicator`] over the
+    /// same columns and sides, and leaves the `Lp`; the other rows keep their order.
+    fn finish_model(mut self) -> Result<Model, MpsError> {
+        let records = std::mem::take(&mut self.indicators);
+        if records.is_empty() {
+            return Ok(Model::new(self.finish_lp()?));
+        }
+        let mut new_index: Vec<Option<usize>> = vec![Some(0); self.rows.len()];
+        for &(r, _, _) in &records {
+            new_index[r] = None;
+        }
+        let mut next = 0;
+        for slot in &mut new_index {
+            if slot.is_some() {
+                *slot = Some(next);
+                next += 1;
+            }
+        }
+        let mut indicators: Vec<Indicator> = records
+            .iter()
+            .map(|&(r, z, active)| {
+                let (lo, hi) = row_bounds(&self.rows[r]);
+                Indicator {
+                    z,
+                    active,
+                    cols: Vec::new(),
+                    vals: Vec::new(),
+                    lo,
+                    hi,
+                }
+            })
+            .collect();
+        let slot_of: HashMap<usize, usize> = records
+            .iter()
+            .enumerate()
+            .map(|(k, &(r, _, _))| (r, k))
+            .collect();
+        for (j, col) in self.cols.iter_mut().enumerate() {
+            col.entries.retain_mut(|(r, v)| {
+                if let Some(&k) = slot_of.get(r) {
+                    indicators[k].cols.push(j);
+                    indicators[k].vals.push(*v);
+                    false
+                } else {
+                    *r = new_index[*r].expect("a kept row has a new index");
+                    true
+                }
+            });
+        }
+        let mut k = 0;
+        self.rows.retain(|_| {
+            let keep = new_index[k].is_some();
+            k += 1;
+            keep
+        });
+        let model = Model {
+            lp: self.finish_lp()?,
+            indicators,
+        };
+        model
+            .check()
+            .map_err(|why| MpsError::bare(format!("INDICATORS: {why}")))?;
+        Ok(model)
+    }
+
+    fn finish_lp(self) -> Result<Lp, MpsError> {
         if self.rows.is_empty() && self.cols.is_empty() {
             return Err(MpsError::bare("empty model (no rows or columns)"));
         }
@@ -794,6 +969,90 @@ fn skip_set_name<'a>(tokens: &'a [&'a str]) -> &'a [&'a str] {
 
 #[cfg(test)]
 mod tests {
+
+    /// `min −x + 7z`, `x ∈ [0, 10]`, `z` binary, and `z = 0 ⇒ x ≤ 4` as an indicator; one plain
+    /// row `x ≤ 10` beside it. With the indicator enforced the optimum is `−4` (`z = 0`, `x = 4`);
+    /// read as a plain row it would be `x ≤ 4` everywhere, and ignored it would be `−10`.
+    const INDICATOR_MPS: &str = "\
+NAME IND
+ROWS
+ N COST
+ L CAP
+ L IND
+COLUMNS
+ X COST -1 CAP 1
+ X IND 1
+ M1 'MARKER' 'INTORG'
+ Z COST 7
+ M2 'MARKER' 'INTEND'
+RHS
+ RHS CAP 10 IND 4
+BOUNDS
+ UP B X 10
+ UP B Z 1
+INDICATORS
+ IF IND Z 0
+ENDATA
+";
+
+    #[test]
+    fn an_indicators_section_becomes_the_models_indicators() {
+        let m = parse_mps_model(INDICATOR_MPS).expect("parses");
+        assert_eq!(
+            m.lp.row_names,
+            vec!["CAP".to_string()],
+            "the indicator row leaves the Lp"
+        );
+        assert_eq!(m.lp.num_cols(), 2);
+        assert_eq!(m.indicators.len(), 1);
+        let ind = &m.indicators[0];
+        assert_eq!((ind.z, ind.active), (1, false));
+        assert_eq!((ind.cols.clone(), ind.vals.clone()), (vec![0], vec![1.0]));
+        assert_eq!((ind.lo, ind.hi), (f64::NEG_INFINITY, 4.0));
+        // The plain row keeps its entry and its index.
+        assert_eq!(
+            (m.lp.row_idx.clone(), m.lp.val.clone()),
+            (vec![0], vec![1.0])
+        );
+    }
+
+    #[test]
+    fn the_lp_reader_refuses_an_indicators_section_by_name() {
+        let err = parse_mps(INDICATOR_MPS).expect_err("an Lp cannot hold an indicator");
+        assert!(err.to_string().contains(INDICATORS_NEED_A_MODEL), "{err}");
+    }
+
+    #[test]
+    fn a_file_without_the_section_reads_as_the_lp_reader_reads_it() {
+        let plain = INDICATOR_MPS.replace("INDICATORS\n IF IND Z 0\n", "");
+        let m = parse_mps_model(&plain).expect("parses");
+        assert!(m.indicators.is_empty());
+        let lp = parse_mps(&plain).expect("parses");
+        assert_eq!(m.lp.row_names, lp.row_names);
+        assert_eq!(
+            (m.lp.row_lower.clone(), m.lp.row_upper.clone()),
+            (lp.row_lower, lp.row_upper)
+        );
+        assert_eq!(
+            (m.lp.row_idx.clone(), m.lp.val.clone()),
+            (lp.row_idx, lp.val)
+        );
+    }
+
+    #[test]
+    fn a_bad_indicator_record_is_refused() {
+        for (record, why) in [
+            (" IF IND Z 2", "0 or 1"),
+            (" IF NOPE Z 1", "undeclared row"),
+            (" IF IND W 1", "undeclared column"),
+            (" IF IND X 1", "not binary"),
+        ] {
+            let text = INDICATOR_MPS.replace(" IF IND Z 0", record);
+            let err = parse_mps_model(&text).expect_err(record);
+            assert!(err.to_string().contains(why), "{record}: {err}");
+        }
+    }
+
     use super::*;
 
     /// A small, self-contained model exercising N/L/G/E rows, RHS, and a couple of bound types.

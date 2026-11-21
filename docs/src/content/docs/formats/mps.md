@@ -1,6 +1,6 @@
 ---
 title: MPS
-description: The MPS subset Einheit reads — sections, row senses, bound types, ranges, and integrality markers.
+description: The MPS subset Einheit reads — sections, row senses, bound types, ranges, integrality markers, and indicator constraints.
 sidebar:
   order: 1
 ---
@@ -42,6 +42,8 @@ OBJSENSE MAXIMIZE
 ```
 
 `MAX` and `MIN` are accepted as aliases of `MAXIMIZE` / `MINIMIZE`. The default is **minimize**.
+
+An `INDICATORS` section is read as well; see [Indicators](#indicators).
 
 ## Row senses
 
@@ -102,6 +104,30 @@ a model written and read back keeps its domains.
 It is also what [CLI auto-detection](/cli/#auto-detection) routes on, and because detection
 reads the *parsed* columns, an `INTORG` string sitting in a comment cannot fool it.
 :::
+
+## Indicators
+
+An `INDICATORS` section, the extension CPLEX defined and MIPLIB 2017 uses, makes a row hold only
+where a binary column takes a stated value:
+
+```text
+INDICATORS
+ IF CAP2 Z 0
+```
+
+Each record is `IF <row> <column> <value>`, where the row is declared in `ROWS`, the column is
+binary (integer, bounds within `[0, 1]`), and the value is `0` or `1`. The record above means the
+row `CAP2` holds where `Z = 0`; where `Z = 1` it does not constrain the model. Each row can be named
+by one record only.
+
+An indicator row is not a linear row, so it leaves the model's rows and becomes one of its indicator
+constraints, which the MILP search enforces.
+
+- The CLI reads the section with or without the `mip` command: `einheit model.mps` routes a file
+  with indicators to the MILP search.
+- In the library, `einheit::model::parse_mps_model` returns the model with its indicators, and
+  `einheit::mip::solve_model` solves it. `parse_mps` refuses a file with the section, because a
+  linear model cannot hold an indicator.
 
 ## A complete example
 

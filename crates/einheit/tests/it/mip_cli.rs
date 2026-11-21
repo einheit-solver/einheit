@@ -433,3 +433,41 @@ fn the_detected_and_the_forced_mip_run_the_same_search() {
     assert_eq!(value(&ours, "status"), "optimal");
     assert!((value(&ours, "objective").parse::<f64>().unwrap() - 202.35).abs() < 1e-6);
 }
+
+/// An MPS file with an `INDICATORS` section (MIPLIB 2017's `oocsp-racks030f7cci` has one) is read
+/// and searched with the indicator enforced, with and without the `mip` subcommand: `min −x + 7z`,
+/// `z = 0 ⇒ x ≤ 4`, optimum `−4`. Ignoring the indicator would give `−10`.
+#[test]
+fn an_indicators_section_is_read_and_enforced() {
+    let body = "\
+NAME IND
+ROWS
+ N COST
+ L CAP
+ L IND
+COLUMNS
+ X COST -1 CAP 1
+ X IND 1
+ M1 'MARKER' 'INTORG'
+ Z COST 7
+ M2 'MARKER' 'INTEND'
+RHS
+ RHS CAP 10 IND 4
+BOUNDS
+ UP B X 10
+ UP B Z 1
+INDICATORS
+ IF IND Z 0
+ENDATA
+";
+    let path = fixture("indicator.mps", body);
+    for args in [vec!["mip", arg(&path)], vec![arg(&path)]] {
+        let (stdout, _) = ok(&einheit(&args));
+        assert_eq!(value(&stdout, "status"), "optimal", "{args:?}\n{stdout}");
+        let obj: f64 = value(&stdout, "objective").parse().unwrap();
+        assert!(
+            (obj + 4.0).abs() < 1e-6,
+            "{args:?}: objective {obj}\n{stdout}"
+        );
+    }
+}
