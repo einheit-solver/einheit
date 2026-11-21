@@ -33,7 +33,7 @@ scratch.
     { label: 'probing', note: 'Binaries fixed both ways, beside the root LP.' },
     { label: 'root LP', note: 'Dual simplex raced against the interior-point method.' },
     { label: 'root cuts', note: 'c-MIR, aggregation, GMI.' },
-    { label: 'heuristics', note: 'Fix-and-propagate.' },
+    { label: 'heuristics', note: 'Fix-and-propagate, the feasibility pump.' },
     { label: 'tree', mark: true, repeat: true, note: 'Racers: propagate, solve, branch.' },
   ]}
 />
@@ -69,13 +69,14 @@ round improves the bound by less than `1e-3`, relatively.
 
 → [Cutting planes](/milp/cuts/)
 
-### 5. Root heuristic
+### 5. Root heuristics
 
 When the root point is fractional and no integer point is known, fix-and-propagate fixes the
 integer columns one by one, propagating after each fixing, and solves an LP over the remaining
-continuous columns.
+continuous columns. While no point is known, the feasibility pump then runs on the heuristics
+queue, beside the racers.
 
-→ [Fix-and-propagate](/milp/heuristics/fix-and-propagate/)
+→ [Primal heuristics](/milp/heuristics/) · [Fix-and-propagate](/milp/heuristics/fix-and-propagate/) · [Feasibility pump](/milp/heuristics/feasibility-pump/)
 
 ### 6. The tree
 
@@ -87,8 +88,9 @@ columns whose pseudocosts are not yet reliable, pseudocosts after that.
 
 → [Branching](/milp/branching/) · [Search & racing](/milp/search/)
 
-Several more techniques are built in and off by default: clique cuts, zero-half cuts, the
-feasibility pump, a rounding dive, a sub-MIP heuristic (RINS and RENS) and root restarts. [Every option at a glance](/milp/options/) lists how to turn each on.
+Several more techniques are built in and off by default: clique cuts, zero-half cuts, a rounding
+dive, a sub-MIP heuristic (RINS and RENS) and root restarts. [Every option at a glance](/milp/options/)
+lists how to turn each on.
 
 ## Racing
 

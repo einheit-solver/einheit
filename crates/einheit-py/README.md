@@ -33,7 +33,7 @@ import einheit
 lp = einheit.parse_mps(open("afiro.mps").read())
 sol = einheit.solve(lp)
 if sol.is_optimal:
-    print(sol.objective)   # -464.7531428571
+    print(sol.objective)   # -464.7531428571428
     print(sol.x)           # primal solution, length lp.num_cols
 ```
 

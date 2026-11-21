@@ -25,8 +25,9 @@ Add the library to a project:
 cargo add einheit
 ```
 
-Both need Rust 1.96 or newer. The command-line tool is the default `cli` feature and the MILP
-engine the default `mip` feature, so a project that uses only the LP library can leave both out:
+Both need Rust 1.96 or newer. The command-line tool is the default `cli` feature, the MILP engine
+the default `mip` feature, and the einheit_form modeling layer the default `form` feature, so a
+project that uses only the LP library can leave all three out:
 
 ```sh
 cargo add einheit --no-default-features
@@ -86,7 +87,7 @@ The `good_lp` feature makes einheit a solver for [good_lp](https://crates.io/cra
 
 ```toml
 [dependencies]
-einheit = { version = "0.6", features = ["good_lp"] }
+einheit = { version = "0.7", features = ["good_lp"] }
 good_lp = "1"
 ```
 

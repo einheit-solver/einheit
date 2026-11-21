@@ -1019,7 +1019,7 @@ pub static FLAGS: &[Flag] = &[
         name: "--root-cuts",
         value: Value::Optional(&["on", "off"]),
         group: Group::Cuts,
-        help: "Run the root cut loop. The option without a value means `on`.",
+        help: "Run the root cut loop.",
         default: Some(|o| on_off(o.root_cuts)),
         setting: None,
         key: Some("mip.cuts.root.enabled"),
@@ -2127,8 +2127,8 @@ pub static FLAGS: &[Flag] = &[
         name: "--heur-time",
         value: Value::Choice(&["thread", "idle"]),
         group: Group::Heuristics,
-        help: "With `--heur-queue on`: run the queued heuristics on a thread of their own, or in \
-               the racers' idle time.",
+        help: "With the heuristics queue on: run the queued heuristics on a thread of their own, \
+               or in the racers' idle time.",
         default: Some(|o| {
             match o.heur_time {
                 HeurTime::Thread => "thread",
@@ -2429,7 +2429,7 @@ pub static FLAGS: &[Flag] = &[
         value: Value::Choice(&["on", "off", "default"]),
         group: Group::Presolve,
         help: "Search on the model reduced by presolve rules that keep every integer solution. \
-               `default` is the default.",
+               `default` is the same as leaving it unset.",
         default: Some(|o| on_off(o.presolve)),
         setting: None,
         key: Some("mip.presolve.enabled"),
@@ -2741,7 +2741,7 @@ pub static FLAGS: &[Flag] = &[
         name: "--symmetry-orbitopes",
         value: ON_OFF,
         group: Group::Presolve,
-        help: "With --symmetry, fix the columns of a full orbitope's packing rows in place of \
+        help: "With `mip.presolve.symmetry` on, fix the columns of a full orbitope's packing rows in place of \
                Schreier-Sims cuts.",
         default: Some(|o| on_off(o.symmetry_orbitopes)),
         setting: None,

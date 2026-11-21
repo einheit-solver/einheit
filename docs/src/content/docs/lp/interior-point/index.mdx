@@ -18,7 +18,7 @@ A **crossover** then turns the interior solution into an optimal basic solution.
 basis, like a simplex solve's, and a later [dual simplex](/lp/dual-simplex/) solve can warm-start
 from it.
 
-The IPM is **off** by default. The dual simplex is the default driver.
+The IPM is **off** by default for an LP solve. The dual simplex is the default driver.
 
 ## When to use it
 
@@ -83,14 +83,18 @@ optimum as the simplex, possibly at a different vertex.
 
 ### The root LP of a MILP solve
 
-`einheit mip` solves the root LP by the IPM with `--set mip.root_lp=ipm`, or
-`root_lp = "ipm"` under `[mip]` in a settings file. The cut loop and the branch-and-bound tree then warm-start the dual simplex
+By default, `einheit mip` races the dual simplex against the IPM on the root LP
+(`mip.root_lp = "race"`). The IPM starts once the root LP has run for `mip.root_ipm_head_start`
+seconds (1 by default), and the first method to finish gives the root solution; `stats.root_lp`
+names it, for example `race:dual`. `--set mip.root_lp=ipm`, or `root_lp = "ipm"` under `[mip]` in a
+settings file, solves the root LP by the IPM alone, and `--set mip.root_lp=dual` by the dual simplex
+alone. The cut loop and the branch-and-bound tree then warm-start the dual simplex
 from the crossover's basis. The root IPM always runs with the default `IpmOptions`: `einheit mip`
 does not read the `lp.*` settings, and rejects them. In Rust, set `root_lp: RootLp::Ipm` on
 `einheit::mip::Options`. See [Every option at a glance](/milp/options/).
 
 ```console
-$ einheit mip knap8.mps --root-lp ipm --set mip.preview_notice=false --stats | grep -E "root_lp=|root_ipm"
+$ einheit mip knap8.mps --set mip.root_lp=ipm --set mip.preview_notice=false --stats | grep -E "root_lp=|root_ipm"
 stats.root_lp=ipm
 stats.root_ipm_iters=4
 stats.root_ipm=normal/1/0/0.000/0.000/0.001/0

@@ -223,7 +223,7 @@ typedef struct EhLp {
   const double *row_upper;
   // Column types ([`EH_COL_CONTINUOUS`], …), `n_cols` entries.
   const EhColType *col_type;
-  // For a component of Einheit's binary: the model as `einheit_lp::Lp`.
+  // For a component of Einheit's binary: the model as `einheit::Lp`.
   struct EhNative native;
 } EhLp;
 
@@ -247,7 +247,7 @@ typedef struct EhSolution {
   size_t n_row_duals;
   // The simplex iterations, or the backend's own count of steps.
   uint64_t iterations;
-  // For a component of Einheit's binary: the solution as `einheit_lp::Solution`.
+  // For a component of Einheit's binary: the solution as `einheit::lp::Solution`.
   struct EhNative native;
 } EhSolution;
 
@@ -279,7 +279,7 @@ typedef struct EhSolutionSink {
   void (*set_iterations)(void *host,
                          uint64_t iterations);
   // For a component of Einheit's binary only: hand over the whole solution as a boxed
-  // `einheit_lp::Solution`, which Einheit takes ownership of. A component in a loaded library
+  // `einheit::lp::Solution`, which Einheit takes ownership of. A component in a loaded library
   // never calls it.
   void (*put_native)(void *host,
                      void *solution);
@@ -362,7 +362,7 @@ typedef struct EhSolveCtx {
   // [`EH_STOP_CONTROLLER`].
   uint32_t (*report)(void *host,
                      const struct EhProgress *progress);
-  // For a component of Einheit's binary: the run's options as `einheit_lp::Options`.
+  // For a component of Einheit's binary: the run's options as `einheit::lp::Options`.
   struct EhNative native;
 } EhSolveCtx;
 

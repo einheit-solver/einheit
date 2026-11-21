@@ -51,7 +51,7 @@ let opts = Options {
 
 Overrides the bound-flip post-handoff early-abandon window.
 
-`None` defers to the [`phase1_strategy`](/lp/dual-simplex/phase-1/#phase1_strategy-adaptive--dual_simplexphase1strategy--adaptive--conservative)
+`None` defers to the [`phase1_strategy`](/lp/dual-simplex/phase-1/#phase1_strategy-adaptive--lpsimplexmethoddualphase1strategy--adaptive--conservative)
 policy, which computes `max(ntot, floor)`. `Some(n)` sets the window to **exactly `n`** — not
 `max(ntot, n)`.
 
@@ -62,7 +62,7 @@ form could never set the window below `ntot`, so it could never trip.
 ## `drift_alpha_tol` <B k="off">None</B> → `1e-7`
 
 Overrides the tolerance in the pivot cross-check that drives
-[`drift_check_alpha`](/lp/factorization/solves/#drift_check_alpha-true--solvesdrift_check_alpha--false-path-change).
+[`drift_check_alpha`](/lp/factorization/solves/#drift_check_alpha-true--lpsimplexsolvesdrift_check_alpha--false-path-change).
 
 The non-vacuity gate sets a **negative** tolerance. That makes the multiply-form predicate
 
@@ -77,8 +77,8 @@ without waiting for genuine numerical drift to show up in a round-off lottery.
 
 Caps the synthetic phase-1 stall budget at exactly `n` while `phase1_stall_budget` is armed.
 
-The shipped cap of 64 never fires on a healthy solve **by construction**: every measured healthy
-cell's high-water stall is 1, and the lowest grinder is 101. A gate that waits for the production
+The shipped cap of 64 never fires on a healthy solve **by construction**: a healthy solve's
+high-water stall is 1. A gate that waits for the production
 cap therefore asserts nothing. `Some(1)` abandons on the synthetic loop's first attempt, on any
 instance.
 

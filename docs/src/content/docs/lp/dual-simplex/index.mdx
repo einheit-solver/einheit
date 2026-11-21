@@ -46,10 +46,9 @@ Select the driver explicitly with `lp.simplex.method.use` (CLI) or `Options.driv
 | `Driver::Dual` <B k="carry">default</B> | `lp.simplex.method.use = "dual"` | The default. Warm-start capable. |
 | `Driver::Primal` | `lp.simplex.method.use = "primal"` | The secondary driver. |
 
-<Aside type="caution" title="`Driver::default()` is `Primal`">
-Every strategy enum derives `Default` to the historical baseline it was introduced against.
-`Options::default().driver` — the value the binary runs — is `Dual`. See
-[How configuration works](/start/configuration/).
+<Aside type="caution" title="`Driver` has no `Default`">
+The shipped driver is set in `Options::default()` and nowhere else: `Options::default().driver`,
+the value the binary runs, is `Dual`. See [How configuration works](/start/configuration/).
 </Aside>
 
 ## Examples
