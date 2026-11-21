@@ -141,12 +141,7 @@ stats.ipm.system=
   close to optimal.
 - The crossover runs under the same deadline. A cleanup that reaches it ends the solve with
   `Iteration limit`.
-- A fallback after failed iterations gets the time that remains.
-
-<Aside type="caution" title="The fallback after a failed crossover gets the full time limit">
-The fallback after a failed crossover gets the full `time_limit` again, not the time that remains.
-A solve whose crossover fails close to the limit can therefore run for up to about twice the limit.
-</Aside>
+- A fallback, after failed iterations or after a failed crossover, gets the time that remains.
 
 ### Iteration limit
 

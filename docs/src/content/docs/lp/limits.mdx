@@ -54,9 +54,9 @@ instead of ending it ([Termination and fallback](/lp/interior-point/fallback/#it
 Wall-clock cap in seconds; `None` means no limit. It is checked at the top of every simplex loop,
 alongside the iteration cap.
 
-Under the interior-point method, it is also checked at the start of every interior-point iteration.
-The fallback after a failed crossover gets the full limit again, so such a solve can run for up to
-about twice the limit ([Termination and fallback](/lp/interior-point/fallback/#time-limit)).
+Under the interior-point method, it is also checked at the start of every interior-point iteration,
+and a fallback to the dual simplex gets the time that remains
+([Termination and fallback](/lp/interior-point/fallback/#time-limit)).
 
 <Aside type="tip" title="Set both limits for batch runs">
 These two let a run that is not converging stop early instead of running to the million-iteration

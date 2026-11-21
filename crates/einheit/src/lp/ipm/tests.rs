@@ -530,3 +530,21 @@ fn the_iterate_after_the_last_step_is_checked_for_convergence() {
     );
     assert_eq!(report.iters, steps);
 }
+
+/// A fallback runs on what the deadline leaves, not on the caller's whole limit: the crossover's
+/// failed cleanup used to fall back under `plain(opts)`, which kept the full `time_limit`, so a
+/// solve could run for about twice its limit.
+#[test]
+fn a_fallback_gets_the_time_that_remains() {
+    let opts = Options {
+        time_limit: Some(60.0),
+        ..Options::default()
+    };
+    let deadline = Instant::now() + std::time::Duration::from_secs(5);
+    let o = fallback_options(&opts, Some(deadline));
+    let left = o.time_limit.expect("a deadline leaves a limit");
+    assert!(left <= 5.0 && left > 4.0, "{left}");
+    assert_eq!(fallback_options(&opts, None).time_limit, None);
+    // The rest is `plain`'s: presolve and scaling off, the dual driver.
+    assert!(!o.scale);
+}

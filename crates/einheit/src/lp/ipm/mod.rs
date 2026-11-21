@@ -253,11 +253,11 @@ pub fn solve_model(lp: &Lp, opts: &Options, ipm: &IpmOptions) -> Solution {
                 );
                 report.crossover_secs = t_cr.elapsed().as_secs_f64();
                 if sol.status != Status::Optimal && sol.stop_reason != StopReason::TimeLimit {
-                    // The cleanup disagreed with the interior point; let the simplex decide alone.
+                    // The cleanup disagreed with the interior point; let the simplex decide alone,
+                    // on what is left of the time limit.
                     report.fell_back = true;
-                    sol = simplex::solve_with_presolve(lp, false, |m| {
-                        simplex::solve(m, &plain(opts))
-                    });
+                    let o = fallback_options(opts, deadline);
+                    sol = simplex::solve_with_presolve(lp, false, |m| simplex::solve(m, &o));
                 }
                 sol
             } else {
@@ -279,14 +279,22 @@ pub fn solve_model(lp: &Lp, opts: &Options, ipm: &IpmOptions) -> Solution {
         }
         Iterate::Failed | Iterate::BrokeDown => {
             report.fell_back = true;
-            let mut o = plain(opts);
-            o.time_limit =
-                deadline.map(|d| d.saturating_duration_since(Instant::now()).as_secs_f64());
+            let o = fallback_options(opts, deadline);
             simplex::solve_with_presolve(lp, false, |m| simplex::solve(m, &o))
         }
     };
     sol.ipm = Some(report);
     sol
+}
+
+/// The options the dual simplex falls back under, after failed iterations or a failed crossover:
+/// [`plain`]'s, with the time limit cut to what `deadline` leaves, so a fallback never runs the
+/// caller's whole limit a second time.
+fn fallback_options(opts: &Options, deadline: Option<Instant>) -> Options {
+    Options {
+        time_limit: deadline.map(|d| d.saturating_duration_since(Instant::now()).as_secs_f64()),
+        ..plain(opts)
+    }
 }
 
 /// The simplex options a fallback or a crossover cleanup runs under: the caller's, with presolve
