@@ -156,7 +156,7 @@ plugins come from `EINHEIT_PLUGIN_PATH`:
 
 ```console
 $ EINHEIT_PLUGIN_PATH=/opt/einheit/plugins einheit --version
-einheit 0.7.0-rc.15
+einheit 0.7.0-rc.16
 build: …
 commit: …
 profile: dist
@@ -164,7 +164,7 @@ plugin ABI: 0.4
 plugins: my-plugin@0.1.0
 ```
 
-`einheit -V` prints the one-line form, `einheit 0.7.0-rc.15 (plugins: my-plugin@0.1.0)`.
+`einheit -V` prints the one-line form, `einheit 0.7.0-rc.16 (plugins: my-plugin@0.1.0)`.
 
 `einheit config` lists the parts every loaded plugin offers and each part's settings. Every solve
 names the backend and its plugin on the Solve row.
