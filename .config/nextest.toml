@@ -48,6 +48,4 @@ default-filter = """
     and not test(=movability_screen_fuzz::differential_sweep_long)
     and not test(=compound_route_gate::the_pool_exercises_both_compounds)
     and not test(=compound_route_gate::the_five_increment_5_cells_route_as_measured)
-    and not test(=costshift_dual_strip_gate::costshift_dual_strip_reaches_mcsched_node_optimum)
-    and not test(=costshift_dual_strip_gate::one_shot_strip_grinds_mcsched_to_the_cap)
 """
