@@ -105,9 +105,10 @@ impl<'a> Solver<'a> {
     /// - `None` ⇒ the loop should `continue` — the factors were drifted, so we refactorized, resynced
     ///   the basic values, and the next loop turn re-prices on exact data (the stall often dissolves).
     /// - `Some(Status::Infeasible)` ⇒ on **fresh** factors (`eta_count() == 0`) the phase-1 objective
-    ///   is still at a minimum with residual infeasibility — the genuine certificate (the phase-1 LP's
-    ///   optimum is strictly positive ⇒ no feasible point for the original).
-    /// - `Some(Status::IterationLimit)` ⇒ a singular mid-solve refactorize — exit safely.
+    ///   is still at a minimum with residual infeasibility, and a phase-1 ray passes the Farkas
+    ///   check ([`phase1_ray_certifies`](Self::phase1_ray_certifies)).
+    /// - `Some(Status::IterationLimit)` ⇒ a singular mid-solve refactorize — exit safely — or the
+    ///   same minimum without a certifying ray (`infeasible_point` set).
     ///
     /// HiGHS's pillars 1+2 (read the verdict only off a fresh refactorization with no update since)
     /// map to the `eta_count() > 0` gate; pillar 3 (strip bound shifts/perturbations before declaring)
@@ -137,8 +138,81 @@ impl<'a> Solver<'a> {
             return None; // feasible after the fresh resync — not infeasible
         }
         // Fresh factors, exact values, no entering candidate, still infeasible: the phase-1 objective
-        // is at its minimum with positive residual — the genuine infeasibility certificate.
-        Some(Status::Infeasible)
+        // is at its minimum with positive residual. That is a proof only if the phase-1 duals prove
+        // it: on a feasible model whose basis is ill-conditioned, the phase-1 reduced costs can all
+        // read non-improving while the residual is round-off (the Mészáros model stat96v1, which
+        // has an optimum, ended its post-dual cleanup with 34 basics off by at most 3e-6). The
+        // ray the phase-1 objective prices with is verified as the dual's is; one that does not
+        // prove out ends the solve on an infeasible point, never `Infeasible`.
+        if self.phase1_ray_certifies() {
+            Some(Status::Infeasible)
+        } else {
+            self.core.infeasible_point = true;
+            Some(Status::IterationLimit)
+        }
+    }
+
+    /// Whether the phase-1 objective proves infeasibility: a Farkas certificate against the
+    /// solver's working boxes ([`farkas_ray_certifies`]), in either sign, among the phase-1 dual
+    /// vector `y = B⁻ᵀ c_B` (`c_B = +1` on a basic above its upper bound, `−1` below its lower,
+    /// `0` otherwise) and the row of the most violated basic alone (`B⁻ᵀ e_p`, the ray the dual
+    /// declares with).
+    fn phase1_ray_certifies(&self) -> bool {
+        let m = self.core.m;
+        let mut cost = vec![0.0; m];
+        let (mut worst, mut worst_row) = (0.0f64, None);
+        for (i, c) in cost.iter_mut().enumerate() {
+            let b = self.core.basis[i];
+            let v = self.core.x[b];
+            let (lo, hi) = (self.core.lo[b], self.core.hi[b]);
+            let tol = self.bound_violation_tol(v, lo, hi);
+            let viol = if v > hi + tol {
+                *c = 1.0;
+                v - hi
+            } else if v < lo - tol {
+                *c = -1.0;
+                lo - v
+            } else {
+                0.0
+            };
+            if viol > worst {
+                worst = viol;
+                worst_row = Some(i);
+            }
+        }
+        let n = self.core.n;
+        let certifies = |ray: &mut [f64]| {
+            let check = |r: &[f64]| {
+                farkas_ray_certifies(
+                    self.core.lp,
+                    r,
+                    self.core.opts.feasibility_tol,
+                    &self.core.lo[..n],
+                    &self.core.hi[..n],
+                    &self.core.lo[n..],
+                    &self.core.hi[n..],
+                )
+            };
+            if check(ray) {
+                return true;
+            }
+            ray.iter_mut().for_each(|v| *v = -*v);
+            check(ray)
+        };
+        let mut y = vec![0.0; m];
+        self.core
+            .orchestrator
+            .btran(&*self.core.basis_fact, &cost, &mut y);
+        if certifies(&mut y) {
+            return true;
+        }
+        let Some(p) = worst_row else { return false };
+        let mut e = vec![0.0; m];
+        e[p] = 1.0;
+        self.core
+            .orchestrator
+            .btran(&*self.core.basis_fact, &e, &mut y);
+        certifies(&mut y)
     }
 
     /// The feasibility tolerance for a single bound violation, made **relative** to the magnitude of
@@ -1723,5 +1797,82 @@ fn uf_union(uf: &mut [usize], a: usize, b: usize) {
     let rb = uf_find(uf, b);
     if ra != rb {
         uf[ra] = rb;
+    }
+}
+
+#[cfg(test)]
+mod phase1_certificate_tests {
+    use super::*;
+    use crate::lp::dual_phase1::BoundFlipPhase1;
+    use crate::lp::dual_ratio_test::DualBfrtRatio;
+    use crate::model::{Lp, Sense};
+
+    /// `x0 + x1 = rhs` with `x0, x1 ∈ [0, 1]`: feasible exactly when `0 ≤ rhs ≤ 2`.
+    fn one_row(rhs: f64) -> Lp {
+        Lp {
+            name: "phase1-certificate".into(),
+            sense: Sense::Minimize,
+            obj: vec![0.0, 0.0],
+            obj_offset: 0.0,
+            col_ptr: vec![0, 1, 2],
+            row_idx: vec![0, 0],
+            val: vec![1.0, 1.0],
+            col_lower: vec![0.0, 0.0],
+            col_upper: vec![1.0, 1.0],
+            row_lower: vec![rhs],
+            row_upper: vec![rhs],
+            col_type: Vec::new(),
+            col_names: vec!["x0".into(), "x1".into()],
+            row_names: vec!["c0".into()],
+        }
+    }
+
+    /// The phase-1 decision on the all-logical basis, fresh factors: the slack is basic and violated
+    /// (both structurals sit at `0`). Calling the handler directly stands in for a pricing pass that
+    /// found no improving candidate, which is the state a tolerance-bound stall reaches on a
+    /// feasible model.
+    fn phase1_verdict(lp: &Lp) -> Option<Status> {
+        let opts = Box::leak(Box::new(Options {
+            driver: Driver::Primal,
+            presolve: PresolveMode::Off,
+            ..Options::default()
+        }));
+        let mut s = Solver::new(
+            lp,
+            opts,
+            Box::new(SparseLu::new(lp.num_rows())),
+            Box::new(Devex::new()),
+            Box::new(ratio_test::Standard),
+            Box::new(Serial),
+            DualCaps::of::<DualBfrtRatio, BoundFlipPhase1>(NativePricer::SteepestEdge).into(),
+        );
+        s.refactorize_basis();
+        assert!(
+            !s.core.singular_basis,
+            "the all-logical basis is nonsingular"
+        );
+        assert_eq!(s.core.basis_fact.eta_count(), 0, "fresh factors");
+        s.phase1_handle_no_progress()
+    }
+
+    /// A stall on a feasible model is not a proof: the phase-1 rays do not certify, so the solve
+    /// ends on an infeasible point.
+    // Before the certificate check this returned `Infeasible`.
+    #[test]
+    fn a_stall_on_a_feasible_model_is_not_declared_infeasible() {
+        let verdict = phase1_verdict(&one_row(1.0));
+        assert_eq!(
+            verdict,
+            Some(Status::IterationLimit),
+            "x0 + x1 = 1 is feasible; phase 1 holds no certificate"
+        );
+    }
+
+    /// The same state on an infeasible model is still a proof: the row's activity is at most `2`
+    /// against a right-hand side of `3`, and the phase-1 ray certifies it.
+    #[test]
+    fn the_same_state_on_an_infeasible_model_is_declared_infeasible() {
+        let verdict = phase1_verdict(&one_row(3.0));
+        assert_eq!(verdict, Some(Status::Infeasible));
     }
 }
