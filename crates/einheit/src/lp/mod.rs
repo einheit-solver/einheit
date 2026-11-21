@@ -63,6 +63,7 @@ pub mod deadline;
 pub mod dual_phase1;
 pub mod dual_pricing;
 pub mod dual_ratio_test;
+pub(crate) mod duals;
 pub mod fingerprint;
 pub mod ipm;
 pub mod orchestrator;

@@ -118,8 +118,8 @@ X03 54.5
 The file prints each value with as many digits as it takes to read back the same `f64`, so the
 objective carries more digits than the report's 12 decimals.
 
-The JSON format adds the iteration count and the row activities, `A x` for each row. Columns and
-rows are keyed by name:
+The JSON format adds the iteration count, the row activities (`A x` for each row), and for an
+optimal LP solve the row duals and the column reduced costs. Columns and rows are keyed by name:
 
 ```text
 {
@@ -137,14 +137,28 @@ rows are keyed by name:
     "R09": 0,
     "R10": 0,
     …
+  },
+  "duals": {
+    "R09": -0.6285714285714286,
+    …
+  },
+  "reduced_costs": {
+    "X01": 0,
+    …
   }
 }
 ```
 
-When the status is not `Optimal`, the file is still written with the status. The `.sol` file has
-only its header lines, and the JSON file has `null` for `objective`, `columns` and `rows`.
+The duals and reduced costs are in the model's objective sense, with `reduced_costs[j] = c[j] −
+Σᵢ a[i][j] · duals[i]`. In a minimization a row at its lower side has a non-negative dual and a row
+at its upper side a non-positive one; a maximization reverses the signs. Presolve, which runs by
+default, maps only the primal point back to the model, so with presolve on einheit recovers the
+duals with a short simplex re-solve on the model as given, started from a basis guessed from the
+point. The `.sol` format stays primal-only, and a MILP solve writes `null` for both.
 
-Dual values and reduced costs are not reported.
+When the status is not `Optimal`, the file is still written with the status. The `.sol` file has
+only its header lines, and the JSON file has `null` for `objective`, `columns`, `rows`, `duals`
+and `reduced_costs`.
 
 ## `--stats`
 

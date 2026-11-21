@@ -72,8 +72,8 @@ Output:
       --solution                   Print the optimal primal point on stdout, one `sol.NAME=value`
                                    line per column [default: off]
       --solution-file <PATH>       Write the solution to PATH: `.sol` text (`name value` per
-                                   column), or JSON with row activities when PATH ends in `.json`
-                                   [default: none]
+                                   column), or JSON with row activities, duals and reduced costs
+                                   when PATH ends in `.json` [default: none]
       --stats                      Append solver counters to stdout as a `stats.*=value` block
                                    [default: off]
       --color <auto|always|never>  When to use colour in help, errors and the terminal display;

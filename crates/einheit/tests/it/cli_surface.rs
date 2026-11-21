@@ -224,7 +224,8 @@ fn a_sol_file_carries_every_column_and_the_objective() {
     let _ = std::fs::remove_file(&path);
 }
 
-/// JSON, chosen by the extension: columns and row activities keyed by name.
+/// JSON, chosen by the extension: columns and row activities keyed by name, and the row duals
+/// and reduced costs of the optimal solve (recovered on the model, since presolve runs by default).
 #[test]
 fn a_json_file_carries_columns_and_row_activities() {
     let afiro = fixture("afiro.mps");
@@ -240,9 +241,16 @@ fn a_json_file_carries_columns_and_row_activities() {
     assert!(file.starts_with("{\n  \"solver\": \"einheit "), "{file}");
     assert!(file.contains("\"status\": \"Optimal\""), "{file}");
     assert!(file.contains("\"iterations\": "), "{file}");
-    // Each entry of the two objects sits on its own line, indented four spaces.
+    // Each entry of the four objects sits on its own line, indented four spaces: the columns and
+    // the reduced costs (32 each), the row activities and the duals (27 each).
     let entries = file.lines().filter(|l| l.starts_with("    \"")).count();
-    assert_eq!(entries, 32 + 27, "32 columns and 27 rows expected:\n{file}");
+    assert_eq!(
+        entries,
+        2 * (32 + 27),
+        "32 columns and 27 rows, twice:\n{file}"
+    );
+    assert!(file.contains("\"duals\": {"), "{file}");
+    assert!(file.contains("\"reduced_costs\": {"), "{file}");
     let _ = std::fs::remove_file(&path);
 }
 
@@ -273,6 +281,7 @@ fn a_solution_file_for_a_limit_stopped_solve_has_the_status_only() {
     let file = std::fs::read_to_string(&json).unwrap();
     assert!(file.contains("\"columns\": null"), "{file}");
     assert!(file.contains("\"objective\": null"), "{file}");
+    assert!(file.contains("\"duals\": null"), "{file}");
     let _ = std::fs::remove_file(&sol);
     let _ = std::fs::remove_file(&json);
 }

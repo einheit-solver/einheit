@@ -101,7 +101,7 @@ $ einheit lp m.mps --config tuned.toml --set lp.simplex.presolve.mode=off       
 # The shipped configuration, with the full stats block.
 $ einheit lp model.mps --stats
 
-# Save the solution as .sol text and as JSON with row activities.
+# Save the solution as .sol text and as JSON with row activities, duals and reduced costs.
 $ einheit lp model.mps --solution-file model.sol
 $ einheit lp model.mps --solution-file model.json
 

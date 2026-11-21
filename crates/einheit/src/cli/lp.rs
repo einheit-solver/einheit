@@ -1215,6 +1215,7 @@ pub(crate) fn run(
             solution_format,
             fingerprint,
             scale,
+            duals_from: None,
         };
         return run_backend(&lp, opts, registry, selection, &reporter, out);
     }
@@ -1554,6 +1555,7 @@ pub(crate) fn run(
             solution_format,
             fingerprint,
             scale,
+            duals_from: Some((&eff_opts, !presolve_enabled)),
         },
     ) {
         return code;
@@ -2233,6 +2235,10 @@ struct Outputs<'a> {
     fingerprint: bool,
     /// Whether scaling was on, for the fingerprint's scaling line.
     scale: bool,
+    /// Where a JSON solution file's duals come from: the options the solve ran with, and whether
+    /// it ran on the model as given (no presolve), so its row duals are the model's. `None` for a
+    /// plugin backend, whose solution carries no duals.
+    duals_from: Option<(&'a simplex::Options, bool)>,
 }
 
 /// Write `--solution`, `--solution-file` and `--fingerprint` for `sol`, a solve of `lp` that ended
@@ -2274,11 +2280,21 @@ fn write_outputs(lp: &Lp, sol: &Solution, status: &str, out: Outputs<'_>) -> Res
     }
     if let Some(file) = out.solution_file {
         let format = crate::model::solution_file::resolve(out.solution_format, file);
+        // The duals, for JSON only: under presolve they cost a short re-solve on the model.
+        let duals = match (format, out.duals_from) {
+            (crate::model::solution_file::SolutionFormat::Json, Some((opts, on_model))) => {
+                crate::lp::duals::of(lp, sol, opts, on_model)
+            }
+            _ => None,
+        };
         let report = crate::model::solution_file::Report {
             status,
             objective: sol.objective,
             iterations: sol.iters,
             x: point,
+            duals: duals
+                .as_ref()
+                .map(|d| (d.rows.as_slice(), d.reduced_costs.as_slice())),
         };
         let text = crate::model::solution_file::render(format, lp, &report);
         if let Err(e) = std::fs::write(file, text) {

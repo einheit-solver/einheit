@@ -537,7 +537,7 @@ pub(crate) static FLAGS: &[Flag] = &[
         key: None,
         group: group::OUTPUT,
         help: "Write the solution to PATH: `.sol` text (`name value` per column), or JSON with \
-               row activities when PATH ends in `.json`",
+               row activities, duals and reduced costs when PATH ends in `.json`",
         common: true,
         shape: Shape::Value {
             name: "PATH",

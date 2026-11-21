@@ -1204,6 +1204,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
             objective: sol.objective,
             iterations: sol.lp_iters,
             x: (sol.x.len() == lp.num_cols() && !sol.x.is_empty()).then_some(&sol.x[..]),
+            duals: None,
         };
         let text =
             solution_file::render(solution_file::resolve(solution_format, &file), lp, &report);

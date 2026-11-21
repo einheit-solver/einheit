@@ -15,7 +15,10 @@
 //!   ```
 //!
 //! - **JSON**: one object with the status, the objective, the iteration count, the column values
-//!   and the row activities (`A x`, in the model's own row order), all keyed by name.
+//!   and the row activities (`A x`, in the model's own row order), all keyed by name, and for an
+//!   optimal LP solve the row duals and the column reduced costs in the model's objective sense
+//!   (`null` otherwise). Under presolve they are recovered on the model as given, since postsolve
+//!   lifts the point only.
 //!
 //!   ```json
 //!   {"solver": "einheit 0.4.0", "model": "AFIRO", "status": "Optimal",
@@ -57,6 +60,9 @@ pub(crate) struct Report<'a> {
     /// The primal point in the model's own column space — `Some` only when the solve has a
     /// solution (see the module docs).
     pub(crate) x: Option<&'a [f64]>,
+    /// The row duals and the column reduced costs in the model's objective sense, for an optimal
+    /// LP solve; `None` for a MIP and for a solve without them. Written to JSON only.
+    pub(crate) duals: Option<(&'a [f64], &'a [f64])>,
 }
 
 /// The format a `--solution-format` of `format` means for `path`.
@@ -122,6 +128,16 @@ fn json(lp: &Lp, report: &Report<'_>) -> String {
     out.push_str(",\n  \"rows\": ");
     match report.x {
         Some(x) => object(&mut out, &lp.row_names, &row_activities(lp, x)),
+        None => out.push_str("null"),
+    }
+    out.push_str(",\n  \"duals\": ");
+    match report.duals {
+        Some((rows, _)) => object(&mut out, &lp.row_names, rows),
+        None => out.push_str("null"),
+    }
+    out.push_str(",\n  \"reduced_costs\": ");
+    match report.duals {
+        Some((_, cols)) => object(&mut out, &lp.col_names, cols),
         None => out.push_str("null"),
     }
     out.push_str("\n}\n");
@@ -221,6 +237,7 @@ ENDATA
             objective: 7.0,
             iterations: 3,
             x,
+            duals: None,
         }
     }
 
@@ -262,6 +279,27 @@ ENDATA
         assert!(text.contains("\"objective\": 7,"), "{text}");
         assert!(text.contains("\"x\": 1,\n    \"y\": 3"), "{text}");
         assert!(text.contains("\"c1\": 4,\n    \"c2\": -2"), "{text}");
+    }
+
+    #[test]
+    fn json_carries_the_duals_when_the_solve_has_them() {
+        let lp = mps::parse_mps(MPS).unwrap();
+        let mut r = report(Some(&[1.0, 3.0]));
+        r.duals = Some((&[0.0, -0.5], &[1.0, 2.5]));
+        let text = render(SolutionFormat::Json, &lp, &r);
+        assert!(
+            text.contains("\"duals\": {\n    \"c1\": 0,\n    \"c2\": -0.5"),
+            "{text}"
+        );
+        assert!(
+            text.contains("\"reduced_costs\": {\n    \"x\": 1,\n    \"y\": 2.5"),
+            "{text}"
+        );
+        let text = render(SolutionFormat::Json, &lp, &report(Some(&[1.0, 3.0])));
+        assert!(text.contains("\"duals\": null"), "{text}");
+        // The `.sol` text format stays primal-only.
+        let text = render(SolutionFormat::Sol, &lp, &r);
+        assert!(!text.contains("0.5"), "{text}");
     }
 
     #[test]
