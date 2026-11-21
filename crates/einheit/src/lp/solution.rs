@@ -239,7 +239,12 @@ pub struct Solution {
     pub objective: f64,
     /// Primal values `x`, length `n` (populated when [`Status::Optimal`]).
     pub x: Vec<f64>,
-    /// Simplex iterations performed.
+    /// Simplex iterations of the phase-1 strategy that produced this answer, and the count
+    /// [`Options::max_iters`](crate::lp::simplex::Options::max_iters) is checked against. When the
+    /// bound-flip phase 1 is abandoned and the solve is retried through the cost-shifting phase 1,
+    /// this count restarts at zero, so that the retry gets the whole budget; the abandoned
+    /// attempt's pivots are in [`phase1_abandoned_iters`](Self::phase1_abandoned_iters), and
+    /// [`iters_total`](Self::iters_total) is the sum.
     pub iters: u64,
     /// **The work the solve did, in deterministic units**: one per element each of its passes
     /// reads — a pass over a vector counts its length (its support when it walks only that), a
@@ -1354,6 +1359,15 @@ pub struct Solution {
 }
 
 impl Solution {
+    /// Every simplex iteration the solve committed: [`iters`](Self::iters) plus the pivots of an
+    /// abandoned bound-flip phase 1 ([`phase1_abandoned_iters`](Self::phase1_abandoned_iters)).
+    /// An abandoned attempt can also spend time without committing a pivot, which neither count
+    /// shows; its wall is [`phase1_abandoned_wall_secs`](Self::phase1_abandoned_wall_secs).
+    #[must_use]
+    pub fn iters_total(&self) -> u64 {
+        self.iters + self.phase1_abandoned_iters
+    }
+
     /// The outcome when **presolve proved infeasibility structurally** and no simplex ran.
     ///
     /// Exists to have exactly ONE definition of "no solve happened". It previously lived as a literal

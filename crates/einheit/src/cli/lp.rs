@@ -463,6 +463,7 @@
 //! ```text
 //! stats.composition=(einheit::lp::basis::sparse_lu::SparseLu, einheit::lp::pricing::Devex, …)
 //! stats.iters=417
+//! stats.iters_total=417
 //! stats.work=1834220
 //! stats.wall_secs=0.042
 //! stats.adaptive.refactor_clock=1
@@ -1574,7 +1575,10 @@ pub(crate) fn run(
         // The only non-numeric `stats.*` key: the harness's `stats.<key>=<number>` regex skips it, so
         // it never enters an aggregate. Printed first so it heads the block it describes.
         println!("stats.composition={}", sol.composition);
+        // `iters` is the counter `--max-iters` reads: it restarts when an abandoned bound-flip
+        // phase 1 is retried. `iters_total` adds the abandoned attempt's pivots.
         println!("stats.iters={}", sol.iters);
+        println!("stats.iters_total={}", sol.iters_total());
         // the solve's deterministic work count — what the small-basis route's race prices its
         // rounds by; read beside the wall it stands in for.
         println!("stats.work={}", sol.work);

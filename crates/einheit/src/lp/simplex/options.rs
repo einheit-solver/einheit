@@ -1236,6 +1236,9 @@ pub struct Options {
     /// Optimality (reduced-cost) tolerance.
     pub optimality_tol: f64,
     /// Hard cap on simplex iterations before returning [`crate::lp::Status::IterationLimit`].
+    /// It reads [`Solution::iters`](crate::lp::Solution::iters), which restarts when an abandoned
+    /// bound-flip phase 1 is retried through the cost-shifting phase 1, so the retry gets the whole
+    /// cap; [`Solution::iters_total`](crate::lp::Solution::iters_total) counts both attempts.
     pub max_iters: u64,
     /// Wall-clock cap on a solve, in seconds; `None` (the default) means no time limit. Checked at
     /// the top of every simplex loop alongside [`max_iters`](Options::max_iters); exceeding it exits

@@ -190,3 +190,27 @@ fn bound_flip_grinds_past_the_floor() {
          fixture no longer grinds; rebuild a more degenerate one or lower SMALL_FLOOR.",
     );
 }
+
+/// **The abandoned attempt's pivots are counted in the total.** The fallback restarts `iters` at
+/// zero so the cost-shift retry gets the whole budget, and a reader of `iters` alone under-reports
+/// the solve's work by the abandoned share. `phase1_abandoned_iters` holds that share, and
+/// `iters_total` adds it back.
+#[test]
+fn the_total_counts_the_abandoned_attempts_pivots() {
+    let lp = boxed_degenerate_transportation(10);
+    let challenger = dual_solve(&lp, DualPhase1Mode::BoundFlip, Some(SMALL_FLOOR));
+    assert_eq!(challenger.status, Status::Optimal);
+    assert!(challenger.bound_flip_phase1_fell_back, "the fallback fired");
+    assert!(
+        challenger.phase1_abandoned_iters >= SMALL_FLOOR,
+        "the abandoned post-handoff loop committed its pivots: {}",
+        challenger.phase1_abandoned_iters
+    );
+    assert_eq!(
+        challenger.iters_total(),
+        challenger.iters + challenger.phase1_abandoned_iters
+    );
+    // Without the fallback every pivot is in `iters`, and the total adds nothing.
+    let oracle = dual_solve(&lp, DualPhase1Mode::CostShift, None);
+    assert_eq!(oracle.iters_total(), oracle.iters);
+}
