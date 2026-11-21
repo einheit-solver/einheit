@@ -1796,6 +1796,12 @@ fn node_cuts_that_back_off_prove_the_same_optimum_and_run_fewer_loops() {
     let limited = |backoff| mip::Options {
         node_limit: Some(20_000),
         symmetry_leaders_not_binary: false,
+        // Local-MIP and feasibility jump search for a first point until another component's
+        // point arrives, so whether they find one depends on timing. When they find none, this
+        // search proves the model in about 2,000 nodes and its loops add rows, so the fixture
+        // reads nothing of the rule; 3 of 40 runs did so on a loaded box.
+        local_mip: false,
+        feasibility_jump: false,
         ..opts(1, 1, backoff)
     };
     let plain = mip::solve(&rolls, &limited(false).with_brancher(plateau()));
