@@ -165,6 +165,63 @@ fn time_limit_stops_cleanly_and_never_claims_optimal() {
     }
 }
 
+/// noswot's optimum (MIPLIB 3, a minimization).
+const NOSWOT_OPTIMUM: f64 = -41.0;
+
+/// A time limit that expires mid-search on a real model. noswot's incumbent is found in well
+/// under a second and its bound does not close in seconds, so the budget stops a search that holds
+/// an incumbent: the stop is `TimeLimit`, the incumbent re-verifies on the original model, it is
+/// never better than the optimum, and the reported bound is never past it. The knapsack test
+/// above stops before any search happens and cannot reach this branch.
+#[test]
+fn a_time_limit_mid_search_returns_a_verified_incumbent_and_an_honest_bound() {
+    let Some(path) = crate::common::find_in_cache("node-lp-work", "noswot.mps") else {
+        let note = "node-lp-work/noswot.mps not found in the test instance cache — run `cargo run \
+                    -p einheit --example fetch_test_instances` (or set EINHEIT_TEST_CACHE)";
+        assert!(
+            std::env::var_os("EINHEIT_GATE_REQUIRE_INSTANCES").is_none(),
+            "{note}; EINHEIT_GATE_REQUIRE_INSTANCES is set, so this is a failure, not a skip"
+        );
+        eprintln!("SKIPPED: {note}");
+        return;
+    };
+    let text = std::fs::read_to_string(&path).expect("read noswot");
+    let lp = einheit::model::mps::parse_mps(&text).expect("noswot parses");
+    let opts = mip::Options {
+        time_limit: Some(3.0),
+        ..mip::Options::default()
+    };
+    let sol = mip::solve(&lp, &opts);
+    assert_eq!(
+        sol.status,
+        mip::Status::TimeLimit,
+        "noswot is not proved in 3 s, so the budget must stop it; a proof here means this test \
+         needs a harder model to keep reaching the mid-search stop"
+    );
+    assert!(
+        sol.objective.is_finite(),
+        "an incumbent is expected well inside the limit"
+    );
+    let verified = mip::incumbent::verify(&lp, &sol.x, 1e-6, 1e-6)
+        .expect("the incumbent reported at a budget stop re-verifies on the original model");
+    assert!(
+        (verified.objective - sol.objective).abs() <= 1e-6 * (1.0 + sol.objective.abs()),
+        "the reported objective is the incumbent's: {} against {}",
+        sol.objective,
+        verified.objective
+    );
+    assert!(
+        sol.objective >= NOSWOT_OPTIMUM - 1e-6,
+        "a minimization's incumbent is never below the optimum: {}",
+        sol.objective
+    );
+    assert!(
+        sol.dual_bound <= NOSWOT_OPTIMUM + 1e-6,
+        "the bound never passes the optimum: {}",
+        sol.dual_bound
+    );
+}
+
 #[test]
 fn node_limit_stops_cleanly_and_never_claims_optimal() {
     // The root closers off: with cuts or a root heuristic landing the optimum, the root can close

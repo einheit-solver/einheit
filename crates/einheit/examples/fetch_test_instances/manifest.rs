@@ -195,7 +195,8 @@ pub(crate) const INSTANCES: &[InstanceSpec] = &[
         url: "https://miplib.zib.de/WebData/instances/noswot.mps.gz",
         sha256: "f4ac4805801d06bd12e7f67204101928413f7df27fa347bfca1c918e29bca86b",
         transform: Transform::Gunzip,
-        used_by: "einheit-mip node_numerical_retry.rs (a_warm_node_that_fails_numerically_is_solved_cold)",
+        used_by: "einheit-mip node_numerical_retry.rs (a_warm_node_that_fails_numerically_is_solved_cold); \
+                  driver_solve.rs (a_time_limit_mid_search_returns_a_verified_incumbent_and_an_honest_bound)",
     },
     // gr4x6, a fixed-charge transportation MIP: node propagation once widened a flow's bound past
     // the value its rows force, the LP sat on the artificial vertex with the flow's indicator
