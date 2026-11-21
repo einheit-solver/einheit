@@ -1965,6 +1965,10 @@ struct Working {
     /// Running absolute-error bound of row `i`'s right-hand side (one bound for both sides — they
     /// shift by the same constants). Read by the empty-row test.
     rhs_err: Vec<f64>,
+    /// Running absolute-error bound of column `j`'s cost, propagated through every transfer of a
+    /// substituted column's cost onto the columns it is replaced by ([`Working::transfer_cost`]).
+    /// Read by the empty-column rule's sign test and the dominated-column rule's reduced cost.
+    obj_err: Vec<f64>,
     /// Substitution pivots the per-side implied-free test admitted that the two-sided test would
     /// have refused ([`FillRules::implied_free_per_side`]), surfaced as
     /// [`PresolveStats::per_side_pivots`]. A `Cell` because the test runs under a shared borrow of
@@ -2394,6 +2398,12 @@ mod pprof {
         /// Singleton-row coefficients inside their bound that were dropped instead of fixing a
         /// column (the transported-noise case).
         pub err_singleton_drops: u64,
+        /// Empty columns whose cost the cost's running error bound read as zero where the absolute
+        /// [`super::FIX_TOL`] alone would have read a sign — the objective's differential.
+        pub err_cost_zeros: u64,
+        /// Dominated-column decisions the cost's error bound held back that the bare test would
+        /// have taken.
+        pub err_cost_holds: u64,
         /// Count-cache rebuilds against reuses — the option's own firing counter.
         // Count-cache rebuilds against reuses — the lever's own non-vacuity observable.
         pub dp_count_rebuilds: u64,
@@ -2423,6 +2433,7 @@ mod pprof {
             rej_stability: 0, rej_implfree: 0, rowlocal_calls: 0, rowlocal_nnz: 0,
             rowlocal_rej_inf: 0, memo_visits: 0, memo_hits: 0, memo_visit_cands: 0,
             memo_hit_cands: 0, err_cancel_drops: 0, err_fill_skips: 0, err_singleton_drops: 0,
+            err_cost_zeros: 0, err_cost_holds: 0,
             dp_count_rebuilds: 0, dp_count_reuses: 0,
             lf_free: 0, lf_screen_only: 0, lf_certified: 0, lf_layer_admitted: 0,
             lf_rows_memoable: 0, lf_rows_blocked: 0,
@@ -2511,7 +2522,7 @@ mod pprof {
                  lf_free={} lf_screen_only={} lf_certified={} lf_layer_admitted={} \
                  lf_rows_memoable={} lf_rows_blocked={} \
                  memo_hit_cands={} err_cancel_drops={} err_fill_skips={} \
-                 err_singleton_drops={}",
+                 err_singleton_drops={} err_cost_zeros={} err_cost_holds={}",
                 c.rows_scanned,
                 c.eq_rows,
                 c.cands,
@@ -2539,6 +2550,8 @@ mod pprof {
                 c.err_cancel_drops,
                 c.err_fill_skips,
                 c.err_singleton_drops,
+                c.err_cost_zeros,
+                c.err_cost_holds,
             );
             // The dual pin's sweep shape, separately: it answers a different question from the
             // substitution census above and a reader should not have to count columns in one line.
@@ -2719,6 +2732,8 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
         row_entries,
         row_err,
         rhs_err,
+        // an input datum's bound: its decimal→binary conversion.
+        obj_err: lp.obj.iter().map(|c| UNIT_ROUNDOFF * c.abs()).collect(),
         obj_offset: lp.obj_offset,
         per_side_pivots: Cell::new(0),
         impl_layer: implied_layer.is_on(),
@@ -3036,9 +3051,17 @@ fn run_default_impl<const LAYER: bool, const PIN: bool>(
             if fill.implied_free_per_side && w.cols[j].as_ref().is_some_and(Vec::is_empty) {
                 let cost = obj_sign * w.col_obj[j];
                 let (lo, hi) = (w.col_lower[j], w.col_upper[j]);
-                let value = if cost > FIX_TOL {
+                // A cost inside its own error bound is zero: transfers that cancel in the model's
+                // data leave a residual whose sign means nothing.
+                let zero = FIX_TOL.max(ERR_ZERO_FACTOR * w.obj_err[j]);
+                #[cfg(feature = "presolve-profile")]
+                if cost.abs() > FIX_TOL && cost.abs() <= zero {
+                    pprof::counts(|c| c.err_cost_zeros += 1);
+                    pprof::trace_zero("cost", usize::MAX, j, cost, w.obj_err[j]);
+                }
+                let value = if cost > zero {
                     lo
-                } else if cost < -FIX_TOL {
+                } else if cost < -zero {
                     hi
                 } else if lo <= 0.0 && 0.0 <= hi {
                     0.0
@@ -4246,8 +4269,8 @@ fn reduce_one_substitution(
         // Adjust the objective: c_p·x_p → c_p·intercept + Σ_k (−c_p·sub_coeff_k)·x_k.
         let c_elim = w.col_obj[elim_j];
         w.obj_offset += c_elim * intercept;
-        for &(dep_j, sub_coeff) in &deps {
-            w.col_obj[dep_j] -= c_elim * sub_coeff;
+        for (&(dep_j, sub_coeff), &e_sub) in deps.iter().zip(&dep_errs) {
+            w.transfer_cost(dep_j, elim_j, sub_coeff, e_sub);
         }
 
         // Fold elim_j out of all other live rows. Clone to avoid borrow conflict.
@@ -4765,7 +4788,7 @@ fn substitute_equation_singletons(w: &mut Working, steps: &mut Vec<Reduction>) -
         if c_s != 0.0 {
             w.obj_offset += c_s * intercept;
             for &(k, r) in &deps {
-                w.col_obj[k] -= c_s * r;
+                w.transfer_cost(k, s, r, UNIT_ROUNDOFF * r.abs());
             }
         }
         steps.push(Reduction::Substituted {
@@ -4836,7 +4859,7 @@ fn probe_row(w: &mut Working, i: usize, j: usize, a_j: f64, steps: &mut Vec<Redu
 fn substitute_onto(w: &mut Working, skip: usize, k: usize, j: usize, intercept: f64, slope: f64) {
     let c_k = w.col_obj[k];
     w.obj_offset += c_k * intercept;
-    w.col_obj[j] += c_k * slope;
+    w.transfer_cost(j, k, -slope, UNIT_ROUNDOFF * slope.abs());
     let e_intercept = UNIT_ROUNDOFF * intercept.abs();
     let rows: Vec<(usize, f64)> = w.cols[k].take().expect("a live member").to_vec();
     for (r, c) in rows {
@@ -5899,9 +5922,24 @@ fn fix_dominated_columns(
                     break;
                 }
             }
-            if !inf_max && lo_j.is_finite() && cost - sum_max >= -DUAL_FEAS_TOL {
+            // The cost's own error bound narrows the test: only a reduced cost whose sign holds
+            // across that bound decides the column.
+            let e_cost = ERR_ZERO_FACTOR * w.obj_err[j];
+            #[cfg(feature = "presolve-profile")]
+            if (!inf_max
+                && lo_j.is_finite()
+                && cost - sum_max >= -DUAL_FEAS_TOL
+                && cost - e_cost - sum_max < -DUAL_FEAS_TOL)
+                || (!inf_min
+                    && hi_j.is_finite()
+                    && cost - sum_min <= DUAL_FEAS_TOL
+                    && cost + e_cost - sum_min > DUAL_FEAS_TOL)
+            {
+                pprof::counts(|c| c.err_cost_holds += 1);
+            }
+            if !inf_max && lo_j.is_finite() && cost - e_cost - sum_max >= -DUAL_FEAS_TOL {
                 Some(lo_j)
-            } else if !inf_min && hi_j.is_finite() && cost - sum_min <= DUAL_FEAS_TOL {
+            } else if !inf_min && hi_j.is_finite() && cost + e_cost - sum_min <= DUAL_FEAS_TOL {
                 Some(hi_j)
             } else {
                 None
@@ -7265,7 +7303,7 @@ fn substitute_free_singletons<const LAYER: bool>(
             .collect();
         w.obj_offset += c * intercept;
         for &(k, sub_coeff) in &deps {
-            w.col_obj[k] -= c * sub_coeff;
+            w.transfer_cost(k, j, sub_coeff, UNIT_ROUNDOFF * sub_coeff.abs());
         }
         for &(k, _) in &deps {
             if let Some(ce) = w.cols[k].as_mut() {
@@ -7509,6 +7547,19 @@ impl Working {
     /// that bound (`0.0` when the column was not present). The one removal path for
     /// [`Working::row_entries`] — every caller that used to `retain` goes through here so
     /// [`Working::row_err`] cannot drift out of alignment.
+    /// Replace column `src`'s cost on column `k` by `−factor` times it — `col_obj[k] −=
+    /// col_obj[src]·factor` — and carry the result's error bound: the source cost's bound times
+    /// `|factor|`, the factor's bound (`factor_err`) times the source cost, and the rounding of the
+    /// product and the sum ([`ERR_ZERO_FACTOR`]).
+    fn transfer_cost(&mut self, k: usize, src: usize, factor: f64, factor_err: f64) {
+        let c = self.col_obj[src];
+        let delta = c * factor;
+        self.col_obj[k] -= delta;
+        self.obj_err[k] += self.obj_err[src] * factor.abs()
+            + c.abs() * factor_err
+            + UNIT_ROUNDOFF * (delta.abs() + self.col_obj[k].abs());
+    }
+
     fn remove_row_col(&mut self, i: usize, col: usize) -> f64 {
         match self.row_entries[i].iter().position(|&(c, _)| c == col) {
             Some(p) => {
