@@ -491,8 +491,8 @@ pub fn improvement_over(model: &Lp, point: &[f64], z: f64, int_tol: f64) -> f64 
 /// The time the sub-MIP may spend, given the solve's remaining seconds (`None` = no limit); none
 /// once the solve's time is spent.
 #[must_use]
-pub fn time_budget(remaining: Option<f64>) -> f64 {
-    remaining.map_or(TIME_CAP, |r| (r.max(0.0) * TIME_SHARE).min(TIME_CAP))
+pub fn time_budget(remaining: Option<f64>, share: f64) -> f64 {
+    remaining.map_or(TIME_CAP, |r| (r.max(0.0) * share).min(TIME_CAP))
 }
 
 #[cfg(test)]
@@ -504,8 +504,8 @@ mod tests {
     /// A spent solve leaves the sub-MIP no time, never a negative budget.
     #[test]
     fn a_spent_solve_gives_the_sub_mip_no_time() {
-        assert_eq!(time_budget(Some(-3.0)), 0.0);
-        assert_eq!(time_budget(Some(20.0)), 20.0 * TIME_SHARE);
+        assert_eq!(time_budget(Some(-3.0), TIME_SHARE), 0.0);
+        assert_eq!(time_budget(Some(20.0), TIME_SHARE), 20.0 * TIME_SHARE);
     }
 
     /// Proximity around an incumbent of `min −x0 − x1 − 2·x2`, `x0 + x1 + x2 ≤ 2`: every row is
@@ -800,14 +800,14 @@ mod tests {
 
     #[test]
     fn the_time_budget_is_a_share_of_what_is_left_under_a_cap() {
-        assert_eq!(time_budget(None), TIME_CAP);
+        assert_eq!(time_budget(None, TIME_SHARE), TIME_CAP);
         let left = TIME_CAP;
-        let share = time_budget(Some(left));
+        let share = time_budget(Some(left), TIME_SHARE);
         assert!(share > 0.0 && share < left, "{share} of {left} left");
         assert!(
-            time_budget(Some(left / 2.0)) < share,
+            time_budget(Some(left / 2.0), TIME_SHARE) < share,
             "less left, less budget"
         );
-        assert_eq!(time_budget(Some(1e6)), TIME_CAP);
+        assert_eq!(time_budget(Some(1e6), TIME_SHARE), TIME_CAP);
     }
 }

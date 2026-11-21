@@ -158,6 +158,7 @@ default rule.
 | `dive` | `mip.dive`, `mip.heuristics.use` (`dive`) | <B k="off">false</B> | A rounding dive. |
 | `sub_mip` | `mip.sub_mip.enabled`, `mip.heuristics.use` (`sub-mip`) | <B k="off">false</B> | A sub-MIP (RINS or RENS) around the root LP point. |
 | `sub_mip_adaptive` | `mip.sub_mip.rate=adaptive` | <B k="off">false</B> | Adapt the sub-MIP's fixing rate. |
+| `sub_mip_time_share` | `mip.sub_mip.time_share=F` | <B k="carry">0.1</B> | The share of the remaining solve time a sub-MIP, a crossover or a closed-root RENS may spend, at most 10 s. |
 | `closed_root_ladder` | `mip.closed_root.ladder=true\|false` | <B k="carry">true</B> | In the closed-root phase, cut 1, 2, 4, ... rounds at a time and solve RENS after each stretch until it finds a point. |
 | `closed_root_loop` | `mip.closed_root.loop=true\|false` | <B k="carry">true</B> | When the root cut loop's first round leaves the bound unmoved, run it again with clique and zero-half cuts and keep that relaxation if it moves the bound. |
 | `closed_root_trigger` | `mip.closed_root.trigger=first-round\|stalled\|capped` | <B k="carry">FirstRound</B> | What lets the closed-root loop and phase run: the root cut loop's first round leaving the bound unmoved; the loop ending on its stall rounds wherever its bound stands; or, for the loop alone, a closed round that accepts its full cap of cuts after a loop that moved the bound and stalled. |

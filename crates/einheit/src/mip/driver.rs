@@ -5701,7 +5701,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     fn closed_rens(&mut self, relax: &Lp, x: &[f64]) -> bool {
         let int_tol = self.opts.int_tol;
         let nb = submip::rens_with(relax, x, int_tol, submip::CLOSED_ROOT_FIXED_SHARE, true);
-        let budget = submip::time_budget(self.remaining());
+        let budget = submip::time_budget(self.remaining(), self.opts.sub_mip_time_share);
         if budget < submip::MIN_TIME {
             return false;
         }
@@ -6194,7 +6194,9 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             return;
         }
         let deadline = Instant::now()
-            + Duration::from_secs_f64(submip::time_budget(self.remaining()).max(0.0));
+            + Duration::from_secs_f64(
+                submip::time_budget(self.remaining(), self.opts.sub_mip_time_share).max(0.0),
+            );
         loop {
             let Some(centre) = self.shared.search_point() else {
                 return;
@@ -6292,7 +6294,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             self.stats.sub_mip_stop = submip::Stop::FewFixings;
             return None;
         }
-        let budget = submip::time_budget(self.remaining());
+        let budget = submip::time_budget(self.remaining(), self.opts.sub_mip_time_share);
         if budget < submip::MIN_TIME {
             self.stats.sub_mip_stop = submip::Stop::Time;
             return None;
@@ -6400,7 +6402,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         if nb.agreed_share() < submip::MIN_FIXED_SHARE {
             return;
         }
-        let budget = submip::time_budget(self.remaining());
+        let budget = submip::time_budget(self.remaining(), self.opts.sub_mip_time_share);
         if budget < submip::MIN_TIME {
             return;
         }

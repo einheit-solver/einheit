@@ -361,6 +361,10 @@ pub struct Options {
     // queue's worker. `false` fixes at most [`submip::MAX_FIXED_SHARE`] every time.
     // Default **off** until the MILP gate decides (lever-promotion protocol).
     pub sub_mip_adaptive: bool,
+    /// The share of the remaining solve time a sub-MIP, a crossover or a closed-root RENS may
+    /// spend, capped at [`submip::TIME_CAP`] seconds ([`submip::time_budget`]). Default
+    /// [`submip::TIME_SHARE`] (`0.1`, provisional, not fitted).
+    pub sub_mip_time_share: f64,
     /// The **closed-root phase**: when the root heuristics leave no incumbent and the root cut
     /// loop left the bound where the root LP had it, the lead separates again from the root's
     /// relaxation with clique and zero-half cuts as well as the shipped families, with no bound
@@ -1224,6 +1228,7 @@ impl Default for Options {
             fix_propagate: true,
             sub_mip: false,
             sub_mip_adaptive: false,
+            sub_mip_time_share: submip::TIME_SHARE,
             closed_root: true,
             closed_root_ladder: true,
             closed_root_loop: true,
@@ -1367,6 +1372,7 @@ impl std::fmt::Debug for Options {
             .field("fix_propagate", &self.fix_propagate)
             .field("sub_mip", &self.sub_mip)
             .field("sub_mip_adaptive", &self.sub_mip_adaptive)
+            .field("sub_mip_time_share", &self.sub_mip_time_share)
             .field("closed_root", &self.closed_root)
             .field("closed_root_ladder", &self.closed_root_ladder)
             .field("closed_root_loop", &self.closed_root_loop)

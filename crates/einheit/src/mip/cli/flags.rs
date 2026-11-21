@@ -778,6 +778,30 @@ pub static FLAGS: &[Flag] = &[
         },
     },
     Flag {
+        name: "",
+        value: Value::Text {
+            metavar: "F",
+            needs: "a value in (0, 1]",
+        },
+        group: Group::Heuristics,
+        help: "The share of the remaining solve time a sub-MIP, a crossover or a closed-root RENS \
+               may spend, at most 10 s.",
+        default: Some(|o| o.sub_mip_time_share.to_string()),
+        setting: None,
+        key: Some("mip.sub_mip.time_share"),
+        fields: &[field!(sub_mip_time_share)],
+        apply: |p, v| {
+            let f: f64 = count("`mip.sub_mip.time_share`", v)?;
+            if !(f > 0.0 && f <= 1.0) {
+                return Err(format!(
+                    "`mip.sub_mip.time_share` must be in (0, 1], got {v}"
+                ));
+            }
+            p.opts.sub_mip_time_share = f;
+            Ok(())
+        },
+    },
+    Flag {
         name: "--closed-root",
         value: ON_OFF,
         group: Group::Heuristics,
