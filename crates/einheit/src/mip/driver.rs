@@ -1159,6 +1159,7 @@ fn carry_first_race(later: &mut Solution, first: &Solution) {
     later.root_cuts_clique = first.root_cuts_clique;
     later.root_cuts_zerohalf = first.root_cuts_zerohalf;
     later.root_cuts_dual_free = first.root_cuts_dual_free;
+    later.root_rows_live = first.root_rows_live;
     later.clique_table = first.clique_table;
     later.root_cut_nnz = first.root_cut_nnz;
     later.root_cut_secs = first.root_cut_secs;
@@ -2232,6 +2233,46 @@ fn closed_root_applies(
     }
 }
 
+/// The share of the model's rows the root's cut pool must hold for its rows to join the tree as
+/// live rows that leave by age ([`Options::root_cut_age`]): with fewer the node LPs gain little
+/// and lose the cuts the root's children would not have had binding. Provisional, not fitted:
+/// popso's guard for the same hand-over.
+pub const ROOT_POOL_LEAVE_SHARE: f64 = 0.2;
+
+/// Whether the root's pool joins the tree as live rows ([`Options::root_cut_age`]): the age is
+/// set and the pool, `relax_rows − base_rows` rows over a relaxation of `base_rows`, holds at
+/// least [`ROOT_POOL_LEAVE_SHARE`] of them.
+fn root_pool_leaves(opts: &Options, base_rows: usize, relax_rows: usize) -> bool {
+    opts.root_cut_age > 0
+        && relax_rows > base_rows
+        && (relax_rows - base_rows) as f64 >= ROOT_POOL_LEAVE_SHARE * base_rows as f64
+}
+
+/// The rows of `lp` from `from` on as cuts, in row order: each is a `≤` row (the shape
+/// [`cuts::with_cuts`] appends), so `with_cuts(` the first `from` rows `, cut_rows(lp, from))` is
+/// `lp` again, entry for entry.
+fn cut_rows(lp: &Lp, from: usize) -> Vec<Cut> {
+    let m = lp.num_rows();
+    let mut out: Vec<Cut> = (from..m)
+        .map(|i| Cut {
+            cols: Vec::new(),
+            coefs: Vec::new(),
+            rhs: lp.row_upper[i],
+        })
+        .collect();
+    for j in 0..lp.num_cols() {
+        for k in lp.col_ptr[j]..lp.col_ptr[j + 1] {
+            let i = lp.row_idx[k];
+            if i >= from {
+                let cut = &mut out[i - from];
+                cut.cols.push(j);
+                cut.coefs.push(lp.val[k]);
+            }
+        }
+    }
+    out
+}
+
 /// Whether the closed-root loop asks a root for a backlog ([`ClosedRootTrigger::Capped`]): the
 /// shipped loop moved the bound in its first round and then ended on its stall rounds, so the
 /// first-round condition keeps the closed loop out, and one closed round says whether its
@@ -2577,6 +2618,8 @@ struct RootStats {
     cuts_zero_half: u64,
     /// Binding cuts the freeze retired because their row dual was zero.
     cuts_dual_free: u64,
+    /// Rows of the frozen pool that joined the tree as live rows ([`Options::root_cut_age`]).
+    rows_live: u64,
     /// Plugin separators' cuts in the frozen pool.
     cuts_plugin: u64,
     /// What building the clique table did, when the loop separated clique cuts.
@@ -2629,6 +2672,7 @@ impl Default for RootStats {
             cuts_clique: 0,
             cuts_zero_half: 0,
             cuts_dual_free: 0,
+            rows_live: 0,
             cuts_plugin: 0,
             clique_table: crate::mip::clique::CliqueStats::default(),
             cut_nnz: 0,
@@ -3075,6 +3119,7 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         root_cuts_clique: o.root.cuts_clique,
         root_cuts_zerohalf: o.root.cuts_zero_half,
         root_cuts_dual_free: o.root.cuts_dual_free,
+        root_rows_live: o.root.rows_live,
         clique_table: o.root.clique_table,
         last_root: crate::mip::LastRoot {
             cut_bound: o.root.cut_bound,
@@ -3679,6 +3724,21 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         self.sb_handle.clear();
     }
 
+    /// The shortest age a live row of this search can leave by, `None` when none can: the age of
+    /// rows added below the root ([`Options::node_cut_age`]), and of the root's pool once it joined
+    /// the tree as live rows ([`Options::root_cut_age`]).
+    fn live_row_age(&self) -> Option<u64> {
+        let root = if self.shared.root_rows() > 0 {
+            self.opts.root_cut_age
+        } else {
+            0
+        };
+        [self.opts.node_cut_age, root]
+            .into_iter()
+            .filter(|&a| a > 0)
+            .min()
+    }
+
     /// The era of the relaxation this racer is on ([`crate::mip::live`]): what a basis it
     /// stores is packed with.
     fn era(&self) -> u32 {
@@ -3958,9 +4018,30 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 };
                 // The cut loops raised the root's bound.
                 self.in_flight = self.key(root.objective);
+                // With the root's pool to leave by age, the relaxation without it: the model
+                // the root's cut loop started from.
+                let leaving =
+                    (self.opts.root_cut_age > 0 && cut_relax.is_some()).then(|| root_model.clone());
                 if let Some(relax) = cut_relax.or(chained).or(tightened) {
                     debug_assert_eq!(root.var_status.len(), relax.num_cols() + relax.num_rows());
-                    self.shared.set_relaxation(relax);
+                    match leaving.filter(|base| {
+                        root_pool_leaves(self.opts, base.num_rows(), relax.num_rows())
+                    }) {
+                        Some(base) => {
+                            // The root's pool joins the tree as live rows that leave by age
+                            // ([`Options::root_cut_age`]): the first version is `relax` row for
+                            // row, and the lead goes to it, so the root's point is processed over
+                            // the relaxation it was solved on.
+                            let cuts = cut_rows(&relax, base.num_rows());
+                            self.shared
+                                .hand_root_pool_to_tree(base, &cuts, self.opts.root_cut_age);
+                            if let Some(first) = self.shared.live() {
+                                self.use_version(first);
+                            }
+                            self.root.rows_live = cuts.len() as u64;
+                        }
+                        None => self.shared.set_relaxation(relax),
+                    }
                 }
                 self.shared
                     .publish_root(&root.var_status, self.stats.lp_iters - self.stats.sb_iters);
@@ -6337,8 +6418,12 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 self.trail = trail;
                 continue;
             }
-            // The root's basis is over the root's relaxation: it fits every version.
-            let stored = basis.as_ref().map(|b| b.era());
+            // The root's basis is over the root's relaxation: it fits every version of the era it
+            // was stored in. When the root's pool joined the tree as live rows, that is era 0.
+            let stored = basis
+                .as_ref()
+                .map(|b| b.era())
+                .or((self.shared.root_rows() > 0).then_some(0));
             match &basis {
                 Some(b) => b.unpack_into(&mut self.warm),
                 None => {
@@ -6992,7 +7077,8 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 if self.live.is_some() {
                     self.sb_handle.clear();
                 }
-                let child = self.sb_handle.reoptimize(self.base(), &warm, &opts);
+                let root_relax = self.shared.root_relaxation(self.lp);
+                let child = self.sb_handle.reoptimize(root_relax, &warm, &opts);
                 let outcome = ProbeOutcome::of(&child);
                 if outcome.failed() {
                     self.sb_handle.clear();
@@ -7144,21 +7230,18 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         sol: &LpSolution,
         own: &[(usize, f64, f64)],
     ) -> Option<Stop> {
-        // The rows added below the root are aged on this node's basis
-        // ([`Options::node_cut_age`]): the binding ones are marked, and those no node LP has had
-        // binding for the age leave the relaxation.
-        if self.opts.node_cut_age > 0
+        // The rows added below the root, and the root's pool when it joined the tree as live
+        // rows, are aged on this node's basis ([`Options::node_cut_age`],
+        // [`Options::root_cut_age`]): the binding ones are marked, and those no node LP has had
+        // binding for their age leave the relaxation.
+        if let Some(age) = self.live_row_age()
             && id.is_some()
             && let Some(version) = self.live
         {
             let first = version.lp.num_cols() + self.base().num_rows();
             if sol.var_status.len() == version.lp.num_cols() + version.lp.num_rows() {
-                self.shared.age_live_rows(
-                    self.base(),
-                    version,
-                    &sol.var_status[first..],
-                    self.opts.node_cut_age,
-                );
+                self.shared
+                    .age_live_rows(self.base(), version, &sol.var_status[first..], age);
             }
         }
         let bound_key = self.key(sol.objective);
@@ -7563,7 +7646,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             }
         }
         self.stats.node_cuts += chosen.len() as u64;
-        self.shared.add_live_rows(self.base(), &chosen, false);
+        self.shared.add_live_rows(self.base(), &chosen, 0);
         true
     }
 
@@ -7583,7 +7666,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             && self.frontier_nodes.is_multiple_of(self.node_cut_gap)
             && !self.shared.memory_tight()
             && self.shared.live_room()
-            && (self.shared.live_rows() as f64)
+            && ((self.shared.live_rows() - self.shared.root_rows()) as f64)
                 < self.opts.node_cut_rows * self.lp.num_rows() as f64
     }
 
@@ -7692,7 +7775,9 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         self.node_cut_ran(true);
         let rows = run.pool.cuts();
         let seen = self.live.map_or(0, |v| v.rows);
-        let before = self.shared.add_live_rows(self.base(), rows, true);
+        let before = self
+            .shared
+            .add_live_rows(self.base(), rows, self.opts.node_cut_age);
         self.stats.node_cuts += rows.len() as u64;
         // The loop's last basis is over this racer's version with the new rows after it: the
         // newest version exactly when no other racer added rows since this node took its own,
@@ -7891,7 +7976,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         }
         if !rows.is_empty() {
             self.stats.lazy_rows += rows.len() as u64;
-            self.shared.add_live_rows(self.base(), &rows, false);
+            self.shared.add_live_rows(self.base(), &rows, 0);
         }
         let tol = self.opts.feas_tol;
         if rows

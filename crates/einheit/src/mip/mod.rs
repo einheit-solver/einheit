@@ -538,6 +538,15 @@ pub struct Options {
     /// under, which still has the row. `0` keeps every row. Default **`0`**; no value is fitted
     /// yet.
     pub node_cut_age: u64,
+    /// A row of the root's frozen cut pool leaves the relaxation once no node LP of the search
+    /// has had it binding for this many nodes, as a row added below the root does under
+    /// [`node_cut_age`](Self::node_cut_age): the pool joins the tree as live rows, and a node
+    /// stored with a row binding is solved on the relaxation it was stored under. Only when the
+    /// pool holds at least [`ROOT_POOL_LEAVE_SHARE`](crate::mip::driver::ROOT_POOL_LEAVE_SHARE)
+    /// of the model's rows; under that the pool stays part of the root's relaxation. Propagation
+    /// then reads the model's rows without the pool. `0` keeps the pool for the whole search.
+    /// Default **`0`**; no value is fitted yet.
+    pub root_cut_age: u64,
     /// With [`node_cut_every`](Self::node_cut_every), a racer whose cut loop at a node adds no
     /// row lets twice as many frontier nodes pass before its next one, and returns to
     /// `node_cut_every` when a loop adds a row. A search on which separation below the root
@@ -1233,6 +1242,7 @@ impl Default for Options {
             node_cut_rounds: 3,
             node_cut_rows: 1.0,
             node_cut_age: 0,
+            root_cut_age: 0,
             node_cut_backoff: false,
             cut_aggregation: true,
             cover_cuts: true,
@@ -1374,6 +1384,7 @@ impl std::fmt::Debug for Options {
             .field("node_cut_rounds", &self.node_cut_rounds)
             .field("node_cut_rows", &self.node_cut_rows)
             .field("node_cut_age", &self.node_cut_age)
+            .field("root_cut_age", &self.root_cut_age)
             .field("node_cut_backoff", &self.node_cut_backoff)
             .field("cut_aggregation", &self.cut_aggregation)
             .field("cover_cuts", &self.cover_cuts)
@@ -1738,6 +1749,9 @@ pub struct Solution {
     /// Cuts binding at the final root that the freeze left out of the pool because their row
     /// dual was zero ([`Options::root_cut_freeze`]); `0` under `Binding`.
     pub root_cuts_dual_free: u64,
+    /// Rows of the root's frozen pool that joined the tree as live rows, which leave by age
+    /// ([`Options::root_cut_age`]); `0` when the pool stayed part of the root's relaxation.
+    pub root_rows_live: u64,
     /// What building the clique table did ([`Options::clique_cuts`]); all zero when it was
     /// not built.
     pub clique_table: clique::CliqueStats,

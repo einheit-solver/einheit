@@ -115,6 +115,7 @@ default rule.
 | `node_cut_rounds` | `mip.cuts.node.rounds=N` | <B k="off">3</B> | With `mip.cuts.node.every`, the most rounds of the cut loop at one node. |
 | `node_cut_rows` | `mip.cuts.node.rows=S` | <B k="off">1.0</B> | With `mip.cuts.node.every`, the rows that separation below the root may add in total, as a share of the model's rows. `inf` sets no budget. |
 | `node_cut_age` | `mip.cuts.node.age=N` | <B k="off">0</B> | With `mip.cuts.node.every`, a row added below the root leaves the relaxation once no node LP has had it binding for this many nodes. `0` keeps every row. |
+| `root_cut_age` | `mip.cuts.root.age=N` | <B k="off">0</B> | A row of the root's cut pool leaves the relaxation once no node LP has had it binding for this many nodes, when the pool holds at least a fifth of the model's rows; propagation then reads the model's rows without the pool. `0` keeps the pool. |
 | `node_cut_backoff` | `mip.cuts.node.backoff=true\|false` | <B k="off">false</B> | With `mip.cuts.node.every`, a racer whose cut loop at a node adds no row lets twice as many frontier nodes pass before its next one, and returns to the set frequency when a loop adds a row. |
 | `clique_cuts` | `mip.cuts.clique`, `mip.cuts.separators.use` (`clique`) | <B k="off">false</B> | Clique cuts over a clique table. |
 | `zero_half_cuts` | `mip.cuts.zero_half`, `mip.cuts.separators.use` (`zero-half`) | <B k="off">false</B> | Zero-half cuts. |

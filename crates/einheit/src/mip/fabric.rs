@@ -410,6 +410,9 @@ pub(crate) struct Shared<'a> {
     /// 0056 (the node LP view is (original model + global cut pool by reference))). Unset, nodes
     /// solve the original model.
     relaxation: OnceLock<Lp>,
+    /// How many rows of the root's cut pool joined the tree as live rows
+    /// ([`Shared::hand_root_pool_to_tree`]).
+    root_rows: AtomicUsize,
     /// The rows of the relaxation the nodes solve, transposed for propagation: built once, by
     /// the first racer that propagates a node, after the relaxation is final.
     row_view: OnceLock<RowView>,
@@ -718,6 +721,7 @@ impl<'a> Shared<'a> {
             root_basis: OnceLock::new(),
             root_lp_iters: OnceLock::new(),
             relaxation: OnceLock::new(),
+            root_rows: AtomicUsize::new(0),
             row_view: OnceLock::new(),
             root_certificate: OnceLock::new(),
             memory,
@@ -807,17 +811,48 @@ impl<'a> Shared<'a> {
     }
 
     /// Add `cuts` to the relaxation every racer solves from its next node on; `base` is the root's
-    /// relaxation, and `removable` says whether the rows may leave again once no node LP has had
-    /// them binding for [`Options::node_cut_age`](crate::mip::Options::node_cut_age) nodes.
-    /// Returns how many rows had joined before these.
-    pub(crate) fn add_live_rows(&self, base: &Lp, cuts: &[Cut], removable: bool) -> usize {
-        self.live.push(base, cuts, removable)
+    /// relaxation, and the rows leave again once no node LP has had them binding for `age` nodes
+    /// (`0`: never). Returns how many rows had joined before these.
+    pub(crate) fn add_live_rows(&self, base: &Lp, cuts: &[Cut], age: u64) -> usize {
+        self.live.push(base, cuts, age)
+    }
+
+    /// Hand the root's frozen cut pool to the tree as live rows that leave by `age`
+    /// ([`Options::root_cut_age`](crate::mip::Options::root_cut_age)): `base` is the relaxation
+    /// without the pool, and its first version with `cuts` appended is the relaxation the root
+    /// solved, row for row, so the root's basis is a basis of that version. Once, by the lead,
+    /// before the root's basis is published.
+    pub(crate) fn hand_root_pool_to_tree(&self, base: Lp, cuts: &[Cut], age: u64) {
+        self.set_relaxation(base);
+        let base = self
+            .relaxation()
+            .expect("the relaxation was just published");
+        self.live.push(base, cuts, age);
+        self.root_rows.store(cuts.len(), Ordering::Release);
+    }
+
+    /// How many rows of the root's cut pool joined the tree as live rows
+    /// ([`Self::hand_root_pool_to_tree`]); `0` when the pool is part of the root's relaxation.
+    pub(crate) fn root_rows(&self) -> usize {
+        self.root_rows.load(Ordering::Acquire)
+    }
+
+    /// The relaxation the root's basis is over: the first version when the root's pool joined the
+    /// tree as live rows, the root's relaxation otherwise (`fallback` before one is published).
+    pub(crate) fn root_relaxation<'l>(&'l self, fallback: &'l Lp) -> &'l Lp {
+        if self.root_rows() > 0
+            && let Some(first) = self.live.first()
+        {
+            return &first.lp;
+        }
+        self.relaxation().unwrap_or(fallback)
     }
 
     /// A node LP over `version` ended with `status` on the version's live rows: mark the binding
-    /// ones, and once every half age take the rows out that no node LP has had binding for
-    /// `age` nodes (`base` is the root's relaxation), while the versions have room for another.
-    /// Returns how many rows left.
+    /// ones, and once every half `age` take the rows out that no node LP has had binding for their
+    /// own age (`base` is the root's relaxation), while the versions have room for another. `age`
+    /// is the shortest age a row may have; it sets how often marks are written and removals
+    /// tried. Returns how many rows left.
     pub(crate) fn age_live_rows(
         &self,
         base: &Lp,
@@ -842,7 +877,7 @@ impl<'a> Shared<'a> {
         {
             return 0;
         }
-        self.live.remove_aged(base, now, age, 1)
+        self.live.remove_aged(base, now, 1)
     }
 
     /// Map `basis`, stored under the era `from`, onto `to` ([`LiveRows::carry`]); `fixed` is the

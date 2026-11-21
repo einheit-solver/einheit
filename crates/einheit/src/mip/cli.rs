@@ -59,6 +59,8 @@
 //! stats.root_cuts_zerohalf=0 # --stats: of those, zero-half cuts (mip.cuts.zero_half)
 //! stats.root_cuts_dual_free=0 # --stats: binding cuts the freeze left out, row dual zero
 //!                           #          (mip.cuts.root.freeze=dual, the default)
+//! stats.root_rows_live=0    # --stats: pool rows that joined the tree to leave by age
+//!                           #          (mip.cuts.root.age)
 //! stats.clique_table=0/0/0/0/0 # --stats: the clique table's cliques/row cliques/extended/
 //!                           #          dominated/largest clique (all 0 without mip.cuts.clique)
 //! stats.clique_table_secs=0 # --stats: wall seconds building it took
@@ -968,6 +970,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         println!("stats.root_cuts_clique={}", sol.root_cuts_clique);
         println!("stats.root_cuts_zerohalf={}", sol.root_cuts_zerohalf);
         println!("stats.root_cuts_dual_free={}", sol.root_cuts_dual_free);
+        println!("stats.root_rows_live={}", sol.root_rows_live);
         println!("stats.root_cuts_plugin={}", sol.root_cuts_plugin);
         println!("stats.node_cuts={}", sol.node_cuts);
         println!("stats.node_cut_loops={}", sol.node_cut_loops);

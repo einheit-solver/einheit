@@ -102,11 +102,13 @@ fn lp_bytes(lp: &Lp) -> u64 {
     lp.nnz() as u64 * per_nonzero + (lp.num_cols() + lp.num_rows()) as u64 * per_line
 }
 
-/// A row that has joined: the cut, and whether it may be removed again. A separator's row may;
-/// a lazy check's holds the model's feasible set and never leaves.
+/// A row that has joined: the cut, and the nodes no node LP may go without it binding before it
+/// leaves again, `0` for a row that never leaves. A separator's row may leave; a lazy check's
+/// holds the model's feasible set and never does. A row of the root's cut pool that joins as a
+/// live row leaves by its own age ([`Options::root_cut_age`](crate::mip::Options::root_cut_age)).
 struct Joined {
     cut: Cut,
-    removable: bool,
+    age: u64,
 }
 
 /// The chain of versions, and the rows added so far.
@@ -140,6 +142,11 @@ impl LiveRows {
         self.first.get().map(|v| v.newest())
     }
 
+    /// The first version; `None` while no row has joined.
+    pub(crate) fn first(&self) -> Option<&Version> {
+        self.first.get().map(|v| &**v)
+    }
+
     /// Link `version` at the chain's end. The row lock is held by the caller, so no other
     /// version is being linked and the tail's `next` is free.
     fn link(&self, lp: Lp, rows: usize, era: u32) {
@@ -160,11 +167,12 @@ impl LiveRows {
     }
 
     /// Append `cuts` to the relaxation: a new version, `base` (the root's relaxation, the same on
-    /// every call) with every live row the newest version carries and then `cuts`; `removable`
-    /// says whether they may leave again ([`Self::remove_aged`]). Returns how many rows had
-    /// joined before these: a caller on the version with that many rows, in the newest era,
-    /// knows its rows follow directly.
-    pub(crate) fn push(&self, base: &Lp, cuts: &[Cut], removable: bool) -> usize {
+    /// every call) with every live row the newest version carries and then `cuts`; `age` is how
+    /// many nodes they may go without a node LP having them binding before they leave again
+    /// ([`Self::remove_aged`]), `0` for rows that never leave. Returns how many rows had joined
+    /// before these: a caller on the version with that many rows, in the newest era, knows its
+    /// rows follow directly.
+    pub(crate) fn push(&self, base: &Lp, cuts: &[Cut], age: u64) -> usize {
         let mut rows = self.rows.lock().unwrap_or_else(PoisonError::into_inner);
         let before = rows.len();
         if cuts.is_empty() {
@@ -172,7 +180,7 @@ impl LiveRows {
         }
         rows.extend(cuts.iter().map(|cut| Joined {
             cut: cut.clone(),
-            removable,
+            age,
         }));
         let now = self.clock.load(Ordering::Relaxed);
         self.marks
@@ -213,15 +221,18 @@ impl LiveRows {
         }
     }
 
-    /// Leave out of the relaxation the removable rows that no node LP has had binding for `age`
-    /// nodes, counted at `now`: a new version without them, which starts an era. Nothing is
-    /// removed when fewer than `least` rows are that old. Returns how many rows left.
-    pub(crate) fn remove_aged(&self, base: &Lp, now: u64, age: u64, least: usize) -> usize {
+    /// Leave out of the relaxation the removable rows that no node LP has had binding for their
+    /// age in nodes, counted at `now`: a new version without them, which starts an era. Nothing
+    /// is removed when fewer than `least` rows are that old. Returns how many rows left.
+    pub(crate) fn remove_aged(&self, base: &Lp, now: u64, least: usize) -> usize {
         let rows = self.rows.lock().unwrap_or_else(PoisonError::into_inner);
         let mut eras = self.eras.write().unwrap_or_else(PoisonError::into_inner);
         let Some(era) = eras.last() else { return 0 };
         let marks = self.marks.read().unwrap_or_else(PoisonError::into_inner);
-        let old = |id: usize| rows[id].removable && marks[id].load(Ordering::Relaxed) + age <= now;
+        let old = |id: usize| {
+            let age = rows[id].age;
+            age > 0 && marks[id].load(Ordering::Relaxed) + age <= now
+        };
         let carried = era.carried(rows.len());
         let gone = (0..carried).filter(|&k| old(era.id(k))).count();
         if gone == 0 || gone < least {
@@ -371,17 +382,17 @@ mod tests {
         let live = LiveRows::default();
         let base = base();
         assert!(live.newest().is_none());
-        live.push(&base, &[cut(3.0)], true);
+        live.push(&base, &[cut(3.0)], 200);
         let first = live.newest().unwrap();
         assert_eq!((first.rows, first.lp.num_rows()), (1, 2));
-        live.push(&base, &[cut(2.0), cut(1.0)], true);
+        live.push(&base, &[cut(2.0), cut(1.0)], 200);
         // A racer on the first version reaches the newest from it; the first is unchanged.
         let newest = first.newest();
         assert_eq!((newest.rows, newest.lp.num_rows()), (3, 4));
         assert_eq!(newest.lp.row_upper[1..], [3.0, 2.0, 1.0]);
         assert_eq!(first.lp.num_rows(), 2);
         assert_eq!(live.len(), 3);
-        live.push(&base, &[], true);
+        live.push(&base, &[], 200);
         assert_eq!(live.newest().unwrap().rows, 3);
     }
 
@@ -392,10 +403,10 @@ mod tests {
         let live = LiveRows::default();
         let base = base();
         assert_eq!(live.bytes(), 0);
-        live.push(&base, &[cut(3.0)], true);
+        live.push(&base, &[cut(3.0)], 200);
         let one = live.bytes();
         assert_eq!(one, lp_bytes(&live.newest().unwrap().lp));
-        live.push(&base, &[cut(2.0)], true);
+        live.push(&base, &[cut(2.0)], 200);
         assert_eq!(live.bytes(), one + lp_bytes(&live.newest().unwrap().lp));
         assert!(room(one, Some(8 * one + 8)));
         assert!(!room(one, Some(8 * one)));
@@ -418,17 +429,17 @@ mod tests {
     fn an_aged_row_leaves_and_a_marked_or_fixed_one_stays() {
         let live = LiveRows::default();
         let base = base();
-        live.push(&base, &[cut(3.0), cut(2.0)], true);
-        live.push(&base, &[cut(1.0)], false);
+        live.push(&base, &[cut(3.0), cut(2.0)], 200);
+        live.push(&base, &[cut(1.0)], 0);
         let v = live.newest().unwrap();
         assert_eq!((v.era, v.rows), (0, 3));
         // At node 100 a node LP has the second row binding; the others have their join mark, 0.
         live.touch(v, &[Basic, Lower, Basic], 100, 1);
         // Nothing is 200 nodes old at node 150.
-        assert_eq!(live.remove_aged(&base, 150, 200, 1), 0);
+        assert_eq!(live.remove_aged(&base, 150, 1), 0);
         assert_eq!(live.newest().unwrap().era, 0);
         // At node 250 the first row is; the second was marked at 100, the third is not removable.
-        assert_eq!(live.remove_aged(&base, 250, 200, 1), 1);
+        assert_eq!(live.remove_aged(&base, 250, 1), 1);
         let newer = live.newest().unwrap();
         assert_eq!((newer.era, newer.rows), (1, 3));
         assert_eq!(carried_rhs(newer), [2.0, 1.0]);
@@ -438,14 +449,14 @@ mod tests {
         assert!(std::ptr::eq(live.last_of(0).unwrap(), v));
         assert!(std::ptr::eq(live.last_of(1).unwrap(), newer));
         // A row that joins now follows the kept ones, and takes the clock as its mark.
-        live.push(&base, &[cut(0.5)], true);
+        live.push(&base, &[cut(0.5)], 200);
         let newest = live.newest().unwrap();
         assert_eq!((newest.era, newest.rows), (1, 4));
         assert_eq!(carried_rhs(newest), [2.0, 1.0, 0.5]);
         assert_eq!(live.len(), 4);
         // Fewer old rows than the least asked for: nothing leaves.
-        assert_eq!(live.remove_aged(&base, 10_000, 200, 3), 0);
-        assert_eq!(live.remove_aged(&base, 10_000, 200, 2), 2);
+        assert_eq!(live.remove_aged(&base, 10_000, 3), 0);
+        assert_eq!(live.remove_aged(&base, 10_000, 2), 2);
         assert_eq!(carried_rhs(live.newest().unwrap()), [1.0]);
     }
 
@@ -455,31 +466,47 @@ mod tests {
     fn a_mark_is_written_once_a_step() {
         let live = LiveRows::default();
         let base = base();
-        live.push(&base, &[cut(3.0)], true);
+        live.push(&base, &[cut(3.0)], 200);
         let v = live.newest().unwrap();
         live.touch(v, &[Lower], 100, 8);
         live.touch(v, &[Lower], 104, 8);
         // Marked at 100: 200 nodes old at 300.
-        assert_eq!(live.remove_aged(&base, 299, 200, 1), 0);
+        assert_eq!(live.remove_aged(&base, 299, 1), 0);
         live.touch(v, &[Lower], 108, 8);
-        assert_eq!(live.remove_aged(&base, 300, 200, 1), 0);
-        assert_eq!(live.remove_aged(&base, 308, 200, 1), 1);
+        assert_eq!(live.remove_aged(&base, 300, 1), 0);
+        assert_eq!(live.remove_aged(&base, 308, 1), 1);
     }
 
     /// A stored basis is carried across a removal row by row: a kept row keeps its status, a
     /// removed row with a basic logical drops out, a row that joined later enters basic; a
     /// removed row with a nonbasic logical refuses the basis and leaves it as it was.
+    /// Rows that joined with different ages leave at their own: a row of age 50 is gone by node
+    /// 60, one of age 200 joined beside it stays, and one of age 0 never leaves.
+    #[test]
+    fn each_row_leaves_at_its_own_age() {
+        let live = LiveRows::default();
+        let base = base();
+        live.push(&base, &[cut(3.0)], 50);
+        live.push(&base, &[cut(2.0)], 200);
+        live.push(&base, &[cut(1.0)], 0);
+        assert_eq!(live.remove_aged(&base, 49, 1), 0);
+        assert_eq!(live.remove_aged(&base, 60, 1), 1);
+        assert_eq!(carried_rhs(live.newest().unwrap()), vec![2.0, 1.0]);
+        assert_eq!(live.remove_aged(&base, 10_000, 1), 1);
+        assert_eq!(carried_rhs(live.newest().unwrap()), vec![1.0]);
+    }
+
     #[test]
     fn a_basis_is_carried_across_a_removal_unless_a_removed_row_binds() {
         let live = LiveRows::default();
         let base = base();
         // Two columns and the base's row are the fixed part.
         let fixed = 3;
-        live.push(&base, &[cut(3.0), cut(2.0), cut(1.0)], true);
+        live.push(&base, &[cut(3.0), cut(2.0), cut(1.0)], 200);
         let old = live.newest().unwrap();
         live.touch(old, &[Basic, Lower, Basic], 300, 1);
-        assert_eq!(live.remove_aged(&base, 400, 200, 1), 2);
-        live.push(&base, &[cut(0.5)], true);
+        assert_eq!(live.remove_aged(&base, 400, 1), 2);
+        live.push(&base, &[cut(0.5)], 200);
         let newest = live.newest().unwrap();
         assert_eq!(carried_rhs(newest), [2.0, 0.5]);
 

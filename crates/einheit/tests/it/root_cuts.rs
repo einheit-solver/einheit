@@ -1505,6 +1505,65 @@ fn node_cuts_that_age_out_prove_the_same_optimum_at_one_and_four_racers() {
     );
 }
 
+/// Arm 8f: the search whose root pool joins the tree as live rows that leave by age
+/// ([`mip::Options::root_cut_age`]) proves the optimum the search without root cuts proves, at
+/// one racer and repeatedly at four, and the reported point verifies. On the battery the pool
+/// joins the tree, its rows leave, and without the age it stays part of the root's relaxation.
+#[test]
+fn root_pool_rows_that_age_out_prove_the_same_optimum_at_one_and_four_racers() {
+    let rule = || mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap();
+    let opts = |racers, cuts, age| mip::Options {
+        racers,
+        root_cuts: cuts,
+        root_cut_age: age,
+        // The test compares optima and counts rows; the lone racer's sub-MIPs are not its subject.
+        heur_one_racer: false,
+        ..mip::Options::default()
+    };
+    let mut models: Vec<Lp> = (1..=6).map(|s| correlated_knapsack(24, 2, s)).collect();
+    let mut rng = Lcg(0x3621);
+    models.extend((0..12).map(|k| random_mip(&mut rng, 4 + k % 3, k % 2)));
+    let (mut joined, mut removed, mut kept_all) = (0u64, 0u64, 0u64);
+    for (k, lp) in models.iter().enumerate() {
+        let base = mip::solve(lp, &opts(1, false, 0).with_brancher(rule()));
+        if base.status != mip::Status::Optimal {
+            assert_eq!(base.status, mip::Status::Infeasible, "model {k}");
+        }
+        // Without the age the pool stays part of the root's relaxation.
+        let keeps = mip::solve(lp, &opts(1, true, 0).with_brancher(rule()));
+        kept_all += keeps.root_rows_live + keeps.node_cuts_removed;
+        for age in [1, 4, 32] {
+            for (racers, repeats) in [(1, 1), (4, 2)] {
+                for run in 0..repeats {
+                    let on = mip::solve(lp, &opts(racers, true, age).with_brancher(rule()));
+                    let what = format!("model {k}, age {age}, {racers} racers, run {run}");
+                    assert_eq!(on.status, base.status, "{what}");
+                    if base.status != mip::Status::Optimal {
+                        continue;
+                    }
+                    assert!(
+                        (on.objective - base.objective).abs()
+                            <= 1e-9 * base.objective.abs().max(1.0),
+                        "{what}: {} with aged root rows against {} without root cuts",
+                        on.objective,
+                        base.objective
+                    );
+                    assert_verifies(lp, &on.x, on.objective);
+                    assert!(on.root_rows_live <= on.root_cuts, "{what}");
+                    joined += on.root_rows_live;
+                    removed += on.node_cuts_removed;
+                }
+            }
+        }
+    }
+    assert_eq!(kept_all, 0, "the pool joined the tree without an age");
+    assert!(joined > 0, "no root pool joined the tree on the battery");
+    assert!(
+        removed > 0,
+        "no root pool row left the relaxation on the battery"
+    );
+}
+
 /// Arm 8e: a racer whose cut loops below the root add no row separates less and less often
 /// ([`mip::Options::node_cut_backoff`]). On the battery the search proves the optimum the search
 /// without root cuts proves, at one racer and repeatedly at four, and where loops add rows, rows

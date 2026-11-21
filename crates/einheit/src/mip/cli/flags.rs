@@ -1121,6 +1121,25 @@ pub static FLAGS: &[Flag] = &[
     },
     Flag {
         name: "",
+        value: Value::Text {
+            metavar: "N",
+            needs: "a count",
+        },
+        group: Group::Cuts,
+        help: "A row of the root's cut pool leaves the relaxation once no node LP has had it \
+               binding for this many nodes, when the pool holds at least a fifth of the \
+               model's rows. `0` keeps the pool.",
+        default: Some(|o| o.root_cut_age.to_string()),
+        setting: None,
+        key: Some("mip.cuts.root.age"),
+        fields: &[field!(root_cut_age)],
+        apply: |p, v| {
+            p.opts.root_cut_age = count("`mip.cuts.root.age`", v)?;
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
         value: ON_OFF,
         group: Group::Cuts,
         help: "With `mip.cuts.node.every`, a racer whose cut loop at a node adds no row lets \
