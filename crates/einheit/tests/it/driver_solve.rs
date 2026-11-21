@@ -545,6 +545,33 @@ fn a_model_whose_postsolve_can_break_its_point_is_proven() {
     assert!(sol.objective.abs() < 1e-9, "got {}", sol.objective);
 }
 
+/// The presolved search's point breaks the original row `from[p0,p1]` by `3.4e-6`: the
+/// substitution of `pick[p0,p1]` moved the constant 6 into that row, so the presolved model judged
+/// it at a tolerance six times wider. Its integers are sound, and re-solving its continuous
+/// columns on the original carries it there, so no candidate is rejected and the presolved search
+/// proves the optimum without falling back to the model as given.
+#[test]
+fn a_point_the_original_rejects_by_a_hair_is_carried_onto_it() {
+    let lp = einheit::model::mps::parse_mps(REJECTED_BY_POSTSOLVE).unwrap();
+    let sol = mip::solve(
+        &lp,
+        &mip::Options {
+            racers: 1, // one racer: the search's points, and so the repair, are the same each run
+            ..mip::Options::default().with_brancher(mip::BranchingRule::most_fractional())
+        },
+    );
+    assert_eq!(sol.status, mip::Status::Optimal);
+    assert_eq!(
+        sol.postsolve_rejects, 0,
+        "every rejected point is carried onto the original"
+    );
+    assert!(
+        sol.postsolve_repairs > 0,
+        "the search met the rejected point"
+    );
+    assert!(sol.objective.abs() < 1e-9, "got {}", sol.objective);
+}
+
 /// A search whose time is already spent returns instead of panicking: every budget derived from
 /// the time left is clamped at zero before it becomes a deadline. A sub-MIP the heuristics worker
 /// started near the limit got a negative limit of its own, and its root cut loop panicked

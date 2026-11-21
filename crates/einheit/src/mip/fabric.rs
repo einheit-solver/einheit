@@ -325,6 +325,9 @@ pub(crate) struct Shared<'a> {
     post: Option<Postsolve<'a>>,
     /// Candidates that passed on the searched model and failed on the original once postsolved.
     postsolve_rejects: AtomicU64,
+    /// Postsolved candidates the original rejected that a re-solve of their continuous columns
+    /// carried onto it ([`Self::to_original`]).
+    postsolve_repairs: AtomicU64,
     /// What the children of every racer's branchings did ([`BranchHistory`]).
     history: BranchHistory,
     /// What strong branching has cost every racer against their other LPs ([`ProbeLedger`]).
@@ -669,6 +672,7 @@ impl<'a> Shared<'a> {
             orig,
             post,
             postsolve_rejects: AtomicU64::new(0),
+            postsolve_repairs: AtomicU64::new(0),
             history: BranchHistory::default(),
             probe_ledger: ProbeLedger::default(),
             sides: None,
@@ -1960,6 +1964,22 @@ impl<'a> Shared<'a> {
             self.indicator_rejects.fetch_add(1, Ordering::Relaxed);
             return None;
         }
+        if verified.is_none() && self.sides.is_none() {
+            // The postsolve carries the point exactly, but the searched model judged its rows at
+            // a tolerance relative to their activity, and a substitution that moved a constant
+            // into a row widened that tolerance: a row of the original with activity near zero
+            // can then break by more than its own tolerance. The integers are sound; re-solving
+            // the continuous columns on the original with them fixed finds the point the
+            // original accepts, when there is one.
+            let mut lp_opts = self.opts.lp.clone();
+            lp_opts.time_limit = self.remaining().map(|r| r.max(0.0)).or(lp_opts.time_limit);
+            if let Some(v) = incumbent::resolve_continuous(self.orig, &x, &lp_opts).and_then(|y| {
+                incumbent::verify(self.orig, &y, self.opts.int_tol, self.opts.feas_tol)
+            }) {
+                self.postsolve_repairs.fetch_add(1, Ordering::Relaxed);
+                return Some(v);
+            }
+        }
         if verified.is_none() {
             self.postsolve_rejects.fetch_add(1, Ordering::Relaxed);
             crate::mip::reporter::note!(
@@ -1978,6 +1998,11 @@ impl<'a> Shared<'a> {
     /// Candidates [`Self::to_original`] rejected.
     pub(crate) fn postsolve_rejects(&self) -> u64 {
         self.postsolve_rejects.load(Ordering::Relaxed)
+    }
+
+    /// Candidates [`Self::to_original`] repaired onto the original.
+    pub(crate) fn postsolve_repairs(&self) -> u64 {
+        self.postsolve_repairs.load(Ordering::Relaxed)
     }
 
     /// Record that `found` installed an incumbent of `objective` ([`Found`]). Measurement only.

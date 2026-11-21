@@ -104,6 +104,7 @@
 //! stats.presolve_rows=233>210 # --stats: rows before>after presolve (only with mip.presolve.enabled=true)
 //! stats.presolve_cols=2013>1980 # --stats: columns before>after presolve (only with mip.presolve.enabled=true)
 //! stats.postsolve_rejects=0 # --stats: candidates the original model rejected once postsolved
+//! stats.postsolve_repairs=0 # --stats: rejected candidates carried onto the original by a continuous re-solve
 //! fp.obj_bits=13871086852301127680   # --stats: objective f64 bits, DECIMAL (LP-binary convention)
 //! sol.x1=1                  # --solution: one line per variable, NAME-keyed, ORIGINAL-model space
 //! ```
@@ -1055,6 +1056,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
             println!("stats.presolve_cols={c0}>{c1}");
         }
         println!("stats.postsolve_rejects={}", sol.postsolve_rejects);
+        println!("stats.postsolve_repairs={}", sol.postsolve_repairs);
         println!("stats.parity={}", sol.parity.outcome.as_str());
         println!("stats.parity_rows={}", sol.parity.rows);
         println!("stats.parity_cols={}", sol.parity.cols);

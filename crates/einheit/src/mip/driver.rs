@@ -693,6 +693,7 @@ fn race_presolved<Br: Brancher, R: Reporter>(
     sol.nodes += on_presolved.nodes;
     sol.lp_iters += on_presolved.lp_iters;
     sol.postsolve_rejects += on_presolved.postsolve_rejects;
+    sol.postsolve_repairs += on_presolved.postsolve_repairs;
     (sol, true)
 }
 
@@ -1144,6 +1145,7 @@ fn carry_first_race(later: &mut Solution, first: &Solution) {
     later.conflict.add(&first.conflict);
     later.rcf_refusals += first.rcf_refusals;
     later.postsolve_rejects += first.postsolve_rejects;
+    later.postsolve_repairs += first.postsolve_repairs;
     later.root_lp_bound = first.root_lp_bound;
     later.root_cut_bound = first.root_cut_bound;
     later.restart_preview_bound = first.restart_preview_bound;
@@ -3092,6 +3094,7 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         spill: o.stats.spill.into(),
         presolved: None,
         postsolve_rejects: shared.postsolve_rejects(),
+        postsolve_repairs: shared.postsolve_repairs(),
         parity: ParityReport::OFF,
         probing: shared.probe_report().unwrap_or(ProbeReport::OFF),
         // The symmetry pass is the caller's to report ([`race_on`]); the root's choice between

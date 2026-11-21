@@ -92,11 +92,41 @@ pub fn polish(lp: &Lp, x: &[f64], opts: &crate::lp::Options) -> Option<Vec<f64>>
         fixed.col_lower[j] = v;
         fixed.col_upper[j] = v;
     }
+    solve_continuous(&fixed, n, opts)
+}
+
+/// `x` with its continuous columns re-solved on `lp` with every integer column fixed at `x`'s
+/// rounded value, whatever the objective reads: a postsolved point that the original model
+/// rejects by a hair can sit next to one it accepts with the same integers. A rounded value
+/// outside its column's box is not moved into it, since that would be a different point; it
+/// returns `None`, as does a model with no continuous column (nothing to re-solve) or an LP that
+/// does not end optimal.
+#[must_use]
+pub fn resolve_continuous(lp: &Lp, x: &[f64], opts: &crate::lp::Options) -> Option<Vec<f64>> {
+    let n = lp.num_cols();
+    if x.len() != n || (0..n).all(|j| lp.is_integer(j)) {
+        return None;
+    }
+    let mut fixed = lp.clone();
+    for j in (0..n).filter(|&j| lp.is_integer(j)) {
+        let v = x[j].round() + 0.0;
+        if !(lp.col_lower[j]..=lp.col_upper[j]).contains(&v) {
+            return None;
+        }
+        fixed.col_lower[j] = v;
+        fixed.col_upper[j] = v;
+    }
+    solve_continuous(&fixed, n, opts)
+}
+
+/// The LP over `fixed` (integer columns already fixed), presolved: its first `n` values when it
+/// ends optimal.
+fn solve_continuous(fixed: &Lp, n: usize, opts: &crate::lp::Options) -> Option<Vec<f64>> {
     let o = crate::lp::Options {
         presolve: crate::lp::PresolveMode::On,
         ..opts.clone()
     };
-    let sol = crate::lp::solve(&fixed, &o);
+    let sol = crate::lp::solve(fixed, &o);
     (sol.status == crate::lp::Status::Optimal).then(|| sol.x[..n].to_vec())
 }
 
@@ -118,6 +148,33 @@ mod tests {
             "x[1] = {:?}",
             inc.x[1]
         );
+    }
+
+    /// A point a presolved search can return: the original row `x + 6p ≥ 0` reads `−3.4e-6` at
+    /// `p = 0`, past its tolerance of `1e-6`, though `x` has room inside `x + y ∈ [−0.7500005,
+    /// −0.7499985]` to reach 0. Re-solving the continuous columns with `p` fixed finds the point
+    /// the original accepts; a rounded integer outside its box is not moved into it.
+    #[test]
+    fn a_continuous_re_solve_carries_a_point_rejected_by_a_hair_onto_the_model() {
+        let mut b = LpBuilder::new();
+        let p = b.add_var("p", 0.0, 0.0, 1.0);
+        let x = b.add_var("x", 0.0, f64::NEG_INFINITY, f64::INFINITY);
+        let y = b.add_var("y", 0.0, -0.75000725, -0.74999175);
+        b.add_constraint("from", &[(x, 1.0), (p, 6.0)], 0.0, f64::INFINITY);
+        b.add_constraint("to", &[(x, 1.0), (p, 5.0)], f64::NEG_INFINITY, 0.0);
+        b.add_constraint("sum", &[(x, 1.0), (y, 1.0)], -0.7500005, -0.7499985);
+        let mut lp = b.build().unwrap();
+        lp.col_type[p.index()] = VarType::Integer;
+        let point = [0.0, -3.387e-6, -0.749997113];
+        assert!(
+            verify(&lp, &point, 1e-6, 1e-6).is_none(),
+            "the original rejects it"
+        );
+        let opts = crate::lp::Options::default();
+        let repaired = resolve_continuous(&lp, &point, &opts).expect("the LP is feasible");
+        assert_eq!(repaired[0], 0.0, "the integer stays where it was");
+        assert!(verify(&lp, &repaired, 1e-6, 1e-6).is_some(), "{repaired:?}");
+        assert!(resolve_continuous(&lp, &[2.0, 0.0, -0.75], &opts).is_none());
     }
 
     /// max x + y  s.t.  2x + 2y ≤ 3,  x, y binary — MIP optimum 1 at (1,0)/(0,1).

@@ -1776,6 +1776,11 @@ pub struct Solution {
     /// failed verification on the original model. Each was rejected, never installed. Zero on a
     /// healthy presolve, and always zero without one.
     pub postsolve_rejects: u64,
+    /// Candidates whose postsolved point the original model rejected, carried onto it by
+    /// re-solving their continuous columns with their integers fixed, and installed. A
+    /// substitution that moves a constant into a row loosens that row's tolerance on the presolved
+    /// model, so a point can pass there and break the original row by a hair.
+    pub postsolve_repairs: u64,
     /// What the parity check ([`Options::parity`]) found, and the size of the system it built;
     /// [`parity::ParityReport::OFF`] when it did not run.
     pub parity: parity::ParityReport,
