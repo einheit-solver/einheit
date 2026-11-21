@@ -134,6 +134,30 @@ if let Some(y) = &sol.farkas_ray {
 }
 ```
 
+### Re-checking an answer exactly
+
+`einheit::lp::exact` re-checks an answer in exact rational arithmetic, with no tolerance. It is
+off the solve path and costs what exact arithmetic costs, so it suits models of up to a few hundred
+rows.
+
+```rust
+use einheit::lp::exact::{certify_basis, check_point};
+
+// Whether the final basis of a solve run with presolve off is exactly optimal.
+certify_basis(&lp, &sol.var_status)?;
+// Whether a point satisfies every bound, row and integrality requirement exactly.
+let point = check_point(&lp, &sol.x)?;
+println!("exact objective {}", point.objective_exact);
+```
+
+`certify_basis` recomputes the basic values and the duals of the basis exactly, and fails with the
+first condition it breaks: a basic value outside its bounds, or a nonbasic reduced cost whose sign
+would improve the objective. Under presolve the basis belongs to the reduced model, so certify a
+solve run with presolve off. `check_point` fails with the first bound, row or integrality
+requirement the point breaks, however small the violation, and otherwise returns the objective as
+the nearest `f64` and exactly as `numerator/denominator`. For a MILP it checks the point, not that
+the point is optimal. Both need the `exact` feature, which the default `mip` feature includes.
+
 ### The warm-start state
 
 Three fields together form the complete state needed to restore this basis in a child solve — the

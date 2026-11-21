@@ -194,7 +194,10 @@ default = ["cli", "mip", "form"]
 cli = ["dep:clap", "dep:toml", "dep:anstream", "dep:ctrlc"]
 # The MILP engine (a preview): `einheit::mip`, and branch and bound in the CLI. Without it the CLI
 # refuses an integer model and says this build has no `mip` feature.
-mip = ["dep:toml", "dep:num-rational", "dep:num-traits", "dep:num-bigint"]
+mip = ["dep:toml", "exact"]
+# Exact re-checks of a result in rational arithmetic: `einheit::lp::exact`, an LP basis certificate
+# and an exact point check. The MILP engine needs the same arithmetic for its cuts.
+exact = ["dep:num-rational", "dep:num-traits", "dep:num-bigint"]
 # The einheit_form modeling layer (a preview): `einheit::form`, `einheit::solve` on a bound form
 # problem, and `einheit form` in the CLI. Its models are solved by branch and bound, so it needs
 # `mip`.

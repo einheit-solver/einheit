@@ -63,7 +63,11 @@ pub mod deadline;
 pub mod dual_phase1;
 pub mod dual_pricing;
 pub mod dual_ratio_test;
+// Only the CLI writes duals (`--solution-file`); without it the module would be dead code.
+#[cfg(any(test, feature = "cli"))]
 pub(crate) mod duals;
+#[cfg(feature = "exact")]
+pub mod exact;
 pub mod fingerprint;
 pub mod ipm;
 pub mod orchestrator;
