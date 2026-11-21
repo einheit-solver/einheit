@@ -923,7 +923,67 @@ pub fn keys(registry: &Registry) -> Vec<Key> {
 /// for it. Every line is a comment, so the text loads to exactly the defaults.
 #[must_use]
 pub fn render(registry: &Registry) -> String {
+    render_with(registry, &Tree::default())
+}
+
+/// One TOML table of [`render_with`]'s output: its lines, and whether any of them is live.
+struct Block {
+    table: String,
+    lines: Vec<String>,
+    live: bool,
+}
+
+impl Block {
+    fn new(table: &str) -> Self {
+        Self {
+            table: table.to_owned(),
+            lines: Vec::new(),
+            live: false,
+        }
+    }
+
+    /// The help line, then `name = value` live when the run set it, commented with its default
+    /// otherwise.
+    fn setting(&mut self, help: &str, name: &str, default: &str, set: Option<String>) {
+        self.lines.push(format!("# {help}"));
+        match set {
+            Some(value) => {
+                self.lines.push(format!("{name} = {value}"));
+                self.live = true;
+            }
+            None => self.lines.push(format!("# {name} = {default}")),
+        }
+    }
+}
+
+/// A settings-file literal for a setting's text: a number or a boolean bare, anything else a
+/// quoted string.
+fn literal(text: &str) -> String {
+    if text == "true" || text == "false" || text.parse::<f64>().is_ok() {
+        text.to_owned()
+    } else {
+        quote(text)
+    }
+}
+
+/// `text` as a TOML basic string.
+fn quote(text: &str) -> String {
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// [`render`], with every setting `tree` holds printed as a live line under a live table header
+/// rather than commented with its default, so the output loads back to the run's settings:
+/// `einheit config --config base.toml --set mip.racers=1 > run.toml`. A component's settings
+/// follow in a table of their own, `[mip.branching.pseudocost]`.
+pub(crate) fn render_with(registry: &Registry, tree: &Tree) -> String {
     use std::fmt::Write as _;
+
+    // The last assignment of each setting wins, as when a run applies them in order.
+    let mut set_values: BTreeMap<&str, &str> = BTreeMap::new();
+    for (key, text) in &tree.values {
+        set_values.insert(key, text);
+    }
+    let value_set = |key: &str| set_values.get(key).map(|t| literal(t));
 
     let mut out = String::new();
     let _ = writeln!(
@@ -940,40 +1000,84 @@ pub fn render(registry: &Registry) -> String {
     );
     let values = value_keys();
     let mut printed: Vec<&str> = Vec::new();
+    let mut blocks: Vec<Block> = Vec::new();
     for key in keys(registry) {
         let Some(slot) = key.key.strip_suffix(".use") else {
             let (table, name) = key.key.rsplit_once('.').unwrap_or(("", &key.key));
-            let _ = writeln!(out, "\n# [{table}]");
-            let _ = writeln!(out, "# {}", key.help);
-            let _ = writeln!(out, "# {name} = {}", key.default);
+            let mut block = Block::new(table);
+            let set = (key.key == PREVIEW_NOTICE)
+                .then(|| tree.preview_notice.map(|b| b.to_string()))
+                .flatten();
+            block.setting(key.help, name, &key.default, set);
             // A TOML table is declared once, so the table's other settings follow here.
             let in_table = values
                 .iter()
                 .filter(|(key, ..)| key.rsplit_once('.').is_some_and(|(t, _)| t == table));
             for (key, default, help) in in_table {
-                let _ = writeln!(out, "# {help}");
-                let _ = writeln!(out, "# {} = {default}", &key[table.len() + 1..]);
+                block.setting(help, &key[table.len() + 1..], default, value_set(key));
                 printed.push(key);
             }
+            blocks.push(block);
             continue;
         };
-        let _ = writeln!(out, "\n# [{slot}]");
+        let mut block = Block::new(slot);
         if key.names.is_empty() {
-            let _ = writeln!(out, "# Nothing is registered for this slot.");
+            block
+                .lines
+                .push("# Nothing is registered for this slot.".to_owned());
         } else {
-            let _ = writeln!(out, "# One of: {}", key.names.join(", "));
+            block
+                .lines
+                .push(format!("# One of: {}", key.names.join(", ")));
         }
-        let _ = writeln!(out, "# use = {}", key.default);
+        let set = tree.selected(slot).map(|names| {
+            let names: Vec<String> = names.iter().map(|n| quote(n)).collect();
+            if key.list {
+                format!("[{}]", names.join(", "))
+            } else {
+                names.join(", ")
+            }
+        });
+        match set {
+            Some(value) => {
+                block.lines.push(format!("use = {value}"));
+                block.live = true;
+            }
+            None => block.lines.push(format!("# use = {}", key.default)),
+        }
+        blocks.push(block);
     }
-    let mut table = "";
     for (key, default, help) in values.iter().filter(|(key, ..)| !printed.contains(key)) {
         let (this, name) = key.rsplit_once('.').unwrap_or(("", key));
-        if this != table {
-            let _ = writeln!(out, "\n# [{this}]");
-            table = this;
+        if blocks.last().is_none_or(|b| b.table != this) {
+            blocks.push(Block::new(this));
         }
-        let _ = writeln!(out, "# {help}");
-        let _ = writeln!(out, "# {name} = {default}");
+        let block = blocks.last_mut().expect("pushed above");
+        block.setting(help, name, default, value_set(key));
+    }
+    // The components' settings the run gave, each component's in a table of its own; the last
+    // assignment of a key wins.
+    let mut components: BTreeMap<(&str, &str), BTreeMap<&str, &str>> = BTreeMap::new();
+    for s in &tree.settings {
+        components
+            .entry((s.slot, s.item.as_str()))
+            .or_default()
+            .insert(s.key.as_str(), s.text.as_str());
+    }
+    for ((slot, item), settings) in components {
+        let mut block = Block::new(&format!("{slot}.{}", quote(item)));
+        for (key, text) in settings {
+            block.lines.push(format!("{key} = {}", literal(text)));
+        }
+        block.live = true;
+        blocks.push(block);
+    }
+    for block in blocks {
+        let mark = if block.live { "" } else { "# " };
+        let _ = writeln!(out, "\n{mark}[{}]", block.table);
+        for line in block.lines {
+            let _ = writeln!(out, "{line}");
+        }
     }
     out
 }

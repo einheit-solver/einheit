@@ -380,6 +380,61 @@ fn config_prints_the_mip_keys_commented() {
     ok(&einheit(&["lp", arg(&cont), "--config", arg(&file)]));
 }
 
+/// `einheit config` prints the `mip.*` settings a `--set` or a `--config` file gave as live lines
+/// under live table headers, so the printed file reproduces the MIP run. It once refused a
+/// `mip.*` `--set` as `einheit lp` does and dropped a file's `[mip]` table without a word.
+#[test]
+fn config_prints_the_mip_settings_a_run_gave_live() {
+    let mip = |table: &toml::Table, key: &str| table["mip"][key].clone();
+    let (stdout, _) = ok(&einheit(&["config", "--set", "mip.racers=1"]));
+    let printed: toml::Table = stdout.parse().expect("the printed file is TOML");
+    assert_eq!(mip(&printed, "racers").as_integer(), Some(1), "{stdout}");
+    assert!(stdout.lines().any(|l| l == "[mip]"), "{stdout}");
+
+    let file = fixture(
+        "mip-settings.toml",
+        "[mip]\nracers = 2\n\n[mip.branching]\nuse = \"pseudocost\"\n",
+    );
+    let (stdout, _) = ok(&einheit(&["config", "--config", arg(&file)]));
+    let printed: toml::Table = stdout.parse().expect("the printed file is TOML");
+    assert_eq!(mip(&printed, "racers").as_integer(), Some(2), "{stdout}");
+    assert_eq!(
+        printed["mip"]["branching"]["use"].as_str(),
+        Some("pseudocost"),
+        "{stdout}"
+    );
+    // The printed file reproduces itself, and both engines load it.
+    let again = fixture("mip-printed.toml", &stdout);
+    let (reprinted, _) = ok(&einheit(&["config", "--config", arg(&again)]));
+    assert_eq!(reprinted, stdout);
+    let int = fixture("mip-printed.mps", INTEGER_MPS);
+    let (solved, _) = ok(&einheit(&["mip", arg(&int), "-c", arg(&again), "--stats"]));
+    assert_eq!(threads(&solved), 2);
+    let cont = fixture("mip-printed-cont.mps", CONTINUOUS_MPS);
+    ok(&einheit(&["lp", arg(&cont), "-c", arg(&again)]));
+
+    // Left to right: the file after the `--set` wins.
+    let (stdout, _) = ok(&einheit(&[
+        "config",
+        "--set",
+        "mip.racers=1",
+        "--config",
+        arg(&file),
+    ]));
+    let printed: toml::Table = stdout.parse().expect("the printed file is TOML");
+    assert_eq!(mip(&printed, "racers").as_integer(), Some(2), "{stdout}");
+
+    // A value the search refuses is refused here, before anything is printed.
+    let out = einheit(&["config", "--set", "mip.racers=many"]);
+    assert!(!out.status.success());
+    assert!(out.stdout.is_empty(), "{}", text(&out.stdout));
+    assert!(
+        text(&out.stderr).contains("racers"),
+        "{}",
+        text(&out.stderr)
+    );
+}
+
 /// The test instance cache's copy of `rel` (`EINHEIT_TEST_CACHE`, this checkout's, then the main
 /// checkout's, since a worktree does not carry the gitignored cache).
 fn cached(rel: &str) -> Option<PathBuf> {

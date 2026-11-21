@@ -153,6 +153,19 @@ pub(crate) struct Settings {
     /// Every einheit setting a file or `--set` applied, in order: what the selected backend must
     /// read, or the run is refused.
     pub(crate) keys_set: Vec<&'static str>,
+    /// `einheit config` only: the `--config` files and the `mip.*` `--set` assignments, in the
+    /// order given, so the MIP search's settings can be read from them as `einheit mip` reads
+    /// them. Empty for every other command, which refuses a `mip.*` `--set`.
+    pub(crate) mip_sources: Vec<MipSource>,
+}
+
+/// A source of `mip.*` settings `einheit config` reads, in command-line order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum MipSource {
+    /// `--config PATH`: its `[mip]` table.
+    File(String),
+    /// `--set mip.KEY=VALUE`.
+    Assign(String),
 }
 
 impl Default for Settings {
@@ -220,6 +233,7 @@ impl Default for Settings {
             controllers: Vec::new(),
             plugin_values: Vec::new(),
             keys_set: Vec::new(),
+            mip_sources: Vec::new(),
             opts,
         }
     }
@@ -2797,6 +2811,9 @@ pub(crate) fn resolve(
 
     let mut s = Settings::default();
     let mut applied = Vec::new();
+    // `einheit config` prints both engines' settings, so it keeps the MIP search's sources for
+    // the MIP tree instead of refusing a `mip.*` `--set` as `einheit lp` does.
+    let keeps_mip = cmd.get_name() == "config";
     // The project file's settings come first, so every flag, `--config` and `--set` overrides them.
     let project = std::env::current_dir()
         .map_err(|e| e.to_string())
@@ -2822,6 +2839,12 @@ pub(crate) fn resolve(
                 if let Err(why) = super::config::apply_file(&mut s, &path, &mut applied) {
                     return Err(cmd.error(ErrorKind::ValueValidation, format!("--config {why}")));
                 }
+                if keeps_mip {
+                    s.mip_sources.push(MipSource::File(path));
+                }
+            }
+            Event::Assign(assignment) if keeps_mip && is_mip_assignment(&assignment) => {
+                s.mip_sources.push(MipSource::Assign(assignment));
             }
             Event::Assign(assignment) => {
                 if let Err(why) = super::config::apply_set(&mut s, &assignment, &mut applied) {
@@ -2861,6 +2884,13 @@ pub(crate) fn resolve(
         return Err(cmd.error(ErrorKind::ValueValidation, why));
     }
     Ok((s, applied))
+}
+
+/// Whether `--set` `assignment` names a setting of the MIP search (`mip.…`).
+fn is_mip_assignment(assignment: &str) -> bool {
+    assignment
+        .split_once('=')
+        .is_some_and(|(key, _)| key.trim().starts_with("mip."))
 }
 
 /// A Markdown table cell: pipes escaped so they do not split the cell.

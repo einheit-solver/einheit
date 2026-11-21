@@ -245,22 +245,46 @@ pub fn main_with(mut registry: crate::plugin::Registry, args: &[String]) -> Exit
                     // A listing names every installed plugin's parts, so every one is loaded.
                     plugins::offer_installed(&mut registry, &settings);
                     plugins::load_all(&mut registry, "einheit config");
+                    // The MIP part is checked before anything is printed, so a refused setting
+                    // prints no half-written file.
+                    #[cfg(feature = "mip")]
+                    let mip_text = {
+                        // The MIP search's slots offer its own components beside the plugins'.
+                        let mut mip_registry = crate::mip::plugin::registry();
+                        let checked = plugins::load_env(&mut mip_registry)
+                            .and_then(|()| plugins::load_settings(&mut mip_registry, &settings))
+                            .and_then(|()| {
+                                plugins::offer_installed(&mut mip_registry, &settings);
+                                plugins::load_all(&mut mip_registry, "einheit config");
+                                mip::settings_tree(&settings)
+                            })
+                            .and_then(|(tree, opts)| {
+                                mip::check(&mut mip_registry, &tree, opts).map(|()| tree)
+                            });
+                        match checked {
+                            Ok(tree) => mip::render(&mip_registry, &tree),
+                            Err(why) => {
+                                eprintln!("einheit config: {why}");
+                                return ExitCode::FAILURE;
+                            }
+                        }
+                    };
+                    #[cfg(not(feature = "mip"))]
+                    if settings
+                        .mip_sources
+                        .iter()
+                        .any(|s| matches!(s, flags::MipSource::Assign(_)))
+                    {
+                        eprintln!(
+                            "einheit config: this einheit was built without the `mip` feature, \
+                             so it has no `mip.*` settings"
+                        );
+                        return ExitCode::FAILURE;
+                    }
                     print!("{}", config::render(&settings, &applied));
                     print!("{}", config::render_plugins(&settings, &registry));
                     #[cfg(feature = "mip")]
-                    {
-                        // The MIP search's slots offer its own components beside the plugins'.
-                        let mut mip_registry = crate::mip::plugin::registry();
-                        if let Err(why) = plugins::load_env(&mut mip_registry)
-                            .and_then(|()| plugins::load_settings(&mut mip_registry, &settings))
-                        {
-                            eprintln!("einheit config: {why}");
-                            return ExitCode::FAILURE;
-                        }
-                        plugins::offer_installed(&mut mip_registry, &settings);
-                        plugins::load_all(&mut mip_registry, "einheit config");
-                        print!("{}", mip::render(&mip_registry));
-                    }
+                    print!("{mip_text}");
                     ExitCode::SUCCESS
                 }
                 Err(e) => exit_with(&e),

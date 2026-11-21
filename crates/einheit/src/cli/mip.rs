@@ -218,9 +218,57 @@ set decides over the settings that switch its components. An on|off setting take
 settings, which `einheit lp` reads and a MIP solve leaves alone.";
 
 /// The `mip.*` settings `einheit config` prints after the LP tree, with the names `registry`
-/// offers for each slot.
-pub(super) fn render(registry: &crate::plugin::Registry) -> String {
-    crate::mip::settings::render(registry)
+/// offers for each slot and the settings `tree` holds as live lines.
+pub(super) fn render(
+    registry: &crate::plugin::Registry,
+    tree: &crate::mip::settings::Tree,
+) -> String {
+    crate::mip::settings::render_with(registry, tree)
+}
+
+/// The MIP search's settings an `einheit config` run gave: the project file's, then its
+/// `--config` files' `[mip]` tables and its `mip.*` `--set`s in order, read as `einheit mip`
+/// reads them. Each value is checked by its option, as a MIP solve checks it; the slots'
+/// selections are checked against the registry by [`check`].
+pub(super) fn settings_tree(
+    settings: &flags::Settings,
+) -> Result<(crate::mip::settings::Tree, crate::mip::Options), String> {
+    use crate::mip::cli::flags::Parsed;
+    use flags::MipSource;
+
+    let mut tree = crate::mip::settings::Tree::default();
+    if let Some(project) = &settings.project {
+        tree.read_project(project)?;
+    }
+    for source in &settings.mip_sources {
+        match source {
+            MipSource::File(path) => {
+                let text = std::fs::read_to_string(path)
+                    .map_err(|e| format!("--config cannot read {path}: {e}"))?;
+                tree.read_toml(&text)
+                    .map_err(|why| format!("--config {path}: {why}"))?;
+            }
+            MipSource::Assign(assignment) => tree
+                .set_text(assignment)
+                .map_err(|why| format!("--set {assignment}: {why}"))?,
+        }
+    }
+    let mut parsed = Parsed {
+        tree: tree.clone(),
+        ..Parsed::default()
+    };
+    parsed.apply_settings()?;
+    Ok((tree, parsed.opts))
+}
+
+/// Refuse a selection the registry cannot resolve or a component setting it does not declare,
+/// as a MIP solve refuses it before the model is read.
+pub(super) fn check(
+    registry: &mut crate::plugin::Registry,
+    tree: &crate::mip::settings::Tree,
+    mut opts: crate::mip::Options,
+) -> Result<(), String> {
+    crate::mip::settings::resolve(registry, tree, &mut opts).map(|_| ())
 }
 
 /// The `einheit mip` option and `mip.*` setting reference as Markdown, appended to `einheit lp`'s

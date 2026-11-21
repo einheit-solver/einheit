@@ -200,8 +200,10 @@ lines, so the output is a file that reproduces them:
 $ einheit config --config base.toml --set lp.simplex.presolve.mode=off > run.toml
 ```
 
-This works for the `lp.*` settings only. `einheit config` refuses `--set mip.…`, and it leaves a
-file's `[mip]` table out of its output, so a MIP setting is printed commented out with its default.
+The same holds for the MIP search's settings: a file's `[mip]` table and a `--set mip.…` are
+printed as live lines under their `[mip.…]` tables. `einheit config --set mip.racers=1` prints
+`racers = 1` under `[mip]`. They are checked as a MIP solve checks them, so a value the search
+would refuse is refused here too.
 
 ## Order
 
@@ -257,8 +259,8 @@ One settings file can hold both solvers' settings. A MIP solve ignores the file'
 an LP solve ignores its `[mip]` table. A single `--set` for the other solver is refused: a MIP solve
 refuses `--set lp.…`, and an LP solve refuses `--set mip.…`. The LP problems a MIP solve
 solves at its nodes do not read the `lp.*` settings. `einheit config` prints the `mip.*` settings
-after the LP settings, commented out with their defaults, together with the names each slot
-accepts.
+after the LP settings, together with the names each slot accepts. A setting a `--config` file or a
+`--set` changed is printed live; every other setting is commented out with its default.
 
 ### Search settings
 
