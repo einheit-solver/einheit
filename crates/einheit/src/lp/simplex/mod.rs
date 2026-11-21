@@ -33,7 +33,7 @@ use crate::lp::pricing::{self, Devex, PivotInfo, PriceView, Pricing};
 use crate::lp::ratio_test::{self, Harris, LeaveAt, RatioTest, RatioView};
 use crate::lp::scaling::{GeometricMean, Scaler};
 use crate::lp::solution::{
-    NodeShapeRoute, PhaseBreakdown, PhaseStats, Solution, Status, StopReason,
+    BasisStatus, NodeShapeRoute, PhaseBreakdown, PhaseStats, Solution, Status, StopReason,
 };
 use crate::model::{Lp, Sense};
 
@@ -667,16 +667,12 @@ pub(crate) fn solve_pipeline(
         _ => opts,
     };
     let presolver = DefaultPresolve::shipped();
+    // the reduced model is scaled, so presolve and scaling both run — the CLI's composition, now
+    // the library's too.
     let run = |model: &Lp| {
-        if use_opts.scale {
-            // the reduced model is scaled, so presolve and scaling both run — the CLI's
-            // composition, now the library's too.
-            solve_scaled(model, &GeometricMean::default(), |scaled| {
-                inner(scaled, use_opts)
-            })
-        } else {
-            inner(model, use_opts)
-        }
+        solve_scaled_checked(model, use_opts.scale, use_opts.optimality_tol, |m| {
+            inner(m, use_opts)
+        })
     };
     // The dualizer sits inside presolve and outside scaling: the dual form is built from the
     // reduced primal, and the inner solve scales whichever form it is handed. The dualize route
@@ -705,6 +701,82 @@ pub(crate) fn solve_pipeline(
         sol.node_shape_route = r;
     }
     sol
+}
+
+/// Solves `model` through `inner`, scaled by the gated geometric-mean scaler when `scale` is set,
+/// and checks an optimum reached unscaled.
+///
+/// An unscaled solve (scaling off, or the scaler's gate declined) judges each row's dual at the
+/// absolute tolerance, and a row of large entries carries a dual too small to read there, so a
+/// vertex can read optimal and not be. Such an optimum is read once more in the row-scaled space
+/// ([`row_scaled_dual_violations`]); when it fails there, the model is solved again with the
+/// scaling applied regardless of the gate, where the reading is honest, and that solution is
+/// returned with [`Solution::rescaled_after_row_check`] set.
+pub(crate) fn solve_scaled_checked<F: Fn(&Lp) -> Solution>(
+    model: &Lp,
+    scale: bool,
+    optimality_tol: f64,
+    inner: F,
+) -> Solution {
+    let sol = if scale {
+        solve_scaled(model, &GeometricMean::default(), &inner)
+    } else {
+        inner(model)
+    };
+    if sol.scaling_applied
+        || sol.status != Status::Optimal
+        || row_scaled_dual_violations(model, &sol, optimality_tol) == 0
+    {
+        return sol;
+    }
+    let mut rescued = solve_scaled(model, &GeometricMean::ungated(), &inner);
+    rescued.rescaled_after_row_check = true;
+    rescued
+}
+
+/// How many logicals of `sol`'s final basis are dual-infeasible once their row is scaled: the
+/// reduced cost of row `i`'s logical is its row dual `y_i`, and in a space where the row is divided
+/// by `g_i = √(max|a_ij|·min|a_ij|)` that dual reads `y_i · g_i`. A violation is a nonbasic logical
+/// whose scaled dual has the wrong sign by more than `opt`. Rows with `g_i ≤ 1` read as they do
+/// unscaled, and the solve already judged them; they are skipped.
+fn row_scaled_dual_violations(model: &Lp, sol: &Solution, opt: f64) -> usize {
+    let (n, m) = (model.num_cols(), model.num_rows());
+    if sol.row_duals.len() != m || sol.var_status.len() != n + m {
+        return 0;
+    }
+    let sense_sign = match model.sense {
+        Sense::Minimize => 1.0,
+        Sense::Maximize => -1.0,
+    };
+    let mut row_max = vec![0.0f64; m];
+    let mut row_min = vec![f64::INFINITY; m];
+    for j in 0..n {
+        for k in model.col_ptr[j]..model.col_ptr[j + 1] {
+            let a = model.val[k].abs();
+            if a > 0.0 {
+                let i = model.row_idx[k];
+                row_max[i] = row_max[i].max(a);
+                row_min[i] = row_min[i].min(a);
+            }
+        }
+    }
+    (0..m)
+        .filter(|&i| {
+            let g = (row_max[i] * row_min[i]).sqrt();
+            if g <= 1.0 || g.is_nan() || model.row_lower[i] == model.row_upper[i] {
+                return false;
+            }
+            // `row_duals` are in the model's sense; the solver's own minimizing duals are their
+            // negation on a maximization model.
+            let d = sense_sign * sol.row_duals[i] * g;
+            match sol.var_status[n + i] {
+                BasisStatus::Basic => false,
+                BasisStatus::NonbasicLower => d < -opt,
+                BasisStatus::NonbasicUpper => d > opt,
+                BasisStatus::NonbasicFree => d.abs() > opt,
+            }
+        })
+        .count()
 }
 
 /// **node-shape detector.** Classify `lp` as **network-like** (route to the primal +

@@ -1256,6 +1256,12 @@ pub struct Solution {
     // until the library `solve` ignored the flag and only the CLI scaled, and nothing on
     // the `Solution` could say so. Set once by [`solve_scaled`], never per-pivot.
     pub scaling_applied: bool,
+    /// **Whether an unscaled solve's optimum was re-solved scaled.** An unscaled solve (scaling
+    /// off, or the scaler declined) reads each row's dual at the absolute tolerance, and a row of
+    /// large entries carries a dual too small to read there, so a vertex can read optimal without
+    /// being optimal. `true` when the final basis failed that reading in the row-scaled space and
+    /// the model was solved again with geometric-mean scaling; this solution is that second solve.
+    pub rescaled_after_row_check: bool,
     /// The row duals `y` at the final basis — `Bᵀy = c_B` — in the objective sense and
     /// coordinates of **the model the simplex solved** (a maximization model negates;
     /// [`solve_scaled`] unscales; presolve does **not** lift them, so under presolve they are the
@@ -1573,6 +1579,7 @@ impl Solution {
             // Presolve-proven infeasible — the selector never ran (inc2).
             node_shape_route: NodeShapeRoute::Off,
             scaling_applied: false,
+            rescaled_after_row_check: false,
             row_duals: Vec::new(),
             dualized: false,
             // Presolve-proven infeasible — no solve ran, so no prediction either.

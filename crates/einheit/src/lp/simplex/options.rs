@@ -2376,6 +2376,14 @@ pub struct Options {
     /// — never a wrong answer; the solution is unscaled on return so the reported `x`/objective are
     /// in original units). The CLI setting is `lp.simplex.scaling.enabled`. Composes with presolve:
     /// the reduced model is scaled, so both run.
+    ///
+    /// An optimum found without scaling (this option off, or the gate declined) is checked once
+    /// more with each row's dual multiplied by the geometric mean of the row's entries. A row of
+    /// large entries carries a dual too small for the absolute optimality tolerance to read its
+    /// sign, so the unscaled solve can stop at a vertex that is not optimal. When the check finds
+    /// such a row, the model is solved again with the scaling applied regardless of the gate, and
+    /// [`Solution::rescaled_after_row_check`](crate::lp::Solution::rescaled_after_row_check)
+    /// records it.
     // Whether to apply iterated geometric-mean matrix [scaling](crate::lp::scaling) before the first
     // factorization. **Default `true`**, as the whole open-source field scales (HiGHS
     // equilibration, Clp geometric, GLOP). Honoured by the default

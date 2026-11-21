@@ -226,6 +226,7 @@ mod root_lp_convergence_gate;
 mod root_lp_ipm;
 mod root_lp_yields;
 mod root_walk;
+mod row_scaled_optimality_check;
 mod scaling;
 mod scaling_same_optimum_property;
 mod scaling_status_preservation;

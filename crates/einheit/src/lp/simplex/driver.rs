@@ -486,6 +486,7 @@ impl<'a> Solver<'a> {
             warm_restart_abandoned: self.core.warm_restart_abandoned,
             node_shape_route: NodeShapeRoute::Off, // inc2: solve()/CLI overrides after routing
             scaling_applied: false,                // solve_scaled stamps it when the scaler fires
+            rescaled_after_row_check: false,
             row_duals: Vec::new(),
             dualized: false,
             adaptive_dse_batch: None, // the erased entry overrides after predicting
@@ -694,6 +695,7 @@ impl<'a> Solver<'a> {
             warm_restart_abandoned: self.core.warm_restart_abandoned,
             node_shape_route: NodeShapeRoute::Off, // inc2: solve()/CLI overrides after routing
             scaling_applied: false,                // solve_scaled stamps it when the scaler fires
+            rescaled_after_row_check: false,
             row_duals: Vec::new(),
             dualized: false,
             adaptive_dse_batch: None, // the erased entry overrides after predicting
@@ -2212,6 +2214,7 @@ impl<'a> Solver<'a> {
                     warm_restart_abandoned: self.core.warm_restart_abandoned,
                     node_shape_route: NodeShapeRoute::Off, // inc2: solve()/CLI overrides after routing
                     scaling_applied: false, // solve_scaled stamps it when the scaler fires
+                    rescaled_after_row_check: false,
                     row_duals,
                     dualized: false,
                     adaptive_dse_batch: None, // the erased entry overrides after predicting
@@ -2421,6 +2424,7 @@ impl<'a> Solver<'a> {
                     warm_restart_abandoned: self.core.warm_restart_abandoned,
                     node_shape_route: NodeShapeRoute::Off, // inc2: solve()/CLI overrides after routing
                     scaling_applied: false, // solve_scaled stamps it when the scaler fires
+                    rescaled_after_row_check: false,
                     row_duals: Vec::new(),
                     dualized: false,
                     adaptive_dse_batch: None, // the erased entry overrides after predicting

@@ -1369,13 +1369,10 @@ pub(crate) fn run(
     // before the inner solve and unscale the primal on return — composing through the `solve_scaled`
     // choke point so the scaler no-ops (no clone) on an already-balanced model. Off by default → the
     // inner solve runs on the raw model, byte-for-byte the shipped path.
+    // An optimum reached unscaled is checked in the row-scaled space and, when it fails there,
+    // solved again scaled (`solve_scaled_checked`), as the library entry does.
     let solve_fn = |model: &Lp| -> Solution {
-        if scale {
-            // Borrow `inner_solve` (a fresh `FnOnce` per call) so `solve_fn` stays `Fn`.
-            simplex::solve_scaled(model, &GeometricMean::default(), |m| inner_solve(m))
-        } else {
-            inner_solve(model)
-        }
+        simplex::solve_scaled_checked(model, scale, eff_opts.optimality_tol, inner_solve)
     };
 
     // Resolve the PresolveMode to a concrete on/off decision for this model. `Auto` gates on rows.
