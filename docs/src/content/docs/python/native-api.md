@@ -95,6 +95,11 @@ An opaque, read-only handle over the Rust model.
 | `wall_secs` | `float` | Solve-only wall time, on the solver's own clock. |
 | `pricer` | `str \| None` | The pricer a warm child actually ran. `None` on a cold solve. |
 | `budget_abort` | `int \| None` | The pivot budget a warm re-solve aborted at, when one did. |
+| `reopt_form` | `str \| None` | The form an `LpReopt` child was re-solved in: `"primal"` (the model as given) or `"dual"` (the model's LP dual). `None` on a cold solve and on `reoptimize`. |
+| `reopt_race` | `int \| None` | On the first child of a tall model, which `LpReopt` re-solves in both forms: the pivots the other form spent. `None` on every other solve. |
+| `reopt_race_work` | `int \| None` | Beside `reopt_race`: the work the other form spent. |
+| `dse_weights` | `list[float] \| None` | Each row's dual steepest-edge weight at the end of a dual-simplex solve with `presolve=False`. Pass it to `LpReopt.set_root_edge_weights`. `None` otherwise. |
+| `basic_vars` | `list[int]` | The variable basic in each row (an index into the `n + m` structurals then logicals), beside `dse_weights`. Empty when `dse_weights` is `None`. |
 
 :::caution[`"iteration_limit"` is not a proof, and not only a cap]
 It is the status for every non-concluding exit — the two caps, but also a numerical one such as an
@@ -178,10 +183,11 @@ does.
 | Member | What it does |
 | --- | --- |
 | `LpReopt(lp)` | Bind a handle to one model. |
-| `reoptimize(basis, bound_changes, *, max_iters=None, time_limit=None, reopt_pivot_budget=False, reopt_pivot_budget_ratio=None)` | Warm re-solve, with the same arguments and `Solution` as the module-level `reoptimize`. `reopt_pivot_budget` gives a child priced on Devex a pivot budget of the root's pivot count times `reopt_pivot_budget_ratio`. |
+| `reoptimize(basis, bound_changes, *, max_iters=None, time_limit=None, reopt_pivot_budget=False, reopt_pivot_budget_ratio=None, dual_form=None, dual_steepest_edge=False)` | Warm re-solve, with the same arguments and `Solution` as the module-level `reoptimize`. `reopt_pivot_budget` gives a child priced on Devex a pivot budget of the root's pivot count times `reopt_pivot_budget_ratio`. `dual_form` is the setting `lp.simplex.warm_start.dual_form`: `"auto"` (the default) re-solves a tall model's first child in both forms and keeps the faster one, `"on"` re-solves on the model's LP dual, and `"off"` never does. `dual_steepest_edge` is `lp.simplex.warm_start.dual_steepest_edge`: a child on the LP dual prices on steepest edge, seeded from `set_root_edge_weights`. |
 | `is_warm` | Property: `True` when a solver from a previous call is held, so the next call on its basis takes the fast path. |
 | `clear()` | Drop the held solver; the next call rebuilds from scratch. |
 | `set_root_pivots(pivots)` | Set the root pivot count that `reopt_pivot_budget` scales. Without it no budget is set. |
+| `set_root_edge_weights(row_weights, basic_vars)` | Pass the root solve's `dse_weights` and `basic_vars` (from a `presolve=False` solve). A child on the LP dual that prices on steepest edge starts from them; without them it starts from unit weights. |
 
 A `time_limit` that is hit reports `"iteration_limit"`, so read `Solution.stop_reason` to tell a
 deadline from a genuine iteration cap.

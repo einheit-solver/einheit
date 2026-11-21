@@ -163,6 +163,40 @@ class Solution:
         abort happened."""
 
     @property
+    def tau_abort(self) -> int | None:
+        """The warm child's τ-cost abort: the pivots the aborted steepest-edge child discarded
+        before the node was re-entered on Devex, ``None`` when no abort happened."""
+
+    @property
+    def reopt_form(self) -> str | None:
+        """The form a warm child on :class:`LpReopt` was re-solved in: ``"primal"`` (the model as
+        given, the dual simplex from the parent's basis) or ``"dual"`` (the small-basis child on
+        the model's LP dual); ``None`` on a cold solve and on :func:`reoptimize`."""
+
+    @property
+    def reopt_race(self) -> int | None:
+        """On the dive's first child, when the handle raced both forms on it: the pivots the other
+        form spent; ``None`` on every other solve."""
+
+    @property
+    def reopt_race_work(self) -> int | None:
+        """Beside :attr:`reopt_race`: the work the other form spent in the race; ``None`` on every
+        other solve."""
+
+    @property
+    def dse_weights(self) -> list[float] | None:
+        """The dual steepest-edge weight of each row at the end of an LP solve, beside
+        :attr:`basic_vars`: what :meth:`LpReopt.set_root_edge_weights` takes. Only for a
+        dual-simplex solve with ``presolve=False``, which ran on the model as given; ``None``
+        otherwise."""
+
+    @property
+    def basic_vars(self) -> list[int]:
+        """The variable basic in each row at the end of an LP solve (an index into the ``n + m``
+        structurals then logicals), beside :attr:`dse_weights`; empty whenever
+        :attr:`dse_weights` is ``None``."""
+
+    @property
     def is_optimal(self) -> bool:
         """``True`` iff the solve reached a proven optimum."""
 
@@ -424,6 +458,13 @@ class LpReopt:
         """Tell the handle the dive's root pivot count — the Devex child's pivot budget when
         ``reopt_pivot_budget`` is on. Without it no budget is armed."""
 
+    def set_root_edge_weights(self, row_weights: list[float], basic_vars: list[int]) -> None:
+        """Tell the handle the root solve's dual steepest-edge weights, :attr:`Solution.dse_weights`
+        and :attr:`Solution.basic_vars` of a ``presolve=False`` solve. The small-basis child (a
+        warm child re-solved on the model's LP dual) seeds its primal steepest-edge frame from
+        them; without them it starts from unit weights. Raises ``ValueError`` when the lists
+        differ in length, a variable is out of range or a weight is negative or not finite."""
+
     def reoptimize(
         self,
         basis: list[str],
@@ -433,6 +474,8 @@ class LpReopt:
         time_limit: float | None = None,
         reopt_pivot_budget: bool = False,
         reopt_pivot_budget_ratio: float | None = None,
+        dual_form: str | None = None,
+        dual_steepest_edge: bool = False,
     ) -> Solution:
         """Re-solve the handle's model under a child node's bounds from ``basis``.
 
@@ -441,8 +484,14 @@ class LpReopt:
         equal to the root's count (:meth:`set_root_pivots`) times ``reopt_pivot_budget_ratio``
         (finite and ``>= 0``; ``None`` keeps the Rust default), and is re-entered on
         steepest-edge when it spends it; :attr:`Solution.budget_abort` and
-        :attr:`Solution.pricer` say what happened. Releases the GIL while the CPU-bound
-        simplex runs.
+        :attr:`Solution.pricer` say what happened. ``dual_form`` is the setting
+        ``lp.simplex.warm_start.dual_form``: ``"auto"`` (``None`` keeps it, the default) races the
+        model as given against its LP dual on a tall model's first child, ``"on"`` re-solves on
+        the LP dual, ``"off"`` never; :attr:`Solution.reopt_form` says which ran.
+        ``dual_steepest_edge`` is ``lp.simplex.warm_start.dual_steepest_edge``: the child on the
+        LP dual prices on the mirror of the dual steepest edge, seeded from
+        :meth:`set_root_edge_weights` (off by default: it prices on the inherited Devex frame,
+        which reads no root weights). Releases the GIL while the CPU-bound simplex runs.
         """
 
 def _load_plugin(path: str) -> tuple[str, str]:

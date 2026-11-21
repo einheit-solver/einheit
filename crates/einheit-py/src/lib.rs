@@ -15,7 +15,7 @@
 use einheit::Model as RustLp;
 use einheit::VarType;
 use einheit::lp::simplex::{
-    Driver, EdgeWeightMode, LpReopt as RustLpReopt, Options, PresolveMode,
+    Driver, EdgeWeightMode, LpReopt as RustLpReopt, Options, PresolveMode, ReoptDualForm,
     WarmStart as RustWarmStart, reoptimize as rust_reoptimize, solve as rust_solve,
 };
 use einheit::lp::solution::{BasisStatus, Status};
@@ -169,6 +169,28 @@ struct PySolution {
     /// before the node was re-entered on Devex; `None` when no abort happened.
     #[pyo3(get)]
     tau_abort: Option<u64>,
+    /// The form a warm child on the handle was re-solved in: `"primal"` (the model as given, the
+    /// dual simplex from the parent's basis) or `"dual"` (the small-basis child on the model's LP
+    /// dual); `None` on a cold solve and on `reoptimize`.
+    #[pyo3(get)]
+    reopt_form: Option<String>,
+    /// The dive's first child, when the handle raced both forms on it: the pivots the other form
+    /// spent; `None` on every other solve.
+    #[pyo3(get)]
+    reopt_race: Option<u64>,
+    /// Beside `reopt_race`: the work the other form spent in the race; `None` on every other
+    /// solve.
+    #[pyo3(get)]
+    reopt_race_work: Option<u64>,
+    /// The dual steepest-edge weight of each row at the end of an LP solve, beside `basic_vars`:
+    /// what `LpReopt.set_root_edge_weights` takes. Only for a dual-simplex solve with
+    /// `presolve=False`, which ran on the model as given; `None` otherwise.
+    #[pyo3(get)]
+    dse_weights: Option<Vec<f64>>,
+    /// The variable basic in each row at the end of an LP solve (an index into the `n + m`
+    /// structurals then logicals), beside `dse_weights`; empty whenever `dse_weights` is `None`.
+    #[pyo3(get)]
+    basic_vars: Vec<usize>,
     /// The backend that solved, by qualified name: `"simplex"` unless `solve` named a
     /// plugin's backend.
     #[pyo3(get)]
@@ -626,6 +648,9 @@ fn solve(
             PresolveMode::Off
         };
     }
+    // The end-of-solve edge weights index the model the simplex ran on, which is the caller's
+    // only without presolve.
+    let raw = opts.presolve == PresolveMode::Off;
     if let Some(ew) = edge_weight {
         opts.edge_weight = match ew {
             "dantzig" => EdgeWeightMode::DualDantzig,
@@ -708,6 +733,15 @@ fn solve(
         pricer: None,
         budget_abort: None,
         tau_abort: None,
+        reopt_form: None,
+        reopt_race: None,
+        reopt_race_work: None,
+        dse_weights: if raw { sol.dse_weights.clone() } else { None },
+        basic_vars: if raw && sol.dse_weights.is_some() {
+            sol.basic_vars.clone()
+        } else {
+            Vec::new()
+        },
         backend,
         plugin,
         nodes: None,
@@ -777,6 +811,11 @@ fn solve_branch_and_bound(py: Python<'_>, lp: &PyLp, args: Mip) -> PyResult<PySo
         pricer: None,
         budget_abort: None,
         tau_abort: None,
+        reopt_form: None,
+        reopt_race: None,
+        reopt_race_work: None,
+        dse_weights: None,
+        basic_vars: Vec::new(),
         backend: BUILTIN_BACKEND.to_owned(),
         plugin: builtin_plugin(),
         nodes: Some(sol.nodes),
@@ -893,6 +932,17 @@ fn warm_solution(sol: einheit::lp::solution::Solution, wall: f64) -> PySolution 
         }),
         budget_abort: sol.reopt_budget_abort,
         tau_abort: sol.reopt_tau_abort,
+        reopt_form: sol.reopt_form.map(|f| {
+            match f {
+                einheit::lp::solution::ReoptForm::Primal => "primal",
+                einheit::lp::solution::ReoptForm::Dual => "dual",
+            }
+            .to_owned()
+        }),
+        reopt_race: sol.reopt_race,
+        reopt_race_work: sol.reopt_race_work,
+        dse_weights: None,
+        basic_vars: Vec::new(),
         backend: BUILTIN_BACKEND.to_owned(),
         plugin: builtin_plugin(),
         nodes: None,
@@ -967,12 +1017,46 @@ impl PyLpReopt {
         self.inner.set_root_pivots(pivots);
     }
 
+    /// Tell the handle the root solve's dual steepest-edge weights, `Solution.dse_weights` and
+    /// `Solution.basic_vars` of a `presolve=False` solve: `row_weights[r]` is row `r`'s weight
+    /// and `basic_vars[r]` the variable basic there. The small-basis child (a warm child the
+    /// handle re-solves on the model's LP dual) seeds its primal steepest-edge frame from them;
+    /// without them it starts from unit weights.
+    fn set_root_edge_weights(
+        &mut self,
+        row_weights: Vec<f64>,
+        basic_vars: Vec<usize>,
+    ) -> PyResult<()> {
+        let lp = self.lp.get();
+        let ntot = lp.inner.num_cols() + lp.inner.num_rows();
+        if row_weights.len() != basic_vars.len() {
+            return Err(PyValueError::new_err(format!(
+                "row_weights and basic_vars must have the same length, got {} and {}",
+                row_weights.len(),
+                basic_vars.len()
+            )));
+        }
+        if let Some(&v) = basic_vars.iter().find(|&&v| v >= ntot) {
+            return Err(PyValueError::new_err(format!(
+                "basic_vars entry {v} is out of range (n + m = {ntot})"
+            )));
+        }
+        if let Some(&w) = row_weights.iter().find(|w| !w.is_finite() || **w < 0.0) {
+            return Err(PyValueError::new_err(format!(
+                "row_weights must be finite and >= 0, got {w}"
+            )));
+        }
+        self.inner
+            .set_root_edge_weights(&row_weights, &basic_vars, ntot);
+        Ok(())
+    }
+
     /// Drop the held solver; the next call rebuilds from scratch.
     fn clear(&mut self) {
         self.inner.clear();
     }
 
-    #[pyo3(signature = (basis, bound_changes, *, max_iters=None, time_limit=None, reopt_pivot_budget=false, reopt_pivot_budget_ratio=None))]
+    #[pyo3(signature = (basis, bound_changes, *, max_iters=None, time_limit=None, reopt_pivot_budget=false, reopt_pivot_budget_ratio=None, dual_form=None, dual_steepest_edge=false))]
     // the Python signature IS the argument list: every knob a warm re-solve exposes is a keyword,
     // and grouping them behind a struct would hide them from `help()` and from the caller.
     #[allow(clippy::too_many_arguments)]
@@ -985,9 +1069,11 @@ impl PyLpReopt {
         time_limit: Option<f64>,
         reopt_pivot_budget: bool,
         reopt_pivot_budget_ratio: Option<f64>,
+        dual_form: Option<&str>,
+        dual_steepest_edge: bool,
     ) -> PyResult<PySolution> {
         let lp = self.lp.get();
-        let (statuses, opts) = warm_args(
+        let (statuses, mut opts) = warm_args(
             &lp.inner,
             &basis,
             &bound_changes,
@@ -996,6 +1082,23 @@ impl PyLpReopt {
             reopt_pivot_budget,
             reopt_pivot_budget_ratio,
         )?;
+        // `lp.simplex.warm_start.dual_form`, as the CLI's dive takes it: `auto` races the forms
+        // on a tall model's first child (the default), `on` re-solves on the LP dual, `off` never.
+        if let Some(form) = dual_form {
+            opts.reopt_dual_form = match form {
+                "auto" => ReoptDualForm::Auto,
+                "on" => ReoptDualForm::On,
+                "off" => ReoptDualForm::Off,
+                other => {
+                    return Err(PyValueError::new_err(format!(
+                        "dual_form must be \"auto\", \"on\" or \"off\", got {other:?}"
+                    )));
+                }
+            };
+        }
+        // `lp.simplex.warm_start.dual_steepest_edge`: the small-basis child prices on the mirror
+        // of the dual steepest edge, seeded from `set_root_edge_weights`.
+        opts.reopt_dual_steepest_edge = dual_steepest_edge;
         let handle = &mut self.inner;
         let (sol, wall) = py.detach(|| {
             let warm = RustWarmStart {
