@@ -201,7 +201,7 @@ default rule.
 | `conflict_shorten` | `mip.search.conflict.shorten=true\|false` | <B k="off">false</B> | With conflict analysis, shorten a learned row that is too long to the columns whose bounds its node changed, and refuse it only when still too long. |
 | `restart` | `mip.search.restart.enabled=true\|false` | <B k="off">false</B> | Restart the search after the root when enough integer columns are fixed. |
 | `restart_share` | `mip.search.restart.share=F` | <B k="carry">0.2</B> | The share of free integer columns the root fixings must fix for a restart. |
-| `restart_late` | `mip.search.restart.late=always\|flat\|never` | <B k="carry">always</B> | When the restart may fire once the tree has run longer than its root took. |
+| `restart_late` | `mip.search.restart.late=always\|flat\|never` | <B k="carry">Always</B> | When the restart may fire once the tree has run longer than its root took. |
 | `restart_min_reduction` | `mip.search.restart.min_reduction=F` | <B k="carry">0</B> | The share of free integer columns a restart must remove for the search to restart again. |
 | `restart_reference` | `mip.search.restart.reference=true\|false` | <B k="off">false</B> | A restarted search keeps the incumbent as a point of its own model, for its neighbourhood heuristics. |
 | `max_restarts` | — | <B k="carry">8</B> | Restarts per search at most. |
