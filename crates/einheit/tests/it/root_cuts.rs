@@ -1455,6 +1455,10 @@ fn node_cuts_that_age_out_prove_the_same_optimum_at_one_and_four_racers() {
         node_cut_every: every,
         node_cut_rows: f64::INFINITY,
         node_cut_age: age,
+        // The test reads the node cuts' optimum, not the heuristics: a lone racer runs a RINS
+        // sub-MIP after most nodes, and each sub-search separates at its own nodes under
+        // `node_cut_every`, which multiplies the one-racer run's work past the test's budget.
+        heur_one_racer: false,
         ..mip::Options::default()
     };
     let mut models: Vec<Lp> = (1..=6).map(|s| correlated_knapsack(24, 2, s)).collect();
@@ -1514,6 +1518,10 @@ fn node_cuts_that_back_off_prove_the_same_optimum_and_run_fewer_loops() {
         node_cut_every: every,
         node_cut_rows: f64::INFINITY,
         node_cut_backoff: backoff,
+        // The test reads the node cuts' optimum, not the heuristics: a lone racer runs a RINS
+        // sub-MIP after most nodes, and each sub-search separates at its own nodes under
+        // `node_cut_every`, which multiplies the one-racer run's work past the test's budget.
+        heur_one_racer: false,
         ..mip::Options::default()
     };
     let mut models: Vec<Lp> = (1..=4).map(|s| correlated_knapsack(24, 2, s)).collect();

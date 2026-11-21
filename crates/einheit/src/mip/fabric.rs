@@ -773,13 +773,27 @@ impl<'a> Shared<'a> {
     }
 
     /// Whether the search keeps the incumbent's searched-space point: a sub-MIP centres on it, and
-    /// plugin components see it.
+    /// plugin components see it. A lone racer that runs the worker's heuristics itself keeps it as
+    /// the queue does: without it every node job's sub-MIP is a RENS around the node's point with
+    /// no bound to beat, which finds the incumbent again after every node.
     pub(crate) fn keeps_search_point(&self) -> bool {
         self.opts.sub_mip
             || self.heur_queue
+            || self.lone_heuristics()
             || !self.opts.heuristics.is_empty()
             || !self.opts.separators.is_empty()
             || !self.opts.lazy.is_empty()
+    }
+
+    /// Whether the search's one racer runs the worker's heuristics itself
+    /// ([`Options::heur_one_racer`]): one racer, the queue option on but no queue, and not run
+    /// inside another search.
+    pub(crate) fn lone_heuristics(&self) -> bool {
+        self.opts.heur_queue
+            && self.opts.heur_one_racer
+            && self.racers == 1
+            && !self.heur_queue
+            && !self.nested()
     }
 
     /// The newest version of the relaxation with the rows added after the root; `None` while none

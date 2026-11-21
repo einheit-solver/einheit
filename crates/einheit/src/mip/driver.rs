@@ -3257,6 +3257,10 @@ struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
     local_runs: LocalRuns,
     /// Incumbents this racer installed: what a heuristic's call found.
     installs: u64,
+    /// Points the sub-MIP offered that the shared incumbent took, installed or not: what decides
+    /// whether a node job paid ([`Shared::node_job_done`]), where a point another racer beat
+    /// while the job ran still counts.
+    sub_mip_taken: u64,
     /// What this racer's donations under memory pressure and its takes from the pool's batches
     /// did ([`Options::spill`]).
     spill: SpillStats,
@@ -3352,9 +3356,10 @@ enum Offer {
 }
 
 impl Offer {
-    /// Whether it reached the shared incumbent.
-    fn carried(self) -> bool {
-        matches!(self, Offer::Taken { .. })
+    /// Whether it became the shared incumbent: a point no better than the incumbent is taken and
+    /// not installed, and a heuristic that found it found nothing.
+    fn installed(self) -> bool {
+        matches!(self, Offer::Taken { installed: true })
     }
 }
 
@@ -3493,6 +3498,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             // The root's work is not the tree's: the node loop starts the clock.
             away: true,
             installs: 0,
+            sub_mip_taken: 0,
             spill: SpillStats::default(),
             spill_mark: 0,
             spill_full_load: 0.0,
@@ -4268,12 +4274,10 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             if let Some(x) = out.point {
                 if let Some(inc) =
                     incumbent::verify(self.lp, &x, self.opts.int_tol, self.opts.feas_tol)
-                    && let Offer::Taken { installed } =
+                    && let Offer::Taken { installed: true } =
                         self.offer_incumbent(inc, Found::FeasibilityJump)
                 {
-                    if installed {
-                        shared.mark_fj_incumbent();
-                    }
+                    shared.mark_fj_incumbent();
                     self.stats.heur_incumbents += 1;
                 }
                 return;
@@ -4352,12 +4356,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     /// Whether this search's racer runs the worker's heuristics itself: one racer, the queue
     /// option on but no queue, and not run inside another search.
     fn local_heuristics_on(&self) -> bool {
-        let shared = self.shared;
-        self.opts.heur_queue
-            && self.opts.heur_one_racer
-            && shared.racers() == 1
-            && !shared.heur_queue()
-            && !shared.nested()
+        self.shared.lone_heuristics()
     }
 
     /// Between nodes, at most once per [`Options::heur_pool_poll`]: become a heuristics worker
@@ -4640,7 +4639,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         let began = Instant::now();
         self.stats.heur_jobs += 1;
         self.on_job = true;
-        let installed = self.stats.heur_incumbents;
+        let (installed, taken) = (self.stats.heur_incumbents, self.sub_mip_taken);
         let (installs, runs) = (self.installs, self.stats.sub_mip_runs);
         let inc_key = self.shared.incumbent_key();
         if job.root {
@@ -4650,8 +4649,10 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         }
         self.maybe_crossover();
         if !job.root {
-            self.shared
-                .node_job_done(self.stats.heur_incumbents > installed, inc_key);
+            self.shared.node_job_done(
+                self.stats.heur_incumbents > installed || self.sub_mip_taken > taken,
+                inc_key,
+            );
             // A call is a sub-MIP searched or a point found: a neighbourhood refused before its
             // search (too few fixings, no time) costs nothing and counts no miss.
             let found = self.installs > installs;
@@ -5427,7 +5428,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             return false;
         };
         self.root.closed_found = true;
-        if self.offer_incumbent(inc, Found::ClosedRens).carried() {
+        if self.offer_incumbent(inc, Found::ClosedRens).installed() {
             self.stats.heur_incumbents += 1;
         }
         true
@@ -5815,7 +5816,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
 
     /// Offer the root walks' point; it counts as theirs when it reaches the shared incumbent.
     fn offer_walk(&mut self, point: Incumbent) {
-        if self.offer_incumbent(point, Found::FixPropagate).carried() {
+        if self.offer_incumbent(point, Found::FixPropagate).installed() {
             self.stats.heur_incumbents += 1;
             self.stats.fixprop_found += 1;
         }
@@ -6026,7 +6027,11 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 let x = self.polished(&sol.x);
                 match x.and_then(|x| incumbent::verify(self.lp, &x, int_tol, self.opts.feas_tol)) {
                     Some(inc) => {
-                        if self.offer_incumbent(inc, Found::SubMip).carried() {
+                        let offer = self.offer_incumbent(inc, Found::SubMip);
+                        if matches!(offer, Offer::Taken { .. }) {
+                            self.sub_mip_taken += 1;
+                        }
+                        if offer.installed() {
                             self.stats.heur_incumbents += 1;
                         }
                         self.stats.sub_mip_stop = submip::Stop::Found;
@@ -9815,6 +9820,98 @@ mod tests {
             inner.nodes
         );
         assert_eq!((inner.fj_runs, inner.heur_jobs), (0, 0));
+    }
+
+    /// A lone racer that runs the worker's heuristics itself keeps the incumbent's point, as the
+    /// queue does, so its node jobs search a RINS neighbourhood with a bound to beat; without the
+    /// point each was a RENS around the node's point that found the incumbent again, and counted
+    /// it as one.
+    #[test]
+    fn a_lone_racer_keeps_the_incumbents_point_for_its_node_jobs() {
+        let lp = fractional_knapsack();
+        let lone = Options {
+            racers: 1,
+            heur_queue: true,
+            heur_one_racer: true,
+            ..Options::default()
+        };
+        assert!(!lone.sub_mip && lone.heuristics.is_empty());
+        let shared = Shared::new(&lp, None, &lone, -1.0, 1, MemoryWatch::none());
+        assert!(shared.lone_heuristics() && shared.keeps_search_point());
+        let off = Options {
+            heur_one_racer: false,
+            ..lone.clone()
+        };
+        let shared = Shared::new(&lp, None, &off, -1.0, 1, MemoryWatch::none());
+        assert!(!shared.lone_heuristics() && !shared.keeps_search_point());
+    }
+
+    /// A strongly correlated knapsack over three rows, thirty items: with no root cuts its tree
+    /// runs to hundreds of nodes.
+    fn long_knapsack() -> Lp {
+        let mut b = LpBuilder::new();
+        b.sense(crate::lp::Sense::Maximize);
+        let mut seed = 12_345u64;
+        let mut draw = || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            10.0 + ((seed >> 33) % 90) as f64
+        };
+        let w: Vec<[f64; 3]> = (0..30).map(|_| [draw(), draw(), draw()]).collect();
+        let x: Vec<_> = (0..30)
+            .map(|i| b.add_var(format!("x{i}"), w[i][0] + 10.0, 0.0, 1.0))
+            .collect();
+        for r in 0..3 {
+            let row: Vec<_> = x.iter().zip(&w).map(|(&c, wi)| (c, wi[r])).collect();
+            let cap = 0.5 * w.iter().map(|wi| wi[r]).sum::<f64>();
+            b.add_constraint(format!("cap{r}"), &row, f64::NEG_INFINITY, cap.floor());
+        }
+        let mut lp = b.build().unwrap();
+        lp.col_type = vec![VarType::Binary; 30];
+        lp
+    }
+
+    /// A lone racer's node jobs find only points better than the incumbent, so a sub-MIP does not
+    /// return a point after nearly every node, and `heur_incumbents` counts installs only. On the
+    /// carry before this fix every node job was a RENS that found the incumbent again.
+    #[test]
+    fn a_lone_racers_node_jobs_find_only_better_points() {
+        let lp = long_knapsack();
+        let opts = Options {
+            racers: 1,
+            presolve: false,
+            fix_propagate: false,
+            root_cuts: false,
+            closed_root: false,
+            heur_queue: true,
+            heur_one_racer: true,
+            // Feasibility jump's point would leave the sub-MIP on RENS until a better one lands.
+            feasibility_jump: false,
+            local_mip: false,
+            node_limit: Some(300),
+            ..Options::default()
+        };
+        let sol = search_with(&lp, &opts, Pseudocost::default());
+        eprintln!(
+            "nodes {} sub_mip_runs {} sub_mip_found {} heur_incumbents {} heur_jobs {} kind {}",
+            sol.nodes,
+            sol.sub_mip_runs,
+            sol.sub_mip_found,
+            sol.heur_incumbents,
+            sol.heur_jobs,
+            sol.sub_mip_kind
+        );
+        assert!(
+            sol.heur_jobs > 10,
+            "the racer ran node jobs: {}",
+            sol.heur_jobs
+        );
+        assert!(
+            4 * sol.sub_mip_found <= sol.heur_jobs,
+            "{} of {} node jobs found a point",
+            sol.sub_mip_found,
+            sol.heur_jobs
+        );
+        assert!(sol.heur_incumbents <= sol.sub_mip_found + 1);
     }
 
     /// A search run inside another races the threads its caller grants, never more than its
