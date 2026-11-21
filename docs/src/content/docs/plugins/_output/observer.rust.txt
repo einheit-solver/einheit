@@ -1,4 +1,4 @@
-Running einheit-lp 0.6.0
+Running einheit-lp 0.7.0
 [example]        0 pivots  dual phase 1  PhaseEnd
 [example]        1 pivots  dual phase 2  Refactorization
 [example]        2 pivots  dual phase 2  Refactorization
