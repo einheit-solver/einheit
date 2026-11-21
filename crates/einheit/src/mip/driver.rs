@@ -2085,10 +2085,11 @@ fn race_shared<Br: Brancher, R: Reporter>(
 /// or stalls rather than ending on the clock, the same node solved cold (the model with the
 /// node's bounds applied). The second `bool` says whether the cold solve ran.
 ///
-/// A warm start can end on an unrepairable singular basis, or conclude on a point the final
-/// feasibility audit rejects; einheit-lp reports both as `IterationLimit` with the reason in
-/// [`LpSolution::stop_reason`]. The node itself is not the problem — the basis it was started from
-/// is — so a cold solve usually concludes.
+/// A warm start can end on an unrepairable singular basis, conclude on a point the final
+/// feasibility audit rejects, or stop for a reason no limit explains (the dual loop finds every
+/// primal-infeasible row refused as a pivot row, even on fresh factors); einheit-lp reports each as
+/// `IterationLimit` with the reason in [`LpSolution::stop_reason`]. The node itself is not the
+/// problem — the basis it was started from is — so a cold solve usually concludes.
 ///
 /// A warm start can also **stall**: end on the iteration cap ([`StopReason::IterationCap`])
 /// nobody lowered. The default cap is a bound on a solve that has stopped making progress: a
@@ -2139,12 +2140,14 @@ pub fn solve_node_on(
 }
 
 /// Whether a warm start ended on a numerical failure rather than a budget: an unrepairable
-/// singular basis, or a concluded point the final audit rejected.
+/// singular basis, a concluded point the final audit rejected, or an exit no limit explains —
+/// the dual loop gives up that way when every primal-infeasible row is refused as a pivot row
+/// even on fresh factors. Each says the basis the node started from is the problem, not the node.
 fn failed_numerically(sol: &LpSolution) -> bool {
     sol.status == LpStatus::IterationLimit
         && matches!(
             sol.stop_reason,
-            StopReason::SingularBasis | StopReason::InfeasiblePoint
+            StopReason::SingularBasis | StopReason::InfeasiblePoint | StopReason::Unattributed
         )
 }
 
@@ -11280,6 +11283,37 @@ mod tests {
             let retry = retry_options(failed, &unlimited, Duration::from_secs(4)).expect("retried");
             assert_eq!(retry.time_limit, None);
         }
+    }
+
+    /// A warm start that stops for a reason no limit explains is solved again cold, under the same
+    /// pricing, as one that ends on a singular basis is. The dual loop gives up that way when every
+    /// primal-infeasible row is refused as a pivot row even on fresh factors, and the search
+    /// stopped without a claim on it (neos-3135526-osun, which the field proves infeasible in a
+    /// second).
+    #[test]
+    fn an_unattributed_warm_stop_is_retried_cold() {
+        let mut b = LpBuilder::new();
+        let x = b.add_var("x", -1.0, 0.0, 4.0);
+        b.add_constraint("r", &[(x, 2.0)], f64::NEG_INFINITY, 7.5);
+        let lp = b.build().unwrap();
+        let opts = LpOptions {
+            driver: Driver::Dual,
+            presolve: PresolveMode::Off,
+            ..LpOptions::default()
+        };
+        let unattributed = LpSolution {
+            status: LpStatus::IterationLimit,
+            stop_reason: StopReason::Unattributed,
+            ..lp_solve(&lp, &opts)
+        };
+        let retry = retry_options(&unattributed, &opts, Duration::ZERO).expect("retried cold");
+        assert_eq!(retry.edge_weight, opts.edge_weight);
+        // A stop the clock explains is the caller's budget, and is not retried.
+        let timed_out = LpSolution {
+            stop_reason: StopReason::TimeLimit,
+            ..unattributed.clone()
+        };
+        assert!(retry_options(&timed_out, &opts, Duration::ZERO).is_none());
     }
 
     /// Separation below the root makes a copy of the relaxation per batch of rows, so it stops
