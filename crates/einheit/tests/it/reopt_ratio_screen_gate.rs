@@ -3,7 +3,7 @@
 //!
 //! ADR 0039 (fixed nonbasics are refused dual ratio-test candidacy (the movability screen))
 //! promoted the movability screen into the carry: `Options::default()` resolves the dual ratio
-//! seat to `DualBfrtScreenedRatio`. The warm entry once resolved the seat through its own table,
+//! strategy to `DualBfrtScreenedRatio`. The warm entry once resolved the strategy through its own table,
 //! which matched on `bound_flip` alone and named the unscreened `DualBfrtRatio`, so every
 //! branch-and-bound child solve ran the pre-promotion ratio test while the root ran the carry's.
 //! Both entries now resolve through one function; this gate pins that they agree.

@@ -21,7 +21,7 @@
 //!
 //! - [`simplex::solve`] — solve an [`Lp`] with the shipped composition, returning a [`Solution`].
 //! - [`simplex::Options`] — tolerances, iteration cap, driver (primal / dual), presolve toggle,
-//!   and the run-time selectors that choose each seat's component.
+//!   and the run-time selectors that choose each strategy's component.
 //!
 //! ### Quick start (builder)
 //!

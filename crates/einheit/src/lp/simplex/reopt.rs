@@ -978,7 +978,7 @@ pub(super) struct WarmEntered {
     dual_loop: PhaseStats,
 }
 
-/// The one warm dispatch both entries share: resolve the dual seats from `opts` through the same
+/// The one warm dispatch both entries share: resolve the dual strategies from `opts` through the same
 /// [`DualCaps::resolve`] the cold entry uses, and run the warm path on `seed`. The two entries once
 /// resolved the ratio test through separate tables, and the warm one named the unscreened BFRT
 /// while the root ran the screened one; one resolution keeps them from diverging again.

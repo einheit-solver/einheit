@@ -1,6 +1,6 @@
-//! **The dual seats' components, resolved once per solve.**
+//! **The dual strategies' components, resolved once per solve.**
 //!
-//! The dual driver has three seats — the leaving-row rule ([`DualPricer`]), the leaving step
+//! The dual driver has three strategies — the leaving-row rule ([`DualPricer`]), the leaving step
 //! ([`DualRatioTest`]) and the route to dual feasibility ([`DualPhase1`]). [`DualCaps`] holds what
 //! the loop reads about the chosen components as flags, set when the solve is configured; the loop
 //! tests these flags instead of being compiled once per combination. The flags never change during
@@ -67,7 +67,7 @@ impl NativePricer {
     }
 }
 
-/// The dual seats' components for one solve, as the flags the loop reads and the names the solve
+/// The dual strategies' components for one solve, as the flags the loop reads and the names the solve
 /// reports. See the [module docs](self).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DualCaps {
@@ -89,14 +89,14 @@ pub(crate) struct DualCaps {
     pub(crate) names: [Cow<'static, str>; 3],
 }
 
-/// The dual seats as a solve receives them: the flags, and the pricer the loop calls through its
+/// The dual strategies as a solve receives them: the flags, and the pricer the loop calls through its
 /// interface when it is not one of the loop's own.
-pub(crate) struct DualSeats {
+pub(crate) struct DualStrategies {
     pub(crate) caps: DualCaps,
     pub(crate) pricer: Option<Box<dyn DualPricer>>,
 }
 
-impl From<DualCaps> for DualSeats {
+impl From<DualCaps> for DualStrategies {
     fn from(caps: DualCaps) -> Self {
         Self { caps, pricer: None }
     }
@@ -124,7 +124,7 @@ impl DualCaps {
     /// The components the run-time selectors on `opts` name, and the pricer the loop calls through
     /// its interface when that pricer is not one of the loop's own.
     #[must_use]
-    pub(crate) fn resolve(opts: &Options) -> DualSeats {
+    pub(crate) fn resolve(opts: &Options) -> DualStrategies {
         let ratio = match opts.dual.ratio.pick() {
             RatioPick::BfrtScreened => Self::ratio::<DualBfrtScreenedRatio>(),
             RatioPick::Bfrt => Self::ratio::<DualBfrtRatio>(),
@@ -143,7 +143,7 @@ impl DualCaps {
             Some(native) => {
                 Self::assemble(Some(native), native.name().into(), ratio, phase1).into()
             }
-            None => DualSeats {
+            None => DualStrategies {
                 caps: Self::assemble(None, factory.name().to_owned().into(), ratio, phase1),
                 pricer: Some(pricer),
             },
@@ -196,9 +196,9 @@ mod tests {
                 };
                 o.dual.ratio.bound_flip = $bf;
                 o.dual.ratio.movability_screen = $screen;
-                let seats = DualCaps::resolve(&o);
-                assert!(seats.pricer.is_none());
-                assert_eq!(seats.caps, DualCaps::of::<$dr, $h>($dp));
+                let strategies = DualCaps::resolve(&o);
+                assert!(strategies.pricer.is_none());
+                assert_eq!(strategies.caps, DualCaps::of::<$dr, $h>($dp));
             }};
         }
         use DualPhase1Mode::{BoundFlip, CostShift};
@@ -264,7 +264,7 @@ mod tests {
             })),
             ..Options::default()
         };
-        let DualSeats { caps, pricer } = DualCaps::resolve(&native);
+        let DualStrategies { caps, pricer } = DualCaps::resolve(&native);
         assert!(pricer.is_none());
         assert!(caps.devex && caps.edge_weights && !caps.steepest_edge);
 
@@ -272,7 +272,7 @@ mod tests {
             dual_pricer: Some(DualPricerFactory::new("test.lowest", || Box::new(Lowest))),
             ..Options::default()
         };
-        let DualSeats { caps, pricer } = DualCaps::resolve(&other);
+        let DualStrategies { caps, pricer } = DualCaps::resolve(&other);
         assert_eq!(
             pricer.map(|p| p.name().to_owned()).as_deref(),
             Some("test.lowest")

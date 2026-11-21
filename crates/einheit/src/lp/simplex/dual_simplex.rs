@@ -35,7 +35,7 @@ use super::*;
 /// The dual driver's three pluggable strategies and the state they maintain — everything a dual
 /// pivot needs that is not in the shared [`SimplexCore`]. See the [module docs](self).
 pub(super) struct DualSimplex {
-    /// The dual seats' components for this solve, as the capability flags the loop reads
+    /// The dual strategies' components for this solve, as the capability flags the loop reads
     /// ([`DualCaps`]): which edge weights the pricer keeps, whether the ratio test flips bounds and
     /// screens fixed nonbasics, and which phase 1 runs. Fixed for the solve.
     pub(super) caps: DualCaps,

@@ -1,4 +1,4 @@
-//! **The dual seats resolve at run time, the same way on every entry.**
+//! **The dual strategies resolve at run time, the same way on every entry.**
 //!
 //! A solve resolves its three dual components — the pricer (`edge_weight`), the ratio test
 //! (`dual.ratio.bound_flip`, `dual.ratio.movability_screen`) and phase 1 (`dual_phase1`) — once,
@@ -7,7 +7,7 @@
 //!
 //! - every setting solves to the published optimum, at a feasible and consistent point;
 //! - the reported composition names exactly the components the setting selects, and moves off the
-//!   carry's only in the seats the setting changes;
+//!   carry's only in the strategies the setting changes;
 //! - the 18 settings report 18 distinct compositions, so the report cannot be a constant;
 //! - the cold entry (`solve`) and the warm entry (`reoptimize`) resolve every setting to the same
 //!   components.
@@ -72,7 +72,7 @@ fn settings() -> Vec<Setting> {
     out
 }
 
-/// The last three entries of a reported composition — the dual seats — with their module paths
+/// The last three entries of a reported composition — the dual strategies — with their module paths
 /// dropped.
 fn dual_names(composition: &str) -> Vec<String> {
     let inner = composition
@@ -104,16 +104,16 @@ fn every_setting_solves_and_reports_its_components() {
         let primal: Vec<&str> = sol.composition.split(", ").take(4).collect();
         assert_eq!(
             primal, carry_primal,
-            "a dual selector moved a primal-side seat"
+            "a dual selector moved a primal-side strategy"
         );
         assert!(seen.insert(sol.composition.clone()), "{}", sol.composition);
     }
     assert_eq!(seen.len(), 18);
 }
 
-/// A one-seat change moves the reported composition off the carry's by exactly that seat's name.
+/// A one-strategy change moves the reported composition off the carry's by exactly that strategy's name.
 #[test]
-fn a_one_seat_change_moves_only_that_seat() {
+fn a_one_strategy_change_moves_only_that_strategy() {
     let lp = afiro();
     let carry = carry_composition();
     let mut unscreened = Options::default();
@@ -147,7 +147,7 @@ fn a_one_seat_change_moves_only_that_seat() {
 /// max 5x + 4y  s.t.  6x + 4y <= 24,  x + 2y <= 6,  x, y in [0, 10] — LP optimum (3, 1.5), so the
 /// child `y <= 1` is a genuine warm re-solve.
 fn branching_lp() -> Lp {
-    let mut b = LpBuilder::new().named("DUAL_SEAT_RESOLUTION");
+    let mut b = LpBuilder::new().named("DUAL_STRATEGY_RESOLUTION");
     b.sense(Sense::Maximize);
     let x = b.add_var("x", 5.0, 0.0, 10.0);
     let y = b.add_var("y", 4.0, 0.0, 10.0);

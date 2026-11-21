@@ -13,12 +13,12 @@
 //! every strategy's state at once: a driver composes the core it pivots against, rather than
 //! inheriting it.
 //!
-//! ## Two seats, resolved once per solve
+//! ## Two strategies, resolved once per solve
 //!
-//! The core holds exactly the two seats the **per-pivot** path crosses — the factorization and the
+//! The core holds exactly the two strategies the **per-pivot** path crosses — the factorization and the
 //! orchestrator — as components resolved before the first pivot (`Box<dyn Basis + Send>`,
 //! `Box<dyn SolveOrchestrator + Send>`). Each FTRAN, BTRAN or update is one call through the component's
-//! table, never one per entry of a solve. The *policy* seats (pricer, ratio test, phase 1) belong to the **driver**, not to the
+//! table, never one per entry of a solve. The *policy* strategies (pricer, ratio test, phase 1) belong to the **driver**, not to the
 //! core — the core never dispatches on them.
 //!
 //! ## This phase: state, not behaviour

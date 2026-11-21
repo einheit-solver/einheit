@@ -362,7 +362,7 @@ pub(crate) struct LpService<'c> {
     pub(crate) opts: &'c crate::lp::Options,
 }
 
-/// The brancher seat for a search whose rule comes from the registry: [`Brancher`] over the
+/// The branching strategy for a search whose rule comes from the registry: [`Brancher`] over the
 /// table's calls.
 impl Brancher for TableBrancher {
     fn select(&mut self, lp: &Lp, x: &[f64], int_tol: f64) -> Option<(usize, f64)> {

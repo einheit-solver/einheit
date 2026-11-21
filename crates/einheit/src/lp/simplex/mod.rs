@@ -548,18 +548,18 @@ use self::core::SimplexCore;
 mod primal_simplex;
 use primal_simplex::PrimalSimplex;
 
-/// The **dual backend** — `DualSimplex`: the dual seats' capabilities and the state the dual
+/// The **dual backend** — `DualSimplex`: the dual strategies' capabilities and the state the dual
 /// driver maintains, split off the `Solver` monolith (Phase 4). State only; the methods stay in
 /// `dual.rs` / `dual_ratio.rs` / `dse.rs`.
 mod dual_simplex;
 use dual_simplex::DualSimplex;
 
-/// The dual seats' capabilities, resolved once per solve from the run-time selectors.
+/// The dual strategies' capabilities, resolved once per solve from the run-time selectors.
 mod dual_caps;
 
 /// The dual pricer called through its interface, when it is not one of the loop's own.
-mod pricer_seat;
-use dual_caps::{DualCaps, DualSeats, NativePricer};
+mod pricer_interface;
+use dual_caps::{DualCaps, DualStrategies, NativePricer};
 
 /// The primal simplex driver — two-phase primal, pricing entry, primal ratio test — carved out of
 /// the `Solver` loop. Shares `phase2`/`price`/`reduced_cost`/feasibility helpers with
@@ -951,7 +951,7 @@ fn composition_name(primal: [&str; 4], dual: &DualCaps) -> String {
     format!("({basis}, {pricing}, {ratio}, {orchestrator}, {pricer}, {dual_ratio}, {phase1})")
 }
 
-/// The dual ratio seat, resolved from its two runtime selectors — the value [`DualCaps::resolve`]
+/// The dual ratio strategy, resolved from its two runtime selectors — the value [`DualCaps::resolve`]
 /// reads for every entry, cold and warm, so they cannot resolve the same `Options` to different
 /// ratio tests.
 ///
@@ -966,7 +966,7 @@ pub(crate) enum RatioPick {
 }
 
 impl DualRatioConfig {
-    /// Resolve the ratio seat this configuration names — see [`RatioPick`].
+    /// Resolve the ratio strategy this configuration names — see [`RatioPick`].
     #[inline]
     pub(crate) fn pick(&self) -> RatioPick {
         match (self.bound_flip, self.movability_screen) {
@@ -978,7 +978,7 @@ impl DualRatioConfig {
 }
 
 /// **The dual entry.** Route the instance (the adaptive units that amend `opts` or hint the basis),
-/// resolve the dual seats from the routed `opts` — once, before the first pivot — and run the
+/// resolve the dual strategies from the routed `opts` — once, before the first pivot — and run the
 /// solver. Every cold entry funnels through here, so the components a solve runs are always the
 /// ones its routed `Options` name. The warm-start entry [`reoptimize`] resolves through the same
 /// [`DualCaps::resolve`].
@@ -1019,7 +1019,7 @@ fn construct_and_run<'a>(
     pricing: Box<dyn Pricing + Send>,
     ratio: Box<dyn RatioTest + Send>,
     orchestrator: Box<dyn SolveOrchestrator + Send>,
-    dual: DualSeats,
+    dual: DualStrategies,
 ) -> Solution {
     #[cfg(feature = "iter-profile")]
     let sp_construct = std::time::Instant::now();
@@ -1176,7 +1176,7 @@ fn route_instance(lp: &Lp, opts: &Options, basis: &dyn Basis) -> InstanceRouting
 /// against the same pricing.
 ///
 /// `solve_with_basis`, [`solve_with_pricing`] and [`solve_with_ratio_test`] are the **value ladder**: the
-/// primal-side seats are passed as constructed values, positionally, and the dual-side seats come
+/// primal-side strategies are passed as constructed values, positionally, and the dual-side strategies come
 /// from the runtime selectors on `opts`, exactly as [`solve`] resolves them. They run the model they
 /// are handed, raw.
 #[must_use]
@@ -1784,7 +1784,7 @@ struct Solver<'a> {
     /// Standard>` is the shipped primal composition, named as a type.
     primal: PrimalSimplex,
 
-    /// The **dual backend** ([`DualSimplex`], Phase 4): the dual seats' capabilities ([`DualCaps`])
+    /// The **dual backend** ([`DualSimplex`], Phase 4): the dual strategies' capabilities ([`DualCaps`])
     /// and the state the dual driver maintains (steepest-edge weights and their schedule,
     /// positive-edge, perturbation, maintained reduced costs, the taboos, bound-flip phase-1
     /// bookkeeping).
@@ -1820,7 +1820,7 @@ impl<'a> Solver<'a> {
         pricer: Box<dyn Pricing + Send>,
         ratio: Box<dyn RatioTest + Send>,
         orchestrator: Box<dyn SolveOrchestrator + Send>,
-        dual: DualSeats,
+        dual: DualStrategies,
     ) -> Self {
         Self::build(
             lp,
@@ -1844,7 +1844,7 @@ impl<'a> Solver<'a> {
         mut pricer: Box<dyn Pricing + Send>,
         ratio: Box<dyn RatioTest + Send>,
         orchestrator: Box<dyn SolveOrchestrator + Send>,
-        dual: DualSeats,
+        dual: DualStrategies,
     ) -> Self {
         let n = lp.num_cols();
         let m = lp.num_rows();

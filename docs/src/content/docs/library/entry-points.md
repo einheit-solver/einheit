@@ -9,8 +9,8 @@ This page covers the simplex's entry points, in `einheit::lp`. To solve a model 
 an engine, use `einheit::solve` (see the [Overview](/library/embedding/)); it calls `solve` below
 for a model without integer columns.
 
-`solve` runs the shipped composition. The other entry points exist because every strategy is a
-swappable seat, and a caller sometimes needs to supply a component rather than accept the
+`solve` runs the shipped composition. The other entry points exist because every strategy is
+swappable, and a caller sometimes needs to supply a component rather than accept the
 default.
 
 ## The map
@@ -40,16 +40,16 @@ this model.
 pub fn solve(lp: &Lp, opts: &Options) -> Solution
 ```
 
-The default composition, with presolve and scaling applied per `opts`. The dual seats are read
+The default composition, with presolve and scaling applied per `opts`. The dual strategies are read
 from `opts` and resolved to components once per solve, before the first pivot. This is what you
 want unless you have a reason not to.
 
-### Choosing a component for a seat
+### Choosing a component for a strategy
 
-Each seat of the simplex holds one component. The dual seats are chosen by fields on `Options`;
-the primal seats by the value ladder below.
+Each strategy of the simplex is filled by one component. The dual strategies are chosen by fields on `Options`;
+the primal strategies by the value ladder below.
 
-| Seat | Chosen by | Components |
+| Strategy | Chosen by | Components |
 | --- | --- | --- |
 | Factorization | the value ladder | `SparseLu` (the default), `DenseInverse` (a reference oracle) |
 | Primal pricing | the value ladder | `Devex` (the default), `Dantzig` |
@@ -78,8 +78,8 @@ The built-in backend `simplex` is `solve`. See [Plugins](/plugins/).
 
 ## The value ladder
 
-Three entries take the primal seats **as constructed values**, positionally, and run the model
-raw. The dual seats are read from `opts`, as `solve` reads them. Use these when you already hold
+Three entries take the primal strategies **as constructed values**, positionally, and run the model
+raw. The dual strategies are read from `opts`, as `solve` reads them. Use these when you already hold
 a constructed strategy — a reference factorization built in a test, for example.
 
 ```rust
@@ -199,7 +199,7 @@ Three things to know:
   structurals then logicals.
 
 `bound_changes` are **absolute** bounds, not deltas: `(col, lo, hi)` overrides that column's bounds
-outright. Its dual seats come from `opts`, resolved exactly as `solve` resolves them.
+outright. Its dual strategies come from `opts`, resolved exactly as `solve` resolves them.
 
 ## Reflection
 
