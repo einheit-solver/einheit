@@ -229,7 +229,7 @@ def test_mip_arguments_are_refused_on_an_lp_solve(kwargs: dict[str, object]) -> 
         ({"time_limit": 0.0}, "time_limit"),
         ({"brancher": "nope"}, "mip.branching.use"),
         ({"separators": ["nope"]}, "mip.cuts.separators.use"),
-        ({"plugin_settings": {"pseudocost": {"table": "racer"}}}, "no slot selects"),
+        ({"plugin_settings": {"pseudocost": {"table": "racer"}}}, "no strategy selects"),
         ({"plugin_settings": {"reliability": {"nope": 1}}}, "nope"),
     ],
 )

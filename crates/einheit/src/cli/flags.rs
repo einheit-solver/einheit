@@ -44,11 +44,11 @@ use super::lp::PresolveFlags;
 
 pub(crate) use crate::model::solution_file::SolutionFormat;
 
-/// One setting of a plugin item, as a file or `--set` gave it: `<slot>.<plugin>.<item>.<key>`.
+/// One setting of a plugin item, as a file or `--set` gave it: `<strategy>.<plugin>.<item>.<key>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PluginValue {
-    /// The slot the item fills: `lp`, `observers` or `controllers`.
-    pub(crate) slot: String,
+    /// The strategy the item fills: `lp`, `observers` or `controllers`.
+    pub(crate) strategy: String,
     /// The item's qualified name, `<plugin>.<item>`.
     pub(crate) item: String,
     /// The setting's key.
@@ -148,7 +148,7 @@ pub(crate) struct Settings {
     pub(crate) observers: Vec<String>,
     /// `controllers.use`: controllers by registry name, in order.
     pub(crate) controllers: Vec<String>,
-    /// A plugin item's settings as given, `<slot>.<plugin>.<item>.<key>`, in order.
+    /// A plugin item's settings as given, `<strategy>.<plugin>.<item>.<key>`, in order.
     pub(crate) plugin_values: Vec<PluginValue>,
     /// Every einheit setting a file or `--set` applied, in order: what the selected backend must
     /// read, or the run is refused.

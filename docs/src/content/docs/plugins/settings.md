@@ -65,8 +65,8 @@ pages read theirs: the [controller](/plugins/kinds/controller/#example), the
 
 ## Where a run sets them
 
-A part's settings sit under the slot it fills and its qualified name,
-`<slot>.<plugin>.<item>.<key>`:
+A part's settings sit under the strategy it fills and its qualified name,
+`<strategy>.<plugin>.<item>.<key>`:
 
 | Kind | Settings under |
 | --- | --- |

@@ -21,7 +21,7 @@ measure.
 
 ## The file
 
-A config file is TOML. Settings form a tree: a **slot** chooses one component with `use`, and
+A config file is TOML. Settings form a tree: a **strategy** chooses one component with `use`, and
 the settings of the chosen component sit below it. Each part of the tree is a table, and each
 setting is a key in it:
 
@@ -62,9 +62,9 @@ A dotted key means the same as the table form, so `lp.simplex.method.dual.phase1
 "costshift"` at the top of a file is the same setting as `use = "costshift"` under
 `[lp.simplex.method.dual.phase1]`.
 
-A setting of a component that its slot does not choose is refused when the slot is set. With
+A setting of a component that its strategy does not choose is refused when the strategy is set. With
 `lp.simplex.method.use = "primal"`, any `lp.simplex.method.dual` setting stops the run, because it
-would never be read. A slot left unset may be decided while the model is solved (the dual pricing
+would never be read. A strategy left unset may be decided while the model is solved (the dual pricing
 rule is), so the settings of each of its components are accepted.
 
 ## Worked examples
@@ -250,7 +250,7 @@ release.
 :::
 
 A MIP solve, by [`einheit mip`](/cli/mip/) or by `einheit` on a model with integer columns, reads
-the `mip.*` tree. Its slots select the search's components by name: the branching rule, the primal
+the `mip.*` tree. Its strategies select the search's components by name: the branching rule, the primal
 heuristics, the cut separators and the lazy-constraint checks. Its other keys configure the rest of
 the search, such as `mip.probing.mode`. The limits and the output options are
 [command-line options](/cli/reference/#mip-command-line-options) and have no setting.
@@ -259,7 +259,7 @@ One settings file can hold both solvers' settings. A MIP solve ignores the file'
 an LP solve ignores its `[mip]` table. A single `--set` for the other solver is refused: a MIP solve
 refuses `--set lp.…`, and an LP solve refuses `--set mip.…`. The LP problems a MIP solve
 solves at its nodes do not read the `lp.*` settings. `einheit config` prints the `mip.*` settings
-after the LP settings, together with the names each slot accepts. A setting a `--config` file or a
+after the LP settings, together with the names each strategy accepts. A setting a `--config` file or a
 `--set` changed is printed live; every other setting is commented out with its default.
 
 ### Search settings
@@ -305,13 +305,13 @@ pump and turns fix-and-propagate off. With `--set`, separate the names of a list
 $ einheit mip model.mps --set mip.cuts.separators.use=cmir,gmi,clique
 ```
 
-A slot that is set overrides the setting that switches the same component. For
+A strategy that is set overrides the setting that switches the same component. For
 example, `mip.cuts.clique=true` has no effect when `mip.cuts.separators.use` is set and does not list
 `clique`.
 
 ### Built-in names
 
-The [setting reference](/cli/reference/#mip-settings) lists the built-in names each slot accepts.
+The [setting reference](/cli/reference/#mip-settings) lists the built-in names each strategy accepts.
 They are described on [Branching](/milp/branching/), [Primal heuristics](/milp/heuristics/) and
 [Cutting planes](/milp/cuts/). `indicator` applies to indicator constraints, which only the Rust
 library can build.
@@ -321,7 +321,7 @@ plugin has an item of that kind and name. See [MIP plugins](/plugins/mip/).
 
 ### Component settings
 
-A component's settings sit under its slot and its name. For a plugin item, the name is qualified,
+A component's settings sit under its strategy and its name. For a plugin item, the name is qualified,
 and in a TOML file it is quoted.
 
 ```toml
@@ -341,12 +341,12 @@ The [option reference](/cli/reference/#component-settings) lists the settings of
 components with their values and defaults.
 
 [Branching](/milp/branching/) describes what each one changes. The built-in heuristics and
-separators have no settings under their slots. Their budgets are
+separators have no settings under their strategies. Their budgets are
 [search settings](#search-settings), such as `mip.fix_propagate.flips` and
 `mip.cuts.cmir.f0_max`.
 
 A MIP setting is refused, before the model is read, when its key is unknown, its value does not
-parse, or it belongs to a component that its slot does not select.
+parse, or it belongs to a component that its strategy does not select.
 
 ## Plugins
 
@@ -359,7 +359,7 @@ listed at the end of `einheit config`'s output, with the names the loaded plugin
 | `observers.use` | a list of observers | `[]` |
 | `controllers.use` | a list of controllers | `[]` |
 | `plugins.path` | a list of plugin libraries or directories to load | `[]` |
-| `<slot>.<plugin>.<item>.<setting>` | one setting the selected item declares, where `<slot>` is `lp`, `observers` or `controllers` | the item's default |
+| `<strategy>.<plugin>.<item>.<setting>` | one setting the selected item declares, where `<strategy>` is `lp`, `observers` or `controllers` | the item's default |
 
 See [Selecting plugins](/plugins/selecting/).
 

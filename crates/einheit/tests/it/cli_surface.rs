@@ -414,7 +414,7 @@ fn a_replaced_key_names_its_new_key() {
     );
 }
 
-/// A setting of a component its slot does not select is refused before the model is read,
+/// A setting of a component its strategy does not select is refused before the model is read,
 /// naming the setting, the component and the selection.
 #[test]
 fn a_setting_of_an_unselected_component_is_refused() {

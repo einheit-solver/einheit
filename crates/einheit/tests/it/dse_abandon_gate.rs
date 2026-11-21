@@ -154,7 +154,7 @@ fn a_non_firing_instance_is_untouched_by_the_arm() {
 
 /// **The switch is refused under every pricer but steepest-edge.** Devex has no `τ` solve to
 /// abandon and Dantzig has no edge weights at all, so the switch is a setting of the `steepest`
-/// component: with the pricing slot set to another rule it would never be read, and the run stops
+/// component: with the pricing strategy set to another rule it would never be read, and the run stops
 /// before solving rather than run a configuration that differs from the one asked for.
 #[test]
 fn the_switch_is_refused_under_the_other_pricers() {

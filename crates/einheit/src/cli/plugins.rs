@@ -115,7 +115,7 @@ pub(crate) fn select(registry: &mut Registry, s: &Settings) -> Result<Selection,
         .chain(&s.dual_pricer)
         .map(String::as_str);
     load_selected(registry, names, s.project.as_ref(), "einheit lp")?;
-    // The items each slot selects, by qualified name: a setting may only be given for one of them.
+    // The items each strategy selects, by qualified name: a setting may only be given for one of them.
     let backend_named = s.backend.as_deref().unwrap_or(BUILTIN_BACKEND);
     let backend_item = registry
         .resolve(Kind::Backend, backend_named)
@@ -132,7 +132,7 @@ pub(crate) fn select(registry: &mut Registry, s: &Settings) -> Result<Selection,
     };
     let observer_items = resolve_all(Kind::Observer, &s.observers, "observers.use")?;
     let controller_items = resolve_all(Kind::Controller, &s.controllers, "controllers.use")?;
-    let pricer_key = format!("{}.use", super::config::PRICER_SLOT);
+    let pricer_key = format!("{}.use", super::config::PRICER_STRATEGY);
     let pricer_item = s
         .dual_pricer
         .as_deref()
@@ -146,7 +146,7 @@ pub(crate) fn select(registry: &mut Registry, s: &Settings) -> Result<Selection,
     // Each item's values, grouped, in the order given (a later value for a key wins).
     let mut items: Vec<(&str, &str)> = Vec::new();
     for v in &s.plugin_values {
-        let selected = match v.slot.as_str() {
+        let selected = match v.strategy.as_str() {
             "lp" => backend_item == v.item,
             "observers" => observer_items.contains(&v.item),
             "controllers" => controller_items.contains(&v.item),
@@ -154,26 +154,26 @@ pub(crate) fn select(registry: &mut Registry, s: &Settings) -> Result<Selection,
         };
         if !selected {
             return Err(format!(
-                "`{slot}.{item}.{key}` sets a setting of `{item}`, which this run does not \
-                 select in `{slot}.use`",
-                slot = v.slot,
+                "`{strategy}.{item}.{key}` sets a setting of `{item}`, which this run does not \
+                 select in `{strategy}.use`",
+                strategy = v.strategy,
                 item = v.item,
                 key = v.key
             ));
         }
-        if !items.contains(&(v.slot.as_str(), v.item.as_str())) {
-            items.push((&v.slot, &v.item));
+        if !items.contains(&(v.strategy.as_str(), v.item.as_str())) {
+            items.push((&v.strategy, &v.item));
         }
     }
-    for (slot, item) in items {
+    for (strategy, item) in items {
         let values = s
             .plugin_values
             .iter()
-            .filter(|v| v.slot == slot && v.item == item)
+            .filter(|v| v.strategy == strategy && v.item == item)
             .map(|v| (v.key.as_str(), v.text.as_str()));
         registry
             .configure_text(item, values)
-            .map_err(|why| format!("`{slot}.{item}`: {why}"))?;
+            .map_err(|why| format!("`{strategy}.{item}`: {why}"))?;
     }
 
     let backend = backend_item;
@@ -363,7 +363,7 @@ mod tests {
         assert_eq!(
             s.plugin_values,
             [crate::cli::flags::PluginValue {
-                slot: "lp".into(),
+                strategy: "lp".into(),
                 item: "test.fast".into(),
                 key: "mode".into(),
                 text: "thorough".into(),

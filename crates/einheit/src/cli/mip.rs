@@ -214,15 +214,15 @@ The search is configured by `mip.*` settings, not options: put them in a TOML fi
 const MIP_LONG_FOOTER: &str = "\
 Solver settings: everything that configures the search is a `mip.*` setting, and the search's \
 components (the branching rule, the heuristics, the cut separators, lazy constraints, observers \
-and controllers) are selected in the `mip.*` slots. Settings go in a TOML file read by \
+and controllers) are selected in the `mip.*` strategies. Settings go in a TOML file read by \
 -c/--config, or one at a time with -s/--set mip.key=value, for example \
 `--set mip.cuts.clique=true`; `einheit config` prints them with their defaults. Settings, and \
---racers with its setting mip.racers, apply left to right, so a later one wins; a slot that is \
+--racers with its setting mip.racers, apply left to right, so a later one wins; a strategy that is \
 set decides over the settings that switch its components. An on|off setting takes true or false. A settings file may also hold `lp.*` \
 settings, which `einheit lp` reads and a MIP solve leaves alone.";
 
 /// The `mip.*` settings `einheit config` prints after the LP tree, with the names `registry`
-/// offers for each slot and the settings `tree` holds as live lines.
+/// offers for each strategy and the settings `tree` holds as live lines.
 pub(super) fn render(
     registry: &crate::plugin::Registry,
     tree: &crate::mip::settings::Tree,
@@ -232,7 +232,7 @@ pub(super) fn render(
 
 /// The MIP search's settings an `einheit config` run gave: the project file's, then its
 /// `--config` files' `[mip]` tables and its `mip.*` `--set`s in order, read as `einheit mip`
-/// reads them. Each value is checked by its option, as a MIP solve checks it; the slots'
+/// reads them. Each value is checked by its option, as a MIP solve checks it; the strategies'
 /// selections are checked against the registry by [`check`].
 pub(super) fn settings_tree(
     settings: &flags::Settings,
@@ -349,13 +349,13 @@ pub(super) fn reference_markdown() -> String {
                 },
             );
             let mut description = flag.help.to_owned();
-            if let Some(slot) = flag.setting
-                && let Some(item) = slot.item
+            if let Some(strategy) = flag.setting
+                && let Some(item) = strategy.item
             {
                 let _ = write!(
                     description,
                     " Decided by `{}` instead when that is set: there, the component is `{item}`.",
-                    slot.key
+                    strategy.key
                 );
             }
             let former = match flag.name {
@@ -376,7 +376,7 @@ pub(super) fn reference_markdown() -> String {
     let registry = crate::mip::plugin::registry();
     let keys = crate::mip::settings::keys(&registry);
     out.push_str(
-        "\n### Slots\n\nEach `use` key is a slot that selects components by name; see \
+        "\n### Strategies\n\nEach `use` key is a strategy that selects components by name; see \
          [MIP settings](/cli/config/#mip-settings). A list replaces the default list. \
          `mip.preview_notice` sits beside them.\n\n| Setting | Values | Default | Description |\n\
          | --- | --- | --- | --- |\n",
@@ -405,11 +405,11 @@ pub(super) fn reference_markdown() -> String {
     }
     out.push_str(
         "\n### Component settings\n\nThe settings of einheit's own components. A setting sits \
-         under its component's slot and name, and is refused when the slot does not select the \
+         under its component's strategy and name, and is refused when the strategy does not select the \
          component.\n\n| Setting | Values | Default | Description |\n| --- | --- | --- | --- |\n",
     );
     for key in &keys {
-        let Some(slot) = key.key.strip_suffix(".use") else {
+        let Some(strategy) = key.key.strip_suffix(".use") else {
             continue;
         };
         for item in &key.names {
@@ -427,7 +427,7 @@ pub(super) fn reference_markdown() -> String {
                 };
                 let _ = writeln!(
                     out,
-                    "| `{slot}.{item}.{}` | {values} | `{}` | {} |",
+                    "| `{strategy}.{item}.{}` | {values} | `{}` | {} |",
                     spec.key,
                     spec.default.to_toml(),
                     cell(&spec.help)

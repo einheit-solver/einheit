@@ -1,8 +1,8 @@
-//! **The settings tree of the MIP search**: the search's slots, the components selected in them,
+//! **The settings tree of the MIP search**: the search's strategies, the components selected in them,
 //! and each component's settings — from a TOML file (`--config`) and one at a time
 //! (`--set key=value`), checked against the plugin registry before the model is read.
 //!
-//! The slots, in the style of `einheit`'s `lp.use`:
+//! The strategies, in the style of `einheit`'s `lp.use`:
 //!
 //! | key | selects | |
 //! |---|---|---|
@@ -12,14 +12,14 @@
 //! | `mip.lazy.use` | the lazy-constraint checks | a list; none by default |
 //! | `observers.use`, `controllers.use` | the search's observers and controllers | lists |
 //!
-//! Beside the slots, `mip.preview_notice` (`true` by default) says whether the `einheit` binary
+//! Beside the strategies, `mip.preview_notice` (`true` by default) says whether the `einheit` binary
 //! prints its one-line preview notice on stderr before a MIP solve.
 //!
 //! einheit's own components are unqualified (`reliability`, `gmi`); a plugin's are
 //! `<plugin>.<item>`, or the item's name alone when exactly one plugin has it. A component's
-//! settings sit under its slot at its name: `mip.branching.reliability.chain`, and for a plugin's
-//! `mip.lazy.<plugin>.<item>.<key>`. A setting of a component its slot does not select is refused,
-//! naming the key and what the slot selects. `plugins.path` lists the plugin libraries, or
+//! settings sit under its strategy at its name: `mip.branching.reliability.chain`, and for a plugin's
+//! `mip.lazy.<plugin>.<item>.<key>`. A setting of a component its strategy does not select is refused,
+//! naming the key and what the strategy selects. `plugins.path` lists the plugin libraries, or
 //! directories of them, a run loads, after those `EINHEIT_PLUGIN_PATH` lists.
 //!
 //! ```toml
@@ -50,17 +50,17 @@ use crate::mip::Options;
 use crate::mip::fp;
 use crate::mip::plugin::{self, BranchingRule};
 
-/// The slot of the branching rule.
+/// The strategy of the branching rule.
 pub(crate) const BRANCHING: &str = "mip.branching";
-/// The slot of the primal heuristics.
+/// The strategy of the primal heuristics.
 pub(crate) const HEURISTICS: &str = "mip.heuristics";
-/// The slot of the root cut loop's separators.
+/// The strategy of the root cut loop's separators.
 pub(crate) const SEPARATORS: &str = "mip.cuts.separators";
-/// The slot of the lazy-constraint checks.
+/// The strategy of the lazy-constraint checks.
 pub(crate) const LAZY: &str = "mip.lazy";
-/// The slot of the search's observers.
+/// The strategy of the search's observers.
 pub(crate) const OBSERVERS: &str = "observers";
-/// The slot of the search's controllers.
+/// The strategy of the search's controllers.
 pub(crate) const CONTROLLERS: &str = "controllers";
 /// Whether the `einheit` binary prints the preview notice before a MIP solve.
 pub(crate) const PREVIEW_NOTICE: &str = "mip.preview_notice";
@@ -74,8 +74,8 @@ pub(crate) const DISCOVER_KEY: &str = "plugins.discover";
 /// a MIP solve leaves to `einheit lp`.
 const LP_TABLES: [&str; 1] = ["lp"];
 
-/// Every slot, longest first, so a key matches the most specific one.
-const SLOTS: [&str; 6] = [
+/// Every strategy, longest first, so a key matches the most specific one.
+const STRATEGIES: [&str; 6] = [
     SEPARATORS,
     BRANCHING,
     HEURISTICS,
@@ -122,10 +122,10 @@ pub(crate) enum Value {
     List(Vec<String>),
 }
 
-/// One component's setting: the slot, the component's name as written, the key and its text.
+/// One component's setting: the strategy, the component's name as written, the key and its text.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ItemSetting {
-    pub(crate) slot: &'static str,
+    pub(crate) strategy: &'static str,
     pub(crate) item: String,
     pub(crate) key: String,
     pub(crate) text: String,
@@ -139,7 +139,7 @@ pub(crate) struct Tree {
     pub(crate) disable: Vec<String>,
     /// `plugins.discover`, when it was set: whether the user plugin folder is read.
     pub(crate) discover: Option<bool>,
-    /// What each slot that was set selects.
+    /// What each strategy that was set selects.
     pub(crate) selections: BTreeMap<&'static str, Vec<String>>,
     pub(crate) settings: Vec<ItemSetting>,
     /// `mip.preview_notice`, when it was set.
@@ -181,31 +181,31 @@ impl Tree {
             self.values.push((key, single(key, value)?));
             return Ok(());
         }
-        let Some((slot, rest)) = SLOTS.iter().find_map(|&slot| {
-            key.strip_prefix(slot)
+        let Some((strategy, rest)) = STRATEGIES.iter().find_map(|&strategy| {
+            key.strip_prefix(strategy)
                 .and_then(|r| r.strip_prefix('.'))
-                .map(|r| (slot, r))
+                .map(|r| (strategy, r))
         }) else {
             return Err(unknown(key));
         };
         let segments: Vec<&str> = rest.split('.').collect();
         match segments.as_slice() {
             ["use"] => {
-                let names = if slot == BRANCHING {
+                let names = if strategy == BRANCHING {
                     vec![single(key, value)?]
                 } else {
                     list(key, value)?
                 };
-                self.selections.insert(slot, names);
+                self.selections.insert(strategy, names);
             }
             [item, setting] => self.settings.push(ItemSetting {
-                slot,
+                strategy,
                 item: (*item).to_owned(),
                 key: (*setting).to_owned(),
                 text: single(key, value)?,
             }),
             [plugin, item, setting] => self.settings.push(ItemSetting {
-                slot,
+                strategy,
                 item: format!("{plugin}.{item}"),
                 key: (*setting).to_owned(),
                 text: single(key, value)?,
@@ -215,7 +215,7 @@ impl Tree {
         Ok(())
     }
 
-    /// Record a `--set key=value`: a list slot's value splits at commas.
+    /// Record a `--set key=value`: a list strategy's value splits at commas.
     pub(crate) fn set_text(&mut self, assignment: &str) -> Result<(), String> {
         let (key, text) = assignment
             .split_once('=')
@@ -275,9 +275,9 @@ impl Tree {
         Ok(())
     }
 
-    /// What the slot `slot` selects, when it was set.
-    pub(crate) fn selected(&self, slot: &str) -> Option<&[String]> {
-        self.selections.get(slot).map(Vec::as_slice)
+    /// What the strategy `strategy` selects, when it was set.
+    pub(crate) fn selected(&self, strategy: &str) -> Option<&[String]> {
+        self.selections.get(strategy).map(Vec::as_slice)
     }
 }
 
@@ -290,10 +290,10 @@ fn unknown(key: &str) -> String {
         );
     }
     format!(
-        "unknown setting `{key}`; settings are `<slot>.use`, `<slot>.<component>.<key>` and \
-         `<slot>.<plugin>.<item>.<key>` for the slots {}, `{PREVIEW_NOTICE}`, `{PATH_KEY}`, \
+        "unknown setting `{key}`; settings are `<strategy>.use`, `<strategy>.<component>.<key>` and \
+         `<strategy>.<plugin>.<item>.<key>` for the strategies {}, `{PREVIEW_NOTICE}`, `{PATH_KEY}`, \
          `{DISABLE_KEY}` and `{DISCOVER_KEY}`",
-        SLOTS.join(", ")
+        STRATEGIES.join(", ")
     )
 }
 
@@ -369,7 +369,7 @@ pub(crate) fn load_plugins(registry: &mut Registry, tree: &Tree) -> Result<(), S
     Ok(())
 }
 
-/// Every component name the tree's slots select, for loading the installed plugins they need.
+/// Every component name the tree's strategies select, for loading the installed plugins they need.
 pub(crate) fn selected_names(tree: &Tree) -> impl Iterator<Item = &str> {
     tree.selections.values().flatten().map(String::as_str)
 }
@@ -387,7 +387,7 @@ pub(crate) struct Resolved {
 
 /// Configure every component the tree names, resolve its selections into `opts`, and create the
 /// branching rule. Refused, naming the key, when a name is unknown or ambiguous, a setting is
-/// unknown or does not parse, or a setting belongs to a component its slot does not select —
+/// unknown or does not parse, or a setting belongs to a component its strategy does not select —
 /// before the model is read.
 pub(crate) fn resolve(
     registry: &mut Registry,
@@ -399,7 +399,7 @@ pub(crate) fn resolve(
         EH_KIND_MIP_BRANCHER, EH_KIND_MIP_HEURISTIC, EH_KIND_MIP_LAZY,
     };
 
-    // Each slot's selection, as qualified names.
+    // Each strategy's selection, as qualified names.
     let rule_named = tree
         .selected(BRANCHING)
         .and_then(<[String]>::first)
@@ -430,7 +430,7 @@ pub(crate) fn resolve(
         .unwrap_or_default();
 
     let qualify =
-        |registry: &Registry, kind: Kind, slot: &str, names: &[String], builtin: &[&str]| {
+        |registry: &Registry, kind: Kind, strategy: &str, names: &[String], builtin: &[&str]| {
             names
                 .iter()
                 .map(|n| {
@@ -439,7 +439,7 @@ pub(crate) fn resolve(
                     }
                     registry
                         .resolve(kind, n)
-                        .map_err(|e| format!("`{slot}.use`: {e}"))
+                        .map_err(|e| format!("`{strategy}.use`: {e}"))
                 })
                 .collect::<Result<Vec<String>, String>>()
         };
@@ -462,9 +462,9 @@ pub(crate) fn resolve(
     let controller_items = qualify(registry, Kind::Controller, CONTROLLERS, &controllers, &[])?;
 
     let mut values: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
-    // Every setting names a component its slot selects.
+    // Every setting names a component its strategy selects.
     for s in &tree.settings {
-        let (selected, kind): (Vec<&String>, Kind) = match s.slot {
+        let (selected, kind): (Vec<&String>, Kind) = match s.strategy {
             BRANCHING => (vec![&rule], Kind::Other(EH_KIND_MIP_BRANCHER)),
             HEURISTICS => (
                 heuristic_items.iter().collect(),
@@ -478,8 +478,8 @@ pub(crate) fn resolve(
             OBSERVERS => (observer_items.iter().collect(), Kind::Observer),
             _ => (controller_items.iter().collect(), Kind::Controller),
         };
-        let key = format!("{}.{}.{}", s.slot, s.item, s.key);
-        let item = if BUILTIN_HEURISTICS.contains(&s.item.as_str()) && s.slot == HEURISTICS {
+        let key = format!("{}.{}.{}", s.strategy, s.item, s.key);
+        let item = if BUILTIN_HEURISTICS.contains(&s.item.as_str()) && s.strategy == HEURISTICS {
             s.item.clone()
         } else {
             registry
@@ -498,7 +498,7 @@ pub(crate) fn resolve(
             };
             return Err(format!(
                 "`{key}` is a setting of `{item}`, which `{}.use` does not select; it selects {what}",
-                s.slot
+                s.strategy
             ));
         }
         values
@@ -695,11 +695,11 @@ fn switched_separators(opts: &Options) -> Vec<String> {
     .collect()
 }
 
-/// A search's components chosen by name: the library form of the `mip.*` slots, for a caller that
+/// A search's components chosen by name: the library form of the `mip.*` strategies, for a caller that
 /// selects them in code rather than with `--set` (the Python bindings).
 ///
-/// A slot left `None` (or empty, for the lists that default to nothing) keeps its default, as an
-/// unset slot does on the command line.
+/// A strategy left `None` (or empty, for the lists that default to nothing) keeps its default, as an
+/// unset strategy does on the command line.
 #[derive(Debug, Clone, Default)]
 pub struct Components {
     /// `mip.branching.use`: the branching rule; `reliability` when `None`.
@@ -715,7 +715,7 @@ pub struct Components {
     pub observers: Vec<String>,
     /// `controllers.use`: the search's controllers.
     pub controllers: Vec<String>,
-    /// Component settings as `(component, key, value)`, the component named as one of the slots
+    /// Component settings as `(component, key, value)`, the component named as one of the strategies
     /// above names it (or `reliability`, the default rule), the value as a settings file writes
     /// it.
     pub settings: Vec<(String, String, String)>,
@@ -723,7 +723,7 @@ pub struct Components {
 
 /// Resolve `components` against `registry` into `opts`, the branching rule into
 /// [`Options::brancher`] — the same checks `--set` gets: an unknown or ambiguous name, an
-/// undeclared setting, a value that does not parse, and a setting of a component no slot selects
+/// undeclared setting, a value that does not parse, and a setting of a component no strategy selects
 /// are refused, naming what was wrong.
 pub fn configure(
     registry: &mut Registry,
@@ -745,17 +745,17 @@ pub fn configure(
     if let Some(names) = &components.separators {
         tree.selections.insert(SEPARATORS, names.clone());
     }
-    for (slot, names) in [
+    for (strategy, names) in [
         (LAZY, &components.lazy),
         (OBSERVERS, &components.observers),
         (CONTROLLERS, &components.controllers),
     ] {
         if !names.is_empty() {
-            tree.selections.insert(slot, names.clone());
+            tree.selections.insert(strategy, names.clone());
         }
     }
-    // Each slot with what it selects, defaults included, so a setting finds its component's slot.
-    let slots: [(&'static str, Kind, Vec<String>); 6] = [
+    // Each strategy with what it selects, defaults included, so a setting finds its component's strategy.
+    let strategies: [(&'static str, Kind, Vec<String>); 6] = [
         (
             BRANCHING,
             Kind::Other(EH_KIND_MIP_BRANCHER),
@@ -791,7 +791,7 @@ pub fn configure(
         ),
     ];
     for (item, key, text) in &components.settings {
-        let slot = slots
+        let strategy = strategies
             .iter()
             .find(|(_, kind, names)| {
                 let qualified = registry.resolve(*kind, item).ok();
@@ -802,10 +802,10 @@ pub fn configure(
                             .is_some_and(|q| registry.resolve(*kind, n).ok().as_ref() == Some(q))
                 })
             })
-            .map(|(slot, _, _)| *slot)
-            .ok_or_else(|| format!("settings are given for `{item}`, which no slot selects"))?;
+            .map(|(strategy, _, _)| *strategy)
+            .ok_or_else(|| format!("settings are given for `{item}`, which no strategy selects"))?;
         tree.settings.push(ItemSetting {
-            slot,
+            strategy,
             item: item.clone(),
             key: key.clone(),
             text: text.clone(),
@@ -839,9 +839,9 @@ pub fn default_brancher() -> BranchingRule {
 pub struct Key {
     /// The setting, `mip.branching.use`.
     pub key: String,
-    /// For a slot, the names the registry offers for it, einheit's own first; empty otherwise.
+    /// For a strategy, the names the registry offers for it, einheit's own first; empty otherwise.
     pub names: Vec<String>,
-    /// Whether the slot takes a list of names rather than one.
+    /// Whether the strategy takes a list of names rather than one.
     pub list: bool,
     /// The default, as a settings-file literal: `true`, `"reliability"`, `["fix-propagate", "pump-dp4"]`.
     pub default: String,
@@ -849,8 +849,8 @@ pub struct Key {
     pub help: &'static str,
 }
 
-/// The `mip.*` settings, `mip.preview_notice` and then each slot, with the names `registry` offers
-/// for each slot and the defaults [`Options::default`] implies.
+/// The `mip.*` settings, `mip.preview_notice` and then each strategy, with the names `registry` offers
+/// for each strategy and the defaults [`Options::default`] implies.
 #[must_use]
 pub fn keys(registry: &Registry) -> Vec<Key> {
     use crate::plugin::Kind;
@@ -872,8 +872,8 @@ pub fn keys(registry: &Registry) -> Vec<Key> {
         }
         names
     };
-    let slot = |slot: &str, list: bool, names: Vec<String>, default: String, help| Key {
-        key: format!("{slot}.use"),
+    let strategy = |strategy: &str, list: bool, names: Vec<String>, default: String, help| Key {
+        key: format!("{strategy}.use"),
         names,
         list,
         default,
@@ -887,28 +887,28 @@ pub fn keys(registry: &Registry) -> Vec<Key> {
             default: "true".to_owned(),
             help: "Print the one-line preview notice on stderr before a MIP solve.",
         },
-        slot(
+        strategy(
             BRANCHING,
             false,
             offered(Kind::Other(EH_KIND_MIP_BRANCHER), &[]),
             format!("\"{DEFAULT_BRANCHING}\""),
             "The branching rule.",
         ),
-        slot(
+        strategy(
             HEURISTICS,
             true,
             offered(Kind::Other(EH_KIND_MIP_HEURISTIC), &BUILTIN_HEURISTICS),
             quoted(&switched_heuristics(&opts)),
             "The primal heuristics.",
         ),
-        slot(
+        strategy(
             SEPARATORS,
             true,
             offered(Kind::Other(EH_KIND_MIP_SEPARATOR), &[]),
             quoted(&switched_separators(&opts)),
             "The separators of the root cut loop.",
         ),
-        slot(
+        strategy(
             LAZY,
             true,
             offered(Kind::Other(EH_KIND_MIP_LAZY), &[]),
@@ -919,7 +919,7 @@ pub fn keys(registry: &Registry) -> Vec<Key> {
 }
 
 /// The `mip.*` settings with their defaults, as commented TOML lines a settings file can hold:
-/// `mip.preview_notice`, then each slot's default selection beside the names `registry` offers
+/// `mip.preview_notice`, then each strategy's default selection beside the names `registry` offers
 /// for it. Every line is a comment, so the text loads to exactly the defaults.
 #[must_use]
 pub fn render(registry: &Registry) -> String {
@@ -1002,7 +1002,7 @@ pub(crate) fn render_with(registry: &Registry, tree: &Tree) -> String {
     let mut printed: Vec<&str> = Vec::new();
     let mut blocks: Vec<Block> = Vec::new();
     for key in keys(registry) {
-        let Some(slot) = key.key.strip_suffix(".use") else {
+        let Some(strategy) = key.key.strip_suffix(".use") else {
             let (table, name) = key.key.rsplit_once('.').unwrap_or(("", &key.key));
             let mut block = Block::new(table);
             let set = (key.key == PREVIEW_NOTICE)
@@ -1020,17 +1020,17 @@ pub(crate) fn render_with(registry: &Registry, tree: &Tree) -> String {
             blocks.push(block);
             continue;
         };
-        let mut block = Block::new(slot);
+        let mut block = Block::new(strategy);
         if key.names.is_empty() {
             block
                 .lines
-                .push("# Nothing is registered for this slot.".to_owned());
+                .push("# Nothing is registered for this strategy.".to_owned());
         } else {
             block
                 .lines
                 .push(format!("# One of: {}", key.names.join(", ")));
         }
-        let set = tree.selected(slot).map(|names| {
+        let set = tree.selected(strategy).map(|names| {
             let names: Vec<String> = names.iter().map(|n| quote(n)).collect();
             if key.list {
                 format!("[{}]", names.join(", "))
@@ -1060,12 +1060,12 @@ pub(crate) fn render_with(registry: &Registry, tree: &Tree) -> String {
     let mut components: BTreeMap<(&str, &str), BTreeMap<&str, &str>> = BTreeMap::new();
     for s in &tree.settings {
         components
-            .entry((s.slot, s.item.as_str()))
+            .entry((s.strategy, s.item.as_str()))
             .or_default()
             .insert(s.key.as_str(), s.text.as_str());
     }
-    for ((slot, item), settings) in components {
-        let mut block = Block::new(&format!("{slot}.{}", quote(item)));
+    for ((strategy, item), settings) in components {
+        let mut block = Block::new(&format!("{strategy}.{}", quote(item)));
         for (key, text) in settings {
             block.lines.push(format!("{key} = {}", literal(text)));
         }
@@ -1133,7 +1133,7 @@ mod tests {
         );
         assert_eq!(t.settings[0].item, "pseudocost");
         assert_eq!(
-            (t.settings[1].slot, t.settings[1].item.as_str()),
+            (t.settings[1].strategy, t.settings[1].item.as_str()),
             (LAZY, "tsp.subtours")
         );
         assert_eq!(t.plugin_paths, ["a.dylib", "b.dylib"]);

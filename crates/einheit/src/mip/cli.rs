@@ -155,7 +155,7 @@
 //!   `mip.heuristics.<item>.rounding=nearest|propagate` and `mip.heuristics.<item>.rounds=N`;
 //!   the classic pump propagates by default, the others round to nearest.
 //!   The item `tempering` runs parallel tempering on the heuristics worker.
-//! - `mip.branching.use=NAME`: the branching rule, the branching slot: einheit's own
+//! - `mip.branching.use=NAME`: the branching rule, the branching strategy: einheit's own
 //!   `most-fractional`, `pseudocost` or `reliability`, or a plugin's. Default `reliability` (ADR
 //!   0141, reliability branching is the default): strong-branches the candidates whose pseudocosts
 //!   are unreliable (Achterberg, Koch & Martin 2005); `stats.sb_probes` counts the child LPs it
@@ -530,14 +530,14 @@
 //!   one wins. A flag that a setting replaced is refused with the setting named
 //!   ([`former_flag_hint`](crate::mip::cli::flags::former_flag_hint)). A settings file's `[lp]`
 //!   table is `einheit lp`'s and is left alone.
-//!   Its slots select the search's components by name from the plugin
+//!   Its strategies select the search's components by name from the plugin
 //!   registry — `mip.branching.use`, `mip.heuristics.use`, `mip.cuts.separators.use`,
 //!   `mip.lazy.use`, `observers.use`, `controllers.use` — and a component's settings sit under
-//!   its slot at its name (`mip.branching.reliability.chain=true`,
+//!   its strategy at its name (`mip.branching.reliability.chain=true`,
 //!   `mip.lazy.<plugin>.<item>.<key>=…`). `--plugin` (and `plugins.path`, after
 //!   `EINHEIT_PLUGIN_PATH`) loads plugin libraries, or every library in a directory. A name the
-//!   registry does not know, a setting it does not declare, and a setting of a component its slot
-//!   does not select are refused before the model is read. A slot that is set decides over the
+//!   registry does not know, a setting it does not declare, and a setting of a component its strategy
+//!   does not select are refused before the model is read. A strategy that is set decides over the
 //!   value settings that switch its components (`mip.pump.enabled`, `mip.cuts.clique`, …). A solve that used a plugin's rows or points
 //!   prints `plugins.contributed=` with each `<plugin>.<item>@<version>`, and
 //!   `plugins.trusted=` with the separators whose rows it took on trust.
@@ -554,7 +554,7 @@
 //   Default off (lever-promotion protocol); a pump incumbent is verified on the original model
 //   like any other. `--stats` reports `stats.heur_incumbents` / `stats.fp_pumps`.
 //
-// - `mip.branching.use=NAME`: the branching rule, the branching slot: einheit's own `most-fractional`, `pseudocost` or `reliability`, or a plugin's. Default `reliability`
+// - `mip.branching.use=NAME`: the branching rule, the branching strategy: einheit's own `most-fractional`, `pseudocost` or `reliability`, or a plugin's. Default `reliability`
 //   (ADR 0141, reliability branching is the default; MILP Tempo B/A 0.9563 at the 60 s cap):
 //   strong-branches the candidates whose pseudocosts are unreliable (Achterberg, Koch & Martin
 //   2005); `stats.sb_probes` counts the child LPs it solved. `pseudocost` is the control: it
@@ -732,7 +732,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
     } = parsed;
     let path = path.ok_or_else(|| usage(entry.command))?;
 
-    // The plugins, the slots' selections and every component's settings, checked before the model
+    // The plugins, the strategies' selections and every component's settings, checked before the model
     // is read: a name the registry does not know is refused here.
     let mut registry = crate::mip::plugin::registry();
     crate::mip::settings::load_plugins(&mut registry, &tree)?;

@@ -100,7 +100,7 @@ The four settings and their defaults are listed in [MIP plugins](/plugins/mip/#s
 
 ## Set a part's settings
 
-Each part's settings sit under the slot it fills and its qualified name, such as
+Each part's settings sit under the strategy it fills and its qualified name, such as
 `controllers.my-plugin.budget.max_iterations`. See [Plugin settings](/plugins/settings/).
 
 ## Short names

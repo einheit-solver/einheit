@@ -67,7 +67,7 @@ See [Loading plugins](/plugins/loading/) for the folder and the other places ein
 
 Loading a plugin makes its parts available. It does not change what a solve does. A part runs only
 when a run names it, as the backend, in the list of observers or controllers, or in one of the
-MILP search's slots. See [Loading plugins](/plugins/loading/), [Selecting plugins](/plugins/selecting/)
+MILP search's strategies. See [Loading plugins](/plugins/loading/), [Selecting plugins](/plugins/selecting/)
 and, from Python, [Plugins in Python](/plugins/python/).
 
 ## How einheit's own parts relate

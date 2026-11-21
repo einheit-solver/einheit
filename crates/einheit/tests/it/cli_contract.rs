@@ -679,7 +679,7 @@ fn memory_limit_flag_rejects_a_non_count() {
 }
 
 /// The settings tree selects the search's components by name, and refuses before the model is
-/// read: an unknown name, an unknown setting, and a setting of a component its slot does not
+/// read: an unknown name, an unknown setting, and a setting of a component its strategy does not
 /// select. The model path here does not exist, so a refusal that came after reading would say so.
 #[test]
 fn the_settings_tree_refuses_before_the_model_is_read() {

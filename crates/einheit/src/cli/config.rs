@@ -1,8 +1,8 @@
 //! Solver settings from a TOML file (`--config`) and one at a time (`--set section.key=value`).
 //!
-//! Settings form a tree of slots and components. The slot `lp.use` selects the component that
+//! Settings form a tree of strategies and components. The strategy `lp.use` selects the component that
 //! solves the LP, the built-in `simplex` by default, and the settings of the selected component
-//! sit under its name. The built-in simplex's own choices are slots too: `lp.simplex.method.use`
+//! sit under its name. The built-in simplex's own choices are strategies too: `lp.simplex.method.use`
 //! selects the dual or primal simplex, whose settings sit under `lp.simplex.method.dual` and
 //! `lp.simplex.method.primal`; `lp.simplex.method.dual.pricing.use` selects the dual pricing rule,
 //! with the steepest-edge settings under `lp.simplex.method.dual.pricing.steepest`.
@@ -21,7 +21,7 @@
 //! bound_flip = false
 //! ```
 //!
-//! A setting of a component its slot does not select is refused when the slot is set (see
+//! A setting of a component its strategy does not select is refused when the strategy is set (see
 //! [`check_components`]), and a key the tree replaced is refused with its new key named
 //! ([`super::renamed`]).
 //!
@@ -34,9 +34,9 @@
 //! that can only be switched on are all refused with the key named. A refused file is never
 //! partly applied: the run stops.
 //!
-//! `plugins.path` lists plugin libraries, or directories of them, to load. Three slots select parts
+//! `plugins.path` lists plugin libraries, or directories of them, to load. Three strategies select parts
 //! by name from the plugin registry — `lp.use`, `observers.use` and `controllers.use` — and a
-//! plugin item's setting is `<slot>.<plugin>.<item>.<key>`, under the slot the item fills. These
+//! plugin item's setting is `<strategy>.<plugin>.<item>.<key>`, under the strategy the item fills. These
 //! are recorded here and checked against the registry before the model is read
 //! ([`super::plugins`]).
 
@@ -53,7 +53,7 @@ pub(crate) enum Value {
     List(Vec<String>),
 }
 
-/// The keys that select parts from the plugin registry: the slots of the configuration tree.
+/// The keys that select parts from the plugin registry: the strategies of the configuration tree.
 pub(crate) const BACKEND_KEY: &str = "lp.use";
 pub(crate) const OBSERVERS_KEY: &str = "observers.use";
 pub(crate) const CONTROLLERS_KEY: &str = "controllers.use";
@@ -71,7 +71,7 @@ pub(crate) const DISCOVER_KEY: &str = "plugins.discover";
 const MIP_TABLES: [&str; 1] = ["mip"];
 
 /// Where the built-in simplex's settings sit: the settings of the component `simplex` selected in
-/// the slot `lp`. No plugin may be named `simplex`, so no plugin item's settings sit here.
+/// the strategy `lp`. No plugin may be named `simplex`, so no plugin item's settings sit here.
 pub(crate) const BUILTIN_PREFIX: &str = "lp.simplex.";
 
 /// The built-in interior-point method's settings sit under this prefix, beside the simplex's.
@@ -82,17 +82,17 @@ pub(crate) fn is_builtin_key(key: &str) -> bool {
     key.starts_with(BUILTIN_PREFIX) || key.starts_with(BUILTIN_IPM_PREFIX)
 }
 
-/// The slots whose plugin items take settings under them, `<slot>.<plugin>.<item>.<key>`.
-pub(crate) const ITEM_SLOTS: [&str; 3] = ["lp", "observers", "controllers"];
+/// The strategies whose plugin items take settings under them, `<strategy>.<plugin>.<item>.<key>`.
+pub(crate) const ITEM_STRATEGIES: [&str; 3] = ["lp", "observers", "controllers"];
 
-/// The built-in dual simplex's pricer slot. Its `use` names one of the dual simplex's own pricers
-/// or a plugin's (`<plugin>.<item>`), whose settings sit at `<slot>.<plugin>.<item>.<key>`.
-pub(crate) const PRICER_SLOT: &str = "lp.simplex.method.dual.pricing";
+/// The built-in dual simplex's pricer strategy. Its `use` names one of the dual simplex's own pricers
+/// or a plugin's (`<plugin>.<item>`), whose settings sit at `<strategy>.<plugin>.<item>.<key>`.
+pub(crate) const PRICER_STRATEGY: &str = "lp.simplex.method.dual.pricing";
 
-/// Whether `key` is a setting of a plugin's dual pricer, `PRICER_SLOT.<plugin>.<item>.<key>`. The
+/// Whether `key` is a setting of a plugin's dual pricer, `PRICER_STRATEGY.<plugin>.<item>.<key>`. The
 /// dual simplex's own pricers' settings have one segment fewer.
 fn is_pricer_plugin_key(key: &str) -> bool {
-    key.strip_prefix(PRICER_SLOT)
+    key.strip_prefix(PRICER_STRATEGY)
         .and_then(|r| r.strip_prefix('.'))
         .is_some_and(|r| r.split('.').count() == 3)
 }
@@ -110,7 +110,7 @@ fn replaced(key: &str) -> Option<String> {
             let rest = key.strip_prefix("plugins.")?;
             let (plugin, setting) = rest.split_once('.')?;
             format!(
-                "`{key}`: a setting belongs to a plugin item, under the slot the item fills: \
+                "`{key}`: a setting belongs to a plugin item, under the strategy the item fills: \
                  `lp.{plugin}.<item>.{setting}`, `observers.{plugin}.<item>.{setting}` or \
                  `controllers.{plugin}.<item>.{setting}`"
             )
@@ -158,9 +158,9 @@ fn apply_plugin_key(s: &mut Settings, key: &str, value: Value) -> Option<Result<
     if let Some(why) = replaced(key) {
         return Some(Err(why));
     }
-    // The pricer slot: a plugin's pricer by its qualified name, and that pricer's settings. One
+    // The pricer strategy: a plugin's pricer by its qualified name, and that pricer's settings. One
     // of the dual simplex's own is the option table's to set.
-    if key == format!("{PRICER_SLOT}.use") {
+    if key == format!("{PRICER_STRATEGY}.use") {
         let name = match &value {
             Value::Text(t) => t.clone(),
             _ => return None,
@@ -175,11 +175,11 @@ fn apply_plugin_key(s: &mut Settings, key: &str, value: Value) -> Option<Result<
         return None;
     }
     if is_pricer_plugin_key(key) {
-        let rest = &key[PRICER_SLOT.len() + 1..];
+        let rest = &key[PRICER_STRATEGY.len() + 1..];
         let segments: Vec<&str> = rest.split('.').collect();
         return Some(single(value).map(|text| {
             s.plugin_values.push(super::flags::PluginValue {
-                slot: PRICER_SLOT.to_string(),
+                strategy: PRICER_STRATEGY.to_string(),
                 item: format!("{}.{}", segments[0], segments[1]),
                 key: segments[2].to_string(),
                 text,
@@ -190,15 +190,15 @@ fn apply_plugin_key(s: &mut Settings, key: &str, value: Value) -> Option<Result<
     if is_builtin_key(key) {
         return None;
     }
-    // `<slot>.<plugin>.<item>.<key>`: a plugin item's setting. Plugin, item and setting names
+    // `<strategy>.<plugin>.<item>.<key>`: a plugin item's setting. Plugin, item and setting names
     // hold no dot, so the four segments are unambiguous, quoted (`lp."acme.fast".depth`) or not.
     let segments: Vec<&str> = key.split('.').collect();
-    if let [slot, plugin, item, setting] = segments.as_slice()
-        && ITEM_SLOTS.contains(slot)
+    if let [strategy, plugin, item, setting] = segments.as_slice()
+        && ITEM_STRATEGIES.contains(strategy)
     {
         return Some(single(value).map(|text| {
             s.plugin_values.push(super::flags::PluginValue {
-                slot: (*slot).to_string(),
+                strategy: (*strategy).to_string(),
                 item: format!("{plugin}.{item}"),
                 key: (*setting).to_string(),
                 text,
@@ -449,7 +449,7 @@ fn apply_table(
         .keys()
         .filter(|k| {
             is_pricer_plugin_key(k)
-                || (k.as_str() == format!("{PRICER_SLOT}.use")
+                || (k.as_str() == format!("{PRICER_STRATEGY}.use")
                     && values
                         .get(*k)
                         .is_some_and(|v| matches!(v, Value::Text(t) if t.contains('.'))))
@@ -457,9 +457,9 @@ fn apply_table(
         })
         .filter(|k| {
             k.starts_with("plugins.")
-                || ITEM_SLOTS
+                || ITEM_STRATEGIES
                     .iter()
-                    .any(|slot| k.strip_prefix(slot).is_some_and(|r| r.starts_with('.')))
+                    .any(|strategy| k.strip_prefix(strategy).is_some_and(|r| r.starts_with('.')))
                 || [BACKEND_KEY, OBSERVERS_KEY, CONTROLLERS_KEY].contains(&k.as_str())
                 || ["lp.backend", "observers.enabled", "controllers.enabled"].contains(&k.as_str())
         })
@@ -473,7 +473,7 @@ fn apply_table(
     }
     for key in plugin_keys {
         let value = values.remove(&key).expect("collected from the map");
-        // A key under a plugin slot that is neither its `use` nor an item's setting
+        // A key under a plugin strategy that is neither its `use` nor an item's setting
         // (`lp.fast`, two segments) is not a setting at all.
         apply_plugin_key(s, &key, value)
             .ok_or_else(|| unknown(&key))?
@@ -500,9 +500,9 @@ pub(crate) fn apply_file(
     apply_toml(s, &text, applied).map_err(|why| format!("{path}: {why}"))
 }
 
-/// Refuse a setting of a component its slot does not select: with `lp.simplex.method.use =
+/// Refuse a setting of a component its strategy does not select: with `lp.simplex.method.use =
 /// "primal"` given, any `lp.simplex.method.dual.…` key is a setting that would never be read. Only
-/// a slot the settings name is checked: an unnamed slot may be decided at run time (the dual
+/// a strategy the settings name is checked: an unnamed strategy may be decided at run time (the dual
 /// pricing route), so the settings of each of its components may apply.
 pub(crate) fn check_components(s: &Settings, applied: &[&'static str]) -> Result<(), String> {
     for slot_key in applied.iter().filter(|k| k.ends_with(".use")) {
@@ -515,10 +515,10 @@ pub(crate) fn check_components(s: &Settings, applied: &[&'static str]) -> Result
         let Some(chosen) = (flag.default)(s) else {
             continue;
         };
-        let slot = &slot_key[..slot_key.len() - ".use".len()];
+        let strategy = &slot_key[..slot_key.len() - ".use".len()];
         for key in applied {
             let Some((component, _)) = key
-                .strip_prefix(slot)
+                .strip_prefix(strategy)
                 .and_then(|rest| rest.strip_prefix('.'))
                 .and_then(|rest| rest.split_once('.'))
             else {
@@ -626,8 +626,8 @@ pub(crate) fn render(s: &Settings, applied: &[&'static str]) -> String {
     out
 }
 
-/// The plugin part of `einheit config`: the three slots with the names `registry` offers, the
-/// plugin path, and the settings of every loaded plugin item under the slot it fills. A key a run
+/// The plugin part of `einheit config`: the three strategies with the names `registry` offers, the
+/// plugin path, and the settings of every loaded plugin item under the strategy it fills. A key a run
 /// set prints as a live line.
 pub(crate) fn render_plugins(s: &Settings, registry: &crate::plugin::Registry) -> String {
     use crate::plugin::Kind;
@@ -707,7 +707,7 @@ pub(crate) fn render_plugins(s: &Settings, registry: &crate::plugin::Registry) -
     } else {
         let _ = writeln!(out, "discover = false");
     }
-    for (slot, kind) in [
+    for (strategy, kind) in [
         ("lp", Kind::Backend),
         ("observers", Kind::Observer),
         ("controllers", Kind::Controller),
@@ -717,7 +717,7 @@ pub(crate) fn render_plugins(s: &Settings, registry: &crate::plugin::Registry) -
             if specs.is_empty() {
                 continue;
             }
-            let _ = writeln!(out, "\n[{slot}.{item:?}]");
+            let _ = writeln!(out, "\n[{strategy}.{item:?}]");
             for spec in specs {
                 let _ = writeln!(out);
                 comment(&mut out, &spec.help);
@@ -725,7 +725,7 @@ pub(crate) fn render_plugins(s: &Settings, registry: &crate::plugin::Registry) -
                     .plugin_values
                     .iter()
                     .rev()
-                    .find(|v| v.slot == slot && v.item == item && v.key == spec.key);
+                    .find(|v| v.strategy == strategy && v.item == item && v.key == spec.key);
                 match set.and_then(|v| spec.kind.parse(&v.text).ok()) {
                     Some(value) => {
                         let _ = writeln!(out, "{} = {}", spec.key, value.to_toml());
@@ -805,7 +805,7 @@ mod tests {
 
     #[test]
     fn a_file_key_under_a_plugin_slot_that_is_no_setting_is_refused() {
-        // `lp.fast` sits under the slot `lp` but is neither `lp.use` nor an item's setting; a
+        // `lp.fast` sits under the strategy `lp` but is neither `lp.use` nor an item's setting; a
         // file holding it was a panic.
         for file in ["[lp]\nfast = true\n", "[observers]\nloud = 1\n"] {
             let mut s = Settings::default();
@@ -935,8 +935,8 @@ mod tests {
         check_components(&s, &applied)
     }
 
-    /// A component's settings are refused only when its slot is set to another component. An
-    /// unset slot may be decided at run time, so its components' settings all stand.
+    /// A component's settings are refused only when its strategy is set to another component. An
+    /// unset strategy may be decided at run time, so its components' settings all stand.
     #[test]
     fn settings_of_an_unselected_component_are_refused() {
         let steepest = "lp.simplex.method.dual.pricing.steepest.recompute_interval=50";
@@ -952,7 +952,7 @@ mod tests {
         // In either order: the check runs over the whole selection.
         let e = components(&[steepest, "lp.simplex.method.use=primal"]).unwrap_err();
         assert!(e.contains("is a setting of `dual`"), "{e}");
-        // A slot's own settings are not a component's.
+        // A strategy's own settings are not a component's.
         components(&[
             "lp.simplex.method.dual.phase1.use=costshift",
             "lp.simplex.method.dual.phase1.strategy=adaptive",

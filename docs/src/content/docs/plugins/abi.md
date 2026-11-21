@@ -110,10 +110,10 @@ An item declares its settings as `EhSettingSpec` values: a key, a one-sentence h
 (`EH_VALUE_BOOL`, `EH_VALUE_INT`, `EH_VALUE_FLOAT`, `EH_VALUE_STR` or `EH_VALUE_CHOICE` with a list of
 choices) and a default. einheit checks every value a run sets against its kind. Each `create`
 receives an `EhConfig` holding every key the item declares, at its default unless the run set it.
-A run sets them under the slot the item fills: `lp.<plugin>.<item>.<key>` for a backend,
+A run sets them under the strategy the item fills: `lp.<plugin>.<item>.<key>` for a backend,
 `lp.simplex.method.dual.pricing.<plugin>.<item>.<key>` for a dual pricer, and `observers.…` and
 `controllers.…` for observers and controllers. [Plugin settings](/plugins/settings/#where-a-run-sets-them)
-lists the slots of every kind.
+lists the strategies of every kind.
 
 ## Solving: the backend's view of a run
 

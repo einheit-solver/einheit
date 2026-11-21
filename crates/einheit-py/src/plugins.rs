@@ -242,7 +242,7 @@ pub(crate) fn plugins(py: Python<'_>) -> PyResult<Py<PyList>> {
 }
 
 /// `plugin_settings` as `(item, key, text)` triples, for the MIP search, which checks each against
-/// the component its slot selects.
+/// the component its strategy selects.
 pub(crate) fn texts(
     plugin_settings: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<Vec<(String, String, String)>> {

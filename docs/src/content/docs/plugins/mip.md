@@ -120,7 +120,7 @@ A list replaces the default list. To add a plugin heuristic and keep fix-and-pro
 use = ["fix-propagate", "my-plugin.round"]
 ```
 
-An item's settings sit under its slot and its qualified name. See
+An item's settings sit under its strategy and its qualified name. See
 [Plugin settings](/plugins/settings/), and [Solver settings](/cli/config/#built-in-names) for the built-in names.
 
 ## Write a MIP plugin

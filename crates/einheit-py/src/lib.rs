@@ -479,7 +479,7 @@ fn parse_lp(text: &str) -> PyResult<PyLp> {
 /// - `racers` — searchers racing over one tree; one per physical core by default. With one, the
 ///   search is the same run to run.
 /// - `brancher`, `heuristics`, `separators`, `lazy` — the search's components by name, as the
-///   slots `mip.branching.use`, `mip.heuristics.use`, `mip.cuts.separators.use` and
+///   strategies `mip.branching.use`, `mip.heuristics.use`, `mip.cuts.separators.use` and
 ///   `mip.lazy.use` name them: einheit's own (`"reliability"`, `"pump"`, `"gmi"`) or a plugin's.
 ///   `plugin_settings` sets a selected component's settings, keyed by the name it was selected
 ///   by (`{"reliability": {"chain": False}}`).

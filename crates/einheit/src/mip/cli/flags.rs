@@ -1,5 +1,5 @@
 //! **The option table of `einheit mip`**: every command-line option and every `mip.*` value
-//! setting, the value it takes, its default, what it does, the slot it shares a component with,
+//! setting, the value it takes, its default, what it does, the strategy it shares a component with,
 //! and the [`Options`] fields it sets.
 //!
 //! An entry without a [`key`](Flag::key) is a command-line option: the input, the limits, the
@@ -44,7 +44,7 @@ pub struct Flag {
     pub help: &'static str,
     /// Its default as the command line spells it, or `None` when it holds no value.
     pub default: Option<fn(&Options) -> String>,
-    /// The `mip.*` slot that selects the same component, where one does.
+    /// The `mip.*` strategy that selects the same component, where one does.
     pub setting: Option<Setting>,
     /// The `mip.*` setting that holds the value, or `None` for a command-line option that holds
     /// none: a settings file or `--set` gives it a value, applied through the entry's own setter.
@@ -149,7 +149,7 @@ impl Group {
     }
 }
 
-/// A `mip.*` setting an option shares a component with: the slot's `key`, and the `item` in its
+/// A `mip.*` setting an option shares a component with: the strategy's `key`, and the `item` in its
 /// list the option switches, if it switches one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Setting {
@@ -381,7 +381,7 @@ pub fn split(arg: &str) -> Option<(&'static Flag, Option<&str>)> {
     flag(long).map(|f| (f, value))
 }
 
-/// The branching flags that became settings of the branching slot rather than entries of this
+/// The branching flags that became settings of the branching strategy rather than entries of this
 /// table, with the setting each is now.
 const FORMER_BRANCHING_FLAGS: [(&str, &str, &str); 4] = [
     ("--brancher", "mip.branching.use", "NAME"),
@@ -3025,7 +3025,7 @@ mod tests {
             );
             assert!(
                 f.setting.is_none() || f.key.is_some(),
-                "{} shares a slot's component but has no key",
+                "{} shares a strategy's component but has no key",
                 f.name
             );
             assert_eq!(
@@ -3042,13 +3042,16 @@ mod tests {
                     f.name
                 );
                 assert!(key.starts_with("mip."), "{key}");
-                for slot in [
+                for strategy in [
                     "mip.branching.",
                     "mip.heuristics.",
                     "mip.cuts.separators.",
                     "mip.lazy.",
                 ] {
-                    assert!(!key.starts_with(slot), "{key} sits under the slot {slot}");
+                    assert!(
+                        !key.starts_with(strategy),
+                        "{key} sits under the strategy {strategy}"
+                    );
                 }
                 assert_eq!(
                     by_key(key).map(|g| g.name),
