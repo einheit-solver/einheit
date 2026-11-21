@@ -1,7 +1,5 @@
 //! **Plugins** — shared libraries that add parts to einheit, selected by name at run time.
 //!
-//! This crate is re-exported by the `einheit` crate as `einheit::plugin`.
-//!
 //! A plugin is a library built against the plugin C ABI ([`einheit_plugin_sdk::abi`]); in Rust it is
 //! written with [`einheit_plugin_sdk`]. It has a name, a version, the settings it declares, and
 //! its items: an LP backend that replaces the whole solve, an observer that watches a solve, or a

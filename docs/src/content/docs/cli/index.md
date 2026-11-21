@@ -49,6 +49,8 @@ Commands:
   lp      Solve the model as a linear program; on an integer model, solve its relaxation
   config  Print every solver setting with its default, as a TOML file --config can read
   mip     Solve the model by branch and bound (a preview); `einheit mip --help` lists its options
+  form    Flatten or solve an einheit_form model file and its data (a preview): `einheit form solve
+          <model.efm> <data.efd>`
   help    Print this message or the help of the given subcommand(s)
 
 Arguments:
@@ -61,8 +63,8 @@ Options:
 Solver settings:
   -c, --config <PATH>    Read solver settings from a TOML file; `einheit config` prints one with
                          every setting
-  -s, --set <KEY=VALUE>  Change one solver setting, e.g. `--set lp.simplex.presolve.mode=off`; repeatable,
-                         applied after the file
+  -s, --set <KEY=VALUE>  Change one solver setting, e.g. `--set lp.simplex.presolve.mode=off`;
+                         repeatable, applied after the file
 
 Input:
       --mps-format <free|fixed|auto>  How to read an MPS file: `free` (whitespace-separated),
@@ -158,7 +160,7 @@ parse errors are tagged with the line number of the offending record.
 | `-h`, `--help`, `help` | Print help and exit `0`. |
 | `--color <auto\|always\|never>` | When to use colour in help, usage errors and the terminal display; see [Help](#help). Accepted by every subcommand. |
 | `-V` | Print `einheit <version>` and exit `0`. |
-| `--version` | The same first line, then `build: <git describe>` and `commit: <hash>` naming the source the binary was compiled from (`unknown` outside a git checkout), `profile: <name>` naming the Cargo profile it was built with (`dist` for a shipped binary), and exit `0`. The version is written once per release, so the `build:` and `commit:` lines are what tell two builds of one release cycle apart. |
+| `--version` | The same first line, then `build: <git describe>` and `commit: <hash>` naming the source the binary was compiled from (`unknown` outside a git checkout), `profile: <name>` naming the Cargo profile it was built with (`dist` for a shipped binary), and `plugin ABI: <major>.<minor>` naming the [plugin ABI](/plugins/abi/) version it loads. It exits `0`. The version is written once per release, so the `build:` and `commit:` lines are what tell two builds of one release cycle apart. |
 
 The LP solver's options are described on [`einheit lp`](/cli/lp/), and the MILP solver's on
 [`einheit mip`](/cli/mip/), and every option of both is in the [option reference](/cli/reference/).

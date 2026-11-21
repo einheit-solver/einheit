@@ -59,16 +59,17 @@ inline plugin heuristics still run on the lead, but the pump, the dive, deferred
 and the sub-MIP run **beside the racers**: the lead posts the root's point and starts the tree at
 once. While the queue is empty, a racer posts the point of the node it just solved, and a sub-MIP
 runs from each posted point. Points found reach the racers as incumbents. With one racer there is no
-queue.
+queue: `mip.heuristic_queue.one_racer` (on by default) runs the heuristics worker's work on the racer
+between nodes instead.
 
-### `heur_time` <B k="carry">idle</B> · `mip.heuristic_queue.time=thread|idle`
+### `heur_time` <B k="carry">thread</B> · `mip.heuristic_queue.time=thread|idle`
 
 Where the queue's work gets its time:
 
-- **`idle`** <B k="carry">default</B>: every racer searches, and a racer waiting for a node runs a
-  queued point instead. The root's point is run by the first racer that waits.
-- **`thread`**: a worker on a thread of its own, taken from the racers. The search runs one racer
-  fewer.
+- **`thread`** <B k="carry">default</B>: a worker on a thread of its own, taken from the racers.
+  The search runs one racer fewer.
+- **`idle`**: every racer searches, and a racer waiting for a node runs a queued point instead. The
+  root's point is run by the first racer that waits.
 
 `stats.heur_jobs` counts the queue's work and `stats.heur_incumbents` the points it found.
 

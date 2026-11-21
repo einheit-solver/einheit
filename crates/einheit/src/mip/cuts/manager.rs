@@ -19,7 +19,7 @@
 use super::mir::Cut;
 use crate::Lp;
 
-/// Selection policy knobs (carry defaults from the scoping §4).
+/// The cut selection policy: which candidates a round accepts, and how many.
 #[derive(Debug, Clone, Copy)]
 pub struct ManagerParams {
     /// Minimum efficacy (`violation / ‖a‖₂`) for a candidate to be considered at all.

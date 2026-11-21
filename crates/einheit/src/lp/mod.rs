@@ -1,4 +1,4 @@
-//! # lp einheit
+//! # `einheit::lp` — the LP solver
 //!
 //! Einheit's own sparse LP solver — the workhorse that solves the
 //! [LP relaxation](https://en.wikipedia.org/wiki/Linear_programming_relaxation) at every node of
@@ -9,7 +9,7 @@
 //!
 //! ## Shape of the API
 //!
-//! **Model construction** lives in the `einheit-model` crate, which this crate re-exports [`Lp`],
+//! **Model construction** lives in [`crate::model`], which this module re-exports [`Lp`],
 //! [`Sense`] and [`VarType`] from. Three interchangeable paths, all producing the same [`Lp`]:
 //!
 //! - [`crate::model::mps::parse_mps`] — parse an MPS file (MIPLIB / Netlib format).
@@ -83,7 +83,7 @@ pub use dual_pricing::{
 pub use dual_ratio_test::{DualBfrtRatio, DualBfrtScreenedRatio, DualRatioTest, DualTextbookRatio};
 pub use fingerprint::{fnv1a_f64s, fnv1a_usizes};
 // The model the simplex solves, re-exported because every solve signature names it. The parsers and
-// the builder are not: they belong to einheit-model, and `einheit` re-exports them at its root.
+// the builder are not: they belong to `crate::model`, and `einheit` re-exports them at its root.
 pub use crate::model::{Lp, Sense, VarType};
 pub use orchestrator::{Runtime, Serial, SerialRuntime, SolveOrchestrator};
 pub use presolve::{

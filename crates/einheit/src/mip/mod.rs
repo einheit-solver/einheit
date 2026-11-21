@@ -1,14 +1,13 @@
-//! # `einheit::mip` — the branch-and-bound core
+//! # `einheit::mip` — the branch-and-bound search
 //!
-//! The first working MILP solver: a racer walks the tree, and [`Options::racers`] races several
-//! over one tree on the racing fabric's level 1 (one per physical core by default). A node is a
-//! **bound-delta** from its parent, never a model copy; solving a node is the stateless
-//! [`reoptimize`](crate::lp::reoptimize) dual warm-start on the shared root
-//! [`Lp`](crate::lp::Lp), from its parent's basis.
+//! The MILP solver, a preview: its interfaces and defaults may change between releases. A racer
+//! walks the tree, and [`Options::racers`] races several over one tree on the racing fabric's
+//! level 1 (one per physical core by default). A node is a **bound-delta** from its parent, never
+//! a model copy; solving a node is the stateless [`reoptimize`](crate::lp::reoptimize) dual
+//! warm-start on the shared root [`Lp`](crate::lp::Lp), from its parent's basis.
 //!
-//! v1 boundaries, deliberate:
-//! * **Presolve off by default.** With [`Options::presolve`] the whole search runs on the
-//!   model einheit-lp's presolve reduces in its MIP mode, which keeps the integer solutions
+//! * **Presolve** is on by default ([`Options::presolve`]): the search runs on the model
+//!   `einheit::lp`'s presolve reduces in its MIP mode, which keeps the integer solutions
 //!   (Achterberg, Bixby, Gu, Rothberg & Weninger 2020). Every incumbent is postsolved and
 //!   verified on the original model before it counts, and `x` is reported in original space.
 //! * **Branching** is a component of the plugin registry (ADR 0002 (Pluggable strategies)):
@@ -17,9 +16,9 @@
 //!   local plunge node selection.
 //! * **Never-over-prune** ([`prune`]): the one invariant. We may fail to prune (extra work) but
 //!   never cut the subtree holding the true optimum beyond the documented tolerance band.
-//! * Cuts only at the root, and only behind [`Options::root_cuts`] (default off): no
-//!   in-tree separation, no conflict analysis — each is a later, measurement-pulled ingredient
-//!   (2026-07-10-einheit-mip-build-plan (einheit-mip build plan)).
+//! * **Cuts** are separated in the root cut loop, on by default ([`Options::root_cuts`]). The cuts
+//!   binding when the loop ends form a pool that every node LP solves with. Inside the tree, only
+//!   a plugin separator that asks for it separates cuts.
 // * **Branching** is a component of the plugin registry (ADR 0002 (Pluggable strategies)):
 //   [`solve`] runs the rule [`Options::brancher`] names, and without one the command line's
 //   default rule, reliability branching; `most-fractional` is the stateless baseline (the

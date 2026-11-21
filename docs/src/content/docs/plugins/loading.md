@@ -140,7 +140,7 @@ prefix of the subcommand, such as `einheit lp:`:
 
 ```text
 einheit lp: the plugin library `/opt/plugins/libold.so` could not be loaded: …
-einheit lp: the plugin `old` is refused: it was built for plugin ABI 0.0, and this einheit reads 0.1
+einheit lp: the plugin `old` is refused: it was built for plugin ABI 0.3, and this einheit reads 0.4
 einheit lp: two plugins are named `my-plugin`
 ```
 
@@ -160,6 +160,7 @@ einheit 0.7.0-rc.15
 build: …
 commit: …
 profile: dist
+plugin ABI: 0.4
 plugins: my-plugin@0.1.0
 ```
 
