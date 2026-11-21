@@ -24,7 +24,7 @@
 use crate::model::Lp;
 
 use super::form::IpmForm;
-use super::{IpmReport, Point, plain};
+use super::{CrossoverWinner, IpmReport, Point, plain};
 use crate::lp::basis::{Basis, BasisColumns, SparseLu, SparseVec};
 use crate::lp::simplex::{Options, WarmStart, reoptimize, reoptimize_primal};
 use crate::lp::solution::{BasisStatus, Solution, Status, StopReason};
@@ -101,8 +101,12 @@ pub(crate) fn run(
     // where the push ended exactly primal feasible, and lost badly where it did not; raced as a
     // third arm, its share of every round cost more than it saved.)
     let mut arms: [Arm; 2] = [
-        Arm::new(Some(guess_basis(lp, form, pt)), false),
-        Arm::new(None, false),
+        Arm::new(
+            Some(guess_basis(lp, form, pt)),
+            false,
+            CrossoverWinner::Guess,
+        ),
+        Arm::new(None, false, CrossoverWinner::Push),
     ];
     // The complementary arm (see the module docs): its pushes run in the race's slices like a
     // cleanup, then its basis is cleaned up by the dual simplex. It goes first and takes
@@ -261,6 +265,9 @@ pub(crate) fn run(
                 }
                 _ => {
                     report.crossover_iters = spent;
+                    if sol.status == Status::Optimal {
+                        report.crossover_winner = arms[arm].kind;
+                    }
                     return sol;
                 }
             }
@@ -288,14 +295,17 @@ struct Arm {
     basis: Option<Vec<BasisStatus>>,
     primal: bool,
     alive: bool,
+    /// Which cleanup this arm is, for [`IpmReport::crossover_winner`].
+    kind: CrossoverWinner,
 }
 
 impl Arm {
-    fn new(basis: Option<Vec<BasisStatus>>, primal: bool) -> Self {
+    fn new(basis: Option<Vec<BasisStatus>>, primal: bool, kind: CrossoverWinner) -> Self {
         Self {
             basis,
             primal,
             alive: true,
+            kind,
         }
     }
 }

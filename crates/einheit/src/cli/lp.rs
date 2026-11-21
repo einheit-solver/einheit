@@ -1671,6 +1671,7 @@ pub(crate) fn run(
                 u8::from(r.regularization_escalated)
             );
             println!("stats.ipm.crossover_iters={}", r.crossover_iters);
+            println!("stats.ipm.crossover_winner={}", r.crossover_winner.as_str());
             println!(
                 "stats.ipm.crossover_superbasics={}",
                 r.crossover_superbasics

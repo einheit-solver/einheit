@@ -87,6 +87,33 @@ impl Default for IpmOptions {
     }
 }
 
+/// Which of the crossover's two racing cleanups produced the returned basis
+/// ([`IpmReport::crossover_winner`]). The arms take turns under wall budgets, so which one finishes
+/// first can change from run to run on the same model.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CrossoverWinner {
+    /// No crossover cleanup produced the solution: the crossover was off, did not run, or both
+    /// arms failed.
+    #[default]
+    None,
+    /// The dual simplex from the pushed basis (the complementary push's, or the primal push's).
+    Push,
+    /// The dual simplex from the ranked guess.
+    Guess,
+}
+
+impl CrossoverWinner {
+    /// The `--stats` name: `none`, `push` or `guess`.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CrossoverWinner::None => "none",
+            CrossoverWinner::Push => "push",
+            CrossoverWinner::Guess => "guess",
+        }
+    }
+}
+
 /// What the interior-point phase did, carried on [`Solution::ipm`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct IpmReport {
@@ -106,6 +133,8 @@ pub struct IpmReport {
     pub fell_back: bool,
     /// Simplex iterations of the crossover's cleanup (0 without crossover).
     pub crossover_iters: u64,
+    /// The racing cleanup whose optimal basis the crossover returned.
+    pub crossover_winner: CrossoverWinner,
     /// Superbasic variables (nonbasic, off their bounds) the crossover's primal push started with.
     pub crossover_superbasics: usize,
     /// Basis changes the primal and dual pushes made, and those of the dual push alone.

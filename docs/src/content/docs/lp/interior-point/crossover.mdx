@@ -138,6 +138,7 @@ read this setting.
 
 ```text
 stats.ipm.crossover_iters=0          # simplex pivots of every cleanup call, both arms, all rounds
+stats.ipm.crossover_winner=push      # the arm whose basis was returned: push, guess, or none
 stats.ipm.crossover_superbasics=1    # nonbasic variables off their bounds when the primal push began
 stats.ipm.crossover_pushes=0         # basis exchanges of the pushes, dual and primal
 stats.ipm.crossover_dual_pushes=0    # of those, the dual push's
@@ -149,6 +150,10 @@ stats.ipm.crossover_secs=0.000071    # wall time of the crossover: pushes and cl
 - The push counters are recorded when the complementary pushes finish or, with the complementary
   push off, when the primal push's first slice ends. When the guess arm wins first, they stay at 0.
 - `crossover_secs` does not include the fallback after a failed crossover.
+- `crossover_winner` is `push` when the dual simplex from the pushed basis returned the basis,
+  `guess` when the one from the ranked guess did, and `none` when the crossover was off or both
+  arms failed. The arms take turns under wall budgets, so the winner, and with it the iteration
+  counts, can differ between runs of the same model.
 
 ## Examples
 
@@ -157,6 +162,7 @@ stats.ipm.crossover_secs=0.000071    # wall time of the crossover: pushes and cl
     ```console
     $ einheit lp afiro.mps --set lp.ipm.enabled=true --stats | grep crossover
     stats.ipm.crossover_iters=0
+    stats.ipm.crossover_winner=push
     stats.ipm.crossover_superbasics=1
     stats.ipm.crossover_pushes=0
     stats.ipm.crossover_dual_pushes=0
@@ -165,6 +171,7 @@ stats.ipm.crossover_secs=0.000071    # wall time of the crossover: pushes and cl
     # The guess against the primal push.
     $ einheit lp afiro.mps --set lp.ipm.enabled=true --set lp.ipm.crossover_complementary=false --stats | grep crossover
     stats.ipm.crossover_iters=0
+    stats.ipm.crossover_winner=guess
     stats.ipm.crossover_superbasics=0
     stats.ipm.crossover_pushes=0
     stats.ipm.crossover_dual_pushes=0
