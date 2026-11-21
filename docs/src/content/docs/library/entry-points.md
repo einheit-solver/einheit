@@ -37,7 +37,7 @@ this model.
 ## `solve`
 
 ```rust
-pub fn solve(lp: &Lp, opts: &Options) -> Solution
+pub fn solve(lp: &Model, opts: &Options) -> Solution
 ```
 
 The default composition, with presolve and scaling applied per `opts`. The dual strategies are read
@@ -105,10 +105,10 @@ may be passed in fresh.
 ## Scaling
 
 ```rust
-pub fn solve_with_scaler<S: Scaler>(lp: &Lp, opts: &Options, scaler: &S) -> Solution
+pub fn solve_with_scaler<S: Scaler>(lp: &Model, opts: &Options, scaler: &S) -> Solution
 
-pub fn solve_scaled<S: Scaler, F: FnOnce(&Lp) -> Solution>(
-    lp: &Lp, scaler: &S, solve_fn: F,
+pub fn solve_scaled<S: Scaler, F: FnOnce(&Model) -> Solution>(
+    lp: &Model, scaler: &S, solve_fn: F,
 ) -> Solution
 ```
 
@@ -132,8 +132,8 @@ computation.
 ## Presolve
 
 ```rust
-pub fn solve_with_presolve<F: Fn(&Lp) -> Solution>(
-    lp: &Lp, enabled: bool, solve_fn: F,
+pub fn solve_with_presolve<F: Fn(&Model) -> Solution>(
+    lp: &Model, enabled: bool, solve_fn: F,
 ) -> Solution
 ```
 
@@ -143,7 +143,7 @@ always in original coordinates, with its objective re-reported on the original m
 presolve *proves* infeasibility it returns `Status::Infeasible` with no solve at all.
 
 :::danger[Your closure must size its own basis]
-The reduced model has fewer rows than the original. Size the basis from the `Lp` you are handed, not
+The reduced model has fewer rows than the original. Size the basis from the `Model` you are handed, not
 from the outer one:
 
 ```rust
@@ -167,7 +167,7 @@ pub struct WarmStart<'a> {
     pub bound_changes: &'a [(usize, f64, f64)], // absolute (col, lo, hi), col < n
 }
 
-pub fn reoptimize(lp: &Lp, warm: &WarmStart, opts: &Options) -> Solution
+pub fn reoptimize(lp: &Model, warm: &WarmStart, opts: &Options) -> Solution
 ```
 
 Re-solve under changed column bounds by **dual warm-start** from a parent basis. The caller owns the

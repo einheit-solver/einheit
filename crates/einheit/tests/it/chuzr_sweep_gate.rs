@@ -25,7 +25,7 @@ use crate::common;
 use common::{find_in_cache, fixture};
 use einheit::lp::simplex::{ChuzrSweep, EdgeWeightMode, Options, PresolveMode, solve};
 use einheit::lp::solution::{Solution, Status};
-use einheit::model::Lp;
+use einheit::model::Model;
 use einheit::model::mps::parse_mps;
 
 /// Solve with the sweep shape pinned (presolve off so the roster models are solved as-is).
@@ -35,7 +35,7 @@ use einheit::model::mps::parse_mps;
 /// the route may engage the candidate set on a large model, and a solve on the set arm never
 /// runs the sweep at all — the gate would then compare two identical set-arm solves. Pinning the
 /// route off (with `chuzr_set` at its `false` default) puts every cell on the sweep path.
-fn solve_arm(lp: &Lp, sweep: ChuzrSweep, edge_weight: EdgeWeightMode) -> Solution {
+fn solve_arm(lp: &Model, sweep: ChuzrSweep, edge_weight: EdgeWeightMode) -> Solution {
     let opts = Options {
         presolve: PresolveMode::Off,
         slipstream_route: false,
@@ -70,7 +70,7 @@ fn assert_bit_identical(name: &str, carry: &Solution, lever: &Solution) {
 /// The two arms on one model: bit-identical, the sweep path on both (`chuzr_set_scans == 0`),
 /// the maintained counter a guard-only observable.
 #[track_caller]
-fn gate(name: &str, lp: &Lp, edge_weight: EdgeWeightMode) -> Solution {
+fn gate(name: &str, lp: &Model, edge_weight: EdgeWeightMode) -> Solution {
     let carry = solve_arm(lp, ChuzrSweep::Gather, edge_weight);
     let lever = solve_arm(lp, ChuzrSweep::Maintained, edge_weight);
     assert_bit_identical(name, &carry, &lever);

@@ -12,7 +12,7 @@
 //! These are the places a future **DSE**, **BFRT**, or **cost
 //! perturbation** change could silently regress the *dual* while the *primal*
 //! stays green — so a primal-only or cross-driver-agreement check would not catch it.
-//! Each fixture is solved both ways on the **identical `Lp`** and the dual must reach
+//! Each fixture is solved both ways on the **identical `Model`** and the dual must reach
 //! the SAME observable outcome as the primal: status, objective, and original-space
 //! feasibility — **never** the optimal vertex or the pivot count (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.); LPs
 //! have optimal ties and the dual legitimately lands on a different corner). Where a
@@ -34,7 +34,7 @@ use common::{
 };
 use einheit::lp::simplex::{Driver, Options, PresolveMode, solve};
 use einheit::lp::solution::{Solution, Status};
-use einheit::model::{Lp, Sense};
+use einheit::model::{Model, Sense};
 
 const INF: f64 = f64::INFINITY;
 const NEG_INF: f64 = f64::NEG_INFINITY;
@@ -44,14 +44,14 @@ const NEG_INF: f64 = f64::NEG_INFINITY;
 /// the `iters < CAP` assertion as a correctness failure rather than hanging the suite.
 const STALL_CAP: u64 = 10_000;
 
-/// Assemble an [`Lp`] from dense rows `lo ≤ coeffs·x ≤ hi` and per-column boxes (CSC)
+/// Assemble a [`Model`] from dense rows `lo ≤ coeffs·x ≤ hi` and per-column boxes (CSC)
 /// — the shared shape with the other `solve()`-level test binaries.
 fn build(
     sense: Sense,
     obj: &[f64],
     col_bounds: &[(f64, f64)],
     rows: &[(Vec<f64>, f64, f64)],
-) -> Lp {
+) -> Model {
     let n = obj.len();
     let m = rows.len();
     let mut col_ptr = vec![0usize; n + 1];
@@ -67,7 +67,7 @@ fn build(
         }
         col_ptr[j + 1] = row_idx.len();
     }
-    Lp {
+    Model {
         name: "dual-adversarial".into(),
         sense,
         obj: obj.to_vec(),
@@ -91,7 +91,7 @@ fn build(
 /// `PresolveMode::Off` gates the DRIVER on the raw model: `Auto` (the default) fires
 /// above the row threshold, which would reduce some fixtures before the driver runs
 /// (see the module note) — shadowing the very path under test.
-fn primal(lp: &Lp) -> Solution {
+fn primal(lp: &Model) -> Solution {
     solve(
         lp,
         &Options {
@@ -106,7 +106,7 @@ fn primal(lp: &Lp) -> Solution {
 /// Solve `lp` with the **dual** driver, presolve pinned off (gate the DRIVER on the raw model) and
 /// the stall cap applied (a dual cycle surfaces as `IterationLimit`, never a silent wrong answer or
 /// a hang).
-fn dual(lp: &Lp) -> Solution {
+fn dual(lp: &Model) -> Solution {
     solve(
         lp,
         &Options {
@@ -119,13 +119,13 @@ fn dual(lp: &Lp) -> Solution {
 }
 
 /// The shared assertion for the **Optimal** fixtures: the dual reaches the same
-/// optimum as the primal oracle on the identical `Lp`, with a feasible original-space
+/// optimum as the primal oracle on the identical `Model`, with a feasible original-space
 /// point, and **terminates** (`iters < cap` — it did not stall or cycle). Objective +
 /// status + feasibility only; never the vertex or an iteration *equality*
 /// (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)). The stall cap is the anti-cycling guard; pivot *count* is not an
 /// invariant, so the only iteration assertion is the one-sided `< cap`.
 #[track_caller]
-fn assert_dual_matches_primal_optimal(name: &str, lp: &Lp) {
+fn assert_dual_matches_primal_optimal(name: &str, lp: &Model) {
     let p = primal(lp);
     let d = dual(lp);
 
@@ -386,7 +386,7 @@ fn dual_certifies_infeasible_under_a_box() {
 /// mixes the scales). A DSE, BFRT, or cost-perturbation change could
 /// silently regress the dual here while every other gate stays green.
 ///
-/// Solved through BOTH drivers on the identical `Lp`; the dual must reach the same observable
+/// Solved through BOTH drivers on the identical `Model`; the dual must reach the same observable
 /// outcome as the primal oracle. Feasibility and objective use the **relative** band
 /// (`assert_feasible_and_consistent_rel`, `assert_close_rel`): a row activity of `~1e6` makes an
 /// absolute `1e-6` bar itself a false-failure — the relative bar mirrors the solver's own

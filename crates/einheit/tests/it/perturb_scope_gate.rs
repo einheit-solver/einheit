@@ -31,11 +31,11 @@ use einheit::lp::simplex::{
     Driver, DualConfig, EdgeWeightMode, Options, PerturbScope, PresolveMode, solve,
 };
 use einheit::lp::solution::Solution;
-use einheit::model::Lp;
+use einheit::model::Model;
 use einheit::model::mps::parse_mps;
 
 /// Solve `lp` with the dual carry, presolve pinned off, toggling only the perturbation's scope.
-fn dual_arm(lp: &Lp, perturb_scope: PerturbScope) -> Solution {
+fn dual_arm(lp: &Model, perturb_scope: PerturbScope) -> Solution {
     solve(
         lp,
         &Options {

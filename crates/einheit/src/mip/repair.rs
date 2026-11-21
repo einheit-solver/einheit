@@ -18,7 +18,7 @@
 //! [`NOISE`], any candidate at random, and else the one of least damage. The walk keeps the box of
 //! least total violation it passed through and returns to it.
 
-use crate::lp::Lp;
+use crate::lp::Model;
 
 use crate::mip::propagate::{Propagator, RowView, Tolerances};
 
@@ -134,7 +134,7 @@ impl Repair {
     }
 
     /// Read every row's activity range and violation off `prop`'s box: one pass over the rows.
-    fn load(&mut self, prop: &Propagator<'_>, model: &Lp, rows: &RowView, feas: f64) {
+    fn load(&mut self, prop: &Propagator<'_>, model: &Model, rows: &RowView, feas: f64) {
         for &i in &self.violated {
             self.pos[i as usize] = u32::MAX;
         }
@@ -174,7 +174,16 @@ impl Repair {
 
     /// Row `k`'s violation were column `j` (coefficient `a`, box `[l, h]`) shifted by `s`.
     #[allow(clippy::too_many_arguments)]
-    fn shifted_viol(&self, model: &Lp, k: usize, a: f64, l: f64, h: f64, s: f64, feas: f64) -> f64 {
+    fn shifted_viol(
+        &self,
+        model: &Model,
+        k: usize,
+        a: f64,
+        l: f64,
+        h: f64,
+        s: f64,
+        feas: f64,
+    ) -> f64 {
         let (omin, omax) = terms(a, l, h);
         let (nmin, nmax) = terms(a, l + s, h + s);
         let (mut mn, mut mx, mut imn, mut imx) =
@@ -214,7 +223,7 @@ impl Repair {
     #[allow(clippy::too_many_arguments)]
     fn shift(
         &self,
-        model: &Lp,
+        model: &Model,
         i: usize,
         j: usize,
         a: f64,
@@ -260,7 +269,7 @@ impl Repair {
     pub fn run(
         &mut self,
         prop: &mut Propagator<'_>,
-        model: &Lp,
+        model: &Model,
         rows: &RowView,
         tol: Tolerances,
         steps: usize,
@@ -377,7 +386,7 @@ impl Repair {
 mod tests {
     use super::*;
     use crate::lp::VarType;
-    use crate::model::LpBuilder;
+    use crate::model::ModelBuilder;
 
     /// The paper's example of why a repair shifts intervals, not values: binary x, continuous
     /// y ∈ [0, 10], x = 0 → y ≤ 3 (y − 7x ≤ 3) and x = 1 → y ≥ 6 (y − 6x ≥ 0), and a row x ≥ 1.
@@ -386,7 +395,7 @@ mod tests {
     /// [3, 6], breaks nothing, so the walk takes it and every row holds.
     #[test]
     fn a_narrowed_continuous_interval_shifts_with_its_fixing() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", 0.0, 0.0, 1.0);
         let y = b.add_var("y", 0.0, 0.0, 10.0);
         b.add_constraint("off", &[(y, 1.0), (x, -7.0)], f64::NEG_INFINITY, 3.0);
@@ -421,7 +430,7 @@ mod tests {
     /// violated, the box at a point that violates only one of them by 1.
     #[test]
     fn a_walk_that_cannot_repair_keeps_its_least_violated_box() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", 0.0, 0.0, 1.0);
         let y = b.add_var("y", 0.0, 0.0, 1.0);
         b.add_constraint("one", &[(x, 1.0), (y, 1.0)], 1.0, 1.0);

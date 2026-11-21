@@ -12,9 +12,9 @@
 
 #![cfg(feature = "mip")]
 
-use einheit::lp::{Lp, Sense, VarType};
+use einheit::lp::{Model, Sense, VarType};
 use einheit::mip;
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 
 /// Tiny deterministic LCG — the models are reproducible bit for bit.
 struct Lcg(u64);
@@ -35,9 +35,9 @@ impl Lcg {
 
 /// A correlated 0-1 knapsack with `m` rows at half the row weight: a weak LP bound and a tree of
 /// thousands of nodes.
-fn knapsack(n: usize, m: usize, seed: u64) -> Lp {
+fn knapsack(n: usize, m: usize, seed: u64) -> Model {
     let mut rng = Lcg(seed);
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let w: Vec<Vec<f64>> = (0..m)
         .map(|_| (0..n).map(|_| rng.int(3, 99) as f64).collect())
@@ -57,10 +57,10 @@ fn knapsack(n: usize, m: usize, seed: u64) -> Lp {
 
 /// A general-integer model with equality rows and continuous columns — branching that is not a
 /// fixing, and rows the warm starts must keep tight.
-fn general_integer(seed: u64) -> Lp {
+fn general_integer(seed: u64) -> Model {
     let mut rng = Lcg(seed);
     let (n_int, n_cont, m) = (12, 4, 6);
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     let vars: Vec<_> = (0..n_int + n_cont)
         .map(|j| {
             let hi = if j < n_int { 6.0 } else { 20.0 };
@@ -105,13 +105,13 @@ fn general_integer(seed: u64) -> Lp {
     lp
 }
 
-fn models() -> Vec<Lp> {
-    let mut v: Vec<Lp> = (1..=3).map(|s| knapsack(22, 2, s)).collect();
+fn models() -> Vec<Model> {
+    let mut v: Vec<Model> = (1..=3).map(|s| knapsack(22, 2, s)).collect();
     v.extend((1..=4).map(general_integer));
     v
 }
 
-fn run(lp: &Lp, racers: usize, node_handle: bool, root_cuts: bool) -> mip::Solution {
+fn run(lp: &Model, racers: usize, node_handle: bool, root_cuts: bool) -> mip::Solution {
     mip::solve(
         lp,
         &mip::Options {
@@ -133,7 +133,7 @@ fn run(lp: &Lp, racers: usize, node_handle: bool, root_cuts: bool) -> mip::Solut
 
 /// `x` is integral where it must be, inside every bound and row of the model, and scores
 /// `objective`.
-fn assert_verifies(lp: &Lp, x: &[f64], objective: f64) {
+fn assert_verifies(lp: &Model, x: &[f64], objective: f64) {
     assert_eq!(x.len(), lp.num_cols());
     let mut act = vec![0.0; lp.num_rows()];
     for (j, &v) in x.iter().enumerate() {

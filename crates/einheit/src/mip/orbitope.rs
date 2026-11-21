@@ -29,7 +29,7 @@
 //! verified on the model, and in the restricted model the points the heuristics hand each other
 //! are sorted ones.
 
-use crate::lp::Lp;
+use crate::lp::Model;
 use crate::mip::propagate::{Infeasible, NodeBox, Tolerances};
 
 /// A packing orbitope: `rows[r][c]` is the model column at the matrix's row `r` and column `c`.
@@ -101,8 +101,8 @@ impl PackingOrbitope {
 /// when that changes no bound. Its points are points of `lp`, and it holds a sorted point of
 /// every orbit of `lp`'s points, at the same objective.
 #[must_use]
-pub fn reduced(lp: &Lp, orbitopes: &[PackingOrbitope]) -> Option<Lp> {
-    let mut out: Option<Lp> = None;
+pub fn reduced(lp: &Model, orbitopes: &[PackingOrbitope]) -> Option<Model> {
+    let mut out: Option<Model> = None;
     for o in orbitopes {
         for j in o.root_fixing() {
             if lp.col_lower[j] < 0.5 && lp.col_upper[j] > 0.0 {
@@ -275,8 +275,8 @@ fn fix(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lp::{Lp, VarType};
-    use crate::model::LpBuilder;
+    use crate::lp::{Model, VarType};
+    use crate::model::ModelBuilder;
 
     const TOL: Tolerances = Tolerances {
         feas: 1e-6,
@@ -284,8 +284,8 @@ mod tests {
     };
 
     /// `rows × cols` free binaries, the orbitope over them in row-major order.
-    fn grid(rows: usize, cols: usize) -> (Lp, PackingOrbitope) {
-        let mut b = LpBuilder::new();
+    fn grid(rows: usize, cols: usize) -> (Model, PackingOrbitope) {
+        let mut b = ModelBuilder::new();
         for r in 0..rows {
             for c in 0..cols {
                 b.add_var(format!("x{r}_{c}"), 0.0, 0.0, 1.0);
@@ -302,7 +302,7 @@ mod tests {
     }
 
     fn run(
-        lp: &Lp,
+        lp: &Model,
         o: &PackingOrbitope,
         trail: &[(usize, f64, f64)],
     ) -> Result<NodeBox, Infeasible> {

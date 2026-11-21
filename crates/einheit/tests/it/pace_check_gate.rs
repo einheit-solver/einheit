@@ -29,7 +29,7 @@ use einheit::lp::simplex::{
     DebugSeams, Driver, DualConfig, DualPhase1Mode, EdgeWeightMode, Options, PresolveMode, solve,
 };
 use einheit::lp::solution::{Solution, Status};
-use einheit::model::{Lp, Sense};
+use einheit::model::{Model, Sense};
 
 /// Tiny pace constants for the gate: sample every 2 committed pivots, judge from pivot 8 on with a
 /// 4-pivot trailing window. The fixture's post-handoff loop grinds ~55 degenerate pivots with a flat
@@ -39,7 +39,7 @@ const GATE_CONSTS: (u64, u64, u64) = (2, 4, 4);
 /// The fixture: a heavily primal-degenerate boxed `n×n` uniform-cost transportation LP — the
 /// post-handoff dual loop walks a long degenerate stretch before certifying, which is the grind the
 /// pace check exists to cut short. Optimum `n`.
-fn boxed_degenerate_transportation(n: usize) -> Lp {
+fn boxed_degenerate_transportation(n: usize) -> Model {
     let cells = n * n;
     let obj = vec![1.0; cells];
     let mut col_ptr = vec![0usize; cells + 1];
@@ -54,7 +54,7 @@ fn boxed_degenerate_transportation(n: usize) -> Lp {
             col_ptr[i * n + j + 1] = row_idx.len();
         }
     }
-    Lp {
+    Model {
         name: format!("boxdegen{n}"),
         sense: Sense::Minimize,
         obj,
@@ -74,12 +74,12 @@ fn boxed_degenerate_transportation(n: usize) -> Lp {
 
 /// Solve under the dual driver with bound-flip phase 1, the pace check armed or not, and the consts
 /// seam. Presolve off (presolve would reshape the degeneracy the fixture relies on).
-fn dual_solve(lp: &Lp, pace_check: bool, consts: Option<(u64, u64, u64)>) -> Solution {
+fn dual_solve(lp: &Model, pace_check: bool, consts: Option<(u64, u64, u64)>) -> Solution {
     dual_solve_arming(lp, pace_check, consts, false)
 }
 
 fn dual_solve_arming(
-    lp: &Lp,
+    lp: &Model,
     pace_check: bool,
     consts: Option<(u64, u64, u64)>,
     peak_arming: bool,

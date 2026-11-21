@@ -21,7 +21,7 @@
 //!    infeasibilities the push left (cost shifting, then the primal cleanup), which certifies the
 //!    basis optimal with the simplex's own guarantees.
 
-use crate::model::Lp;
+use crate::model::Model;
 
 use super::form::IpmForm;
 use super::{CrossoverWinner, IpmReport, Point, plain};
@@ -81,7 +81,7 @@ const RACE_ROUNDS: u32 = 12;
 /// repair) drops out; with both out the caller solves from scratch.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run(
-    lp: &Lp,
+    lp: &Model,
     form: &IpmForm,
     pt: &Point,
     opts: &Options,
@@ -312,7 +312,7 @@ impl Arm {
 
 /// The columns of `[A | −I]` a basis is built from.
 pub(super) struct Columns<'a> {
-    pub(super) lp: &'a Lp,
+    pub(super) lp: &'a Model,
     pub(super) basis: &'a [usize],
 }
 
@@ -336,7 +336,7 @@ impl BasisColumns for Columns<'_> {
 
 /// The primal push's state: values, bounds, reduced costs and the basis of `[A | −I]`.
 struct Push<'a> {
-    lp: &'a Lp,
+    lp: &'a Model,
     n: usize,
     m: usize,
     lo: Vec<f64>,
@@ -364,7 +364,7 @@ struct Push<'a> {
 
 impl<'a> Push<'a> {
     /// The starting basis from the interior point, or `None` when no nonsingular basis was found.
-    fn new(lp: &'a Lp, form: &IpmForm, pt: &Point) -> Option<Self> {
+    fn new(lp: &'a Model, form: &IpmForm, pt: &Point) -> Option<Self> {
         let n = lp.num_cols();
         let m = lp.num_rows();
         let nt = n + m;
@@ -1084,7 +1084,7 @@ impl<'a> Push<'a> {
 /// logicals. Among the rows whose entry passes the threshold, the pivot is the row with the fewest
 /// nonzeros in `A`, which keeps the factor sparse. The rows left unpivoted get their logicals,
 /// independent by construction.
-pub(super) fn select_basis(lp: &Lp, order: &[usize]) -> Vec<usize> {
+pub(super) fn select_basis(lp: &Model, order: &[usize]) -> Vec<usize> {
     let n = lp.num_cols();
     let m = lp.num_rows();
     let mut row_len = vec![0usize; m];
@@ -1246,7 +1246,7 @@ pub(super) fn select_basis(lp: &Lp, order: &[usize]) -> Vec<usize> {
 /// The ranked basis guess alone (no factorization): the `m` variables farthest from their bounds
 /// relative to their reduced costs, completed with the logicals of the rows with the smallest
 /// duals. The warm start repairs whatever is dependent.
-fn guess_basis(lp: &Lp, form: &IpmForm, pt: &Point) -> Vec<BasisStatus> {
+fn guess_basis(lp: &Model, form: &IpmForm, pt: &Point) -> Vec<BasisStatus> {
     let n = lp.num_cols();
     let m = lp.num_rows();
     let mut status = vec![BasisStatus::NonbasicLower; n + m];

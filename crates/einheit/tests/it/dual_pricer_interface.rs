@@ -26,11 +26,11 @@ use common::fixture;
 use einheit::lp::simplex::{EdgeWeightMode, Options, PresolveMode, ReoptDualForm, solve};
 use einheit::lp::{
     DualDantzig, DualPivot, DualPricer, DualPricerFactory, DualPricerRequests, DualSteepestEdge,
-    LeavingView, Lp, LpReopt, Solution, Status, WarmStart,
+    LeavingView, LpReopt, Model, Solution, Status, WarmStart,
 };
 use einheit::model::mps::parse_mps;
 
-fn model(name: &str) -> Lp {
+fn model(name: &str) -> Model {
     parse_mps(&fixture(name)).expect("fixture parses")
 }
 
@@ -222,7 +222,7 @@ fn a_pick_that_may_not_leave_cannot_change_the_optimum() {
 /// A down-branch dive of `depth` nodes on `lp` through a persistent handle under `opts`: each node
 /// halves the upper bound of the basic structural column with the largest value. Returns each
 /// node's warm solution beside a cold built-in solve of the same node.
-fn dive(lp: &Lp, opts: &Options, depth: usize) -> Vec<(Solution, Solution)> {
+fn dive(lp: &Model, opts: &Options, depth: usize) -> Vec<(Solution, Solution)> {
     let cold_opts = Options {
         presolve: PresolveMode::Off,
         ..Options::default()

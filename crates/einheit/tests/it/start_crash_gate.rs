@@ -24,12 +24,12 @@ use common::{FeasBand, assert_lever_fired, assert_same_optimum, fixture};
 use einheit::lp::simplex::{Driver, Options, PresolveMode, solve};
 use einheit::lp::solution::{Solution, Status};
 use einheit::model::mps::parse_mps;
-use einheit::model::{Lp, Sense};
+use einheit::model::{Model, Sense};
 
 /// Solve with the **primal** driver and the crash on/off (presolve off so the roster models are
 /// solved as-is and the crash sees the raw structural columns). This is the lever's own A/B: OFF is
 /// the primal-alone oracle, ON is primal+crash.
-fn primal_arm(lp: &Lp, crash: bool) -> Solution {
+fn primal_arm(lp: &Model, crash: bool) -> Solution {
     let opts = Options {
         driver: Driver::Primal,
         presolve: PresolveMode::Off,
@@ -41,7 +41,7 @@ fn primal_arm(lp: &Lp, crash: bool) -> Solution {
 
 /// The **standard shipped carry** (dual driver, default composition), presolve off — the definitive
 /// same-optimum oracle: primal with the crash start must reach the standard oracle's optimum.
-fn dual_carry(lp: &Lp) -> Solution {
+fn dual_carry(lp: &Model) -> Solution {
     let opts = Options {
         presolve: PresolveMode::Off,
         ..Options::default()
@@ -53,7 +53,7 @@ fn dual_carry(lp: &Lp) -> Solution {
 /// columns, ±1 incidence). A path graph of `n` nodes with `n−1` difference constraints; the crash's
 /// forest + singleton cascade builds the spanning-tree basis, so `crash_seated` is guaranteed `> 0`.
 /// Small enough for PR CI, structural enough that the crash genuinely fires.
-fn difference_constraint_lp(n: usize) -> Lp {
+fn difference_constraint_lp(n: usize) -> Model {
     // Variables x_0..x_{n-1}, cost = index (a non-degenerate objective). Constraints
     // x_{i+1} − x_i ≤ 1 for i in 0..n-1 (row i has +1 in col i+1, −1 in col i). Bounds 0 ≤ x ≤ 10.
     let m = n - 1;
@@ -72,7 +72,7 @@ fn difference_constraint_lp(n: usize) -> Lp {
         }
         col_ptr[j + 1] = row_idx.len();
     }
-    Lp {
+    Model {
         name: "start-crash-gate-diffcon".into(),
         sense: Sense::Minimize,
         obj: (0..n).map(|j| j as f64).collect(),

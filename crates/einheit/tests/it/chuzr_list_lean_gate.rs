@@ -37,7 +37,7 @@ use common::{find_in_cache, fixture};
 use einheit::lp::simplex::{ChuzrSweep, EdgeWeightMode, Options, PresolveMode, solve};
 use einheit::lp::solution::{Solution, Status};
 use einheit::model::mps::parse_mps;
-use einheit::model::{Lp, Sense};
+use einheit::model::{Model, Sense};
 
 const FIXTURES: &[&str] = &[
     "afiro.mps",
@@ -59,7 +59,7 @@ fn base() -> Options {
     }
 }
 
-fn solve_arm(lp: &Lp, lean: bool, extra: impl FnOnce(&mut Options)) -> Solution {
+fn solve_arm(lp: &Model, lean: bool, extra: impl FnOnce(&mut Options)) -> Solution {
     let mut opts = Options {
         chuzr_list_lean: lean,
         ..base()
@@ -83,7 +83,7 @@ fn assert_bit_identical(name: &str, carry: &Solution, lever: &Solution) {
     );
 }
 
-fn load(name: &str) -> Lp {
+fn load(name: &str) -> Model {
     parse_mps(&fixture(name)).unwrap_or_else(|e| panic!("{name} must parse: {e:?}"))
 }
 
@@ -102,7 +102,7 @@ fn the_lean_list_is_bit_identical_to_the_list() {
 
 /// A cell from the test instance cache, or `None` (a skip) when the cache does not hold it and
 /// `EINHEIT_GATE_REQUIRE_INSTANCES` is unset.
-fn cache_lp(name: &str) -> Option<Lp> {
+fn cache_lp(name: &str) -> Option<Model> {
     let Some(path) = find_in_cache("meszaros/stochlp", &format!("{name}.mps")) else {
         let note = format!(
             "meszaros/stochlp/{name}.mps not found in the test instance cache — run \
@@ -183,8 +183,8 @@ fn the_lean_list_holds_under_the_gather_sweep_and_devex() {
 /// violated by exactly 1 and every dual steepest-edge weight is 1, so all `n` infeasible rows
 /// share one merit: the list's rebuild selects a cutoff (`n` is past its 500-row floor) and every
 /// row ties at it, `n − keep` of them past the keep.
-fn tied_rows_lp(n: usize) -> Lp {
-    Lp {
+fn tied_rows_lp(n: usize) -> Model {
+    Model {
         name: "tied-rows".into(),
         sense: Sense::Minimize,
         obj: vec![1.0; n],

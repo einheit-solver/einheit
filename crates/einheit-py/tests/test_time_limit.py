@@ -16,9 +16,9 @@ import pytest
 import einheit
 
 
-def _staircase(n: int = 60) -> einheit.Lp:
+def _staircase(n: int = 60) -> einheit.Model:
     """A model whose solve takes real pivots, so a deadline has something to interrupt."""
-    b = einheit.LpBuilder("staircase")
+    b = einheit.ModelBuilder("staircase")
     xs = [b.add_var(f"x{j}", -1.0, 0.0, 1.0) for j in range(n)]
     for j in range(n - 1):
         b.add_constraint(f"c{j}", [(xs[j], 1.0), (xs[j + 1], 1.0)], -math.inf, 1.0)

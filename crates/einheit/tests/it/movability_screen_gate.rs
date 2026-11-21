@@ -13,7 +13,7 @@
 //! reasoning-instead-of-testing.
 
 use einheit::lp::simplex::{self, DualRatioConfig, Options};
-use einheit::lp::{Lp, Status};
+use einheit::lp::{Model, Status};
 
 /// Both arms **pin** the screen rather than inheriting it from `Options::default()`.
 ///
@@ -56,7 +56,7 @@ fn build(
     col_lo: &[f64],
     col_hi: &[f64],
     rows: &[(Vec<f64>, f64, f64)],
-) -> Lp {
+) -> Model {
     let m = rows.len();
     let mut a_dense = vec![0.0; m * n];
     let (mut row_lower, mut row_upper) = (Vec::new(), Vec::new());
@@ -79,7 +79,7 @@ fn build(
         }
         col_ptr.push(row_idx.len());
     }
-    Lp {
+    Model {
         name: "movability-screen-fixture".to_string(),
         sense: einheit::lp::Sense::Minimize,
         obj: obj.to_vec(),
@@ -253,7 +253,7 @@ fn the_screen_admits_no_fixed_candidate_while_the_carry_does() {
 /// Only the `stats`-gated firing arm uses it, so it is gated to match — an ungated helper would warn
 /// on a default build.
 #[cfg(feature = "stats")]
-fn fixed_heavy_fixture() -> Lp {
+fn fixed_heavy_fixture() -> Model {
     const N: usize = 18;
     const M: usize = 12;
     let mut obj = Vec::with_capacity(N);

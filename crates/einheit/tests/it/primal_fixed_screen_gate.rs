@@ -36,7 +36,7 @@ use einheit::lp::simplex::{
     Options, PresolveMode, solve_scaled, solve_with_presolve, solve_with_pricing,
 };
 use einheit::lp::solution::Solution;
-use einheit::model::Lp;
+use einheit::model::Model;
 use einheit::model::mps::parse_mps;
 
 /// The sweep: equality-row fixtures whose unscreened perturbation cleanup prices fixed slacks
@@ -51,7 +51,7 @@ const SWEEP: &[(&str, FeasBand)] = &[
 
 /// Solve through the **shipped composition**: presolve → the gated geometric-mean scaling →
 /// the dual carry (Devex primal pricing for the cleanup) — what the CLI binary executes.
-fn solve_shipped(lp: &Lp, opts: &Options) -> Solution {
+fn solve_shipped(lp: &Model, opts: &Options) -> Solution {
     solve_with_presolve(lp, true, |model| {
         solve_scaled(model, &GeometricMean::default(), |m| {
             solve_with_pricing(m, opts, SparseLu::new(m.num_rows()), Devex::new())
@@ -59,7 +59,7 @@ fn solve_shipped(lp: &Lp, opts: &Options) -> Solution {
     })
 }
 
-fn solve_arm(lp: &Lp, screen: bool) -> Solution {
+fn solve_arm(lp: &Model, screen: bool) -> Solution {
     let opts = Options {
         // pinned explicitly so the arm keeps its meaning across a default flip.
         primal_fixed_screen: screen,

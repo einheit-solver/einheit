@@ -483,7 +483,7 @@ fn a_consumer_that_enforces_no_indicator_refuses_the_native_formulation() {
 
 #[test]
 fn an_lp_holds_no_indicator() {
-    // An `Lp` (and MPS written from one) has nowhere to put an indicator: it is refused, never
+    // A `Model` (and MPS written from one) has nowhere to put an indicator: it is refused, never
     // dropped.
     let (model, data) = load(&dir_named("implication-native"));
     let flat = flatten_enforcing(&model, &data, &Selection::new(), &["indicator"])

@@ -40,7 +40,7 @@
 //! generator is never wrong; a budget bounds the search, and a search cut short finds fewer
 //! generators.
 
-use crate::lp::Lp;
+use crate::lp::Model;
 use std::time::{Duration, Instant};
 
 use crate::mip::cuts::{self, Cut};
@@ -190,7 +190,7 @@ impl ChainOffer {
     /// `model` with the chain: its cuts appended as rows, its fixings applied as upper bounds
     /// of 0.
     #[must_use]
-    pub fn applied(&self, model: &Lp) -> Lp {
+    pub fn applied(&self, model: &Model) -> Model {
         let mut out = cuts::with_cuts(model, &self.cuts);
         for &j in &self.fixed {
             out.col_upper[j] = 0.0;
@@ -248,7 +248,7 @@ fn key(v: f64) -> u64 {
 }
 
 impl Graph {
-    fn new(lp: &Lp) -> Graph {
+    fn new(lp: &Model) -> Graph {
         let (n, m) = (lp.num_cols(), lp.num_rows());
         let mut deg = vec![0usize; n + m + 1];
         for j in 0..n {
@@ -900,7 +900,12 @@ pub struct Sizing {
     pub candidates: u64,
 }
 
-fn generators(lp: &Lp, time: f64, stop: &mut SymmetryStop, sizing: &mut Sizing) -> Vec<Vec<u32>> {
+fn generators(
+    lp: &Model,
+    time: f64,
+    stop: &mut SymmetryStop,
+    sizing: &mut Sizing,
+) -> Vec<Vec<u32>> {
     let g = Graph::new(lp);
     let mut search = Search {
         g: &g,
@@ -1058,7 +1063,7 @@ pub(crate) fn orbit(l: usize, gens: &[Vec<u32>]) -> Vec<(usize, Vec<u32>)> {
 }
 
 /// Binary columns: integer, lower bound 0, upper bound 1.
-fn binary(lp: &Lp, j: usize) -> bool {
+fn binary(lp: &Model, j: usize) -> bool {
     lp.is_integer(j) && lp.col_lower[j] == 0.0 && lp.col_upper[j] == 1.0
 }
 
@@ -1083,7 +1088,7 @@ fn conflict_tol(slack: f64) -> f64 {
 }
 
 impl Sides {
-    fn new(lp: &Lp) -> Sides {
+    fn new(lp: &Model) -> Sides {
         let (n, m) = (lp.num_cols(), lp.num_rows());
         // Each row's least activity of `a·x` and of `−a·x` over the column bounds.
         let mut least = vec![0.0f64; m];
@@ -1253,7 +1258,7 @@ enum Leaders {
 }
 
 impl Leaders {
-    fn may_lead(self, lp: &Lp, j: usize) -> bool {
+    fn may_lead(self, lp: &Model, j: usize) -> bool {
         match self {
             Leaders::Integer => lp.is_integer(j),
             Leaders::NotBinary => !binary(lp, j),
@@ -1268,7 +1273,7 @@ impl Leaders {
 /// load) moves the blocks' binaries and those columns together. An order on the continuous
 /// columns breaks it with one cut per pair of blocks, where a chain over the binaries orders
 /// one binary of each block at a time.
-fn split_by_leaders(lp: &Lp, gens: Vec<Vec<u32>>) -> (Vec<Vec<u32>>, Vec<Vec<u32>>) {
+fn split_by_leaders(lp: &Model, gens: Vec<Vec<u32>>) -> (Vec<Vec<u32>>, Vec<Vec<u32>>) {
     let n = lp.num_cols();
     let moved = |g: &[u32]| {
         g.iter()
@@ -1320,7 +1325,7 @@ fn split_by_leaders(lp: &Lp, gens: Vec<Vec<u32>>) -> (Vec<Vec<u32>>, Vec<Vec<u32
 ///
 /// Any leader at any step gives a valid chain, and so does any prefix of it, so the deadline only
 /// shortens the chain.
-fn schreier_sims(lp: &Lp, gens: Vec<Vec<u32>>, deadline: Instant, leaders: Leaders) -> Chain {
+fn schreier_sims(lp: &Model, gens: Vec<Vec<u32>>, deadline: Instant, leaders: Leaders) -> Chain {
     let n = lp.num_cols();
     let sides = Sides::new(lp);
     let mut seen = vec![0u32; n];
@@ -1775,7 +1780,7 @@ fn grow(
 /// rows keeps a member of every orbit, since the generators permute the columns freely
 /// ([`crate::mip::orbitope`]). `None` when no row is a packing row.
 fn packing_orbitope(
-    lp: &Lp,
+    lp: &Model,
     rows: &crate::mip::propagate::RowView,
     o: &Orbitope,
 ) -> Option<PackingOrbitope> {
@@ -1833,7 +1838,7 @@ fn packing_orbitope(
 #[must_use]
 #[allow(clippy::too_many_arguments)]
 pub fn handle(
-    lp: &Lp,
+    lp: &Model,
     time: f64,
     orbitopes: bool,
     lexred: bool,
@@ -1844,7 +1849,7 @@ pub fn handle(
     found_perms: &mut Vec<LexPerm>,
     found_orbital: &mut Vec<Vec<u32>>,
     offer: &mut Option<ChainOffer>,
-) -> Option<Lp> {
+) -> Option<Model> {
     let started = Instant::now();
     let mut stop = SymmetryStop::Done;
     let mut sizing = Sizing::default();
@@ -1969,7 +1974,7 @@ pub fn handle(
 mod tests {
     use super::*;
     use crate::lp::VarType;
-    use crate::model::LpBuilder;
+    use crate::model::ModelBuilder;
 
     /// The permutation of `n` points with the given cycles.
     fn perm(n: usize, cycles: &[&[u32]]) -> Vec<u32> {
@@ -2063,8 +2068,8 @@ mod tests {
 
     /// Three identical machines, two jobs: `x[j][k] = 1` puts job `j` on machine `k`, each job on
     /// one machine, each machine at most one job, opening machine `k` costs `y[k]`.
-    fn machines() -> Lp {
-        let mut b = LpBuilder::new();
+    fn machines() -> Model {
+        let mut b = ModelBuilder::new();
         let x: Vec<Vec<_>> = (0..2)
             .map(|j| {
                 (0..3)
@@ -2274,8 +2279,8 @@ mod tests {
     /// `items` items on `machines` interchangeable machines, item `i` of weight `weights[i]`:
     /// `x[i][k]` puts item `i` on machine `k`, each item on at most one machine, each machine's
     /// load at most `cap`. Items of equal weight are interchangeable as well.
-    fn loads(weights: &[f64], machines: usize, cap: f64) -> Lp {
-        let mut b = LpBuilder::new();
+    fn loads(weights: &[f64], machines: usize, cap: f64) -> Model {
+        let mut b = ModelBuilder::new();
         let x: Vec<Vec<_>> = (0..weights.len())
             .map(|i| {
                 (0..machines)
@@ -2486,7 +2491,7 @@ mod tests {
     /// `a + b ≤ 1`; `a + b ≥ 1` forbids nothing; and a continuous column's room counts.
     #[test]
     fn conflicts_are_the_pairs_a_row_forbids() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let a = b.add_var("a", 0.0, 0.0, 1.0);
         let bb = b.add_var("b", 0.0, 0.0, 1.0);
         let c = b.add_var("c", 0.0, 0.0, 1.0);
@@ -2536,8 +2541,8 @@ mod tests {
     /// job row), whose root fixing fixes `k − 1` job columns; the component's chain fixes the same
     /// `k − 1` (the job row's conflicts) and cuts the rest, so the orbitope fixes no less and takes
     /// the component.
-    fn one_job(k: usize) -> Lp {
-        let mut b = LpBuilder::new();
+    fn one_job(k: usize) -> Model {
+        let mut b = ModelBuilder::new();
         let x: Vec<_> = (0..k)
             .map(|m| b.add_var(format!("x{m}"), 0.0, 0.0, 1.0))
             .collect();
@@ -2618,8 +2623,8 @@ mod tests {
 
     /// `bins` identical bins for items of `sizes`: `x[i][k]` puts item `i` in bin `k`, each item
     /// in one bin, and bin `k`'s continuous `load[k]` is the size it holds, at most `cap`.
-    fn loaded_bins(sizes: &[f64], bins: usize, cap: f64) -> Lp {
-        let mut b = LpBuilder::new();
+    fn loaded_bins(sizes: &[f64], bins: usize, cap: f64) -> Model {
+        let mut b = ModelBuilder::new();
         let x: Vec<Vec<_>> = (0..sizes.len())
             .map(|i| {
                 (0..bins)
@@ -2732,7 +2737,7 @@ mod tests {
     /// the loads, and a generator that swaps two binaries no load is tied to stays with the rest.
     #[test]
     fn generators_are_split_by_whether_their_component_moves_a_column_that_is_not_binary() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x0 = b.add_var("x0", 1.0, 0.0, 1.0);
         let x1 = b.add_var("x1", 1.0, 0.0, 1.0);
         let l0 = b.add_var("l0", 0.0, 0.0, 5.0);

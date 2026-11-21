@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use einheit::lp::basis::{Basis, BasisColumns};
-use einheit::lp::{Devex, Lp, SparseLu, SparseVec, simplex};
+use einheit::lp::{Devex, Model, SparseLu, SparseVec, simplex};
 use einheit::model::mps;
 
 /// A [`BasisColumns`] over the raw `[A | −I]` column store and a chosen basic-variable list.
@@ -42,7 +42,7 @@ impl BasisColumns for ColStore {
 /// per row. `cols.len() == n + m`.
 // The CSC walk indexes `col_ptr[j]`/`col_ptr[j+1]` by `j` — the index is the math, not iterable.
 #[allow(clippy::needless_range_loop)]
-fn build_col_store(lp: &Lp) -> Vec<Vec<(usize, f64)>> {
+fn build_col_store(lp: &Model) -> Vec<Vec<(usize, f64)>> {
     let n = lp.num_cols();
     let m = lp.num_rows();
     let mut cols: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n + m];
@@ -60,7 +60,7 @@ fn build_col_store(lp: &Lp) -> Vec<Vec<(usize, f64)>> {
 /// Parse a HiGHS `v2` `.bas` file into the set of basic variables (in OUR index space), matching by
 /// name. `status == 1` (basic) selects a variable: a basic column → structural `j`, a basic row →
 /// logical `n + i`.
-fn parse_highs_basis(text: &str, lp: &Lp) -> Vec<usize> {
+fn parse_highs_basis(text: &str, lp: &Model) -> Vec<usize> {
     let n = lp.num_cols();
     let col_of: HashMap<&str, usize> = lp
         .col_names
@@ -164,7 +164,7 @@ fn time_budget(
 
 /// Measure fill + the four hot-path solve latencies for `lp` factorized at `basis`. Prints a labeled
 /// block; returns `false` if the basis is singular under our factorization.
-fn probe(label: &str, lp: &Lp, cols: &[Vec<(usize, f64)>], basis: Vec<usize>) -> bool {
+fn probe(label: &str, lp: &Model, cols: &[Vec<(usize, f64)>], basis: Vec<usize>) -> bool {
     let n = lp.num_cols();
     let m = lp.num_rows();
     let basic_count = basis.len();

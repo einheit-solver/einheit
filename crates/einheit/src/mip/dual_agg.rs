@@ -14,11 +14,11 @@
 //! The pairs are returned for the caller to state as equations `x − z = 0` and presolve away, so
 //! the substitution and its postsolve are presolve's own.
 
-use crate::lp::{Lp, Sense};
+use crate::lp::{Model, Sense};
 
 /// The pairs `(x, z)` that some optimum of `lp` holds equal, each `x` in one pair.
 #[must_use]
-pub fn dual_aggregations(lp: &Lp) -> Vec<(usize, usize)> {
+pub fn dual_aggregations(lp: &Model) -> Vec<(usize, usize)> {
     let (n, m) = (lp.num_cols(), lp.num_rows());
     let dir = match lp.sense {
         Sense::Minimize => 1.0,
@@ -119,7 +119,7 @@ pub fn dual_aggregations(lp: &Lp) -> Vec<(usize, usize)> {
 
 /// `lp` with the equation `x − z = 0` appended for every pair.
 #[must_use]
-pub fn with_equations(lp: &Lp, pairs: &[(usize, usize)]) -> Lp {
+pub fn with_equations(lp: &Model, pairs: &[(usize, usize)]) -> Model {
     let relations: Vec<(usize, usize, bool)> = pairs.iter().map(|&(x, z)| (x, z, false)).collect();
     with_relations(lp, &relations)
 }
@@ -128,7 +128,7 @@ pub fn with_equations(lp: &Lp, pairs: &[(usize, usize)]) -> Lp {
 /// when `negated` (the complement of a binary). The equations are what a presolve substitutes
 /// away, carrying the relation in its postsolve.
 #[must_use]
-pub fn with_relations(lp: &Lp, relations: &[(usize, usize, bool)]) -> Lp {
+pub fn with_relations(lp: &Model, relations: &[(usize, usize, bool)]) -> Model {
     let n = lp.num_cols();
     let m = lp.num_rows();
     let pairs = relations;
@@ -167,11 +167,11 @@ pub fn with_relations(lp: &Lp, relations: &[(usize, usize, bool)]) -> Lp {
 mod tests {
     use super::*;
     use crate::lp::VarType;
-    use crate::model::LpBuilder;
+    use crate::model::ModelBuilder;
 
     /// A switch `z` (cost 1) gating `x1, x2` by `x1 + x2 − 2z ≤ 0`, and a cover `x1 + x2 ≥ 1`.
-    fn gated(weight: f64) -> Lp {
-        let mut b = LpBuilder::new();
+    fn gated(weight: f64) -> Model {
+        let mut b = ModelBuilder::new();
         let x1 = b.add_var("x1", 0.0, 0.0, 1.0);
         let x2 = b.add_var("x2", 0.0, 0.0, 1.0);
         let z = b.add_var("z", 1.0, 0.0, 1.0);
@@ -218,7 +218,7 @@ mod tests {
         let pairs = dual_aggregations(&lp);
         let eq = with_equations(&lp, &pairs);
         assert_eq!(eq.num_rows(), lp.num_rows() + 2);
-        let feasible = |m: &Lp, x: &[f64]| {
+        let feasible = |m: &Model, x: &[f64]| {
             (0..m.num_rows()).all(|i| {
                 let act: f64 = (0..m.num_cols())
                     .flat_map(|j| (m.col_ptr[j]..m.col_ptr[j + 1]).map(move |k| (j, k)))
@@ -228,7 +228,7 @@ mod tests {
                 act >= m.row_lower[i] - 1e-9 && act <= m.row_upper[i] + 1e-9
             })
         };
-        let best = |m: &Lp| {
+        let best = |m: &Model| {
             (0..8u32)
                 .map(|c| {
                     (0..3)

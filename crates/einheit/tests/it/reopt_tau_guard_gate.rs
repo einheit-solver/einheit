@@ -23,8 +23,8 @@
 //!   on a handle that never saw the parent's solve.
 
 use einheit::lp::simplex::{EdgeWeightMode, PresolveMode, ReoptEdgeWeight};
-use einheit::lp::{Driver, Lp, LpReopt, Options, Sense, Status, StopReason, WarmStart, solve};
-use einheit::model::LpBuilder;
+use einheit::lp::{Driver, LpReopt, Model, Options, Sense, Status, StopReason, WarmStart, solve};
+use einheit::model::ModelBuilder;
 
 /// The inheriting child under the guard, at an explicit settle so the test pins the mechanism
 /// rather than the shipped constant.
@@ -48,8 +48,8 @@ fn inherit_opts(guard: bool, settle: u64) -> Options {
 /// inside its bounds), and its column touches every row, so `B⁻¹` has one dense column; the rows
 /// of `B⁻¹` have two nonzeros. At the root `xᵢ = bᵢ − 3/2` is basic on the rows with `bᵢ > 3/2`
 /// and the slack is basic elsewhere.
-fn dense_column_cover(m: usize) -> Lp {
-    let mut b = LpBuilder::new().named("DENSE_COLUMN_COVER");
+fn dense_column_cover(m: usize) -> Model {
+    let mut b = ModelBuilder::new().named("DENSE_COLUMN_COVER");
     b.sense(Sense::Minimize);
     let x0 = b.add_var("x0", 1.0, 0.0, f64::INFINITY);
     let xs: Vec<_> = (1..=m)
@@ -78,7 +78,7 @@ fn raise_lower_bounds(first: usize, count: usize) -> Vec<(usize, f64, f64)> {
         .collect()
 }
 
-fn cold_with_bounds(lp: &Lp, bounds: &[(usize, f64, f64)], opts: &Options) -> f64 {
+fn cold_with_bounds(lp: &Model, bounds: &[(usize, f64, f64)], opts: &Options) -> f64 {
     let mut node = lp.clone();
     for &(j, lo, hi) in bounds {
         node.col_lower[j] = lo;
@@ -307,8 +307,8 @@ fn an_inheriting_child_on_a_restored_basis_starts_on_exact_weights() {
 
 /// `min Σ x_i` over the cyclic cover `x_i + x_{i+1 mod m} ≥ 1`, `x ≥ 0`, odd `m` — the
 /// pivot-budget gate's fixture, whose bases are sparse throughout.
-fn cyclic_cover(m: usize) -> Lp {
-    let mut b = LpBuilder::new().named("CYCLIC_COVER");
+fn cyclic_cover(m: usize) -> Model {
+    let mut b = ModelBuilder::new().named("CYCLIC_COVER");
     b.sense(Sense::Minimize);
     let xs: Vec<_> = (0..m)
         .map(|j| b.add_var(format!("x{j}"), 1.0, 0.0, f64::INFINITY))

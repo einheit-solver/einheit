@@ -41,7 +41,7 @@ if sol.is_optimal:
 
 ### Building a model
 
-Three ways to get an `Lp`:
+Three ways to get a `Model`:
 
 ```python
 import einheit, math
@@ -53,7 +53,7 @@ lp = einheit.parse_mps(open("model.mps").read())
 lp = einheit.parse_lp(open("model.lp").read())
 
 # 3. Programmatic builder — no file needed
-b = einheit.LpBuilder("demo")
+b = einheit.ModelBuilder("demo")
 b.sense("maximize")                              # default is "minimize"
 x = b.add_var("x", 3.0, 0.0, math.inf)          # returns VarRef
 y = b.add_var("y", 2.0, 0.0, math.inf)
@@ -64,10 +64,10 @@ lp = b.build()                                   # raises ValueError on bad boun
 
 ### Reference
 
-- `parse_mps(text: str) -> Lp` — parse an MPS model (raises `ValueError` on a bad model).
-- `parse_lp(text: str) -> Lp` — parse a CPLEX / Gurobi LP-format model (raises `ValueError`
-  on a bad model). Produces the same `Lp` as `parse_mps` — the two readers are interchangeable.
-- `LpBuilder(name: str = "") -> LpBuilder` — programmatic model builder.
+- `parse_mps(text: str) -> Model` — parse an MPS model (raises `ValueError` on a bad model).
+- `parse_lp(text: str) -> Model` — parse a CPLEX / Gurobi LP-format model (raises `ValueError`
+  on a bad model). Produces the same `Model` as `parse_mps` — the two readers are interchangeable.
+- `ModelBuilder(name: str = "") -> ModelBuilder` — programmatic model builder.
   - `.sense(sense: str)` — `"minimize"` (default) or `"maximize"`.
   - `.objective_offset(offset: float)` — constant term added to the objective.
   - `.add_var(name, obj, lower, upper, *, integer=False) -> VarRef` — add a variable; returns an
@@ -75,9 +75,9 @@ lp = b.build()                                   # raises ValueError on bad boun
     `[0, 1]`).
   - `.add_constraint(name, coeffs, lower, upper)` — add a ranged row; `coeffs` is a list of
     `(VarRef, float)` pairs.
-  - `.build() -> Lp` — validate and pack; raises `ValueError` on bad bounds or foreign refs.
+  - `.build() -> Model` — validate and pack; raises `ValueError` on bad bounds or foreign refs.
 - `VarRef` — opaque column handle; `.index` gives the column number.
-- `Lp` — `num_rows`, `num_cols`, `nnz`, `name`, `col_names`, `row_names`, `has_integer_vars`
+- `Model` — `num_rows`, `num_cols`, `nnz`, `name`, `col_names`, `row_names`, `has_integer_vars`
   (all read-only).
 - `solve(lp, *, time_limit=None, presolve=None, ...) -> Solution` — solve to optimum /
   infeasible / unbounded. Releases the GIL while the solver runs. Every keyword defaults to

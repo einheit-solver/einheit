@@ -17,19 +17,19 @@ use einheit::lp::pricing::Devex;
 use einheit::lp::ratio_test::{Harris, Standard};
 use einheit::lp::simplex::{Options, solve_with_ratio_test};
 use einheit::lp::solution::{Solution, Status};
-use einheit::model::{Lp, Sense};
+use einheit::model::{Model, Sense};
 
 const INF: f64 = f64::INFINITY;
 const NEG_INF: f64 = f64::NEG_INFINITY;
 
-/// Assemble an [`Lp`] from dense rows `lo ≤ coeffs·x ≤ hi` and per-column boxes into CSC. Same
+/// Assemble a [`Model`] from dense rows `lo ≤ coeffs·x ≤ hi` and per-column boxes into CSC. Same
 /// shape as the other solve()-level test binaries.
 fn build(
     sense: Sense,
     obj: &[f64],
     col_bounds: &[(f64, f64)],
     rows: &[(Vec<f64>, f64, f64)],
-) -> Lp {
+) -> Model {
     let n = obj.len();
     let m = rows.len();
     let mut col_ptr = vec![0usize; n + 1];
@@ -44,7 +44,7 @@ fn build(
         }
         col_ptr[j + 1] = row_idx.len();
     }
-    Lp {
+    Model {
         name: "harris".into(),
         sense,
         obj: obj.to_vec(),
@@ -64,7 +64,7 @@ fn build(
 
 /// Solve `lp` with the given ratio-test rule through the public seam, default [`SparseLu`] +
 /// [`Devex`] (so only the ratio test varies).
-fn solve_harris(lp: &Lp) -> Solution {
+fn solve_harris(lp: &Model) -> Solution {
     solve_with_ratio_test(
         lp,
         &Options::default(),
@@ -74,7 +74,7 @@ fn solve_harris(lp: &Lp) -> Solution {
     )
 }
 
-fn solve_standard(lp: &Lp) -> Solution {
+fn solve_standard(lp: &Model) -> Solution {
     solve_with_ratio_test(
         lp,
         &Options::default(),
@@ -87,7 +87,7 @@ fn solve_standard(lp: &Lp) -> Solution {
 /// Both rules reach the same optimum, that optimum is `expected`, and both points are genuinely
 /// feasible. The shared correctness contract for the seam.
 #[track_caller]
-fn assert_rules_agree(lp: &Lp, expected: f64) {
+fn assert_rules_agree(lp: &Model, expected: f64) {
     let h = solve_harris(lp);
     let s = solve_standard(lp);
     assert_eq!(h.status, Status::Optimal, "Harris should solve to optimal");

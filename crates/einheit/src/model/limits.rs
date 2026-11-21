@@ -7,7 +7,7 @@
 //! `Infeasible` with it off, and neither answer could be backed. Refusing the model says plainly
 //! that it cannot be solved as given; the caller can rescale it.
 
-use super::Lp;
+use super::Model;
 
 /// The largest absolute value a constraint matrix entry may have, `1e15`.
 pub const LARGE_MATRIX_VALUE: f64 = 1e15;
@@ -48,7 +48,7 @@ impl std::error::Error for LargeMatrixValues {}
 ///
 /// [`LargeMatrixValues`] naming how many entries exceed the limit and their range. An infinite or
 /// NaN entry counts as exceeding it.
-pub fn check_matrix_values(lp: &Lp) -> Result<(), LargeMatrixValues> {
+pub fn check_matrix_values(lp: &Model) -> Result<(), LargeMatrixValues> {
     let mut count = 0usize;
     let mut min = f64::INFINITY;
     let mut max = 0.0f64;
@@ -71,10 +71,10 @@ pub fn check_matrix_values(lp: &Lp) -> Result<(), LargeMatrixValues> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::LpBuilder;
+    use crate::model::ModelBuilder;
 
-    fn one_row(coefs: &[f64]) -> Lp {
-        let mut b = LpBuilder::new();
+    fn one_row(coefs: &[f64]) -> Model {
+        let mut b = ModelBuilder::new();
         let vars: Vec<_> = (0..coefs.len())
             .map(|j| b.add_var(format!("x{j}"), 1.0, 0.0, 1.0))
             .collect();

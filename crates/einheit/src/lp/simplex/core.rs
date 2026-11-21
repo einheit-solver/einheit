@@ -37,7 +37,7 @@ use super::*;
 ///
 /// See the [module docs](self) for why this is split out of the driver and what stays behind.
 pub(super) struct SimplexCore<'a> {
-    pub(super) lp: &'a Lp,
+    pub(super) lp: &'a Model,
     pub(super) opts: &'a Options,
 
     pub(super) n: usize,    // structural variables

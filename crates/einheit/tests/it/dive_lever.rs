@@ -6,9 +6,9 @@
 
 #![cfg(feature = "mip")]
 
-use einheit::lp::{Lp, Sense, VarType};
+use einheit::lp::{Model, Sense, VarType};
 use einheit::mip;
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 
 fn dive_on() -> mip::Options {
     mip::Options {
@@ -34,8 +34,8 @@ fn dive_on() -> mip::Options {
 /// max 3x + 2y  s.t.  3x + 4y ≤ 6,  x, y binary — fractional root, MIP optimum 3 at (1, 0).
 /// (On this model the naive nearest-rounding walk hits an infeasible fixing and aborts — the
 /// honest-abort path — so it doubles as the "a failed dive changes nothing" case.)
-fn knapsack() -> Lp {
-    let mut b = LpBuilder::new();
+fn knapsack() -> Model {
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let x = b.add_var("x", 3.0, 0.0, 1.0);
     let y = b.add_var("y", 2.0, 0.0, 1.0);
@@ -48,8 +48,8 @@ fn knapsack() -> Lp {
 /// min x + y  s.t.  x + y ≥ 1.5,  x, y ∈ [0, 2] integer — fractional root (a vertex carries one
 /// variable at 1.5), MIP optimum 2. Nearest-rounding SUCCEEDS here (1.5 → 2 keeps the row
 /// feasible, the follow-up LP goes integral), so the dive provably lands an incumbent.
-fn cover() -> Lp {
-    let mut b = LpBuilder::new();
+fn cover() -> Model {
+    let mut b = ModelBuilder::new();
     let x = b.add_var("x", 1.0, 0.0, 2.0);
     let y = b.add_var("y", 1.0, 0.0, 2.0);
     b.add_constraint("need", &[(x, 1.0), (y, 1.0)], 1.5, f64::INFINITY);

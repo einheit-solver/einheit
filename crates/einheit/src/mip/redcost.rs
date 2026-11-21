@@ -32,7 +32,7 @@
 //! Every tightening goes through [`NodeBox::tighten`] — integer bounds rounded inward, continuous
 //! bounds applied as derived — so the constraint kinds propagate from it.
 
-use crate::lp::Lp;
+use crate::lp::Model;
 use crate::lp::compensated::Compensated;
 
 use crate::mip::propagate::{Infeasible, NodeBox, Tolerances};
@@ -82,7 +82,7 @@ impl Certificate {
     #[allow(clippy::too_many_arguments)]
     pub fn certify(
         &mut self,
-        lp: &Lp,
+        lp: &Model,
         dir: f64,
         y: &[f64],
         x: &[f64],
@@ -184,7 +184,7 @@ impl Certificate {
 mod tests {
     use super::*;
     use crate::lp::{Sense, VarType};
-    use crate::model::LpBuilder;
+    use crate::model::ModelBuilder;
 
     const TOL: Tolerances = Tolerances {
         feas: 1e-6,
@@ -193,8 +193,13 @@ mod tests {
 
     /// Columns `(obj, lo, hi, integer)` and one row `lo ≤ Σ x ≤ hi` over all of them (or the
     /// given coefficients).
-    fn model(cols: &[(f64, f64, f64, bool)], coefs: &[f64], row: (f64, f64), sense: Sense) -> Lp {
-        let mut b = LpBuilder::new();
+    fn model(
+        cols: &[(f64, f64, f64, bool)],
+        coefs: &[f64],
+        row: (f64, f64),
+        sense: Sense,
+    ) -> Model {
+        let mut b = ModelBuilder::new();
         b.sense(sense);
         let v: Vec<_> = cols
             .iter()
@@ -219,7 +224,7 @@ mod tests {
 
     /// `min 3x + 2y + z` over `x + y + z ≥ 1`, binaries: the LP optimum is `z = 1` at 1, with
     /// the row's dual 1 and reduced costs `d = (2, 1, 0)`.
-    fn covering() -> Lp {
+    fn covering() -> Model {
         let bin = |c| (c, 0.0, 1.0, true);
         model(
             &[bin(3.0), bin(2.0), bin(1.0)],
@@ -229,11 +234,11 @@ mod tests {
         )
     }
 
-    fn certify(cert: &mut Certificate, lp: &Lp, dir: f64, y: &[f64], x: &[f64]) -> bool {
+    fn certify(cert: &mut Certificate, lp: &Model, dir: f64, y: &[f64], x: &[f64]) -> bool {
         cert.certify(lp, dir, y, x, &lp.col_lower, &lp.col_upper, 1e-7)
     }
 
-    fn fix(cert: &Certificate, lp: &Lp, cutoff: f64) -> (NodeBox, Result<u64, Infeasible>) {
+    fn fix(cert: &Certificate, lp: &Model, cutoff: f64) -> (NodeBox, Result<u64, Infeasible>) {
         let mut nb = NodeBox::new(lp);
         nb.load(&[]);
         let r = cert.fix(&mut nb, cutoff, TOL);

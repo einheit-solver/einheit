@@ -18,7 +18,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use crate::lp::{
-    BasisStatus, EdgeWeightMode, Lp, LpReopt, Options as LpOptions, Solution as LpSolution,
+    BasisStatus, EdgeWeightMode, LpReopt, Model, Options as LpOptions, Solution as LpSolution,
     Status as LpStatus, StopReason, WarmStart,
 };
 
@@ -36,7 +36,7 @@ pub trait Brancher {
     /// Choose among the integer columns of `lp` whose value in `x` is fractional beyond
     /// `int_tol`. Returns `(col, x[col])`, or `None` when every integer column is integral —
     /// i.e. the node's LP point is a candidate incumbent.
-    fn select(&mut self, lp: &Lp, x: &[f64], int_tol: f64) -> Option<(usize, f64)>;
+    fn select(&mut self, lp: &Model, x: &[f64], int_tol: f64) -> Option<(usize, f64)>;
 
     /// Observation hook: after a child node LP solves to Optimal, the driver reports the
     /// **realized** objective degradation of the branch that created it — `col` was pushed
@@ -89,7 +89,7 @@ pub trait Brancher {
 /// A fractional node as the brancher sees it when it must choose.
 pub struct NodeView<'a> {
     /// The relaxation the node solved: the model, plus any cut rows appended to it.
-    pub lp: &'a Lp,
+    pub lp: &'a Model,
     /// The node's absolute bound changes `(col, lo, hi)`, root first; a later entry for the same
     /// column wins.
     pub bounds: &'a [(usize, f64, f64)],
@@ -420,7 +420,7 @@ pub enum Branching {
 /// Forwarding impl so a caller can lend its brancher to the solve and inspect the learned state
 /// afterwards (`search_with(lp, opts, &mut pc)`).
 impl<B: Brancher> Brancher for &mut B {
-    fn select(&mut self, lp: &Lp, x: &[f64], int_tol: f64) -> Option<(usize, f64)> {
+    fn select(&mut self, lp: &Model, x: &[f64], int_tol: f64) -> Option<(usize, f64)> {
         (**self).select(lp, x, int_tol)
     }
 
@@ -455,7 +455,7 @@ impl<B: Brancher> Brancher for &mut B {
 pub struct MostFractional;
 
 impl Brancher for MostFractional {
-    fn select(&mut self, lp: &Lp, x: &[f64], int_tol: f64) -> Option<(usize, f64)> {
+    fn select(&mut self, lp: &Model, x: &[f64], int_tol: f64) -> Option<(usize, f64)> {
         let mut best: Option<(usize, f64)> = None;
         let mut best_score = int_tol; // must beat the tolerance to count as fractional at all
         for (j, &v) in x.iter().enumerate() {
@@ -780,7 +780,7 @@ fn score(down: f64, up: f64) -> f64 {
 }
 
 impl<T: PseudocostTable> Brancher for Pseudocost<T> {
-    fn select(&mut self, lp: &Lp, x: &[f64], int_tol: f64) -> Option<(usize, f64)> {
+    fn select(&mut self, lp: &Model, x: &[f64], int_tol: f64) -> Option<(usize, f64)> {
         self.ensure(lp.num_cols());
         let mut best: Option<(usize, f64)> = None;
         let mut best_score = f64::NEG_INFINITY;
@@ -1264,7 +1264,7 @@ fn read(outcome: &ProbeOutcome, node: &NodeView<'_>) -> Probe {
 }
 
 impl<T: PseudocostTable> Brancher for Reliability<T> {
-    fn select(&mut self, lp: &Lp, x: &[f64], int_tol: f64) -> Option<(usize, f64)> {
+    fn select(&mut self, lp: &Model, x: &[f64], int_tol: f64) -> Option<(usize, f64)> {
         self.pc.select(lp, x, int_tol)
     }
 
@@ -1501,10 +1501,10 @@ impl<T: PseudocostTable> Brancher for Reliability<T> {
 mod tests {
     use super::*;
     use crate::lp::{Driver, PresolveMode, VarType};
-    use crate::model::{LpBuilder, VarRef};
+    use crate::model::{ModelBuilder, VarRef};
 
-    fn three_int_lp() -> Lp {
-        let mut b = LpBuilder::new();
+    fn three_int_lp() -> Model {
+        let mut b = ModelBuilder::new();
         for name in ["a", "b", "c"] {
             b.add_var(name, 1.0, 0.0, 10.0);
         }
@@ -1608,7 +1608,7 @@ mod tests {
     /// One integer column `x` in `[0, 1]` held at `target` by the equality
     /// `scale · x − p + q = scale · target`, where `p, q ≥ 0` cost `cost` each: the LP puts `x` at
     /// `target` for free, and a branch moves the bound by `cost · scale · distance`.
-    fn part(b: &mut LpBuilder, i: usize, scale: f64, target: f64, cost: f64) -> VarRef {
+    fn part(b: &mut ModelBuilder, i: usize, scale: f64, target: f64, cost: f64) -> VarRef {
         let x = b.add_var(format!("x{i}"), 0.0, 0.0, 1.0);
         let p = b.add_var(format!("p{i}"), cost, 0.0, f64::INFINITY);
         let q = b.add_var(format!("q{i}"), cost, 0.0, f64::INFINITY);
@@ -1624,8 +1624,8 @@ mod tests {
 
     /// A model of independent parts, `(scale, target, cost)` each; only the `x` columns are
     /// integer.
-    fn parts(spec: &[(f64, f64, f64)]) -> Lp {
-        let mut b = LpBuilder::new();
+    fn parts(spec: &[(f64, f64, f64)]) -> Model {
+        let mut b = ModelBuilder::new();
         for (i, &(scale, target, cost)) in spec.iter().enumerate() {
             part(&mut b, i, scale, target, cost);
         }
@@ -1646,7 +1646,7 @@ mod tests {
 
     /// Branch the root of `lp` with `rule` and a cutoff of `cutoff_key`; returns the decision and
     /// the child LPs solved.
-    fn branch_root(rule: &mut dyn Brancher, lp: &Lp, cutoff_key: f64) -> (Branching, u64) {
+    fn branch_root(rule: &mut dyn Brancher, lp: &Model, cutoff_key: f64) -> (Branching, u64) {
         branch_at(rule, lp, cutoff_key, &[], 0)
     }
 
@@ -1654,7 +1654,7 @@ mod tests {
     /// other LPs took `lp_iters` simplex iterations.
     fn branch_at(
         rule: &mut dyn Brancher,
-        lp: &Lp,
+        lp: &Model,
         cutoff_key: f64,
         bounds: &[(usize, f64, f64)],
         lp_iters: u64,
@@ -1665,7 +1665,7 @@ mod tests {
     /// [`branch_at`] with the solve's deadline.
     fn branch_until(
         rule: &mut dyn Brancher,
-        lp: &Lp,
+        lp: &Model,
         cutoff_key: f64,
         bounds: &[(usize, f64, f64)],
         lp_iters: u64,
@@ -1677,7 +1677,7 @@ mod tests {
     /// [`branch_until`] in a search that keeps the strong-branching ledger `ledger`.
     fn branch_on(
         rule: &mut dyn Brancher,
-        lp: &Lp,
+        lp: &Model,
         cutoff_key: f64,
         bounds: &[(usize, f64, f64)],
         lp_iters: u64,
@@ -2041,7 +2041,7 @@ mod tests {
     #[test]
     fn an_infeasible_child_keeps_only_the_other_side() {
         // x ≤ 0.6 by a row: the up child (x ≥ 1) is infeasible.
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", -1.0, 0.0, 1.0);
         b.add_constraint("cap", &[(x, 2.0)], f64::NEG_INFINITY, 1.2);
         let mut lp = b.build().unwrap();
@@ -2091,7 +2091,7 @@ mod tests {
     /// Other racers that solved every child of a posted batch before the brancher reads it: each
     /// task is solved at post time on this helper's own handle, from the root's basis.
     struct Eager {
-        lp: Lp,
+        lp: Model,
         basis: Vec<BasisStatus>,
         posted: std::sync::Mutex<(u64, Vec<ProbeOutcome>)>,
     }
@@ -2132,7 +2132,7 @@ mod tests {
     /// Branch the root of `lp` with `helpers` offered.
     fn branch_helped(
         rule: &mut dyn Brancher,
-        lp: &Lp,
+        lp: &Model,
         helpers: &dyn ProbeHelpers,
     ) -> (Branching, u64) {
         let opts = lp_opts();
@@ -2165,7 +2165,7 @@ mod tests {
         (b, node.probes)
     }
 
-    fn eager(lp: &Lp) -> Eager {
+    fn eager(lp: &Model) -> Eager {
         let sol = crate::lp::solve(lp, &lp_opts());
         Eager {
             lp: lp.clone(),
@@ -2188,7 +2188,7 @@ mod tests {
         assert_eq!(helped, alone);
         assert_eq!(own, 0, "every child was solved by another racer");
 
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", -1.0, 0.0, 1.0);
         b.add_constraint("cap", &[(x, 2.0)], f64::NEG_INFINITY, 1.2);
         let mut lp = b.build().unwrap();

@@ -22,7 +22,7 @@ use einheit::lp::presolve::{DefaultPresolve, ImpliedLayer, PresolveStatus, Preso
 use einheit::lp::simplex::{Options, PresolveMode, solve};
 use einheit::lp::solution::Status;
 use einheit::model::mps::parse_mps;
-use einheit::model::{Lp, Sense};
+use einheit::model::{Model, Sense};
 
 use crate::common;
 use common::find_in_cache;
@@ -30,8 +30,8 @@ use common::find_in_cache;
 const INF: f64 = f64::INFINITY;
 const OPT_TOL: f64 = 1e-6;
 
-/// Dense rows `lo ≤ coeffs·x ≤ hi` + per-column boxes → CSC `Lp`.
-fn build(obj: &[f64], col_bounds: &[(f64, f64)], rows: &[(Vec<f64>, f64, f64)]) -> Lp {
+/// Dense rows `lo ≤ coeffs·x ≤ hi` + per-column boxes → CSC `Model`.
+fn build(obj: &[f64], col_bounds: &[(f64, f64)], rows: &[(Vec<f64>, f64, f64)]) -> Model {
     let n = obj.len();
     let m = rows.len();
     let mut col_ptr = vec![0usize; n + 1];
@@ -46,7 +46,7 @@ fn build(obj: &[f64], col_bounds: &[(f64, f64)], rows: &[(Vec<f64>, f64, f64)]) 
         }
         col_ptr[j + 1] = row_idx.len();
     }
-    Lp {
+    Model {
         name: "implied-layer-certify-gate".into(),
         sense: Sense::Minimize,
         obj: obj.to_vec(),
@@ -80,7 +80,7 @@ fn build(obj: &[f64], col_bounds: &[(f64, f64)], rows: &[(Vec<f64>, f64, f64)]) 
 /// `x2` on `r_d` (sound then: `r_c` and `w`'s box), and `w` on `r_e` on `r_w`'s stored word —
 /// which `x1`'s box, now dropped, no longer backs: `r_w` reads `w ≤ 100 − p − q − t3`. Three
 /// boxes gone, the relaxation reads `−50`; the published optimum is `−4` (`x1 ≤ x2 ≤ w ≤ x1`).
-fn mutual_certificate_lp() -> Lp {
+fn mutual_certificate_lp() -> Model {
     //           x1    x2    w     s    t    t3   p    q    u    v    y    z
     let bx = |lo: f64, hi: f64| (lo, hi);
     build(
@@ -148,7 +148,7 @@ fn mutual_certificate_lp() -> Lp {
 /// r_b: x1 + p + q  = 100     r_a: x1 − x2 + s ≤ 0     r_f: s + p + q ≤ 250
 /// x1 (−∞, 4]  x2 [−10, 4]  s [0, ½]  p, q [0, 100]        min −x1   →  −4
 /// ```
-fn valid_certificate_lp() -> Lp {
+fn valid_certificate_lp() -> Model {
     //           x1    x2    s    p    q
     build(
         &[-1.0, 0.0, 0.0, 0.0, 0.0],
@@ -167,7 +167,7 @@ fn valid_certificate_lp() -> Lp {
     )
 }
 
-fn reduce(p: &DefaultPresolve, lp: &Lp) -> (usize, usize, f64) {
+fn reduce(p: &DefaultPresolve, lp: &Model) -> (usize, usize, f64) {
     let res = p.presolve(lp);
     match res.status {
         PresolveStatus::Reduced => {
@@ -281,7 +281,7 @@ fn the_incident_cells_land_the_published_optimum_under_admit() {
 ///                              k [0, 0.4] cost 3 — d_k = 3 − y_0: undetermined, stays
 /// min 2 x_j + 3 x_k + s  →  s = 0.4, x_j = 0.6: 1.6
 /// ```
-fn redundant_side_dominance_lp() -> Lp {
+fn redundant_side_dominance_lp() -> Model {
     //           x_j   x_k   s
     build(
         &[2.0, 3.0, 1.0],
@@ -325,7 +325,7 @@ fn a_certified_redundant_side_makes_the_cheaper_column_dominated() {
 /// r0: x + y − 4 s ≤ 0     r1: x + y ≥ 1     r2: x + y + t ≤ 5 (t keeps x, y off the singleton rules)
 /// x, y [0, 1]  s [0, 1] cost 3  t [0, 5] cost 0.1
 /// ```
-fn implied_equation_lp() -> Lp {
+fn implied_equation_lp() -> Model {
     //           x    y    s     t
     build(
         &[1.0, 1.0, 3.0, 0.1],

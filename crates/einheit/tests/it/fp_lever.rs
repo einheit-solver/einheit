@@ -5,16 +5,16 @@
 
 #![cfg(feature = "mip")]
 
-use einheit::lp::{Lp, Sense, VarType};
+use einheit::lp::{Model, Sense, VarType};
 use einheit::mip;
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 
 /// max 3x + 2y  s.t.  3x + 4y ≤ 6,  x, y binary — fractional root (x=1, y=3/4), optimum 3 at
 /// (1, 0). The pump's trajectory on it: round → (1,1) infeasible → distance-LP reproduces the
 /// root vertex → cycle-break flips the fractional coord → (1,0) verifies. A whole-pipeline
 /// exercise (rounding, pump LP, cycle detection, perturbation, original-model verify) on 2 vars.
-fn knapsack() -> Lp {
-    let mut b = LpBuilder::new();
+fn knapsack() -> Model {
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let x = b.add_var("x", 3.0, 0.0, 1.0);
     let y = b.add_var("y", 2.0, 0.0, 1.0);
@@ -25,8 +25,8 @@ fn knapsack() -> Lp {
 }
 
 /// min −x − 2y  s.t.  x + y ≤ 3.5,  x, y ∈ [0, 3] integer — the general-integer case, optimum −6.
-fn general_integer() -> Lp {
-    let mut b = LpBuilder::new();
+fn general_integer() -> Model {
+    let mut b = ModelBuilder::new();
     let x = b.add_var("x", -1.0, 0.0, 3.0);
     let y = b.add_var("y", -2.0, 0.0, 3.0);
     b.add_constraint("cap", &[(x, 1.0), (y, 1.0)], f64::NEG_INFINITY, 3.5);
@@ -163,7 +163,7 @@ fn pump_respects_an_expired_time_budget() {
 fn integer_infeasible_model_yields_no_pump_incumbent() {
     // 0.4 ≤ x ≤ 0.6, x binary: no integer point exists. The pump must burn its budget and find
     // nothing (a heuristic can never manufacture feasibility), and the proof still closes.
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     let x = b.add_var("x", 1.0, 0.0, 1.0);
     b.add_constraint("band", &[(x, 1.0)], 0.4, 0.6);
     let mut lp = b.build().unwrap();

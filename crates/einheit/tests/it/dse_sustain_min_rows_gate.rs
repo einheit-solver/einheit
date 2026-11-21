@@ -6,12 +6,12 @@
 
 use einheit::lp::simplex::{Options, PresolveMode, solve};
 use einheit::lp::solution::Status;
-use einheit::model::{Lp, Sense};
+use einheit::model::{Model, Sense};
 
 const OPT_TOL: f64 = 1e-6;
 
 /// A sub-600-row band LP that runs long enough to schedule several recomputes.
-fn band_lp(n: usize) -> Lp {
+fn band_lp(n: usize) -> Model {
     let m = n;
     let mut col_ptr = vec![0usize; n + 1];
     let mut row_idx = Vec::new();
@@ -26,7 +26,7 @@ fn band_lp(n: usize) -> Lp {
         }
         col_ptr[j + 1] = row_idx.len();
     }
-    Lp {
+    Model {
         name: "sustain-bar-gate".into(),
         sense: Sense::Minimize,
         obj: (0..n).map(|j| 1.0 + (j % 7) as f64 * 0.1).collect(),
@@ -44,7 +44,7 @@ fn band_lp(n: usize) -> Lp {
     }
 }
 
-fn solve_at(lp: &Lp, bar: Option<usize>) -> einheit::lp::solution::Solution {
+fn solve_at(lp: &Model, bar: Option<usize>) -> einheit::lp::solution::Solution {
     let mut opts = Options {
         presolve: PresolveMode::Off,
         ..Options::default()

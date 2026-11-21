@@ -2,11 +2,11 @@
 //! through the same C function tables a loaded library uses; loading a real library is tested by
 //! `einheit-plugin`'s `load_library` test.
 
-use einheit::lp::{Lp, Options, Status, StopReason};
+use einheit::lp::{Model, Options, Status, StopReason};
 use einheit::mps::parse_mps;
 use einheit::plugin::{Registry, RegistryError};
 
-fn fixture(name: &str) -> Lp {
+fn fixture(name: &str) -> Model {
     let path = format!(
         "{}/../einheit/tests/fixtures/{name}",
         env!("CARGO_MANIFEST_DIR")

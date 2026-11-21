@@ -11,17 +11,17 @@
 
 #![cfg(feature = "mip")]
 
-use einheit::lp::{Lp, VarType};
+use einheit::lp::{Model, VarType};
 use einheit::mip;
 use einheit::mip::plugin::{self, Heuristic};
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 use einheit_plugin_sdk::mip::{AtRoot, Ctx, MipItems};
 use einheit_plugin_sdk::{Error, Plugin};
 
 const PAIRS: usize = 10;
 
-fn model() -> Lp {
-    let mut b = LpBuilder::new();
+fn model() -> Model {
+    let mut b = ModelBuilder::new();
     let x: Vec<_> = (0..PAIRS)
         .map(|i| b.add_var(format!("x{i}"), 1.0, 0.0, 1.0))
         .collect();

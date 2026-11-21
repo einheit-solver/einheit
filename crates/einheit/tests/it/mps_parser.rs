@@ -1,7 +1,7 @@
 //! Parser fixtures for [`einheit::model::mps::parse_mps`].
 //!
 //! `sections.mps` is a tiny hand-authored fixture (public domain, in this repo)
-//! whose parsed [`Lp`] is fully known by hand: it exercises every row sense
+//! whose parsed [`Model`] is fully known by hand: it exercises every row sense
 //! (`N`/`L`/`G`/`E`), a `RANGES` entry, and every `BOUNDS` type
 //! (`UP`/`LO`/`FX`/`FR`/`MI`/`PL`/`BV`). The afiro/adlittle Netlib instances
 //! cross-check that the parser ingests real files at the right shape.
@@ -24,7 +24,7 @@
 use crate::common;
 
 use common::{assert_close, col_index, column, fixture, row_index};
-use einheit::model::Lp;
+use einheit::model::Model;
 use einheit::model::mps::parse_mps;
 
 const INF: f64 = f64::INFINITY;
@@ -75,7 +75,7 @@ fn sections_fixture_parses_to_known_model() {
         row_index(&lp, "ceq"),
         row_index(&lp, "crng"),
     );
-    let expect_col = |lp: &Lp, name: &str, entries: &[(usize, f64)]| {
+    let expect_col = |lp: &Model, name: &str, entries: &[(usize, f64)]| {
         let j = col_index(lp, name);
         let got = column(lp, j);
         assert_eq!(
@@ -100,7 +100,7 @@ fn sections_fixture_parses_to_known_model() {
     expect_col(&lp, "x7", &[(cge, 3.0)]);
 
     // --- row windows, incl. the RANGES band on crng (L, rhs 8, range 6 -> [2, 8]) ---
-    let expect_row = |lp: &Lp, i: usize, lo: f64, hi: f64, what: &str| {
+    let expect_row = |lp: &Model, i: usize, lo: f64, hi: f64, what: &str| {
         assert_close(lp.row_lower[i], lo, 0.0, &format!("{what} row_lower"));
         assert_close(lp.row_upper[i], hi, 0.0, &format!("{what} row_upper"));
     };
@@ -110,7 +110,7 @@ fn sections_fixture_parses_to_known_model() {
     expect_row(&lp, crng, 2.0, 8.0, "crng (L ranged, rhs 8, range 6)");
 
     // --- column bounds, one BOUNDS type per variable ---
-    let expect_bound = |lp: &Lp, name: &str, lo: f64, hi: f64| {
+    let expect_bound = |lp: &Model, name: &str, lo: f64, hi: f64| {
         let j = col_index(lp, name);
         assert_close(lp.col_lower[j], lo, 0.0, &format!("{name} col_lower"));
         assert_close(lp.col_upper[j], hi, 0.0, &format!("{name} col_upper"));

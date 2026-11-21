@@ -28,11 +28,11 @@ use crate::common;
 use common::{FeasBand, assert_lever_fired, assert_same_optimum, fixture};
 use einheit::lp::simplex::{Driver, DualConfig, EdgeWeightMode, Options, PresolveMode, solve};
 use einheit::lp::solution::Solution;
-use einheit::model::Lp;
+use einheit::model::Model;
 use einheit::model::mps::parse_mps;
 
 /// Solve `lp` with the dual carry, presolve pinned off, toggling only `perturb_bound_flip`.
-fn dual_arm(lp: &Lp, perturb_bound_flip: bool) -> Solution {
+fn dual_arm(lp: &Model, perturb_bound_flip: bool) -> Solution {
     solve(
         lp,
         &Options {

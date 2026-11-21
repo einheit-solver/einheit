@@ -13,9 +13,9 @@
 
 #![cfg(feature = "mip")]
 
-use einheit::lp::{Lp, Sense, VarType};
+use einheit::lp::{Model, Sense, VarType};
 use einheit::mip;
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 
 /// A small deterministic generator, so the roster is the same on every run.
 struct Lcg(u64);
@@ -33,9 +33,9 @@ impl Lcg {
 /// `rows` equality rows `Σ aᵢⱼxⱼ = bᵢ` over `n` binaries, `bᵢ` half the row's sum (some have no
 /// integer point: the market-split shape, whose node LPs are mostly infeasible), minimising a
 /// random cost.
-fn equality_knapsack(seed: u64, n: usize, rows: usize) -> Lp {
+fn equality_knapsack(seed: u64, n: usize, rows: usize) -> Model {
     let mut g = Lcg(seed);
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     let x: Vec<_> = (0..n)
         .map(|j| b.add_var(format!("x{j}"), (g.next(20) + 1) as f64, 0.0, 1.0))
         .collect();
@@ -52,9 +52,9 @@ fn equality_knapsack(seed: u64, n: usize, rows: usize) -> Lp {
 
 /// A maximising multi-dimensional knapsack over `n` binaries with `rows` capacity rows at half
 /// the row's weight: its node LPs mostly end at the cutoff.
-fn multi_knapsack(seed: u64, n: usize, rows: usize) -> Lp {
+fn multi_knapsack(seed: u64, n: usize, rows: usize) -> Model {
     let mut g = Lcg(seed);
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let x: Vec<_> = (0..n)
         .map(|j| b.add_var(format!("x{j}"), (g.next(40) + 10) as f64, 0.0, 1.0))
@@ -70,7 +70,7 @@ fn multi_knapsack(seed: u64, n: usize, rows: usize) -> Lp {
     lp
 }
 
-fn roster() -> Vec<(String, Lp)> {
+fn roster() -> Vec<(String, Model)> {
     let mut all = Vec::new();
     for seed in 1..=6 {
         all.push((format!("eq-{seed}"), equality_knapsack(seed, 14, 2)));
@@ -144,7 +144,7 @@ fn conflict_analysis_learns_rows_and_uses_them() {
 
 /// Multi-dimensional knapsacks over 36 binaries: a dual proof there runs over every column, more
 /// than the 30 a learned row may have.
-fn wide_roster() -> Vec<(String, Lp)> {
+fn wide_roster() -> Vec<(String, Model)> {
     (1..=4)
         .map(|seed| (format!("mkp36-{seed}"), multi_knapsack(seed, 36, 3)))
         .collect()

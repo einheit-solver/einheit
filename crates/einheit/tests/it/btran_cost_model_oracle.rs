@@ -48,19 +48,19 @@ use einheit::lp::basis::{Basis, BasisColumns, SparseLu};
 use einheit::lp::simplex::{Options, PresolveMode, solve_with_basis};
 use einheit::lp::solution::{Solution, Status};
 use einheit::model::mps::parse_mps;
-use einheit::model::{Lp, Sense};
+use einheit::model::{Model, Sense};
 
 const INF: f64 = f64::INFINITY;
 const NEG_INF: f64 = f64::NEG_INFINITY;
 
-/// Assemble an [`Lp`] from dense rows `lo ≤ coeffs·x ≤ hi` and per-column boxes into CSC — the same
+/// Assemble a [`Model`] from dense rows `lo ≤ coeffs·x ≤ hi` and per-column boxes into CSC — the same
 /// shape the other `solve()`-level test binaries use.
 fn build(
     sense: Sense,
     obj: &[f64],
     col_bounds: &[(f64, f64)],
     rows: &[(Vec<f64>, f64, f64)],
-) -> Lp {
+) -> Model {
     let n = obj.len();
     let m = rows.len();
     let mut col_ptr = vec![0usize; n + 1];
@@ -76,7 +76,7 @@ fn build(
         }
         col_ptr[j + 1] = row_idx.len();
     }
-    Lp {
+    Model {
         name: "btran-cost-model-oracle".into(),
         sense,
         obj: obj.to_vec(),
@@ -98,7 +98,7 @@ fn build(
 /// with the BTRAN cost model set to `cost_model`. Presolve is pinned **off** so the comparison is
 /// purely the routing flip — never a presolve difference (the cost model lives on the basis the
 /// driver factorizes, so `solve_with_basis` carries the toggle straight through).
-fn solve_with_cost_model(lp: &Lp, cost_model: bool) -> Solution {
+fn solve_with_cost_model(lp: &Model, cost_model: bool) -> Solution {
     let basis = SparseLu::new(lp.num_rows());
     basis.set_btran_cost_model(cost_model);
     debug_assert_eq!(basis.btran_cost_model_enabled(), cost_model);
@@ -121,7 +121,7 @@ fn solve_with_cost_model(lp: &Lp, cost_model: bool) -> Solution {
 /// *how* the arms are produced (the BTRAN routing flip); the shared core owns *what* "same optimum"
 /// means, so every non-bit-identical lever asserts the identical guarantee.
 #[track_caller]
-fn assert_same_optimum(name: &str, lp: &Lp, band: FeasBand) {
+fn assert_same_optimum(name: &str, lp: &Model, band: FeasBand) {
     let carry = solve_with_cost_model(lp, false);
     let challenger = solve_with_cost_model(lp, true);
     assert_same_optimum_core(name, lp, &carry, &challenger, band);
@@ -129,9 +129,9 @@ fn assert_same_optimum(name: &str, lp: &Lp, band: FeasBand) {
 
 // --- Arm 1: the same-optimum roster (hand-LPs + Netlib known optima). ---
 
-/// Every fast-tier fixture as `(name, Lp, FeasBand)`: tiny hand-computed LPs that exercise the dual
+/// Every fast-tier fixture as `(name, Model, FeasBand)`: tiny hand-computed LPs that exercise the dual
 /// driver (and so issue DSE-validation BTRANs the cost model can re-route) across feasible shapes.
-fn fast_roster() -> Vec<(&'static str, Lp, FeasBand)> {
+fn fast_roster() -> Vec<(&'static str, Model, FeasBand)> {
     vec![
         // Unique equality system (x+y=3, x−y=1) → x=2, y=1.
         (

@@ -24,7 +24,7 @@
 //! Staleness of a cached incumbent only ever *weakens* pruning (a lower `z` arrives later), never
 //! endangers it.
 
-use crate::lp::{Lp, Sense};
+use crate::lp::{Model, Sense};
 use crate::mip::implied::{self, ImpliedIntegers};
 
 /// The prune cutoff policy for one solve: fixed granularity `g`, per-incumbent ε.
@@ -50,7 +50,7 @@ impl PruneRule {
     /// integer column's coefficient is integral (then `g` = gcd of their absolute values).
     /// The constant `obj_offset` shifts all values equally, so it never affects spacing.
     #[must_use]
-    pub fn for_model(lp: &Lp) -> Self {
+    pub fn for_model(lp: &Model) -> Self {
         Self::over(lp, |_| false).unwrap_or(Self::NONE)
     }
 
@@ -61,7 +61,7 @@ impl PruneRule {
     /// The detection runs only where it can change the answer: on a model whose costs are all
     /// integral and that has a nonzero cost on a continuous column.
     #[must_use]
-    pub fn with_implied_integers(lp: &Lp) -> Self {
+    pub fn with_implied_integers(lp: &Model) -> Self {
         if Self::reads_implied_integers(lp) {
             Self::with_implied(lp, &implied::detect(lp))
         } else {
@@ -72,7 +72,7 @@ impl PruneRule {
     /// Whether the implied integers of `lp` can change its rule: no lattice over the declared
     /// integers, every cost integral, and a nonzero cost on a continuous column.
     #[must_use]
-    pub fn reads_implied_integers(lp: &Lp) -> bool {
+    pub fn reads_implied_integers(lp: &Model) -> bool {
         let costs_integral = lp.obj.iter().all(|&c| lattice_step(c).is_some());
         let continuous_cost = (0..lp.num_cols()).any(|j| lp.obj[j] != 0.0 && !lp.is_integer(j));
         costs_integral && continuous_cost && Self::for_model(lp).granularity == 0.0
@@ -80,7 +80,7 @@ impl PruneRule {
 
     /// [`Self::with_implied_integers`] over implied integers already found for `lp`.
     #[must_use]
-    pub fn with_implied(lp: &Lp, found: &ImpliedIntegers) -> Self {
+    pub fn with_implied(lp: &Model, found: &ImpliedIntegers) -> Self {
         let declared = Self::for_model(lp);
         if declared.granularity > 0.0 || found.count() == 0 {
             return declared;
@@ -108,7 +108,7 @@ impl PruneRule {
 
     /// The lattice over the columns with a nonzero cost, `None` when one of them is neither
     /// declared integer nor `counted`, or has a cost that is not integral.
-    fn over(lp: &Lp, counted: impl Fn(usize) -> bool) -> Option<Self> {
+    fn over(lp: &Model, counted: impl Fn(usize) -> bool) -> Option<Self> {
         let mut g: u64 = 0;
         for (j, &c) in lp.obj.iter().enumerate() {
             if !lp.is_integer(j) {
@@ -180,10 +180,10 @@ fn gcd(mut a: u64, mut b: u64) -> u64 {
 mod tests {
     use super::*;
     use crate::lp::{Sense, VarType};
-    use crate::model::LpBuilder;
+    use crate::model::ModelBuilder;
 
-    fn lp_with(obj: &[f64], types: &[VarType]) -> Lp {
-        let mut b = LpBuilder::new();
+    fn lp_with(obj: &[f64], types: &[VarType]) -> Model {
+        let mut b = ModelBuilder::new();
         for (j, &c) in obj.iter().enumerate() {
             b.add_var(format!("x{j}"), c, 0.0, 10.0);
         }
@@ -229,8 +229,8 @@ mod tests {
 
     /// min 3z + offset  s.t.  z ≥ x + y, z ≥ 2x − y (the dual argument), or with `equation`
     /// z = x + y (the primal one); x, y integer, z continuous and free.
-    fn objective_on_a_continuous_column(sense: Sense, offset: f64, equation: bool) -> Lp {
-        let mut b = LpBuilder::new();
+    fn objective_on_a_continuous_column(sense: Sense, offset: f64, equation: bool) -> Model {
+        let mut b = ModelBuilder::new();
         b.sense(sense);
         let x = b.add_var("x", 0.0, 0.0, 10.0);
         let y = b.add_var("y", 0.0, 0.0, 10.0);

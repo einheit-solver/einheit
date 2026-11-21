@@ -22,9 +22,9 @@
 
 use einheit::lp::simplex::{EdgeWeightMode, PresolveMode};
 use einheit::lp::{
-    Driver, Lp, LpReopt, Options, Sense, Solution, Status, StopReason, WarmStart, solve,
+    Driver, LpReopt, Model, Options, Sense, Solution, Status, StopReason, WarmStart, solve,
 };
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 
 /// The restart pinned either way: the gate reads both arms whatever the default is.
 fn dual_opts(restart: bool) -> Options {
@@ -39,8 +39,8 @@ fn dual_opts(restart: bool) -> Options {
 /// `min Σ x_i` over the cyclic cover `x_i + x_{i+1 mod m} ≥ 1`, `x ≥ 0`, odd `m`: the root
 /// optimum is every `x_i = ½`; fixing several columns to 1 is a re-solve of at least as many
 /// pivots (the columns are unboxed so no bound flip can stand in for a pivot).
-fn cyclic_cover(m: usize) -> Lp {
-    let mut b = LpBuilder::new().named("CYCLIC_COVER");
+fn cyclic_cover(m: usize) -> Model {
+    let mut b = ModelBuilder::new().named("CYCLIC_COVER");
     b.sense(Sense::Minimize);
     let xs: Vec<_> = (0..m)
         .map(|j| b.add_var(format!("x{j}"), 1.0, 0.0, f64::INFINITY))
@@ -56,7 +56,7 @@ fn cyclic_cover(m: usize) -> Lp {
     b.build().expect("valid")
 }
 
-fn cold_with_bounds(lp: &Lp, bounds: &[(usize, f64, f64)], opts: &Options) -> f64 {
+fn cold_with_bounds(lp: &Model, bounds: &[(usize, f64, f64)], opts: &Options) -> f64 {
     let mut node = lp.clone();
     for &(j, lo, hi) in bounds {
         node.col_lower[j] = lo;
@@ -96,7 +96,7 @@ const NODE_ROOT_BOX: [(usize, f64, f64); 0] = [];
 
 /// The dive's first two children on one handle told `root_pivots` (or untold, `None`).
 fn dive(
-    lp: &Lp,
+    lp: &Model,
     root: &Solution,
     root_pivots: Option<u64>,
     second_bounds: &[(usize, f64, f64)],

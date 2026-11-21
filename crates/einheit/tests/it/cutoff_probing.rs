@@ -10,15 +10,15 @@
 
 #![cfg(feature = "mip")]
 
-use einheit::lp::{Lp, Sense, VarType};
+use einheit::lp::{Model, Sense, VarType};
 use einheit::mip;
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 
 /// max z with z = Σ x_i, the x in three groups; selecting a group's y forbids its x through an
 /// aggregated big-M row `|G| y + Σ_{i∈G} x_i ≤ |G|`, and the y's must cover one group:
 /// `Σ y ≥ 1`. The optimum takes one y and every x outside its group.
-fn aggregated() -> Lp {
-    let mut b = LpBuilder::new();
+fn aggregated() -> Model {
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let z = b.add_var("z", 1.0, 0.0, 100.0);
     let groups = [4usize, 5, 6];

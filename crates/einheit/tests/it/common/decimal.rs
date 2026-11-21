@@ -5,8 +5,8 @@
 //! do, and a model without a continuous column comes with its optimum enumerated in whole tenths,
 //! which shares no arithmetic with the search.
 
-use einheit::lp::{Lp, Sense, VarType};
-use einheit::model::LpBuilder;
+use einheit::lp::{Model, Sense, VarType};
+use einheit::model::ModelBuilder;
 
 /// A small deterministic generator: no clock and no `rand`, so a battery is the same on every
 /// run and a finding names its index.
@@ -41,10 +41,10 @@ pub type TenthsRow = (Vec<usize>, Vec<i64>, Option<i64>, Option<i64>);
 /// Returns the model, whether a one-sided row's excess is positive and within the tolerance, and,
 /// for a model without a continuous column, its optimum enumerated in whole tenths: the truth
 /// on paper, which shares no arithmetic with the search.
-pub fn decimal_model(rng: &mut Lcg) -> (Lp, bool, Option<f64>) {
+pub fn decimal_model(rng: &mut Lcg) -> (Model, bool, Option<f64>) {
     let n = 3 + rng.below(5) as usize;
     let m = 2 + rng.below(4) as usize;
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     let maximize = rng.below(2) == 0;
     if maximize {
         b.sense(Sense::Maximize);

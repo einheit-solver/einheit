@@ -673,7 +673,7 @@ fn cache_dirs_always_offers_the_repo_cache() {
     );
 }
 
-fn load(path: &Path) -> einheit::model::Lp {
+fn load(path: &Path) -> einheit::model::Model {
     let text =
         std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
     parse_mps(&text).unwrap_or_else(|e| panic!("parse {}: {e:?}", path.display()))

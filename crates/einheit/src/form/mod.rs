@@ -9,7 +9,7 @@
 //!   may pick: one stating an indicator only for a solver that enforces indicators, one needing
 //!   lazy cuts or pricing only where einheit runs that algorithm in a loop. The result is a
 //!   [`Problem`].
-//! - [`crate::solve`] solves a problem as it solves an `Lp`, and [`solve`] gives the form solve's
+//! - [`crate::solve`] solves a problem as it solves a `Model`, and [`solve`] gives the form solve's
 //!   own result in full: the picks, what realized each instance, the cuts the loops added, every
 //!   algorithm that ran and every degradation, said plainly.
 //! - [`solve_structure`] solves one structure on its own, trying its oracles first, and

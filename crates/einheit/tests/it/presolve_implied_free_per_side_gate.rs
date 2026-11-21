@@ -23,7 +23,7 @@ use einheit::lp::presolve::{DefaultPresolve, ImpliedLayer, PresolveStatus, Preso
 use einheit::lp::simplex::{Options, PresolveMode, solve};
 use einheit::lp::solution::Status;
 use einheit::model::mps::parse_mps;
-use einheit::model::{Lp, Sense};
+use einheit::model::{Model, Sense};
 
 use crate::common;
 use common::find_in_cache;
@@ -31,7 +31,7 @@ use common::find_in_cache;
 const INF: f64 = f64::INFINITY;
 const OPT_TOL: f64 = 1e-6;
 
-/// Dense rows `lo ≤ coeffs·x ≤ hi` + per-column boxes → CSC `Lp` (the same local helper shape as
+/// Dense rows `lo ≤ coeffs·x ≤ hi` + per-column boxes → CSC `Model` (the same local helper shape as
 /// `presolve_doubleton_uncapped_gate.rs`).
 /// The row-local per-side predicate in isolation: the pre-flip carry (layer off, pin off) —
 /// the layer admits a singleton on its own per-side reading and the pin turns rows into
@@ -47,7 +47,7 @@ fn build(
     obj: &[f64],
     col_bounds: &[(f64, f64)],
     rows: &[(Vec<f64>, f64, f64)],
-) -> Lp {
+) -> Model {
     let n = obj.len();
     let m = rows.len();
     let mut col_ptr = vec![0usize; n + 1];
@@ -62,7 +62,7 @@ fn build(
         }
         col_ptr[j + 1] = row_idx.len();
     }
-    Lp {
+    Model {
         name: "implied-free-per-side-gate".into(),
         sense,
         obj: obj.to_vec(),
@@ -97,7 +97,7 @@ fn build(
 /// carries a cost, so the zero-cost slack absorption has nothing to take and `r0` stays an
 /// equality for the substitution pass. Optimum `8`: `n = 5 + x + p`, so the objective is
 /// `5 + x + 2p + (y + z) = 8 + 2p`, minimised at `p = 0` (any `x ∈ [0, 3]`).
-fn one_sided_lp(sense: Sense) -> Lp {
+fn one_sided_lp(sense: Sense) -> Model {
     let sign = match sense {
         Sense::Minimize => 1.0,
         Sense::Maximize => -1.0,
@@ -120,7 +120,7 @@ fn one_sided_lp(sense: Sense) -> Lp {
 }
 
 /// The reduced model's `(rows, cols, nnz)` shape and the lever's firing count.
-fn shape(p: &DefaultPresolve, lp: &Lp) -> ((usize, usize, usize), u32) {
+fn shape(p: &DefaultPresolve, lp: &Model) -> ((usize, usize, usize), u32) {
     let res = p.presolve(lp);
     (
         (res.model.num_rows(), res.model.num_cols(), res.model.nnz()),
@@ -130,7 +130,7 @@ fn shape(p: &DefaultPresolve, lp: &Lp) -> ((usize, usize, usize), u32) {
 
 /// Solve to the optimum through a presolver, the solver's own presolve OFF, objective in original
 /// space (the reduced objective carries the fold offset).
-fn optimum_via(p: &DefaultPresolve, lp: &Lp) -> f64 {
+fn optimum_via(p: &DefaultPresolve, lp: &Model) -> f64 {
     let res = p.presolve(lp);
     assert_eq!(
         res.status,
@@ -236,7 +236,7 @@ fn the_empty_column_rule_respects_the_favoured_bound() {
     );
 }
 
-fn maros_r7() -> Lp {
+fn maros_r7() -> Model {
     let path = find_in_cache("instances", "maros-r7.mps").unwrap_or_else(|| {
         panic!(
             "maros-r7.mps is not in the test instance cache — run \

@@ -7,7 +7,7 @@
 
 use einheit::lp::simplex::{Options, PresolveMode, solve};
 use einheit::lp::solution::Status;
-use einheit::model::{Lp, Sense};
+use einheit::model::{Model, Sense};
 
 const INF: f64 = f64::INFINITY;
 
@@ -18,7 +18,7 @@ fn lp_with(
     obj: &[f64],
     col_bounds: &[(f64, f64)],
     rows: &[(Vec<f64>, f64, f64)],
-) -> Lp {
+) -> Model {
     let n = obj.len();
     let m = rows.len();
     let mut col_ptr = vec![0usize; n + 1];
@@ -33,7 +33,7 @@ fn lp_with(
         }
         col_ptr[j + 1] = row_idx.len();
     }
-    Lp {
+    Model {
         name: "status".into(),
         sense,
         obj: obj.to_vec(),

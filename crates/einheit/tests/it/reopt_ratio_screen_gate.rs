@@ -15,13 +15,13 @@
 //! when the solve resolves its components, before the first pivot, so any model that reaches the dual driver
 //! exercises it.
 
-use einheit::lp::{Lp, Options, Sense, Status, WarmStart, reoptimize, solve};
-use einheit::model::LpBuilder;
+use einheit::lp::{Model, Options, Sense, Status, WarmStart, reoptimize, solve};
+use einheit::model::ModelBuilder;
 
 /// max 5x + 4y  s.t.  6x + 4y <= 24,  x + 2y <= 6,  x, y in [0, 10] — LP optimum (3, 1.5),
 /// so `y` is fractional and the floor child `y <= 1` is a genuine warm re-solve.
-fn branching_lp() -> Lp {
-    let mut b = LpBuilder::new().named("REOPT_SCREEN_GATE");
+fn branching_lp() -> Model {
+    let mut b = ModelBuilder::new().named("REOPT_SCREEN_GATE");
     b.sense(Sense::Maximize);
     let x = b.add_var("x", 5.0, 0.0, 10.0);
     let y = b.add_var("y", 4.0, 0.0, 10.0);

@@ -1,21 +1,21 @@
-//! Acceptance test for the native [`LpBuilder`](einheit::model::LpBuilder): a model
+//! Acceptance test for the native [`ModelBuilder`](einheit::model::ModelBuilder): a model
 //! built in code is **identical** to the same model parsed from MPS — same matrix (CSC), bounds,
 //! names, sense, and objective offset — and solves to the same optimum. This is the contract that
 //! lets the bindings and bridges stop hand-assembling CSC or round-tripping through files.
 
 use einheit::lp::simplex::{Options, solve};
 use einheit::lp::solution::Status;
-use einheit::model::LpBuilder;
-use einheit::model::{Lp, Sense};
+use einheit::model::ModelBuilder;
+use einheit::model::{Model, Sense};
 
 const INF: f64 = f64::INFINITY;
 const NEG_INF: f64 = f64::NEG_INFINITY;
 
-/// Assert two [`Lp`]s are field-for-field equal (the model has no `PartialEq`; this is the
+/// Assert two [`Model`]s are field-for-field equal (the model has no `PartialEq`; this is the
 /// "builder == parsed" contract spelled out). `f64` vectors compare exactly: the builder copies
 /// values through unchanged, so the parsed and built models must match to the bit.
 #[track_caller]
-fn assert_lp_eq(built: &Lp, parsed: &Lp) {
+fn assert_lp_eq(built: &Model, parsed: &Model) {
     assert_eq!(built.name, parsed.name, "name");
     assert_eq!(built.sense, parsed.sense, "sense");
     assert_eq!(built.obj, parsed.obj, "obj");
@@ -56,8 +56,8 @@ ENDATA
 
 /// Build the same model REFERENCE_MPS describes, in the same column/row order so the CSC matches.
 /// Objective offset is `+5.0` because MPS reads `obj = cᵀx − rhs_obj` and the obj-row RHS is `−5`.
-fn build_reference() -> Lp {
-    let mut b = LpBuilder::new().named("REF");
+fn build_reference() -> Model {
+    let mut b = ModelBuilder::new().named("REF");
     // sense defaults to Minimize (no OBJSENSE in the MPS).
     b.objective_offset(5.0);
     // Columns in MPS order: x (default box [0, ∞)), y (UP 4 → [0, 4]).
@@ -100,7 +100,7 @@ fn builder_and_parsed_mps_solve_to_the_same_optimum() {
 fn maximize_sense_round_trips_through_solve() {
     // The builder sets Sense::Maximize directly (no MPS needed). max 3x + 2y s.t. x + y ≤ 4,
     // x + 3y ≤ 6, x,y ≥ 0 → 12 at (4, 0).
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let x = b.add_var("x", 3.0, 0.0, INF);
     let y = b.add_var("y", 2.0, 0.0, INF);

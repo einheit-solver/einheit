@@ -62,7 +62,7 @@ use einheit::lp::simplex::{
     Driver, DualConfig, EdgeWeightMode, Options, PositiveEdgeConfig, PresolveMode, solve,
 };
 use einheit::lp::solution::{Solution, Status};
-use einheit::model::Lp;
+use einheit::model::Model;
 use einheit::model::mps::parse_mps;
 
 // NOTE: the non-vacuity arm (PE-4) reads `Solution::positive_edge_overrides` — the public override
@@ -82,7 +82,7 @@ use einheit::model::mps::parse_mps;
 /// default resolves to. `psi = 0.5` is the aggressive/steering value (the rule's reference value, and the armed default) — it
 /// overrides; `psi ≥ 1` is the off-as-tie-break config — armed but the override never fires (the
 /// observe-only mode PE-2b pins). Everything else is `default()`, so the gate measures the lever alone.
-fn carry_positive_edge_armed(lp: &Lp, psi: f64) -> Solution {
+fn carry_positive_edge_armed(lp: &Model, psi: f64) -> Solution {
     solve(
         lp,
         &Options {
@@ -101,14 +101,14 @@ fn carry_positive_edge_armed(lp: &Lp, psi: f64) -> Solution {
 
 /// The **challenger**: the carry with positive-edge ON at the aggressive `psi = 0.5` — the steering
 /// config the non-vacuity arms (PE-1b/PE-4) require, where the filter actually overrides DSE near-ties.
-fn carry_positive_edge_on(lp: &Lp) -> Solution {
+fn carry_positive_edge_on(lp: &Model) -> Solution {
     carry_positive_edge_armed(lp, 0.5)
 }
 
 /// The **oracle**: the same carry with positive-edge **OFF** (the trusted answer the lever must not
 /// change). This is the lever-minus-itself control, not the primal — the same-optimum contract for a
 /// lever stacked on the carry is "the filter is invisible to the answer".
-fn carry_positive_edge_off(lp: &Lp) -> Solution {
+fn carry_positive_edge_off(lp: &Model) -> Solution {
     solve(
         lp,
         &Options {
@@ -128,7 +128,7 @@ fn carry_positive_edge_off(lp: &Lp) -> Solution {
 /// The independent **primal** oracle (different driver, no DSE, no positive-edge) — presolve off. A
 /// DSE-only or positive-edge-only regression that happens to agree with a broken dual-off run still
 /// fails this cross-check, because the primal reaches the optimum by an entirely different path.
-fn primal_oracle(lp: &Lp) -> Solution {
+fn primal_oracle(lp: &Model) -> Solution {
     solve(
         lp,
         &Options {

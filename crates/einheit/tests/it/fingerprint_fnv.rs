@@ -60,7 +60,7 @@ const GOLDENS: &[Golden] = &[
     },
 ];
 
-fn fixture(name: &str) -> einheit::model::Lp {
+fn fixture(name: &str) -> einheit::model::Model {
     let mut path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     path.push("tests/fixtures");
     path.push(name);

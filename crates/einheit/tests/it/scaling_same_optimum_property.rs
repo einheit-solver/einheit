@@ -27,7 +27,7 @@ use common::{OPT_TOL, assert_close_rel, assert_feasible_and_consistent};
 use einheit::lp::scaling::{GeometricMean, Scaler};
 use einheit::lp::simplex::{Options, solve, solve_with_scaler};
 use einheit::lp::solution::Status;
-use einheit::model::{Lp, Sense};
+use einheit::model::{Model, Sense};
 
 /// Tiny deterministic LCG — reproducible instance generation, no extern crate (mirrors
 /// `solve_invariants.rs` so the two property suites share one generator idiom).
@@ -64,7 +64,7 @@ impl Rng {
 /// columns make it bounded, so the correct status is always `Optimal`. Coefficients carry a wide
 /// magnitude spread (`ill_conditioned_coeff`) and each row window is sized proportional to its
 /// activity, keeping the feasible region non-degenerate at every magnitude.
-fn random_illconditioned_boxed_lp(rng: &mut Rng, n: usize, m: usize) -> Lp {
+fn random_illconditioned_boxed_lp(rng: &mut Rng, n: usize, m: usize) -> Model {
     let sense = if rng.below(2) == 0 {
         Sense::Minimize
     } else {
@@ -107,7 +107,7 @@ fn random_illconditioned_boxed_lp(rng: &mut Rng, n: usize, m: usize) -> Lp {
         col_ptr[j + 1] = row_idx.len();
     }
 
-    Lp {
+    Model {
         name: "scaling-same-optimum".into(),
         sense,
         obj,

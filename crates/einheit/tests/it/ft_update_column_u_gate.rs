@@ -13,12 +13,12 @@ use common::{FeasBand, assert_lever_fired, assert_same_optimum, fixture};
 use einheit::lp::basis::{Basis, BasisColumns, SparseLu};
 use einheit::lp::simplex::{Options, PresolveMode, solve};
 use einheit::lp::solution::{Solution, Status};
-use einheit::model::Lp;
+use einheit::model::Model;
 use einheit::model::mps::parse_mps;
 
 /// Solve with the column-driven FT-update lever on/off (presolve off so the roster models are solved
 /// as-is; the FT-update path is the only difference).
-fn solve_arm(lp: &Lp, col_u: bool) -> Solution {
+fn solve_arm(lp: &Model, col_u: bool) -> Solution {
     let opts = Options {
         presolve: PresolveMode::Off,
         ft_update_column_u: col_u,

@@ -401,8 +401,8 @@ impl<'r> LexRedKind<'r> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lp::{Lp, VarType};
-    use crate::model::LpBuilder;
+    use crate::lp::{Model, VarType};
+    use crate::model::ModelBuilder;
 
     /// Tiny deterministic LCG.
     struct Lcg(u64);
@@ -424,8 +424,8 @@ mod tests {
     }
 
     /// `n` integer columns in `[0, hi]`, no rows: the box is everything.
-    fn columns(n: usize, hi: f64) -> Lp {
-        let mut b = LpBuilder::new();
+    fn columns(n: usize, hi: f64) -> Model {
+        let mut b = ModelBuilder::new();
         for j in 0..n {
             b.add_var(format!("x{j}"), 0.0, 0.0, hi);
         }

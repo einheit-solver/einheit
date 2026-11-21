@@ -6,14 +6,14 @@
 
 #![cfg(feature = "mip")]
 
-use einheit::lp::{Lp, Sense, VarType};
+use einheit::lp::{Model, Sense, VarType};
 use einheit::mip;
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 
 /// max 3x + 2y  s.t.  3x + 4y ≤ 6,  x, y binary. LP relaxation is fractional (x=1, y=3/4,
 /// obj 4.5); the MIP optimum is 3 at (1, 0) — the search must branch to prove it.
-fn knapsack() -> Lp {
-    let mut b = LpBuilder::new();
+fn knapsack() -> Model {
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let x = b.add_var("x", 3.0, 0.0, 1.0);
     let y = b.add_var("y", 2.0, 0.0, 1.0);
@@ -25,8 +25,8 @@ fn knapsack() -> Lp {
 
 /// min −x − 2y  s.t.  x + y ≤ 3.5,  x, y ∈ [0, 3] integer. LP relaxation fractional
 /// (y=3, x=0.5, obj −6.5); MIP optimum −6 at (0, 3) — the day-one general-integer case.
-fn general_integer() -> Lp {
-    let mut b = LpBuilder::new();
+fn general_integer() -> Model {
+    let mut b = ModelBuilder::new();
     let x = b.add_var("x", -1.0, 0.0, 3.0);
     let y = b.add_var("y", -2.0, 0.0, 3.0);
     b.add_constraint("cap", &[(x, 1.0), (y, 1.0)], f64::NEG_INFINITY, 3.5);
@@ -93,7 +93,7 @@ fn general_integer_solves_to_proven_optimum() {
 #[test]
 fn pure_lp_is_solved_as_its_own_relaxation() {
     // No integer columns: the model IS its relaxation — one node, the LP optimum verbatim.
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let x = b.add_var("x", 3.0, 0.0, 1.0);
     let y = b.add_var("y", 2.0, 0.0, 1.0);
@@ -113,7 +113,7 @@ fn pure_lp_is_solved_as_its_own_relaxation() {
 fn integer_infeasible_is_proven_infeasible() {
     // 0.4 ≤ x ≤ 0.6 with x binary: LP-feasible (x = 0.5) but NO integer point exists — both
     // branch halves are empty domains, so the search must close the proof with no incumbent.
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     let x = b.add_var("x", 1.0, 0.0, 1.0);
     b.add_constraint("band", &[(x, 1.0)], 0.4, 0.6);
     let mut lp = b.build().unwrap();
@@ -129,7 +129,7 @@ fn integer_infeasible_is_proven_infeasible() {
 
 #[test]
 fn lp_infeasible_root_is_infeasible() {
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     let x = b.add_var("x", 1.0, 2.0, 5.0);
     b.add_constraint("cap", &[(x, 1.0)], f64::NEG_INFINITY, 1.0);
     let mut lp = b.build().unwrap();
@@ -271,7 +271,7 @@ fn no_time_limit_means_run_to_proof() {
 fn unbounded_root_with_integer_point_is_proven_unbounded() {
     // max x, x ∈ [0, ∞) integer: the relaxation is unbounded AND x = 0 is integer-feasible, so
     // the zero-objective probe proves Unbounded (not a guess from the LP status alone).
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let x = b.add_var("x", 1.0, 0.0, f64::INFINITY);
     b.add_constraint("free", &[(x, 1.0)], 0.0, f64::INFINITY);
@@ -291,7 +291,7 @@ fn unbounded_relaxation_without_integer_point_never_claims_unbounded() {
     // integer point satisfies the row (x − y = ½) — the MIP is infeasible. Claiming Unbounded
     // here would be a wrong status, and so would a budget stop: plain branching never closes this
     // class (each branch spawns a deeper one), but the integer reasoning on the row proves it.
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let x = b.add_var("x", 1.0, 0.0, f64::INFINITY);
     let y = b.add_var("y", 0.0, 0.0, f64::INFINITY);
@@ -441,7 +441,7 @@ fn a_gap_limit_with_propagation_reports_gaplimit_or_the_proven_optimum() {
 fn gap_limit_never_under_claims_a_closed_proof() {
     // Root LP integral => the proof closes at the root: even a loose gap limit must report the
     // exact Optimal, never a weaker gaplimit (the stop only fires while open nodes remain).
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let x = b.add_var("x", 1.0, 0.0, 3.0);
     b.add_constraint("cap", &[(x, 1.0)], f64::NEG_INFINITY, 2.0);

@@ -16,7 +16,7 @@ use einheit::lp::presolve::{DefaultPresolve, PresolveStatus, Presolver};
 use einheit::lp::simplex::{Options, PresolveMode};
 use einheit::lp::solution::Status;
 use einheit::lp::{Devex, SparseLu, simplex};
-use einheit::model::Lp;
+use einheit::model::Model;
 use einheit::model::mps::parse_mps;
 
 use crate::common;
@@ -26,7 +26,7 @@ const OPT_TOL: f64 = 1e-6;
 
 /// Presolve with the given drain arm and solve the reduced model (presolve OFF — the reduced
 /// model IS the arm's product). Returns (reduced-rows, reduced-cols, total objective).
-fn arm(lp: &Lp, cursor: bool) -> (usize, usize, f64) {
+fn arm(lp: &Model, cursor: bool) -> (usize, usize, f64) {
     let result = DefaultPresolve::shipped().drain_cursor(cursor).presolve(lp);
     assert!(
         matches!(result.status, PresolveStatus::Reduced),
@@ -81,7 +81,7 @@ fn cache_instance(name: &str) -> String {
 }
 
 /// Whether the two drain arms emit byte-identical reduced models on `lp`.
-fn arms_identical(lp: &Lp) -> bool {
+fn arms_identical(lp: &Model) -> bool {
     let a = DefaultPresolve::shipped().drain_cursor(false).presolve(lp);
     let b = DefaultPresolve::shipped().drain_cursor(true).presolve(lp);
     a.model.col_ptr == b.model.col_ptr
@@ -92,7 +92,7 @@ fn arms_identical(lp: &Lp) -> bool {
 
 /// Both drain arms reach the same optimum on `lp`, and neither loses reduction power
 /// catastrophically.
-fn assert_arms_agree_in_outcome(name: &str, lp: &Lp) {
+fn assert_arms_agree_in_outcome(name: &str, lp: &Model) {
     let (r_rows, _r_cols, r_obj) = arm(lp, false);
     let (c_rows, _c_cols, c_obj) = arm(lp, true);
     // Exact dimension parity is NOT the contract here — order changes fill-cap admissibility, so

@@ -66,7 +66,7 @@ def test_parse_exposes_shape() -> None:
     assert lp.num_rows == 2
     assert lp.num_cols == 2
     assert lp.nnz == 4
-    assert "Lp(" in repr(lp)
+    assert "Model(" in repr(lp)
 
 
 def test_col_and_row_names_are_index_aligned() -> None:
@@ -144,7 +144,7 @@ def test_parse_lp_exposes_shape() -> None:
     assert lp.num_rows == 2
     assert lp.num_cols == 2
     assert lp.nnz == 4
-    assert "Lp(" in repr(lp)
+    assert "Model(" in repr(lp)
 
 
 def test_parse_lp_col_and_row_names() -> None:
@@ -174,14 +174,14 @@ def test_parse_lp_error_raises_value_error() -> None:
         einheit.parse_lp("this is not an LP file")
 
 
-# ── LpBuilder tests ───────────────────────────────────────────────────────────
+# ── ModelBuilder tests ───────────────────────────────────────────────────────────
 
 
-def _maximize_lp_via_builder() -> einheit.Lp:
-    """Build the same max 3x+2y model as MAXIMIZE_MPS via LpBuilder."""
+def _maximize_lp_via_builder() -> einheit.Model:
+    """Build the same max 3x+2y model as MAXIMIZE_MPS via ModelBuilder."""
     import math
 
-    b = einheit.LpBuilder("MAXIMIZE")
+    b = einheit.ModelBuilder("MAXIMIZE")
     b.sense("maximize")
     x = b.add_var("x", 3.0, 0.0, math.inf)
     y = b.add_var("y", 2.0, 0.0, math.inf)
@@ -196,7 +196,7 @@ def test_builder_exposes_shape() -> None:
     assert lp.num_rows == 2
     assert lp.num_cols == 2
     assert lp.nnz == 4
-    assert "Lp(" in repr(lp)
+    assert "Model(" in repr(lp)
 
 
 def test_builder_col_and_row_names() -> None:
@@ -208,7 +208,7 @@ def test_builder_col_and_row_names() -> None:
 
 
 def test_builder_solve_reaches_known_optimum() -> None:
-    # The builder should produce the same Lp as parse_mps/parse_lp, reaching the
+    # The builder should produce the same Model as parse_mps/parse_lp, reaching the
     # same known optimum (12 at vertex (4,0)).  Guards the binding, not the solver.
     lp = _maximize_lp_via_builder()
     sol = einheit.solve(lp)
@@ -224,7 +224,7 @@ def test_builder_solve_reaches_known_optimum() -> None:
 def test_builder_varref_index() -> None:
     import math
 
-    b = einheit.LpBuilder()
+    b = einheit.ModelBuilder()
     x = b.add_var("x", 0.0, 0.0, math.inf)
     y = b.add_var("y", 0.0, 0.0, math.inf)
     assert x.index == 0
@@ -234,7 +234,7 @@ def test_builder_varref_index() -> None:
 
 def test_builder_error_on_empty_variable_bounds() -> None:
     # lower > upper on a variable must raise ValueError at build().
-    b = einheit.LpBuilder()
+    b = einheit.ModelBuilder()
     b.add_var("x", 1.0, 5.0, 2.0)  # inverted bounds
     with pytest.raises(ValueError, match="empty interval"):
         b.build()
@@ -243,7 +243,7 @@ def test_builder_error_on_empty_variable_bounds() -> None:
 def test_builder_error_on_empty_constraint_bounds() -> None:
     import math
 
-    b = einheit.LpBuilder()
+    b = einheit.ModelBuilder()
     x = b.add_var("x", 1.0, 0.0, math.inf)
     b.add_constraint("bad", [(x, 1.0)], 10.0, 1.0)  # 10 <= x <= 1
     with pytest.raises(ValueError, match="empty interval"):
@@ -254,17 +254,17 @@ def test_builder_error_on_foreign_varref() -> None:
     # A VarRef from a different builder must raise ValueError at build().
     import math
 
-    other = einheit.LpBuilder()
+    other = einheit.ModelBuilder()
     foreign = other.add_var("z", 0.0, 0.0, math.inf)
 
-    b = einheit.LpBuilder()  # empty — no variables
+    b = einheit.ModelBuilder()  # empty — no variables
     b.add_constraint("c", [(foreign, 1.0)], -math.inf, 1.0)
     with pytest.raises(ValueError):
         b.build()
 
 
 def test_builder_invalid_sense_raises_value_error() -> None:
-    b = einheit.LpBuilder()
+    b = einheit.ModelBuilder()
     with pytest.raises(ValueError):
         b.sense("bogus")
 
@@ -272,7 +272,7 @@ def test_builder_invalid_sense_raises_value_error() -> None:
 def test_builder_default_sense_is_minimize() -> None:
     import math
 
-    b = einheit.LpBuilder()
+    b = einheit.ModelBuilder()
     x = b.add_var("x", 1.0, 0.0, 10.0)  # minimize x, x in [0,10] -> optimal at 0
     b.add_constraint("c", [(x, 1.0)], 0.0, math.inf)
     lp = b.build()
@@ -284,7 +284,7 @@ def test_builder_default_sense_is_minimize() -> None:
 def test_builder_objective_offset() -> None:
     import math
 
-    b = einheit.LpBuilder()
+    b = einheit.ModelBuilder()
     b.objective_offset(7.0)
     x = b.add_var("x", 1.0, 3.0, 3.0)  # fixed at 3, obj = 1*3 + 7 = 10
     b.add_constraint("c", [(x, 1.0)], -math.inf, 10.0)

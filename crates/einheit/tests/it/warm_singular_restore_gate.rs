@@ -28,10 +28,10 @@
 
 use einheit::lp::simplex::PresolveMode;
 use einheit::lp::{
-    BasisStatus, Driver, Lp, LpReopt, Options, Sense, Status, StopReason, WarmStart, reoptimize,
+    BasisStatus, Driver, LpReopt, Model, Options, Sense, Status, StopReason, WarmStart, reoptimize,
     solve,
 };
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 
 fn dual_opts() -> Options {
     Options {
@@ -45,12 +45,12 @@ fn dual_opts() -> Options {
 /// `x_m` that **duplicates `x_0`** (same rows, same coefficients, same cost). The optimum is
 /// `m / 2` (every `x_i = ½` for odd `m`). A basis holding both `x_0` and `x_m` is singular by
 /// construction, whatever else it holds.
-fn cyclic_cover_with_duplicate(m: usize) -> Lp {
+fn cyclic_cover_with_duplicate(m: usize) -> Model {
     assert!(
         m % 2 == 1 && m >= 3,
         "odd m keeps the cover's circulant nonsingular"
     );
-    let mut b = LpBuilder::new().named("CYCLIC_COVER_DUP");
+    let mut b = ModelBuilder::new().named("CYCLIC_COVER_DUP");
     b.sense(Sense::Minimize);
     let xs: Vec<_> = (0..=m)
         .map(|j| b.add_var(format!("x{j}"), 1.0, 0.0, f64::INFINITY))

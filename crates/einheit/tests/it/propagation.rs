@@ -17,10 +17,10 @@
 
 #![cfg(feature = "mip")]
 
-use einheit::lp::{Lp, Sense, VarType};
+use einheit::lp::{Model, Sense, VarType};
 use einheit::mip;
 use einheit::mip::propagate::{Infeasible, Propagator, RowView, Tolerances};
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 use einheit::model::mps::parse_mps;
 use std::path::PathBuf;
 
@@ -65,8 +65,8 @@ fn coef(rng: &mut Lcg) -> f64 {
 
 /// A pure-integer model: `n` columns with boxes inside `[-2, 3]`, `m` rows whose sides sit near
 /// the activity of a random point of the box (so some boxes are feasible and some are not).
-fn integer_model(rng: &mut Lcg, n: usize, m: usize) -> Lp {
-    let mut b = LpBuilder::new();
+fn integer_model(rng: &mut Lcg, n: usize, m: usize) -> Model {
+    let mut b = ModelBuilder::new();
     let lo: Vec<i64> = (0..n).map(|_| rng.int(-2, 0)).collect();
     let hi: Vec<i64> = (0..n).map(|j| lo[j] + rng.int(1, 4)).collect();
     let vars: Vec<_> = (0..n)
@@ -103,7 +103,7 @@ fn integer_model(rng: &mut Lcg, n: usize, m: usize) -> Lp {
 
 /// Whether integer point `x` satisfies every row of `lp` (to 1e-9, so a non-dyadic coefficient's
 /// rounding does not decide it).
-fn feasible(lp: &Lp, x: &[i64]) -> bool {
+fn feasible(lp: &Model, x: &[i64]) -> bool {
     let mut act = vec![0.0; lp.num_rows()];
     for (j, &v) in x.iter().enumerate() {
         for k in lp.col_ptr[j]..lp.col_ptr[j + 1] {
@@ -117,7 +117,7 @@ fn feasible(lp: &Lp, x: &[i64]) -> bool {
 }
 
 /// Every integer point of `lp`'s box that satisfies its rows.
-fn feasible_points(lp: &Lp) -> Vec<Vec<i64>> {
+fn feasible_points(lp: &Model) -> Vec<Vec<i64>> {
     let n = lp.num_cols();
     let lo: Vec<i64> = lp.col_lower.iter().map(|&v| v as i64).collect();
     let hi: Vec<i64> = lp.col_upper.iter().map(|&v| v as i64).collect();
@@ -184,7 +184,7 @@ fn check(
 }
 
 /// A random branching-style box: 1 to 3 columns each restricted to a sub-interval.
-fn random_trail(rng: &mut Lcg, lp: &Lp) -> Vec<(usize, f64, f64)> {
+fn random_trail(rng: &mut Lcg, lp: &Model) -> Vec<(usize, f64, f64)> {
     let n = lp.num_cols();
     (0..rng.int(1, 3))
         .map(|_| {
@@ -271,8 +271,8 @@ fn propagation_never_removes_an_integer_feasible_point() {
 }
 
 /// A mixed model built around a planted point `x`: every row holds at `x`.
-fn planted(rng: &mut Lcg, n: usize, m: usize) -> (Lp, Vec<f64>) {
-    let mut b = LpBuilder::new();
+fn planted(rng: &mut Lcg, n: usize, m: usize) -> (Model, Vec<f64>) {
+    let mut b = ModelBuilder::new();
     let int: Vec<bool> = (0..n).map(|_| rng.int(0, 1) == 0).collect();
     let x: Vec<f64> = (0..n)
         .map(|j| {
@@ -392,14 +392,14 @@ fn propagation_never_removes_a_planted_point() {
 
 /// A small pure-integer optimization model: maximize a random objective over
 /// [`integer_model`]'s rows.
-fn integer_mip(rng: &mut Lcg, n: usize, m: usize) -> Lp {
+fn integer_mip(rng: &mut Lcg, n: usize, m: usize) -> Model {
     let mut lp = integer_model(rng, n, m);
     lp.sense = Sense::Maximize;
     lp.obj = (0..n).map(|_| rng.int(-5, 9) as f64).collect();
     lp
 }
 
-fn enumerated_optimum(lp: &Lp) -> Option<f64> {
+fn enumerated_optimum(lp: &Model) -> Option<f64> {
     feasible_points(lp)
         .iter()
         .map(|x| {
@@ -413,7 +413,7 @@ fn enumerated_optimum(lp: &Lp) -> Option<f64> {
 }
 
 fn run(
-    lp: &Lp,
+    lp: &Model,
     racers: usize,
     propagation: bool,
     root_cuts: bool,
@@ -487,7 +487,7 @@ fn the_search_with_propagation_proves_the_enumerated_optimum() {
 /// `y ∈ [0, 10]` integer. The root LP of the propagated model is `3`, of the original `3.5`.
 #[test]
 fn root_propagation_rounds_an_integer_bound() {
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let y = b.add_var("y", 1.0, 0.0, 10.0);
     let z = b.add_var("z", 0.0, 0.0, 1.0);
@@ -518,7 +518,7 @@ fn root_propagation_rounds_an_integer_bound() {
 /// packing row. The search proves infeasibility with the root LP and two pruned nodes.
 #[test]
 fn a_node_propagation_proves_empty_is_pruned_without_an_lp() {
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     let x: Vec<_> = (0..3)
         .map(|j| b.add_var(format!("x{j}"), 1.0, 0.0, 1.0))
         .collect();

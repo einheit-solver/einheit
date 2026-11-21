@@ -1,5 +1,5 @@
 //! **Presolve**: a reversible model-reduction stage that runs *before* the
-//! [`simplex`](crate::lp::simplex) driver sees the [`Lp`].
+//! [`simplex`](crate::lp::simplex) driver sees the [`Model`].
 //!
 //! Presolve shrinks and tightens the model — remove empty/redundant rows, fix
 //! variables, fold singleton rows into column bounds, tighten bounds by
@@ -36,7 +36,7 @@
 use std::cell::{Cell, RefCell};
 
 use crate::lp::compensated::Compensated;
-use crate::model::{Lp, Sense, VarType};
+use crate::model::{Model, Sense, VarType};
 
 /// One recorded, reversible model reduction. The log stores these in the order
 /// they were applied; [`Reductions::postsolve`] replays them in reverse.
@@ -446,7 +446,7 @@ pub struct PresolveResult {
     /// The reduced model (equal to the input under [`IdentityPresolve`], or when
     /// nothing could be reduced). Meaningful unless `status` is
     /// [`PresolveStatus::Infeasible`].
-    pub model: Lp,
+    pub model: Model,
     /// The reversible reduction log mapping the reduced model back to the input.
     pub reductions: Reductions,
     /// How many outer fixpoint passes the reduction took. A high count on a node relaxation is the
@@ -540,7 +540,7 @@ impl PresolveResult {
     /// the (empty/stub) model stored in `self.model` and per-count fields may be
     /// zero — the only meaningful fact in that case is that the model is infeasible.
     #[must_use]
-    pub fn stats(&self, orig: &Lp) -> PresolveStats {
+    pub fn stats(&self, orig: &Model) -> PresolveStats {
         PresolveStats {
             rows_before: orig.num_rows(),
             rows_after: self.model.num_rows(),
@@ -652,12 +652,12 @@ pub enum PresolveStatus {
     Infeasible,
 }
 
-/// A presolve strategy: turn an [`Lp`] into a reduced [`Lp`] plus a reversible
+/// A presolve strategy: turn a [`Model`] into a reduced [`Model`] plus a reversible
 /// log (ADR 0002 (Pluggable strategies), statically dispatched). Built-ins are [`IdentityPresolve`] and
 /// [`DefaultPresolve`]; external users can supply their own.
 pub trait Presolver {
     /// Run the strategy on `lp`, returning the reduced model and its log.
-    fn presolve(&self, lp: &Lp) -> PresolveResult;
+    fn presolve(&self, lp: &Model) -> PresolveResult;
 }
 
 /// The no-op presolve: returns the model untouched with an identity log. Serves
@@ -667,7 +667,7 @@ pub trait Presolver {
 pub struct IdentityPresolve;
 
 impl Presolver for IdentityPresolve {
-    fn presolve(&self, lp: &Lp) -> PresolveResult {
+    fn presolve(&self, lp: &Model) -> PresolveResult {
         PresolveResult {
             status: PresolveStatus::Reduced,
             model: lp.clone(),
@@ -1595,7 +1595,7 @@ impl DefaultPresolve {
 }
 
 impl Presolver for DefaultPresolve {
-    fn presolve(&self, lp: &Lp) -> PresolveResult {
+    fn presolve(&self, lp: &Model) -> PresolveResult {
         // the profiling accumulators live at THIS boundary — one reset, one report, however
         // many `run_default_impl` invocations the configuration takes (the gate's aggressive →
         // revert pair, the dual-pin infeasibility fallback). A per-run reset+report printed
@@ -1615,7 +1615,7 @@ impl Presolver for DefaultPresolve {
 impl DefaultPresolve {
     /// The dispatch body of [`Presolver::presolve`] — split out so the profiling reset/report can
     /// bracket every `return` path with one pair.
-    fn presolve_runs(&self, lp: &Lp) -> PresolveResult {
+    fn presolve_runs(&self, lp: &Model) -> PresolveResult {
         // Duplicate-column merge, resolved ONCE against the INPUT model's row count: below the
         // floor the rule's prize is measured zero-to-negative while its candidate scan is a
         // fixed O(nnz) tax that sub-10ms solves resolve as a node-leg loss — see
@@ -1908,7 +1908,7 @@ const SUBST_PIVOT_THRESHOLD: f64 = 0.01;
 /// deps mostly already overlap the touched row, and rejects the dense-row pathology.
 const SUBST_MAX_ROW_FILL: usize = 1;
 
-/// Working scratch form. Presolve edits this in place, then emits a clean CSC [`Lp`].
+/// Working scratch form. Presolve edits this in place, then emits a clean CSC [`Model`].
 struct Working {
     /// `cols[j]` = `Some(vec[(row, coeff)])` when column j is alive; `None` when removed.
     cols: Vec<Option<Vec<(usize, f64)>>>,
@@ -2565,7 +2565,7 @@ mod pprof {
 
 #[allow(clippy::too_many_arguments)] // the presolve config axes; the builder is the struct form
 fn run_default(
-    lp: &Lp,
+    lp: &Model,
     aggregator: bool,
     fill: FillRules,
     multi_substitution: bool,
@@ -2658,7 +2658,7 @@ fn run_default(
 
 #[allow(clippy::too_many_arguments)] // the presolve config axes; the builder is the struct form
 fn run_default_impl<const LAYER: bool, const PIN: bool>(
-    lp: &Lp,
+    lp: &Model,
     aggregator: bool,
     fill: FillRules,
     multi_substitution: bool,
@@ -7715,9 +7715,9 @@ impl Working {
     }
 }
 
-/// Build a fresh CSC [`Lp`] from the surviving rows and columns of `w`. Uses
+/// Build a fresh CSC [`Model`] from the surviving rows and columns of `w`. Uses
 /// `w.col_obj` (adjusted during substitution) and `w.obj_offset` for the objective.
-fn emit(orig: &Lp, w: &Working) -> (Lp, Vec<usize>) {
+fn emit(orig: &Model, w: &Working) -> (Model, Vec<usize>) {
     let n = orig.num_cols();
     let m = orig.num_rows();
 
@@ -7779,7 +7779,7 @@ fn emit(orig: &Lp, w: &Working) -> (Lp, Vec<usize>) {
         row_names.push(orig.row_names[old_i].clone());
     }
 
-    let model = Lp {
+    let model = Model {
         name: orig.name.clone(),
         sense: orig.sense,
         obj,
@@ -7811,7 +7811,7 @@ fn infeasible_after(orig_num_cols: usize, pinned_rows: u32) -> PresolveResult {
 fn infeasible(orig_num_cols: usize) -> PresolveResult {
     PresolveResult {
         status: PresolveStatus::Infeasible,
-        model: Lp::default(),
+        model: Model::default(),
         reductions: Reductions::identity(orig_num_cols),
         passes: 0,
         pinned_rows: 0,
@@ -7837,7 +7837,7 @@ mod tests {
     #[test]
     fn the_fixed_column_sweep_matches_the_column_by_column_removal() {
         use super::{COLUMN_BY_COLUMN, DefaultPresolve, Presolver};
-        use crate::model::LpBuilder;
+        use crate::model::ModelBuilder;
         let (m, n) = (12, 300);
         let mut seed = 0x2545_f491_4f6c_dd1d_u64;
         let mut next = || {
@@ -7846,7 +7846,7 @@ mod tests {
             seed ^= seed << 17;
             (seed >> 11) as f64 / (1u64 << 53) as f64
         };
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let cols: Vec<_> = (0..n)
             .map(|j| {
                 // Two in three columns are fixed, at a value with a fraction.
@@ -8023,7 +8023,7 @@ mod tests {
     #[test]
     fn profile_counters_span_every_run_of_one_presolve() {
         let inf = f64::INFINITY;
-        let lp = Lp {
+        let lp = Model {
             name: "pprof-1578".into(),
             sense: Sense::Minimize,
             obj: vec![1.0, 1.0, 1.0],

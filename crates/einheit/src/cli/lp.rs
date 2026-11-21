@@ -935,7 +935,7 @@ use crate::lp::solution::{NodeShapeRoute, Solution, Status};
 use crate::lp::{
     Dantzig, Devex, GeometricMean, Scaler, SparseLu, fnv1a_f64s, fnv1a_usizes, simplex,
 };
-use crate::model::Lp;
+use crate::model::Model;
 
 use super::display::Reporter;
 use super::flags::Settings;
@@ -1124,7 +1124,7 @@ impl PresolveFlags {
 pub(crate) fn run(
     settings: Settings,
     path: &str,
-    preloaded: Option<(Lp, Duration)>,
+    preloaded: Option<(Model, Duration)>,
     registry: &Registry,
     selection: Selection,
 ) -> ExitCode {
@@ -1259,7 +1259,7 @@ pub(crate) fn run(
 
     // The pricer-dispatched inner solve for one (already presolved, maybe scaled) model. Sizes its
     // own basis from the model it is handed (presolve choke-point contract).
-    let inner_solve = |model: &Lp| -> Solution {
+    let inner_solve = |model: &Model| -> Solution {
         if ipm {
             return crate::lp::ipm::solve_model(model, &eff_opts, &ipm_opts);
         }
@@ -1372,7 +1372,7 @@ pub(crate) fn run(
     // inner solve runs on the raw model, byte-for-byte the shipped path.
     // An optimum reached unscaled is checked in the row-scaled space and, when it fails there,
     // solved again scaled (`solve_scaled_checked`), as the library entry does.
-    let solve_fn = |model: &Lp| -> Solution {
+    let solve_fn = |model: &Model| -> Solution {
         simplex::solve_scaled_checked(model, scale, eff_opts.optimality_tol, inner_solve)
     };
 
@@ -2193,7 +2193,7 @@ type DiveNode = Vec<(usize, f64, f64)>;
 /// simplex's. The backend owns its pipeline: the CLI's presolve, scaling and dual form are the
 /// built-in simplex's and do not run here.
 fn run_backend(
-    lp: &Lp,
+    lp: &Model,
     opts: simplex::Options,
     registry: &Registry,
     selection: Selection,
@@ -2259,7 +2259,12 @@ fn ipm_method_label(report: Option<&crate::lp::ipm::IpmReport>, crossover: bool)
     }
 }
 
-fn write_outputs(lp: &Lp, sol: &Solution, status: &str, out: Outputs<'_>) -> Result<(), ExitCode> {
+fn write_outputs(
+    lp: &Model,
+    sol: &Solution,
+    status: &str,
+    out: Outputs<'_>,
+) -> Result<(), ExitCode> {
     // `--solution` — the returned primal point in the ORIGINAL model's space (post-postsolve),
     // one `sol.NAME=value` line per column. The
     // point is what a correctness check reads: a status alone cannot say whether an `Optimal`
@@ -2383,7 +2388,7 @@ fn parse_dive(text: &str, n: usize) -> Result<Vec<DiveNode>, String> {
 /// `k-1`'s basis under node `k`'s bounds, and every re-solve is reported on its own line. The root
 /// is never pooled into the totals — it is the cold quantity, already reported above.
 fn run_dive(
-    lp: &Lp,
+    lp: &Model,
     root: &Solution,
     nodes: &[DiveNode],
     opts: &simplex::Options,

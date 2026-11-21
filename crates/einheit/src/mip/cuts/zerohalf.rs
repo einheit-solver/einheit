@@ -31,7 +31,7 @@
 //! never depends on the LP point, the slacks or the elimination: only on the integer data.
 
 use super::{Cut, RowView};
-use crate::lp::Lp;
+use crate::lp::Model;
 use std::collections::HashSet;
 use std::time::Instant;
 
@@ -81,7 +81,7 @@ struct Bounds {
 }
 
 impl Bounds {
-    fn of(lp: &Lp, j: usize, x: f64) -> Bounds {
+    fn of(lp: &Model, j: usize, x: f64) -> Bounds {
         let exact = |b: f64| {
             (b.is_finite() && b.fract() == 0.0 && b.abs() < MAX_MAGNITUDE).then_some(b as i64)
         };
@@ -114,7 +114,7 @@ impl Bounds {
 
 /// The integer form of the side `Σ sign·a·x ≤ sign·rhs` of a row over `cols`/`vals`, or `None`.
 fn int_side(
-    lp: &Lp,
+    lp: &Model,
     cols: &[usize],
     vals: &[f64],
     sign: f64,
@@ -367,7 +367,7 @@ pub struct ZeroHalfRead {
 
 /// [`ZeroHalfRead`] of `lp`'s rows at `x`.
 #[must_use]
-pub fn zero_half_read(lp: &Lp, rows: &RowView, x: &[f64]) -> ZeroHalfRead {
+pub fn zero_half_read(lp: &Model, rows: &RowView, x: &[f64]) -> ZeroHalfRead {
     let n = lp.num_cols();
     let x = &x[..n];
     let bounds: Vec<Bounds> = (0..n).map(|j| Bounds::of(lp, j, x[j])).collect();
@@ -409,7 +409,7 @@ pub fn zero_half_read(lp: &Lp, rows: &RowView, x: &[f64]) -> ZeroHalfRead {
 /// Stops at `deadline`. Returns raw candidates in a deterministic order; the manager selects.
 #[must_use]
 pub fn separate_zero_half(
-    lp: &Lp,
+    lp: &Model,
     rows: &RowView,
     x: &[f64],
     min_efficacy: f64,
@@ -566,13 +566,13 @@ pub fn separate_zero_half(
 mod tests {
     use super::*;
     use crate::lp::VarType;
-    use crate::model::LpBuilder;
+    use crate::model::ModelBuilder;
 
     /// A row for [`binaries`]: its `(column, coefficient)` terms, then its lower and upper side.
     type RowSpec<'a> = (&'a [(usize, f64)], f64, f64);
 
-    fn binaries(n: usize, rows: &[RowSpec<'_>]) -> Lp {
-        let mut b = LpBuilder::new();
+    fn binaries(n: usize, rows: &[RowSpec<'_>]) -> Model {
+        let mut b = ModelBuilder::new();
         let v: Vec<_> = (0..n)
             .map(|j| b.add_var(format!("x{j}"), -1.0, 0.0, 1.0))
             .collect();
@@ -705,7 +705,7 @@ mod tests {
         let mut cuts_checked = 0;
         for _ in 0..400 {
             let n_int = 3 + rng.int(0, 1) as usize;
-            let mut b = LpBuilder::new();
+            let mut b = ModelBuilder::new();
             let mut v = Vec::new();
             let mut ub = Vec::new();
             for j in 0..n_int {

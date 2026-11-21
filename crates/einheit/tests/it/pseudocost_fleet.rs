@@ -4,15 +4,15 @@
 
 #![cfg(feature = "mip")]
 
-use einheit::lp::{Lp, Sense, VarType};
+use einheit::lp::{Model, Sense, VarType};
 use einheit::mip;
 
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 
 /// A 6-var general-integer model that needs a real tree: min −(5a+4b+3c+7d+2e+6f) s.t. two
 /// overlapping capacity rows, vars in [0, 3].
-fn deeper() -> Lp {
-    let mut b = LpBuilder::new();
+fn deeper() -> Model {
+    let mut b = ModelBuilder::new();
     let obj = [5.0, 4.0, 3.0, 7.0, 2.0, 6.0];
     let w1 = [3.0, 2.0, 4.0, 5.0, 1.0, 3.0];
     let w2 = [1.0, 3.0, 2.0, 4.0, 2.0, 5.0];
@@ -31,8 +31,8 @@ fn deeper() -> Lp {
 }
 
 /// A 40-item, 4-row 0/1 multi-knapsack with pseudo-random weights: a tree of hundreds of nodes.
-fn multi_knapsack() -> Lp {
-    let mut b = LpBuilder::new();
+fn multi_knapsack() -> Model {
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let mut seed: u64 = 0x2516;
     let mut next = |lo: u64, span: u64| {
@@ -71,7 +71,7 @@ fn opts(racers: usize) -> mip::Options {
 }
 
 /// Nodes, iterations, child LPs and the objective's bits of one solve.
-fn trace(lp: &Lp, racers: usize, rule: mip::BranchingRule) -> (u64, u64, u64, u64, mip::Status) {
+fn trace(lp: &Model, racers: usize, rule: mip::BranchingRule) -> (u64, u64, u64, u64, mip::Status) {
     let s = mip::solve(lp, &opts(racers).with_brancher(rule));
     (
         s.nodes,

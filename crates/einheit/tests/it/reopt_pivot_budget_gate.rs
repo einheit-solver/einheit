@@ -21,8 +21,8 @@
 //!   budget under the child's Devex path aborts a child that the whole root lets conclude.
 
 use einheit::lp::simplex::{EdgeWeightMode, PresolveMode, ReoptEdgeWeight};
-use einheit::lp::{Driver, Lp, LpReopt, Options, Sense, Status, StopReason, WarmStart, solve};
-use einheit::model::LpBuilder;
+use einheit::lp::{Driver, LpReopt, Model, Options, Sense, Status, StopReason, WarmStart, solve};
+use einheit::model::ModelBuilder;
 
 fn dual_opts(budget: bool) -> Options {
     ratio_opts(budget, 1.0)
@@ -44,8 +44,8 @@ fn ratio_opts(budget: bool, ratio: f64) -> Options {
 /// `min Σ x_i` over the cyclic cover `x_i + x_{i+1 mod m} ≥ 1`, `x ≥ 0`, odd `m`: the root
 /// optimum is every `x_i = ½`; fixing several columns to 1 is a re-solve of at least as many
 /// pivots (the columns are unboxed so no bound flip can stand in for a pivot).
-fn cyclic_cover(m: usize) -> Lp {
-    let mut b = LpBuilder::new().named("CYCLIC_COVER");
+fn cyclic_cover(m: usize) -> Model {
+    let mut b = ModelBuilder::new().named("CYCLIC_COVER");
     b.sense(Sense::Minimize);
     let xs: Vec<_> = (0..m)
         .map(|j| b.add_var(format!("x{j}"), 1.0, 0.0, f64::INFINITY))
@@ -61,7 +61,7 @@ fn cyclic_cover(m: usize) -> Lp {
     b.build().expect("valid")
 }
 
-fn cold_with_bounds(lp: &Lp, bounds: &[(usize, f64, f64)], opts: &Options) -> f64 {
+fn cold_with_bounds(lp: &Model, bounds: &[(usize, f64, f64)], opts: &Options) -> f64 {
     let mut node = lp.clone();
     for &(j, lo, hi) in bounds {
         node.col_lower[j] = lo;

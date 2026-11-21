@@ -157,7 +157,7 @@ impl ModelDims {
     /// is set). One `O(nnz + n log n)` pass, once per solve, and only on a path that asked for it
     /// — a solve with no instance-adaptive unit armed never calls this.
     #[must_use]
-    pub fn of(lp: &crate::lp::Lp) -> Self {
+    pub fn of(lp: &crate::lp::Model) -> Self {
         let (rows, cols) = (lp.num_rows(), lp.num_cols());
 
         // Column degrees come straight off the CSC pointers; row degrees need one histogram pass.
@@ -654,14 +654,14 @@ pub fn ft_chain(features: &ModelDims) -> FtChainRoute {
 mod tests {
     use super::{CompoundRoute, ModelDims};
     use crate::lp::{Options, Sense};
-    use crate::model::LpBuilder;
+    use crate::model::ModelBuilder;
 
     /// The degeneracy proxies on a model built to make each one answer differently: one
     /// equality row, one row at a zero right-hand side, one row a shifted start point puts *on*
     /// its bound although its bound is not zero, and one row the start point leaves interior.
     #[test]
     fn degeneracy_proxies_count_the_starting_degeneracy() {
-        let mut b = LpBuilder::new().named("degen-proxies");
+        let mut b = ModelBuilder::new().named("degen-proxies");
         b.sense(Sense::Minimize);
         // x starts at its lower bound 2 (finite lower wins); y and z start at 0.
         let x = b.add_var("x", 1.0, 2.0, 10.0);
@@ -699,7 +699,7 @@ mod tests {
     #[test]
     fn infeasible_and_degenerate_starts_are_told_apart() {
         // A set covering: `y + z >= 1` with both columns at 0 — activity 0, strictly below.
-        let mut b = LpBuilder::new().named("covering");
+        let mut b = ModelBuilder::new().named("covering");
         b.sense(Sense::Minimize);
         let y = b.add_var("y", 1.0, 0.0, f64::INFINITY);
         let z = b.add_var("z", 1.0, 0.0, f64::INFINITY);
@@ -708,7 +708,7 @@ mod tests {
         let covering = ModelDims::of(&b.build().expect("covering model builds"));
 
         // The trivial shape: `<=` with a positive right-hand side — activity 0, strictly inside.
-        let mut b = LpBuilder::new().named("slack");
+        let mut b = ModelBuilder::new().named("slack");
         b.sense(Sense::Minimize);
         let y = b.add_var("y", 1.0, 0.0, f64::INFINITY);
         let z = b.add_var("z", 1.0, 0.0, f64::INFINITY);
@@ -742,7 +742,7 @@ mod tests {
     /// box, never booked as both.
     #[test]
     fn start_counts_are_disjoint() {
-        let mut b = LpBuilder::new().named("disjoint");
+        let mut b = ModelBuilder::new().named("disjoint");
         b.sense(Sense::Minimize);
         let y = b.add_var("y", 1.0, 0.0, f64::INFINITY);
         b.add_constraint("on_bound", &[(y, 1.0)], 0.0, f64::INFINITY);
@@ -761,7 +761,7 @@ mod tests {
     /// An empty model reports zero shares rather than dividing by zero.
     #[test]
     fn empty_model_shares_are_zero() {
-        let lp = LpBuilder::new().build().expect("empty model builds");
+        let lp = ModelBuilder::new().build().expect("empty model builds");
         let d = ModelDims::of(&lp);
         assert_eq!(d.eq_row_share(), 0.0);
         assert_eq!(d.zero_rhs_row_share(), 0.0);

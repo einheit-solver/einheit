@@ -30,7 +30,7 @@
 //! of bits, and is skipped (proving nothing) when its word operations would exceed
 //! [`WORK_PER_NONZERO`] per nonzero of the model, or [`WORK_FLOOR`] on a small model.
 
-use crate::lp::Lp;
+use crate::lp::Model;
 
 /// Word operations the elimination may spend per nonzero of the model. Provisional, not fitted:
 /// it keeps the check within a small multiple of one pass over the matrix, so a model whose parity
@@ -111,7 +111,7 @@ fn odd(a: f64) -> bool {
 }
 
 /// Run the parity check on `lp` under the verification tolerance `feas_tol`.
-pub fn check(lp: &Lp, feas_tol: f64) -> ParityReport {
+pub fn check(lp: &Model, feas_tol: f64) -> ParityReport {
     check_and_tighten(lp, feas_tol).0
 }
 
@@ -119,14 +119,14 @@ pub fn check(lp: &Lp, feas_tol: f64) -> ParityReport {
 /// integer column whose parity the system fixes, its bounds moved inward to the nearest integers
 /// of that parity. Every integer point of `lp` satisfies them. Empty unless the check concludes
 /// [`ParityOutcome::Consistent`].
-pub fn check_and_tighten(lp: &Lp, feas_tol: f64) -> (ParityReport, Vec<(usize, f64, f64)>) {
+pub fn check_and_tighten(lp: &Model, feas_tol: f64) -> (ParityReport, Vec<(usize, f64, f64)>) {
     let mut bounds = Vec::new();
     let report = eliminate(lp, feas_tol, &mut bounds);
     (report, bounds)
 }
 
 /// The parity check's body; pushes the determined parities' bounds to `bounds`.
-fn eliminate(lp: &Lp, feas_tol: f64, bounds: &mut Vec<(usize, f64, f64)>) -> ParityReport {
+fn eliminate(lp: &Model, feas_tol: f64, bounds: &mut Vec<(usize, f64, f64)>) -> ParityReport {
     let m = lp.num_rows();
     let n = lp.num_cols();
 
@@ -359,12 +359,12 @@ fn eliminate(lp: &Lp, feas_tol: f64, bounds: &mut Vec<(usize, f64, f64)>) -> Par
 mod tests {
     use super::*;
     use crate::lp::VarType;
-    use crate::model::LpBuilder;
+    use crate::model::ModelBuilder;
 
     /// A model from equations over integer columns: `(coefficients by column, side)` per row,
     /// every column in `[lo, hi]`.
-    fn model(cols: usize, lo: f64, hi: f64, rows: &[(&[(usize, f64)], f64)]) -> Lp {
-        let mut b = LpBuilder::new();
+    fn model(cols: usize, lo: f64, hi: f64, rows: &[(&[(usize, f64)], f64)]) -> Model {
+        let mut b = ModelBuilder::new();
         let vars: Vec<_> = (0..cols)
             .map(|j| b.add_var(format!("x{j}"), 0.0, lo, hi))
             .collect();
@@ -537,7 +537,7 @@ mod tests {
     fn a_full_rank_lights_out_fixes_every_press() {
         // Presses x0..x3 on a 2×2 grid (binary), slack y4..y7 (integer, coefficient 2).
         let neighbours: [&[usize]; 4] = [&[0, 1, 2], &[0, 1, 3], &[0, 2, 3], &[1, 2, 3]];
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x: Vec<_> = (0..4)
             .map(|j| b.add_var(format!("x{j}"), 1.0, 0.0, 1.0))
             .collect();

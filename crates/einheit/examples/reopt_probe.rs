@@ -15,7 +15,7 @@
 
 use std::time::Instant;
 
-use einheit::lp::{Driver, Lp, Options, Solution, Status, WarmStart, reoptimize, solve};
+use einheit::lp::{Driver, Model, Options, Solution, Status, WarmStart, reoptimize, solve};
 use einheit::model::mps;
 
 fn dual_opts() -> Options {
@@ -38,7 +38,7 @@ fn most_fractional(sol: &Solution) -> Option<(usize, f64)> {
     best.map(|(j, v, _)| (j, v))
 }
 
-fn cold_with_bounds(lp: &Lp, bounds: &[(usize, f64, f64)], opts: &Options) -> Solution {
+fn cold_with_bounds(lp: &Model, bounds: &[(usize, f64, f64)], opts: &Options) -> Solution {
     let mut node = lp.clone();
     for &(j, lo, hi) in bounds {
         node.col_lower[j] = lo;

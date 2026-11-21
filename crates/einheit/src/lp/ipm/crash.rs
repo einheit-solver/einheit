@@ -13,7 +13,7 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
-use crate::model::Lp;
+use crate::model::Model;
 
 const NONE: u32 = u32::MAX;
 /// A column is dependent when its remaining entries are all below this fraction of its largest
@@ -33,7 +33,7 @@ const DROP_TOL: f64 = 1e-14;
 
 /// The basis: the accepted candidates (at most `m`, from the first `m` of `order`), then the
 /// logicals of the rows none of them pivots.
-pub(super) fn crash_basis(lp: &Lp, order: &[usize]) -> Vec<usize> {
+pub(super) fn crash_basis(lp: &Model, order: &[usize]) -> Vec<usize> {
     let n = lp.num_cols();
     let m = lp.num_rows();
     let cand: Vec<usize> = order.iter().copied().take(m).collect();
@@ -245,12 +245,12 @@ fn swap_remove_indexed(col: &mut Vec<(u32, f64)>, ix: &mut [u32], at: usize) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::LpBuilder;
+    use crate::model::ModelBuilder;
 
     #[test]
     fn a_repeated_column_is_dropped_for_a_logical() {
         // Columns x and y are equal; z is independent. The crash keeps one of x and y.
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", 1.0, 0.0, 1.0);
         let y = b.add_var("y", 1.0, 0.0, 1.0);
         let z = b.add_var("z", 1.0, 0.0, 1.0);

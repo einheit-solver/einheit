@@ -20,17 +20,17 @@
 use einheit::lp::scaling::{GeometricMean, Scaler};
 use einheit::lp::simplex::{Options, solve, solve_with_scaler};
 use einheit::lp::solution::Status;
-use einheit::model::{Lp, Sense};
+use einheit::model::{Model, Sense};
 
 const INF: f64 = f64::INFINITY;
 
-/// Dense rows `lo ≤ coeffs·x ≤ hi` + per-column boxes → CSC `Lp` (the shared solve()-level shape).
+/// Dense rows `lo ≤ coeffs·x ≤ hi` + per-column boxes → CSC `Model` (the shared solve()-level shape).
 fn build(
     sense: Sense,
     obj: &[f64],
     col_bounds: &[(f64, f64)],
     rows: &[(Vec<f64>, f64, f64)],
-) -> Lp {
+) -> Model {
     let n = obj.len();
     let m = rows.len();
     let mut col_ptr = vec![0usize; n + 1];
@@ -45,7 +45,7 @@ fn build(
         }
         col_ptr[j + 1] = row_idx.len();
     }
-    Lp {
+    Model {
         name: "scaling-status".into(),
         sense,
         obj: obj.to_vec(),
@@ -66,7 +66,7 @@ fn build(
 /// Assert the invariant for one instance: the *unscaled* solve reaches `want` (sanity — the fixture
 /// is a clean proof), the ungated scaler **engages** (non-vacuity — the scaled arm is real), and
 /// both the ungated scaler and the shipped **gated default** preserve `want` after unscaling.
-fn assert_status_preserved_under_scaling(lp: &Lp, want: Status, label: &str) {
+fn assert_status_preserved_under_scaling(lp: &Model, want: Status, label: &str) {
     let opts = Options::default();
 
     // Sanity: the unscaled solve proves the status cleanly (coeff-~1 rows carry the proof).

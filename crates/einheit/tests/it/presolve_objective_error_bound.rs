@@ -16,20 +16,20 @@
 
 use einheit::lp::simplex::{Options, PresolveMode, solve};
 use einheit::lp::solution::Status;
-use einheit::model::{Lp, LpBuilder};
+use einheit::model::{Model, ModelBuilder};
 
 const C_P: f64 = 21_000_000_002.1;
 const C_D: f64 = 7_000_000_000.7;
 
-fn model(c_d: f64) -> Lp {
-    let mut b = LpBuilder::new();
+fn model(c_d: f64) -> Model {
+    let mut b = ModelBuilder::new();
     let p = b.add_var("p", C_P, f64::NEG_INFINITY, f64::INFINITY);
     let d = b.add_var("d", c_d, f64::NEG_INFINITY, f64::INFINITY);
     b.add_constraint("link", &[(p, 3.0), (d, 1.0)], 0.0, 0.0);
     b.build().unwrap()
 }
 
-fn solved(lp: &Lp, presolve: PresolveMode) -> (Status, f64) {
+fn solved(lp: &Model, presolve: PresolveMode) -> (Status, f64) {
     let s = solve(
         lp,
         &Options {

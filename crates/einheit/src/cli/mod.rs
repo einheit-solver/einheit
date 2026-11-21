@@ -29,7 +29,7 @@
 //! ## Auto-detection
 //!
 //! With no subcommand the mode is decided **on the parsed model**, never by sniffing the file text:
-//! [`Lp::has_integer_vars`] over the columns the reader marked integer/binary. An integer model is
+//! [`Model::has_integer_vars`] over the columns the reader marked integer/binary. An integer model is
 //! solved by branch and bound, or refused without the `mip` feature — never relaxed, because the
 //! relaxation's optimum is a different number from the model's. One parse serves both the
 //! detection and the solve: the instance is found and read before clap parses, so a MIP solve's
@@ -44,7 +44,7 @@
 
 use std::process::ExitCode;
 
-use crate::model::Lp;
+use crate::model::Model;
 use crate::model::{lp_format, mps};
 
 mod color;
@@ -75,7 +75,7 @@ pub enum Mode {
 /// This is the whole auto-detection rule. It reads the *parsed* model, so it is exactly as good as
 /// the reader's integrality handling (MPS `MARKER`/`INTORG` and the LP-format `general`/`binary`
 /// sections) — and it cannot be fooled by an integer marker sitting in a comment.
-pub fn detect(model: &Lp) -> Mode {
+pub fn detect(model: &Model) -> Mode {
     if model.has_integer_vars() {
         Mode::Mip
     } else {
@@ -85,9 +85,9 @@ pub fn detect(model: &Lp) -> Mode {
 
 /// Read and parse an instance. The format is chosen by extension — `.lp` is
 /// [CPLEX LP format](crate::model::lp_format), anything else (incl. `.mps`) is
-/// [MPS](crate::model::mps) — and both readers produce the same [`Lp`], so everything downstream is
+/// [MPS](crate::model::mps) — and both readers produce the same [`Model`], so everything downstream is
 /// format-agnostic.
-pub fn load(path: &str) -> Result<Lp, String> {
+pub fn load(path: &str) -> Result<Model, String> {
     load_with(path, mps::MpsFormat::default())
 }
 
@@ -95,7 +95,7 @@ pub fn load(path: &str) -> Result<Lp, String> {
 ///
 /// The layout is a parameter because no single rule reads every MPS file: some parse only as
 /// free-form and some only as fixed-column. `format` is ignored for `.lp` input.
-pub fn load_with(path: &str, format: mps::MpsFormat) -> Result<Lp, String> {
+pub fn load_with(path: &str, format: mps::MpsFormat) -> Result<Model, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
     let is_lp_format = std::path::Path::new(path)
         .extension()
@@ -355,7 +355,7 @@ pub fn main_with(mut registry: crate::plugin::Registry, args: &[String]) -> Exit
 }
 
 /// A model read before clap parsed the command line: its path, the model and the read time.
-type Read = (String, Lp, std::time::Duration);
+type Read = (String, Model, std::time::Duration);
 
 /// Apply the parsed flags and settle what they imply for each other. Everything here runs before
 /// the model is read, so a bad flag or a refused combination costs no parse.

@@ -38,13 +38,13 @@
 //! its row, and the representation needs the slack.
 
 use crate::lp::compensated::Compensated;
-use crate::lp::{Lp, VarType};
+use crate::lp::{Model, VarType};
 
 use crate::mip::propagate::{
     BIG, Infeasible, NodeBox, Propagate, ROUNDING_REL, Tolerances, activity,
 };
 
-pub use crate::model::{Indicator, Model};
+pub use crate::model::{Indicator, IndicatorModel};
 
 /// A side's slack column when [`lower`] wrote it without one: as its big-M row, or as nothing.
 const NO_SLACK: u32 = u32::MAX;
@@ -307,7 +307,7 @@ enum Form {
 /// # Panics
 /// When `coupling`'s bounds do not have one entry per model column.
 #[must_use]
-pub fn lower(model: &Model, coupling: Option<Coupling<'_>>) -> (Lp, Sides) {
+pub fn lower(model: &IndicatorModel, coupling: Option<Coupling<'_>>) -> (Model, Sides) {
     let lp = &model.lp;
     let (n, m) = (lp.num_cols(), lp.num_rows());
     if let Some(c) = coupling {
@@ -472,7 +472,7 @@ pub fn lower(model: &Model, coupling: Option<Coupling<'_>>) -> (Lp, Sides) {
         }
     }
     let side_nnz: usize = extra.iter().map(Vec::len).sum();
-    let mut ext = Lp {
+    let mut ext = Model {
         name: lp.name.clone(),
         sense: lp.sense,
         obj: lp.obj.clone(),
@@ -750,7 +750,7 @@ impl<'r> IndicatorKind<'r> {
 impl Propagate for IndicatorKind<'_> {
     fn propagate(
         &mut self,
-        _lp: &Lp,
+        _lp: &Model,
         nb: &mut NodeBox,
         tol: Tolerances,
         work: &mut u64,
@@ -775,10 +775,10 @@ impl Propagate for IndicatorKind<'_> {
 mod tests {
     use super::*;
     use crate::lp::Sense;
-    use crate::model::LpBuilder;
+    use crate::model::ModelBuilder;
 
     /// Coupling read from the model's own bounds, each side with a slack and a coupling row.
-    fn own(m: &Model) -> Option<Coupling<'_>> {
+    fn own(m: &IndicatorModel) -> Option<Coupling<'_>> {
         Some(Coupling {
             lower: &m.lp.col_lower,
             upper: &m.lp.col_upper,
@@ -787,7 +787,7 @@ mod tests {
     }
 
     /// The same, a bounded side written as its big-M row.
-    fn big(m: &Model) -> Option<Coupling<'_>> {
+    fn big(m: &IndicatorModel) -> Option<Coupling<'_>> {
         Some(Coupling {
             big_m_rows: true,
             ..own(m).expect("coupled")
@@ -795,8 +795,8 @@ mod tests {
     }
 
     /// `b` binary, `x ≥ 0` free above, one row `x ≤ 10`, and `b = 1 ⇒ 2 ≤ x ≤ 5`.
-    fn model() -> Model {
-        let mut builder = LpBuilder::new();
+    fn model() -> IndicatorModel {
+        let mut builder = ModelBuilder::new();
         builder.sense(Sense::Maximize);
         let b = builder.add_var("b", 1.0, 0.0, 1.0);
         let x = builder.add_var("x", 1.0, 0.0, f64::INFINITY);
@@ -804,7 +804,7 @@ mod tests {
         let _ = b;
         let mut lp = builder.build().unwrap();
         lp.col_type = vec![VarType::Binary, VarType::Continuous];
-        Model {
+        IndicatorModel {
             lp,
             indicators: vec![Indicator {
                 z: 0,
@@ -899,14 +899,14 @@ mod tests {
     }
 
     /// Column `j`'s entries as `(row, value)`.
-    fn col(lp: &Lp, j: usize) -> Vec<(usize, f64)> {
+    fn col(lp: &Model, j: usize) -> Vec<(usize, f64)> {
         (lp.col_ptr[j]..lp.col_ptr[j + 1])
             .map(|k| (lp.row_idx[k], lp.val[k]))
             .collect()
     }
 
     /// Whether `x` meets row `i` of `lp` within `tol`.
-    fn meets(lp: &Lp, i: usize, x: &[f64], tol: f64) -> bool {
+    fn meets(lp: &Model, i: usize, x: &[f64], tol: f64) -> bool {
         let act: f64 = (0..lp.num_cols())
             .flat_map(|j| (lp.col_ptr[j]..lp.col_ptr[j + 1]).map(move |k| (j, k)))
             .filter(|&(_, k)| lp.row_idx[k] == i)

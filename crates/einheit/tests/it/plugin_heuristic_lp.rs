@@ -14,17 +14,17 @@
 
 use std::sync::{Arc, Mutex};
 
-use einheit::lp::{Lp, Sense, VarType};
+use einheit::lp::{Model, Sense, VarType};
 use einheit::mip;
 use einheit::mip::plugin::{self, Heuristic};
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 use einheit_plugin_sdk::mip::{AtRoot, Ctx, LpChanges, LpOutcome, LpSolve, MipItems};
 use einheit_plugin_sdk::{Error, Plugin};
 
 /// max 3x + 2y  s.t.  3x + 4y ≤ 6,  x, y binary — the root LP's optimum is (1, 3/4), 4.5; the
 /// integer optimum is 3 at (1, 0).
-fn knapsack() -> Lp {
-    let mut b = LpBuilder::new();
+fn knapsack() -> Model {
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let x = b.add_var("x", 3.0, 0.0, 1.0);
     let y = b.add_var("y", 2.0, 0.0, 1.0);
@@ -35,8 +35,8 @@ fn knapsack() -> Lp {
 }
 
 /// A market-split style equality knapsack with a slack: many nodes, deterministic.
-fn hard(n: usize) -> Lp {
-    let mut b = LpBuilder::new();
+fn hard(n: usize) -> Model {
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Minimize);
     let mut seed: u64 = 12_345;
     let mut next = || {

@@ -12,7 +12,7 @@
 
 use super::{Call, Placement};
 use crate::lp::simplex::reoptimize_primal;
-use crate::lp::{Lp, Status as LpStatus, WarmStart, reoptimize};
+use crate::lp::{Model, Status as LpStatus, WarmStart, reoptimize};
 use crate::mip::brancher::{BranchDir, Brancher, Branching, MostFractional, NodeView};
 use crate::mip::cuts::root::Round;
 use crate::mip::cuts::{Cut, Family};
@@ -184,7 +184,7 @@ unsafe fn slice_or_empty<'s, T>(ptr: *const T, len: usize) -> Option<&'s [T]> {
 
 /// The model of `call` with the row sides and objective of `changes`, or `None` when a change
 /// breaks the ABI's rules.
-fn changed_model(lp: &Lp, rows: &[EhRowSides], objective: Option<&[f64]>) -> Option<Lp> {
+fn changed_model(lp: &Model, rows: &[EhRowSides], objective: Option<&[f64]>) -> Option<Model> {
     let (n, m) = (lp.num_cols(), lp.num_rows());
     let sides_ok = |lo: f64, hi: f64| {
         !lo.is_nan() && !hi.is_nan() && lo != f64::INFINITY && hi != f64::NEG_INFINITY && lo <= hi
@@ -865,7 +865,7 @@ impl TableBrancher {
                     .map(|&(col, lower, upper)| EhBound { col, lower, upper }),
             );
         // What the call reads, copied out of the node before the node is handed over natively.
-        let lp: &Lp = node.lp;
+        let lp: &Model = node.lp;
         let sol = node.sol;
         let x: &[f64] = &sol.x;
         let (int_tol, depth, incumbent) = (node.int_tol, node.depth, node.incumbent);
@@ -948,7 +948,7 @@ impl TableBrancher {
 /// Whether branching on `col` at `value` partitions the node: an integer column, a value that
 /// is not integral, strictly inside the column's bounds at the node.
 fn takes(node: &NodeView<'_>, col: usize, value: f64) -> bool {
-    let lp: &Lp = node.lp;
+    let lp: &Model = node.lp;
     if col >= lp.num_cols() || !lp.is_integer(col) || !value.is_finite() {
         return false;
     }

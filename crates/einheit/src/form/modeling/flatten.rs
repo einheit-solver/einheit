@@ -20,8 +20,8 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use crate::model::{BuildError, LpBuilder};
-use crate::model::{Indicator as ModelIndicator, Lp, Model as IndicatorModel, Sense, VarType};
+use crate::model::{BuildError, ModelBuilder};
+use crate::model::{Indicator as ModelIndicator, IndicatorModel, Sense, VarType};
 
 use crate::form::modeling::bind::{
     BindError, Input, Leaf, Options, ParamData, SetData, bind, leaves,
@@ -120,12 +120,12 @@ pub struct Indicator {
     pub row: Row,
 }
 
-/// Why a flat model does not become an einheit [`Lp`].
+/// Why a flat model does not become an einheit [`Model`](crate::model::Model).
 #[derive(Debug, Clone, PartialEq)]
 pub enum ToLpError {
     /// The builder refused the model (a crossed variable box, say).
     Build(BuildError),
-    /// The model states indicators, which an [`Lp`] cannot hold ([`FlatModel::to_model`] carries
+    /// The model states indicators, which a [`Model`](crate::model::Model) cannot hold ([`FlatModel::to_model`] carries
     /// them).
     Indicators(usize),
 }
@@ -162,20 +162,20 @@ pub struct FlatModel {
 }
 
 impl FlatModel {
-    /// The flat model as an einheit [`Lp`], integrality included.
+    /// The flat model as an einheit [`Model`](crate::model::Model), integrality included.
     ///
     /// # Errors
     /// [`ToLpError::Build`] when a declared variable box is crossed (`lb > ub`), and
-    /// [`ToLpError::Indicators`] when the model states an indicator, which an [`Lp`] cannot hold
+    /// [`ToLpError::Indicators`] when the model states an indicator, which a [`Model`](crate::model::Model) cannot hold
     /// ([`to_model`](Self::to_model) carries them).
-    pub fn to_lp(&self, name: &str) -> Result<Lp, ToLpError> {
+    pub fn to_lp(&self, name: &str) -> Result<crate::model::Model, ToLpError> {
         if !self.indicators.is_empty() {
             return Err(ToLpError::Indicators(self.indicators.len()));
         }
         self.rows_lp(name).map_err(ToLpError::Build)
     }
 
-    /// The flat model as an `einheit::model` [`Model`](IndicatorModel): the rows as an [`Lp`], with
+    /// The flat model as an `einheit::model` [`IndicatorModel`]: the rows as a [`Model`](crate::model::Model), with
     /// integrality, and the indicators over its columns, which a solver that enforces indicators
     /// reads.
     ///
@@ -198,9 +198,9 @@ impl FlatModel {
         Ok(IndicatorModel { lp, indicators })
     }
 
-    /// The rows, objective and integrality as an [`Lp`], the indicators left out.
-    fn rows_lp(&self, name: &str) -> Result<Lp, BuildError> {
-        let mut builder = LpBuilder::new().named(name);
+    /// The rows, objective and integrality as a [`Model`](crate::model::Model), the indicators left out.
+    fn rows_lp(&self, name: &str) -> Result<crate::model::Model, BuildError> {
+        let mut builder = ModelBuilder::new().named(name);
         builder.sense(self.sense).objective_offset(self.offset);
         let mut objective = vec![0.0; self.columns.len()];
         for &(col, coef) in &self.objective {

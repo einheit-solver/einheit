@@ -28,7 +28,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError, RwLock};
 
-use crate::lp::Lp;
+use crate::lp::Model;
 use crate::lp::solution::BasisStatus;
 
 use crate::mip::cuts::{Cut, with_cuts};
@@ -36,7 +36,7 @@ use crate::mip::cuts::{Cut, with_cuts};
 /// One version of the relaxation: the root's, with the live rows it carries appended.
 pub(crate) struct Version {
     /// The relaxation.
-    pub(crate) lp: Lp,
+    pub(crate) lp: Model,
     /// How many live rows had joined when it was made. It carries all of them in era 0, and
     /// those its era has not removed after that.
     pub(crate) rows: usize,
@@ -47,7 +47,7 @@ pub(crate) struct Version {
 
 impl Version {
     /// A version that joins no chain: a search path's ([`PathRows`]).
-    fn standalone(lp: Lp, rows: usize) -> Version {
+    fn standalone(lp: Model, rows: usize) -> Version {
         Version {
             lp,
             rows,
@@ -107,7 +107,7 @@ pub(crate) fn room(held: u64, limit: Option<u64>) -> bool {
 
 /// The bytes a relaxation's arrays hold: an index and a value per nonzero, and the bounds, cost
 /// and offsets of its columns and rows.
-fn lp_bytes(lp: &Lp) -> u64 {
+fn lp_bytes(lp: &Model) -> u64 {
     let per_nonzero = (size_of::<usize>() + size_of::<f64>()) as u64;
     let per_line = (3 * size_of::<f64>() + size_of::<usize>()) as u64;
     lp.nnz() as u64 * per_nonzero + (lp.num_cols() + lp.num_rows()) as u64 * per_line
@@ -160,7 +160,7 @@ impl LiveRows {
 
     /// Link `version` at the chain's end. The row lock is held by the caller, so no other
     /// version is being linked and the tail's `next` is free.
-    fn link(&self, lp: Lp, rows: usize, era: u32) {
+    fn link(&self, lp: Model, rows: usize, era: u32) {
         self.bytes.fetch_add(lp_bytes(&lp), Ordering::Relaxed);
         let version = Box::new(Version {
             lp,
@@ -183,7 +183,7 @@ impl LiveRows {
     /// ([`Self::remove_aged`]), `0` for rows that never leave. Returns how many rows had joined
     /// before these: a caller on the version with that many rows, in the newest era, knows its
     /// rows follow directly.
-    pub(crate) fn push(&self, base: &Lp, cuts: &[Cut], age: u64) -> usize {
+    pub(crate) fn push(&self, base: &Model, cuts: &[Cut], age: u64) -> usize {
         let mut rows = self.rows.lock().unwrap_or_else(PoisonError::into_inner);
         let before = rows.len();
         if cuts.is_empty() {
@@ -235,7 +235,7 @@ impl LiveRows {
     /// Leave out of the relaxation the removable rows that no node LP has had binding for their
     /// age in nodes, counted at `now`: a new version without them, which starts an era. Nothing
     /// is removed when fewer than `least` rows are that old. Returns how many rows left.
-    pub(crate) fn remove_aged(&self, base: &Lp, now: u64, least: usize) -> usize {
+    pub(crate) fn remove_aged(&self, base: &Model, now: u64, least: usize) -> usize {
         let rows = self.rows.lock().unwrap_or_else(PoisonError::into_inner);
         let mut eras = self.eras.write().unwrap_or_else(PoisonError::into_inner);
         let Some(era) = eras.last() else { return 0 };
@@ -393,7 +393,7 @@ pub(crate) struct PathRows {
 impl PathRows {
     /// The pool `cuts` over the relaxation `base`, with version 0 (every pool row) made, and room
     /// for `cap` versions in all.
-    pub(crate) fn new(base: &Lp, cuts: Vec<Cut>, cap: usize) -> PathRows {
+    pub(crate) fn new(base: &Model, cuts: Vec<Cut>, cap: usize) -> PathRows {
         let all: Box<[u32]> = (0..u32::try_from(cuts.len()).expect("pool outgrew u32")).collect();
         let lp = with_cuts(base, &cuts);
         let bytes = lp_bytes(&lp);
@@ -432,7 +432,7 @@ impl PathRows {
     /// otherwise.
     pub(crate) fn get_or_make(
         &self,
-        base: &Lp,
+        base: &Model,
         ids: &[u32],
         room: impl Fn(u64) -> bool,
     ) -> Option<&PathVersion> {
@@ -474,10 +474,10 @@ impl PathRows {
 mod tests {
     use super::*;
     use crate::lp::Sense;
-    use crate::model::LpBuilder;
+    use crate::model::ModelBuilder;
 
-    fn base() -> Lp {
-        let mut b = LpBuilder::new();
+    fn base() -> Model {
+        let mut b = ModelBuilder::new();
         b.sense(Sense::Maximize);
         let x = b.add_var("x", 1.0, 0.0, 4.0);
         let y = b.add_var("y", 1.0, 0.0, 4.0);

@@ -6,16 +6,16 @@
 
 #![cfg(feature = "mip")]
 
-use einheit::lp::{Lp, VarType};
+use einheit::lp::{Model, VarType};
 use einheit::mip;
 use einheit::mip::incumbent;
 use einheit::mip::lexred::LexOrder;
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 
 /// Colour the 5-cycle with at most `colours` interchangeable colours: `x[v][c]`, `w[c]` colour
 /// used, plus a cost on the colours used.
-fn five_cycle(colours: usize) -> Lp {
-    let mut b = LpBuilder::new();
+fn five_cycle(colours: usize) -> Model {
+    let mut b = ModelBuilder::new();
     let x: Vec<Vec<_>> = (0..5)
         .map(|v| {
             (0..colours)
@@ -49,8 +49,8 @@ fn five_cycle(colours: usize) -> Lp {
 /// Identical machines with a sequence-dependent twist: `x[j][k]` job `j` on machine `k`, every
 /// job once, machine capacity 2 jobs, machine `k` open costs `y[k]`, and a coupling row per
 /// machine `Σ_j s_j x[j][k] ≤ 5 y[k]` with job sizes that leave the LP fractional.
-fn machines(jobs: usize, machines: usize) -> Lp {
-    let mut b = LpBuilder::new();
+fn machines(jobs: usize, machines: usize) -> Model {
+    let mut b = ModelBuilder::new();
     let x: Vec<Vec<_>> = (0..jobs)
         .map(|j| {
             (0..machines)
@@ -93,7 +93,7 @@ fn opts(racers: usize, lexred: Option<LexOrder>) -> mip::Options {
     }
 }
 
-fn check(lp: &Lp, optimum: f64) {
+fn check(lp: &Model, optimum: f64) {
     let mut moved = false;
     for racers in [1, 3] {
         let off = mip::solve(

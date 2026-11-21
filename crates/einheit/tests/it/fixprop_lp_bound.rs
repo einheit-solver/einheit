@@ -8,9 +8,9 @@
 
 #![cfg(feature = "mip")]
 
-use einheit::lp::{Lp, VarType};
+use einheit::lp::{Model, VarType};
 use einheit::mip;
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 
 const LIFTS: usize = 20;
 
@@ -18,8 +18,8 @@ const LIFTS: usize = 20;
 /// The root LP sits at y = ½, z = 0, every x_j = 0. The walk along it fixes z = 0 (its value is
 /// integral), propagation fixes y = 0, and the final LP must lift every x_j to ½. The optimum is
 /// 10: y = z = 0, every x_j = ½.
-fn lifts() -> Lp {
-    let mut b = LpBuilder::new();
+fn lifts() -> Model {
+    let mut b = ModelBuilder::new();
     let y = b.add_var("y", -10.0, 0.0, 1.0);
     let z = b.add_var("z", 100.0, 0.0, 1.0);
     b.add_constraint("r", &[(y, 2.0), (z, -1.0)], f64::NEG_INFINITY, 1.0);

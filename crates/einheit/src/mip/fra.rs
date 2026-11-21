@@ -25,7 +25,7 @@
 //! on the model, as it does for every heuristic.
 
 use crate::lp::solution::BasisStatus;
-use crate::lp::{Lp, Options as LpOptions, Status as LpStatus, WarmStart, reoptimize};
+use crate::lp::{Model, Options as LpOptions, Status as LpStatus, WarmStart, reoptimize};
 
 /// The enlargement `δ` of the integer bounds and the integral rows' sides. Below 1, so no new
 /// integer point is admitted; the margin `1 − δ` absorbs an LP point's infeasibility up to the
@@ -87,7 +87,7 @@ fn gcd(mut a: u64, mut b: u64) -> u64 {
 
 /// The gcd of row `i`'s coefficients when every column of the row is integer and every
 /// coefficient an integer, `None` otherwise.
-fn row_gcd(model: &Lp, cols: &[(usize, f64)]) -> Option<f64> {
+fn row_gcd(model: &Model, cols: &[(usize, f64)]) -> Option<f64> {
     let mut g = 0u64;
     for &(j, a) in cols {
         if !model.is_integer(j) || a.fract() != 0.0 || a.abs() > GCD_MAX {
@@ -99,7 +99,7 @@ fn row_gcd(model: &Lp, cols: &[(usize, f64)]) -> Option<f64> {
 }
 
 /// `model`'s rows as `(column, coefficient)` lists.
-fn row_lists(model: &Lp) -> Vec<Vec<(usize, f64)>> {
+fn row_lists(model: &Model) -> Vec<Vec<(usize, f64)>> {
     let mut rows: Vec<Vec<(usize, f64)>> = vec![Vec::new(); model.num_rows()];
     for j in 0..model.num_cols() {
         for k in model.col_ptr[j]..model.col_ptr[j + 1] {
@@ -112,7 +112,7 @@ fn row_lists(model: &Lp) -> Vec<Vec<(usize, f64)>> {
 }
 
 /// Row `i`'s sides in the enlarged inner parallel set.
-fn shrunk(model: &Lp, i: usize, cols: &[(usize, f64)]) -> (f64, f64) {
+fn shrunk(model: &Model, i: usize, cols: &[(usize, f64)]) -> (f64, f64) {
     let half: f64 = 0.5
         * cols
             .iter()
@@ -140,7 +140,7 @@ fn shrunk(model: &Lp, i: usize, cols: &[(usize, f64)]) -> (f64, f64) {
 
 /// The rows whose shrunk sides cross: each empties the inner parallel set on its own.
 #[must_use]
-pub fn crossed_rows(model: &Lp) -> Vec<usize> {
+pub fn crossed_rows(model: &Model) -> Vec<usize> {
     row_lists(model)
         .iter()
         .enumerate()
@@ -156,7 +156,7 @@ pub fn crossed_rows(model: &Lp) -> Vec<usize> {
 /// objective, the sides and integer bounds moved as the module describes. `None` when a row's
 /// sides cross, which empties the set.
 #[must_use]
-pub fn inner_parallel(model: &Lp) -> Option<Lp> {
+pub fn inner_parallel(model: &Model) -> Option<Model> {
     let n = model.num_cols();
     let rows = row_lists(model);
     let mut ips = model.clone();
@@ -185,7 +185,7 @@ pub fn inner_parallel(model: &Lp) -> Option<Lp> {
 /// parallel set, warm from that basis under `lp_opts` (its time and iteration bounds included),
 /// and its optimum's integer columns rounded to the nearest integer inside their bounds.
 #[must_use]
-pub fn feasible_rounding(model: &Lp, basis: &[BasisStatus], lp_opts: &LpOptions) -> FraOutcome {
+pub fn feasible_rounding(model: &Model, basis: &[BasisStatus], lp_opts: &LpOptions) -> FraOutcome {
     let mut out = FraOutcome::default();
     let Some(ips) = inner_parallel(model) else {
         out.stop = FraStop::Empty;
@@ -229,9 +229,9 @@ mod tests {
     use super::*;
     use crate::lp::{Sense, VarType, solve as lp_solve};
     use crate::mip::incumbent;
-    use crate::model::LpBuilder;
+    use crate::model::ModelBuilder;
 
-    fn rounded(lp: &Lp) -> FraOutcome {
+    fn rounded(lp: &Model) -> FraOutcome {
         let opts = crate::mip::Options::default().lp;
         let root = lp_solve(lp, &opts);
         assert_eq!(root.status, LpStatus::Optimal);
@@ -245,7 +245,7 @@ mod tests {
     #[test]
     fn the_cardinality_knapsack_rounds_feasibly() {
         for m in [2usize, 5, 8, 13] {
-            let mut b = LpBuilder::new();
+            let mut b = ModelBuilder::new();
             let cols: Vec<_> = (0..m)
                 .map(|j| b.add_var(format!("y{j}"), (j % 4 + 1) as f64, 0.0, 1.0))
                 .collect();
@@ -276,7 +276,7 @@ mod tests {
         let mut rounded_points = 0;
         for _ in 0..200 {
             let (n, m) = (2 + next(5) as usize, 1 + next(4) as usize);
-            let mut b = LpBuilder::new();
+            let mut b = ModelBuilder::new();
             let cols: Vec<_> = (0..n)
                 .map(|j| b.add_var(format!("y{j}"), next(9) as f64 - 4.0, 0.0, 9.0))
                 .collect();
@@ -305,7 +305,7 @@ mod tests {
     /// δ), so the set is empty and no LP runs.
     #[test]
     fn an_equality_over_two_integer_columns_empties_the_set() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let y1 = b.add_var("y1", 1.0, 0.0, 1.0);
         let y2 = b.add_var("y2", 2.0, 0.0, 1.0);
         b.add_constraint("eq", &[(y1, 1.0), (y2, 1.0)], 1.0, 1.0);

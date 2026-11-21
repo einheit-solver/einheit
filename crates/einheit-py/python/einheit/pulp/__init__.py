@@ -21,7 +21,7 @@ bound (a preview) for a model with integer or binary variables:
 
 How it works (thin, MPS-bridged): the model is written to a temporary MPS file, einheit
 parses and solves it, and the primal solution ``x[j]`` is mapped back onto each PuLP
-``LpVariable`` by name via ``Lp.col_names`` (which mirror the MPS column labels PuLP
+``LpVariable`` by name via ``Model.col_names`` (which mirror the MPS column labels PuLP
 wrote). Mirrors the sibling :mod:`einheit.pyomo` backend.
 
 **Objective sense:** the model is written with ``with_objsense=True`` so PuLP emits a
@@ -164,7 +164,7 @@ class EinheitSolver(LpSolver):
         return obj_status
 
     @staticmethod
-    def _assign_primals(lp: LpProblem, model: einheit.Lp, sol: einheit.Solution) -> None:
+    def _assign_primals(lp: LpProblem, model: einheit.Model, sol: einheit.Solution) -> None:
         """Map ``sol.x[j]`` onto ``lp``'s variables by name via ``model.col_names``.
 
         ``model.col_names[j]`` is the MPS column label einheit parsed — the same name

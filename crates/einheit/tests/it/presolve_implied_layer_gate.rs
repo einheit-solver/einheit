@@ -42,7 +42,7 @@ use einheit::lp::simplex::{Options, PresolveMode, solve};
 use einheit::lp::solution::Status;
 use einheit::lp::{Devex, SparseLu, simplex};
 use einheit::model::mps::parse_mps;
-use einheit::model::{Lp, Sense, VarType};
+use einheit::model::{Model, Sense, VarType};
 
 use crate::common;
 use common::fixture;
@@ -53,7 +53,7 @@ const INF: f64 = f64::INFINITY;
 
 /// Columns of the reduced model with both bounds finite and distinct — the BFRT's reach, and the
 /// geometry the layer is built to preserve.
-fn boxed_cols(lp: &Lp) -> usize {
+fn boxed_cols(lp: &Model) -> usize {
     (0..lp.num_cols())
         .filter(|&j| {
             let (lo, hi) = (lp.col_lower[j], lp.col_upper[j]);
@@ -63,21 +63,21 @@ fn boxed_cols(lp: &Lp) -> usize {
 }
 
 /// Rows of `lp` that are equations — the only rows the implied-free predicate is consulted on.
-fn equality_rows(lp: &Lp) -> usize {
+fn equality_rows(lp: &Model) -> usize {
     (0..lp.num_rows())
         .filter(|&i| lp.row_lower[i] == lp.row_upper[i])
         .count()
 }
 
 /// One presolve arm, end to end: `(reduced rows, reduced cols, boxed cols, objective, postsolved x)`.
-fn arm(lp: &Lp, mode: ImpliedLayer) -> (usize, usize, usize, f64, Vec<f64>) {
+fn arm(lp: &Model, mode: ImpliedLayer) -> (usize, usize, usize, f64, Vec<f64>) {
     arm_on(DefaultPresolve::shipped(), lp, mode)
 }
 
 /// [`arm`] over an explicit base config — the layer mode is the only thing the two arms differ in.
 fn arm_on(
     base: DefaultPresolve,
-    lp: &Lp,
+    lp: &Model,
     mode: ImpliedLayer,
 ) -> (usize, usize, usize, f64, Vec<f64>) {
     let result = base.implied_layer(mode).presolve(lp);
@@ -125,7 +125,7 @@ fn arm_on(
 
 /// The no-presolve oracle — a plain solve of the ORIGINAL model. Pinned `Off` explicitly:
 /// `Auto` fires only above the row threshold, so a small fixture would silently presolve.
-fn oracle(lp: &Lp) -> f64 {
+fn oracle(lp: &Model) -> f64 {
     let opts = Options {
         presolve: PresolveMode::Off,
         ..Options::default()
@@ -135,9 +135,9 @@ fn oracle(lp: &Lp) -> f64 {
     sol.objective
 }
 
-/// Assert `x` is feasible for the ORIGINAL model and reproduces `obj`. `Lp` is CSC, so row
+/// Assert `x` is feasible for the ORIGINAL model and reproduces `obj`. `Model` is CSC, so row
 /// activities accumulate column-wise.
-fn assert_original_feasible(lp: &Lp, x: &[f64], obj: f64, label: &str) {
+fn assert_original_feasible(lp: &Model, x: &[f64], obj: f64, label: &str) {
     assert_eq!(x.len(), lp.num_cols(), "{label}: postsolve width");
     let mut activity = vec![0.0f64; lp.num_rows()];
     let mut cx = lp.obj_offset;
@@ -189,7 +189,7 @@ fn assert_original_feasible(lp: &Lp, x: &[f64], obj: f64, label: &str) {
 /// `Full` keeps it in the layer (no box). It also does not disturb the admission story — an
 /// unbounded dep makes the deps' activity interval open, which is precisely why the row-local
 /// derivation rejects `x0`.
-fn cross_row_implied_free_lp() -> Lp {
+fn cross_row_implied_free_lp() -> Model {
     let n = 4;
     let obj = vec![1.0, 2.0, 3.0, 1.0];
     let col_lower = vec![-1.0, 0.0, 0.0, 0.0];
@@ -218,7 +218,7 @@ fn cross_row_implied_free_lp() -> Lp {
         }
         col_ptr[j + 1] = row_idx.len();
     }
-    Lp {
+    Model {
         name: "cross-row-implied-free".to_string(),
         sense: Sense::Minimize,
         obj,
@@ -336,7 +336,7 @@ fn admit_mode_reduces_like_full_without_touching_the_geometry() {
     let full = DefaultPresolve::shipped()
         .implied_layer(ImpliedLayer::Full)
         .presolve(&lp);
-    let shielded = |other: &Lp| -> Vec<String> {
+    let shielded = |other: &Model| -> Vec<String> {
         (0..other.num_cols())
             .filter_map(|j| {
                 let name = &other.col_names[j];

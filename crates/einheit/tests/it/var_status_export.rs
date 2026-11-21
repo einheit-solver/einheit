@@ -14,14 +14,14 @@
 
 use einheit::lp::simplex::PresolveMode;
 use einheit::lp::{BasisStatus, Driver, Options, Status, solve};
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 
 const INF: f64 = f64::INFINITY;
 
 /// min −x₁ + x₂  s.t.  x₁ + x₂ ≤ 4,  x₁ ∈ [0, 3], x₂ ∈ [0, 5].
 /// Optimum x₁ = 3 (nonbasic **NonbasicUpper**), x₂ = 0 (nonbasic **NonbasicLower**), slack basic (= 1).
-fn boxed_lp() -> einheit::lp::Lp {
-    let mut b = LpBuilder::new().named("VAR_STATUS_BOXED");
+fn boxed_lp() -> einheit::lp::Model {
+    let mut b = ModelBuilder::new().named("VAR_STATUS_BOXED");
     let x1 = b.add_var("x1", -1.0, 0.0, 3.0);
     let x2 = b.add_var("x2", 1.0, 0.0, 5.0);
     b.add_constraint("r", &[(x1, 1.0), (x2, 1.0)], f64::NEG_INFINITY, 4.0);
@@ -88,7 +88,7 @@ fn boxed_statuses_export_under_primal_driver() {
 /// constraint pressure — the solve never moves it off its parked value 0.
 #[test]
 fn free_variable_reads_free() {
-    let mut b = LpBuilder::new().named("VAR_STATUS_FREE");
+    let mut b = ModelBuilder::new().named("VAR_STATUS_FREE");
     let x = b.add_var("x", 1.0, 0.0, 2.0);
     let _y = b.add_var("y", 0.0, f64::NEG_INFINITY, INF);
     b.add_constraint("r", &[(x, 1.0)], 1.0, INF);

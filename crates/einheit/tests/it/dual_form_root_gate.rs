@@ -6,8 +6,8 @@
 
 use einheit::lp::simplex::{Driver, DualizeLoop, Options, PresolveMode, solve};
 use einheit::lp::solution::Status;
-use einheit::model::LpBuilder;
-use einheit::model::{Lp, Sense};
+use einheit::model::ModelBuilder;
+use einheit::model::{Model, Sense};
 
 fn shipped() -> Options {
     Options {
@@ -25,8 +25,8 @@ fn dual_form_primal() -> Options {
     }
 }
 
-fn boxed_max() -> Lp {
-    let mut b = LpBuilder::new().named("DUAL_FORM_ROOT_BOXED");
+fn boxed_max() -> Model {
+    let mut b = ModelBuilder::new().named("DUAL_FORM_ROOT_BOXED");
     b.sense(Sense::Maximize);
     let x = b.add_var("x", 5.0, 0.0, 10.0);
     let y = b.add_var("y", 4.0, 0.0, 10.0);
@@ -35,8 +35,8 @@ fn boxed_max() -> Lp {
     b.build().expect("valid")
 }
 
-fn kinds() -> Lp {
-    let mut b = LpBuilder::new().named("DUAL_FORM_ROOT_KINDS");
+fn kinds() -> Model {
+    let mut b = ModelBuilder::new().named("DUAL_FORM_ROOT_KINDS");
     b.sense(Sense::Minimize);
     let x = b.add_var("x", 1.0, 0.0, 3.0);
     let y = b.add_var("y", 2.0, 0.0, 3.0);
@@ -52,8 +52,8 @@ fn kinds() -> Lp {
 /// min −x − y with x, y ≥ 0 unbounded above: the cost favours the upper bound, which is
 /// infinite, so the `z` basis seats `z⁺` at a negative value and the dual form starts primal
 /// infeasible.
-fn favoured_bound_infinite() -> Lp {
-    let mut b = LpBuilder::new().named("DUAL_FORM_ROOT_INFINITE");
+fn favoured_bound_infinite() -> Model {
+    let mut b = ModelBuilder::new().named("DUAL_FORM_ROOT_INFINITE");
     b.sense(Sense::Minimize);
     let x = b.add_var("x", -1.0, 0.0, f64::INFINITY);
     let y = b.add_var("y", -1.0, 0.0, f64::INFINITY);
@@ -62,7 +62,7 @@ fn favoured_bound_infinite() -> Lp {
     b.build().expect("valid")
 }
 
-fn same_optimum(lp: &Lp, what: &str) {
+fn same_optimum(lp: &Model, what: &str) {
     let a = solve(lp, &shipped());
     let b = solve(lp, &dual_form_primal());
     assert_eq!(a.status, Status::Optimal, "{what}: shipped");

@@ -30,10 +30,10 @@
 //!
 //! Prints one `key=value` line per solve.
 
-use einheit::lp::{Lp, VarType};
+use einheit::lp::{Model, VarType};
 use einheit::mip;
 use einheit::mip::Indicator;
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 use std::time::Instant;
 
 const INF: f64 = f64::INFINITY;
@@ -67,14 +67,14 @@ impl Lcg {
 /// Fixed-charge facility location: `f` facilities, `c` customers. `bounded`: `x_ij ≤ d_j`;
 /// otherwise `x_ij` is unbounded above. `native`: the links as indicators; otherwise as big-M rows
 /// `Σ_j x_ij ≤ (Σ_j d_j)·y_i`.
-fn facility(seed: u64, f: usize, c: usize, bounded: bool, native: bool) -> mip::Model {
+fn facility(seed: u64, f: usize, c: usize, bounded: bool, native: bool) -> mip::IndicatorModel {
     let mut rng = Lcg::new(seed);
     let fixed: Vec<f64> = (0..f).map(|_| rng.int(20, 60)).collect();
     let demand: Vec<f64> = (0..c).map(|_| rng.int(1, 10)).collect();
     let cost: Vec<Vec<f64>> = (0..f)
         .map(|_| (0..c).map(|_| rng.int(1, 20)).collect())
         .collect();
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     let y: Vec<_> = (0..f)
         .map(|i| b.add_var(format!("y{i}"), fixed[i], 0.0, 1.0))
         .collect();
@@ -116,7 +116,7 @@ fn facility(seed: u64, f: usize, c: usize, bounded: bool, native: bool) -> mip::
     } else {
         Vec::new()
     };
-    mip::Model { lp, indicators }
+    mip::IndicatorModel { lp, indicators }
 }
 
 /// The `subset` family's shape.
@@ -139,7 +139,7 @@ struct SubsetShape {
 /// Least-absolute-deviation regression over `p` features and `m` samples, at most `k` nonzero
 /// coefficients, each in `[-U, U]`. `native`: `chosen_j = 0 ⇒ β_j = 0`; otherwise
 /// `−U·chosen_j ≤ β_j ≤ U·chosen_j`.
-fn subset(seed: u64, shape: SubsetShape, native: bool) -> mip::Model {
+fn subset(seed: u64, shape: SubsetShape, native: bool) -> mip::IndicatorModel {
     let SubsetShape {
         p,
         m,
@@ -171,7 +171,7 @@ fn subset(seed: u64, shape: SubsetShape, native: bool) -> mip::Model {
         .iter()
         .map(|row| row.iter().zip(&truth).map(|(a, t)| a * t).sum::<f64>() + 0.3 * rng.unit())
         .collect();
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     let beta: Vec<_> = (0..p)
         .map(|j| b.add_var(format!("beta{j}"), 0.0, -u, u))
         .collect();
@@ -229,7 +229,7 @@ fn subset(seed: u64, shape: SubsetShape, native: bool) -> mip::Model {
     } else {
         Vec::new()
     };
-    mip::Model { lp, indicators }
+    mip::IndicatorModel { lp, indicators }
 }
 
 fn arg(args: &[String], name: &str, default: f64) -> f64 {
@@ -294,7 +294,7 @@ fn main() {
             indicator_cuts,
             ..mip::Options::default()
         };
-    let solve_lp = |lp: &Lp, propagation: bool| {
+    let solve_lp = |lp: &Model, propagation: bool| {
         let start = Instant::now();
         let sol = mip::solve(
             lp,
@@ -303,18 +303,21 @@ fn main() {
         );
         (sol, start.elapsed().as_secs_f64())
     };
-    let solve_native =
-        |model: &mip::Model, propagation: bool, coupling: bool, cuts: bool, big_m_rows: bool| {
-            let opts = mip::Options {
-                indicator_big_m_rows: big_m_rows,
-                ..options(propagation, coupling, cuts)
-            };
-            let start = Instant::now();
-            let sol = mip::solve_model(model, &opts);
-            (sol, start.elapsed().as_secs_f64())
+    let solve_native = |model: &mip::IndicatorModel,
+                        propagation: bool,
+                        coupling: bool,
+                        cuts: bool,
+                        big_m_rows: bool| {
+        let opts = mip::Options {
+            indicator_big_m_rows: big_m_rows,
+            ..options(propagation, coupling, cuts)
         };
+        let start = Instant::now();
+        let sol = mip::solve_model(model, &opts);
+        (sol, start.elapsed().as_secs_f64())
+    };
     for seed in 1..=seeds {
-        let families: [(&str, mip::Model, Option<Lp>); 3] = [
+        let families: [(&str, mip::IndicatorModel, Option<Model>); 3] = [
             (
                 "facility",
                 facility(seed, f, c, true, true),

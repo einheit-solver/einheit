@@ -35,12 +35,12 @@ use einheit::lp::simplex::{
     Driver, DseConfig, DualConfig, EdgeWeightMode, Options, PresolveMode, solve,
 };
 use einheit::lp::solution::{Solution, Status};
-use einheit::model::Lp;
+use einheit::model::Model;
 use einheit::model::mps::parse_mps;
 
 /// Solve `lp` with the dual + DSE carry, presolve pinned off, toggling only `dual_dse_sustain`.
 /// Everything else is `Options::default()`, so the pair isolates the schedule change.
-fn dual_dse(lp: &Lp, sustain: bool) -> Solution {
+fn dual_dse(lp: &Model, sustain: bool) -> Solution {
     solve(
         lp,
         &Options {

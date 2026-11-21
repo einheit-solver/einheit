@@ -26,7 +26,7 @@
 //!   a heuristic must never spend the racer's budget chasing a dead branch.
 
 use crate::lp::solution::BasisStatus;
-use crate::lp::{Lp, Options as LpOptions, Status as LpStatus, WarmStart, reoptimize};
+use crate::lp::{Model, Options as LpOptions, Status as LpStatus, WarmStart, reoptimize};
 use crate::mip::incumbent::{self, Incumbent};
 use std::time::Instant;
 
@@ -47,7 +47,7 @@ pub(crate) struct DiveOutcome {
 /// Effective bounds of `col` under `base_trail` + `fixings` (in-order, later wins), falling back
 /// to the model bounds — the same replay semantics [`crate::lp::WarmStart::bound_changes`] uses.
 fn effective_bounds(
-    lp: &Lp,
+    lp: &Model,
     base_trail: &[(usize, f64, f64)],
     fixings: &[(usize, f64, f64)],
     col: usize,
@@ -65,7 +65,7 @@ fn effective_bounds(
 /// The most roundable fractional integer column of `x`: smallest distance to the nearest integer
 /// among columns fractional beyond `int_tol`; ties break to the lowest index (deterministic).
 /// `None` = the point is integral within tolerance.
-fn most_roundable(lp: &Lp, x: &[f64], int_tol: f64) -> Option<(usize, f64)> {
+fn most_roundable(lp: &Model, x: &[f64], int_tol: f64) -> Option<(usize, f64)> {
     let mut best: Option<(usize, f64, f64)> = None; // (col, val, score)
     for (j, &v) in x.iter().enumerate() {
         if !lp.is_integer(j) {
@@ -85,7 +85,7 @@ fn most_roundable(lp: &Lp, x: &[f64], int_tol: f64) -> Option<(usize, f64)> {
 /// downward movement, etc. Rounding a variable in a direction with **zero locks can never break
 /// any row** — the canonical cheap feasibility signal a naive nearest-rounding dive lacks (on
 /// binkar10_1/enlight_hard the naive walk aborted infeasible on every attempt).
-pub(crate) fn variable_locks(lp: &Lp) -> (Vec<u32>, Vec<u32>) {
+pub(crate) fn variable_locks(lp: &Model) -> (Vec<u32>, Vec<u32>) {
     let n = lp.num_cols();
     let mut down = vec![0u32; n];
     let mut up = vec![0u32; n];
@@ -122,8 +122,8 @@ pub(crate) fn variable_locks(lp: &Lp) -> (Vec<u32>, Vec<u32>) {
 ///   it, and an expired budget ends the dive (never a panic — clamped at 0 like the node loop).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn rounding_dive(
-    relax: &Lp,
-    lp: &Lp,
+    relax: &Model,
+    lp: &Model,
     lp_opts: &LpOptions,
     base_trail: &[(usize, f64, f64)],
     basis: &[BasisStatus],

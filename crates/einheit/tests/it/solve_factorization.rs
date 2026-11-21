@@ -33,7 +33,7 @@ use einheit::lp::basis::{DenseInverse, SparseLu};
 use einheit::lp::simplex::{Options, solve, solve_with_basis};
 use einheit::lp::solution::Status;
 use einheit::model::mps::parse_mps;
-use einheit::model::{Lp, Sense};
+use einheit::model::{Model, Sense};
 
 const INF: f64 = f64::INFINITY;
 
@@ -53,7 +53,7 @@ impl Rng {
     }
 }
 
-/// Assemble an [`Lp`] from dense rows `lo ≤ coeffs·x ≤ hi` and per-column boxes,
+/// Assemble a [`Model`] from dense rows `lo ≤ coeffs·x ≤ hi` and per-column boxes,
 /// transposing into the crate's CSC form. (Each test binary keeps its own small
 /// builder rather than sharing one, so the helper stays close to its use.)
 fn build(
@@ -62,7 +62,7 @@ fn build(
     obj_offset: f64,
     col_bounds: &[(f64, f64)],
     rows: &[(Vec<f64>, f64, f64)],
-) -> Lp {
+) -> Model {
     let n = obj.len();
     let m = rows.len();
     let mut col_ptr = vec![0usize; n + 1];
@@ -77,7 +77,7 @@ fn build(
         }
         col_ptr[j + 1] = row_idx.len();
     }
-    Lp {
+    Model {
         name: "factorization".into(),
         sense,
         obj: obj.to_vec(),
@@ -101,7 +101,7 @@ fn build(
 /// optimum is computed independently by re-solving — what matters is that across
 /// the long pivot sequence (and the refactorizations within it) the answer is
 /// *stable and feasible*, never drifting.
-fn random_transportation(rng: &mut Rng, s: usize, d: usize) -> Lp {
+fn random_transportation(rng: &mut Rng, s: usize, d: usize) -> Model {
     // Variables: flow x_{i,j}, i in 0..s, j in 0..d. Column index = i*d + j.
     let n = s * d;
     let obj: Vec<f64> = (0..n).map(|_| rng.uniform(1.0, 9.0)).collect();

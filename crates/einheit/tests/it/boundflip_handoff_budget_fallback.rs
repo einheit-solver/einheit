@@ -36,7 +36,7 @@ use einheit::lp::simplex::{
     DebugSeams, Driver, DualPhase1Mode, EdgeWeightMode, Options, PresolveMode, solve,
 };
 use einheit::lp::solution::{Solution, Status};
-use einheit::model::{Lp, Sense};
+use einheit::model::{Model, Sense};
 
 /// Abandon-floor override for the challenger: the post-handoff loop on the fixture grinds well past
 /// this (measured ~55 iters in [`bound_flip_grinds_past_the_floor`]), so the internal budget trips and
@@ -52,7 +52,7 @@ const SMALL_FLOOR: u64 = 10;
 /// degenerate, zero-length pivots before certifying optimality — the grind, in miniature. Optimum
 /// is `n` (each of the `n` rows contributes exactly `1·1`). `n = 10` gives `ntot = 100 + 20 = 120` and a
 /// ~55-iter post-handoff grind (measured), comfortably past [`SMALL_FLOOR`].
-fn boxed_degenerate_transportation(n: usize) -> Lp {
+fn boxed_degenerate_transportation(n: usize) -> Model {
     let cells = n * n;
     let obj = vec![1.0; cells];
     // CSC build: walk columns (cells), each cell `(i,j)` appears in row `i` (supply) and row `n+j`
@@ -69,7 +69,7 @@ fn boxed_degenerate_transportation(n: usize) -> Lp {
             col_ptr[i * n + j + 1] = row_idx.len();
         }
     }
-    Lp {
+    Model {
         name: format!("boxdegen{n}"),
         sense: Sense::Minimize,
         obj,
@@ -89,7 +89,7 @@ fn boxed_degenerate_transportation(n: usize) -> Lp {
 
 /// Solve under the dual driver with a chosen phase-1 and abandon-floor override. Presolve off (the raw
 /// model — presolve would reshape the degeneracy the fixture relies on). Every other knob is the carry.
-fn dual_solve(lp: &Lp, phase1: DualPhase1Mode, abandon_floor: Option<u64>) -> Solution {
+fn dual_solve(lp: &Model, phase1: DualPhase1Mode, abandon_floor: Option<u64>) -> Solution {
     solve(
         lp,
         &Options {

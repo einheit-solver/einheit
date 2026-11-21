@@ -13,12 +13,12 @@
 //!   optimum).
 //! * **Non-vacuity** — on a fixture where propagation materializes a wide box, the reduced model's
 //!   column bound is **finite without** the bar and **infinite with** it (asserted directly on the
-//!   emitted `Lp`), and the boxed-column census drops on real greenbea.
+//!   emitted `Model`), and the boxed-column census drops on real greenbea.
 
 use einheit::lp::presolve::{DefaultPresolve, ImpliedLayer, PresolveStatus, Presolver};
 use einheit::lp::simplex::{Options, PresolveMode, solve};
 use einheit::lp::solution::Status;
-use einheit::model::{Lp, Sense};
+use einheit::model::{Model, Sense};
 
 use crate::common;
 use common::fixture;
@@ -27,13 +27,13 @@ use einheit::model::mps::parse_mps;
 const INF: f64 = f64::INFINITY;
 const OPT_TOL: f64 = 1e-6;
 
-/// Dense rows → CSC `Lp` (the same local helper shape as the sibling presolve gates).
+/// Dense rows → CSC `Model` (the same local helper shape as the sibling presolve gates).
 fn build(
     sense: Sense,
     obj: &[f64],
     col_bounds: &[(f64, f64)],
     rows: &[(Vec<f64>, f64, f64)],
-) -> Lp {
+) -> Model {
     let n = obj.len();
     let m = rows.len();
     let mut col_ptr = vec![0usize; n + 1];
@@ -48,7 +48,7 @@ fn build(
         }
         col_ptr[j + 1] = row_idx.len();
     }
-    Lp {
+    Model {
         name: "implied-width-bar-gate".into(),
         sense,
         obj: obj.to_vec(),
@@ -70,7 +70,7 @@ fn build(
 /// `x + y ≤ 1e7` (`y ∈ [0, 5]`) implies `x ≤ 1e7` — a 1e7-wide box on a previously one-sided
 /// column, far above any sensible bar. A second genuinely-binding row keeps the model from
 /// collapsing. Optimum 1 at `x = 1, y = 0, z = 0`.
-fn wide_box_lp() -> Lp {
+fn wide_box_lp() -> Model {
     build(
         Sense::Minimize,
         &[1.0, 1.0, 1.0],
@@ -83,14 +83,14 @@ fn wide_box_lp() -> Lp {
 }
 
 /// The reduced model an arm produces.
-fn reduced(p: &DefaultPresolve, lp: &Lp) -> Lp {
+fn reduced(p: &DefaultPresolve, lp: &Model) -> Model {
     let res = p.presolve(lp);
     assert_eq!(res.status, PresolveStatus::Reduced, "fixture must reduce");
     res.model
 }
 
 /// Solve through a presolver (solver presolve OFF), original-space objective.
-fn optimum_via(p: &DefaultPresolve, lp: &Lp) -> f64 {
+fn optimum_via(p: &DefaultPresolve, lp: &Model) -> f64 {
     let model = reduced(p, lp);
     let opts = Options {
         presolve: PresolveMode::Off,
@@ -103,7 +103,7 @@ fn optimum_via(p: &DefaultPresolve, lp: &Lp) -> f64 {
 
 /// The count of boxed columns (both bounds finite) in a reduced model — the injection lever's
 /// public structural observable.
-fn boxed_columns(model: &Lp) -> usize {
+fn boxed_columns(model: &Model) -> usize {
     (0..model.num_cols())
         .filter(|&j| model.col_lower[j].is_finite() && model.col_upper[j].is_finite())
         .count()

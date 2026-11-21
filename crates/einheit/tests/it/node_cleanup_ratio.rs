@@ -24,7 +24,7 @@ use einheit::lp::{
     reoptimize, solve,
 };
 use einheit::mip::{self, solve_node, solve_node_on};
-use einheit::model::Lp;
+use einheit::model::Model;
 use einheit::model::mps::parse_mps;
 
 use crate::common::fixture;
@@ -33,7 +33,7 @@ use crate::common::fixture;
 const NODE_OPTIMUM: f64 = 11_618.782_545_041_64;
 
 /// The node's relaxation, the basis the search started it with, and its bound changes.
-fn node() -> (Lp, Vec<BasisStatus>, Vec<(usize, f64, f64)>) {
+fn node() -> (Model, Vec<BasisStatus>, Vec<(usize, f64, f64)>) {
     let lp = parse_mps(&fixture("node-lp-mc11-node-cuts.mps")).expect("parse");
     let basis: Vec<BasisStatus> = fixture("node-lp-mc11-node-cuts.basis")
         .trim()

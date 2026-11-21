@@ -29,9 +29,9 @@ use crate::common;
 use common::{assert_close_rel, find_in_cache};
 use einheit::lp::simplex::PresolveMode;
 use einheit::lp::{
-    Driver, Lp, LpReopt, Options, Sense, Status, StopReason, WarmStart, reoptimize, solve,
+    Driver, LpReopt, Model, Options, Sense, Status, StopReason, WarmStart, reoptimize, solve,
 };
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 use einheit::model::mps::parse_mps;
 
 fn dual_opts() -> Options {
@@ -60,8 +60,8 @@ fn unscaled(opts: &Options) -> Options {
 /// with `x, y, z ≥ 0`. The point is unique; for the rhs pairs below it is positive with entries
 /// of order 1e10, so the first row's three terms are of order 1e9–1e10 and cancel to 0 — their
 /// ulps sit at 1e-6, forty times the engine tolerance.
-fn cancelling_row_lp(rhs1: f64, rhs2: f64) -> Lp {
-    let mut b = LpBuilder::new().named("CANCELLING_ROW");
+fn cancelling_row_lp(rhs1: f64, rhs2: f64) -> Model {
+    let mut b = ModelBuilder::new().named("CANCELLING_ROW");
     b.sense(Sense::Minimize);
     let x = b.add_var("x", 1.0, 0.0, f64::INFINITY);
     let y = b.add_var("y", 1.0, 0.0, f64::INFINITY);

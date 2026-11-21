@@ -1,10 +1,10 @@
 //! **Indicator constraints**: `z = v ⇒ lo ≤ a·x ≤ hi` for a binary column `z`, a row that must hold
-//! only where `z` takes its active value. A [`Model`] is an [`Lp`] with its indicators; a MILP
+//! only where `z` takes its active value. An [`IndicatorModel`] is a [`Model`] with its indicators; a MILP
 //! solver that enforces indicators natively reads it (the MIP search does, by branching and
-//! propagation), and an [`Lp`] alone cannot hold one, because a row whose sides are unbounded over
+//! propagation), and a [`Model`] alone cannot hold one, because a row whose sides are unbounded over
 //! the domain has no big-M form.
 
-use crate::model::model::Lp;
+use crate::model::model::Model;
 
 /// `x[z] = active ⇒ lo ≤ Σ vals·x[cols] ≤ hi`: a row that must hold only where the binary column
 /// `z` takes its active value (`1` when `active`, `0` otherwise).
@@ -26,18 +26,18 @@ pub struct Indicator {
 
 /// A MIP with indicator constraints: the linear model and its indicators.
 #[derive(Debug, Clone, Default)]
-pub struct Model {
+pub struct IndicatorModel {
     /// The linear model: columns, rows, objective and integrality.
-    pub lp: Lp,
+    pub lp: Model,
     /// The indicators, each over `lp`'s columns.
     pub indicators: Vec<Indicator>,
 }
 
-impl Model {
+impl IndicatorModel {
     /// A model with no indicators.
     #[must_use]
-    pub fn new(lp: Lp) -> Self {
-        Model {
+    pub fn new(lp: Model) -> Self {
+        IndicatorModel {
             lp,
             indicators: Vec::new(),
         }
@@ -81,7 +81,7 @@ impl Model {
     /// (`on`) or off, the row an ordinary row of the model where it is on and gone where it is
     /// off. `None` when `z`'s bounds exclude that value.
     #[must_use]
-    pub fn decide(&self, k: usize, on: bool) -> Option<Model> {
+    pub fn decide(&self, k: usize, on: bool) -> Option<IndicatorModel> {
         let ind = &self.indicators[k];
         let value = if on == ind.active { 1.0 } else { 0.0 };
         if value < self.lp.col_lower[ind.z] || value > self.lp.col_upper[ind.z] {
@@ -101,12 +101,12 @@ impl Model {
             .filter(|&(i, _)| i != k)
             .map(|(_, other)| other.clone())
             .collect();
-        Some(Model { lp, indicators })
+        Some(IndicatorModel { lp, indicators })
     }
 }
 
 /// `lp` with `ind`'s row appended as an ordinary row named `name`.
-fn with_row(lp: &Lp, ind: &Indicator, name: String) -> Lp {
+fn with_row(lp: &Model, ind: &Indicator, name: String) -> Model {
     let (n, m) = (lp.num_cols(), lp.num_rows());
     let mut coef = vec![0.0; n];
     for (&j, &a) in ind.cols.iter().zip(&ind.vals) {

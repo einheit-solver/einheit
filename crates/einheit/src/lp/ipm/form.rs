@@ -1,4 +1,4 @@
-//! The **interior-point form** of an [`Lp`]: every constraint an equality, every variable boxed by
+//! The **interior-point form** of a [`Model`]: every constraint an equality, every variable boxed by
 //! its own (possibly infinite) bounds, the objective minimized.
 //!
 //! An equality row is kept as it is. Any other row `rl ≤ aᵀx ≤ ru` gets a slack column `−eᵢ` whose
@@ -6,11 +6,11 @@
 //! fixed by its bounds is substituted out into the right-hand side, since an interior point cannot
 //! sit strictly inside an empty box. A maximization is solved as the minimization of `−c`.
 
-use crate::model::{Lp, Sense};
+use crate::model::{Model, Sense};
 
 const NONE: usize = usize::MAX;
 
-/// `min cᵀx  s.t.  A x = b,  lo ≤ x ≤ hi` (bounds may be infinite), built from an [`Lp`].
+/// `min cᵀx  s.t.  A x = b,  lo ≤ x ≤ hi` (bounds may be infinite), built from a [`Model`].
 #[derive(Debug, Clone)]
 pub(crate) struct IpmForm {
     /// Rows.
@@ -35,7 +35,7 @@ pub(crate) struct IpmForm {
 
 impl IpmForm {
     /// Build the form of `lp`.
-    pub(crate) fn of(lp: &Lp) -> Self {
+    pub(crate) fn of(lp: &Model) -> Self {
         let m = lp.num_rows();
         let n0 = lp.num_cols();
         let sign = if lp.sense == Sense::Maximize {
@@ -125,7 +125,7 @@ impl IpmForm {
     }
 
     /// The model's primal `x` (length `lp.num_cols()`) from the form's `x`.
-    pub(crate) fn model_x(&self, lp: &Lp, x: &[f64]) -> Vec<f64> {
+    pub(crate) fn model_x(&self, lp: &Model, x: &[f64]) -> Vec<f64> {
         (0..lp.num_cols())
             .map(|j| match self.form_col[j] {
                 NONE => lp.col_lower[j],
@@ -162,11 +162,11 @@ impl IpmForm {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::LpBuilder;
+    use crate::model::ModelBuilder;
 
     #[test]
     fn inequality_rows_get_slacks_and_fixed_columns_move_to_the_rhs() {
-        let mut bld = LpBuilder::new();
+        let mut bld = ModelBuilder::new();
         bld.sense(Sense::Maximize);
         let x = bld.add_var("x", 3.0, 0.0, f64::INFINITY);
         let y = bld.add_var("y", 2.0, 1.5, 1.5); // fixed

@@ -70,13 +70,13 @@ use common::{OPT_TOL, assert_close, assert_feasible_and_consistent, fixture};
 use einheit::lp::simplex::{Driver, DualConfig, DualRatioConfig, Options, PresolveMode, solve};
 use einheit::lp::solution::{Solution, Status};
 use einheit::model::mps::parse_mps;
-use einheit::model::{Lp, Sense};
+use einheit::model::{Model, Sense};
 
 // =================================================================================================
 // Construction helpers.
 // =================================================================================================
 
-/// Assemble an `Lp` from dense rows `lo ≤ coeffs·x ≤ hi` and per-column boxes (CSC). Same shape as
+/// Assemble a `Model` from dense rows `lo ≤ coeffs·x ≤ hi` and per-column boxes (CSC). Same shape as
 /// the `dual_driver_gate.rs` / `expand_ratio_test_gate.rs` builders — a boxed column is one with a
 /// **finite** `(lo, hi)` and `lo < hi`, the only kind BFRT can flip.
 fn build(
@@ -84,7 +84,7 @@ fn build(
     obj: &[f64],
     col_bounds: &[(f64, f64)],
     rows: &[(Vec<f64>, f64, f64)],
-) -> Lp {
+) -> Model {
     let n = obj.len();
     let m = rows.len();
     let mut col_ptr = vec![0usize; n + 1];
@@ -99,7 +99,7 @@ fn build(
         }
         col_ptr[j + 1] = row_idx.len();
     }
-    Lp {
+    Model {
         name: "bfrt-gate".into(),
         sense,
         obj: obj.to_vec(),
@@ -120,7 +120,7 @@ fn build(
 /// Solve `lp` with the **dual** driver, presolve pinned **off**, and BFRT set to `on`. Only
 /// these three fields are forced — every other tolerance/cap is `Options::default()`, so the gate
 /// measures *the BFRT lever alone* against the otherwise-identical standard-test run (`on = false`).
-fn dual_solve(lp: &Lp, on: bool) -> Solution {
+fn dual_solve(lp: &Model, on: bool) -> Solution {
     solve(
         lp,
         &Options {
@@ -144,7 +144,7 @@ fn dual_solve(lp: &Lp, on: bool) -> Solution {
 /// `dual_choose_entering_large_alpha`. `dual_ratio_test` calls that function every CHUZC while the
 /// band is armed (whether it returns a pick or defers), so this config guarantees its converted
 /// `iget` sites execute — the coverage no BFRT/standard test provides.
-fn dual_solve_large_alpha(lp: &Lp, tau: f64) -> Solution {
+fn dual_solve_large_alpha(lp: &Model, tau: f64) -> Solution {
     solve(
         lp,
         &Options {
@@ -183,7 +183,7 @@ fn dual_solve_large_alpha(lp: &Lp, tau: f64) -> Solution {
 /// The optimum is the greedy fill of the cheapest capacity: `x0 = x1 = 1`, `x2 = 0.5`, `x3 = 0`, for
 /// `1 + 2 + 1.5 = 4.5`. The value is unambiguous; the *vertex* may tie, so the gate asserts the
 /// objective, never the point (LPs have optimal-face ties — asserting `x` would be a false failure).
-fn boxed_flip_min() -> (Lp, f64) {
+fn boxed_flip_min() -> (Model, f64) {
     let lp = build(
         Sense::Minimize,
         &[1.0, 2.0, 3.0, 4.0],
@@ -208,7 +208,7 @@ fn boxed_flip_min() -> (Lp, f64) {
 /// premise behind the dropped `bound_flip_ratio_auto` gate. This synthetic fixture guards the
 /// genuine empty-flip-set defer; BFRT-5 guards the real long-step path on the
 /// 0 %-structurally-boxed instances.
-fn zero_boxed_min() -> (Lp, f64) {
+fn zero_boxed_min() -> (Model, f64) {
     let lp = build(
         Sense::Minimize,
         &[1.0, 2.0, 3.0],

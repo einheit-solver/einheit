@@ -21,13 +21,13 @@ __build_profile__: str
 ``"release"`` for the fast development profile."""
 
 @final
-class Lp:
+class Model:
     """A linear program: produced by :func:`parse_mps`, :func:`parse_lp`, or
-    :class:`LpBuilder`.
+    :class:`ModelBuilder`.
 
     Opaque, read-only handle over the Rust model. Construct with :func:`parse_mps`
     (MPS format), :func:`parse_lp` (CPLEX / Gurobi LP format), or
-    :meth:`LpBuilder.build` — all three produce the same canonical representation,
+    :meth:`ModelBuilder.build` — all three produce the same canonical representation,
     consumed by :func:`solve`.
     """
 
@@ -179,32 +179,32 @@ class Solution:
 
 @final
 class VarRef:
-    """Opaque handle to a variable inside an :class:`LpBuilder`.
+    """Opaque handle to a variable inside an :class:`ModelBuilder`.
 
-    Returned by :meth:`LpBuilder.add_var` and passed back into
-    :meth:`LpBuilder.add_constraint` to name the variable's coefficient. The index is
-    the variable's column position ``j`` in the :class:`Lp` that
-    :meth:`LpBuilder.build` will produce.
+    Returned by :meth:`ModelBuilder.add_var` and passed back into
+    :meth:`ModelBuilder.add_constraint` to name the variable's coefficient. The index is
+    the variable's column position ``j`` in the :class:`Model` that
+    :meth:`ModelBuilder.build` will produce.
     """
 
     @property
     def index(self) -> int:
-        """Column index ``j`` of this variable in the built :class:`Lp` (``0 … n-1``)."""
+        """Column index ``j`` of this variable in the built :class:`Model` (``0 … n-1``)."""
 
     def __repr__(self) -> str: ...
 
-class LpBuilder:
-    """Fluent builder for constructing an :class:`Lp` programmatically.
+class ModelBuilder:
+    """Fluent builder for constructing an :class:`Model` programmatically.
 
     Add variables (each returns a :class:`VarRef`), add constraints that reference
     those variables, optionally set the objective sense and a constant offset, then
-    call :meth:`build` to get an :class:`Lp` ready for :func:`solve`.
+    call :meth:`build` to get an :class:`Model` ready for :func:`solve`.
 
     Example::
 
         import einheit, math
 
-        b = einheit.LpBuilder("demo")
+        b = einheit.ModelBuilder("demo")
         b.sense("maximize")
         x = b.add_var("x", 3.0, 0.0, math.inf)
         y = b.add_var("y", 2.0, 0.0, math.inf)
@@ -219,7 +219,7 @@ class LpBuilder:
         """Create a new, empty builder.
 
         ``name`` is the optional instance name (informational; appears as
-        :attr:`Lp.name` after :meth:`build`).
+        :attr:`Model.name` after :meth:`build`).
         """
 
     def sense(self, sense: str) -> None:
@@ -237,7 +237,7 @@ class LpBuilder:
         """Add a variable and return its opaque :class:`VarRef`.
 
         Parameters:
-            name: Column label (appears in :attr:`Lp.col_names`).
+            name: Column label (appears in :attr:`Model.col_names`).
             obj: Objective coefficient.
             lower: Lower bound; use ``-math.inf`` for no lower bound.
             upper: Upper bound; use ``math.inf`` for no upper bound.
@@ -257,7 +257,7 @@ class LpBuilder:
         """Add a ranged constraint ``lower ≤ Σ coeff·var ≤ upper``.
 
         Parameters:
-            name: Row label (appears in :attr:`Lp.row_names`).
+            name: Row label (appears in :attr:`Model.row_names`).
             coeffs: List of ``(VarRef, float)`` pairs — one per nonzero column.
             lower: Constraint lower bound; use ``-math.inf`` for a ``≤`` row.
             upper: Constraint upper bound; use ``math.inf`` for a ``≥`` row.
@@ -267,8 +267,8 @@ class LpBuilder:
         raise ``ValueError``.
         """
 
-    def build(self) -> Lp:
-        """Validate and pack the accumulated variables and constraints into an :class:`Lp`.
+    def build(self) -> Model:
+        """Validate and pack the accumulated variables and constraints into an :class:`Model`.
 
         Raises ``ValueError`` on:
           - a constraint that references a :class:`VarRef` from a *different* builder,
@@ -277,18 +277,18 @@ class LpBuilder:
         After a successful call the builder is reset to empty.
         """
 
-def parse_mps(text: str) -> Lp:
-    """Parse an MPS-format model into an :class:`Lp`. Raises ``ValueError`` on a bad model."""
+def parse_mps(text: str) -> Model:
+    """Parse an MPS-format model into an :class:`Model`. Raises ``ValueError`` on a bad model."""
 
-def parse_lp(text: str) -> Lp:
-    """Parse a CPLEX / Gurobi LP-format model into an :class:`Lp`.
+def parse_lp(text: str) -> Model:
+    """Parse a CPLEX / Gurobi LP-format model into an :class:`Model`.
 
-    Raises ``ValueError`` on a bad model. Produces the same :class:`Lp` as
+    Raises ``ValueError`` on a bad model. Produces the same :class:`Model` as
     :func:`parse_mps` — the two readers are interchangeable.
     """
 
 def solve(
-    lp: Lp,
+    lp: Model,
     *,
     max_iters: int | None = None,
     time_limit: float | None = None,
@@ -311,7 +311,7 @@ def solve(
 ) -> Solution:
     """Solve ``lp`` and return its :class:`Solution`.
 
-    A model with integer or binary columns (:attr:`Lp.has_integer_vars`) is solved by **branch
+    A model with integer or binary columns (:attr:`Model.has_integer_vars`) is solved by **branch
     and bound** — a preview whose interfaces and defaults may change — unless ``relax`` is true,
     which solves its continuous relaxation. A MIP solve reads ``time_limit``, ``presolve`` (the
     MIP search's presolve), ``observers``, ``controllers``, ``plugin_settings`` and the MIP-only
@@ -371,7 +371,7 @@ def solve(
     """
 
 def reoptimize(
-    lp: Lp,
+    lp: Model,
     basis: list[str],
     bound_changes: list[tuple[int, float, float]],
     *,
@@ -412,7 +412,7 @@ class LpReopt:
     One handle per model: it is bound to ``lp`` at construction.
     """
 
-    def __init__(self, lp: Lp) -> None: ...
+    def __init__(self, lp: Model) -> None: ...
     @property
     def is_warm(self) -> bool:
         """Whether a previous call's solver is held: the next call on its basis is fast."""

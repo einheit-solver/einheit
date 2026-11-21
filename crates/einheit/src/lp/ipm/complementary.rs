@@ -24,7 +24,7 @@
 //!
 //! The pushes count only the exchanges as pivots; a push that is not blocked costs one solve.
 
-use crate::model::Lp;
+use crate::model::Model;
 
 use super::Point;
 use super::crash::crash_basis;
@@ -79,7 +79,7 @@ pub(super) struct Pusher<'a> {
 impl<'a> Pusher<'a> {
     /// The complementary point and its crashed basis, or `None` when no nonsingular basis was
     /// found.
-    pub(super) fn new(lp: &'a Lp, form: &IpmForm, pt: &Point, opts: &Options) -> Option<Self> {
+    pub(super) fn new(lp: &'a Model, form: &IpmForm, pt: &Point, opts: &Options) -> Option<Self> {
         let s = State::new(lp, form, pt, opts)?;
         let mut order: Vec<usize> = (0..s.n + s.m).collect();
         order.sort_unstable_by(|&a, &b| s.weight[a].total_cmp(&s.weight[b]).then(a.cmp(&b)));
@@ -154,7 +154,7 @@ impl<'a> Pusher<'a> {
 
 /// The complementary point, its basis and the factorization of `[A | −I]` restricted to it.
 struct State<'a> {
-    lp: &'a Lp,
+    lp: &'a Model,
     n: usize,
     m: usize,
     lo: Vec<f64>,
@@ -186,7 +186,7 @@ struct State<'a> {
 }
 
 impl<'a> State<'a> {
-    fn new(lp: &'a Lp, form: &IpmForm, pt: &Point, opts: &Options) -> Option<Self> {
+    fn new(lp: &'a Model, form: &IpmForm, pt: &Point, opts: &Options) -> Option<Self> {
         let n = lp.num_cols();
         let m = lp.num_rows();
         let nt = n + m;

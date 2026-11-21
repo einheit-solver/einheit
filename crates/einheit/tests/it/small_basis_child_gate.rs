@@ -14,9 +14,9 @@
 use einheit::lp::simplex::{PresolveMode, ReoptDualForm};
 use einheit::lp::solution::ReoptForm;
 use einheit::lp::{
-    BasisStatus, Driver, Lp, LpReopt, Options, Sense, Solution, Status, WarmStart, solve,
+    BasisStatus, Driver, LpReopt, Model, Options, Sense, Solution, Status, WarmStart, solve,
 };
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 
 fn dual_opts() -> Options {
     Options {
@@ -34,8 +34,8 @@ fn small_basis_opts() -> Options {
 }
 
 /// max 5x + 4y  s.t.  6x + 4y ≤ 24,  x + 2y ≤ 6,  0 ≤ x, y ≤ 10 — root x = 3, y = 1.5.
-fn branching_lp() -> Lp {
-    let mut b = LpBuilder::new().named("SMALL_BASIS_GATE");
+fn branching_lp() -> Model {
+    let mut b = ModelBuilder::new().named("SMALL_BASIS_GATE");
     b.sense(Sense::Maximize);
     let x = b.add_var("x", 5.0, 0.0, 10.0);
     let y = b.add_var("y", 4.0, 0.0, 10.0);
@@ -48,8 +48,8 @@ fn branching_lp() -> Lp {
 /// kind (`y`, `y±`, `z±`, `s`) is on the map: min x + 2y + 3z + w  s.t.
 /// x + y + z + w = 4 (equality), x − y ≥ −1, y + z ≤ 3, 0.5 ≤ x + w ≤ 5 (ranged),
 /// 0 ≤ x ≤ 3, 0 ≤ y ≤ 3, 0 ≤ z ≤ 3, w = 1 (fixed).
-fn kinds_lp() -> Lp {
-    let mut b = LpBuilder::new().named("SMALL_BASIS_KINDS");
+fn kinds_lp() -> Model {
+    let mut b = ModelBuilder::new().named("SMALL_BASIS_KINDS");
     b.sense(Sense::Minimize);
     let x = b.add_var("x", 1.0, 0.0, 3.0);
     let y = b.add_var("y", 2.0, 0.0, 3.0);
@@ -62,7 +62,7 @@ fn kinds_lp() -> Lp {
     b.build().expect("kinds model is valid")
 }
 
-fn cold_with_bounds(lp: &Lp, bounds: &[(usize, f64, f64)], opts: &Options) -> Solution {
+fn cold_with_bounds(lp: &Model, bounds: &[(usize, f64, f64)], opts: &Options) -> Solution {
     let mut node = lp.clone();
     for &(j, lo, hi) in bounds {
         node.col_lower[j] = lo;
@@ -88,7 +88,7 @@ fn same_point(a: &Solution, b: &Solution, what: &str) {
 
 /// Walk `nodes` (each the node's absolute bound changes) on a handle under `opts`, returning the
 /// per-node solutions.
-fn walk(lp: &Lp, nodes: &[Vec<(usize, f64, f64)>], opts: &Options) -> Vec<Solution> {
+fn walk(lp: &Model, nodes: &[Vec<(usize, f64, f64)>], opts: &Options) -> Vec<Solution> {
     let root = solve(lp, &dual_opts());
     assert_eq!(root.status, Status::Optimal);
     let mut handle = LpReopt::new();
@@ -306,7 +306,7 @@ fn the_route_takes_the_dual_form_only_where_its_basis_is_smaller() {
             "square model, node {k}"
         );
     }
-    let mut tall = LpBuilder::new().named("SMALL_BASIS_ROUTE_TALL");
+    let mut tall = ModelBuilder::new().named("SMALL_BASIS_ROUTE_TALL");
     tall.sense(Sense::Minimize);
     let x = tall.add_var("x", 1.0, 0.0, 3.0);
     let y = tall.add_var("y", 2.0, 0.0, 3.0);

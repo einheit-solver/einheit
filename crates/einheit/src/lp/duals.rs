@@ -12,7 +12,7 @@
 
 use crate::lp::simplex::{Options, PresolveMode, WarmStart, reoptimize};
 use crate::lp::solution::{BasisStatus, Solution, Status};
-use crate::model::Lp;
+use crate::model::Model;
 
 /// One dual per row and one reduced cost per column, in the model's objective sense:
 /// `reduced_costs[j] = c[j] − Σᵢ a[i][j]·rows[i]`.
@@ -27,7 +27,7 @@ pub(crate) struct Duals {
 /// The duals of `sol`, an optimal solve of `lp`, or `None` when `sol` is not optimal or the duals
 /// cannot be recovered. `on_model` says the solve ran on `lp` as given (no presolve), so its row
 /// duals are `lp`'s; otherwise they are recovered with `opts`, presolve switched off.
-pub(crate) fn of(lp: &Lp, sol: &Solution, opts: &Options, on_model: bool) -> Option<Duals> {
+pub(crate) fn of(lp: &Model, sol: &Solution, opts: &Options, on_model: bool) -> Option<Duals> {
     let (n, m) = (lp.num_cols(), lp.num_rows());
     if sol.status != Status::Optimal || sol.x.len() != n {
         return None;
@@ -55,7 +55,7 @@ pub(crate) fn of(lp: &Lp, sol: &Solution, opts: &Options, on_model: bool) -> Opt
 
 /// The duals with the reduced costs they give. The solver reports its row duals in the model's
 /// objective sense already ([`Solution::row_duals`]), a maximization's included.
-fn model_sense(lp: &Lp, rows: Vec<f64>) -> Duals {
+fn model_sense(lp: &Model, rows: Vec<f64>) -> Duals {
     let reduced_costs = (0..lp.num_cols())
         .map(|j| {
             let ay: f64 = (lp.col_ptr[j]..lp.col_ptr[j + 1])
@@ -73,7 +73,7 @@ fn model_sense(lp: &Lp, rows: Vec<f64>) -> Duals {
 /// A basis statement for `x`: the `m` variables (structurals, then row logicals at the row
 /// activity) farthest from their nearer bound are basic, every other variable sits at its nearer
 /// bound, a free one at zero. A dependent choice is repaired by the simplex's factorization.
-fn guess_basis(lp: &Lp, x: &[f64]) -> Vec<BasisStatus> {
+fn guess_basis(lp: &Model, x: &[f64]) -> Vec<BasisStatus> {
     let (n, m) = (lp.num_cols(), lp.num_rows());
     let mut activity = vec![0.0; m];
     for (j, &xj) in x.iter().enumerate() {
@@ -134,7 +134,7 @@ mod tests {
     use crate::model::Sense;
     use crate::model::mps::parse_mps;
 
-    fn fixture(name: &str) -> Lp {
+    fn fixture(name: &str) -> Model {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures")
             .join(name);
@@ -145,7 +145,7 @@ mod tests {
     /// optimal point `x`, relative to the size of the terms: a column strictly inside its bounds
     /// has a zero reduced cost, one at its lower bound a sign that keeps it there, and likewise a
     /// row's dual against its activity.
-    fn worst_violation(lp: &Lp, x: &[f64], d: &Duals) -> f64 {
+    fn worst_violation(lp: &Model, x: &[f64], d: &Duals) -> f64 {
         let min = if lp.sense == Sense::Maximize {
             -1.0
         } else {

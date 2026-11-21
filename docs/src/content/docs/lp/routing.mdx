@@ -114,8 +114,8 @@ so that model routes to the default configuration (`carry`).
 pub start_crash: bool,        // false — primal only, dual ignores it
 pub node_shape_select: bool,  // false — overrides driver/start_crash per instance when on
 
-pub fn node_shape_route(lp: &Lp) -> NodeShapeRoute;   // Carry | Crash
-pub fn node_shape_metrics(lp: &Lp) -> (f64, u32);     // (2-entry share, max row degree)
+pub fn node_shape_route(lp: &Model) -> NodeShapeRoute;   // Carry | Crash
+pub fn node_shape_metrics(lp: &Model) -> (f64, u32);     // (2-entry share, max row degree)
 
 pub enum NodeShapeRoute { Off, Carry, Crash }
 ```

@@ -38,7 +38,7 @@ The bridge goes through MPS:
 1. The PuLP model is written to a temporary MPS file **with an explicit `OBJSENSE` section**
    (`with_objsense=True`).
 2. Einheit parses and solves that file natively.
-3. The primal solution `sol.x[j]` is mapped back onto each `LpVariable` by name, via `Lp.col_names`
+3. The primal solution `sol.x[j]` is mapped back onto each `LpVariable` by name, via `Model.col_names`
    — which mirror the MPS column labels PuLP wrote.
 
 :::caution[Why `with_objsense=True` is load-bearing]

@@ -16,19 +16,19 @@ use common::{
 use einheit::lp::simplex::{Driver, Options, PresolveMode, farkas_ray_is_valid, solve};
 use einheit::lp::solution::Status;
 use einheit::model::mps::parse_mps;
-use einheit::model::{Lp, Sense};
+use einheit::model::{Model, Sense};
 
 const INF: f64 = f64::INFINITY;
 const NINF: f64 = f64::NEG_INFINITY;
 
-/// Assemble an `Lp` from dense rows `lo ≤ coeffs·x ≤ hi` and per-column boxes (CSC). Same shape as
+/// Assemble a `Model` from dense rows `lo ≤ coeffs·x ≤ hi` and per-column boxes (CSC). Same shape as
 /// the dual-gate fixtures so the two stay in step.
 fn build(
     sense: Sense,
     obj: &[f64],
     col_bounds: &[(f64, f64)],
     rows: &[(Vec<f64>, f64, f64)],
-) -> Lp {
+) -> Model {
     let n = obj.len();
     let m = rows.len();
     let mut col_ptr = vec![0usize; n + 1];
@@ -43,7 +43,7 @@ fn build(
         }
         col_ptr[j + 1] = row_idx.len();
     }
-    Lp {
+    Model {
         name: "dual-phase2".into(),
         sense,
         obj: obj.to_vec(),
@@ -67,7 +67,7 @@ fn build(
 /// infeasibility rebuild-before-declare gate) on the **raw** model. Default-on presolve would prove
 /// the contradictory fixtures `Infeasible` by bound-tightening before the driver runs, shadowing the
 /// path under test.
-fn dual(lp: &Lp) -> einheit::lp::Solution {
+fn dual(lp: &Model) -> einheit::lp::Solution {
     solve(
         lp,
         &Options {

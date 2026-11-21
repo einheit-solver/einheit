@@ -10,7 +10,7 @@ solve it, and read the result::
     # or from a CPLEX / Gurobi LP-format file
     # lp = einheit.parse_lp(open("model.lp").read())
     # or build programmatically
-    # b = einheit.LpBuilder("demo"); x = b.add_var("x", 1.0, 0.0, 10.0)
+    # b = einheit.ModelBuilder("demo"); x = b.add_var("x", 1.0, 0.0, 10.0)
     # b.add_constraint("c1", [(x, 1.0)], 0.0, 5.0); lp = b.build()
 
     sol = einheit.solve(lp)                       # dual driver, Rust defaults
@@ -35,9 +35,9 @@ names so ``import einheit`` works and the bundled type stubs apply.
 """
 
 from einheit._einheit import (
-    Lp,
-    LpBuilder,
     LpReopt,
+    Model,
+    ModelBuilder,
     Solution,
     VarRef,
     __build__,
@@ -64,9 +64,9 @@ from einheit._plugins import (
 
 __all__ = [
     "ItemInfo",
-    "Lp",
-    "LpBuilder",
     "LpReopt",
+    "Model",
+    "ModelBuilder",
     "PluginError",
     "PluginInfo",
     "PluginWarning",

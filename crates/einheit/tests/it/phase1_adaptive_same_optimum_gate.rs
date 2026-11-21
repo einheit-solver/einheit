@@ -130,7 +130,7 @@ use einheit::lp::simplex::{
     Phase1Strategy, PresolveMode, solve,
 };
 use einheit::lp::solution::Solution;
-use einheit::model::{Lp, Sense};
+use einheit::model::{Model, Sense};
 
 // =================================================================================================
 // Caps — generous, correctness-only (mirrors `root_lp_convergence_gate`).
@@ -186,7 +186,7 @@ const SCT2_OPT: f64 = -231.116_963_819_466_6;
 /// the real policy can't exercise the mechanism: the [`SYNTH_TIGHT_FLOOR`] miniature (the real 5000 floor
 /// never trips a ~55-iter grind) and the `25fv47` deliberate-starve. `None` is the production carry. The
 /// REAL-policy solves use [`solve_carry`] / [`solve_adaptive`] below.
-fn solve_arm(lp: &Lp, abandon_floor: Option<u64>) -> Solution {
+fn solve_arm(lp: &Model, abandon_floor: Option<u64>) -> Solution {
     solve(
         lp,
         &gate_opts(Phase1Strategy::Conservative, abandon_floor, SHIPPED_SCALE),
@@ -246,7 +246,7 @@ fn gate_opts(phase1_strategy: Phase1Strategy, abandon_floor: Option<u64>, scale:
 /// 20_000)`), no seam override, the shipped (scaled) composition. The trusted answer for every
 /// same-optimum / inert arm. (`Adaptive` has been the compiled default since the 2026-06-30 flip; "carry" here names
 /// the lever-OFF arm of the differential, not the shipped default.)
-fn solve_carry(lp: &Lp) -> Solution {
+fn solve_carry(lp: &Model) -> Solution {
     solve(
         lp,
         &gate_opts(Phase1Strategy::Conservative, None, SHIPPED_SCALE),
@@ -257,7 +257,7 @@ fn solve_carry(lp: &Lp) -> Solution {
 /// shipped (scaled) composition. The lever-ON challenger. Distinct from `solve_arm(lp, Some(5000))`
 /// (the seam's exact-`5000` window): on an instance with `ntot > 5000` the policy window is `ntot`,
 /// not 5000, so the inert/abandon arms must use THIS to test the shipped policy faithfully.
-fn solve_adaptive(lp: &Lp) -> Solution {
+fn solve_adaptive(lp: &Model) -> Solution {
     solve(
         lp,
         &gate_opts(Phase1Strategy::Adaptive, None, SHIPPED_SCALE),
@@ -268,17 +268,17 @@ fn solve_adaptive(lp: &Lp) -> Solution {
 /// 2026-08-26. A control-variable pin, not a shipped path: used only where the scaler removes the
 /// grind the lever exists to abandon (`csched007`), so the abandon mechanism stays testable on the
 /// fixture it was promoted on.
-fn solve_carry_unscaled(lp: &Lp) -> Solution {
+fn solve_carry_unscaled(lp: &Model) -> Solution {
     solve(lp, &gate_opts(Phase1Strategy::Conservative, None, false))
 }
 
 /// [`solve_adaptive`] with the scaler pinned **off** — see [`solve_carry_unscaled`].
-fn solve_adaptive_unscaled(lp: &Lp) -> Solution {
+fn solve_adaptive_unscaled(lp: &Model) -> Solution {
     solve(lp, &gate_opts(Phase1Strategy::Adaptive, None, false))
 }
 
 /// Parse a frozen root-LP fixture (the captures — reused, never regenerated).
-fn root_lp(fixture_name: &str) -> Lp {
+fn root_lp(fixture_name: &str) -> Model {
     einheit::model::mps::parse_mps(&fixture(fixture_name))
         .unwrap_or_else(|e| panic!("{fixture_name} must parse as a pure LP: {e:?}"))
 }
@@ -290,7 +290,7 @@ fn root_lp(fixture_name: &str) -> Lp {
 /// alternative optima), so the bound-flip true-bounds restore lands a vertex from which the
 /// post-handoff dual loop walks many degenerate zero-length pivots before certifying optimality — the
 /// grind in miniature. Optimum is exactly `n`.
-fn boxed_degenerate_transportation(n: usize) -> Lp {
+fn boxed_degenerate_transportation(n: usize) -> Model {
     let cells = n * n;
     let obj = vec![1.0; cells];
     let mut col_ptr = vec![0usize; cells + 1];
@@ -305,7 +305,7 @@ fn boxed_degenerate_transportation(n: usize) -> Lp {
             col_ptr[i * n + j + 1] = row_idx.len();
         }
     }
-    Lp {
+    Model {
         name: format!("boxdegen{n}"),
         sense: Sense::Minimize,
         obj,
@@ -418,7 +418,12 @@ fn assert_identical_though_both_fall_back(name: &str, carry: &Solution, adaptive
 /// the lever working. What must hold either way is that Adaptive sheds the pass and the optimum
 /// survives; the carry's own behaviour is recorded per arm below, not asserted here.
 #[track_caller]
-fn assert_fires_earlier_same_optimum(name: &str, lp: &Lp, carry: &Solution, adaptive: &Solution) {
+fn assert_fires_earlier_same_optimum(
+    name: &str,
+    lp: &Model,
+    carry: &Solution,
+    adaptive: &Solution,
+) {
     assert!(
         adaptive.bound_flip_phase1_fell_back,
         "{name}: Adaptive must fall back — that IS the lever firing. If it does not, ① is inert here \
@@ -709,7 +714,7 @@ fn greenbea_adaptive_inert_byte_identical() {
 // =================================================================================================
 
 /// Parse an always-present fixture under `tests/fixtures/` (afiro, greenbea, 25fv47, …).
-fn parse_lp_fixture(name: &str) -> Lp {
+fn parse_lp_fixture(name: &str) -> Model {
     einheit::model::mps::parse_mps(&fixture(name))
         .unwrap_or_else(|e| panic!("{name} must parse as a pure LP: {e:?}"))
 }
@@ -719,7 +724,7 @@ fn parse_lp_fixture(name: &str) -> Lp {
 /// nothing — this arm did exactly that on every nightly run until 2026-08-28, because the runner's
 /// cache never held the file. The arms are `#[ignore]`d, so PR CI never reaches this; the nightly job
 /// populates the cache with `examples/fetch_test_instances` before it runs.
-fn cache_lp(rel: &str) -> Lp {
+fn cache_lp(rel: &str) -> Model {
     let (sub, name) = rel
         .split_once('/')
         .unwrap_or_else(|| panic!("cache_lp expects '<subdir>/<file>', got {rel:?}"));

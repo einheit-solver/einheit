@@ -13,19 +13,19 @@ use common::{
 };
 use einheit::lp::simplex::{Driver, Options, solve};
 use einheit::lp::solution::Status;
-use einheit::model::{Lp, Sense};
+use einheit::model::{Model, Sense};
 
 const INF: f64 = f64::INFINITY;
 const NEG_INF: f64 = f64::NEG_INFINITY;
 
-/// Assemble an [`Lp`] from dense rows `lo ≤ coeffs·x ≤ hi` and per-column boxes
+/// Assemble a [`Model`] from dense rows `lo ≤ coeffs·x ≤ hi` and per-column boxes
 /// into CSC. Shared shape with the other solve()-level test binaries.
 fn build(
     sense: Sense,
     obj: &[f64],
     col_bounds: &[(f64, f64)],
     rows: &[(Vec<f64>, f64, f64)],
-) -> Lp {
+) -> Model {
     let n = obj.len();
     let m = rows.len();
     let mut col_ptr = vec![0usize; n + 1];
@@ -40,7 +40,7 @@ fn build(
         }
         col_ptr[j + 1] = row_idx.len();
     }
-    Lp {
+    Model {
         name: "adversarial".into(),
         sense,
         obj: obj.to_vec(),
@@ -235,7 +235,7 @@ enum Outcome {
 
 /// The highly-degenerate 3×3 assignment fixture (diagonal optimum 3) — built in a helper so
 /// [`adversarial_fixtures`] stays a flat literal. Each source ships 1, each sink receives 1.
-fn assignment_fixture() -> Lp {
+fn assignment_fixture() -> Model {
     let n = 9;
     let cost = vec![1.0, 9.0, 9.0, 9.0, 1.0, 9.0, 9.0, 9.0, 1.0];
     let mut rows: Vec<(Vec<f64>, f64, f64)> = Vec::new();
@@ -258,7 +258,7 @@ fn assignment_fixture() -> Lp {
 
 /// The 12×12 Vandermonde fixture (feasible at `x = ones`, κ ≈ 1e10, optimum `Σx = 12`) — built
 /// in a helper so [`adversarial_fixtures`] stays a flat literal.
-fn vandermonde_fixture() -> Lp {
+fn vandermonde_fixture() -> Model {
     let m = 12usize;
     let nodes: Vec<f64> = (0..m).map(|i| 1.0 + (i as f64) * 0.1).collect();
     let mut rows: Vec<(Vec<f64>, f64, f64)> = Vec::with_capacity(m);
@@ -275,8 +275,8 @@ fn vandermonde_fixture() -> Lp {
     build(Sense::Minimize, &vec![1.0; m], &vec![(0.0, 2.0); m], &rows)
 }
 
-/// Every adversarial fixture as `(name, Lp, expected Outcome)`.
-fn adversarial_fixtures() -> Vec<(&'static str, Lp, Outcome)> {
+/// Every adversarial fixture as `(name, Model, expected Outcome)`.
+fn adversarial_fixtures() -> Vec<(&'static str, Model, Outcome)> {
     vec![
         // Free variable driven to a finite optimum (min y s.t. x+y=4, x≤1, y free) → 3.
         (

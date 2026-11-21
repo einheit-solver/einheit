@@ -1,14 +1,14 @@
-//! CPLEX **LP-format** reader: read an LP-format file into an [`Lp`].
+//! CPLEX **LP-format** reader: read an LP-format file into a [`Model`].
 //!
 //! LP format is the human-readable algebraic sibling of [MPS](crate::model::mps): an objective and
 //! constraints written as linear expressions (`obj: 2 x1 + 3 x2`, `c1: x1 + x2 <= 4`) rather than
 //! MPS's section-of-coefficients tables. We read the common CPLEX/Gurobi subset (REQ-MODEL-04 (Parse MPS (the format MIPLIB ships in) and, ideally, LP format.),
-//! `File formats — How Einheit reads a problem off disk into the in-memory problem model — the front door of the pipeline, and a prerequisite for benchmarking against standard instances.`) and produce the **same** canonical [`Lp`] `parse_mps`
+//! `File formats — How Einheit reads a problem off disk into the in-memory problem model — the front door of the pipeline, and a prerequisite for benchmarking against standard instances.`) and produce the **same** canonical [`Model`] `parse_mps`
 //! does — two-sided ranged rows, bounded columns, CSC — so the two readers are interchangeable.
 //!
 //! Structure mirrors [`crate::model::mps`]: a line-tagged [`LpError`], a section state machine, and a
-//! `finish` that assembles the CSC [`Lp`]. Integrality (`General`/`Binary` sections) is **captured**
-//! into [`Lp::col_type`] — `Binary` boxes to `[0, 1]`, `General`/`Integer` records
+//! `finish` that assembles the CSC [`Model`]. Integrality (`General`/`Binary` sections) is **captured**
+//! into [`Model::col_type`] — `Binary` boxes to `[0, 1]`, `General`/`Integer` records
 //! [`Integer`](VarType::Integer) — but the column's bounds are otherwise unchanged, so the simplex
 //! still solves the byte-identical [LP relaxation](crate); branch-and-bound consumes `col_type`
 //! (REQ-MODEL-02 (Continuous, integer, and binary variables, each with lower/upper bounds (including infinities and fixed values).)).
@@ -17,7 +17,7 @@
 
 use std::collections::HashMap;
 
-use crate::model::model::{Lp, Sense, VarType};
+use crate::model::model::{Model, Sense, VarType};
 
 /// A problem with the LP-format input. Mirrors [`crate::model::mps::MpsError`]: a message plus an optional
 /// 1-based source line, so a malformed file fails with a located error, not a silent misread.
@@ -107,7 +107,7 @@ struct ColData {
     var_type: VarType,
 }
 
-/// Parse the text of a CPLEX LP-format file into an [`Lp`].
+/// Parse the text of a CPLEX LP-format file into a [`Model`].
 ///
 /// Accepts the common subset: an objective (`Maximize`/`Minimize`, with `Max`/`Min` aliases),
 /// `Subject To` (with `Subj To` / `s.t.` / `st` aliases), optional `Bounds`, `General`/`Integer`
@@ -118,7 +118,7 @@ struct ColData {
 /// # Errors
 /// Returns [`LpError`] on malformed input (missing objective, unparsable term, bad relation,
 /// duplicate constraint name, …), tagged with the source line where possible.
-pub fn parse_lp(text: &str) -> Result<Lp, LpError> {
+pub fn parse_lp(text: &str) -> Result<Model, LpError> {
     let mut p = Parser::new();
     // The LP grammar is statement-oriented but statements (a constraint, the objective) can span
     // lines, so we tokenize the whole file into (token, line) pairs and parse statement by
@@ -559,7 +559,7 @@ impl Parser {
         Ok((terms, constant))
     }
 
-    fn finish(self) -> Result<Lp, LpError> {
+    fn finish(self) -> Result<Model, LpError> {
         if self.cols.is_empty() {
             return Err(LpError::bare("empty model (no variables)"));
         }
@@ -611,7 +611,7 @@ impl Parser {
             col_ptr.push(row_idx.len());
         }
 
-        Ok(Lp {
+        Ok(Model {
             name: self.name,
             sense: self.sense,
             obj,

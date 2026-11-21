@@ -19,7 +19,7 @@ use einheit::model::mps::parse_mps;
 /// Presolve is pinned **off**: these gates exercise the dual driver's cold phase-1
 /// cost-shifting on the **raw** model. Default-on presolve would reduce the model first, changing
 /// which path the cold dual runs (and shadowing it entirely on the structurally-infeasible cases).
-fn dual(lp: &einheit::model::Lp) -> einheit::lp::Solution {
+fn dual(lp: &einheit::model::Model) -> einheit::lp::Solution {
     solve(
         lp,
         &Options {
@@ -90,8 +90,8 @@ fn dual_phase1_solves_adlittle_cold_matching_primal() {
 /// value under the negative cost), `x1 = 0` ⇒ objective `−6`.
 #[test]
 fn dual_phase1_removes_the_shift_and_returns_the_true_optimum() {
-    use einheit::model::{Lp, Sense};
-    let lp = Lp {
+    use einheit::model::{Model, Sense};
+    let lp = Model {
         name: "shift-unwind".into(),
         sense: Sense::Minimize,
         obj: vec![-2.0, 1.0],
@@ -125,8 +125,8 @@ fn dual_phase1_removes_the_shift_and_returns_the_true_optimum() {
 /// pass [`farkas_ray_is_valid`] (`yᵀA ≤ 0 < yᵀb` via the box-interval test) — the Gate-3 oracle.
 #[test]
 fn dual_phase1_infeasible_carries_a_valid_farkas_ray() {
-    use einheit::model::{Lp, Sense};
-    let lp = Lp {
+    use einheit::model::{Model, Sense};
+    let lp = Model {
         name: "cold-infeasible".into(),
         sense: Sense::Minimize,
         obj: vec![1.0, 1.0],
@@ -218,7 +218,7 @@ use einheit::lp::simplex::DualPhase1Mode;
 
 /// Solve `lp` with the dual driver using the **bound-flip** phase 1 — the synthetic-bound
 /// subproblem at the true costs, no cost shift, no post-handoff primal cleanup.
-fn dual_bf(lp: &einheit::model::Lp) -> einheit::lp::Solution {
+fn dual_bf(lp: &einheit::model::Model) -> einheit::lp::Solution {
     solve(
         lp,
         &Options {
@@ -259,8 +259,8 @@ fn dual_bound_flip_matches_primal_on_cold_lps() {
 /// the true `−6`, not a synthetic value.
 #[test]
 fn dual_bound_flip_returns_the_true_optimum() {
-    use einheit::model::{Lp, Sense};
-    let lp = Lp {
+    use einheit::model::{Model, Sense};
+    let lp = Model {
         name: "bf-true-opt".into(),
         sense: Sense::Minimize,
         obj: vec![-2.0, 1.0],
@@ -287,8 +287,8 @@ fn dual_bound_flip_returns_the_true_optimum() {
 /// dual-feasible basis to the true-bounds phase 2, which surfaces the infeasibility with a ray).
 #[test]
 fn dual_bound_flip_infeasible_is_still_proven() {
-    use einheit::model::{Lp, Sense};
-    let lp = Lp {
+    use einheit::model::{Model, Sense};
+    let lp = Model {
         name: "bf-infeasible".into(),
         sense: Sense::Minimize,
         obj: vec![1.0, 1.0],
@@ -344,7 +344,7 @@ fn dual_bound_flip_solves_the_cold_hard_tier_to_known_optima() {
 // --- anti-degeneracy cost perturbation -------------------------------------------------
 
 /// Solve `lp` with the dual driver and **cost perturbation on**.
-fn dual_perturb(lp: &einheit::model::Lp) -> einheit::lp::Solution {
+fn dual_perturb(lp: &einheit::model::Model) -> einheit::lp::Solution {
     solve(
         lp,
         &Options {
@@ -387,8 +387,8 @@ fn dual_perturbation_is_removed_and_returns_the_true_optimum() {
 /// the phase-1 ray test uses.
 #[test]
 fn dual_perturbation_still_proves_infeasibility() {
-    use einheit::model::{Lp, Sense};
-    let lp = Lp {
+    use einheit::model::{Model, Sense};
+    let lp = Model {
         name: "perturb-infeasible".into(),
         sense: Sense::Minimize,
         obj: vec![1.0, 1.0],

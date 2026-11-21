@@ -32,12 +32,12 @@
 
 use einheit::lp::simplex::{Options, PresolveMode, solve};
 use einheit::lp::solution::Status;
-use einheit::model::{Lp, Sense};
+use einheit::model::{Model, Sense};
 
 const OPT_TOL: f64 = 1e-6;
 
 /// A banded LP whose chains run long enough for the eta count to walk into a wide margin window.
-fn band_lp(n: usize) -> Lp {
+fn band_lp(n: usize) -> Model {
     let m = n;
     let mut col_ptr = vec![0usize; n + 1];
     let mut row_idx = Vec::new();
@@ -52,7 +52,7 @@ fn band_lp(n: usize) -> Lp {
         }
         col_ptr[j + 1] = row_idx.len();
     }
-    Lp {
+    Model {
         name: "xb-resync-margin-gate".into(),
         sense: Sense::Minimize,
         obj: (0..n).map(|j| 1.0 + (j % 7) as f64 * 0.1).collect(),
@@ -74,7 +74,7 @@ fn band_lp(n: usize) -> Lp {
 /// At 160 and 400 rows it never does, at any margin — see the module doc's table.
 const GUARD_FIRING_ROWS: usize = 800;
 
-fn solve_at(lp: &Lp, margin: Option<usize>) -> einheit::lp::solution::Solution {
+fn solve_at(lp: &Model, margin: Option<usize>) -> einheit::lp::solution::Solution {
     let opts = Options {
         presolve: PresolveMode::Off,
         xb_resync_margin: margin,

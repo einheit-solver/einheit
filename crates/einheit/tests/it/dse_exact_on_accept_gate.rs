@@ -35,12 +35,12 @@ use einheit::lp::simplex::{
     Driver, DseConfig, DualConfig, EdgeWeightMode, Options, PresolveMode, solve,
 };
 use einheit::lp::solution::Solution;
-use einheit::model::Lp;
+use einheit::model::Model;
 use einheit::model::mps::parse_mps;
 
 /// Solve `lp` with the dual + DSE carry, presolve pinned off, toggling only
 /// `exact_on_accept`. Everything else is `Options::default()`, so the pair isolates the one write.
-fn dual_dse(lp: &Lp, exact_on_accept: bool) -> Solution {
+fn dual_dse(lp: &Model, exact_on_accept: bool) -> Solution {
     solve(
         lp,
         &Options {

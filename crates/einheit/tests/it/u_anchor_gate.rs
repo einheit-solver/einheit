@@ -29,7 +29,7 @@ use common::{FeasBand, assert_lever_fired, assert_same_optimum, fixture};
 use einheit::lp::basis::{Basis, BasisColumns, SparseLu, SparseVec};
 use einheit::lp::simplex::{Options, PresolveMode, solve};
 use einheit::lp::solution::{Solution, Status};
-use einheit::model::Lp;
+use einheit::model::Model;
 use einheit::model::mps::parse_mps;
 
 /// Solve with the anchored store on/off. Presolve off so the roster models are solved as-is; the
@@ -39,7 +39,7 @@ use einheit::model::mps::parse_mps;
 /// store, and since ADR 0074 (the packed FT-update scheme is the shipped default) the default update
 /// is the packed scheme, which keeps its own column-wise U and never reads it: unpinned, both arms
 /// would run the packed scheme and the store under test would not exist in either.
-fn solve_arm(lp: &Lp, anchor: bool) -> Solution {
+fn solve_arm(lp: &Model, anchor: bool) -> Solution {
     let opts = Options {
         presolve: PresolveMode::Off,
         u_anchor: anchor,

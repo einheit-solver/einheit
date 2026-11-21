@@ -11,8 +11,8 @@
 use einheit::lp::SparseLu;
 use einheit::lp::simplex::{Options, solve, solve_with_basis};
 use einheit::lp::solution::Status;
-use einheit::model::Lp;
-use einheit::model::LpBuilder;
+use einheit::model::Model;
+use einheit::model::ModelBuilder;
 
 /// `min x0 + x1 + x2` over three rows that share the columns but not the row scale:
 /// `1e3·(x0 + x1 + x2) ≥ 3e3`, `1e-3·(x0 + 2x1 + x2) ≥ 4e-3`, `x0 + x1 + 2x2 ≥ 4`, `x ≥ 0`.
@@ -21,8 +21,8 @@ use einheit::model::LpBuilder;
 /// two of 1 and the residual gate accepts. Every row has three entries, so presolve (on by default)
 /// keeps the model — a diagonal would be folded into bounds and hand the scaler nothing. The first
 /// row forces `Σx ≥ 3` and the objective is `Σx`, so the optimum is 3 in original units.
-fn badly_scaled() -> Lp {
-    let mut b = LpBuilder::new().named("scale-gate-1837");
+fn badly_scaled() -> Model {
+    let mut b = ModelBuilder::new().named("scale-gate-1837");
     let x: Vec<_> = (0..3)
         .map(|i| b.add_var(format!("x{i}"), 1.0, 0.0, f64::INFINITY))
         .collect();
@@ -48,8 +48,8 @@ fn badly_scaled() -> Lp {
 }
 
 /// The same rows with unit row scales — already balanced, so the scaler must decline.
-fn balanced() -> Lp {
-    let mut b = LpBuilder::new().named("scale-gate-1837-balanced");
+fn balanced() -> Model {
+    let mut b = ModelBuilder::new().named("scale-gate-1837-balanced");
     let x: Vec<_> = (0..3)
         .map(|i| b.add_var(format!("x{i}"), 1.0, 0.0, f64::INFINITY))
         .collect();

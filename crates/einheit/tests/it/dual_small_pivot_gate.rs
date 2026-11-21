@@ -39,8 +39,8 @@ use einheit::lp::simplex::{
     solve_with_presolve, solve_with_pricing,
 };
 use einheit::lp::solution::{Solution, Status};
-use einheit::model::Lp;
-use einheit::model::LpBuilder;
+use einheit::model::Model;
+use einheit::model::ModelBuilder;
 use einheit::model::mps::parse_mps;
 
 /// The carry with the relative floor on (`Some(1e-9)`, the default) or off (`None`).
@@ -89,8 +89,8 @@ fn fixture_options(floor_on: bool) -> Options {
 /// and its pivotal row over the remaining nonbasics reads `x2: 0`, `x3: 1e-6`, `x4: −1e4`,
 /// `s2: −1e-3`: `x4` is the wrong sign to enter, `s2` is fixed, `x2` is an exact zero — the only
 /// eligible candidate is `x3` at `1e-6`, which is 1e-10 of the row's `1e4` entry.
-fn fixture() -> Lp {
-    let mut b = LpBuilder::new().named("small-pivot-floor");
+fn fixture() -> Model {
+    let mut b = ModelBuilder::new().named("small-pivot-floor");
     let x1 = b.add_var("x1", 0.0, 0.0, 10.0);
     let x2 = b.add_var("x2", 0.0, 0.0, 10.0);
     let x3 = b.add_var("x3", 0.0, 0.0, 1.0);
@@ -141,7 +141,7 @@ fn without_the_floor_no_rejection_is_recorded() {
 
 /// The shipped composition — presolve → geometric-mean scaling → the dual carry — exactly what
 /// the CLI binary and the Circuit's Infeasible protocol run.
-fn solve_shipped(lp: &Lp, opts: &Options) -> Solution {
+fn solve_shipped(lp: &Model, opts: &Options) -> Solution {
     solve_with_presolve(lp, true, |model| {
         solve_scaled(model, &GeometricMean::default(), |m| {
             solve_with_pricing(m, opts, SparseLu::new(m.num_rows()), Devex::new())
@@ -151,13 +151,13 @@ fn solve_shipped(lp: &Lp, opts: &Options) -> Solution {
 
 /// `vol1` in the **engine-isolation** view: scaling on (it is armed in the carry), presolve off.
 /// This is what `lp.simplex.presolve.mode = "off"` runs, and the pass every ABBA takes beside the decisive one.
-fn solve_scaled_only(lp: &Lp, opts: &Options) -> Solution {
+fn solve_scaled_only(lp: &Model, opts: &Options) -> Solution {
     solve_scaled(lp, &GeometricMean::default(), |m| {
         solve_with_pricing(m, opts, SparseLu::new(m.num_rows()), Devex::new())
     })
 }
 
-fn vol1() -> Lp {
+fn vol1() -> Model {
     let Some(path) = find_in_cache("infeas", "vol1.mps") else {
         panic!(
             "vol1.mps not found in the test instance cache — run `cargo run -p einheit \

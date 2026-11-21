@@ -41,7 +41,7 @@
 //! a search stops after a budget of passes over the model's nonzeros, a smaller one since it
 //! last improved, or a smaller one still before its first feasible point ([`Budget`]). Nothing is allocated per step.
 
-use crate::lp::{Lp, Sense};
+use crate::lp::{Model, Sense};
 
 use crate::mip::fj::FjStop;
 use crate::mip::propagate::RowView;
@@ -147,7 +147,7 @@ pub struct LocalOutcome {
 
 /// The search's state over one model.
 struct Search<'a> {
-    lp: &'a Lp,
+    lp: &'a Model,
     rows: &'a RowView,
     rule: &'a PruneRule,
     /// The relative step a better point must gain where the rule has no lattice.
@@ -194,7 +194,7 @@ struct Search<'a> {
 
 impl<'a> Search<'a> {
     fn new(
-        lp: &'a Lp,
+        lp: &'a Model,
         rows: &'a RowView,
         rule: &'a PruneRule,
         feas_tol: f64,
@@ -725,7 +725,7 @@ impl<'a> Search<'a> {
 /// negated when maximising.
 #[allow(clippy::too_many_arguments)]
 pub fn local_mip(
-    lp: &Lp,
+    lp: &Model,
     rows: &RowView,
     rule: &PruneRule,
     start: &[f64],
@@ -814,9 +814,9 @@ mod tests {
     use super::*;
     use crate::lp::VarType;
     use crate::mip::incumbent;
-    use crate::model::LpBuilder;
+    use crate::model::ModelBuilder;
 
-    fn search(lp: &Lp, rule: &PruneRule, start: &[f64], passes: f64) -> LocalOutcome {
+    fn search(lp: &Model, rule: &PruneRule, start: &[f64], passes: f64) -> LocalOutcome {
         local_mip(
             lp,
             &RowView::new(lp),
@@ -834,14 +834,14 @@ mod tests {
         )
     }
 
-    fn objective(lp: &Lp, x: &[f64]) -> f64 {
+    fn objective(lp: &Model, x: &[f64]) -> f64 {
         lp.obj_offset + lp.obj.iter().zip(x).map(|(c, v)| c * v).sum::<f64>()
     }
 
     /// `min Σ x` over `n` binaries with a cover row `x_j + x_{j+1} ≥ 1` for each neighbouring
     /// pair around a ring: the optimum takes every other column.
-    fn ring_cover(n: usize) -> Lp {
-        let mut b = LpBuilder::new();
+    fn ring_cover(n: usize) -> Model {
+        let mut b = ModelBuilder::new();
         let v: Vec<_> = (0..n)
             .map(|j| b.add_var(format!("x{j}"), 1.0, 0.0, 1.0))
             .collect();
@@ -860,8 +860,8 @@ mod tests {
 
     /// `min z` with `z ≥ Σ_{j in group g} load_j · x_j` for each of three groups and every item
     /// in exactly one group: a makespan model, its cost on one continuous column.
-    fn makespan(loads: &[f64]) -> Lp {
-        let mut b = LpBuilder::new();
+    fn makespan(loads: &[f64]) -> Model {
+        let mut b = ModelBuilder::new();
         let z = b.add_var("z", 1.0, 0.0, f64::INFINITY);
         let x: Vec<Vec<_>> = (0..loads.len())
             .map(|j| {
@@ -918,7 +918,7 @@ mod tests {
     /// one pass of lift moves spends the row's slack.
     #[test]
     fn lift_moves_spend_the_rows_slack_on_the_objective() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", 1.0, 0.0, 10.0);
         let y = b.add_var("y", 1.0, 0.0, 10.0);
         b.add_constraint("r", &[(x, 1.0), (y, 1.0)], 3.0, f64::INFINITY);
@@ -938,7 +938,7 @@ mod tests {
     /// until no column moved would hold the search for the width of the box.
     #[test]
     fn a_lift_pass_ends_while_two_columns_still_slide() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let a = b.add_var("a", 1.0, -1000.0, 1000.0);
         let c = b.add_var("b", 1.0, -1000.0, 1000.0);
         b.add_constraint("ahead", &[(a, 1.0), (c, -1.0)], 0.0, f64::INFINITY);
@@ -971,7 +971,7 @@ mod tests {
             [4.0, 7.0, 3.0, 6.0, 2.0, 4.0],
             [3.0, 5.0, 2.0, 4.0, 3.0, 1.0],
         );
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let cols: Vec<_> = (0..6)
             .map(|j| b.add_var(format!("x{j}"), v[j], 0.0, 1.0))
             .collect();
@@ -1026,7 +1026,7 @@ mod tests {
         let mut returned = 0;
         for case in 0..40 {
             let n = 6 + draw(6) as usize;
-            let mut b = LpBuilder::new();
+            let mut b = ModelBuilder::new();
             let v: Vec<_> = (0..n)
                 .map(|j| b.add_var(format!("x{j}"), 1.0 + draw(5) as f64, 0.0, 4.0))
                 .collect();

@@ -52,7 +52,7 @@ use common::{OPT_TOL, assert_close, assert_feasible_and_consistent};
 use einheit::lp::basis::{Basis, BasisColumns, SparseLu};
 use einheit::lp::simplex::{Options, solve_with_basis};
 use einheit::lp::solution::Status;
-use einheit::model::{Lp, Sense};
+use einheit::model::{Model, Sense};
 
 /// The driver's FTRAN-residual refactorize threshold (`simplex.rs`
 /// `REFACTOR_RESIDUAL_TOL`). Mirrored here so the drift test asserts against the
@@ -250,14 +250,14 @@ fn eta_chain_drifts_past_refactor_tolerance() {
 
 // --- Part 2: the gate (solve level) ----------------------------------------------------------
 
-/// Assemble an [`Lp`] from dense rows `lo ≤ coeffs·x ≤ hi` and per-column boxes
+/// Assemble a [`Model`] from dense rows `lo ≤ coeffs·x ≤ hi` and per-column boxes
 /// into CSC (same shape as the other solve-level builders).
 fn build(
     sense: Sense,
     obj: &[f64],
     col_bounds: &[(f64, f64)],
     rows: &[(Vec<f64>, f64, f64)],
-) -> Lp {
+) -> Model {
     let n = obj.len();
     let m = rows.len();
     let mut col_ptr = vec![0usize; n + 1];
@@ -272,7 +272,7 @@ fn build(
         }
         col_ptr[j + 1] = row_idx.len();
     }
-    Lp {
+    Model {
         name: "ill-conditioned-canary".into(),
         sense,
         obj: obj.to_vec(),
@@ -360,7 +360,7 @@ fn ill_conditioned_lp_stays_optimal_at_huge_eta_budget() {
 /// the clean assignment value while the eta chain that phase 1 + phase 2 build
 /// drifts on the ill-conditioned factors. Sized large enough (`k = 12`) that the
 /// solve takes many pivots and the chain genuinely lengthens mid-solve.
-fn ill_conditioned_instance() -> (Lp, f64) {
+fn ill_conditioned_instance() -> (Model, f64) {
     let k = 12usize;
     let n = k * k;
     // Cost: diagonal cheap (1.0), off-diagonal expensive (10.0). Optimal

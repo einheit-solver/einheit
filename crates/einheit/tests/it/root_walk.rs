@@ -14,16 +14,16 @@
 
 use std::sync::{Arc, Mutex};
 
-use einheit::lp::{Lp, Observer, SearchEvent, Sense, VarType};
+use einheit::lp::{Model, Observer, SearchEvent, Sense, VarType};
 use einheit::mip;
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 
 /// max x + y  s.t.  2x + 2y ≤ 3,  x, y binary. The root LP's optimum has x + y = 1.5 with one
 /// column at 1. The walk fixes that column first (its value is integral), propagation fixes the
 /// other at 0, and the point, objective 1, prunes the root: the objective moves in whole units,
 /// so no point beats 1 below the root bound 1.5.
-fn half_knapsack() -> Lp {
-    let mut b = LpBuilder::new();
+fn half_knapsack() -> Model {
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let x = b.add_var("x", 1.0, 0.0, 1.0);
     let y = b.add_var("y", 1.0, 0.0, 1.0);
@@ -116,8 +116,8 @@ fn the_walks_point_reaches_observers_after_the_root() {
 /// max 5x + y + z  s.t.  2x + 9y + 8z = 9,  x, y, z integer in [0, 2]. The only integer point is
 /// y = 1 (objective 1); the root LP's point is fractional, and both walks, along the LP's point and
 /// along the locks, end without a point.
-fn walks_find_nothing() -> Lp {
-    let mut b = LpBuilder::new();
+fn walks_find_nothing() -> Model {
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let x = b.add_var("x", 5.0, 0.0, 2.0);
     let y = b.add_var("y", 1.0, 0.0, 2.0);

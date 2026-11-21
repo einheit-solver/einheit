@@ -41,7 +41,7 @@ use einheit::lp::simplex::{Options, PresolveMode, solve};
 use einheit::lp::solution::Status;
 use einheit::lp::{Devex, SparseLu, simplex};
 use einheit::model::mps::parse_mps;
-use einheit::model::{Lp, Sense, VarType};
+use einheit::model::{Model, Sense, VarType};
 
 use crate::common;
 use common::fixture;
@@ -59,7 +59,7 @@ fn carry_base() -> DefaultPresolve {
         .dual_pin(false)
 }
 
-fn arm(lp: &Lp, on: bool) -> (usize, usize, u32, f64, Vec<f64>) {
+fn arm(lp: &Model, on: bool) -> (usize, usize, u32, f64, Vec<f64>) {
     let result = carry_base().dual_pin(on).presolve(lp);
     assert!(
         matches!(result.status, PresolveStatus::Reduced),
@@ -99,7 +99,7 @@ fn arm(lp: &Lp, on: bool) -> (usize, usize, u32, f64, Vec<f64>) {
 
 /// The no-presolve oracle — a plain solve of the ORIGINAL model. Pinned `Off` explicitly: `Auto`
 /// fires only above the row threshold, so a small fixture would silently presolve.
-fn oracle(lp: &Lp) -> f64 {
+fn oracle(lp: &Model) -> f64 {
     let opts = Options {
         presolve: PresolveMode::Off,
         ..Options::default()
@@ -109,9 +109,9 @@ fn oracle(lp: &Lp) -> f64 {
     sol.objective
 }
 
-/// Assert `x` is feasible for the ORIGINAL model and reproduces `obj`. `Lp` is CSC, so row
+/// Assert `x` is feasible for the ORIGINAL model and reproduces `obj`. `Model` is CSC, so row
 /// activities accumulate column-wise.
-fn assert_original_feasible(lp: &Lp, x: &[f64], obj: f64, label: &str) {
+fn assert_original_feasible(lp: &Model, x: &[f64], obj: f64, label: &str) {
     assert_eq!(x.len(), lp.num_cols(), "{label}: postsolve width");
     let mut activity = vec![0.0f64; lp.num_rows()];
     let mut cx = lp.obj_offset;
@@ -152,7 +152,7 @@ fn build(
     grid: &[Vec<f64>],
     rl: Vec<f64>,
     ru: Vec<f64>,
-) -> Lp {
+) -> Model {
     let n = obj.len();
     let m = grid.len();
     let mut col_ptr = vec![0usize; n + 1];
@@ -167,7 +167,7 @@ fn build(
         }
         col_ptr[j + 1] = row_idx.len();
     }
-    Lp {
+    Model {
         sense: Sense::Minimize,
         obj,
         obj_offset: 0.0,
@@ -179,7 +179,7 @@ fn build(
         row_lower: rl,
         row_upper: ru,
         col_type: vec![VarType::Continuous; n],
-        // `emit()` indexes these by column/row, so a hand-built `Lp` must carry full-length name
+        // `emit()` indexes these by column/row, so a hand-built `Model` must carry full-length name
         // vectors — an empty one is an out-of-bounds panic, not an unnamed model.
         col_names: (0..n).map(|j| format!("x{j}")).collect(),
         row_names: (0..m).map(|i| format!("r{i}")).collect(),
@@ -207,7 +207,7 @@ fn build(
 /// The conversion also cascades: `R1` becomes the doubleton equality `x0 − s = 0`, which the
 /// substitution rule then eliminates. Without the lever `R1` is an inequality and the substitution
 /// phase cannot touch it, which is the whole 80bau3b story in miniature.
-fn dual_pin_lp() -> Lp {
+fn dual_pin_lp() -> Model {
     //          x0    x1    s
     // R1:      1.0   0    -1.0    [0, INF)
     // R2:      0     1.0   1.0    [2, INF)
@@ -226,7 +226,7 @@ fn dual_pin_lp() -> Lp {
 /// but NOT strictly positive. Complementary slackness says nothing when the dual may be zero (the
 /// row may simply be slack), so the rule must decline. This is the boundary the strict test exists
 /// to hold, and the exact place a sloppy `>=` instead of `>` becomes a wrong-answer rule.
-fn boundary_lp() -> Lp {
+fn boundary_lp() -> Model {
     let grid = vec![vec![1.0, 0.0, -1.0], vec![0.0, 1.0, 1.0]];
     build(
         vec![2.0, 3.0, 0.0],
@@ -550,7 +550,7 @@ fn the_pin_fallback_executes_when_a_pinned_reduction_reaches_infeasible() {
 /// because `solve_with_presolve` hardcodes `shipped()` and cannot be handed a pin setting, and
 /// because these arms must assert on a STATUS: the failure mode they guard is a wrong *answer*,
 /// not a missed reduction.
-fn status_under_pin(lp: &Lp, on: bool) -> Status {
+fn status_under_pin(lp: &Model, on: bool) -> Status {
     let r = carry_base().dual_pin(on).presolve(lp);
     if matches!(r.status, PresolveStatus::Infeasible) {
         return Status::Infeasible;

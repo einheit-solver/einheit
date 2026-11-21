@@ -50,7 +50,7 @@ fn main() {
         None => DefaultPresolve::shipped(),
     }
     .absorb_slack_cols(absorb);
-    let ints = |m: &einheit::lp::Lp| (0..m.num_cols()).filter(|&j| m.is_integer(j)).count();
+    let ints = |m: &einheit::lp::Model| (0..m.num_cols()).filter(|&j| m.is_integer(j)).count();
     let start = Instant::now();
     let res = presolver.presolve(&lp);
     let secs = start.elapsed().as_secs_f64();

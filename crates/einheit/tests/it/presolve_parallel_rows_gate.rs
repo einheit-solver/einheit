@@ -14,7 +14,7 @@ use einheit::lp::simplex::{Options, PresolveMode};
 use einheit::lp::solution::Status;
 use einheit::lp::{Devex, SparseLu, simplex};
 use einheit::model::mps::parse_mps;
-use einheit::model::{Lp, Sense, VarType};
+use einheit::model::{Model, Sense, VarType};
 
 use crate::common;
 use common::fixture;
@@ -22,7 +22,7 @@ use common::fixture;
 const OPT_TOL: f64 = 1e-6;
 const INF: f64 = f64::INFINITY;
 
-fn arm(lp: &Lp, on: bool) -> (usize, f64) {
+fn arm(lp: &Model, on: bool) -> (usize, f64) {
     let result = DefaultPresolve::shipped().parallel_rows(on).presolve(lp);
     assert!(matches!(result.status, PresolveStatus::Reduced));
     let reduced = &result.model;
@@ -45,7 +45,7 @@ fn arm(lp: &Lp, on: bool) -> (usize, f64) {
 
 /// Three duplicate-INEQUALITY twin groups (one scaled by −2, one by 3, one exact) over a small
 /// genuine LP — the equality-only pass provably keeps every twin; the merge folds each pair.
-fn duplicate_inequality_lp() -> Lp {
+fn duplicate_inequality_lp() -> Model {
     let n = 4;
     let obj = vec![1.0, 2.0, 1.5, 1.0];
     let col_lower = vec![0.0; n];
@@ -76,7 +76,7 @@ fn duplicate_inequality_lp() -> Lp {
         }
         col_ptr[j + 1] = row_idx.len();
     }
-    Lp {
+    Model {
         name: "duplicate-inequality-twins".to_string(),
         sense: Sense::Minimize,
         obj,

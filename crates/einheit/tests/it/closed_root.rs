@@ -9,14 +9,14 @@
 
 #![cfg(feature = "mip")]
 
-use einheit::lp::{Lp, Sense, VarType};
+use einheit::lp::{Model, Sense, VarType};
 use einheit::mip;
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 
 /// max Σ v_i x_i over a knapsack row and a cover row: the root LP is fractional and its
 /// integral columns sit at 0 or 1, so RENS around it has room for an integer point.
-fn knapsack() -> Lp {
-    let mut b = LpBuilder::new();
+fn knapsack() -> Model {
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let w = [3.0, 4.0, 5.0, 6.0, 7.0, 3.0, 2.0, 5.0];
     let v = [4.0, 5.0, 7.0, 8.0, 9.0, 3.0, 2.0, 6.0];

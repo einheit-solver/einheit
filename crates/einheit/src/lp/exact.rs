@@ -19,7 +19,7 @@ use num_rational::BigRational;
 use num_traits::{One, Signed, ToPrimitive, Zero};
 
 use crate::lp::solution::BasisStatus;
-use crate::model::{Lp, Sense};
+use crate::model::{Model, Sense};
 
 /// The exact value of a finite `f64`.
 fn exact(v: f64) -> BigRational {
@@ -41,7 +41,7 @@ fn approx(v: &BigRational) -> f64 {
 /// bounds, or a nonbasic variable's reduced cost has the sign that would improve the objective.
 ///
 /// [`Solution::var_status`]: crate::lp::solution::Solution::var_status
-pub fn certify_basis(lp: &Lp, basis: &[BasisStatus]) -> Result<(), String> {
+pub fn certify_basis(lp: &Model, basis: &[BasisStatus]) -> Result<(), String> {
     let (n, m) = (lp.num_cols(), lp.num_rows());
     if basis.len() != n + m {
         return Err(format!(
@@ -234,7 +234,7 @@ pub struct ExactPoint {
 /// The first requirement `x` breaks, named, however small the violation: a value of the wrong
 /// length or not finite, a column outside its bounds, an integer column with a fractional
 /// value, or a row whose activity lies outside its sides.
-pub fn check_point(lp: &Lp, x: &[f64]) -> Result<ExactPoint, String> {
+pub fn check_point(lp: &Model, x: &[f64]) -> Result<ExactPoint, String> {
     let (n, m) = (lp.num_cols(), lp.num_rows());
     if x.len() != n {
         return Err(format!(
@@ -299,9 +299,9 @@ mod tests {
     use crate::lp::simplex::{Options, PresolveMode, solve as lp_solve};
     use crate::lp::solution::Status;
     use crate::model::mps::parse_mps;
-    use crate::model::{LpBuilder, VarType};
+    use crate::model::{ModelBuilder, VarType};
 
-    fn fixture(name: &str) -> Lp {
+    fn fixture(name: &str) -> Model {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures")
             .join(name);
@@ -323,8 +323,8 @@ mod tests {
     }
 
     /// `min x + 2y` subject to `x + y ≥ 1`, `x, y ∈ [0, 1]`: the optimum is `x = 1`, `y = 0`.
-    fn small() -> Lp {
-        let mut b = LpBuilder::new();
+    fn small() -> Model {
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", 1.0, 0.0, 1.0);
         let y = b.add_var("y", 2.0, 0.0, 1.0);
         b.add_constraint("c", &[(x, 1.0), (y, 1.0)], 1.0, f64::INFINITY);

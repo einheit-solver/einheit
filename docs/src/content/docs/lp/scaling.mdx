@@ -112,14 +112,14 @@ pub struct GeometricMean {
 }
 
 pub trait Scaler {
-    fn compute(&self, lp: &Lp) -> Scaling;
+    fn compute(&self, lp: &Model) -> Scaling;
 }
 
 pub struct Scaling { /* row + column factors */ }
 impl Scaling {
     pub fn identity(m: usize, n: usize) -> Self;
     pub fn is_identity(&self) -> bool;
-    pub fn apply(&self, lp: &Lp) -> Lp;
+    pub fn apply(&self, lp: &Model) -> Model;
     pub fn unscale_x(&self, x: &mut [f64]);
 }
 ```

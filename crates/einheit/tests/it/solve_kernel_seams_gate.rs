@@ -37,7 +37,7 @@ use common::fixture;
 use einheit::lp::SparseLu;
 use einheit::lp::simplex::{Options, PresolveMode, solve_with_basis};
 use einheit::lp::solution::{Solution, Status};
-use einheit::model::Lp;
+use einheit::model::Model;
 use einheit::model::mps::parse_mps;
 
 const FIXTURES: &[&str] = &[
@@ -61,7 +61,7 @@ fn base() -> Options {
 }
 
 fn solve_arm(
-    lp: &Lp,
+    lp: &Model,
     mark_walk: bool,
     in_place: bool,
     key_order: bool,
@@ -105,7 +105,7 @@ fn assert_same_optimum(name: &str, carry: &Solution, lever: &Solution) {
     );
 }
 
-fn load(name: &str) -> Lp {
+fn load(name: &str) -> Model {
     parse_mps(&fixture(name)).unwrap_or_else(|e| panic!("{name} must parse: {e:?}"))
 }
 

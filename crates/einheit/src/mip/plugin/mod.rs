@@ -29,7 +29,7 @@ mod builtin;
 
 use std::sync::Arc;
 
-use crate::lp::Lp;
+use crate::lp::Model;
 use crate::plugin::{ForeignItem, Registry, RegistryError};
 
 use crate::mip::brancher::{BranchDir, Brancher, Branching, MostFractional, NodeView};
@@ -327,7 +327,7 @@ fn credit(item: &crate::plugin::ForeignItem) -> Option<String> {
 /// points it offers go.
 pub(crate) struct Call<'c> {
     /// The model the search runs on.
-    pub(crate) lp: &'c Lp,
+    pub(crate) lp: &'c Model,
     /// The incumbent over the model's columns and its objective, model sense.
     pub(crate) incumbent: Option<(&'c [f64], f64)>,
     /// Seconds left; `None` without a time limit.
@@ -365,7 +365,7 @@ pub(crate) struct LpService<'c> {
 /// The branching strategy for a search whose rule comes from the registry: [`Brancher`] over the
 /// table's calls.
 impl Brancher for TableBrancher {
-    fn select(&mut self, lp: &Lp, x: &[f64], int_tol: f64) -> Option<(usize, f64)> {
+    fn select(&mut self, lp: &Model, x: &[f64], int_tol: f64) -> Option<(usize, f64)> {
         MostFractional.select(lp, x, int_tol)
     }
 
@@ -400,7 +400,7 @@ impl Brancher for TableBrancher {
 /// A boxed brancher is a brancher: one indirect call per branching decision, which is once per
 /// node — small beside the node's LP solve.
 impl Brancher for Box<dyn Brancher + Send> {
-    fn select(&mut self, lp: &Lp, x: &[f64], int_tol: f64) -> Option<(usize, f64)> {
+    fn select(&mut self, lp: &Model, x: &[f64], int_tol: f64) -> Option<(usize, f64)> {
         (**self).select(lp, x, int_tol)
     }
 

@@ -45,7 +45,7 @@ use einheit::model::mps::parse_mps;
 
 /// The smallest real Netlib LP — enough to drive a full solve through component resolution without
 /// spending wall on a gate that is about *identity*, not numbers.
-fn afiro() -> einheit::model::Lp {
+fn afiro() -> einheit::model::Model {
     parse_mps(&fixture("afiro.mps")).expect("afiro.mps must parse")
 }
 

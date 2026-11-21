@@ -6,10 +6,10 @@
 
 #![cfg(feature = "mip")]
 
-use einheit::lp::{Lp, Sense, VarType};
+use einheit::lp::{Model, Sense, VarType};
 use einheit::mip;
 use einheit::mip::Indicator;
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 
 const INF: f64 = f64::INFINITY;
 
@@ -28,8 +28,8 @@ fn one_racer() -> mip::Options {
 /// for it. The two cannot hold together (`x ≥ 4 + y` and `x ≤ 3 − y`), so the optimum is 6, at
 /// `b = 1, c = 0, x = 4, y = 0`; `b = 0` gives at most 2. The relaxation, which leaves both rows
 /// out, puts `b = c = 1, x = y = 0` at 12: integral, and breaking the first.
-fn two_implications() -> mip::Model {
-    let mut builder = LpBuilder::new();
+fn two_implications() -> mip::IndicatorModel {
+    let mut builder = ModelBuilder::new();
     builder.sense(Sense::Maximize);
     let b = builder.add_var("b", 10.0, 0.0, 1.0);
     let c = builder.add_var("c", 2.0, 0.0, 1.0);
@@ -43,7 +43,7 @@ fn two_implications() -> mip::Model {
         VarType::Continuous,
         VarType::Continuous,
     ];
-    mip::Model {
+    mip::IndicatorModel {
         lp,
         indicators: vec![
             Indicator {
@@ -69,9 +69,9 @@ fn two_implications() -> mip::Model {
 /// At most two of four free variables nonzero: `chosen[i] = 0 ⇒ v[i] = 0` (active at 0, an
 /// equality row), `Σ chosen ≤ 2`, `−w ≤ v ≤ w` with `w = (3, 5, 4, 1)`, `max Σ v`. The optimum
 /// takes the two largest bounds: 9.
-fn cardinality() -> mip::Model {
+fn cardinality() -> mip::IndicatorModel {
     let w = [3.0, 5.0, 4.0, 1.0];
-    let mut builder = LpBuilder::new();
+    let mut builder = ModelBuilder::new();
     builder.sense(Sense::Maximize);
     let v: Vec<_> = w
         .iter()
@@ -96,7 +96,7 @@ fn cardinality() -> mip::Model {
             hi: 0.0,
         })
         .collect();
-    mip::Model { lp, indicators }
+    mip::IndicatorModel { lp, indicators }
 }
 
 #[test]
@@ -182,8 +182,8 @@ fn several_racers_reach_the_same_optimum() {
 
 /// `max y` over `y ≥ lower` and a binary `z`, with one indicator per `(active, hi)`: `z` at its
 /// active value ⇒ `y ≤ hi`. The relaxation leaves every row out, so it is unbounded.
-fn bounded_by_indicators(lower: f64, sides: &[(bool, f64)]) -> mip::Model {
-    let mut builder = LpBuilder::new();
+fn bounded_by_indicators(lower: f64, sides: &[(bool, f64)]) -> mip::IndicatorModel {
+    let mut builder = ModelBuilder::new();
     builder.sense(Sense::Maximize);
     let _z = builder.add_var("z", 0.0, 0.0, 1.0);
     let _y = builder.add_var("y", 1.0, lower, INF);
@@ -200,7 +200,7 @@ fn bounded_by_indicators(lower: f64, sides: &[(bool, f64)]) -> mip::Model {
             hi,
         })
         .collect();
-    mip::Model { lp, indicators }
+    mip::IndicatorModel { lp, indicators }
 }
 
 #[test]
@@ -236,8 +236,8 @@ fn a_model_whose_every_decision_is_infeasible_is_infeasible() {
 }
 
 /// `max 3x + 2y s.t. 3x + 4y ≤ 6` over binaries: optimum 3.
-fn knapsack() -> Lp {
-    let mut b = LpBuilder::new();
+fn knapsack() -> Model {
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let x = b.add_var("x", 3.0, 0.0, 1.0);
     let y = b.add_var("y", 2.0, 0.0, 1.0);
@@ -254,7 +254,7 @@ fn a_model_without_indicators_is_the_same_search() {
         &lp,
         &one_racer().with_brancher(mip::BranchingRule::most_fractional()),
     );
-    let model = mip::solve_model(&mip::Model::new(lp), &one_racer());
+    let model = mip::solve_model(&mip::IndicatorModel::new(lp), &one_racer());
     assert_eq!(model.status, plain.status);
     assert_eq!(model.objective.to_bits(), plain.objective.to_bits());
     assert_eq!((model.nodes, model.lp_iters), (plain.nodes, plain.lp_iters));
@@ -326,13 +326,13 @@ fn a_parity_contradiction_under_an_indicator_is_not_one_of_the_model() {
     // z = 1 ⇒ 2x = 1 over an integer x: no integer x meets the row, so z = 0 — but the model is
     // feasible there. Read as an unconditional equation the row is a contradiction modulo 2; the
     // parity check must not take it as one. max x + z with x ≤ 3: the optimum is 3.
-    let mut builder = LpBuilder::new();
+    let mut builder = ModelBuilder::new();
     builder.sense(Sense::Maximize);
     let _x = builder.add_var("x", 1.0, 0.0, 3.0);
     let _z = builder.add_var("z", 1.0, 0.0, 1.0);
     let mut lp = builder.build().unwrap();
     lp.col_type = vec![VarType::Integer, VarType::Binary];
-    let model = mip::Model {
+    let model = mip::IndicatorModel {
         lp,
         indicators: vec![Indicator {
             z: 1,
@@ -356,11 +356,11 @@ fn a_parity_contradiction_under_an_indicator_is_not_one_of_the_model() {
 /// A fixed-charge facility model: open `y_i` at cost `f_i`, ship `x_ij ∈ [0, d_j]` at cost `c_ij`,
 /// meet every demand `Σ_i x_ij = d_j`. Native: `y_i = 0 ⇒ Σ_j x_ij ≤ 0`. Big-M: `Σ_j x_ij ≤
 /// (Σ_j d_j)·y_i`, the same `M` the coupling derives from the bounds.
-fn fixed_charge(native: bool) -> mip::Model {
+fn fixed_charge(native: bool) -> mip::IndicatorModel {
     let f = [8.0, 6.0];
     let d = [2.0, 3.0, 1.0];
     let c = [[1.0, 3.0, 2.0], [2.0, 1.0, 4.0]];
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     let y: Vec<_> = f
         .iter()
         .enumerate()
@@ -405,7 +405,7 @@ fn fixed_charge(native: bool) -> mip::Model {
     } else {
         Vec::new()
     };
-    mip::Model { lp, indicators }
+    mip::IndicatorModel { lp, indicators }
 }
 
 #[test]
@@ -483,9 +483,9 @@ fn big_m_rows_search_the_big_m_formulation() {
 /// `max Σ v` over `v[i] ∈ [−w_i, w_i]`, `w = (3, 5, 4)`, with `chosen[i] = 0 ⇒ v[i] = 0` and
 /// the budget `2·chosen[0] + 3·chosen[1] + 2·chosen[2] ≤ 4`. The relaxation takes
 /// `chosen = (0, 2/3, 1)` at 22/3, so the search branches; the optimum is 7 at `chosen = (1, 0, 1)`.
-fn budgeted() -> mip::Model {
+fn budgeted() -> mip::IndicatorModel {
     let w = [3.0, 5.0, 4.0];
-    let mut builder = LpBuilder::new();
+    let mut builder = ModelBuilder::new();
     builder.sense(Sense::Maximize);
     for (i, &wi) in w.iter().enumerate() {
         builder.add_var(format!("v{i}"), 1.0, -wi, wi);
@@ -511,7 +511,7 @@ fn budgeted() -> mip::Model {
             hi: 0.0,
         })
         .collect();
-    mip::Model { lp, indicators }
+    mip::IndicatorModel { lp, indicators }
 }
 
 #[test]
@@ -567,11 +567,11 @@ fn coupling_on_or_off_reaches_the_same_optimum() {
 
 /// [`cardinality`] as a modeling layer writes it: the `v[i]` are free columns, and `−w ≤ v ≤ w` are
 /// rows of one column each, not bounds.
-fn cardinality_bounded_by_rows() -> mip::Model {
+fn cardinality_bounded_by_rows() -> mip::IndicatorModel {
     let w = [3.0, 5.0, 4.0, 1.0];
     let mut model = cardinality();
     let lp = &model.lp;
-    let mut builder = LpBuilder::new();
+    let mut builder = ModelBuilder::new();
     builder.sense(Sense::Maximize);
     let vars: Vec<_> = (0..lp.num_cols())
         .map(|j| {

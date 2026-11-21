@@ -33,7 +33,7 @@ use crate::common;
 use common::{find_in_cache, fixture};
 use einheit::lp::simplex::{ChuzrSweep, EdgeWeightMode, Options, PresolveMode, solve};
 use einheit::lp::solution::{Solution, Status};
-use einheit::model::Lp;
+use einheit::model::Model;
 use einheit::model::mps::parse_mps;
 
 const FIXTURES: &[&str] = &[
@@ -60,7 +60,7 @@ fn base() -> Options {
     }
 }
 
-fn solve_arm(lp: &Lp, list: bool) -> Solution {
+fn solve_arm(lp: &Model, list: bool) -> Solution {
     solve(
         lp,
         &Options {
@@ -85,7 +85,7 @@ fn assert_bit_identical(name: &str, carry: &Solution, lever: &Solution) {
     );
 }
 
-fn load(name: &str) -> Lp {
+fn load(name: &str) -> Model {
     parse_mps(&fixture(name)).unwrap_or_else(|e| panic!("{name} must parse: {e:?}"))
 }
 

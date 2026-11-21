@@ -15,7 +15,7 @@ use crate::lp::presolve::{DefaultPresolve, PresolveResult, PresolveStatus, Preso
 use crate::lp::simplex::ReoptDualForm;
 use crate::lp::solution::BasisStatus;
 use crate::lp::{
-    Driver, EdgeWeightMode, Lp, LpReopt, Options as LpOptions, PresolveMode, Sense,
+    Driver, EdgeWeightMode, LpReopt, Model, Options as LpOptions, PresolveMode, Sense,
     Solution as LpSolution, Status as LpStatus, StopReason, WarmStart, reoptimize,
     solve as lp_solve,
 };
@@ -40,7 +40,7 @@ use crate::mip::fp;
 use crate::mip::fra;
 use crate::mip::fra_eq;
 use crate::mip::incumbent::{self, Incumbent};
-use crate::mip::indicator::{self, Model, Sides};
+use crate::mip::indicator::{self, IndicatorModel, Sides};
 use crate::mip::job_data::{Carry, HeurKind, JobItem};
 use crate::mip::lexred::LexPerm;
 use crate::mip::live::{PathVersion, Version};
@@ -77,7 +77,7 @@ use std::time::{Duration, Instant};
 /// its point is filled back to `lp`'s columns: the presolve removes a fixed column from each row
 /// it is in one at a time, which on a long row costs far more than leaving it out.
 pub(crate) fn solve_within<Br: Brancher>(
-    lp: &Lp,
+    lp: &Model,
     opts: &Options,
     brancher: Br,
     outer: &OuterHalt<'_>,
@@ -111,7 +111,7 @@ pub(crate) fn solve_within<Br: Brancher>(
 /// fixed or every one is (a search on no column has no point to report). Each fixed column's value moves into the sides of the rows it is in and into the
 /// objective's offset, so a point of the smaller model, filled with the fixed values, is a point
 /// of `lp` with the same objective.
-fn without_fixed(lp: &Lp) -> Option<(Lp, Vec<usize>)> {
+fn without_fixed(lp: &Model) -> Option<(Model, Vec<usize>)> {
     let kept: Vec<usize> = (0..lp.num_cols())
         .filter(|&j| lp.col_lower[j] != lp.col_upper[j])
         .collect();
@@ -144,7 +144,7 @@ fn without_fixed(lp: &Lp) -> Option<(Lp, Vec<usize>)> {
         col_ptr.push(row_idx.len());
     }
     let pick = |v: &[f64]| kept.iter().map(|&j| v[j]).collect::<Vec<f64>>();
-    let model = Lp {
+    let model = Model {
         name: lp.name.clone(),
         sense: lp.sense,
         obj: pick(&lp.obj),
@@ -196,7 +196,7 @@ fn nested_options(opts: &Options, threads: usize) -> Options {
 /// has created the rule [`Options::brancher`] names, and what the MIP search's own callers (the
 /// command line, the feasibility probe) call with a rule they hold.
 #[must_use]
-pub(crate) fn search_with<Br: Brancher>(lp: &Lp, opts: &Options, brancher: Br) -> Solution {
+pub(crate) fn search_with<Br: Brancher>(lp: &Model, opts: &Options, brancher: Br) -> Solution {
     search_reported(lp, opts, brancher, &mut Silent)
 }
 
@@ -206,7 +206,7 @@ pub(crate) fn search_with<Br: Brancher>(lp: &Lp, opts: &Options, brancher: Br) -
 /// reporter and calls [`Reporter::on_done`] itself after the solve.
 #[must_use]
 pub(crate) fn search_reported<Br: Brancher, R: Reporter>(
-    lp: &Lp,
+    lp: &Model,
     opts: &Options,
     brancher: Br,
     rep: &mut R,
@@ -230,7 +230,7 @@ pub(crate) fn search_reported<Br: Brancher, R: Reporter>(
 /// [`Silent`] makes every reporting site statically dead, and `solve` is this function under
 /// `Silent`. The caller owns the reporter and calls [`Reporter::on_done`] itself after the solve.
 #[must_use]
-pub fn solve_reported<R: Reporter>(lp: &Lp, opts: &Options, rep: &mut R) -> Solution {
+pub fn solve_reported<R: Reporter>(lp: &Model, opts: &Options, rep: &mut R) -> Solution {
     let opts = &*honoured(opts);
     let rule = opts
         .brancher
@@ -261,7 +261,7 @@ fn honoured(opts: &Options) -> Cow<'_, Options> {
 /// [`Status::Unknown`], no point and no bound. [`plugin::brancher`] creates the rule once when it
 /// resolves it, so this is a plugin whose `create` failed on a later solve.
 fn refused(
-    lp: &Lp,
+    lp: &Model,
     opts: &Options,
     rule: &plugin::BranchingRule,
     error: &impl std::fmt::Display,
@@ -292,9 +292,9 @@ fn refused(
 /// ordinary row and once without it, its binary fixed in each, and the two answers combined.
 ///
 /// # Panics
-/// When an indicator is malformed ([`Model::check`]).
+/// When an indicator is malformed ([`IndicatorModel::check`]).
 #[must_use]
-pub fn solve_model(model: &Model, opts: &Options) -> Solution {
+pub fn solve_model(model: &IndicatorModel, opts: &Options) -> Solution {
     let opts = &*honoured(opts);
     let Some(rule) = &opts.brancher else {
         return solve_model_deciding(model, opts, &mut MostFractional);
@@ -307,7 +307,7 @@ pub fn solve_model(model: &Model, opts: &Options) -> Solution {
 
 /// [`solve_model`], one level of [`split_on_indicator`]'s recursion.
 fn solve_model_deciding<Br: Brancher>(
-    model: &Model,
+    model: &IndicatorModel,
     opts: &Options,
     brancher: &mut Br,
 ) -> Solution {
@@ -371,7 +371,7 @@ fn solve_model_deciding<Br: Brancher>(
 /// recursion ends. Each child runs on the budget the earlier ones left. `undecided` is the search
 /// that asked for the split, returned when `z`'s bounds admit neither value.
 fn split_on_indicator<Br: Brancher>(
-    model: &Model,
+    model: &IndicatorModel,
     opts: &Options,
     brancher: &mut Br,
     start: Instant,
@@ -470,7 +470,7 @@ fn combine_split(sense: Sense, children: Vec<Solution>) -> Option<Solution> {
 /// the model's bounds tightened by propagating every row, within [`ROOT_PROP_PASSES`]. Every
 /// feasible point lies in them. A model whose rows propagation proves infeasible gets its own
 /// bounds back, and the search finds the infeasibility.
-fn implied_bounds(lp: &Lp, opts: &Options) -> (Vec<f64>, Vec<f64>) {
+fn implied_bounds(lp: &Model, opts: &Options) -> (Vec<f64>, Vec<f64>) {
     let rows = RowView::new(lp);
     let mut prop = Propagator::new(lp, &rows);
     prop.load(&[]);
@@ -491,7 +491,7 @@ fn implied_bounds(lp: &Lp, opts: &Options) -> (Vec<f64>, Vec<f64>) {
 /// in its MIP mode, and every incumbent is carried back to `lp` through the reduction log
 /// ([`Shared::to_original`]).
 fn race<Br: Brancher, R: Reporter>(
-    lp: &Lp,
+    lp: &Model,
     opts: &Options,
     brancher: Br,
     rep: &mut R,
@@ -549,7 +549,7 @@ fn on_model_as_given(opts: &Options) -> Option<Options> {
 /// [`race`] past the parity check: the search of `lp`, on the presolved model when
 /// [`Options::presolve`] asks for it.
 fn race_model<Br: Brancher, R: Reporter>(
-    lp: &Lp,
+    lp: &Model,
     opts: &Options,
     mut brancher: Br,
     rep: &mut R,
@@ -574,7 +574,7 @@ fn race_model<Br: Brancher, R: Reporter>(
             opts.max_restarts,
         );
     }
-    let presolve = |model: &Lp| {
+    let presolve = |model: &Model| {
         DefaultPresolve::shipped()
             .mip_mode(opts.int_tol, opts.feas_tol)
             .dominated_pairs(opts.presolve_dominated_pairs)
@@ -641,8 +641,8 @@ fn race_model<Br: Brancher, R: Reporter>(
 /// without presolve, on the budget left. Returns the solution and whether it is that search's.
 #[allow(clippy::too_many_arguments)]
 fn race_presolved<Br: Brancher, R: Reporter>(
-    presolved: &Lp,
-    lp: &Lp,
+    presolved: &Model,
+    lp: &Model,
     post: Postsolve<'_>,
     opts: &Options,
     brancher: &mut Br,
@@ -707,8 +707,8 @@ fn race_presolved<Br: Brancher, R: Reporter>(
 /// ([`carry_conflicts`]); `carried` are those this search starts with.
 #[allow(clippy::too_many_arguments)]
 fn race_restarting<Br: Brancher, R: Reporter>(
-    lp: &Lp,
-    orig: &Lp,
+    lp: &Model,
+    orig: &Model,
     post: Option<Postsolve<'_>>,
     seed: Option<Incumbent>,
     carried: Carried,
@@ -877,7 +877,7 @@ fn outer_halted(outer: Option<&OuterHalt<'_>>) -> bool {
 /// fixed, and the pairs of literals probing proved conflicting, for the restarted search's clique
 /// table.
 type Restarting = (
-    Lp,
+    Model,
     usize,
     bool,
     Vec<(u32, u32)>,
@@ -955,7 +955,7 @@ fn orbitopes_through(
     orbitopes: &[PackingOrbitope],
     presolved: &PresolveResult,
     map: &[Option<usize>],
-    model: &Lp,
+    model: &Model,
 ) -> (Vec<PackingOrbitope>, usize) {
     if presolved.keeps_every_optimum() {
         (carry_orbitopes(orbitopes, map, model), 0)
@@ -972,7 +972,7 @@ fn orbitopes_through(
 fn carry_orbitopes(
     orbitopes: &[PackingOrbitope],
     map: &[Option<usize>],
-    model: &Lp,
+    model: &Model,
 ) -> Vec<PackingOrbitope> {
     orbitopes
         .iter()
@@ -990,8 +990,8 @@ fn carry_orbitopes(
 
 /// The share of `before`'s free integer columns that `after`, the same columns under a
 /// restart's bounds, fixes. `1.0` when `before` has none.
-fn removed_share(before: &Lp, after: &Lp) -> f64 {
-    let free = |m: &Lp| {
+fn removed_share(before: &Model, after: &Model) -> f64 {
+    let free = |m: &Model| {
         (0..m.num_cols())
             .filter(|&j| m.is_integer(j) && m.col_lower[j] < m.col_upper[j])
             .count()
@@ -1008,7 +1008,7 @@ fn removed_share(before: &Lp, after: &Lp) -> f64 {
 /// [`crate::lp::presolve::Reductions::reduced_columns`]; `None` when the model was not presolved)
 /// takes it, and every column is held to `model`'s bounds. A column with no unchanged image
 /// takes its bound nearest zero. The result need not be a point of `model`.
-fn carry_point(x: &[f64], map: Option<&[Option<usize>]>, model: &Lp) -> Vec<f64> {
+fn carry_point(x: &[f64], map: Option<&[Option<usize>]>, model: &Model) -> Vec<f64> {
     let held = |j: usize, v: f64| v.max(model.col_lower[j]).min(model.col_upper[j]);
     let mut out: Vec<f64> = (0..model.num_cols()).map(|j| held(j, 0.0)).collect();
     match map {
@@ -1196,8 +1196,8 @@ fn carry_first_race(later: &mut Solution, first: &Solution) {
 /// indicators' rows appended, and the slacks of the sides lowered with one.
 #[allow(clippy::too_many_arguments)]
 fn race_on_indicators<Br: Brancher, R: Reporter>(
-    searched: &Lp,
-    orig: &Lp,
+    searched: &Model,
+    orig: &Model,
     sides: &Sides,
     opts: &Options,
     brancher: Br,
@@ -1240,8 +1240,8 @@ fn race_on_indicators<Br: Brancher, R: Reporter>(
 /// of the search it restarts), for the clique table.
 #[allow(clippy::too_many_arguments)]
 fn race_on<Br: Brancher, R: Reporter>(
-    lp: &Lp,
-    orig: &Lp,
+    lp: &Model,
+    orig: &Model,
     post: Option<Postsolve<'_>>,
     seed: Option<Incumbent>,
     carried: Carried,
@@ -1289,7 +1289,7 @@ fn race_on<Br: Brancher, R: Reporter>(
     // The presolves the rounds ran to substitute probing's equivalent binaries out, latest last;
     // a point of the searched model maps back through them, then through `post`.
     let mut chained: Vec<Reductions> = Vec::new();
-    let probed: Lp;
+    let probed: Model;
     let lp = if probe_first {
         let tol = Tolerances {
             feas: opts.feas_tol,
@@ -1326,7 +1326,7 @@ fn race_on<Br: Brancher, R: Reporter>(
         } else {
             1
         };
-        let mut current: Option<Lp> = None;
+        let mut current: Option<Model> = None;
         probe = ProbeReport {
             ran: true,
             ..ProbeReport::OFF
@@ -1621,9 +1621,9 @@ const PREVIEW_LP_UNBOUNDED_SECS: f64 = 60.0;
 /// binaries both sides fixed to opposite values stated as equations for the restart's presolve
 /// to substitute away. The model as given when the record gives the rounds nothing to do: the
 /// probe's bounds alone are then what the preview reads.
-fn rounds_preview(model: &Lp, implications: &Implications, opts: &Options) -> Lp {
+fn rounds_preview(model: &Model, implications: &Implications, opts: &Options) -> Model {
     let mode = opts.implied_strengthening;
-    let mut current: Option<Lp> = None;
+    let mut current: Option<Model> = None;
     if mode.strengthens() {
         if let Some((m, _)) = strengthen::strengthen(model, opts.feas_tol) {
             current = Some(m);
@@ -1700,7 +1700,7 @@ fn preview_beats_root(dir: f64, preview: f64, root: f64) -> bool {
 /// spent. Fixings that leave points hold only for points that beat the incumbent; they are not
 /// kept.
 fn cutoff_proves(
-    relax: &Lp,
+    relax: &Model,
     dir: f64,
     cutoff: f64,
     opts: &Options,
@@ -1763,7 +1763,7 @@ const CUTOFF_SHARE: f64 = 0.1;
 /// ([`cutoff_proves`]) and halts the search as proven when the probes leave no better point. The
 /// racers never wait for it. It sleeps between incumbents, spends at most [`CUTOFF_SHARE`] of the
 /// wall, and ends when the search halts.
-fn serve_cutoff_probes(lp: &Lp, opts: &Options, shared: &Shared<'_>) {
+fn serve_cutoff_probes(lp: &Model, opts: &Options, shared: &Shared<'_>) {
     let rule = shared.prune_rule(lp);
     let mut probed = f64::INFINITY;
     let mut spent = 0.0;
@@ -1799,7 +1799,7 @@ fn race_budget(opts: &Options) -> ProbeBudget {
 /// what probing found: the bounds it established, or a proof that `lp` holds no integer point. It
 /// stops when the search ends, and the search never waits for it: while it probes, the racer
 /// counts as holding no node.
-fn race_probe(lp: &Lp, opts: &Options, shared: &Shared<'_>, me: usize, second: bool) {
+fn race_probe(lp: &Model, opts: &Options, shared: &Shared<'_>, me: usize, second: bool) {
     shared.begin_side_work(me);
     let tol = Tolerances {
         feas: opts.feas_tol,
@@ -1893,8 +1893,8 @@ impl Drop for HaltOnUnwind<'_, '_> {
 /// [`race_on`], with the indicators when the model has any.
 #[allow(clippy::too_many_arguments)]
 fn race_shared<Br: Brancher, R: Reporter>(
-    lp: &Lp,
-    orig: &Lp,
+    lp: &Model,
+    orig: &Model,
     post: Option<Postsolve<'_>>,
     sides: Option<&Sides>,
     orbitopes: &[PackingOrbitope],
@@ -2107,7 +2107,7 @@ fn race_shared<Br: Brancher, R: Reporter>(
 /// the caller's budget, and a retry would spend past it. The cold solve's iterations and DSE
 /// recomputes are added to the returned solution's.
 #[must_use]
-pub fn solve_node(lp: &Lp, warm: &WarmStart, opts: &LpOptions) -> (LpSolution, bool) {
+pub fn solve_node(lp: &Model, warm: &WarmStart, opts: &LpOptions) -> (LpSolution, bool) {
     let started = Instant::now();
     let sol = reoptimize(lp, warm, opts);
     match retry_options(&sol, opts, started.elapsed()) {
@@ -2127,7 +2127,7 @@ pub fn solve_node(lp: &Lp, warm: &WarmStart, opts: &LpOptions) -> (LpSolution, b
 #[must_use]
 pub fn solve_node_on(
     handle: &mut LpReopt,
-    lp: &Lp,
+    lp: &Model,
     warm: &WarmStart,
     opts: &LpOptions,
 ) -> (LpSolution, bool) {
@@ -2193,7 +2193,7 @@ fn retry_options<'o>(
 
 /// The node solved cold — the model with the node's bounds applied — after the warm start `sol`
 /// failed numerically or stalled; `sol`'s work is added to the cold solve's.
-fn solve_cold(lp: &Lp, warm: &WarmStart, opts: &LpOptions, sol: &LpSolution) -> LpSolution {
+fn solve_cold(lp: &Model, warm: &WarmStart, opts: &LpOptions, sol: &LpSolution) -> LpSolution {
     let mut node = lp.clone();
     for &(col, lo, hi) in warm.bound_changes {
         node.col_lower[col] = lo;
@@ -2274,7 +2274,7 @@ struct PathChild<'s> {
 /// The rows of `lp` from `from` on as cuts, in row order: each is a `≤` row (the shape
 /// [`cuts::with_cuts`] appends), so `with_cuts(` the first `from` rows `, cut_rows(lp, from))` is
 /// `lp` again, entry for entry.
-fn cut_rows(lp: &Lp, from: usize) -> Vec<Cut> {
+fn cut_rows(lp: &Model, from: usize) -> Vec<Cut> {
     let m = lp.num_rows();
     let mut out: Vec<Cut> = (from..m)
         .map(|i| Cut {
@@ -2410,7 +2410,7 @@ fn refuse_violated(cuts: &mut Vec<Cut>, start: usize, x: &[f64], tol: f64) -> bo
 /// smaller, so repeated failures below the node fix a column each time and terminate. `None`
 /// when every integer column is fixed in the node's box (`trail` over `lp`'s bounds): there is
 /// nothing left to split.
-fn unverified_split(lp: &Lp, trail: &[(usize, f64, f64)], x: &[f64]) -> Option<(usize, f64)> {
+fn unverified_split(lp: &Model, trail: &[(usize, f64, f64)], x: &[f64]) -> Option<(usize, f64)> {
     // (column, distance from an integer, its rounded value clamped into the box, the box's top)
     let mut best: Option<(usize, f64, f64, f64)> = None;
     for (j, &v) in x.iter().enumerate() {
@@ -2460,7 +2460,7 @@ enum Restart {
     /// Restart on this model; the root fixing fixed this many integer columns. The flag says the
     /// model already carries the rounds on probing's results ([`Options::implied_strengthening`]),
     /// so the restarted search runs them no more.
-    On(Box<Lp>, usize, bool),
+    On(Box<Model>, usize, bool),
     /// The root fixing leaves no point better than the incumbent: the incumbent is optimal.
     NothingBetter,
 }
@@ -2742,7 +2742,7 @@ fn prop_work(passes: f64, nnz: usize) -> u64 {
 }
 
 /// Whether some integer column of `lp` sits more than `int_tol` from an integer at `x`.
-fn fractional(lp: &Lp, x: &[f64], int_tol: f64) -> bool {
+fn fractional(lp: &Model, x: &[f64], int_tol: f64) -> bool {
     (0..lp.num_cols()).any(|j| lp.is_integer(j) && (x[j] - x[j].round()).abs() > int_tol)
 }
 
@@ -2789,7 +2789,7 @@ struct Outcome {
     open_key: f64,
     /// The model the search restarts on, and the integer columns the root fixing fixed
     /// ([`Options::restart`]): the lead's root asked for a restart.
-    restart: Option<(Lp, usize, bool)>,
+    restart: Option<(Model, usize, bool)>,
     /// Arena nodes still holding a basis, and the distinct allocations among them (test builds
     /// only: the node-memory invariant's readout).
     #[cfg(test)]
@@ -3217,7 +3217,7 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
 /// One racer: the level-0 half of a search — its subtree, its plunge, its brancher and its
 /// counters. What it shares with other racers goes through [`Shared`].
 struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
-    lp: &'a Lp,
+    lp: &'a Model,
     opts: &'a Options,
     shared: &'s Shared<'a>,
     /// This racer's index; racer 0 is the lead, which solves the root on the calling thread,
@@ -3262,7 +3262,7 @@ struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
     branched: Vec<u32>,
     /// The model the lead restarts on and the integer columns it fixes, set when the tree walk
     /// stops for a restart ([`Stop::Restart`]).
-    pending_restart: Option<(Lp, usize, bool)>,
+    pending_restart: Option<(Model, usize, bool)>,
     /// The share of the integer columns the racer's next sub-MIP may fix
     /// ([`Options::sub_mip_adaptive`]).
     fixing_rate: submip::FixingRate,
@@ -3496,7 +3496,7 @@ const DIVE_RETRY_NODES: u64 = 5_000;
 
 impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     fn new(
-        lp: &'a Lp,
+        lp: &'a Model,
         opts: &'a Options,
         shared: &'s Shared<'a>,
         me: usize,
@@ -3617,7 +3617,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     /// appended in the version this racer is on. The reference outlives the borrow of `self`, so
     /// a caller can hold it across mutations of the racer.
     #[inline]
-    fn relax(&self) -> &'s Lp {
+    fn relax(&self) -> &'s Model {
         match self.live {
             Some(v) => &v.lp,
             None => self.base(),
@@ -3627,7 +3627,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     /// The root's relaxation, without the rows added after the root: what propagation and the
     /// rows' transposed view are built over. One atomic load.
     #[inline]
-    fn base(&self) -> &'s Lp {
+    fn base(&self) -> &'s Model {
         let shared: &'s Shared<'a> = self.shared;
         shared.relaxation().unwrap_or(self.lp)
     }
@@ -3637,7 +3637,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     /// [`Options::root_cut_path_age`]). Every pool row is valid for the whole search, so it
     /// tightens a box wherever the node's LP left it out. One atomic load in the common case.
     #[inline]
-    fn prop_relax(&self) -> &'s Lp {
+    fn prop_relax(&self) -> &'s Model {
         let shared: &'s Shared<'a> = self.shared;
         shared.root_relaxation(self.lp)
     }
@@ -3646,7 +3646,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     /// search carries an orbitope ([`crate::mip::orbitope::reduced`]), the model itself otherwise.
     /// A point of it is a point of the searched model.
     #[inline]
-    fn heur_model(&self) -> &'s Lp {
+    fn heur_model(&self) -> &'s Model {
         let shared: &'s Shared<'a> = self.shared;
         shared.reduced().unwrap_or(self.lp)
     }
@@ -3657,7 +3657,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     /// is the live relaxation: a node's point then carries the triangle through the node's own
     /// bounds, and a root point does not.
     #[inline]
-    fn heur_relax(&self) -> &'s Lp {
+    fn heur_relax(&self) -> &'s Model {
         if self.live.is_some() {
             return self.relax();
         }
@@ -3669,7 +3669,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     /// and the point the root's heuristics start from under an orbitope. `None` without an
     /// orbitope, or when the re-solve ends short of an optimum; the heuristics then keep the
     /// model and point they were given.
-    fn reduce(&mut self, model: &Lp, from: &LpSolution) -> Option<(Lp, LpSolution)> {
+    fn reduce(&mut self, model: &Model, from: &LpSolution) -> Option<(Model, LpSolution)> {
         let reduced = orbitope::reduced(model, self.shared.orbitopes())?;
         let warm = WarmStart {
             basis: &from.var_status,
@@ -3713,10 +3713,10 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     fn read_chain(
         &mut self,
         chain: &ChainOffer,
-        model: &Lp,
+        model: &Model,
         root: &mut LpSolution,
         root_started: Instant,
-    ) -> Option<Lp> {
+    ) -> Option<Model> {
         let budget = symmetry_budget(self.opts);
         // A solve the budget ended, the search's own time limit not being what ended it.
         let ran_out = |me: &Self, sol: &LpSolution| {
@@ -4082,7 +4082,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         } else {
             None
         };
-        let root_model: &Lp = tightened.as_ref().unwrap_or(self.lp);
+        let root_model: &Model = tightened.as_ref().unwrap_or(self.lp);
         // A search run inside another stops before its root LP once that search halted.
         if self.shared.stop_requested() {
             return self.end_race(Stop::Stopped);
@@ -4095,7 +4095,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         let mut root = self.solve_root_lp(root_model, offer.map(|_| symmetry_budget(self.opts)));
         let chained =
             offer.and_then(|chain| self.read_chain(chain, root_model, &mut root, root_started));
-        let root_model: &Lp = chained.as_ref().unwrap_or(root_model);
+        let root_model: &Model = chained.as_ref().unwrap_or(root_model);
         // The search halted while the root LP ran (a heuristic's point at the objective's floor):
         // the halt's reason stands.
         if root.status != LpStatus::Optimal && self.shared.halted() {
@@ -4461,7 +4461,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         let searched_model = self.lp;
         // From an incumbent the search runs on the searched model, where the incumbent is a
         // point; with none, on the model as the heuristics see it.
-        let (lp, start): (&Lp, Vec<f64>) = match self.incumbent_point() {
+        let (lp, start): (&Model, Vec<f64>) = match self.incumbent_point() {
             Some((point, _)) => (searched_model, point.to_vec()),
             None if key.is_finite() => return,
             None => {
@@ -5176,7 +5176,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     /// — what the root LP, the cut loop and the tree then solve; `Ok(None)` when nothing
     /// tightened. Orbitopal fixing is left to the nodes: its fixings would become bounds of the
     /// searched model.
-    fn propagate_root(&mut self) -> Result<Option<Lp>, Infeasible> {
+    fn propagate_root(&mut self) -> Result<Option<Model>, Infeasible> {
         let rows = RowView::new(self.lp);
         let mut prop = self.propagator(self.lp, &rows).without_orbitopes();
         prop.load(&[]);
@@ -5212,7 +5212,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
 
     /// A propagator over `model`'s rows `rows`, with the model's indicators when a side has a
     /// slack; the linear rows propagate only when node propagation is on.
-    fn propagator<'r>(&self, model: &Lp, rows: &'r RowView) -> Propagator<'r>
+    fn propagator<'r>(&self, model: &Model, rows: &'r RowView) -> Propagator<'r>
     where
         'a: 'r,
     {
@@ -5378,12 +5378,12 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     /// place; otherwise `root` comes back as is.
     fn root_cut_loop(
         &mut self,
-        model: &Lp,
+        model: &Model,
         root: LpSolution,
         root_lp_secs: f64,
         closed: bool,
         probe: bool,
-    ) -> (LpSolution, Option<Lp>) {
+    ) -> (LpSolution, Option<Model>) {
         let stops = &self.opts.root_cut_stops;
         let mut budget =
             root_cut_budget(stops, root_lp_secs, self.opts.time_limit, self.remaining());
@@ -5661,7 +5661,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         // each until it finds a point; without it, one stretch to the deadline and one RENS.
         let ladder = self.opts.closed_root_ladder;
         let mut rounds = if ladder { 1 } else { params.max_rounds };
-        let mut from: Option<(Lp, LpSolution)> = None;
+        let mut from: Option<(Model, LpSolution)> = None;
         loop {
             let (m, r) = match &from {
                 Some((m, r)) => (m, r),
@@ -5698,7 +5698,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
 
     /// RENS at [`submip::CLOSED_ROOT_FIXED_SHARE`] around `x` in `relax`, its point verified and
     /// offered ([`Options::closed_root`]); `true` when it found one.
-    fn closed_rens(&mut self, relax: &Lp, x: &[f64]) -> bool {
+    fn closed_rens(&mut self, relax: &Model, x: &[f64]) -> bool {
         let int_tol = self.opts.int_tol;
         let nb = submip::rens_with(relax, x, int_tol, submip::CLOSED_ROOT_FIXED_SHARE, true);
         let budget = submip::time_budget(self.remaining(), self.opts.sub_mip_time_share);
@@ -5882,7 +5882,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     /// ([`Shared::reference`]), and that incumbent's objective without `model`'s constant,
     /// which the neighbourhood must beat. `None` in a search that carries none, or once the
     /// incumbent is feasibility jump's.
-    fn carried_centre(&self, model: &Lp) -> Option<(Arc<Vec<f64>>, f64)> {
+    fn carried_centre(&self, model: &Model) -> Option<(Arc<Vec<f64>>, f64)> {
         if self.shared.incumbent_is_fj() {
             return None;
         }
@@ -6090,7 +6090,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     /// disposes.
     fn walk_root(
         &mut self,
-        model: &Lp,
+        model: &Model,
         basis: &[BasisStatus],
         root_x: &[f64],
     ) -> Option<Incumbent> {
@@ -8527,7 +8527,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     }
 
     /// A cold LP solve of `model` (root / pure-LP path) under the remaining global budget.
-    fn solve_lp(&self, model: &Lp) -> LpSolution {
+    fn solve_lp(&self, model: &Model) -> LpSolution {
         let mut o = self.lp_opts.clone();
         // Clamp at 0 — see the node loop: a negative budget must reach einheit-lp as "no time",
         // never as a negative `Duration`.
@@ -8557,7 +8557,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     }
 
     /// `budget` bounds the solve in seconds, beside the search's own time limit.
-    fn solve_root_lp(&self, model: &Lp, budget: Option<f64>) -> LpSolution {
+    fn solve_root_lp(&self, model: &Model, budget: Option<f64>) -> LpSolution {
         let mut o = self.lp_opts.clone();
         o.time_limit = self.remaining().map(|r| r.max(0.0)).or(o.time_limit);
         if let Some(budget) = budget {
@@ -8596,7 +8596,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     /// The interior-point method starts only after the dual simplex's head start
     /// ([`Options::root_ipm_head_start`]); a dual simplex done within it wakes the waiting thread,
     /// which then never starts.
-    fn race_root_lp(&self, model: &Lp, o: crate::lp::Options) -> LpSolution {
+    fn race_root_lp(&self, model: &Model, o: crate::lp::Options) -> LpSolution {
         const DUAL: u8 = 1;
         const IPM: u8 = 2;
         let called_off = Arc::new(AtomicBool::new(false));
@@ -8795,7 +8795,7 @@ impl Stop {
 }
 
 /// `lp` with the column bounds `bounds`, `(column, lower, upper)`, in place of its own.
-fn with_bounds(lp: &Lp, bounds: &[(usize, f64, f64)]) -> Lp {
+fn with_bounds(lp: &Model, bounds: &[(usize, f64, f64)]) -> Model {
     let mut tightened = lp.clone();
     for &(j, lo, hi) in bounds {
         tightened.col_lower[j] = lo;
@@ -8895,15 +8895,15 @@ mod tests {
 
     use super::*;
     use crate::lp::VarType;
-    use crate::model::LpBuilder;
+    use crate::model::ModelBuilder;
     use std::sync::atomic::AtomicUsize;
 
     /// Minimize `−x` over a flow `x ∈ [0, 10]` and its indicator `y` binary, `x − 35y ≤ 0` — and
     /// the node LP point the seam is driven with: `x = 1.02e-6`, `y = 2.9e-8`. The row holds as
     /// the LP left it, `y` is integral within `int_tol`, and with `y` snapped to 0 the row fails by
     /// `1.02e-6`, past the check's `1e-6`: an integral-looking point the incumbent check rejects.
-    fn linked_with_an_unverifiable_point() -> (Lp, LpSolution) {
-        let mut b = LpBuilder::new();
+    fn linked_with_an_unverifiable_point() -> (Model, LpSolution) {
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", -1.0, 0.0, 10.0);
         let y = b.add_var("y", 0.0, 0.0, 1.0);
         b.add_constraint("link", &[(x, 1.0), (y, -35.0)], f64::NEG_INFINITY, 0.0);
@@ -8967,7 +8967,7 @@ mod tests {
     #[test]
     fn an_incumbent_within_the_gap_halts_the_search_where_it_lands() {
         // min −3x − 2y  s.t.  3x + 4y ≤ 6,  x, y binary; the objective's floor is −5.
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", -3.0, 0.0, 1.0);
         let y = b.add_var("y", -2.0, 0.0, 1.0);
         b.add_constraint("cap", &[(x, 3.0), (y, 4.0)], f64::NEG_INFINITY, 6.0);
@@ -8998,8 +8998,8 @@ mod tests {
     }
 
     /// max 3x + 2y  s.t.  3x + 4y ≤ 6,  x, y binary — optimum 3 at (1, 0).
-    fn binary_knapsack() -> Lp {
-        let mut b = LpBuilder::new();
+    fn binary_knapsack() -> Model {
+        let mut b = ModelBuilder::new();
         b.sense(Sense::Maximize);
         let x = b.add_var("x", 3.0, 0.0, 1.0);
         let y = b.add_var("y", 2.0, 0.0, 1.0);
@@ -9868,7 +9868,7 @@ mod tests {
     #[test]
     fn a_node_job_comes_from_the_better_half_of_the_gap() {
         // min −3x − 2y  s.t.  3x + 4y ≤ 6,  x, y binary: keys are the objective itself.
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", -3.0, 0.0, 1.0);
         let y = b.add_var("y", -2.0, 0.0, 1.0);
         b.add_constraint("cap", &[(x, 3.0), (y, 4.0)], f64::NEG_INFINITY, 6.0);
@@ -10053,7 +10053,7 @@ mod tests {
     fn a_pure_lp_stopped_by_a_heuristic_proof_reports_the_incumbent() {
         // min 0  s.t.  x + y = 1,  x, y in [0, 1], both continuous: every feasible point is
         // optimal, so one at objective 0 proves it.
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", 0.0, 0.0, 1.0);
         let y = b.add_var("y", 0.0, 0.0, 1.0);
         b.add_constraint("r", &[(x, 1.0), (y, 1.0)], 1.0, 1.0);
@@ -10087,7 +10087,7 @@ mod tests {
     fn a_point_whose_polish_the_halt_stopped_is_not_offered() {
         // min s  s.t.  3x + s >= 4,  x integer in [0, 2],  s in [0, 10]: at x = 1 the vertex is
         // s = 1, and s = 0.9999995 is inside the tolerance and reads below it.
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", 0.0, 0.0, 2.0);
         let s = b.add_var("s", 1.0, 0.0, 10.0);
         b.add_constraint("r", &[(x, 3.0), (s, 1.0)], 4.0, f64::INFINITY);
@@ -10169,8 +10169,8 @@ mod tests {
 
     /// The knapsack the closed-root phase finds a point on: a fractional root whose integral
     /// columns sit at 0 or 1, so RENS around it has room for an integer point.
-    fn fractional_knapsack() -> Lp {
-        let mut b = LpBuilder::new();
+    fn fractional_knapsack() -> Model {
+        let mut b = ModelBuilder::new();
         b.sense(crate::lp::Sense::Maximize);
         let w = [3.0, 4.0, 5.0, 6.0, 7.0, 3.0, 2.0, 5.0];
         let v = [4.0, 5.0, 7.0, 8.0, 9.0, 3.0, 2.0, 6.0];
@@ -10248,8 +10248,8 @@ mod tests {
 
     /// A strongly correlated knapsack over three rows, thirty items: with no root cuts its tree
     /// runs to hundreds of nodes.
-    fn long_knapsack() -> Lp {
-        let mut b = LpBuilder::new();
+    fn long_knapsack() -> Model {
+        let mut b = ModelBuilder::new();
         b.sense(crate::lp::Sense::Maximize);
         let mut seed = 12_345u64;
         let mut draw = || {
@@ -10424,7 +10424,7 @@ mod tests {
             // half the total weight: once the root holds a point, its reduced costs fix the
             // items far from the ratio at the capacity.
             let w: Vec<i64> = (0..40).map(|_| int(10, 60)).collect();
-            let mut b = LpBuilder::new();
+            let mut b = ModelBuilder::new();
             b.sense(Sense::Maximize);
             let row: Vec<_> = w
                 .iter()
@@ -10622,7 +10622,7 @@ mod tests {
     /// presolve that reduces nothing the orbitope is carried as it is.
     #[test]
     fn an_orbitope_is_not_carried_past_a_presolve_that_keeps_one_optimum() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x: Vec<_> = (0..4)
             .map(|j| b.add_var(format!("x{j}"), if j < 2 { 3.0 } else { 4.0 }, 0.0, 1.0))
             .collect();
@@ -10850,7 +10850,7 @@ mod tests {
         // made exact here (`feas_tol = 0`), never does — not at the node, not after the cold
         // re-solve. That node stays unresolved: the search finds 1 and may not call it optimal,
         // and its bound, 2, stays in the dual bound.
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         b.sense(Sense::Maximize);
         let x = b.add_var("x", 1.0, 0.0, 1.0);
         let y = b.add_var("y", 1.0, 0.0, 1.0);
@@ -10884,7 +10884,7 @@ mod tests {
     /// `optimal`: the proof is complete. With a bound below the incumbent it stays `gaplimit`.
     #[test]
     fn a_gap_stop_whose_bound_meets_the_incumbent_is_optimal() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         // min −x: the objective's floor is −1, below the incumbent at 0, so the floor's proof
         // (`Shared::offer`) does not end the search before the gap stop does.
         let x = b.add_var("x", -1.0, 0.0, 1.0);
@@ -10931,7 +10931,7 @@ mod tests {
             }
         }
         // min −3x − 2y  s.t.  3x + 4y ≤ 6,  x, y binary: the optimum is −3 at (1, 0).
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", -3.0, 0.0, 1.0);
         let y = b.add_var("y", -2.0, 0.0, 1.0);
         b.add_constraint("cap", &[(x, 3.0), (y, 4.0)], f64::NEG_INFINITY, 6.0);
@@ -10977,7 +10977,7 @@ mod tests {
         // min −3x − 2y  s.t.  3x + 4y ≤ 6,  x, y binary: the root LP is −4.5 at (1, 3/4), and the
         // objective's floor, −5, is below the incumbent at 0, so the incumbent does not end the
         // search before the root.
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", -3.0, 0.0, 1.0);
         let y = b.add_var("y", -2.0, 0.0, 1.0);
         b.add_constraint("cap", &[(x, 3.0), (y, 4.0)], f64::NEG_INFINITY, 6.0);
@@ -11034,7 +11034,7 @@ mod tests {
             }
         }
         // The knapsack of the test above: the root LP is −4.5, the cut loop runs on it.
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", -3.0, 0.0, 1.0);
         let y = b.add_var("y", -2.0, 0.0, 1.0);
         b.add_constraint("cap", &[(x, 3.0), (y, 4.0)], f64::NEG_INFINITY, 6.0);
@@ -11069,7 +11069,7 @@ mod tests {
     #[test]
     fn an_incumbent_at_the_objectives_floor_is_proven() {
         let model = |lo: f64| {
-            let mut b = LpBuilder::new();
+            let mut b = ModelBuilder::new();
             let x = b.add_var("x", 1.0, lo, 1.0);
             b.add_constraint("r", &[(x, 1.0)], f64::NEG_INFINITY, 1.0);
             b.build().unwrap()
@@ -11099,7 +11099,7 @@ mod tests {
     /// search the optimum it finds at the root. Any other incumbent after it ends that.
     #[test]
     fn a_feasibility_jump_point_leaves_the_root_heuristics_running() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", -1.0, 0.0, 1.0);
         b.add_constraint("r", &[(x, 1.0)], f64::NEG_INFINITY, 1.0);
         let mut lp = b.build().unwrap();
@@ -11133,7 +11133,7 @@ mod tests {
     /// incumbent becomes the centre again.
     #[test]
     fn a_feasibility_jump_point_is_no_rins_centre() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", -1.0, 0.0, 1.0);
         b.add_constraint("r", &[(x, 1.0)], f64::NEG_INFINITY, 1.0);
         let mut lp = b.build().unwrap();
@@ -11170,7 +11170,7 @@ mod tests {
     /// centre, and a point of its own takes over.
     #[test]
     fn a_restarted_search_centres_on_the_incumbent_it_carries() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", 2.0, 0.0, 1.0);
         let y = b.add_var("y", 3.0, 0.0, 1.0);
         b.add_constraint("r", &[(x, 1.0), (y, 1.0)], 1.0, f64::INFINITY);
@@ -11308,7 +11308,7 @@ mod tests {
     /// bound nearest zero. Without a presolve the columns are the same.
     #[test]
     fn a_point_is_carried_to_the_restarted_model_by_the_columns_that_keep_their_value() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let a = b.add_var("a", 1.0, 0.0, 10.0);
         let c = b.add_var("c", 1.0, 0.0, 1.0);
         let d = b.add_var("d", 1.0, 2.0, 5.0);
@@ -11329,7 +11329,7 @@ mod tests {
     /// The share of the free integer columns a restart's bounds fix.
     #[test]
     fn the_share_a_restart_removes_is_of_the_free_integer_columns() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let vars: Vec<_> = (0..5)
             .map(|j| b.add_var(format!("x{j}"), 1.0, 0.0, 1.0))
             .collect();
@@ -11359,7 +11359,7 @@ mod tests {
     /// `POOL` of them, and counts the installs that name the incumbent crossover pairs them with.
     #[test]
     fn the_pool_keeps_the_replaced_incumbents() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", 1.0, 0.0, 10.0);
         b.add_constraint("r", &[(x, 1.0)], f64::NEG_INFINITY, 10.0);
         let lp = b.build().unwrap();
@@ -11386,7 +11386,7 @@ mod tests {
     fn feasibility_jump_proves_a_model_with_no_objective() {
         // Twelve binaries in four rows of three, each row asking for exactly one, and two rows
         // across them asking for at most two.
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let v: Vec<_> = (0..12)
             .map(|j| b.add_var(format!("x{j}"), 0.0, 0.0, 1.0))
             .collect();
@@ -11418,8 +11418,8 @@ mod tests {
 
     /// A 40-item, 4-constraint 0/1 multi-knapsack with pseudo-random weights: enough tree that a
     /// 300-node search stops with closed and open nodes both.
-    fn multi_knapsack() -> Lp {
-        let mut b = LpBuilder::new();
+    fn multi_knapsack() -> Model {
+        let mut b = ModelBuilder::new();
         b.sense(Sense::Maximize);
         let mut seed: u64 = 0x2622;
         let mut next = |lo: u64, span: u64| {
@@ -11530,7 +11530,7 @@ mod tests {
     /// children inherit.
     #[test]
     fn a_nodes_reduced_cost_bounds_join_its_bound_changes() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let v: Vec<_> = [3.0, 2.0, 1.0]
             .iter()
             .enumerate()
@@ -11608,7 +11608,7 @@ mod tests {
     /// that concluded.
     #[test]
     fn a_stalled_node_is_retried_on_devex_and_a_lowered_cap_is_not() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", -1.0, 0.0, 4.0);
         let y = b.add_var("y", -1.0, 0.0, 4.0);
         b.add_constraint("r", &[(x, 2.0), (y, 3.0)], f64::NEG_INFINITY, 7.5);
@@ -11650,7 +11650,7 @@ mod tests {
     /// no limit gets none.
     #[test]
     fn a_retry_runs_on_what_is_left_of_the_nodes_time_limit() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", -1.0, 0.0, 4.0);
         b.add_constraint("r", &[(x, 2.0)], f64::NEG_INFINITY, 7.5);
         let lp = b.build().unwrap();
@@ -11689,7 +11689,7 @@ mod tests {
     /// second).
     #[test]
     fn an_unattributed_warm_stop_is_retried_cold() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", -1.0, 0.0, 4.0);
         b.add_constraint("r", &[(x, 2.0)], f64::NEG_INFINITY, 7.5);
         let lp = b.build().unwrap();
@@ -12430,7 +12430,7 @@ mod tests {
 
     /// A 0-1 knapsack of eight items whose proof needs a tree: maximize value under one capacity
     /// row at about half the total weight.
-    fn knapsack() -> Lp {
+    fn knapsack() -> Model {
         let items = [
             (9.0, 6.0),
             (7.0, 5.0),
@@ -12441,7 +12441,7 @@ mod tests {
             (7.0, 6.0),
             (3.0, 2.0),
         ];
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         b.sense(Sense::Maximize);
         let cols: Vec<_> = items
             .iter()
@@ -12566,7 +12566,7 @@ mod tests {
     struct Unforkable;
 
     impl Brancher for Unforkable {
-        fn select(&mut self, lp: &Lp, x: &[f64], int_tol: f64) -> Option<(usize, f64)> {
+        fn select(&mut self, lp: &Model, x: &[f64], int_tol: f64) -> Option<(usize, f64)> {
             MostFractional.select(lp, x, int_tol)
         }
     }
@@ -12586,8 +12586,8 @@ mod tests {
 
     /// A 6-var general-integer model whose proof needs several levels of branching:
     /// min −(5a+4b+3c+7d+2e+6f) s.t. two overlapping capacity rows, vars in [0, 3].
-    fn deeper() -> Lp {
-        let mut b = LpBuilder::new();
+    fn deeper() -> Model {
+        let mut b = ModelBuilder::new();
         let obj = [5.0, 4.0, 3.0, 7.0, 2.0, 6.0];
         let w1 = [3.0, 2.0, 4.0, 5.0, 1.0, 3.0];
         let w2 = [1.0, 3.0, 2.0, 4.0, 2.0, 5.0];
@@ -12628,8 +12628,8 @@ mod tests {
 
     // The reliability lever gate's 40-item, 4-row 0/1 multi-knapsack (seed `0x1052`): a tree of
     // hundreds of nodes.
-    fn reliability_knapsack() -> Lp {
-        let mut b = LpBuilder::new();
+    fn reliability_knapsack() -> Model {
+        let mut b = ModelBuilder::new();
         b.sense(Sense::Maximize);
         let mut seed: u64 = 0x1052;
         let mut next = |lo: u64, span: u64| {
@@ -12689,7 +12689,7 @@ mod tests {
     }
 
     impl Brancher for PanicsWhenItBranches {
-        fn select(&mut self, lp: &Lp, x: &[f64], int_tol: f64) -> Option<(usize, f64)> {
+        fn select(&mut self, lp: &Model, x: &[f64], int_tol: f64) -> Option<(usize, f64)> {
             if self.fails {
                 self.failed.fetch_add(1, Ordering::SeqCst);
             }

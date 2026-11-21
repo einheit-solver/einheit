@@ -19,14 +19,14 @@ use common::{FeasBand, assert_same_optimum, fixture};
 use einheit::lp::adaptive::instance::{ModelDims, dse_batch};
 use einheit::lp::basis::SparseLu;
 use einheit::lp::pricing::Devex;
-use einheit::lp::{Lp, Status, simplex};
-use einheit::model::LpBuilder;
+use einheit::lp::{Model, Status, simplex};
+use einheit::model::ModelBuilder;
 use einheit::model::mps::parse_mps;
 
 /// A diagonal LP `min Σ x_i  s.t.  x_i ≥ 1` with `m` rows/cols and `m` nonzeros — optimum `m`,
 /// density `1/m`: the **sparse** end of the feature space.
-fn diagonal_lp(m: usize) -> Lp {
-    let mut b = LpBuilder::new().named("predict-gate-diag");
+fn diagonal_lp(m: usize) -> Model {
+    let mut b = ModelBuilder::new().named("predict-gate-diag");
     for i in 0..m {
         let x = b.add_var(format!("x{i}"), 1.0, 0.0, f64::INFINITY);
         b.add_constraint(format!("r{i}"), &[(x, 1.0)], 1.0, f64::INFINITY);
@@ -37,8 +37,8 @@ fn diagonal_lp(m: usize) -> Lp {
 /// A lower-triangular LP `min Σ x_i  s.t.  Σ_{j≤i} x_j ≥ i+1` — `m(m+1)/2` nonzeros, density
 /// `(m+1)/2m ≈ 0.5`: the **dense** end (the cutting-stock/blending terrain), still trivially
 /// solvable (x = 1 componentwise is optimal).
-fn triangular_lp(m: usize) -> Lp {
-    let mut b = LpBuilder::new().named("predict-gate-tri");
+fn triangular_lp(m: usize) -> Model {
+    let mut b = ModelBuilder::new().named("predict-gate-tri");
     let vars: Vec<_> = (0..m)
         .map(|i| b.add_var(format!("x{i}"), 1.0, 0.0, f64::INFINITY))
         .collect();
@@ -55,7 +55,7 @@ fn triangular_lp(m: usize) -> Lp {
 /// route needs in-box evidence, and no diagonal/triangular shape lands in one (their nnz ≈ rows
 /// falls under every box's nnz floor). If a re-fit moves the boxes and nothing here deviates any
 /// more, regenerate the fixture inside a current box rather than relaxing the asserts.
-fn probe_pool() -> Vec<Lp> {
+fn probe_pool() -> Vec<Model> {
     vec![
         diagonal_lp(30),
         diagonal_lp(400),

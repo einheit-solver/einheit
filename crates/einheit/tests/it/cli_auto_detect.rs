@@ -84,7 +84,7 @@ fn stdout_of(args: &[&str]) -> String {
 /// Which engine produced this stdout, read off the *contract* rather than any banner text.
 #[derive(Debug, PartialEq, Eq)]
 enum Engine {
-    Lp,
+    Model,
     // Recognized in every build: asserting output is LP-shaped means nothing if the alternative
     // is unrepresentable, and a build without `mip` never produces it.
     #[cfg_attr(not(feature = "mip"), allow(dead_code))]
@@ -96,7 +96,7 @@ fn engine_of(stdout: &str) -> Engine {
     let lp = stdout.contains("Model status:");
     let mip = stdout.lines().any(|l| l.starts_with("status="));
     match (lp, mip) {
-        (true, false) => Engine::Lp,
+        (true, false) => Engine::Model,
         (false, true) => Engine::Mip,
         _ => panic!("output matches neither contract exclusively:\n{stdout}"),
     }
@@ -137,7 +137,7 @@ fn arg(p: &Path) -> &str {
 fn auto_routes_a_continuous_model_to_the_lp_engine() {
     let path = write_fixture("cont.mps", CONTINUOUS_MPS);
     let out = stdout_of(&[arg(&path)]);
-    assert_eq!(engine_of(&out), Engine::Lp);
+    assert_eq!(engine_of(&out), Engine::Model);
     assert!((lp_objective(&out) - (-4.5)).abs() < 1e-9, "{out}");
 }
 
@@ -205,7 +205,7 @@ fn auto_is_not_fooled_by_a_marker_in_a_comment() {
     let mut body = String::from("* MARKER INTORG in a comment\n");
     body.push_str(CONTINUOUS_MPS);
     let path = write_fixture("commented.mps", &body);
-    assert_eq!(engine_of(&stdout_of(&[arg(&path)])), Engine::Lp);
+    assert_eq!(engine_of(&stdout_of(&[arg(&path)])), Engine::Model);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -219,7 +219,7 @@ fn auto_is_not_fooled_by_a_marker_in_a_comment() {
 fn explicit_lp_on_an_integer_model_solves_the_relaxation() {
     let path = write_fixture("intg.mps", INTEGER_MPS);
     let out = stdout_of(&["lp", arg(&path)]);
-    assert_eq!(engine_of(&out), Engine::Lp);
+    assert_eq!(engine_of(&out), Engine::Model);
     assert!(
         (lp_objective(&out) - (-4.5)).abs() < 1e-9,
         "relaxation objective is not -4.5:\n{out}"
@@ -268,7 +268,7 @@ fn lp_flags_are_reachable_under_the_lp_subcommand() {
         "--stats",
         "--fingerprint",
     ]);
-    assert_eq!(engine_of(&out), Engine::Lp);
+    assert_eq!(engine_of(&out), Engine::Model);
     assert!(out.contains("stats.iters="), "no --stats block:\n{out}");
     assert!(out.contains("fp.obj_bits="), "no --fingerprint:\n{out}");
 }
@@ -279,7 +279,7 @@ fn lp_flags_are_reachable_under_the_lp_subcommand() {
 fn auto_mode_hands_the_flags_to_the_detected_namespace() {
     let lp = write_fixture("cont.mps", CONTINUOUS_MPS);
     let out = stdout_of(&["--set", "lp.simplex.presolve.mode=off", arg(&lp), "--stats"]);
-    assert_eq!(engine_of(&out), Engine::Lp);
+    assert_eq!(engine_of(&out), Engine::Model);
     assert!(out.contains("stats.wall_secs="), "{out}");
 }
 

@@ -3,8 +3,8 @@
 
 use einheit::lp::simplex::{Driver, Options, PresolveMode, solve};
 use einheit::lp::solution::Status;
-use einheit::model::LpBuilder;
-use einheit::model::{Lp, Sense};
+use einheit::model::ModelBuilder;
+use einheit::model::{Model, Sense};
 
 /// The reference arm: the shipped dual solve with the drift-triggered rebuild off explicitly.
 fn shipped() -> Options {
@@ -16,8 +16,8 @@ fn shipped() -> Options {
     }
 }
 
-fn kinds() -> Lp {
-    let mut b = LpBuilder::new().named("ETA_DRIFT_KINDS");
+fn kinds() -> Model {
+    let mut b = ModelBuilder::new().named("ETA_DRIFT_KINDS");
     b.sense(Sense::Minimize);
     let x = b.add_var("x", 1.0, 0.0, 3.0);
     let y = b.add_var("y", 2.0, 0.0, 3.0);
@@ -31,8 +31,8 @@ fn kinds() -> Lp {
 }
 
 /// A chain of coupled rows long enough for a few hundred pivots and several periodic resyncs.
-fn staircase(blocks: usize) -> Lp {
-    let mut b = LpBuilder::new().named("ETA_DRIFT_STAIRCASE");
+fn staircase(blocks: usize) -> Model {
+    let mut b = ModelBuilder::new().named("ETA_DRIFT_STAIRCASE");
     b.sense(Sense::Minimize);
     let mut prev = None;
     for k in 0..blocks {
@@ -60,7 +60,7 @@ fn staircase(blocks: usize) -> Lp {
     b.build().expect("valid")
 }
 
-fn same_optimum(lp: &Lp, what: &str) {
+fn same_optimum(lp: &Model, what: &str) {
     let a = solve(lp, &shipped());
     let b = solve(
         lp,

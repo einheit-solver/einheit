@@ -19,7 +19,7 @@
 use einheit::lp::presolve::{DefaultPresolve, PresolveStatus, Presolver};
 use einheit::lp::simplex::{Options, PresolveMode, solve};
 use einheit::lp::solution::Status;
-use einheit::model::{Lp, Sense};
+use einheit::model::{Model, Sense};
 
 use crate::common;
 use common::fixture;
@@ -28,14 +28,14 @@ use einheit::model::mps::parse_mps;
 const INF: f64 = f64::INFINITY;
 const OPT_TOL: f64 = 1e-6;
 
-/// Dense rows `lo ≤ coeffs·x ≤ hi` + per-column boxes → CSC `Lp` (the same local helper shape as
+/// Dense rows `lo ≤ coeffs·x ≤ hi` + per-column boxes → CSC `Model` (the same local helper shape as
 /// `presolve_agg_gate_30.rs`).
 fn build(
     sense: Sense,
     obj: &[f64],
     col_bounds: &[(f64, f64)],
     rows: &[(Vec<f64>, f64, f64)],
-) -> Lp {
+) -> Model {
     let n = obj.len();
     let m = rows.len();
     let mut col_ptr = vec![0usize; n + 1];
@@ -50,7 +50,7 @@ fn build(
         }
         col_ptr[j + 1] = row_idx.len();
     }
-    Lp {
+    Model {
         name: "doubleton-uncapped-gate".into(),
         sense,
         obj: obj.to_vec(),
@@ -72,7 +72,7 @@ fn build(
 /// `+1` (column `y` lives in three rows lacking `x`, column `x` in three rows lacking `y`), so the
 /// strict rules (`cap = 0`) reject the substitution from either side and the doubleton survives the
 /// carry. Optimum 4 (any `x ∈ [1, 3]`, `y = 4 − x`, all slack vars 0).
-fn strict_rejected_doubleton_lp() -> Lp {
+fn strict_rejected_doubleton_lp() -> Model {
     build(
         Sense::Minimize,
         &[1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
@@ -99,14 +99,14 @@ fn strict_rejected_doubleton_lp() -> Lp {
 }
 
 /// The reduced model's `(rows, cols, nnz)` shape.
-fn shape(p: &DefaultPresolve, lp: &Lp) -> (usize, usize, usize) {
+fn shape(p: &DefaultPresolve, lp: &Model) -> (usize, usize, usize) {
     let m = p.presolve(lp).model;
     (m.num_rows(), m.num_cols(), m.nnz())
 }
 
 /// Solve to the optimum through a presolver, the solver's own presolve OFF, objective in original
 /// space (reduced objective carries the fold offset).
-fn optimum_via(p: &DefaultPresolve, lp: &Lp) -> f64 {
+fn optimum_via(p: &DefaultPresolve, lp: &Model) -> f64 {
     let res = p.presolve(lp);
     assert_eq!(
         res.status,

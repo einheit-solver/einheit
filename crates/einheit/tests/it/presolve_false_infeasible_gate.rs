@@ -29,7 +29,7 @@ use common::{OPT_TOL, assert_close};
 use einheit::lp::presolve::{DefaultPresolve, PresolveStatus, Presolver};
 use einheit::lp::simplex::{Options, PresolveMode, solve};
 use einheit::lp::solution::Status;
-use einheit::model::{Lp, Sense};
+use einheit::model::{Model, Sense};
 
 const INF: f64 = f64::INFINITY;
 
@@ -55,9 +55,9 @@ const _: () = assert!(REAL_CONTRADICTION > SHIPPED_FEAS_TOL);
 /// Propagation derives `imp_lo(x0) = rhs - upper(x1) > 0 = upper(x0)`, so the box crosses by
 /// exactly `slop`. This is the shape reduced to two columns; `slop` selects whether the
 /// crossing is below the engine's feasibility tolerance (noise) or above it (a real proof).
-fn crossing_by(slop: f64) -> Lp {
+fn crossing_by(slop: f64) -> Model {
     let rhs = 13.0;
-    Lp {
+    Model {
         name: "presolve-1492".into(),
         sense: Sense::Minimize,
         obj: vec![1.0, 0.0],
@@ -76,7 +76,7 @@ fn crossing_by(slop: f64) -> Lp {
     }
 }
 
-fn presolve_status(lp: &Lp) -> PresolveStatus {
+fn presolve_status(lp: &Model) -> PresolveStatus {
     DefaultPresolve::default().presolve(lp).status
 }
 
@@ -162,7 +162,7 @@ fn the_crossed_column_is_fixed_inside_the_tolerance_not_left_inverted() {
 fn a_genuinely_infeasible_model_is_unaffected() {
     // The ordinary infeasible case must keep behaving exactly as before: a flatly contradictory
     // bound pair is proved without a solve, at any tolerance.
-    let lp = Lp {
+    let lp = Model {
         name: "flatly-infeasible".into(),
         sense: Sense::Minimize,
         obj: vec![1.0],

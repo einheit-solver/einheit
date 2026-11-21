@@ -17,10 +17,10 @@ use einheit::lp::basis::{Basis, BasisColumns, SparseLu, SparseVec};
 use einheit::lp::simplex::{Options, PresolveMode, solve};
 use einheit::lp::solution::{Solution, Status};
 use einheit::model::mps::parse_mps;
-use einheit::model::{Lp, Sense};
+use einheit::model::{Model, Sense};
 
 /// Solve with the routing lever on/off (presolve off so the roster models are solved as-is).
-fn solve_arm(lp: &Lp, routing: bool) -> Solution {
+fn solve_arm(lp: &Model, routing: bool) -> Solution {
     let opts = Options {
         presolve: PresolveMode::Off,
         ftran_col_routing: routing,
@@ -32,7 +32,7 @@ fn solve_arm(lp: &Lp, routing: bool) -> Solution {
 /// A banded LP big enough that structural columns pass the strict `K_HYPER_COL_INPUT` gate
 /// (3-nnz columns at m = 200 → input density 0.015) with locally-banded factors, so the routed
 /// path genuinely fires in PR CI — the guaranteed-trigger fixture the non-vacuity arm needs.
-fn band_lp(n: usize) -> Lp {
+fn band_lp(n: usize) -> Model {
     let m = n;
     let mut col_ptr = vec![0usize; n + 1];
     let mut row_idx = Vec::new();
@@ -47,7 +47,7 @@ fn band_lp(n: usize) -> Lp {
         }
         col_ptr[j + 1] = row_idx.len();
     }
-    Lp {
+    Model {
         name: "ftran-col-routing-gate-band".into(),
         sense: Sense::Minimize,
         obj: vec![1.0; n],

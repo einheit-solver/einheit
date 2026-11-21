@@ -5,13 +5,13 @@
 
 #![cfg(feature = "mip")]
 
-use einheit::lp::{Lp, Sense, VarType};
+use einheit::lp::{Model, Sense, VarType};
 use einheit::mip;
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 
 /// max 3x + 2y  s.t.  3x + 4y ≤ 6,  x, y binary — optimum 3 at (1, 0).
-fn knapsack() -> Lp {
-    let mut b = LpBuilder::new();
+fn knapsack() -> Model {
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let x = b.add_var("x", 3.0, 0.0, 1.0);
     let y = b.add_var("y", 2.0, 0.0, 1.0);
@@ -24,8 +24,8 @@ fn knapsack() -> Lp {
 /// A 6-var general-integer knapsack pair that needs a real tree: min −(5a+4b+3c+7d+2e+6f)
 /// s.t. two overlapping capacity rows, vars in [0, 3]. Optimum is integral but the root is not,
 /// and several levels of branching (with re-branched columns) happen before the proof closes.
-fn deeper() -> Lp {
-    let mut b = LpBuilder::new();
+fn deeper() -> Model {
+    let mut b = ModelBuilder::new();
     let obj = [5.0, 4.0, 3.0, 7.0, 2.0, 6.0];
     let w1 = [3.0, 2.0, 4.0, 5.0, 1.0, 3.0];
     let w2 = [1.0, 3.0, 2.0, 4.0, 2.0, 5.0];

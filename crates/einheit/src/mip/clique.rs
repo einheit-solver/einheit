@@ -55,7 +55,7 @@
 
 use std::time::Instant;
 
-use crate::lp::Lp;
+use crate::lp::Model;
 
 use crate::mip::cuts::RowView;
 
@@ -114,7 +114,7 @@ pub fn value(x: &[f64], l: u32) -> f64 {
 /// Whether column `j` is a binary of `lp`: integer, with bounds exactly `[0, 1]`.
 #[inline]
 #[must_use]
-pub fn is_binary(lp: &Lp, j: usize) -> bool {
+pub fn is_binary(lp: &Model, j: usize) -> bool {
     lp.is_integer(j) && lp.col_lower[j] == 0.0 && lp.col_upper[j] == 1.0
 }
 
@@ -214,13 +214,13 @@ pub struct CliqueTable {
 impl CliqueTable {
     /// The clique table of `lp`'s rows over its binaries, merged (module docs).
     #[must_use]
-    pub fn new(lp: &Lp) -> CliqueTable {
+    pub fn new(lp: &Model) -> CliqueTable {
         CliqueTable::build(lp, true)
     }
 
     /// The clique table of `lp`'s rows; `merge` false keeps the rows' cliques as they are.
     #[must_use]
-    pub fn build(lp: &Lp, merge: bool) -> CliqueTable {
+    pub fn build(lp: &Model, merge: bool) -> CliqueTable {
         CliqueTable::with_conflicts(lp, merge, &[])
     }
 
@@ -228,7 +228,7 @@ impl CliqueTable {
     /// for every integer-feasible point of `lp` ([`crate::mip::probing::probe_conflicts`]); a pair over
     /// a column that is not a binary of `lp` is left out.
     #[must_use]
-    pub fn with_conflicts(lp: &Lp, merge: bool, conflicts: &[(u32, u32)]) -> CliqueTable {
+    pub fn with_conflicts(lp: &Model, merge: bool, conflicts: &[(u32, u32)]) -> CliqueTable {
         let started = Instant::now();
         let literals = 2 * lp.num_cols();
         let cap = ((ENTRY_SHARE * lp.nnz() as f64) as usize)
@@ -399,7 +399,7 @@ impl CliqueTable {
 }
 
 /// The cliques of `lp`'s row sides (module docs), at most `cap` entries.
-fn row_cliques(lp: &Lp, cap: usize) -> Flat {
+fn row_cliques(lp: &Model, cap: usize) -> Flat {
     let n = lp.num_cols();
     let binary: Vec<bool> = (0..n).map(|j| is_binary(lp, j)).collect();
     let rows = RowView::new(lp);
@@ -725,13 +725,13 @@ fn merged(rows: &Flat, literals: usize, budget: u64, stats: &mut CliqueStats) ->
 mod tests {
     use super::*;
     use crate::lp::VarType;
-    use crate::model::LpBuilder;
+    use crate::model::ModelBuilder;
 
     /// A row for [`binaries`]: its `(column, coefficient)` terms, then its lower and upper side.
     type RowSpec<'a> = (&'a [(usize, f64)], f64, f64);
 
-    fn binaries(n: usize, rows: &[RowSpec<'_>]) -> Lp {
-        let mut b = LpBuilder::new();
+    fn binaries(n: usize, rows: &[RowSpec<'_>]) -> Model {
+        let mut b = ModelBuilder::new();
         let v: Vec<_> = (0..n)
             .map(|j| b.add_var(format!("x{j}"), 0.0, 0.0, 1.0))
             .collect();
@@ -845,8 +845,8 @@ mod tests {
 
     /// A random model over `n` binaries and two continuous columns: set-packing rows, pairs,
     /// implications, knapsack sides of both directions, and rows with a continuous term.
-    fn random_model(rng: &mut Lcg, n: usize, m: usize) -> Lp {
-        let mut b = LpBuilder::new();
+    fn random_model(rng: &mut Lcg, n: usize, m: usize) -> Model {
+        let mut b = ModelBuilder::new();
         let mut v: Vec<_> = (0..n)
             .map(|j| b.add_var(format!("x{j}"), 0.0, 0.0, 1.0))
             .collect();
@@ -927,7 +927,7 @@ mod tests {
 
     /// Whether the binary assignment `bits` extends to a feasible point: the rows' activity range
     /// over the continuous columns' bounds meets each row's sides.
-    fn extends(lp: &Lp, n: usize, bits: u32) -> bool {
+    fn extends(lp: &Model, n: usize, bits: u32) -> bool {
         let rows = RowView::new(lp);
         (0..rows.len()).all(|i| {
             let (cols, vals) = rows.row(i);
@@ -1055,8 +1055,8 @@ mod tests {
 
     /// A random binary model whose rows make equivalent literals: implications both ways,
     /// equations `x + y = 1`, pairs, covering pairs and short packing rows.
-    fn equivalence_model(rng: &mut Lcg, n: usize, m: usize) -> Lp {
-        let mut b = LpBuilder::new();
+    fn equivalence_model(rng: &mut Lcg, n: usize, m: usize) -> Model {
+        let mut b = ModelBuilder::new();
         let v: Vec<_> = (0..n)
             .map(|j| b.add_var(format!("x{j}"), 0.0, 0.0, 1.0))
             .collect();

@@ -15,11 +15,11 @@
 
 use std::sync::Arc;
 
-use einheit::lp::{Lp, Sense, VarType};
+use einheit::lp::{Model, Sense, VarType};
 use einheit::mip;
 use einheit::mip::incumbent;
 use einheit::mip::level2::{Level2, Loopback, SharedIncumbent};
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 
 const INF: f64 = f64::INFINITY;
 
@@ -41,8 +41,8 @@ fn opts(presolve: bool, racers: usize) -> mip::Options {
 /// min −3a − 2b − 4c + s + f  s.t.  a ≤ 4.5,  a + b + c + s = 12,  2a + 3b + 4c + f ≤ 20.5, with a, b, c
 /// integer in [0, 10], f integer fixed at 3 and s free. The presolve fixes f, turns the singleton
 /// row into a ≤ 4 and substitutes the free s out of the equation.
-fn reducible() -> Lp {
-    let mut bld = LpBuilder::new();
+fn reducible() -> Model {
+    let mut bld = ModelBuilder::new();
     let a = bld.add_var("a", -3.0, 0.0, 10.0);
     let b = bld.add_var("b", -2.0, 0.0, 10.0);
     let c = bld.add_var("c", -4.0, 0.0, 10.0);
@@ -69,8 +69,8 @@ fn reducible() -> Lp {
 
 /// A 30-item, 3-row 0/1 multi-knapsack with pseudo-random weights: a real tree, which the
 /// presolve cannot reduce.
-fn multi_knapsack() -> Lp {
-    let mut b = LpBuilder::new();
+fn multi_knapsack() -> Model {
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let mut seed: u64 = 0x2674;
     let mut next = |lo: u64, span: u64| {
@@ -143,7 +143,7 @@ fn the_presolve_reduces_what_it_can_and_nothing_is_rejected() {
 fn a_model_the_presolve_leaves_without_integers_reports_the_postsolved_point() {
     // min x + z1 + 2·z2  s.t.  x + z1 + z2 ≥ 2.5,  z1 − z2 ≤ 1, x integer fixed at 1, z1, z2 ≥ 0.
     // The presolve fixes x, and the continuous rest is an LP with optimum z1 = 1.25, z2 = 0.25.
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     let x = b.add_var("x", 1.0, 1.0, 1.0);
     let z1 = b.add_var("z1", 1.0, 0.0, INF);
     let z2 = b.add_var("z2", 2.0, 0.0, INF);
@@ -169,7 +169,7 @@ fn a_model_the_presolve_leaves_without_integers_reports_the_postsolved_point() {
 fn a_model_the_presolve_removes_entirely_reports_the_postsolved_point() {
     // min x + y  s.t.  x + y ≤ 4, x integer fixed at 2, y integer fixed at 1: both columns are
     // fixed, the row is then empty, and nothing is left to search.
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     let x = b.add_var("x", 1.0, 2.0, 2.0);
     let y = b.add_var("y", 1.0, 1.0, 1.0);
     b.add_constraint("cap", &[(x, 1.0), (y, 1.0)], -INF, 4.0);
@@ -189,7 +189,7 @@ fn a_model_the_presolve_removes_entirely_reports_the_postsolved_point() {
 #[test]
 fn a_model_whose_integer_box_holds_no_integer_is_infeasible() {
     // x integer in [0.2, 0.8]: no integer point, which the presolve's rounding proves.
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     let x = b.add_var("x", 1.0, 0.2, 0.8);
     let y = b.add_var("y", 1.0, 0.0, 1.0);
     b.add_constraint("row", &[(x, 1.0), (y, 1.0)], 0.5, INF);

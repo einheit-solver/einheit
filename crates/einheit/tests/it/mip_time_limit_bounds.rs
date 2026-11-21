@@ -6,14 +6,14 @@
 
 #![cfg(feature = "mip")]
 
-use einheit::lp::{Lp, Sense, VarType};
+use einheit::lp::{Model, Sense, VarType};
 use einheit::mip::{Options, RootLp, Status, solve};
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 
 /// A two-item knapsack: max `5x + 4y` with `6x + 4y ≤ 9` over binaries. Both items do not fit,
 /// so the optimum takes `x` alone, objective 5; the relaxation's is 8.
-fn knapsack() -> Lp {
-    let mut b = LpBuilder::new();
+fn knapsack() -> Model {
+    let mut b = ModelBuilder::new();
     let x = b.add_var("x", 5.0, 0.0, 1.0);
     let y = b.add_var("y", 4.0, 0.0, 1.0);
     b.add_constraint("cap", &[(x, 6.0), (y, 4.0)], f64::NEG_INFINITY, 9.0);

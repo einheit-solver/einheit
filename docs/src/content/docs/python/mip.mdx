@@ -33,14 +33,14 @@ It prints:
 
 <Code code={nativeOut} lang="text" />
 
-`Lp.has_integer_vars` says whether a model has integer columns, and so which solver
+`Model.has_integer_vars` says whether a model has integer columns, and so which solver
 `einheit.solve` runs.
 
-To build a model in code, pass `integer=True` to `LpBuilder.add_var`. A column with
+To build a model in code, pass `integer=True` to `ModelBuilder.add_var`. A column with
 `integer=True` and the bounds `[0, 1]` is binary:
 
 ```python
-b = einheit.LpBuilder("demo")
+b = einheit.ModelBuilder("demo")
 x = b.add_var("x", 1.0, 0.0, 10.0, integer=True)
 ```
 

@@ -17,14 +17,14 @@ use crate::common;
 use common::{OPT_TOL, assert_close, assert_feasible_and_consistent};
 use einheit::lp::simplex::{Driver, DualPhase1Mode, EdgeWeightMode, Options, PresolveMode, solve};
 use einheit::lp::solution::Status;
-use einheit::model::{Lp, Sense};
+use einheit::model::{Model, Sense};
 
 /// The exact reduced LP from `presolve_property` trial 306 (LCG seed `0x9E50_1E50_0609_2026`), the
 /// minimal reproducer: 2 cols × 1 row, Maximize. x0 ∈ [0, 2.547], x1 ∈ [0.673, 4.150] (x1 boxed); a
 /// single *range* row −7.7236 ≤ −0.8911·x0 − 1.8612·x1 ≤ −3.5219. Built directly so the regression
 /// does not depend on the fuzz generator's internals.
-fn trial_306_reduced() -> Lp {
-    Lp {
+fn trial_306_reduced() -> Model {
+    Model {
         name: "boundflip-singular-306".into(),
         sense: Sense::Maximize,
         obj: vec![-2.299_335_707_808_229, -1.281_841_549_372_906_3],
@@ -42,7 +42,7 @@ fn trial_306_reduced() -> Lp {
     }
 }
 
-fn dual_solve(lp: &Lp, phase1: DualPhase1Mode) -> einheit::lp::solution::Solution {
+fn dual_solve(lp: &Model, phase1: DualPhase1Mode) -> einheit::lp::solution::Solution {
     solve(
         lp,
         &Options {

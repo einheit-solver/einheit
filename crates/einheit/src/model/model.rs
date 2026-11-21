@@ -20,7 +20,7 @@ pub enum Sense {
     Maximize,
 }
 
-/// The declared **integrality** of a variable. Recorded per column in [`Lp::col_type`].
+/// The declared **integrality** of a variable. Recorded per column in [`Model::col_type`].
 ///
 /// This is *inert for the LP relaxation*: the continuous simplex reads only the objective, matrix,
 /// and bounds — never the type — so relaxing a model is exactly solving it with every column treated
@@ -37,7 +37,7 @@ pub enum VarType {
     /// A real-valued variable — the default, and the only kind the relaxation ever sees.
     #[default]
     Continuous = 0,
-    /// An integer variable (its box comes from [`Lp::col_lower`]/[`Lp::col_upper`]).
+    /// An integer variable (its box comes from [`Model::col_lower`]/[`Model::col_upper`]).
     Integer = 1,
     /// A binary variable — integer with the declared box `[0, 1]`.
     Binary = 2,
@@ -59,7 +59,7 @@ impl VarType {
 /// nonzeros are `row_idx[col_ptr[j]..col_ptr[j + 1]]` paired with `val[..]`. All coefficient
 /// vectors are in the model's original [`Sense`]; the solver normalizes internally.
 #[derive(Debug, Clone, Default)]
-pub struct Lp {
+pub struct Model {
     /// Instance name (from the MPS `NAME` record), informational only.
     pub name: String,
     /// Optimization sense.
@@ -94,8 +94,8 @@ pub struct Lp {
     /// does. All-[`Continuous`](VarType::Continuous) means a pure LP.
     ///
     /// Invariant: `col_type` is **either empty (every variable continuous) or has length
-    /// [`num_cols()`](Self::num_cols)**. The parsers and [`LpBuilder`](crate::model::LpBuilder) produce the
-    /// canonical full-length form; a hand-built `Lp` may leave it empty to mean all-continuous. Always
+    /// [`num_cols()`](Self::num_cols)**. The parsers and [`ModelBuilder`](crate::model::ModelBuilder) produce the
+    /// canonical full-length form; a hand-built `Model` may leave it empty to mean all-continuous. Always
     /// read it through [`is_integer`](Self::is_integer) (which treats an out-of-range/empty entry as
     /// continuous) — never index it directly.
     pub col_type: Vec<VarType>,
@@ -107,7 +107,7 @@ pub struct Lp {
     pub row_names: Vec<String>,
 }
 
-impl Lp {
+impl Model {
     /// Number of variables `n`.
     #[must_use]
     pub fn num_cols(&self) -> usize {

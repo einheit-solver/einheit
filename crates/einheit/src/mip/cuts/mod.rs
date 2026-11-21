@@ -42,7 +42,7 @@ pub use root::{
 };
 pub use zerohalf::separate_zero_half;
 
-use crate::lp::Lp;
+use crate::lp::Model;
 use manager::Screened;
 use mir::{Estimator, screen_cmir_terms};
 
@@ -61,7 +61,7 @@ impl RowView {
     /// Gather `lp`'s rows (one counting pass, one fill pass; column order within a row is
     /// ascending because the fill walks columns in order).
     #[must_use]
-    pub fn new(lp: &Lp) -> Self {
+    pub fn new(lp: &Model) -> Self {
         let m = lp.num_rows();
         let mut row_ptr = vec![0usize; m + 1];
         for &i in &lp.row_idx {
@@ -118,7 +118,7 @@ impl RowView {
 #[must_use]
 pub fn separate_cmir(
     rows: &mut RowView,
-    lp: &Lp,
+    lp: &Model,
     x_star: &[f64],
     params: &MirParams,
     select: &ManagerParams,
@@ -238,7 +238,7 @@ pub fn separate_cmir(
 /// statement over it is `n + m + k` long (structurals, the original rows' logicals, then the
 /// cuts').
 #[must_use]
-pub fn with_cuts(lp: &Lp, cuts: &[Cut]) -> Lp {
+pub fn with_cuts(lp: &Model, cuts: &[Cut]) -> Model {
     let (n, m) = (lp.num_cols(), lp.num_rows());
     let extra: usize = cuts.iter().map(|c| c.cols.len()).sum();
     // Per-column counts of cut nonzeros, then one merged CSC: each column's original entries,
@@ -272,7 +272,7 @@ pub fn with_cuts(lp: &Lp, cuts: &[Cut]) -> Lp {
             next[j] += 1;
         }
     }
-    let mut out = Lp {
+    let mut out = Model {
         col_ptr,
         row_idx,
         val,
@@ -290,7 +290,7 @@ pub fn with_cuts(lp: &Lp, cuts: &[Cut]) -> Lp {
 mod tests {
     use super::*;
     use crate::lp::VarType;
-    use crate::model::LpBuilder;
+    use crate::model::ModelBuilder;
 
     /// The cosine of two cuts' coefficient vectors.
     pub(super) fn cosine(a: &Cut, b: &Cut) -> f64 {
@@ -307,7 +307,7 @@ mod tests {
     /// `with_cuts` appends each cut as a `≤` row and keeps every original entry in place.
     #[test]
     fn with_cuts_appends_rows_in_order() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", 1.0, 0.0, 3.0);
         let y = b.add_var("y", 1.0, 0.0, 3.0);
         b.add_constraint("r0", &[(x, 2.0), (y, 1.0)], f64::NEG_INFINITY, 4.0);
@@ -345,7 +345,7 @@ mod tests {
     /// of the four distinct cuts once.
     #[test]
     fn cmir_derives_one_cut_of_parallel_rows_and_stops_at_the_cap() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x: Vec<_> = (0..11)
             .map(|j| b.add_var(format!("x{j}"), 0.0, 0.0, 1.0))
             .collect();

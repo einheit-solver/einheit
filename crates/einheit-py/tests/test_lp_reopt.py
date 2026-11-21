@@ -18,8 +18,8 @@ import einheit
 OPT_TOL = 1e-9
 
 
-def _staircase(n: int = 60) -> einheit.Lp:
-    b = einheit.LpBuilder("staircase")
+def _staircase(n: int = 60) -> einheit.Model:
+    b = einheit.ModelBuilder("staircase")
     xs = [b.add_var(f"x{j}", -1.0, 0.0, 1.0) for j in range(n)]
     for j in range(n - 1):
         b.add_constraint(f"c{j}", [(xs[j], 1.0), (xs[j + 1], 1.0)], -math.inf, 1.0)

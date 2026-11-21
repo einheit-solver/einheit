@@ -33,7 +33,7 @@ class Box final : public ep::LpBackend {
 public:
     explicit Box(const ep::Config& config) : tie_upper_(config.string("tie") == "upper") {}
 
-    void solve(const ep::Lp& lp, const ep::SolveContext& ctx, ep::SolutionSink& out) override {
+    void solve(const ep::Model& lp, const ep::SolveContext& ctx, ep::SolutionSink& out) override {
         if (lp.n_rows != 0) {
             throw ep::Error("the box backend solves only models without rows");
         }
@@ -50,7 +50,7 @@ private:
 };
 ```
 
-- `Lp` is a view of the model for the call: `std::span`s over the objective, the column-wise matrix
+- `Model` is a view of the model for the call: `std::span`s over the objective, the column-wise matrix
   (`col_ptr`, `row_idx`, `val`) and the bounds. Copy what you keep.
 - `SolutionSink` copies what you give it. Set at least the status. An optimum needs the objective
   and a point with one value per column; einheit refuses an answer without them, and refuses

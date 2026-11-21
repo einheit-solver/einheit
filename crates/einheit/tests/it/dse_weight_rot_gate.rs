@@ -51,7 +51,7 @@ use einheit::lp::simplex::{
 };
 use einheit::lp::solution::{Solution, Status};
 use einheit::model::mps::parse_mps;
-use einheit::model::{Lp, Sense};
+use einheit::model::{Model, Sense};
 
 // =================================================================================================
 // Construction + invocation helpers.
@@ -61,14 +61,14 @@ use einheit::model::{Lp, Sense};
 /// pre-flip carry of ADR 0083 (the DSE divergence reset is removed: the field's weight schedule). See [`dual_dse`].
 const DIVERGENCE_MAX_PRE_FLIP: f64 = 30.0;
 
-/// Assemble an `Lp` from dense rows `lo ≤ coeffs·x ≤ hi` and per-column boxes (CSC). Same shape as
+/// Assemble a `Model` from dense rows `lo ≤ coeffs·x ≤ hi` and per-column boxes (CSC). Same shape as
 /// the sibling driver gates.
 fn build(
     sense: Sense,
     obj: &[f64],
     col_bounds: &[(f64, f64)],
     rows: &[(Vec<f64>, f64, f64)],
-) -> Lp {
+) -> Model {
     let n = obj.len();
     let m = rows.len();
     let mut col_ptr = vec![0usize; n + 1];
@@ -83,7 +83,7 @@ fn build(
         }
         col_ptr[j + 1] = row_idx.len();
     }
-    Lp {
+    Model {
         name: "rot-gate".into(),
         sense,
         obj: obj.to_vec(),
@@ -116,7 +116,7 @@ fn build(
 /// sustain bar, where the divergence reset is the guard's only trigger) the guard then never fires:
 /// ROT-3 read ON = 0 recomputes. Measured 2026-09-18 with the pin: ON 26 recomputes, OFF 0, the same
 /// optimum.
-fn dual_dse(lp: &Lp, smart: bool) -> Solution {
+fn dual_dse(lp: &Model, smart: bool) -> Solution {
     solve(
         lp,
         &Options {
@@ -139,7 +139,7 @@ fn dual_dse(lp: &Lp, smart: bool) -> Solution {
 
 /// Solve `lp` with **dual + Dantzig** (the independent leaving-rule oracle, no edge weights at all)
 /// and with the **primal** driver — both presolve-off — for the same-optimum cross-checks.
-fn dantzig_and_primal(lp: &Lp) -> (Solution, Solution) {
+fn dantzig_and_primal(lp: &Model) -> (Solution, Solution) {
     let dantzig = solve(
         lp,
         &Options {
@@ -165,7 +165,7 @@ fn dantzig_and_primal(lp: &Lp) -> (Solution, Solution) {
 
 /// `min 3 x0 + 2 x1 + 4 x2` s.t. `x0+x1+x2 ≤ 5`, `2x0+x2 ≤ 4`, `x ≥ 0`. Dual-feasible at the slack
 /// basis (all `c_j ≥ 0`, `≤` rows), optimum `0` at the origin.
-fn dual_feasible_min() -> (Lp, f64) {
+fn dual_feasible_min() -> (Model, f64) {
     let lp = build(
         Sense::Minimize,
         &[3.0, 2.0, 4.0],
@@ -180,7 +180,7 @@ fn dual_feasible_min() -> (Lp, f64) {
 
 /// `min 1 x0 + 1 x1` s.t. `x0+x1 ≥ 3` (negated `≤`), `x ≥ 0`. Dual-feasible, non-trivial optimum `3`
 /// — proves the dual moves off the slack basis under DSE and still agrees with the oracles.
-fn dual_feasible_min_nontrivial() -> (Lp, f64) {
+fn dual_feasible_min_nontrivial() -> (Model, f64) {
     let lp = build(
         Sense::Minimize,
         &[1.0, 1.0],
@@ -204,7 +204,7 @@ fn dual_feasible_min_nontrivial() -> (Lp, f64) {
 fn rot_smart_refresh_reaches_same_optimum_fast() {
     let (df_min, df_min_opt) = dual_feasible_min();
     let (df_nt, df_nt_opt) = dual_feasible_min_nontrivial();
-    let cases: Vec<(&str, Lp, f64)> = vec![
+    let cases: Vec<(&str, Model, f64)> = vec![
         ("dual_feasible_min", df_min, df_min_opt),
         ("dual_feasible_nontrivial", df_nt, df_nt_opt),
         (

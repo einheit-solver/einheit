@@ -24,7 +24,7 @@ use crate::common;
 use common::{OPT_TOL, assert_close, assert_feasible_and_consistent};
 use einheit::lp::simplex::{Options, solve};
 use einheit::lp::solution::Status;
-use einheit::model::{Lp, Sense};
+use einheit::model::{Model, Sense};
 
 /// Tiny deterministic LCG — reproducible instance generation, no extern crate.
 struct Rng(u64);
@@ -52,7 +52,7 @@ impl Rng {
 /// two-sided rows whose windows are deliberately slack enough to stay feasible
 /// (lower well below, upper well above the activity at the box midpoint). Boxed
 /// columns guarantee a finite optimum, so the correct status is always Optimal.
-fn random_boxed_lp(rng: &mut Rng, n: usize, m: usize) -> Lp {
+fn random_boxed_lp(rng: &mut Rng, n: usize, m: usize) -> Model {
     let sense = if rng.below(2) == 0 {
         Sense::Minimize
     } else {
@@ -96,7 +96,7 @@ fn random_boxed_lp(rng: &mut Rng, n: usize, m: usize) -> Lp {
         col_ptr[j + 1] = row_idx.len();
     }
 
-    Lp {
+    Model {
         name: "random".into(),
         sense,
         obj,

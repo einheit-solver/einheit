@@ -22,8 +22,8 @@
 use crate::common;
 
 use common::{FeasBand, assert_same_optimum};
-use einheit::lp::{Driver, Lp, Options, Sense, Solution, Status, WarmStart, reoptimize, solve};
-use einheit::model::LpBuilder;
+use einheit::lp::{Driver, Model, Options, Sense, Solution, Status, WarmStart, reoptimize, solve};
+use einheit::model::ModelBuilder;
 
 /// Dual carry + the fixed-interval recompute probe (fire on every pivot) — both arms share it, so
 /// the only difference between them is the routing bar under test.
@@ -46,8 +46,8 @@ fn forced_opts(bar: Option<usize>) -> Options {
 
 /// The classic branching testbed (mirrors `reoptimize_gate`):
 /// max 5x + 4y  s.t.  6x + 4y ≤ 24,  x + 2y ≤ 6,  x, y ∈ [0, 10] — LP optimum (3, 1.5), obj 21.
-fn branching_lp() -> Lp {
-    let mut b = LpBuilder::new().named("NARROW_REOPT_GATE");
+fn branching_lp() -> Model {
+    let mut b = ModelBuilder::new().named("NARROW_REOPT_GATE");
     b.sense(Sense::Maximize);
     let x = b.add_var("x", 5.0, 0.0, 10.0);
     let y = b.add_var("y", 4.0, 0.0, 10.0);
@@ -57,7 +57,7 @@ fn branching_lp() -> Lp {
 }
 
 /// Cold-solve `lp` with `bounds` applied on a copy — the same-optimum oracle arm.
-fn cold_with_bounds(lp: &Lp, bounds: &[(usize, f64, f64)], opts: &Options) -> Solution {
+fn cold_with_bounds(lp: &Model, bounds: &[(usize, f64, f64)], opts: &Options) -> Solution {
     let mut node = lp.clone();
     for &(j, lo, hi) in bounds {
         node.col_lower[j] = lo;
@@ -69,7 +69,7 @@ fn cold_with_bounds(lp: &Lp, bounds: &[(usize, f64, f64)], opts: &Options) -> So
 /// Solve the root and warm-start the `y ≤ 1` child (the floor branch of the fractional y = 1.5)
 /// under `bar`, returning the child solution. The child forces real dual pivots, so the
 /// interval-1 probe fires recomputes inside the warm solve.
-fn warm_child(bar: Option<usize>) -> (Lp, Vec<(usize, f64, f64)>, Solution) {
+fn warm_child(bar: Option<usize>) -> (Model, Vec<(usize, f64, f64)>, Solution) {
     let lp = branching_lp();
     let root = solve(&lp, &forced_opts(None));
     assert_eq!(root.status, Status::Optimal, "root LP must solve");

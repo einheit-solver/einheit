@@ -7,7 +7,7 @@
 
 use crate::common;
 use einheit::lp::{Options, Sense, Status, StopReason};
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 use einheit::plugin::{Registry, RegistryError};
 use std::path::PathBuf;
 use std::process::Command;
@@ -47,8 +47,8 @@ fn registry() -> Registry {
 }
 
 /// Maximize `x + 2y` over the box `[0, 3] x [0, 5]`.
-fn model() -> einheit::lp::Lp {
-    let mut b = LpBuilder::new();
+fn model() -> einheit::lp::Model {
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let x = b.add_var("x", 1.0, 0.0, 3.0);
     let y = b.add_var("y", 2.0, 0.0, 5.0);

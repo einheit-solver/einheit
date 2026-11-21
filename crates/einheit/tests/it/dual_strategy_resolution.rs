@@ -20,14 +20,14 @@ use std::collections::HashSet;
 
 use common::{OPT_TOL, assert_close, assert_feasible_and_consistent, fixture};
 use einheit::lp::simplex::{DualPhase1Mode, EdgeWeightMode, Options, carry_composition, solve};
-use einheit::lp::{Lp, Sense, Status, WarmStart, reoptimize};
-use einheit::model::LpBuilder;
+use einheit::lp::{Model, Sense, Status, WarmStart, reoptimize};
+use einheit::model::ModelBuilder;
 use einheit::model::mps::parse_mps;
 
 /// afiro's published optimum.
 const AFIRO_OPT: f64 = -464.753_142_857_142_9;
 
-fn afiro() -> Lp {
+fn afiro() -> Model {
     parse_mps(&fixture("afiro.mps")).expect("afiro.mps must parse")
 }
 
@@ -146,8 +146,8 @@ fn a_one_strategy_change_moves_only_that_strategy() {
 
 /// max 5x + 4y  s.t.  6x + 4y <= 24,  x + 2y <= 6,  x, y in [0, 10] — LP optimum (3, 1.5), so the
 /// child `y <= 1` is a genuine warm re-solve.
-fn branching_lp() -> Lp {
-    let mut b = LpBuilder::new().named("DUAL_STRATEGY_RESOLUTION");
+fn branching_lp() -> Model {
+    let mut b = ModelBuilder::new().named("DUAL_STRATEGY_RESOLUTION");
     b.sense(Sense::Maximize);
     let x = b.add_var("x", 5.0, 0.0, 10.0);
     let y = b.add_var("y", 4.0, 0.0, 10.0);

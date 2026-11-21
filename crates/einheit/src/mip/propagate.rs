@@ -47,7 +47,7 @@
 //! The box is a copy of the model's bounds plus an undo list, so moving to the next node costs
 //! what changed, not the model's width, and a node allocates nothing.
 
-use crate::lp::Lp;
+use crate::lp::Model;
 use crate::lp::compensated::Compensated;
 
 use crate::mip::conflict::ConflictKind;
@@ -92,7 +92,7 @@ pub struct RowView {
 impl RowView {
     /// Transpose `lp`'s column-major matrix (zero coefficients dropped).
     #[must_use]
-    pub fn new(lp: &Lp) -> Self {
+    pub fn new(lp: &Model) -> Self {
         let m = lp.num_rows();
         let mut start = vec![0usize; m + 1];
         for (&i, &a) in lp.row_idx.iter().zip(&lp.val) {
@@ -219,7 +219,7 @@ pub struct Move {
 impl NodeBox {
     /// A box over `lp`'s columns, at the model's bounds.
     #[must_use]
-    pub fn new(lp: &Lp) -> Self {
+    pub fn new(lp: &Model) -> Self {
         let n = lp.num_cols();
         NodeBox {
             base_lo: lp.col_lower.clone(),
@@ -678,7 +678,7 @@ fn exact_bound(b: f64) -> bool {
 }
 
 impl ExactActivities {
-    fn new(lp: &Lp, rows: &RowView, nb: &NodeBox) -> Self {
+    fn new(lp: &Model, rows: &RowView, nb: &NodeBox) -> Self {
         let m = lp.num_rows();
         let mut e = ExactActivities {
             exact: vec![false; m],
@@ -739,7 +739,7 @@ impl ExactActivities {
     }
 
     /// Bring the activities to `nb`'s box, from the columns it logged as written.
-    fn sync(&mut self, lp: &Lp, nb: &mut NodeBox) {
+    fn sync(&mut self, lp: &Model, nb: &mut NodeBox) {
         for &j in &nb.dirty {
             let j = j as usize;
             let (l, h) = (nb.lo[j], nb.hi[j]);
@@ -798,7 +798,7 @@ pub trait Propagate {
     /// [`Infeasible`] when the kind proves the box holds no feasible point.
     fn propagate(
         &mut self,
-        lp: &Lp,
+        lp: &Model,
         nb: &mut NodeBox,
         tol: Tolerances,
         work: &mut u64,
@@ -830,7 +830,7 @@ pub struct LinearRows<'r> {
 impl<'r> LinearRows<'r> {
     /// The rows of `lp`, transposed in `rows`.
     #[must_use]
-    pub fn new(lp: &Lp, rows: &'r RowView) -> Self {
+    pub fn new(lp: &Model, rows: &'r RowView) -> Self {
         let m = lp.num_rows();
         LinearRows {
             rows,
@@ -849,7 +849,7 @@ impl<'r> LinearRows<'r> {
     /// queued row they prove can tighten nothing (`ExactActivities`). The box then logs every
     /// bound write for them. Costs one pass over the matrix here and, per bound change, a pass
     /// over the changed column.
-    pub fn exact_activities(&mut self, lp: &Lp, nb: &mut NodeBox) {
+    pub fn exact_activities(&mut self, lp: &Model, nb: &mut NodeBox) {
         nb.track_dirty = true;
         nb.dirty.clear();
         self.exact = Some(ExactActivities::new(lp, self.rows, nb));
@@ -863,7 +863,7 @@ impl<'r> LinearRows<'r> {
     }
 
     /// Queue the rows of every column the box logged since this kind last read it.
-    fn take_changes(&mut self, lp: &Lp, nb: &NodeBox) {
+    fn take_changes(&mut self, lp: &Model, nb: &NodeBox) {
         if self.generation != nb.generation {
             self.generation = nb.generation;
             self.seen = 0;
@@ -905,7 +905,7 @@ impl<'r> LinearRows<'r> {
 impl Propagate for LinearRows<'_> {
     fn propagate(
         &mut self,
-        lp: &Lp,
+        lp: &Model,
         nb: &mut NodeBox,
         tol: Tolerances,
         work: &mut u64,
@@ -1104,7 +1104,7 @@ pub struct Propagator<'r> {
 impl<'r> Propagator<'r> {
     /// A box over `lp` at the model's bounds, with its rows (`rows`, transposed from `lp`).
     #[must_use]
-    pub fn new(lp: &Lp, rows: &'r RowView) -> Self {
+    pub fn new(lp: &Model, rows: &'r RowView) -> Self {
         Propagator {
             nb: NodeBox::new(lp),
             linear: LinearRows::new(lp, rows),
@@ -1205,7 +1205,7 @@ impl<'r> Propagator<'r> {
     }
 
     /// Keep running exact activities of the linear rows ([`LinearRows::exact_activities`]).
-    pub fn exact_activities(&mut self, lp: &Lp) {
+    pub fn exact_activities(&mut self, lp: &Model) {
         self.linear.exact_activities(lp, &mut self.nb);
     }
 
@@ -1287,7 +1287,7 @@ impl<'r> Propagator<'r> {
     ///
     /// # Errors
     /// [`Infeasible`] when a kind proves the box holds no feasible point.
-    pub fn propagate(&mut self, lp: &Lp, tol: Tolerances, work: u64) -> Result<(), Infeasible> {
+    pub fn propagate(&mut self, lp: &Model, tol: Tolerances, work: u64) -> Result<(), Infeasible> {
         let mut left = work;
         loop {
             self.propagate_rows(lp, tol, &mut left)?;
@@ -1320,7 +1320,7 @@ impl<'r> Propagator<'r> {
     /// The indicators and the linear rows, as [`propagate`](Self::propagate) runs them.
     fn propagate_rows(
         &mut self,
-        lp: &Lp,
+        lp: &Model,
         tol: Tolerances,
         left: &mut u64,
     ) -> Result<(), Infeasible> {
@@ -1398,8 +1398,8 @@ fn residual(act: Compensated, inf: u32, a: f64, b: f64) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::{Infeasible, Propagate, Propagator, RowView, Tolerances};
-    use crate::lp::{Lp, VarType};
-    use crate::model::LpBuilder;
+    use crate::lp::{Model, VarType};
+    use crate::model::ModelBuilder;
 
     const TOL: Tolerances = Tolerances {
         feas: 1e-6,
@@ -1417,7 +1417,7 @@ mod tests {
     fn a_box_a_row_proved_empty_reloads_to_the_model_bounds() {
         // x integer in [0, 3], y in [0, 0.4]; 2.45 ≤ x + y ≤ 2.5 holds for no integer x. From its
         // upper side the row lowers x to 2, then from its lower side it raises x to 3: empty.
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", 0.0, 0.0, 3.0);
         let y = b.add_var("y", 0.0, 0.0, 0.4);
         b.add_constraint("r", &[(x, 1.0), (y, 1.0)], 2.45, 2.5);
@@ -1435,8 +1435,8 @@ mod tests {
         );
     }
 
-    fn binaries(n: usize, rows: &[Row<'_>]) -> Lp {
-        let mut b = LpBuilder::new();
+    fn binaries(n: usize, rows: &[Row<'_>]) -> Model {
+        let mut b = ModelBuilder::new();
         let v: Vec<_> = (0..n)
             .map(|j| b.add_var(format!("x{j}"), 0.0, 0.0, 1.0))
             .collect();
@@ -1517,7 +1517,7 @@ mod tests {
     #[test]
     fn an_integer_bound_is_rounded_inward() {
         // 2y ≤ 3 over y ∈ [0, 10] integer: y ≤ 1.
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let y = b.add_var("y", 0.0, 0.0, 10.0);
         b.add_constraint("r", &[(y, 2.0)], f64::NEG_INFINITY, 3.0);
         let mut lp = b.build().unwrap();
@@ -1534,7 +1534,7 @@ mod tests {
     fn a_continuous_bound_is_applied_as_derived() {
         // x + v ≤ 2000 with v ≥ 2000: x ≤ 0 exactly. Widened by the row's tolerance (2e-3 here)
         // the bound would be a vertex the model lacks, and the LP would sit on it.
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", -1.0, 0.0, 10.0);
         let v = b.add_var("v", 0.0, 2000.0, 5000.0);
         b.add_constraint("r", &[(x, 1.0), (v, 1.0)], f64::NEG_INFINITY, 2000.0);
@@ -1553,7 +1553,7 @@ mod tests {
         // 0.001·y ≤ 0.000999 over y ∈ [0, 5] integer: y = 1 violates the row by 1e-6, which the
         // incumbent check accepts (its tolerance is 1e-6 · max(1, |activity|)). Exactly, the
         // bound is y ≤ 0.999; widened by the row's tolerance before rounding, y ≤ 1 keeps it.
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let y = b.add_var("y", 1.0, 0.0, 5.0);
         b.add_constraint("r", &[(y, 0.001)], f64::NEG_INFINITY, 0.000_999);
         let mut lp = b.build().unwrap();

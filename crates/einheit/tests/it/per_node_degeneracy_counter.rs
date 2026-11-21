@@ -29,7 +29,7 @@ use crate::common;
 
 use common::fixture;
 use einheit::lp::simplex::PresolveMode;
-use einheit::lp::{Driver, Lp, LpReopt, Options, Status, WarmStart, solve};
+use einheit::lp::{Driver, LpReopt, Model, Options, Status, WarmStart, solve};
 use einheit::model::mps::parse_mps;
 
 /// Presolve off: the warm path never presolves, so the root must not either — otherwise the
@@ -42,13 +42,13 @@ fn engine_opts() -> Options {
     }
 }
 
-fn degen3() -> Lp {
+fn degen3() -> Model {
     parse_mps(&fixture("degen3.mps")).expect("parse degen3")
 }
 
 /// Three nodes, each pinning one structural column to the value the root gave it (rounded), so a
 /// child is a genuine re-solve under tightened bounds and still short.
-fn nodes(lp: &Lp, x: &[f64]) -> Vec<Vec<(usize, f64, f64)>> {
+fn nodes(lp: &Model, x: &[f64]) -> Vec<Vec<(usize, f64, f64)>> {
     let mut out = Vec::new();
     let mut taken = Vec::new();
     for j in 0..lp.num_cols() {

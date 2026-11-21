@@ -36,7 +36,9 @@
 //! columns fall outside the box: none may when the point is better than `Z`, and then every cut
 //! must hold at it too.
 
-use einheit::lp::{Driver, Lp, Options, PresolveMode, Sense, Solution, Status, fnv1a_f64s, solve};
+use einheit::lp::{
+    Driver, Model, Options, PresolveMode, Sense, Solution, Status, fnv1a_f64s, solve,
+};
 use einheit::mip::PruneRule;
 use einheit::mip::clique::CliqueTable;
 use einheit::mip::cuts::{AggregationRules, Derivation, RootCutParams, root_cut_loop};
@@ -281,7 +283,7 @@ fn main() -> ExitCode {
 /// The `--incumbent` read: `passes` rounds of reduced-cost fixing against `z`, propagation, a
 /// re-solve of the tightened model and the loop on it (see the module docs).
 fn incumbent_read(
-    lp: &Lp,
+    lp: &Model,
     x: &[f64],
     root: &Solution,
     opts: &Options,
@@ -306,7 +308,7 @@ fn incumbent_read(
     println!("root.lp_bound={}", root.objective);
     let mut model = lp.clone();
     // The relaxation whose duals the next pass certifies: the root LP's, then each loop's.
-    let mut relax: (Lp, Solution) = (lp.clone(), root.clone());
+    let mut relax: (Model, Solution) = (lp.clone(), root.clone());
     for pass in 0..passes {
         let (rlp, rsol) = &relax;
         if !cert.certify(

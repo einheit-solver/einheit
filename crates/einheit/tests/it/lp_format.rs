@@ -1,9 +1,9 @@
 //! Parser tests for [`einheit::model::lp_format::parse_lp`] (CPLEX LP format).
 //!
-//! The reader produces the **same** canonical [`Lp`] as [`einheit::model::mps::parse_mps`], so the
+//! The reader produces the **same** canonical [`Model`] as [`einheit::model::mps::parse_mps`], so the
 //! tests check two things:
 //!
-//! * **Hand-known models** — tiny LP-format files whose parsed [`Lp`] is worked out by hand:
+//! * **Hand-known models** — tiny LP-format files whose parsed [`Model`] is worked out by hand:
 //!   objective sense + coefficients, the two-sided row windows (`<=`, `>=`, `=`, ranged), and the
 //!   column bounds (`Bounds` forms, `free`, `Binary`). Each also *solves* to its known optimum, so
 //!   a structural misread surfaces as a wrong value.
@@ -17,7 +17,7 @@ use crate::common;
 use common::{assert_close, column, fixture};
 use einheit::lp::simplex::{Options, solve};
 use einheit::lp::solution::Status;
-use einheit::lp::{Lp, Sense};
+use einheit::lp::{Model, Sense};
 use einheit::model::VarType;
 use einheit::model::lp_format::parse_lp;
 use einheit::model::mps::parse_mps;
@@ -228,11 +228,11 @@ End
     assert_same_program(&from_mps, &from_lp);
 }
 
-/// Assert two [`Lp`]s describe the same program: same sense, objective, bounds, and matrix content
+/// Assert two [`Model`]s describe the same program: same sense, objective, bounds, and matrix content
 /// (compared per column via the `row -> value` map so CSC ordering is irrelevant). Names are not
 /// compared — MPS and LP carry different incidental labels for the same model.
 #[track_caller]
-fn assert_same_program(a: &Lp, b: &Lp) {
+fn assert_same_program(a: &Model, b: &Model) {
     assert_eq!(a.sense, b.sense, "sense");
     assert_eq!(a.num_cols(), b.num_cols(), "n");
     assert_eq!(a.num_rows(), b.num_rows(), "m");

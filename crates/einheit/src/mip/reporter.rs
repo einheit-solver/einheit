@@ -102,7 +102,7 @@ const FAMILIAR_PERIOD: f64 = 0.5;
 
 impl Familiar {
     #[must_use]
-    pub fn new(lp: &crate::lp::Lp, name: &str) -> Self {
+    pub fn new(lp: &crate::lp::Model, name: &str) -> Self {
         Familiar {
             name: name.to_string(),
             rows: lp.num_rows(),

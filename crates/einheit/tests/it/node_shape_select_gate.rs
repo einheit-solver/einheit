@@ -22,10 +22,10 @@ use common::{FeasBand, assert_same_optimum, fixture};
 use einheit::lp::simplex::{Options, PresolveMode, node_shape_metrics, node_shape_route, solve};
 use einheit::lp::solution::{NodeShapeRoute, Status};
 use einheit::model::mps::parse_mps;
-use einheit::model::{Lp, Sense};
+use einheit::model::{Model, Sense};
 
 /// Solve with the selector armed (presolve off so the routing reads the raw fixture as-is).
-fn selected(lp: &Lp) -> einheit::lp::solution::Solution {
+fn selected(lp: &Model) -> einheit::lp::solution::Solution {
     solve(
         lp,
         &Options {
@@ -37,7 +37,7 @@ fn selected(lp: &Lp) -> einheit::lp::solution::Solution {
 }
 
 /// The shipped dual carry (selector off), presolve off — the same-optimum oracle.
-fn carry(lp: &Lp) -> einheit::lp::solution::Solution {
+fn carry(lp: &Model) -> einheit::lp::solution::Solution {
     solve(
         lp,
         &Options {
@@ -49,7 +49,7 @@ fn carry(lp: &Lp) -> einheit::lp::solution::Solution {
 
 /// A **network / difference-constraint LP** — a path graph of `n` nodes (2-entry ±1 columns, every
 /// row degree ≤ 2). The detector must route this to **Crash** (share 1.0, max row degree ≤ 2).
-fn network_lp(n: usize) -> Lp {
+fn network_lp(n: usize) -> Model {
     let m = n - 1;
     let mut col_ptr = vec![0usize; n + 1];
     let mut row_idx = Vec::new();
@@ -65,7 +65,7 @@ fn network_lp(n: usize) -> Lp {
         }
         col_ptr[j + 1] = row_idx.len();
     }
-    Lp {
+    Model {
         name: "node-shape-gate-network".into(),
         sense: Sense::Minimize,
         obj: (0..n).map(|j| j as f64).collect(),
@@ -89,7 +89,7 @@ fn network_lp(n: usize) -> Lp {
 /// degree `n`**. The detector must route this to **Carry**: the max-row-degree clause is precisely
 /// what rejects the 28×-crash-loss family a single dense coupling row creates (rmatr100-p10 has
 /// share 0.97 but a degree-100 row).
-fn star_lp(n: usize) -> Lp {
+fn star_lp(n: usize) -> Model {
     // Column j: (+1 in the hub row 0, −1 in leaf row j+1). Rows: hub + n leaves = n+1.
     let m = n + 1;
     let mut col_ptr = vec![0usize; n + 1];
@@ -102,7 +102,7 @@ fn star_lp(n: usize) -> Lp {
         val.push(-1.0);
         col_ptr[j + 1] = row_idx.len();
     }
-    Lp {
+    Model {
         name: "node-shape-gate-star".into(),
         sense: Sense::Minimize,
         obj: (0..n).map(|j| 1.0 + j as f64).collect(),

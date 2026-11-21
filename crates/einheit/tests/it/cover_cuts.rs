@@ -13,13 +13,13 @@
 
 #![cfg(feature = "mip")]
 
-use einheit::lp::{Lp, Options, PresolveMode, Sense, Status, VarType, solve};
+use einheit::lp::{Model, Options, PresolveMode, Sense, Status, VarType, solve};
 use einheit::mip;
 use einheit::mip::cuts::{
     AggregationRules, Aggregator, CoverChoice, Cut, ManagerParams, MirParams, RowView,
     separate_aggregated,
 };
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 
 /// Tiny deterministic LCG — the models are reproducible bit for bit.
 struct Lcg(u64);
@@ -43,9 +43,9 @@ impl Lcg {
 /// the flows with `±1` coefficients, each an equality or a `≥` demand (on a quarter grid); and,
 /// sometimes, a budget row `Σ y ≤ B`. Columns `0..k` are the flows, `k..2k` the binaries. The
 /// objective charges each flow and each arc.
-fn flow_model(rng: &mut Lcg) -> (Lp, usize) {
+fn flow_model(rng: &mut Lcg) -> (Model, usize) {
     let k = rng.int(3, 5) as usize;
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     let x: Vec<_> = (0..k)
         .map(|a| b.add_var(format!("x{a}"), rng.int(1, 4) as f64, 0.0, 8.0))
         .collect();
@@ -112,7 +112,7 @@ fn lp_opts() -> Options {
 }
 
 /// `lp` with its binaries (columns `k..2k`) fixed at `ys`.
-fn with_binaries(lp: &Lp, k: usize, ys: u32) -> Lp {
+fn with_binaries(lp: &Model, k: usize, ys: u32) -> Model {
     let mut fixed = lp.clone();
     for a in 0..k {
         let v = f64::from((ys >> a) & 1);
@@ -124,7 +124,7 @@ fn with_binaries(lp: &Lp, k: usize, ys: u32) -> Lp {
 
 /// The largest activity of `cut` over the feasible points of `lp` with its binaries at `ys`;
 /// `None` when that restriction is infeasible.
-fn max_activity(lp: &Lp, k: usize, ys: u32, cut: &Cut) -> Option<f64> {
+fn max_activity(lp: &Model, k: usize, ys: u32, cut: &Cut) -> Option<f64> {
     let mut probe = with_binaries(lp, k, ys);
     probe.sense = Sense::Maximize;
     probe.obj = vec![0.0; lp.num_cols()];
@@ -141,7 +141,7 @@ fn max_activity(lp: &Lp, k: usize, ys: u32, cut: &Cut) -> Option<f64> {
 }
 
 /// The optimum over every binary vector, each restriction's flows solved as an LP.
-fn enumerated_optimum(lp: &Lp, k: usize) -> Option<f64> {
+fn enumerated_optimum(lp: &Model, k: usize) -> Option<f64> {
     (0..(1u32 << k))
         .filter_map(|ys| {
             let sol = solve(&with_binaries(lp, k, ys), &lp_opts());
@@ -275,8 +275,8 @@ fn the_search_with_cover_cuts_proves_the_enumerated_optimum() {
 /// Maximize `2a + 1.5b + c` over binaries with `0.25a + 0.2b + 0.1c ≤ 0.3`. On paper `b` and `c`
 /// fill the knapsack, and the optimum is 2.5. In binary floating point their activity is
 /// `0.30000000000000004`, inside the feasibility tolerance.
-fn three_item_knapsack() -> Lp {
-    let mut b = LpBuilder::new();
+fn three_item_knapsack() -> Model {
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let x = b.add_var("a", 2.0, 0.0, 1.0);
     let y = b.add_var("b", 1.5, 0.0, 1.0);
@@ -331,7 +331,7 @@ fn a_lifted_cover_keeps_the_packing_that_fills_the_knapsack() {
 /// capacity is the weight of a random packing, so some packing fills it on paper. Returns the
 /// model, its optimum enumerated in whole twentieths and tenths, and whether an optimal packing
 /// fills the capacity on paper and exceeds it in binary floating point.
-fn decimal_knapsack(rng: &mut Lcg) -> (Lp, f64, bool) {
+fn decimal_knapsack(rng: &mut Lcg) -> (Model, f64, bool) {
     let n = rng.int(3, 7) as usize;
     let weight: Vec<i64> = (0..n).map(|_| rng.int(1, 12)).collect();
     let profit: Vec<i64> = (0..n).map(|_| rng.int(1, 30)).collect();
@@ -340,7 +340,7 @@ fn decimal_knapsack(rng: &mut Lcg) -> (Lp, f64, bool) {
         (0..n).filter(|&j| (set >> j) & 1 == 1).map(|j| of[j]).sum()
     };
     let cap = total(packed, &weight);
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let vars: Vec<_> = (0..n)
         .map(|j| b.add_var(format!("x{j}"), profit[j] as f64 / 10.0, 0.0, 1.0))

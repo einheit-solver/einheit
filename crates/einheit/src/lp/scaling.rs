@@ -22,7 +22,7 @@
 //! - objective `cost_j` becomes `cost_j · s_j`, so `cost'·x' = Σ (cost_j s_j)(x_j/s_j) = cost·x`
 //!   **exactly** — the reported objective needs no unscaling, only `x_j = s_j · x'_j` does.
 
-use crate::model::Lp;
+use crate::model::Model;
 
 /// A no-scaling band: if every nonzero coefficient already lies in `[1/RANGE, RANGE]`, scaling is
 /// skipped (it would waste work and can only add round-off). Mirrors HiGHS's `[0.2, 5.0]` band.
@@ -53,7 +53,7 @@ const GEOMETRIC_MEAN_PASSES: usize = 6;
 // diagonal scaling can well-condition it.
 const WELL_CONDITIONED_RESIDUAL_BAR: f64 = 64.0;
 
-/// Row and column scale factors for an [`Lp`]: `A[i][j] → row[i] · A[i][j] · col[j]`. All strictly
+/// Row and column scale factors for a [`Model`]: `A[i][j] → row[i] · A[i][j] · col[j]`. All strictly
 /// positive; an identity scaling (no-op) has every entry `1.0`.
 #[derive(Debug, Clone)]
 pub struct Scaling {
@@ -82,10 +82,10 @@ impl Scaling {
 
     /// Produce the **scaled** copy of `lp`: `A[i][j] → row[i]·A[i][j]·col[j]`, row bounds `·row[i]`,
     /// column bounds `/col[j]`, objective `·col[j]`. The original is left untouched (scaling is a
-    /// pure function of the model); solve the returned `Lp`, then [`unscale_x`](Self::unscale_x) its
+    /// pure function of the model); solve the returned `Model`, then [`unscale_x`](Self::unscale_x) its
     /// primal solution.
     #[must_use]
-    pub fn apply(&self, lp: &Lp) -> Lp {
+    pub fn apply(&self, lp: &Model) -> Model {
         let mut out = lp.clone();
         let n = lp.num_cols();
         // A[i][j] · row[i] · col[j]: walk CSC, scale each nonzero by its column factor and its row
@@ -134,7 +134,7 @@ impl Scaling {
 pub trait Scaler {
     /// Compute scale factors for `lp`. May return [`Scaling::identity`] to decline scaling (e.g. an
     /// already-well-balanced matrix); the driver treats an identity scaling as a no-op fast path.
-    fn compute(&self, lp: &Lp) -> Scaling;
+    fn compute(&self, lp: &Model) -> Scaling;
 }
 
 /// **Iterated geometric-mean scaling** — the simplex default. Each pass scales every row (then every
@@ -191,7 +191,7 @@ fn round_pow2(f: f64) -> f64 {
 }
 
 impl Scaler for GeometricMean {
-    fn compute(&self, lp: &Lp) -> Scaling {
+    fn compute(&self, lp: &Model) -> Scaling {
         let m = lp.num_rows();
         let n = lp.num_cols();
         let mut scaling = Scaling::identity(m, n);
@@ -303,8 +303,8 @@ mod tests {
 
     /// A 2×2 LP with one tiny and one huge coefficient, built directly in CSC, for the apply/unscale
     /// algebra checks. `min x0 + x1` s.t. `[[1e6, 1], [1, 1e-3]] x ∈ [lo, hi]`, box `[0, 10]`.
-    fn unbalanced_lp() -> Lp {
-        Lp {
+    fn unbalanced_lp() -> Model {
+        Model {
             name: "scaling-test".into(),
             sense: Sense::Minimize,
             obj: vec![1.0, 1.0],

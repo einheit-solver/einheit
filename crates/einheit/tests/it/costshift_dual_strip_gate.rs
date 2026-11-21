@@ -33,7 +33,7 @@ use crate::common;
 use common::{OPT_TOL, assert_close_rel};
 use einheit::lp::simplex::{DualPhase1Mode, Options, PresolveMode, solve};
 use einheit::lp::solution::Status;
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 
 /// Fast PR-CI arm — the strip's boxed-flip repair, on a hand-built LP where every step is forced:
 ///
@@ -49,7 +49,7 @@ use einheit::model::LpBuilder;
 /// enough for PR CI.
 #[test]
 fn strip_flips_boxed_column_the_strip_exposes() {
-    let mut b = LpBuilder::new().named("costshift-strip-flip");
+    let mut b = ModelBuilder::new().named("costshift-strip-flip");
     let x1 = b.add_var("x1", -1.0, 0.0, f64::INFINITY);
     let x2 = b.add_var("x2", 1.0, 0.0, 10.0);
     let x3 = b.add_var("x3", 1.0, 0.0, 3.0);

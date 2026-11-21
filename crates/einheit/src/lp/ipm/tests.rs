@@ -1,8 +1,8 @@
 use super::*;
 use crate::lp::simplex;
-use crate::model::{LpBuilder, Sense, mps};
+use crate::model::{ModelBuilder, Sense, mps};
 
-fn fixture(name: &str) -> Lp {
+fn fixture(name: &str) -> Model {
     let path = format!("{}/tests/fixtures/{name}.mps", env!("CARGO_MANIFEST_DIR"));
     mps::parse_mps(&std::fs::read_to_string(&path).expect("fixture")).expect("parse")
 }
@@ -16,11 +16,11 @@ fn no_crossover() -> IpmOptions {
 
 /// The interior-point method agrees with the dual simplex on `lp`, with and without crossover,
 /// and the crossover's result is a basic solution.
-fn agrees_with_simplex(lp: &Lp, rel_tol: f64) {
+fn agrees_with_simplex(lp: &Model, rel_tol: f64) {
     agrees_with_simplex_on(lp, rel_tol, &[KktChoice::Normal, KktChoice::Augmented]);
 }
 
-fn agrees_with_simplex_on(lp: &Lp, rel_tol: f64, systems: &[KktChoice]) {
+fn agrees_with_simplex_on(lp: &Model, rel_tol: f64, systems: &[KktChoice]) {
     let reference = simplex::solve(lp, &Options::default());
     assert_eq!(reference.status, Status::Optimal);
     let scale = 1.0 + reference.objective.abs();
@@ -57,7 +57,7 @@ fn agrees_with_simplex_on(lp: &Lp, rel_tol: f64, systems: &[KktChoice]) {
 
 #[test]
 fn a_two_variable_maximization() {
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let x = b.add_var("x", 3.0, 0.0, f64::INFINITY);
     let y = b.add_var("y", 2.0, 0.0, f64::INFINITY);
@@ -73,7 +73,7 @@ fn a_two_variable_maximization() {
 #[test]
 fn boxed_free_and_ranged() {
     // min x - 2y + z  s.t.  1 <= x + y <= 3,  y - z = 0.5,  0 <= x <= 2,  -1 <= y <= 1,  z free
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     let x = b.add_var("x", 1.0, 0.0, 2.0);
     let y = b.add_var("y", -2.0, -1.0, 1.0);
     let z = b.add_var("z", 1.0, f64::NEG_INFINITY, f64::INFINITY);
@@ -96,7 +96,7 @@ fn boxed_free_and_ranged() {
 
 #[test]
 fn an_infeasible_model_falls_back_and_is_certified() {
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     let x = b.add_var("x", 1.0, 0.0, f64::INFINITY);
     let y = b.add_var("y", 1.0, 0.0, f64::INFINITY);
     b.add_constraint("a", &[(x, 1.0), (y, 1.0)], f64::NEG_INFINITY, 1.0);
@@ -108,7 +108,7 @@ fn an_infeasible_model_falls_back_and_is_certified() {
 
 #[test]
 fn an_unbounded_model_falls_back_and_is_certified() {
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     let x = b.add_var("x", -1.0, 0.0, f64::INFINITY);
     let y = b.add_var("y", 0.0, 0.0, f64::INFINITY);
     b.add_constraint("a", &[(x, 1.0), (y, -1.0)], f64::NEG_INFINITY, 1.0);
@@ -279,8 +279,8 @@ fn a_losing_normal_equations_split_allocates_no_factor() {
 
 /// A model whose rows are all inequalities, far more rows than columns: the shape the
 /// column-space normal equations are for.
-fn tall_inequalities() -> Lp {
-    let mut b = LpBuilder::new();
+fn tall_inequalities() -> Model {
+    let mut b = ModelBuilder::new();
     let n = 12;
     let vars: Vec<_> = (0..n)
         .map(|j| b.add_var(format!("x{j}"), 1.0 + (j % 3) as f64, 0.0, 10.0))

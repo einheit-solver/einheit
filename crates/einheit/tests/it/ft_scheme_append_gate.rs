@@ -38,7 +38,7 @@ use common::{FeasBand, assert_lever_fired, assert_same_optimum, fixture};
 use einheit::lp::basis::{Basis, BasisColumns, DenseInverse, SparseLu, SparseVec};
 use einheit::lp::simplex::{Options, PresolveMode, solve};
 use einheit::lp::solution::{Solution, Status};
-use einheit::model::Lp;
+use einheit::model::Model;
 use einheit::model::mps::parse_mps;
 
 /// A genuine nonzero in the dense reference (the `sparse_equivalence` support threshold).
@@ -360,7 +360,7 @@ fn append_refused_update_leaves_the_factorization_untouched() {
 }
 
 /// Solve with the scheme on/off (presolve off so the roster models are solved as-is).
-fn solve_arm(lp: &Lp, append: bool) -> Solution {
+fn solve_arm(lp: &Model, append: bool) -> Solution {
     let opts = Options {
         presolve: PresolveMode::Off,
         ft_scheme_append: append,

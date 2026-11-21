@@ -36,7 +36,7 @@ mod normal;
 
 use std::time::Instant;
 
-use crate::model::Lp;
+use crate::model::Model;
 
 use crate::lp::simplex::{self, Options};
 use crate::lp::solution::{Solution, Status, StopReason};
@@ -174,7 +174,7 @@ pub struct IpmReport {
 /// Solve `lp` by the interior-point method under the shipped pipeline: presolve and scaling as
 /// `opts` asks (the same composition [`simplex::solve`] runs), then [`solve_model`].
 #[must_use]
-pub fn solve(lp: &Lp, opts: &Options, ipm: &IpmOptions) -> Solution {
+pub fn solve(lp: &Model, opts: &Options, ipm: &IpmOptions) -> Solution {
     simplex::solve_pipeline(lp, opts, |model, use_opts| {
         solve_model(model, use_opts, ipm)
     })
@@ -184,7 +184,7 @@ pub fn solve(lp: &Lp, opts: &Options, ipm: &IpmOptions) -> Solution {
 /// when [`IpmOptions::crossover`] asks for it. `opts` carries the time limit and the settings the
 /// simplex runs under when it finishes the crossover or takes over.
 #[must_use]
-pub fn solve_model(lp: &Lp, opts: &Options, ipm: &IpmOptions) -> Solution {
+pub fn solve_model(lp: &Model, opts: &Options, ipm: &IpmOptions) -> Solution {
     let started = Instant::now();
     let deadline = opts
         .time_limit
@@ -1030,7 +1030,7 @@ fn clamp_inside(x: f64, l: f64, u: f64, t: f64) -> f64 {
 }
 
 /// The model-space solution of a converged interior point, without crossover.
-fn interior_solution(lp: &Lp, form: &IpmForm, pt: &Point) -> Solution {
+fn interior_solution(lp: &Model, form: &IpmForm, pt: &Point) -> Solution {
     let mut sol = Solution::structurally_infeasible();
     sol.status = Status::Optimal;
     sol.x = form.model_x(lp, &pt.x);

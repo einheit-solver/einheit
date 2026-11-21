@@ -121,8 +121,8 @@ fn side_cut(sides: &Sides, k: usize, lower: &[f64], upper: &[f64], x: &[f64]) ->
 mod tests {
     use super::*;
     use crate::lp::{Sense, VarType};
-    use crate::mip::indicator::{Indicator, Model, lower as lower_model};
-    use crate::model::LpBuilder;
+    use crate::mip::indicator::{Indicator, IndicatorModel, lower as lower_model};
+    use crate::model::ModelBuilder;
 
     /// `x ∈ box`, binary `z` (column `n`), and `z = active ⇒ lo ≤ w·x ≤ hi`.
     fn model(
@@ -131,8 +131,8 @@ mod tests {
         active: bool,
         lo: f64,
         hi: f64,
-    ) -> (Model, Vec<f64>, Vec<f64>) {
-        let mut builder = LpBuilder::new();
+    ) -> (IndicatorModel, Vec<f64>, Vec<f64>) {
+        let mut builder = ModelBuilder::new();
         builder.sense(Sense::Minimize);
         for (j, &(l, u)) in boxes.iter().enumerate() {
             builder.add_var(format!("x{j}"), 0.0, l, u);
@@ -145,7 +145,7 @@ mod tests {
         ]
         .concat();
         let (lower, upper) = (lp.col_lower.clone(), lp.col_upper.clone());
-        let m = Model {
+        let m = IndicatorModel {
             lp,
             indicators: vec![Indicator {
                 z: boxes.len(),
@@ -159,7 +159,7 @@ mod tests {
         (m, lower, upper)
     }
 
-    fn cuts_at(m: &Model, lower: &[f64], upper: &[f64], point: &[f64]) -> Vec<Cut> {
+    fn cuts_at(m: &IndicatorModel, lower: &[f64], upper: &[f64], point: &[f64]) -> Vec<Cut> {
         let (_, sides) = lower_model(m, None);
         let mut x = point.to_vec();
         x.resize(m.lp.num_cols() + sides.len(), 0.0);

@@ -27,9 +27,9 @@ Four pieces cover the whole flow:
 
 | Item | What it is |
 | --- | --- |
-| `einheit::Lp` | A model in sparse column-major (CSC) form. `col_type` marks the integer columns. |
-| `einheit::parse_mps` / `einheit::parse_lp` | Readers, also as `einheit::mps` and `einheit::lp_format`. Both produce the same `Lp`. |
-| `einheit::solve` / `einheit::solve_with` | Solve an `Lp` by the simplex or by branch and bound, with the default options or under an `einheit::Options`. |
+| `einheit::Model` | A model in sparse column-major (CSC) form. `col_type` marks the integer columns. |
+| `einheit::parse_mps` / `einheit::parse_lp` | Readers, also as `einheit::mps` and `einheit::lp_format`. Both produce the same `Model`. |
+| `einheit::solve` / `einheit::solve_with` | Solve a `Model` by the simplex or by branch and bound, with the default options or under an `einheit::Options`. |
 | `einheit::Solution` | A `Status`, the objective and the point, plus the engine's own solution. |
 
 ## Parse and solve
@@ -154,7 +154,7 @@ match parse_mps(bad) {
 - [Entry points](/library/entry-points/) — the simplex's own `einheit::lp::solve` and the entry
   points that swap a strategy or warm-start.
 - [MILP from Rust](/library/mip/) — `einheit::mip::solve` and its variants, a preview.
-- [Building a model](/library/model/) — construct an `Lp` directly, without a file.
+- [Building a model](/library/model/) — construct a `Model` directly, without a file.
 - [Reading a Solution](/library/solution/) — every field, including the diagnostics.
 - [Rust API reference](/api/rust/lp/) — the full type-level reference.
 

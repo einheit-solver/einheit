@@ -37,16 +37,16 @@ use einheit::lp::simplex::{
     Driver, DseConfig, DualConfig, EdgeWeightMode, Options, PositiveEdgeConfig, PresolveMode, solve,
 };
 use einheit::lp::solution::{Solution, Status};
-use einheit::model::{Lp, Sense};
+use einheit::model::{Model, Sense};
 
-/// Assemble an `Lp` from dense rows `lo ≤ coeffs·x ≤ hi` and per-column boxes (CSC) — the same shape
+/// Assemble a `Model` from dense rows `lo ≤ coeffs·x ≤ hi` and per-column boxes (CSC) — the same shape
 /// as the sibling `dse_weight_rot_gate` / `dual_driver_gate` builders.
 fn build(
     sense: Sense,
     obj: &[f64],
     col_bounds: &[(f64, f64)],
     rows: &[(Vec<f64>, f64, f64)],
-) -> Lp {
+) -> Model {
     let n = obj.len();
     let m = rows.len();
     let mut col_ptr = vec![0usize; n + 1];
@@ -61,7 +61,7 @@ fn build(
         }
         col_ptr[j + 1] = row_idx.len();
     }
-    Lp {
+    Model {
         name: "dse-iget-gate".into(),
         sense,
         obj: obj.to_vec(),
@@ -84,7 +84,7 @@ fn build(
 /// to feasibility — several accepted DSE pivots, so the rank-1 sweep runs over multiple rows (`i ≠ p`)
 /// and a `recompute_interval = Some(1)` refresh fires. `min 2x0 + 3x1 + x2` s.t. `x0+x1+x2 ≥ 5`,
 /// `2x0+x2 ≥ 4`, `x1+2x2 ≥ 6`, `x ≥ 0`.
-fn demand_lp() -> Lp {
+fn demand_lp() -> Model {
     build(
         Sense::Minimize,
         &[2.0, 3.0, 1.0],
@@ -99,7 +99,7 @@ fn demand_lp() -> Lp {
 
 /// Dual + steepest-edge, presolve off, with the DSE `smart_refresh` (and the fixed `recompute_interval`
 /// probe) explicitly controlled — every other tolerance/cap is `Options::default()`.
-fn dual_dse(lp: &Lp, recompute_interval: Option<u64>) -> Solution {
+fn dual_dse(lp: &Model, recompute_interval: Option<u64>) -> Solution {
     solve(
         lp,
         &Options {
@@ -125,7 +125,7 @@ fn dual_dse(lp: &Lp, recompute_interval: Option<u64>) -> Solution {
 
 /// Dual + steepest-edge with positive-edge explicitly armed/disarmed (psi 0.5, the override-preference
 /// config), presolve off — for the positive_edge_refresh coverage arm.
-fn dual_dse_pe(lp: &Lp, pe_enabled: bool) -> Solution {
+fn dual_dse_pe(lp: &Model, pe_enabled: bool) -> Solution {
     solve(
         lp,
         &Options {
@@ -146,7 +146,7 @@ fn dual_dse_pe(lp: &Lp, pe_enabled: bool) -> Solution {
 
 /// Dual + Dantzig (no edge weights — an independent leaving rule) and the primal driver, both presolve
 /// off: the two same-optimum oracles.
-fn dantzig_and_primal(lp: &Lp) -> (Solution, Solution) {
+fn dantzig_and_primal(lp: &Model) -> (Solution, Solution) {
     let dantzig = solve(
         lp,
         &Options {

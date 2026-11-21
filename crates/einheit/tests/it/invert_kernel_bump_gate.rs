@@ -13,11 +13,11 @@ use einheit::lp::basis::SparseLu;
 use einheit::lp::simplex::{Options, PresolveMode, solve_with_basis};
 use einheit::lp::solution::{Solution, Status};
 use einheit::model::mps::parse_mps;
-use einheit::model::{Lp, Sense};
+use einheit::model::{Model, Sense};
 
 /// Solve with an explicitly selected INVERT backend (`None` = the shipped carry), presolve off so
 /// the caller-constructed basis (and its kernel) is THE basis the driver factorizes.
-fn solve_arm(lp: &Lp, backend: Option<&str>) -> Solution {
+fn solve_arm(lp: &Model, backend: Option<&str>) -> Solution {
     let opts = Options {
         presolve: PresolveMode::Off,
         ..Options::default()
@@ -33,7 +33,7 @@ fn solve_arm(lp: &Lp, backend: Option<&str>) -> Solution {
 
 /// A banded LP that leaves a non-trivial bump after the peel (every row/column has ≥ 3 entries, so
 /// nothing is singleton-peelable at the root — the Markowitz remainder genuinely runs).
-fn band_lp(n: usize) -> Lp {
+fn band_lp(n: usize) -> Model {
     let m = n;
     let mut col_ptr = vec![0usize; n + 1];
     let mut row_idx = Vec::new();
@@ -48,7 +48,7 @@ fn band_lp(n: usize) -> Lp {
         }
         col_ptr[j + 1] = row_idx.len();
     }
-    Lp {
+    Model {
         name: "bump-gate-band".into(),
         sense: Sense::Minimize,
         obj: vec![1.0; n],

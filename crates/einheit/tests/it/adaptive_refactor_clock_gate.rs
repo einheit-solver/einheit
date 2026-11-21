@@ -23,14 +23,14 @@ use common::{FeasBand, assert_same_optimum, fixture};
 use einheit::lp::adaptive::instance::{ModelDims, RefactorClockRoute, refactor_clock};
 use einheit::lp::basis::SparseLu;
 use einheit::lp::pricing::Devex;
-use einheit::lp::{Lp, Status, simplex};
-use einheit::model::LpBuilder;
+use einheit::lp::{Model, Status, simplex};
+use einheit::model::ModelBuilder;
 use einheit::model::mps::parse_mps;
 
 /// A diagonal LP `min Σ x_i  s.t.  x_i ≥ 1` — `m` nonzeros, density `1/m`, one nonzero per row:
 /// the sparse, shallow-row end of the feature space.
-fn diagonal_lp(m: usize) -> Lp {
-    let mut b = LpBuilder::new().named("clock-gate-diag");
+fn diagonal_lp(m: usize) -> Model {
+    let mut b = ModelBuilder::new().named("clock-gate-diag");
     for i in 0..m {
         let x = b.add_var(format!("x{i}"), 1.0, 0.0, f64::INFINITY);
         b.add_constraint(format!("r{i}"), &[(x, 1.0)], 1.0, f64::INFINITY);
@@ -40,8 +40,8 @@ fn diagonal_lp(m: usize) -> Lp {
 
 /// A lower-triangular LP `min Σ x_i  s.t.  Σ_{j≤i} x_j ≥ i+1` — density ≈ 0.5 and mean row degree
 /// `(m+1)/2`: the dense, deep-row end, and the axis `row_nnz_mean` was added for.
-fn triangular_lp(m: usize) -> Lp {
-    let mut b = LpBuilder::new().named("clock-gate-tri");
+fn triangular_lp(m: usize) -> Model {
+    let mut b = ModelBuilder::new().named("clock-gate-tri");
     let vars: Vec<_> = (0..m)
         .map(|i| b.add_var(format!("x{i}"), 1.0, 0.0, f64::INFINITY))
         .collect();
@@ -55,8 +55,8 @@ fn triangular_lp(m: usize) -> Lp {
 /// A banded LP: each row holds `w` consecutive columns, so mean row degree is `w` while density
 /// stays low — the combination that separates `row_nnz_mean` from `density` and from
 /// `col_nnz_mean`, which is exactly what the sixth axis exists to express.
-fn banded_lp(m: usize, w: usize) -> Lp {
-    let mut b = LpBuilder::new().named("clock-gate-band");
+fn banded_lp(m: usize, w: usize) -> Model {
+    let mut b = ModelBuilder::new().named("clock-gate-band");
     let vars: Vec<_> = (0..m)
         .map(|i| b.add_var(format!("x{i}"), 1.0, 0.0, f64::INFINITY))
         .collect();
@@ -67,7 +67,7 @@ fn banded_lp(m: usize, w: usize) -> Lp {
     b.build().expect("banded LP builds")
 }
 
-fn probe_pool() -> Vec<(String, Lp)> {
+fn probe_pool() -> Vec<(String, Model)> {
     vec![
         ("diag-30".into(), diagonal_lp(30)),
         ("diag-400".into(), diagonal_lp(400)),
@@ -93,7 +93,7 @@ fn probe_pool() -> Vec<(String, Lp)> {
     ]
 }
 
-fn solve(lp: &Lp, opts: &simplex::Options) -> einheit::lp::Solution {
+fn solve(lp: &Model, opts: &simplex::Options) -> einheit::lp::Solution {
     simplex::solve_with_pricing(lp, opts, SparseLu::new(lp.num_rows()), Devex::new())
 }
 

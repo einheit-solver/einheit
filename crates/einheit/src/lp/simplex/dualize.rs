@@ -30,7 +30,7 @@
 // support10 per-pivot experiment) put four of seven tall Tempo cells ahead and three behind.
 
 use crate::lp::solution::{Solution, Status};
-use crate::model::{Lp, Sense, VarType};
+use crate::model::{Model, Sense, VarType};
 
 /// What each dual column is in the primal's terms: which row's or column's bound it prices.
 /// The map back reads the row kinds; the small-basis child (`small_basis`) reads every kind to
@@ -54,7 +54,7 @@ pub(super) enum DualCol {
 /// The dual form of `lp` and the map from its columns back to the primal's rows.
 pub struct DualForm {
     /// The dual LP, a minimization with the primal's columns as its equality rows.
-    pub lp: Lp,
+    pub lp: Model,
     /// The primal's objective sign (`+1` minimization, `−1` maximization): the dual is built on
     /// `sign · c`, and the primal's duals come back through it.
     pub(super) sign: f64,
@@ -64,7 +64,7 @@ pub struct DualForm {
 /// Build the LP dual of `lp` (see the module doc). Integer markers are ignored: the dual is of the
 /// relaxation, which is the only thing the simplex solves.
 #[must_use]
-pub fn dual_form(lp: &Lp) -> DualForm {
+pub fn dual_form(lp: &Model) -> DualForm {
     let m = lp.num_rows();
     let n = lp.num_cols();
     let sign = match lp.sense {
@@ -187,7 +187,7 @@ pub fn dual_form(lp: &Lp) -> DualForm {
     }
     // The dual's rows: one equality per primal column, right-hand side `sign · c_j`.
     let rhs: Vec<f64> = lp.obj.iter().map(|&c| sign * c).collect();
-    let dual = Lp {
+    let dual = Model {
         name: format!("{}-dual", lp.name),
         sense: Sense::Minimize,
         obj,
@@ -214,7 +214,7 @@ impl DualForm {
     /// Map an `Optimal` solution of the dual form back onto `primal`: `x = −w` from the dual's row
     /// duals, the objective re-reported on the primal, the primal's row duals from the dual's `y`
     /// columns.
-    pub(super) fn map_back(&self, primal: &Lp, mut sol: Solution) -> Solution {
+    pub(super) fn map_back(&self, primal: &Model, mut sol: Solution) -> Solution {
         debug_assert_eq!(sol.row_duals.len(), primal.num_cols());
         let x: Vec<f64> = sol.row_duals.iter().map(|&w| -w).collect();
         let mut y = vec![0.0; primal.num_rows()];
@@ -252,7 +252,7 @@ impl DualForm {
 /// primal form directly rather than guess — correctness is never traded for the shortcut. An
 /// iteration limit is reported as it stands, in the dual form's counts.
 #[must_use]
-pub fn solve_dualized<F: Fn(&Lp) -> Solution>(lp: &Lp, solve_fn: F) -> Solution {
+pub fn solve_dualized<F: Fn(&Model) -> Solution>(lp: &Model, solve_fn: F) -> Solution {
     let form = dual_form(lp);
     let sol = solve_fn(&form.lp);
     match sol.status {
@@ -283,8 +283,8 @@ mod tests {
     use crate::lp::simplex::{Options, solve};
 
     /// min x + 2y  s.t.  x + y ≥ 1,  x − y = 0,  0 ≤ x ≤ 10, y ≥ 0 (range row + equality + box).
-    fn tiny() -> Lp {
-        Lp {
+    fn tiny() -> Model {
+        Model {
             name: "tiny".into(),
             sense: Sense::Minimize,
             obj: vec![1.0, 2.0],

@@ -8,15 +8,15 @@
 
 #![cfg(feature = "mip")]
 
-use einheit::lp::{Lp, Sense, VarType};
+use einheit::lp::{Model, Sense, VarType};
 use einheit::mip;
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 
 /// max 5a + 4b + 3c + 7d + 6e  s.t. two knapsack rows and one cover row over binaries, with a
 /// continuous slack column: the root LP is fractional, so the cut loop and the tree both run
 /// from the root's basis.
-fn two_knapsacks() -> Lp {
-    let mut b = LpBuilder::new();
+fn two_knapsacks() -> Model {
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let a = b.add_var("a", 5.0, 0.0, 1.0);
     let bb = b.add_var("b", 4.0, 0.0, 1.0);

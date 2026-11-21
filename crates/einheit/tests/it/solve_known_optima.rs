@@ -21,11 +21,11 @@ use common::{
 use einheit::lp::simplex::{Options, solve};
 use einheit::lp::solution::Status;
 use einheit::model::mps::parse_mps;
-use einheit::model::{Lp, Sense};
+use einheit::model::{Model, Sense};
 
 const INF: f64 = f64::INFINITY;
 
-/// Build a dense-input [`Lp`] from `rows` (each a full-length coefficient vector
+/// Build a dense-input [`Model`] from `rows` (each a full-length coefficient vector
 /// plus a `[lower, upper]` window) into the crate's CSC form. Keeps the
 /// hand-computed cases readable while still hitting the real CSC code paths.
 struct Builder {
@@ -63,7 +63,7 @@ impl Builder {
         self
     }
 
-    fn build(self) -> Lp {
+    fn build(self) -> Model {
         let n = self.obj.len();
         let m = self.rows.len();
         // CSC: walk columns, gathering each column's nonzeros across all rows.
@@ -81,7 +81,7 @@ impl Builder {
         }
         let row_lower = self.rows.iter().map(|r| r.1).collect();
         let row_upper = self.rows.iter().map(|r| r.2).collect();
-        Lp {
+        Model {
             name: "handcomputed".into(),
             sense: self.sense,
             obj: self.obj,

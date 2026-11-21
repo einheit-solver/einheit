@@ -31,7 +31,7 @@
 //! verifies it on the model as it verifies every candidate. The search stops after [`PASSES`]
 //! passes over the nonzeros, or when the caller asks it to. Nothing is allocated per move.
 
-use crate::lp::{Lp, Sense};
+use crate::lp::{Model, Sense};
 
 use crate::mip::propagate::RowView;
 
@@ -102,7 +102,7 @@ pub struct TemperingOutcome {
 /// Whether the search applies to `lp`: every column a binary (integer in `[0, 1]`), and at least
 /// one row.
 #[must_use]
-pub fn applies(lp: &Lp) -> bool {
+pub fn applies(lp: &Model) -> bool {
     lp.num_rows() > 0
         && (0..lp.num_cols())
             .all(|j| lp.is_integer(j) && lp.col_lower[j] >= 0.0 && lp.col_upper[j] <= 1.0)
@@ -123,7 +123,7 @@ struct Scaled {
 }
 
 impl Scaled {
-    fn new(lp: &Lp, rows: &RowView, feas_tol: f64) -> Self {
+    fn new(lp: &Model, rows: &RowView, feas_tol: f64) -> Self {
         let dir = match lp.sense {
             Sense::Minimize => 1.0,
             Sense::Maximize => -1.0,
@@ -245,7 +245,7 @@ struct Chain {
 }
 
 impl Chain {
-    fn new(lp: &Lp, rows: &RowView, s: &Scaled, x: Vec<bool>, work: &mut u64) -> Self {
+    fn new(lp: &Model, rows: &RowView, s: &Scaled, x: Vec<bool>, work: &mut u64) -> Self {
         let (n, m) = (lp.num_cols(), lp.num_rows());
         let mut act = vec![0.0; m];
         for j in (0..n).filter(|&j| x[j]) {
@@ -288,7 +288,7 @@ impl Chain {
     }
 
     /// Flip column `j`, keeping every column's flip energy change and proposal weight exact.
-    fn flip(&mut self, lp: &Lp, rows: &RowView, s: &Scaled, j: usize, work: &mut u64) {
+    fn flip(&mut self, lp: &Model, rows: &RowView, s: &Scaled, j: usize, work: &mut u64) {
         let (lo, hi) = (lp.col_ptr[j], lp.col_ptr[j + 1]);
         for k in lo..hi {
             self.row_terms(rows, s, lp.row_idx[k], -1.0, work);
@@ -314,7 +314,7 @@ impl Chain {
     }
 
     /// Re-weigh column `j` and every column sharing a row with it, once each.
-    fn reweigh(&mut self, lp: &Lp, rows: &RowView, s: &Scaled, j: usize, work: &mut u64) {
+    fn reweigh(&mut self, lp: &Model, rows: &RowView, s: &Scaled, j: usize, work: &mut u64) {
         self.stamp = self.stamp.wrapping_add(1);
         if self.stamp == 0 {
             self.mark.fill(0);
@@ -440,7 +440,7 @@ fn draw(c: &mut Chain, s: &Scaled, rng: &mut Rng, picked: &mut [usize; PATH]) ->
 /// Run the search on `lp` (which [`applies`]), handing every feasible point that beats the best
 /// so far to `found`, and stopping when `stop` says so.
 pub fn tempering(
-    lp: &Lp,
+    lp: &Model,
     rows: &RowView,
     feas_tol: f64,
     params: TemperingParams,
@@ -546,11 +546,11 @@ pub fn tempering(
 mod tests {
     use super::*;
     use crate::lp::VarType;
-    use crate::model::LpBuilder;
+    use crate::model::ModelBuilder;
 
     /// max x + y + z subject to x + y ≤ 1 and y + z ≤ 1, binaries: the optimum 2 at (1, 0, 1).
-    fn path() -> Lp {
-        let mut b = LpBuilder::new();
+    fn path() -> Model {
+        let mut b = ModelBuilder::new();
         b.sense(Sense::Maximize);
         let x = b.add_var("x", 1.0, 0.0, 1.0);
         let y = b.add_var("y", 1.0, 0.0, 1.0);
@@ -645,7 +645,7 @@ mod tests {
         lp.col_upper[0] = 3.0;
         lp.col_type[0] = VarType::Integer;
         assert!(!applies(&lp));
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         b.add_var("x", 1.0, 0.0, 1.0);
         let mut lp = b.build().unwrap();
         lp.col_type = vec![VarType::Binary];

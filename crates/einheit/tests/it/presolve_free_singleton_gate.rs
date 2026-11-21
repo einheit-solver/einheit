@@ -14,13 +14,13 @@
 use einheit::lp::presolve::{DefaultPresolve, ImpliedLayer, PresolveStatus, Presolver};
 use einheit::lp::simplex::{Options, PresolveMode, solve};
 use einheit::lp::solution::Status;
-use einheit::model::{Lp, Sense};
+use einheit::model::{Model, Sense};
 
 const INF: f64 = f64::INFINITY;
 const OPT_TOL: f64 = 1e-6;
 
-/// Dense rows `lo ≤ coeffs·x ≤ hi` + per-column boxes → CSC `Lp`.
-fn build(obj: &[f64], col_bounds: &[(f64, f64)], rows: &[(Vec<f64>, f64, f64)]) -> Lp {
+/// Dense rows `lo ≤ coeffs·x ≤ hi` + per-column boxes → CSC `Model`.
+fn build(obj: &[f64], col_bounds: &[(f64, f64)], rows: &[(Vec<f64>, f64, f64)]) -> Model {
     let n = obj.len();
     let m = rows.len();
     let mut col_ptr = vec![0usize; n + 1];
@@ -35,7 +35,7 @@ fn build(obj: &[f64], col_bounds: &[(f64, f64)], rows: &[(Vec<f64>, f64, f64)]) 
         }
         col_ptr[j + 1] = row_idx.len();
     }
-    Lp {
+    Model {
         name: "free-singleton-gate".into(),
         sense: Sense::Minimize,
         obj: obj.to_vec(),
@@ -58,7 +58,7 @@ fn build(obj: &[f64], col_bounds: &[(f64, f64)], rows: &[(Vec<f64>, f64, f64)]) 
 /// r1: x + y + t ≤ 20         t [0, 20], cost 0 (keeps x and y off the singleton rules)
 /// min x + y + c_s·s
 /// ```
-fn ranged_lp(c_s: f64) -> Lp {
+fn ranged_lp(c_s: f64) -> Model {
     //           x    y    s    t
     build(
         &[1.0, 1.0, c_s, 0.0],
@@ -70,7 +70,7 @@ fn ranged_lp(c_s: f64) -> Lp {
     )
 }
 
-fn raw_optimum(lp: &Lp) -> (Status, f64) {
+fn raw_optimum(lp: &Model) -> (Status, f64) {
     let opts = Options {
         presolve: PresolveMode::Off,
         ..Options::default()
@@ -80,7 +80,7 @@ fn raw_optimum(lp: &Lp) -> (Status, f64) {
 }
 
 /// Presolve with the rule `on`/`off`, solve what is left, return (status, objective, fired).
-fn via(lp: &Lp, on: bool) -> (Status, f64, u32) {
+fn via(lp: &Model, on: bool) -> (Status, f64, u32) {
     // the rule in isolation: the pre-flip carry (layer off, pin off) plus the rule
     let p = DefaultPresolve::shipped()
         .implied_layer(ImpliedLayer::Off)

@@ -36,7 +36,7 @@
 use std::fmt::Write as _;
 
 use crate::lp::VERSION;
-use crate::model::Lp;
+use crate::model::Model;
 
 /// How `--solution-file` writes the solution.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -81,14 +81,14 @@ pub(crate) fn resolve(format: SolutionFormat, path: &str) -> SolutionFormat {
 }
 
 /// Render the solution file's contents.
-pub(crate) fn render(format: SolutionFormat, lp: &Lp, report: &Report<'_>) -> String {
+pub(crate) fn render(format: SolutionFormat, lp: &Model, report: &Report<'_>) -> String {
     match format {
         SolutionFormat::Json => json(lp, report),
         SolutionFormat::Sol | SolutionFormat::Auto => sol(lp, report),
     }
 }
 
-fn sol(lp: &Lp, report: &Report<'_>) -> String {
+fn sol(lp: &Model, report: &Report<'_>) -> String {
     let mut out = String::new();
     let _ = writeln!(
         out,
@@ -105,7 +105,7 @@ fn sol(lp: &Lp, report: &Report<'_>) -> String {
     out
 }
 
-fn json(lp: &Lp, report: &Report<'_>) -> String {
+fn json(lp: &Model, report: &Report<'_>) -> String {
     let mut out = String::new();
     let _ = write!(
         out,
@@ -144,7 +144,7 @@ fn json(lp: &Lp, report: &Report<'_>) -> String {
     out
 }
 
-fn display_name(lp: &Lp) -> &str {
+fn display_name(lp: &Model) -> &str {
     if lp.name.is_empty() {
         "the model"
     } else {
@@ -153,7 +153,7 @@ fn display_name(lp: &Lp) -> &str {
 }
 
 /// `A x`, one entry per row, accumulated down the model's columns.
-fn row_activities(lp: &Lp, x: &[f64]) -> Vec<f64> {
+fn row_activities(lp: &Model, x: &[f64]) -> Vec<f64> {
     let mut act = vec![0.0; lp.num_rows()];
     for (j, &xj) in x.iter().enumerate().take(lp.num_cols()) {
         if xj == 0.0 {

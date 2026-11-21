@@ -38,7 +38,7 @@
 use super::RowView;
 use super::dyadic::Dyadic;
 use super::mir::{BaseRow, Complement, CoverChoice, Cut, MirParams, ScreenTerm, finish_cut};
-use crate::lp::Lp;
+use crate::lp::Model;
 use std::cmp::Ordering;
 
 /// A separation-point value within this of a bound counts as at the bound.
@@ -62,7 +62,7 @@ struct Item {
 #[must_use]
 pub(super) fn cover_cut(
     base: &BaseRow,
-    lp: &Lp,
+    lp: &Model,
     rows: Option<&RowView>,
     params: &MirParams,
     x_star: &[f64],
@@ -560,7 +560,7 @@ pub(super) fn screen_cover(
 mod tests {
     use super::*;
     use crate::lp::VarType;
-    use crate::model::LpBuilder;
+    use crate::model::ModelBuilder;
 
     /// The knapsack choice takes the most violated cover where the value choice does not:
     /// with `b = 9`, two items of weight 5 at 0.9 and five of weight 1 at 0.99, the value
@@ -590,8 +590,8 @@ mod tests {
         assert!(violation(&by_knapsack) > violation(&by_value) + 0.04);
     }
 
-    fn knapsack(weights: &[f64], cap: f64) -> (Lp, Vec<usize>) {
-        let mut b = LpBuilder::new();
+    fn knapsack(weights: &[f64], cap: f64) -> (Model, Vec<usize>) {
+        let mut b = ModelBuilder::new();
         let vars: Vec<_> = (0..weights.len())
             .map(|j| b.add_var(format!("y{j}"), 1.0, 0.0, 1.0))
             .collect();
@@ -628,7 +628,7 @@ mod tests {
         // whose cut `(1 − cap)·y − 0.001·s ≤ 0` removes `y = 1, s = 0`, a point that violates
         // the row by `1 − cap` alone.
         let flow = |cap: f64| {
-            let mut b = LpBuilder::new();
+            let mut b = ModelBuilder::new();
             let y = b.add_var("y", 0.0, 0.0, 1.0);
             let s = b.add_var("s", 0.0, 0.0, 1.0);
             b.add_constraint("row", &[(y, 1.0), (s, -0.001)], f64::NEG_INFINITY, cap);
@@ -745,7 +745,7 @@ mod tests {
             // A continuous column with a negative coefficient in half the rows.
             let cont = next(0, 1) == 1;
             let (c, ub) = (next(1, 9) as f64, next(1, 12) as f64);
-            let mut b = LpBuilder::new();
+            let mut b = ModelBuilder::new();
             let mut vars: Vec<_> = (0..n)
                 .map(|j| b.add_var(format!("y{j}"), 1.0, 0.0, 1.0))
                 .collect();

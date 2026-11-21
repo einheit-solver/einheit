@@ -16,7 +16,7 @@
 
 use std::sync::Mutex;
 
-use einheit::lp::{Lp, Options, Solution, Status, StopReason, VarType, fnv1a_f64s};
+use einheit::lp::{Model, Options, Solution, Status, StopReason, VarType, fnv1a_f64s};
 use einheit::model::mps::parse_mps;
 use einheit::plugin::sdk::{
     Config, Control, Controller, Error, LpBackend, LpView, Observer, Plugin, Progress, Setting,
@@ -24,7 +24,7 @@ use einheit::plugin::sdk::{
 };
 use einheit::plugin::{Kind, Registry, RegistryError};
 
-fn fixture(name: &str) -> Lp {
+fn fixture(name: &str) -> Model {
     let mut path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     path.push("tests/fixtures");
     path.push(name);
@@ -150,7 +150,7 @@ fn a_plugin_backend_runs_when_named() {
     assert_eq!(added, ["test-plugin@0.1.0"]);
 }
 
-/// A hand-built `Lp` may leave `col_type` empty to mean every column continuous, while the ABI
+/// A hand-built `Model` may leave `col_type` empty to mean every column continuous, while the ABI
 /// promises a component `n_cols` column types. The component reads all of them, as `lp_from_view`
 /// does: a view built over the empty vector's pointer would read `n_cols` bytes from no allocation.
 #[test]

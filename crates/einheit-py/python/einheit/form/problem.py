@@ -1,7 +1,7 @@
 """A model bound to its data for one solver — what ``einheit.solve`` solves.
 
 einheit_form holds no solver. :func:`problem` binds a model for the solver its request names, and
-``einheit.solve(problem)`` solves it, as it solves an ``Lp``::
+``einheit.solve(problem)`` solves it, as it solves an ``Model``::
 
     import einheit
     import einheit.form as ef

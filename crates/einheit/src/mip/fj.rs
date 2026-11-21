@@ -22,7 +22,7 @@
 //! nonzeros, or [`STALL_PASSES`] since the fewest violated constraints it has reached last fell.
 //! Nothing is allocated per move.
 
-use crate::lp::Lp;
+use crate::lp::Model;
 
 use crate::mip::propagate::RowView;
 
@@ -94,7 +94,7 @@ pub struct FjOutcome {
 /// The search's state over one model. Constraint `2i` is row `i`'s lower side and `2i + 1` its
 /// upper side; a side that is infinite is never violated and never weighed.
 struct Search<'a> {
-    lp: &'a Lp,
+    lp: &'a Model,
     rows: &'a RowView,
     tol: f64,
     x: Vec<f64>,
@@ -392,7 +392,7 @@ impl Search<'_> {
 
 impl<'a> Search<'a> {
     /// A search over `lp` from the point `x`, every weight 1.
-    fn new(lp: &'a Lp, rows: &'a RowView, feas_tol: f64, seed: u64, x: Vec<f64>) -> Self {
+    fn new(lp: &'a Model, rows: &'a RowView, feas_tol: f64, seed: u64, x: Vec<f64>) -> Self {
         let (n, m) = (lp.num_cols(), lp.num_rows());
         let mut lhs = vec![0.0; m];
         for (j, &xj) in x.iter().enumerate() {
@@ -434,7 +434,7 @@ impl<'a> Search<'a> {
 /// side, at least absolute), with `rows` its row view. `seed` fixes the sampling, so the same model
 /// and seed give the same search. `stop` is read every few hundred moves.
 pub fn feasibility_jump(
-    lp: &Lp,
+    lp: &Model,
     rows: &RowView,
     feas_tol: f64,
     seed: u64,
@@ -446,7 +446,7 @@ pub fn feasibility_jump(
 /// [`feasibility_jump`] with a work budget of `passes` passes over the nonzeros, at least
 /// [`WORK_FLOOR`].
 pub fn feasibility_jump_within(
-    lp: &Lp,
+    lp: &Model,
     rows: &RowView,
     feas_tol: f64,
     seed: u64,
@@ -472,7 +472,7 @@ pub fn feasibility_jump_within(
 /// per column, clamped into the column's bounds. A start another method produced (a rounding one
 /// row short of feasible, say) lets the jump repair it rather than search from scratch.
 pub fn feasibility_jump_from(
-    lp: &Lp,
+    lp: &Model,
     rows: &RowView,
     feas_tol: f64,
     seed: u64,
@@ -534,9 +534,9 @@ mod tests {
     use super::*;
     use crate::lp::VarType;
     use crate::mip::incumbent;
-    use crate::model::LpBuilder;
+    use crate::model::ModelBuilder;
 
-    fn run(lp: &Lp) -> FjOutcome {
+    fn run(lp: &Model) -> FjOutcome {
         feasibility_jump(lp, &RowView::new(lp), 1e-6, 7, &|| false)
     }
 
@@ -544,7 +544,7 @@ mod tests {
     /// from all zeros every row is violated, and one move per row satisfies it.
     #[test]
     fn a_partition_is_completed() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let v: Vec<_> = (0..6)
             .map(|j| b.add_var(format!("x{j}"), 0.0, 0.0, 1.0))
             .collect();
@@ -568,7 +568,7 @@ mod tests {
     /// repairs that row; a start outside the bounds is clamped into them.
     #[test]
     fn a_start_is_kept_repaired_or_clamped() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let v: Vec<_> = (0..6)
             .map(|j| b.add_var(format!("x{j}"), 0.0, 0.0, 1.0))
             .collect();
@@ -608,7 +608,7 @@ mod tests {
         let (mut found, mut feasible) = (0, 0);
         for case in 0..300 {
             let n = 4 + next(12) as usize;
-            let mut b = LpBuilder::new();
+            let mut b = ModelBuilder::new();
             let mut types = Vec::with_capacity(n);
             // A planted point every row holds, so each model is feasible.
             let mut plant = Vec::with_capacity(n);
@@ -667,7 +667,7 @@ mod tests {
     /// A search told to stop stops before its first move and returns no point.
     #[test]
     fn a_search_told_to_stop_stops() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", 0.0, 0.0, 1.0);
         let y = b.add_var("y", 0.0, 0.0, 1.0);
         b.add_constraint("r", &[(x, 1.0), (y, 1.0)], 1.0, 1.0);

@@ -29,9 +29,9 @@ use common::find_in_cache;
 use einheit::lp::simplex::{PresolveMode, ReoptDualForm};
 use einheit::lp::solution::ReoptForm;
 use einheit::lp::{
-    BasisStatus, Driver, Lp, LpReopt, Options, Sense, Solution, Status, WarmStart, solve,
+    BasisStatus, Driver, LpReopt, Model, Options, Sense, Solution, Status, WarmStart, solve,
 };
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 use einheit::model::mps::parse_mps;
 
 /// The shipped child's pivots in the race's first round (the route's `RACE_FIRST_CHUNK`): the
@@ -56,7 +56,7 @@ fn route_opts() -> Options {
 /// A tall LP drawn from `seed`: `n` boxed columns and `m` packing rows `Σ a_ij x_j ≤ b_i` with
 /// positive coefficients on about two columns in five, maximizing a positive objective — feasible
 /// at the origin and bounded, with its optimum against many rows at once.
-fn tall_lp(seed: u64, n: usize, m: usize) -> Lp {
+fn tall_lp(seed: u64, n: usize, m: usize) -> Model {
     let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
     let mut next = move || {
         state ^= state << 13;
@@ -64,7 +64,7 @@ fn tall_lp(seed: u64, n: usize, m: usize) -> Lp {
         state ^= state << 17;
         (state >> 11) as f64 / (1u64 << 53) as f64
     };
-    let mut b = LpBuilder::new().named("RACE_BY_WORK_TALL");
+    let mut b = ModelBuilder::new().named("RACE_BY_WORK_TALL");
     b.sense(Sense::Maximize);
     let vars: Vec<_> = (0..n)
         .map(|j| {
@@ -93,7 +93,7 @@ fn tall_lp(seed: u64, n: usize, m: usize) -> Lp {
 /// A sparse tall LP drawn from `seed`: `n` columns in `[0, 1]` and `m` rows each touching two
 /// distinct columns, `x_i + x_j ≤ b` with `b` in `[1, 2)` — the shape of a tall node relaxation whose
 /// LP dual has the small basis and the cheap pivot, where the dual form wins its race.
-fn sparse_tall_lp(seed: u64, n: usize, m: usize) -> Lp {
+fn sparse_tall_lp(seed: u64, n: usize, m: usize) -> Model {
     let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
     let mut next = move || {
         state ^= state << 13;
@@ -101,7 +101,7 @@ fn sparse_tall_lp(seed: u64, n: usize, m: usize) -> Lp {
         state ^= state << 17;
         (state >> 11) as f64 / (1u64 << 53) as f64
     };
-    let mut b = LpBuilder::new().named("RACE_BY_WORK_SPARSE");
+    let mut b = ModelBuilder::new().named("RACE_BY_WORK_SPARSE");
     b.sense(Sense::Maximize);
     let vars: Vec<_> = (0..n)
         .map(|j| b.add_var(format!("x{j}"), 1.0 + 9.0 * next(), 0.0, 1.0))
@@ -127,7 +127,7 @@ fn sparse_tall_lp(seed: u64, n: usize, m: usize) -> Lp {
 /// on one draw in twenty, with small integer costs, bounds, coefficients and right-hand sides, so
 /// the vertices tie and the dual simplex's path turns on its perturbation, its shifts and its
 /// maintained reduced costs — the state a re-entry drops.
-fn degenerate_tall_lp(seed: u64, n: usize, m: usize) -> Lp {
+fn degenerate_tall_lp(seed: u64, n: usize, m: usize) -> Model {
     let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
     let mut next = move || {
         state ^= state << 13;
@@ -135,7 +135,7 @@ fn degenerate_tall_lp(seed: u64, n: usize, m: usize) -> Lp {
         state ^= state << 17;
         (state >> 11) as f64 / (1u64 << 53) as f64
     };
-    let mut b = LpBuilder::new().named("RACE_BY_WORK_DEGENERATE");
+    let mut b = ModelBuilder::new().named("RACE_BY_WORK_DEGENERATE");
     b.sense(Sense::Maximize);
     let vars: Vec<_> = (0..n)
         .map(|j| {
@@ -164,7 +164,7 @@ fn degenerate_tall_lp(seed: u64, n: usize, m: usize) -> Lp {
 /// leaves off its lower bound (an upper bound at half the root's value, so the child moves far
 /// from its parent and needs more than one round of pivots), the second also fixes the first such
 /// column at its lower bound.
-fn dive_of(lp: &Lp, root: &Solution) -> Vec<Vec<(usize, f64, f64)>> {
+fn dive_of(lp: &Model, root: &Solution) -> Vec<Vec<(usize, f64, f64)>> {
     let moved: Vec<usize> = (0..lp.num_cols())
         .filter(|&j| root.x[j] > lp.col_lower[j] + 1e-6)
         .collect();
@@ -180,7 +180,7 @@ fn dive_of(lp: &Lp, root: &Solution) -> Vec<Vec<(usize, f64, f64)>> {
     vec![first, second]
 }
 
-fn cold(lp: &Lp, bounds: &[(usize, f64, f64)]) -> Solution {
+fn cold(lp: &Model, bounds: &[(usize, f64, f64)]) -> Solution {
     let mut node = lp.clone();
     for &(j, lo, hi) in bounds {
         node.col_lower[j] = lo;
@@ -191,13 +191,13 @@ fn cold(lp: &Lp, bounds: &[(usize, f64, f64)]) -> Solution {
 
 /// Walk `nodes` on a fresh handle under the route, the root's pivots and edge weights handed over
 /// as the CLI's `--dive` hands them.
-fn walk(lp: &Lp, root: &Solution, nodes: &[Vec<(usize, f64, f64)>]) -> Vec<Solution> {
+fn walk(lp: &Model, root: &Solution, nodes: &[Vec<(usize, f64, f64)>]) -> Vec<Solution> {
     walk_under(lp, root, nodes, &route_opts())
 }
 
 /// [`walk`] under `opts`.
 fn walk_under(
-    lp: &Lp,
+    lp: &Model,
     root: &Solution,
     nodes: &[Vec<(usize, f64, f64)>],
     opts: &Options,
@@ -226,12 +226,12 @@ fn walk_under(
 /// How far an arm can run past its round's work: it stops at the first loop top past the cap, so
 /// by at most one pivot and one re-entry, each a handful of passes over the matrix, the rows and
 /// the columns of the larger form.
-fn overshoot(lp: &Lp) -> u64 {
+fn overshoot(lp: &Model) -> u64 {
     (16 * (lp.nnz() + 2 * (lp.num_rows() + lp.num_cols()))) as u64
 }
 
 /// The round structure's bound on the losing arm, for a raced first child `first`.
-fn assert_loser_within_the_round(lp: &Lp, first: &Solution, what: &str) {
+fn assert_loser_within_the_round(lp: &Model, first: &Solution, what: &str) {
     let own = first.work;
     let other = first
         .reopt_race_work

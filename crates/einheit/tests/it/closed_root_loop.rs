@@ -13,15 +13,15 @@
 
 #![cfg(feature = "mip")]
 
-use einheit::lp::{Lp, Sense, VarType};
+use einheit::lp::{Model, Sense, VarType};
 use einheit::mip;
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 
 /// max x0 + x1 + x2 + x3 + x4 over the ten pairwise conflicts of five binaries, a clique written
 /// as its edges: the LP sets every column to ½ (bound 2.5), the clique
 /// cut Σ x ≤ 1 closes it at 1.
-fn five_clique() -> Lp {
-    let mut b = LpBuilder::new();
+fn five_clique() -> Model {
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let x: Vec<_> = (0..5)
         .map(|i| b.add_var(format!("x{i}"), 1.0, 0.0, 1.0))
@@ -101,9 +101,9 @@ impl Lcg {
 /// A weighted stable-set model on `n` binaries written as its conflict edges, each pair in
 /// conflict with probability `density` in 100: the LP is degenerate at one half, and its cliques
 /// and odd cycles are what the closed-root loop's families cut.
-fn conflicts(seed: u64, n: usize, density: u64) -> Lp {
+fn conflicts(seed: u64, n: usize, density: u64) -> Model {
     let mut rng = Lcg(seed);
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let x: Vec<_> = (0..n)
         .map(|i| b.add_var(format!("x{i}"), 1.0 + (rng.next() % 5) as f64, 0.0, 1.0))

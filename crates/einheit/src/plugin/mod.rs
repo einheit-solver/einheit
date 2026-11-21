@@ -14,7 +14,7 @@
 //!
 //! ```
 //! use einheit::lp::{Options, Progress, Sense, Status};
-//! use einheit::model::LpBuilder;
+//! use einheit::model::ModelBuilder;
 //! use einheit::plugin::Registry;
 //! use einheit_plugin_sdk::{Observer, Plugin};
 //!
@@ -29,7 +29,7 @@
 //! einheit_plugin_sdk::plugin_entry!(fn entry = counting);
 //!
 //! let registry = Registry::builtin().with(entry()).unwrap();
-//! let mut b = LpBuilder::new();
+//! let mut b = ModelBuilder::new();
 //! b.sense(Sense::Maximize);
 //! let x = b.add_var("x", 1.0, 0.0, 4.0);
 //! b.add_constraint("c", &[(x, 1.0)], f64::NEG_INFINITY, 3.0);

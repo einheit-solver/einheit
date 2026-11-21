@@ -28,7 +28,7 @@
 //! This is what takes the slack out of a big-M row whose M the column bounds alone do not shrink:
 //! `x ≤ M·y` with `x ≤ u` under `y = 1` becomes `x ≤ u·y`.
 
-use crate::lp::Lp;
+use crate::lp::Model;
 use crate::mip::probing::Implications;
 
 /// How much a change must move a coefficient, relative to it, to be made.
@@ -48,7 +48,7 @@ pub struct Strengthened {
 /// ([`crate::mip::Options::feas_tol`]): a row whose maximum activity passes that check is
 /// redundant at the solver's precision and stays as it is (module docs).
 #[must_use]
-pub fn strengthen(lp: &Lp, feas_tol: f64) -> Option<(Lp, Strengthened)> {
+pub fn strengthen(lp: &Model, feas_tol: f64) -> Option<(Model, Strengthened)> {
     let (n, m) = (lp.num_cols(), lp.num_rows());
     // Row-wise positions into the CSC arrays.
     let mut count = vec![0usize; m + 1];
@@ -67,7 +67,7 @@ pub fn strengthen(lp: &Lp, feas_tol: f64) -> Option<(Lp, Strengthened)> {
             fill[i] += 1;
         }
     }
-    let mut out: Option<Lp> = None;
+    let mut out: Option<Model> = None;
     let mut done = Strengthened::default();
     for i in 0..m {
         let (lo, hi) = (lp.row_lower[i], lp.row_upper[i]);
@@ -156,7 +156,10 @@ pub const ROUNDS_TIME_SHARE: f64 = 0.1;
 /// integer-feasible point of `lp`; a side whose implications contradict the model's bounds is
 /// left alone (probing fixes such a binary itself).
 #[must_use]
-pub fn strengthen_implied(lp: &Lp, implications: &Implications) -> Option<(Lp, Strengthened)> {
+pub fn strengthen_implied(
+    lp: &Model,
+    implications: &Implications,
+) -> Option<(Model, Strengthened)> {
     if implications.is_empty() {
         return None;
     }
@@ -187,7 +190,7 @@ pub fn strengthen_implied(lp: &Lp, implications: &Implications) -> Option<(Lp, S
     let mut pos = vec![usize::MAX; n];
     let mut contrib: Vec<f64> = Vec::new();
     let mut budget = ((IMPLIED_WORK_SHARE * nnz as f64) as u64).max(IMPLIED_WORK_FLOOR);
-    let mut out: Option<Lp> = None;
+    let mut out: Option<Model> = None;
     let mut done = Strengthened::default();
     'rows: for i in 0..m {
         let (lo, hi) = (lp.row_lower[i], lp.row_upper[i]);
@@ -198,7 +201,8 @@ pub fn strengthen_implied(lp: &Lp, implications: &Implications) -> Option<(Lp, S
             _ => continue,
         };
         let row = &entries[count[i]..count[i + 1]];
-        let coef = |k: usize, out: &Option<Lp>| sign * out.as_ref().map_or(lp.val[k], |o| o.val[k]);
+        let coef =
+            |k: usize, out: &Option<Model>| sign * out.as_ref().map_or(lp.val[k], |o| o.val[k]);
         contrib.clear();
         let mut max = 0.0f64;
         for &(j, k) in row {
@@ -331,7 +335,7 @@ pub struct Lifted {
 /// another. At most [`LIFT_ENTRY_SHARE`] of the nonzeros are added, the largest slacks first,
 /// and the pass reads at most [`IMPLIED_WORK_SHARE`] passes over the nonzeros.
 #[must_use]
-pub fn lift_implied(lp: &Lp, implications: &Implications) -> Option<(Lp, Lifted)> {
+pub fn lift_implied(lp: &Model, implications: &Implications) -> Option<(Model, Lifted)> {
     if implications.is_empty() {
         return None;
     }
@@ -505,7 +509,7 @@ pub fn lift_implied(lp: &Lp, implications: &Implications) -> Option<(Lp, Lifted)
 mod tests {
     use super::*;
     use crate::lp::VarType;
-    use crate::model::LpBuilder;
+    use crate::model::ModelBuilder;
 
     /// The search's default feasibility tolerance.
     const TOL: f64 = 1e-6;
@@ -516,7 +520,7 @@ mod tests {
     /// counts and the row is rewritten.
     #[test]
     fn a_row_whose_excess_is_rounding_is_left_alone() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let a = b.add_var("a", 0.0, 0.0, 1.0);
         let c = b.add_var("b", 0.0, 0.0, 1.0);
         b.add_constraint("tenths", &[(a, 0.1), (c, 0.2)], f64::NEG_INFINITY, 0.3);
@@ -537,7 +541,7 @@ mod tests {
     #[test]
     fn the_tolerance_scales_with_the_rows_activity() {
         let row = |scale: f64, excess: f64| {
-            let mut b = LpBuilder::new();
+            let mut b = ModelBuilder::new();
             let a = b.add_var("a", 0.0, 0.0, 1.0);
             let c = b.add_var("b", 0.0, 0.0, 1.0);
             b.add_constraint(
@@ -561,7 +565,7 @@ mod tests {
     /// `x ≤ 100·y` with `x ∈ [0, 10]` continuous and `y` binary: the big-M shrinks to 10.
     #[test]
     fn a_big_m_shrinks_to_the_bound_it_guards() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", 0.0, 0.0, 10.0);
         let y = b.add_var("y", 0.0, 0.0, 1.0);
         b.add_constraint("link", &[(x, 1.0), (y, -100.0)], f64::NEG_INFINITY, 0.0);
@@ -585,7 +589,7 @@ mod tests {
     /// `(0.6, 0.84)`, LP-feasible before, is cut.
     #[test]
     fn a_knapsack_coefficient_shrinks_and_keeps_its_integer_points() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let a = b.add_var("a", 0.0, 0.0, 1.0);
         let c = b.add_var("b", 0.0, 0.0, 1.0);
         b.add_constraint("k", &[(a, 3.0), (c, 5.0)], f64::NEG_INFINITY, 6.0);
@@ -599,7 +603,8 @@ mod tests {
                 rows: 1
             }
         );
-        let act = |m: &Lp, x: [f64; 2]| -> f64 { (0..2).map(|j| m.val[m.col_ptr[j]] * x[j]).sum() };
+        let act =
+            |m: &Model, x: [f64; 2]| -> f64 { (0..2).map(|j| m.val[m.col_ptr[j]] * x[j]).sum() };
         for x in [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]] {
             assert_eq!(
                 act(&lp, x) <= lp.row_upper[0],
@@ -615,7 +620,7 @@ mod tests {
     /// integer in `[2, 3]` and `x ∈ [0, 5]`. Every integer point keeps its side of the row.
     #[test]
     fn every_integer_point_keeps_its_side() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let y = b.add_var("y", 0.0, 2.0, 3.0);
         let x = b.add_var("x", 0.0, 0.0, 5.0);
         b.add_constraint("r", &[(y, -20.0), (x, 1.0)], -55.0, f64::INFINITY);
@@ -623,7 +628,7 @@ mod tests {
         lp.col_type = vec![VarType::Integer, VarType::Continuous];
         let (s, done) = strengthen(&lp, TOL).expect("the coefficient is loose");
         assert_eq!(done.coefficients, 1);
-        let act = |m: &Lp, y: f64, x: f64| m.val[m.col_ptr[0]] * y + m.val[m.col_ptr[1]] * x;
+        let act = |m: &Model, y: f64, x: f64| m.val[m.col_ptr[0]] * y + m.val[m.col_ptr[1]] * x;
         for yv in [2.0, 3.0] {
             for xi in 0..=50 {
                 let xv = f64::from(xi) * 0.1;
@@ -639,7 +644,7 @@ mod tests {
     /// A row that is tight already, an equality, and a continuous column leave the model as is.
     #[test]
     fn nothing_to_strengthen_is_none() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let a = b.add_var("a", 0.0, 0.0, 1.0);
         let x = b.add_var("x", 0.0, 0.0, 4.0);
         b.add_constraint("tight", &[(a, 1.0), (x, 1.0)], f64::NEG_INFINITY, 1.0);
@@ -653,7 +658,7 @@ mod tests {
     /// column bounds leave the M at 50, the implication takes it to 10.
     #[test]
     fn a_big_m_shrinks_to_the_bound_a_side_implies() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", 0.0, 0.0, 50.0);
         let y = b.add_var("y", 0.0, 0.0, 1.0);
         b.add_constraint("link", &[(x, 1.0), (y, -100.0)], f64::NEG_INFINITY, 0.0);
@@ -687,7 +692,7 @@ mod tests {
     /// gives `2x ≤ 4`, `y = 1` gives `2x ≤ 7` as before.
     #[test]
     fn the_down_side_moves_the_right_hand_side_with_the_coefficient() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", 0.0, 0.0, 5.0);
         let y = b.add_var("y", 0.0, 0.0, 1.0);
         b.add_constraint("row", &[(x, 2.0), (y, 3.0)], f64::NEG_INFINITY, 10.0);
@@ -709,7 +714,7 @@ mod tests {
     /// side is skipped.
     #[test]
     fn a_side_without_slack_or_with_a_contradiction_changes_nothing() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", 0.0, 0.0, 150.0);
         let y = b.add_var("y", 0.0, 0.0, 1.0);
         b.add_constraint("row", &[(x, 1.0), (y, 100.0)], 100.0, f64::INFINITY);
@@ -740,7 +745,7 @@ mod tests {
         for _ in 0..200 {
             let n = 4 + (next() % 3) as usize;
             let m = 2 + (next() % 4) as usize;
-            let mut b = LpBuilder::new();
+            let mut b = ModelBuilder::new();
             let cols: Vec<_> = (0..n)
                 .map(|j| {
                     let hi = if j < n - 2 { 1.0 } else { 3.0 };
@@ -803,7 +808,7 @@ mod tests {
                         v
                     })
                     .collect();
-                let holds = |l: &Lp| {
+                let holds = |l: &Model| {
                     (0..l.num_rows()).all(|i| {
                         let mut act = 0.0;
                         for (j, &xj) in x.iter().enumerate() {
@@ -827,7 +832,7 @@ mod tests {
     /// is feasible before and cut off after.
     #[test]
     fn a_binary_outside_the_row_is_lifted_into_it() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x1 = b.add_var("x1", 0.0, 0.0, 1.0);
         let x2 = b.add_var("x2", 0.0, 0.0, 1.0);
         let w = b.add_var("w", 0.0, 0.0, 1.0);
@@ -864,7 +869,7 @@ mod tests {
     #[test]
     fn the_down_side_lifts_with_the_side_moved() {
         for flipped in [false, true] {
-            let mut b = LpBuilder::new();
+            let mut b = ModelBuilder::new();
             let x = b.add_var("x", 0.0, 0.0, 5.0);
             b.add_var("y", 0.0, 0.0, 1.0);
             let z = b.add_var("z", 0.0, 0.0, 1.0);
@@ -892,7 +897,7 @@ mod tests {
     /// equation or a ranged row, or where the side leaves no slack.
     #[test]
     fn rows_that_take_no_lifting_are_left_alone() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", 0.0, 0.0, 5.0);
         let y = b.add_var("y", 0.0, 0.0, 1.0);
         b.add_constraint("holds y", &[(x, 1.0), (y, 1.0)], f64::NEG_INFINITY, 6.0);
@@ -924,7 +929,7 @@ mod tests {
         for _ in 0..400 {
             let n = 4 + (next() % 3) as usize;
             let m = 3 + (next() % 4) as usize;
-            let mut b = LpBuilder::new();
+            let mut b = ModelBuilder::new();
             let cols: Vec<_> = (0..n)
                 .map(|j| {
                     let hi = if j < n - 2 { 1.0 } else { 3.0 };
@@ -993,7 +998,7 @@ mod tests {
                         v
                     })
                     .collect();
-                let holds = |l: &Lp| {
+                let holds = |l: &Model| {
                     (0..l.num_rows()).all(|i| {
                         let mut act = 0.0;
                         for (j, &xj) in x.iter().enumerate() {

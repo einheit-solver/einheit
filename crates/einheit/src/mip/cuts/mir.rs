@@ -59,7 +59,7 @@
 
 use super::RowView;
 use super::dyadic::Dyadic;
-use crate::lp::Lp;
+use crate::lp::Model;
 use num_rational::BigRational;
 use num_traits::{Signed, ToPrimitive, Zero};
 use std::cmp::Ordering;
@@ -346,7 +346,7 @@ pub(super) fn screen_efficacy(
 /// consider. A screen verdict never decides validity: the shipped cut is derived exactly.
 #[must_use]
 pub fn screen_cmir(
-    lp: &Lp,
+    lp: &Model,
     cols: &[usize],
     coefs: &[f64],
     rhs: f64,
@@ -363,7 +363,7 @@ pub fn screen_cmir(
 /// beside the divisor and the efficacy, for the cut's estimate ([`Estimator::estimate`]).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn screen_cmir_terms(
-    lp: &Lp,
+    lp: &Model,
     cols: &[usize],
     coefs: &[f64],
     rhs: f64,
@@ -414,7 +414,7 @@ pub(super) fn screen_cmir_terms(
 /// [`BaseRow::flip`].
 #[allow(clippy::too_many_arguments)]
 pub(super) fn screen_cmir_flips(
-    lp: &Lp,
+    lp: &Model,
     cols: &[usize],
     coefs: &[f64],
     rhs: f64,
@@ -439,7 +439,7 @@ pub(super) fn screen_cmir_flips(
 /// The right-hand side of a row complemented at its nearer bounds, as [`screen_cmir_terms`]
 /// computes it; `None` when a column has no finite bound to complement at.
 fn complemented_rhs(
-    lp: &Lp,
+    lp: &Model,
     cols: &[usize],
     coefs: &[f64],
     rhs: f64,
@@ -695,7 +695,7 @@ impl BaseRow {
     /// bound on the side we need (v1 rejects such rows — no big-M synthesis).
     #[must_use]
     pub fn from_le_row(
-        lp: &Lp,
+        lp: &Model,
         cols: &[usize],
         coefs: &[f64],
         rhs: f64,
@@ -738,7 +738,7 @@ impl BaseRow {
     /// logical) at its other bound, exactly: `y = (u − l) − y'`, so `c·y` becomes `−c·y'` and
     /// `c·(u − l)` moves to the right-hand side. `false` (and no change) when the row has no such
     /// term or its box is not finite on both sides.
-    pub fn flip(&mut self, lp: &Lp, col: usize) -> bool {
+    pub fn flip(&mut self, lp: &Model, col: usize) -> bool {
         let n = lp.num_cols();
         let Some(t) = self.terms.iter_mut().find(|t| t.col == col) else {
             return false;
@@ -767,7 +767,7 @@ impl BaseRow {
     /// rounding** (module docs). `None` = a rejection rule fired (no cut, by design) or the row
     /// yields nothing (`f0` out of band).
     #[must_use]
-    pub fn mir_cut(&self, lp: &Lp, params: &MirParams) -> Option<Cut> {
+    pub fn mir_cut(&self, lp: &Model, params: &MirParams) -> Option<Cut> {
         self.mir_cut_scaled(lp, params, 1.0)
     }
 
@@ -788,7 +788,7 @@ impl BaseRow {
     /// coefficient that cannot be relaxed away.
     #[must_use]
     pub fn from_combination(
-        lp: &Lp,
+        lp: &Model,
         rows: &RowView,
         lambda: &[(usize, f64)],
         x_star: &[f64],
@@ -883,7 +883,7 @@ impl BaseRow {
     /// valid, and the division is exact (`delta` is a dyadic rational like every `f64`), so the
     /// cut keeps the exact-derivation guarantee. [`screen_cmir`] picks `delta`.
     #[must_use]
-    pub fn mir_cut_scaled(&self, lp: &Lp, params: &MirParams, delta: f64) -> Option<Cut> {
+    pub fn mir_cut_scaled(&self, lp: &Model, params: &MirParams, delta: f64) -> Option<Cut> {
         self.mir_cut_with_rows(lp, None, params, params.cmir_band(), delta)
     }
 
@@ -904,7 +904,7 @@ impl BaseRow {
     #[must_use]
     pub fn mir_cut_with_rows(
         &self,
-        lp: &Lp,
+        lp: &Model,
         rows: Option<&RowView>,
         params: &MirParams,
         band: F0Band,
@@ -973,7 +973,7 @@ impl BaseRow {
     #[must_use]
     pub fn mir_cut_with_rows_rational(
         &self,
-        lp: &Lp,
+        lp: &Model,
         rows: Option<&RowView>,
         params: &MirParams,
         band: F0Band,
@@ -1174,7 +1174,7 @@ impl BaseRow {
 /// `min_coef` relaxed through their bound, and the result rounded outward ([`round_outward`]).
 /// `None` when a logical has no `rows`, the cut empties, or a rejection rule fires.
 pub(super) fn finish_cut(
-    lp: &Lp,
+    lp: &Model,
     rows: Option<&RowView>,
     params: &MirParams,
     c_terms: Vec<(usize, Dyadic, Complement)>,
@@ -1242,7 +1242,7 @@ pub(super) fn finish_cut(
 /// the unsafe side, the right-hand side absorbing the exact worst-case rounding error over the box
 /// and rounded up, then the rejection rules (module docs). The GMI and c-MIR derivations share it.
 pub(super) fn round_outward(
-    lp: &Lp,
+    lp: &Model,
     params: &MirParams,
     exact: &[(usize, Dyadic)],
     mut rhs_d: Dyadic,
@@ -1398,12 +1398,12 @@ fn substitute_logicals_dyadic(
 mod tests {
     use super::*;
     use crate::lp::VarType;
-    use crate::model::LpBuilder;
+    use crate::model::ModelBuilder;
 
     /// A small LP whose first `n_int` columns are integer, boxed as given (the builder is
     /// continuous-only — tests stamp `col_type` after `build`, like the driver fixtures).
-    fn boxed_lp(bounds: &[(f64, f64)], n_int: usize) -> Lp {
-        let mut b = LpBuilder::new();
+    fn boxed_lp(bounds: &[(f64, f64)], n_int: usize) -> Model {
+        let mut b = ModelBuilder::new();
         for (i, &(lo, hi)) in bounds.iter().enumerate() {
             b.add_var(format!("v{i}"), 0.0, lo, hi);
         }
@@ -1438,7 +1438,7 @@ mod tests {
     /// fixed term instead yields `x ≤ 0`, which removes the feasible point `x = 1`.
     #[test]
     fn a_fixed_variable_in_a_combination_keeps_its_constant() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", 0.0, 0.0, 3.0);
         let z = b.add_var("z", 0.0, 1.0, 1.0);
         b.add_constraint("r", &[(x, 1.0), (z, -1.0)], f64::NEG_INFINITY, 0.5);

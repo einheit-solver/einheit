@@ -27,7 +27,7 @@ use common::fixture;
 use einheit::lp::SparseLu;
 use einheit::lp::simplex::{Options, PresolveMode, solve_with_basis};
 use einheit::lp::solution::{Solution, Status};
-use einheit::model::Lp;
+use einheit::model::Model;
 use einheit::model::mps::parse_mps;
 
 const FIXTURES: &[&str] = &[
@@ -50,7 +50,7 @@ fn base() -> Options {
     }
 }
 
-fn solve_arm(lp: &Lp, single_pass: bool, persist: bool) -> Solution {
+fn solve_arm(lp: &Model, single_pass: bool, persist: bool) -> Solution {
     let basis = SparseLu::new(lp.num_rows());
     basis.set_invert_single_pass(single_pass);
     basis.set_invert_persist(persist);
@@ -72,7 +72,7 @@ fn assert_bit_identical(name: &str, carry: &Solution, lever: &Solution) {
     );
 }
 
-fn load(name: &str) -> Lp {
+fn load(name: &str) -> Model {
     parse_mps(&fixture(name)).unwrap_or_else(|e| panic!("{name} must parse: {e:?}"))
 }
 

@@ -14,12 +14,12 @@ use einheit::lp::basis::SparseLu;
 use einheit::lp::simplex::{Options, PresolveMode, solve_with_basis};
 use einheit::lp::solution::{Solution, Status};
 use einheit::model::mps::parse_mps;
-use einheit::model::{Lp, Sense};
+use einheit::model::{Model, Sense};
 
 /// The three arms: `None` = the no-flag default (clocked at α=2 since ADR 0017 (The refactorize
 /// trigger is the synthetic clock (α = 2) by default)), `Some(Some(a))` = an explicit ratio,
 /// `Some(None)` = disarmed (the pre-clock carry).
-fn solve_arm(lp: &Lp, clock: Option<Option<f64>>) -> Solution {
+fn solve_arm(lp: &Model, clock: Option<Option<f64>>) -> Solution {
     let opts = Options {
         presolve: PresolveMode::Off,
         ..Options::default()
@@ -33,7 +33,7 @@ fn solve_arm(lp: &Lp, clock: Option<Option<f64>>) -> Solution {
 }
 
 /// A banded LP big enough to run a real eta chain between rebuilds.
-fn band_lp(n: usize) -> Lp {
+fn band_lp(n: usize) -> Model {
     let m = n;
     let mut col_ptr = vec![0usize; n + 1];
     let mut row_idx = Vec::new();
@@ -48,7 +48,7 @@ fn band_lp(n: usize) -> Lp {
         }
         col_ptr[j + 1] = row_idx.len();
     }
-    Lp {
+    Model {
         name: "refactor-clock-gate-band".into(),
         sense: Sense::Minimize,
         obj: vec![1.0; n],

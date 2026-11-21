@@ -67,7 +67,7 @@ use einheit::lp::simplex::{
 };
 use einheit::lp::solution::{Solution, Status};
 use einheit::model::mps::parse_mps;
-use einheit::model::{Lp, Sense};
+use einheit::model::{Model, Sense};
 
 // =================================================================================================
 // The invocation seam — how the gate forces the dual driver.
@@ -86,7 +86,7 @@ use einheit::model::{Lp, Sense};
 /// infeasibility proof, refactorize counts, and Bland anti-cycling — on the **raw** model. With
 /// default-on presolve, the contradictory fixtures (`x ≥ 2 ∧ x ≤ 1`) would be proven `Infeasible`
 /// by bound-tightening before the driver ever runs, shadowing exactly the path under test.
-fn dual_solve(lp: &Lp, opts: &Options) -> Solution {
+fn dual_solve(lp: &Model, opts: &Options) -> Solution {
     solve(
         lp,
         &Options {
@@ -101,14 +101,14 @@ fn dual_solve(lp: &Lp, opts: &Options) -> Solution {
 // Dual-feasible fixtures (spec Gate 1 construction (a)) — LIVE, validated via the primal today.
 // =================================================================================================
 
-/// Assemble an `Lp` from dense rows `lo ≤ coeffs·x ≤ hi` and per-column boxes (CSC). Shared shape
+/// Assemble a `Model` from dense rows `lo ≤ coeffs·x ≤ hi` and per-column boxes (CSC). Shared shape
 /// with the other solve()-level test binaries.
 fn build(
     sense: Sense,
     obj: &[f64],
     col_bounds: &[(f64, f64)],
     rows: &[(Vec<f64>, f64, f64)],
-) -> Lp {
+) -> Model {
     let n = obj.len();
     let m = rows.len();
     let mut col_ptr = vec![0usize; n + 1];
@@ -123,7 +123,7 @@ fn build(
         }
         col_ptr[j + 1] = row_idx.len();
     }
-    Lp {
+    Model {
         name: "dual-gate".into(),
         sense,
         obj: obj.to_vec(),
@@ -150,7 +150,7 @@ fn build(
 /// `min  3 x0 + 2 x1 + 4 x2`  s.t.  `x0 + x1 + x2 ≤ 5`,  `2 x0 + x2 ≤ 4`,  `x ≥ 0`.
 /// All `c_j ≥ 0` and the rows are `≤`, so `x = 0` is optimal (objective 0) — dual-feasible at the
 /// slack basis, and the trivial primal optimum makes the known value unambiguous.
-fn dual_feasible_min() -> (Lp, f64) {
+fn dual_feasible_min() -> (Model, f64) {
     let lp = build(
         Sense::Minimize,
         &[3.0, 2.0, 4.0],
@@ -168,7 +168,7 @@ fn dual_feasible_min() -> (Lp, f64) {
 /// activity via a `≥`-style row rewritten as `≤` on negated coefficients keeps it dual-feasible:
 /// `min 1 x0 + 1 x1` s.t. `−x0 − x1 ≤ −3` (i.e. `x0 + x1 ≥ 3`), `x ≥ 0`. The negated row keeps the
 /// slack-basis reduced costs `≥ 0` (costs are non-negative); optimum is `3` at any `x0+x1=3`.
-fn dual_feasible_min_nontrivial() -> (Lp, f64) {
+fn dual_feasible_min_nontrivial() -> (Model, f64) {
     let lp = build(
         Sense::Minimize,
         &[1.0, 1.0],
@@ -187,7 +187,7 @@ fn dual_feasible_min_nontrivial() -> (Lp, f64) {
 /// rows have edge norms that differ by ~60× (`≈ 6.78, 0.11, 1.44` — measured). Optimum is `6`. The
 /// solve refactorizes only at startup (no mid-chain rebuild), so the terminal `dse_weights` are pure
 /// recurrence values, exactly what the oracle cross-checks (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.): weights/basis, not a vertex).
-fn dual_feasible_asym3() -> (Lp, f64) {
+fn dual_feasible_asym3() -> (Model, f64) {
     let lp = build(
         Sense::Minimize,
         &[1.0, 2.0, 3.0],
@@ -815,13 +815,13 @@ fn dse_weight_oracle(b: &DenseBasis, p: usize) -> f64 {
 }
 
 /// Reconstruct the **terminal basis `B`** as a [`DenseBasis`] from a solve's [`Solution::basic_vars`]
-/// and the original [`Lp`], so the [`dse_weight_oracle`] can be run on the *same* basis the returned
+/// and the original [`Model`], so the [`dse_weight_oracle`] can be run on the *same* basis the returned
 /// [`Solution::dse_weights`] describe (HOOK 2). `basic_vars[i]` indexes the augmented
 /// `ntot = n + m` space the solver uses (`[A | −I]`, simplex.rs): a structural index `j < n` is the
 /// LP's column `j` (from the CSC store), and a logical index `n + r` is the slack column `−eᵣ` (a
 /// single `−1` in row `r`). Building `B` from these columns and inverting it reproduces the exact
 /// `‖B⁻ᵀeₚ‖²` the maintained weight approximates.
-fn basis_from_solution(lp: &Lp, basic_vars: &[usize]) -> DenseBasis {
+fn basis_from_solution(lp: &Model, basic_vars: &[usize]) -> DenseBasis {
     let n = lp.num_cols();
     let m = basic_vars.len();
     let mut a = vec![0.0; m * m];
@@ -894,7 +894,7 @@ fn gate4_dse_oracle_matches_hand_computed_norms() {
 /// Solve `lp` with the **dual** driver under a chosen [`EdgeWeightMode`] (the HOOK 1 selector),
 /// presolve off (gate the driver on the raw model). The rest of `Options::default()` is kept so
 /// the iteration cap still bounds a stall.
-fn dual_solve_with_weights(lp: &Lp, mode: EdgeWeightMode) -> Solution {
+fn dual_solve_with_weights(lp: &Model, mode: EdgeWeightMode) -> Solution {
     solve(
         lp,
         &Options {
@@ -930,7 +930,7 @@ fn gate4_dse_selection_reaches_the_same_optimum() {
     // (name, lp, known optimum). Dual-feasible fixtures + the cold Netlib roots.
     let (df_min, df_min_opt) = dual_feasible_min();
     let (df_nt, df_nt_opt) = dual_feasible_min_nontrivial();
-    let cases: Vec<(&str, Lp, f64)> = vec![
+    let cases: Vec<(&str, Model, f64)> = vec![
         ("dual_feasible_min", df_min, df_min_opt),
         ("dual_feasible_nontrivial", df_nt, df_nt_opt),
         (
@@ -1452,7 +1452,7 @@ fn gate5a_taboo_is_inert_on_the_dse_shipping_config() {
 #[test]
 fn gate5b_taboo_never_causes_a_false_termination() {
     // Dual-feasible fixtures + the small degenerate Netlib instances — all Optimal without the taboo.
-    let mut cases: Vec<(Lp, f64)> = vec![dual_feasible_min(), dual_feasible_min_nontrivial()];
+    let mut cases: Vec<(Model, f64)> = vec![dual_feasible_min(), dual_feasible_min_nontrivial()];
     for &(file, opt) in ANTICYCLING_TIER {
         let lp = parse_mps(&fixture(file)).unwrap_or_else(|_| panic!("{file} must parse"));
         cases.push((lp, opt));

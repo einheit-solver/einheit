@@ -15,10 +15,10 @@
 
 #![cfg(feature = "mip")]
 
-use einheit::lp::{Lp, Sense, VarType};
+use einheit::lp::{Model, Sense, VarType};
 use einheit::mip;
 use einheit::mip::incumbent;
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 
 /// Tiny deterministic LCG, so every sweep is reproducible bit for bit.
 struct Lcg(u64);
@@ -45,8 +45,8 @@ impl Lcg {
 /// Jobs of the given lengths on `machines` identical machines, minimise the makespan: `x[j][k]`
 /// job `j` on machine `k`, `z ≥` every machine's load. `z` is continuous and free; every row
 /// that holds it has integer columns with integral coefficients, so the dual argument marks it.
-fn makespan(lengths: &[f64], machines: usize) -> Lp {
-    let mut b = LpBuilder::new();
+fn makespan(lengths: &[f64], machines: usize) -> Model {
+    let mut b = ModelBuilder::new();
     let x: Vec<Vec<_>> = (0..lengths.len())
         .map(|j| {
             (0..machines)
@@ -77,8 +77,8 @@ fn makespan(lengths: &[f64], machines: usize) -> Lp {
 
 /// Cover a demand at least cost, the cost carried by a continuous column an equation defines:
 /// `z = Σ w_k x_k`, `Σ v_k x_k ≥ demand`, minimise `z`. The primal argument marks `z`.
-fn cover(weights: &[f64], values: &[f64], demand: f64) -> Lp {
-    let mut b = LpBuilder::new();
+fn cover(weights: &[f64], values: &[f64], demand: f64) -> Model {
+    let mut b = ModelBuilder::new();
     let x: Vec<_> = (0..weights.len())
         .map(|k| b.add_var(format!("x{k}"), 0.0, 0.0, 1.0))
         .collect();
@@ -104,7 +104,7 @@ fn opts(racers: usize, implied_integers: bool) -> mip::Options {
 }
 
 /// Both arms prove an optimum, the same one, at a point feasible for the model as given.
-fn assert_same_optimum(name: &str, lp: &Lp, off: &mip::Solution, on: &mip::Solution) {
+fn assert_same_optimum(name: &str, lp: &Model, off: &mip::Solution, on: &mip::Solution) {
     assert_eq!(off.status, mip::Status::Optimal, "{name}: off");
     assert_eq!(on.status, mip::Status::Optimal, "{name}: on");
     assert!(
@@ -121,7 +121,7 @@ fn assert_same_optimum(name: &str, lp: &Lp, off: &mip::Solution, on: &mip::Solut
     }
 }
 
-fn makespan_roster() -> Vec<(String, Lp)> {
+fn makespan_roster() -> Vec<(String, Model)> {
     let mut rng = Lcg(7);
     (0..12)
         .map(|i| {
@@ -133,7 +133,7 @@ fn makespan_roster() -> Vec<(String, Lp)> {
         .collect()
 }
 
-fn cover_roster() -> Vec<(String, Lp)> {
+fn cover_roster() -> Vec<(String, Model)> {
     let mut rng = Lcg(11);
     (0..12)
         .map(|i| {
@@ -277,8 +277,8 @@ struct Tally {
 /// that a condition of the detection reads is drawn so that both outcomes occur: the continuous
 /// column's coefficient (1 or 2, so ratios are integral or not), the sides and bounds (integral
 /// or halves), the row kinds, a second continuous column in a row, the costs and the sense.
-fn random_model(rng: &mut Lcg) -> Lp {
-    let mut b = LpBuilder::new();
+fn random_model(rng: &mut Lcg) -> Model {
+    let mut b = ModelBuilder::new();
     if rng.next().is_multiple_of(2) {
         b.sense(Sense::Maximize);
     }

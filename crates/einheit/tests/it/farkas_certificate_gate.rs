@@ -35,11 +35,11 @@ use einheit::lp::farkas_ray_is_valid;
 use einheit::lp::simplex::{DualConfig, Options, PresolveMode, solve};
 use einheit::lp::solution::Status;
 use einheit::model::mps::parse_mps;
-use einheit::model::{Lp, Sense};
+use einheit::model::{Model, Sense};
 
 /// A one-column, one-row LP: `c · x0 ≥ 1`, `0 ≤ x0 ≤ ub`.
-fn one_by_one(c: f64, ub: f64) -> Lp {
-    Lp {
+fn one_by_one(c: f64, ub: f64) -> Model {
+    Model {
         name: "one-by-one".into(),
         sense: Sense::Minimize,
         obj: vec![1.0],
@@ -93,7 +93,7 @@ fn dust_on_an_unbounded_column_is_not_a_certificate() {
 #[test]
 fn genuine_infeasibility_still_certifies() {
     for scale in [1.0, 1e6] {
-        let lp = Lp {
+        let lp = Model {
             name: "contradictory".into(),
             sense: Sense::Minimize,
             obj: vec![1.0, 1.0],
@@ -139,7 +139,7 @@ fn genuine_infeasibility_still_certifies() {
 /// (the dust below the bar), `yᵀs ∈ [1, ∞)` — disjoint, certified.
 #[test]
 fn sub_noise_dust_does_not_forbid_a_proof() {
-    let lp = Lp {
+    let lp = Model {
         name: "dust-below-bar".into(),
         sense: Sense::Minimize,
         obj: vec![0.0, 0.0],

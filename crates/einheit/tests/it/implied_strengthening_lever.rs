@@ -6,21 +6,21 @@
 
 #![cfg(feature = "mip")]
 
-use einheit::lp::{Lp, VarType};
+use einheit::lp::{Model, VarType};
 use einheit::mip;
 use einheit::mip::ImpliedStrengthening;
 use einheit::mip::incumbent;
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 
 /// Three facilities of capacity 7, four customers with demands 3, 4, 2, 5 served by flows
 /// `x[j][k] ∈ [0, 10]`: `Σ_k x[j][k] ≥ d_j`, `Σ_j x[j][k] ≤ 7·y[k]`, a loose link
 /// `x[j][k] ≤ 10·y[k]` that the capacity row makes `x[j][k] ≤ 7·y[k]` once probing bounds the
 /// flow at 7, and a night row `x[j][k] ≤ 5 + 100·z[k]` whose `z[k] = 1` side only another pair of
 /// rows bounds, so only the implied pass tightens it.
-fn facilities() -> Lp {
+fn facilities() -> Model {
     let demand = [3.0, 4.0, 2.0, 5.0];
     let open = [5.0, 6.0, 7.0];
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     let x: Vec<Vec<_>> = (0..4)
         .map(|j| {
             (0..3)
@@ -182,7 +182,7 @@ fn the_pass_fires_and_the_optimum_holds() {
 /// `w`), and blockers `y` with a profit of their own, each excluding a few `x` through rows
 /// `y + x_i ≤ 1`. A blocker at 1 forces its `x` to 0, which leaves the and-rows over two of them
 /// slack by 1: the lifting step puts the blocker into those rows.
-fn blocked_pairs(seed: u64) -> Lp {
+fn blocked_pairs(seed: u64) -> Model {
     let mut state = seed | 1;
     let mut draw = |k: u64| {
         state ^= state << 13;
@@ -191,7 +191,7 @@ fn blocked_pairs(seed: u64) -> Lp {
         state % k
     };
     let n = 6 + draw(3) as usize;
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     let x: Vec<_> = (0..n)
         .map(|i| b.add_var(format!("x{i}"), -(2.0 + draw(5) as f64), 0.0, 1.0))
         .collect();

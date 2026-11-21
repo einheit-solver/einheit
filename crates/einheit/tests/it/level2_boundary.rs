@@ -11,15 +11,15 @@
 
 use std::sync::Arc;
 
-use einheit::lp::{Lp, Sense, VarType};
+use einheit::lp::{Model, Sense, VarType};
 use einheit::mip;
 use einheit::mip::level2::{Level2, Loopback, SharedIncumbent};
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 
 /// max 5a + 4b + 3c + 2d  s.t.  2a + 3b + c + 4d ≤ 5,  binaries. The tests read the optimum off a
 /// plain solve.
-fn knapsack() -> Lp {
-    let mut b = LpBuilder::new();
+fn knapsack() -> Model {
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let w = [2.0, 3.0, 1.0, 4.0];
     let v = [5.0, 4.0, 3.0, 2.0];

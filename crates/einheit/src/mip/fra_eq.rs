@@ -31,8 +31,8 @@
 
 use std::collections::BTreeMap;
 
-use crate::lp::{Lp, Options as LpOptions, Status as LpStatus, VarType, solve as lp_solve};
-use crate::model::LpBuilder;
+use crate::lp::{Model, Options as LpOptions, Status as LpStatus, VarType, solve as lp_solve};
+use crate::model::ModelBuilder;
 
 use crate::mip::fra::{self, FraStop};
 
@@ -261,7 +261,7 @@ pub fn particular(h: &Hnf, gamma: &[i128]) -> Option<Vec<i128>> {
 #[derive(Debug, Clone)]
 pub struct Reduction {
     /// The reduced model: kept original columns first (in `kept` order), then `η`.
-    pub model: Lp,
+    pub model: Model,
     /// The original columns kept, in the reduced model's order.
     pub kept: Vec<usize>,
     /// The integer columns the integer-only rows substitute (`J`), and their `y₀`.
@@ -273,7 +273,7 @@ pub struct Reduction {
     /// those of `J`).
     elim: Vec<(usize, Form)>,
     /// The original model's sides and bounds the reduced model is rebuilt from.
-    orig: Lp,
+    orig: Model,
     passthrough: Vec<usize>,
 }
 
@@ -282,7 +282,7 @@ pub struct Reduction {
 ///
 /// # Errors
 /// A [`Refusal`] when the reduction cannot be made or proves no integer solution exists.
-pub fn reduce(model: &Lp) -> Result<Reduction, Refusal> {
+pub fn reduce(model: &Model) -> Result<Reduction, Refusal> {
     reduce_until(model, &|| false)
 }
 
@@ -290,7 +290,7 @@ pub fn reduce(model: &Lp) -> Result<Reduction, Refusal> {
 ///
 /// # Errors
 /// As [`reduce`], and [`Refusal::Stopped`] when `stop` asks.
-pub fn reduce_until(model: &Lp, stop: &dyn Fn() -> bool) -> Result<Reduction, Refusal> {
+pub fn reduce_until(model: &Model, stop: &dyn Fn() -> bool) -> Result<Reduction, Refusal> {
     let (n, m) = (model.num_cols(), model.num_rows());
     let int = |j: usize| model.is_integer(j);
     let mut rows: Vec<Form> = vec![Form::default(); m];
@@ -495,7 +495,7 @@ impl Reduction {
     }
 
     /// Build the reduced model from the original rows.
-    fn build(&self, rows: &[Form]) -> Option<Lp> {
+    fn build(&self, rows: &[Form]) -> Option<Model> {
         let orig = &self.orig;
         let n_eta = self.kernel.first().map_or(0, Vec::len);
         let pos: BTreeMap<usize, usize> =
@@ -532,7 +532,7 @@ impl Reduction {
             }
             out
         };
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         b.sense(orig.sense);
         let mut obj = Form::default();
         for j in 0..orig.num_cols() {
@@ -611,7 +611,7 @@ impl Reduction {
 }
 
 /// `lp`'s rows as forms over its columns.
-fn original_rows(lp: &Lp) -> Vec<Form> {
+fn original_rows(lp: &Model) -> Vec<Form> {
     let mut rows = vec![Form::default(); lp.num_rows()];
     for j in 0..lp.num_cols() {
         for k in lp.col_ptr[j]..lp.col_ptr[j + 1] {
@@ -642,7 +642,7 @@ pub struct EqOutcome {
 /// the reduced model's enlarged inner parallel set, solved cold under `lp_opts`, its integer
 /// columns and `η` rounded, and the point mapped back.
 #[must_use]
-pub fn feasible_rounding(model: &Lp, lp_opts: &LpOptions) -> EqOutcome {
+pub fn feasible_rounding(model: &Model, lp_opts: &LpOptions) -> EqOutcome {
     let mut out = EqOutcome::default();
     // The reduction honours the LP's time limit: its elimination and Hermite form have no bound
     // of their own.
@@ -698,8 +698,14 @@ mod tests {
 
     type Rows<'a> = &'a [(&'a [(usize, f64)], f64, f64)];
 
-    fn lp(n_int: usize, n_cont: usize, rows: Rows<'_>, bounds: &[(f64, f64)], obj: &[f64]) -> Lp {
-        let mut b = LpBuilder::new();
+    fn lp(
+        n_int: usize,
+        n_cont: usize,
+        rows: Rows<'_>,
+        bounds: &[(f64, f64)],
+        obj: &[f64],
+    ) -> Model {
+        let mut b = ModelBuilder::new();
         let v: Vec<_> = (0..n_int + n_cont)
             .map(|j| b.add_var(format!("v{j}"), obj[j], bounds[j].0, bounds[j].1))
             .collect();

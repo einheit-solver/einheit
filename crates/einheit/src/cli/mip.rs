@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::mip::cli::flags::{Group, Value};
 use crate::mip::cli::{Entry, Preloaded};
-use crate::model::Lp;
+use crate::model::Model;
 use crate::model::mps::MpsFormat;
 
 use super::color::{self, ColorChoice};
@@ -93,7 +93,11 @@ pub(super) fn mps_format(args: &[String]) -> Option<MpsFormat> {
 /// Solve by branch and bound over `args` (the whole command line, or what follows `einheit mip`),
 /// with the model `preloaded` when the caller has read it. The `fancy` HUD is drawn on stderr, so
 /// `color` is decided for stderr.
-pub(super) fn run(args: &[String], preloaded: Option<(&str, Lp)>, color: ColorChoice) -> ExitCode {
+pub(super) fn run(
+    args: &[String],
+    preloaded: Option<(&str, Model)>,
+    color: ColorChoice,
+) -> ExitCode {
     let preloaded: Preloaded<'_> = preloaded;
     let entry = Entry {
         colour: color.on(&std::io::stderr()),

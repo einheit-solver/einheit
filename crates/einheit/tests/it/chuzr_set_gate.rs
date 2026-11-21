@@ -17,7 +17,7 @@ use crate::common;
 use common::fixture;
 use einheit::lp::simplex::{Options, PresolveMode, solve};
 use einheit::lp::solution::{Solution, Status};
-use einheit::model::Lp;
+use einheit::model::Model;
 use einheit::model::mps::parse_mps;
 
 /// Solve with the CHUZR set on/off (presolve off so the roster models are solved as-is).
@@ -28,7 +28,7 @@ use einheit::model::mps::parse_mps;
 /// members with the route's decision, so an arm setting `chuzr_set: true` under an armed route got
 /// silently routed back to `false` below the crossing and the gate compared two carries. Spelling
 /// it keeps the arm honest if the route is ever re-armed by default.
-fn solve_arm(lp: &Lp, set: bool) -> Solution {
+fn solve_arm(lp: &Model, set: bool) -> Solution {
     let opts = Options {
         presolve: PresolveMode::Off,
         chuzr_set: set,

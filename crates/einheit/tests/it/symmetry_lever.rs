@@ -6,15 +6,15 @@
 
 #![cfg(feature = "mip")]
 
-use einheit::lp::{Lp, VarType};
+use einheit::lp::{Model, VarType};
 use einheit::mip;
 use einheit::mip::incumbent;
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 
 /// Bin packing: items of `sizes` into `bins` identical bins of `cap`, `x[i][b]` item `i` in bin
 /// `b`, `y[b]` bin `b` used, minimise the bins used.
-fn bins(sizes: &[f64], bins: usize, cap: f64) -> Lp {
-    let mut b = LpBuilder::new();
+fn bins(sizes: &[f64], bins: usize, cap: f64) -> Model {
+    let mut b = ModelBuilder::new();
     let x: Vec<Vec<_>> = (0..sizes.len())
         .map(|i| {
             (0..bins)
@@ -40,8 +40,8 @@ fn bins(sizes: &[f64], bins: usize, cap: f64) -> Lp {
 }
 
 /// Colour the 5-cycle with at most four interchangeable colours: `x[v][c]`, `w[c]` colour used.
-fn five_cycle(colours: usize) -> Lp {
-    let mut b = LpBuilder::new();
+fn five_cycle(colours: usize) -> Model {
+    let mut b = ModelBuilder::new();
     let x: Vec<Vec<_>> = (0..5)
         .map(|v| {
             (0..colours)
@@ -87,8 +87,8 @@ fn opts(racers: usize, symmetry: bool) -> mip::Options {
 /// Items of `weights` and `profits` onto `machines` identical machines of capacity `cap`, each
 /// item on at most one: `x[i][k]` item `i` on machine `k`, minimise the profit left out. The item
 /// rows are packing rows, so the machine swaps form a packing orbitope over them.
-fn knapsacks(weights: &[f64], profits: &[f64], machines: usize, cap: f64) -> Lp {
-    let mut b = LpBuilder::new();
+fn knapsacks(weights: &[f64], profits: &[f64], machines: usize, cap: f64) -> Model {
+    let mut b = ModelBuilder::new();
     let x: Vec<Vec<_>> = (0..weights.len())
         .map(|i| {
             (0..machines)
@@ -117,7 +117,7 @@ fn chain_only(racers: usize) -> mip::Options {
     }
 }
 
-fn check(lp: &Lp, optimum: f64) {
+fn check(lp: &Model, optimum: f64) {
     for racers in [1, 3] {
         let off = mip::solve(
             lp,
@@ -421,8 +421,8 @@ fn a_chain_without_fixings_goes_to_orbital_fixing_unread() {
 
 /// Bin packing with a continuous load per bin, minimising the largest load: `x[i][k]` item `i`
 /// in bin `k`, `load[k]` the size bin `k` holds, `top` above every load.
-fn loaded_bins(sizes: &[f64], bins: usize) -> Lp {
-    let mut b = LpBuilder::new();
+fn loaded_bins(sizes: &[f64], bins: usize) -> Model {
+    let mut b = ModelBuilder::new();
     let x: Vec<Vec<_>> = (0..sizes.len())
         .map(|i| {
             (0..bins)
@@ -549,8 +549,8 @@ fn distinct_bins_find_no_symmetry() {
 /// Items of `sizes` onto `machines` identical machines; machine `k` buys `y[k]` modules of
 /// capacity `cap` each, a general integer, and the modules bought are minimised. The machine
 /// swaps move each machine's binaries with its module count.
-fn modules(sizes: &[f64], machines: usize, cap: f64) -> Lp {
-    let mut b = LpBuilder::new();
+fn modules(sizes: &[f64], machines: usize, cap: f64) -> Model {
+    let mut b = ModelBuilder::new();
     let x: Vec<Vec<_>> = (0..sizes.len())
         .map(|i| {
             (0..machines)

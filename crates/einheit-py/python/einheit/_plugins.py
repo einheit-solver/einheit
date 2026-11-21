@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, overload
 
 from einheit._einheit import (
-    Lp,
+    Model,
     Solution,
     _check_project,
     _installed_plugins,
@@ -301,7 +301,7 @@ def plugins() -> list[PluginInfo]:
 
 @overload
 def solve(
-    lp: Lp,
+    lp: Model,
     *,
     max_iters: int | None = None,
     time_limit: float | None = None,
@@ -334,7 +334,7 @@ def solve(
 
 
 def solve(
-    lp: Lp | Problem,
+    lp: Model | Problem,
     *,
     max_iters: int | None = None,
     time_limit: float | None = None,
@@ -382,11 +382,11 @@ def solve(
     ]
     if named:
         load_installed(named)
-    if not isinstance(lp, Lp):
+    if not isinstance(lp, Model):
         from einheit.form.problem import Problem
 
         if not isinstance(lp, Problem):
-            raise TypeError(f"einheit.solve takes an Lp or an einheit.form Problem, not {lp!r}")
+            raise TypeError(f"einheit.solve takes a Model or an einheit.form Problem, not {lp!r}")
         given = {
             "max_iters": max_iters,
             "driver": driver,

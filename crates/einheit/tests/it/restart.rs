@@ -21,11 +21,11 @@
 
 #![cfg(feature = "mip")]
 
-use einheit::lp::{Lp, Sense, VarType};
+use einheit::lp::{Model, Sense, VarType};
 use einheit::mip;
 use einheit::mip::HeurTime;
 use einheit::mip::plugin::{self, Heuristic};
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 use einheit_plugin_sdk::mip::{AtRoot, Ctx, MipItems};
 use einheit_plugin_sdk::{Error, Plugin};
 
@@ -60,8 +60,8 @@ fn coef(rng: &mut Lcg) -> f64 {
 /// A small pure-integer model: `n` columns with boxes inside `[-2, 3]`, `m` rows whose sides sit
 /// near the activity of a random point of the box, and a random objective, maximized or
 /// minimized.
-fn integer_mip(rng: &mut Lcg, n: usize, m: usize) -> Lp {
-    let mut b = LpBuilder::new();
+fn integer_mip(rng: &mut Lcg, n: usize, m: usize) -> Model {
+    let mut b = ModelBuilder::new();
     b.sense(if rng.int(0, 1) == 0 {
         Sense::Maximize
     } else {
@@ -104,7 +104,7 @@ fn integer_mip(rng: &mut Lcg, n: usize, m: usize) -> Lp {
     lp
 }
 
-fn dir(lp: &Lp) -> f64 {
+fn dir(lp: &Model) -> f64 {
     if lp.sense == Sense::Maximize {
         -1.0
     } else {
@@ -114,7 +114,7 @@ fn dir(lp: &Lp) -> f64 {
 
 /// Whether integer point `x` satisfies every row of `lp` (to 1e-9, so a non-dyadic coefficient's
 /// rounding does not decide it).
-fn feasible(lp: &Lp, x: &[i64]) -> bool {
+fn feasible(lp: &Model, x: &[i64]) -> bool {
     let mut act = vec![0.0; lp.num_rows()];
     for (j, &v) in x.iter().enumerate() {
         for k in lp.col_ptr[j]..lp.col_ptr[j + 1] {
@@ -128,7 +128,7 @@ fn feasible(lp: &Lp, x: &[i64]) -> bool {
 }
 
 /// Every integer point of the box `lo`/`hi` that satisfies `lp`'s rows.
-fn feasible_points(lp: &Lp, lo: &[f64], hi: &[f64]) -> Vec<Vec<i64>> {
+fn feasible_points(lp: &Model, lo: &[f64], hi: &[f64]) -> Vec<Vec<i64>> {
     let n = lp.num_cols();
     let lo: Vec<i64> = lo.iter().map(|&v| v as i64).collect();
     let hi: Vec<i64> = hi.iter().map(|&v| v as i64).collect();
@@ -157,7 +157,7 @@ fn feasible_points(lp: &Lp, lo: &[f64], hi: &[f64]) -> Vec<Vec<i64>> {
 }
 
 /// The objective key (minimization sense) of integer point `x`.
-fn key(lp: &Lp, x: &[i64]) -> f64 {
+fn key(lp: &Model, x: &[i64]) -> f64 {
     dir(lp)
         * lp.obj
             .iter()
@@ -171,8 +171,8 @@ fn key(lp: &Lp, x: &[i64]) -> f64 {
 /// common value-to-weight ratio, capacity half the total weight — an LP optimum that takes the
 /// best ratios and stops at one fractional item, and a tree that branches on the items near the
 /// ratio.
-fn knapsack(rng: &mut Lcg, n: usize) -> Lp {
-    let mut b = LpBuilder::new();
+fn knapsack(rng: &mut Lcg, n: usize) -> Model {
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let w: Vec<i64> = (0..n).map(|_| rng.int(10, 60)).collect();
     let vars: Vec<_> = (0..n)
@@ -189,7 +189,7 @@ fn knapsack(rng: &mut Lcg, n: usize) -> Lp {
     lp
 }
 
-fn enumerated_optimum(lp: &Lp) -> Option<f64> {
+fn enumerated_optimum(lp: &Model) -> Option<f64> {
     feasible_points(lp, &lp.col_lower, &lp.col_upper)
         .iter()
         .map(|p| key(lp, p))
@@ -197,7 +197,7 @@ fn enumerated_optimum(lp: &Lp) -> Option<f64> {
         .map(|k| dir(lp) * k)
 }
 
-fn run(lp: &Lp, racers: usize, presolve: bool, restart: bool) -> mip::Solution {
+fn run(lp: &Model, racers: usize, presolve: bool, restart: bool) -> mip::Solution {
     mip::solve(
         lp,
         &mip::Options {
@@ -330,7 +330,7 @@ fn the_search_proves_the_enumerated_optimum_under_every_restart_rule() {
 }
 
 /// The search without restarts, at one racer.
-fn run_base(lp: &Lp) -> mip::Solution {
+fn run_base(lp: &Model) -> mip::Solution {
     mip::solve(
         lp,
         &mip::Options {
@@ -665,7 +665,7 @@ fn the_queue_proves_the_enumerated_optimum(time: HeurTime) {
 }
 
 /// A knapsack's optimum by dynamic programming over the integer capacity: its value and a point.
-fn knapsack_optimum(lp: &Lp) -> (f64, Vec<f64>) {
+fn knapsack_optimum(lp: &Model) -> (f64, Vec<f64>) {
     let n = lp.num_cols();
     let cap = lp.row_upper[0] as usize;
     let w: Vec<usize> = (0..n).map(|j| lp.val[lp.col_ptr[j]] as usize).collect();
@@ -810,8 +810,8 @@ fn knapsacks_restart_and_keep_their_optimum() {
 
 /// A knapsack ([`knapsack`]) with three binaries beside it, `z + u <= 1`, `z + v <= 1` and
 /// `u + v >= 1`: no row fixes `z` from the bounds, and probing `z = 1` proves it zero.
-fn knapsack_with_a_probe_fixing(rng: &mut Lcg, n: usize) -> Lp {
-    let mut b = LpBuilder::new();
+fn knapsack_with_a_probe_fixing(rng: &mut Lcg, n: usize) -> Model {
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let w: Vec<i64> = (0..n).map(|_| rng.int(10, 60)).collect();
     let vars: Vec<_> = (0..n)
@@ -941,7 +941,7 @@ fn the_search_with_local_mip_proves_the_enumerated_optimum() {
 fn local_mip_runs_while_the_worker_idles() {
     let mut rng = Lcg(31_650);
     let n = 40;
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     let vars: Vec<_> = (0..n)
         .map(|j| b.add_var(format!("x{j}"), 0.0, 0.0, 1.0))
         .collect();
@@ -1091,8 +1091,8 @@ fn probing_again_after_a_restart_proves_the_enumerated_optimum() {
 /// propagates nothing, and `y`, which is in the most rows, is probed before `x`. So the first
 /// sweep fixes `x` and a sweep of the model it leaves fixes `y`. A strongly correlated knapsack
 /// beside it gives the search a tree, so that it is still running when each probe ends.
-fn two_sweeps() -> Lp {
-    let mut b = LpBuilder::new();
+fn two_sweeps() -> Model {
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let logic: Vec<_> = ["y", "x", "a", "e", "f", "c", "d0", "d1"]
         .iter()

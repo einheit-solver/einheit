@@ -16,7 +16,7 @@
 //! Run the long sweep with `--ignored`; the default sweep stays CI-sized.
 
 use einheit::lp::simplex::{self, DualRatioConfig, Options};
-use einheit::lp::{Lp, Status};
+use einheit::lp::{Model, Status};
 
 /// Both arms **pin** the screen instead of inheriting it from `Options::default()`.
 ///
@@ -76,7 +76,7 @@ impl Rng {
 }
 
 /// Generate one LP whose shape stresses the screen.
-fn gen_lp(seed: u64) -> Lp {
+fn gen_lp(seed: u64) -> Model {
     let mut r = Rng(seed | 1);
     let n = 3 + r.below(10);
     let m = 2 + r.below(8);
@@ -147,7 +147,7 @@ fn gen_lp(seed: u64) -> Lp {
         }
         col_ptr.push(row_idx.len());
     }
-    Lp {
+    Model {
         name: format!("fuzz-{seed}"),
         sense: einheit::lp::Sense::Minimize,
         obj,

@@ -16,18 +16,18 @@ use common::{OPT_TOL, assert_close, assert_feasible_and_consistent, row_activiti
 use einheit::lp::scaling::{GeometricMean, Scaler};
 use einheit::lp::simplex::{Options, solve_with_scaler};
 use einheit::lp::solution::Status;
-use einheit::model::{Lp, Sense};
+use einheit::model::{Model, Sense};
 
 const INF: f64 = f64::INFINITY;
 
-/// Dense rows `lo ≤ coeffs·x ≤ hi` + per-column boxes → CSC `Lp`. Shared shape with the other
+/// Dense rows `lo ≤ coeffs·x ≤ hi` + per-column boxes → CSC `Model`. Shared shape with the other
 /// solve()-level test binaries.
 fn build(
     sense: Sense,
     obj: &[f64],
     col_bounds: &[(f64, f64)],
     rows: &[(Vec<f64>, f64, f64)],
-) -> Lp {
+) -> Model {
     let n = obj.len();
     let m = rows.len();
     let mut col_ptr = vec![0usize; n + 1];
@@ -42,7 +42,7 @@ fn build(
         }
         col_ptr[j + 1] = row_idx.len();
     }
-    Lp {
+    Model {
         name: "scaling".into(),
         sense,
         obj: obj.to_vec(),

@@ -97,7 +97,7 @@ pub(super) struct DualDive {
 
 impl DualDive {
     /// Build the dual form of `lp` and index its columns by the primal variable each prices.
-    pub(super) fn new(lp: &Lp) -> Self {
+    pub(super) fn new(lp: &Model) -> Self {
         let form = dual_form(lp);
         let n = lp.num_cols();
         let m = lp.num_rows();
@@ -178,7 +178,7 @@ impl DualDive {
     /// work ([`Solution::work`]).
     pub(super) fn reoptimize(
         &mut self,
-        lp: &Lp,
+        lp: &Model,
         warm: &WarmStart,
         opts: &Options,
         root_edge_weight: &[f64],
@@ -216,7 +216,7 @@ impl DualDive {
     /// its finite one (the form is then primal infeasible on that row and the loop's own phase 1
     /// repairs it); a free structural has no `z` and its row's logical takes the seat. `None`
     /// when the statement does not seat or the dual form cannot classify the result.
-    pub(super) fn solve_root(&mut self, lp: &Lp, opts: &Options) -> Option<Solution> {
+    pub(super) fn solve_root(&mut self, lp: &Model, opts: &Options) -> Option<Solution> {
         debug_assert_eq!(lp.num_cols(), self.n);
         debug_assert_eq!(lp.num_rows(), self.m);
         if self.m == 0 || self.n == 0 {
@@ -251,7 +251,7 @@ impl DualDive {
     /// on the shipped child.
     pub(super) fn resume(
         &mut self,
-        lp: &Lp,
+        lp: &Model,
         warm: &WarmStart,
         opts: &Options,
         work_cap: Option<u64>,
@@ -279,7 +279,7 @@ impl DualDive {
     #[allow(clippy::too_many_arguments)]
     fn run_child(
         &mut self,
-        lp: &Lp,
+        lp: &Model,
         warm: &WarmStart,
         opts: &Options,
         dual_statement: &[BasisStatus],
@@ -563,7 +563,7 @@ impl DualDive {
         &self,
         dual: &[BasisStatus],
         x: &[f64],
-        lp: &Lp,
+        lp: &Model,
         changes: &[(usize, f64, f64)],
         tol: f64,
     ) -> Option<(Vec<BasisStatus>, Vec<usize>)> {
@@ -731,7 +731,7 @@ impl<'a> Solver<'a> {
 
 /// [`super::solve_dual_form_primal`]: the
 /// from the `z` basis, on a dive of its own.
-pub(super) fn solve_root(lp: &Lp, opts: &Options) -> Option<Solution> {
+pub(super) fn solve_root(lp: &Model, opts: &Options) -> Option<Solution> {
     let mut dive = DualDive::new(lp);
     dive.solve_root(lp, opts)
 }
@@ -740,12 +740,12 @@ pub(super) fn solve_root(lp: &Lp, opts: &Options) -> Option<Solution> {
 mod tests {
     use super::*;
     use crate::lp::simplex::{PresolveMode, solve};
-    use crate::model::LpBuilder;
+    use crate::model::ModelBuilder;
 
     /// max 5x + 4y  s.t.  6x + 4y ≤ 24,  x + 2y ≤ 6,  0 ≤ x, y ≤ 10 — the branching model the
     /// handle gates use; its root is x = 3, y = 1.5.
-    fn branching_lp() -> Lp {
-        let mut b = LpBuilder::new().named("SMALL_BASIS_TINY");
+    fn branching_lp() -> Model {
+        let mut b = ModelBuilder::new().named("SMALL_BASIS_TINY");
         b.sense(Sense::Maximize);
         let x = b.add_var("x", 5.0, 0.0, 10.0);
         let y = b.add_var("y", 4.0, 0.0, 10.0);

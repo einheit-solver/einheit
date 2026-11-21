@@ -9,10 +9,10 @@
 
 use einheit::lp::simplex::{EdgeWeightMode, PresolveMode, ReoptEdgeWeight};
 use einheit::lp::{
-    BasisStatus, Driver, Lp, LpReopt, Options, Sense, Solution, Status, WarmStart, reoptimize,
+    BasisStatus, Driver, LpReopt, Model, Options, Sense, Solution, Status, WarmStart, reoptimize,
     solve,
 };
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 
 fn dual_opts() -> Options {
     Options {
@@ -23,8 +23,8 @@ fn dual_opts() -> Options {
 }
 
 /// max 5x + 4y  s.t.  6x + 4y <= 24,  x + 2y <= 6,  x, y in [0, 10] — LP optimum (3, 1.5), 21.
-fn branching_lp() -> Lp {
-    let mut b = LpBuilder::new().named("REOPT_HANDLE_GATE");
+fn branching_lp() -> Model {
+    let mut b = ModelBuilder::new().named("REOPT_HANDLE_GATE");
     b.sense(Sense::Maximize);
     let x = b.add_var("x", 5.0, 0.0, 10.0);
     let y = b.add_var("y", 4.0, 0.0, 10.0);
@@ -33,7 +33,7 @@ fn branching_lp() -> Lp {
     b.build().expect("branching model is valid")
 }
 
-fn cold_with_bounds(lp: &Lp, bounds: &[(usize, f64, f64)], opts: &Options) -> Solution {
+fn cold_with_bounds(lp: &Model, bounds: &[(usize, f64, f64)], opts: &Options) -> Solution {
     let mut node = lp.clone();
     for &(j, lo, hi) in bounds {
         node.col_lower[j] = lo;
@@ -111,7 +111,7 @@ fn a_plunge_on_the_handle_matches_the_stateless_entry_and_skips_the_factorize() 
 /// bounds fix (`y ∈ [0, 0]`, basic at the root and driven out by the node) count; the call keeps the fast path and the same optimum.
 #[test]
 fn a_fixed_nonbasics_side_label_does_not_miss_the_fast_path() {
-    let mut b = LpBuilder::new().named("REOPT_HANDLE_FIXED_LABEL");
+    let mut b = ModelBuilder::new().named("REOPT_HANDLE_FIXED_LABEL");
     b.sense(Sense::Maximize);
     let x = b.add_var("x", 5.0, 0.0, 10.0);
     let y = b.add_var("y", 4.0, 0.0, 10.0);
@@ -286,7 +286,7 @@ fn a_different_model_is_refused_not_silently_restarted() {
         },
         &opts,
     );
-    let mut b = LpBuilder::new().named("OTHER");
+    let mut b = ModelBuilder::new().named("OTHER");
     let x = b.add_var("x", 1.0, 0.0, 1.0);
     b.add_constraint("c", &[(x, 1.0)], f64::NEG_INFINITY, 1.0);
     let other = b.build().expect("valid");

@@ -25,7 +25,7 @@ use common::{FeasBand, assert_lever_fired, assert_same_optimum, fixture};
 use einheit::lp::basis::{Basis, BasisColumns, SparseLu, SparseVec};
 use einheit::lp::simplex::{Options, PresolveMode, solve};
 use einheit::lp::solution::{Solution, Status};
-use einheit::model::Lp;
+use einheit::model::Model;
 use einheit::model::mps::parse_mps;
 
 /// Solve with the lever on/off. Presolve off so the roster models are solved as-is; the append pass
@@ -35,7 +35,7 @@ use einheit::model::mps::parse_mps;
 /// retriangularization, and since ADR 0074 (the packed FT-update scheme is the shipped default) the
 /// default update is the packed scheme, which has no such pass: unpinned, both arms would run the
 /// packed scheme and the lever would not exist in either.
-fn solve_arm(lp: &Lp, rides: bool) -> Solution {
+fn solve_arm(lp: &Model, rides: bool) -> Solution {
     let opts = Options {
         presolve: PresolveMode::Off,
         ft_shift_rides_elim: rides,

@@ -50,7 +50,7 @@ use einheit::lp::ratio_test::{
 use einheit::lp::simplex::{Options, solve_with_ratio_test};
 use einheit::lp::solution::Status;
 use einheit::model::mps::parse_mps;
-use einheit::model::{Lp, Sense};
+use einheit::model::{Model, Sense};
 
 const INF: f64 = f64::INFINITY;
 const FEAS: f64 = 1e-7;
@@ -310,7 +310,7 @@ fn ratio() -> impl RatioTest + Clone {
 /// exact `Standard` oracle, and assert: same status, same optimum (to `tol_*`), and a genuinely
 /// feasible primal point for the staged rule. Returns `(staged_iters, standard_iters)` so the
 /// caller can record the iteration cross-check.
-fn cross_check(lp: &Lp, opt: f64, relative: bool) -> (u64, u64) {
+fn cross_check(lp: &Model, opt: f64, relative: bool) -> (u64, u64) {
     let m = lp.num_rows();
     let opts = Options::default();
 
@@ -410,7 +410,7 @@ fn staged_ratio_solves_greenbea_to_optimum() {
 /// Construction: minimise `−Σ x_j` over `x ∈ [0, 1]^n` with `n` "diagonal" rows `x_j ≤ 1` plus
 /// `n` redundant rows `x_j + x_{j+1} ≤ 2` (always slack at the optimum) — the all-ones vertex is
 /// optimal with objective `−n`, and the redundant rows create degenerate ties along the way.
-fn degenerate_box_lp(n: usize) -> (Lp, f64) {
+fn degenerate_box_lp(n: usize) -> (Model, f64) {
     let mut rows: Vec<(Vec<f64>, f64, f64)> = Vec::new();
     // Diagonal upper-bound rows x_j ≤ 1 (as ≤ rows, lower −∞).
     for j in 0..n {
@@ -438,7 +438,7 @@ fn degenerate_box_lp(n: usize) -> (Lp, f64) {
         }
         col_ptr[j + 1] = row_idx.len();
     }
-    let lp = Lp {
+    let lp = Model {
         name: "degenerate-box".into(),
         sense: Sense::Minimize,
         obj: vec![-1.0; n], // minimise −Σx ⇒ push every x_j to its upper bound 1

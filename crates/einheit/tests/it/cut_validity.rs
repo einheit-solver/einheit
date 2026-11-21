@@ -11,9 +11,9 @@
 
 #![cfg(feature = "mip")]
 
-use einheit::lp::{Lp, VarType};
+use einheit::lp::{Model, VarType};
 use einheit::mip::cuts::{BaseRow, MirParams};
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 use num_rational::BigRational;
 use num_traits::Zero;
 
@@ -55,8 +55,8 @@ fn holds_exactly(cols: &[usize], coefs: &[f64], rhs: f64, x: &[f64]) -> bool {
     acc <= rat(rhs)
 }
 
-fn boxed_lp(bounds: &[(f64, f64)], int_mask: &[bool]) -> Lp {
-    let mut b = LpBuilder::new();
+fn boxed_lp(bounds: &[(f64, f64)], int_mask: &[bool]) -> Model {
+    let mut b = ModelBuilder::new();
     for (i, &(lo, hi)) in bounds.iter().enumerate() {
         b.add_var(format!("v{i}"), 0.0, lo, hi);
     }

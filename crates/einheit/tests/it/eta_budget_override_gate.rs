@@ -7,13 +7,13 @@
 use einheit::lp::basis::SparseLu;
 use einheit::lp::simplex::{Options, PresolveMode, solve_with_basis};
 use einheit::lp::solution::Status;
-use einheit::model::{Lp, Sense};
+use einheit::model::{Model, Sense};
 
 const OPT_TOL: f64 = 1e-6;
 
 /// A dense-ish LP big enough to force several basis updates (so a tiny eta budget genuinely
 /// changes the rebuild cadence): min Σxᵢ over x ≥ 0 with a band of coupling rows.
-fn band_lp(n: usize) -> Lp {
+fn band_lp(n: usize) -> Model {
     let m = n;
     let mut col_ptr = vec![0usize; n + 1];
     let mut row_idx = Vec::new();
@@ -28,7 +28,7 @@ fn band_lp(n: usize) -> Lp {
         }
         col_ptr[j + 1] = row_idx.len();
     }
-    Lp {
+    Model {
         name: "eta-budget-gate".into(),
         sense: Sense::Minimize,
         obj: vec![1.0; n],
@@ -46,7 +46,7 @@ fn band_lp(n: usize) -> Lp {
     }
 }
 
-fn solve_at(lp: &Lp, budget: Option<usize>) -> einheit::lp::solution::Solution {
+fn solve_at(lp: &Model, budget: Option<usize>) -> einheit::lp::solution::Solution {
     let opts = Options {
         presolve: PresolveMode::Off,
         // the amortized clock defers whatever budget is set; this gate reads the budget itself.

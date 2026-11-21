@@ -8,15 +8,15 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-use einheit::LpBuilder;
-use einheit::lp::{Lp, Sense, VarType};
+use einheit::ModelBuilder;
+use einheit::lp::{Model, Sense, VarType};
 use einheit::mip;
 use einheit::mps::{parse_mps, write_mps};
 
 /// A 40-item, 4-row 0/1 multi-knapsack with pseudo-random weights: the default search's root
 /// cuts and propagation leave it a tree to branch on.
-fn multi_knapsack() -> Lp {
-    let mut b = LpBuilder::new();
+fn multi_knapsack() -> Model {
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let mut seed: u64 = 0x2898;
     let mut next = |lo: u64, span: u64| {
@@ -40,7 +40,7 @@ fn multi_knapsack() -> Lp {
 }
 
 /// The model as an MPS file under a directory of this test process's own.
-fn fixture(lp: &Lp) -> PathBuf {
+fn fixture(lp: &Model) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("einheit-mip-library-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("multi-knapsack.mps");

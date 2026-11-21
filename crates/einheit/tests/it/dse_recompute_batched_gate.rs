@@ -228,7 +228,10 @@ fn kernel_oracle_active_ft_chain() {
 /// Solve `lp` through `solve_with_basis` (default dual / DSE steepest-edge — the carry, so the recompute
 /// path is live) with the batched recompute set to `batched`. Presolve off so the comparison is
 /// purely the recompute-kernel flip.
-fn solve_with_batched(lp: &einheit::model::Lp, batched: bool) -> einheit::lp::solution::Solution {
+fn solve_with_batched(
+    lp: &einheit::model::Model,
+    batched: bool,
+) -> einheit::lp::solution::Solution {
     let basis = SparseLu::new(lp.num_rows());
     basis.set_dse_recompute_batched(batched);
     debug_assert_eq!(basis.dse_recompute_batched_enabled(), batched);

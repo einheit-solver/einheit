@@ -48,7 +48,7 @@ use einheit::lp::presolve::{DefaultPresolve, FillRules, PresolveStatus, Presolve
 use einheit::lp::simplex::{Options, PRESOLVE_AUTO_ROWS_THRESHOLD, PresolveMode, solve};
 use einheit::lp::solution::{Solution, Status};
 use einheit::model::mps::parse_mps;
-use einheit::model::{Lp, Sense};
+use einheit::model::{Model, Sense};
 
 const INF: f64 = f64::INFINITY;
 const NEG_INF: f64 = f64::NEG_INFINITY;
@@ -82,7 +82,7 @@ enum Expect {
 /// must pin presolve explicitly here; otherwise the raw oracle would itself presolve on
 /// large-enough models (Auto fires at 2 000 rows) and the comparison would be
 /// presolve-vs-presolve, silently losing its baseline.
-fn no_presolve_solve(lp: &Lp) -> Solution {
+fn no_presolve_solve(lp: &Model) -> Solution {
     solve(
         lp,
         &Options {
@@ -101,7 +101,7 @@ fn no_presolve_solve(lp: &Lp) -> Solution {
 /// to [`no_presolve_solve`]) and the gate would compare the raw path against itself,
 /// losing the presolve-on leg it exists to cover. A leg never depends on the global
 /// default; pin the direction explicitly in both directions.
-fn presolve_on_solve(lp: &Lp) -> Solution {
+fn presolve_on_solve(lp: &Model) -> Solution {
     solve(
         lp,
         &Options {
@@ -111,7 +111,7 @@ fn presolve_on_solve(lp: &Lp) -> Solution {
     )
 }
 
-/// Assemble an [`Lp`] from dense rows `lo ≤ coeffs·x ≤ hi` and per-column boxes into
+/// Assemble a [`Model`] from dense rows `lo ≤ coeffs·x ≤ hi` and per-column boxes into
 /// CSC — the same shape the other `solve()`-level test binaries use, so the fixtures
 /// read as LP math rather than CSC plumbing.
 fn build(
@@ -119,7 +119,7 @@ fn build(
     obj: &[f64],
     col_bounds: &[(f64, f64)],
     rows: &[(Vec<f64>, f64, f64)],
-) -> Lp {
+) -> Model {
     let n = obj.len();
     let m = rows.len();
     let mut col_ptr = vec![0usize; n + 1];
@@ -135,7 +135,7 @@ fn build(
         }
         col_ptr[j + 1] = row_idx.len();
     }
-    Lp {
+    Model {
         name: "presolve-roundtrip".into(),
         sense,
         obj: obj.to_vec(),
@@ -168,7 +168,7 @@ struct ViaPresolve {
 /// internally); otherwise the reduced model is solved and the primal point lifted back to the
 /// original space. The reduced objective already carries the original optimum (fixed columns'
 /// contribution is folded into `obj_offset`), so it passes through unchanged.
-fn via_presolve(lp: &Lp) -> ViaPresolve {
+fn via_presolve(lp: &Model) -> ViaPresolve {
     let res = DefaultPresolve::default().presolve(lp);
     match res.status {
         PresolveStatus::Infeasible => ViaPresolve {
@@ -217,7 +217,7 @@ fn via_presolve(lp: &Lp) -> ViaPresolve {
 /// status + objective for every class, plus original-space feasibility on the Optimal
 /// point. Objective/status only — never which optimal vertex (REQ-CORRECT-05 (Einheit makes no reproducibility guarantee and ships no deterministic mode — timing, search path, and which optimal solution is returned may vary run to run, but the reported optimal objective value is always the true optimum.)).
 #[track_caller]
-fn assert_roundtrip_preserves(name: &str, lp: &Lp, expect: Expect) {
+fn assert_roundtrip_preserves(name: &str, lp: &Model, expect: Expect) {
     let raw = no_presolve_solve(lp);
     let via = via_presolve(lp);
     let presolve_on = presolve_on_solve(lp);
@@ -332,7 +332,7 @@ fn assert_roundtrip_preserves(name: &str, lp: &Lp, expect: Expect) {
 
 /// The highly-degenerate 3×3 assignment fixture (diagonal optimum) — many degenerate
 /// pivots, so a reduction that perturbs the basis path surfaces here.
-fn assignment_fixture() -> Lp {
+fn assignment_fixture() -> Model {
     let n = 9;
     let cost = vec![1.0, 9.0, 9.0, 9.0, 1.0, 9.0, 9.0, 9.0, 1.0];
     let mut rows: Vec<(Vec<f64>, f64, f64)> = Vec::new();
@@ -355,7 +355,7 @@ fn assignment_fixture() -> Lp {
 
 /// The 12×12 Vandermonde fixture (feasible at `x = ones`, κ ≈ 1e10) — postsolve
 /// feasibility must be judged on the **relative** band here.
-fn vandermonde_fixture() -> Lp {
+fn vandermonde_fixture() -> Model {
     let m = 12usize;
     let nodes: Vec<f64> = (0..m).map(|i| 1.0 + (i as f64) * 0.1).collect();
     let mut rows: Vec<(Vec<f64>, f64, f64)> = Vec::with_capacity(m);
@@ -372,10 +372,10 @@ fn vandermonde_fixture() -> Lp {
     build(Sense::Minimize, &vec![1.0; m], &vec![(0.0, 2.0); m], &rows)
 }
 
-/// Every fast-tier fixture as `(name, Lp, Expect)`. The `Expect` is the class the raw
+/// Every fast-tier fixture as `(name, Model, Expect)`. The `Expect` is the class the raw
 /// solve must fall in (asserted as the oracle inside [`assert_roundtrip_preserves`]),
 /// so the table also documents what each fixture exercises.
-fn fast_roster() -> Vec<(&'static str, Lp, Expect)> {
+fn fast_roster() -> Vec<(&'static str, Model, Expect)> {
     vec![
         // --- Optimal class (adversarial fixtures) ---
         // Free variable driven to a finite optimum (min y s.t. x+y=4, x≤1, y free).
@@ -614,7 +614,7 @@ fn roundtrip_preserves_greenbea() {
 /// Build a trivial n-row LP: one column per row, `min ∑ x_i`, each `0 ≤ x_i ≤ 1`.
 /// DefaultPresolve converts every row to a bound tightening and removes it, so the
 /// reduced model has 0 rows when presolve fires (all rows are singleton / redundant).
-fn trivial_n_row_lp(n: usize) -> Lp {
+fn trivial_n_row_lp(n: usize) -> Model {
     // n independent variables, each with cost 1 and box [0,1]. One row per variable:
     // the row is 1·x_i ∈ [-∞, 1], which redundantly duplicates the column upper bound
     // and will be removed by bound-tightening / singleton-row presolve.
@@ -807,7 +807,7 @@ fn off_suppresses_presolve_above_threshold() {
 /// of [`via_presolve`] differing only in the presolver it drives
 /// ([`DefaultPresolve::with_aggregator_fill`] instead of `default()`); the n/m/nnz non-growth
 /// asserts, the presolve-OFF reduced solve, and the postsolve to original space are identical.
-fn via_presolve_fill(lp: &Lp, fill: FillRules) -> ViaPresolve {
+fn via_presolve_fill(lp: &Model, fill: FillRules) -> ViaPresolve {
     let res = DefaultPresolve::with_aggregator_fill(fill.cap, fill.max_row_fill).presolve(lp);
     match res.status {
         PresolveStatus::Infeasible => ViaPresolve {
@@ -845,7 +845,7 @@ fn via_presolve_fill(lp: &Lp, fill: FillRules) -> ViaPresolve {
 /// unbounded. No third (`presolve_on`) leg: the aggregator is opt-in, never reached by `solve()`'s
 /// `Auto`/`On` path, so the production cross-check belongs to the strict gate above.
 #[track_caller]
-fn assert_fill_cap_preserves(name: &str, lp: &Lp, expect: Expect, fill: FillRules) {
+fn assert_fill_cap_preserves(name: &str, lp: &Model, expect: Expect, fill: FillRules) {
     let tag = format!("{name} [cap={}, row_fill={}]", fill.cap, fill.max_row_fill);
     let raw = no_presolve_solve(lp);
     let via = via_presolve_fill(lp, fill);

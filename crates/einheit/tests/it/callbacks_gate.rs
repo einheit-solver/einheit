@@ -31,13 +31,13 @@ use einheit::lp::simplex::{
     ProgressPhase,
 };
 use einheit::lp::{
-    Driver, Lp, LpReopt, Options, Sense, Solution, Status, StopReason, WarmStart, fnv1a_f64s,
+    Driver, LpReopt, Model, Options, Sense, Solution, Status, StopReason, WarmStart, fnv1a_f64s,
     fnv1a_usizes,
 };
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 use einheit::model::mps::parse_mps;
 
-fn fixture(name: &str) -> Lp {
+fn fixture(name: &str) -> Model {
     let mut path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     path.push("tests/fixtures");
     path.push(name);
@@ -276,7 +276,7 @@ fn the_dual_form_reports_its_own_objective() {
 /// options does.
 #[test]
 fn a_warm_resolve_is_silent() {
-    let mut b = LpBuilder::new().named("PROGRESS_WARM");
+    let mut b = ModelBuilder::new().named("PROGRESS_WARM");
     b.sense(Sense::Maximize);
     let x = b.add_var("x", 5.0, 0.0, 10.0);
     let y = b.add_var("y", 4.0, 0.0, 10.0);

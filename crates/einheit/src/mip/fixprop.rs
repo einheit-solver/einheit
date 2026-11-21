@@ -40,7 +40,7 @@
 //! infeasible LP, several fixings too late.
 
 use crate::lp::solution::BasisStatus;
-use crate::lp::{Lp, Options as LpOptions, Sense, Status as LpStatus, WarmStart, reoptimize};
+use crate::lp::{Model, Options as LpOptions, Sense, Status as LpStatus, WarmStart, reoptimize};
 use std::time::Instant;
 
 use crate::mip::dive::variable_locks;
@@ -214,8 +214,8 @@ pub const GUIDES: [Guide; 2] = [Guide::LpPoint, Guide::Locks];
 /// whose columns `model` shares. `params` bounds how each walk undoes contradictions.
 #[allow(clippy::too_many_arguments)]
 pub fn fix_and_propagate(
-    model: &Lp,
-    orig_check: &Lp,
+    model: &Model,
+    orig_check: &Model,
     lp_opts: &LpOptions,
     basis: &[BasisStatus],
     x: &[f64],
@@ -235,8 +235,8 @@ pub fn fix_and_propagate(
 /// nothing a walk derives, which the tests check against the plain scan.
 #[allow(clippy::too_many_arguments)]
 fn fix_and_propagate_with(
-    model: &Lp,
-    orig_check: &Lp,
+    model: &Model,
+    orig_check: &Model,
     lp_opts: &LpOptions,
     basis: &[BasisStatus],
     x: &[f64],
@@ -313,7 +313,7 @@ fn fix_and_propagate_with(
 #[allow(clippy::too_many_arguments)]
 fn walk(
     prop: &mut Propagator<'_>,
-    model: &Lp,
+    model: &Model,
     rows: &RowView,
     x: &[f64],
     guide: Guide,
@@ -503,7 +503,7 @@ fn neighbour(v: f64, lo: f64, hi: f64, up: bool) -> f64 {
 /// than `budget` nonzeros, and the caller reads the model's locks instead.
 fn live_locks(
     nb: &NodeBox,
-    model: &Lp,
+    model: &Model,
     rows: &RowView,
     j: usize,
     tol: Tolerances,
@@ -540,8 +540,8 @@ fn live_locks(
 #[allow(clippy::too_many_arguments)]
 fn finish(
     prop: &Propagator<'_>,
-    model: &Lp,
-    orig_check: &Lp,
+    model: &Model,
+    orig_check: &Model,
     lp_opts: &LpOptions,
     basis: &[BasisStatus],
     int_tol: f64,
@@ -596,7 +596,7 @@ fn finish(
 /// empty; the box is then left as the contradiction found it, and the caller undoes it.
 fn fix(
     prop: &mut Propagator<'_>,
-    model: &Lp,
+    model: &Model,
     j: usize,
     v: f64,
     tol: Tolerances,
@@ -623,7 +623,7 @@ const REPAIR_SEED: u64 = 0x9e37_79b9_7f4a_7c15;
 #[allow(clippy::too_many_arguments)]
 fn repair_fixing(
     prop: &mut Propagator<'_>,
-    model: &Lp,
+    model: &Model,
     rows: &RowView,
     rep: &mut Repair,
     j: usize,
@@ -658,7 +658,7 @@ fn repair_fixing(
 /// a rebuild of `depth` fixings has. `false` when that proves the box empty.
 fn undo(
     prop: &mut Propagator<'_>,
-    model: &Lp,
+    model: &Model,
     mark: usize,
     depth: usize,
     tol: Tolerances,
@@ -676,7 +676,7 @@ fn undo(
 
 /// Load the root box, the model's bounds, and propagate it from every row. `false` when that box
 /// is empty.
-fn root_box(prop: &mut Propagator<'_>, model: &Lp, tol: Tolerances, work: u64) -> bool {
+fn root_box(prop: &mut Propagator<'_>, model: &Model, tol: Tolerances, work: u64) -> bool {
     prop.load(&[]);
     prop.seed_all_rows();
     prop.propagate(model, tol, work.saturating_mul(4)).is_ok()
@@ -686,9 +686,9 @@ fn root_box(prop: &mut Propagator<'_>, model: &Lp, tol: Tolerances, work: u64) -
 mod tests {
     use super::*;
     use crate::lp::{Sense, VarType, solve as lp_solve};
-    use crate::model::LpBuilder;
+    use crate::model::ModelBuilder;
 
-    fn root(lp: &Lp) -> (Vec<BasisStatus>, Vec<f64>) {
+    fn root(lp: &Model) -> (Vec<BasisStatus>, Vec<f64>) {
         // The search's own LP options: dual simplex, presolve off, so the basis covers every
         // column and row.
         let s = lp_solve(lp, &crate::mip::Options::default().lp);
@@ -696,7 +696,7 @@ mod tests {
         (s.var_status, s.x)
     }
 
-    fn walk(lp: &Lp) -> FixPropOutcome {
+    fn walk(lp: &Model) -> FixPropOutcome {
         let (basis, x) = root(lp);
         let opts = crate::mip::Options::default().lp;
         fix_and_propagate(
@@ -719,7 +719,7 @@ mod tests {
     /// a = 0 leaves b and c free.
     #[test]
     fn a_dead_end_backtracks_to_an_earlier_fixing() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let a = b.add_var("a", -10.0, 0.0, 1.0);
         let bb = b.add_var("b", 0.0, 0.0, 1.0);
         let c = b.add_var("c", 0.0, 0.0, 1.0);
@@ -767,7 +767,7 @@ mod tests {
     /// to a point the plain walk gives up before.
     #[test]
     fn a_dead_end_is_repaired_by_shifting_an_earlier_fixing() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let a = b.add_var("a", -10.0, 0.0, 1.0);
         let bb = b.add_var("b", 0.0, 0.0, 1.0);
         let c = b.add_var("c", 0.0, 0.0, 1.0);
@@ -812,7 +812,7 @@ mod tests {
     /// propagation zeroes the others, and the point is feasible.
     #[test]
     fn a_partitioning_row_is_completed_by_propagation() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         b.sense(Sense::Maximize);
         let x: Vec<_> = (0..3)
             .map(|i| b.add_var(format!("x{i}"), 1.0 + f64::from(i) * 0.1, 0.0, 1.0))
@@ -837,7 +837,7 @@ mod tests {
     /// the third row: propagation reports it at that fixing, and the walk flips x to 1.
     #[test]
     fn a_contradiction_flips_the_column() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", 10.0, 0.0, 1.0);
         let y = b.add_var("y", 1.0, 0.0, 1.0);
         let z = b.add_var("z", 2.0, 0.0, 1.0);
@@ -860,7 +860,7 @@ mod tests {
     /// after the walk sets them.
     #[test]
     fn the_lp_sets_the_continuous_part() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let y = b.add_var("y", 5.0, 0.0, 1.0);
         let f = b.add_var("f", 1.0, 0.0, 20.0);
         let g = b.add_var("g", 1.0, 0.0, 10.0);
@@ -889,8 +889,8 @@ mod tests {
     /// The LP sits at y = ½, z = 0, every x_j = 0. The LP walk fixes z = 0 (its LP value is
     /// integral), and propagation then fixes y = 0, so the final LP must lift every x_j to ½: a
     /// pivot each, from the root's basis.
-    fn lifts() -> Lp {
-        let mut b = LpBuilder::new();
+    fn lifts() -> Model {
+        let mut b = ModelBuilder::new();
         let y = b.add_var("y", -10.0, 0.0, 1.0);
         let z = b.add_var("z", 100.0, 0.0, 1.0);
         b.add_constraint("r", &[(y, 2.0), (z, -1.0)], f64::NEG_INFINITY, 1.0);
@@ -948,7 +948,7 @@ mod tests {
     /// rounds y and z up to 1 and breaks the third row, so the walk tries x's other value, 1.
     #[test]
     fn an_integral_lp_value_that_contradicts_takes_the_other_value() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", 10.0, 0.0, 1.0);
         let y = b.add_var("y", 1.0, 0.0, 1.0);
         let z = b.add_var("z", 1.0, 0.0, 1.0);
@@ -973,7 +973,7 @@ mod tests {
     /// backtracking on, the LP walk goes back to x1 = 1 and finds the same point itself.
     #[test]
     fn the_lock_walk_finds_what_the_lp_walk_misses() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x1 = b.add_var("x1", 10.0, 0.0, 1.0);
         let x2 = b.add_var("x2", 1.0, 0.0, 1.0);
         let x3 = b.add_var("x3", 1.0, 0.0, 1.0);
@@ -1012,7 +1012,7 @@ mod tests {
     /// x + y ≥ 1 locks x down while y is free, and nothing once y = 1 satisfies it.
     #[test]
     fn a_row_the_box_satisfies_locks_nothing() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", 1.0, 0.0, 1.0);
         let y = b.add_var("y", 1.0, 0.0, 1.0);
         b.add_constraint("cover", &[(x, 1.0), (y, 1.0)], 1.0, f64::INFINITY);
@@ -1039,7 +1039,7 @@ mod tests {
     /// column contradict in each walk, and they give up with no candidate.
     #[test]
     fn a_model_with_no_integer_point_gives_up() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", 1.0, 0.0, 1.0);
         let y = b.add_var("y", 1.0, 0.0, 1.0);
         let z = b.add_var("z", 1.0, 0.0, 1.0);
@@ -1058,7 +1058,7 @@ mod tests {
     /// the walk fixes first, propagation completes the rest, and no contradiction arises.
     #[test]
     fn propagation_fixes_what_follows_from_a_choice() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", 1.0, 0.0, 1.0);
         let y = b.add_var("y", 1.0, 0.0, 1.0);
         let z = b.add_var("z", 1.0, 0.0, 1.0);
@@ -1083,7 +1083,7 @@ mod tests {
     /// budget stop an undo only restores.
     #[test]
     fn an_undo_after_a_budget_stop_propagates_every_row() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x: Vec<_> = (0..4)
             .map(|i| b.add_var(format!("x{i}"), 0.0, if i == 0 { 1.0 } else { 0.0 }, 1.0))
             .collect();
@@ -1142,7 +1142,7 @@ mod tests {
         let (mut walked, mut found) = (0, 0);
         for case in 0..300 {
             let n = 4 + next(12) as usize;
-            let mut b = LpBuilder::new();
+            let mut b = ModelBuilder::new();
             let mut types = Vec::with_capacity(n);
             let vars: Vec<_> = (0..n)
                 .map(|j| {

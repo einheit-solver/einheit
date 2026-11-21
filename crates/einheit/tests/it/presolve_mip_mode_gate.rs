@@ -45,7 +45,7 @@ use einheit::lp::simplex::{Options, PresolveMode, solve};
 use einheit::lp::solution::Status;
 use einheit::mip::incumbent::verify;
 use einheit::model::mps::parse_mps;
-use einheit::model::{Lp, Sense, VarType};
+use einheit::model::{Model, Sense, VarType};
 
 use crate::common;
 use common::fixture;
@@ -54,13 +54,13 @@ const INF: f64 = f64::INFINITY;
 const INT_TOL: f64 = 1e-6;
 const FEAS_TOL: f64 = 1e-6;
 
-/// Dense rows `lo ≤ coeffs·x ≤ hi`, per-column boxes and types → CSC `Lp`.
+/// Dense rows `lo ≤ coeffs·x ≤ hi`, per-column boxes and types → CSC `Model`.
 fn build(
     sense: Sense,
     obj: &[f64],
     cols: &[(f64, f64, VarType)],
     rows: &[(Vec<f64>, f64, f64)],
-) -> Lp {
+) -> Model {
     let n = obj.len();
     let m = rows.len();
     let mut col_ptr = vec![0usize; n + 1];
@@ -75,7 +75,7 @@ fn build(
         }
         col_ptr[j + 1] = row_idx.len();
     }
-    Lp {
+    Model {
         name: "presolve-mip-mode-gate".into(),
         sense,
         obj: obj.to_vec(),
@@ -99,7 +99,7 @@ fn mip() -> DefaultPresolve {
 
 /// The original-space point: the reduced model's LP optimum (none needed once presolve has
 /// removed every column) replayed through the reduction log.
-fn solve_through(lp: &Lp, res: &PresolveResult) -> Vec<f64> {
+fn solve_through(lp: &Model, res: &PresolveResult) -> Vec<f64> {
     assert!(
         matches!(res.status, PresolveStatus::Reduced),
         "{:?}",
@@ -448,7 +448,7 @@ fn an_integer_slack_is_never_absorbed() {
 /// zero-cost column pinned to `3` within `3·10⁻⁶`: the shape a modelling layer leaves when it
 /// fixes a quantity to a value within the feasibility tolerance. Presolve absorbs `x2` into its
 /// row, which becomes `x0 + x1 ∈ [2.999997, 3.000003]`.
-fn pinned_slack() -> Lp {
+fn pinned_slack() -> Model {
     build(
         Sense::Maximize,
         &[1.0, 1.0, 0.0],
@@ -556,7 +556,7 @@ fn split(res: &PresolveResult, name: &str, z: f64) -> Vec<f64> {
 
 /// Two columns `x0`, `x1` proportional in every row and in the cost (`x1`'s column is `ratio`
 /// times `x0`'s), beside a continuous `x2` that keeps the two rows from folding away.
-fn twins(ratio: f64, x0: (f64, f64, VarType), x1: (f64, f64, VarType)) -> Lp {
+fn twins(ratio: f64, x0: (f64, f64, VarType), x1: (f64, f64, VarType)) -> Model {
     build(
         Sense::Minimize,
         &[-1.0, -ratio, 1.0],
@@ -774,7 +774,7 @@ fn a_row_a_continuous_column_proves_tight_is_pinned() {
 
 /// `a·x − y1 − y2 = rhs` with `x` of type `x_type` in [0, 1], `y1` integer in [0, 2] and `y2`
 /// continuous in [0, 1], every column with a cost so that none is a zero-cost slack.
-fn probing_row(a: f64, rhs: f64, x_type: VarType) -> Lp {
+fn probing_row(a: f64, rhs: f64, x_type: VarType) -> Model {
     build(
         Sense::Maximize,
         &[-0.5, 1.0, -1.0],
@@ -871,7 +871,7 @@ fn a_continuous_split_is_not_probed() {
 /// Two identical columns `x0`, `x1` of type `twin`, in both rows of a two-row set partition, with
 /// costs `c0`, `c1`; `x2` and `x3` complete the rows. `sides` is `(lo, hi)` for both rows, and
 /// `sign` multiplies every coefficient.
-fn twin_partition(c0: f64, c1: f64, twin: VarType, sides: (f64, f64), sign: f64) -> Lp {
+fn twin_partition(c0: f64, c1: f64, twin: VarType, sides: (f64, f64), sign: f64) -> Model {
     build(
         Sense::Minimize,
         &[c0, c1, 4.0, 4.0],
@@ -984,7 +984,7 @@ fn a_continuous_twin_is_not_fixed_as_dominated() {
 /// min 3x1 + 2x2 + 5s + 2x3 over binaries, s.t. `x1 + x2 + s = 1` (s's only row), `x1 + x3 = 1`
 /// and `x2 + x3 ≤ 1`, with `s` of type `s_type` and coefficient `a_s`, and the first row's other
 /// coefficients `a`. The third row keeps x2 and x3 from being singletons themselves.
-fn singleton_partition(a: f64, a_s: f64, s_type: VarType, rhs: f64) -> Lp {
+fn singleton_partition(a: f64, a_s: f64, s_type: VarType, rhs: f64) -> Model {
     build(
         Sense::Minimize,
         &[3.0, 2.0, 5.0, 2.0],
@@ -1060,7 +1060,7 @@ fn a_singleton_beside_a_continuous_member_is_not_substituted() {
 /// min 3x0 + 4x1 + 5x2 − 10x3 − 10x4 + x5 + x6 over binaries, s.t. `A: x0 + x1 + x2` in
 /// `a_sides`, `B: b·(x0, x1, x2) + x3 + x4 = b_rhs`, and `x3 + x5 ≤ 1`, `x4 + x6 ≤ 1`, which keep
 /// x3 and x4 from being singletons of B.
-fn containment(a_sides: (f64, f64), b: [f64; 3], b_rhs: f64) -> Lp {
+fn containment(a_sides: (f64, f64), b: [f64; 3], b_rhs: f64) -> Model {
     build(
         Sense::Minimize,
         &[3.0, 4.0, 5.0, -10.0, -10.0, 1.0, 1.0],
@@ -1079,7 +1079,7 @@ fn containment(a_sides: (f64, f64), b: [f64; 3], b_rhs: f64) -> Lp {
 }
 
 /// The objective of `x` under `lp`.
-fn objective(lp: &Lp, x: &[f64]) -> f64 {
+fn objective(lp: &Model, x: &[f64]) -> f64 {
     lp.obj.iter().zip(x).map(|(c, v)| c * v).sum::<f64>() + lp.obj_offset
 }
 
@@ -1138,7 +1138,7 @@ fn a_row_missing_part_of_the_support_is_not_rewritten() {
 /// `[0, 2]`. `y` has type `y_type`, bounds `[0, y_hi]` and cost `c_y`; `u` costs `c_u` and `x`
 /// costs 1. Propagation rounds `u` up to 1 but leaves it live, so `y ≤ u` stays a row, and `u`'s
 /// integrality keeps the dual pin from reading its dual constraint.
-fn setup(c_u: f64, c_y: f64, y_hi: f64, y_type: VarType) -> Lp {
+fn setup(c_u: f64, c_y: f64, y_hi: f64, y_type: VarType) -> Model {
     build(
         Sense::Minimize,
         &[c_u, c_y, 1.0],
@@ -1245,7 +1245,7 @@ fn an_integer_column_pins_nothing() {
 /// max 4x0 + 2x1 + 2x2 + x3 − 0.1y over binaries and `y ∈ [y_lo, 0]` continuous, s.t.
 /// `q: x0 + q1·x1 ≤ b_q`, `r: x0 + x1 + x2 + y ≤ b_r` and `x0 + x3 ≤ 1`, which keeps x0 and x1 from
 /// being identical. `y`'s cost keeps the slack absorption from folding it into `r`'s side.
-fn packing_pair(q1: f64, b_q: f64, b_r: f64, y_lo: f64) -> Lp {
+fn packing_pair(q1: f64, b_q: f64, b_r: f64, y_lo: f64) -> Model {
     build(
         Sense::Maximize,
         &[4.0, 2.0, 2.0, 1.0, -0.1],
@@ -1325,7 +1325,7 @@ fn dominance_pair(
     y: (f64, VarType),
     sign: f64,
     ge: bool,
-) -> Lp {
+) -> Model {
     let boxed = |hi: f64, t: VarType| {
         if sign > 0.0 {
             (0.0, hi, t)

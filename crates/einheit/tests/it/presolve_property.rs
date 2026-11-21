@@ -26,7 +26,7 @@ use common::{OPT_TOL, assert_close, assert_feasible_and_consistent};
 use einheit::lp::presolve::{DefaultPresolve, PresolveStatus, Presolver};
 use einheit::lp::simplex::{Options, solve};
 use einheit::lp::solution::{Solution, Status};
-use einheit::model::{Lp, Sense};
+use einheit::model::{Model, Sense};
 
 /// Tiny deterministic LCG (mirrors the other einheit-lp test binaries).
 struct Rng(u64);
@@ -60,7 +60,7 @@ struct ViaPresolve {
 /// Solve `lp` through presolve+postsolve, mapping the reduced solution back to the
 /// original variable space. Mirrors `presolve.rs::solve_via_presolve`, and also
 /// reports whether the reduced model is strictly smaller than the input.
-fn solve_via_presolve(lp: &Lp) -> ViaPresolve {
+fn solve_via_presolve(lp: &Model) -> ViaPresolve {
     let res = DefaultPresolve::default().presolve(lp);
     match res.status {
         PresolveStatus::Infeasible => ViaPresolve {
@@ -86,7 +86,7 @@ fn solve_via_presolve(lp: &Lp) -> ViaPresolve {
 /// The feasible-boxed-LP generator shared with `solve_invariants.rs`: `n` boxed
 /// columns (`[0, ub]`) and `m` two-sided rows with slack windows around the
 /// box-midpoint activity, so the model is always feasible and bounded.
-fn random_boxed_lp(rng: &mut Rng, n: usize, m: usize, density_half: bool) -> Lp {
+fn random_boxed_lp(rng: &mut Rng, n: usize, m: usize, density_half: bool) -> Model {
     let sense = if rng.below(2) == 0 {
         Sense::Minimize
     } else {
@@ -134,7 +134,7 @@ fn random_boxed_lp(rng: &mut Rng, n: usize, m: usize, density_half: bool) -> Lp 
         col_ptr[j + 1] = row_idx.len();
     }
 
-    Lp {
+    Model {
         name: "random-presolve".into(),
         sense,
         obj,

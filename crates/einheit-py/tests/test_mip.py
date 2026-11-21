@@ -120,7 +120,7 @@ def test_an_integer_model_is_solved_by_branch_and_bound() -> None:
 @_quiet()
 def test_the_builder_declares_integer_columns() -> None:
     # The INTEGER_MPS model, built in code: -3 by branch and bound, -4.5 relaxed.
-    b = einheit.LpBuilder("intg")
+    b = einheit.ModelBuilder("intg")
     x = b.add_var("X", -3.0, 0.0, 1.0, integer=True)
     y = b.add_var("Y", -2.0, 0.0, 1.0, integer=True)
     b.add_constraint("CAP", [(x, 3.0), (y, 4.0)], -math.inf, 6.0)

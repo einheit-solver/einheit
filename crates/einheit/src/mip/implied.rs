@@ -21,7 +21,7 @@
 //! [`detect`] is one pass over the matrix and its row-major copy. The first reader is the
 //! objective lattice of the prune rule ([`crate::mip::prune::PruneRule::with_implied_integers`]).
 
-use crate::lp::Lp;
+use crate::lp::Model;
 
 /// What [`detect`] found for one column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,7 +112,7 @@ struct RowVerdict {
 /// Linear in the nonzeros of the matrix: a row is read once, when one unmarked continuous column
 /// is left in it.
 #[must_use]
-pub fn detect(lp: &Lp) -> ImpliedIntegers {
+pub fn detect(lp: &Model) -> ImpliedIntegers {
     let n = lp.num_cols();
     let m = lp.num_rows();
     let mut marks = vec![Implied::No; n];
@@ -263,12 +263,12 @@ pub fn detect(lp: &Lp) -> ImpliedIntegers {
 mod tests {
     use super::*;
     use crate::lp::VarType;
-    use crate::model::LpBuilder;
+    use crate::model::ModelBuilder;
 
     /// `x`, `y` integer in [0, 10]; one continuous `z` with the given bounds; rows of
     /// `(x, y, z)` coefficients with their sides.
-    fn model(z: (f64, f64), rows: &[([f64; 3], f64, f64)]) -> Lp {
-        let mut b = LpBuilder::new();
+    fn model(z: (f64, f64), rows: &[([f64; 3], f64, f64)]) -> Model {
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", 0.0, 0.0, 10.0);
         let y = b.add_var("y", 0.0, 0.0, 10.0);
         let zc = b.add_var("z", 1.0, z.0, z.1);
@@ -355,8 +355,8 @@ mod tests {
     }
 
     /// `x` integer; `u`, `v` continuous; the rows are over `(x, u, v)`.
-    fn two_continuous(rows: &[([f64; 3], f64, f64)]) -> Lp {
-        let mut b = LpBuilder::new();
+    fn two_continuous(rows: &[([f64; 3], f64, f64)]) -> Model {
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", 0.0, 0.0, 10.0);
         let u = b.add_var("u", 0.0, -INF, INF);
         let v = b.add_var("v", 1.0, -INF, INF);

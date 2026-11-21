@@ -6,10 +6,10 @@
 
 #![cfg(feature = "mip")]
 
-use einheit::lp::{Lp, Sense, VarType};
+use einheit::lp::{Model, Sense, VarType};
 use einheit::mip;
 use einheit::mip::incumbent;
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 
 use crate::common::decimal::{Lcg, decimal_model};
 
@@ -26,10 +26,10 @@ fn opts(on: bool, presolve: bool) -> mip::Options {
 
 /// Four facilities with a fixed cost each and a flow `x[k] ∈ [0, 8]` behind a loose link
 /// `x[k] ≤ 100·y[k]`; the flows cover a demand of 20. The pass takes each 100 to 8.
-fn fixed_charge() -> Lp {
+fn fixed_charge() -> Model {
     let fixed = [7.0, 5.0, 9.0, 6.0];
     let unit = [1.0, 2.0, 0.5, 1.5];
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     let x: Vec<_> = (0..4)
         .map(|k| b.add_var(format!("x{k}"), unit[k], 0.0, 8.0))
         .collect();
@@ -57,8 +57,8 @@ fn fixed_charge() -> Lp {
 /// binary floating point `0.1 + 0.2` exceeds `0.3` by one rounding error, so the first row's
 /// maximum activity is above its side by `5.6e-17`: the row is redundant, `(1, 1, 0)` is
 /// feasible, and the optimum is 6. The second row keeps the root fractional.
-fn tenths() -> Lp {
-    let mut b = LpBuilder::new();
+fn tenths() -> Model {
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let a = b.add_var("a", 3.0, 0.0, 1.0);
     let c = b.add_var("b", 3.0, 0.0, 1.0);
@@ -139,10 +139,10 @@ fn a_row_whose_excess_is_rounding_does_not_cut_off_the_optimum() {
 /// The toy models other tests count nodes, probes, pump LPs and cut rounds on. The pass rewrites
 /// their rows until the root LP is integral, which is why those tests set it off; here each
 /// keeps its optimum with it.
-fn toys() -> Vec<(&'static str, Lp, f64)> {
+fn toys() -> Vec<(&'static str, Model, f64)> {
     let build =
         |maximize: bool, costs: &[f64], upper: f64, row: &[f64], lo: f64, hi: f64, ty: VarType| {
-            let mut b = LpBuilder::new();
+            let mut b = ModelBuilder::new();
             if maximize {
                 b.sense(Sense::Maximize);
             }

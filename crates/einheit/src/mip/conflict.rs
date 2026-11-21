@@ -43,7 +43,7 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use crate::lp::Lp;
+use crate::lp::Model;
 use crate::lp::compensated::Compensated;
 
 use crate::mip::propagate::{
@@ -218,7 +218,7 @@ impl Analyzer {
     /// [`Refusal`] when the ray proves nothing over the box, or the proof is too long.
     pub fn infeasible(
         &mut self,
-        lp: &Lp,
+        lp: &Model,
         ray: &[f64],
         nb: &NodeBox,
         global: (&[f64], &[f64]),
@@ -236,7 +236,7 @@ impl Analyzer {
     #[allow(clippy::too_many_arguments)]
     pub fn cutoff(
         &mut self,
-        lp: &Lp,
+        lp: &Model,
         duals: &[f64],
         dir: f64,
         cutoff: f64,
@@ -254,7 +254,7 @@ impl Analyzer {
     /// the objective's row added when `objective` is `Some((dir, cutoff))`.
     fn derive(
         &mut self,
-        lp: &Lp,
+        lp: &Model,
         y: &[f64],
         objective: Option<(f64, f64)>,
         nb: &NodeBox,
@@ -420,7 +420,7 @@ impl Analyzer {
     }
 
     /// Read each row's largest coefficient magnitude, unless `lp`'s were read last.
-    fn read_row_max(&mut self, lp: &Lp) {
+    fn read_row_max(&mut self, lp: &Model) {
         let shape = (lp.num_rows(), lp.nnz());
         if self.row_max_of == shape && self.row_max.len() == shape.0 {
             return;
@@ -708,7 +708,7 @@ impl ConflictKind {
 #[derive(Clone, Copy)]
 pub struct ModelRows<'r> {
     pub rows: &'r RowView,
-    pub lp: &'r Lp,
+    pub lp: &'r Model,
 }
 
 /// Resolves a proof of a box's emptiness through the moves that made the box, to the moves no
@@ -925,7 +925,7 @@ mod tests {
     use crate::lp::{Solution as LpSolution, Status as LpStatus, VarType};
     use crate::mip::driver::solve_node;
     use crate::mip::propagate::NodeBox;
-    use crate::model::LpBuilder;
+    use crate::model::ModelBuilder;
 
     const TOL: Tolerances = Tolerances {
         feas: 1e-6,
@@ -933,8 +933,8 @@ mod tests {
     };
 
     /// Binaries `x0..x3`: `x0 + x1 + x2 ≥ 2`, `x0 + x1 ≤ 1`, `x2 + x3 ≤ 1`, minimise `x3 − x0`.
-    fn model() -> Lp {
-        let mut b = LpBuilder::new();
+    fn model() -> Model {
+        let mut b = ModelBuilder::new();
         let x: Vec<_> = (0..4)
             .map(|j| b.add_var(format!("x{j}"), [-1.0, 0.0, 0.0, 1.0][j], 0.0, 1.0))
             .collect();
@@ -961,7 +961,7 @@ mod tests {
         lp
     }
 
-    fn node_lp(lp: &Lp, trail: &[(usize, f64, f64)]) -> LpSolution {
+    fn node_lp(lp: &Model, trail: &[(usize, f64, f64)]) -> LpSolution {
         let opts = crate::lp::Options {
             driver: crate::lp::Driver::Dual,
             presolve: crate::lp::PresolveMode::Off,
@@ -976,7 +976,7 @@ mod tests {
         solve_node(lp, &warm, &opts).0
     }
 
-    fn boxed(lp: &Lp, trail: &[(usize, f64, f64)]) -> NodeBox {
+    fn boxed(lp: &Model, trail: &[(usize, f64, f64)]) -> NodeBox {
         let mut nb = NodeBox::new(lp);
         nb.load(trail);
         nb
@@ -984,7 +984,7 @@ mod tests {
 
     /// Every 0/1 point of `lp` satisfying its rows (and, for a cutoff proof, beating `cutoff` in
     /// the key `dir · objective`) satisfies `proof`.
-    fn holds_at_every_point(lp: &Lp, proof: &Proof, dir: f64, cutoff: f64) {
+    fn holds_at_every_point(lp: &Model, proof: &Proof, dir: f64, cutoff: f64) {
         let n = lp.num_cols();
         for bits in 0..(1u32 << n) {
             let x: Vec<f64> = (0..n).map(|j| f64::from((bits >> j) & 1)).collect();
@@ -1051,7 +1051,7 @@ mod tests {
     #[test]
     fn a_proof_too_long_is_shortened_to_the_columns_the_node_changed() {
         let n = 40;
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x: Vec<_> = (0..n)
             .map(|j| b.add_var(format!("x{j}"), 1.0, 0.0, 1.0))
             .collect();
@@ -1221,7 +1221,7 @@ mod tests {
     /// `x0 − x4 ≤ 0` over the two loaded bounds, which every feasible point keeps.
     #[test]
     fn a_propagation_conflict_resolves_to_a_clause_over_the_loaded_bounds() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x: Vec<_> = (0..5)
             .map(|j| b.add_var(format!("x{j}"), 0.0, 0.0, 1.0))
             .collect();

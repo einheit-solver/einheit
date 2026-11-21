@@ -27,7 +27,7 @@ use common::fixture;
 use einheit::lp::Sense;
 use einheit::lp::simplex::{Options, PresolveMode, solve};
 use einheit::lp::solution::Status;
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 use einheit::model::mps::parse_mps;
 
 /// Presolve off, so the guard sees the raw model — the reduced model is a different conditioning
@@ -92,7 +92,7 @@ fn the_census_accounts_for_every_long_chain_firing() {
 #[test]
 fn a_well_conditioned_solve_records_no_significant_drift() {
     // max Σ x_j subject to Σ x_j ≤ 1 per row, all coefficients 1 — nothing to amplify.
-    let mut b = LpBuilder::new().named("WELL_CONDITIONED");
+    let mut b = ModelBuilder::new().named("WELL_CONDITIONED");
     b.sense(Sense::Maximize);
     let xs: Vec<_> = (0..40)
         .map(|j| b.add_var(format!("x{j}"), 1.0, 0.0, 1.0))

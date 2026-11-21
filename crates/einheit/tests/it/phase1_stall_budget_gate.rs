@@ -49,11 +49,11 @@ use crate::common;
 use common::{FeasBand, assert_lever_fired, assert_same_optimum, fixture};
 use einheit::lp::simplex::{DebugSeams, Options, PresolveMode, solve};
 use einheit::lp::solution::{Solution, Status};
-use einheit::model::Lp;
+use einheit::model::Model;
 use einheit::model::mps::parse_mps;
 
 /// Load a committed fixture by stem.
-fn lp(stem: &str) -> Lp {
+fn lp(stem: &str) -> Model {
     parse_mps(&fixture(&format!("{stem}.mps"))).unwrap_or_else(|e| panic!("{stem}.mps: {e:?}"))
 }
 
@@ -61,7 +61,7 @@ fn lp(stem: &str) -> Lp {
 /// is the only place the budget is armed. Membership is measured, not assumed: `ran14x18-disj-8`
 /// is deliberately absent because its synthetic loop makes zero attempts, so at cap 1 it does not
 /// abandon and would make every arm below vacuous on that row.
-fn roster() -> Vec<(&'static str, Lp, FeasBand)> {
+fn roster() -> Vec<(&'static str, Model, FeasBand)> {
     vec![
         ("afiro", lp("afiro"), FeasBand::Absolute),
         ("adlittle", lp("adlittle"), FeasBand::Absolute),
@@ -72,7 +72,7 @@ fn roster() -> Vec<(&'static str, Lp, FeasBand)> {
 /// carry's optimum. `degen3` is the degenerate-leg cell and the one a stall budget is most likely
 /// to mis-fire on. Slow in a debug build (~30-40 s each), so they run in the nightly
 /// `--run-ignored all` job rather than PR CI.
-fn hard_roster() -> Vec<(&'static str, Lp, FeasBand)> {
+fn hard_roster() -> Vec<(&'static str, Model, FeasBand)> {
     vec![
         ("25fv47", lp("25fv47"), FeasBand::Relative),
         ("degen3", lp("degen3"), FeasBand::Relative),
@@ -82,7 +82,7 @@ fn hard_roster() -> Vec<(&'static str, Lp, FeasBand)> {
 /// `cap = None` runs the shipped bar; `Some(n)` forces the abandon at `n` consecutive commitless
 /// attempts. `budget = false` is the carry — the pre-flip behaviour `lp.simplex.method.dual.phase1.stall_budget = false`
 /// reaches.
-fn solve_arm(lp: &Lp, budget: bool, cap: Option<u64>) -> Solution {
+fn solve_arm(lp: &Model, budget: bool, cap: Option<u64>) -> Solution {
     let opts = Options {
         presolve: PresolveMode::Off,
         phase1_stall_budget: budget,
@@ -99,7 +99,7 @@ fn solve_arm(lp: &Lp, budget: bool, cap: Option<u64>) -> Solution {
 /// first attempt, so every model takes the cost-shift fallback and must still land the carry's
 /// optimum. This is the arm that walks the early return out of the `mem::take` window.
 #[track_caller]
-fn assert_abandoning_keeps_the_optimum(models: Vec<(&'static str, Lp, FeasBand)>) {
+fn assert_abandoning_keeps_the_optimum(models: Vec<(&'static str, Model, FeasBand)>) {
     for (name, lp, band) in models {
         let carry = solve_arm(&lp, false, None);
         let abandoning = solve_arm(&lp, true, Some(1));
@@ -116,7 +116,7 @@ fn assert_abandoning_keeps_the_optimum(models: Vec<(&'static str, Lp, FeasBand)>
 /// answer as the carry, and no abandon. This is only evidence because the arm above measures the
 /// same models firing at cap 1: they *can* abandon, and at the shipped bar they do not.
 #[track_caller]
-fn assert_shipped_cap_stays_out(models: Vec<(&'static str, Lp, FeasBand)>) {
+fn assert_shipped_cap_stays_out(models: Vec<(&'static str, Model, FeasBand)>) {
     for (name, lp, band) in models {
         let carry = solve_arm(&lp, false, None);
         let shipped = solve_arm(&lp, true, None);

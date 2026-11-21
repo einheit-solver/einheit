@@ -14,7 +14,7 @@
 #![allow(unsafe_code)]
 
 use crate::lp::{
-    Callbacks, Controller, Lp, Observer, Options, Progress, ProgressEvent, ProgressPhase,
+    Callbacks, Controller, Model, Observer, Options, Progress, ProgressEvent, ProgressPhase,
     SearchEvent, Solution, SolveInfo, Status, StopReason, VarType,
 };
 use crate::plugin::config::{SettingKind, SettingSpec, Value};
@@ -943,10 +943,10 @@ unsafe extern "C" fn report_progress(host: *mut c_void, progress: *const EhProgr
 /// Calls `f` with the model as the ABI hands it to a component. The pointers in the view are valid
 /// while `f` runs. The native value is `lp` itself, under this crate's token.
 ///
-/// The ABI gives `col_type` `n_cols` entries. An `Lp` may leave its `col_type` empty to mean that
+/// The ABI gives `col_type` `n_cols` entries. A `Model` may leave its `col_type` empty to mean that
 /// every column is continuous; such a model is handed over with an all-continuous array built for
 /// the call, so a component never reads `n_cols` entries through the empty vector's pointer.
-pub fn with_lp_raw<R>(lp: &Lp, f: impl FnOnce(&EhLp) -> R) -> R {
+pub fn with_lp_raw<R>(lp: &Model, f: impl FnOnce(&EhLp) -> R) -> R {
     let n = lp.num_cols();
     if lp.col_type.len() == n {
         return f(&lp_raw(lp, &lp.col_type));
@@ -958,7 +958,7 @@ pub fn with_lp_raw<R>(lp: &Lp, f: impl FnOnce(&EhLp) -> R) -> R {
 }
 
 /// The view [`with_lp_raw`] hands out, with `col_type` as its column types (`n_cols` entries).
-fn lp_raw(lp: &Lp, col_type: &[VarType]) -> EhLp {
+fn lp_raw(lp: &Model, col_type: &[VarType]) -> EhLp {
     // `VarType` is `repr(u8)` with the ABI's column-type codes, so its array is the codes.
     const _: () = assert!(VarType::Binary as u8 == einheit_plugin_sdk::abi::EH_COL_BINARY);
     debug_assert_eq!(col_type.len(), lp.num_cols());
@@ -994,7 +994,7 @@ pub(crate) fn solve(
     item: &RawItem,
     config: &crate::plugin::config::PluginConfig,
     qualified: &str,
-    lp: &Lp,
+    lp: &Model,
     options: &Options,
     threads: usize,
 ) -> Result<Solution, RegistryError> {
@@ -1144,10 +1144,10 @@ fn solution_of(s: SinkState, status: u32, stop: u32, stopped_by: Option<String>)
 // ---------------------------------------------------------------------------------------------
 
 /// The model behind `view` when this binary made it.
-pub(crate) fn native_lp<'a>(view: &einheit_plugin_sdk::LpView<'a>) -> Option<&'a Lp> {
-    // SAFETY: a value under this binary's token is the `Lp` `lp_raw` pointed to, borrowed for the
+pub(crate) fn native_lp<'a>(view: &einheit_plugin_sdk::LpView<'a>) -> Option<&'a Model> {
+    // SAFETY: a value under this binary's token is the `Model` `lp_raw` pointed to, borrowed for the
     // solve the view belongs to.
-    view.native(token()).map(|p| unsafe { &*p.cast::<Lp>() })
+    view.native(token()).map(|p| unsafe { &*p.cast::<Model>() })
 }
 
 /// The run's options behind `ctx` when this binary made it.

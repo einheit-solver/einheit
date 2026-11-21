@@ -39,7 +39,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::lp::solution::BasisStatus;
-use crate::lp::{Lp, Options as LpOptions};
+use crate::lp::{Model, Options as LpOptions};
 
 use crate::mip::Options;
 use crate::mip::brancher::{BranchHistory, ProbeHelpers, ProbeLedger, ProbeOutcome, ProbeTask};
@@ -319,7 +319,7 @@ impl Found {
 /// The level-1 state of one search.
 pub(crate) struct Shared<'a> {
     /// The model incumbents are verified on and reported in: the input model.
-    orig: &'a Lp,
+    orig: &'a Model,
     /// The postsolve from the model the racers search to [`Self::orig`], when that model is a
     /// presolved one; `None` when the racers search the original.
     post: Option<Postsolve<'a>>,
@@ -341,10 +341,10 @@ pub(crate) struct Shared<'a> {
     orbitopes: &'a [PackingOrbitope],
     /// The searched model with the orbitopes' triangle fixed ([`crate::mip::orbitope::reduced`]),
     /// when there is an orbitope: what the heuristics search before the root has a relaxation.
-    reduced: Option<&'a Lp>,
+    reduced: Option<&'a Model>,
     /// The relaxation the nodes solve with the orbitopes' triangle fixed: what the heuristics
     /// search once the lead has published it, after the root's cut loop.
-    reduced_relaxation: OnceLock<Lp>,
+    reduced_relaxation: OnceLock<Model>,
     /// The permutations lexicographic reduction propagates at the nodes
     /// ([`crate::mip::lexred`]).
     lexperms: &'a [LexPerm],
@@ -409,7 +409,7 @@ pub(crate) struct Shared<'a> {
     /// published once by the lead before any node is donated and read by shared reference (ADR
     /// 0056 (the node LP view is (original model + global cut pool by reference))). Unset, nodes
     /// solve the original model.
-    relaxation: OnceLock<Lp>,
+    relaxation: OnceLock<Model>,
     /// How many rows of the root's cut pool joined the tree as live rows
     /// ([`Shared::hand_root_pool_to_tree`]).
     root_rows: AtomicUsize,
@@ -654,7 +654,7 @@ impl<'a> Shared<'a> {
     /// `orig` (or `orig` itself when `post` is `None`), with its clock starting now.
     #[cfg(test)]
     pub(crate) fn new(
-        orig: &'a Lp,
+        orig: &'a Model,
         post: Option<Postsolve<'a>>,
         opts: &'a Options,
         dir: f64,
@@ -667,7 +667,7 @@ impl<'a> Shared<'a> {
     /// [`Shared::new`] with the clock counting from `start`: the instant the solve began, before
     /// any presolve, so [`Self::elapsed`] and the time limit cover the whole solve.
     pub(crate) fn new_at(
-        orig: &'a Lp,
+        orig: &'a Model,
         post: Option<Postsolve<'a>>,
         opts: &'a Options,
         dir: f64,
@@ -818,7 +818,7 @@ impl<'a> Shared<'a> {
     /// Add `cuts` to the relaxation every racer solves from its next node on; `base` is the root's
     /// relaxation, and the rows leave again once no node LP has had them binding for `age` nodes
     /// (`0`: never). Returns how many rows had joined before these.
-    pub(crate) fn add_live_rows(&self, base: &Lp, cuts: &[Cut], age: u64) -> usize {
+    pub(crate) fn add_live_rows(&self, base: &Model, cuts: &[Cut], age: u64) -> usize {
         self.live.push(base, cuts, age)
     }
 
@@ -827,7 +827,7 @@ impl<'a> Shared<'a> {
     /// without the pool, and its first version with `cuts` appended is the relaxation the root
     /// solved, row for row, so the root's basis is a basis of that version. Once, by the lead,
     /// before the root's basis is published.
-    pub(crate) fn hand_root_pool_to_tree(&self, base: Lp, cuts: &[Cut], age: u64) {
+    pub(crate) fn hand_root_pool_to_tree(&self, base: Model, cuts: &[Cut], age: u64) {
         self.set_relaxation(base);
         let base = self
             .relaxation()
@@ -841,7 +841,7 @@ impl<'a> Shared<'a> {
     /// relaxation without the pool, and path version 0, `base` with every pool row, is the
     /// relaxation the root solved, row for row. Once, by the lead, before the root's basis is
     /// published.
-    pub(crate) fn hand_root_pool_to_paths(&self, base: Lp, cuts: Vec<Cut>) {
+    pub(crate) fn hand_root_pool_to_paths(&self, base: Model, cuts: Vec<Cut>) {
         self.set_relaxation(base);
         let base = self
             .relaxation()
@@ -870,7 +870,7 @@ impl<'a> Shared<'a> {
 
     /// The relaxation the root's basis is over: the first version when the root's pool joined the
     /// tree as live rows, the root's relaxation otherwise (`fallback` before one is published).
-    pub(crate) fn root_relaxation<'l>(&'l self, fallback: &'l Lp) -> &'l Lp {
+    pub(crate) fn root_relaxation<'l>(&'l self, fallback: &'l Model) -> &'l Model {
         if let Some(first) = self.path_rows().and_then(|p| p.get(0)) {
             return &first.version.lp;
         }
@@ -889,7 +889,7 @@ impl<'a> Shared<'a> {
     /// tried. Returns how many rows left.
     pub(crate) fn age_live_rows(
         &self,
-        base: &Lp,
+        base: &Model,
         version: &Version,
         status: &[BasisStatus],
         age: u64,
@@ -1787,26 +1787,26 @@ impl<'a> Shared<'a> {
 
     /// The same state for a search whose heuristics search `reduced`, the searched model with
     /// its orbitopes' triangle fixed.
-    pub(crate) fn with_reduced(mut self, reduced: Option<&'a Lp>) -> Self {
+    pub(crate) fn with_reduced(mut self, reduced: Option<&'a Model>) -> Self {
         self.reduced = reduced;
         self
     }
 
     /// The searched model with the orbitopes' triangle fixed, when there is an orbitope.
     #[inline]
-    pub(crate) fn reduced(&self) -> Option<&'a Lp> {
+    pub(crate) fn reduced(&self) -> Option<&'a Model> {
         self.reduced
     }
 
     /// Publish the relaxation the nodes solve with the orbitopes' triangle fixed (the first call
     /// wins; the lead makes it once, after the root's cut loop).
-    pub(crate) fn set_reduced_relaxation(&self, lp: Lp) {
+    pub(crate) fn set_reduced_relaxation(&self, lp: Model) {
         let _ = self.reduced_relaxation.set(lp);
     }
 
     /// The relaxation with the orbitopes' triangle fixed, when the root published one.
     #[inline]
-    pub(crate) fn reduced_relaxation(&self) -> Option<&Lp> {
+    pub(crate) fn reduced_relaxation(&self) -> Option<&Model> {
         self.reduced_relaxation.get()
     }
 
@@ -1870,13 +1870,13 @@ impl<'a> Shared<'a> {
 
     /// Publish the relaxation the nodes solve (the first call wins; the lead makes it once,
     /// before the root basis over it is published).
-    pub(crate) fn set_relaxation(&self, lp: Lp) {
+    pub(crate) fn set_relaxation(&self, lp: Model) {
         let _ = self.relaxation.set(lp);
     }
 
     /// The relaxation the nodes solve, when the root published one.
     #[inline]
-    pub(crate) fn relaxation(&self) -> Option<&Lp> {
+    pub(crate) fn relaxation(&self) -> Option<&Model> {
         self.relaxation.get()
     }
 
@@ -1915,7 +1915,7 @@ impl<'a> Shared<'a> {
 
     /// The rows of `relax` — the relaxation the nodes solve, final once the root is done — for
     /// node propagation; the first caller builds them.
-    pub(crate) fn row_view(&self, relax: &Lp) -> &RowView {
+    pub(crate) fn row_view(&self, relax: &Model) -> &RowView {
         self.row_view.get_or_init(|| RowView::new(relax))
     }
 
@@ -1943,7 +1943,7 @@ impl<'a> Shared<'a> {
     /// The prune rule of this search, whose racers search `lp`: the objective lattice over the
     /// declared integers, and over the implied integers too when
     /// [`Options::implied_integers`] asks for them. Derived once, by the first caller.
-    pub(crate) fn prune_rule(&self, lp: &Lp) -> PruneRule {
+    pub(crate) fn prune_rule(&self, lp: &Model) -> PruneRule {
         *self.rule.get_or_init(|| {
             if self.opts.implied_integers && PruneRule::reads_implied_integers(lp) {
                 PruneRule::with_implied(lp, self.implied(lp))
@@ -1956,7 +1956,7 @@ impl<'a> Shared<'a> {
     /// The implied integers of `lp`, the model this search's racers search
     /// ([`implied::detect`]). Found once, by the first reader that asks; a search no reader
     /// asks pays nothing.
-    pub(crate) fn implied(&self, lp: &Lp) -> &ImpliedIntegers {
+    pub(crate) fn implied(&self, lp: &Model) -> &ImpliedIntegers {
         self.implied.get_or_init(|| implied::detect(lp))
     }
 
@@ -2837,7 +2837,7 @@ pub(crate) const POOL: usize = 4;
 
 /// The least key `dir · (c·x + c₀)` takes over `lp`'s column bounds, ignoring its rows: each
 /// column at the bound its key coefficient prefers. `-inf` when that bound is infinite.
-fn floor_key(lp: &Lp, dir: f64) -> f64 {
+fn floor_key(lp: &Model, dir: f64) -> f64 {
     let mut key = dir * lp.obj_offset;
     for (j, &c) in lp.obj.iter().enumerate() {
         let c = dir * c;

@@ -15,8 +15,8 @@
 //!   solve does not reach the warm entry point, so both counters are `0` with the arm armed or not.
 
 use einheit::lp::simplex::PresolveMode;
-use einheit::lp::{Driver, Lp, Options, Sense, Solution, Status, WarmStart, reoptimize, solve};
-use einheit::model::LpBuilder;
+use einheit::lp::{Driver, Model, Options, Sense, Solution, Status, WarmStart, reoptimize, solve};
+use einheit::model::ModelBuilder;
 
 /// The dual carry with presolve pinned off (the warm entry never presolves anyway) and the
 /// perturbation itself pinned ON, so the arm under test is the *timing* gate and not whether the
@@ -34,8 +34,8 @@ fn dual_opts(warm_entry: bool) -> Options {
 
 /// `min Σ x_i` over the cyclic cover `x_i + x_{i+1 mod m} ≥ 1`, `x ≥ 0`, odd `m`: the root optimum
 /// is every `x_i = ½`, on a basis with every structural basic.
-fn cyclic_cover(m: usize) -> Lp {
-    let mut b = LpBuilder::new().named("CYCLIC_COVER");
+fn cyclic_cover(m: usize) -> Model {
+    let mut b = ModelBuilder::new().named("CYCLIC_COVER");
     b.sense(Sense::Minimize);
     let xs: Vec<_> = (0..m)
         .map(|j| b.add_var(format!("x{j}"), 1.0, 0.0, f64::INFINITY))
@@ -61,7 +61,7 @@ const M: usize = 51;
 const NODE: [(usize, f64, f64); 1] = [(0, 0.5 + 1e-4, f64::INFINITY)];
 
 /// The same node solved cold, for the optimum both warm arms must reach.
-fn cold_node(lp: &Lp, opts: &Options) -> f64 {
+fn cold_node(lp: &Model, opts: &Options) -> f64 {
     let mut node = lp.clone();
     for &(j, lo, hi) in &NODE {
         node.col_lower[j] = lo;
@@ -73,7 +73,7 @@ fn cold_node(lp: &Lp, opts: &Options) -> f64 {
 }
 
 /// Root solve → one warm child at `NODE`, under the given arm.
-fn warm_child(lp: &Lp, warm_entry: bool) -> Solution {
+fn warm_child(lp: &Model, warm_entry: bool) -> Solution {
     let opts = dual_opts(warm_entry);
     let root = solve(lp, &opts);
     assert_eq!(root.status, Status::Optimal, "the root solve is the parent");

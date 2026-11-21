@@ -17,7 +17,7 @@
 //! separator's derived ones.
 
 use super::mir::Cut;
-use crate::Lp;
+use crate::Model;
 
 /// The cut selection policy: which candidates a round accepts, and how many.
 #[derive(Debug, Clone, Copy)]
@@ -102,7 +102,7 @@ impl ManagerParams {
 
 /// What a candidate's score reads of the model: the objective, its norm, and the integer columns.
 struct Scorer<'a> {
-    lp: &'a Lp,
+    lp: &'a Model,
     obj_norm: f64,
     objective_weight: f64,
     integral_weight: f64,
@@ -110,7 +110,7 @@ struct Scorer<'a> {
 
 impl<'a> Scorer<'a> {
     /// `None` when the score is the efficacy, so the efficacy-only selection reads nothing more.
-    fn new(lp: &'a Lp, params: &ManagerParams) -> Option<Self> {
+    fn new(lp: &'a Model, params: &ManagerParams) -> Option<Self> {
         params.scores_beyond_efficacy().then(|| Scorer {
             lp,
             obj_norm: lp.obj.iter().map(|c| c * c).sum::<f64>().sqrt(),
@@ -154,7 +154,12 @@ fn parallelism_bar(params: &ManagerParams, score: f64, best: f64) -> f64 {
 /// the accepted subset in acceptance order. Deterministic: ties break by the candidates' input
 /// order (no wall-clock, no hash order — the search's determinism contract).
 #[must_use]
-pub fn select(candidates: Vec<Cut>, lp: &Lp, x_star: &[f64], params: &ManagerParams) -> Vec<Cut> {
+pub fn select(
+    candidates: Vec<Cut>,
+    lp: &Model,
+    x_star: &[f64],
+    params: &ManagerParams,
+) -> Vec<Cut> {
     select_indices(&candidates, lp, x_star, params)
         .into_iter()
         .map(|i| candidates[i].clone())
@@ -166,7 +171,7 @@ pub fn select(candidates: Vec<Cut>, lp: &Lp, x_star: &[f64], params: &ManagerPar
 #[must_use]
 pub fn select_indices(
     candidates: &[Cut],
-    lp: &Lp,
+    lp: &Model,
     x_star: &[f64],
     params: &ManagerParams,
 ) -> Vec<usize> {
@@ -252,7 +257,7 @@ impl<T> Screened<T> {
     pub(crate) fn derive(
         self,
         params: &ManagerParams,
-        lp: &Lp,
+        lp: &Model,
         mut stop: impl FnMut() -> bool,
         mut derive: impl FnMut(T) -> Option<Cut>,
     ) -> Vec<Cut> {
@@ -363,10 +368,10 @@ mod tests {
 
     /// A model with `n` continuous columns and a zero objective: all the efficacy-only selection
     /// reads of it is the column count.
-    fn lp(n: usize) -> Lp {
-        Lp {
+    fn lp(n: usize) -> Model {
+        Model {
             obj: vec![0.0; n],
-            ..Lp::default()
+            ..Model::default()
         }
     }
 

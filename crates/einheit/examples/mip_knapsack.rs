@@ -6,7 +6,7 @@
 //! cargo run -p einheit --example mip_knapsack
 //! ```
 
-use einheit::LpBuilder;
+use einheit::ModelBuilder;
 use einheit::lp::{Sense, VarType};
 use einheit::{Options, Status};
 
@@ -21,7 +21,7 @@ fn main() {
         ("books", 6.0, 3.0),
     ];
 
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let take: Vec<_> = items
         .iter()

@@ -24,11 +24,11 @@ use crate::common;
 use common::{FeasBand, assert_lever_fired, assert_same_optimum, fixture};
 use einheit::lp::simplex::{Options, PresolveMode, solve};
 use einheit::lp::solution::Solution;
-use einheit::model::Lp;
+use einheit::model::Model;
 use einheit::model::mps::parse_mps;
 
 /// The dual+DSE carry (`Options::default()`), presolve pinned off, toggling only the projection.
-fn dual(lp: &Lp, price_accumulate: bool) -> Solution {
+fn dual(lp: &Model, price_accumulate: bool) -> Solution {
     solve(
         lp,
         &Options {

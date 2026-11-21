@@ -29,7 +29,7 @@
 #![cfg(feature = "mip")]
 
 use einheit::lp::{
-    Driver, Lp, Options, PresolveMode, Sense, Status, VarType, WarmStart, reoptimize, solve,
+    Driver, Model, Options, PresolveMode, Sense, Status, VarType, WarmStart, reoptimize, solve,
 };
 use einheit::mip;
 use einheit::mip::cuts::gmi::{gmi_cut, integral_rows};
@@ -37,7 +37,7 @@ use einheit::mip::cuts::{
     BaseRow, Derivation, Freeze, IncumbentKey, LoopStop, MirParams, RootCutParams, RowView,
     root_cut_loop,
 };
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 use num_rational::BigRational;
 use num_traits::Zero;
 
@@ -73,7 +73,7 @@ fn holds_exactly(cols: &[usize], coefs: &[f64], rhs: f64, x: &[f64]) -> bool {
 }
 
 /// Whether `x` satisfies every row of `lp`, exactly.
-fn feasible_exactly(lp: &Lp, x: &[f64]) -> bool {
+fn feasible_exactly(lp: &Model, x: &[f64]) -> bool {
     let mut act = vec![BigRational::zero(); lp.num_rows()];
     for (j, &v) in x.iter().enumerate() {
         for k in lp.col_ptr[j]..lp.col_ptr[j + 1] {
@@ -110,9 +110,9 @@ fn lp_opts() -> Options {
 /// feasible, and the right-hand side is usually nonzero). Maximizes a random integer objective.
 /// Fixed variables and equality rows with a nonzero right-hand side are what a tableau row
 /// aggregates on real models; a generator without them once let an invalid GMI cut through.
-fn random_mip(rng: &mut Lcg, n_int: usize, n_cont: usize) -> Lp {
+fn random_mip(rng: &mut Lcg, n_int: usize, n_cont: usize) -> Model {
     let n = n_int + n_cont;
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let mut anchor = Vec::with_capacity(n);
     let vars: Vec<_> = (0..n)
@@ -177,7 +177,7 @@ fn random_mip(rng: &mut Lcg, n_int: usize, n_cont: usize) -> Lp {
 
 /// Every point of `lp`'s box on the test grid: integer columns exhaustively, continuous ones at
 /// quarter steps of their box.
-fn grid(lp: &Lp) -> Vec<Vec<f64>> {
+fn grid(lp: &Model) -> Vec<Vec<f64>> {
     let mut points: Vec<Vec<f64>> = vec![Vec::new()];
     for j in 0..lp.num_cols() {
         let (lo, hi) = (lp.col_lower[j], lp.col_upper[j]);
@@ -336,7 +336,7 @@ fn the_complementation_step_pools_only_valid_cuts() {
 #[test]
 fn the_complementation_step_proves_the_same_optimum_at_one_and_four_racers() {
     let mut rng = Lcg(0x0034_360b);
-    let models: Vec<Lp> = (0..14)
+    let models: Vec<Model> = (0..14)
         .map(|k| random_mip(&mut rng, 4 + k % 4, k % 2))
         .collect();
     let rule = || mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap();
@@ -404,8 +404,8 @@ fn the_root_bound_never_loosens() {
 
 /// max x0 + x1 + x2  s.t.  2x0 + 2x1 + 2x2 ≤ 3, binary. The LP bound is 1.5 at a point with one
 /// variable at ½; c-MIR with divisor 2 yields x0 + x1 + x2 ≤ 1, closing the root to the optimum 1.
-fn even_knapsack() -> Lp {
-    let mut b = LpBuilder::new();
+fn even_knapsack() -> Model {
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let v: Vec<_> = (0..3)
         .map(|j| b.add_var(format!("x{j}"), 1.0, 0.0, 1.0))
@@ -430,7 +430,7 @@ fn even_knapsack() -> Lp {
 #[test]
 fn the_cmir_f0_limit_reaches_the_root_loop() {
     const RHS: f64 = 3.99609375;
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let x = b.add_var("x", 1.0, 0.0, 5.0);
     let s = b.add_var("s", -1000.0, 0.0, 10.0);
@@ -543,7 +543,7 @@ fn cmir_closes_the_even_knapsack_at_the_root() {
 /// in both columns; the GMI cut from the tableau alone must tighten the root bound.
 #[test]
 fn gmi_alone_tightens_a_general_integer_root() {
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let x = b.add_var("x", 2.0, 0.0, 2.0);
     let y = b.add_var("y", 1.0, 0.0, 2.0);
@@ -577,7 +577,7 @@ fn gmi_alone_tightens_a_general_integer_root() {
 /// root where the LP had it, at 1 the first round's GMI cut tightens it as an uncapped loop does.
 #[test]
 fn gmi_separates_in_its_first_rounds_only() {
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let x = b.add_var("x", 2.0, 0.0, 2.0);
     let y = b.add_var("y", 1.0, 0.0, 2.0);
@@ -601,9 +601,9 @@ fn gmi_separates_in_its_first_rounds_only() {
 
 /// A correlated 0-1 knapsack with `m` rows at half the row weight: a weak LP bound, so the proof
 /// branches and several racers really share work.
-fn correlated_knapsack(n: usize, m: usize, seed: u64) -> Lp {
+fn correlated_knapsack(n: usize, m: usize, seed: u64) -> Model {
     let mut rng = Lcg(seed);
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let w: Vec<Vec<f64>> = (0..m)
         .map(|_| (0..n).map(|_| rng.int(3, 99) as f64).collect())
@@ -625,9 +625,9 @@ fn correlated_knapsack(n: usize, m: usize, seed: u64) -> Lp {
 /// and an inventory column per item and period, a balance equality per item and period, a
 /// big-M row linking production to its setup, and a capacity row per period; minimizing setup
 /// and holding costs. Its root cuts are rows propagation tightens boxes with.
-fn lot_sizing(items: usize, periods: usize, seed: u64) -> Lp {
+fn lot_sizing(items: usize, periods: usize, seed: u64) -> Model {
     let mut rng = Lcg(seed);
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Minimize);
     let demand: Vec<Vec<f64>> = (0..items)
         .map(|_| (0..periods).map(|_| rng.int(0, 20) as f64).collect())
@@ -683,8 +683,8 @@ fn lot_sizing(items: usize, periods: usize, seed: u64) -> Lp {
 /// width, minimizing the rolls used. The rolls are interchangeable and the LP bound is the total
 /// width over the roll width. Under the default branching rule the first round of a cut loop at
 /// its nodes raises no bound, so the loop ends there and adds no row.
-fn cutting_stock(stock: f64, widths: &[f64], demands: &[f64], rolls: usize) -> Lp {
-    let mut b = LpBuilder::new();
+fn cutting_stock(stock: f64, widths: &[f64], demands: &[f64], rolls: usize) -> Model {
+    let mut b = ModelBuilder::new();
     let used: Vec<_> = (0..rolls)
         .map(|r| b.add_var(format!("y{r}"), 1.0, 0.0, 1.0))
         .collect();
@@ -714,7 +714,7 @@ fn cutting_stock(stock: f64, widths: &[f64], demands: &[f64], rolls: usize) -> L
 }
 
 /// `x` is integral, inside every bound and row of the ORIGINAL model, and scores `objective`.
-fn assert_verifies(lp: &Lp, x: &[f64], objective: f64) {
+fn assert_verifies(lp: &Model, x: &[f64], objective: f64) {
     assert_eq!(x.len(), lp.num_cols());
     for (j, &v) in x.iter().enumerate() {
         if lp.is_integer(j) {
@@ -743,7 +743,7 @@ fn assert_verifies(lp: &Lp, x: &[f64], objective: f64) {
 #[test]
 fn root_cuts_prove_the_same_optimum_at_one_and_four_racers() {
     let mut fired = 0u32;
-    let mut models: Vec<Lp> = (1..=3).map(|s| correlated_knapsack(24, 2, s)).collect();
+    let mut models: Vec<Model> = (1..=3).map(|s| correlated_knapsack(24, 2, s)).collect();
     let mut rng = Lcg(0x5a3e);
     models.extend((0..12).map(|k| random_mip(&mut rng, 4 + k % 3, k % 2)));
     for (k, lp) in models.iter().enumerate() {
@@ -1180,7 +1180,7 @@ fn the_dual_freeze_keeps_the_root_bound() {
         freeze: Freeze::Dual,
         ..unbudgeted()
     };
-    let mut models: Vec<Lp> = (1..=6).map(|s| correlated_knapsack(16, 2, s)).collect();
+    let mut models: Vec<Model> = (1..=6).map(|s| correlated_knapsack(16, 2, s)).collect();
     let mut rng = Lcg(0x2794);
     models.extend((0..400).map(|k| random_mip(&mut rng, 2 + k % 4, k % 2)));
     let (mut with_cuts, mut retired_some, mut retired_all) = (0u32, 0u32, 0u32);
@@ -1262,7 +1262,7 @@ fn the_dual_freeze_proves_the_same_optimum_at_one_and_four_racers() {
         ..unbudgeted()
     };
     let mut rng = Lcg(0x2794);
-    let battery: Vec<Lp> = (1..=6)
+    let battery: Vec<Model> = (1..=6)
         .map(|s| correlated_knapsack(16, 2, s))
         .chain((0..400).map(|k| random_mip(&mut rng, 2 + k % 4, k % 2)))
         .collect();
@@ -1315,7 +1315,7 @@ fn the_dual_freeze_proves_the_same_optimum_at_one_and_four_racers() {
 /// The two children of `lp`'s root on its first fractional integer column, each as the column's
 /// bounds and the child's optimal LP solution; a child whose LP is not optimal is left out.
 fn children(
-    lp: &Lp,
+    lp: &Model,
     root: &einheit::lp::Solution,
 ) -> Vec<((usize, f64, f64), einheit::lp::Solution)> {
     let Some(j) = (0..lp.num_cols())
@@ -1463,7 +1463,7 @@ fn node_cuts_prove_the_same_optimum_at_one_and_four_racers() {
         node_cut_every: every,
         ..mip::Options::default()
     };
-    let mut models: Vec<Lp> = (1..=4).map(|s| correlated_knapsack(24, 2, s)).collect();
+    let mut models: Vec<Model> = (1..=4).map(|s| correlated_knapsack(24, 2, s)).collect();
     let mut rng = Lcg(0x3408);
     models.extend((0..12).map(|k| random_mip(&mut rng, 4 + k % 3, k % 2)));
     let (mut loops_on, mut loops_off, mut rows_on) = (0u64, 0u64, 0u64);
@@ -1518,7 +1518,7 @@ fn node_cuts_that_age_out_prove_the_same_optimum_at_one_and_four_racers() {
         heur_one_racer: false,
         ..mip::Options::default()
     };
-    let mut models: Vec<Lp> = (1..=6).map(|s| correlated_knapsack(24, 2, s)).collect();
+    let mut models: Vec<Model> = (1..=6).map(|s| correlated_knapsack(24, 2, s)).collect();
     let mut rng = Lcg(0x3443);
     models.extend((0..12).map(|k| random_mip(&mut rng, 4 + k % 3, k % 2)));
     let (mut removed, mut misfits, mut kept_all) = (0u64, 0u64, 0u64);
@@ -1577,7 +1577,7 @@ fn root_pool_rows_that_age_out_prove_the_same_optimum_at_one_and_four_racers() {
         heur_one_racer: false,
         ..mip::Options::default()
     };
-    let mut models: Vec<Lp> = (1..=6).map(|s| correlated_knapsack(24, 2, s)).collect();
+    let mut models: Vec<Model> = (1..=6).map(|s| correlated_knapsack(24, 2, s)).collect();
     let mut rng = Lcg(0x3621);
     models.extend((0..12).map(|k| random_mip(&mut rng, 4 + k % 3, k % 2)));
     let (mut joined, mut removed, mut kept_all) = (0u64, 0u64, 0u64);
@@ -1637,7 +1637,7 @@ fn root_pool_rows_that_leave_search_paths_prove_the_same_optimum_at_one_and_four
         heur_one_racer: false,
         ..mip::Options::default()
     };
-    let mut models: Vec<Lp> = (1..=6).map(|s| correlated_knapsack(24, 2, s)).collect();
+    let mut models: Vec<Model> = (1..=6).map(|s| correlated_knapsack(24, 2, s)).collect();
     let mut rng = Lcg(0x3675);
     models.extend((0..12).map(|k| random_mip(&mut rng, 4 + k % 3, k % 2)));
     let (mut versions, mut dropped, mut returned, mut made_without) = (0u64, 0u64, 0u64, 0u64);
@@ -1700,7 +1700,7 @@ fn a_root_pool_handed_over_with_no_row_leaving_searches_as_the_carry() {
         heur_one_racer: false,
         ..mip::Options::default()
     };
-    let mut models: Vec<Lp> = (1..=4).map(|s| correlated_knapsack(24, 2, s)).collect();
+    let mut models: Vec<Model> = (1..=4).map(|s| correlated_knapsack(24, 2, s)).collect();
     models.extend((1..=4).map(|s| lot_sizing(3, 8, s)));
     let (mut handed, mut paths) = (0u64, 0u64);
     for (k, lp) in models.iter().enumerate() {
@@ -1744,7 +1744,7 @@ fn node_cuts_that_back_off_prove_the_same_optimum_and_run_fewer_loops() {
         heur_one_racer: false,
         ..mip::Options::default()
     };
-    let mut models: Vec<Lp> = (1..=4).map(|s| correlated_knapsack(24, 2, s)).collect();
+    let mut models: Vec<Model> = (1..=4).map(|s| correlated_knapsack(24, 2, s)).collect();
     let mut rng = Lcg(0x3501);
     models.extend((0..16).map(|k| random_mip(&mut rng, 4 + k % 3, k % 2)));
     let mut rows_on = 0u64;

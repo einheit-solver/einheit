@@ -49,8 +49,8 @@ cargo add einheit --no-default-features --features cli
 
 ## Build a model and solve it
 
-A MIP is an `einheit::Lp` whose `col_type` marks the integer columns. Build it with
-`LpBuilder`, as for an LP (see [Building a model](/library/model/)), then set `col_type`:
+A MIP is an `einheit::Model` whose `col_type` marks the integer columns. Build it with
+`ModelBuilder`, as for an LP (see [Building a model](/library/model/)), then set `col_type`:
 `VarType::Integer` or `VarType::Binary` for each integer column, `VarType::Continuous` for the
 rest. A binary column also needs the bounds `[0, 1]`.
 
@@ -80,7 +80,7 @@ let lp = lp_format::parse_lp(&std::fs::read_to_string("model.lp")?)?;
 | `einheit::solve(&lp)`, `einheit::solve_with(&lp, &opts)` | any model: branch and bound when it has integer columns, the simplex otherwise; `solve` uses the default options |
 | `mip::solve(&lp, &opts)` | a model with integer columns |
 | `mip::solve_reported(&lp, &opts, &mut reporter)` | the same, with a `Reporter` receiving search events |
-| `mip::solve_model(&model, &opts)` | a `mip::Model` with [indicator constraints](/milp/cuts/indicator/) |
+| `mip::solve_model(&model, &opts)` | a `mip::IndicatorModel` with [indicator constraints](/milp/cuts/indicator/) |
 
 `einheit::solve` and `mip::solve` run the search the `einheit` command runs: its default branching
 rule and the components the options select. With the default options and the same number of

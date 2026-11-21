@@ -68,7 +68,7 @@ use einheit::lp::presolve::{DefaultPresolve, PresolveStatus, Presolver};
 use einheit::lp::simplex::{Options, PresolveMode, solve};
 use einheit::lp::solution::Status;
 use einheit::model::mps::parse_mps;
-use einheit::model::{Lp, Sense};
+use einheit::model::{Model, Sense};
 
 const INF: f64 = f64::INFINITY;
 
@@ -124,7 +124,7 @@ const W: [f64; 24] = [
 /// Row 0 is the dense row `Σ W[i]·x_{i+1} = rhs0`; row `i+1` is `A[i]·x0 + x_{i+1} = 1`.
 /// `closing_shift` is added to `W[10]` — `0.0` keeps the exact cancellation, anything else leaves
 /// a genuine hub coefficient of `−closing_shift` in the reduced dense row.
-fn hub_chain(rhs0: f64, closing_shift: f64, obj_on_x1: f64) -> Lp {
+fn hub_chain(rhs0: f64, closing_shift: f64, obj_on_x1: f64) -> Model {
     let k = A.len();
     let n = k + 1;
     let mut col_ptr = vec![0usize];
@@ -150,7 +150,7 @@ fn hub_chain(rhs0: f64, closing_shift: f64, obj_on_x1: f64) -> Lp {
     let mut row_upper = vec![1.0; k + 1];
     row_lower[0] = rhs0;
     row_upper[0] = rhs0;
-    Lp {
+    Model {
         name: "hub-chain-1995".into(),
         sense: Sense::Minimize,
         obj,
@@ -168,11 +168,11 @@ fn hub_chain(rhs0: f64, closing_shift: f64, obj_on_x1: f64) -> Lp {
     }
 }
 
-fn shipped_presolve_status(lp: &Lp) -> PresolveStatus {
+fn shipped_presolve_status(lp: &Model) -> PresolveStatus {
     DefaultPresolve::shipped().presolve(lp).status
 }
 
-fn solve_with(lp: &Lp, presolve: PresolveMode) -> einheit::lp::solution::Solution {
+fn solve_with(lp: &Model, presolve: PresolveMode) -> einheit::lp::solution::Solution {
     solve(
         lp,
         &Options {

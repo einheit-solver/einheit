@@ -15,14 +15,14 @@
 
 #![cfg(feature = "mip")]
 
-use einheit::lp::{Driver, Lp, Options, PresolveMode, Sense, VarType, solve};
+use einheit::lp::{Driver, Model, Options, PresolveMode, Sense, VarType, solve};
 use einheit::mip;
 use einheit::mip::clique::CliqueTable;
 use einheit::mip::cuts::{RootCutParams, root_cut_loop};
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 
-fn triangle() -> Lp {
-    let mut b = LpBuilder::new();
+fn triangle() -> Model {
+    let mut b = ModelBuilder::new();
     let v: Vec<_> = ["a", "b", "c"]
         .iter()
         .map(|n| b.add_var(*n, 1.0, 0.0, 1.0))
@@ -104,9 +104,9 @@ impl Lcg {
 /// A random binary model over `n` columns and `m` rows of the kinds a clique table reads, with a
 /// random objective maximised: the LP relaxation spreads value over packing rows, where cliques
 /// spanning rows cut it off.
-fn packing_mip(rng: &mut Lcg, n: usize, m: usize) -> Lp {
+fn packing_mip(rng: &mut Lcg, n: usize, m: usize) -> Model {
     let inf = f64::INFINITY;
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let v: Vec<_> = (0..n)
         .map(|j| b.add_var(format!("x{j}"), rng.int(-2, 9) as f64, 0.0, 1.0))
@@ -155,7 +155,7 @@ fn packing_mip(rng: &mut Lcg, n: usize, m: usize) -> Lp {
 }
 
 /// The best objective over every binary point satisfying the rows, or `None`.
-fn enumerated_optimum(lp: &Lp) -> Option<f64> {
+fn enumerated_optimum(lp: &Model) -> Option<f64> {
     let n = lp.num_cols();
     let mut best: Option<f64> = None;
     for p in 0..1u32 << n {
@@ -178,7 +178,13 @@ fn enumerated_optimum(lp: &Lp) -> Option<f64> {
     best
 }
 
-fn run(lp: &Lp, racers: usize, presolve: bool, probing: bool, probe_share: f64) -> mip::Solution {
+fn run(
+    lp: &Model,
+    racers: usize,
+    presolve: bool,
+    probing: bool,
+    probe_share: f64,
+) -> mip::Solution {
     mip::solve(
         lp,
         &mip::Options {

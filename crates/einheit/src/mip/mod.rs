@@ -4,7 +4,7 @@
 //! walks the tree, and [`Options::racers`] races several over one tree on the racing fabric's
 //! level 1 (one per physical core by default). A node is a **bound-delta** from its parent, never
 //! a model copy; solving a node is the stateless [`reoptimize`](crate::lp::reoptimize) dual
-//! warm-start on the shared root [`Lp`](crate::lp::Lp), from its parent's basis.
+//! warm-start on the shared root [`Model`](crate::lp::Model), from its parent's basis.
 //!
 //! * **Presolve** is on by default ([`Options::presolve`]): the search runs on the model
 //!   `einheit::lp`'s presolve reduces in its MIP mode, which keeps the integer solutions
@@ -80,7 +80,7 @@ pub use brancher::{
 };
 pub use cores::physical_cores;
 pub use driver::{solve_model, solve_node, solve_node_on, solve_reported};
-pub use indicator::{Indicator, Model};
+pub use indicator::{Indicator, IndicatorModel};
 
 /// The root cut loop of the last root a search solved: the root itself without a restart, the
 /// last restarted search's root after one.
@@ -119,7 +119,7 @@ pub use reporter::{Familiar, Fancy, Reporter, ReporterObserver, SearchEvent, Sil
 // [`racers`](Options::racers) it walks the same tree. `most-fractional`
 // ([`BranchingRule::builtin`]) is the stateless baseline and the lever-gate oracle arm.
 #[must_use]
-pub fn solve(lp: &crate::lp::Lp, opts: &Options) -> Solution {
+pub fn solve(lp: &crate::lp::Model, opts: &Options) -> Solution {
     solve_reported(lp, opts, &mut Silent)
 }
 

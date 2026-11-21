@@ -14,7 +14,7 @@ any release.
 :::
 
 An **indicator constraint** is a row that must hold only when a binary column takes a given value:
-`z = 1 ⇒ a·x ≤ b`. The Rust library builds them with `mip::Model` and `Indicator`; the MPS and LP
+`z = 1 ⇒ a·x ≤ b`. The Rust library builds them with `mip::IndicatorModel` and `Indicator`; the MPS and LP
 readers do not read them. The search keeps each indicator side as a row with a slack column that the
 binary switches, rather than as a big-M row.
 
@@ -71,7 +71,7 @@ longer on such rows than on the slack form.
 
     let lp = mps::parse_mps(&std::fs::read_to_string("model.mps")?)?;
     // Binary column 0 switches the row x1 + x2 <= 1 on.
-    let model = mip::Model {
+    let model = mip::IndicatorModel {
         lp,
         indicators: vec![Indicator {
             z: 0,

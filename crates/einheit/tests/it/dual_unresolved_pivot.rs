@@ -23,13 +23,13 @@ use einheit::lp::{
     LpReopt, Options, PresolveMode, Status, StopReason, WarmStart, reoptimize, solve,
 };
 use einheit::mip;
-use einheit::model::Lp;
+use einheit::model::Model;
 use einheit::model::mps::parse_mps;
 
 use crate::common::fixture;
 
 /// The round's relaxation, the basis its re-solve started from, and the node's bound changes.
-fn round() -> (Lp, Vec<BasisStatus>, Vec<(usize, f64, f64)>) {
+fn round() -> (Model, Vec<BasisStatus>, Vec<(usize, f64, f64)>) {
     let lp = parse_mps(&fixture("cut-round-cutoff-infeasible.mps")).expect("parse");
     let basis: Vec<BasisStatus> = fixture("cut-round-cutoff-infeasible.basis")
         .trim()

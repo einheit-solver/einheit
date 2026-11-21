@@ -21,12 +21,12 @@ import einheit
 OPT_TOL = 1e-6
 
 
-def _staircase(n: int = 60) -> einheit.Lp:
+def _staircase(n: int = 60) -> einheit.Model:
     """A model whose root solve takes real work, so a warm re-solve has something to save.
 
     ``max sum x_j`` subject to a chain ``x_j + x_{j+1} <= 1`` and boxes ``0 <= x_j <= 1``.
     """
-    b = einheit.LpBuilder("staircase")
+    b = einheit.ModelBuilder("staircase")
     xs = [b.add_var(f"x{j}", -1.0, 0.0, 1.0) for j in range(n)]  # minimize -sum => maximize sum
     for j in range(n - 1):
         b.add_constraint(f"c{j}", [(xs[j], 1.0), (xs[j + 1], 1.0)], -math.inf, 1.0)
@@ -56,7 +56,7 @@ def test_warm_resolve_costs_far_fewer_iterations_than_a_cold_solve() -> None:
     assert warm.is_optimal
 
     # The same child solved COLD, via a model whose bound is baked in.
-    b = einheit.LpBuilder("staircase-child")
+    b = einheit.ModelBuilder("staircase-child")
     n = lp.num_cols
     xs = [b.add_var(f"x{k}", -1.0, 0.0, 0.0 if k == j else 1.0) for k in range(n)]
     for k in range(n - 1):

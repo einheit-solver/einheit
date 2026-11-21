@@ -585,14 +585,14 @@ use crate::mip::{Familiar, Fancy, Options, Reporter};
 use flags::{Output, Parsed};
 use std::process::ExitCode;
 
-use crate::model::{Lp, Model};
+use crate::model::{IndicatorModel, Model};
 use crate::model::{lp_format, mps};
 
 pub mod flags;
 
 /// A model the caller already parsed, named by the path it came from: `einheit` reads the model
 /// to see whether it has integer columns, and hands it over so it is read once.
-pub type Preloaded<'a> = Option<(&'a str, Lp)>;
+pub type Preloaded<'a> = Option<(&'a str, Model)>;
 
 /// How `einheit` runs the parser: the name its messages carry, and the preview notice it prints.
 #[derive(Debug, Clone, Copy)]
@@ -641,13 +641,13 @@ pub fn usage(command: &str) -> String {
 /// way round, and six lines of file reading do not warrant a third crate.
 ///
 /// An MPS file's `INDICATORS` section is read into the model's indicator constraints.
-fn load_with(path: &str, format: mps::MpsFormat) -> Result<Model, String> {
+fn load_with(path: &str, format: mps::MpsFormat) -> Result<IndicatorModel, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read {path}: {e}"))?;
     let is_lp_format = std::path::Path::new(path)
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("lp"));
     let model = if is_lp_format {
-        Model::new(lp_format::parse_lp(&text).map_err(|e| e.to_string())?)
+        IndicatorModel::new(lp_format::parse_lp(&text).map_err(|e| e.to_string())?)
     } else {
         mps::parse_mps_model_with(&text, format).map_err(|e| e.to_string())?
     };
@@ -754,7 +754,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
     // Reuse auto-detection's parse when it read this same instance; otherwise load it here through
     // the shared by-extension router.
     let model = match preloaded {
-        Some((detected, lp)) if detected == path => Model::new(lp),
+        Some((detected, lp)) if detected == path => IndicatorModel::new(lp),
         _ => load_with(path, mps_format_from_args(args)?)?,
     };
     let lp = &model.lp;
@@ -769,7 +769,7 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
     // two ride `search_reported` and get their `on_done` here (the driver never owns the
     // reporter's end-of-life).
     fn dispatch<Br: crate::mip::Brancher>(
-        lp: &crate::lp::Lp,
+        lp: &crate::lp::Model,
         opts: &Options,
         brancher: Br,
         output: Output,

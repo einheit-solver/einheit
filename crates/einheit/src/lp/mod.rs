@@ -9,17 +9,17 @@
 //!
 //! ## Shape of the API
 //!
-//! **Model construction** lives in [`crate::model`], which this module re-exports [`Lp`],
-//! [`Sense`] and [`VarType`] from. Three interchangeable paths, all producing the same [`Lp`]:
+//! **Model construction** lives in [`crate::model`], which this module re-exports [`Model`],
+//! [`Sense`] and [`VarType`] from. Three interchangeable paths, all producing the same [`Model`]:
 //!
 //! - [`crate::model::mps::parse_mps`] — parse an MPS file (MIPLIB / Netlib format).
 //! - [`crate::model::lp_format::parse_lp`] — parse a CPLEX / Gurobi LP-format file.
-//! - [`crate::model::LpBuilder`] — build a model in code with `add_var` / `add_constraint` /
+//! - [`crate::model::ModelBuilder`] — build a model in code with `add_var` / `add_constraint` /
 //!   `build`.
 //!
 //! **Solve**:
 //!
-//! - [`simplex::solve`] — solve an [`Lp`] with the shipped composition, returning a [`Solution`].
+//! - [`simplex::solve`] — solve a [`Model`] with the shipped composition, returning a [`Solution`].
 //! - [`simplex::Options`] — tolerances, iteration cap, driver (primal / dual), presolve toggle,
 //!   and the run-time selectors that choose each strategy's component.
 //!
@@ -27,10 +27,10 @@
 //!
 //! ```
 //! use einheit::lp::{Sense, simplex, Status};
-//! use einheit::model::LpBuilder;
+//! use einheit::model::ModelBuilder;
 //!
 //! // maximize  3x + 2y   s.t.  x + y ≤ 4,  x + 3y ≤ 6,  x, y ≥ 0
-//! let mut b = LpBuilder::new();
+//! let mut b = ModelBuilder::new();
 //! b.sense(Sense::Maximize);
 //! let x = b.add_var("x", 3.0, 0.0, f64::INFINITY);
 //! let y = b.add_var("y", 2.0, 0.0, f64::INFINITY);
@@ -89,7 +89,7 @@ pub use dual_ratio_test::{DualBfrtRatio, DualBfrtScreenedRatio, DualRatioTest, D
 pub use fingerprint::{fnv1a_f64s, fnv1a_usizes};
 // The model the simplex solves, re-exported because every solve signature names it. The parsers and
 // the builder are not: they belong to `crate::model`, and `einheit` re-exports them at its root.
-pub use crate::model::{Lp, Sense, VarType};
+pub use crate::model::{Model, Sense, VarType};
 pub use orchestrator::{Runtime, Serial, SerialRuntime, SolveOrchestrator};
 pub use presolve::{
     DefaultPresolve, IdentityPresolve, ImpliedLayer, PresolveResult, PresolveStats, PresolveStatus,

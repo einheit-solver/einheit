@@ -78,7 +78,7 @@ fn solve_root_lp_carry(
     fixture_name: &str,
     max_iters: u64,
     time_limit_s: f64,
-) -> (einheit::model::Lp, einheit::lp::solution::Solution) {
+) -> (einheit::model::Model, einheit::lp::solution::Solution) {
     let lp = parse_mps(&fixture(fixture_name))
         .unwrap_or_else(|e| panic!("{fixture_name} must parse as a pure LP: {e:?}"));
     let opts = Options {

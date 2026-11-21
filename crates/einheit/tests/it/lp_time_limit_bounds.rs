@@ -4,13 +4,13 @@
 //! deadline from the limit, and both are driven here.
 
 use einheit::lp::ipm::{self, IpmOptions};
-use einheit::lp::{Lp, Options, PresolveMode, Sense, Status, simplex};
-use einheit::model::LpBuilder;
+use einheit::lp::{Model, Options, PresolveMode, Sense, Status, simplex};
+use einheit::model::ModelBuilder;
 
 /// The relaxation of a two-item knapsack: max `5x + 4y` with `6x + 4y ≤ 9`, `x, y ∈ [0, 1]`.
 /// `y` is worth more per unit of capacity, so its optimum is `y = 1, x = 5/6`, objective 49/6.
-fn knapsack() -> Lp {
-    let mut b = LpBuilder::new();
+fn knapsack() -> Model {
+    let mut b = ModelBuilder::new();
     let x = b.add_var("x", 5.0, 0.0, 1.0);
     let y = b.add_var("y", 4.0, 0.0, 1.0);
     b.add_constraint("cap", &[(x, 6.0), (y, 4.0)], f64::NEG_INFINITY, 9.0);

@@ -43,7 +43,7 @@ use common::fixture;
 use einheit::lp::basis::SparseLu;
 use einheit::lp::simplex::{Options, PresolveMode, solve_with_basis};
 use einheit::lp::solution::{Solution, Status};
-use einheit::model::Lp;
+use einheit::model::Model;
 use einheit::model::mps::parse_mps;
 
 /// `adlittle` — the smallest committed fixture whose basis leaves the peel a **real Markowitz bump**,
@@ -59,14 +59,14 @@ use einheit::model::mps::parse_mps;
 ///
 /// `adlittle` is the cheapest of the nine: m = 56, 102 iterations, and the cap moves iterations
 /// 102 → 106 and `lu_fill_sum` 381 → 378.
-fn bumpy_lp() -> Lp {
+fn bumpy_lp() -> Model {
     parse_mps(&fixture("adlittle.mps")).expect("adlittle fixture parses")
 }
 
 /// Solve with the search limit the CLI would have produced for each arm: `None` is the no-flag
 /// path (`SparseLu::new`), `Some(None)` is `lp.simplex.factorization.markowitz_limit = "exact"`, `Some(Some(n))` is
 /// `lp.simplex.factorization.markowitz_limit = "n"`. Mirrors `cli/lp.rs`'s `inner_solve` exactly.
-fn solve_at(lp: &Lp, limit: Option<Option<usize>>) -> Solution {
+fn solve_at(lp: &Model, limit: Option<Option<usize>>) -> Solution {
     let opts = Options {
         presolve: PresolveMode::Off,
         ..Options::default()

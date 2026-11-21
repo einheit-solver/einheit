@@ -4,14 +4,14 @@
 
 use std::sync::{Arc, Mutex};
 
-use einheit::lp::{Lp, Options, Status, fnv1a_f64s};
+use einheit::lp::{Model, Options, Status, fnv1a_f64s};
 use einheit::model::mps::parse_mps;
 use einheit::plugin::Registry;
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Metadata, Subscriber};
 
-fn fixture(name: &str) -> Lp {
+fn fixture(name: &str) -> Model {
     let path = format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
     parse_mps(&std::fs::read_to_string(path).unwrap()).unwrap()
 }

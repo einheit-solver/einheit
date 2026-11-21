@@ -19,10 +19,10 @@
 //! ## Solving a model
 //!
 //! ```
-//! use einheit::{LpBuilder, Sense, Status};
+//! use einheit::{ModelBuilder, Sense, Status};
 //!
 //! // maximize  3x + 2y   s.t.  x + y ≤ 4,  x + 3y ≤ 6,  x, y ≥ 0
-//! let mut b = LpBuilder::new().named("demo");
+//! let mut b = ModelBuilder::new().named("demo");
 //! b.sense(Sense::Maximize);
 //! let x = b.add_var("x", 3.0, 0.0, f64::INFINITY);
 //! let y = b.add_var("y", 2.0, 0.0, f64::INFINITY);
@@ -41,8 +41,8 @@
 //! ## Building a model
 //!
 //! There are three ways to get a model into the solver, all re-exported at the crate root from
-//! [`model`]. All produce the same canonical [`Lp`], with integer columns marked in
-//! [`Lp::col_type`].
+//! [`model`]. All produce the same canonical [`Model`], with integer columns marked in
+//! [`Model::col_type`].
 //!
 //! ### Parse from MPS
 //!
@@ -70,10 +70,10 @@
 //! println!("{}  obj = {}", sol.status().as_str(), sol.objective());
 //! ```
 //!
-//! ### Build in code with [`LpBuilder`]
+//! ### Build in code with [`ModelBuilder`]
 //!
-//! Each call to [`add_var`](LpBuilder::add_var) returns a [`VarRef`] you pass into
-//! [`add_constraint`](LpBuilder::add_constraint). Constraints take `(lower, upper)` bounds so
+//! Each call to [`add_var`](ModelBuilder::add_var) returns a [`VarRef`] you pass into
+//! [`add_constraint`](ModelBuilder::add_constraint). Constraints take `(lower, upper)` bounds so
 //! every constraint kind is uniform: `(NEG_INFINITY, rhs)` for `≤`, `(rhs, INFINITY)` for `≥`,
 //! `(rhs, rhs)` for `=`, and `(lo, hi)` for a ranged row. The example under
 //! [Solving a model](#solving-a-model) builds one.
@@ -84,10 +84,10 @@
 //! reading the objective or `x` — they are `NaN` / empty when there is no point:
 //!
 //! ```
-//! use einheit::LpBuilder;
+//! use einheit::ModelBuilder;
 //! use einheit::Status;
 //!
-//! let mut b = LpBuilder::new();
+//! let mut b = ModelBuilder::new();
 //! let x = b.add_var("x", 1.0, 0.0, f64::INFINITY);
 //! b.add_constraint("c1", &[(x, 1.0)], 3.0, f64::INFINITY);
 //! let model = b.build().unwrap();
@@ -145,8 +145,8 @@ mod solve;
 pub use solve::{Options, Solution, Solvable, Status, solve, solve_with};
 
 pub use model::{
-    BuildError, Lp, LpBuilder, LpError, MpsError, MpsFormat, Sense, VarRef, VarType, lp_format,
-    mps, parse_lp, parse_mps,
+    BuildError, LpError, Model, ModelBuilder, MpsError, MpsFormat, Sense, VarRef, VarType,
+    lp_format, mps, parse_lp, parse_mps,
 };
 
 /// The crate version, as reported by Cargo at build time.

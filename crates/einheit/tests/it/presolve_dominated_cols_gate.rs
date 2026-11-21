@@ -18,7 +18,7 @@ use einheit::lp::presolve::{DefaultPresolve, PresolveStatus, Presolver};
 use einheit::lp::simplex::{Options, PresolveMode, solve};
 use einheit::lp::solution::Status;
 use einheit::model::mps::parse_mps;
-use einheit::model::{Lp, Sense};
+use einheit::model::{Model, Sense};
 
 use crate::common;
 use common::find_in_cache;
@@ -26,14 +26,14 @@ use common::find_in_cache;
 const INF: f64 = f64::INFINITY;
 const OPT_TOL: f64 = 1e-6;
 
-/// Dense rows `lo ≤ coeffs·x ≤ hi` + per-column boxes → CSC `Lp` (the same local helper shape as
+/// Dense rows `lo ≤ coeffs·x ≤ hi` + per-column boxes → CSC `Model` (the same local helper shape as
 /// `presolve_doubleton_uncapped_gate.rs`).
 fn build(
     sense: Sense,
     obj: &[f64],
     col_bounds: &[(f64, f64)],
     rows: &[(Vec<f64>, f64, f64)],
-) -> Lp {
+) -> Model {
     let n = obj.len();
     let m = rows.len();
     let mut col_ptr = vec![0usize; n + 1];
@@ -48,7 +48,7 @@ fn build(
         }
         col_ptr[j + 1] = row_idx.len();
     }
-    Lp {
+    Model {
         name: "dominated-cols-gate".into(),
         sense,
         obj: obj.to_vec(),
@@ -83,7 +83,7 @@ fn build(
 /// is dominated. Optimum `4` (`y = 1`, everything else 0) either way; the costs are what keep
 /// exactly one column dominated: `z` at cost 5 would be — correctly — dominated by `y` too, and
 /// the cascade (a singleton row, a redundant row, two emptied columns) would fold the whole model.
-fn dominated_lp(sense: Sense) -> Lp {
+fn dominated_lp(sense: Sense) -> Model {
     let sign = match sense {
         Sense::Minimize => 1.0,
         Sense::Maximize => -1.0,
@@ -114,7 +114,7 @@ fn dominated_lp(sense: Sense) -> Lp {
 /// the rule untouched. The arm runs on the strict presolver (doubleton-only substitution), so
 /// the per-side implied-free rule — which would rightly substitute `p` out of a 3-term row on
 /// `shipped()` — cannot reach it first and only this rule can remove anything.
-fn self_witness_lp() -> Lp {
+fn self_witness_lp() -> Model {
     build(
         Sense::Minimize,
         &[0.1, 3.0, 1.0],
@@ -124,7 +124,7 @@ fn self_witness_lp() -> Lp {
 }
 
 /// The reduced model's `(rows, cols)` shape and the lever's firing count.
-fn shape(p: &DefaultPresolve, lp: &Lp) -> ((usize, usize), u32) {
+fn shape(p: &DefaultPresolve, lp: &Model) -> ((usize, usize), u32) {
     let res = p.presolve(lp);
     (
         (res.model.num_rows(), res.model.num_cols()),
@@ -134,7 +134,7 @@ fn shape(p: &DefaultPresolve, lp: &Lp) -> ((usize, usize), u32) {
 
 /// Solve to the optimum through a presolver, the solver's own presolve OFF, objective in original
 /// space (the reduced objective carries the fold offset).
-fn optimum_via(p: &DefaultPresolve, lp: &Lp) -> f64 {
+fn optimum_via(p: &DefaultPresolve, lp: &Model) -> f64 {
     let res = p.presolve(lp);
     assert_eq!(
         res.status,
@@ -203,7 +203,7 @@ fn a_witness_never_reads_its_own_bound() {
     assert!((opt - 3.2).abs() < OPT_TOL, "optimum {opt} != 3.2");
 }
 
-fn maros_r7() -> Lp {
+fn maros_r7() -> Model {
     let path = find_in_cache("instances", "maros-r7.mps").unwrap_or_else(|| {
         panic!(
             "maros-r7.mps is not in the test instance cache — run \

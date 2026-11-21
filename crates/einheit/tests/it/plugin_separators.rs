@@ -14,15 +14,15 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use einheit::lp::{Lp, Sense, VarType};
+use einheit::lp::{Model, Sense, VarType};
 use einheit::mip;
 use einheit::mip::plugin::{self, Heuristic, Separator};
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 use einheit_plugin_sdk::mip::{AtRoot, Ctx, MipItems, Rows};
 use einheit_plugin_sdk::{Error, Plugin};
 
 /// max Σ v x  s.t.  Σ w x ≤ C, x binary: `n` items from a fixed generator, C half the weight.
-fn knapsack(n: usize, seed: u64) -> Lp {
+fn knapsack(n: usize, seed: u64) -> Model {
     let mut s = seed;
     let mut next = || {
         s = s
@@ -31,7 +31,7 @@ fn knapsack(n: usize, seed: u64) -> Lp {
         (s >> 33) % 90 + 10
     };
     let items: Vec<(f64, f64)> = (0..n).map(|_| (next() as f64, next() as f64)).collect();
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let cols: Vec<_> = items
         .iter()
@@ -51,7 +51,7 @@ fn knapsack(n: usize, seed: u64) -> Lp {
 }
 
 /// The optimum of a knapsack by dynamic programming over integer weights, and an optimal point.
-fn optimum(lp: &Lp) -> (f64, Vec<f64>) {
+fn optimum(lp: &Model) -> (f64, Vec<f64>) {
     let n = lp.num_cols();
     let w: Vec<usize> = (0..n).map(|j| lp.val[lp.col_ptr[j]] as usize).collect();
     let cap = lp.row_upper[0] as usize;

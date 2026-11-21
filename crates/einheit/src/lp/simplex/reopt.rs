@@ -1,7 +1,7 @@
 //! **The LP↔B&B reoptimization entry** (surfaces 1+2, the build): solve a node
 //! relaxation by a dual warm start from a parent basis instead of a cold solve.
 //!
-//! The contract is **stateless by design**: the root `Lp` stays immutable and shared; each call
+//! The contract is **stateless by design**: the root `Model` stays immutable and shared; each call
 //! carries the node's warm state — the parent's per-variable [`BasisStatus`] statement plus the
 //! node's **absolute** bound overrides. v1 semantics, deliberately bounded: the internal `[A|−I]`
 //! form is rebuilt and the restored basis is cold-refactorized every call, DSE weights reset to
@@ -49,7 +49,7 @@ pub struct WarmStart<'a> {
 /// statement that factorizes singular is abandoned to the all-logical start, as in
 /// [`reoptimize`].
 #[must_use]
-pub fn reoptimize_primal(lp: &Lp, warm: &WarmStart, opts: &Options) -> Solution {
+pub fn reoptimize_primal(lp: &Model, warm: &WarmStart, opts: &Options) -> Solution {
     let opts = Options {
         driver: Driver::Primal,
         start_crash: false,
@@ -83,7 +83,7 @@ const RACE_FIRST_CHUNK: u64 = 32;
 /// branching) / `farkas_ray` on Infeasible (surface 4) / `var_status` + `basic_vars` for the
 /// children (surface 3).
 #[must_use]
-pub fn reoptimize(lp: &Lp, warm: &WarmStart, opts: &Options) -> Solution {
+pub fn reoptimize(lp: &Model, warm: &WarmStart, opts: &Options) -> Solution {
     warm_dispatch(
         lp,
         opts,
@@ -95,7 +95,7 @@ pub fn reoptimize(lp: &Lp, warm: &WarmStart, opts: &Options) -> Solution {
 }
 
 /// The factorization a stateless call starts from, with the narrow-reopt DSE routing applied.
-fn fresh_lu(lp: &Lp, opts: &Options) -> SparseLu {
+fn fresh_lu(lp: &Model, opts: &Options) -> SparseLu {
     let basis = SparseLu::new(lp.num_rows());
     narrow_reopt_hint(&basis, lp, opts);
     basis
@@ -112,7 +112,7 @@ fn fresh_lu(lp: &Lp, opts: &Options) -> SparseLu {
 // the solve begins; `None` (the default) leaves the basis untouched — byte-identical carry. NOT
 // per-instance prediction (the entry stays prediction-free — is rung 2): the bar is a hand-picked
 // constant, so this belongs to plain einheit.
-fn narrow_reopt_hint(basis: &dyn Basis, lp: &Lp, opts: &Options) {
+fn narrow_reopt_hint(basis: &dyn Basis, lp: &Model, opts: &Options) {
     if opts
         .dse_reopt_per_row_below
         .is_some_and(|bar| lp.num_rows() < bar)
@@ -129,7 +129,7 @@ fn narrow_reopt_hint(basis: &dyn Basis, lp: &Lp, opts: &Options) {
 /// parent's LU with the parent's steepest-edge weights, exactly as a branch-and-bound's LP engine
 /// does. Any other basis statement restores and refactorizes as the stateless entry does.
 ///
-/// Same call shape and same semantics as [`reoptimize`] otherwise — the root `Lp` stays
+/// Same call shape and same semantics as [`reoptimize`] otherwise — the root `Model` stays
 /// immutable and is passed per call, the node's bounds are absolute overrides on top of it and
 /// never leak into the next call, `opts` may differ per call (a per-node time limit), and the
 /// returned [`Solution`] is the ordinary one. Observable: a re-solve on the handle's own basis
@@ -300,7 +300,7 @@ impl LpReopt {
     /// on this handle left. See [`reoptimize`] for the contract; `lp` must be the model every
     /// previous call used (a different variable count is a panic, not a silent restart).
     #[must_use]
-    pub fn reoptimize(&mut self, lp: &Lp, warm: &WarmStart, opts: &Options) -> Solution {
+    pub fn reoptimize(&mut self, lp: &Model, warm: &WarmStart, opts: &Options) -> Solution {
         // The root restart (`Options::reopt_root_restart`): the dive's first child starts from the
         // root's basis, so it keeps that statement and is never restarted itself.
         let first_child = std::mem::take(&mut self.root_basis_pending);
@@ -383,7 +383,7 @@ impl LpReopt {
     /// work are spent and both are reported (`Solution::reopt_race`,
     /// `Solution::reopt_race_work`); the decision reads counts, never a clock, so the same dive
     /// takes the same form every run.
-    fn race_forms<'s>(&mut self, lp: &'s Lp, warm: &WarmStart, opts: &'s Options) -> Solution {
+    fn race_forms<'s>(&mut self, lp: &'s Model, warm: &WarmStart, opts: &'s Options) -> Solution {
         let (mut shipped_iters, mut dual_iters) = (0u64, 0u64);
         let (mut shipped_work, mut dual_work) = (0u64, 0u64);
         // the round's work target: unset until the shipped arm's first round measures it.
@@ -543,7 +543,7 @@ impl LpReopt {
     /// returned `work` counts both.
     fn reoptimize_primal_form(
         &mut self,
-        lp: &Lp,
+        lp: &Model,
         warm: &WarmStart,
         opts: &Options,
         work_cap: Option<u64>,
@@ -585,7 +585,7 @@ impl LpReopt {
     /// child resumed in place otherwise, pivot for pivot as if never paused.
     fn child_with_root_check(
         &mut self,
-        lp: &Lp,
+        lp: &Model,
         warm: &WarmStart,
         opts: &Options,
         plan: &ChildPlan,
@@ -670,7 +670,7 @@ impl LpReopt {
     /// Devex child, or one under the pivot budget): that arm re-enters every round instead.
     fn enter_paused<'s>(
         &mut self,
-        lp: &'s Lp,
+        lp: &'s Model,
         warm: &WarmStart,
         opts: &'s Options,
     ) -> Option<Box<PausedChild<'s>>> {
@@ -703,7 +703,7 @@ impl LpReopt {
     }
 
     /// How the shipped child is priced and guarded: decided once, before its seed is taken.
-    fn child_plan(&self, lp: &Lp, opts: &Options) -> ChildPlan {
+    fn child_plan(&self, lp: &Model, opts: &Options) -> ChildPlan {
         // The child's pricer (`ReoptEdgeWeight`): decided from the parent's persisted τ regime
         // before the seed is consumed, and applied by dispatching this call with `edge_weight`
         // overridden — a fresh Devex framework on the parent's basis, never a mid-solve switch.
@@ -761,7 +761,7 @@ impl LpReopt {
     /// `work_cap` leaves after the aborted dispatch's work.
     fn after_child(
         &mut self,
-        lp: &Lp,
+        lp: &Model,
         warm: &WarmStart,
         opts: &Options,
         plan: &ChildPlan,
@@ -840,7 +840,7 @@ impl LpReopt {
 
     /// The seed the next dispatch starts from: the persisted parts when they fit this model,
     /// a fresh factorization on the first call.
-    fn take_seed(&mut self, lp: &Lp, opts: &Options, ntot: usize) -> SolverSeed {
+    fn take_seed(&mut self, lp: &Model, opts: &Options, ntot: usize) -> SolverSeed {
         match self.persist.take() {
             Some(p) if p.parts.status.len() == ntot => {
                 narrow_reopt_hint(&*p.basis_fact, lp, opts);
@@ -983,7 +983,7 @@ pub(super) struct WarmEntered {
 /// resolved the ratio test through separate tables, and the warm one named the unscreened BFRT
 /// while the root ran the screened one; one resolution keeps them from diverging again.
 fn warm_dispatch(
-    lp: &Lp,
+    lp: &Model,
     opts: &Options,
     seed: SolverSeed,
     warm: &WarmStart,

@@ -46,7 +46,7 @@ use super::RowView;
 use super::gmi::{Scratch, TINY, combination_terms, integral_rows};
 use super::manager::{ManagerParams, Screened};
 use super::mir::{BaseRow, Cut, Estimator, MirParams, best_divisor, complement_step};
-use crate::lp::Lp;
+use crate::lp::Model;
 use std::time::Instant;
 
 /// Rows eliminated into one start row at most. Provisional — not fitted; bounds the work per
@@ -103,7 +103,7 @@ pub struct Aggregator {
 impl Aggregator {
     /// Read `lp` (with its rows `rows`).
     #[must_use]
-    pub fn new(lp: &Lp, rows: &RowView) -> Self {
+    pub fn new(lp: &Model, rows: &RowView) -> Self {
         let n = lp.num_cols();
         let two_term = |i: usize| -> Option<(usize, f64, usize, f64)> {
             let (cols, vals) = rows.row(i);
@@ -174,7 +174,7 @@ impl Aggregator {
 /// binary in; one leaving it keeps its simple bound, where substituting its variable bound would
 /// put the binary into the sink's cut with coefficient `u/d − 1`.
 fn nearest_bound(
-    lp: &Lp,
+    lp: &Model,
     agg: &Aggregator,
     j: usize,
     x_star: &[f64],
@@ -220,7 +220,7 @@ fn nearest_bound(
 
 /// Relative slack of row `i` at activity `s`: the distance to its nearest finite side over
 /// `max(1, |side|)`; `+∞` for a free row.
-fn slack(lp: &Lp, i: usize, s: f64) -> f64 {
+fn slack(lp: &Model, i: usize, s: f64) -> f64 {
     let (lo, hi) = (lp.row_lower[i], lp.row_upper[i]);
     let mut best = f64::INFINITY;
     if lo.is_finite() {
@@ -236,7 +236,7 @@ fn slack(lp: &Lp, i: usize, s: f64) -> f64 {
 /// at the point, then length, then index. Rows longer than [`MAX_ROW_LEN`] and free rows are
 /// never used. Returns the row and `j`'s coefficient in it.
 fn elimination_row(
-    lp: &Lp,
+    lp: &Model,
     rows: &RowView,
     j: usize,
     full: &[(usize, f64)],
@@ -263,7 +263,7 @@ fn elimination_row(
 /// The first of the candidate columns `elim` (in order) that has an [`elimination_row`]: the
 /// column, the row, and the column's coefficient in it.
 fn choose_elimination(
-    lp: &Lp,
+    lp: &Model,
     rows: &RowView,
     elim: &[(f64, usize)],
     full: &[(usize, f64)],
@@ -321,7 +321,7 @@ impl Combo {
 #[must_use]
 #[allow(clippy::too_many_arguments)]
 pub fn separate_aggregated(
-    lp: &Lp,
+    lp: &Model,
     rows: &RowView,
     agg: &Aggregator,
     x_star: &[f64],
@@ -532,7 +532,7 @@ pub fn separate_aggregated(
 mod tests {
     use super::*;
     use crate::lp::VarType;
-    use crate::model::LpBuilder;
+    use crate::model::ModelBuilder;
 
     /// The selection these tests separate under: efficacy floor 1e-4, at most ten cuts.
     fn select() -> ManagerParams {
@@ -548,14 +548,14 @@ mod tests {
     /// has a MIR cut (the demand row has no integer variable, each capacity row an integral
     /// right-hand side), but the demand row with both capacity bounds substituted is
     /// `2·y_0 + 2·y_1 ≥ 3`, whose MIR cut `y_0 + y_1 ≥ 2` separates.
-    fn two_arc_node() -> (Lp, Vec<f64>) {
+    fn two_arc_node() -> (Model, Vec<f64>) {
         arcs_into_node(2.0, 3.0)
     }
 
     /// Two arcs into a node with demand `demand`, each flow `x_k ≤ cap·y_k`, at the point where
     /// both flows carry half the demand and both capacities are tight.
-    fn arcs_into_node(cap: f64, demand: f64) -> (Lp, Vec<f64>) {
-        let mut b = LpBuilder::new();
+    fn arcs_into_node(cap: f64, demand: f64) -> (Model, Vec<f64>) {
+        let mut b = ModelBuilder::new();
         let x0 = b.add_var("x0", 0.0, 0.0, 10.0);
         let x1 = b.add_var("x1", 0.0, 0.0, 10.0);
         let y0 = b.add_var("y0", 0.0, 0.0, 1.0);
@@ -576,7 +576,7 @@ mod tests {
 
     /// Every point of `lp` with the binaries at `ys` and the flows on a quarter grid in `[0, 10]`
     /// that satisfies every row, checked against `cut`.
-    fn assert_valid_on_grid(lp: &Lp, cut: &Cut, n_flows: usize, n_bin: usize) {
+    fn assert_valid_on_grid(lp: &Model, cut: &Cut, n_flows: usize, n_bin: usize) {
         let rows = RowView::new(lp);
         let grid: Vec<f64> = (0..=40).map(|k| f64::from(k) / 4.0).collect();
         let mut idx = vec![0usize; n_flows];
@@ -666,7 +666,7 @@ mod tests {
     /// slack of each bound at `−2/3`, and substituted back through the bound rows it separates.
     #[test]
     fn a_divisor_that_is_not_a_power_of_two_takes_the_rational_substitution() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x0 = b.add_var("x0", 0.0, 0.0, 10.0);
         let x1 = b.add_var("x1", 0.0, 0.0, 10.0);
         let y0 = b.add_var("y0", 0.0, 0.0, 1.0);
@@ -712,7 +712,7 @@ mod tests {
     /// transit row gives `x_1 + x_3 = 3` and, with both capacities substituted, the cut.
     #[test]
     fn eliminating_a_continuous_variable_reaches_a_cut_no_single_row_has() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x1 = b.add_var("x1", 0.0, 0.0, 10.0);
         let x2 = b.add_var("x2", 0.0, 0.0, 10.0);
         let x3 = b.add_var("x3", 0.0, 0.0, 10.0);
@@ -758,7 +758,7 @@ mod tests {
     /// does. A start row used only in its upper direction misses it.
     #[test]
     fn the_covering_direction_of_an_equation_is_tried() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let y0 = b.add_var("y0", 0.0, 0.0, 2.0);
         let y1 = b.add_var("y1", 0.0, 0.0, 2.0);
         let w = b.add_var("w", 0.0, 0.0, 10.0);
@@ -803,7 +803,7 @@ mod tests {
     /// opening the arc.
     #[test]
     fn a_closed_arc_is_substituted_through_its_variable_bound() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x: Vec<_> = (0..3)
             .map(|k| b.add_var(format!("x{k}"), 0.0, 0.0, 10.0))
             .collect();
@@ -855,8 +855,8 @@ mod tests {
     /// `x = (3, 0, 0)`, `y = (0.3, 0, 0)`. The arc in carries the demand at its variable bound; the
     /// second arc in and the arc out are closed (`x = 0 = 10·y`), each at a tie between its
     /// simple bound and its variable bound. Columns: `x_a, x_b, x_c, y_a, y_b, y_c`.
-    fn sink_with_an_arc_out() -> (Lp, Vec<f64>) {
-        let mut b = LpBuilder::new();
+    fn sink_with_an_arc_out() -> (Model, Vec<f64>) {
+        let mut b = ModelBuilder::new();
         let x: Vec<_> = ["xa", "xb", "xc"]
             .iter()
             .map(|n| b.add_var(*n, 0.0, 0.0, 10.0))
@@ -960,7 +960,7 @@ mod tests {
     /// variable bound and find nothing.
     #[test]
     fn a_flow_at_its_variable_bound_side_is_eliminated_under_the_signed_rules() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x0 = b.add_var("x0", 0.0, 0.0, 10.0);
         let x1 = b.add_var("x1", 0.0, 0.0, 10.0);
         let y0 = b.add_var("y0", 0.0, 0.0, 1.0);
@@ -1013,7 +1013,7 @@ mod tests {
     /// row. With `z` alone there is nothing to eliminate.
     #[test]
     fn the_next_farthest_column_is_eliminated_when_the_farthest_has_no_row() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let z = b.add_var("z", 0.0, 0.0, 10.0);
         let x = b.add_var("x", 0.0, 0.0, 10.0);
         let w = b.add_var("w", 0.0, 0.0, 10.0);
@@ -1055,7 +1055,7 @@ mod tests {
     /// on to the other nodes; the copies never fill the round.
     #[test]
     fn a_round_derives_parallel_aggregations_once() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let mut point = Vec::new();
         for k in 0..4 {
             let xs = [

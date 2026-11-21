@@ -4,7 +4,7 @@ use super::abi::{self, RawItem, RawPlugin};
 use super::builtin::BUILTIN;
 use super::config::{PluginConfig, SettingSpec};
 use super::name::{Kind, RegistryError, intern};
-use crate::lp::{Callbacks, Lp, Options, Solution, SolveInfo};
+use crate::lp::{Callbacks, Model, Options, Solution, SolveInfo};
 use einheit_plugin_sdk::Entry;
 use einheit_plugin_sdk::abi::{
     EH_KIND_CONTROLLER, EH_KIND_DUAL_PRICER, EH_KIND_LP_BACKEND, EH_KIND_OBSERVER,
@@ -902,7 +902,12 @@ impl Registry {
     /// Solve `lp` on the backend `name` under `options`. The observers in `options.callbacks` are
     /// told the solve started and ended, around the backend's own progress reports; its
     /// controllers are asked at each report.
-    pub fn solve(&self, name: &str, lp: &Lp, options: &Options) -> Result<Solved, RegistryError> {
+    pub fn solve(
+        &self,
+        name: &str,
+        lp: &Model,
+        options: &Options,
+    ) -> Result<Solved, RegistryError> {
         self.solve_with(name, lp, options, &BTreeMap::new())
     }
 
@@ -911,7 +916,7 @@ impl Registry {
     pub fn solve_with(
         &self,
         name: &str,
-        lp: &Lp,
+        lp: &Model,
         options: &Options,
         configs: &BTreeMap<String, PluginConfig>,
     ) -> Result<Solved, RegistryError> {
@@ -1051,7 +1056,7 @@ mod pricer_tests {
     use super::*;
     use crate::lp::simplex::{EdgeWeightMode, solve};
 
-    fn fixture(name: &str) -> Lp {
+    fn fixture(name: &str) -> Model {
         let path = format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
         crate::model::mps::parse_mps(&std::fs::read_to_string(path).unwrap()).unwrap()
     }

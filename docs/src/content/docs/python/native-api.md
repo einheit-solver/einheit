@@ -1,6 +1,6 @@
 ---
 title: Native Python API
-description: parse_mps, parse_lp, LpBuilder, solve, and the Lp / Solution objects.
+description: parse_mps, parse_lp, ModelBuilder, solve, and the Model / Solution objects.
 sidebar:
   order: 3
 ---
@@ -29,22 +29,22 @@ else:
 
 ## Readers
 
-### `parse_mps(text: str) -> Lp`
+### `parse_mps(text: str) -> Model`
 
 Parse an [MPS](/formats/mps/) model. Raises `ValueError` on a bad model.
 
-### `parse_lp(text: str) -> Lp`
+### `parse_lp(text: str) -> Model`
 
 Parse a [CPLEX / Gurobi LP-format](/formats/lp/) model. Raises `ValueError` on a bad model.
 
-Both produce the same `Lp` — the two readers are interchangeable, so nothing downstream needs to
+Both produce the same `Model` — the two readers are interchangeable, so nothing downstream needs to
 know which one ran.
 
 ## `solve`
 
 ```python
 def solve(
-    lp: Lp,
+    lp: Model,
     *,
     max_iters: int | None = None,
     time_limit: float | None = None,    # seconds
@@ -66,7 +66,7 @@ if sol.status == "iteration_limit":
     print("hit the cap after", sol.iterations, "iterations")
 ```
 
-## `Lp`
+## `Model`
 
 An opaque, read-only handle over the Rust model.
 
@@ -103,7 +103,7 @@ unrepairable basis, and a solve that reached an optimum and then failed the fina
 answer.
 :::
 
-## `LpBuilder`
+## `ModelBuilder`
 
 Construct a model programmatically. Add variables (each returns an opaque `VarRef`), reference them
 in constraints, then build.
@@ -111,7 +111,7 @@ in constraints, then build.
 ```python
 import einheit, math
 
-b = einheit.LpBuilder("demo")
+b = einheit.ModelBuilder("demo")
 b.sense("maximize")                      # "minimize" (default) | "maximize"
 b.objective_offset(0.0)                  # the constant term c₀
 
@@ -130,14 +130,14 @@ assert sol.is_optimal and abs(sol.objective - 12.0) < 1e-6
 
 | Method | Notes |
 | --- | --- |
-| `LpBuilder(name="")` | Optional instance name; becomes `Lp.name`. |
+| `ModelBuilder(name="")` | Optional instance name; becomes `Model.name`. |
 | `sense(str)` | `"minimize"` (default) or `"maximize"`. `ValueError` otherwise. |
 | `objective_offset(float)` | The constant term `c₀` added to `cᵀx`. Default `0`. |
 | `add_var(name, obj, lower, upper) -> VarRef` | Use `±math.inf` for a missing bound. Variables are numbered in addition order. |
 | `add_constraint(name, coeffs, lower, upper)` | `coeffs` is a list of `(VarRef, float)` pairs, one per nonzero. `lower == upper` is an equality; `-inf`/`inf` give `≤`/`≥`. |
-| `build() -> Lp` | Validate and pack into CSC. Resets the builder to empty. |
+| `build() -> Model` | Validate and pack into CSC. Resets the builder to empty. |
 
-`VarRef.index` is the variable's column position `j` in the built `Lp`.
+`VarRef.index` is the variable's column position `j` in the built `Model`.
 
 `build()` raises `ValueError` on:
 
@@ -154,7 +154,7 @@ calls at every node, and what you call when your own loop changes bounds.
 
 ```python
 def reoptimize(
-    lp: Lp,
+    lp: Model,
     basis: list[str],                              # the parent's Solution.basis, length n + m
     bound_changes: list[tuple[int, float, float]], # absolute (col, lo, hi), overriding lp's
     *,

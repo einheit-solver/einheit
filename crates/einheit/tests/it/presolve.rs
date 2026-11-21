@@ -25,11 +25,11 @@ use einheit::lp::presolve::{
 use einheit::lp::simplex::{Options, solve};
 use einheit::lp::solution::{Solution, Status};
 use einheit::model::mps::parse_mps;
-use einheit::model::{Lp, Sense};
+use einheit::model::{Model, Sense};
 
 const INF: f64 = f64::INFINITY;
 
-/// Dense-input [`Lp`] builder (same shape as `solve_known_optima.rs`'s) so the
+/// Dense-input [`Model`] builder (same shape as `solve_known_optima.rs`'s) so the
 /// reduction cases read as LP math, not CSC plumbing.
 struct Builder {
     sense: Sense,
@@ -65,7 +65,7 @@ impl Builder {
         self
     }
 
-    fn build(self) -> Lp {
+    fn build(self) -> Model {
         let n = self.obj.len();
         let m = self.rows.len();
         let mut col_ptr = vec![0usize; n + 1];
@@ -82,7 +82,7 @@ impl Builder {
         }
         let row_lower = self.rows.iter().map(|r| r.1).collect();
         let row_upper = self.rows.iter().map(|r| r.2).collect();
-        Lp {
+        Model {
             name: "presolve-test".into(),
             sense: self.sense,
             obj: self.obj,
@@ -107,17 +107,17 @@ impl Builder {
 /// contribution is folded into the reduced `obj_offset`), so the value passes
 /// through unchanged. Panics if presolve declared infeasibility — callers that
 /// expect that use [`presolve_status`] instead.
-fn solve_via_presolve(lp: &Lp) -> Solution {
+fn solve_via_presolve(lp: &Model) -> Solution {
     solve_via(lp, DefaultPresolve::default())
 }
 
 /// Same as [`solve_via_presolve`] but with the opt-in aggregator / free-column
 /// substitution enabled — used by the longer-equality-row cases.
-fn solve_via_presolve_agg(lp: &Lp) -> Solution {
+fn solve_via_presolve_agg(lp: &Model) -> Solution {
     solve_via(lp, DefaultPresolve::with_aggregator())
 }
 
-fn solve_via<P: Presolver>(lp: &Lp, presolver: P) -> Solution {
+fn solve_via<P: Presolver>(lp: &Model, presolver: P) -> Solution {
     let res = presolver.presolve(lp);
     assert_eq!(
         res.status,
@@ -132,12 +132,12 @@ fn solve_via<P: Presolver>(lp: &Lp, presolver: P) -> Solution {
 }
 
 /// Just the presolve verdict, for the infeasibility-detection cases.
-fn presolve_status(lp: &Lp) -> PresolveStatus {
+fn presolve_status(lp: &Model) -> PresolveStatus {
     DefaultPresolve::default().presolve(lp).status
 }
 
 /// Presolve verdict with the aggregator enabled (longer-row cases).
-fn presolve_status_agg(lp: &Lp) -> PresolveStatus {
+fn presolve_status_agg(lp: &Model) -> PresolveStatus {
     DefaultPresolve::with_aggregator().presolve(lp).status
 }
 

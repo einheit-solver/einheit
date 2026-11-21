@@ -15,11 +15,11 @@ use common::{FeasBand, assert_lever_fired, assert_same_optimum, fixture};
 use einheit::lp::basis::{Basis, BasisColumns, SparseLu};
 use einheit::lp::simplex::{Options, PresolveMode, solve};
 use einheit::lp::solution::Solution;
-use einheit::model::Lp;
+use einheit::model::Model;
 use einheit::model::mps::parse_mps;
 
 /// Solve with the colscatter lever on/off (presolve off so the roster models are solved as-is).
-fn solve_arm(lp: &Lp, colscatter: bool) -> Solution {
+fn solve_arm(lp: &Model, colscatter: bool) -> Solution {
     let opts = Options {
         presolve: PresolveMode::Off,
         u_back_colscatter: colscatter,

@@ -19,12 +19,12 @@
 
 #![cfg(feature = "mip")]
 
-use einheit::lp::{Lp, Options, PresolveMode, Sense, Status, VarType, solve};
+use einheit::lp::{Model, Options, PresolveMode, Sense, Status, VarType, solve};
 use einheit::mip::cuts::{
     AggregationRules, Aggregator, Cut, ManagerParams, MirParams, RootCutParams, RowView,
     root_cut_loop, separate_aggregated,
 };
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 
 const RULES: [AggregationRules; 2] = [AggregationRules::Nearest, AggregationRules::Signed];
 use einheit::mip;
@@ -51,9 +51,9 @@ impl Lcg {
 /// the flows with `±1` coefficients, each an equality or a `≥` demand (on a quarter grid); and,
 /// sometimes, a budget row `Σ y ≤ B`. Columns `0..k` are the flows, `k..2k` the binaries. The
 /// objective charges each flow and each arc.
-fn flow_model(rng: &mut Lcg) -> (Lp, usize) {
+fn flow_model(rng: &mut Lcg) -> (Model, usize) {
     let k = rng.int(3, 5) as usize;
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     let x: Vec<_> = (0..k)
         .map(|a| b.add_var(format!("x{a}"), rng.int(1, 4) as f64, 0.0, 8.0))
         .collect();
@@ -126,7 +126,7 @@ struct NetworkShape {
 /// with `x_a ≤ cap·y_a`, `y_a` binary; a spanning set of arcs keeps every node reachable, random
 /// arcs are added on top; one balance row per node (`inflow − outflow` = its demand, the
 /// source's the negated total). Columns `0..k` are the flows, `k..2k` the binaries.
-fn network_model(rng: &mut Lcg, shape: &NetworkShape) -> (Lp, usize) {
+fn network_model(rng: &mut Lcg, shape: &NetworkShape) -> (Model, usize) {
     let nodes = rng.int(shape.nodes.0, shape.nodes.1) as usize;
     let mut arcs: Vec<(usize, usize)> = Vec::new();
     for v in 1..nodes {
@@ -140,7 +140,7 @@ fn network_model(rng: &mut Lcg, shape: &NetworkShape) -> (Lp, usize) {
         }
     }
     let k = arcs.len();
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     let x: Vec<_> = (0..k)
         .map(|a| b.add_var(format!("x{a}"), rng.int(1, 5) as f64, 0.0, shape.cap))
         .collect();
@@ -211,7 +211,7 @@ fn lp_opts() -> Options {
 }
 
 /// `lp` with its binaries (columns `k..2k`) fixed at `ys`.
-fn with_binaries(lp: &Lp, k: usize, ys: u32) -> Lp {
+fn with_binaries(lp: &Model, k: usize, ys: u32) -> Model {
     let mut fixed = lp.clone();
     for a in 0..k {
         let v = f64::from((ys >> a) & 1);
@@ -223,7 +223,7 @@ fn with_binaries(lp: &Lp, k: usize, ys: u32) -> Lp {
 
 /// The largest activity of `cut` over the feasible points of `lp` with its binaries at `ys`;
 /// `None` when that restriction is infeasible.
-fn max_activity(lp: &Lp, k: usize, ys: u32, cut: &Cut) -> Option<f64> {
+fn max_activity(lp: &Model, k: usize, ys: u32, cut: &Cut) -> Option<f64> {
     let mut probe = with_binaries(lp, k, ys);
     probe.sense = Sense::Maximize;
     probe.obj = vec![0.0; lp.num_cols()];
@@ -313,7 +313,7 @@ fn aggregated_cuts_never_remove_a_feasible_point() {
 }
 
 /// The optimum over every binary vector, each restriction's flows solved as an LP.
-fn enumerated_optimum(lp: &Lp, k: usize) -> Option<f64> {
+fn enumerated_optimum(lp: &Model, k: usize) -> Option<f64> {
     (0..(1u32 << k))
         .filter_map(|ys| {
             let sol = solve(&with_binaries(lp, k, ys), &lp_opts());

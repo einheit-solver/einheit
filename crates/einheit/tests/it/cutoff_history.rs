@@ -5,9 +5,9 @@
 
 #![cfg(feature = "mip")]
 
-use einheit::lp::{Lp, Sense, VarType};
+use einheit::lp::{Model, Sense, VarType};
 use einheit::mip;
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 
 /// Tiny deterministic LCG — the models are reproducible bit for bit.
 struct Lcg(u64);
@@ -29,9 +29,9 @@ impl Lcg {
 /// A correlated 0-1 knapsack with `m` rows at half the row weight; with `zero_obj` its
 /// objective is zero and a covering row asks for half the items, so every pseudocost is zero and
 /// the history alone tells the columns apart.
-fn knapsack(n: usize, m: usize, seed: u64, zero_obj: bool) -> Lp {
+fn knapsack(n: usize, m: usize, seed: u64, zero_obj: bool) -> Model {
     let mut rng = Lcg(seed);
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let w: Vec<Vec<f64>> = (0..m)
         .map(|_| (0..n).map(|_| rng.int(3, 99) as f64).collect())
@@ -56,7 +56,7 @@ fn knapsack(n: usize, m: usize, seed: u64, zero_obj: bool) -> Lp {
     lp
 }
 
-fn run(lp: &Lp, racers: usize, cutoffs: bool) -> mip::Solution {
+fn run(lp: &Model, racers: usize, cutoffs: bool) -> mip::Solution {
     let value = if cutoffs { "true" } else { "false" };
     mip::solve(
         lp,

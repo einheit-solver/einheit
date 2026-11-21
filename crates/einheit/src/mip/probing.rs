@@ -32,7 +32,7 @@
 //!   skipped row is charged to the budget as if scanned, so the budget stops a side where the
 //!   plain scan would.
 
-use crate::lp::Lp;
+use crate::lp::Model;
 
 use crate::mip::propagate::{Infeasible, Propagate, Propagator, RowView, Tolerances};
 
@@ -137,11 +137,11 @@ impl ProbeReport {
 /// [`Infeasible`] when both sides of some binary, or the root propagation itself, prove the box
 /// empty: the model has no integer-feasible point.
 pub fn probe(
-    lp: &Lp,
+    lp: &Model,
     tol: Tolerances,
     budget: &ProbeBudget,
     report: &mut ProbeReport,
-) -> Result<Option<Lp>, Infeasible> {
+) -> Result<Option<Model>, Infeasible> {
     probe_until(lp, tol, budget, report, &|| false)
 }
 
@@ -277,12 +277,12 @@ impl Implications {
 /// # Errors
 /// As [`probe`].
 pub fn probe_conflicts(
-    lp: &Lp,
+    lp: &Model,
     tol: Tolerances,
     budget: &ProbeBudget,
     report: &mut ProbeReport,
     conflicts: &mut Vec<(u32, u32)>,
-) -> Result<Option<Lp>, Infeasible> {
+) -> Result<Option<Model>, Infeasible> {
     probe_conflicts_until(lp, tol, budget, report, &|| false, conflicts)
 }
 
@@ -293,13 +293,13 @@ pub fn probe_conflicts(
 /// # Errors
 /// As [`probe`].
 pub fn probe_conflicts_until(
-    lp: &Lp,
+    lp: &Model,
     tol: Tolerances,
     budget: &ProbeBudget,
     report: &mut ProbeReport,
     stop: &dyn Fn() -> bool,
     conflicts: &mut Vec<(u32, u32)>,
-) -> Result<Option<Lp>, Infeasible> {
+) -> Result<Option<Model>, Infeasible> {
     *report = ProbeReport {
         ran: true,
         ..ProbeReport::OFF
@@ -317,14 +317,14 @@ pub fn probe_conflicts_until(
 /// # Errors
 /// As [`probe`].
 pub fn probe_recording_until(
-    lp: &Lp,
+    lp: &Model,
     tol: Tolerances,
     budget: &ProbeBudget,
     report: &mut ProbeReport,
     stop: &dyn Fn() -> bool,
     conflicts: Option<&mut Vec<(u32, u32)>>,
     implications: Option<&mut Implications>,
-) -> Result<Option<Lp>, Infeasible> {
+) -> Result<Option<Model>, Infeasible> {
     *report = ProbeReport {
         ran: true,
         ..ProbeReport::OFF
@@ -342,12 +342,12 @@ pub fn probe_recording_until(
 /// # Errors
 /// As [`probe`].
 pub fn probe_until(
-    lp: &Lp,
+    lp: &Model,
     tol: Tolerances,
     budget: &ProbeBudget,
     report: &mut ProbeReport,
     stop: &dyn Fn() -> bool,
-) -> Result<Option<Lp>, Infeasible> {
+) -> Result<Option<Model>, Infeasible> {
     *report = ProbeReport {
         ran: true,
         ..ProbeReport::OFF
@@ -363,7 +363,7 @@ pub fn probe_until(
 /// probing derives, which the tests check against the plain scan.
 #[allow(clippy::too_many_arguments)]
 fn probe_with(
-    lp: &Lp,
+    lp: &Model,
     tol: Tolerances,
     budget: &ProbeBudget,
     report: &mut ProbeReport,
@@ -371,7 +371,7 @@ fn probe_with(
     stop: &dyn Fn() -> bool,
     mut conflicts: Option<&mut Vec<(u32, u32)>>,
     mut implications: Option<&mut Implications>,
-) -> Result<Option<Lp>, Infeasible> {
+) -> Result<Option<Model>, Infeasible> {
     let rows = RowView::new(lp);
     let nnz = rows.nnz() as f64;
     let conflict_cap = ((CONFLICT_SHARE * nnz) as usize).max(CONFLICT_FLOOR);
@@ -585,7 +585,7 @@ fn probe_with(
 #[allow(clippy::too_many_arguments)]
 fn probe_partitions(
     prop: &mut Propagator<'_>,
-    lp: &Lp,
+    lp: &Model,
     rows: &RowView,
     tol: Tolerances,
     side_work: u64,
@@ -818,7 +818,7 @@ impl FewestLive {
 #[allow(clippy::too_many_arguments)]
 fn side(
     prop: &mut Propagator<'_>,
-    lp: &Lp,
+    lp: &Model,
     j: usize,
     v: f64,
     tol: Tolerances,
@@ -844,14 +844,14 @@ fn side(
 mod tests {
     use super::*;
     use crate::lp::VarType;
-    use crate::model::LpBuilder;
+    use crate::model::ModelBuilder;
 
     const TOL: Tolerances = Tolerances {
         feas: 1e-6,
         int: 1e-6,
     };
 
-    fn probed(lp: &Lp) -> (Result<Option<Lp>, Infeasible>, ProbeReport) {
+    fn probed(lp: &Model) -> (Result<Option<Model>, Infeasible>, ProbeReport) {
         let mut report = ProbeReport::OFF;
         let r = probe(lp, TOL, &ProbeBudget::default(), &mut report);
         (r, report)
@@ -861,7 +861,7 @@ mod tests {
     /// The record holds the up side's bound and nothing for the down side.
     #[test]
     fn a_binary_possible_both_ways_records_what_each_side_implies() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", -1.0, 0.0, 50.0);
         let y = b.add_var("y", 1.0, 0.0, 1.0);
         b.add_constraint("cap", &[(x, 1.0), (y, 40.0)], f64::NEG_INFINITY, 50.0);
@@ -897,7 +897,7 @@ mod tests {
     /// (`x + v ≥ 1`) and then `y = 0` (`v + y ≤ 1`): no row states `y = x`, probing finds it.
     #[test]
     fn opposite_fixings_on_the_two_sides_record_an_equivalence() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", 1.0, 0.0, 1.0);
         let y = b.add_var("y", 1.0, 0.0, 1.0);
         let u = b.add_var("u", 0.0, 0.0, 1.0);
@@ -946,7 +946,7 @@ mod tests {
     /// `x = q` and `y = 1 − q`, neither stated by a row and the second not implied by the LP.
     #[test]
     fn a_chain_through_a_general_integer_and_a_rounding_records_both_equivalences() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", 1.0, 0.0, 1.0);
         let y = b.add_var("y", 1.0, 0.0, 1.0);
         let q = b.add_var("q", 1.0, 0.0, 1.0);
@@ -1001,7 +1001,7 @@ mod tests {
     /// leaves the other two free and z at 10. Probing the partition row's three branches can.
     #[test]
     fn a_partition_rows_branches_bound_what_no_single_binary_does() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x: Vec<_> = (0..3)
             .map(|j| b.add_var(format!("x{j}"), 0.0, 0.0, 1.0))
             .collect();
@@ -1050,7 +1050,7 @@ mod tests {
     /// which then never goes.
     #[test]
     fn the_partition_row_with_the_fewest_live_members_goes_next() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x: Vec<_> = (0..9)
             .map(|j| b.add_var(format!("x{j}"), 0.0, 0.0, 1.0))
             .collect();
@@ -1083,7 +1083,7 @@ mod tests {
     /// x₁ = 1 (a box a row proves empty is reloaded to the model's bounds, `propagate`).
     #[test]
     fn probing_keeps_the_only_point_when_one_side_fails() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let lo = [-1.0, 0.0, 0.0, 0.0, -2.0, -1.0];
         let hi = [1.0, 1.0, 2.0, 3.0, -1.0, 1.0];
         let v: Vec<_> = (0..6)
@@ -1129,7 +1129,7 @@ mod tests {
     /// every integer point, however early it stops.
     #[test]
     fn a_probe_told_to_stop_probes_nothing_and_says_so() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", 0.0, 0.0, 1.0);
         let y = b.add_var("y", 0.0, 0.0, 1.0);
         b.add_constraint("cover", &[(x, 1.0), (y, -1.0)], 0.0, f64::INFINITY);
@@ -1155,7 +1155,7 @@ mod tests {
     /// impossible, and probing fixes y = 0.
     #[test]
     fn a_side_that_is_impossible_fixes_the_binary() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", 0.0, 0.0, 1.0);
         let y = b.add_var("y", 0.0, 0.0, 1.0);
         b.add_constraint("cover", &[(x, 1.0), (y, -1.0)], 0.0, f64::INFINITY);
@@ -1178,7 +1178,7 @@ mod tests {
     /// has z ≤ 4: the union of the two sides, not their intersection (2).
     #[test]
     fn a_column_both_sides_bound_keeps_the_union() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let z = b.add_var("z", 0.0, 0.0, 10.0);
         let y = b.add_var("y", 0.0, 0.0, 1.0);
         b.add_constraint("low", &[(z, 1.0), (y, -6.0)], f64::NEG_INFINITY, 2.0);
@@ -1202,7 +1202,7 @@ mod tests {
     /// stall limit it probes every binary.
     #[test]
     fn a_run_of_empty_probes_stops_probing() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x: Vec<_> = (0..6)
             .map(|k| b.add_var(format!("x{k}"), 1.0, 0.0, 1.0))
             .collect();
@@ -1231,7 +1231,7 @@ mod tests {
 
     #[test]
     fn both_sides_impossible_is_infeasible() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", 0.0, 0.0, 1.0);
         let y = b.add_var("y", 0.0, 0.0, 1.0);
         b.add_constraint("eq", &[(x, 1.0), (y, -1.0)], 0.0, 0.0);
@@ -1246,7 +1246,7 @@ mod tests {
     /// A column only one side tightens keeps its box: x + y ≤ 1 with z free of both.
     #[test]
     fn a_column_only_one_side_bounds_keeps_its_box() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", 0.0, 0.0, 1.0);
         let y = b.add_var("y", 0.0, 0.0, 1.0);
         b.add_constraint("pack", &[(x, 1.0), (y, 1.0)], f64::NEG_INFINITY, 1.0);
@@ -1273,7 +1273,7 @@ mod tests {
         let mut nontrivial = 0;
         for case in 0..300 {
             let n = 4 + next(12) as usize;
-            let mut b = LpBuilder::new();
+            let mut b = ModelBuilder::new();
             let mut types = Vec::with_capacity(n);
             let vars: Vec<_> = (0..n)
                 .map(|j| {

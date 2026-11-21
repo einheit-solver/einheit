@@ -20,7 +20,7 @@ use einheit::lp::simplex::{Options, PresolveMode};
 use einheit::lp::solution::Status;
 use einheit::lp::{Devex, SparseLu, simplex};
 use einheit::model::mps::parse_mps;
-use einheit::model::{Lp, Sense, VarType};
+use einheit::model::{Model, Sense, VarType};
 
 use crate::common;
 use common::fixture;
@@ -30,7 +30,7 @@ const FEAS_TOL: f64 = 1e-6;
 const INF: f64 = f64::INFINITY;
 
 /// Solve one arm end-to-end and hand back `(cols_after, merged_columns, objective, postsolved x)`.
-fn arm(lp: &Lp, on: bool) -> (usize, usize, f64, Vec<f64>) {
+fn arm(lp: &Model, on: bool) -> (usize, usize, f64, Vec<f64>) {
     let result = DefaultPresolve::shipped()
         .dup_cols(on)
         .dup_cols_min_rows(Some(0))
@@ -59,8 +59,8 @@ fn arm(lp: &Lp, on: bool) -> (usize, usize, f64, Vec<f64>) {
 }
 
 /// Assert `x` is feasible for the ORIGINAL model and reproduces `obj` — the postsolve-totality
-/// half of the gate. `Lp` is CSC, so row activities accumulate column-wise.
-fn assert_original_feasible(lp: &Lp, x: &[f64], obj: f64, label: &str) {
+/// half of the gate. `Model` is CSC, so row activities accumulate column-wise.
+fn assert_original_feasible(lp: &Model, x: &[f64], obj: f64, label: &str) {
     assert_eq!(x.len(), lp.num_cols(), "{label}: postsolve width");
     let mut activity = vec![0.0f64; lp.num_rows()];
     let mut cx = lp.obj_offset;
@@ -103,7 +103,7 @@ fn assert_original_feasible(lp: &Lp, x: &[f64], obj: f64, label: &str) {
 /// offset (the `sol.objective + reduced.obj_offset - lp.obj_offset` lineage this gate once
 /// carried, caught via an OFF-arm greenbea failure) lands ~13k off and REDS here instead of
 /// passing on a negligible-offset roster.
-fn duplicate_column_lp() -> Lp {
+fn duplicate_column_lp() -> Model {
     let n = 6;
     // Twin A: col1 = 2·col0 with c1 = 2·c0. Twin B: col3 = −col2 with c3 = −c2. x5 is fixed.
     let obj = vec![1.0, 2.0, 1.5, -1.5, 1.0, 100.0];
@@ -134,7 +134,7 @@ fn duplicate_column_lp() -> Lp {
         }
         col_ptr[j + 1] = row_idx.len();
     }
-    Lp {
+    Model {
         name: "duplicate-column-twins".to_string(),
         sense: Sense::Minimize,
         obj,

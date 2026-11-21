@@ -10,7 +10,7 @@
 //! re-derives the same check from the MPS itself, so this module is the *inner* of two
 //! independent gates.
 
-use crate::lp::Lp;
+use crate::lp::Model;
 
 /// A verified integer-feasible solution: the snapped point + its recomputed objective
 /// (model sense).
@@ -23,7 +23,7 @@ pub struct Incumbent {
 /// Snap + verify `x` on the original model. `None` = the candidate failed re-verification
 /// (a correctness alarm the caller counts and reports — never a silent drop).
 #[must_use]
-pub fn verify(lp: &Lp, x: &[f64], int_tol: f64, feas_tol: f64) -> Option<Incumbent> {
+pub fn verify(lp: &Model, x: &[f64], int_tol: f64, feas_tol: f64) -> Option<Incumbent> {
     debug_assert_eq!(x.len(), lp.num_cols());
 
     // 1. Snap: integer columns to the nearest integer — but only within int_tol; a genuinely
@@ -81,7 +81,7 @@ pub fn verify(lp: &Lp, x: &[f64], int_tol: f64, feas_tol: f64) -> Option<Incumbe
 /// can that slack move the objective past the true optimum. `None` when there is nothing to polish
 /// or the LP does not end optimal; the caller keeps `x`.
 #[must_use]
-pub fn polish(lp: &Lp, x: &[f64], opts: &crate::lp::Options) -> Option<Vec<f64>> {
+pub fn polish(lp: &Model, x: &[f64], opts: &crate::lp::Options) -> Option<Vec<f64>> {
     let n = lp.num_cols();
     if x.len() != n || !(0..n).any(|j| !lp.is_integer(j) && lp.obj[j] != 0.0) {
         return None;
@@ -102,7 +102,7 @@ pub fn polish(lp: &Lp, x: &[f64], opts: &crate::lp::Options) -> Option<Vec<f64>>
 /// returns `None`, as does a model with no continuous column (nothing to re-solve) or an LP that
 /// does not end optimal.
 #[must_use]
-pub fn resolve_continuous(lp: &Lp, x: &[f64], opts: &crate::lp::Options) -> Option<Vec<f64>> {
+pub fn resolve_continuous(lp: &Model, x: &[f64], opts: &crate::lp::Options) -> Option<Vec<f64>> {
     let n = lp.num_cols();
     if x.len() != n || (0..n).all(|j| lp.is_integer(j)) {
         return None;
@@ -121,7 +121,7 @@ pub fn resolve_continuous(lp: &Lp, x: &[f64], opts: &crate::lp::Options) -> Opti
 
 /// The LP over `fixed` (integer columns already fixed), presolved: its first `n` values when it
 /// ends optimal.
-fn solve_continuous(fixed: &Lp, n: usize, opts: &crate::lp::Options) -> Option<Vec<f64>> {
+fn solve_continuous(fixed: &Model, n: usize, opts: &crate::lp::Options) -> Option<Vec<f64>> {
     let o = crate::lp::Options {
         presolve: crate::lp::PresolveMode::On,
         ..opts.clone()
@@ -134,7 +134,7 @@ fn solve_continuous(fixed: &Lp, n: usize, opts: &crate::lp::Options) -> Option<V
 mod tests {
     use super::*;
     use crate::lp::VarType;
-    use crate::model::LpBuilder;
+    use crate::model::ModelBuilder;
 
     /// A slightly negative value on an integer column snaps to 0, not −0: `−1e-12` rounds to −0,
     /// which a postsolve leaves and the CLI would print as `-0`.
@@ -156,7 +156,7 @@ mod tests {
     /// the original accepts; a rounded integer outside its box is not moved into it.
     #[test]
     fn a_continuous_re_solve_carries_a_point_rejected_by_a_hair_onto_the_model() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let p = b.add_var("p", 0.0, 0.0, 1.0);
         let x = b.add_var("x", 0.0, f64::NEG_INFINITY, f64::INFINITY);
         let y = b.add_var("y", 0.0, -0.75000725, -0.74999175);
@@ -178,8 +178,8 @@ mod tests {
     }
 
     /// max x + y  s.t.  2x + 2y ≤ 3,  x, y binary — MIP optimum 1 at (1,0)/(0,1).
-    fn knap() -> Lp {
-        let mut b = LpBuilder::new();
+    fn knap() -> Model {
+        let mut b = ModelBuilder::new();
         b.sense(crate::lp::Sense::Maximize);
         let x = b.add_var("x", 1.0, 0.0, 1.0);
         let y = b.add_var("y", 1.0, 0.0, 1.0);
@@ -215,7 +215,7 @@ mod tests {
     /// verifies within the row's tolerance. Polishing re-solves `s` with `x` fixed and gives 1.
     #[test]
     fn polishing_sets_the_continuous_columns_at_the_lps_vertex() {
-        let mut b = crate::model::LpBuilder::new();
+        let mut b = crate::model::ModelBuilder::new();
         let x = b.add_var("x", 0.0, 0.0, 2.0);
         let s = b.add_var("s", 1.0, 0.0, 10.0);
         b.add_constraint("r", &[(x, 3.0), (s, 1.0)], 4.0, f64::INFINITY);

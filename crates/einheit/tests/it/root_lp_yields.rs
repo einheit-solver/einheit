@@ -9,14 +9,14 @@
 
 #![cfg(feature = "mip")]
 
-use einheit::lp::{Lp, Sense, VarType};
+use einheit::lp::{Model, Sense, VarType};
 use einheit::mip;
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 
 /// max Σ x_i over a chain of implications x_{i+1} ≤ x_i and a cover row: probing x_0 = 0 fixes
 /// the whole chain, so the model has a probe that restarts.
-fn chain() -> Lp {
-    let mut b = LpBuilder::new();
+fn chain() -> Model {
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let n = 12;
     let x: Vec<_> = (0..n)

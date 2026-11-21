@@ -6,10 +6,10 @@
 
 #![cfg(feature = "mip")]
 
-use einheit::lp::{Lp, Sense, VarType};
+use einheit::lp::{Model, Sense, VarType};
 use einheit::mip;
 use einheit::mip::reporter::{Reporter, SearchEvent};
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 
 /// The default options with Local-MIP off. These tests count the hooks a search fires and compare
 /// node counts, and with Local-MIP's point the cutoff probe can prove the knapsack before its
@@ -23,8 +23,8 @@ fn defaults() -> mip::Options {
 
 /// max 3x + 2y  s.t.  3x + 4y ≤ 6,  x, y binary — fractional root, optimum 3 at (1, 0): small,
 /// but it exercises root + branching + an incumbent install.
-fn knapsack() -> Lp {
-    let mut b = LpBuilder::new();
+fn knapsack() -> Model {
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let x = b.add_var("x", 3.0, 0.0, 1.0);
     let y = b.add_var("y", 2.0, 0.0, 1.0);

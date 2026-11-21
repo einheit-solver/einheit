@@ -16,11 +16,11 @@ use crate::common;
 use common::{FeasBand, assert_lever_fired, assert_same_optimum, fixture};
 use einheit::lp::simplex::{DebugSeams, Options, PresolveMode, solve};
 use einheit::lp::solution::{Solution, Status};
-use einheit::model::Lp;
+use einheit::model::Model;
 use einheit::model::mps::parse_mps;
 
 /// Solve with the alpha cross-check on/off (presolve off so the roster models are solved as-is).
-fn solve_arm(lp: &Lp, alpha: bool) -> Solution {
+fn solve_arm(lp: &Model, alpha: bool) -> Solution {
     let opts = Options {
         presolve: PresolveMode::Off,
         drift_check_alpha: alpha,

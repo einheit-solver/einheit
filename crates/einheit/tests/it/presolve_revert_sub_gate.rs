@@ -19,7 +19,7 @@ use einheit::lp::simplex::{Options, PresolveMode};
 use einheit::lp::solution::Status;
 use einheit::lp::{Devex, SparseLu, simplex};
 use einheit::model::mps::parse_mps;
-use einheit::model::{Lp, Sense, VarType};
+use einheit::model::{Model, Sense, VarType};
 
 use crate::common;
 use common::fixture;
@@ -29,7 +29,7 @@ const INF: f64 = f64::INFINITY;
 
 /// Presolve with the given revert-sub arm and solve the reduced model (presolve OFF — the
 /// reduced model IS the arm\'s product). Returns (reduced-rows, reduced-cols, passes, objective).
-fn arm(lp: &Lp, multi: bool) -> (usize, usize, u32, f64) {
+fn arm(lp: &Model, multi: bool) -> (usize, usize, u32, f64) {
     // ADR 0057 (The aggregator keep-gate retires; the Admit half was reverted same-day) retired the keep-gate from `shipped()`; the REVERT arm this file gates only
     // exists behind an explicit `aggregator_row_gate`, so pin an impossible 1.0 bar (every
     // fixture reverts — the pre-0057 shipped path for low-reduction instances).
@@ -76,7 +76,7 @@ fn arm(lp: &Lp, multi: bool) -> (usize, usize, u32, f64) {
 /// (b) carries a CHAIN of doubleton equalities the revert arm must substitute one-per-pass.
 /// Ten chain links `x_k − x_{k+1} = 1` (each a doubleton substitution) + fifty independent
 /// two-var inequality rows that no rule reduces, so the reduction fraction is ~10/60 ≈ 17%.
-fn revert_doubleton_chain_lp() -> Lp {
+fn revert_doubleton_chain_lp() -> Model {
     let chain = 11usize; // x0..x10 — ten doubleton equality links
     let pad_rows = 50usize;
     let n = chain + 2 * pad_rows;
@@ -124,7 +124,7 @@ fn revert_doubleton_chain_lp() -> Lp {
         }
         col_ptr[j + 1] = row_idx.len();
     }
-    Lp {
+    Model {
         name: "revert-doubleton-chain".to_string(),
         sense: Sense::Minimize,
         obj,

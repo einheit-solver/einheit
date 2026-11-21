@@ -2,7 +2,7 @@
 //! package.
 //!
 //! A **thin, well-typed wrapper** over the public `einheit::lp` and `einheit::mip` APIs: parse
-//! an [MPS](einheit::mps) string into an `Lp`, `solve` it, and read the status,
+//! an [MPS](einheit::mps) string into a `Model`, `solve` it, and read the status,
 //! objective, and primal solution off a `Solution` (the names the Python API exposes; the
 //! Rust items are the `PyLp` / `solve` / `PySolution` definitions below). The Rust surface
 //! stays the source of truth — this layer only marshals types across the FFI boundary and
@@ -12,7 +12,7 @@
 //! re-exports it as the public `einheit` package (so `import einheit` works and the
 //! type stubs apply). See `crates/einheit-py/python/einheit/`.
 
-use einheit::Lp as RustLp;
+use einheit::Model as RustLp;
 use einheit::VarType;
 use einheit::lp::simplex::{
     Driver, EdgeWeightMode, LpReopt as RustLpReopt, Options, PresolveMode,
@@ -22,7 +22,7 @@ use einheit::lp::solution::{BasisStatus, Status};
 use einheit::lp_format::parse_lp as rust_parse_lp;
 use einheit::model::check_matrix_values;
 use einheit::mps::parse_mps as rust_parse_mps;
-use einheit::{BuildError, LpBuilder as RustLpBuilder, Sense, VarRef as RustVarRef};
+use einheit::{BuildError, ModelBuilder as RustLpBuilder, Sense, VarRef as RustVarRef};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -30,13 +30,13 @@ use pyo3::types::PyDict;
 mod form;
 mod plugins;
 
-/// A linear program: what [`parse_mps`] / [`parse_lp`] / [`LpBuilder`] produce and
-/// [`solve`] consumes (exposed to Python as `einheit.Lp`).
+/// A linear program: what [`parse_mps`] / [`parse_lp`] / [`ModelBuilder`] produce and
+/// [`solve`] consumes (exposed to Python as `einheit.Model`).
 ///
-/// An opaque, read-only handle over the Rust [`einheit::Lp`] — construct it
-/// with [`parse_mps`], [`parse_lp`], or an [`LpBuilder`], inspect its shape, and hand it
+/// An opaque, read-only handle over the Rust [`einheit::Model`] — construct it
+/// with [`parse_mps`], [`parse_lp`], or a [`ModelBuilder`], inspect its shape, and hand it
 /// to [`solve`].
-#[pyclass(name = "Lp", frozen, module = "einheit")]
+#[pyclass(name = "Model", frozen, module = "einheit")]
 struct PyLp {
     inner: RustLp,
 }
@@ -90,7 +90,7 @@ impl PyLp {
 
     fn __repr__(&self) -> String {
         format!(
-            "Lp(name={:?}, num_rows={}, num_cols={}, nnz={})",
+            "Model(name={:?}, num_rows={}, num_cols={}, nnz={})",
             self.inner.name,
             self.inner.num_rows(),
             self.inner.num_cols(),
@@ -255,12 +255,12 @@ impl PySolution {
     }
 }
 
-/// An opaque handle to a variable inside an [`LpBuilder`] (exposed to Python as
+/// An opaque handle to a variable inside a [`ModelBuilder`] (exposed to Python as
 /// `einheit.VarRef`).
 ///
-/// Returned by [`LpBuilder.add_var`](LpBuilder) and passed back into
-/// [`LpBuilder.add_constraint`](LpBuilder) to name the variable's coefficient. The handle
-/// is column-index `j` in the [`Lp`] that [`LpBuilder.build`](LpBuilder) will produce —
+/// Returned by [`ModelBuilder.add_var`](ModelBuilder) and passed back into
+/// [`ModelBuilder.add_constraint`](ModelBuilder) to name the variable's coefficient. The handle
+/// is column-index `j` in the [`Model`] that [`ModelBuilder.build`](ModelBuilder) will produce —
 /// inspect it with `.index` if needed, and thread it back into the builder for constraints.
 #[pyclass(name = "VarRef", frozen, module = "einheit")]
 struct PyVarRef {
@@ -269,7 +269,7 @@ struct PyVarRef {
 
 #[pymethods]
 impl PyVarRef {
-    /// The variable's column index ``j`` in the built [`Lp`] (``0 … n-1``).
+    /// The variable's column index ``j`` in the built [`Model`] (``0 … n-1``).
     ///
     /// Stable once the variable is added — adding more variables does not shift earlier
     /// indices.
@@ -283,17 +283,17 @@ impl PyVarRef {
     }
 }
 
-/// A fluent builder for constructing an [`Lp`] programmatically (exposed to Python as
-/// `einheit.LpBuilder`).
+/// A fluent builder for constructing a [`Model`] programmatically (exposed to Python as
+/// `einheit.ModelBuilder`).
 ///
 /// Add variables (each returns a [`VarRef`]), add constraints that reference those
 /// variables via their [`VarRef`] handles, set the objective sense and any constant
-/// offset, then call [`build`](LpBuilder.build) to get an [`Lp`] ready for [`solve`].
+/// offset, then call [`build`](ModelBuilder.build) to get a [`Model`] ready for [`solve`].
 ///
 /// ```python
 /// import einheit, math
 ///
-/// b = einheit.LpBuilder("demo")
+/// b = einheit.ModelBuilder("demo")
 /// b.sense("maximize")
 /// x = b.add_var("x", 3.0, 0.0, math.inf)
 /// y = b.add_var("y", 2.0, 0.0, math.inf)
@@ -305,10 +305,10 @@ impl PyVarRef {
 /// assert abs(sol.objective - 12.0) < 1e-6
 /// ```
 ///
-/// [`build`](LpBuilder.build) raises `ValueError` if a constraint references a
+/// [`build`](ModelBuilder.build) raises `ValueError` if a constraint references a
 /// [`VarRef`] from a *different* builder, or if any variable or constraint has
 /// ``lower > upper`` (an empty interval).
-#[pyclass(name = "LpBuilder", module = "einheit")]
+#[pyclass(name = "ModelBuilder", module = "einheit")]
 struct PyLpBuilder {
     inner: RustLpBuilder,
     /// The columns `add_var` declared integer, with their type, applied by `build`.
@@ -319,8 +319,8 @@ struct PyLpBuilder {
 impl PyLpBuilder {
     /// Create a new, empty builder.
     ///
-    /// `name` is the optional instance name (informational; appears as `Lp.name` after
-    /// [`build`](LpBuilder.build)). Default is an empty string.
+    /// `name` is the optional instance name (informational; appears as `Model.name` after
+    /// [`build`](ModelBuilder.build)). Default is an empty string.
     #[new]
     #[pyo3(signature = (name = ""))]
     fn new(name: &str) -> Self {
@@ -358,7 +358,7 @@ impl PyLpBuilder {
     /// Add a variable and return its opaque [`VarRef`].
     ///
     /// Parameters:
-    ///   name: Column label (appears in ``Lp.col_names``).
+    ///   name: Column label (appears in ``Model.col_names``).
     ///   obj: Objective coefficient.
     ///   lower: Lower bound; use ``-math.inf`` for no lower bound.
     ///   upper: Upper bound; use ``math.inf`` for no upper bound.
@@ -383,7 +383,7 @@ impl PyLpBuilder {
     /// Add a ranged constraint ``lower ≤ Σ coeff·var ≤ upper``.
     ///
     /// Parameters:
-    ///   name: Row label (appears in ``Lp.row_names``).
+    ///   name: Row label (appears in ``Model.row_names``).
     ///   coeffs: List of ``(VarRef, float)`` pairs — one per nonzero column in this row.
     ///   lower: Constraint lower bound; use ``-math.inf`` for a ``≤`` (upper-bounded) row.
     ///   upper: Constraint upper bound; use ``math.inf`` for a ``≥`` (lower-bounded) row.
@@ -392,7 +392,7 @@ impl PyLpBuilder {
     /// constant constraint). Returns `None`; mutates the builder in place.
     ///
     /// A [`VarRef`] produced by a *different* builder is accepted silently here but causes
-    /// [`build`](LpBuilder.build) to raise ``ValueError``.
+    /// [`build`](ModelBuilder.build) to raise ``ValueError``.
     fn add_constraint(
         &mut self,
         name: &str,
@@ -413,7 +413,7 @@ impl PyLpBuilder {
         Ok(())
     }
 
-    /// Validate and pack the accumulated variables and constraints into an [`Lp`].
+    /// Validate and pack the accumulated variables and constraints into a [`Model`].
     ///
     /// Raises `ValueError` on:
     ///   - a constraint that references a [`VarRef`] from a *different* builder, or
@@ -444,7 +444,7 @@ fn build_error_to_py(e: BuildError) -> PyErr {
     PyValueError::new_err(e.to_string())
 }
 
-/// Parse an MPS-format model into an [`PyLp`] (Python `einheit.Lp`).
+/// Parse an MPS-format model into an [`PyLp`] (Python `einheit.Model`).
 ///
 /// `text` is the full MPS file contents. Raises `ValueError` if the model does not parse.
 #[pyfunction]
@@ -454,7 +454,7 @@ fn parse_mps(text: &str) -> PyResult<PyLp> {
         .map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
-/// Parse a CPLEX / Gurobi **LP-format** model into an [`PyLp`] (Python `einheit.Lp`).
+/// Parse a CPLEX / Gurobi **LP-format** model into an [`PyLp`] (Python `einheit.Model`).
 ///
 /// `text` is the full LP-format file contents. Raises `ValueError` if the model does not
 /// parse. Produces the same [`PyLp`] as [`parse_mps`] — the two readers are

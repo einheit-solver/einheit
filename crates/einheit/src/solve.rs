@@ -208,21 +208,21 @@ impl Solution {
 
 mod sealed {
     pub trait Sealed {}
-    impl Sealed for crate::lp::Lp {}
-    impl Sealed for crate::model::Model {}
+    impl Sealed for crate::lp::Model {}
+    impl Sealed for crate::model::IndicatorModel {}
     #[cfg(feature = "form")]
     impl Sealed for crate::form::Problem {}
 }
 
-/// A model [`solve`] solves: an [`Lp`](crate::Lp), a [`model::Model`](crate::model::Model) (an
-/// `Lp` with indicators), or, with the `form` feature, a bound
+/// A model [`solve`] solves: a [`Model`](crate::Model), a [`model::IndicatorModel`](crate::model::IndicatorModel) (an
+/// `Model` with indicators), or, with the `form` feature, a bound
 /// [`form::Problem`](crate::form::Problem). Sealed: einheit implements it for these three.
 pub trait Solvable: sealed::Sealed {
     #[doc(hidden)]
     fn solve_under(&self, opts: &Options) -> Solution;
 }
 
-impl Solvable for lp::Lp {
+impl Solvable for lp::Model {
     fn solve_under(&self, opts: &Options) -> Solution {
         if self.has_integer_vars() && !opts.relax {
             return Solution {
@@ -235,9 +235,9 @@ impl Solvable for lp::Lp {
     }
 }
 
-impl Solvable for crate::model::Model {
-    /// Without indicators the model is its `Lp`. With them it is solved by branch and bound,
-    /// which enforces them, or, with [`Options::relax`], as the `Lp` alone: dropping the
+impl Solvable for crate::model::IndicatorModel {
+    /// Without indicators the model is its `Model`. With them it is solved by branch and bound,
+    /// which enforces them, or, with [`Options::relax`], as the `Model` alone: dropping the
     /// indicators relaxes the model.
     fn solve_under(&self, opts: &Options) -> Solution {
         if self.indicators.is_empty() || opts.relax {
@@ -268,11 +268,11 @@ impl Solvable for crate::form::Problem {
 ///
 /// ```
 /// use einheit::lp::{Sense, VarType};
-/// use einheit::LpBuilder;
+/// use einheit::ModelBuilder;
 /// use einheit::Status;
 ///
 /// // maximize 5x + 4y  s.t.  6x + 4y ≤ 24,  x + 2y ≤ 6,  x, y ≥ 0 integer
-/// let mut b = LpBuilder::new();
+/// let mut b = ModelBuilder::new();
 /// b.sense(Sense::Maximize);
 /// let x = b.add_var("x", 5.0, 0.0, f64::INFINITY);
 /// let y = b.add_var("y", 4.0, 0.0, f64::INFINITY);
@@ -295,11 +295,11 @@ pub fn solve<M: Solvable + ?Sized>(model: &M) -> Solution {
 /// under the time limit.
 ///
 /// ```
-/// use einheit::LpBuilder;
+/// use einheit::ModelBuilder;
 /// use einheit::{Options, Status};
 ///
 /// // maximize x + y  s.t.  2x + 2y ≤ 3,  x, y ≥ 0
-/// let mut b = LpBuilder::new();
+/// let mut b = ModelBuilder::new();
 /// b.sense(einheit::Sense::Maximize);
 /// let x = b.add_var("x", 1.0, 0.0, f64::INFINITY);
 /// let y = b.add_var("y", 1.0, 0.0, f64::INFINITY);
@@ -341,21 +341,21 @@ fn mip_options(opts: &Options) -> mip::Options {
 /// Branch and bound on `model`: the search the `einheit` command runs by default
 /// ([`mip::solve`]), with the search's options as `opts` sets them.
 #[cfg(feature = "mip")]
-fn branch_and_bound(model: &lp::Lp, opts: &Options) -> By {
+fn branch_and_bound(model: &lp::Model, opts: &Options) -> By {
     By::Mip(Box::new(mip::solve(model, &mip_options(opts))))
 }
 
 /// Without the `mip` feature a model with integer columns is not solved: there is no branch and
 /// bound to solve it, and its relaxation is not its answer.
 #[cfg(not(feature = "mip"))]
-fn branch_and_bound(_model: &lp::Lp, _opts: &Options) -> By {
+fn branch_and_bound(_model: &lp::Model, _opts: &Options) -> By {
     By::Unsupported
 }
 
 /// Branch and bound on a model with indicators, which the search enforces: the caller's branching
 /// rule, else the default rule, as [`mip::solve`] runs it.
 #[cfg(feature = "mip")]
-fn with_indicators(model: &crate::model::Model, opts: &Options) -> By {
+fn with_indicators(model: &crate::model::IndicatorModel, opts: &Options) -> By {
     let mut mip_opts = mip_options(opts);
     if mip_opts.brancher.is_none() {
         mip_opts.brancher = Some(mip::settings::default_brancher());
@@ -366,18 +366,18 @@ fn with_indicators(model: &crate::model::Model, opts: &Options) -> By {
 /// Without the `mip` feature a model with indicators is not solved: only branch and bound
 /// enforces them.
 #[cfg(not(feature = "mip"))]
-fn with_indicators(_model: &crate::model::Model, _opts: &Options) -> By {
+fn with_indicators(_model: &crate::model::IndicatorModel, _opts: &Options) -> By {
     By::Unsupported
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{LpBuilder, Sense, VarType};
+    use crate::{ModelBuilder, Sense, VarType};
 
     /// maximize x + y  s.t.  2x + 2y ≤ 3, x, y ≥ 0: LP optimum 1.5, integer optimum 1.
-    fn model(integer: bool) -> lp::Lp {
-        let mut b = LpBuilder::new();
+    fn model(integer: bool) -> lp::Model {
+        let mut b = ModelBuilder::new();
         b.sense(Sense::Maximize);
         let x = b.add_var("x", 1.0, 0.0, f64::INFINITY);
         let y = b.add_var("y", 1.0, 0.0, f64::INFINITY);
@@ -420,13 +420,13 @@ mod tests {
     }
 
     /// `model(true)` with `x = 1 ⇒ y ≥ 1` on a binary `x`: the indicator moves the optimum.
-    fn with_indicator() -> crate::model::Model {
+    fn with_indicator() -> crate::model::IndicatorModel {
         let mut lp = model(true);
         lp.col_upper[0] = 1.0;
         lp.col_type[0] = VarType::Binary;
         // maximize x + y with 2x + 2y ≤ 3: integer optimum 1 (x = 1, y = 0 or x = 0, y = 1);
         // x = 1 ⇒ y ≥ 1 makes x = 1 infeasible, so y = 1.
-        crate::model::Model {
+        crate::model::IndicatorModel {
             lp,
             indicators: vec![crate::model::Indicator {
                 z: 0,
@@ -460,7 +460,7 @@ mod tests {
 
     #[test]
     fn a_model_without_indicators_is_its_lp() {
-        let sol = solve(&crate::model::Model::new(model(false)));
+        let sol = solve(&crate::model::IndicatorModel::new(model(false)));
         assert_eq!(sol.status(), Status::Optimal);
         assert!((sol.objective() - 1.5).abs() < 1e-9);
         assert!(sol.lp().is_some());

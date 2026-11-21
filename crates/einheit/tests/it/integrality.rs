@@ -4,19 +4,19 @@
 //! changes **nothing** about the continuous solve. Solving a model is, by definition, solving its
 //! LP relaxation; the [`VarType`] vector is inert until a branch-and-bound layer reads it. These
 //! tests prove that on a model whose relaxation optimum is genuinely **fractional** (so a leak of
-//! integrality into the solve would be visible), and check the [`Lp`] integrality accessors.
+//! integrality into the solve would be visible), and check the [`Model`] integrality accessors.
 
 use einheit::lp::simplex::{Options, solve};
-use einheit::lp::{Lp, Sense, Status};
-use einheit::model::LpBuilder;
+use einheit::lp::{Model, Sense, Status};
+use einheit::model::ModelBuilder;
 use einheit::model::VarType;
 
 /// `max x0 + x1` s.t. `2·x0 + 2·x1 ≤ 3`, both variables boxed in `[0, 1]`.
 ///
 /// The LP relaxation optimum is `x0 + x1 = 1.5` (a fractional vertex, e.g. `(1, 0.5)`); the integer
 /// optimum would be `1`. That 1.5-vs-1 gap is what makes an accidental integrality leak *observable*.
-fn fractional_knapsack() -> Lp {
-    let mut b = LpBuilder::new().named("frac-knap");
+fn fractional_knapsack() -> Model {
+    let mut b = ModelBuilder::new().named("frac-knap");
     b.sense(Sense::Maximize);
     let x0 = b.add_var("x0", 1.0, 0.0, 1.0);
     let x1 = b.add_var("x1", 1.0, 0.0, 1.0);
@@ -76,7 +76,7 @@ fn relaxation_is_identical_to_marker_stripped_model() {
     );
 }
 
-/// The [`Lp`] integrality accessors read the `col_type` vector, tolerate the empty sentinel, and
+/// The [`Model`] integrality accessors read the `col_type` vector, tolerate the empty sentinel, and
 /// count integer/binary columns.
 #[test]
 fn integrality_accessors() {

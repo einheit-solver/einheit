@@ -24,7 +24,7 @@
 //! Prints one `key=value` line per fact.
 
 use einheit::lp::presolve::{DefaultPresolve, PresolveStatus, Presolver};
-use einheit::lp::{Driver, Lp, Options, PresolveMode, Solution, Status, solve};
+use einheit::lp::{Driver, Model, Options, PresolveMode, Solution, Status, solve};
 use einheit::mip::clique::CliqueTable;
 use einheit::mip::cuts::clique::{EXACT_VERTICES, max_weight_clique, separate_clique};
 use einheit::mip::cuts::zerohalf::{separate_zero_half, zero_half_read};
@@ -196,7 +196,7 @@ fn main() -> ExitCode {
 }
 
 /// What the table, the separator and the exact search find at the point `x`.
-fn read_point(tag: &str, model: &Lp, table: &CliqueTable, x: &[f64], nodes: u64) {
+fn read_point(tag: &str, model: &Model, table: &CliqueTable, x: &[f64], nodes: u64) {
     let n = model.num_cols();
     let x = &x[..n];
     let fractional = (0..n)

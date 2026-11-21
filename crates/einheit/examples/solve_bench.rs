@@ -27,7 +27,7 @@ use std::hint::black_box;
 use std::time::Instant;
 
 use einheit::lp::basis::{Basis, BasisColumns};
-use einheit::lp::{Devex, Lp, SparseLu, SparseVec, simplex};
+use einheit::lp::{Devex, Model, SparseLu, SparseVec, simplex};
 use einheit::model::mps;
 
 /// A [`BasisColumns`] over the raw `[A | −I]` column store and a chosen basic-variable list.
@@ -49,7 +49,7 @@ impl BasisColumns for ColStore {
 
 /// Build the `[A | −I]` column store for `lp`: structural columns from CSC, then one logical `−eᵢ`.
 #[allow(clippy::needless_range_loop)]
-fn build_col_store(lp: &Lp) -> Vec<Vec<(usize, f64)>> {
+fn build_col_store(lp: &Model) -> Vec<Vec<(usize, f64)>> {
     let n = lp.num_cols();
     let m = lp.num_rows();
     let mut cols: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n + m];

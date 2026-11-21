@@ -58,7 +58,7 @@
 //   root LP when no incumbent exists). Periodic in-tree re-fires are a measured follow-up.
 
 use crate::lp::{
-    Driver, Lp, Options as LpOptions, PresolveMode, Sense, Status as LpStatus, solve as lp_solve,
+    Driver, Model, Options as LpOptions, PresolveMode, Sense, Status as LpStatus, solve as lp_solve,
 };
 use crate::mip::fixprop::{PASSES_PER_FIX, WORK_FLOOR};
 use crate::mip::incumbent::{self, Incumbent};
@@ -297,7 +297,7 @@ struct PropagateRounding<'r> {
 impl<'r> PropagateRounding<'r> {
     /// `None` when the model's root box propagates empty: then no rounding can be feasible, and
     /// the pump rounds to nearest.
-    fn new(lp: &Lp, rows: &'r RowView, ints: &[usize], tol: Tolerances) -> Option<Self> {
+    fn new(lp: &Model, rows: &'r RowView, ints: &[usize], tol: Tolerances) -> Option<Self> {
         let work = ((PASSES_PER_FIX * rows.nnz() as f64).ceil() as u64).max(WORK_FLOOR);
         let mut prop = Propagator::new(lp, rows);
         prop.keep_undo();
@@ -318,7 +318,7 @@ impl<'r> PropagateRounding<'r> {
     /// Round `x_star` into `x_round`'s integer coords, pump `pump` of the run.
     fn round(
         &mut self,
-        lp: &Lp,
+        lp: &Model,
         x_star: &[f64],
         x_round: &mut [f64],
         pump: usize,
@@ -366,7 +366,12 @@ impl<'r> PropagateRounding<'r> {
 /// integer, each rounded within the bounds that propagating the earlier fixings left. Returns the
 /// rounded point (continuous columns as in `x_star`), or `None` when the model's root box
 /// propagates empty. Lets another method's fractional point be rounded the way the pump rounds.
-pub fn propagation_round(lp: &Lp, x_star: &[f64], feas_tol: f64, int_tol: f64) -> Option<Vec<f64>> {
+pub fn propagation_round(
+    lp: &Model,
+    x_star: &[f64],
+    feas_tol: f64,
+    int_tol: f64,
+) -> Option<Vec<f64>> {
     let rows = RowView::new(lp);
     let ints: Vec<usize> = (0..lp.num_cols()).filter(|&j| lp.is_integer(j)).collect();
     let tol = Tolerances {
@@ -406,7 +411,7 @@ struct RowScale {
 }
 
 impl RowScale {
-    fn new(lp: &Lp) -> Self {
+    fn new(lp: &Model) -> Self {
         let m = lp.num_rows();
         let mut sq = vec![0.0; m];
         for (&r, &v) in lp.row_idx.iter().zip(&lp.val) {
@@ -465,7 +470,7 @@ impl XorShift {
 /// is solving rather than waiting for it. `config` picks the pump, its rounding and its budget.
 #[allow(clippy::too_many_arguments)]
 pub fn feasibility_pump(
-    lp: &Lp,
+    lp: &Model,
     root_x: &[f64],
     int_tol: f64,
     feas_tol: f64,
@@ -705,7 +710,7 @@ fn round_weighted(
     x_round: &mut [f64],
     x_star: &[f64],
     ints: &[usize],
-    lp: &Lp,
+    lp: &Model,
     mu_down: &[f64],
     mu_up: &[f64],
 ) {
@@ -741,7 +746,7 @@ fn flip_most_fractional(
     x_round: &mut [f64],
     x_star: &[f64],
     ints: &[usize],
-    lp: &Lp,
+    lp: &Model,
     rng: &mut XorShift,
     flipped: &mut Vec<usize>,
 ) {
@@ -801,7 +806,7 @@ fn steer_flipped(theta: &mut [f64], ints: &[usize], flipped: &[usize], dist: &[f
 ///   derivative `φ((0.5 − frac) / ε) / ε`.
 #[allow(clippy::too_many_arguments)]
 fn descent_step(
-    lp: &Lp,
+    lp: &Model,
     ints: &[usize],
     x_star: &[f64],
     x_round: &[f64],
@@ -858,11 +863,11 @@ fn descent_step(
 mod tests {
     use super::*;
     use crate::lp::VarType;
-    use crate::model::LpBuilder;
+    use crate::model::ModelBuilder;
 
     /// `x + y ≤ 1` over two binaries.
-    fn one_row() -> Lp {
-        let mut b = LpBuilder::new();
+    fn one_row() -> Model {
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", 0.0, 0.0, 1.0);
         let y = b.add_var("y", 0.0, 0.0, 1.0);
         b.add_constraint("cap", &[(x, 1.0), (y, 1.0)], f64::NEG_INFINITY, 1.0);
@@ -975,7 +980,7 @@ mod tests {
     fn the_propagation_rounding_rounds_into_the_propagated_domain() {
         // y integer in [0, 10] with y ≥ 7.5: the root box's propagation leaves y in [8, 10], so
         // the LP value 6.3 is rounded to 8, where rounding to nearest would give 6.
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let y = b.add_var("y", 0.0, 0.0, 10.0);
         b.add_constraint("floor", &[(y, 1.0)], 7.5, f64::INFINITY);
         let mut lp = b.build().unwrap();

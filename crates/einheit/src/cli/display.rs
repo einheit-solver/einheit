@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use crate::lp::VERSION;
 use crate::lp::simplex::{Callbacks, Progress, ProgressEvent, ProgressPhase};
 use crate::lp::solution::{Solution, Status};
-use crate::model::Lp;
+use crate::model::Model;
 
 use super::color::ColorChoice;
 
@@ -109,7 +109,7 @@ impl Reporter {
     }
 
     /// The model is read.
-    pub(crate) fn loaded(&self, path: &str, lp: &Lp, read: Duration) {
+    pub(crate) fn loaded(&self, path: &str, lp: &Model, read: Duration) {
         if !self.pretty {
             println!("Running einheit-lp {VERSION}");
             return;
@@ -133,7 +133,7 @@ impl Reporter {
     }
 
     /// Presolve ran and left `reduced`.
-    pub(crate) fn presolved(&self, reduced: &Lp, took: Duration) {
+    pub(crate) fn presolved(&self, reduced: &Model, took: Duration) {
         if self.pretty {
             self.row(
                 "Presolve",

@@ -1805,11 +1805,11 @@ mod phase1_certificate_tests {
     use super::*;
     use crate::lp::dual_phase1::BoundFlipPhase1;
     use crate::lp::dual_ratio_test::DualBfrtRatio;
-    use crate::model::{Lp, Sense};
+    use crate::model::{Model, Sense};
 
     /// `x0 + x1 = rhs` with `x0, x1 ∈ [0, 1]`: feasible exactly when `0 ≤ rhs ≤ 2`.
-    fn one_row(rhs: f64) -> Lp {
-        Lp {
+    fn one_row(rhs: f64) -> Model {
+        Model {
             name: "phase1-certificate".into(),
             sense: Sense::Minimize,
             obj: vec![0.0, 0.0],
@@ -1831,7 +1831,7 @@ mod phase1_certificate_tests {
     /// (both structurals sit at `0`). Calling the handler directly stands in for a pricing pass that
     /// found no improving candidate, which is the state a tolerance-bound stall reaches on a
     /// feasible model.
-    fn phase1_verdict(lp: &Lp) -> Option<Status> {
+    fn phase1_verdict(lp: &Model) -> Option<Status> {
         let opts = Box::leak(Box::new(Options {
             driver: Driver::Primal,
             presolve: PresolveMode::Off,

@@ -26,7 +26,7 @@ use einheit::lp::simplex::ReoptDualForm;
 use einheit::lp::solution::BasisStatus;
 use einheit::lp::{LpReopt, Options, PresolveMode, Status, StopReason, WarmStart, reoptimize};
 use einheit::mip::{self, solve_node, solve_node_on};
-use einheit::model::Lp;
+use einheit::model::Model;
 use einheit::model::mps::parse_mps;
 
 use crate::common::fixture;
@@ -35,7 +35,7 @@ use crate::common::fixture;
 const CAP: u64 = 5_000;
 
 /// The node's relaxation, the basis the search started it with, and its bound changes.
-fn node() -> (Lp, Vec<BasisStatus>, Vec<(usize, f64, f64)>) {
+fn node() -> (Model, Vec<BasisStatus>, Vec<(usize, f64, f64)>) {
     let lp = parse_mps(&fixture("node-lp-mc11-submip-infeasible.mps")).expect("parse");
     let basis: Vec<BasisStatus> = fixture("node-lp-mc11-submip-infeasible.basis")
         .trim()

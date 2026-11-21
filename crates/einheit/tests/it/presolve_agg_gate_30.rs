@@ -22,18 +22,18 @@
 use einheit::lp::presolve::{DefaultPresolve, PresolveStatus, Presolver};
 use einheit::lp::simplex::{Options, PresolveMode, solve};
 use einheit::lp::solution::Status;
-use einheit::model::{Lp, Sense};
+use einheit::model::{Model, Sense};
 
 const INF: f64 = f64::INFINITY;
 
-/// Dense rows `lo ≤ coeffs·x ≤ hi` + per-column boxes → CSC `Lp` (mirrors the shared solve() shape;
+/// Dense rows `lo ≤ coeffs·x ≤ hi` + per-column boxes → CSC `Model` (mirrors the shared solve() shape;
 /// same helper as `presolve_multisub_status_preservation.rs`).
 fn build(
     sense: Sense,
     obj: &[f64],
     col_bounds: &[(f64, f64)],
     rows: &[(Vec<f64>, f64, f64)],
-) -> Lp {
+) -> Model {
     let n = obj.len();
     let m = rows.len();
     let mut col_ptr = vec![0usize; n + 1];
@@ -48,7 +48,7 @@ fn build(
         }
         col_ptr[j + 1] = row_idx.len();
     }
-    Lp {
+    Model {
         name: "agg-gate".into(),
         sense,
         obj: obj.to_vec(),
@@ -71,7 +71,7 @@ fn build(
 /// through the 3-nonzero equality (fill-bounded), so the aggregator substitutes it out (drops the
 /// column AND the equality row); the doubleton-only carry (max_len 2) leaves the L=3 row in place.
 /// Optimum value 6.
-fn firing_lp() -> Lp {
+fn firing_lp() -> Model {
     build(
         Sense::Minimize,
         &[1.0, 1.0, 1.0],
@@ -84,12 +84,12 @@ fn firing_lp() -> Lp {
 }
 
 /// The reduced-model row count after a presolver runs — the gate's decision observable.
-fn reduced_rows(p: &DefaultPresolve, lp: &Lp) -> usize {
+fn reduced_rows(p: &DefaultPresolve, lp: &Model) -> usize {
     p.presolve(lp).model.num_rows()
 }
 
 /// The reduced model's `(rows, cols, nnz)` shape — the byte-identity fingerprint of the revert path.
-fn shape(p: &DefaultPresolve, lp: &Lp) -> (usize, usize, usize) {
+fn shape(p: &DefaultPresolve, lp: &Model) -> (usize, usize, usize) {
     let m = p.presolve(lp).model;
     (m.num_rows(), m.num_cols(), m.nnz())
 }
@@ -97,7 +97,7 @@ fn shape(p: &DefaultPresolve, lp: &Lp) -> (usize, usize, usize) {
 /// Solve to the optimum through a presolver, with the solver's own presolve OFF so the arm under test
 /// is the only reduction applied. The reduced objective carries the original optimum (substituted /
 /// fixed contributions fold into `obj_offset`).
-fn optimum_via(p: &DefaultPresolve, lp: &Lp) -> f64 {
+fn optimum_via(p: &DefaultPresolve, lp: &Model) -> f64 {
     let res = p.presolve(lp);
     assert_eq!(
         res.status,

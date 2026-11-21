@@ -35,7 +35,7 @@ use einheit::model::mps::parse_mps;
 
 /// The trusted oracle: the **primal driver** with presolve off — the compiled default before the
 /// promotion.
-fn primal_oracle(lp: &einheit::model::Lp) -> einheit::lp::solution::Solution {
+fn primal_oracle(lp: &einheit::model::Model) -> einheit::lp::solution::Solution {
     solve(
         lp,
         &Options {
@@ -50,7 +50,7 @@ fn primal_oracle(lp: &einheit::model::Lp) -> einheit::lp::solution::Solution {
 /// The challenger: the **current compiled carry** (`Options::default()`) with presolve off. Since
 /// the promotion this is the dual+DSE+smart-refresh arm; pinning it to `default()` keeps the gate
 /// honest across future flips.
-fn carry_challenger(lp: &einheit::model::Lp) -> einheit::lp::solution::Solution {
+fn carry_challenger(lp: &einheit::model::Model) -> einheit::lp::solution::Solution {
     solve(
         lp,
         &Options {

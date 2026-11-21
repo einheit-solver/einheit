@@ -223,7 +223,7 @@ typedef struct EhLp {
   const double *row_upper;
   // Column types ([`EH_COL_CONTINUOUS`], …), `n_cols` entries.
   const EhColType *col_type;
-  // For a component of Einheit's binary: the model as `einheit::Lp`.
+  // For a component of Einheit's binary: the model as `einheit::Model`.
   struct EhNative native;
 } EhLp;
 

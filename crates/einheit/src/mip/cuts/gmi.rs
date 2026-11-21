@@ -33,7 +33,7 @@ use super::mir::{
 };
 use crate::lp::basis::BasisColumns;
 use crate::lp::solution::BasisStatus;
-use crate::lp::{Basis, Lp, SparseLu};
+use crate::lp::{Basis, Model, SparseLu};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -72,7 +72,7 @@ pub enum Derivation {
 /// The basis matrix of `lp` for the basic variables `basic` (structurals `< n`, logicals `n + i`
 /// with column `−e_i`), in position order — the view the factorization is built from.
 struct Columns<'a> {
-    lp: &'a Lp,
+    lp: &'a Model,
     basic: &'a [usize],
 }
 
@@ -96,7 +96,7 @@ impl BasisColumns for Columns<'_> {
 
 /// Whether every row's logical `s_i = A_i·x` is integral at integer points: every column in the
 /// row integer and every coefficient integral.
-pub fn integral_rows(lp: &Lp, rows: &RowView) -> Vec<bool> {
+pub fn integral_rows(lp: &Model, rows: &RowView) -> Vec<bool> {
     (0..rows.len())
         .map(|i| {
             let (cols, vals) = rows.row(i);
@@ -133,7 +133,7 @@ impl Scratch {
 /// complemented terms and returns the complemented right-hand side; `None` when a free variable
 /// carries a coefficient that cannot be relaxed away.
 pub(super) fn combination_terms(
-    lp: &Lp,
+    lp: &Model,
     rows: &RowView,
     lambda: &[(usize, f64)],
     x_star: &[f64],
@@ -231,7 +231,7 @@ pub(super) fn combination_terms(
 #[must_use]
 #[allow(clippy::too_many_arguments)]
 pub fn separate_gmi(
-    lp: &Lp,
+    lp: &Model,
     rows: &RowView,
     x_star: &[f64],
     var_status: &[BasisStatus],
@@ -359,7 +359,7 @@ struct DyadicTerm {
 #[must_use]
 #[allow(clippy::too_many_arguments)]
 pub fn gmi_cut(
-    lp: &Lp,
+    lp: &Model,
     rows: &RowView,
     lambda: &[(usize, f64)],
     x_star: &[f64],
@@ -541,7 +541,7 @@ mod tests {
         Driver, Options as LpOptions, PresolveMode, Sense, Status as LpStatus, VarType,
         solve as lp_solve,
     };
-    use crate::model::LpBuilder;
+    use crate::model::ModelBuilder;
 
     /// The estimate the selection reads is the cut the exact derivation gives, for row
     /// combinations: on random models with integer and continuous columns, one-sided, ranged and
@@ -565,7 +565,7 @@ mod tests {
             // screen reads each logical's complemented value, which the point keeps nonnegative.
             let upper: Vec<f64> = (0..n).map(|_| (1 + next(4)) as f64).collect();
             let x: Vec<f64> = upper.iter().map(|u| u * next(17) as f64 / 16.0).collect();
-            let mut b = LpBuilder::new();
+            let mut b = ModelBuilder::new();
             let cols: Vec<_> = (0..n)
                 .map(|j| b.add_var(format!("x{j}"), 0.0, 0.0, upper[j]))
                 .collect();
@@ -671,7 +671,7 @@ mod tests {
     /// tableau row it produces has coefficient 1 on its own basic variable and 0 on every other.
     #[test]
     fn btran_of_a_unit_vector_is_a_tableau_row() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         b.sense(Sense::Maximize);
         let x = b.add_var("x", 3.0, 0.0, 4.0);
         let y = b.add_var("y", 2.0, 0.0, 4.0);

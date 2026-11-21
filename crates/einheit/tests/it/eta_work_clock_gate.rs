@@ -4,8 +4,8 @@
 
 use einheit::lp::simplex::{Driver, Options, PresolveMode, solve};
 use einheit::lp::solution::Status;
-use einheit::model::LpBuilder;
-use einheit::model::{Lp, Sense};
+use einheit::model::ModelBuilder;
+use einheit::model::{Model, Sense};
 
 /// The reference arm: the shipped dual solve with the clock disarmed explicitly.
 fn shipped() -> Options {
@@ -24,8 +24,8 @@ fn armed(rho: f64) -> Options {
     }
 }
 
-fn kinds() -> Lp {
-    let mut b = LpBuilder::new().named("ETA_CLOCK_KINDS");
+fn kinds() -> Model {
+    let mut b = ModelBuilder::new().named("ETA_CLOCK_KINDS");
     b.sense(Sense::Minimize);
     let x = b.add_var("x", 1.0, 0.0, 3.0);
     let y = b.add_var("y", 2.0, 0.0, 3.0);
@@ -39,8 +39,8 @@ fn kinds() -> Lp {
 }
 
 /// A chain of coupled rows long enough for a few hundred pivots and several rebuilds.
-fn staircase(blocks: usize) -> Lp {
-    let mut b = LpBuilder::new().named("ETA_CLOCK_STAIRCASE");
+fn staircase(blocks: usize) -> Model {
+    let mut b = ModelBuilder::new().named("ETA_CLOCK_STAIRCASE");
     b.sense(Sense::Minimize);
     let mut prev = None;
     for k in 0..blocks {
@@ -68,7 +68,7 @@ fn staircase(blocks: usize) -> Lp {
     b.build().expect("valid")
 }
 
-fn same_optimum(lp: &Lp, rho: f64, what: &str) -> (u64, u64) {
+fn same_optimum(lp: &Model, rho: f64, what: &str) -> (u64, u64) {
     let a = solve(lp, &shipped());
     let b = solve(lp, &armed(rho));
     assert_eq!(a.status, Status::Optimal, "{what}: shipped");

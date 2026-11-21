@@ -15,17 +15,17 @@
 
 use std::sync::{Arc, Mutex};
 
-use einheit::lp::{Control, Controller, Lp, Observer, Progress, SearchEvent, Sense, VarType};
+use einheit::lp::{Control, Controller, Model, Observer, Progress, SearchEvent, Sense, VarType};
 use einheit::mip;
 use einheit::mip::plugin::{self, Heuristic};
 use einheit::mip::{Reporter, ReporterObserver};
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 use einheit_plugin_sdk::mip::{AtRoot, Ctx, MipItems};
 use einheit_plugin_sdk::{Error, Plugin};
 
 /// max 3x + 2y  s.t.  3x + 4y ≤ 6,  x, y binary — optimum 3 at (1, 0).
-fn knapsack() -> Lp {
-    let mut b = LpBuilder::new();
+fn knapsack() -> Model {
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let x = b.add_var("x", 3.0, 0.0, 1.0);
     let y = b.add_var("y", 2.0, 0.0, 1.0);
@@ -46,8 +46,8 @@ fn defaults() -> mip::Options {
 }
 
 /// max x + y  s.t.  x + y ≤ 1,  x, y binary — the root LP's optimum is already integral.
-fn integral_root() -> Lp {
-    let mut b = LpBuilder::new();
+fn integral_root() -> Model {
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let x = b.add_var("x", 1.0, 0.0, 1.0);
     let y = b.add_var("y", 1.0, 0.0, 1.0);
@@ -58,8 +58,8 @@ fn integral_root() -> Lp {
 }
 
 /// A market-split style equality knapsack: many nodes, no early incumbent. Deterministic.
-fn hard(n: usize) -> Lp {
-    let mut b = LpBuilder::new();
+fn hard(n: usize) -> Model {
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Minimize);
     let mut vars = Vec::new();
     let mut seed: u64 = 12_345;
@@ -358,7 +358,7 @@ impl einheit_plugin_sdk::mip::Heuristic for Count {
 #[test]
 fn a_plugin_heuristic_at_nodes_is_held_to_the_time_budget() {
     // max Σ (j + 3)·x_j  s.t.  Σ (j + 5)·x_j ≤ 40,  15 binaries: a tree of many nodes.
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let x: Vec<_> = (0..15u32)
         .map(|j| b.add_var(format!("x{j}"), f64::from(j + 3), 0.0, 1.0))

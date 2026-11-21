@@ -201,9 +201,9 @@ pub struct IpmOptions {
 pub enum KktChoice { Auto, Normal, Augmented, Column }
 
 /// Presolve and scaling as `opts` asks, then the IPM.
-pub fn solve(lp: &Lp, opts: &Options, ipm: &IpmOptions) -> Solution;
+pub fn solve(lp: &Model, opts: &Options, ipm: &IpmOptions) -> Solution;
 /// The IPM on the model as given: no presolve, no scaling.
-pub fn solve_model(lp: &Lp, opts: &Options, ipm: &IpmOptions) -> Solution;
+pub fn solve_model(lp: &Model, opts: &Options, ipm: &IpmOptions) -> Solution;
 ```
 
 `Solution::ipm` holds an `IpmReport` whenever the IPM was called. It is `None` when presolve proved

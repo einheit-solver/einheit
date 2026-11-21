@@ -22,14 +22,14 @@ use crate::common;
 use common::{FeasBand, assert_same_optimum, find_in_cache, fixture};
 use einheit::lp::simplex::{Options, PresolveMode, solve};
 use einheit::lp::solution::{Solution, Status};
-use einheit::model::Lp;
+use einheit::model::Model;
 use einheit::model::mps::parse_mps;
 
-fn load(name: &str) -> Lp {
+fn load(name: &str) -> Model {
     parse_mps(&fixture(name)).unwrap_or_else(|e| panic!("{name} must parse: {e:?}"))
 }
 
-fn arm(lp: &Lp, presolve: PresolveMode, lever: bool) -> Solution {
+fn arm(lp: &Model, presolve: PresolveMode, lever: bool) -> Solution {
     solve(
         lp,
         &Options {

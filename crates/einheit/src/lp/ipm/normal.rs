@@ -460,9 +460,9 @@ fn dense_cholesky_solve(l: &[f64], k: usize, b: &mut [f64]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::LpBuilder;
+    use crate::model::ModelBuilder;
 
-    fn form_of(lp: &crate::model::Lp) -> IpmForm {
+    fn form_of(lp: &crate::model::Model) -> IpmForm {
         IpmForm::of(lp)
     }
 
@@ -471,7 +471,7 @@ mod tests {
         // One column touching all 8,000 equality rows makes `A Aᵀ` dense; it is split off and
         // applied through the Woodbury correction.
         let m = 8000;
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let dense = b.add_var("d", 1.0, 0.0, f64::INFINITY);
         let cols: Vec<_> = (0..m)
             .map(|i| b.add_var(format!("x{i}"), 1.0, 0.0, f64::INFINITY))
@@ -491,7 +491,7 @@ mod tests {
         // the only candidate left would split off all 32 columns and leave the sparse part a bare
         // diagonal regularization (cod105's case); it is refused rather than taken.
         let n = 32;
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let xs: Vec<_> = (0..n)
             .map(|j| b.add_var(format!("x{j}"), 1.0, 0.0, 10.0))
             .collect();

@@ -18,17 +18,17 @@
 use einheit::lp::presolve::{DefaultPresolve, PresolveStatus, Presolver};
 use einheit::lp::simplex::{Options, PresolveMode, solve};
 use einheit::lp::solution::{Solution, Status};
-use einheit::model::{Lp, Sense};
+use einheit::model::{Model, Sense};
 
 const INF: f64 = f64::INFINITY;
 
-/// Dense rows `lo ≤ coeffs·x ≤ hi` + per-column boxes → CSC `Lp` (the shared solve()-level shape).
+/// Dense rows `lo ≤ coeffs·x ≤ hi` + per-column boxes → CSC `Model` (the shared solve()-level shape).
 fn build(
     sense: Sense,
     obj: &[f64],
     col_bounds: &[(f64, f64)],
     rows: &[(Vec<f64>, f64, f64)],
-) -> Lp {
+) -> Model {
     let n = obj.len();
     let m = rows.len();
     let mut col_ptr = vec![0usize; n + 1];
@@ -43,7 +43,7 @@ fn build(
         }
         col_ptr[j + 1] = row_idx.len();
     }
-    Lp {
+    Model {
         name: "multisub-status".into(),
         sense,
         obj: obj.to_vec(),
@@ -65,7 +65,7 @@ fn build(
 /// status. A presolve-time `Infeasible` short-circuits (that IS the status); a `Reduced` model is
 /// solved with the internal presolve disabled so the arm under test is the only reduction applied.
 /// Returns the terminal status plus the substitution count (the non-vacuity observable).
-fn status_via(presolver: &DefaultPresolve, lp: &Lp) -> (Status, usize) {
+fn status_via(presolver: &DefaultPresolve, lp: &Model) -> (Status, usize) {
     let res = presolver.presolve(lp);
     match res.status {
         PresolveStatus::Infeasible => (Status::Infeasible, res.reductions.substituted_columns()),
@@ -83,7 +83,7 @@ fn status_via(presolver: &DefaultPresolve, lp: &Lp) -> (Status, usize) {
 /// Assert both fixpoint arms (single = carry, multi = multi-substitution) land `want`, and that the
 /// multi arm's substitution drain genuinely fired (≥ 2 substituted columns — the chained
 /// doubletons).
-fn assert_status_preserved_under_multisub(lp: &Lp, want: Status, label: &str) {
+fn assert_status_preserved_under_multisub(lp: &Model, want: Status, label: &str) {
     let single = DefaultPresolve::with_aggregator_fill(5, 20);
     let multi = DefaultPresolve::with_aggregator_fill(5, 20).multi_substitution(true);
 

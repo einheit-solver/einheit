@@ -495,13 +495,13 @@ fn cuts_of(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lp::{Lp, VarType};
-    use crate::model::LpBuilder;
+    use crate::lp::{Model, VarType};
+    use crate::model::ModelBuilder;
 
     /// Five binaries: the triangle `a + b ≤ 1`, `b + c ≤ 1`, `a + c ≤ 1` over three rows,
     /// `3d − 4e ≥ −1` (`e = 1` forces `d = 1`: `e` conflicts with `d̄`), and `c + 2d ≤ 2.5`.
-    fn model() -> Lp {
-        let mut b = LpBuilder::new();
+    fn model() -> Model {
+        let mut b = ModelBuilder::new();
         let v: Vec<_> = ["a", "b", "c", "d", "e"]
             .iter()
             .map(|n| b.add_var(*n, 0.0, 0.0, 1.0))
@@ -556,14 +556,14 @@ mod tests {
     }
 
     /// A random binary model over `n` columns: pairs, implications and short packing rows.
-    fn random_packing(seed: &mut u64, n: usize, m: usize) -> Lp {
+    fn random_packing(seed: &mut u64, n: usize, m: usize) -> Model {
         let mut next = |k: u64| {
             *seed = seed
                 .wrapping_mul(6_364_136_223_846_793_005)
                 .wrapping_add(1_442_695_040_888_963_407);
             (*seed >> 33) % k
         };
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let v: Vec<_> = (0..n)
             .map(|j| b.add_var(format!("x{j}"), 0.0, 0.0, 1.0))
             .collect();
@@ -656,7 +656,7 @@ mod tests {
     /// the clique is violated by ½; the cut takes `x` or `y`, whichever is larger.
     #[test]
     fn an_equivalence_joins_two_rows_into_a_violated_clique() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let v: Vec<_> = ["x", "y", "z", "w"]
             .iter()
             .map(|n| b.add_var(*n, 0.0, 0.0, 1.0))
@@ -684,7 +684,7 @@ mod tests {
         let cuts = separate_clique(&t, &[0.4, 0.6, 0.5, 0.5], 1e-6, 10, None);
         assert!(cuts.iter().any(|c| c.cols == [1, 2, 3]), "{cuts:?}");
         // Without the reverse implication there is no equivalence and no such clique.
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let v: Vec<_> = ["x", "y", "z", "w"]
             .iter()
             .map(|n| b.add_var(*n, 0.0, 0.0, 1.0))

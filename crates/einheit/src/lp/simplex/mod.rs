@@ -1,4 +1,4 @@
-//! The simplex driver: solve an [`Lp`] to a proven optimum / infeasible / unbounded.
+//! The simplex driver: solve a [`Model`] to a proven optimum / infeasible / unbounded.
 //!
 //! Milestone 1–2 is a **bounded-variable primal simplex** on the augmented system
 //! `[A | -I]` (one logical/slack per row, the slack basis as the trivial start), two-phase
@@ -35,7 +35,7 @@ use crate::lp::scaling::{GeometricMean, Scaler};
 use crate::lp::solution::{
     BasisStatus, NodeShapeRoute, PhaseBreakdown, PhaseStats, Solution, Status, StopReason,
 };
-use crate::model::{Lp, Sense};
+use crate::model::{Model, Sense};
 
 /// FTRAN-residual tolerance that triggers an early refactorize (refactorize when
 /// `‖Bx − a‖` grows past a tolerance). When the entering column's recovered residual
@@ -507,7 +507,7 @@ pub use dualize::{dual_form, solve_dualized};
 /// [`solve_dualized`] with `run` as the inner solve; the `Primal` loop is the small-basis child's
 /// maintained primal simplex from the `z` basis ([`solve_dual_form_primal`]), falling back to the
 /// `Dual` loop when that basis cannot be seated or the dual form cannot classify the result.
-pub fn solve_dual_form<F: Fn(&Lp) -> Solution>(lp: &Lp, opts: &Options, run: F) -> Solution {
+pub fn solve_dual_form<F: Fn(&Model) -> Solution>(lp: &Model, opts: &Options, run: F) -> Solution {
     if opts.dualize_loop == DualizeLoop::Primal
         && let Some(sol) = solve_dual_form_primal(lp, opts)
     {
@@ -523,7 +523,7 @@ pub fn solve_dual_form<F: Fn(&Lp) -> Solution>(lp: &Lp, opts: &Options, run: F) 
 /// caller then solves the model another way. The solution is mapped back onto `lp`
 /// (`Solution::dualized` is set).
 #[must_use]
-pub fn solve_dual_form_primal(lp: &Lp, opts: &Options) -> Option<Solution> {
+pub fn solve_dual_form_primal(lp: &Model, opts: &Options) -> Option<Solution> {
     small_basis::solve_root(lp, opts)
 }
 pub use options::{
@@ -628,7 +628,7 @@ pub use callbacks::{Callbacks, Control, Controller, Observer, SearchEvent, Solve
 // The scaler declines (identity, no clone, byte-identical path) wherever scaling would not deliver
 // a well-conditioned matrix; when it fires, [`Solution::scaling_applied`] says so.
 #[must_use]
-pub fn solve(lp: &Lp, opts: &Options) -> Solution {
+pub fn solve(lp: &Model, opts: &Options) -> Solution {
     solve_pipeline(lp, opts, |model, use_opts| {
         solve_with_basis(model, use_opts, SparseLu::new(model.num_rows()))
     })
@@ -637,9 +637,9 @@ pub fn solve(lp: &Lp, opts: &Options) -> Solution {
 /// The pipeline [`solve`] runs — the node-shape route, presolve and scaling per `opts`, around an
 /// `inner` solve of the model the pipeline hands it.
 pub(crate) fn solve_pipeline(
-    lp: &Lp,
+    lp: &Model,
     opts: &Options,
-    inner: impl Fn(&Lp, &Options) -> Solution,
+    inner: impl Fn(&Model, &Options) -> Solution,
 ) -> Solution {
     let enabled = match opts.presolve {
         PresolveMode::Off => false,
@@ -669,7 +669,7 @@ pub(crate) fn solve_pipeline(
     let presolver = DefaultPresolve::shipped();
     // the reduced model is scaled, so presolve and scaling both run — the CLI's composition, now
     // the library's too.
-    let run = |model: &Lp| {
+    let run = |model: &Model| {
         solve_scaled_checked(model, use_opts.scale, use_opts.optimality_tol, |m| {
             inner(m, use_opts)
         })
@@ -712,8 +712,8 @@ pub(crate) fn solve_pipeline(
 /// ([`row_scaled_dual_violations`]); when it fails there, the model is solved again with the
 /// scaling applied regardless of the gate, where the reading is honest, and that solution is
 /// returned with [`Solution::rescaled_after_row_check`] set.
-pub(crate) fn solve_scaled_checked<F: Fn(&Lp) -> Solution>(
-    model: &Lp,
+pub(crate) fn solve_scaled_checked<F: Fn(&Model) -> Solution>(
+    model: &Model,
     scale: bool,
     optimality_tol: f64,
     inner: F,
@@ -739,7 +739,7 @@ pub(crate) fn solve_scaled_checked<F: Fn(&Lp) -> Solution>(
 /// by `g_i = √(max|a_ij|·min|a_ij|)` that dual reads `y_i · g_i`. A violation is a nonbasic logical
 /// whose scaled dual has the wrong sign by more than `opt`. Rows with `g_i ≤ 1` read as they do
 /// unscaled, and the solve already judged them; they are skipped.
-fn row_scaled_dual_violations(model: &Lp, sol: &Solution, opt: f64) -> usize {
+fn row_scaled_dual_violations(model: &Model, sol: &Solution, opt: f64) -> usize {
     let (n, m) = (model.num_cols(), model.num_rows());
     if sol.row_duals.len() != m || sol.var_status.len() != n + m {
         return 0;
@@ -806,7 +806,7 @@ fn row_scaled_dual_violations(model: &Lp, sol: &Solution, opt: f64) -> usize {
 // instances) — to the carry, with zero false positives. Returns [`NodeShapeRoute::Carry`] or
 // [`NodeShapeRoute::Crash`] (never `Off`); a caller stamps `Off` when the selector is disarmed.
 #[must_use]
-pub fn node_shape_route(lp: &Lp) -> NodeShapeRoute {
+pub fn node_shape_route(lp: &Model) -> NodeShapeRoute {
     let (share, max_deg) = node_shape_metrics(lp);
     if share >= NODE_SHAPE_MIN_2ENTRY_SHARE && max_deg <= NODE_SHAPE_MAX_ROW_DEGREE {
         NodeShapeRoute::Crash
@@ -822,7 +822,7 @@ pub fn node_shape_route(lp: &Lp) -> NodeShapeRoute {
 /// model the crash actually operates on, whose structure differs from the raw MPS. `(0.0, 0)` for an
 /// empty model.
 #[must_use]
-pub fn node_shape_metrics(lp: &Lp) -> (f64, u32) {
+pub fn node_shape_metrics(lp: &Model) -> (f64, u32) {
     let n = lp.num_cols();
     let m = lp.num_rows();
     if n == 0 || m == 0 {
@@ -858,12 +858,12 @@ pub fn node_shape_metrics(lp: &Lp) -> (f64, u32) {
 /// original model. When presolve *proves* infeasibility it returns [`Status::Infeasible`] with no
 /// solve. When disabled, the original model is solved untouched.
 ///
-/// `solve_fn` MUST size its own basis from the [`Lp`] it is handed (the reduced model has fewer rows
+/// `solve_fn` MUST size its own basis from the [`Model`] it is handed (the reduced model has fewer rows
 /// than the original) — e.g. `|m| solve_with_basis(m, opts, SparseLu::new(m.num_rows()))`. This is the
 /// choke point that keeps the solver presolve-agnostic; it only ever sees the model it is given.
 #[must_use]
-pub fn solve_with_presolve<F: Fn(&Lp) -> Solution>(
-    lp: &Lp,
+pub fn solve_with_presolve<F: Fn(&Model) -> Solution>(
+    lp: &Model,
     enabled: bool,
     solve_fn: F,
 ) -> Solution {
@@ -872,8 +872,8 @@ pub fn solve_with_presolve<F: Fn(&Lp) -> Solution>(
 
 /// [`solve_with_presolve`] over an explicit [`Presolver`] — the one presolve choke point, shared by
 /// the shipped-presolver wrapper above and [`solve`]'s pipeline.
-fn presolve_then<F: Fn(&Lp) -> Solution>(
-    lp: &Lp,
+fn presolve_then<F: Fn(&Model) -> Solution>(
+    lp: &Model,
     presolver: &impl Presolver,
     enabled: bool,
     solve_fn: F,
@@ -983,7 +983,7 @@ impl DualRatioConfig {
 /// ones its routed `Options` name. The warm-start entry [`reoptimize`] resolves through the same
 /// [`DualCaps::resolve`].
 fn run_dual(
-    lp: &Lp,
+    lp: &Model,
     opts: &Options,
     basis: Box<dyn Basis + Send>,
     pricing: Box<dyn Pricing + Send>,
@@ -1013,7 +1013,7 @@ fn run_dual(
 /// compiles out of a default release build.
 #[inline]
 fn construct_and_run<'a>(
-    lp: &'a Lp,
+    lp: &'a Model,
     opts: &'a Options,
     basis: Box<dyn Basis + Send>,
     pricing: Box<dyn Pricing + Send>,
@@ -1073,7 +1073,7 @@ impl InstanceRouting {
 // (a pin on the routed knob > the unit's own flag > the compiled default); with nothing armed this
 // costs a handful of bool tests and the carry is byte-identical. The warm-start `reoptimize` path
 // does NOT route (the MILP tiny-reopt question is measured separately).
-fn route_instance(lp: &Lp, opts: &Options, basis: &dyn Basis) -> InstanceRouting {
+fn route_instance(lp: &Model, opts: &Options, basis: &dyn Basis) -> InstanceRouting {
     let compound_armed = opts.adaptive_compound_enabled();
     let dims = (opts.adaptive_dse_batch_enabled()
         || opts.adaptive_refactor_clock_enabled()
@@ -1180,7 +1180,11 @@ fn route_instance(lp: &Lp, opts: &Options, basis: &dyn Basis) -> InstanceRouting
 /// from the runtime selectors on `opts`, exactly as [`solve`] resolves them. They run the model they
 /// are handed, raw.
 #[must_use]
-pub fn solve_with_basis<B: Basis + Send + 'static>(lp: &Lp, opts: &Options, basis: B) -> Solution {
+pub fn solve_with_basis<B: Basis + Send + 'static>(
+    lp: &Model,
+    opts: &Options,
+    basis: B,
+) -> Solution {
     run_dual(
         lp,
         opts,
@@ -1201,7 +1205,7 @@ pub fn solve_with_basis<B: Basis + Send + 'static>(lp: &Lp, opts: &Options, basi
 /// instances where a relative feasibility tolerance alone is not enough to certify a feasible
 /// point.
 #[must_use]
-pub fn solve_with_scaler<S: Scaler>(lp: &Lp, opts: &Options, scaler: &S) -> Solution {
+pub fn solve_with_scaler<S: Scaler>(lp: &Model, opts: &Options, scaler: &S) -> Solution {
     let basis_rows = lp.num_rows();
     solve_scaled(lp, scaler, |scaled| {
         run_dual(
@@ -1222,12 +1226,12 @@ pub fn solve_with_scaler<S: Scaler>(lp: &Lp, opts: &Options, scaler: &S) -> Solu
 /// the well-scaled common case pays nothing.
 ///
 /// This is the single choke point where scaling enters the solve, keeping the solver itself
-/// scaling-agnostic (it only ever sees a better-conditioned `Lp`). Public so a caller composing its
+/// scaling-agnostic (it only ever sees a better-conditioned `Model`). Public so a caller composing its
 /// own basis/pricer/presolve (e.g. the CLI's `lp.simplex.scaling.enabled` path) can scale the model it hands the
 /// inner solve without going through [`solve_with_scaler`]'s fixed `SparseLu`/`Devex` choice.
 #[must_use]
-pub fn solve_scaled<S: Scaler, F: FnOnce(&Lp) -> Solution>(
-    lp: &Lp,
+pub fn solve_scaled<S: Scaler, F: FnOnce(&Model) -> Solution>(
+    lp: &Model,
     scaler: &S,
     solve_fn: F,
 ) -> Solution {
@@ -1251,7 +1255,7 @@ pub fn solve_scaled<S: Scaler, F: FnOnce(&Lp) -> Solution>(
 /// [`Options::primal_ratio_test`] names, **no scaling**). Both may be passed in fresh.
 #[must_use]
 pub fn solve_with_pricing<B: Basis + Send + 'static, P: Pricing + Send + 'static>(
-    lp: &Lp,
+    lp: &Model,
     opts: &Options,
     basis: B,
     pricing: P,
@@ -1275,7 +1279,7 @@ pub fn solve_with_ratio_test<
     P: Pricing + Send + 'static,
     R: RatioTest + Send + 'static,
 >(
-    lp: &Lp,
+    lp: &Model,
     opts: &Options,
     basis: B,
     pricing: P,
@@ -1346,7 +1350,7 @@ fn column_hash(col: usize) -> u64 {
 /// The crate-private `farkas_ray_certifies` threads its own bounds; both are `false` for a ray of
 /// the wrong length.
 #[must_use]
-pub fn farkas_ray_is_valid(lp: &Lp, y: &[f64], feas_tol: f64) -> bool {
+pub fn farkas_ray_is_valid(lp: &Model, y: &[f64], feas_tol: f64) -> bool {
     farkas_ray_certifies(
         lp,
         y,
@@ -1377,7 +1381,7 @@ const FARKAS_SMALL_VALUE: f64 = 1e-9;
 /// `Solver::new`), so this is bit-identical to the pre-behavior.
 #[must_use]
 pub(crate) fn farkas_ray_certifies(
-    lp: &Lp,
+    lp: &Model,
     y: &[f64],
     feas_tol: f64,
     col_lower: &[f64],
@@ -1621,7 +1625,7 @@ impl ColCsc {
 /// walking many columns paid a dependent load per column before it could read a coefficient. This
 /// pays none, and is smaller — `4 + 8` bytes an entry against `16` — in two streams a prefetcher
 /// can follow.
-fn build_col_csc(lp: &Lp, n: usize, m: usize) -> ColCsc {
+fn build_col_csc(lp: &Model, n: usize, m: usize) -> ColCsc {
     let nnz = lp.val.len() + m;
     let mut ptr = Vec::with_capacity(n + m + 1);
     let mut idx = Vec::with_capacity(nnz);
@@ -1814,7 +1818,7 @@ impl<'a> Solver<'a> {
     }
 
     fn new(
-        lp: &'a Lp,
+        lp: &'a Model,
         opts: &'a Options,
         basis_fact: Box<dyn Basis + Send>,
         pricer: Box<dyn Pricing + Send>,
@@ -1838,7 +1842,7 @@ impl<'a> Solver<'a> {
     /// previous solve's [`Persist`]. The node bounds, costs, counters and phase records are always
     /// fresh — a persisted solve differs from a fresh one only in what it did not have to rebuild.
     fn build(
-        lp: &'a Lp,
+        lp: &'a Model,
         opts: &'a Options,
         seed: SolverSeed,
         mut pricer: Box<dyn Pricing + Send>,
@@ -2980,9 +2984,9 @@ mod positive_edge_buffer_tests {
 
     /// A tiny dual-feasible-ish LP (2 rows, 3 structural cols) — enough that the dual-degenerate set `D`
     /// is non-empty after we pin reduced costs, so the refresh does real aggregation + FTRAN.
-    fn tiny_lp() -> Lp {
+    fn tiny_lp() -> Model {
         // min x0+x1+x2  s.t.  x0+x1 ≤ 4 ,  x1+x2 ≤ 3 ,  x ≥ 0  (CSC: col j → its row entries).
-        Lp {
+        Model {
             name: "pe-buf-577".into(),
             sense: Sense::Minimize,
             obj: vec![1.0, 1.0, 1.0],
@@ -3003,7 +3007,7 @@ mod positive_edge_buffer_tests {
     /// Build an armed (dual + positive-edge) `Solver` with a factorized all-logical basis, and pin the
     /// structural reduced costs into the dual-degenerate band so `D` is non-empty (the refresh aggregates
     /// them). Returns a solver on which `positive_edge_refresh()` does real work.
-    fn armed_solver_at_refreshable_state(lp: &Lp) -> Solver<'_> {
+    fn armed_solver_at_refreshable_state(lp: &Model) -> Solver<'_> {
         let opts = Box::leak(Box::new(Options {
             driver: Driver::Dual,
             edge_weight: EdgeWeightMode::DualSteepestEdge,
@@ -3193,8 +3197,8 @@ mod chuzr_sweep_taboo_tests {
     /// min x0+x1+x2 s.t. x0+x1 ≥ 1, x1+x2 ≥ 2, x0+x2 ≥ 3, x ≥ 0. At the all-logical basis every
     /// row activity is 0, so all three rows are below their lower bounds by 1, 2 and 3 — three
     /// candidates with distinct scores, so "the next best" is well defined.
-    fn three_infeasible_rows() -> Lp {
-        Lp {
+    fn three_infeasible_rows() -> Model {
+        Model {
             name: "chuzr-sweep-taboo".into(),
             sense: Sense::Minimize,
             obj: vec![1.0, 1.0, 1.0],
@@ -3212,7 +3216,7 @@ mod chuzr_sweep_taboo_tests {
         }
     }
 
-    fn solver_at_the_all_logical_basis(lp: &Lp, sweep: ChuzrSweep) -> Solver<'_> {
+    fn solver_at_the_all_logical_basis(lp: &Model, sweep: ChuzrSweep) -> Solver<'_> {
         let opts = Box::leak(Box::new(Options {
             driver: Driver::Dual,
             edge_weight: EdgeWeightMode::DualSteepestEdge,
@@ -3331,8 +3335,8 @@ mod recompute_perturbation_tests {
     /// dual-degenerate population), one costed column so the perturbation has a base to scale
     /// from (a zero-cost model has nothing to perturb). At the all-logical basis every column
     /// is nonbasic at its lower bound with `d̄ = c`.
-    fn boxed_degenerate() -> Lp {
-        Lp {
+    fn boxed_degenerate() -> Model {
+        Model {
             name: "recompute-perturbation".into(),
             sense: Sense::Minimize,
             obj: vec![0.0, 0.0, 1.0],
@@ -3350,7 +3354,7 @@ mod recompute_perturbation_tests {
         }
     }
 
-    fn solver_at_the_all_logical_basis(lp: &Lp) -> Solver<'_> {
+    fn solver_at_the_all_logical_basis(lp: &Model) -> Solver<'_> {
         let opts = Box::leak(Box::new(Options {
             driver: Driver::Dual,
             edge_weight: EdgeWeightMode::DualSteepestEdge,
@@ -3499,7 +3503,7 @@ mod ftran_residual_scale_tests {
     /// last enters. Rows of order `1e12` round their products at about `1e-4`.
     const M: usize = 20;
 
-    fn large_row_lp() -> Lp {
+    fn large_row_lp() -> Model {
         let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
         let mut next = move || {
             state ^= state << 13;
@@ -3516,7 +3520,7 @@ mod ftran_residual_scale_tests {
             }
             col_ptr.push(row_idx.len());
         }
-        Lp {
+        Model {
             name: "ftran-residual-scale".into(),
             sense: Sense::Minimize,
             obj: vec![1.0; n],
@@ -3535,7 +3539,7 @@ mod ftran_residual_scale_tests {
     }
 
     /// A solver on `large_row_lp` with the first `M` structurals basic and factorized.
-    fn structural_basis(lp: &Lp) -> Solver<'_> {
+    fn structural_basis(lp: &Model) -> Solver<'_> {
         let opts = Box::leak(Box::new(Options {
             driver: Driver::Primal,
             presolve: PresolveMode::Off,
@@ -3618,7 +3622,7 @@ mod ftran_residual_scale_tests {
     }
 
     /// The same fixture without the row scaling: every coefficient in `[0.5, 5)`.
-    fn unit_row_lp() -> Lp {
+    fn unit_row_lp() -> Model {
         let mut lp = large_row_lp();
         for (k, v) in lp.val.iter_mut().enumerate() {
             *v /= 10f64.powi((lp.row_idx[k] % 13) as i32);

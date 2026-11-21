@@ -1,4 +1,4 @@
-//! MPS parser: read an MPS file into an [`Lp`].
+//! MPS parser: read an MPS file into a [`Model`].
 //!
 //! MPS is the format MIPLIB and Netlib ship in (REQ-MODEL-04 (Parse MPS (the format MIPLIB ships in) and, ideally, LP format.)). We accept the common fixed/free
 //! hybrid: section headers (`NAME ROWS COLUMNS RHS RANGES BOUNDS ENDATA`), row senses
@@ -23,7 +23,7 @@
 //! CLI), with `Auto` as a convenience rather than a claim to have solved it.
 //!
 //! **Integrality is captured**: a column inside a `MARKER INTORG/INTEND`
-//! block, or one given a `BV`/`UI`/`LI` bound, is recorded in [`Lp::col_type`] as
+//! block, or one given a `BV`/`UI`/`LI` bound, is recorded in [`Model::col_type`] as
 //! [`Integer`](VarType::Integer) (or [`Binary`](VarType::Binary) for `BV`); the branch-and-bound
 //! layer is the sole consumer of `col_type` (REQ-MODEL-02 (Continuous, integer, and binary variables, each with lower/upper bounds (including infinities and fixed values).)).
 //!
@@ -39,8 +39,8 @@
 
 use std::collections::HashMap;
 
-use crate::model::indicator::{Indicator, Model};
-use crate::model::model::{Lp, Sense, VarType};
+use crate::model::indicator::{Indicator, IndicatorModel};
+use crate::model::model::{Model, Sense, VarType};
 
 /// A problem with the MPS input.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -164,7 +164,7 @@ pub enum MpsFormat {
     Auto,
 }
 
-/// Parse the text of an MPS file into an [`Lp`], choosing the record layout automatically
+/// Parse the text of an MPS file into a [`Model`], choosing the record layout automatically
 /// ([`MpsFormat::Auto`]). Use [`parse_mps_with`] to pin the layout.
 ///
 /// The model is returned in [`Sense::Minimize`] by default (the Netlib/MIPLIB convention). An
@@ -176,7 +176,7 @@ pub enum MpsFormat {
 /// # Errors
 /// Returns [`MpsError`] if the file is malformed (unknown section, bad numeric field, reference
 /// to an undeclared row/column, …).
-pub fn parse_mps(text: &str) -> Result<Lp, MpsError> {
+pub fn parse_mps(text: &str) -> Result<Model, MpsError> {
     parse_mps_with(text, MpsFormat::Auto)
 }
 
@@ -185,7 +185,7 @@ pub fn parse_mps(text: &str) -> Result<Lp, MpsError> {
 /// `Auto` prefers free-form and falls back to fixed-column. The preference matters: a fixed-column
 /// read of a free-form file mis-slices names rather than failing, so trying free-form first means
 /// the fallback only ever runs on input free-form has already rejected.
-pub fn parse_mps_with(text: &str, format: MpsFormat) -> Result<Lp, MpsError> {
+pub fn parse_mps_with(text: &str, format: MpsFormat) -> Result<Model, MpsError> {
     match format {
         MpsFormat::Free | MpsFormat::Fixed => parse_one_pass(text, format),
         MpsFormat::Auto => match parse_one_pass(text, MpsFormat::Free) {
@@ -205,7 +205,7 @@ pub fn parse_mps_with(text: &str, format: MpsFormat) -> Result<Lp, MpsError> {
     }
 }
 
-fn parse_one_pass(text: &str, format: MpsFormat) -> Result<Lp, MpsError> {
+fn parse_one_pass(text: &str, format: MpsFormat) -> Result<Model, MpsError> {
     read_one_pass(text, format)?.finish()
 }
 
@@ -218,17 +218,17 @@ fn read_one_pass(text: &str, format: MpsFormat) -> Result<Parser, MpsError> {
     Ok(p)
 }
 
-/// Parse MPS text into a [`Model`]: the [`Lp`] and the indicator constraints of an `INDICATORS`
+/// Parse MPS text into an [`IndicatorModel`]: the [`Model`] and the indicator constraints of an `INDICATORS`
 /// section (CPLEX's extension, which MIPLIB 2017 uses). Each record `IF <row> <column> <value>`
 /// makes the named row hold only where the binary column takes `value` (`0` or `1`); the row is
-/// moved out of the `Lp` into the model's indicators. A file without the section reads as
+/// moved out of the `Model` into the model's indicators. A file without the section reads as
 /// [`parse_mps`] reads it, with no indicators. The record layout is chosen as [`parse_mps`]
 /// chooses it.
 ///
 /// # Errors
 /// As [`parse_mps`], and an `INDICATORS` record that names an unknown row or column, a value other
 /// than `0` or `1`, or a row named twice.
-pub fn parse_mps_model(text: &str) -> Result<Model, MpsError> {
+pub fn parse_mps_model(text: &str) -> Result<IndicatorModel, MpsError> {
     parse_mps_model_with(text, MpsFormat::Auto)
 }
 
@@ -236,7 +236,7 @@ pub fn parse_mps_model(text: &str) -> Result<Model, MpsError> {
 ///
 /// # Errors
 /// As [`parse_mps_model`].
-pub fn parse_mps_model_with(text: &str, format: MpsFormat) -> Result<Model, MpsError> {
+pub fn parse_mps_model_with(text: &str, format: MpsFormat) -> Result<IndicatorModel, MpsError> {
     match format {
         MpsFormat::Free | MpsFormat::Fixed => read_one_pass(text, format)?.finish_model(),
         MpsFormat::Auto => match read_one_pass(text, MpsFormat::Free) {
@@ -762,21 +762,21 @@ impl Parser {
         idx
     }
 
-    /// Materialize the accumulated state into an [`Lp`] in CSC form.
-    /// The [`Lp`], refusing a file with indicator constraints, which no `Lp` can hold.
-    fn finish(self) -> Result<Lp, MpsError> {
+    /// Materialize the accumulated state into a [`Model`] in CSC form.
+    /// The [`Model`], refusing a file with indicator constraints, which no `Model` can hold.
+    fn finish(self) -> Result<Model, MpsError> {
         if !self.indicators.is_empty() {
             return Err(MpsError::bare(INDICATORS_NEED_A_MODEL));
         }
         self.finish_lp()
     }
 
-    /// The [`Model`]: every row an `INDICATORS` record names becomes an [`Indicator`] over the
-    /// same columns and sides, and leaves the `Lp`; the other rows keep their order.
-    fn finish_model(mut self) -> Result<Model, MpsError> {
+    /// The [`IndicatorModel`]: every row an `INDICATORS` record names becomes an [`Indicator`] over the
+    /// same columns and sides, and leaves the `Model`; the other rows keep their order.
+    fn finish_model(mut self) -> Result<IndicatorModel, MpsError> {
         let records = std::mem::take(&mut self.indicators);
         if records.is_empty() {
-            return Ok(Model::new(self.finish_lp()?));
+            return Ok(IndicatorModel::new(self.finish_lp()?));
         }
         let mut new_index: Vec<Option<usize>> = vec![Some(0); self.rows.len()];
         for &(r, _, _) in &records {
@@ -826,7 +826,7 @@ impl Parser {
             k += 1;
             keep
         });
-        let model = Model {
+        let model = IndicatorModel {
             lp: self.finish_lp()?,
             indicators,
         };
@@ -836,7 +836,7 @@ impl Parser {
         Ok(model)
     }
 
-    fn finish_lp(self) -> Result<Lp, MpsError> {
+    fn finish_lp(self) -> Result<Model, MpsError> {
         if self.rows.is_empty() && self.cols.is_empty() {
             return Err(MpsError::bare("empty model (no rows or columns)"));
         }
@@ -880,7 +880,7 @@ impl Parser {
             col_ptr.push(row_idx.len());
         }
 
-        Ok(Lp {
+        Ok(Model {
             name: self.name,
             sense: self.sense,
             obj,
@@ -1001,7 +1001,7 @@ ENDATA
         assert_eq!(
             m.lp.row_names,
             vec!["CAP".to_string()],
-            "the indicator row leaves the Lp"
+            "the indicator row leaves the Model"
         );
         assert_eq!(m.lp.num_cols(), 2);
         assert_eq!(m.indicators.len(), 1);
@@ -1018,7 +1018,7 @@ ENDATA
 
     #[test]
     fn the_lp_reader_refuses_an_indicators_section_by_name() {
-        let err = parse_mps(INDICATOR_MPS).expect_err("an Lp cannot hold an indicator");
+        let err = parse_mps(INDICATOR_MPS).expect_err("a Model cannot hold an indicator");
         assert!(err.to_string().contains(INDICATORS_NEED_A_MODEL), "{err}");
     }
 
@@ -1573,14 +1573,14 @@ ENDATA
     }
 }
 
-/// Write an [`Lp`] as free-format MPS — the inverse of [`parse_mps`] for the fields the solver
+/// Write a [`Model`] as free-format MPS — the inverse of [`parse_mps`] for the fields the solver
 /// reads (name, sense, objective + offset, matrix, row and column bounds; integrality as `MARKER`
 /// lines). Names come from the model when present and are generated (`c<j>` / `r<i>`) otherwise.
 ///
 /// A diagnostic seam: the CLI's `--presolve-dump <path>` writes the **presolved** model so
 /// another solver can be handed the exact reduced LP einheit walked. Not a hot path.
 #[must_use]
-pub fn write_mps(lp: &Lp) -> String {
+pub fn write_mps(lp: &Model) -> String {
     use std::fmt::Write as _;
     let n = lp.num_cols();
     let m = lp.num_rows();

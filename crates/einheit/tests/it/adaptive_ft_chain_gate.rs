@@ -19,12 +19,12 @@ use common::{FeasBand, assert_same_optimum, fixture};
 use einheit::lp::adaptive::instance::{FtChainRoute, ModelDims, RefactorClockRoute, ft_chain};
 use einheit::lp::basis::SparseLu;
 use einheit::lp::pricing::Devex;
-use einheit::lp::{Lp, Status, simplex};
-use einheit::model::LpBuilder;
+use einheit::lp::{Model, Status, simplex};
+use einheit::model::ModelBuilder;
 use einheit::model::mps::parse_mps;
 
-fn diagonal_lp(m: usize) -> Lp {
-    let mut b = LpBuilder::new().named("chain-gate-diag");
+fn diagonal_lp(m: usize) -> Model {
+    let mut b = ModelBuilder::new().named("chain-gate-diag");
     for i in 0..m {
         let x = b.add_var(format!("x{i}"), 1.0, 0.0, f64::INFINITY);
         b.add_constraint(format!("r{i}"), &[(x, 1.0)], 1.0, f64::INFINITY);
@@ -32,8 +32,8 @@ fn diagonal_lp(m: usize) -> Lp {
     b.build().expect("diagonal LP builds")
 }
 
-fn triangular_lp(m: usize) -> Lp {
-    let mut b = LpBuilder::new().named("chain-gate-tri");
+fn triangular_lp(m: usize) -> Model {
+    let mut b = ModelBuilder::new().named("chain-gate-tri");
     let vars: Vec<_> = (0..m)
         .map(|i| b.add_var(format!("x{i}"), 1.0, 0.0, f64::INFINITY))
         .collect();
@@ -44,8 +44,8 @@ fn triangular_lp(m: usize) -> Lp {
     b.build().expect("triangular LP builds")
 }
 
-fn banded_lp(m: usize, w: usize) -> Lp {
-    let mut b = LpBuilder::new().named("chain-gate-band");
+fn banded_lp(m: usize, w: usize) -> Model {
+    let mut b = ModelBuilder::new().named("chain-gate-band");
     let vars: Vec<_> = (0..m)
         .map(|i| b.add_var(format!("x{i}"), 1.0, 0.0, f64::INFINITY))
         .collect();
@@ -56,7 +56,7 @@ fn banded_lp(m: usize, w: usize) -> Lp {
     b.build().expect("banded LP builds")
 }
 
-fn probe_pool() -> Vec<(String, Lp)> {
+fn probe_pool() -> Vec<(String, Model)> {
     vec![
         ("diag-30".into(), diagonal_lp(30)),
         ("diag-400".into(), diagonal_lp(400)),
@@ -96,7 +96,7 @@ fn probe_pool() -> Vec<(String, Lp)> {
     ]
 }
 
-fn solve(lp: &Lp, opts: &simplex::Options) -> einheit::lp::Solution {
+fn solve(lp: &Model, opts: &simplex::Options) -> einheit::lp::Solution {
     simplex::solve_with_pricing(lp, opts, SparseLu::new(lp.num_rows()), Devex::new())
 }
 

@@ -81,7 +81,7 @@ use super::{
 };
 use crate::lp::solution::BasisStatus;
 use crate::lp::{
-    Lp, Options as LpOptions, Sense, Solution as LpSolution, Status as LpStatus, WarmStart,
+    Model, Options as LpOptions, Sense, Solution as LpSolution, Status as LpStatus, WarmStart,
     reoptimize,
 };
 use crate::mip::clique::CliqueTable;
@@ -479,7 +479,7 @@ pub struct RootCutRun {
     /// The relaxation the tree solves — the original model with the pool's rows appended — and
     /// its optimal root solution (a basis `n + m + k` long). `None` when no cut survived to the
     /// freeze: the tree then solves the original model from the original root solution.
-    pub relaxation: Option<(Lp, LpSolution)>,
+    pub relaxation: Option<(Model, LpSolution)>,
     /// The frozen pool; its cuts are the appended rows, in order.
     pub pool: CutPool,
     /// How many of the pool's cuts are GMI cuts (the rest are c-MIR).
@@ -544,8 +544,8 @@ impl RootCutRun {
 /// the freeze relies on it.
 #[allow(clippy::too_many_arguments)]
 fn retire_slack_cuts(
-    lp: &Lp,
-    relax: Lp,
+    lp: &Model,
+    relax: Model,
     sol: LpSolution,
     cuts: &mut Vec<Cut>,
     family: &mut Vec<Family>,
@@ -554,7 +554,7 @@ fn retire_slack_cuts(
     bounds: &[(usize, f64, f64)],
     warm: &mut Vec<BasisStatus>,
     run: &mut RootCutRun,
-) -> (Lp, LpSolution) {
+) -> (Model, LpSolution) {
     let (n, m) = (lp.num_cols(), lp.num_rows());
     let binding: Vec<bool> = (0..cuts.len())
         .map(|r| sol.var_status[n + m + r] != BasisStatus::Basic)
@@ -616,9 +616,9 @@ fn retire_slack_cuts(
 /// inputs come back unchanged.
 #[allow(clippy::too_many_arguments)]
 fn retire_dual_free_cuts(
-    lp: &Lp,
+    lp: &Model,
     root: &LpSolution,
-    relax: Lp,
+    relax: Model,
     sol: LpSolution,
     cuts: &mut Vec<Cut>,
     family: &mut Vec<Family>,
@@ -627,7 +627,7 @@ fn retire_dual_free_cuts(
     deadline: Option<Instant>,
     warm: &mut Vec<BasisStatus>,
     run: &mut RootCutRun,
-) -> Option<(Lp, LpSolution)> {
+) -> Option<(Model, LpSolution)> {
     let m = lp.num_rows();
     let tol = lp_opts.optimality_tol;
     if sol.row_duals.len() != m + cuts.len() {
@@ -702,8 +702,8 @@ fn retire_dual_free_cuts(
 /// The cuts the freeze would keep if the loop ended on the relaxation in hand: the active cuts,
 /// under [`Freeze::Dual`] those whose row carries a dual at its solution.
 fn frozen_here(
-    lp: &Lp,
-    cur: Option<&(Lp, LpSolution)>,
+    lp: &Model,
+    cur: Option<&(Model, LpSolution)>,
     cuts: &[Cut],
     family: &[Family],
     params: &RootCutParams<'_>,
@@ -727,8 +727,8 @@ fn frozen_here(
 /// the pool as the freeze had it. Returns the relaxation and its solution.
 #[allow(clippy::too_many_arguments)]
 fn restore_stalled_cuts(
-    lp: &Lp,
-    relax: Lp,
+    lp: &Model,
+    relax: Model,
     sol: LpSolution,
     cuts: &mut Vec<Cut>,
     family: &mut Vec<Family>,
@@ -738,7 +738,7 @@ fn restore_stalled_cuts(
     deadline: Option<Instant>,
     warm: &mut Vec<BasisStatus>,
     run: &mut RootCutRun,
-) -> (Lp, LpSolution) {
+) -> (Model, LpSolution) {
     let missing: Vec<(Cut, Family)> = stalled
         .into_iter()
         .filter(|(cut, _)| !cuts.contains(cut))
@@ -784,9 +784,9 @@ fn left(deadline: Option<Instant>) -> Option<f64> {
 /// optimal point and basis, the rows, the parameters and the deadline.
 pub(crate) struct Round<'a> {
     /// The model the loop started from.
-    pub(crate) lp: &'a Lp,
+    pub(crate) lp: &'a Model,
     /// The current relaxation: `lp` with the kept cuts appended, or `lp` before the first.
-    pub(crate) model: &'a Lp,
+    pub(crate) model: &'a Model,
     /// `lp`'s rows (single-row c-MIR reuses their scratch).
     pub(crate) rows: &'a mut RowView,
     /// The current relaxation's rows, once a round kept cuts.
@@ -920,7 +920,7 @@ impl RootCutParams<'_> {
 }
 
 /// Integer columns of `lp` whose value in `x` is fractional beyond `int_tol`.
-fn fractional_count(lp: &Lp, x: &[f64], int_tol: f64) -> usize {
+fn fractional_count(lp: &Model, x: &[f64], int_tol: f64) -> usize {
     (0..lp.num_cols())
         .filter(|&j| lp.is_integer(j) && (x[j] - x[j].round()).abs() > int_tol)
         .count()
@@ -952,7 +952,7 @@ pub fn round_stalled(no_gain: bool, fracs: bool, nfracs: usize, prev: usize, str
 /// rules.
 #[must_use]
 pub fn root_cut_loop(
-    lp: &Lp,
+    lp: &Model,
     root: &LpSolution,
     lp_opts: &LpOptions,
     params: &RootCutParams,
@@ -973,7 +973,7 @@ pub fn root_cut_loop(
 /// [`root_cut_loop`] with each round separated by `separation`: the search's list of separators,
 /// called through the plugin registry.
 pub(crate) fn root_cut_loop_with(
-    lp: &Lp,
+    lp: &Model,
     root: &LpSolution,
     lp_opts: &LpOptions,
     params: &RootCutParams,
@@ -1018,7 +1018,7 @@ pub(crate) fn root_cut_loop_with(
     let mut cuts: Vec<Cut> = Vec::new();
     // Per pooled cut: the separator that derived it.
     let mut family: Vec<Family> = Vec::new();
-    let mut cur: Option<(Lp, LpSolution)> = None;
+    let mut cur: Option<(Model, LpSolution)> = None;
     // The current relaxation's rows, for GMI's aggregation (the original rows until a round
     // keeps cuts).
     let mut cur_rows: Option<RowView> = None;
@@ -1293,7 +1293,7 @@ pub(crate) fn root_cut_loop_with(
 mod tests {
     use super::*;
     use crate::lp::{Driver, Options as LpOptions, PresolveMode, VarType, solve as lp_solve};
-    use crate::model::LpBuilder;
+    use crate::model::ModelBuilder;
 
     /// The stall test on its own: a round that gained is never stalled; without the
     /// fractionality clause a round that did not gain always is; with it, a round whose point
@@ -1321,8 +1321,8 @@ mod tests {
     /// `(1/2, 1)`; `x0 + 2x1 ≤ 2` is its mirror. A round that adds the one the point violates
     /// moves the point along the face and leaves the bound at 1.5, with one fractional column as
     /// before: a stalled round. The round after adds the mirror and the bound falls to 4/3.
-    fn degenerate_face() -> Lp {
-        let mut b = LpBuilder::new();
+    fn degenerate_face() -> Model {
+        let mut b = ModelBuilder::new();
         b.sense(Sense::Maximize);
         let v: Vec<_> = (0..2)
             .map(|j| b.add_var(format!("x{j}"), 1.0, 0.0, 1.0))
@@ -1406,7 +1406,7 @@ mod tests {
     /// rose enough over the window, and its rounds from there are marked for the separators.
     #[test]
     fn a_loop_runs_on_while_the_bound_rises_over_the_window() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         b.sense(Sense::Maximize);
         let x = b.add_var("x", 1.0, 0.0, 1000.0);
         b.add_constraint("cap", &[(x, 1.0)], f64::NEG_INFINITY, 1000.0);

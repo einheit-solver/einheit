@@ -47,20 +47,20 @@ use einheit::lp::simplex::{
 };
 use einheit::lp::solution::{Solution, Status};
 use einheit::model::mps::parse_mps;
-use einheit::model::{Lp, Sense};
+use einheit::model::{Model, Sense};
 
 // =================================================================================================
 // Construction helper (same dense-rows → CSC shape as bfrt_boxed_gate.rs / dual_driver_gate.rs).
 // =================================================================================================
 
-/// Assemble an `Lp` from dense rows `lo ≤ coeffs·x ≤ hi` and per-column boxes (CSC). A boxed column is
+/// Assemble a `Model` from dense rows `lo ≤ coeffs·x ≤ hi` and per-column boxes (CSC). A boxed column is
 /// one with a finite `(lo, hi)`, `lo < hi` — the only kind BFRT can flip.
 fn build(
     sense: Sense,
     obj: &[f64],
     col_bounds: &[(f64, f64)],
     rows: &[(Vec<f64>, f64, f64)],
-) -> Lp {
+) -> Model {
     let n = obj.len();
     let m = rows.len();
     let mut col_ptr = vec![0usize; n + 1];
@@ -75,7 +75,7 @@ fn build(
         }
         col_ptr[j + 1] = row_idx.len();
     }
-    Lp {
+    Model {
         name: "bfrt-pe-adv".into(),
         sense,
         obj: obj.to_vec(),
@@ -100,7 +100,7 @@ fn build(
 /// BFRT is the default the explicit `true` is harmless (it equals the default). Measured before the
 /// promotion: `bound_flip_ratio: true` makes `tiny_alpha_boxed_min` take `bound_flips = 2` (BFRT
 /// engages); the unforced default takes `0` (BFRT off — the trap this comment exists to prevent).
-fn carry_solve(lp: &Lp) -> Solution {
+fn carry_solve(lp: &Model) -> Solution {
     solve(
         lp,
         &Options {
@@ -119,7 +119,7 @@ fn carry_solve(lp: &Lp) -> Solution {
 }
 
 /// The same carry but with BFRT forced **off** — the control arm for the BFRT non-vacuity check.
-fn carry_solve_bfrt_off(lp: &Lp) -> Solution {
+fn carry_solve_bfrt_off(lp: &Model) -> Solution {
     solve(
         lp,
         &Options {
@@ -139,7 +139,7 @@ fn carry_solve_bfrt_off(lp: &Lp) -> Solution {
 
 /// The same carry (BFRT on) but with PE forced **off** — the control arm for the PE non-vacuity check.
 /// BFRT stays on so this differs from `carry_solve` in PE *only* (a clean lever-isolated control).
-fn carry_solve_pe_off(lp: &Lp) -> Solution {
+fn carry_solve_pe_off(lp: &Model) -> Solution {
     solve(
         lp,
         &Options {
@@ -179,7 +179,7 @@ fn carry_solve_pe_off(lp: &Lp) -> Solution {
 /// `x0 = 0` → `1 + 2 + 1.6 = 4.6` (the `1e-7·x0` slack on the row is closed by `x0`'s negligible
 /// contribution; the value is `4.6` to within `OPT_TOL`). The value is unambiguous; the vertex may tie,
 /// so we assert the objective, never the point.
-fn tiny_alpha_boxed_min() -> (Lp, f64) {
+fn tiny_alpha_boxed_min() -> (Model, f64) {
     let lp = build(
         Sense::Minimize,
         &[3.0, 1.0, 2.0, 4.0],
@@ -359,8 +359,8 @@ fn bfrt_composes_with_pe_on_real_boxed_degenerate_lp() {
 /// retries via the cost-shifting phase 1. Built directly (mirrors
 /// `boundflip_phase1_singular_fallback.rs`) so the regression does not depend on the fuzz
 /// generator.
-fn boundflip_singular_306() -> Lp {
-    Lp {
+fn boundflip_singular_306() -> Model {
+    Model {
         name: "boundflip-singular-306".into(),
         sense: Sense::Maximize,
         obj: vec![-2.299_335_707_808_229, -1.281_841_549_372_906_3],

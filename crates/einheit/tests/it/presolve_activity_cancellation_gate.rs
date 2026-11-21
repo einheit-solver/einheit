@@ -32,11 +32,11 @@ use einheit::lp::presolve::{DefaultPresolve, PresolveStatus, Presolver};
 use einheit::lp::simplex::{Options, PresolveMode, solve};
 use einheit::lp::solution::Status;
 use einheit::model::mps::parse_mps;
-use einheit::model::{Lp, Sense};
+use einheit::model::{Model, Sense};
 
 /// `−x1 − x2 − x3 + x4 = 0`, `x1..x3 ∈ [0, big]`, `x4 ∈ [lo4, 16]`, minimize `−x4`.
-fn pilot87_row(big: f64, lo4: f64) -> Lp {
-    Lp {
+fn pilot87_row(big: f64, lo4: f64) -> Model {
+    Model {
         name: "pgpr09".into(),
         sense: Sense::Minimize,
         obj: vec![0.0, 0.0, 0.0, -1.0],

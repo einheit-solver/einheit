@@ -20,11 +20,11 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::OnceLock;
 
-use einheit::lp::{Lp, Sense, VarType};
+use einheit::lp::{Model, Sense, VarType};
 use einheit::mip;
 use einheit::mip::cuts::{Cut, with_cuts};
 use einheit::mip::plugin::{self, Heuristic, Lazy};
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 use einheit_plugin_sdk::mip::{AtRoot, Ctx, LazyCheck, MipItems, Rows};
 use einheit_plugin_sdk::{Error, Plugin};
 
@@ -37,7 +37,7 @@ fn einheit_mip() -> Command {
 
 /// A symmetric TSP over `n` cities placed by a fixed generator: a binary column per edge and a
 /// degree row per city. Returns the model and each column's endpoints.
-fn tsp(n: usize, seed: u64) -> (Lp, Vec<(usize, usize)>) {
+fn tsp(n: usize, seed: u64) -> (Model, Vec<(usize, usize)>) {
     let mut s = seed;
     let mut next = || {
         s = s
@@ -46,7 +46,7 @@ fn tsp(n: usize, seed: u64) -> (Lp, Vec<(usize, usize)>) {
         ((s >> 33) % 1000) as f64
     };
     let pts: Vec<(f64, f64)> = (0..n).map(|_| (next(), next())).collect();
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Minimize);
     let mut edges = Vec::new();
     let mut cols = Vec::new();
@@ -104,7 +104,7 @@ fn components(n: usize, edges: &[(usize, usize)], x: &[f64]) -> Vec<Vec<usize>> 
 }
 
 /// The external loop: solve, add a subtour row per component, solve again, until one tour.
-fn external_loop(lp: &Lp, n: usize, edges: &[(usize, usize)]) -> (f64, u32) {
+fn external_loop(lp: &Model, n: usize, edges: &[(usize, usize)]) -> (f64, u32) {
     let mut model = lp.clone();
     let opts = mip::Options {
         racers: 1,

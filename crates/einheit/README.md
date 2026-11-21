@@ -59,11 +59,11 @@ integer columns. `einheit::solve_with` does the same under an `einheit::Options`
 
 ```rust
 use einheit::lp::Sense;
-use einheit::LpBuilder;
+use einheit::ModelBuilder;
 use einheit::Status;
 
 // maximize 3x + 2y  subject to  x + y <= 4,  x + 3y <= 6,  x, y >= 0
-let mut b = LpBuilder::new();
+let mut b = ModelBuilder::new();
 b.sense(Sense::Maximize);
 let x = b.add_var("x", 3.0, 0.0, f64::INFINITY);
 let y = b.add_var("y", 2.0, 0.0, f64::INFINITY);

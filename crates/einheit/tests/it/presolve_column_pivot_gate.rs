@@ -14,13 +14,13 @@
 use einheit::lp::presolve::{DefaultPresolve, PresolveStatus, Presolver};
 use einheit::lp::simplex::{Options, PresolveMode, solve};
 use einheit::lp::solution::Status;
-use einheit::model::{Lp, Sense};
+use einheit::model::{Model, Sense};
 
 const INF: f64 = f64::INFINITY;
 const OPT_TOL: f64 = 1e-7;
 
-/// Dense rows `lo ≤ coeffs·x ≤ hi` + per-column boxes → CSC `Lp`.
-fn build(obj: &[f64], col_bounds: &[(f64, f64)], rows: &[(Vec<f64>, f64, f64)]) -> Lp {
+/// Dense rows `lo ≤ coeffs·x ≤ hi` + per-column boxes → CSC `Model`.
+fn build(obj: &[f64], col_bounds: &[(f64, f64)], rows: &[(Vec<f64>, f64, f64)]) -> Model {
     let n = obj.len();
     let m = rows.len();
     let mut col_ptr = vec![0usize; n + 1];
@@ -35,7 +35,7 @@ fn build(obj: &[f64], col_bounds: &[(f64, f64)], rows: &[(Vec<f64>, f64, f64)]) 
         }
         col_ptr[j + 1] = row_idx.len();
     }
-    Lp {
+    Model {
         name: "column-pivot-gate".into(),
         sense: Sense::Minimize,
         obj: obj.to_vec(),
@@ -57,7 +57,7 @@ fn build(obj: &[f64], col_bounds: &[(f64, f64)], rows: &[(Vec<f64>, f64, f64)]) 
 /// `100·y + 60·z + 0.5·f = 50`; `f` also sits in rows 1 and 2 with coefficients `1` and
 /// `big_f` (the column's largest entry). Optimum is reached with `f` interior, so it is a genuine
 /// free column the substitution eliminates.
-fn staircase(big_f: f64) -> Lp {
+fn staircase(big_f: f64) -> Model {
     build(
         &[1.0, 2.0, 0.0, 1.0, 1.0],
         &[
@@ -76,7 +76,7 @@ fn staircase(big_f: f64) -> Lp {
     )
 }
 
-fn reduced_rows_and_optimum(lp: &Lp) -> (usize, f64) {
+fn reduced_rows_and_optimum(lp: &Model) -> (usize, f64) {
     let res = DefaultPresolve::shipped().presolve(lp);
     assert_eq!(
         res.status,
@@ -96,7 +96,7 @@ fn reduced_rows_and_optimum(lp: &Lp) -> (usize, f64) {
     (res.model.num_rows(), sol.objective)
 }
 
-fn direct_optimum(lp: &Lp) -> f64 {
+fn direct_optimum(lp: &Model) -> f64 {
     let opts = Options {
         presolve: PresolveMode::Off,
         ..Options::default()

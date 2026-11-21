@@ -23,7 +23,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use einheit::lp::solution::{Solution, Status};
-use einheit::model::Lp;
+use einheit::model::Model;
 
 /// Absolute tolerance for objective-vs-known-optimum comparisons (task spec).
 pub const OPT_TOL: f64 = 1e-6;
@@ -47,7 +47,7 @@ pub fn fixture(name: &str) -> String {
 /// Reconstruct column `j` of the CSC matrix `A` as a `row_index -> coefficient`
 /// map, summing any duplicate entries. Ordering- and zero-padding-agnostic.
 #[must_use]
-pub fn column(lp: &Lp, j: usize) -> BTreeMap<usize, f64> {
+pub fn column(lp: &Model, j: usize) -> BTreeMap<usize, f64> {
     let mut col = BTreeMap::new();
     for k in lp.col_ptr[j]..lp.col_ptr[j + 1] {
         *col.entry(lp.row_idx[k]).or_insert(0.0) += lp.val[k];
@@ -95,7 +95,7 @@ pub fn assert_close_rel(actual: f64, expected: f64, rel_tol: f64, what: &str) {
 
 /// Look up a variable's index by name (parser-order independent assertions).
 #[must_use]
-pub fn col_index(lp: &Lp, name: &str) -> usize {
+pub fn col_index(lp: &Model, name: &str) -> usize {
     lp.col_names
         .iter()
         .position(|c| c == name)
@@ -104,7 +104,7 @@ pub fn col_index(lp: &Lp, name: &str) -> usize {
 
 /// Look up a constraint's index by name.
 #[must_use]
-pub fn row_index(lp: &Lp, name: &str) -> usize {
+pub fn row_index(lp: &Model, name: &str) -> usize {
     lp.row_names
         .iter()
         .position(|r| r == name)
@@ -113,7 +113,7 @@ pub fn row_index(lp: &Lp, name: &str) -> usize {
 
 /// Recompute `row_activity = A x` for every row, from the CSC columns.
 #[must_use]
-pub fn row_activities(lp: &Lp, x: &[f64]) -> Vec<f64> {
+pub fn row_activities(lp: &Model, x: &[f64]) -> Vec<f64> {
     let mut act = vec![0.0; lp.num_rows()];
     for (j, &xj) in x.iter().enumerate() {
         for k in lp.col_ptr[j]..lp.col_ptr[j + 1] {
@@ -126,7 +126,7 @@ pub fn row_activities(lp: &Lp, x: &[f64]) -> Vec<f64> {
 /// Recompute the objective `cᵀx + c₀` in the model's original sense, directly
 /// from the model data — the independent oracle for [`Solution::objective`].
 #[must_use]
-pub fn objective_of(lp: &Lp, x: &[f64]) -> f64 {
+pub fn objective_of(lp: &Model, x: &[f64]) -> f64 {
     let dot: f64 = lp.obj.iter().zip(x).map(|(c, xi)| c * xi).sum();
     dot + lp.obj_offset
 }
@@ -144,7 +144,7 @@ pub fn objective_of(lp: &Lp, x: &[f64]) -> f64 {
 /// [`assert_feasible_and_consistent_rel`] — the same check with the solver's own
 /// **relative** bar (`feas·(1 + |scale|)`, [`crate`]'s `bound_violation_tol`).
 #[track_caller]
-pub fn assert_feasible_and_consistent(lp: &Lp, sol: &Solution) {
+pub fn assert_feasible_and_consistent(lp: &Model, sol: &Solution) {
     // Absolute policy: a fixed band regardless of the bound/activity magnitude.
     assert_feasible_and_consistent_with(lp, sol, |_scale| FEAS_TOL);
 }
@@ -157,7 +157,7 @@ pub fn assert_feasible_and_consistent(lp: &Lp, sol: &Solution) {
 /// itself falsely reject a genuinely feasible point — the very pitfall this helper exists for. The
 /// objective consistency check stays relative to the objective magnitude for the same reason.
 #[track_caller]
-pub fn assert_feasible_and_consistent_rel(lp: &Lp, sol: &Solution) {
+pub fn assert_feasible_and_consistent_rel(lp: &Model, sol: &Solution) {
     // Relative policy: the band scales with the magnitude of what is being compared,
     // so a large-magnitude row is judged on its *relative* residual.
     assert_feasible_and_consistent_with(lp, sol, |scale| FEAS_TOL * (1.0 + scale));
@@ -169,7 +169,7 @@ pub fn assert_feasible_and_consistent_rel(lp: &Lp, sol: &Solution) {
 /// `band`. `±∞` bounds are skipped (never violated, and would make a relative band
 /// infinite).
 #[track_caller]
-fn assert_feasible_and_consistent_with(lp: &Lp, sol: &Solution, band: impl Fn(f64) -> f64) {
+fn assert_feasible_and_consistent_with(lp: &Model, sol: &Solution, band: impl Fn(f64) -> f64) {
     assert_eq!(
         sol.x.len(),
         lp.num_cols(),
@@ -258,7 +258,7 @@ pub enum FeasBand {
 #[track_caller]
 pub fn assert_same_optimum(
     name: &str,
-    lp: &Lp,
+    lp: &Model,
     oracle: &Solution,
     challenger: &Solution,
     band: FeasBand,

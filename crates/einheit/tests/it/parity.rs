@@ -2,17 +2,17 @@
 
 #![cfg(feature = "mip")]
 
-use einheit::lp::{Lp, Sense, VarType};
+use einheit::lp::{Model, Sense, VarType};
 use einheit::mip;
 use einheit::mip::parity::ParityOutcome;
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 
 /// Lights Out on a row of `n` cells: pressing cell `j` toggles `j` and its neighbours, and light
 /// `i` must end `targets[i]` (`Σ presses − 2·y_i = target_i`, `y_i` integer). The objective counts
 /// presses. `n = 2` has a singular system; `n = 3` a regular one.
-fn lights_out_row(targets: &[f64]) -> Lp {
+fn lights_out_row(targets: &[f64]) -> Model {
     let n = targets.len();
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Minimize);
     let press: Vec<_> = (0..n)
         .map(|j| b.add_var(format!("x{j}"), 1.0, 0.0, 1.0))
@@ -40,7 +40,7 @@ fn lights_out_row(targets: &[f64]) -> Lp {
     lp
 }
 
-fn solve(lp: &Lp, parity: bool) -> einheit::mip::Solution {
+fn solve(lp: &Model, parity: bool) -> einheit::mip::Solution {
     // One racer: the two arms compare statuses and optima, not paths.
     let opts = mip::Options {
         parity,

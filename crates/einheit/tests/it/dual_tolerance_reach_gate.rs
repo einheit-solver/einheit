@@ -28,11 +28,11 @@ use common::{assert_feasible_and_consistent_rel, find_in_cache};
 use einheit::lp::simplex::{Driver, Options, PresolveMode, solve};
 use einheit::lp::solution::Status;
 use einheit::model::mps::parse_mps;
-use einheit::model::{Lp, Sense};
+use einheit::model::{Model, Sense};
 
 /// `min −c·x  s.t.  a·x ≤ 1,  x ≥ 0` — one column, one row.
-fn reach_lp(c: f64, a: f64) -> Lp {
-    Lp {
+fn reach_lp(c: f64, a: f64) -> Model {
+    Model {
         name: "reach".into(),
         sense: Sense::Minimize,
         obj: vec![-c],

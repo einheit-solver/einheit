@@ -12,10 +12,10 @@
 use einheit::lp::simplex::{Driver, Options, PresolveMode, solve};
 use einheit::lp::solution::Status;
 use einheit::model::mps::write_mps;
-use einheit::model::{Lp, LpBuilder, Sense};
+use einheit::model::{Model, ModelBuilder, Sense};
 use std::process::Command;
 
-fn packing_lp(seed: u64, n: usize, m: usize, scale_pow: i32) -> Lp {
+fn packing_lp(seed: u64, n: usize, m: usize, scale_pow: i32) -> Model {
     let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
     let mut next = move || {
         state ^= state << 13;
@@ -23,7 +23,7 @@ fn packing_lp(seed: u64, n: usize, m: usize, scale_pow: i32) -> Lp {
         state ^= state << 17;
         (state >> 11) as f64 / (1u64 << 53) as f64
     };
-    let mut b = LpBuilder::new().named("packing");
+    let mut b = ModelBuilder::new().named("packing");
     b.sense(Sense::Maximize);
     let vars: Vec<_> = (0..n)
         .map(|j| b.add_var(format!("x{j}"), 1.0 + 9.0 * next(), 0.0, 1.0))

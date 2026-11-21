@@ -20,7 +20,7 @@ variables:
 
 How it works (thin, MPS-bridged): the model is written to a temporary MPS file with
 ``symbolic_solver_labels=True``; einheit parses and solves it; the primal solution
-``x[j]`` is mapped back to the Pyomo ``Var`` via ``Lp.col_names[j]`` and the writer's
+``x[j]`` is mapped back to the Pyomo ``Var`` via ``Model.col_names[j]`` and the writer's
 symbol map (the MPS column label, e.g. ``x(1)`` for ``x[1]``, is the bridge — not the
 raw Pyomo name).
 
@@ -123,7 +123,7 @@ class _EinheitSolutionLoader(SolutionLoader):
     """Loads einheit's primal solution back into the Pyomo model.
 
     Holds the already-resolved ``{VarData: value}`` map (built in :meth:`solve` from
-    ``Lp.col_names`` and the writer's symbol map). ``SolutionLoader.load_vars`` calls
+    ``Model.col_names`` and the writer's symbol map). ``SolutionLoader.load_vars`` calls
     :meth:`get_vars`, so implementing that is the whole contract.
     """
 
@@ -219,7 +219,7 @@ class EinheitSolver(SolverBase):
         return results
 
     @staticmethod
-    def _map_primals(lp: einheit.Lp, sol: einheit.Solution, symbol_map: object) -> ComponentMap:
+    def _map_primals(lp: einheit.Model, sol: einheit.Solution, symbol_map: object) -> ComponentMap:
         """Map ``sol.x[j]`` to the Pyomo ``VarData`` via the MPS column label.
 
         ``lp.col_names[j]`` is the MPS label written for column ``j`` (e.g. ``x(1)``);

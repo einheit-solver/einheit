@@ -1,7 +1,7 @@
 //! einheit's own parts, as the plugin `einheit`. They are written with the plugin SDK and enter
 //! the registry through the same C function tables as any plugin's.
 
-use crate::lp::{Lp, Options, Sense, Solution, Status, StopReason, VarType};
+use crate::lp::{Model, Options, Sense, Solution, Status, StopReason, VarType};
 use einheit_plugin_sdk::{
     ColType, Error, LpBackend, LpView, Plugin, SolutionOut, SolveCtx, Status as SdkStatus,
     StopReason as SdkStop,
@@ -39,8 +39,8 @@ fn plugin() -> Plugin {
 /// A model built from a plugin's view of one: the arrays copied, every column and row named by
 /// its index.
 #[must_use]
-pub fn lp_from_view(view: &LpView<'_>) -> Lp {
-    Lp {
+pub fn lp_from_view(view: &LpView<'_>) -> Model {
+    Model {
         name: view.name.to_owned(),
         sense: match view.sense {
             einheit_plugin_sdk::Sense::Minimize => Sense::Minimize,

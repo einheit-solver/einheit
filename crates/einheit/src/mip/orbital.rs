@@ -234,8 +234,8 @@ impl<'r> OrbitalKind<'r> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lp::{Lp, VarType};
-    use crate::model::LpBuilder;
+    use crate::lp::{Model, VarType};
+    use crate::model::ModelBuilder;
 
     fn tol() -> Tolerances {
         Tolerances {
@@ -245,8 +245,8 @@ mod tests {
     }
 
     /// `n` binary columns, no rows.
-    fn binaries(n: usize) -> Lp {
-        let mut b = LpBuilder::new();
+    fn binaries(n: usize) -> Model {
+        let mut b = ModelBuilder::new();
         for j in 0..n {
             b.add_var(format!("x{j}"), 0.0, 0.0, 1.0);
         }
@@ -335,8 +335,8 @@ mod tests {
 
     /// Two binaries and two integers in [0, 3]; one generator swaps the binaries and the
     /// integers together.
-    fn paired() -> (Lp, Vec<Vec<u32>>) {
-        let mut b = LpBuilder::new();
+    fn paired() -> (Model, Vec<Vec<u32>>) {
+        let mut b = ModelBuilder::new();
         for j in 0..2 {
             b.add_var(format!("x{j}"), 0.0, 0.0, 1.0);
         }

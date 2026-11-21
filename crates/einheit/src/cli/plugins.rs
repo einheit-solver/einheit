@@ -226,7 +226,7 @@ mod tests {
     use crate::cli::config;
     use crate::cli::flags::Settings;
     use crate::lp::{Options, Sense, Status};
-    use crate::model::LpBuilder;
+    use crate::model::ModelBuilder;
     use crate::plugin::Registry;
     use crate::plugin::sdk::{
         Config, DualPricer, Error, LpBackend, LpView, Observer, Plugin, Setting, SolutionOut,
@@ -332,7 +332,7 @@ mod tests {
         let selection = select(&mut registry, &s).unwrap();
         assert_eq!(selection.backend, "test.fast");
         assert!(!selection.callbacks.is_empty());
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         b.sense(Sense::Minimize);
         b.add_var("x", 1.0, 0.0, 1.0);
         let lp = b.build().unwrap();
@@ -526,7 +526,7 @@ mod tests {
             Some(&Value::Float(0.5))
         );
         // max 3x + 2y  s.t.  x + y <= 4,  x + 3y <= 6  →  12 at (4, 0).
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         b.sense(Sense::Maximize);
         let x = b.add_var("x", 3.0, 0.0, f64::INFINITY);
         let y = b.add_var("y", 2.0, 0.0, f64::INFINITY);

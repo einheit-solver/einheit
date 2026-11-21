@@ -1,16 +1,16 @@
-//! A fluent builder for constructing an [`Lp`] in code — without round-tripping through a file.
+//! A fluent builder for constructing a [`Model`] in code — without round-tripping through a file.
 //!
-//! The [`Lp`] model stores a program in sparse **column-major (CSC)** form, which is
+//! The [`Model`] model stores a program in sparse **column-major (CSC)** form, which is
 //! awkward to assemble by hand: callers (the Python bindings, the PuLP/Pyomo bridges, tests) either
-//! hand-pack `col_ptr`/`row_idx`/`val` or go via MPS text. [`LpBuilder`] gives them the natural
+//! hand-pack `col_ptr`/`row_idx`/`val` or go via MPS text. [`ModelBuilder`] gives them the natural
 //! shape instead — *add variables, add constraints as row expressions, set the sense* — and packs
-//! the CSC at [`build`](LpBuilder::build).
+//! the CSC at [`build`](ModelBuilder::build).
 //!
 //! ```
-//! use einheit::model::{LpBuilder, Sense};
+//! use einheit::model::{ModelBuilder, Sense};
 //!
 //! // maximize 3x + 2y  s.t.  x + y ≤ 4,  x + 3y ≤ 6,  x, y ≥ 0
-//! let mut b = LpBuilder::new();
+//! let mut b = ModelBuilder::new();
 //! b.sense(Sense::Maximize);
 //! let x = b.add_var("x", 3.0, 0.0, f64::INFINITY);
 //! let y = b.add_var("y", 2.0, 0.0, f64::INFINITY);
@@ -21,32 +21,32 @@
 //! assert_eq!(lp.num_rows(), 2);
 //! ```
 //!
-//! The produced [`Lp`] is **byte-identical** to the same model parsed from MPS, provided variables
+//! The produced [`Model`] is **byte-identical** to the same model parsed from MPS, provided variables
 //! and constraints are added in the file's column/row order: the builder accumulates each variable's
 //! coefficients in *constraint-addition order*, the same order the MPS parser sees rows. This is the
 //! contract the round-trip test in this module checks.
 //!
 //! Generalist scope (part of): this is **model construction only** — it touches the
-//! [`Lp`] data, never the solver. See `Problem model — The in-memory linear program every part of Einheit shares — what the MPS parser produces and what the simplex consumes.` and
+//! [`Model`] data, never the solver. See `Problem model — The in-memory linear program every part of Einheit shares — what the MPS parser produces and what the simplex consumes.` and
 //! `Models — What problems Einheit accepts and in what form. Scoped tight for v1 — breadth is a later bet.` (REQ-MODEL-01 (Support mixed-integer linear programs: a linear objective subject to linear constraints.)..04).
 
-use crate::model::model::{Lp, Sense, VarType};
+use crate::model::model::{Model, Sense, VarType};
 
-/// A reference to a variable added to an [`LpBuilder`] — its column index. Returned by
-/// [`add_var`](LpBuilder::add_var) and used to name a variable in a constraint's coefficient list.
+/// A reference to a variable added to a [`ModelBuilder`] — its column index. Returned by
+/// [`add_var`](ModelBuilder::add_var) and used to name a variable in a constraint's coefficient list.
 /// Opaque on purpose: a caller threads it back into the builder rather than computing indices.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct VarRef(usize);
 
 impl VarRef {
-    /// The variable's column index `j` in the built [`Lp`] (`0..n`). Stable across the build.
+    /// The variable's column index `j` in the built [`Model`] (`0..n`). Stable across the build.
     #[must_use]
     pub fn index(self) -> usize {
         self.0
     }
 }
 
-/// What went wrong assembling an [`Lp`] from a builder.
+/// What went wrong assembling a [`Model`] from a builder.
 ///
 /// Only [`PartialEq`], not [`Eq`]: the [`EmptyBounds`](Self::EmptyBounds) variant carries `f64`
 /// bounds, and `f64` is not `Eq`.
@@ -116,14 +116,14 @@ struct ConData {
     upper: f64,
 }
 
-/// A fluent builder for an [`Lp`]. Add variables (each returns a [`VarRef`]), add constraints over
+/// A fluent builder for a [`Model`]. Add variables (each returns a [`VarRef`]), add constraints over
 /// those variables, set the objective [`Sense`] and any constant offset, then [`build`](Self::build).
 ///
 /// Storage is column-major, so a constraint's coefficients are recorded against their variables as
 /// the constraint is added — meaning a variable's nonzeros come out in *constraint-addition order*,
 /// matching how the [MPS parser](crate::model::mps) orders a column from the rows it reads.
 #[derive(Default)]
-pub struct LpBuilder {
+pub struct ModelBuilder {
     name: String,
     sense: Sense,
     obj_offset: f64,
@@ -135,7 +135,7 @@ pub struct LpBuilder {
     bad_ref: Option<usize>,
 }
 
-impl LpBuilder {
+impl ModelBuilder {
     /// A fresh, empty builder: no variables or constraints, [`Sense::Minimize`], zero offset.
     #[must_use]
     pub fn new() -> Self {
@@ -212,12 +212,12 @@ impl LpBuilder {
         self
     }
 
-    /// Finish: validate and pack the accumulated variables and constraints into an [`Lp`] in CSC.
+    /// Finish: validate and pack the accumulated variables and constraints into a [`Model`] in CSC.
     ///
     /// Errors ([`BuildError`]) on an out-of-range [`VarRef`] (a handle from another builder) or an
     /// empty bound interval (`lower > upper`) on any variable or constraint. On success the matrix is
     /// column-major with each column's nonzeros in constraint-addition order.
-    pub fn build(self) -> Result<Lp, BuildError> {
+    pub fn build(self) -> Result<Model, BuildError> {
         // An out-of-range VarRef from any constraint fails the whole build.
         if let Some(index) = self.bad_ref {
             return Err(BuildError::UnknownVar {
@@ -281,7 +281,7 @@ impl LpBuilder {
             row_names.push(c.name.clone());
         }
 
-        Ok(Lp {
+        Ok(Model {
             name: self.name,
             sense: self.sense,
             obj,
@@ -312,7 +312,7 @@ mod tests {
     #[test]
     fn builds_the_expected_csc_and_metadata() {
         // maximize 3x + 2y + 7  s.t.  x + y ≤ 4,  x + 3y ≤ 6;  x ∈ [0,∞), y ∈ [0,2].
-        let mut b = LpBuilder::new().named("demo");
+        let mut b = ModelBuilder::new().named("demo");
         b.sense(Sense::Maximize).objective_offset(7.0);
         let x = b.add_var("x", 3.0, 0.0, INF);
         let y = b.add_var("y", 2.0, 0.0, 2.0);
@@ -342,7 +342,7 @@ mod tests {
     fn column_entries_follow_constraint_addition_order() {
         // A variable touched by rows added out of numeric order: its column nonzeros must come out
         // in *constraint-addition* order (row indices 1 then 0), matching the MPS parser.
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", 0.0, 0.0, INF);
         b.add_constraint("first", &[], NEG_INF, 1.0); // row 0, no x
         b.add_constraint("second", &[(x, 5.0)], NEG_INF, 2.0); // row 1, x=5
@@ -357,7 +357,7 @@ mod tests {
 
     #[test]
     fn empty_model_builds() {
-        let lp = LpBuilder::new().build().unwrap();
+        let lp = ModelBuilder::new().build().unwrap();
         assert_eq!(lp.num_cols(), 0);
         assert_eq!(lp.num_rows(), 0);
         assert_eq!(lp.col_ptr, vec![0]);
@@ -366,7 +366,7 @@ mod tests {
 
     #[test]
     fn equality_and_one_sided_rows() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", 1.0, NEG_INF, INF);
         b.add_constraint("eq", &[(x, 1.0)], 5.0, 5.0); // x = 5
         b.add_constraint("ge", &[(x, 2.0)], 3.0, INF); // 2x ≥ 3
@@ -377,7 +377,7 @@ mod tests {
 
     #[test]
     fn rejects_empty_variable_box() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         b.add_var("x", 1.0, 5.0, 2.0); // lower 5 > upper 2
         match b.build() {
             Err(BuildError::EmptyBounds { kind, name, .. }) => {
@@ -390,7 +390,7 @@ mod tests {
 
     #[test]
     fn rejects_empty_constraint_range() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", 1.0, 0.0, INF);
         b.add_constraint("bad", &[(x, 1.0)], 10.0, 1.0); // 10 ≤ x ≤ 1
         match b.build() {
@@ -404,10 +404,10 @@ mod tests {
 
     #[test]
     fn rejects_a_varref_from_another_builder() {
-        let mut other = LpBuilder::new();
+        let mut other = ModelBuilder::new();
         let foreign = other.add_var("z", 0.0, 0.0, INF); // index 0 in `other`
 
-        let mut b = LpBuilder::new(); // empty: has no variables
+        let mut b = ModelBuilder::new(); // empty: has no variables
         b.add_constraint("c", &[(foreign, 1.0)], NEG_INF, 1.0);
         match b.build() {
             Err(BuildError::UnknownVar { index, num_vars }) => {
@@ -420,7 +420,7 @@ mod tests {
 
     #[test]
     fn var_ref_exposes_its_column_index() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", 0.0, 0.0, INF);
         let y = b.add_var("y", 0.0, 0.0, INF);
         assert_eq!(x.index(), 0);

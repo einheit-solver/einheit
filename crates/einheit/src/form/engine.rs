@@ -14,7 +14,7 @@
 
 use crate::Status as Stop;
 use crate::lp::simplex::{Options, PresolveMode, WarmStart, reoptimize, solve as solve_lp};
-use crate::lp::{BasisStatus, Lp, Sense, Status, VarType};
+use crate::lp::{BasisStatus, Model, Sense, Status, VarType};
 use crate::mip;
 
 use super::{FlatModel, Row};
@@ -143,9 +143,9 @@ pub(crate) fn with_rows(flat: &FlatModel, rows: &[Row]) -> FlatModel {
     out
 }
 
-/// The linear relaxation of `flat` as an einheit `Lp` written as a minimization: every column
+/// The linear relaxation of `flat` as an einheit `Model` written as a minimization: every column
 /// continuous, a `max` objective negated, the indicators dropped.
-fn minimization(flat: &FlatModel) -> Result<Lp, String> {
+fn minimization(flat: &FlatModel) -> Result<Model, String> {
     let mut relaxed = flat.clone();
     for column in &mut relaxed.columns {
         column.vtype = VarType::Continuous;

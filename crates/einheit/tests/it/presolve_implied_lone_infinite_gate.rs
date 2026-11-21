@@ -14,12 +14,12 @@ use einheit::lp::presolve::{DefaultPresolve, ImpliedLayer, PresolveStatus, Preso
 use einheit::lp::simplex::{Options, PresolveMode};
 use einheit::lp::solution::Status;
 use einheit::lp::{Devex, SparseLu, simplex};
-use einheit::model::{Lp, Sense, VarType};
+use einheit::model::{Model, Sense, VarType};
 
 const OPT_TOL: f64 = 1e-6;
 const INF: f64 = f64::INFINITY;
 
-fn arm(lp: &Lp, on: bool) -> (usize, f64) {
+fn arm(lp: &Model, on: bool) -> (usize, f64) {
     let result = DefaultPresolve::shipped()
         .aggregator(true)
         .implied_layer(ImpliedLayer::Admit)
@@ -49,7 +49,7 @@ fn arm(lp: &Lp, on: bool) -> (usize, f64) {
 /// the second row `x0 + x2 + x3 = 1`. Both rows have three members, so only the aggregator (an
 /// implied-free pivot) can substitute; no doubleton rule reaches them. A third row keeps the LP
 /// honest and the reduced model non-trivial.
-fn lone_negative_lp() -> Lp {
+fn lone_negative_lp() -> Model {
     let n = 5;
     let obj = vec![1.0, 2.0, 0.0, 1.0, 3.0];
     let col_lower = vec![0.0; n];
@@ -74,7 +74,7 @@ fn lone_negative_lp() -> Lp {
         }
         col_ptr[j + 1] = row_idx.len();
     }
-    Lp {
+    Model {
         name: "lone-negative".to_string(),
         sense: Sense::Minimize,
         obj,

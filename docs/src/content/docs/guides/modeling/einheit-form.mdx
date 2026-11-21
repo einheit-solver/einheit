@@ -22,7 +22,7 @@ refused, not misread.
 `einheit.form` is einheit's modeling layer. You write a model once, over sets and parameters that
 hold no data yet. Data enters in a separate step, **bind**, which checks it against what the model
 reads and reports every gap. A bound model is a **problem**: the model, its data, and the solver it
-is meant for. `einheit.solve` solves a problem as it solves an `Lp`.
+is meant for. `einheit.solve` solves a problem as it solves a `Model`.
 
 The pages before this one build each model in PuLP, Pyomo or good_lp. Use `einheit.form` when the
 same model runs on many data sets, or when you want the solver to choose among several formulations
@@ -64,7 +64,7 @@ sol = einheit.solve(p, time_limit=60)
 - A solver einheit does not have is replaced by `einheit.mip`, and the solution's `notes` say so.
   With `required=True`, nothing is solved and the status is `unsupported`.
 - `einheit.solve` takes only `time_limit` and `relax` for a problem. The LP and MIP options of an
-  `Lp` solve raise `TypeError`.
+  `Model` solve raise `TypeError`.
 
 ## Step 3: Read the solution
 

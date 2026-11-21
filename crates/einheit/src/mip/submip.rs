@@ -17,7 +17,7 @@
 //! when it fixes too few columns, since the sub-MIP is then close to the whole model and its budget
 //! is better spent on the tree.
 
-use crate::lp::{Lp, Sense};
+use crate::lp::{Model, Sense};
 
 use crate::mip::cuts::{self, Cut};
 use crate::mip::propagate::RowView;
@@ -193,7 +193,7 @@ impl Stop {
 #[derive(Debug)]
 pub struct Neighbourhood {
     /// `model` with the neighbourhood's bounds, and for RINS the improvement row appended.
-    pub sub: Lp,
+    pub sub: Model,
     /// Integer columns fixed.
     pub fixed: usize,
     /// Integer columns the neighbourhood's rule fixed before any were freed to meet the cap: the
@@ -234,7 +234,7 @@ fn share(part: usize, whole: usize) -> f64 {
 /// incumbent on the fixed columns and improves on it.
 #[must_use]
 pub fn rins(
-    model: &Lp,
+    model: &Model,
     root_x: &[f64],
     incumbent: &[f64],
     int_tol: f64,
@@ -246,7 +246,7 @@ pub fn rins(
 /// [`rins`], fixing at most the share `cap` of the integer columns.
 #[must_use]
 pub fn rins_with(
-    model: &Lp,
+    model: &Model,
     root_x: &[f64],
     incumbent: &[f64],
     int_tol: f64,
@@ -263,7 +263,7 @@ pub fn rins_with(
 /// search centres on the incumbent it carries, which its own fixings may exclude.
 #[must_use]
 pub fn rins_about(
-    model: &Lp,
+    model: &Model,
     root_x: &[f64],
     incumbent: &[f64],
     int_tol: f64,
@@ -301,7 +301,7 @@ pub fn rins_about(
 /// is fixed there, and every other is restricted to the floor and ceiling of its value, inside
 /// `model`'s bounds. Every rounding of the LP point lies in it.
 #[must_use]
-pub fn rens(model: &Lp, root_x: &[f64], int_tol: f64) -> Neighbourhood {
+pub fn rens(model: &Model, root_x: &[f64], int_tol: f64) -> Neighbourhood {
     rens_with(model, root_x, int_tol, MAX_FIXED_SHARE, true)
 }
 
@@ -310,7 +310,13 @@ pub fn rens(model: &Lp, root_x: &[f64], int_tol: f64) -> Neighbourhood {
 /// keeps `model`'s bounds: on a general integer column the box can hold no point of the model even
 /// where the fixings leave room for one.
 #[must_use]
-pub fn rens_with(model: &Lp, root_x: &[f64], int_tol: f64, cap: f64, boxed: bool) -> Neighbourhood {
+pub fn rens_with(
+    model: &Model,
+    root_x: &[f64],
+    int_tol: f64,
+    cap: f64,
+    boxed: bool,
+) -> Neighbourhood {
     let mut sub = model.clone();
     let (mut fixed, mut integers) = (0usize, 0usize);
     for (j, &v) in root_x.iter().enumerate().take(model.num_cols()) {
@@ -347,13 +353,14 @@ pub fn rens_with(model: &Lp, root_x: &[f64], int_tol: f64, cap: f64, boxed: bool
 /// fractional (RENS), which is where a better or a first point has to differ from them. Passing
 /// through continuous columns lets it cross a network's flow rows, where integer columns share no
 /// row with each other.
-fn widen(model: &Lp, sub: &mut Lp, fixed: &mut usize, integers: usize, cap: f64) {
+fn widen(model: &Model, sub: &mut Model, fixed: &mut usize, integers: usize, cap: f64) {
     let target = (cap * integers as f64).floor() as usize;
     if *fixed <= target {
         return;
     }
     let rows = RowView::new(model);
-    let is_fixed = |sub: &Lp, j: usize| model.is_integer(j) && sub.col_lower[j] == sub.col_upper[j];
+    let is_fixed =
+        |sub: &Model, j: usize| model.is_integer(j) && sub.col_lower[j] == sub.col_upper[j];
     let mut reached: Vec<bool> = (0..model.num_cols())
         .map(|j| model.is_integer(j) && !is_fixed(sub, j))
         .collect();
@@ -397,17 +404,22 @@ fn widen(model: &Lp, sub: &mut Lp, fixed: &mut usize, integers: usize, cap: f64)
 /// in the `≤` form `with_cuts` appends: `Σ c·x ≤ z − improve` when minimising,
 /// `−Σ c·x ≤ −(z + improve)` when maximising, `z` the incumbent's objective without the model's
 /// constant. `sub` itself when the objective is empty.
-pub(crate) fn with_improvement_row(model: &Lp, sub: &Lp, incumbent: &[f64], improve: f64) -> Lp {
+pub(crate) fn with_improvement_row(
+    model: &Model,
+    sub: &Model,
+    incumbent: &[f64],
+    improve: f64,
+) -> Model {
     with_objective_row(model, sub, objective_of(model, incumbent), improve)
 }
 
 /// `model`'s objective at `point`, without the model's constant.
-fn objective_of(model: &Lp, point: &[f64]) -> f64 {
+fn objective_of(model: &Model, point: &[f64]) -> f64 {
     model.obj.iter().zip(point).map(|(c, x)| c * x).sum()
 }
 
 /// [`with_improvement_row`] for an incumbent of objective `z` (without the model's constant).
-fn with_objective_row(model: &Lp, sub: &Lp, z: f64, improve: f64) -> Lp {
+fn with_objective_row(model: &Model, sub: &Model, z: f64, improve: f64) -> Model {
     let sign = if model.sense == Sense::Minimize {
         1.0
     } else {
@@ -440,7 +452,7 @@ fn with_objective_row(model: &Lp, sub: &Lp, z: f64, improve: f64) -> Lp {
 /// minimised. Every feasible point of it is a point of `model` better than the incumbent, and the
 /// distance keeps its root LP near the incumbent, where an improving point is cheap to reach.
 #[must_use]
-pub fn proximity(model: &Lp, incumbent: &[f64], improve: f64) -> Lp {
+pub fn proximity(model: &Model, incumbent: &[f64], improve: f64) -> Model {
     let mut sub = with_improvement_row(model, model, incumbent, improve);
     sub.sense = Sense::Minimize;
     sub.obj_offset = 0.0;
@@ -464,14 +476,14 @@ pub fn proximity(model: &Lp, incumbent: &[f64], improve: f64) -> Lp {
 /// the row asks for `1 − 1e-6`. Otherwise it asks for a relative `1e-6`, which only keeps the
 /// sub-MIP from returning the incumbent itself.
 #[must_use]
-pub fn improvement(model: &Lp, point: &[f64], int_tol: f64) -> f64 {
+pub fn improvement(model: &Model, point: &[f64], int_tol: f64) -> f64 {
     improvement_over(model, point, objective_of(model, point), int_tol)
 }
 
 /// [`improvement`] over an incumbent of objective `z` (without the model's constant) whose
 /// stand-in in `model` is `point` ([`rins_about`]).
 #[must_use]
-pub fn improvement_over(model: &Lp, point: &[f64], z: f64, int_tol: f64) -> f64 {
+pub fn improvement_over(model: &Model, point: &[f64], z: f64, int_tol: f64) -> f64 {
     let integral = model
         .obj
         .iter()
@@ -499,7 +511,7 @@ pub fn time_budget(remaining: Option<f64>, share: f64) -> f64 {
 mod tests {
     use super::*;
     use crate::lp::VarType;
-    use crate::model::LpBuilder;
+    use crate::model::ModelBuilder;
 
     /// A spent solve leaves the sub-MIP no time, never a negative budget.
     #[test]
@@ -513,7 +525,7 @@ mod tests {
     /// the binaries that differ from it. Its optimum is a better point one flip away.
     #[test]
     fn proximity_keeps_the_rows_and_minimises_the_distance() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let v: Vec<_> = [-1.0, -1.0, -2.0]
             .iter()
             .enumerate()
@@ -544,7 +556,7 @@ mod tests {
     /// free, and the improvement row asks for less than the incumbent's 3.
     #[test]
     fn rins_fixes_the_agreeing_columns_and_appends_the_improvement_row() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x0 = b.add_var("x0", 1.0, 0.0, 1.0);
         let x1 = b.add_var("x1", 1.0, 0.0, 1.0);
         let x2 = b.add_var("x2", 2.0, 0.0, 1.0);
@@ -569,7 +581,7 @@ mod tests {
     /// centre's objective plays no part.
     #[test]
     fn rins_about_a_carried_point_asks_to_beat_the_incumbents_objective() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x0 = b.add_var("x0", 1.0, 0.0, 1.0);
         let x1 = b.add_var("x1", 1.0, 0.0, 1.0);
         let x2 = b.add_var("x2", 2.0, 0.0, 1.0);
@@ -604,7 +616,7 @@ mod tests {
     /// Maximising, the row is `−Σ c·x ≤ −(z + improve)`.
     #[test]
     fn rins_negates_the_row_of_a_maximised_objective() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         b.sense(Sense::Maximize);
         let x = b.add_var("x", 3.0, 0.0, 4.0);
         b.add_constraint("r", &[(x, 1.0)], f64::NEG_INFINITY, 3.5);
@@ -619,7 +631,7 @@ mod tests {
     /// continuous column alone and appends no row.
     #[test]
     fn rens_fixes_the_integral_values_and_boxes_the_rest() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", 1.0, 0.0, 9.0);
         let y = b.add_var("y", 1.0, 0.0, 9.0);
         let c = b.add_var("c", 1.0, 0.0, 9.0);
@@ -638,7 +650,7 @@ mod tests {
     /// model bounds.
     #[test]
     fn unboxed_rens_leaves_the_fractional_columns_their_bounds() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", 1.0, 0.0, 9.0);
         let y = b.add_var("y", 1.0, 0.0, 9.0);
         b.add_constraint("r", &[(x, 1.0), (y, 1.0)], 1.0, f64::INFINITY);
@@ -654,7 +666,7 @@ mod tests {
     /// what the rule fixed before any were freed.
     #[test]
     fn a_lower_cap_frees_more_and_keeps_the_agreed_share() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x: Vec<_> = (0..10)
             .map(|j| b.add_var(format!("x{j}"), 1.0, 0.0, 1.0))
             .collect();
@@ -704,7 +716,7 @@ mod tests {
     /// frees `x1` first, then `x2`, until at most 80 % are fixed.
     #[test]
     fn a_neighbourhood_that_fixes_nearly_everything_is_widened_along_the_rows() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x: Vec<_> = (0..10)
             .map(|j| b.add_var(format!("x{j}"), 1.0, 0.0, 1.0))
             .collect();
@@ -741,7 +753,7 @@ mod tests {
     /// flows, freeing `y1` from the free `y0` by way of `x0` and `x1`.
     #[test]
     fn widening_crosses_continuous_columns() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let y: Vec<_> = (0..10)
             .map(|k| b.add_var(format!("y{k}"), 1.0, 0.0, 1.0))
             .collect();
@@ -787,7 +799,7 @@ mod tests {
     /// Integral costs on integer columns allow a whole unit; a cost on a continuous column does not.
     #[test]
     fn the_improvement_is_a_unit_only_for_an_integral_objective() {
-        let mut b = LpBuilder::new();
+        let mut b = ModelBuilder::new();
         let x = b.add_var("x", 2.0, 0.0, 4.0);
         let y = b.add_var("y", 0.0, 0.0, 4.0);
         b.add_constraint("r", &[(x, 1.0), (y, 1.0)], 1.0, f64::INFINITY);

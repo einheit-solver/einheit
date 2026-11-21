@@ -9,14 +9,14 @@
 
 #![cfg(feature = "mip")]
 
-use einheit::lp::{Lp, Sense, VarType};
+use einheit::lp::{Model, Sense, VarType};
 use einheit::mip;
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 
 /// A correlated multi-dimensional 0-1 knapsack from a fixed-seed LCG: `n` binaries, `m` capacity
 /// rows at half the row weight, each profit the first row's weight plus 10. Correlation makes the
 /// LP bound weak, so a proof takes thousands of nodes and idle racers get fed.
-fn knapsack(n: usize, m: usize, seed: u64) -> Lp {
+fn knapsack(n: usize, m: usize, seed: u64) -> Model {
     let mut state = seed;
     let mut next = move || {
         state = state
@@ -24,7 +24,7 @@ fn knapsack(n: usize, m: usize, seed: u64) -> Lp {
             .wrapping_add(1_442_695_040_888_963_407);
         (state >> 33) % 97 + 3
     };
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     #[allow(clippy::cast_precision_loss)]
     let w: Vec<Vec<f64>> = (0..m)
@@ -44,7 +44,7 @@ fn knapsack(n: usize, m: usize, seed: u64) -> Lp {
 }
 
 /// `x` is integral and satisfies every row and bound of `lp`, and scores `objective`.
-fn assert_verifies(lp: &Lp, x: &[f64], objective: f64) {
+fn assert_verifies(lp: &Model, x: &[f64], objective: f64) {
     assert_eq!(x.len(), lp.num_cols());
     let mut act = vec![0.0; lp.num_rows()];
     for (j, &v) in x.iter().enumerate() {
@@ -76,7 +76,7 @@ fn opts(racers: usize) -> mip::Options {
 
 /// Solve `lp` once with one racer, then `repeats` times at each racer count, and demand the same
 /// proven optimum every time. Returns the donations summed over the raced runs.
-fn same_optimum_every_run(lp: &Lp, rule: &mip::BranchingRule, repeats: usize) -> u64 {
+fn same_optimum_every_run(lp: &Model, rule: &mip::BranchingRule, repeats: usize) -> u64 {
     let base = mip::solve(lp, &opts(1).with_brancher(rule.clone()));
     assert_eq!(base.status, mip::Status::Optimal);
     assert_eq!(base.racers, 1);
@@ -135,7 +135,7 @@ fn pseudocost_racers_prove_the_same_optimum() {
 fn an_infeasible_model_is_proven_infeasible_by_the_race() {
     // x + y = 1.5 over binaries: fractional root, no integer point anywhere. The proof closes only
     // when every racer is idle and the pool is empty, with no incumbent.
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     let x = b.add_var("x", 1.0, 0.0, 1.0);
     let y = b.add_var("y", 1.0, 0.0, 1.0);
     b.add_constraint("half", &[(x, 1.0), (y, 1.0)], 1.5, 1.5);
@@ -155,7 +155,7 @@ fn an_infeasible_model_is_proven_infeasible_by_the_race() {
 fn a_search_that_ends_at_the_root_releases_the_waiting_racers() {
     // No integer columns: the lead solves the LP and returns before any node exists. The helpers
     // must not wait forever.
-    let mut b = LpBuilder::new();
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let x = b.add_var("x", 3.0, 0.0, 1.0);
     let y = b.add_var("y", 2.0, 0.0, 1.0);

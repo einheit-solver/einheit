@@ -6,15 +6,15 @@
 
 #![cfg(feature = "mip")]
 
-use einheit::lp::{Lp, Sense, VarType};
+use einheit::lp::{Model, Sense, VarType};
 use einheit::mip;
-use einheit::model::LpBuilder;
+use einheit::model::ModelBuilder;
 
 use crate::common::decimal::{Lcg, decimal_model};
 
 /// max 3x + 2y  s.t.  3x + 4y ≤ 6,  x, y binary — optimum 3 at (1, 0).
-fn knapsack() -> Lp {
-    let mut b = LpBuilder::new();
+fn knapsack() -> Model {
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let x = b.add_var("x", 3.0, 0.0, 1.0);
     let y = b.add_var("y", 2.0, 0.0, 1.0);
@@ -26,8 +26,8 @@ fn knapsack() -> Lp {
 
 /// A 6-var general-integer model that needs a real tree: min −(5a+4b+3c+7d+2e+6f) s.t. two
 /// overlapping capacity rows, vars in [0, 3].
-fn deeper() -> Lp {
-    let mut b = LpBuilder::new();
+fn deeper() -> Model {
+    let mut b = ModelBuilder::new();
     let obj = [5.0, 4.0, 3.0, 7.0, 2.0, 6.0];
     let w1 = [3.0, 2.0, 4.0, 5.0, 1.0, 3.0];
     let w2 = [1.0, 3.0, 2.0, 4.0, 2.0, 5.0];
@@ -46,8 +46,8 @@ fn deeper() -> Lp {
 }
 
 /// A 40-item, 4-row 0/1 multi-knapsack with pseudo-random weights: a tree of hundreds of nodes.
-fn multi_knapsack() -> Lp {
-    let mut b = LpBuilder::new();
+fn multi_knapsack() -> Model {
+    let mut b = ModelBuilder::new();
     b.sense(Sense::Maximize);
     let mut seed: u64 = 0x1052;
     let mut next = |lo: u64, span: u64| {
@@ -181,8 +181,8 @@ fn deterministic_run_to_run() {
 }
 
 /// min −x s.t. 2x ≤ 1.2, x ∈ {0, 1}: the root sits at x = 0.6, and its up child is infeasible.
-fn up_child_infeasible() -> Lp {
-    let mut b = LpBuilder::new();
+fn up_child_infeasible() -> Model {
+    let mut b = ModelBuilder::new();
     let x = b.add_var("x", -1.0, 0.0, 1.0);
     b.add_constraint("cap", &[(x, 2.0)], f64::NEG_INFINITY, 1.2);
     let mut lp = b.build().unwrap();
@@ -191,8 +191,8 @@ fn up_child_infeasible() -> Lp {
 }
 
 /// 2x = 1, x ∈ {0, 1}: the root sits at x = ½, and both children are infeasible.
-fn both_children_infeasible() -> Lp {
-    let mut b = LpBuilder::new();
+fn both_children_infeasible() -> Model {
+    let mut b = ModelBuilder::new();
     let x = b.add_var("x", 1.0, 0.0, 1.0);
     b.add_constraint("half", &[(x, 2.0)], 1.0, 1.0);
     let mut lp = b.build().unwrap();

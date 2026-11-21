@@ -1,5 +1,5 @@
 """A problem: a model bound for the solver its request names, and solved by ``einheit.solve`` as an
-``Lp`` is — the request, its settings, a solver einheit does not have, and the relaxation."""
+``Model`` is — the request, its settings, a solver einheit does not have, and the relaxation."""
 
 from __future__ import annotations
 

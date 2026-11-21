@@ -20,7 +20,7 @@ use common::{find_in_cache, fixture};
 use einheit::lp::SparseLu;
 use einheit::lp::simplex::{ChuzrSweep, EdgeWeightMode, Options, PresolveMode, solve_with_basis};
 use einheit::lp::solution::{Solution, Status};
-use einheit::model::Lp;
+use einheit::model::Model;
 use einheit::model::mps::parse_mps;
 
 const FIXTURES: &[&str] = &[
@@ -43,7 +43,7 @@ fn base() -> Options {
     }
 }
 
-fn solve_arm(lp: &Lp, lean: bool, extra: impl FnOnce(&mut Options)) -> Solution {
+fn solve_arm(lp: &Model, lean: bool, extra: impl FnOnce(&mut Options)) -> Solution {
     let mut opts = base();
     extra(&mut opts);
     let basis = SparseLu::new(lp.num_rows());
@@ -66,7 +66,7 @@ fn assert_bit_identical(name: &str, carry: &Solution, lever: &Solution) {
     );
 }
 
-fn load(name: &str) -> Lp {
+fn load(name: &str) -> Model {
     parse_mps(&fixture(name)).unwrap_or_else(|e| panic!("{name} must parse: {e:?}"))
 }
 

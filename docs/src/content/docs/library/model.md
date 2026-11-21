@@ -1,17 +1,17 @@
 ---
 title: Building a model
-description: The Lp struct, the CSC layout, and the fluent LpBuilder — construct a model without a file.
+description: The Model struct, the CSC layout, and the fluent ModelBuilder — construct a model without a file.
 sidebar:
   order: 3
 ---
 
-You do not need an MPS file. `Lp` is a plain struct you can fill in yourself, and `LpBuilder` is a
+You do not need an MPS file. `Model` is a plain struct you can fill in yourself, and `ModelBuilder` is a
 fluent front end that does the CSC packing and validation for you.
 
-## The `Lp` struct
+## The `Model` struct
 
 ```rust
-pub struct Lp {
+pub struct Model {
     pub name: String,
     pub sense: Sense,            // Minimize | Maximize
 
@@ -61,12 +61,12 @@ this is the layout the hot loops want.
 ## By hand
 
 ```rust
-use einheit::{Lp, Sense, VarType};
+use einheit::{Model, Sense, VarType};
 use einheit::lp::simplex::{Options, solve};
 use einheit::lp::solution::Status;
 
 // maximize 3x + 2y  s.t.  x + y ≤ 4,  x + 3y ≤ 6,  x, y ≥ 0   →  12 at (4, 0)
-let lp = Lp {
+let lp = Model {
     name: "demo".to_string(),
     sense: Sense::Maximize,
     obj: vec![3.0, 2.0],
@@ -96,16 +96,16 @@ Invariants to hold to:
 - No column may have `lower > upper`, and no row may have `row_lower > row_upper` — an empty
   interval is a malformed model, not an infeasible one.
 
-## With `LpBuilder`
+## With `ModelBuilder`
 
 The builder handles the CSC packing and validates on `build()`. Add variables (each returns an
 opaque `VarRef`), reference them in constraints, then build.
 
 ```rust
-use einheit::{LpBuilder, Sense};
+use einheit::{ModelBuilder, Sense};
 use einheit::lp::simplex::{Options, solve};
 
-let mut b = LpBuilder::new().named("demo");
+let mut b = ModelBuilder::new().named("demo");
 b.sense(Sense::Maximize);
 
 let x = b.add_var("x", 3.0, 0.0, f64::INFINITY);
@@ -121,7 +121,7 @@ let sol = solve(&lp, &Options::default());
 `add_var(name, obj, lower, upper)` numbers variables `0, 1, …` in the order added, and
 `VarRef::index()` gives that column position.
 
-`build()` returns `Result<Lp, BuildError>` and rejects:
+`build()` returns `Result<Model, BuildError>` and rejects:
 
 - a constraint referencing a `VarRef` from a **different** builder;
 - any variable or constraint whose `lower > upper`.
@@ -137,7 +137,7 @@ pub enum VarType { Continuous, Integer, Binary }
 ```
 
 `einheit::solve` reads it: a model with integer columns is solved by branch and bound
-([`einheit::mip`](/library/mip/), a preview). `Lp::has_integer_vars()` is the test it and the
+([`einheit::mip`](/library/mip/), a preview). `Model::has_integer_vars()` is the test it and the
 command line use. The simplex alone, `einheit::lp::solve`, does not act on it: it solves the
 **relaxation**, treating an integer column as a bounded continuous one.
 
@@ -153,5 +153,5 @@ let lp = parse_mps(&std::fs::read_to_string("model.mps")?)?;
 let lp = parse_lp(&std::fs::read_to_string("model.lp")?)?;
 ```
 
-Both produce the same `Lp`, so nothing downstream needs to know which reader ran. See
+Both produce the same `Model`, so nothing downstream needs to know which reader ran. See
 [Input formats](/formats/mps/).
