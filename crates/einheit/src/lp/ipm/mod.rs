@@ -543,7 +543,9 @@ fn iterate(
     // The primal residual the last step should have left, and the point before it.
     let mut last_step: Option<(f64, Point)> = None;
 
-    for iter in 0..ipm.max_iters {
+    // One pass past the last step measures the iterate that step left: it is checked for
+    // convergence like every other, and is a candidate for the handoff, before the run gives up.
+    for iter in 0..=ipm.max_iters {
         if deadline.is_some_and(|d| Instant::now() >= d) {
             return Iterate::TimeLimit;
         }
@@ -642,6 +644,9 @@ fn iterate(
         };
         if best.as_ref().is_none_or(|(m, _, _)| merit < *m) {
             best = Some((merit, pt.clone(), (pinf, dinf, gap)));
+        }
+        if iter == ipm.max_iters {
+            break; // the steps are spent: this pass only measured the last one's iterate
         }
         if merit < 0.5 * best_merit {
             best_merit = merit;
@@ -833,7 +838,8 @@ fn iterate(
             pt.y[i] += ad * dir.dy[i];
         }
     }
-    // Every step ran: the last one's iterate is never checked, and `iters` counts the steps.
+    // Every step ran and the last one's iterate was checked above without converging; `iters`
+    // counts the steps.
     report.iters = base_iters + ipm.max_iters;
     give_up(best, ipm)
 }

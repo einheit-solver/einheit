@@ -505,3 +505,28 @@ fn iters_counts_every_step_when_the_iterations_run_out() {
     assert!(!report.converged && report.fell_back, "{report:?}");
     assert_eq!(report.iters, 3);
 }
+
+/// The iterate the last step leaves is checked for convergence: with `max_iters` set to exactly
+/// the steps a run needs to converge, the run converges on that iterate instead of giving up on it
+/// (the check used to stop one pass short).
+#[test]
+fn the_iterate_after_the_last_step_is_checked_for_convergence() {
+    let lp = fixture("afiro");
+    let full = solve_model(&lp, &Options::default(), &no_crossover())
+        .ipm
+        .expect("the interior report");
+    assert!(full.converged && !full.handed_off, "{full:?}");
+    let steps = full.iters;
+    let opts = IpmOptions {
+        max_iters: steps,
+        ..no_crossover()
+    };
+    let report = solve_model(&lp, &Options::default(), &opts)
+        .ipm
+        .expect("the interior report");
+    assert!(
+        report.converged && !report.handed_off && !report.fell_back,
+        "{steps} steps: {report:?}"
+    );
+    assert_eq!(report.iters, steps);
+}

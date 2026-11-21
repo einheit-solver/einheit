@@ -89,7 +89,8 @@ stats.ipm.iterate_secs=0.000036   # wall time of the iterations, starting point 
 
 - `iters` counts the steps the iterations took. When a run is repeated under raised regularization
   ([Cholesky factorization](/lp/interior-point/factorization/#regularization)), `iters` and
-  `correctors` both add up the two runs. Iterations that run out of `max_iters` read `max_iters`.
+  `correctors` both add up the two runs. Iterations that run out of `max_iters` read `max_iters`,
+  and the iterate the last step leaves is checked for convergence like every other.
 - `iterate_secs` includes the repeat, and the analysis of the augmented system when a run switches
   to it ([Linear systems](/lp/interior-point/linear-systems/#the-switch-to-the-augmented-system)).
 
