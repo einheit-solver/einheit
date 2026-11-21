@@ -1140,6 +1140,26 @@ pub static FLAGS: &[Flag] = &[
     },
     Flag {
         name: "",
+        value: Value::Text {
+            metavar: "N",
+            needs: "a count",
+        },
+        group: Group::Cuts,
+        help: "A row of the root's cut pool leaves the node LPs below a node once N node LPs \
+               in a row on its search path had it slack, and comes back where a node's point \
+               violates it, when the pool holds at least a fifth of the model's rows. `0` keeps \
+               the pool in every node LP.",
+        default: Some(|o| o.root_cut_path_age.to_string()),
+        setting: None,
+        key: Some("mip.cuts.root.path_age"),
+        fields: &[field!(root_cut_path_age)],
+        apply: |p, v| {
+            p.opts.root_cut_path_age = count("`mip.cuts.root.path_age`", v)?;
+            Ok(())
+        },
+    },
+    Flag {
+        name: "",
         value: ON_OFF,
         group: Group::Cuts,
         help: "With `mip.cuts.node.every`, a racer whose cut loop at a node adds no row lets \

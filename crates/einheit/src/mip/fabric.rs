@@ -53,7 +53,7 @@ use crate::mip::job_data::JobItem;
 use crate::mip::job_queue::{Posted, ValueQueue};
 use crate::mip::level2::SharedIncumbent;
 use crate::mip::lexred::LexPerm;
-use crate::mip::live::{Binding, LiveRows, Version};
+use crate::mip::live::{Binding, LiveRows, PathRows, Version};
 use crate::mip::memory::{MemoryWatch, Pressure};
 use crate::mip::orbitope::PackingOrbitope;
 use crate::mip::plugin::HeurTime;
@@ -413,6 +413,8 @@ pub(crate) struct Shared<'a> {
     /// How many rows of the root's cut pool joined the tree as live rows
     /// ([`Shared::hand_root_pool_to_tree`]).
     root_rows: AtomicUsize,
+    /// The root's pool and the search paths' versions ([`Shared::hand_root_pool_to_paths`]).
+    path_rows: OnceLock<PathRows>,
     /// The rows of the relaxation the nodes solve, transposed for propagation: built once, by
     /// the first racer that propagates a node, after the relaxation is final.
     row_view: OnceLock<RowView>,
@@ -722,6 +724,7 @@ impl<'a> Shared<'a> {
             root_lp_iters: OnceLock::new(),
             relaxation: OnceLock::new(),
             root_rows: AtomicUsize::new(0),
+            path_rows: OnceLock::new(),
             row_view: OnceLock::new(),
             root_certificate: OnceLock::new(),
             memory,
@@ -831,6 +834,32 @@ impl<'a> Shared<'a> {
         self.root_rows.store(cuts.len(), Ordering::Release);
     }
 
+    /// Hand the root's frozen cut pool to the search paths
+    /// ([`Options::root_cut_path_age`](crate::mip::Options::root_cut_path_age)): `base` is the
+    /// relaxation without the pool, and path version 0, `base` with every pool row, is the
+    /// relaxation the root solved, row for row. Once, by the lead, before the root's basis is
+    /// published.
+    pub(crate) fn hand_root_pool_to_paths(&self, base: Lp, cuts: Vec<Cut>) {
+        self.set_relaxation(base);
+        let base = self
+            .relaxation()
+            .expect("the relaxation was just published");
+        let _ = self
+            .path_rows
+            .set(PathRows::new(base, cuts, crate::mip::driver::PATH_VERSIONS));
+    }
+
+    /// The root's pool and the search paths' versions, when its rows leave and return per path.
+    pub(crate) fn path_rows(&self) -> Option<&PathRows> {
+        self.path_rows.get()
+    }
+
+    /// Whether path versions holding `held` bytes leave room for another under the search's
+    /// memory limit ([`crate::mip::live::room`]).
+    pub(crate) fn path_room(&self, held: u64) -> bool {
+        crate::mip::live::room(held, self.memory.limit.bytes())
+    }
+
     /// How many rows of the root's cut pool joined the tree as live rows
     /// ([`Self::hand_root_pool_to_tree`]); `0` when the pool is part of the root's relaxation.
     pub(crate) fn root_rows(&self) -> usize {
@@ -840,6 +869,9 @@ impl<'a> Shared<'a> {
     /// The relaxation the root's basis is over: the first version when the root's pool joined the
     /// tree as live rows, the root's relaxation otherwise (`fallback` before one is published).
     pub(crate) fn root_relaxation<'l>(&'l self, fallback: &'l Lp) -> &'l Lp {
+        if let Some(first) = self.path_rows().and_then(|p| p.get(0)) {
+            return &first.version.lp;
+        }
         if self.root_rows() > 0
             && let Some(first) = self.live.first()
         {

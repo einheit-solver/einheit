@@ -621,6 +621,63 @@ fn correlated_knapsack(n: usize, m: usize, seed: u64) -> Lp {
     lp
 }
 
+/// Capacitated lot sizing: `items` items over `periods` periods, a production, a setup binary
+/// and an inventory column per item and period, a balance equality per item and period, a
+/// big-M row linking production to its setup, and a capacity row per period; minimizing setup
+/// and holding costs. Its root cuts are rows propagation tightens boxes with.
+fn lot_sizing(items: usize, periods: usize, seed: u64) -> Lp {
+    let mut rng = Lcg(seed);
+    let mut b = LpBuilder::new();
+    b.sense(Sense::Minimize);
+    let demand: Vec<Vec<f64>> = (0..items)
+        .map(|_| (0..periods).map(|_| rng.int(0, 20) as f64).collect())
+        .collect();
+    let total: f64 = demand.iter().flatten().sum();
+    let cap = (1.4 * total / periods as f64).ceil();
+    let mut x = vec![vec![]; items];
+    let mut y = vec![vec![]; items];
+    let mut inv = vec![vec![]; items];
+    for i in 0..items {
+        for t in 0..periods {
+            let rest: f64 = demand[i][t..].iter().sum();
+            x[i].push(b.add_var(format!("x{i}_{t}"), 0.0, 0.0, rest.min(cap)));
+            y[i].push(b.add_var(format!("y{i}_{t}"), rng.int(30, 90) as f64, 0.0, 1.0));
+            inv[i].push(b.add_var(format!("s{i}_{t}"), rng.int(1, 3) as f64, 0.0, total));
+        }
+    }
+    for i in 0..items {
+        for t in 0..periods {
+            let mut row = vec![(x[i][t], 1.0), (inv[i][t], -1.0)];
+            if t > 0 {
+                row.push((inv[i][t - 1], 1.0));
+            }
+            b.add_constraint(format!("bal{i}_{t}"), &row, demand[i][t], demand[i][t]);
+            let rest: f64 = demand[i][t..].iter().sum();
+            b.add_constraint(
+                format!("link{i}_{t}"),
+                &[(x[i][t], 1.0), (y[i][t], -rest.min(cap))],
+                f64::NEG_INFINITY,
+                0.0,
+            );
+        }
+    }
+    for t in 0..periods {
+        let row: Vec<_> = x.iter().map(|xi| (xi[t], 1.0)).collect();
+        b.add_constraint(format!("cap{t}"), &row, f64::NEG_INFINITY, cap);
+    }
+    let mut lp = b.build().unwrap();
+    lp.col_type = (0..items * periods * 3)
+        .map(|j| {
+            if j % 3 == 1 {
+                VarType::Binary
+            } else {
+                VarType::Continuous
+            }
+        })
+        .collect();
+    lp
+}
+
 /// Cutting stock in its assignment form: `rolls` identical rolls of width `stock`, a binary per
 /// roll and an integer count per roll and width, a knapsack row per roll and an equality per
 /// width, minimizing the rolls used. The rolls are interchangeable and the LP bound is the total
@@ -1561,6 +1618,110 @@ fn root_pool_rows_that_age_out_prove_the_same_optimum_at_one_and_four_racers() {
     assert!(
         removed > 0,
         "no root pool row left the relaxation on the battery"
+    );
+}
+
+/// Arm 8g: the search whose root pool rows leave each search path's LPs by age and come back
+/// where a node's point violates them ([`mip::Options::root_cut_path_age`]) proves the optimum the
+/// search without root cuts proves, at one racer and repeatedly at four, and the reported point
+/// verifies. On the battery rows leave the paths, rows come back, and more than one version of the
+/// relaxation is made; without the age no version is made.
+#[test]
+fn root_pool_rows_that_leave_search_paths_prove_the_same_optimum_at_one_and_four_racers() {
+    let rule = || mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap();
+    let opts = |racers, cuts, age| mip::Options {
+        racers,
+        root_cuts: cuts,
+        root_cut_path_age: age,
+        // The test compares optima and counts rows; the lone racer's sub-MIPs are not its subject.
+        heur_one_racer: false,
+        ..mip::Options::default()
+    };
+    let mut models: Vec<Lp> = (1..=6).map(|s| correlated_knapsack(24, 2, s)).collect();
+    let mut rng = Lcg(0x3675);
+    models.extend((0..12).map(|k| random_mip(&mut rng, 4 + k % 3, k % 2)));
+    let (mut versions, mut dropped, mut returned, mut made_without) = (0u64, 0u64, 0u64, 0u64);
+    for (k, lp) in models.iter().enumerate() {
+        let base = mip::solve(lp, &opts(1, false, 0).with_brancher(rule()));
+        if base.status != mip::Status::Optimal {
+            assert_eq!(base.status, mip::Status::Infeasible, "model {k}");
+        }
+        made_without += mip::solve(lp, &opts(1, true, 0).with_brancher(rule())).path_versions;
+        for age in [1, 4, 32] {
+            for (racers, repeats) in [(1, 1), (4, 2)] {
+                for run in 0..repeats {
+                    let on = mip::solve(lp, &opts(racers, true, age).with_brancher(rule()));
+                    let what = format!("model {k}, age {age}, {racers} racers, run {run}");
+                    assert_eq!(on.status, base.status, "{what}");
+                    if base.status != mip::Status::Optimal {
+                        continue;
+                    }
+                    assert!(
+                        (on.objective - base.objective).abs()
+                            <= 1e-9 * base.objective.abs().max(1.0),
+                        "{what}: {} with path rows against {} without root cuts",
+                        on.objective,
+                        base.objective
+                    );
+                    assert_verifies(lp, &on.x, on.objective);
+                    versions += on.path_versions.saturating_sub(1);
+                    dropped += on.path_rows_dropped;
+                    returned += on.path_rows_returned;
+                }
+            }
+        }
+    }
+    assert_eq!(made_without, 0, "a path version was made without the age");
+    assert!(dropped > 0, "no pool row left a search path on the battery");
+    assert!(
+        returned > 0,
+        "no pool row came back to a search path on the battery"
+    );
+    assert!(
+        versions > 0,
+        "no version beyond the whole pool was made on the battery"
+    );
+}
+
+/// Arm 8h: a root pool handed to the tree or to the search paths with no row ever leaving
+/// ([`mip::Options::root_cut_age`] past any search's length, [`mip::Options::root_cut_path_age`]
+/// past the largest age a row can reach) searches as the carry does: at one racer it solves the
+/// same nodes to the same optimum. Node propagation reads the whole pool in every arm; were it to
+/// read the model's rows without the pool once the pool left the relaxation, the trees would
+/// differ.
+#[test]
+fn a_root_pool_handed_over_with_no_row_leaving_searches_as_the_carry() {
+    let rule = || mip::BranchingRule::builtin("pseudocost", &[("table", "racer")]).unwrap();
+    let opts = |age, path_age| mip::Options {
+        // Exact node counts are compared run to run.
+        racers: 1,
+        root_cut_age: age,
+        root_cut_path_age: path_age,
+        heur_one_racer: false,
+        ..mip::Options::default()
+    };
+    let mut models: Vec<Lp> = (1..=4).map(|s| correlated_knapsack(24, 2, s)).collect();
+    models.extend((1..=4).map(|s| lot_sizing(3, 8, s)));
+    let (mut handed, mut paths) = (0u64, 0u64);
+    for (k, lp) in models.iter().enumerate() {
+        let carry = mip::solve(lp, &opts(0, 0).with_brancher(rule()));
+        for (age, path_age) in [(1u64 << 40, 0), (0, 1000)] {
+            let on = mip::solve(lp, &opts(age, path_age).with_brancher(rule()));
+            let what = format!("model {k}, root age {age}, path age {path_age}");
+            assert_eq!(on.status, carry.status, "{what}");
+            assert_eq!(
+                on.nodes, carry.nodes,
+                "{what}: the tree differs from the carry's"
+            );
+            assert_eq!(on.node_cuts_removed + on.path_rows_dropped, 0, "{what}");
+            handed += on.root_rows_live;
+            paths += on.path_versions;
+        }
+    }
+    assert!(handed > 0, "no root pool joined the tree on the battery");
+    assert!(
+        paths > 0,
+        "no root pool went to the search paths on the battery"
     );
 }
 

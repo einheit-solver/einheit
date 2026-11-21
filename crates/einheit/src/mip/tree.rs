@@ -89,6 +89,12 @@ pub struct PackedBasis {
     /// added after the root its tail stands for.
     era: u32,
     bits: Box<[u8]>,
+    /// The search path's version of the relaxation the statement is over, when the root's pool
+    /// rows leave and return per path ([`crate::mip::live::PathRows`]); `u32::MAX` otherwise.
+    path: u32,
+    /// Per row of that version's pool rows, in its order: how many node LPs in a row on the path
+    /// had the row slack. Empty off a path version.
+    ages: Box<[u8]>,
 }
 
 impl PackedBasis {
@@ -115,7 +121,31 @@ impl PackedBasis {
             len: u32::try_from(statuses.len()).expect("basis outgrew u32"),
             era,
             bits,
+            path: u32::MAX,
+            ages: Box::default(),
         }
+    }
+
+    /// Pack a statement over the path version `path`, with the ages of its pool rows.
+    #[must_use]
+    pub fn pack_on_path(statuses: &[BasisStatus], path: u32, ages: Box<[u8]>) -> Self {
+        PackedBasis {
+            path,
+            ages,
+            ..Self::pack_in(statuses, 0)
+        }
+    }
+
+    /// The path version the statement is over, if it is over one.
+    #[must_use]
+    pub fn path(&self) -> Option<u32> {
+        (self.path != u32::MAX).then_some(self.path)
+    }
+
+    /// The ages of the path version's pool rows; empty off a path version.
+    #[must_use]
+    pub fn ages(&self) -> &[u8] {
+        &self.ages
     }
 
     /// The era of the relaxation the statement is over.
@@ -128,7 +158,7 @@ impl PackedBasis {
     /// statuses.
     #[must_use]
     pub fn bytes(&self) -> u64 {
-        (2 * size_of::<usize>() + size_of::<Self>() + self.bits.len()) as u64
+        (2 * size_of::<usize>() + size_of::<Self>() + self.bits.len() + self.ages.len()) as u64
     }
 
     /// The statement's length, `n + m`.

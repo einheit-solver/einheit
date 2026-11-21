@@ -543,10 +543,19 @@ pub struct Options {
     /// [`node_cut_age`](Self::node_cut_age): the pool joins the tree as live rows, and a node
     /// stored with a row binding is solved on the relaxation it was stored under. Only when the
     /// pool holds at least [`ROOT_POOL_LEAVE_SHARE`](crate::mip::driver::ROOT_POOL_LEAVE_SHARE)
-    /// of the model's rows; under that the pool stays part of the root's relaxation. Propagation
-    /// then reads the model's rows without the pool. `0` keeps the pool for the whole search.
+    /// of the model's rows; under that the pool stays part of the root's relaxation. Node
+    /// propagation keeps reading every pool row. `0` keeps the pool for the whole search.
     /// Default **`0`**; no value is fitted yet.
     pub root_cut_age: u64,
+    /// The root's frozen cut pool leaves and returns per search path: a pool row leaves the node
+    /// LPs below a node once this many node LPs in a row on the path had it slack, and comes back
+    /// at a node whose point violates it, which is then solved again with it. Each distinct set of
+    /// pool rows is its own version of the relaxation, and a node's stored basis is over its
+    /// path's version. Only when the pool holds at least
+    /// [`ROOT_POOL_LEAVE_SHARE`](crate::mip::driver::ROOT_POOL_LEAVE_SHARE) of the model's rows,
+    /// with no lazy check and no separation below the root. Node propagation keeps reading every
+    /// pool row. `0` keeps the pool in every node LP. Default **`0`**; no value is fitted yet.
+    pub root_cut_path_age: u32,
     /// With [`node_cut_every`](Self::node_cut_every), a racer whose cut loop at a node adds no
     /// row lets twice as many frontier nodes pass before its next one, and returns to
     /// `node_cut_every` when a loop adds a row. A search on which separation below the root
@@ -1243,6 +1252,7 @@ impl Default for Options {
             node_cut_rows: 1.0,
             node_cut_age: 0,
             root_cut_age: 0,
+            root_cut_path_age: 0,
             node_cut_backoff: false,
             cut_aggregation: true,
             cover_cuts: true,
@@ -1385,6 +1395,7 @@ impl std::fmt::Debug for Options {
             .field("node_cut_rows", &self.node_cut_rows)
             .field("node_cut_age", &self.node_cut_age)
             .field("root_cut_age", &self.root_cut_age)
+            .field("root_cut_path_age", &self.root_cut_path_age)
             .field("node_cut_backoff", &self.node_cut_backoff)
             .field("cut_aggregation", &self.cut_aggregation)
             .field("cover_cuts", &self.cover_cuts)
@@ -1853,6 +1864,17 @@ pub struct Solution {
     /// Nodes solved on an older relaxation, because their stored basis had a row binding that
     /// has since left ([`Options::node_cut_age`]).
     pub node_cut_misfits: u64,
+    /// Versions of the relaxation the search paths were on when the root's pool rows leave and
+    /// return per path ([`Options::root_cut_path_age`]); `0` when they do not.
+    pub path_versions: u64,
+    /// Pool rows that left a search path's node LPs ([`Options::root_cut_path_age`]).
+    pub path_rows_dropped: u64,
+    /// Pool rows that came back at a node whose point violated them
+    /// ([`Options::root_cut_path_age`]).
+    pub path_rows_returned: u64,
+    /// Nodes sent back to version 0, the whole pool, because the version with their violated rows
+    /// could not be made ([`Options::root_cut_path_age`]).
+    pub path_full_returns: u64,
     /// Cuts of plugin separators in the root's frozen pool.
     pub root_cuts_plugin: u64,
     /// The root relaxation was unbounded with indicators undecided: the search proved nothing,

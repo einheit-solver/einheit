@@ -61,6 +61,12 @@
 //!                           #          (mip.cuts.root.freeze=dual, the default)
 //! stats.root_rows_live=0    # --stats: pool rows that joined the tree to leave by age
 //!                           #          (mip.cuts.root.age)
+//! stats.path_versions=0     # --stats: versions of the relaxation the search paths made, one
+//!                           #          per set of pool rows (mip.cuts.root.path_age)
+//! stats.path_rows_dropped=0 # --stats: pool rows that left a search path past their age
+//! stats.path_rows_returned=0 # --stats: pool rows that came back to a path, violated
+//! stats.path_full_returns=0 # --stats: of the nodes they came back at, those sent to the whole
+//!                           #          pool for want of room for a new version
 //! stats.clique_table=0/0/0/0/0 # --stats: the clique table's cliques/row cliques/extended/
 //!                           #          dominated/largest clique (all 0 without mip.cuts.clique)
 //! stats.clique_table_secs=0 # --stats: wall seconds building it took
@@ -976,6 +982,10 @@ fn solve(args: &[String], preloaded: Preloaded<'_>, entry: Entry) -> Result<(), 
         println!("stats.node_cut_loops={}", sol.node_cut_loops);
         println!("stats.node_cuts_removed={}", sol.node_cuts_removed);
         println!("stats.node_cut_misfits={}", sol.node_cut_misfits);
+        println!("stats.path_versions={}", sol.path_versions);
+        println!("stats.path_rows_dropped={}", sol.path_rows_dropped);
+        println!("stats.path_rows_returned={}", sol.path_rows_returned);
+        println!("stats.path_full_returns={}", sol.path_full_returns);
         println!("stats.lazy_rows={}", sol.lazy_rows);
         let t = &sol.clique_table;
         println!(

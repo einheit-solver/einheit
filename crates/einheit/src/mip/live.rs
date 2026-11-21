@@ -24,6 +24,7 @@
 //! binding where the basis was stored, and that node is solved on the last version of the
 //! basis's own era, which still has the row.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError, RwLock};
 
@@ -45,6 +46,16 @@ pub(crate) struct Version {
 }
 
 impl Version {
+    /// A version that joins no chain: a search path's ([`PathRows`]).
+    fn standalone(lp: Lp, rows: usize) -> Version {
+        Version {
+            lp,
+            rows,
+            era: 0,
+            next: OnceLock::new(),
+        }
+    }
+
     /// The newest version at or after this one.
     pub(crate) fn newest(&self) -> &Version {
         let mut v = self;
@@ -354,6 +365,111 @@ fn carried_cuts(era: &Era, rows: &[Joined]) -> Vec<Cut> {
         .collect()
 }
 
+/// One search path's relaxation when the root's pool rows leave and return per path
+/// ([`Options::root_cut_path_age`](crate::mip::Options::root_cut_path_age)): the root's
+/// relaxation without the pool (`base`) with the pool rows `ids` appended, in pool order.
+pub(crate) struct PathVersion {
+    /// The relaxation, a [`Version`] so that a racer reads it as it reads a live version.
+    pub(crate) version: Version,
+    /// The pool rows it carries, ascending.
+    pub(crate) ids: Box<[u32]>,
+    /// Its number, which a stored basis names ([`crate::mip::tree::PackedBasis::path`]).
+    pub(crate) id: u32,
+}
+
+/// The root's frozen cut pool when its rows leave and return per search path: the pool, and the
+/// versions of the relaxation the paths are on, one per distinct set of pool rows. Version 0
+/// carries the whole pool and is the relaxation the root solved, row for row. A version is
+/// made once per set, found again by its set, and kept until the search ends, so a reference to
+/// it lives as long as the search; the versions are capped in number by their slots and in
+/// bytes by the caller's room.
+pub(crate) struct PathRows {
+    cuts: Box<[Cut]>,
+    slots: Box<[OnceLock<Box<PathVersion>>]>,
+    index: Mutex<HashMap<Box<[u32]>, u32>>,
+    bytes: AtomicU64,
+}
+
+impl PathRows {
+    /// The pool `cuts` over the relaxation `base`, with version 0 (every pool row) made, and room
+    /// for `cap` versions in all.
+    pub(crate) fn new(base: &Lp, cuts: Vec<Cut>, cap: usize) -> PathRows {
+        let all: Box<[u32]> = (0..u32::try_from(cuts.len()).expect("pool outgrew u32")).collect();
+        let lp = with_cuts(base, &cuts);
+        let bytes = lp_bytes(&lp);
+        let first = Box::new(PathVersion {
+            version: Version::standalone(lp, cuts.len()),
+            ids: all.clone(),
+            id: 0,
+        });
+        let slots: Box<[OnceLock<Box<PathVersion>>]> =
+            (0..cap.max(1)).map(|_| OnceLock::new()).collect();
+        if slots[0].set(first).is_err() {
+            unreachable!("the slots were just made");
+        }
+        let mut index = HashMap::new();
+        index.insert(all, 0);
+        PathRows {
+            cuts: cuts.into_boxed_slice(),
+            slots,
+            index: Mutex::new(index),
+            bytes: AtomicU64::new(bytes),
+        }
+    }
+
+    /// The pool.
+    pub(crate) fn cuts(&self) -> &[Cut] {
+        &self.cuts
+    }
+
+    /// Version `id`, when it was made.
+    pub(crate) fn get(&self, id: u32) -> Option<&PathVersion> {
+        self.slots.get(id as usize)?.get().map(|v| &**v)
+    }
+
+    /// The version that carries exactly the pool rows `ids` (ascending), made over `base` when
+    /// no version carries them yet and `room` allows its bytes and a slot is free; `None`
+    /// otherwise.
+    pub(crate) fn get_or_make(
+        &self,
+        base: &Lp,
+        ids: &[u32],
+        room: impl Fn(u64) -> bool,
+    ) -> Option<&PathVersion> {
+        let mut index = self.index.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(&id) = index.get(ids) {
+            return self.get(id);
+        }
+        let id = index.len();
+        if id >= self.slots.len() || !room(self.bytes.load(Ordering::Relaxed)) {
+            return None;
+        }
+        let cuts: Vec<Cut> = ids.iter().map(|&k| self.cuts[k as usize].clone()).collect();
+        let lp = with_cuts(base, &cuts);
+        self.bytes.fetch_add(lp_bytes(&lp), Ordering::Relaxed);
+        let id32 = u32::try_from(id).expect("path versions outgrew u32");
+        let version = Box::new(PathVersion {
+            version: Version::standalone(lp, ids.len()),
+            ids: ids.into(),
+            id: id32,
+        });
+        if self.slots[id].set(version).is_err() {
+            unreachable!("slots are filled under the index lock, in order");
+        }
+        index.insert(ids.into(), id32);
+        drop(index);
+        self.get(id32)
+    }
+
+    /// How many versions were made.
+    pub(crate) fn len(&self) -> usize {
+        self.index
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -480,6 +596,26 @@ mod tests {
     /// A stored basis is carried across a removal row by row: a kept row keeps its status, a
     /// removed row with a basic logical drops out, a row that joined later enters basic; a
     /// removed row with a nonbasic logical refuses the basis and leaves it as it was.
+    /// A path version is made once per set of pool rows and found again by it; version 0 carries
+    /// the whole pool, a set past the slots or the room makes none.
+    #[test]
+    fn a_path_version_is_made_once_per_set() {
+        let base = base();
+        let paths = PathRows::new(&base, vec![cut(3.0), cut(2.0), cut(1.0)], 3);
+        let all = paths.get(0).unwrap();
+        assert_eq!(
+            (&*all.ids, carried_rhs(&all.version)),
+            (&[0, 1, 2][..], vec![3.0, 2.0, 1.0])
+        );
+        let two = paths.get_or_make(&base, &[0, 2], |_| true).unwrap();
+        assert_eq!((two.id, carried_rhs(&two.version)), (1, vec![3.0, 1.0]));
+        assert_eq!(paths.get_or_make(&base, &[0, 2], |_| true).unwrap().id, 1);
+        assert!(paths.get_or_make(&base, &[1], |_| false).is_none());
+        assert_eq!(paths.get_or_make(&base, &[1], |_| true).unwrap().id, 2);
+        assert!(paths.get_or_make(&base, &[2], |_| true).is_none());
+        assert_eq!(paths.len(), 3);
+    }
+
     /// Rows that joined with different ages leave at their own: a row of age 50 is gone by node
     /// 60, one of age 200 joined beside it stays, and one of age 0 never leaves.
     #[test]

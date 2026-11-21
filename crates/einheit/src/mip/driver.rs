@@ -43,7 +43,7 @@ use crate::mip::incumbent::{self, Incumbent};
 use crate::mip::indicator::{self, Model, Sides};
 use crate::mip::job_data::{Carry, HeurKind, JobItem};
 use crate::mip::lexred::LexPerm;
-use crate::mip::live::Version;
+use crate::mip::live::{PathVersion, Version};
 use crate::mip::local_mip;
 use crate::mip::memory::{MemoryWatch, Pressure, SPILL_HARD};
 use crate::mip::orbitope::{self, Entry, PackingOrbitope};
@@ -2239,13 +2239,36 @@ fn closed_root_applies(
 /// popso's guard for the same hand-over.
 pub const ROOT_POOL_LEAVE_SHARE: f64 = 0.2;
 
-/// Whether the root's pool joins the tree as live rows ([`Options::root_cut_age`]): the age is
-/// set and the pool, `relax_rows − base_rows` rows over a relaxation of `base_rows`, holds at
-/// least [`ROOT_POOL_LEAVE_SHARE`] of them.
+/// Whether the root's pool leaves the root's relaxation ([`Options::root_cut_age`],
+/// [`Options::root_cut_path_age`]): an age is set and the pool, `relax_rows − base_rows` rows over
+/// a relaxation of `base_rows`, holds at least [`ROOT_POOL_LEAVE_SHARE`] of them.
 fn root_pool_leaves(opts: &Options, base_rows: usize, relax_rows: usize) -> bool {
-    opts.root_cut_age > 0
+    (opts.root_cut_age > 0 || path_rows_on(opts))
         && relax_rows > base_rows
         && (relax_rows - base_rows) as f64 >= ROOT_POOL_LEAVE_SHARE * base_rows as f64
+}
+
+/// Whether the root's pool rows may leave and return per search path
+/// ([`Options::root_cut_path_age`]): the age is set, and no lazy check and no separation below
+/// the root add rows of their own to the relaxation.
+fn path_rows_on(opts: &Options) -> bool {
+    opts.root_cut_path_age > 0 && opts.lazy.is_empty() && opts.node_cut_every == 0
+}
+
+/// The most versions the search paths may make ([`Options::root_cut_path_age`]); the memory share
+/// the versions may hold (`live::room`) bounds them too. A safety bound, not fitted.
+pub const PATH_VERSIONS: usize = 4096;
+
+/// A path drops its aged pool rows only when at least this share of its rows is past the age, so
+/// that versions are made in batches and not one row at a time. Provisional, not fitted.
+pub const PATH_DROP_SHARE: f64 = 0.05;
+
+/// What a node's children get on a search path ([`Options::root_cut_path_age`]): the version,
+/// which rows of the node's version it keeps (their positions there), and their ages.
+struct PathChild<'s> {
+    version: &'s PathVersion,
+    keep: Vec<usize>,
+    ages: Box<[u8]>,
 }
 
 /// The rows of `lp` from `from` on as cuts, in row order: each is a `≤` row (the shape
@@ -2583,6 +2606,10 @@ struct RacerStats {
     /// Nodes this racer solved on an older relaxation: their stored basis had a row binding
     /// that has since left ([`Options::node_cut_age`]).
     node_cut_misfits: u64,
+    /// Pool rows that left this racer's paths, and that came back ([`Options::root_cut_path_age`]).
+    path_rows_dropped: u64,
+    path_rows_returned: u64,
+    path_full_returns: u64,
 }
 
 impl RacerStats {
@@ -2907,6 +2934,9 @@ fn merge(shared: &Shared<'_>, outcomes: Vec<Outcome>) -> Outcome {
         o.stats.node_cuts += h.stats.node_cuts;
         o.stats.node_cut_loops += h.stats.node_cut_loops;
         o.stats.node_cut_misfits += h.stats.node_cut_misfits;
+        o.stats.path_rows_dropped += h.stats.path_rows_dropped;
+        o.stats.path_rows_returned += h.stats.path_rows_returned;
+        o.stats.path_full_returns += h.stats.path_full_returns;
         o.frontier += h.frontier;
         o.open_key = o.open_key.min(h.open_key);
     }
@@ -3168,6 +3198,10 @@ fn finish(mut shared: Shared<'_>, mut o: Outcome) -> Solution {
         node_cut_loops: o.stats.node_cut_loops,
         node_cuts_removed: shared.live_rows_removed(),
         node_cut_misfits: o.stats.node_cut_misfits,
+        path_versions: shared.path_rows().map_or(0, |p| p.len() as u64),
+        path_rows_dropped: o.stats.path_rows_dropped,
+        path_rows_returned: o.stats.path_rows_returned,
+        path_full_returns: o.stats.path_full_returns,
         root_cuts_plugin: o.root.cuts_plugin,
         root_unbounded: o.root.unbounded,
     }
@@ -3308,6 +3342,11 @@ struct Racer<'s, 'a, Br: Brancher, R: Reporter> {
     local_runs: LocalRuns,
     /// Incumbents this racer installed: what a heuristic's call found.
     installs: u64,
+    /// The search path's version the node in hand is solved on, the ages of its pool rows, and
+    /// the version and ages its children get ([`Options::root_cut_path_age`]).
+    path: Option<&'s PathVersion>,
+    path_ages: Vec<u8>,
+    path_child: Option<PathChild<'s>>,
     /// Points the sub-MIP offered that the shared incumbent took, installed or not: what decides
     /// whether a node job paid ([`Shared::node_job_done`]), where a point another racer beat
     /// while the job ran still counts.
@@ -3549,6 +3588,9 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             // The root's work is not the tree's: the node loop starts the clock.
             away: true,
             installs: 0,
+            path: None,
+            path_ages: Vec::new(),
+            path_child: None,
             sub_mip_taken: 0,
             spill: SpillStats::default(),
             spill_mark: 0,
@@ -3586,6 +3628,16 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
     fn base(&self) -> &'s Lp {
         let shared: &'s Shared<'a> = self.shared;
         shared.relaxation().unwrap_or(self.lp)
+    }
+
+    /// The rows node propagation and the clauses it explains read: the root's relaxation with its
+    /// cut pool, also when the pool left the relaxation the nodes solve ([`Options::root_cut_age`],
+    /// [`Options::root_cut_path_age`]). Every pool row is valid for the whole search, so it
+    /// tightens a box wherever the node's LP left it out. One atomic load in the common case.
+    #[inline]
+    fn prop_relax(&self) -> &'s Lp {
+        let shared: &'s Shared<'a> = self.shared;
+        shared.root_relaxation(self.lp)
     }
 
     /// The searched model as the heuristics see it: with the orbitopes' triangle fixed when the
@@ -3779,6 +3831,166 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             self.use_version(version);
         }
         self.pad_warm();
+    }
+
+    /// Go to the search path's version a node is solved on ([`Options::root_cut_path_age`]):
+    /// `stored`, the version a stored basis names with its pool rows' ages, or version 0 (the
+    /// whole pool, the root's relaxation) for a node warm-started from the root's basis, its
+    /// rows at age 0. The racer changes version, and its handles start over, only when the
+    /// node's version is not the one it is on.
+    fn enter_path(&mut self, stored: Option<(u32, Vec<u8>)>) {
+        let shared: &'s Shared<'a> = self.shared;
+        let Some(paths) = shared.path_rows() else {
+            return;
+        };
+        let (version, ages) = match stored.and_then(|(id, ages)| Some((paths.get(id)?, ages))) {
+            Some(found) => found,
+            None => {
+                let first = paths.get(0).expect("version 0 is made with the pool");
+                (first, vec![0; first.ids.len()])
+            }
+        };
+        if !self.live.is_some_and(|v| std::ptr::eq(v, &version.version)) {
+            self.use_version(&version.version);
+        }
+        self.path = Some(version);
+        self.path_ages = ages;
+        self.path_child = None;
+    }
+
+    /// One node LP's step on its search path ([`Options::root_cut_path_age`]). Pool rows off the
+    /// path that the node's point violates come back: the node is solved again on the version
+    /// with them (version 0, the whole pool, when that version cannot be made), their logicals
+    /// basic and their ages 0, and `true` is returned. Otherwise each
+    /// row of the path ages by one where its logical is basic and returns to 0 where it binds,
+    /// and the rows past the age leave the children's version once at least
+    /// [`PATH_DROP_SHARE`] of the path's rows are past it (a dropped row is basic, so the
+    /// children's basis stays a basis); `self.path_child` then says what the children get.
+    fn path_step(
+        &mut self,
+        id: Option<NodeId>,
+        depth: u32,
+        sol: &LpSolution,
+        own: &[(usize, f64, f64)],
+        bound_key: f64,
+    ) -> bool {
+        self.path_child = None;
+        let shared: &'s Shared<'a> = self.shared;
+        let (Some(paths), Some(cur)) = (shared.path_rows(), self.path) else {
+            return false;
+        };
+        let base = self.base();
+        let fixed = base.num_cols() + base.num_rows();
+        if sol.var_status.len() != fixed + cur.ids.len() || self.path_ages.len() != cur.ids.len() {
+            return false;
+        }
+        let room = |held: u64| shared.path_room(held);
+        if bound_key < self.cutoff_key && sol.x.len() == base.num_cols() {
+            let tol = self.opts.feas_tol;
+            let mut back: Vec<u32> = Vec::new();
+            let mut on = cur.ids.iter().peekable();
+            for (k, cut) in paths.cuts().iter().enumerate() {
+                let k32 = k as u32;
+                if on.peek() == Some(&&k32) {
+                    on.next();
+                    continue;
+                }
+                if cut.violation(&sol.x) > tol * cut.rhs.abs().max(1.0) {
+                    back.push(k32);
+                }
+            }
+            if !back.is_empty() {
+                let mut ids: Vec<u32> = cur
+                    .ids
+                    .iter()
+                    .copied()
+                    .chain(back.iter().copied())
+                    .collect();
+                ids.sort_unstable();
+                // With no room for the version, the node goes to version 0, which holds the
+                // whole pool: a violated row is never left out of the node's LP.
+                if let Some(next) = paths.get_or_make(base, &ids, room).or_else(|| paths.get(0)) {
+                    let mut statuses = sol.var_status[..fixed].to_vec();
+                    let mut ages = Vec::with_capacity(next.ids.len());
+                    let mut k = 0;
+                    for &row in next.ids.iter() {
+                        if k < cur.ids.len() && cur.ids[k] == row {
+                            statuses.push(sol.var_status[fixed + k]);
+                            ages.push(self.path_ages[k]);
+                            k += 1;
+                        } else {
+                            statuses.push(BasisStatus::Basic);
+                            ages.push(0);
+                        }
+                    }
+                    self.stats.path_rows_returned += back.len() as u64;
+                    self.stats.path_full_returns += u64::from(next.ids.len() > ids.len());
+                    let basis = PackedBasis::pack_on_path(&statuses, next.id, ages.into());
+                    self.solve_again_with(id, depth, own, bound_key, basis);
+                    return true;
+                }
+            }
+        }
+        let age = self.opts.root_cut_path_age;
+        let ages: Vec<u8> = (0..cur.ids.len())
+            .map(|k| {
+                if sol.var_status[fixed + k] == BasisStatus::Basic {
+                    self.path_ages[k].saturating_add(1)
+                } else {
+                    0
+                }
+            })
+            .collect();
+        let past = ages.iter().filter(|&&a| u32::from(a) > age).count();
+        let least = ((PATH_DROP_SHARE * ages.len() as f64).ceil() as usize).max(1);
+        let all = || (0..ages.len()).collect::<Vec<usize>>();
+        let (version, keep) = if past >= least {
+            let keep: Vec<usize> = (0..ages.len())
+                .filter(|&k| u32::from(ages[k]) <= age)
+                .collect();
+            let ids: Vec<u32> = keep.iter().map(|&k| cur.ids[k]).collect();
+            match paths.get_or_make(base, &ids, room) {
+                Some(v) => {
+                    self.stats.path_rows_dropped += past as u64;
+                    (v, keep)
+                }
+                None => (cur, all()),
+            }
+        } else {
+            (cur, all())
+        };
+        let ages = keep.iter().map(|&k| ages[k]).collect();
+        self.path_child = Some(PathChild {
+            version,
+            keep,
+            ages,
+        });
+        false
+    }
+
+    /// Pack `statuses`, a basis of the relaxation this racer is on, for a child of the node in
+    /// hand: on a search path ([`Options::root_cut_path_age`]) over the children's version, with
+    /// the rows it keeps and their ages; otherwise over this racer's era.
+    fn pack_basis(&self, statuses: &[BasisStatus]) -> PackedBasis {
+        if let Some(cur) = self.path {
+            let base = self.base();
+            let fixed = base.num_cols() + base.num_rows();
+            if statuses.len() == fixed + cur.ids.len() {
+                let (version, keep, ages) = match &self.path_child {
+                    Some(child) => (child.version, child.keep.clone(), child.ages.clone()),
+                    None => (
+                        cur,
+                        (0..cur.ids.len()).collect(),
+                        self.path_ages.clone().into_boxed_slice(),
+                    ),
+                };
+                let mut kept = Vec::with_capacity(fixed + keep.len());
+                kept.extend_from_slice(&statuses[..fixed]);
+                kept.extend(keep.iter().map(|&k| statuses[fixed + k]));
+                return PackedBasis::pack_on_path(&kept, version.id, ages);
+            }
+        }
+        PackedBasis::pack_in(statuses, self.era())
     }
 
     /// Extend the warm start in `self.warm` to the relaxation this racer is on: a basis stored
@@ -4020,13 +4232,25 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 self.in_flight = self.key(root.objective);
                 // With the root's pool to leave by age, the relaxation without it: the model
                 // the root's cut loop started from.
-                let leaving =
-                    (self.opts.root_cut_age > 0 && cut_relax.is_some()).then(|| root_model.clone());
+                let leaving = ((self.opts.root_cut_age > 0 || path_rows_on(self.opts))
+                    && cut_relax.is_some())
+                .then(|| root_model.clone());
                 if let Some(relax) = cut_relax.or(chained).or(tightened) {
                     debug_assert_eq!(root.var_status.len(), relax.num_cols() + relax.num_rows());
                     match leaving.filter(|base| {
                         root_pool_leaves(self.opts, base.num_rows(), relax.num_rows())
                     }) {
+                        Some(base) if path_rows_on(self.opts) => {
+                            // The root's pool leaves and returns per search path
+                            // ([`Options::root_cut_path_age`]): version 0 is `relax` row for row,
+                            // and the lead goes to it, so the root's point is processed over the
+                            // relaxation it was solved on.
+                            let cuts = cut_rows(&relax, base.num_rows());
+                            let pool = cuts.len();
+                            self.shared.hand_root_pool_to_paths(base, cuts);
+                            self.enter_path(None);
+                            self.root.rows_live = pool as u64;
+                        }
                         Some(base) => {
                             // The root's pool joins the tree as live rows that leave by age
                             // ([`Options::root_cut_age`]): the first version is `relax` row for
@@ -5080,7 +5304,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             return;
         };
         let shared: &'s Shared<'a> = self.shared;
-        let base = self.base();
+        let base = self.prop_relax();
         let model = ModelRows {
             rows: shared.row_view(base),
             lp: base,
@@ -5116,7 +5340,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             let (c, v, r) = kind.row((reason & !crate::mip::propagate::LEARNED_REASON) as usize);
             (c.to_vec(), v.to_vec(), r)
         } else {
-            let base = self.base();
+            let base = self.prop_relax();
             let i = reason as usize;
             let (c, v) = self.shared.row_view(base).row(i);
             let act = crate::mip::propagate::activity(&prop.nb, c, v);
@@ -6424,6 +6648,11 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 .as_ref()
                 .map(|b| b.era())
                 .or((self.shared.root_rows() > 0).then_some(0));
+            // On a search path's version ([`Options::root_cut_path_age`]) the basis names its
+            // version and carries its pool rows' ages.
+            let on_path = basis
+                .as_ref()
+                .and_then(|b| b.path().map(|p| (p, b.ages().to_vec())));
             match &basis {
                 Some(b) => b.unpack_into(&mut self.warm),
                 None => {
@@ -6435,7 +6664,11 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
                 }
             }
             drop(basis);
-            self.fit_warm(stored);
+            if self.shared.path_rows().is_some() {
+                self.enter_path(on_path);
+            } else {
+                self.fit_warm(stored);
+            }
             let sol = {
                 let relax = self.relax();
                 let warm = WarmStart {
@@ -6597,9 +6830,9 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         id: NodeId,
         trail: &mut Vec<(usize, f64, f64)>,
     ) -> Result<(), Infeasible> {
-        // Propagation reads the root's relaxation: rows added after the root only cut points
-        // off, so a box it proves empty is empty over every version.
-        let relax = self.base();
+        // Propagation reads the root's relaxation with its pool: rows added after the root only
+        // cut points off, so a box it proves empty is empty over every version.
+        let relax = self.prop_relax();
         let shared: &'s Shared<'a> = self.shared;
         let rows = shared.row_view(relax);
         let tol = self.tolerances();
@@ -6687,6 +6920,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         // fixed only by propagation, so a model with an indicator side lowered with a slack
         // propagates with node propagation off too.
         let propagates = self.propagates();
+        let base = self.prop_relax();
         let Some(prop) = self.prop.as_mut() else {
             return Ok(());
         };
@@ -6711,7 +6945,6 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             let before = prop.nb.tightenings;
             let before_lex = prop.lexred_tightenings();
             let shared: &'s Shared<'a> = self.shared;
-            let base = shared.relaxation().unwrap_or(self.lp);
             let rows = shared.row_view(base);
             prop.propagate(base, tol, prop_work(NODE_PROP_PASSES, rows.nnz()))?;
             self.stats.prop_tightenings += prop.nb.tightenings - before;
@@ -7236,6 +7469,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         // binding for their age leave the relaxation.
         if let Some(age) = self.live_row_age()
             && id.is_some()
+            && self.path.is_none()
             && let Some(version) = self.live
         {
             let first = version.lp.num_cols() + self.base().num_rows();
@@ -7245,6 +7479,12 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
             }
         }
         let bound_key = self.key(sol.objective);
+        // On a search path ([`Options::root_cut_path_age`]): pool rows the point violates come
+        // back and the node is solved again with them; otherwise the path's rows age and the
+        // children's version is chosen.
+        if self.path_step(id, depth, sol, own, bound_key) {
+            return None;
+        }
         if bound_key >= self.cutoff_key {
             // The node's own (tighter) bound is hopeless — prune, don't branch, and learn from
             // its duals.
@@ -7504,7 +7744,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         let basis: Basis = if self.shared.memory_tight() {
             None
         } else {
-            Some(Arc::new(PackedBasis::pack_in(&sol.var_status, self.era())))
+            Some(Arc::new(self.pack_basis(&sol.var_status)))
         };
         let mut mk = |lo: f64, hi: f64, step: BranchStep, plunged: bool| {
             let basis = basis.clone();
@@ -7558,7 +7798,7 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         let basis: Basis = if self.shared.memory_tight() {
             None
         } else {
-            Some(Arc::new(PackedBasis::pack_in(&sol.var_status, self.era())))
+            Some(Arc::new(self.pack_basis(&sol.var_status)))
         };
         let col32 = u32::try_from(col).expect("column index outgrew u32");
         // A re-solve moves no rounding distance: it teaches the pseudocosts nothing.
@@ -7832,8 +8072,41 @@ impl<'s, 'a, Br: Brancher, R: Reporter> Racer<'s, 'a, Br, R> {
         let basis: Basis = if self.shared.memory_tight() {
             None
         } else {
-            Some(Arc::new(PackedBasis::pack_in(&sol.var_status, self.era())))
+            Some(Arc::new(self.pack_basis(&sol.var_status)))
         };
+        let step = BranchStep {
+            up: false,
+            frac_dist: 0.0,
+        };
+        let nid = self
+            .tree
+            .store(parent, 0, lo, hi, step, bound_key, depth + 1, basis);
+        self.plunge = Some(nid);
+        self.stats.node_resolves += 1;
+        nid
+    }
+
+    /// [`Self::solve_again`] with the child's warm start given: the node is solved again over the
+    /// version `basis` names ([`Options::root_cut_path_age`]). Under tight memory the child keeps
+    /// no basis and starts from the root's, on version 0, which holds every pool row.
+    fn solve_again_with(
+        &mut self,
+        id: Option<NodeId>,
+        depth: u32,
+        own: &[(usize, f64, f64)],
+        bound_key: f64,
+        basis: PackedBasis,
+    ) -> NodeId {
+        self.attach_chain(id, own);
+        let parent = id;
+        let relax = self.relax();
+        let (lo, hi) = match parent {
+            Some(p) => self
+                .tree
+                .effective_bounds(p, 0, relax.col_lower[0], relax.col_upper[0]),
+            None => (relax.col_lower[0], relax.col_upper[0]),
+        };
+        let basis: Basis = (!self.shared.memory_tight()).then(|| Arc::new(basis));
         let step = BranchStep {
             up: false,
             frac_dist: 0.0,
