@@ -232,8 +232,8 @@ fn unbounded_root_with_integer_point_is_proven_unbounded() {
 fn unbounded_relaxation_without_integer_point_never_claims_unbounded() {
     // max x  s.t.  2x − 2y = 1,  x, y ≥ 0 integer. The LP is unbounded (x = y + ½ → ∞) but NO
     // integer point satisfies the row (x − y = ½) — the MIP is infeasible. Claiming Unbounded
-    // here would be a wrong status; under a node budget the probe must stop honestly instead
-    // (the feasibility tree on this class never closes — each branch spawns a deeper one).
+    // here would be a wrong status, and so would a budget stop: plain branching never closes this
+    // class (each branch spawns a deeper one), but the integer reasoning on the row proves it.
     let mut b = LpBuilder::new();
     b.sense(Sense::Maximize);
     let x = b.add_var("x", 1.0, 0.0, f64::INFINITY);
@@ -257,19 +257,9 @@ fn unbounded_relaxation_without_integer_point_never_claims_unbounded() {
         mip::Status::Unbounded,
         "unproven Unbounded is a wrong claim"
     );
-    assert_ne!(sol.status, mip::Status::Optimal);
-    // Infeasible would be a CORRECT proof if the probe closes; a budget stop is the honest floor.
-    assert!(
-        matches!(
-            sol.status,
-            mip::Status::Infeasible
-                | mip::Status::NodeLimit
-                | mip::Status::TimeLimit
-                | mip::Status::Unknown
-        ),
-        "got {:?}",
-        sol.status
-    );
+    // The row has no integer solution (its sides are not a multiple of the coefficients' gcd),
+    // and the search proves that finitely: the honest answer is Infeasible, not a budget stop.
+    assert_eq!(sol.status, mip::Status::Infeasible, "got {:?}", sol.status);
 }
 
 #[test]
