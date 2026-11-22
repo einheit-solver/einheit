@@ -427,9 +427,12 @@ pub(crate) fn apply_toml(
     applied: &mut Vec<&'static str>,
 ) -> Result<(), String> {
     let mut table: toml::Table = text.parse().map_err(|e: toml::de::Error| e.to_string())?;
-    crate::config_version::take(&mut table)?;
+    let version = crate::config_version::take(&mut table)?;
     for mip in MIP_TABLES {
         table.remove(mip);
+    }
+    if version == 0 {
+        super::config_v0::upgrade(&mut table)?;
     }
     apply_table(s, &table, applied)
 }
@@ -442,9 +445,12 @@ pub(crate) fn apply_project(
     applied: &mut Vec<&'static str>,
 ) -> Result<(), String> {
     let mut table = project.settings.clone();
-    crate::config_version::take(&mut table)?;
+    let version = crate::config_version::take(&mut table)?;
     for mip in MIP_TABLES {
         table.remove(mip);
+    }
+    if version == 0 {
+        super::config_v0::upgrade(&mut table)?;
     }
     apply_table(s, &table, applied)
 }
@@ -611,6 +617,12 @@ pub(crate) fn render(s: &Settings, applied: &[&'static str]) -> String {
         "einheit solver settings. A commented-out setting keeps the shipped default shown \
          after it. Load a file like this one with `einheit model.mps --config FILE`, or change \
          one setting with `--set section.key=value`.",
+    );
+    let _ = writeln!(
+        out,
+        "\n{} = {}",
+        crate::config_version::KEY,
+        crate::config_version::CURRENT
     );
     for (table, flags) in tables {
         let _ = writeln!(out, "\n[{table}]");
@@ -1043,10 +1055,18 @@ mod tests {
         );
     }
 
-    /// The printed defaults load to the defaults: every line is commented out.
+    /// The printed defaults load to the defaults: every line is commented out but the schema
+    /// version, which the file states before its first table.
     #[test]
     fn the_printed_defaults_load_to_the_defaults() {
         let text = render(&Settings::default(), &[]);
+        let version = format!(
+            "\n{} = {}\n",
+            crate::config_version::KEY,
+            crate::config_version::CURRENT
+        );
+        let at = text.find(&version).expect("the file states its version");
+        assert!(at < text.find("\n[").expect("a table"), "{text}");
         let mut s = Settings::default();
         let mut applied = Vec::new();
         apply_toml(&mut s, &text, &mut applied).unwrap();

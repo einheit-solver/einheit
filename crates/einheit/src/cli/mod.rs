@@ -49,6 +49,7 @@ use crate::model::{lp_format, mps};
 
 mod color;
 mod config;
+mod config_v0;
 mod display;
 mod flags;
 #[cfg(feature = "form")]

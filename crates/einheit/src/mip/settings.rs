@@ -280,9 +280,12 @@ impl Tree {
     /// nothing.
     pub(crate) fn read_toml(&mut self, text: &str) -> Result<(), String> {
         let mut table: toml::Table = text.parse().map_err(|e| format!("{e}"))?;
-        crate::config_version::take(&mut table)?;
+        let version = crate::config_version::take(&mut table)?;
         for lp in LP_TABLES {
             table.remove(lp);
+        }
+        if version == 0 {
+            super::settings_v0::upgrade(&mut table)?;
         }
         self.read_table(table)
     }
@@ -294,10 +297,14 @@ impl Tree {
         project: &crate::plugin::discover::Project,
     ) -> Result<(), String> {
         let mut table = project.settings.clone();
-        crate::config_version::take(&mut table)
+        let version = crate::config_version::take(&mut table)
             .map_err(|why| format!("the project file `{}`: {why}", project.path.display()))?;
         for lp in LP_TABLES {
             table.remove(lp);
+        }
+        if version == 0 {
+            super::settings_v0::upgrade(&mut table)
+                .map_err(|why| format!("the project file `{}`: {why}", project.path.display()))?;
         }
         self.read_table(table)
             .map_err(|why| format!("the project file `{}`: {why}", project.path.display()))

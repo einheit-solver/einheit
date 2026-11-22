@@ -70,22 +70,41 @@ rule is), so the settings of each of its components are accepted.
 ### The file's version
 
 A file can state the version of the settings schema it was written for, as a top-level key before
-any table:
+any table. `einheit config` writes it on the file's first setting line:
 
 ```toml
-config_version = 0
+config_version = 1
 
 [lp.simplex.presolve]
 mode = "off"
 ```
 
-The key is optional. A file without it is read as the current version, which is 0. A file that
+The key is optional. A file without it is read as the current version, which is 1. A file that
 states a newer version than the binary reads is refused, because its settings may mean something
 this binary does not know. `--set` takes no version; it always uses the current names.
 
-The settings are being reorganised while the version is 0, and a renamed setting is refused with its
-new name. Once the names are settled, the version becomes 1, and a later rename comes with a new
-version and a translation, so a file that states its version keeps loading.
+Version 0 is the schema einheit 0.7.0 read. A file that states `config_version = 0` is translated
+to version 1 before it is read: each setting that moved is read under its new name, and settings
+that version 1 folded into one choice are read as that choice, so the file loads with the meaning
+it was written with. For example, this version-0 file loads as `lp.simplex.presolve.mode =
+"strict"` and `mip.heuristics.queue.mode = "beside"`:
+
+```toml
+config_version = 0
+
+[lp.simplex.presolve]
+mode = "on"
+strict = true
+
+[mip.heuristic_queue]
+enabled = true
+```
+
+A version-0 combination that version 1 cannot express is refused with the keys named, so rewrite
+those settings under their version-1 names. A file without `config_version` is read as version 1,
+so an old setting name in it is refused with its new name.
+
+A later rename comes with a new version and a translation from the version before it.
 
 ## Worked examples
 
@@ -205,6 +224,8 @@ $ einheit config > einheit.toml
 # einheit solver settings. A commented-out setting keeps the shipped default shown after it. Load a
 # file like this one with `einheit model.mps --config FILE`, or change one setting with `--set
 # section.key=value`.
+
+config_version = 1
 
 [lp.ipm]
 

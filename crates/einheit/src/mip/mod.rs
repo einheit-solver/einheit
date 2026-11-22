@@ -67,6 +67,7 @@ pub mod reporter;
 pub mod restart;
 pub(crate) mod schedule;
 pub mod settings;
+mod settings_v0;
 pub(crate) mod spill;
 pub mod strengthen;
 pub mod submip;
