@@ -84,7 +84,9 @@ pub fn write_solution(solution: &Solution, out: &mut SolutionOut<'_>) -> Result<
         StopReason::IterationCap => SdkStop::IterationLimit,
         StopReason::TimeLimit => SdkStop::TimeLimit,
         StopReason::Stopped => SdkStop::Controller,
-        StopReason::SingularBasis | StopReason::InfeasiblePoint => SdkStop::Numerical,
+        StopReason::SingularBasis | StopReason::InfeasiblePoint | StopReason::RefactorChurn => {
+            SdkStop::Numerical
+        }
         _ => SdkStop::Other,
     };
     out.set_status(status, stop);

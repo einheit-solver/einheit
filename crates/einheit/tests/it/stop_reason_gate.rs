@@ -111,6 +111,7 @@ fn every_reason_has_a_distinct_wire_name_and_description() {
         StopReason::SingularBasis,
         StopReason::EarlyAbandon,
         StopReason::InfeasiblePoint,
+        StopReason::RefactorChurn,
         StopReason::Unattributed,
     ];
     let names: std::collections::HashSet<_> = all.iter().map(|r| r.as_str()).collect();

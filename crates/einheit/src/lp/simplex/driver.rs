@@ -1582,6 +1582,9 @@ impl<'a> Solver<'a> {
         if self.core.infeasible_point {
             return StopReason::InfeasiblePoint;
         }
+        if self.core.refactor_churn {
+            return StopReason::RefactorChurn;
+        }
         if self.core.singular_basis {
             return StopReason::SingularBasis;
         }

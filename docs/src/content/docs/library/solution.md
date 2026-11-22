@@ -80,6 +80,7 @@ pub enum StopReason {
     EarlyAbandon,
     TauCostAbort,
     InfeasiblePoint,  // reached Optimal, then failed the final feasibility audit
+    RefactorChurn,    // the factorization was rebuilt on most pivots — a numerical failure
     Stopped,          // a controller asked the solve to stop; `stopped_by` names it
     Unattributed,
 }

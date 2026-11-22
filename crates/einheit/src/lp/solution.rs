@@ -84,6 +84,14 @@ pub enum StopReason {
     // declared `Optimal 289.57` on a point violating 664 rows, the field reads 576.23). The status
     // is downgraded to [`Status::IterationLimit`] rather than lie; the point is still returned.
     InfeasiblePoint,
+    /// **The factorization was rebuilt on most pivots**: over a window of
+    /// [`REFACTOR_CHURN_WINDOW`](crate::lp::simplex::REFACTOR_CHURN_WINDOW) dual pivots it was
+    /// rebuilt on at least one in [`REFACTOR_CHURN_EVERY`](crate::lp::simplex::REFACTOR_CHURN_EVERY),
+    /// each rebuild triggered by the loop's own numerical checks. A healthy solve rebuilds a few
+    /// times per hundred pivots; this rate means the loop is circling on numerical noise (a
+    /// model whose rows span twelve orders of magnitude with scaling off spins so to the iteration
+    /// cap), and it stops as a numerical failure instead.
+    RefactorChurn,
     /// **A controller asked the solve to stop** ([`Controller`](crate::lp::simplex::Controller)):
     /// the solve ended at its next loop top, as a time limit would.
     /// [`Solution::stopped_by`] names the controller.
@@ -109,6 +117,7 @@ impl StopReason {
             StopReason::EarlyAbandon => "early_abandon",
             StopReason::TauCostAbort => "tau_cost_abort",
             StopReason::InfeasiblePoint => "infeasible_point",
+            StopReason::RefactorChurn => "refactor_churn",
             StopReason::Stopped => "stopped",
             StopReason::Unattributed => "unattributed",
         }
@@ -128,6 +137,9 @@ impl StopReason {
             }
             StopReason::InfeasiblePoint => {
                 "returned point failed the feasibility audit — a numerical failure, not an optimum"
+            }
+            StopReason::RefactorChurn => {
+                "the factorization was rebuilt on most pivots — a numerical failure"
             }
             StopReason::Stopped => "stopped by a controller",
             StopReason::Unattributed => "UNATTRIBUTED — no known limit explains this exit",

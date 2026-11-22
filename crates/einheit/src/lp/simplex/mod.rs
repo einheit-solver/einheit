@@ -530,8 +530,8 @@ pub use options::{
     AbsorbGate, ChuzrSweep, DUAL_SMALL_PIVOT_REL, DebugSeams, Driver, DseConfig, DualConfig,
     DualPhase1Mode, DualRatioConfig, DualizeLoop, EdgeWeightMode, Options,
     PRESOLVE_AUTO_ROWS_THRESHOLD, PerturbScope, Phase1Strategy, PositiveEdgeConfig, PresolveMode,
-    PrimalRatioTest, REOPT_PIVOT_BUDGET_RATIO, REOPT_TAU_GUARD_MIN_PIVOTS, ReoptDualForm,
-    ReoptEdgeWeight,
+    PrimalRatioTest, REFACTOR_CHURN_EVERY, REFACTOR_CHURN_WINDOW, REOPT_PIVOT_BUDGET_RATIO,
+    REOPT_TAU_GUARD_MIN_PIVOTS, ReoptDualForm, ReoptEdgeWeight,
 };
 
 /// The **simplex core** — the driver-agnostic per-pivot machinery (model, basis statement, the
@@ -2244,6 +2244,7 @@ impl<'a> Solver<'a> {
                 factorize_samples: Vec::new(),
                 singular_basis: false,
                 infeasible_point: false,
+                refactor_churn: false,
                 stopped_by: None,
                 crash_seated: 0, // set by construct_crash_start when lp.simplex.method.primal.start_crash arms it
                 startup_no_repair: false, // armed only around a donated-basis startup factorize

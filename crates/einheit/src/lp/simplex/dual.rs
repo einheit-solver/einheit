@@ -1609,9 +1609,19 @@ impl<'a> Solver<'a> {
     /// visited-basis taboo: the route's race resumes a paused child here, so the loop goes on
     /// from the state its round's cut left, as if it had never stopped.
     pub(super) fn dual_phase2_loop(&mut self) -> Status {
+        // The churn guard's window: where it started, in pivots and in rebuilds.
+        let (mut window_iters, mut window_refactorizes) = (self.core.iters, self.core.refactorizes);
         loop {
             if self.core.singular_basis {
                 return Status::IterationLimit; // mid-solve singular refactorize
+            }
+            if self.core.iters >= window_iters + REFACTOR_CHURN_WINDOW {
+                let rebuilds = self.core.refactorizes - window_refactorizes;
+                if rebuilds * REFACTOR_CHURN_EVERY >= self.core.iters - window_iters {
+                    self.core.refactor_churn = true;
+                    return Status::IterationLimit;
+                }
+                (window_iters, window_refactorizes) = (self.core.iters, self.core.refactorizes);
             }
             // The warm child's τ-cost guard tripped on the previous pivot: stop here, on a
             // completed pivot, and let the handle re-enter the node on Devex

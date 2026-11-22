@@ -144,12 +144,12 @@ struct PySolution {
     wall_secs: f64,
     /// **Why the solve stopped**, as the lower-case wire string (`"concluded"`,
     /// `"iteration_cap"`, `"time_limit"`, `"singular_basis"`, `"early_abandon"`,
-    /// `"infeasible_point"`, `"stopped"` (a controller ended the solve), `"unattributed"`).
+    /// `"infeasible_point"`, `"refactor_churn"`, `"stopped"` (a controller ended the solve), `"unattributed"`).
     ///
     /// `status` alone cannot say: a solve that exhausts `time_limit` and one that exhausts
     /// `max_iters` both report `status == "iteration_limit"`, and a caller measuring node
     /// throughput needs to tell a deadline it set from a solve that genuinely would not converge.
-    /// A numerical exit (`"singular_basis"`, `"infeasible_point"`) is a third thing again, and
+    /// A numerical exit (`"singular_basis"`, `"infeasible_point"`, `"refactor_churn"`) is a third thing again, and
     /// reading it as a budget is exactly the mistake this field exists to prevent.
     #[pyo3(get)]
     stop_reason: String,

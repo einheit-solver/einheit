@@ -688,7 +688,9 @@ fn stop_code(stop: StopReason) -> u32 {
         StopReason::IterationCap => EH_STOP_ITERATION_LIMIT,
         StopReason::TimeLimit => EH_STOP_TIME_LIMIT,
         StopReason::Stopped => EH_STOP_CONTROLLER,
-        StopReason::SingularBasis | StopReason::InfeasiblePoint => EH_STOP_NUMERICAL,
+        StopReason::SingularBasis | StopReason::InfeasiblePoint | StopReason::RefactorChurn => {
+            EH_STOP_NUMERICAL
+        }
         _ => EH_STOP_OTHER,
     }
 }

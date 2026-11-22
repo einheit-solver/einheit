@@ -69,6 +69,9 @@ pub(super) struct SimplexCore<'a> {
     /// point violates the model at the engine tolerance; the status was downgraded
     /// ([`StopReason::InfeasiblePoint`](crate::lp::solution::StopReason::InfeasiblePoint)).
     pub(super) infeasible_point: bool,
+    /// The dual loop stopped because it rebuilt the factorization on most of its last pivots
+    /// ([`StopReason::RefactorChurn`](crate::lp::solution::StopReason::RefactorChurn)).
+    pub(super) refactor_churn: bool,
     /// The name of the first controller that asked the solve to stop
     /// ([`StopReason::Stopped`](crate::lp::solution::StopReason::Stopped)); `None` while none has.
     pub(super) stopped_by: Option<String>,

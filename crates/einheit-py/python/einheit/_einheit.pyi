@@ -127,15 +127,15 @@ class Solution:
         """Why the solve stopped.
 
         One of ``"concluded"``, ``"iteration_cap"``, ``"time_limit"``, ``"singular_basis"``,
-        ``"early_abandon"``, ``"infeasible_point"``, ``"stopped"`` (a controller ended the
-        solve), ``"unattributed"``. A MIP solve reports ``"concluded"`` for a proof and its
-        :attr:`status` otherwise.
+        ``"early_abandon"``, ``"infeasible_point"``, ``"refactor_churn"``, ``"stopped"`` (a
+        controller ended the solve), ``"unattributed"``. A MIP solve reports ``"concluded"``
+        for a proof and its :attr:`status` otherwise.
 
         :attr:`status` alone cannot say: a solve that exhausts ``time_limit`` and one that
         exhausts ``max_iters`` both report ``"iteration_limit"``, and a caller measuring node
         throughput needs to tell a deadline it set from a solve that genuinely would not
-        converge. A numerical exit (``"singular_basis"``, ``"infeasible_point"``) is a third
-        thing again.
+        converge. A numerical exit (``"singular_basis"``, ``"infeasible_point"``,
+        ``"refactor_churn"``) is a third thing again.
         """
 
     @property

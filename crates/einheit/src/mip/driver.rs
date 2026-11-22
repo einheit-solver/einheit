@@ -2150,7 +2150,10 @@ fn failed_numerically(sol: &LpSolution) -> bool {
     sol.status == LpStatus::IterationLimit
         && matches!(
             sol.stop_reason,
-            StopReason::SingularBasis | StopReason::InfeasiblePoint | StopReason::Unattributed
+            StopReason::SingularBasis
+                | StopReason::InfeasiblePoint
+                | StopReason::RefactorChurn
+                | StopReason::Unattributed
         )
 }
 

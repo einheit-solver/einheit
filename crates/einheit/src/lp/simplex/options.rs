@@ -789,6 +789,21 @@ pub const DUAL_SMALL_PIVOT_REL: f64 = 1e-9;
 // with, and is what this constant holds until the forge sweep replaces it.
 pub const REOPT_PIVOT_BUDGET_RATIO: f64 = 1.0;
 
+/// **The dual's refactorize churn guard: the window.** Every this many dual phase-2 pivots the loop
+/// counts the factorizations it rebuilt in them; see [`REFACTOR_CHURN_EVERY`].
+pub const REFACTOR_CHURN_WINDOW: u64 = 500;
+
+/// **The dual's refactorize churn guard: the rate.** A window of [`REFACTOR_CHURN_WINDOW`] pivots
+/// that rebuilt the factorization on at least one pivot in this many ends the solve as a numerical
+/// failure ([`StopReason::RefactorChurn`](crate::lp::solution::StopReason::RefactorChurn)). A
+/// healthy solve rebuilds every hundred pivots or so, on the eta budget and the occasional drift
+/// check; a loop that rebuilds on one pivot in four is reacting to its own noise, and on models
+/// whose rows span `10^12` with scaling off it does so until the iteration cap (two rebuilds in
+/// three pivots, the alpha cross-check firing on cancellation). The bar is a rate, not a fitted
+/// value: across the 93 Netlib, 29 infeasible Netlib and 371 Mészáros models no 500-pivot window
+/// rebuilt more than 1.6 % of its pivots, sixteen times below it.
+pub const REFACTOR_CHURN_EVERY: u64 = 4;
+
 /// The default [`Options::reopt_tau_guard_min_pivots`]: how many evaluated pivots the warm child's
 /// τ-cost guard lets the per-role density sensor settle for before reading it. The sensor is the
 /// abandonment switch's `0.05` EWMA, so 32 samples carry it past 80% of the way from its seed to
